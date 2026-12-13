@@ -139,7 +139,7 @@ func TestParseRunnerFlags(t *testing.T) {
 	opts, ver, err := parseRunnerFlags([]string{"--host=codex", "--daemon"})
 	drReq(t, err == nil && !ver && opts.Host == harness.HostCodex && opts.Daemon, "opts=%+v ver=%t err=%v", opts, ver, err)
 
-	for _, host := range []string{"antigravity", harness.HostAntigravity} {
+	for _, host := range []string{"antigravity", "agy", harness.HostAntigravity} {
 		opts, ver, err = parseRunnerFlags([]string{"--host", host})
 		drReq(t, err == nil && !ver && opts.Host == harness.HostAntigravity && !opts.Daemon, "host=%q opts=%+v ver=%t err=%v", host, opts, ver, err)
 	}
@@ -181,10 +181,10 @@ func TestResolveRunnerPaths_CodexAndAntigravity(t *testing.T) {
 	sidecarExe := filepath.Join(pluginRoot, "sidecars", "dag_runner", "dag-runner")
 	home := filepath.Join(tmp, "home")
 	t.Setenv("HOME", home)
-	prJ, ddJ, _, adJ := resolveRunnerPaths(harness.HostAntigravity, sidecarExe)
-	drReq(t, prJ == pluginRoot, "antigravity pluginRoot=%q want %q", prJ, pluginRoot)
-	drReq(t, ddJ == activeconv.DefaultSidecarDataDir(home), "antigravity dataDir=%q want %q", ddJ, activeconv.DefaultSidecarDataDir(home))
-	drReq(t, adJ == filepath.Join(pluginRoot, "agents"), "antigravity agentsDir=%q", adJ)
+	prA, ddA, _, adA := resolveRunnerPaths(harness.HostAntigravity, sidecarExe)
+	drReq(t, prA == pluginRoot, "antigravity pluginRoot=%q want %q", prA, pluginRoot)
+	drReq(t, ddA == activeconv.DefaultSidecarDataDir(home), "antigravity dataDir=%q want %q", ddA, activeconv.DefaultSidecarDataDir(home))
+	drReq(t, adA == filepath.Join(pluginRoot, "agents"), "antigravity agentsDir=%q", adA)
 }
 
 func TestOpenRuntimeDriver_AntigravityCodexOfflineAndServerRoutes(t *testing.T) {
@@ -194,10 +194,10 @@ func TestOpenRuntimeDriver_AntigravityCodexOfflineAndServerRoutes(t *testing.T) 
 
 	// 2. Antigravity degraded offline open + clean close.
 	unsetTestEnvs(t, "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "NECTERE_HOST")
-	jDrv := openRuntimeDriver(context.Background(), harness.Config{Host: harness.HostAntigravity})
-	drReq(t, jDrv != nil && jDrv.DriverMeta().Name == harness.HostAntigravity && !jDrv.DriverMeta().Connected, "antigravity meta=%+v", jDrv.DriverMeta())
-	drReq(t, executionClient(jDrv) == nil, "unconfigured Antigravity must allow local offline enrollment")
-	drReq(t, jDrv.Close() == nil, "antigravity Close")
+	aDrv := openRuntimeDriver(context.Background(), harness.Config{Host: harness.HostAntigravity})
+	drReq(t, aDrv != nil && aDrv.DriverMeta().Name == harness.HostAntigravity && !aDrv.DriverMeta().Connected, "antigravity meta=%+v", aDrv.DriverMeta())
+	drReq(t, executionClient(aDrv) == nil, "unconfigured Antigravity must allow local offline enrollment")
+	drReq(t, aDrv.Close() == nil, "antigravity Close")
 
 	// 3. Codex offline fallback when codex binary is missing.
 	offDrv := openRuntimeDriver(context.Background(), harness.Config{

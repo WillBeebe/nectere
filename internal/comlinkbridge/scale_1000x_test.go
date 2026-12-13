@@ -188,7 +188,7 @@ func TestWorkspaceDigestAndPrefixSummary1000x(t *testing.T) {
 				sessions = append(sessions, swarm.RemoteWorkspaceSession{PeerNumber: peer, RepoFingerprint: repoFP, RootSwarmID: rootID, SessionID: sid, Kind: "swarm", Title: fmt.Sprintf("Tree %04d node %02d", r, c), WritePaths: []string{fmt.Sprintf("%s/pkg_%02d/file_a.go", svcDir, c), fmt.Sprintf("%s/pkg_%02d/file_b.go", svcDir, c)}, LeaseSeq: uint64(c + 1), UpdatedAt: now, ExpiresAt: now.Add(90 * time.Second)})
 			}
 		}
-		summarized := SummarizeWorkspaceAnnounce(swarm.RemoteWorkspaceAnnounce{HostLabel: fmt.Sprintf("cloudtop-%02d", h+1), RepoFingerprint: repoFP, Branch: "main", Sessions: sessions, Timestamp: now, TTLSeconds: 90}, 2)
+		summarized := SummarizeWorkspaceAnnounce(swarm.RemoteWorkspaceAnnounce{HostLabel: fmt.Sprintf("workstation-%02d", h+1), RepoFingerprint: repoFP, Branch: "main", Sessions: sessions, Timestamp: now, TTLSeconds: 90}, 2)
 		check(t, len(summarized.Sessions) == len(sessions)/swarmsPerRoot, "host %d roots=%d", h, len(summarized.Sessions))
 		raw, err := fitWorkspaceAnnounceFrame(summarized, FrameChunkTriggerBytes)
 		check(t, err == nil && len(raw) <= FrameChunkTriggerBytes, "host %d frame %d err=%v", h, len(raw), err)
@@ -200,7 +200,7 @@ func TestWorkspaceDigestAndPrefixSummary1000x(t *testing.T) {
 
 	selfNum, peerNum := syntheticPeerNumber(100), syntheticPeerNumber(200)
 	client, srv := startFakeHandsetWithOpts(t, selfNum, nil, ClientOptions{})
-	bridge := newTestFedBridge(t, client, nil, FederationOptions{SelfNumber: selfNum, WorkspacePeersRaw: peerNum, HostLabel: "cloudtop-01"})
+	bridge := newTestFedBridge(t, client, nil, FederationOptions{SelfNumber: selfNum, WorkspacePeersRaw: peerNum, HostLabel: "workstation-01"})
 	seedCircuit(bridge, peerNum, "call-ws-1", ComlinkProtoV2, true, HostCapacity{})
 
 	sample := swarm.RemoteWorkspaceAnnounce{RepoFingerprint: repoFP, Timestamp: now, Sessions: []swarm.RemoteWorkspaceSession{{PeerNumber: selfNum, RepoFingerprint: repoFP, RootSwarmID: "swm-r1", SessionID: "swm-r1", WritePaths: []string{"internal/swarm/engine.go"}, LeaseSeq: 1, UpdatedAt: now}}}
@@ -261,8 +261,8 @@ func TestDualLaneControlOverBulkAndGitRefPromotion(t *testing.T) {
 		prep, err := PrepareCodeSync(context.Background(), PrepareCodeSyncRequest{RepoDir: work, SwarmID: "swm-sync-1", TaskName: tc.task, Generation: 1, Direction: CodeSyncDirectionOut, PeerTips: []string{baseSHA}, LocalGitRemote: "origin", PeerSupportsGitRefRemote: true})
 		check(t, err == nil && prep.Spec.Mode == tc.want, "%s mode=%q want=%q err=%v", tc.task, prep.Spec.Mode, tc.want, err)
 	}
-	// Interactive CorpSSO remotes (corp-auth://) must stay on E2EE git_bundle up to MaxBundleBytes
-	// so headless remote workers without active gcert never fail fetching disjoint refs.
+	// Interactive auth remotes (corp-auth://) must stay on E2EE git_bundle up to MaxBundleBytes
+	// so headless remote workers without an interactive auth session never fail fetching disjoint refs.
 	runTestGit(t, work, "remote", "add", "corp", "corp-auth://user/test/repo")
 	prepSSO, err := PrepareCodeSync(context.Background(), PrepareCodeSyncRequest{RepoDir: work, SwarmID: "swm-sync-1", TaskName: "t_sso_bundle", Generation: 1, Direction: CodeSyncDirectionIn, PeerTips: []string{baseSHA}, LocalGitRemote: "corp", PeerSupportsGitRefRemote: true})
 	check(t, err == nil && prepSSO.Spec.Mode == CodeSyncModeGitBundle && len(prepSSO.BundleBytes) > 8*1024, "sso remote should keep E2EE git_bundle under MaxBundleBytes: prep=%+v err=%v", prepSSO, err)
@@ -286,15 +286,15 @@ func TestSelectBestRemotePeerCapacityScoring(t *testing.T) {
 		return p
 	}
 	for i := 1; i <= 11; i++ {
-		addPeer(i, 16, 35, 2500, "general", true, 80, 40, 40, "3p-wtu-daily", now)
+		addPeer(i, 16, 35, 2500, "general", true, 80, 40, 40, "anthropic-3p", now)
 	}
-	addPeer(12, 60, 140, 4000, "edge", false, 95, 90, 90, "3p-wtu-daily", now)
-	addPeer(13, 64, 0, 0, "verifier_farm", true, 0, 100, 100, "3p-wtu-daily", now.Add(-3*time.Minute))
-	addPeer(14, 64, 0, 0, "verifier_farm", true, 0, 100, 2, "3p-wtu-daily", now)
-	wantVer := addPeer(15, 52, 12, 400, "verifier_farm", true, 95, 85, 85, "3p-wtu-daily", now)
+	addPeer(12, 60, 140, 4000, "edge", false, 95, 90, 90, "anthropic-3p", now)
+	addPeer(13, 64, 0, 0, "verifier_farm", true, 0, 100, 100, "anthropic-3p", now.Add(-3*time.Minute))
+	addPeer(14, 64, 0, 0, "verifier_farm", true, 0, 100, 2, "anthropic-3p", now)
+	wantVer := addPeer(15, 52, 12, 400, "verifier_farm", true, 95, 85, 85, "anthropic-3p", now)
 	wantWork := addPeer(16, 60, 8, 300, "worker", true, 99, 20, 99, "flash-lite", now)
 
-	gotV, okV := bridge.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "3p-wtu-daily", PreferredRole: "verifier_farm", RequireGitRef: true, Now: now})
+	gotV, okV := bridge.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "anthropic-3p", PreferredRole: "verifier_farm", RequireGitRef: true, Now: now})
 	check(t, okV && gotV == wantVer, "verifier=%q ok=%v want=%q", gotV, okV, wantVer)
 	gotW, okW := bridge.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "google", TargetBucket: "flash-lite", PreferredRole: "worker", RequireGitRef: true, Now: now})
 	check(t, okW && gotW == wantWork, "worker=%q ok=%v want=%q", gotW, okW, wantWork)

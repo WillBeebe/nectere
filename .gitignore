@@ -11,6 +11,7 @@ bin/nectere-liveness-detector
 bin/nectere-actuator
 bin/nectere-mesh-broker
 bin/nectere-event-sentinel
+bin/nectere-exec
 dist/
 site/dist/
 

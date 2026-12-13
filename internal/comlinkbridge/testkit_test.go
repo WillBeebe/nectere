@@ -145,7 +145,8 @@ func (s *fakeHandsetServer) emitEvent(ev Event) {
 	defer s.mu.Unlock()
 	s.seq++
 	ev.Version, ev.Seq = EventVersion, s.seq
-	_ = json.NewEncoder(s.w).Encode(map[string]any{"jsonrpc": "2.0", "method": EventNotification, "params": ev})
+	raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": EventNotification, "params": ev})
+	_, _ = s.w.Write(append(raw, '\n'))
 }
 
 func TestFakeHandsetConcurrentEventsPreserveWireOrder(t *testing.T) {

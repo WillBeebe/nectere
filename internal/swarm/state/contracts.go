@@ -64,9 +64,9 @@ type BoardPageQuery struct {
 }
 
 type BoardDigestCounts struct {
-	Total            int
-	LatestSeq        uint64
-	ByKind, ByAction map[string]int
+	ByKind, ByAction, ByKindAction map[string]int
+	LatestSeq                      uint64
+	Total                          int
 }
 
 type SwarmStateStore interface {

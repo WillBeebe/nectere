@@ -197,3 +197,145 @@ func TestUIPrefs_PlasmaBrightnessValidationNormalizeAndPersistence(t *testing.T)
 		t.Fatalf("LoadUIPrefs after save = %+v, want plasma_brightness=175 + neon", loaded)
 	}
 }
+
+func TestUIPrefs_UIScaleValidationNormalizeAndPersistence(t *testing.T) {
+	if DefaultUIScale != UIScaleAuto {
+		t.Fatalf("DefaultUIScale = %q, want %q", DefaultUIScale, UIScaleAuto)
+	}
+	t.Setenv(EnvUIScale, "")
+	if got := DefaultUIPrefs().UIScale; got != UIScaleAuto {
+		t.Fatalf("DefaultUIPrefs().UIScale = %q, want %q", got, UIScaleAuto)
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"", false}, {"   ", false}, {"bogus", false}, {"auto%", false},
+		{"75", false}, {"200", false}, {"125%%", false},
+		{"auto", true}, {"AUTO", true}, {" auto ", true},
+		{"100", true}, {"100%", true}, {" 100% ", true},
+		{"125", true}, {"125%", true}, {" 125% ", true},
+		{"150", true}, {"150%", true}, {" 150% ", true},
+	} {
+		if got := IsValidUIScale(tc.in); got != tc.want {
+			t.Fatalf("IsValidUIScale(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct{ in, want string }{
+		{"", UIScaleAuto}, {"   ", UIScaleAuto}, {"bogus", UIScaleAuto}, {"auto%", UIScaleAuto},
+		{"200", UIScaleAuto}, {"auto", UIScaleAuto}, {" AUTO ", UIScaleAuto},
+		{"100", UIScale100}, {"100%", UIScale100}, {" 100% ", UIScale100},
+		{"125", UIScale125}, {"125%", UIScale125}, {" 125% ", UIScale125},
+		{"150", UIScale150}, {"150%", UIScale150}, {" 150% ", UIScale150},
+	} {
+		if got := NormalizeUIScale(tc.in); got != tc.want {
+			t.Fatalf("NormalizeUIScale(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	t.Setenv(EnvUIScale, "125%")
+	if got := LoadUIPrefs(dir).UIScale; got != UIScale125 {
+		t.Fatalf("LoadUIPrefs env fallback = %q, want %q", got, UIScale125)
+	}
+	t.Setenv(EnvUIScale, "")
+
+	if err := SaveUIPrefs(dir, UIPrefs{
+		ModelIconPack:    ModelIconPackPhysics,
+		GraphOrientation: GraphOrientationLR,
+		UIScale:          "125%",
+	}); err != nil {
+		t.Fatalf("SaveUIPrefs: %v", err)
+	}
+	loaded := LoadUIPrefs(dir)
+	if loaded.UIScale != UIScale125 || loaded.ModelIconPack != ModelIconPackPhysics || loaded.GraphOrientation != GraphOrientationLR {
+		t.Fatalf("LoadUIPrefs after save = %+v, want ui_scale=125 + physics + LR", loaded)
+	}
+
+	// Partial JSON on disk preserves existing fields and normalizes ui_scale.
+	prefsPath := filepath.Join(dir, "ui_prefs.json")
+	mustWriteFile(t, prefsPath, []byte(`{"model_icon_pack":"text","ui_scale":"150%"}`), 0o600)
+	partial := LoadUIPrefs(dir)
+	if partial.UIScale != UIScale150 || partial.ModelIconPack != ModelIconPackText || partial.GraphOrientation != GraphOrientationTD {
+		t.Fatalf("LoadUIPrefs partial = %+v, want ui_scale=150 + text + TD", partial)
+	}
+
+	// Invalid ui_scale on disk falls back to DefaultUIPrefs().UIScale while keeping valid sibling fields.
+	t.Setenv(EnvUIScale, "100")
+	mustWriteFile(t, prefsPath, []byte(`{"model_icon_pack":"physics","ui_scale":"bogus"}`), 0o600)
+	fallback := LoadUIPrefs(dir)
+	if fallback.UIScale != UIScale100 || fallback.ModelIconPack != ModelIconPackPhysics {
+		t.Fatalf("LoadUIPrefs invalid disk ui_scale = %+v, want ui_scale=100 + physics", fallback)
+	}
+}
+
+func TestUIPrefs_SetUIPrefsUIScalePatchAndPartialPreservation(t *testing.T) {
+	t.Setenv(EnvUIScale, "")
+	t.Setenv(EnvModelIcons, "")
+	t.Setenv(EnvGraphOrientation, "")
+	h := newMCPTestHarnessWithLS(t, nil, true)
+	sid := h.init(t, "conv-uiscale-coord", "UIScale Prefs", "Verify set_ui_prefs.ui_scale", nil).SwarmID
+
+	// Initial ui_scale defaults to "auto".
+	if prefs, ok := h.sc(t, "conv-uiscale-coord", "nex_swarm_status", map[string]any{"swarm_id": sid})["ui_prefs"].(UIPrefs); !ok || prefs.UIScale != UIScaleAuto {
+		t.Fatalf("initial ui_prefs = %#v, want ui_scale=auto", prefs)
+	}
+
+	// Set ui_scale with trailing '%' alongside other fields.
+	sc1 := h.sc(t, "conv-uiscale-coord", "nex_swarm_status", map[string]any{
+		"swarm_id": sid,
+		"set_ui_prefs": map[string]any{
+			"model_icon_pack":   "physics",
+			"graph_orientation": "LR",
+			"ui_scale":          "125%",
+		},
+	})
+	p1, ok := sc1["ui_prefs"].(UIPrefs)
+	if !ok || p1.UIScale != UIScale125 || p1.ModelIconPack != ModelIconPackPhysics || p1.GraphOrientation != GraphOrientationLR {
+		t.Fatalf("after 125%% patch ui_prefs = %#v", sc1["ui_prefs"])
+	}
+
+	// Partial update to another field preserves ui_scale.
+	sc2 := h.sc(t, "conv-uiscale-coord", "nex_swarm_status", map[string]any{
+		"swarm_id":     sid,
+		"set_ui_prefs": map[string]any{"progress_style": "studio"},
+	})
+	p2, ok := sc2["ui_prefs"].(UIPrefs)
+	if !ok || p2.UIScale != UIScale125 || p2.ProgressStyle != ProgressStyleStudio || p2.ModelIconPack != ModelIconPackPhysics || p2.GraphOrientation != GraphOrientationLR {
+		t.Fatalf("partial sibling patch clobbered ui_scale: %#v", sc2["ui_prefs"])
+	}
+
+	// Partial update to ui_scale updates it while preserving other persisted fields, and empty string is a no-op.
+	sc3 := h.sc(t, "conv-uiscale-coord", "nex_swarm_status", map[string]any{
+		"swarm_id":     sid,
+		"set_ui_prefs": map[string]any{"ui_scale": "150"},
+	})
+	p3, ok := sc3["ui_prefs"].(UIPrefs)
+	if !ok || p3.UIScale != UIScale150 || p3.ProgressStyle != ProgressStyleStudio || p3.ModelIconPack != ModelIconPackPhysics {
+		t.Fatalf("partial ui_scale patch mismatch: %#v", sc3["ui_prefs"])
+	}
+	scEmpty := h.sc(t, "conv-uiscale-coord", "nex_swarm_status", map[string]any{
+		"swarm_id":     sid,
+		"set_ui_prefs": map[string]any{"ui_scale": "  "},
+	})
+	pEmpty, ok := scEmpty["ui_prefs"].(UIPrefs)
+	if !ok || pEmpty.UIScale != UIScale150 {
+		t.Fatalf("empty ui_scale patch should preserve 150, got %#v", scEmpty["ui_prefs"])
+	}
+
+	// Invalid ui_scale patches fail cleanly without mutating disk state.
+	for _, bad := range []any{"200", "auto%", 125} {
+		res := h.Exec.Execute(context.Background(), "nex_swarm_status", map[string]any{
+			"swarm_id":     sid,
+			"set_ui_prefs": map[string]any{"ui_scale": bad},
+		})
+		if !res.IsError {
+			t.Fatalf("expected error for invalid set_ui_prefs.ui_scale=%#v, got %+v", bad, res)
+		}
+	}
+	if disk := LoadUIPrefs(h.Dir); disk.UIScale != UIScale150 || disk.ProgressStyle != ProgressStyleStudio {
+		t.Fatalf("disk prefs mutated after invalid patch: %+v", disk)
+	}
+}

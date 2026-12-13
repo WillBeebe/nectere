@@ -70,9 +70,25 @@ type PipelineSummary struct {
 }
 
 type (
+	assetFileSig struct {
+		modNano int64
+		size    int64
+	}
+	liveAssetCacheEntry struct {
+		dir       string
+		sigs      [8]assetFileSig
+		sigN      int
+		asset     cachedStaticAsset
+		gzChecked bool
+	}
 	cachedStaticAsset struct {
 		raw, gz           []byte
 		etag, contentType string
+	}
+	// authorityStateTracker is a nil-safe hook satisfied by optional BFT
+	// authority cluster tracking (wired by t12's authority_routes.go).
+	authorityStateTracker interface {
+		removeSwarm(swarmID string)
 	}
 	hookSessionReq struct {
 		ConversationID     string   `json:"conversationId"`
@@ -175,38 +191,43 @@ type (
 	}
 	// Server serves the Nectere UI and authenticated JSON API.
 	Server struct {
-		cfg               Config
-		mux               *http.ServeMux
-		started           time.Time
-		events            *eventHub
-		appJSBundle       []byte
-		staticAssets      map[string]cachedStaticAsset
-		usageMu           sync.Mutex
-		usageCache        map[string]cachedUsage
-		agentsMu          sync.RWMutex
-		agentsCacheDir    string
-		agentsCacheMod    time.Time
-		agentsCacheHasMod bool
-		agentsCacheLoaded bool
-		agentsCache       []swarm.AgentDescriptor
-		pipelinesMu       sync.RWMutex
-		pipelinesSig      string
-		pipelinesGen      uint64
-		pipelinesCached   bool
-		pipelinesCache    []PipelineSummary
-		convMetaOnce      sync.Once
-		convMeta          *convMetaCache
-		hookUIOnce        sync.Once
-		hookUICache       *hookUICache
-		prefsMu           sync.RWMutex
-		memPrefs          mcp.UIPrefs
-		hasMemPref        bool
-		buildBroker       atomic.Pointer[buildbroker.Broker]
-		wtMu              sync.Mutex
-		worktrees         *worktree.Manager
-		ownedWorktrees    *worktree.Manager
+		cfg                Config
+		mux                *http.ServeMux
+		started            time.Time
+		events             *eventHub
+		staticAssets       map[string]cachedStaticAsset
+		liveAssetsMu       sync.RWMutex
+		liveAssets         map[string]liveAssetCacheEntry
+		usageMu            sync.Mutex
+		usageCache         map[string]cachedUsage
+		agentsMu           sync.RWMutex
+		agentsCacheDir     string
+		agentsCacheMod     time.Time
+		agentsCacheHasMod  bool
+		agentsCacheLoaded  bool
+		agentsCache        []swarm.AgentDescriptor
+		pipelinesMu        sync.RWMutex
+		pipelinesSig       string
+		pipelinesGen       uint64
+		pipelinesCached    bool
+		pipelinesCheckedAt time.Time
+		pipelinesCache     []PipelineSummary
+		convMetaOnce       sync.Once
+		convMeta           atomic.Pointer[convMetaCache]
+		hookUIOnce         sync.Once
+		hookUICache        *hookUICache
+		prefsMu            sync.RWMutex
+		memPrefs           mcp.UIPrefs
+		hasMemPref         bool
+		buildBroker        atomic.Pointer[buildbroker.Broker]
+		wtMu               sync.Mutex
+		worktrees          *worktree.Manager
+		ownedWorktrees     *worktree.Manager
+		authorityState     authorityStateTracker
 	}
 )
+
+const pipelineSigCacheTTL = time.Second
 
 // New constructs a Server wired to Config.
 func New(cfg Config) *Server {
@@ -216,11 +237,10 @@ func New(cfg Config) *Server {
 			m.PreviousToken, m.PreviousTokenExpiresAt = cfg.PreviousToken, cfg.PreviousTokenExpiresAt
 		}
 	}
-	appJS := buildAppJSBundle()
 	s := &Server{
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
-		events: newEventHub(), appJSBundle: appJS, staticAssets: buildStaticAssets(appJS),
-		worktrees: cfg.Worktrees,
+		events: newEventHub(), staticAssets: buildStaticAssets(buildAppJSBundle()),
+		worktrees: cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 	}
 	if cfg.BuildBroker != nil {
 		s.buildBroker.Store(cfg.BuildBroker)
@@ -399,9 +419,10 @@ func (s *Server) routes() {
 		{"GET /api/prefs", s.handleGetPrefs},
 		{"POST /api/prefs", s.handleSavePrefs},
 		{"GET /api/telemetry", s.handleTelemetry},
+		{"GET /api/debug/memory", s.handleDebugMemory},
 		{"GET /api/models", s.handleModels},
 		{"GET /api/agents", s.handleAgents},
-		{"GET /api/pipelines", jsonOK("pipelines", func() any { return s.listPipelineSummaries() })},
+		{"GET /api/pipelines", jsonOK("pipelines", func() any { return s.listPipelineSummariesReadOnly() })},
 		{"POST /api/pipelines/validate", s.handleValidatePipeline},
 		{"POST /api/pipelines/save", s.handleSavePipeline},
 		{"GET /api/runs", jsonOK("runs", func() any { return s.cfg.Manager.ListRuns() })},
@@ -457,8 +478,16 @@ func (s *Server) routes() {
 		{"POST /api/swarms/{id}/verify", swarmPostHandler(s, false, false, "", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req struct{ Raw, Recursive bool }) (any, error) {
 			return m.VerifySwarmWithV3(r.PathValue("id"), req.Raw, req.Recursive)
 		})},
+		{"GET /api/swarms/{id}/authority/status", s.handleAuthorityStatus},
+		{"POST /api/swarms/{id}/authority/proposal", s.handleAuthorityProposal},
+		{"POST /api/swarms/{id}/authority/vote", s.handleAuthorityVote},
+		{"POST /api/swarms/{id}/authority/view-change", s.handleAuthorityViewChange},
+		{"POST /api/swarms/{id}/authority/checkpoint", s.handleAuthorityCheckpoint},
 		{"POST /api/swarms/{id}/prune", swarmPostHandler(s, true, true, "prune_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req pruneSwarmReq) (any, error) {
 			out, err := m.PruneChildSwarm(ctx, firstNonEmpty(req.CallerConvID, snap.CoordinatorConvID), snap.SwarmID, req.Reason, req.KeepPartial == nil || *req.KeepPartial)
+			if err == nil && s.authorityState != nil {
+				s.authorityState.removeSwarm(snap.SwarmID)
+			}
 			return wrapField("swarm", out, err)
 		})},
 		{"POST /api/swarms/{id}/members/{name}/kill", swarmPostHandler(s, true, false, "", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req struct{ Force bool }) (any, error) {
@@ -470,6 +499,9 @@ func (s *Server) routes() {
 		})},
 		{"POST /api/swarms/{id}/finish", swarmPostHandler(s, true, false, "finish_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req finishSwarmReq) (any, error) {
 			out, err := m.FinishSwarmWithForce(ctx, snap.SwarmID, snap.CoordinatorConvID, req.Status, req.KillMembers, true, req.Force)
+			if err == nil && s.authorityState != nil {
+				s.authorityState.removeSwarm(snap.SwarmID)
+			}
 			return wrapField("swarm", out, err)
 		})},
 		{"POST /api/swarms/{id}/tasks/{name}/skip", swarmPostHandler(s, true, true, "skip_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req skipTaskReq) (any, error) {
@@ -577,6 +609,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc(rt.pat, s.auth(rt.fn))
 	}
 	s.RegisterDriverAndMCPRoutes(s.mux)
+	s.registerOptionalPprofRoutes()
 }
 
 func injectStepsMap(steps []hookInjectedStep) map[string]any {
@@ -586,16 +619,37 @@ func injectStepsMap(steps []hookInjectedStep) map[string]any {
 	return map[string]any{"injectSteps": steps}
 }
 
-func buildStaticAsset(raw []byte, ct string) cachedStaticAsset {
-	sum := sha256.Sum256(raw)
-	var gzBuf bytes.Buffer
-	var gz []byte
-	if gw, err := gzip.NewWriterLevel(&gzBuf, gzip.DefaultCompression); err == nil {
-		if _, werr := gw.Write(raw); werr == nil && gw.Close() == nil && gzBuf.Len() < len(raw) {
-			gz = gzBuf.Bytes()
-		}
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		gw, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return gw
+	},
+}
+
+func gzipStaticBytes(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
 	}
-	return cachedStaticAsset{raw: raw, gz: gz, etag: fmt.Sprintf(`"%x"`, sum[:16]), contentType: ct}
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	var gzBuf bytes.Buffer
+	gw.Reset(&gzBuf)
+	_, werr := gw.Write(raw)
+	cerr := gw.Close()
+	gw.Reset(io.Discard)
+	gzipWriterPool.Put(gw)
+	if werr == nil && cerr == nil && gzBuf.Len() < len(raw) {
+		return gzBuf.Bytes()
+	}
+	return nil
+}
+
+func computeETag(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf(`"%x"`, sum[:16])
+}
+
+func buildStaticAsset(raw []byte, ct string) cachedStaticAsset {
+	return cachedStaticAsset{raw: raw, gz: gzipStaticBytes(raw), etag: computeETag(raw), contentType: ct}
 }
 
 func buildStaticAssets(appJS []byte) map[string]cachedStaticAsset {
@@ -617,15 +671,23 @@ func buildStaticAssets(appJS []byte) map[string]cachedStaticAsset {
 }
 
 func acceptsGzip(hdr string) bool {
-	if !strings.Contains(strings.ToLower(hdr), "gzip") {
+	hdr = strings.TrimSpace(hdr)
+	if hdr == "" {
 		return false
 	}
-	for _, part := range strings.Split(hdr, ",") {
+	if strings.EqualFold(hdr, "gzip") {
+		return true
+	}
+	for hdr != "" {
+		var part string
+		part, hdr, _ = strings.Cut(hdr, ",")
 		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
 		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
 			continue
 		}
-		for _, p := range strings.Split(params, ";") {
+		for params != "" {
+			var p string
+			p, params, _ = strings.Cut(params, ";")
 			if k, v, ok := strings.Cut(p, "="); ok && strings.EqualFold(strings.TrimSpace(k), "q") {
 				if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f <= 0 {
 					return false
@@ -637,19 +699,30 @@ func acceptsGzip(hdr string) bool {
 	return false
 }
 
+func matchesETag(r *http.Request, etag string) bool {
+	if r == nil || etag == "" {
+		return false
+	}
+	inm := r.Header.Get("If-None-Match")
+	for inm != "" {
+		var part string
+		part, inm, _ = strings.Cut(inm, ",")
+		c := strings.TrimPrefix(strings.TrimSpace(part), "W/")
+		if c == "*" || c == etag {
+			return true
+		}
+	}
+	return false
+}
+
 func serveCachedStaticAsset(w http.ResponseWriter, r *http.Request, asset cachedStaticAsset) {
 	w.Header().Set("Content-Type", asset.contentType)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("ETag", asset.etag)
 	w.Header().Set("Vary", "Accept-Encoding")
-	if r != nil && asset.etag != "" {
-		if inm := r.Header.Get("If-None-Match"); inm != "" && slices.ContainsFunc(strings.Split(inm, ","), func(p string) bool {
-			c := strings.TrimPrefix(strings.TrimSpace(p), "W/")
-			return c == "*" || c == asset.etag
-		}) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
+	if matchesETag(r, asset.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
 	}
 	body := asset.raw
 	if r != nil && len(asset.gz) > 0 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
@@ -658,6 +731,100 @@ func serveCachedStaticAsset(w http.ResponseWriter, r *http.Request, asset cached
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
+}
+
+func statLiveAsset(liveDir, name string) ([8]assetFileSig, int, bool) {
+	var sigs [8]assetFileSig
+	if name == "app.js" {
+		if len(appJSModules) > len(sigs) {
+			return sigs, 0, false
+		}
+		for i, mod := range appJSModules {
+			rel := strings.TrimPrefix(mod, "assets/")
+			fi, err := os.Stat(filepath.Join(liveDir, rel))
+			if err != nil || fi.IsDir() {
+				return sigs, 0, false
+			}
+			sigs[i] = assetFileSig{modNano: fi.ModTime().UnixNano(), size: fi.Size()}
+		}
+		return sigs, len(appJSModules), true
+	}
+	fi, err := os.Stat(filepath.Join(liveDir, strings.TrimPrefix(name, "assets/")))
+	if err != nil || fi.IsDir() {
+		return sigs, 0, false
+	}
+	sigs[0] = assetFileSig{modNano: fi.ModTime().UnixNano(), size: fi.Size()}
+	return sigs, 1, true
+}
+
+func (s *Server) serveLiveAsset(w http.ResponseWriter, r *http.Request, liveDir, name, ct string) bool {
+	sigs, sigN, ok := statLiveAsset(liveDir, name)
+	if !ok {
+		return false
+	}
+	s.liveAssetsMu.RLock()
+	entry, hit := s.liveAssets[name]
+	s.liveAssetsMu.RUnlock()
+	if hit && entry.dir == liveDir && entry.sigN == sigN && entry.sigs == sigs {
+		if matchesETag(r, entry.asset.etag) {
+			serveCachedStaticAsset(w, r, entry.asset)
+			return true
+		}
+		if r != nil && !entry.gzChecked && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			s.liveAssetsMu.Lock()
+			cur, curHit := s.liveAssets[name]
+			if curHit && cur.dir == liveDir && cur.sigN == sigN && cur.sigs == sigs && !cur.gzChecked {
+				cur.asset.gz = gzipStaticBytes(cur.asset.raw)
+				cur.gzChecked = true
+				if s.liveAssets == nil {
+					s.liveAssets = make(map[string]liveAssetCacheEntry)
+				}
+				s.liveAssets[name] = cur
+				entry = cur
+			} else if curHit && cur.dir == liveDir && cur.sigN == sigN && cur.sigs == sigs {
+				entry = cur
+			}
+			s.liveAssetsMu.Unlock()
+		}
+		serveCachedStaticAsset(w, r, entry.asset)
+		return true
+	}
+
+	var (
+		raw []byte
+		err error
+	)
+	if name == "app.js" {
+		raw, err = buildAppJSFromDir(liveDir)
+	} else {
+		raw, err = os.ReadFile(filepath.Join(liveDir, strings.TrimPrefix(name, "assets/")))
+	}
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	etag := computeETag(raw)
+	newEntry := liveAssetCacheEntry{
+		dir:  liveDir,
+		sigs: sigs,
+		sigN: sigN,
+		asset: cachedStaticAsset{
+			raw:         raw,
+			etag:        etag,
+			contentType: ct,
+		},
+	}
+	if !matchesETag(r, etag) && r != nil && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		newEntry.asset.gz = gzipStaticBytes(raw)
+		newEntry.gzChecked = true
+	}
+	s.liveAssetsMu.Lock()
+	if s.liveAssets == nil {
+		s.liveAssets = make(map[string]liveAssetCacheEntry)
+	}
+	s.liveAssets[name] = newEntry
+	s.liveAssetsMu.Unlock()
+	serveCachedStaticAsset(w, r, newEntry.asset)
+	return true
 }
 
 func (s *Server) liveAssetsDir() string {
@@ -702,17 +869,7 @@ func (s *Server) serveStatic(name, ct string) http.HandlerFunc {
 			return
 		}
 		if liveDir := s.liveAssetsDir(); liveDir != "" {
-			var (
-				raw []byte
-				err error
-			)
-			if name == "app.js" {
-				raw, err = buildAppJSFromDir(liveDir)
-			} else {
-				raw, err = os.ReadFile(filepath.Join(liveDir, strings.TrimPrefix(name, "assets/")))
-			}
-			if err == nil && len(raw) > 0 {
-				serveCachedStaticAsset(w, r, buildStaticAsset(raw, ct))
+			if s.serveLiveAsset(w, r, liveDir, name, ct) {
 				return
 			}
 		}
@@ -1097,12 +1254,40 @@ func (s *Server) pipelinesDirSignature() string {
 	return sb.String()
 }
 
+func (s *Server) listPipelineSummariesReadOnly() []PipelineSummary {
+	return s.getPipelineSummaries(false)
+}
+
 func (s *Server) listPipelineSummaries() []PipelineSummary {
+	return s.getPipelineSummaries(true)
+}
+
+func (s *Server) getPipelineSummaries(cloneOnHit bool) []PipelineSummary {
+	now := time.Now()
+	s.pipelinesMu.RLock()
+	if s.pipelinesCached && !s.pipelinesCheckedAt.IsZero() && now.Sub(s.pipelinesCheckedAt) < pipelineSigCacheTTL {
+		cached := s.pipelinesCache
+		if cloneOnHit {
+			cached = slices.Clone(cached)
+		}
+		s.pipelinesMu.RUnlock()
+		return cached
+	}
+	s.pipelinesMu.RUnlock()
+
 	sig := s.pipelinesDirSignature()
 	s.pipelinesMu.RLock()
 	if s.pipelinesCached && s.pipelinesSig == sig {
-		cached := slices.Clone(s.pipelinesCache)
+		cached := s.pipelinesCache
+		if cloneOnHit {
+			cached = slices.Clone(cached)
+		}
 		s.pipelinesMu.RUnlock()
+		s.pipelinesMu.Lock()
+		if s.pipelinesCached && s.pipelinesSig == sig {
+			s.pipelinesCheckedAt = now
+		}
+		s.pipelinesMu.Unlock()
 		return cached
 	}
 	startGen := s.pipelinesGen
@@ -1142,10 +1327,13 @@ func (s *Server) listPipelineSummaries() []PipelineSummary {
 
 	s.pipelinesMu.Lock()
 	if s.pipelinesGen == startGen {
-		s.pipelinesSig, s.pipelinesCache, s.pipelinesCached = sig, out, true
+		s.pipelinesSig, s.pipelinesCache, s.pipelinesCached, s.pipelinesCheckedAt = sig, out, true, now
 	}
 	s.pipelinesMu.Unlock()
-	return slices.Clone(out)
+	if cloneOnHit {
+		return slices.Clone(out)
+	}
+	return out
 }
 
 func (s *Server) handleValidatePipeline(w http.ResponseWriter, r *http.Request) {
@@ -1209,7 +1397,7 @@ func (s *Server) handleSavePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pipelinesMu.Lock()
 	s.pipelinesGen++
-	s.pipelinesCached, s.pipelinesSig = false, ""
+	s.pipelinesCached, s.pipelinesSig, s.pipelinesCheckedAt = false, "", time.Time{}
 	s.pipelinesMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "id": id, "path": target, "plan": plan})
 }
@@ -1227,7 +1415,7 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	case strings.TrimSpace(req.PipelinePath) != "":
 		plan, err = schema.LoadFile(req.PipelinePath)
 	case strings.TrimSpace(req.PipelineID) != "":
-		for _, sum := range s.listPipelineSummaries() {
+		for _, sum := range s.listPipelineSummariesReadOnly() {
 			if sum.ID == req.PipelineID || sum.Name == req.PipelineID {
 				if sum.ParseError != "" {
 					err = fmt.Errorf("pipeline %q has parse error: %s", sum.ID, sum.ParseError)
@@ -1298,20 +1486,20 @@ func extractBlackboardEntry(sc any) (*swarm.BlackboardEntry, bool) {
 }
 
 func (s *Server) broadcastSwarmImmediate(swarmID string, snap *swarm.SwarmSnapshot, action string) {
-	if s == nil || s.events == nil || swarmID == "" {
+	if s == nil || s.events == nil || swarmID == "" || s.events.ActiveCount() == 0 {
 		return
 	}
 	var boardSeq uint64
 	if snap != nil {
 		boardSeq = snap.BoardSeq
 	}
-	key := "swarm:" + swarmID
-	payload := map[string]any{"swarm_id": swarmID, "board_seq": boardSeq}
-	if action != "" {
-		payload["action"] = action
-		key += ":" + action
-	}
-	s.events.publishJSON(key, "swarm", payload, swarmID, boardSeq, true)
+	s.events.publish(ssePendingKey{event: "swarm", target: swarmID, action: action}, sseEvent{
+		Event:     "swarm",
+		Target:    swarmID,
+		Action:    action,
+		BoardSeq:  boardSeq,
+		Immediate: true,
+	})
 }
 
 func (s *Server) finishTaskSurgeryResponse(m *swarm.Manager, swarmID string, task *swarm.TaskRecord, action string) map[string]any {
@@ -1683,7 +1871,7 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	if dur > slowRPCLatencyThreshold {
 		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", req.Name, res.IsError, dur.Milliseconds())
 	}
-	if !res.IsError && s.events != nil {
+	if !res.IsError && s.events.ActiveCount() > 0 {
 		if boundArgs["set_ui_prefs"] != nil {
 			prefs := s.currentUIPrefs()
 			if p, ok := res.Meta["ui_prefs"].(mcp.UIPrefs); ok {

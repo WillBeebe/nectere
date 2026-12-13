@@ -125,6 +125,14 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			existingWorkers++
 		}
 	}
+	slotMultiFileConc := make([]bool, count)
+	for i := 0; i < count; i++ {
+		tn := ""
+		if i < len(req.Tasks) {
+			tn = strings.TrimSpace(req.Tasks[i])
+		}
+		_, _, slotMultiFileConc[i] = ls.inferSpawnTaskRoutingLocked(tn, req.TaskPrefix, fmt.Sprintf("%s-%d", base, i+1), req.Brief, req.CapabilityTags, nil)
+	}
 	ls.mu.Unlock()
 	batchRole := strings.ToLower(strings.TrimSpace(req.Role))
 	if batchRole == "" {
@@ -191,8 +199,12 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			if batchRole == RoleVerifier {
 				totalVer += count
 			}
-			routing := batchRouting{workerWidth: existingWorkers + count, verifierSlot: existingVerifiers + idx, totalVerifiers: totalVer}
-			mem, err := m.spawnMemberInternalWithGate(ctx, SpawnMemberRequest{
+			batchWidth := existingWorkers + count
+			if batchRole == RoleVerifier {
+				batchWidth = existingWorkers
+			}
+			routing := batchRouting{workerWidth: batchWidth, verifierSlot: existingVerifiers + idx, totalVerifiers: totalVer}
+			mem, err := m.spawnMemberInternalWithHints(ctx, SpawnMemberRequest{
 				SwarmID:          req.SwarmID,
 				CallerConvID:     req.CallerConvID,
 				Name:             memberName,
@@ -220,7 +232,12 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				AnnealingMode:    req.AnnealingMode,
 				ExplicitModelPin: req.ExplicitModelPin,
 				Subscriptions:    req.Subscriptions,
-			}, true, hoistedFork, &routing, nil)
+			}, true, hoistedFork, &routing, nil, spawnModelHints{
+				workerWidth:      batchWidth,
+				hasWorkerWidth:   true,
+				multiFileConc:    slotMultiFileConc[idx],
+				hasMultiFileConc: true,
+			})
 			out[idx] = mem
 			errs[idx] = err
 		}(i)
@@ -356,6 +373,10 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 			existingWorkers++
 		}
 	}
+	memberMultiFileConc := make([]bool, len(req.Members))
+	for i, mr := range req.Members {
+		_, _, memberMultiFileConc[i] = ls.inferSpawnTaskRoutingLocked(mr.TaskName, mr.TaskPrefix, mr.Name, mr.Brief, mr.CapabilityTags, mr.ScopedPaths)
+	}
 	ls.mu.Unlock()
 	totalWorkerWidth := existingWorkers + len(explicitWorkerIdxs) + len(poolWorkerIdxs)
 
@@ -379,7 +400,12 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 		if strings.TrimSpace(sub.ForkFrom) != "" {
 			ft = hoistedForks[normalizeMemberName(sub.ForkFrom)]
 		}
-		mem, sErr := m.spawnMemberInternalWithGate(ctx, sub, true, ft, &routing, gate)
+		mem, sErr := m.spawnMemberInternalWithHints(ctx, sub, true, ft, &routing, gate, spawnModelHints{
+			workerWidth:      totalWorkerWidth,
+			hasWorkerWidth:   true,
+			multiFileConc:    memberMultiFileConc[idx],
+			hasMultiFileConc: true,
+		})
 		out[idx] = mem
 		errs[idx] = sErr
 	}

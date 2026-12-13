@@ -67,9 +67,9 @@ func TestWakeTrajCacheZeroCloneImmutable(t *testing.T) {
 func TestAutoScaleVerifierInheritsModel(t *testing.T) {
 	h := newFastHarness(t)
 	h.ls.setModels([]lsclient.ModelInfo{
-		{Label: "Claude Opus 5.5 (Low)", ModelEnum: mp("M369"), QuotaKnown: true, QuotaPct: 80},
-		{Label: "Claude Opus 5.5 (High)", ModelEnum: mp("M370"), QuotaKnown: true, QuotaPct: 80},
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: mp("M483"), QuotaKnown: true, QuotaPct: 95},
+		{Label: "Claude Opus (Low)", ModelEnum: "opus-low", QuotaKnown: true, QuotaPct: 80},
+		{Label: "Claude Opus (High)", ModelEnum: "opus-high", QuotaKnown: true, QuotaPct: 80},
+		{Label: "Gemini Pro", ModelEnum: "pro", QuotaKnown: true, QuotaPct: 95},
 	})
 	root := h.initSwarm("coord-tier", "Tier Parity Root", "Verify auto-scale inherits opus-low", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
@@ -80,7 +80,7 @@ func TestAutoScaleVerifierInheritsModel(t *testing.T) {
 
 	h.mgr.autoScalePoolVerifierAsync(root.id, "anthropic")
 	scaled := root.state().Members["ver-anthropic-auto-2"]
-	wantTrue(t, scaled != nil && scaled.ModelEnum == mp("M369"), "scaled=%+v", scaled)
+	wantTrue(t, scaled != nil && scaled.ModelEnum == "opus-low", "scaled=%+v", scaled)
 }
 
 func TestScoreVerifierLatencyOverFreshness(t *testing.T) {
@@ -406,8 +406,9 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 	}
 
 	snap := root.state()
+	wantEscalated := ModelForCostTier(CostTierStandard)
 	for _, tc := range cases {
-		wantEq(t, snap.Members[tc.workerName].ModelRequested, "flash-next", tc.workerName+" escalated")
+		wantEq(t, snap.Members[tc.workerName].ModelRequested, wantEscalated, tc.workerName+" escalated")
 	}
 	wantEq(t, snap.Members["w_nonempty"].ModelRequested, "flash-lite", "w_nonempty untouched")
 	wantEq(t, snap.Members["w_remote"].ModelRequested, "flash-lite", "w_remote untouched")

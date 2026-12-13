@@ -188,16 +188,16 @@ func TestAutoRouting_HealthyStaleAndExhaustedBucketFiltering(t *testing.T) {
 	} {
 		seedAutoRoutingCircuit(fed, syntheticPeerNumber(c.id), fmt.Sprintf("c-%d", c.id), HostCapacity{
 			FreeSlots: c.slots, RoleHint: c.role, SupportsGitRefRemote: c.gitRef,
-			FamilyQuotaPct: map[string]int{"anthropic": c.fam}, BucketQuotaPct: map[string]int{"3p-wtu-daily": c.b},
+			FamilyQuotaPct: map[string]int{"anthropic": c.fam}, BucketQuotaPct: map[string]int{"anthropic-3p": c.b},
 			RTTMs: 15, WakeP95Ms: 250, UpdatedAt: now.Add(-c.age),
 		})
 	}
 	healthyPeer := syntheticPeerNumber(6)
-	got, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "3p-wtu-daily", PreferredRole: "verifier_farm", RequireGitRef: true, MinFreeSlots: 4, Now: now})
+	got, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "anthropic-3p", PreferredRole: "verifier_farm", RequireGitRef: true, MinFreeSlots: 4, Now: now})
 	check(t, ok && got == healthyPeer, "SelectBestRemotePeer = (%q,%v), want %q", got, ok, healthyPeer)
-	gotEx, okEx := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "3p-wtu-daily", PreferredRole: "verifier_farm", RequireGitRef: true, MinFreeSlots: 4, ExcludePeers: map[string]bool{healthyPeer: true}, Now: now})
+	gotEx, okEx := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "anthropic-3p", PreferredRole: "verifier_farm", RequireGitRef: true, MinFreeSlots: 4, ExcludePeers: map[string]bool{healthyPeer: true}, Now: now})
 	check(t, !okEx && gotEx == "", "expected excluded fail closed")
-	gotOld, okOld := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "3p-wtu-daily", RequireGitRef: true, MinFreeSlots: 4, MaxStaleness: 30 * time.Second, Now: now})
+	gotOld, okOld := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "anthropic-3p", RequireGitRef: true, MinFreeSlots: 4, MaxStaleness: 30 * time.Second, Now: now})
 	check(t, !okOld && gotOld == "", "expected MaxStaleness=30s fail closed")
 }
 
@@ -205,13 +205,13 @@ func TestAutoRouting_VerifierFarmPreferenceAndPickHostForTask(t *testing.T) {
 	now := time.Now().UTC()
 	fed := newTestFedBridge(t, nil, nil, FederationOptions{SelfNumber: syntheticPeerNumber(100)})
 	generalPeer, vfPeer, edgePeer := syntheticPeerNumber(1), syntheticPeerNumber(2), syntheticPeerNumber(3)
-	seedAutoRoutingCircuit(fed, generalPeer, "c-gen", HostCapacity{FreeSlots: 32, RoleHint: "general", SupportsGitRefRemote: true, FamilyQuotaPct: map[string]int{"anthropic": 80, "google": 90}, BucketQuotaPct: map[string]int{"3p-wtu-daily": 80}, RTTMs: 10, WakeP95Ms: 200, UpdatedAt: now})
-	seedAutoRoutingCircuit(fed, vfPeer, "c-vf", HostCapacity{FreeSlots: 28, RoleHint: "verifier_farm", SupportsGitRefRemote: true, FamilyQuotaPct: map[string]int{"anthropic": 75, "google": 14}, BucketQuotaPct: map[string]int{"3p-wtu-daily": 75}, RTTMs: 12, WakeP95Ms: 250, UpdatedAt: now})
-	seedAutoRoutingCircuit(fed, edgePeer, "c-edge", HostCapacity{FreeSlots: 64, RoleHint: "edge", SupportsGitRefRemote: true, FamilyQuotaPct: map[string]int{"anthropic": 95, "google": 95}, BucketQuotaPct: map[string]int{"3p-wtu-daily": 95}, RTTMs: 5, WakeP95Ms: 100, UpdatedAt: now})
+	seedAutoRoutingCircuit(fed, generalPeer, "c-gen", HostCapacity{FreeSlots: 32, RoleHint: "general", SupportsGitRefRemote: true, FamilyQuotaPct: map[string]int{"anthropic": 80, "google": 90}, BucketQuotaPct: map[string]int{"anthropic-3p": 80}, RTTMs: 10, WakeP95Ms: 200, UpdatedAt: now})
+	seedAutoRoutingCircuit(fed, vfPeer, "c-vf", HostCapacity{FreeSlots: 28, RoleHint: "verifier_farm", SupportsGitRefRemote: true, FamilyQuotaPct: map[string]int{"anthropic": 75, "google": 14}, BucketQuotaPct: map[string]int{"anthropic-3p": 75}, RTTMs: 12, WakeP95Ms: 250, UpdatedAt: now})
+	seedAutoRoutingCircuit(fed, edgePeer, "c-edge", HostCapacity{FreeSlots: 64, RoleHint: "edge", SupportsGitRefRemote: true, FamilyQuotaPct: map[string]int{"anthropic": 95, "google": 95}, BucketQuotaPct: map[string]int{"anthropic-3p": 95}, RTTMs: 5, WakeP95Ms: 100, UpdatedAt: now})
 
-	gotVF, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "3p-wtu-daily", PreferredRole: "verifier_farm", RequireGitRef: true, Now: now})
+	gotVF, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "anthropic-3p", PreferredRole: "verifier_farm", RequireGitRef: true, Now: now})
 	check(t, ok && gotVF == vfPeer, "verifier_farm = (%q,%v), want %q", gotVF, ok, vfPeer)
-	gotEdge, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "3p-wtu-daily", PreferredRole: "edge", Now: now})
+	gotEdge, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "anthropic-3p", PreferredRole: "edge", Now: now})
 	check(t, ok && gotEdge == edgePeer, "edge = (%q,%v), want %q", gotEdge, ok, edgePeer)
 
 	pickedPeer, pickedCap, ok := fed.PickHostForTask("google")
@@ -232,11 +232,11 @@ func TestAutoRouting_DeterministicTieBreaking(t *testing.T) {
 		}
 		seedAutoRoutingCircuit(fed, p, fmt.Sprintf("call-tie-%d", i), HostCapacity{
 			FreeSlots: 32, RoleHint: "verifier_farm", SupportsGitRefRemote: true,
-			FamilyQuotaPct: map[string]int{"anthropic": 80}, BucketQuotaPct: map[string]int{"3p-wtu-daily": 80}, RTTMs: 10, WakeP95Ms: 200, UpdatedAt: now,
+			FamilyQuotaPct: map[string]int{"anthropic": 80}, BucketQuotaPct: map[string]int{"anthropic-3p": 80}, RTTMs: 10, WakeP95Ms: 200, UpdatedAt: now,
 		})
 	}
 	for iter := range 50 {
-		gotSel, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "3p-wtu-daily", PreferredRole: "verifier_farm", RequireGitRef: true, Now: now})
+		gotSel, ok := fed.SelectBestRemotePeer(PeerSelectionRequest{TargetFamily: "anthropic", TargetBucket: "anthropic-3p", PreferredRole: "verifier_farm", RequireGitRef: true, Now: now})
 		check(t, ok && gotSel == wantSmallest, "iter %d SelectBestRemotePeer = (%q,%v) want %q", iter, gotSel, ok, wantSmallest)
 		gotPick, _, ok := fed.PickHostForTask("anthropic")
 		check(t, ok && gotPick == wantSmallest, "iter %d PickHostForTask = (%q,%v) want %q", iter, gotPick, ok, wantSmallest)
@@ -860,7 +860,7 @@ func TestAutoRouting_SwarmManagerEndToEndWiring(t *testing.T) {
 	const coordConv = "conv-e2e-cl1"
 	snap, err := mgr.InitSwarm(ctx, swarm.InitSwarmRequest{Title: "CL1 Real Bridge Wiring", GoalPurpose: "Verify SelectBestRemotePeer", CoordinatorConvID: coordConv, PlacementPolicy: swarm.PlacementPolicyPreferMesh})
 	must(t, err)
-	w, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w-e2e", Role: swarm.RoleWorker, Model: "hydrogen-high", Transport: swarm.TransportAuto, Brief: "remote worker"})
+	w, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w-e2e", Role: swarm.RoleWorker, Model: "flash-next", Transport: swarm.TransportAuto, Brief: "remote worker"})
 	check(t, err == nil && w.Transport == swarm.TransportComlink && w.ComlinkPeer == workerPeer, "worker = %+v err=%v", w, err)
 	// TODO(Phase0C-Wave2): Spawn v-e2e in a separate swarm because SelectHostForProfile's stickyAffinityKey
 	// (federation.go:7902) keys only on {SwarmID, RepoFP, HeavyCompute} without PreferredRole, causing same-swarm

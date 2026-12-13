@@ -545,7 +545,7 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 			"graph_orientation": "LR",
 		},
 	})
-	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness}
+	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
 	assertMetaPrefs(res1, want1)
 	if sc, ok := res1.StructuredContent.(map[string]any); !ok || sc["ui_prefs"] != want1 {
 		t.Fatalf("nex_swarm_status ui_prefs = %#v, want %#v", res1.StructuredContent, want1)
@@ -555,18 +555,18 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 	res2 := h.Exec.Execute(context.Background(), "nex_federation_peers", map[string]any{
 		"set_ui_prefs": map[string]any{"mesh_placement_policy": "mesh_only"},
 	})
-	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness}
+	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
 	assertMetaPrefs(res2, want2)
 	if snapSC, ok := res2.StructuredContent.(swarm.FederationPeersSnapshot); !ok || !snapSC.Configured || snapSC.Count != 1 {
 		t.Fatalf("nex_federation_peers StructuredContent = %T (%+v), want swarm.FederationPeersSnapshot", res2.StructuredContent, res2.StructuredContent)
 	}
 
-	// 3. nex_proof_export keeps concrete *swarm.ProofExportBundle and merges model_icon_pack + graph_bg_theme + plasma_brightness.
+	// 3. nex_proof_export keeps concrete *swarm.ProofExportBundle and merges model_icon_pack + graph_bg_theme + plasma_brightness + ui_scale.
 	res3 := h.Exec.Execute(context.Background(), "nex_proof_export", map[string]any{
 		"swarm_id":     sid,
-		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "graph_bg_theme": "hydrogen", "plasma_brightness": 165},
+		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "graph_bg_theme": "hydrogen", "plasma_brightness": 165, "ui_scale": "125%"},
 	})
-	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen, PlasmaBrightness: 165}
+	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen, PlasmaBrightness: 165, UIScale: UIScale125}
 	assertMetaPrefs(res3, want3)
 	if bundleSC, ok := res3.StructuredContent.(*swarm.ProofExportBundle); !ok || bundleSC == nil || bundleSC.SwarmID != sid {
 		t.Fatalf("nex_proof_export StructuredContent = %T (%+v), want *swarm.ProofExportBundle", res3.StructuredContent, res3.StructuredContent)
@@ -591,6 +591,8 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 		map[string]any{"plasma_brightness": 250},
 		map[string]any{"plasma_brightness": 100.5},
 		map[string]any{"plasma_brightness": "bright"},
+		map[string]any{"ui_scale": "200"},
+		map[string]any{"ui_scale": 125},
 		map[string]any{"progress_style": 42},
 		123,
 	} {
@@ -772,7 +774,7 @@ msgHandler({
           status: "active",
           task_order: ["t1_audit_locks"],
           tasks: { t1_audit_locks: { name: "t1_audit_locks", status: "active", assignee: "w1" } },
-          members: { w1: { name: "w1", role: "worker", model_label: "Gemini 4 Hydrogen (XHigh)" } },
+          members: { w1: { name: "w1", role: "worker", model_label: "Gemini Pro Max" } },
         },
         ready_tasks: []
       }
@@ -791,6 +793,18 @@ clickHooks['view:TD']();
 const calls = posted.filter((m) => m.method === "tools/call");
 assert(calls.length === 1, "expected 1 persist tools/call message, got " + calls.length);
 assert(calls[0].params.arguments.set_ui_prefs.graph_orientation === "TD", "persisted graph_orientation=TD");
+const card = window.__nectereCard;
+const bLite = card.resolveModelBadge("Gemini Flash Lite", "elements");
+assert(bLite.kind === "flash-next" && bLite.tone === "lite" && bLite.text === "lite", "swarm-card flash-lite badge");
+const bPro = card.resolveModelBadge("Gemini Pro Max", "elements");
+assert(bPro.kind === "pro-next" && bPro.tone === "pro" && bPro.text === "pro-max", "swarm-card pro-max badge");
+const bOpus = card.resolveModelBadge("Claude Opus (High)", "elements");
+assert(bOpus.kind === "3p" && bOpus.tone === "3p" && bOpus.symbol === "Op", "swarm-card opus badge");
+const bCustomHi = card.resolveModelBadge("Aurora (XHigh)", "elements");
+const bCustomLo = card.resolveModelBadge("Aurora (Low)", "elements");
+assert(bCustomHi.kind === "element" && bCustomHi.symbol === "Au" && bCustomHi.tone === bCustomLo.tone, "swarm-card custom family deterministic badge");
+const bEnum = card.resolveModelBadge({ model_enum: "MODEL_CUSTOM_ENGINE_HIGH" }, "elements");
+assert(bEnum.fullLabel === "Custom Engine (High)" && bEnum.symbol === "CE", "swarm-card humanized enum fallback");
 `)
 
 	runGJSTestScript(t, `

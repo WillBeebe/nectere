@@ -32,14 +32,14 @@ func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData") {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"defaultOverrideModelConfig": map[string]any{
-					"modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+					"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH"},
 				},
 				"clientModelConfigs": []map[string]any{
-					{"label": "Gemini 4 Neon (XHigh)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_XHIGH"}},
-					{"label": "Gemini 4 Carbon (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_CARBON_HIGH"}},
-					{"label": "Gemini 4 Hydrogen (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"}},
-					{"label": "Claude Opus 5.5 (High)", "disabled": true, "modelOrAlias": map[string]any{"model": "MODEL_TEST_OPUS_HIGH"}},
-					{"label": "Claude Sonnet 5.5 (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_SONNET_HIGH"}},
+					{"label": "Gemini Pro Max", "modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO_MAX"}},
+					{"label": "Gemini Pro", "modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO"}},
+					{"label": "Gemini Flash", "modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH"}},
+					{"label": "Claude Opus (High)", "disabled": true, "modelOrAlias": map[string]any{"model": "MODEL_TEST_OPUS_HIGH"}},
+					{"label": "Claude Sonnet (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_SONNET_HIGH"}},
 					{"label": "Gemini Flash Lite (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_LITE"}},
 				},
 			})
@@ -58,26 +58,31 @@ func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
 	}
 
 	// Exact enum and exact label resolution.
-	if res, err := cl.ResolveModel(ctx, "MODEL_TEST_HYDROGEN_HIGH"); err != nil || res.Enum != "MODEL_TEST_HYDROGEN_HIGH" || res.Label != "Gemini 4 Hydrogen (High)" || res.Warning != "" {
+	if res, err := cl.ResolveModel(ctx, "MODEL_TEST_FLASH"); err != nil || res.Enum != "MODEL_TEST_FLASH" || res.Label != "Gemini Flash" || res.Warning != "" {
 		t.Fatalf("exact enum resolution got %+v err=%v", res, err)
 	}
-	if res, err := cl.ResolveModel(ctx, "Gemini 4 Hydrogen (High)"); err != nil || res.Enum != "MODEL_TEST_HYDROGEN_HIGH" || res.Warning != "" {
+	if res, err := cl.ResolveModel(ctx, "Gemini Flash"); err != nil || res.Enum != "MODEL_TEST_FLASH" || res.Warning != "" {
 		t.Fatalf("exact label resolution got %+v err=%v", res, err)
 	}
 
-	// Public alias exact matches (including carbon-high without deprecation redirect).
+	// Public alias exact matches (including flash-next -> Gemini Flash and pro-next -> Gemini Pro Max per public_default.json).
 	for _, tc := range []struct {
 		query string
 		enum  string
 		label string
 	}{
-		{"neon-xhigh", "MODEL_TEST_NEON_XHIGH", "Gemini 4 Neon (XHigh)"},
-		{"gemini-4-neon-xhigh", "MODEL_TEST_NEON_XHIGH", "Gemini 4 Neon (XHigh)"},
-		{"carbon-high", "MODEL_TEST_CARBON_HIGH", "Gemini 4 Carbon (High)"},
-		{"gemini-4-carbon-high", "MODEL_TEST_CARBON_HIGH", "Gemini 4 Carbon (High)"},
-		{"hydrogen-high", "MODEL_TEST_HYDROGEN_HIGH", "Gemini 4 Hydrogen (High)"},
-		{"sonnet-high", "MODEL_TEST_SONNET_HIGH", "Claude Sonnet 5.5 (High)"},
-		{"sonnet-5.5-high", "MODEL_TEST_SONNET_HIGH", "Claude Sonnet 5.5 (High)"},
+		{"pro-max", "MODEL_TEST_PRO_MAX", "Gemini Pro Max"},
+		{"gemini-pro-max", "MODEL_TEST_PRO_MAX", "Gemini Pro Max"},
+		{"pro-next", "MODEL_TEST_PRO_MAX", "Gemini Pro Max"},
+		{"gemini-pro-next", "MODEL_TEST_PRO_MAX", "Gemini Pro Max"},
+		{"pro", "MODEL_TEST_PRO", "Gemini Pro"},
+		{"gemini-pro", "MODEL_TEST_PRO", "Gemini Pro"},
+		{"pro-high", "MODEL_TEST_PRO", "Gemini Pro"},
+		{"flash", "MODEL_TEST_FLASH", "Gemini Flash"},
+		{"flash-next", "MODEL_TEST_FLASH", "Gemini Flash"},
+		{"gemini-flash-next", "MODEL_TEST_FLASH", "Gemini Flash"},
+		{"sonnet-high", "MODEL_TEST_SONNET_HIGH", "Claude Sonnet (High)"},
+		{"claude-sonnet-high", "MODEL_TEST_SONNET_HIGH", "Claude Sonnet (High)"},
 	} {
 		res, err := cl.ResolveModel(ctx, tc.query)
 		if err != nil || res.Enum != tc.enum || res.Label != tc.label || res.Warning != "" {
@@ -94,15 +99,15 @@ func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
 	}
 
 	// Disabled warnings on exact enum, exact label, and alias exact match.
-	for _, query := range []string{"MODEL_TEST_OPUS_HIGH", "Claude Opus 5.5 (High)", "opus-high"} {
+	for _, query := range []string{"MODEL_TEST_OPUS_HIGH", "Claude Opus (High)", "opus-high"} {
 		res, err := cl.ResolveModel(ctx, query)
 		if err != nil || res.Enum != "MODEL_TEST_OPUS_HIGH" || !strings.Contains(res.Warning, "disabled") {
 			t.Fatalf("ResolveModel(%q) disabled warning mismatch: got %+v err=%v", query, res, err)
 		}
 	}
 
-	// Missing alias must return actionable error (never fabricate an enum or confuse high with xhigh).
-	for _, missing := range []string{"neon-high", "hydrogen-low", "sonnet-max"} {
+	// Missing alias must return actionable error (never fabricate an enum or confuse tiers).
+	for _, missing := range []string{"opus-low", "sonnet-low", "sonnet-max"} {
 		if res, err := cl.ResolveModel(ctx, missing); err == nil || !strings.Contains(err.Error(), "Antigravity") {
 			t.Fatalf("expected Antigravity catalog error for missing alias %q, got res=%+v err=%v", missing, res, err)
 		}
@@ -118,8 +123,8 @@ func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
 		query string
 		enum  string
 	}{
-		{"neon xhigh", "MODEL_TEST_NEON_XHIGH"},
-		{"hydro high", "MODEL_TEST_HYDROGEN_HIGH"},
+		{"pro max", "MODEL_TEST_PRO_MAX"},
+		{"gem flash", "MODEL_TEST_FLASH"},
 		{"sonnet high", "MODEL_TEST_SONNET_HIGH"},
 	} {
 		res, err := cl.ResolveModel(ctx, tc.query)
@@ -143,12 +148,12 @@ func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
 		t.Fatalf("GetModels got len=%d err=%v", len(models), err)
 	}
 	wantHints := map[string][]string{
-		"MODEL_TEST_NEON_XHIGH":    {"gemini-4-neon-xhigh", "neon-xhigh"},
-		"MODEL_TEST_CARBON_HIGH":   {"carbon-high", "gemini-4-carbon-high"},
-		"MODEL_TEST_HYDROGEN_HIGH": {"gemini-4-hydrogen-high", "hydrogen-high"},
-		"MODEL_TEST_OPUS_HIGH":     {"opus-5.5-high", "opus-high"},
-		"MODEL_TEST_SONNET_HIGH":   {"sonnet-5.5-high", "sonnet-high"},
-		"MODEL_TEST_FLASH_LITE":    {"flash-lite", "lite"},
+		"MODEL_TEST_PRO_MAX":     {"gemini-pro-max", "gemini-pro-next", "pro-max", "pro-next"},
+		"MODEL_TEST_PRO":         {"gemini-pro", "gemini-pro-high", "pro", "pro-high"},
+		"MODEL_TEST_FLASH":       {"flash", "flash-next", "gemini-flash", "gemini-flash-next"},
+		"MODEL_TEST_OPUS_HIGH":   {"claude-opus-high", "opus-high"},
+		"MODEL_TEST_SONNET_HIGH": {"claude-sonnet", "claude-sonnet-high", "sonnet", "sonnet-high"},
+		"MODEL_TEST_FLASH_LITE":  {"flash-lite", "gemini-flash-lite", "lite"},
 	}
 	for _, m := range models {
 		if !slices.IsSorted(m.AliasHints) {
@@ -158,8 +163,8 @@ func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
 		if !slices.Equal(m.AliasHints, want) {
 			t.Fatalf("AliasHints for %s (%s) = %v, want %v", m.ModelEnum, m.Label, m.AliasHints, want)
 		}
-		if m.ModelEnum == "MODEL_TEST_HYDROGEN_HIGH" && !m.IsDefault {
-			t.Fatalf("expected MODEL_TEST_HYDROGEN_HIGH to be default")
+		if m.ModelEnum == "MODEL_TEST_FLASH" && !m.IsDefault {
+			t.Fatalf("expected MODEL_TEST_FLASH to be default")
 		}
 	}
 }
@@ -176,7 +181,7 @@ func TestClient_ResolveModelOfflineBehavior(t *testing.T) {
 	}
 
 	// Offline aliases and labels return an actionable error referencing Antigravity.
-	for _, q := range []string{"neon-high", "carbon-high", "flash-lite", "lite", "Gemini 4 Hydrogen (High)"} {
+	for _, q := range []string{"pro", "pro-max", "flash-lite", "lite", "Gemini Flash"} {
 		res, err := offline.ResolveModel(ctx, q)
 		if err == nil || !strings.Contains(err.Error(), "Antigravity") {
 			t.Fatalf("expected actionable Antigravity error offline for %q, got res=%+v err=%v", q, res, err)
@@ -252,7 +257,7 @@ func TestClient_StartSendSwarmInteractAndExtract(t *testing.T) {
 
 	cid, err := cl.StartCascade(ctx, StartCascadeParams{
 		AgentName:      "swarm-researcher",
-		RequestedModel: "MODEL_TEST_NEON_XHIGH",
+		RequestedModel: "MODEL_TEST_PRO_MAX",
 		Tags:           []string{"nectere"},
 		Title:          "[Nectere] Test",
 	})
@@ -262,7 +267,7 @@ func TestClient_StartSendSwarmInteractAndExtract(t *testing.T) {
 	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{
 		CascadeID: cid,
 		Prompt:    "Investigate cloud AI trends",
-		PlanModel: "MODEL_TEST_NEON_XHIGH",
+		PlanModel: "MODEL_TEST_PRO_MAX",
 		Swarm:     true,
 	}); err != nil {
 		t.Fatalf("SendUserCascadeMessage failed: %v", err)
@@ -420,7 +425,7 @@ func TestClient_SingleflightModelsAndSlashCommand(t *testing.T) {
 			<-gate
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"clientModelConfigs": []map[string]any{
-					{"label": "Gemini 4 Neon (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_HIGH"}},
+					{"label": "Gemini Pro", "modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO"}},
 				},
 			})
 		case strings.HasSuffix(r.URL.Path, "GetSlashCommands"):
@@ -526,8 +531,8 @@ func TestClient_ResolveModelMatchesLiveLabelAcrossCatalogEnums(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"clientModelConfigs": []map[string]any{
 					{
-						"label":        "Gemini 4 Neon (High)",
-						"modelOrAlias": map[string]any{"model": "MODEL_TEST_TIER_NEON_HIGH"},
+						"label":        "Gemini Pro",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_TIER_PRO"},
 					},
 				},
 			})
@@ -538,12 +543,45 @@ func TestClient_ResolveModelMatchesLiveLabelAcrossCatalogEnums(t *testing.T) {
 	defer srv.Close()
 
 	cl := New(srv.URL, "csrf")
-	res, err := cl.ResolveModel(context.Background(), "neon-high")
+	res, err := cl.ResolveModel(context.Background(), "pro")
 	if err != nil {
-		t.Fatalf("ResolveModel(neon-high) failed: %v", err)
+		t.Fatalf("ResolveModel(pro) failed: %v", err)
 	}
-	if res.Enum != "MODEL_TEST_TIER_NEON_HIGH" || res.Label != "Gemini 4 Neon (High)" {
-		t.Fatalf("expected live catalog enum MODEL_TEST_TIER_NEON_HIGH, got %+v", res)
+	if res.Enum != "MODEL_TEST_TIER_PRO" || res.Label != "Gemini Pro" {
+		t.Fatalf("expected live catalog enum MODEL_TEST_TIER_PRO, got %+v", res)
+	}
+}
+
+func TestClient_ResolveModelNextAliasLiveCatalogFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					{"label": "Gemini Flash Next", "modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_NEXT"}},
+					{"label": "Gemini Pro Next", "modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO_NEXT"}},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	for _, tc := range []struct {
+		query string
+		enum  string
+		label string
+	}{
+		{"flash-next", "MODEL_TEST_FLASH_NEXT", "Gemini Flash Next"},
+		{"gemini-flash-next", "MODEL_TEST_FLASH_NEXT", "Gemini Flash Next"},
+		{"pro-next", "MODEL_TEST_PRO_NEXT", "Gemini Pro Next"},
+		{"gemini-pro-next", "MODEL_TEST_PRO_NEXT", "Gemini Pro Next"},
+	} {
+		res, err := cl.ResolveModel(context.Background(), tc.query)
+		if err != nil || res.Enum != tc.enum || res.Label != tc.label {
+			t.Fatalf("ResolveModel(%q) = %+v err=%v, want enum=%s label=%q", tc.query, res, err, tc.enum, tc.label)
+		}
 	}
 }
 
@@ -1002,16 +1040,16 @@ func TestClient_QuotaKnownDecoding(t *testing.T) {
 					},
 					{
 						"label":        "Model B (Explicit Zero)",
-						"modelOrAlias": map[string]any{"model": "MODEL_TEST_CARBON_HIGH"},
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO"},
 						"quotaInfo":    map[string]any{"remainingFraction": 0.0, "resetTime": "2026-12-07T09:00:00Z"},
 					},
 					{
 						"label":        "Model C (QuotaInfo Omitted)",
-						"modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_XHIGH"},
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO_MAX"},
 					},
 					{
 						"label":        "Model D (RemainingFraction Omitted)",
-						"modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH"},
 						"quotaInfo":    map[string]any{"resetTime": "2026-12-07T10:00:00Z"},
 					},
 				},
@@ -1069,7 +1107,7 @@ func TestClient_IsRateLimitErrAnd429HookInvalidatesModelsCache(t *testing.T) {
 			modelHits.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"clientModelConfigs": []map[string]any{
-					{"label": "Gemini 4 Hydrogen (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"}},
+					{"label": "Gemini Flash", "modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH"}},
 				},
 			})
 		case strings.HasSuffix(r.URL.Path, "StartCascade"):
@@ -1120,7 +1158,7 @@ func TestClient_IsRateLimitErrAnd429HookInvalidatesModelsCache(t *testing.T) {
 		hookMu.Unlock()
 	})
 
-	cid, err := cl.StartCascade(ctx, StartCascadeParams{RequestedModel: "MODEL_TEST_HYDROGEN_HIGH"})
+	cid, err := cl.StartCascade(ctx, StartCascadeParams{RequestedModel: "MODEL_TEST_FLASH"})
 	if err != nil || cid != "c-ok" {
 		t.Fatalf("StartCascade after single 429 failed: cid=%q err=%v", cid, err)
 	}
@@ -1168,11 +1206,11 @@ func TestClient_ModelInfoAdditiveJSONTags(t *testing.T) {
 	full := ModelInfo{
 		Label:          "Full",
 		ModelEnum:      "MODEL_TEST_FULL",
-		BucketID:       "bucket-neon-wtu",
+		BucketID:       "bucket-pro-wtu",
 		QuotaUnit:      "WTU",
 		QuotaWindow:    "20h",
 		QuotaCapacity:  50000000,
-		QuotaGroupDesc: "Models within this group: Gemini 4 Neon (XHigh)",
+		QuotaGroupDesc: "Models within this group: Gemini Pro Max",
 	}
 	b2, err := json.Marshal(full)
 	if err != nil {
@@ -1182,11 +1220,11 @@ func TestClient_ModelInfoAdditiveJSONTags(t *testing.T) {
 	if err := json.Unmarshal(b2, &decoded); err != nil {
 		t.Fatalf("unmarshal full: %v", err)
 	}
-	if decoded["bucket_id"] != "bucket-neon-wtu" ||
+	if decoded["bucket_id"] != "bucket-pro-wtu" ||
 		decoded["quota_unit"] != "WTU" ||
 		decoded["quota_window"] != "20h" ||
 		decoded["quota_capacity"] != float64(50000000) ||
-		decoded["quota_group_desc"] != "Models within this group: Gemini 4 Neon (XHigh)" {
+		decoded["quota_group_desc"] != "Models within this group: Gemini Pro Max" {
 		t.Fatalf("unexpected JSON tags/values: %#v", decoded)
 	}
 }
@@ -1199,13 +1237,13 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 				"clientModelConfigs": []map[string]any{
 					// 1. Joined via GetAvailableModels exact enum (beyondModelInfo.quotaBucketName), even at 100%
 					{
-						"label":        "Gemini 4 Neon (High)",
-						"modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_HIGH"},
+						"label":        "Gemini Pro",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO"},
 						"quotaInfo":    map[string]any{"remainingFraction": 1.0, "resetTime": "2026-12-08T01:00:00Z"},
 					},
 					// 2. Joined via RetrieveUserQuotaSummary (reset_ts +-1s, frac +-1e-4) < 1.0 (exhausted 0.0)
 					{
-						"label":        "Claude Opus 5.5 (High)",
+						"label":        "Claude Opus (High)",
 						"modelOrAlias": map[string]any{"model": "MODEL_TEST_OPUS_HIGH"},
 						"quotaInfo":    map[string]any{"remainingFraction": 0.0, "resetTime": "2026-12-07T16:55:00Z"},
 					},
@@ -1229,8 +1267,8 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 					},
 					// 6. Joined via GetAvailableModels modelOrAlias.model + quotaBucketName (and multi-bucket group)
 					{
-						"label":        "Gemini 4 Hydrogen (High)",
-						"modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+						"label":        "Gemini Flash Next",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_NEXT"},
 						"quotaInfo":    map[string]any{"remainingFraction": 0.463, "resetTime": "2026-12-07T12:25:00Z"},
 					},
 				},
@@ -1239,11 +1277,11 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"groups": []map[string]any{
 					{
-						"displayName": "Gemini Neon Models",
-						"description": "Models within this group: Gemini 4 Neon (XHigh).",
+						"displayName": "Gemini Pro Models",
+						"description": "Models within this group: Gemini Pro Max.",
 						"buckets": []map[string]any{
 							{
-								"bucketId":          "bucket-neon-wtu",
+								"bucketId":          "bucket-pro-wtu",
 								"remainingFraction": 1.0,
 								"resetTime":         "2026-12-08T01:00:00Z",
 								"window":            "20h",
@@ -1266,7 +1304,7 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 					},
 					{
 						"displayName": "Gemini Flash Group",
-						"description": "Models within this group: gemini flash lite, Gemini 4 Carbon (High).",
+						"description": "Models within this group: gemini flash lite, Gemini Pro (High).",
 						"buckets": []map[string]any{
 							{
 								"bucketId":          "bucket-flash",
@@ -1307,11 +1345,11 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 						},
 					},
 					{
-						"displayName": "Gemini Hydrogen Group",
-						"description": "Hydrogen group.",
+						"displayName": "Gemini Flash Next Group",
+						"description": "Flash Next group.",
 						"buckets": []map[string]any{
 							{
-								"bucketId":          "bucket-hydrogen",
+								"bucketId":          "bucket-flash-next",
 								"remainingFraction": 0.463,
 								"resetTime":         "2026-12-07T12:25:00Z",
 								"window":            "20h",
@@ -1323,13 +1361,13 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "GetAvailableModels"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"models": map[string]any{
-					"neon-high": map[string]any{
-						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_NEON_HIGH"},
-						"beyondModelInfo": map[string]any{"quotaBucketName": "bucket-neon-wtu"},
+					"pro": map[string]any{
+						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_PRO"},
+						"beyondModelInfo": map[string]any{"quotaBucketName": "bucket-pro-wtu"},
 					},
-					"hydrogen-high": map[string]any{
-						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
-						"quotaBucketName": "bucket-hydrogen",
+					"flash-next": map[string]any{
+						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_FLASH_NEXT"},
+						"quotaBucketName": "bucket-flash-next",
 					},
 				},
 			})
@@ -1345,9 +1383,9 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 		t.Fatalf("GetModels failed: len=%d err=%v", len(models), err)
 	}
 
-	// 1. MODEL_TEST_NEON_HIGH via GetAvailableModels beyondModelInfo.quotaBucketName
-	if models[0].BucketID != "bucket-neon-wtu" || models[0].QuotaUnit != "WTU" || models[0].QuotaWindow != "20h" || models[0].QuotaCapacity != 50000000 {
-		t.Fatalf("MODEL_TEST_NEON_HIGH enrichment mismatch: %+v", models[0])
+	// 1. MODEL_TEST_PRO via GetAvailableModels beyondModelInfo.quotaBucketName
+	if models[0].BucketID != "bucket-pro-wtu" || models[0].QuotaUnit != "WTU" || models[0].QuotaWindow != "20h" || models[0].QuotaCapacity != 50000000 {
+		t.Fatalf("MODEL_TEST_PRO enrichment mismatch: %+v", models[0])
 	}
 	// 2. MODEL_TEST_OPUS_HIGH via RetrieveUserQuotaSummary (reset_ts +-1s, remainingFraction +-1e-4 at 0.0)
 	if models[1].BucketID != "bucket-third-party-wtu" || models[1].QuotaUnit != "WTU" || models[1].QuotaWindow != "20h" || models[1].QuotaCapacity != 100000000 || models[1].QuotaGroupDesc != "Token weighted 3P bucket." {
@@ -1365,9 +1403,9 @@ func TestClient_GetModelsBucketEnrichment(t *testing.T) {
 	if models[4].BucketID != "" || models[4].QuotaUnit != "" {
 		t.Fatalf("expected MODEL_TEST_AMBIGUOUS ambiguous match not to false-join, got %+v", models[4])
 	}
-	// 6. MODEL_TEST_HYDROGEN_HIGH via GetAvailableModels modelOrAlias.model + quotaBucketName
-	if models[5].BucketID != "bucket-hydrogen" || models[5].QuotaUnit != "calls" || models[5].QuotaWindow != "20h" {
-		t.Fatalf("MODEL_TEST_HYDROGEN_HIGH enrichment mismatch: %+v", models[5])
+	// 6. MODEL_TEST_FLASH_NEXT via GetAvailableModels modelOrAlias.model + quotaBucketName
+	if models[5].BucketID != "bucket-flash-next" || models[5].QuotaUnit != "calls" || models[5].QuotaWindow != "20h" {
+		t.Fatalf("MODEL_TEST_FLASH_NEXT enrichment mismatch: %+v", models[5])
 	}
 }
 
@@ -1382,7 +1420,7 @@ func TestClient_GetModelsEnrichmentFailOpenAndNegativeCache(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"clientModelConfigs": []map[string]any{
-					{"label": "Gemini 4 Hydrogen (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"}},
+					{"label": "Gemini Flash", "modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH"}},
 				},
 			})
 		case strings.HasSuffix(r.URL.Path, "RetrieveUserQuotaSummary"):
@@ -1405,7 +1443,7 @@ func TestClient_GetModelsEnrichmentFailOpenAndNegativeCache(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"models": []map[string]any{
 					{
-						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_FLASH"},
 						"beyondModelInfo": map[string]any{"quotaBucketName": "bucket-flash"},
 					},
 				},

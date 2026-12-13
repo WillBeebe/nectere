@@ -52,11 +52,10 @@ func init() {
 	harness.Register(harness.HostAntigravity, Open)
 }
 
-// Option customizes a Antigravity Driver constructed via New.
+// Option customizes an Antigravity Driver constructed via New.
 type Option func(*Driver)
 
-// WithBrainDir overrides the Antigravity brain directory used by
-// GetTranscript.
+// WithBrainDir overrides the Antigravity brain directory used by GetTranscript.
 func WithBrainDir(dir string) Option {
 	return func(d *Driver) {
 		if trimmed := strings.TrimSpace(dir); trimmed != "" {
@@ -104,7 +103,7 @@ type Driver struct {
 	closed        atomic.Bool
 }
 
-// New constructs a Antigravity Driver wrapping client. Passing a nil *lsclient.Client
+// New constructs an Antigravity Driver wrapping client. Passing a nil *lsclient.Client
 // creates a safe degraded offline driver whose RPC methods return ErrOffline.
 func New(client *lsclient.Client, opts ...Option) *Driver {
 	d := &Driver{client: client}
@@ -116,7 +115,7 @@ func New(client *lsclient.Client, opts ...Option) *Driver {
 	return d
 }
 
-// Open constructs a Antigravity Driver from cfg, resolving *lsclient.Client from
+// Open constructs an Antigravity Driver from cfg, resolving *lsclient.Client from
 // cfg.LSClient, cfg.Options, cfg.Endpoint+cfg.AuthToken, or
 // ANTIGRAVITY_LS_ADDRESS+ANTIGRAVITY_CSRF_TOKEN. When credentials are absent and
 // cfg.RequireOnline is false, Open returns a nil-wrapped degraded offline driver.

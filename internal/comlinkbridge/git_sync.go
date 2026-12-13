@@ -3,8 +3,12 @@ package comlinkbridge
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,9 +24,10 @@ import (
 )
 
 const (
-	CodeSyncModeNone      = "none"
-	CodeSyncModeGitBundle = "git_bundle"
-	CodeSyncModeGitRef    = "git_ref"
+	CodeSyncModeNone       = "none"
+	CodeSyncModeGitBundle  = "git_bundle"
+	CodeSyncModeGitRef     = "git_ref"
+	CodeSyncModePacketMesh = "packet_mesh"
 
 	CodeSyncDirectionIn  = "in"
 	CodeSyncDirectionOut = "out"
@@ -37,6 +42,14 @@ const (
 	maxProbeWorkspaceURIs       = 8
 	maxRepoSearchRoots          = 16
 	maxRepoSearchEntries        = 64
+
+	// maxPriorOutSeedScan bounds how many prior generations ResolvePriorCleanOutRef
+	// probes (newest first) so a pathological generation counter never fans out into
+	// an unbounded number of git subprocesses.
+	maxPriorOutSeedScan = 256
+	// seedShortSHALen is the abbreviated commit length rendered in seed log lines and
+	// the remote worker pre-seed prompt note.
+	seedShortSHALen = 12
 )
 
 // RepoSearchRootsFromEnv returns deduplicated existing directory roots searched
@@ -246,13 +259,32 @@ var (
 
 // CodeSyncSpec describes the hybrid Option E2 code-sync handoff carried on v2 Comlink frames.
 type CodeSyncSpec struct {
-	Mode            string `json:"mode"` // "none" | "git_bundle" | "git_ref"
-	RepoFingerprint string `json:"repo_fingerprint,omitempty"`
-	BaseSHA         string `json:"base_sha,omitempty"`
-	CommitSHA       string `json:"commit_sha,omitempty"`
-	RefName         string `json:"ref_name,omitempty"`
-	TransferID      string `json:"transfer_id,omitempty"`
-	RelMount        string `json:"rel_mount,omitempty"`
+	Mode               string `json:"mode"` // "none" | "git_bundle" | "git_ref" | "packet_mesh"
+	RepoFingerprint    string `json:"repo_fingerprint,omitempty"`
+	BaseSHA            string `json:"base_sha,omitempty"`
+	CommitSHA          string `json:"commit_sha,omitempty"`
+	RefName            string `json:"ref_name,omitempty"`
+	TransferID         string `json:"transfer_id,omitempty"`
+	RelMount           string `json:"rel_mount,omitempty"`
+	PacketStreamID     string `json:"packet_stream_id,omitempty"`
+	PacketMerkleRoot   string `json:"packet_merkle_root,omitempty"`
+	PacketTotalPackets uint64 `json:"packet_total_packets,omitempty"`
+	PacketAuthorPubHex string `json:"packet_author_pub_hex,omitempty"`
+	BundleSHA256       string `json:"bundle_sha256,omitempty"`
+	// SeedRef / SeedGeneration are stamped on forward (Direction="in") task_dispatch specs
+	// when a gen+1 worktree is pre-seeded from the prior clean deliverable ref
+	// refs/nectere/<swarm>/<task>/g<SeedGeneration>/out; CommitSHA is then that deliverable
+	// commit instead of the parent's base HEAD. Both are empty/zero on unseeded specs.
+	SeedRef        string `json:"seed_ref,omitempty"`
+	SeedGeneration int    `json:"seed_generation,omitempty"`
+}
+
+// PriorOutSeed identifies the newest prior clean deliverable ref that a gen+1 task
+// dispatch can be pre-seeded from.
+type PriorOutSeed struct {
+	RefName    string // refs/nectere/<swarm>/<task>/g<Generation>/out
+	CommitSHA  string // verified commit the ref resolves to
+	Generation int    // prior generation that produced the deliverable
 }
 
 // PrepareCodeSyncRequest configures sender-side code-sync packaging (dispatch or return).
@@ -284,15 +316,48 @@ type PreparedCodeSync struct {
 
 // ApplyCodeSyncRequest configures receiver-side verification and checkout of a CodeSyncSpec.
 type ApplyCodeSyncRequest struct {
-	RepoDir        string
-	SwarmID        string
-	TaskName       string
-	Generation     int
-	Spec           CodeSyncSpec
-	BundleBytes    []byte
-	TargetBranch   string // optional: checkout -B <TargetBranch> at verified CommitSHA
-	MaxBundleBytes int64  // defaults to MaxTransferBytesFromEnv()
-	LocalGitRemote string // defaults to os.Getenv(NECTERE_COMLINK_GIT_REMOTE)
+	RepoDir         string
+	SwarmID         string
+	TaskName        string
+	Generation      int
+	Spec            CodeSyncSpec
+	BundleBytes     []byte
+	PacketMesh      PacketMeshFetcher // optional: used when Spec.Mode == CodeSyncModePacketMesh and BundleBytes is empty
+	PacketAuthorPub ed25519.PublicKey // optional: pinned author key overriding/verifying Spec.PacketAuthorPubHex
+	BundleSHA256    string            // optional: expected hex SHA-256 of the unpacked git bundle
+	TargetBranch    string            // optional: checkout -B <TargetBranch> at verified CommitSHA
+	MaxBundleBytes  int64             // defaults to MaxTransferBytesFromEnv()
+	LocalGitRemote  string            // defaults to os.Getenv(NECTERE_COMLINK_GIT_REMOTE)
+}
+
+// PublishBundleToPacketMeshRequest publishes a prepared CodeSync git bundle
+// over a PacketMeshFetcher stream with Kind PacketKindBundle.
+type PublishBundleToPacketMeshRequest struct {
+	Fetcher           PacketMeshFetcher
+	Prepared          *PreparedCodeSync
+	SwarmID           string
+	TaskName          string
+	Generation        int
+	Direction         string
+	StreamID          string
+	AuthorID          string
+	AuthorPriv        ed25519.PrivateKey
+	AuthorPub         ed25519.PublicKey
+	MTU               int
+	Peers             []string
+	LocalOnly         bool
+	ReplicationFactor int
+}
+
+// FetchBundleFromPacketMeshRequest retrieves and cryptographically verifies a
+// PacketKindBundle stream before any bundle bytes touch disk.
+type FetchBundleFromPacketMeshRequest struct {
+	Fetcher              PacketMeshFetcher
+	SwarmID              string
+	Spec                 CodeSyncSpec
+	ExpectedAuthorPub    ed25519.PublicKey
+	ExpectedBundleSHA256 string
+	MaxBundleBytes       int64
 }
 
 // ValidateGitSHA validates a lowercase hex SHA-1 (40 chars) or SHA-256 (64 chars) object ID.
@@ -460,9 +525,9 @@ func ValidateConfiguredGitRemote(ctx context.Context, repoDir, remote string) er
 	return nil
 }
 
-// isInteractiveAuthGitRemote reports whether remote uses an interactive CorpSSO
+// isInteractiveAuthGitRemote reports whether remote uses an interactive auth
 // transport (corp-auth://) that commonly fails on headless remote worker hosts without
-// an active gcert session. For such remotes, PrepareCodeSync keeps transfers on
+// an active interactive auth session. For such remotes, PrepareCodeSync keeps transfers on
 // E2EE Comlink git_bundle up to maxBytes rather than promoting at the small
 // DefaultGitRefThresholdKB (256 KB) threshold.
 func isInteractiveAuthGitRemote(ctx context.Context, repoDir, remote string) bool {
@@ -626,6 +691,137 @@ func findCommonBaseForRev(ctx context.Context, repoDir, targetRev string, peerTi
 	return "", ErrNoCommonGitBase
 }
 
+// shortSeedSHA abbreviates a validated commit SHA for log lines and prompt notes.
+func shortSeedSHA(sha string) string {
+	sha = strings.TrimSpace(sha)
+	if len(sha) > seedShortSHALen {
+		return sha[:seedShortSHALen]
+	}
+	return sha
+}
+
+// ValidateCodeSyncSeed verifies the optional gen+1 seed provenance carried on a forward
+// CodeSyncSpec. SeedRef and SeedGeneration must be set together, SeedGeneration must be a
+// strictly prior generation (1 <= SeedGeneration < generation), and SeedRef must be exactly
+// refs/nectere/<swarmID>/<taskName>/g<SeedGeneration>/out. Because the validated ref is
+// rebuilt from regex-constrained components, it is safe to render into a worker prompt.
+// Unseeded specs (both fields empty/zero) are always valid.
+func ValidateCodeSyncSeed(spec CodeSyncSpec, swarmID, taskName string, generation int) error {
+	seedRef := strings.TrimSpace(spec.SeedRef)
+	if seedRef == "" && spec.SeedGeneration == 0 {
+		return nil
+	}
+	if seedRef == "" || spec.SeedGeneration < 1 {
+		return fmt.Errorf("%w: code_sync seed requires both seed_ref and seed_generation (ref=%q gen=%d)", ErrInvalidGitSpec, spec.SeedRef, spec.SeedGeneration)
+	}
+	if spec.SeedGeneration >= generation {
+		return fmt.Errorf("%w: code_sync seed generation %d is not prior to dispatch generation %d", ErrInvalidGitSpec, spec.SeedGeneration, generation)
+	}
+	wantRef, err := BuildDisjointRefName(swarmID, taskName, spec.SeedGeneration, CodeSyncDirectionOut)
+	if err != nil {
+		return err
+	}
+	if spec.SeedRef != wantRef {
+		return fmt.Errorf("%w: code_sync seed_ref %q does not match expected %q", ErrInvalidGitSpec, spec.SeedRef, wantRef)
+	}
+	return nil
+}
+
+func resolveTreeSHA(ctx context.Context, repoDir, rev string) (string, error) {
+	out, err := runHardenedGit(ctx, repoDir, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}", "--")
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) == 0 {
+		return "", fmt.Errorf("%w: empty tree resolution for %q", ErrInvalidGitSpec, rev)
+	}
+	sha := strings.TrimSpace(lines[0])
+	if err := ValidateGitSHA(sha); err != nil {
+		return "", err
+	}
+	return sha, nil
+}
+
+// ResolvePriorCleanOutRef returns the newest prior clean deliverable ref
+// refs/nectere/<swarmID>/<taskName>/g<prev>/out for prev = generation-1 down to 1, or
+// (nil, nil) when generation <= 1 or no usable prior deliverable exists (the caller then
+// seeds from base HEAD exactly as a gen=1 dispatch does).
+//
+// A prior generation is skipped when:
+//   - its out ref is absent or does not `git rev-parse --verify` to a commit. Remote
+//     workers only return reverse code_sync on completed/attempted outcomes, so prior
+//     failed_safely and timed-out attempts never leave an out ref behind;
+//   - its out commit shares no history with HEAD (not a deliverable of this checkout);
+//   - its out commit is already contained in HEAD, or its tree is identical to the tree
+//     of its merge-base with HEAD (an empty-diff attempt): seeding from it would add
+//     nothing over base HEAD and could roll the worker back to a stale base.
+//
+// It never mutates the repository (read-only rev-parse / merge-base probes).
+func ResolvePriorCleanOutRef(ctx context.Context, repoDir, swarmID, taskName string, generation int) (*PriorOutSeed, error) {
+	if generation <= 1 || strings.TrimSpace(repoDir) == "" {
+		return nil, nil
+	}
+	if err := validateGitRefComponents(swarmID, taskName, generation); err != nil {
+		return nil, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	headSHA, err := resolveCommitSHA(ctx, repoDir, "HEAD")
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	}
+	probes := 0
+	for prev := generation - 1; prev >= 1 && probes < maxPriorOutSeedScan; prev-- {
+		probes++
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		prevRef, rErr := BuildDisjointRefName(swarmID, taskName, prev, CodeSyncDirectionOut)
+		if rErr != nil || prevRef == "" {
+			continue
+		}
+		outSHA, shaErr := resolveCommitSHA(ctx, repoDir, prevRef)
+		if shaErr != nil || outSHA == "" {
+			continue // absent ref: prior failed_safely / timed-out attempt (or never dispatched remotely)
+		}
+		if outSHA == headSHA {
+			continue // nothing beyond base HEAD
+		}
+		baseOut, mbErr := runHardenedGit(ctx, repoDir, "merge-base", "--", headSHA, outSHA)
+		if mbErr != nil {
+			continue // unrelated history
+		}
+		mergeBase := ""
+		for _, line := range strings.Split(baseOut, "\n") {
+			if cand := strings.TrimSpace(line); ValidateGitSHA(cand) == nil {
+				mergeBase = cand
+				break
+			}
+		}
+		if mergeBase == "" || mergeBase == outSHA {
+			continue // already contained in HEAD (landed or empty attempt)
+		}
+		outTree, tErr := resolveTreeSHA(ctx, repoDir, outSHA)
+		if tErr != nil {
+			continue
+		}
+		baseTree, tErr := resolveTreeSHA(ctx, repoDir, mergeBase)
+		if tErr != nil {
+			continue
+		}
+		if outTree == baseTree {
+			continue // empty-diff attempt
+		}
+		return &PriorOutSeed{RefName: prevRef, CommitSHA: outSHA, Generation: prev}, nil
+	}
+	return nil, nil
+}
+
 // PrepareCodeSync executes sender-side hybrid Option E2 code synchronization:
 //   - "none": no-op.
 //   - "git_bundle" (default): checks dirty tree (fail closed unless AutoCheckpoint),
@@ -633,6 +829,10 @@ func findCommonBaseForRev(ctx context.Context, repoDir, targetRev string, peerTi
 //     materializes temporary ref refs/nectere/tmp/<id> (handling detached HEAD),
 //     packs incremental <commonBase>..refs/nectere/tmp/<id>, enforces MaxBundleBytes,
 //     and falls back to "git_ref" ONLY when BOTH hosts explicitly configured NECTERE_COMLINK_GIT_REMOTE.
+//     When that size-based git_ref promotion push is declined by the remote (e.g. GH007
+//     email-privacy rejection, read-only/offline remote, server hook error) and the bundle
+//     still fits MaxBundleBytes, it logs and returns the already-built git_bundle instead of
+//     aborting, so the transfer stays on E2EE Comlink.
 //   - "git_ref": explicit opt-in push to disjoint leaf ref refs/nectere/<swarm>/<task>/g<gen>/(in|out).
 func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*PreparedCodeSync, error) {
 	mode := strings.TrimSpace(req.Mode)
@@ -644,7 +844,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		return &PreparedCodeSync{
 			Spec: CodeSyncSpec{Mode: CodeSyncModeNone},
 		}, nil
-	case CodeSyncModeGitBundle, CodeSyncModeGitRef:
+	case CodeSyncModeGitBundle, CodeSyncModeGitRef, CodeSyncModePacketMesh:
 	default:
 		return nil, fmt.Errorf("%w: unsupported code sync mode %q", ErrInvalidGitSpec, mode)
 	}
@@ -768,11 +968,12 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
 	}
 
-	// Default mode: "git_bundle"
-	canFallbackGitRef := canUseGitRef && ValidateConfiguredGitRemote(ctx, req.RepoDir, localRemote) == nil
+	// Default mode: "git_bundle" (or explicit "packet_mesh" bundle transport)
+	isPacketMesh := mode == CodeSyncModePacketMesh
+	canFallbackGitRef := !isPacketMesh && canUseGitRef && ValidateConfiguredGitRemote(ctx, req.RepoDir, localRemote) == nil
 	commonBase, baseErr := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
 	if baseErr != nil {
-		if errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
+		if !isPacketMesh && errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
 			return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, "", headSHA)
 		}
 		return nil, baseErr
@@ -783,7 +984,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	if commonBase == headSHA {
 		return &PreparedCodeSync{
 			Spec: CodeSyncSpec{
-				Mode:            CodeSyncModeGitBundle,
+				Mode:            mode,
 				RepoFingerprint: fp,
 				BaseSHA:         commonBase,
 				CommitSHA:       headSHA,
@@ -819,8 +1020,20 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	gitRefThreshold := GitRefThresholdBytesFromEnv()
 	preferBundle := isInteractiveAuthGitRemote(ctx, req.RepoDir, localRemote)
 	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold)
-	if !req.DisableGitRefFallback && canFallbackGitRef && promoteToGitRef {
-		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+	if !isPacketMesh && !req.DisableGitRefFallback && canFallbackGitRef && promoteToGitRef {
+		pushed, pushErr := pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+		if pushErr == nil {
+			return pushed, nil
+		}
+		// The git_ref promotion is only an optimization while the bundle still fits the Comlink
+		// transfer cap. A declined push (GH007 email-privacy rejection, read-only or offline
+		// remote, server-side hook error) must not abort the sync: fall back to the bundle that
+		// was already built above. Oversized bundles have no Comlink fallback and stay fail-closed.
+		if info.Size() > maxBytes || (ctx != nil && ctx.Err() != nil) {
+			return nil, pushErr
+		}
+		log.Printf("[comlinkbridge/git_sync] git_ref promotion push declined (swarm=%s task=%s gen=%d dir=%s remote=%s): %v; falling back to git_bundle over Comlink (%d bytes <= %d)",
+			req.SwarmID, req.TaskName, req.Generation, req.Direction, localRemote, pushErr, info.Size(), maxBytes)
 	}
 	if info.Size() > maxBytes {
 		return nil, fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, info.Size(), maxBytes)
@@ -828,6 +1041,19 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	bundleBytes, err := os.ReadFile(bundlePath)
 	if err != nil {
 		return nil, err
+	}
+	if isPacketMesh {
+		bundleSum := sha256.Sum256(bundleBytes)
+		return &PreparedCodeSync{
+			Spec: CodeSyncSpec{
+				Mode:            CodeSyncModePacketMesh,
+				RepoFingerprint: fp,
+				BaseSHA:         commonBase,
+				CommitSHA:       headSHA,
+				BundleSHA256:    hex.EncodeToString(bundleSum[:]),
+			},
+			BundleBytes: bundleBytes,
+		}, nil
 	}
 	transferID := "gitb-" + generateRandomHex(12)
 	return &PreparedCodeSync{
@@ -896,6 +1122,11 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 			return err
 		}
 	}
+	// Gen+1 seed provenance is rendered into the remote worker prompt, so reject any spec
+	// whose seed_ref is not exactly this task's strictly-prior g<prev>/out ref.
+	if err := ValidateCodeSyncSeed(req.Spec, req.SwarmID, req.TaskName, req.Generation); err != nil {
+		return err
+	}
 	isolatedRef, err := buildIsolatedBundleFetchRef(req.SwarmID, req.TaskName, req.Generation)
 	if err != nil {
 		return err
@@ -903,6 +1134,36 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 	maxBytes := req.MaxBundleBytes
 	if maxBytes <= 0 {
 		maxBytes = MaxTransferBytesFromEnv()
+	}
+
+	var (
+		packetMeshBundle []byte
+		packetMeshZero   bool
+	)
+	if mode == CodeSyncModePacketMesh {
+		packetMeshZero = req.Spec.PacketStreamID == "" && req.Spec.TransferID == "" && len(req.BundleBytes) == 0
+		if !packetMeshZero {
+			if len(req.BundleBytes) > 0 {
+				var verErr error
+				packetMeshBundle, verErr = verifyPreFetchedPacketMeshBundle(req.Spec, req.BundleBytes, req.BundleSHA256, req.PacketAuthorPub, maxBytes)
+				if verErr != nil {
+					return verErr
+				}
+			} else {
+				var fetchErr error
+				packetMeshBundle, fetchErr = FetchBundleFromPacketMesh(ctx, FetchBundleFromPacketMeshRequest{
+					Fetcher:              req.PacketMesh,
+					SwarmID:              req.SwarmID,
+					Spec:                 req.Spec,
+					ExpectedAuthorPub:    req.PacketAuthorPub,
+					ExpectedBundleSHA256: req.BundleSHA256,
+					MaxBundleBytes:       maxBytes,
+				})
+				if fetchErr != nil {
+					return fetchErr
+				}
+			}
+		}
 	}
 
 	unlock, err := lockGitCommonDir(ctx, req.RepoDir)
@@ -915,77 +1176,15 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 	case CodeSyncModeGitBundle:
 		// Zero-commit fast-path: verify CommitSHA exists locally and branch directly.
 		if req.Spec.TransferID == "" && len(req.BundleBytes) == 0 {
-			resolved, err := resolveCommitSHA(ctx, req.RepoDir, req.Spec.CommitSHA)
-			if err != nil {
-				return fmt.Errorf("zero-commit fast-path verify %s: %w", req.Spec.CommitSHA, err)
-			}
-			if resolved != req.Spec.CommitSHA {
-				return fmt.Errorf("%w: resolved commit %s != expected %s", ErrInvalidGitSpec, resolved, req.Spec.CommitSHA)
-			}
-			if req.TargetBranch != "" {
-				if _, err := runHardenedGit(ctx, req.RepoDir, "checkout", "-B", req.TargetBranch, resolved, "--"); err != nil {
-					return fmt.Errorf("checkout %s: %w", req.TargetBranch, err)
-				}
-			}
-			return nil
+			return verifyAndCheckoutCommitLocked(ctx, req.RepoDir, req.Spec.CommitSHA, req.TargetBranch)
 		}
+		return applyGitBundleBytesLocked(ctx, req.RepoDir, isolatedRef, req.Spec.CommitSHA, req.TargetBranch, req.BundleBytes, maxBytes)
 
-		if len(req.BundleBytes) == 0 {
-			return fmt.Errorf("%w: empty git bundle payload", ErrInvalidGitSpec)
+	case CodeSyncModePacketMesh:
+		if packetMeshZero {
+			return verifyAndCheckoutCommitLocked(ctx, req.RepoDir, req.Spec.CommitSHA, req.TargetBranch)
 		}
-		if int64(len(req.BundleBytes)) > maxBytes {
-			return fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, len(req.BundleBytes), maxBytes)
-		}
-
-		tmpDir, err := os.MkdirTemp("", "nectere-git-unpack-*")
-		if err != nil {
-			return fmt.Errorf("create unpack temp dir: %w", err)
-		}
-		defer os.RemoveAll(tmpDir)
-		bundlePath := filepath.Join(tmpDir, "in.bundle")
-		if err := os.WriteFile(bundlePath, req.BundleBytes, 0o600); err != nil {
-			return err
-		}
-
-		// Inspect bundle heads BEFORE fetching!
-		headsOut, err := runHardenedGit(ctx, req.RepoDir, "bundle", "list-heads", "--", bundlePath)
-		if err != nil {
-			return fmt.Errorf("git bundle list-heads: %w", err)
-		}
-		var matchedRef string
-		for _, line := range strings.Split(headsOut, "\n") {
-			fields := strings.Fields(strings.TrimSpace(line))
-			if len(fields) != 2 {
-				continue
-			}
-			headSHA, headRef := fields[0], fields[1]
-			if headSHA == req.Spec.CommitSHA && gitBundleRefSafe.MatchString(headRef) {
-				matchedRef = headRef
-				break
-			}
-		}
-		if matchedRef == "" {
-			return fmt.Errorf("%w: git bundle does not advertise expected commit %s on a safe ref", ErrInvalidGitSpec, req.Spec.CommitSHA)
-		}
-
-		refspec := fmt.Sprintf("+%s:%s", matchedRef, isolatedRef)
-		if _, err := runHardenedGit(ctx, req.RepoDir, "fetch", "--no-tags", "--", bundlePath, refspec); err != nil {
-			return fmt.Errorf("git fetch bundle: %w", err)
-		}
-		verifiedSHA, err := resolveCommitSHA(ctx, req.RepoDir, isolatedRef)
-		if err != nil {
-			return fmt.Errorf("verify isolated ref %s: %w", isolatedRef, err)
-		}
-		if verifiedSHA != req.Spec.CommitSHA {
-			_, _ = runHardenedGit(ctx, req.RepoDir, "update-ref", "-d", "--", isolatedRef)
-			return fmt.Errorf("%w: isolated ref %s resolved to %s != expected %s", ErrInvalidGitSpec, isolatedRef, verifiedSHA, req.Spec.CommitSHA)
-		}
-		if req.TargetBranch != "" {
-			if _, err := runHardenedGit(ctx, req.RepoDir, "checkout", "-B", req.TargetBranch, isolatedRef, "--"); err != nil {
-				return fmt.Errorf("checkout %s: %w", req.TargetBranch, err)
-			}
-		}
-		return nil
+		return applyGitBundleBytesLocked(ctx, req.RepoDir, isolatedRef, req.Spec.CommitSHA, req.TargetBranch, packetMeshBundle, maxBytes)
 
 	case CodeSyncModeGitRef:
 		if err := ValidateGitRefName(req.Spec.RefName); err != nil {
@@ -1023,6 +1222,359 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 	default:
 		return fmt.Errorf("%w: unsupported code sync mode %q", ErrInvalidGitSpec, mode)
 	}
+}
+
+func verifyAndCheckoutCommitLocked(ctx context.Context, repoDir, expectedSHA, targetBranch string) error {
+	resolved, err := resolveCommitSHA(ctx, repoDir, expectedSHA)
+	if err != nil {
+		return fmt.Errorf("zero-commit fast-path verify %s: %w", expectedSHA, err)
+	}
+	if resolved != expectedSHA {
+		return fmt.Errorf("%w: resolved commit %s != expected %s", ErrInvalidGitSpec, resolved, expectedSHA)
+	}
+	if targetBranch != "" {
+		if _, err := runHardenedGit(ctx, repoDir, "checkout", "-B", targetBranch, resolved, "--"); err != nil {
+			return fmt.Errorf("checkout %s: %w", targetBranch, err)
+		}
+	}
+	return nil
+}
+
+func applyGitBundleBytesLocked(ctx context.Context, repoDir, isolatedRef, expectedSHA, targetBranch string, bundleBytes []byte, maxBytes int64) error {
+	if len(bundleBytes) == 0 {
+		return fmt.Errorf("%w: empty git bundle payload", ErrInvalidGitSpec)
+	}
+	if int64(len(bundleBytes)) > maxBytes {
+		return fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, len(bundleBytes), maxBytes)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "nectere-git-unpack-*")
+	if err != nil {
+		return fmt.Errorf("create unpack temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	bundlePath := filepath.Join(tmpDir, "in.bundle")
+	if err := os.WriteFile(bundlePath, bundleBytes, 0o600); err != nil {
+		return err
+	}
+
+	// Inspect bundle heads BEFORE fetching!
+	headsOut, err := runHardenedGit(ctx, repoDir, "bundle", "list-heads", "--", bundlePath)
+	if err != nil {
+		return fmt.Errorf("git bundle list-heads: %w", err)
+	}
+	var matchedRef string
+	for _, line := range strings.Split(headsOut, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) != 2 {
+			continue
+		}
+		headSHA, headRef := fields[0], fields[1]
+		if headSHA == expectedSHA && gitBundleRefSafe.MatchString(headRef) {
+			matchedRef = headRef
+			break
+		}
+	}
+	if matchedRef == "" {
+		return fmt.Errorf("%w: git bundle does not advertise expected commit %s on a safe ref", ErrInvalidGitSpec, expectedSHA)
+	}
+
+	refspec := fmt.Sprintf("+%s:%s", matchedRef, isolatedRef)
+	if _, err := runHardenedGit(ctx, repoDir, "fetch", "--no-tags", "--", bundlePath, refspec); err != nil {
+		return fmt.Errorf("git fetch bundle: %w", err)
+	}
+	verifiedSHA, err := resolveCommitSHA(ctx, repoDir, isolatedRef)
+	if err != nil {
+		return fmt.Errorf("verify isolated ref %s: %w", isolatedRef, err)
+	}
+	if verifiedSHA != expectedSHA {
+		_, _ = runHardenedGit(ctx, repoDir, "update-ref", "-d", "--", isolatedRef)
+		return fmt.Errorf("%w: isolated ref %s resolved to %s != expected %s", ErrInvalidGitSpec, isolatedRef, verifiedSHA, expectedSHA)
+	}
+	if targetBranch != "" {
+		if _, err := runHardenedGit(ctx, repoDir, "checkout", "-B", targetBranch, isolatedRef, "--"); err != nil {
+			return fmt.Errorf("checkout %s: %w", targetBranch, err)
+		}
+	}
+	return nil
+}
+
+func derivePacketMeshBundleStreamID(swarmID, taskName string, generation int, direction, commitSHA, bundleSHA256 string) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s\x00%s\x00%s", swarmID, taskName, generation, direction, commitSHA, bundleSHA256)
+	sum := h.Sum(nil)
+	return fmt.Sprintf("csbundle-%s-%s-g%d-%s",
+		sanitizePacketMeshStreamPart(swarmID, "swarm", 12),
+		sanitizePacketMeshStreamPart(taskName, "task", 16),
+		generation,
+		hex.EncodeToString(sum[:8]),
+	)
+}
+
+func sanitizePacketMeshStreamPart(s, fallback string, maxLen int) string {
+	var b strings.Builder
+	for i := 0; i < len(s) && b.Len() < maxLen; i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return fallback
+	}
+	return out
+}
+
+func resolvePacketAuthorPubKey(specHex string, override ed25519.PublicKey) (ed25519.PublicKey, error) {
+	if len(override) > 0 {
+		if err := validateEd25519PublicKey(override); err != nil {
+			return nil, fmt.Errorf("%w: invalid expected author public key: %v", ErrPacketUntrusted, err)
+		}
+	}
+	trimmedHex := strings.ToLower(strings.TrimSpace(specHex))
+	var specPub ed25519.PublicKey
+	if trimmedHex != "" {
+		raw, err := hex.DecodeString(trimmedHex)
+		if err != nil {
+			return nil, fmt.Errorf("%w: malformed packet_author_pub_hex: %v", ErrPacketUntrusted, err)
+		}
+		if err := validateEd25519PublicKey(ed25519.PublicKey(raw)); err != nil {
+			return nil, fmt.Errorf("%w: invalid packet_author_pub_hex: %v", ErrPacketUntrusted, err)
+		}
+		specPub = ed25519.PublicKey(raw)
+	}
+	if len(override) > 0 && len(specPub) > 0 && !bytes.Equal(override, specPub) {
+		return nil, fmt.Errorf("%w: expected author public key does not match CodeSyncSpec packet_author_pub_hex", ErrPacketUntrusted)
+	}
+	if len(override) > 0 {
+		return append(ed25519.PublicKey(nil), override...), nil
+	}
+	if len(specPub) > 0 {
+		return specPub, nil
+	}
+	return nil, fmt.Errorf("%w: packet_author_pub_hex or ExpectedAuthorPub is required", ErrPacketUntrusted)
+}
+
+func resolveExpectedBundleSHA256(specHex, overrideHex string) (string, error) {
+	specNorm := strings.ToLower(strings.TrimSpace(specHex))
+	overrideNorm := strings.ToLower(strings.TrimSpace(overrideHex))
+	if specNorm != "" && !isValidSHA256Hex(specNorm) {
+		return "", fmt.Errorf("%w: invalid bundle_sha256 %q", ErrInvalidGitSpec, specHex)
+	}
+	if overrideNorm != "" && !isValidSHA256Hex(overrideNorm) {
+		return "", fmt.Errorf("%w: invalid expected bundle_sha256 %q", ErrInvalidGitSpec, overrideHex)
+	}
+	if specNorm != "" && overrideNorm != "" && specNorm != overrideNorm {
+		return "", fmt.Errorf("%w: expected bundle sha256 %s != spec %s", ErrTransferChecksumMismatch, overrideNorm, specNorm)
+	}
+	if overrideNorm != "" {
+		return overrideNorm, nil
+	}
+	if specNorm != "" {
+		return specNorm, nil
+	}
+	return "", fmt.Errorf("%w: bundle_sha256 is required for packet_mesh code sync", ErrInvalidGitSpec)
+}
+
+func verifyPreFetchedPacketMeshBundle(spec CodeSyncSpec, bundleBytes []byte, overrideBundleSHA string, overrideAuthorPub ed25519.PublicKey, maxBytes int64) ([]byte, error) {
+	if len(bundleBytes) == 0 {
+		return nil, fmt.Errorf("%w: empty packet_mesh git bundle payload", ErrInvalidGitSpec)
+	}
+	if int64(len(bundleBytes)) > maxBytes {
+		return nil, fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, len(bundleBytes), maxBytes)
+	}
+	if root := strings.ToLower(strings.TrimSpace(spec.PacketMerkleRoot)); root != "" && !isValidSHA256Hex(root) {
+		return nil, fmt.Errorf("%w: invalid packet_merkle_root %q", ErrInvalidGitSpec, spec.PacketMerkleRoot)
+	}
+	if strings.TrimSpace(spec.PacketAuthorPubHex) != "" || len(overrideAuthorPub) > 0 {
+		if _, err := resolvePacketAuthorPubKey(spec.PacketAuthorPubHex, overrideAuthorPub); err != nil {
+			return nil, err
+		}
+	}
+	expectedSHA, err := resolveExpectedBundleSHA256(spec.BundleSHA256, overrideBundleSHA)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(bundleBytes)
+	actualSHA := hex.EncodeToString(sum[:])
+	if actualSHA != expectedSHA {
+		return nil, fmt.Errorf("%w: bundle sha256 %s != expected %s", ErrTransferChecksumMismatch, actualSHA, expectedSHA)
+	}
+	return bundleBytes, nil
+}
+
+// PublishBundleToPacketMesh publishes a prepared CodeSync git bundle over a
+// PacketMeshFetcher as PacketKindBundle and stamps PacketStreamID,
+// PacketMerkleRoot, PacketTotalPackets, PacketAuthorPubHex, and BundleSHA256
+// onto the returned CodeSyncSpec.
+func PublishBundleToPacketMesh(ctx context.Context, req PublishBundleToPacketMeshRequest) (CodeSyncSpec, error) {
+	if req.Prepared == nil {
+		return CodeSyncSpec{}, fmt.Errorf("%w: prepared code sync is required", ErrInvalidGitSpec)
+	}
+	spec := req.Prepared.Spec
+	if err := ValidateGitSHA(spec.CommitSHA); err != nil {
+		return CodeSyncSpec{}, err
+	}
+	if spec.BaseSHA != "" {
+		if err := ValidateGitSHA(spec.BaseSHA); err != nil {
+			return CodeSyncSpec{}, err
+		}
+	}
+	spec.Mode = CodeSyncModePacketMesh
+	spec.TransferID = ""
+
+	if len(req.Prepared.BundleBytes) == 0 {
+		return spec, nil
+	}
+	if req.Fetcher == nil {
+		return CodeSyncSpec{}, fmt.Errorf("%w: PacketMeshFetcher is required", ErrInvalidGitSpec)
+	}
+	if len(req.AuthorPriv) != ed25519.PrivateKeySize {
+		return CodeSyncSpec{}, fmt.Errorf("%w: valid Ed25519 author private key is required", ErrInvalidGitSpec)
+	}
+	pub, ok := req.AuthorPriv.Public().(ed25519.PublicKey)
+	if !ok || validateEd25519PublicKey(pub) != nil {
+		return CodeSyncSpec{}, fmt.Errorf("%w: derive author public key", ErrInvalidGitSpec)
+	}
+	if len(req.AuthorPub) > 0 && !bytes.Equal(req.AuthorPub, pub) {
+		return CodeSyncSpec{}, fmt.Errorf("%w: AuthorPub does not match AuthorPriv", ErrPacketUntrusted)
+	}
+
+	bundleSum := sha256.Sum256(req.Prepared.BundleBytes)
+	bundleHex := hex.EncodeToString(bundleSum[:])
+	if specHex := strings.ToLower(strings.TrimSpace(spec.BundleSHA256)); specHex != "" {
+		if !isValidSHA256Hex(specHex) {
+			return CodeSyncSpec{}, fmt.Errorf("%w: invalid bundle_sha256 %q", ErrInvalidGitSpec, spec.BundleSHA256)
+		}
+		if specHex != bundleHex {
+			return CodeSyncSpec{}, fmt.Errorf("%w: bundle sha256 %s != prepared %s", ErrTransferChecksumMismatch, bundleHex, specHex)
+		}
+	}
+	spec.BundleSHA256 = bundleHex
+
+	authorID := strings.TrimSpace(req.AuthorID)
+	if authorID == "" {
+		authorID = PacketAuthorID(pub)
+	}
+	streamID := strings.TrimSpace(req.StreamID)
+	if streamID == "" {
+		direction := strings.TrimSpace(req.Direction)
+		if direction == "" {
+			direction = CodeSyncDirectionIn
+		}
+		streamID = derivePacketMeshBundleStreamID(req.SwarmID, req.TaskName, req.Generation, direction, spec.CommitSHA, bundleHex)
+	}
+	if !validPacketToken(streamID, false) {
+		return CodeSyncSpec{}, fmt.Errorf("%w: invalid packet_stream_id %q", ErrInvalidGitSpec, streamID)
+	}
+
+	var gen uint64
+	if req.Generation > 0 {
+		gen = uint64(req.Generation)
+	}
+	pubRes, err := req.Fetcher.PublishStream(ctx, PublishStreamRequest{
+		StreamID:          streamID,
+		SwarmID:           req.SwarmID,
+		TaskID:            req.TaskName,
+		Generation:        gen,
+		Kind:              PacketKindBundle,
+		MTU:               req.MTU,
+		AuthorID:          authorID,
+		AuthorPriv:        req.AuthorPriv,
+		Payload:           req.Prepared.BundleBytes,
+		Peers:             req.Peers,
+		LocalOnly:         req.LocalOnly,
+		ReplicationFactor: req.ReplicationFactor,
+	})
+	if err != nil {
+		return CodeSyncSpec{}, err
+	}
+	if !isValidSHA256Hex(strings.ToLower(pubRes.Seal.MerkleRoot)) {
+		return CodeSyncSpec{}, fmt.Errorf("%w: publish returned invalid merkle root %q", ErrPacketMerkleProof, pubRes.Seal.MerkleRoot)
+	}
+	if !strings.EqualFold(pubRes.Seal.TotalSHA256, bundleHex) {
+		return CodeSyncSpec{}, fmt.Errorf("%w: published seal sha256 %s != bundle sha256 %s", ErrTransferChecksumMismatch, pubRes.Seal.TotalSHA256, bundleHex)
+	}
+
+	spec.PacketStreamID = pubRes.StreamID
+	spec.PacketMerkleRoot = strings.ToLower(pubRes.Seal.MerkleRoot)
+	spec.PacketTotalPackets = pubRes.TotalPackets
+	spec.PacketAuthorPubHex = hex.EncodeToString(pub)
+	return spec, nil
+}
+
+// FetchBundleFromPacketMesh fetches a PacketKindBundle stream over
+// PacketMeshFetcher and verifies exact MerkleRoot, PacketTotalPackets,
+// Ed25519 author signature, and BundleSHA256 in memory before returning bytes.
+func FetchBundleFromPacketMesh(ctx context.Context, req FetchBundleFromPacketMeshRequest) ([]byte, error) {
+	if req.Fetcher == nil {
+		return nil, fmt.Errorf("%w: PacketMeshFetcher is required", ErrInvalidGitSpec)
+	}
+	if mode := strings.TrimSpace(req.Spec.Mode); mode != CodeSyncModePacketMesh {
+		return nil, fmt.Errorf("%w: expected mode %q, got %q", ErrInvalidGitSpec, CodeSyncModePacketMesh, mode)
+	}
+	streamID := strings.TrimSpace(req.Spec.PacketStreamID)
+	if streamID == "" || !validPacketToken(streamID, false) {
+		return nil, fmt.Errorf("%w: valid packet_stream_id is required", ErrInvalidGitSpec)
+	}
+	expectedRoot := strings.ToLower(strings.TrimSpace(req.Spec.PacketMerkleRoot))
+	if !isValidSHA256Hex(expectedRoot) {
+		return nil, fmt.Errorf("%w: valid packet_merkle_root is required", ErrPacketMerkleProof)
+	}
+	expectedBundleSHA, err := resolveExpectedBundleSHA256(req.Spec.BundleSHA256, req.ExpectedBundleSHA256)
+	if err != nil {
+		return nil, err
+	}
+	expectedPub, err := resolvePacketAuthorPubKey(req.Spec.PacketAuthorPubHex, req.ExpectedAuthorPub)
+	if err != nil {
+		return nil, err
+	}
+	maxBytes := req.MaxBundleBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxTransferBytesFromEnv()
+	}
+
+	res, err := req.Fetcher.FetchStream(ctx, FetchStreamRequest{
+		SwarmID:           req.SwarmID,
+		StreamID:          streamID,
+		ExpectedAuthorPub: expectedPub,
+		ExpectedRoot:      expectedRoot,
+		ExpectedTotal:     req.Spec.PacketTotalPackets,
+		WaitForSeal:       true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !res.Verified || res.Seal == nil {
+		return nil, fmt.Errorf("%w: fetched packet_mesh stream %q is not cryptographically verified", ErrPacketSeal, streamID)
+	}
+	if res.Seal.Kind != PacketKindBundle {
+		return nil, fmt.Errorf("%w: expected packet kind %q, got %q", ErrInvalidGitSpec, PacketKindBundle, res.Seal.Kind)
+	}
+	if req.Spec.PacketTotalPackets > 0 && res.Seal.TotalPackets != req.Spec.PacketTotalPackets {
+		return nil, fmt.Errorf("%w: total_packets %d != expected %d", ErrInvalidGitSpec, res.Seal.TotalPackets, req.Spec.PacketTotalPackets)
+	}
+	if !strings.EqualFold(res.Seal.MerkleRoot, expectedRoot) {
+		return nil, fmt.Errorf("%w: seal merkle_root %s != expected %s", ErrPacketMerkleProof, res.Seal.MerkleRoot, expectedRoot)
+	}
+	if len(res.Payload) == 0 {
+		return nil, fmt.Errorf("%w: empty bundle payload for stream %q", ErrInvalidGitSpec, streamID)
+	}
+	if int64(len(res.Payload)) > maxBytes {
+		return nil, fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, len(res.Payload), maxBytes)
+	}
+	if !strings.EqualFold(res.Seal.TotalSHA256, expectedBundleSHA) {
+		return nil, fmt.Errorf("%w: seal sha256 %s != expected %s", ErrTransferChecksumMismatch, res.Seal.TotalSHA256, expectedBundleSHA)
+	}
+	sum := sha256.Sum256(res.Payload)
+	actualSHA := hex.EncodeToString(sum[:])
+	if actualSHA != expectedBundleSHA {
+		return nil, fmt.Errorf("%w: fetched bundle sha256 %s != expected %s", ErrTransferChecksumMismatch, actualSHA, expectedBundleSHA)
+	}
+	return res.Payload, nil
 }
 
 // CleanupGitRef deletes a disjoint Nectere ref locally and (if remoteName is set) on the staging remote.

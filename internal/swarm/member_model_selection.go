@@ -13,6 +13,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func (m *Manager) registerBlackboardAnnealHook(swarmID string) {
@@ -33,6 +34,7 @@ func (m *Manager) registerBlackboardAnnealHook(swarmID string) {
 		}
 		ls.mu.Lock()
 		if ls.aggregate.ApplyContractPosted(lifecycle.ContractPostedCommand{Author: author, Kind: entry.Kind, CreatedAt: entry.CreatedAt}) {
+			ls.snapshots.invalidatePublished()
 			ls.dirtySet.MarkMember(author)
 			ls.dirty.Store(true)
 		}
@@ -54,6 +56,7 @@ func (m *Manager) markMemberStepAnnealEligible(swarmID, memberName, expectedConv
 			eligible, threshold := m.memberStepAnnealingPolicyLocked(ls, mem)
 			if eligible && stepCount >= threshold {
 				if _, err := ls.aggregate.MarkMemberStepAnnealEligible(lifecycle.ObserveEnrollment(mem)); err == nil {
+					ls.snapshots.invalidatePublished()
 					ls.dirtySet.MarkMember(memberName)
 					ls.dirty.Store(true)
 				}
@@ -292,11 +295,47 @@ func isWTUMemberModel(mem *MemberRecord) bool {
 	if mem == nil {
 		return false
 	}
-	bidLow := strings.ToLower(strings.TrimSpace(mem.BucketID))
-	if strings.Contains(bidLow, "wtu") || strings.Contains(bidLow, "teamfood") {
+	bid := strings.TrimSpace(mem.BucketID)
+	if strings.Contains(strings.ToLower(bid), "wtu") {
 		return true
 	}
-	return InferModelCheckpoint(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested) == "neon"
+	prof := currentCompiledProfile()
+	if bid != "" {
+		if prof.isWTUOffloadBucket(bid) {
+			return true
+		}
+		if b, ok := prof.bucketSpecByLow[strings.ToLower(bid)]; ok && strings.EqualFold(b.Unit, "WTU") {
+			return true
+		}
+	}
+	if entry, ok := prof.lookupAny(mem.ModelEnum, mem.ModelRequested, mem.ModelLabel); ok && entry.bucketID != "" {
+		if prof.isWTUOffloadBucket(entry.bucketID) {
+			return true
+		}
+		if b, ok2 := prof.bucketSpecByLow[strings.ToLower(entry.bucketID)]; ok2 && strings.EqualFold(b.Unit, "WTU") {
+			return true
+		}
+	}
+	return false
+}
+
+func memberTaskIsMultiFileConcurrencyLocked(ls *liveSwarm, mem *MemberRecord, taskName string) bool {
+	if ls == nil || !ls.aggregate.Hydrated() || mem == nil {
+		return false
+	}
+	if strings.TrimSpace(taskName) != "" {
+		return ls.isTaskNameMultiFileConcurrencyLocked(taskName)
+	}
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.Assignee == mem.Name && (t.Status == TaskStatusActive || t.Status == TaskStatusReported) {
+			return isTaskRecordMultiFileConcurrency(ls.swarmID, t)
+		}
+	}
+	if mem.TaskPrefix != "" {
+		_, _, conc := inferPrefixTaskRoutingLocked(ls.swarmID, ls.aggregate.Tasks(), mem.TaskPrefix)
+		return conc
+	}
+	return false
 }
 
 func memberAnnealTaskContextLocked(ls *liveSwarm, mem *MemberRecord, taskName string) (readOnly bool, costTier string) {
@@ -446,8 +485,68 @@ func (m *Manager) tryAnnealMemberModelLocked(ls *liveSwarm, mem *MemberRecord, t
 	return m.tryAnnealMemberModelWithMinRankLocked(ls, mem, taskName, trigger, 0)
 }
 
+func isTrivialReadOnlyScoutMemberOrTask(mem *MemberRecord, rec *TaskRecord) bool {
+	if mem != nil && strings.EqualFold(strings.TrimSpace(mem.Agent), "micro-shard-scout") {
+		return true
+	}
+	if rec != nil && rec.ReadOnly {
+		tier := strings.TrimSpace(rec.CostTier)
+		if tier == "" || strings.EqualFold(tier, CostTierTrivial) {
+			return true
+		}
+		if mem != nil && EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassTrivial {
+			return true
+		}
+	}
+	return false
+}
+
+func isSpecDefectOrMissingFileDissent(rec *TaskRecord, assessment string) bool {
+	if rec != nil && rec.ReportOutcome == nex.WorkSpecDefect {
+		return true
+	}
+	hasIndicator := func(raw string) bool {
+		low := strings.ToLower(raw)
+		for _, needle := range []string{
+			"spec_defect",
+			"specification_defect",
+			"specification defect",
+			"missing file",
+			"missing-file",
+			"file not found",
+			"no such file",
+			"does not exist",
+			"path not found",
+			"stale checkout",
+			"stale remote",
+			"nonexistent file",
+			"non-existent file",
+		} {
+			if strings.Contains(low, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	if hasIndicator(assessment) {
+		return true
+	}
+	if rec != nil {
+		for _, rev := range rec.Reviews {
+			if rev.Dissent && hasIndicator(rev.Assessment) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *MemberRecord, taskName, trigger string, minRank int) (bool, string) {
 	if ls == nil || !ls.aggregate.Hydrated() || mem == nil || mem.State == MemberStateKilled {
+		return false, ""
+	}
+	// Mesh Bug #3: never anneal DOWN on gen>=2 blocking dissent rework.
+	if ls.aggregate.IsReworkTaskForMember(mem.Name, taskName) {
 		return false, ""
 	}
 	if mem.Transport == TransportExec || EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken {
@@ -534,6 +633,8 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	effectiveMinRank := minRank
 	if taskReadOnly && effectiveMinRank > 2 {
 		effectiveMinRank = 2
+	} else if memberTaskIsMultiFileConcurrencyLocked(ls, mem, taskName) && effectiveMinRank < 3 {
+		effectiveMinRank = 3
 	}
 	if effectiveMinRank > 0 && newRank < effectiveMinRank {
 		return false, ""
@@ -640,6 +741,22 @@ func (m *Manager) maybeAnnealEligibleWorkerLocked(ls *liveSwarm, mem *MemberReco
 // rungs, and cascading exhausted 3P verifiers to checkpoint-diverse Google models unless
 // RequireStrictCrossFamily is set) without killing its conversation.
 func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason string, liveCodexModels []lsclient.ModelInfo) (string, bool) {
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, nil, false, liveCodexModels)
+}
+
+func (manager *Manager) escalateMemberForTaskLocked(ls *liveSwarm, memberName, reason string, rec *TaskRecord) (string, bool) {
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, rec, false, nil)
+}
+
+// escalateMemberWithOptionsLocked promotes memberName up the capability ladder
+// (or symmetrically re-heats an annealed member back toward AnnealedFrom/InitialModel)
+// via SelectNextVerticalRung. When jumpToCeiling is true, it jumps directly to the
+// highest healthy rung under maxCostTierRankLocked instead of stepping 1 rung at a time.
+func (manager *Manager) escalateMemberWithOptionsLocked(ls *liveSwarm, memberName, reason string, jumpToCeiling bool) (string, bool) {
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, nil, jumpToCeiling, nil)
+}
+
+func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, memberName, reason string, rec *TaskRecord, jumpToCeiling bool, liveCodexModels []lsclient.ModelInfo) (string, bool) {
 	mem := ls.aggregate.Member(memberName)
 	if mem == nil || mem.State == MemberStateKilled {
 		return "", false
@@ -649,6 +766,10 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		return "", false
 	}
 	maxRank := ls.maxCostTierRankLocked()
+	// Mesh Bug #7: never auto-escalate trivial/read_only micro-shard-scout workers above Rank 2 (Flash Next) into Pro Next.
+	if isTrivialReadOnlyScoutMemberOrTask(mem, rec) && (maxRank <= 0 || maxRank > 2) {
+		maxRank = 2
+	}
 	var (
 		models           []lsclient.ModelInfo
 		bc               *BucketQuotaController
@@ -664,6 +785,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		}
 		cong = manager.CongestionSnapshot()
 	}
+	reheatedLabel := ""
 	if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
 		reheatQuery := nonEmpty(mem.AnnealedFrom, mem.InitialModel)
 		if alias, nextEnum, nextLabel, nextFam, nextBid, nextRank, rOK := resolveMemberReheat(mem, reheatQuery, models, bc, cong, codex); rOK &&
@@ -721,7 +843,14 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 					Detail:     reason,
 				})
 
-				return nextLabel, true
+				ceilingRank := maxRank
+				if ceilingRank <= 0 {
+					ceilingRank = 4
+				}
+				if !jumpToCeiling || nextRank >= ceilingRank {
+					return nextLabel, true
+				}
+				reheatedLabel = nextLabel
 			}
 		}
 	}
@@ -729,7 +858,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		avoidCheckpoints = ls.activeWorkerCheckpointsLocked("")
 	}
 	var customLadder []string
-	if len(ls.aggregate.EscalationLadder()) > 0 && !slices.Equal(ls.aggregate.EscalationLadder(), DefaultEscalationLadder) {
+	if len(ls.aggregate.EscalationLadder()) > 0 && !isDefaultEscalationLadder(ls.aggregate.EscalationLadder()) {
 		customLadder = ls.aggregate.EscalationLadder()
 	}
 
@@ -747,7 +876,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		// (neither present in models nor tracked in BucketQuotaController), synthesize a neutral
 		// entry so SelectNextVerticalRung still honors the canonical ladder while still enforcing
 		// MaxRank and skipping any actually-frozen/disabled catalog rungs.
-		if !codex && !UsesVerifierReserve(mem.QuotaClass, mem.Role) {
+		if !codex && !jumpToCeiling && !UsesVerifierReserve(mem.QuotaClass, mem.Role) {
 			if _, defEnum, defLabel, defFam, defOK := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder()); defOK && defFam == "google" {
 				defInModels := false
 				for _, m := range models {
@@ -779,6 +908,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		Role:                     mem.Role,
 		QuotaClass:               mem.QuotaClass,
 		MaxRank:                  maxRank,
+		JumpToCeiling:            jumpToCeiling,
 		RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(),
 		AvoidCheckpoints:         avoidCheckpoints,
 		CustomLadder:             customLadder,
@@ -787,15 +917,24 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		Congestion:               cong,
 	})
 	if !ok {
-		if codex || strings.Contains(escNote, ErrStrictCrossFamilyExhausted.Error()) {
+		if codex || strings.Contains(escNote, ErrStrictCrossFamilyExhausted.Error()) || jumpToCeiling {
+			if reheatedLabel != "" {
+				return reheatedLabel, true
+			}
 			return "", false
 		}
 		// Offline/sparse-catalog fallback clamped strictly to maxCostTierRankLocked().
 		a2, e2, l2, f2, ok2 := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder())
 		if !ok2 {
+			if reheatedLabel != "" {
+				return reheatedLabel, true
+			}
 			return "", false
 		}
 		if maxRank > 0 && InferModelCostRank(l2, e2, a2) > maxRank {
+			if reheatedLabel != "" {
+				return reheatedLabel, true
+			}
 			return "", false
 		}
 		if hasLiveCatalog {
@@ -820,6 +959,9 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		alias, nextEnum, nextLabel, nextFam, ok = a2, e2, l2, f2, true
 	}
 	if !ok {
+		if reheatedLabel != "" {
+			return reheatedLabel, true
+		}
 		return "", false
 	}
 
@@ -840,6 +982,9 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		FallbackFrom3P: fallbackFrom3P, PreviousModel: prevReq, Now: now,
 	})
 	if err != nil {
+		if reheatedLabel != "" {
+			return reheatedLabel, true
+		}
 		return "", false
 	}
 	*mem = *next
@@ -849,6 +994,9 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		"from_model": prevLabel,
 		"to_model":   nextLabel,
 		"to_enum":    nextEnum,
+	}
+	if jumpToCeiling {
+		meta["jump_to_ceiling"] = "true"
 	}
 	if alias != "" {
 		meta["to_alias"] = alias
@@ -1020,7 +1168,7 @@ func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclien
 func annealMinRank(costTier string) int {
 	minRank := CostTierRank(costTier)
 	if minRank == 3 {
-		// Relax complex task anneal floor from 3 to 2 so eligible complex workers can anneal to flash-next (M381).
+		// Relax complex task anneal floor from 3 to 2 so eligible complex workers can anneal to the standard flash tier.
 		return 2
 	}
 	return minRank

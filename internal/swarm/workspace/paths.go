@@ -121,9 +121,19 @@ func (idx *PathIndex) Epoch() uint64 {
 	return idx.epoch.Load()
 }
 
+const maxRetainedMapClearLen = 256
+
+func clearOrShrinkMap[K comparable, V any](m map[K]V) map[K]V {
+	if len(m) > maxRetainedMapClearLen {
+		return make(map[K]V)
+	}
+	clear(m)
+	return m
+}
+
 func (idx *PathIndex) bumpEpochLocked() {
 	idx.epoch.Add(1)
-	clear(idx.snapCache)
+	idx.snapCache = clearOrShrinkMap(idx.snapCache)
 }
 
 func setMapAddKey[K, V comparable](m map[K]map[V]struct{}, outer K, inner V) {
@@ -1017,7 +1027,7 @@ func (idx *PathIndex) Snapshot(wsURIs []string) []ActivePathLease {
 	if idx.snapCache == nil {
 		idx.snapCache = make(map[string][]ActivePathLease, 16)
 	} else if idx.snapEpoch != curEpoch || len(idx.snapCache) >= 128 {
-		clear(idx.snapCache)
+		idx.snapCache = clearOrShrinkMap(idx.snapCache)
 	}
 	idx.snapEpoch, idx.snapCache[cacheKey] = curEpoch, out
 	return slices.Clone(out)

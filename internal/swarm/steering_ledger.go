@@ -358,7 +358,9 @@ func clonePersistedSteerDirectives(in []PersistedSteerDirective) []PersistedStee
 	return model.ClonePersistedSteerDirectives(in)
 }
 
-func canIssueSteerDirective(role string) bool { return collaboration.CanIssueSteerDirective(role) }
+func canIssueSteerDirective(mem *MemberRecord) bool {
+	return collaboration.CanIssueSteerDirective(mem)
+}
 
 func (ls *liveSwarm) collectSteerAuthoritiesLocked() []nex.SteerAuthority {
 	if ls == nil || !ls.aggregate.Hydrated() || ls.vault == nil {
@@ -376,11 +378,21 @@ func (ls *liveSwarm) collectSteerAuthoritiesLocked() []nex.SteerAuthority {
 	}
 	add(RoleCoordinator)
 	for name, mem := range ls.aggregate.Members() {
-		if mem != nil && mem.State != MemberStateKilled && canIssueSteerDirective(mem.Role) {
+		if canIssueSteerDirective(mem) {
 			add(name)
 		}
 	}
 	return out
+}
+
+func (ls *liveSwarm) coordinatorSteerIssuerIDLocked() string {
+	if ls == nil || ls.vault == nil {
+		return ""
+	}
+	if pub, ok, err := ls.vault.PublicKey(RoleCoordinator); err == nil && ok {
+		return pub.ID()
+	}
+	return ""
 }
 
 func buildMemberAgentProfile(mem *MemberRecord, override *AgentProfileInput) nex.AgentProfile {
@@ -393,7 +405,7 @@ func fingerprintSteerAuthoritiesLocked(ls *liveSwarm) (out [32]byte) {
 	}
 	var names []string
 	for name, mem := range ls.aggregate.Members() {
-		if mem != nil && mem.State != MemberStateKilled && canIssueSteerDirective(mem.Role) {
+		if canIssueSteerDirective(mem) {
 			names = append(names, name)
 		}
 	}
@@ -404,8 +416,11 @@ func fingerprintSteerAuthoritiesLocked(ls *liveSwarm) (out [32]byte) {
 		fields = append(fields, pub.ID())
 	}
 	for _, name := range names {
+		mem := ls.aggregate.Member(name)
 		fields = append(fields, name)
-		fields = append(fields, ls.aggregate.Member(name).Role)
+		fields = append(fields, mem.Role)
+		fields = append(fields, fmt.Sprintf("%d", len(mem.Permissions)))
+		fields = append(fields, mem.Permissions...)
 		if pub, ok, err := ls.vault.PublicKey(name); err == nil && ok {
 			fields = append(fields, pub.ID())
 		} else {
@@ -416,8 +431,8 @@ func fingerprintSteerAuthoritiesLocked(ls *liveSwarm) (out [32]byte) {
 	return out
 }
 
-func verifySteerDirectives(dirs []PersistedSteerDirective, authorities []nex.SteerAuthority, height uint64, each func(PersistedSteerDirective, error)) {
-	collaboration.VerifySteerDirectives(dirs, authorities, height, each)
+func verifySteerDirectives(dirs []PersistedSteerDirective, authorities []nex.SteerAuthority, coordIssuerID string, height uint64, each func(PersistedSteerDirective, error)) {
+	collaboration.VerifySteerDirectivesWithCoordinator(dirs, authorities, coordIssuerID, height, each)
 }
 
 // composeVerifiedStackReadOnlyLocked composes and caches verified L0-L5 context stacks under ls.mu.RLock.
@@ -427,11 +442,23 @@ func (ls *liveSwarm) composeVerifiedStackReadOnlyLocked(l0Text, l0Hash string, p
 	if ls == nil || !ls.aggregate.Hydrated() {
 		return "", nil, ""
 	}
-	return sharedSteeringComposer.Compose(collaboration.SteeringFacts{SwarmID: ls.swarmID, Height: ls.aggregate.Height(), Epoch: ls.aggregate.SteeringEpoch(), Directives: ls.aggregate.SteeringDirectives(), Authorities: ls.collectSteerAuthoritiesLocked(), AuthorityFingerprint: fingerprintSteerAuthoritiesLocked(ls)}, l0Text, l0Hash, profile)
+	dirs := ls.aggregate.SteeringDirectives()
+	if coordID := ls.coordinatorSteerIssuerIDLocked(); coordID != "" && len(dirs) > 0 {
+		filtered := make([]PersistedSteerDirective, 0, len(dirs))
+		for _, entry := range dirs {
+			d := entry.Signed.Directive
+			if d.Issuer != coordID && (d.Layer < 3 || d.Layer > 5) {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+		dirs = filtered
+	}
+	return sharedSteeringComposer.Compose(collaboration.SteeringFacts{SwarmID: ls.swarmID, Height: ls.aggregate.Height(), Epoch: ls.aggregate.SteeringEpoch(), Directives: dirs, Authorities: ls.collectSteerAuthoritiesLocked(), AuthorityFingerprint: fingerprintSteerAuthoritiesLocked(ls)}, l0Text, l0Hash, profile)
 }
 
 func (m *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest, action, callerName, callerRole, l0Hash string, now time.Time) (*SteerResult, error) {
-	prepared, err := collaboration.PrepareSteer(req, action, callerName, callerRole, ls.aggregate.SteeringEpoch(), ls.aggregate.SteeringDirectives())
+	prepared, err := collaboration.PrepareMemberSteer(req, action, ls.aggregate.Member(callerName), callerName, callerRole, ls.aggregate.SteeringEpoch(), ls.aggregate.SteeringDirectives())
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +538,7 @@ func (m *Manager) Steer(req SteerRequest) (*SteerResult, error) {
 		return ls.buildComposedSteerResultLocked(l0Text, l0Hash, buildMemberAgentProfile(ls.aggregate.Member(targetName), req.Profile)), nil
 	default:
 		entries := make([]SteerDirectiveStatusEntry, 0, len(ls.aggregate.SteeringDirectives()))
-		verifySteerDirectives(ls.aggregate.SteeringDirectives(), ls.collectSteerAuthoritiesLocked(), ls.aggregate.Height(), func(p PersistedSteerDirective, vErr error) {
+		verifySteerDirectives(ls.aggregate.SteeringDirectives(), ls.collectSteerAuthoritiesLocked(), ls.coordinatorSteerIssuerIDLocked(), ls.aggregate.Height(), func(p PersistedSteerDirective, vErr error) {
 			d := p.Signed.Directive
 			item := SteerDirectiveStatusEntry{
 				DirectiveID: d.DirectiveID, Epoch: d.Epoch, Layer: d.Layer, Op: d.Op, Priority: d.Priority,

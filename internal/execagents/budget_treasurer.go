@@ -142,17 +142,34 @@ func CostTierWeight(tier string) uint64 {
 	}
 }
 
-// ModelWTUWeight matches swarm.ModelWTUWeight: fable-5.1=2.5, fable-5.2=2.0, default=1.0.
-func ModelWTUWeight(model string) float64 {
-	lo := strings.ToLower(strings.TrimSpace(model))
-	for _, p := range []string{"m385", "m386", "m383", "m387", "fable-5.1", "fable 5.1", "fable_5_1"} {
-		if strings.Contains(lo, p) {
-			return 2.5
-		}
+var (
+	modelWTUWeightMu       sync.RWMutex
+	modelWTUWeightResolver func(model string) float64
+)
+
+// SetModelWTUWeightResolver installs an optional model WTU multiplier resolver
+// (for example backed by an active ModelProfile) and returns a restore callback.
+func SetModelWTUWeightResolver(fn func(model string) float64) func() {
+	modelWTUWeightMu.Lock()
+	prev := modelWTUWeightResolver
+	modelWTUWeightResolver = fn
+	modelWTUWeightMu.Unlock()
+	return func() {
+		modelWTUWeightMu.Lock()
+		modelWTUWeightResolver = prev
+		modelWTUWeightMu.Unlock()
 	}
-	for _, p := range []string{"m500", "m501", "m502", "m503", "m504", "fable"} {
-		if strings.Contains(lo, p) {
-			return 2.0
+}
+
+// ModelWTUWeight returns the per-token WTU burn multiplier for model (default 1.0,
+// or delegated to an installed resolver when positive).
+func ModelWTUWeight(model string) float64 {
+	modelWTUWeightMu.RLock()
+	fn := modelWTUWeightResolver
+	modelWTUWeightMu.RUnlock()
+	if fn != nil {
+		if w := fn(model); w > 0 {
+			return w
 		}
 	}
 	return 1.0

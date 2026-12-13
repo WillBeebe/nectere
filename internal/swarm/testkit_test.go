@@ -168,9 +168,9 @@ func (f *testFakeLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 		return slices.Clone(f.models), nil
 	}
 	return []lsclient.ModelInfo{
-		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_GEMINI_4_NEON_XHIGH"},
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH"},
-		{Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH"},
+		{Label: "Gemini Pro Max", ModelEnum: "MODEL_GEMINI_PRO_MAX"},
+		{Label: "Gemini Pro", ModelEnum: "MODEL_GEMINI_PRO"},
+		{Label: "Claude Opus (High)", ModelEnum: "MODEL_CLAUDE_OPUS_HIGH"},
 	}, nil
 }
 
@@ -178,18 +178,15 @@ var fakeModelTable = []struct {
 	keys        []string
 	enum, label string
 }{
-	{[]string{"m198", "flash-lite", "flash lite", "flash-3.5-lite"}, "MODEL_GEMINI_FLASH_LITE", "Gemini 3.5 Flash Lite"},
-	{[]string{"m724", "hydrogen-low", "hydrogen (low)"}, "MODEL_GEMINI_4_HYDROGEN_LOW", "Gemini 4 Hydrogen (Low)"},
-	{[]string{"m484", "hydrogen-medium", "hydrogen (medium)"}, "MODEL_GEMINI_4_HYDROGEN_MEDIUM", "Gemini 4 Hydrogen (Medium)"},
-	{[]string{"m674", "hydrogen-xhigh", "hydrogen (xhigh)"}, "MODEL_GEMINI_4_HYDROGEN_XHIGH", "Gemini 4 Hydrogen (XHigh)"},
-	{[]string{"m483", "hydrogen-high", "hydrogen (high)"}, "MODEL_GEMINI_4_HYDROGEN_HIGH", "Gemini 4 Hydrogen (High)"},
-	{[]string{"m381", "flash"}, "MODEL_GEMINI_FLASH_NEXT", "Gemini Flash Next"},
-	{[]string{"m260", "pro-next", "pro next"}, "MODEL_GEMINI_PRO_NEXT", "Gemini Pro Next"},
-	{[]string{"m369", "opus-low", "opus (low)"}, "MODEL_CLAUDE_OPUS_5_5_LOW", "Claude Opus 5.5 (Low)"},
-	{[]string{"m367", "opus-medium", "opus (medium)", "opus-med"}, "MODEL_CLAUDE_OPUS_5_5_MEDIUM", "Claude Opus 5.5 (Medium)"},
-	{[]string{"opus", "claude"}, "MODEL_CLAUDE_OPUS_5_5_HIGH", "Claude Opus 5.5 (High)"},
-	{[]string{"m685", "neon-high", "neon (high)"}, "MODEL_GEMINI_4_NEON_HIGH", "Gemini 4 Neon (High)"},
-	{[]string{"neon"}, "MODEL_GEMINI_4_NEON_XHIGH", "Gemini 4 Neon (XHigh)"},
+	{[]string{"flash-lite", "flash lite", "gemini-flash-lite"}, "MODEL_GEMINI_FLASH_LITE", "Gemini Flash Lite"},
+	{[]string{"flash-next", "flash next", "flash"}, "MODEL_GEMINI_FLASH_NEXT", "Gemini Flash Next"},
+	{[]string{"pro-max", "pro max", "pro-next", "pro next"}, "MODEL_GEMINI_PRO_MAX", "Gemini Pro Max"},
+	{[]string{"pro-high", "pro high", "gemini-pro", "pro"}, "MODEL_GEMINI_PRO", "Gemini Pro"},
+	{[]string{"opus-low", "opus (low)"}, "MODEL_CLAUDE_OPUS_LOW", "Claude Opus (Low)"},
+	{[]string{"opus-medium", "opus (medium)", "opus-med"}, "MODEL_CLAUDE_OPUS_MEDIUM", "Claude Opus (Medium)"},
+	{[]string{"opus-max", "opus (max)"}, "MODEL_CLAUDE_OPUS_MAX", "Claude Opus (Max)"},
+	{[]string{"opus", "claude"}, "MODEL_CLAUDE_OPUS_HIGH", "Claude Opus (High)"},
+	{[]string{"sonnet"}, "MODEL_CLAUDE_SONNET", "Claude Sonnet"},
 }
 
 func (f *testFakeLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
@@ -197,8 +194,11 @@ func (f *testFakeLS) ResolveModel(_ context.Context, q string) (lsclient.Resolve
 	f.resolveModelCalls = append(f.resolveModelCalls, q)
 	f.mu.Unlock()
 	low := strings.ToLower(strings.TrimSpace(q))
+	if enum, label, _, _, ok := CanonicalModelSpec(q); ok && strings.HasPrefix(enum, "MODEL_") {
+		return lsclient.ResolvedModel{Enum: enum, Label: label}, nil
+	}
 	if low == "lite" {
-		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 3.5 Flash Lite"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini Flash Lite"}, nil
 	}
 	for _, row := range fakeModelTable {
 		for _, k := range row.keys {
@@ -210,7 +210,7 @@ func (f *testFakeLS) ResolveModel(_ context.Context, q string) (lsclient.Resolve
 	if enum, label, _, _, ok := CanonicalModelSpec(q); ok {
 		return lsclient.ResolvedModel{Enum: enum, Label: label}, nil
 	}
-	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO", Label: "Gemini Pro"}, nil
 }
 
 func (f *testFakeLS) StartCascade(_ context.Context, p lsclient.StartCascadeParams) (string, error) {
@@ -926,9 +926,9 @@ func spawnDualVerifiers(t *testing.T, mgr *Manager, swarmID, coordConv string) (
 	})
 	noErr(t, err, "spawn ver-opus")
 	vg, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
-		SwarmID: swarmID, CallerConvID: coordConv, Name: "ver-hydro", Role: RoleVerifier,
-		Model: "hydrogen-high", StartParked: true, Brief: "Google verifier",
+		SwarmID: swarmID, CallerConvID: coordConv, Name: "ver-google", Role: RoleVerifier,
+		Model: "pro", StartParked: true, Brief: "Google verifier",
 	})
-	noErr(t, err, "spawn ver-hydro")
+	noErr(t, err, "spawn ver-google")
 	return va, vg
 }

@@ -49,16 +49,19 @@ const (
 )
 
 // NodeRunState holds durable live state, Nexum receipt pointers, and outputs for one DAG node.
+// Pointer-containing fields are grouped before scalar fields to eliminate padding and cut GC ptrdata.
 type NodeRunState struct {
+	StartedAt         *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt        *time.Time                 `json:"finished_at,omitempty"`
+	Finalized         *nexumledger.FinalizedNode `json:"finalized,omitempty"`
+	WorkerReceipt     *nexumledger.FinalizedNode `json:"worker_receipt,omitempty"` // original handoff retained across resume
 	ID                string                     `json:"id"`
 	Name              string                     `json:"name"`
 	Agent             string                     `json:"agent"`
 	LeaseWorker       string                     `json:"lease_worker,omitempty"`
 	WorkerGrantDigest string                     `json:"worker_grant_digest,omitempty"`
-	WorkerReceipt     *nexumledger.FinalizedNode `json:"worker_receipt,omitempty"` // original handoff retained across resume
 	SessionMode       string                     `json:"session_mode"`
 	SessionFrom       string                     `json:"session_from,omitempty"`
-	Swarm             bool                       `json:"swarm"`
 	SwarmMode         string                     `json:"swarm_mode,omitempty"`
 	NexumSwarmID      string                     `json:"nexum_swarm_id,omitempty"`
 	ModelRequested    string                     `json:"model_requested,omitempty"`
@@ -68,83 +71,252 @@ type NodeRunState struct {
 	Status            string                     `json:"status"`
 	Outcome           string                     `json:"outcome,omitempty"` // accepted | incomplete | rejected
 	ConversationID    string                     `json:"conversation_id,omitempty"`
-	EndStepIndex      int32                      `json:"end_step_index,omitempty"`
 	Output            string                     `json:"output,omitempty"`
 	Assessment        string                     `json:"assessment,omitempty"`
 	Error             string                     `json:"error,omitempty"`
-	Turns             int                        `json:"turns,omitempty"`
-	QuestionsAnswered int                        `json:"questions_answered,omitempty"`
-	PermissionsSolved int                        `json:"permissions_solved,omitempty"`
-	Attempts          int                        `json:"attempts,omitempty"`
 	NexumTaskID       string                     `json:"nexum_task_id,omitempty"`
 	NexumProtocolID   string                     `json:"nexum_protocol_id,omitempty"`
 	NexumHead         string                     `json:"nexum_head,omitempty"`
 	HandoffDigest     string                     `json:"handoff_digest,omitempty"`
-	StartedAt         *time.Time                 `json:"started_at,omitempty"`
-	FinishedAt        *time.Time                 `json:"finished_at,omitempty"`
-	Finalized         *nexumledger.FinalizedNode `json:"finalized,omitempty"`
+	Turns             int                        `json:"turns,omitempty"`
+	QuestionsAnswered int                        `json:"questions_answered,omitempty"`
+	PermissionsSolved int                        `json:"permissions_solved,omitempty"`
+	Attempts          int                        `json:"attempts,omitempty"`
+	EndStepIndex      int32                      `json:"end_step_index,omitempty"`
+	Swarm             bool                       `json:"swarm"`
 }
 
 // GateRunState records the verified Nexum AccordGate resolution for a pipeline gate.
+// Pointer-containing fields are ordered so trailing slice metadata sits outside GC ptrdata.
 type GateRunState struct {
+	Resolution    *nex.GateResolution      `json:"resolution,omitempty"`
 	ID            string                   `json:"id"`
 	Status        string                   `json:"status"` // pending | resolved | failed
 	Phase         string                   `json:"phase,omitempty"`
 	WinningOption string                   `json:"winning_option,omitempty"`
 	AccordID      string                   `json:"accord_id,omitempty"`
 	OutcomeHash   string                   `json:"outcome_hash,omitempty"`
-	Votes         []nexumledger.AccordVote `json:"votes,omitempty"`
 	Error         string                   `json:"error,omitempty"`
-	Resolution    *nex.GateResolution      `json:"resolution,omitempty"`
+	Votes         []nexumledger.AccordVote `json:"votes,omitempty"`
 }
 
 // RunState is the complete persisted snapshot of one DAG run.
+// Pointer-containing fields are ordered before trailing scalar/time fields to minimize GC ptrdata.
 type RunState struct {
+	FinishedAt          *time.Time               `json:"finished_at,omitempty"`
+	Nodes               map[string]*NodeRunState `json:"nodes"`
+	Gates               map[string]*GateRunState `json:"gates,omitempty"`
+	Inputs              map[string]string        `json:"inputs"`
 	RunID               string                   `json:"run_id"`
 	PipelineName        string                   `json:"pipeline_name"`
 	PipelineDescription string                   `json:"pipeline_description,omitempty"`
-	Pipeline            schema.Pipeline          `json:"pipeline"`
-	Layers              [][]string               `json:"layers"`
-	Inputs              map[string]string        `json:"inputs"`
-	WorkspaceURIs       []string                 `json:"workspace_uris,omitempty"`
 	Status              string                   `json:"status"`
 	Error               string                   `json:"error,omitempty"`
 	NexumGoalID         string                   `json:"nexum_goal_id,omitempty"`
 	NexumPlanHead       string                   `json:"nexum_plan_head,omitempty"`
 	CoordinatorConvID   string                   `json:"coordinator_conversation_id,omitempty"`
-	Nodes               map[string]*NodeRunState `json:"nodes"`
-	Gates               map[string]*GateRunState `json:"gates,omitempty"`
-	Events              []coordinator.Event      `json:"events,omitempty"`
 	NotifyStatus        string                   `json:"notify_status,omitempty"`
+	Pipeline            schema.Pipeline          `json:"pipeline"`
 	CreatedAt           time.Time                `json:"created_at"`
 	UpdatedAt           time.Time                `json:"updated_at"`
-	FinishedAt          *time.Time               `json:"finished_at,omitempty"`
+	Layers              [][]string               `json:"layers"`
+	WorkspaceURIs       []string                 `json:"workspace_uris,omitempty"`
+	Events              []coordinator.Event      `json:"events,omitempty"`
+}
+
+const defaultColdRunCacheCap = 16
+
+type runSummary struct {
+	FinishedAt          *time.Time `json:"finished_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+	RunID               string     `json:"run_id"`
+	PipelineName        string     `json:"pipeline_name"`
+	PipelineDescription string     `json:"pipeline_description,omitempty"`
+	Status              string     `json:"status"`
+	Error               string     `json:"error,omitempty"`
+	NexumGoalID         string     `json:"nexum_goal_id,omitempty"`
+	NexumPlanHead       string     `json:"nexum_plan_head,omitempty"`
+	CoordinatorConvID   string     `json:"coordinator_conversation_id,omitempty"`
+	NotifyStatus        string     `json:"notify_status,omitempty"`
+}
+
+func summarizeRunState(st *RunState) runSummary {
+	return runSummary{
+		FinishedAt:          cloneTimePtr(st.FinishedAt),
+		CreatedAt:           st.CreatedAt,
+		UpdatedAt:           st.UpdatedAt,
+		RunID:               st.RunID,
+		PipelineName:        st.PipelineName,
+		PipelineDescription: st.PipelineDescription,
+		Status:              st.Status,
+		Error:               st.Error,
+		NexumGoalID:         st.NexumGoalID,
+		NexumPlanHead:       st.NexumPlanHead,
+		CoordinatorConvID:   st.CoordinatorConvID,
+		NotifyStatus:        st.NotifyStatus,
+	}
+}
+
+func (s runSummary) toRunState() *RunState {
+	return &RunState{
+		FinishedAt:          cloneTimePtr(s.FinishedAt),
+		Nodes:               map[string]*NodeRunState{},
+		Inputs:              map[string]string{},
+		Layers:              [][]string{},
+		Pipeline:            schema.Pipeline{Name: s.PipelineName, Description: s.PipelineDescription, Nodes: []schema.NodeSpec{}},
+		CreatedAt:           s.CreatedAt,
+		UpdatedAt:           s.UpdatedAt,
+		RunID:               s.RunID,
+		PipelineName:        s.PipelineName,
+		PipelineDescription: s.PipelineDescription,
+		Status:              s.Status,
+		Error:               s.Error,
+		NexumGoalID:         s.NexumGoalID,
+		NexumPlanHead:       s.NexumPlanHead,
+		CoordinatorConvID:   s.CoordinatorConvID,
+		NotifyStatus:        s.NotifyStatus,
+	}
+}
+
+type coldCacheNode struct {
+	prev  *coldCacheNode
+	next  *coldCacheNode
+	state *RunState
+	runID string
+}
+
+type coldRunLRU struct {
+	nodes map[string]*coldCacheNode
+	head  *coldCacheNode
+	tail  *coldCacheNode
+	cap   int
+}
+
+func newColdRunLRU(cap int) *coldRunLRU {
+	if cap <= 0 {
+		cap = defaultColdRunCacheCap
+	}
+	return &coldRunLRU{
+		nodes: make(map[string]*coldCacheNode, cap),
+		cap:   cap,
+	}
+}
+
+func (c *coldRunLRU) len() int {
+	if c == nil {
+		return 0
+	}
+	return len(c.nodes)
+}
+
+func (c *coldRunLRU) get(runID string) (*RunState, bool) {
+	if c == nil {
+		return nil, false
+	}
+	n, ok := c.nodes[runID]
+	if !ok {
+		return nil, false
+	}
+	c.moveToFront(n)
+	return n.state, true
+}
+
+func (c *coldRunLRU) put(st *RunState) {
+	if c == nil || st == nil || st.RunID == "" || c.cap <= 0 {
+		return
+	}
+	if n, ok := c.nodes[st.RunID]; ok {
+		n.state = st
+		c.moveToFront(n)
+		return
+	}
+	n := &coldCacheNode{runID: st.RunID, state: st}
+	c.nodes[st.RunID] = n
+	c.pushFront(n)
+	for len(c.nodes) > c.cap && c.tail != nil {
+		evict := c.tail
+		c.unlink(evict)
+		delete(c.nodes, evict.runID)
+		evict.state = nil
+	}
+}
+
+func (c *coldRunLRU) remove(runID string) {
+	if c == nil {
+		return
+	}
+	n, ok := c.nodes[runID]
+	if !ok {
+		return
+	}
+	c.unlink(n)
+	delete(c.nodes, runID)
+	n.state = nil
+}
+
+func (c *coldRunLRU) pushFront(n *coldCacheNode) {
+	n.prev = nil
+	n.next = c.head
+	if c.head != nil {
+		c.head.prev = n
+	} else {
+		c.tail = n
+	}
+	c.head = n
+}
+
+func (c *coldRunLRU) unlink(n *coldCacheNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		c.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		c.tail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (c *coldRunLRU) moveToFront(n *coldCacheNode) {
+	if c.head == n {
+		return
+	}
+	c.unlink(n)
+	c.pushFront(n)
 }
 
 // Manager owns DAG run lifecycle, persistence, cancellation, and checkpoint resume.
+// Pointer-containing fields are grouped before scalar fields to eliminate padding and cut GC ptrdata.
 type Manager struct {
-	ls               lsclient.API
-	swarms           *swarm.Manager
-	dataDir          string
-	vaultKey         []byte
-	pollInterval     time.Duration
-	forceLLMGoalGate bool
-	runWorker        func(context.Context, leaseworker.Spec, string, time.Time) (string, error)
-
-	mu                 sync.Mutex
-	coordFallbackMu    sync.Mutex
-	runs               map[string]*RunState
-	cancels            map[string]context.CancelFunc
-	runLifetimes       map[string]int // execution plus in-flight cancellation cleanup, guarded by mu
-	shuttingDown       bool
-	wg                 sync.WaitGroup
-	onChange           atomic.Pointer[func(runID, status string)]
-	pendingPersist     map[string]*RunState
-	pendingOrder       []string
-	persistActive      bool
-	persistDone        chan struct{} // current writer's completion, guarded by mu
-	fallbackBucketCtrl *swarm.BucketQuotaController
-	fallbackCongestion *swarm.CongestionLoader
+	ls                  lsclient.API
+	swarms              *swarm.Manager
+	fallbackBucketCtrl  *swarm.BucketQuotaController
+	fallbackCongestion  *swarm.CongestionLoader
+	onChange            atomic.Pointer[func(runID, status string)]
+	runWorker           func(context.Context, leaseworker.Spec, string, time.Time) (string, error)
+	runs                map[string]*RunState
+	runIndex            map[string]runSummary
+	coldCache           *coldRunLRU
+	cancels             map[string]context.CancelFunc
+	runLifetimes        map[string]int // execution plus in-flight cancellation cleanup, guarded by mu
+	pendingPersist      map[string]*RunState
+	inFlightPersistSnap *RunState
+	persistDone         chan struct{} // current writer's completion, guarded by mu
+	dataDir             string
+	inFlightPersistID   string
+	vaultKey            []byte
+	pendingOrder        []string
+	pollInterval        time.Duration
+	wg                  sync.WaitGroup
+	mu                  sync.Mutex
+	coordFallbackMu     sync.Mutex
+	forceLLMGoalGate    bool
+	persistActive       bool
+	shuttingDown        bool
 }
 
 // SetChangeListener registers a lightweight non-blocking observer notified
@@ -175,13 +347,15 @@ func NewManager(ls lsclient.API, dataDir string) (*Manager, error) {
 	m := &Manager{
 		ls:             ls,
 		runWorker:      leaseworker.Run,
-		dataDir:        dataDir,
-		vaultKey:       key,
-		pollInterval:   1200 * time.Millisecond,
 		runs:           make(map[string]*RunState),
+		runIndex:       make(map[string]runSummary),
+		coldCache:      newColdRunLRU(defaultColdRunCacheCap),
 		cancels:        make(map[string]context.CancelFunc),
 		runLifetimes:   make(map[string]int),
 		pendingPersist: make(map[string]*RunState),
+		dataDir:        dataDir,
+		vaultKey:       key,
+		pollInterval:   1200 * time.Millisecond,
 	}
 	m.loadExistingRuns()
 	return m, nil
@@ -255,6 +429,25 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	}
 }
 
+func isTerminalRunStatus(status string) bool {
+	return status == RunStatusCompleted || status == RunStatusFailed || status == RunStatusCancelled
+}
+
+func normalizeInterruptedRun(st *RunState) bool {
+	if st == nil || (st.Status != RunStatusRunning && st.Status != RunStatusCancelling) {
+		return false
+	}
+	st.Status = RunStatusFailed
+	st.Error = "interrupted by sidecar restart (ready to resume from checkpoint)"
+	for _, n := range st.Nodes {
+		if n != nil && n.Status == NodeStatusRunning {
+			n.Status = NodeStatusFailed
+			n.Error = "interrupted by sidecar restart"
+		}
+	}
+	return true
+}
+
 func (m *Manager) loadExistingRuns() {
 	entries, err := os.ReadDir(filepath.Join(m.dataDir, "runs"))
 	if err != nil {
@@ -268,47 +461,133 @@ func (m *Manager) loadExistingRuns() {
 		if err != nil {
 			continue
 		}
-		var st RunState
-		if json.Unmarshal(raw, &st) == nil && st.RunID != "" {
-			// Any run left in "running" across a sidecar crash becomes resumable "failed".
-			if st.Status == RunStatusRunning || st.Status == RunStatusCancelling {
-				st.Status = RunStatusFailed
-				st.Error = "interrupted by sidecar restart (ready to resume from checkpoint)"
-				for _, n := range st.Nodes {
-					if n.Status == NodeStatusRunning {
-						n.Status = NodeStatusFailed
-						n.Error = "interrupted by sidecar restart"
-					}
-				}
-			}
-			m.runs[st.RunID] = &st
+		var sum runSummary
+		if json.Unmarshal(raw, &sum) != nil || sum.RunID == "" {
+			continue
 		}
+		// Any run left in "running" across a sidecar crash becomes resumable "failed".
+		if sum.Status == RunStatusRunning || sum.Status == RunStatusCancelling {
+			var st RunState
+			if json.Unmarshal(raw, &st) == nil && st.RunID != "" {
+				if normalizeInterruptedRun(&st) {
+					m.writeRunSnapshot(&st)
+				}
+				sum = summarizeRunState(&st)
+			}
+		}
+		// Keep only lightweight metadata in RAM at boot; full RunState is lazy-loaded on demand.
+		m.runIndex[sum.RunID] = sum
 	}
 }
 
-// ListRuns returns deep-cloned run snapshots sorted newest first.
+// ListRuns returns deep-cloned active run snapshots and lightweight summaries for cold runs, sorted newest first.
 func (m *Manager) ListRuns() []*RunState {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]*RunState, 0, len(m.runs))
+	total := len(m.runs)
+	for id := range m.runIndex {
+		if _, active := m.runs[id]; !active {
+			total++
+		}
+	}
+	out := make([]*RunState, 0, total)
 	for _, r := range m.runs {
 		out = append(out, cloneRunState(r))
 	}
+	for id, sum := range m.runIndex {
+		if _, active := m.runs[id]; !active {
+			out = append(out, sum.toRunState())
+		}
+	}
+	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
 	return out
 }
 
-// GetRun returns a deep-cloned snapshot of runID.
-func (m *Manager) GetRun(runID string) (*RunState, bool) {
+func (m *Manager) loadColdRunFromDisk(runID string) (*RunState, bool) {
+	if m.dataDir == "" || runID == "" || filepath.Base(runID) != runID {
+		return nil, false
+	}
+	raw, err := os.ReadFile(filepath.Join(m.dataDir, "runs", runID+".json"))
+	if err != nil {
+		return nil, false
+	}
+	var st RunState
+	if json.Unmarshal(raw, &st) != nil || st.RunID == "" {
+		return nil, false
+	}
+	if normalizeInterruptedRun(&st) {
+		m.writeRunSnapshot(&st)
+	}
+	return &st, true
+}
+
+func (m *Manager) ensureColdCacheLocked() *coldRunLRU {
+	if m.coldCache == nil {
+		m.coldCache = newColdRunLRU(defaultColdRunCacheCap)
+	}
+	return m.coldCache
+}
+
+// getOrLoadRun returns a cloned snapshot of runID from hot memory, pending/in-flight persist, bounded LRU, or disk.
+func (m *Manager) getOrLoadRun(runID string) (*RunState, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	r, ok := m.runs[runID]
+	if r, ok := m.runs[runID]; ok {
+		snap := cloneRunState(r)
+		m.mu.Unlock()
+		return snap, true
+	}
+	if p, ok := m.pendingPersist[runID]; ok {
+		snap := cloneRunState(p)
+		m.mu.Unlock()
+		return snap, true
+	}
+	if m.inFlightPersistID == runID && m.inFlightPersistSnap != nil {
+		snap := cloneRunState(m.inFlightPersistSnap)
+		m.mu.Unlock()
+		return snap, true
+	}
+	if c, ok := m.coldCache.get(runID); ok {
+		snap := cloneRunState(c)
+		m.mu.Unlock()
+		return snap, true
+	}
+	_, indexed := m.runIndex[runID]
+	m.mu.Unlock()
+	if !indexed {
+		return nil, false
+	}
+
+	loaded, ok := m.loadColdRunFromDisk(runID)
 	if !ok {
 		return nil, false
 	}
-	return cloneRunState(r), true
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.runs[runID]; ok {
+		return cloneRunState(r), true
+	}
+	if p, ok := m.pendingPersist[runID]; ok {
+		return cloneRunState(p), true
+	}
+	if m.inFlightPersistID == runID && m.inFlightPersistSnap != nil {
+		return cloneRunState(m.inFlightPersistSnap), true
+	}
+	if c, ok := m.coldCache.get(runID); ok {
+		return cloneRunState(c), true
+	}
+	if _, stillIndexed := m.runIndex[runID]; stillIndexed {
+		m.runIndex[runID] = summarizeRunState(loaded)
+		m.ensureColdCacheLocked().put(loaded)
+	}
+	return cloneRunState(loaded), true
+}
+
+// GetRun returns a deep-cloned snapshot of runID, lazy-loading cold runs from disk on demand.
+func (m *Manager) GetRun(runID string) (*RunState, bool) {
+	return m.getOrLoadRun(runID)
 }
 
 // StartRun creates a new DAG run backed by a fresh encrypted Nexum ledger and launches
@@ -442,6 +721,10 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 		return nil, errors.New("DAG manager is shutting down")
 	}
 	m.runs[runID] = st
+	if m.runIndex == nil {
+		m.runIndex = make(map[string]runSummary)
+	}
+	m.runIndex[runID] = summarizeRunState(st)
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancels[runID] = cancel
 	m.runLifetimes[runID]++
@@ -467,6 +750,47 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 		return nil, errors.New("DAG manager is shutting down")
 	}
 	st, ok := m.runs[runID]
+	var needDiskLoad bool
+	if !ok {
+		if p, pOK := m.pendingPersist[runID]; pOK {
+			st, ok = cloneRunState(p), true
+		} else if m.inFlightPersistID == runID && m.inFlightPersistSnap != nil {
+			st, ok = cloneRunState(m.inFlightPersistSnap), true
+		} else if c, cOK := m.coldCache.get(runID); cOK {
+			st, ok = c, true
+		} else if _, indexed := m.runIndex[runID]; indexed {
+			needDiskLoad = true
+		}
+	}
+	m.mu.Unlock()
+
+	var diskLoaded *RunState
+	if needDiskLoad {
+		var lOK bool
+		diskLoaded, lOK = m.loadColdRunFromDisk(runID)
+		if !lOK {
+			return nil, fmt.Errorf("run %q not found", runID)
+		}
+	}
+
+	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return nil, errors.New("DAG manager is shutting down")
+	}
+	if r, active := m.runs[runID]; active {
+		st, ok = r, true
+	} else if !ok {
+		if p, pOK := m.pendingPersist[runID]; pOK {
+			st, ok = cloneRunState(p), true
+		} else if m.inFlightPersistID == runID && m.inFlightPersistSnap != nil {
+			st, ok = cloneRunState(m.inFlightPersistSnap), true
+		} else if c, cOK := m.coldCache.get(runID); cOK {
+			st, ok = c, true
+		} else if diskLoaded != nil {
+			st, ok = diskLoaded, true
+		}
+	}
 	if !ok {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("run %q not found", runID)
@@ -475,7 +799,7 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 		m.mu.Unlock()
 		return nil, fmt.Errorf("run %q is already running", runID)
 	}
-	if m.runLifetimes[runID] > 0 {
+	if m.runLifetimes[runID] > 0 || m.pendingPersist[runID] != nil || m.inFlightPersistID == runID {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("run %q is still finishing execution or cancellation cleanup", runID)
 	}
@@ -492,6 +816,8 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 			}
 		}
 	}
+	m.coldCache.remove(runID)
+	m.runs[runID] = st
 	st.Status = RunStatusRunning
 	st.Error = ""
 	st.FinishedAt = nil
@@ -516,6 +842,10 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 		// with the reanchored voters before claiming tasks gated on that goal.
 		st.Gates[id] = &GateRunState{ID: id, Status: "pending"}
 	}
+	if m.runIndex == nil {
+		m.runIndex = make(map[string]runSummary)
+	}
+	m.runIndex[runID] = summarizeRunState(st)
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancels[runID] = cancel
 	m.runLifetimes[runID]++
@@ -537,7 +867,11 @@ func (m *Manager) CancelRun(runID string) error {
 	m.mu.Lock()
 	st, ok := m.runs[runID]
 	if !ok {
+		_, indexed := m.runIndex[runID]
 		m.mu.Unlock()
+		if indexed {
+			return nil
+		}
 		return fmt.Errorf("run %q not found", runID)
 	}
 	cancel := m.cancels[runID]
@@ -550,6 +884,9 @@ func (m *Manager) CancelRun(runID string) error {
 	if st.Status == RunStatusRunning {
 		st.Status = RunStatusCancelling
 		st.UpdatedAt = time.Now().UTC()
+		if m.runIndex != nil {
+			m.runIndex[runID] = summarizeRunState(st)
+		}
 		m.persistLocked(st)
 	}
 	// A cancelled node can finish before the host cancellation RPC returns.
@@ -604,10 +941,14 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 		m.finishRun(runID, RunStatusFailed, fmt.Sprintf("open nexum ledger: %v", err))
 		return
 	}
+	defer func() { _ = ledger.Close() }()
 
 	m.mu.Lock()
 	st.NexumGoalID = ledger.GoalID()
 	st.NexumPlanHead = ledger.PlanHead()
+	if m.runIndex != nil {
+		m.runIndex[runID] = summarizeRunState(st)
+	}
 	m.persistLocked(st)
 	m.mu.Unlock()
 
@@ -681,21 +1022,23 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 			switch readyState {
 			case "ready":
 				// Check optional `condition:` expression before launching.
-				tmplCtx := m.buildTemplateContextLocked(st, inputs)
-				condOK, condErr := schema.EvaluateCondition(spec.Condition, tmplCtx)
-				if condErr != nil {
-					ns.Status = NodeStatusFailed
-					ns.Error = fmt.Sprintf("condition evaluation error: %v", condErr)
-					if spec.OnFailure == schema.OnFailureFailFast {
-						failFastTriggered = true
-						runErr = ns.Error
+				if strings.TrimSpace(spec.Condition) != "" {
+					tmplCtx := m.buildTemplateContextLocked(st, inputs)
+					condOK, condErr := schema.EvaluateCondition(spec.Condition, tmplCtx)
+					if condErr != nil {
+						ns.Status = NodeStatusFailed
+						ns.Error = fmt.Sprintf("condition evaluation error: %v", condErr)
+						if spec.OnFailure == schema.OnFailureFailFast {
+							failFastTriggered = true
+							runErr = ns.Error
+						}
+						continue
 					}
-					continue
-				}
-				if !condOK {
-					ns.Status = NodeStatusSkipped
-					ns.Assessment = "skipped: condition evaluated to false (" + spec.Condition + ")"
-					continue
+					if !condOK {
+						ns.Status = NodeStatusSkipped
+						ns.Assessment = "skipped: condition evaluated to false (" + spec.Condition + ")"
+						continue
+					}
 				}
 				now := time.Now().UTC()
 				ns.Status = NodeStatusRunning
@@ -810,6 +1153,8 @@ func (m *Manager) finishRun(runID, status, errMsg string) {
 	now := time.Now().UTC()
 	var notifySpec schema.NotifySpec
 	var summary string
+	var tmplCtx schema.NodeTemplateContext
+	var wantNotify bool
 
 	m.mu.Lock()
 	st := m.runs[runID]
@@ -819,31 +1164,51 @@ func (m *Manager) finishRun(runID, status, errMsg string) {
 	st.FinishedAt = &now
 	st.UpdatedAt = now
 	notifySpec = st.Pipeline.Notify
-	tmplCtx := m.buildTemplateContextLocked(st, st.Inputs)
-	summary = formatRunSummary(st)
+	wantNotify = strings.TrimSpace(notifySpec.ComlinkContact) != "" &&
+		((status == RunStatusCompleted && notifySpec.OnComplete) ||
+			((status == RunStatusFailed || status == RunStatusCancelled) && notifySpec.OnFailure))
+	if wantNotify {
+		tmplCtx = m.buildTemplateContextLocked(st, st.Inputs)
+		summary = formatRunSummary(st)
+	}
+	if m.runIndex == nil {
+		m.runIndex = make(map[string]runSummary)
+	}
+	m.runIndex[runID] = summarizeRunState(st)
 	m.persistLocked(st)
 	m.mu.Unlock()
 
-	contact := strings.TrimSpace(schema.RenderTemplate(notifySpec.ComlinkContact, tmplCtx))
-
-	// Optional opt-in Comlink terminal notification.
-	shouldNotify := contact != "" &&
-		((status == RunStatusCompleted && notifySpec.OnComplete) ||
-			((status == RunStatusFailed || status == RunStatusCancelled) && notifySpec.OnFailure))
-	if shouldNotify {
-		if err := notify.SendComlink(context.Background(), contact, summary); err != nil {
-			m.mu.Lock()
-			st.NotifyStatus = "comlink notify warning: " + err.Error()
-			m.persistLocked(st)
-			m.mu.Unlock()
-		} else {
-			m.mu.Lock()
-			st.NotifyStatus = "notified " + contact
-			m.persistLocked(st)
-			m.mu.Unlock()
+	if wantNotify {
+		contact := strings.TrimSpace(schema.RenderTemplate(notifySpec.ComlinkContact, tmplCtx))
+		if contact != "" {
+			if err := notify.SendComlink(context.Background(), contact, summary); err != nil {
+				m.mu.Lock()
+				st.NotifyStatus = "comlink notify warning: " + err.Error()
+				m.runIndex[runID] = summarizeRunState(st)
+				m.persistLocked(st)
+				m.mu.Unlock()
+			} else {
+				m.mu.Lock()
+				st.NotifyStatus = "notified " + contact
+				m.runIndex[runID] = summarizeRunState(st)
+				m.persistLocked(st)
+				m.mu.Unlock()
+			}
 		}
 	}
+	// Flush terminal persistence via channel-backed FlushPersist (safe concurrently
+	// with active persistLocked calls) before retiring out of hot RAM so ResumeRun
+	// cannot overlap terminal persistence and disk state is durable before LRU eviction.
 	m.FlushPersist()
+	if m.dataDir != "" && isTerminalRunStatus(status) {
+		m.mu.Lock()
+		if m.runs[runID] == st && isTerminalRunStatus(st.Status) {
+			delete(m.runs, runID)
+			m.runIndex[runID] = summarizeRunState(st)
+			m.ensureColdCacheLocked().put(st)
+		}
+		m.mu.Unlock()
+	}
 }
 
 func (m *Manager) evaluateReadinessLocked(st *RunState, spec schema.NodeSpec) string {
@@ -1438,17 +1803,23 @@ func (m *Manager) persistLocked(st *RunState) {
 	m.pendingPersist[st.RunID] = snap
 	if !m.persistActive {
 		m.persistActive = true
-		m.persistDone = make(chan struct{})
-		go m.runPersistWorker(m.persistDone)
+		done := make(chan struct{})
+		m.persistDone = done
+		go m.runPersistWorker(done)
 	}
 }
 
 func (m *Manager) runPersistWorker(done chan struct{}) {
 	for {
 		m.mu.Lock()
+		m.inFlightPersistID = ""
+		m.inFlightPersistSnap = nil
 		if len(m.pendingOrder) == 0 {
 			m.persistActive = false
 			m.pendingOrder = m.pendingOrder[:0]
+			if m.persistDone == done {
+				m.persistDone = nil
+			}
 			close(done)
 			m.mu.Unlock()
 			return
@@ -1458,6 +1829,8 @@ func (m *Manager) runPersistWorker(done chan struct{}) {
 		m.pendingOrder = m.pendingOrder[1:]
 		snap := m.pendingPersist[runID]
 		delete(m.pendingPersist, runID)
+		m.inFlightPersistID = runID
+		m.inFlightPersistSnap = snap
 		m.mu.Unlock()
 		if snap != nil {
 			m.writeRunSnapshot(snap)
@@ -1629,8 +2002,8 @@ func nexumSwarmDirective(pipelineName, nodeID, goal string) string {
 Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_nectere`"+` MCP server tools (`+"`nex_*`"+`). Do NOT call Antigravity's built-in `+"`swarm`"+` tool.
 1. Initialize the Nexum Swarm via `+"`nex_swarm_init`"+` (`+"`title`"+`=%q, `+"`goal_purpose`"+`=%q, `+"`permission_policy: \"yolo\"`"+`, `+"`auto_settle: true`"+`, `+"`auto_dispatch: true`"+`, `+"`auto_escalate: true`"+`, `+"`annealing_mode: \"balanced\"`"+`, `+"`auto_depth_decay: true`"+`, `+"`default_witness_strategy: \"cross_family\"`"+`, `+"`default_witness_count: 2`"+`).
 2. Batch-declare the task DAG in one `+"`nex_task_create(tasks=[...])`"+` call following the 4-stage tapered pattern (Warm Recon -> Crystallize -> Execute -> Cross-Family Verify; using `+"`depends_on`"+`, `+"`owned_paths`"+` for shared-filesystem safety, `+"`cost_tier`"+` in `+"`trivial|standard|complex|critical`"+` — carve out fast recon, inventory, extraction, summary, and mechanical shards as `+"`cost_tier=\"trivial\"`"+`, optional explicit `+"`witnesses`"+`, and `+"`acceptance_criteria`"+`).
-3. Spawn tier-matched independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`: Anthropic `+"`opus-low`"+` for trivial/standard, `+"`opus-medium`"+` for complex, `+"`opus-high`"+` for critical; paired with Google `+"`flash-next`"+` for trivial/standard/complex/general or `+"`pro-next`"+` for critical) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
-   - Next-First call-metered routing & cost-optimal ladder (`+"`flash-lite -> flash-next -> hydrogen-high -> pro-next`"+`, draining call-metered `+"`pro-next`"+` (`+"`M260`"+`, 5k) and `+"`flash-next`"+` (`+"`M381`"+`, 20k) first while pacing secondary `+"`hydrogen-*`"+` (20k) and WTU `+"`neon-*`"+` (50M WTU) with a `+"`~10%%`"+` residual lead margin via `+"`DefaultNextLeadMarginPct = 10.0`"+` across the full 20h TTR horizon): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to Electron/Gluon when exposed; spills to `+"`flash-next`"+` at `+"`<= 5%%`"+`), `+"`standard`"+` / untagged -> `+"`flash-next`"+` (`+"`M381`"+`; Op A spillover: `+"`hydrogen-medium`"+`), `+"`complex`"+` -> call-metered `+"`pro-next`"+` (`+"`M260`"+`, narrow <6) or `+"`flash-next`"+` (`+"`M381`"+`, wide >=6, annealing down to `+"`flash-next`"+`), reserving WTU-metered `+"`neon-high`"+`/`+"`neon-xhigh`"+` for explicit pins or deep secondary pacing via WTU soft-offload (`+"`<= 45%%`"+` / `+"`>= 80k`"+` ctx -> `+"`flash-next`"+` / `+"`pro-next`"+` / `+"`hydrogen-xhigh`"+` `+"`M674`"+`), `+"`critical`"+` -> `+"`pro-next`"+` (`+"`M260`"+`, offloading to `+"`flash-next`"+` / `+"`hydrogen-xhigh`"+` only when `+"`pro-next <= 10%%`"+`, reserving `+"`pro-orchestrator`"+` `+"`M415`"+` for Op C/D fallback). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`pro-next`"+` / `+"`pro-orchestrator`"+`.
+3. Spawn tier-matched independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`: Anthropic `+"`opus-low`"+` for trivial/standard, `+"`opus-medium`"+` for complex, `+"`opus-high`"+` for critical; paired with Google `+"`flash`"+` for trivial/standard/complex/general or `+"`pro-max`"+` for critical) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
+   - Quota-aware routing & cost-optimal ladder (`+"`flash-lite -> flash -> pro -> pro-max`"+`, pacing primary call-metered buckets first with a `+"`~10%%`"+` residual lead margin via `+"`DefaultNextLeadMarginPct = 10.0`"+` across the full 20h TTR horizon): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to next-gen Flash Lite when exposed; spills to `+"`flash`"+` at `+"`<= 5%%`"+`), `+"`standard`"+` / untagged -> `+"`flash`"+` (Op A spillover: `+"`pro`"+`), `+"`complex`"+` -> `+"`pro`"+` (narrow <6) or `+"`flash`"+` (wide >=6, annealing down to `+"`flash`"+`), reserving WTU-metered tiers for explicit pins or soft-offload (`+"`<= 45%%`"+` / `+"`>= 80k`"+` ctx -> `+"`flash`"+` / `+"`pro`"+`), `+"`critical`"+` -> `+"`pro-max`"+` (offloading to `+"`pro`"+` / `+"`flash`"+` when primary quota `+"`<= 10%%`"+`). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`pro-max`"+`.
    - Output budget: instruct workers to keep `+"`nex_work_report`"+` concise (`+"`<=200 lines`"+`, evidence-cited) and pass `+"`park: true`"+`. Instruct verifiers to use `+"`nex_artifact_read(task_names=[...])`"+` and `+"`nex_witness_review(reviews=[...], park=true)`"+`.
 4. Park cleanly with `+"`nex_wait(wake_mode=\"events\")`"+`; under `+"`auto_settle: true`"+` the engine settles unanimous approvals, dispatches downstream tasks, and handles `+"`gen+1`"+` escalations automatically without coordinator turns, waking you when all tasks are terminal or if a task exceeds `+"`max_auto_rework`"+`.
 5. Use `+"`nex_accord_open`"+` (`+"`public`"+` or `+"`sealed_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
@@ -2057,11 +2430,9 @@ func (m *Manager) judgeFallbackGoalGate(
 		coordConvID = sup.CoordinatorConversationID()
 	}
 	if coordConvID == "" {
-		m.mu.Lock()
-		if st, ok := m.runs[runID]; ok {
+		if st, ok := m.getOrLoadRun(runID); ok {
 			coordConvID = st.CoordinatorConvID
 		}
-		m.mu.Unlock()
 	}
 	if coordConvID == "" {
 		shortRun := runID
@@ -2080,8 +2451,15 @@ func (m *Manager) judgeFallbackGoalGate(
 			return fallbackGoalGateVerdict{}, fmt.Errorf("start dag-coordinator conversation: %w", err)
 		}
 		m.mu.Lock()
-		if st, ok := m.runs[runID]; ok && st.CoordinatorConvID == "" {
+		st, ok := m.runs[runID]
+		if !ok {
+			st, ok = m.coldCache.get(runID)
+		}
+		if ok && st.CoordinatorConvID == "" {
 			st.CoordinatorConvID = coordConvID
+			if m.runIndex != nil {
+				m.runIndex[runID] = summarizeRunState(st)
+			}
 			m.persistLocked(st)
 		}
 		m.mu.Unlock()
@@ -2220,21 +2598,10 @@ func isFlashTrustModelQuery(requested string, models []lsclient.ModelInfo, bc *s
 		return false
 	}
 	isFlashBucket := func(bid string) bool {
-		return strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlash) ||
-			strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlashNext)
-	}
-	if enum, _, _, _, ok := swarm.CanonicalModelSpec(q); ok {
-		switch strings.ToUpper(enum) {
-		case "MODEL_GEMINI_FLASH_NEXT",
-			"MODEL_GEMINI_4_HYDROGEN_LOW",
-			"MODEL_GEMINI_4_HYDROGEN_MEDIUM",
-			"MODEL_GEMINI_4_HYDROGEN_HIGH",
-			"MODEL_GEMINI_4_HYDROGEN_XHIGH":
-			return true
-		}
-		if bc != nil && isFlashBucket(bc.BucketForModel(enum, "")) {
-			return true
-		}
+		b := strings.TrimSpace(bid)
+		return strings.EqualFold(b, swarm.BucketGeminiFlash) ||
+			strings.EqualFold(b, swarm.BucketGeminiFlashNext) ||
+			strings.EqualFold(b, "google-flash")
 	}
 	var buckets map[string]swarm.BucketMeta
 	ensureBuckets := func() map[string]swarm.BucketMeta {
@@ -2242,6 +2609,18 @@ func isFlashTrustModelQuery(requested string, models []lsclient.ModelInfo, bc *s
 			buckets = swarm.ResolveVirtualBuckets(models)
 		}
 		return buckets
+	}
+	if enum, label, _, _, ok := swarm.CanonicalModelSpec(q); ok {
+		switch strings.ToUpper(enum) {
+		case "MODEL_GEMINI_FLASH", "MODEL_GEMINI_FLASH_NEXT":
+			return true
+		}
+		if bc != nil && isFlashBucket(bc.BucketForModel(enum, label)) {
+			return true
+		}
+		if meta, ok := ensureBuckets()[strings.TrimSpace(enum)]; ok && isFlashBucket(meta.BucketID) {
+			return true
+		}
 	}
 	checkModel := func(mdl lsclient.ModelInfo) bool {
 		if isFlashBucket(mdl.BucketID) {
@@ -2293,11 +2672,14 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 		if meta, ok := ensureBuckets()[strings.TrimSpace(mdl.ModelEnum)]; ok && strings.EqualFold(meta.Family, "anthropic") {
 			return true
 		}
-		switch swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q) {
-		case "opus-5.5", "fable-5.2", "fable-5.1":
+		if _, _, fam, _, ok := swarm.CanonicalModelSpec(mdl.ModelEnum); ok && strings.EqualFold(fam, "anthropic") {
 			return true
 		}
-		return false
+		cp := strings.ToLower(swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q))
+		return strings.Contains(cp, "opus") ||
+			strings.Contains(cp, "sonnet") ||
+			strings.Contains(cp, "claude") ||
+			strings.Contains(cp, "haiku")
 	}
 	for _, mdl := range models {
 		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) {
@@ -2317,13 +2699,12 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 			return checkModel(mdl)
 		}
 	}
-	switch swarm.InferModelCheckpoint("", "", q) {
-	case "opus-5.5", "fable-5.2", "fable-5.1":
+	cp := strings.ToLower(swarm.InferModelCheckpoint("", "", q))
+	if strings.Contains(cp, "opus") || strings.Contains(cp, "sonnet") || strings.Contains(cp, "claude") || strings.Contains(cp, "haiku") {
 		return true
 	}
 	return strings.Contains(qLow, "claude") ||
 		strings.Contains(qLow, "opus") ||
-		strings.Contains(qLow, "fable") ||
 		strings.Contains(qLow, "sonnet") ||
 		strings.Contains(qLow, "haiku")
 }
@@ -2391,7 +2772,7 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 		if swarm.UsesVerifierReserve(quotaClass, role) {
 			return "opus-high"
 		}
-		return "flash-next"
+		return "flash"
 	}
 
 	bc, cong := m.cascadeControllers()

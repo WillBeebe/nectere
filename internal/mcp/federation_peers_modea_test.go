@@ -467,7 +467,7 @@ func TestFederationPeersModeA_RichTelemetryDisplayAndIneligibleReasons(t *testin
 		"self=+15550000001",
 		"- cloudtop-64c (`peer2`)",
 		"state=READY (eligible)",
-		"score=1324 slots=6/8 role=worker",
+		"score=1324 free_slots=6/8 role=worker",
 		"cpu=64c idle=94% load=1.25 psi=0.4%",
 		"ram=96G/128G",
 		"swap=0B",

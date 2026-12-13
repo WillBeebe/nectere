@@ -15,26 +15,30 @@ import (
 	"github.com/WillBeebe/nectere/internal/execagents"
 )
 
-func TestMulticall_Argv0DispatchAll8Roles(t *testing.T) {
+var expected11Roles = []string{
+	"nectere-actuator",
+	"nectere-bft-authority",
+	"nectere-budget-treasurer",
+	"nectere-event-sentinel",
+	"nectere-gate-witness",
+	"nectere-liveness-detector",
+	"nectere-mesh-broker",
+	"nectere-pacer",
+	"nectere-proof-verifier",
+	"nectere-threshold-custodian",
+	"nectere-verify-worker",
+}
+
+func TestMulticall_Argv0DispatchAll11Roles(t *testing.T) {
 	t.Parallel()
 
-	wantRoles := []string{
-		"nectere-actuator",
-		"nectere-budget-treasurer",
-		"nectere-event-sentinel",
-		"nectere-gate-witness",
-		"nectere-liveness-detector",
-		"nectere-mesh-broker",
-		"nectere-pacer",
-		"nectere-proof-verifier",
-	}
 	gotRoles := canonicalRoleNames()
-	if !slices.Equal(gotRoles, wantRoles) {
-		t.Fatalf("canonicalRoleNames() = %v, want %v", gotRoles, wantRoles)
+	if len(gotRoles) != 11 || !slices.Equal(gotRoles, expected11Roles) {
+		t.Fatalf("canonicalRoleNames() = %v (len=%d), want %v (len=11)", gotRoles, len(gotRoles), expected11Roles)
 	}
 
 	initReq := `{"id":"init-1","type":"init"}`
-	for _, role := range wantRoles {
+	for _, role := range expected11Roles {
 		t.Run(role, func(t *testing.T) {
 			t.Parallel()
 
@@ -70,55 +74,62 @@ func TestMulticall_Argv0DispatchAll8Roles(t *testing.T) {
 func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name     string
-		argv     []string
-		wantRole string
-	}{
-		{name: "flag_eq_full", argv: []string{"nectere-exec", "--role=nectere-pacer", "--version"}, wantRole: "nectere-pacer"},
-		{name: "flag_space_short", argv: []string{"nectere-exec", "--role", "gate-witness", "--version"}, wantRole: "nectere-gate-witness"},
-		{name: "single_dash_role", argv: []string{"nectere-exec", "-role=proof-verifier", "--version"}, wantRole: "nectere-proof-verifier"},
-		{name: "flag_after_version", argv: []string{"nectere-exec", "--version", "--role", "actuator"}, wantRole: "nectere-actuator"},
-		{name: "positional_short", argv: []string{"nectere-exec", "mesh-broker", "--version"}, wantRole: "nectere-mesh-broker"},
-		{name: "positional_full", argv: []string{"nectere-exec", "nectere-budget-treasurer", "--version"}, wantRole: "nectere-budget-treasurer"},
-		{name: "positional_liveness", argv: []string{"nectere-exec", "liveness-detector", "--version"}, wantRole: "nectere-liveness-detector"},
-		{name: "positional_sentinel", argv: []string{"nectere-exec", "event-sentinel", "--version"}, wantRole: "nectere-event-sentinel"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, spec := range execRoleSpecs {
+		t.Run("all_variants_"+spec.shortName, func(t *testing.T) {
 			t.Parallel()
-			var out, errBuf bytes.Buffer
-			code := run(tc.argv, strings.NewReader(""), &out, &errBuf)
-			if code != 0 {
-				t.Fatalf("argv=%v exit=%d stderr=%q", tc.argv, code, errBuf.String())
+			wantVer := spec.binaryName + " " + activeconv.BinaryVersion + "\n"
+			variants := [][]string{
+				{"nectere-exec", "--role=" + spec.binaryName, "--version"},
+				{"nectere-exec", "--role", spec.shortName, "--version"},
+				{"nectere-exec", "-role=" + spec.shortName, "--version"},
+				{"nectere-exec", "--version", "--role", spec.shortName},
+				{"nectere-exec", spec.shortName, "--version"},
+				{"nectere-exec", spec.binaryName, "--version"},
 			}
-			want := tc.wantRole + " " + activeconv.BinaryVersion + "\n"
-			if out.String() != want {
-				t.Fatalf("argv=%v stdout=%q, want %q", tc.argv, out.String(), want)
+			for _, argv := range variants {
+				var out, errBuf bytes.Buffer
+				code := run(argv, strings.NewReader(""), &out, &errBuf)
+				if code != 0 {
+					t.Fatalf("argv=%v exit=%d stderr=%q", argv, code, errBuf.String())
+				}
+				if out.String() != wantVer {
+					t.Fatalf("argv=%v stdout=%q, want %q", argv, out.String(), wantVer)
+				}
 			}
 		})
 	}
 
-	// Verify --role with --oneshot forwards payload to engine cleanly.
-	var out, errBuf bytes.Buffer
-	code := run([]string{"nectere-exec", "--role", "pacer", "--oneshot"}, strings.NewReader(`{"id":"p-1","type":"init"}`), &out, &errBuf)
-	if code != 0 {
-		t.Fatalf("--role pacer --oneshot exit=%d stderr=%q", code, errBuf.String())
-	}
-	var resp execagents.OutgoingMessage
-	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || !resp.OK || resp.ID != "p-1" {
-		t.Fatalf("unexpected pacer oneshot resp: err=%v resp=%+v", err, resp)
+	// Verify --role and positional --oneshot payload forwarding for legacy and new Style #3 roles.
+	for _, tc := range []struct {
+		name string
+		argv []string
+		id   string
+	}{
+		{name: "pacer", argv: []string{"nectere-exec", "--role", "pacer", "--oneshot"}, id: "p-1"},
+		{name: "verify_worker", argv: []string{"nectere-exec", "--role", "verify-worker", "--oneshot"}, id: "vw-1"},
+		{name: "threshold_custodian", argv: []string{"nectere-exec", "threshold-custodian", "--oneshot"}, id: "tc-1"},
+		{name: "bft_authority", argv: []string{"nectere-exec", "--role=bft-authority", "--oneshot"}, id: "bft-1"},
+	} {
+		var out, errBuf bytes.Buffer
+		req := `{"id":"` + tc.id + `","type":"init"}`
+		code := run(tc.argv, strings.NewReader(req), &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("%s oneshot exit=%d stderr=%q", tc.name, code, errBuf.String())
+		}
+		var resp execagents.OutgoingMessage
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil || !resp.OK || !resp.ZeroLLMTokens || resp.ID != tc.id || len(resp.Capabilities) == 0 {
+			t.Fatalf("unexpected %s oneshot resp: err=%v resp=%+v", tc.name, err, resp)
+		}
 	}
 
 	// Verify --list-roles, --version, and --help on bare nectere-exec.
-	out.Reset()
-	errBuf.Reset()
+	var out, errBuf bytes.Buffer
 	if code := run([]string{"nectere-exec", "--list-roles"}, strings.NewReader(""), &out, &errBuf); code != 0 {
 		t.Fatalf("--list-roles exit=%d stderr=%q", code, errBuf.String())
 	}
 	listed := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if !slices.Equal(listed, canonicalRoleNames()) {
-		t.Fatalf("--list-roles = %v, want %v", listed, canonicalRoleNames())
+	if len(listed) != 11 || !slices.Equal(listed, expected11Roles) {
+		t.Fatalf("--list-roles = %v (len=%d), want %v", listed, len(listed), expected11Roles)
 	}
 
 	out.Reset()
@@ -129,14 +140,21 @@ func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 	if !strings.Contains(out.String(), "nectere-exec "+activeconv.BinaryVersion) {
 		t.Fatalf("unexpected --version output: %q", out.String())
 	}
+	for _, role := range expected11Roles {
+		if !strings.Contains(out.String(), role) {
+			t.Fatalf("--version output missing role %q: %q", role, out.String())
+		}
+	}
 
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"nectere-exec", "--help"}, strings.NewReader(""), &out, &errBuf); code != 0 {
 		t.Fatalf("--help exit=%d stderr=%q", code, errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "nectere-pacer") {
-		t.Fatalf("expected usage to list roles, got %q", errBuf.String())
+	for _, role := range []string{"nectere-pacer", "nectere-verify-worker", "nectere-threshold-custodian", "nectere-bft-authority"} {
+		if !strings.Contains(errBuf.String(), role) {
+			t.Fatalf("expected usage to list %q, got %q", role, errBuf.String())
+		}
 	}
 }
 
@@ -161,7 +179,7 @@ func TestMulticall_UnknownAndMissingRoleErrors(t *testing.T) {
 	}
 }
 
-func TestMulticall_ParityWithIndividualCmdEntrypoints(t *testing.T) {
+func TestMulticall_ParityWithCmdEntrypointsAndAgents(t *testing.T) {
 	t.Parallel()
 
 	matches, err := filepath.Glob(filepath.Join("..", "nectere-*", "main.go"))
@@ -182,9 +200,73 @@ func TestMulticall_ParityWithIndividualCmdEntrypoints(t *testing.T) {
 		discovered = append(discovered, string(m[1]))
 	}
 	slices.Sort(discovered)
-	want := canonicalRoleNames()
-	if !slices.Equal(discovered, want) {
-		t.Fatalf("cmd/nectere-*/main.go execagents roles = %v, multicall registered = %v", discovered, want)
+	wantRegistered := canonicalRoleNames()
+	for _, role := range discovered {
+		if !slices.Contains(wantRegistered, role) {
+			t.Fatalf("cmd/nectere-*/main.go role %q not registered in multicall (%v)", role, wantRegistered)
+		}
+	}
+	var multicallOnly []string
+	for _, role := range wantRegistered {
+		if !slices.Contains(discovered, role) {
+			multicallOnly = append(multicallOnly, role)
+		}
+	}
+	wantMulticallOnly := []string{
+		"nectere-bft-authority",
+		"nectere-threshold-custodian",
+		"nectere-verify-worker",
+	}
+	if !slices.Equal(multicallOnly, wantMulticallOnly) {
+		t.Fatalf("multicall-only roles = %v, want %v", multicallOnly, wantMulticallOnly)
+	}
+
+	// Verify every Style #3 agent.json command_spec referencing bin/nectere-* resolves via nectere-exec.
+	agentManifests, err := filepath.Glob(filepath.Join("..", "..", "agents", "*", "agent.json"))
+	if err != nil {
+		t.Fatalf("glob agents/*/agent.json: %v", err)
+	}
+	checkedStyle3 := 0
+	for _, path := range agentManifests {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var manifest struct {
+			Name        string `json:"name"`
+			CommandSpec *struct {
+				Command string   `json:"command"`
+				Args    []string `json:"args"`
+			} `json:"command_spec"`
+		}
+		if err := json.Unmarshal(raw, &manifest); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		if manifest.CommandSpec == nil {
+			continue
+		}
+		cmd := strings.TrimSpace(manifest.CommandSpec.Command)
+		if cmd == "bin/nectere-exec" {
+			roleArg, _, _, _, _, err := parseMulticallArgs(manifest.CommandSpec.Args)
+			if err != nil {
+				t.Fatalf("%s parseMulticallArgs(%v): %v", path, manifest.CommandSpec.Args, err)
+			}
+			if _, ok := lookupExecRole(roleArg); !ok {
+				t.Fatalf("%s references unknown nectere-exec role %q", path, roleArg)
+			}
+			checkedStyle3++
+		} else if strings.HasPrefix(cmd, "bin/nectere-") && cmd != "bin/nectere-mcp" && cmd != "bin/nectere-hook" {
+			if _, ok := matchArgv0Role(cmd); !ok {
+				t.Fatalf("%s command %q does not resolve via multicall symlink dispatch", path, cmd)
+			}
+			checkedStyle3++
+		}
+	}
+	if checkedStyle3 != 10 {
+		t.Fatalf("checked %d Style #3 agent manifests, want 10", checkedStyle3)
+	}
+	if _, ok := matchArgv0Role("bin/nectere-liveness-detector"); !ok {
+		t.Fatalf("hybrid role bin/nectere-liveness-detector does not resolve via multicall symlink dispatch")
 	}
 }
 
@@ -201,19 +283,40 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 		t.Fatalf("go build nectere-exec: %v\n%s", err, out)
 	}
 
-	for _, role := range canonicalRoleNames() {
+	// Verify --list-roles, --role, and positional dispatch on the compiled multicall binary.
+	listOut, err := exec.Command(binPath, "--list-roles").CombinedOutput()
+	if err != nil {
+		t.Fatalf("nectere-exec --list-roles: %v\n%s", err, listOut)
+	}
+	listed := strings.Split(strings.TrimSpace(string(listOut)), "\n")
+	if !slices.Equal(listed, expected11Roles) {
+		t.Fatalf("compiled --list-roles = %v, want %v", listed, expected11Roles)
+	}
+
+	for _, role := range expected11Roles {
 		linkPath := filepath.Join(tmpDir, role)
-		if err := os.Symlink(binPath, linkPath); err != nil {
+		if err := os.Symlink("nectere-exec", linkPath); err != nil {
 			t.Fatalf("symlink %s: %v", role, err)
 		}
-		cmd := exec.Command(linkPath, "--version")
-		out, err := cmd.CombinedOutput()
+		out, err := exec.Command(linkPath, "--version").CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s --version: %v\n%s", role, err, out)
 		}
 		want := role + " " + activeconv.BinaryVersion + "\n"
 		if string(out) != want {
 			t.Fatalf("symlink %s --version = %q, want %q", role, string(out), want)
+		}
+
+		// Verify --role and positional dispatch for every role against compiled binary.
+		spec := execRolesByBinary[role]
+		for _, argv := range [][]string{{"--role", spec.shortName, "--version"}, {spec.shortName, "--version"}} {
+			out, err := exec.Command(binPath, argv...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("nectere-exec %v: %v\n%s", argv, err, out)
+			}
+			if string(out) != want {
+				t.Fatalf("nectere-exec %v = %q, want %q", argv, string(out), want)
+			}
 		}
 	}
 }

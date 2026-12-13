@@ -45,12 +45,19 @@ func readProcessTotalMemBytes() uint64 {
 }
 
 type activeSwarmStatsCache struct {
-	fingerprint   uint64
-	activeCount   int
-	activeWorkers int
-	allConvs      []string
-	workspaceDirs []string
-	capturedAt    time.Time
+	hasMutationSeq bool
+	mutationSeq    uint64
+	counts         swarm.SwarmCounts
+	fingerprint    uint64
+	activeCount    int
+	activeWorkers  int
+	allConvs       []string
+	workspaceDirs  []string
+	capturedAt     time.Time
+}
+
+type swarmMutationSeqProvider interface {
+	MutationSeq() uint64
 }
 
 // InboundDaemonOptions configures how InboundDaemonHandler binds Comlink v2
@@ -147,6 +154,12 @@ type InboundDaemonHandler struct {
 	activeCascades    map[string]struct{}
 	activeWorktrees   map[string]activeRemoteWorktree
 	overlayBaseCache  *worktree.OverlayBaseCache
+	roWorktreeCache   *roWorktreeCache
+	memberLocksMu     sync.Mutex
+	memberLocks       map[inboundMemberLockKey]*inboundMemberLockEntry
+	commitImportMu    sync.Mutex
+	commitImports     map[roWorktreeKey]*inboundCommitImport
+	commitImportCh    chan struct{}
 	repoDirCache      map[string]string
 	lastModelWarmAt   time.Time
 	modelWarmInFlight bool
@@ -177,6 +190,18 @@ func (h *InboundDaemonHandler) getOverlayBaseCache() *worktree.OverlayBaseCache 
 		h.overlayBaseCache = worktree.NewOverlayBaseCache(filepath.Join(h.remoteWorktreesBaseDir(), "bases"))
 	}
 	return h.overlayBaseCache
+}
+
+func (h *InboundDaemonHandler) getROWorktreeCache() *roWorktreeCache {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.roWorktreeCache == nil {
+		h.roWorktreeCache = newROWorktreeCache(filepath.Join(h.remoteWorktreesBaseDir(), "ro-cache"))
+	}
+	return h.roWorktreeCache
 }
 
 // NewInboundDaemonHandler constructs an InboundDaemonHandler wired to swarms and fed.
@@ -247,8 +272,9 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		activeWorktrees:  make(map[string]activeRemoteWorktree),
 		watchNotify:      make(chan struct{}, 1),
 	}
-	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.persistence.statePath() == "" {
+	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.StatePath() == "" {
 		if err := fed.SetStateDir(opts.DataDir); err != nil {
+			execCancel()
 			return nil, fmt.Errorf("configure federation state dir: %w", err)
 		}
 	}
@@ -278,11 +304,12 @@ func AttachInboundDaemonHandler(b *Bridge, swarms *swarm.Manager, opts InboundDa
 		return nil, err
 	}
 	b.mu.Lock()
-	if b.DaemonHandler != nil {
-		b.DaemonHandler.Close()
-	}
+	oldHandler := b.DaemonHandler
 	b.DaemonHandler = h
 	b.mu.Unlock()
+	if oldHandler != nil {
+		oldHandler.Close()
+	}
 
 	swarms.SetFederationDispatcher(b.Federation)
 	swarms.SetWorkspaceMeshDispatcher(b.Federation)
@@ -350,9 +377,9 @@ func (h *InboundDaemonHandler) StartWatcher(parent context.Context) {
 	notifyCh := h.watchNotify
 	ctx, cancel := context.WithCancel(parent)
 	h.watchCancel = cancel
+	h.watchWG.Add(1)
 	h.mu.Unlock()
 
-	h.watchWG.Add(1)
 	go func() {
 		defer h.watchWG.Done()
 		activeCount := h.pollCompletedInboundChildren(ctx)
@@ -442,9 +469,14 @@ func (h *InboundDaemonHandler) Close() {
 		delete(h.activeWorktrees, k)
 	}
 	ovCache := h.overlayBaseCache
+	roCache := h.roWorktreeCache
+	h.roWorktreeCache = nil
 	h.mu.Unlock()
 	for _, rec := range remainingWTs {
 		cleanupRemoteWorktreeRecord(rec)
+	}
+	if roCache != nil {
+		roCache.Close()
 	}
 	if ovCache != nil {
 		ovCache.DrainUnused()
@@ -609,7 +641,29 @@ func (c *HostMetricsCollector) SetRepoHints(knownFPs, extraDirs []string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.extraRepoFPs = normalizeRepoFingerprintList(knownFPs)
+	if len(knownFPs) == 0 && len(c.extraRepoFPs) == 0 {
+		// fast path: avoid empty map/slice alloc
+	} else {
+		c.extraRepoFPs = normalizeRepoFingerprintList(knownFPs)
+	}
+	if len(extraDirs) == 0 && len(c.extraRepoDirs) == 0 {
+		return
+	}
+	if len(extraDirs) == 1 && len(c.extraRepoDirs) == 1 && filepath.Clean(strings.TrimSpace(extraDirs[0])) == c.extraRepoDirs[0] {
+		return
+	}
+	if len(extraDirs) == len(c.extraRepoDirs) {
+		same := true
+		for i := range extraDirs {
+			if extraDirs[i] != c.extraRepoDirs[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return
+		}
+	}
 	c.extraRepoDirs = normalizeUniquePaths(extraDirs)
 }
 
@@ -636,7 +690,9 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 		age := now.Sub(c.lastAt)
 		if age >= 0 && age < c.opts.TTL {
 			snap := cloneHostMetricsSnapshot(c.lastSnap)
-			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			if len(c.extraRepoFPs) > 0 {
+				snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			}
 			c.mu.Unlock()
 			return snap
 		}
@@ -652,7 +708,9 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 		age := now.Sub(c.lastAt)
 		if age >= 0 && age < c.opts.TTL {
 			snap := cloneHostMetricsSnapshot(c.lastSnap)
-			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			if len(c.extraRepoFPs) > 0 {
+				snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			}
 			c.mu.Unlock()
 			return snap
 		}
@@ -889,7 +947,9 @@ func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) H
 		age := now.Sub(c.lastAt)
 		if age >= 0 && age < c.opts.TTL {
 			snap := cloneHostMetricsSnapshot(c.lastSnap)
-			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			if len(c.extraRepoFPs) > 0 {
+				snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			}
 			c.mu.Unlock()
 			return snap
 		}
@@ -1383,16 +1443,58 @@ func (h *InboundDaemonHandler) launchAsync(fn func(context.Context)) {
 }
 
 // collectActiveSwarmStats summarizes active swarms without deep-cloning
-// completed/cancelled swarms. It uses lock-free SwarmCounts() + ListSwarmSummaries()
-// and fingerprints active summaries so unchanged active swarms incur zero GetSwarm clones.
+// completed/cancelled swarms. It short-circuits BEFORE ListSwarmSummaries() using an
+// atomic Manager.MutationSeq() + TTL cache (0 B/op on hit), falling back to a SwarmCounts()
+// + TTL pre-check before touching ListSwarmSummaries() or GetSwarm().
 func (h *InboundDaemonHandler) collectActiveSwarmStats() (activeSwarms int, activeWorkers int, allConvs []string, workspaceDirs []string) {
 	if h == nil || h.swarms == nil {
 		return 0, 0, nil, nil
 	}
+	now := h.clock()
+	var (
+		hasMutSeq bool
+		mutSeq    uint64
+	)
+	if mp, ok := any(h.swarms).(swarmMutationSeqProvider); ok {
+		hasMutSeq = true
+		mutSeq = mp.MutationSeq()
+		h.mu.Lock()
+		if h.activeStatsCache.hasMutationSeq &&
+			h.activeStatsCache.mutationSeq == mutSeq &&
+			!h.activeStatsCache.capturedAt.IsZero() &&
+			now.Sub(h.activeStatsCache.capturedAt) < activeSwarmStatsCacheTTL {
+			cached := h.activeStatsCache
+			h.mu.Unlock()
+			return cached.activeCount, cached.activeWorkers, cached.allConvs, cached.workspaceDirs
+		}
+		h.mu.Unlock()
+	}
+
 	counts := h.swarms.SwarmCounts()
 	if counts.Active == 0 {
+		h.mu.Lock()
+		h.activeStatsCache = activeSwarmStatsCache{
+			hasMutationSeq: hasMutSeq,
+			mutationSeq:    mutSeq,
+			counts:         counts,
+			capturedAt:     now,
+		}
+		h.mu.Unlock()
 		return 0, 0, nil, nil
 	}
+	if !hasMutSeq {
+		h.mu.Lock()
+		if !h.activeStatsCache.hasMutationSeq &&
+			h.activeStatsCache.counts == counts &&
+			!h.activeStatsCache.capturedAt.IsZero() &&
+			now.Sub(h.activeStatsCache.capturedAt) < activeSwarmStatsCacheTTL {
+			cached := h.activeStatsCache
+			h.mu.Unlock()
+			return cached.activeCount, cached.activeWorkers, cached.allConvs, cached.workspaceDirs
+		}
+		h.mu.Unlock()
+	}
+
 	summaries := h.swarms.ListSwarmSummaries()
 	activeIDs := make([]string, 0, counts.Active)
 	hasher := fnv.New64a()
@@ -1417,13 +1519,15 @@ func (h *InboundDaemonHandler) collectActiveSwarmStats() (activeSwarms int, acti
 		return 0, 0, nil, nil
 	}
 	fp := hasher.Sum64()
-	now := h.clock()
 
 	h.mu.Lock()
 	if h.activeStatsCache.fingerprint == fp &&
 		h.activeStatsCache.activeCount == len(activeIDs) &&
 		!h.activeStatsCache.capturedAt.IsZero() &&
 		now.Sub(h.activeStatsCache.capturedAt) < activeSwarmStatsCacheTTL {
+		h.activeStatsCache.hasMutationSeq = hasMutSeq
+		h.activeStatsCache.mutationSeq = mutSeq
+		h.activeStatsCache.counts = counts
 		cached := h.activeStatsCache
 		h.mu.Unlock()
 		return cached.activeCount, cached.activeWorkers, cached.allConvs, cached.workspaceDirs
@@ -1464,12 +1568,15 @@ func (h *InboundDaemonHandler) collectActiveSwarmStats() (activeSwarms int, acti
 
 	h.mu.Lock()
 	h.activeStatsCache = activeSwarmStatsCache{
-		fingerprint:   fp,
-		activeCount:   activeSwarms,
-		activeWorkers: activeWorkers,
-		allConvs:      allConvs,
-		workspaceDirs: workspaceDirs,
-		capturedAt:    now,
+		hasMutationSeq: hasMutSeq,
+		mutationSeq:    mutSeq,
+		counts:         counts,
+		fingerprint:    fp,
+		activeCount:    activeSwarms,
+		activeWorkers:  activeWorkers,
+		allConvs:       allConvs,
+		workspaceDirs:  workspaceDirs,
+		capturedAt:     now,
 	}
 	h.mu.Unlock()
 	return activeSwarms, activeWorkers, allConvs, workspaceDirs
@@ -1526,7 +1633,13 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		activeSwarms, activeWorkers, allConvs, activeDirs = h.collectActiveSwarmStats()
 		activeWorkers += inboundActive
 		if len(activeDirs) > 0 {
-			extraDirs = append(extraDirs, activeDirs...)
+			if len(extraDirs) == 0 {
+				extraDirs = activeDirs
+			} else if len(extraDirs) == 1 && len(activeDirs) == 1 && extraDirs[0] == activeDirs[0] {
+				// already present, avoid allocating a 2-element duplicate slice
+			} else {
+				extraDirs = append(extraDirs, activeDirs...)
+			}
 		}
 	}
 
@@ -1582,7 +1695,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		return capInfo
 	}
 
-	famPct := make(map[string]int)
+	var famPct map[string]int
 	if bc := h.swarms.BucketController(); bc != nil {
 		var bucketPct map[string]int
 		bucketPct, famPct = bc.AdvertisedBucketQuotas()
@@ -1623,8 +1736,14 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	if qc := h.swarms.QuotaController(); qc != nil {
 		for _, fam := range []string{"google", "anthropic"} {
 			if qc.IsFrozen(fam) {
+				if famPct == nil {
+					famPct = make(map[string]int, 2)
+				}
 				famPct[fam] = 0
 			} else if _, exists := famPct[fam]; !exists && qc.Window(fam) > 0 {
+				if famPct == nil {
+					famPct = make(map[string]int, 2)
+				}
 				famPct[fam] = 100
 			}
 		}
@@ -3237,8 +3356,10 @@ func (h *InboundDaemonHandler) remoteWorktreesBaseDir() string {
 		return filepath.Clean(envDir)
 	}
 	dataDir := strings.TrimSpace(h.opts.DataDir)
-	if dataDir == "" && h.fed != nil && strings.TrimSpace(h.fed.persistence.statePath()) != "" {
-		dataDir = filepath.Dir(h.fed.persistence.statePath())
+	if dataDir == "" && h.fed != nil {
+		if sp := strings.TrimSpace(h.fed.StatePath()); sp != "" {
+			dataDir = filepath.Dir(sp)
+		}
 	}
 	// Production DataDir lives under ~/.gemini/antigravity/sidecar_data/... which trips
 	// Antigravity's hardcoded system protection boundary on read_file for read-only

@@ -79,16 +79,29 @@ Workspace: %s%s
 		name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, boardSeq, caller, brief, rules)
 }
 
-// inferModelFamily classifies a member's model into "anthropic", "google", or "other"
+// inferModelFamily classifies a member's model into "anthropic", "google", "openai", or "other"
 // for cross-family witness pooling (e.g., guaranteeing >=1 Anthropic + >=1 Google reviewer per task).
 func inferModelFamily(label, enum, requested string) string {
-	return model.InferModelFamily(label, enum, requested)
+	return inferModelFamilyWithProfile(label, enum, requested, nil)
+}
+
+func inferModelFamilyWithProfile(label, enum, requested string, prof *compiledProfile) string {
+	if fam := model.InferModelFamily(label, enum, requested); fam != "other" {
+		return fam
+	}
+	if prof == nil {
+		prof = currentCompiledProfile()
+	}
+	if fam := prof.inferFamily(label, enum, requested); fam != "" {
+		return fam
+	}
+	return "other"
 }
 
 // resolveAutoModel applies task-tier and width-aware automatic model tiering when model=="auto":
-//   - verifiers: alternate opus-{low,medium,high} (Anthropic) and flash-next / pro-next (Google) for balanced dual-family coverage
-//   - workers/planners: favor call-metered Next models first (trivial->flash-lite, standard/untagged->flash-next,
-//     critical->pro-next, complex->flash-next if width>=6 else pro-next), spilling to Hydrogen/Neon with a ~10% lead buffer.
+//   - verifiers: alternate opus-{low,medium,high} (Anthropic) and standard/critical Google tiers for balanced dual-family coverage
+//   - workers/planners: favor call-metered primary models first (trivial->lite, standard/untagged->flash,
+//     critical->pro-max/pro-next, complex->flash if width>=6 else complex-deep primary), spilling to secondary buckets with a ~10% lead buffer.
 func resolveAutoModel(role string, effectiveWorkerWidth, verifierSlot int, taskCostTier string) string {
 	return resolveAutoModelWithLatency(role, effectiveWorkerWidth, verifierSlot, 0, taskCostTier, nil)
 }
@@ -101,27 +114,32 @@ func resolveAutoModelWithLatency(role string, effectiveWorkerWidth, verifierSlot
 }
 
 // resolveAutoModelWithQuotaClass routes model selection by quota_class (with backward-compatible
-// role fallback) while preserving Flash Next standard routing orthogonally and honoring
+// role fallback) while preserving standard flash routing orthogonally and honoring
 // zero_token executable agents without burning LLM model slots.
 func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, lt *LatencyTracker) string {
 	qc := EffectiveQuotaClass(quotaClass, role)
 	normTier := NormalizeCostTier(taskCostTier)
+	prof := currentCompiledProfile()
+	trivialAlias := nonEmpty(prof.modelForTier(CostTierTrivial), "flash-lite")
+	standardAlias := nonEmpty(prof.modelForTier(CostTierStandard), "flash")
+	criticalAlias := nonEmpty(prof.modelForTier(CostTierCritical), "pro-max")
+	deepAlias := nonEmpty(prof.cascadePrimaryAlias("complex-deep"), criticalAlias)
 	switch qc {
 	case QuotaClassZeroToken:
 		return ""
 	case QuotaClassVerifier:
 		opusAlias := "opus-high"
-		googleAlias := "flash-next"
+		googleAlias := standardAlias
 		switch normTier {
 		case CostTierTrivial, CostTierStandard:
 			opusAlias = "opus-low"
-			googleAlias = "flash-next"
+			googleAlias = standardAlias
 		case CostTierComplex:
 			opusAlias = "opus-medium"
-			googleAlias = "flash-next"
+			googleAlias = standardAlias
 		case CostTierCritical:
 			opusAlias = "opus-high"
-			googleAlias = "pro-next"
+			googleAlias = criticalAlias
 		}
 		if lt != nil && lt.VerifierFamilyForSlot(verifierSlot, totalVerifiers) == "google" {
 			return googleAlias
@@ -151,31 +169,47 @@ func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidt
 
 	switch effectiveTier {
 	case CostTierTrivial:
-		return "flash-lite"
+		return trivialAlias
 	case CostTierStandard:
-		return "flash-next"
+		return standardAlias
 	case CostTierCritical:
-		return "pro-next"
+		return criticalAlias
 	case CostTierComplex:
 		if effectiveWorkerWidth >= 6 {
-			return "flash-next"
+			return standardAlias
 		}
-		return "pro-next"
+		return deepAlias
 	default:
-		// Default untagged auto workers to flash-next regardless of swarm width.
-		return "flash-next"
+		// Default untagged auto workers to the standard call-metered flash tier regardless of swarm width.
+		return standardAlias
 	}
 }
 
 // resolveAutoModelWithReadOnly routes untagged or trivial ReadOnly worker spawns to flash-lite
 // while keeping resolveAutoModelWithQuotaClass compatible for existing callers and tests.
 func resolveAutoModelWithReadOnly(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, taskReadOnly bool, lt *LatencyTracker) string {
+	return resolveAutoModelForTask(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, taskReadOnly, false, lt)
+}
+
+// resolveAutoModelForTask routes auto model selection while keeping multi-file
+// concurrency workers at R3/R4 without width>=6 downgrade.
+func resolveAutoModelForTask(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, taskReadOnly, multiFileConcurrency bool, lt *LatencyTracker) string {
 	qc := EffectiveQuotaClass(quotaClass, role)
 	normTier := NormalizeCostTier(taskCostTier)
 	if taskReadOnly && (normTier == "" || normTier == CostTierTrivial) && qc != QuotaClassZeroToken && qc != QuotaClassVerifier {
-		return "flash-lite"
+		return nonEmpty(ModelForCostTier(CostTierTrivial), "flash-lite")
 	}
-	return resolveAutoModelWithQuotaClass(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, lt)
+	if multiFileConcurrency && !taskReadOnly && qc != QuotaClassZeroToken && qc != QuotaClassVerifier && qc != QuotaClassTrivial {
+		if normTier == "" {
+			normTier = CostTierComplex
+		}
+		if normTier == CostTierComplex {
+			prof := currentCompiledProfile()
+			criticalAlias := nonEmpty(prof.modelForTier(CostTierCritical), "pro-max")
+			return nonEmpty(prof.cascadePrimaryAlias("complex-deep"), criticalAlias)
+		}
+	}
+	return resolveAutoModelWithQuotaClass(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, normTier, lt)
 }
 
 func resolveSwarmAnnealingConfig(autoSettle bool, rawMode string, autoDepthDecayPtr *bool, rawWTUCtx int, inheritMode string, hasInheritDepthDecay bool, inheritDepthDecay bool, inheritWTUCtx int) (mode string, autoDepthDecay bool, wtuCtx int, err error) {
@@ -224,7 +258,7 @@ func clampAutoModelToMaxRank(requestedModel, role string, maxRank int) string {
 		if strings.EqualFold(inferModelFamily("", "", requestedModel), "anthropic") {
 			switch maxRank {
 			case 1:
-				return "flash-lite"
+				return nonEmpty(ModelForCostTier(CostTierTrivial), "flash-lite")
 			case 2:
 				return "opus-low"
 			case 3:
@@ -236,11 +270,11 @@ func clampAutoModelToMaxRank(requestedModel, role string, maxRank int) string {
 	}
 	switch maxRank {
 	case 1:
-		return "flash-lite"
+		return nonEmpty(ModelForCostTier(CostTierTrivial), "flash-lite")
 	case 2:
-		return "flash-next"
+		return nonEmpty(ModelForCostTier(CostTierStandard), "flash")
 	case 3:
-		return "hydrogen-high"
+		return nonEmpty(ModelForCostTier(CostTierComplex), "pro")
 	default:
 		return requestedModel
 	}

@@ -21,7 +21,7 @@ func supReq(t *testing.T, ok bool, msg string, args ...any) {
 
 func testCoordSpec(maxTurns int) schema.CoordinatorSpec {
 	return schema.CoordinatorSpec{
-		Agent: "dag-coordinator", Model: "Gemini 4 Hydrogen (High)",
+		Agent: "dag-coordinator", Model: "Gemini Pro",
 		MaxTurnsPerNode: maxTurns, MaxQuestionAnswers: 5,
 		PermissionPolicy: schema.PermissionPolicyYOLO, OnBudgetExhausted: schema.BudgetPolicyIncomplete,
 	}
@@ -52,7 +52,7 @@ type fakeLS struct {
 
 func (f *fakeLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) { return nil, nil }
 func (f *fakeLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
-	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: q}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO", Label: q}, nil
 }
 func (f *fakeLS) CancelCascadeInvocation(context.Context, string, bool) error { return nil }
 func (f *fakeLS) StartCascade(_ context.Context, p lsclient.StartCascadeParams) (string, error) {
@@ -164,7 +164,7 @@ func TestSupervisor_ZeroHITLInterceptsSwarmWorkerAndSteersToGoal(t *testing.T) {
 	res, err := sup.RunNodeToGoal(context.Background(), NodeExecRequest{
 		RunID: "run-1", PipelineName: "test-pipe", NodeConvID: "conv-node",
 		Node:   schema.NodeSpec{ID: "swarm_research", Name: "Swarm Research", PermissionPolicy: schema.PermissionPolicyYOLO, TimeoutSeconds: 10},
-		Prompt: "Research AI strategy", ModelEnum: "MODEL_GEMINI_4_NEON_XHIGH",
+		Prompt: "Research AI strategy", ModelEnum: "MODEL_GEMINI_PRO_MAX",
 		Goal: "Deliver complete brief with risk matrix", Acceptance: "Includes Executive Summary and risk matrix",
 		IsInitialSwarm: true,
 	})
@@ -229,7 +229,7 @@ func TestSupervisor_AsyncAskQuestionImmediateCheckAndNonBlockingCoordID(t *testi
 		res, runErr = sup.RunNodeToGoal(context.Background(), NodeExecRequest{
 			RunID: "run-async", PipelineName: "test-pipe", NodeConvID: "conv-node",
 			Node:   schema.NodeSpec{ID: "n1", Name: "Node 1", PermissionPolicy: schema.PermissionPolicyYOLO, TimeoutSeconds: 10, SkipGoalGate: true},
-			Prompt: "go", ModelEnum: "MODEL_GEMINI_4_NEON_HIGH",
+			Prompt: "go", ModelEnum: "MODEL_GEMINI_PRO",
 		})
 	}()
 

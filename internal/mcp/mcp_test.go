@@ -17,7 +17,7 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func testModelEnum(code string) string { return "MODEL_PLACEHOLDER_" + code }
+func testModelEnum(code string) string { return "MODEL_" + code }
 
 // TestMain caps defaultPaillierPool at 1 key during internal/mcp tests so single
 // sealed_paillier tests do not spawn 8x background 3072-bit keygen refill storms.
@@ -588,16 +588,16 @@ func TestMCPKeyNormalizationAndErgonomics(t *testing.T) {
 func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 	t.Parallel()
 	ls := &tkMCPStubLS{models: []lsclient.ModelInfo{
-		{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: testModelEnum("M198"), QuotaPct: 92, AliasHints: []string{"flash-lite"}},
-		{Label: "Gemini 4 Flash (Next)", ModelEnum: testModelEnum("M381"), QuotaPct: 80, AliasHints: []string{"flash-next"}},
-		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: testModelEnum("M484"), QuotaPct: 75, AliasHints: []string{"hydrogen-medium"}},
-		{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: testModelEnum("M674"), QuotaPct: 88, AliasHints: []string{"hydrogen-xhigh"}},
+		{Label: "Gemini Flash Lite", ModelEnum: testModelEnum("GEMINI_FLASH_LITE"), QuotaPct: 92, AliasHints: []string{"flash-lite"}},
+		{Label: "Gemini Flash Next", ModelEnum: testModelEnum("GEMINI_FLASH_NEXT"), QuotaPct: 80, AliasHints: []string{"flash-next"}},
+		{Label: "Gemini Pro (High)", ModelEnum: testModelEnum("GEMINI_PRO_HIGH"), QuotaPct: 75, AliasHints: []string{"pro"}},
+		{Label: "Gemini Pro Next", ModelEnum: testModelEnum("GEMINI_PRO_NEXT"), QuotaPct: 88, AliasHints: []string{"pro-next"}},
 	}}
 	h, coordConv := newMCPTestHarnessWithLS(t, ls, false), "conv-lite-coord"
 	h.init(t, coordConv, "Lite Role & Advisory Test", "Verify ModelRoleTag and advisories", nil)
 
 	h.mustText(t, coordConv, "nex_worker_manage", map[string]any{"action": "models"},
-		"[trivial · primary lite]", "[standard · primary flash]", "[standard]", "[complex/critical · call-metered flash trust]")
+		"[trivial · primary lite]", "[standard · primary flash]", "[complex]", "[complex/critical · primary pro next]")
 
 	batchRes := h.mustText(t, coordConv, "nex_task_create", map[string]any{"tasks": []map[string]any{
 		{"name": "scout_repo", "purpose": "Scan repository layout"},

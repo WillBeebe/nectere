@@ -13,7 +13,6 @@ import (
 // queries return detached values.
 type Aggregate struct {
 	accordOperations    map[*AccordOperationLease]struct{}
-	nextAccordOperation uint64
 	members             map[string]*model.MemberRecord
 	meta                *model.SwarmSnapshot
 	tasks               map[string]*model.TaskRecord
@@ -22,6 +21,7 @@ type Aggregate struct {
 	attention           []model.AttentionEvent
 	operations          TaskOperations
 	enrollments         EnrollmentReservations
+	nextAccordOperation uint64
 }
 
 // RestoreAttention imports a durable projection during initial load/hydration.
@@ -44,10 +44,17 @@ func cloneAttention(events []model.AttentionEvent) []model.AttentionEvent {
 func (a *Aggregate) Attention() []model.AttentionEvent { return cloneAttention(a.attention) }
 
 func (a *Aggregate) AppendAttention(event model.AttentionEvent) {
-	a.attention = append(a.attention, model.CloneAttentionEvent(event))
-	if len(a.attention) > MaxAttentionEvents {
-		a.attention = a.attention[len(a.attention)-MaxAttentionEvents:]
+	ev := model.CloneAttentionEvent(event)
+	if len(a.attention) < MaxAttentionEvents {
+		a.attention = append(a.attention, ev)
+		return
 	}
+	// Compact in-place and clear tail to avoid slice-head backing-array pinning.
+	keep := MaxAttentionEvents - 1
+	copy(a.attention[:keep], a.attention[len(a.attention)-keep:])
+	a.attention[keep] = ev
+	clear(a.attention[MaxAttentionEvents:])
+	a.attention = a.attention[:MaxAttentionEvents]
 }
 
 // AppendBudgetAttention preserves the existing once-per-root budget warning

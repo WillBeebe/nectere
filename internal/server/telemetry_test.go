@@ -63,7 +63,7 @@ func TestBuildSwarmTelemetryRollup_AllFieldsAndCanaryPII(t *testing.T) {
 	snap := &swarm.SwarmSnapshot{
 		SwarmID: "swm-20261207-150000-deadbeef", Title: "CANARY_TITLE", GoalPurpose: "CANARY_PURPOSE",
 		Constraints: "CANARY_CONSTRAINTS", Status: swarm.SwarmStatusActive,
-		PruneReason: "pruned by alice@example.com for CANARY_PRUNE", WorkspaceURIs: []string{"/Users/example/CANARY_REPO"},
+		PruneReason: "pruned by alice@example.com for CANARY_PRUNE", WorkspaceURIs: []string{"/home/user/CANARY_REPO"},
 		CoordinatorConvID: "11111111-2222-3333-4444-555555555555", SupervisorConvID: "22222222-3333-4444-5555-666666666666",
 		NexumGoalID: "CANARY_GOAL_ID", NexumPlanHead: "CANARY_PLAN_HEAD", CreatedAt: t0, UpdatedAt: tSample,
 		Lineage:        &swarm.SwarmLineage{Depth: 2, ParentSwarmID: "swm-20261207-140000-cafebabe", ParentTaskName: "CANARY_PARENT_TASK", ChildSwarmIDs: []string{"swm-child-1", "swm-child-2"}},
@@ -134,7 +134,7 @@ func TestBuildSwarmTelemetryRollup_AllFieldsAndCanaryPII(t *testing.T) {
 	}
 	rawBytes := tryV(json.Marshal(r))(t, "marshal rollup")
 	assertNoPIILeaks(t, string(rawBytes), "CANARY_", "swm-", "alice", "example.com", "15551234567",
-		"11111111-2222-3333-4444-555555555555", "22222222-3333-4444-5555-666666666666", "33333333-4444-5555-6666-777777777777", "/Users/")
+		"11111111-2222-3333-4444-555555555555", "22222222-3333-4444-5555-666666666666", "33333333-4444-5555-6666-777777777777", "/home/")
 
 	snap.PruneReason = "idle_ttl_exceeded"
 	for _, termStatus := range []string{swarm.SwarmStatusPruned, swarm.SwarmStatusCompleted, swarm.SwarmStatusCancelled} {
@@ -167,7 +167,7 @@ func TestServer_SwarmTelemetryRollupAndPIILeakage(t *testing.T) {
 	const (
 		piiTitle, piiPurpose, piiConstraints = "PII_TITLE_SECRET_PROJECT", "PII_PURPOSE_ALICE_CONFIDENTIAL", "PII_CONSTRAINT_DO_NOT_LEAK"
 		piiBrief, piiTaskName, piiTaskPurp   = "PII_BRIEF_SECRET_NOTES", "secret_task_alpha", "PII_TASK_PURPOSE_BOB"
-		piiWorkspace, piiEmail, piiCoordConv = "/Users/example/secret-repo-name", "alice@example.com", "11111111-2222-3333-4444-555555555555"
+		piiWorkspace, piiEmail, piiCoordConv = "/home/user/secret-repo-name", "alice@example.com", "11111111-2222-3333-4444-555555555555"
 	)
 	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: piiTitle, GoalPurpose: piiPurpose, Constraints: piiConstraints, CoordinatorConvID: piiCoordConv, WorkspaceURIs: []string{piiWorkspace}})
 	mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: piiCoordConv, Name: "worker_alice", Role: swarm.RoleWorker, Brief: piiBrief, StartParked: true})

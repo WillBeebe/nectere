@@ -107,3 +107,100 @@ func TestChallengeSplitAndCap(t *testing.T) {
 		t.Fatal("non-split challenge accepted")
 	}
 }
+
+func TestApplyReview_InfraRetryVsCodeReworkCounters(t *testing.T) {
+	cur, in := reviewFixture()
+	cur.Generation = 1
+	in.Expected = VersionOf(cur)
+	in.Commit.Generation = 1
+	in.Receipt.Generation = 1
+	in.Receipt.CommitHash = nex.Hash(in.Commit)
+	in.Record.Assessment = "fail-closed dissent: remote verifier execution failed (gcert blade:sso expired)"
+	in.Commit.AssessmentHash = nex.Hash(in.Record.Assessment)
+	in.Receipt.CommitHash = nex.Hash(in.Commit)
+
+	res, err := ApplyReview(cur, in)
+	if err != nil {
+		t.Fatalf("ApplyReview(infra) error = %v", err)
+	}
+	if res.Settlement != reviewpolicy.InfraRetry {
+		t.Fatalf("settlement = %s, want %s", res.Settlement, reviewpolicy.InfraRetry)
+	}
+	if res.Task.InfraRetryCount != 1 || res.Task.CodeReworkCount != 0 {
+		t.Fatalf("counters = (%d infra, %d code), want (1, 0)", res.Task.InfraRetryCount, res.Task.CodeReworkCount)
+	}
+
+	// Exhaust default infra retry budget (3) without mutating CodeReworkCount.
+	cur2, in2 := reviewFixture()
+	cur2.Generation = 4
+	cur2.InfraRetryCount = 3
+	in2.Expected = VersionOf(cur2)
+	in2.Commit.Generation = 4
+	in2.Receipt.Generation = 4
+	in2.Record.Assessment = "fail-closed dissent: remote verifier execution failed"
+	in2.Commit.AssessmentHash = nex.Hash(in2.Record.Assessment)
+	in2.Receipt.CommitHash = nex.Hash(in2.Commit)
+	res2, err := ApplyReview(cur2, in2)
+	if err != nil {
+		t.Fatalf("ApplyReview(infra exhausted) error = %v", err)
+	}
+	if res2.Settlement != reviewpolicy.Exhausted {
+		t.Fatalf("infra exhausted settlement = %s, want %s", res2.Settlement, reviewpolicy.Exhausted)
+	}
+	if res2.Task.InfraRetryCount != 3 || res2.Task.CodeReworkCount != 0 {
+		t.Fatalf("exhausted infra counters = (%d, %d), want (3, 0)", res2.Task.InfraRetryCount, res2.Task.CodeReworkCount)
+	}
+
+	// Genuine code dissent at Gen=4 with InfraRetryCount=3 uses CodeReworkCount=0->1 and returns Rework.
+	cur3, in3 := reviewFixture()
+	cur3.Generation = 4
+	cur3.InfraRetryCount = 3
+	cur3.CodeReworkCount = 0
+	in3.Expected = VersionOf(cur3)
+	in3.Commit.Generation = 4
+	in3.Receipt.Generation = 4
+	in3.Record.Assessment = "assertion failure in unit tests"
+	in3.Commit.AssessmentHash = nex.Hash(in3.Record.Assessment)
+	in3.Receipt.CommitHash = nex.Hash(in3.Commit)
+	res3, err := ApplyReview(cur3, in3)
+	if err != nil {
+		t.Fatalf("ApplyReview(code after infra) error = %v", err)
+	}
+	if res3.Settlement != reviewpolicy.Rework {
+		t.Fatalf("code after infra settlement = %s, want %s", res3.Settlement, reviewpolicy.Rework)
+	}
+	if res3.Task.InfraRetryCount != 3 || res3.Task.CodeReworkCount != 1 {
+		t.Fatalf("code after infra counters = (%d, %d), want (3, 1)", res3.Task.InfraRetryCount, res3.Task.CodeReworkCount)
+	}
+
+	// Explicit InfraRetryBudget and MaxRework overrides are respected, and spec defects remain Renegotiate.
+	cur4, in4 := reviewFixture()
+	cur4.InfraRetryCount = 1
+	in4.Expected = VersionOf(cur4)
+	in4.InfraRetryBudget = 1
+	in4.Record.Assessment = "code_sync unpack failed: missing Deliverable Git Worktree"
+	in4.Commit.AssessmentHash = nex.Hash(in4.Record.Assessment)
+	in4.Receipt.CommitHash = nex.Hash(in4.Commit)
+	res4, err := ApplyReview(cur4, in4)
+	if err != nil {
+		t.Fatalf("ApplyReview(custom infra budget) error = %v", err)
+	}
+	if res4.Settlement != reviewpolicy.Exhausted {
+		t.Fatalf("custom infra budget settlement = %s, want %s", res4.Settlement, reviewpolicy.Exhausted)
+	}
+
+	cur5, in5 := reviewFixture()
+	cur5.ReportOutcome = nex.WorkSpecDefect
+	cur5.InfraRetryCount = 3
+	in5.Expected = VersionOf(cur5)
+	in5.Record.Assessment = "fail-closed dissent: remote verifier execution failed"
+	in5.Commit.AssessmentHash = nex.Hash(in5.Record.Assessment)
+	in5.Receipt.CommitHash = nex.Hash(in5.Commit)
+	res5, err := ApplyReview(cur5, in5)
+	if err != nil {
+		t.Fatalf("ApplyReview(spec defect) error = %v", err)
+	}
+	if res5.Settlement != reviewpolicy.Renegotiate {
+		t.Fatalf("spec defect settlement = %s, want %s", res5.Settlement, reviewpolicy.Renegotiate)
+	}
+}

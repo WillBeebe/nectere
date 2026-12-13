@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -54,7 +55,7 @@ func TestSQLiteWAL_SplitPoolsDepthTuningAndReadOnly(t *testing.T) {
 	}
 	defer func() { _ = backend.Close() }()
 
-	// 1. Root swarm (depth == 0): writeDB MaxOpenConns(1), readDB MaxOpenConns(8), cache_size(-16384).
+	// 1. Root swarm (depth == 0): writeDB MaxOpenConns(1), readDB MaxOpenConns(SQLiteRootReadMaxOpenConns), cache_size(SQLiteRootCachePages).
 	rootID := "swm-root-wal"
 	rootStores, err := openSwarmStoresAtDepth(backend, rootID, 0)
 	if err != nil {
@@ -79,8 +80,8 @@ func TestSQLiteWAL_SplitPoolsDepthTuningAndReadOnly(t *testing.T) {
 	if got := rootLease.WriteDB().Stats().MaxOpenConnections; got != 1 {
 		t.Fatalf("root writeDB MaxOpenConnections=%d, want 1", got)
 	}
-	if got := rootLease.ReadDB().Stats().MaxOpenConnections; got != 8 {
-		t.Fatalf("root readDB MaxOpenConnections=%d, want 8", got)
+	if got := rootLease.ReadDB().Stats().MaxOpenConnections; got != statebackend.SQLiteRootReadMaxOpenConns {
+		t.Fatalf("root readDB MaxOpenConnections=%d, want %d", got, statebackend.SQLiteRootReadMaxOpenConns)
 	}
 
 	// Verify writeDB PRAGMAs.
@@ -96,19 +97,19 @@ func TestSQLiteWAL_SplitPoolsDepthTuningAndReadOnly(t *testing.T) {
 	if got := queryPragmaInt(t, rootLease.WriteDB(), "temp_store"); got != 2 {
 		t.Fatalf("root writeDB temp_store=%d, want 2 (MEMORY)", got)
 	}
-	if got := queryPragmaInt(t, rootLease.WriteDB(), "cache_size"); got != -16384 {
-		t.Fatalf("root writeDB cache_size=%d, want -16384", got)
+	if got := queryPragmaInt(t, rootLease.WriteDB(), "cache_size"); got != statebackend.SQLiteRootCachePages {
+		t.Fatalf("root writeDB cache_size=%d, want %d", got, statebackend.SQLiteRootCachePages)
 	}
 
-	// Verify readDB PRAGMAs (mode=ro + query_only=ON + cache_size=-16384).
+	// Verify readDB PRAGMAs (mode=ro + query_only=ON + cache_size=SQLiteRootCachePages).
 	if got := queryPragmaInt(t, rootLease.ReadDB(), "busy_timeout"); got != 5000 {
 		t.Fatalf("root readDB busy_timeout=%d, want 5000", got)
 	}
 	if got := queryPragmaInt(t, rootLease.ReadDB(), "temp_store"); got != 2 {
 		t.Fatalf("root readDB temp_store=%d, want 2 (MEMORY)", got)
 	}
-	if got := queryPragmaInt(t, rootLease.ReadDB(), "cache_size"); got != -16384 {
-		t.Fatalf("root readDB cache_size=%d, want -16384", got)
+	if got := queryPragmaInt(t, rootLease.ReadDB(), "cache_size"); got != statebackend.SQLiteRootCachePages {
+		t.Fatalf("root readDB cache_size=%d, want %d", got, statebackend.SQLiteRootCachePages)
 	}
 	if got := queryPragmaInt(t, rootLease.ReadDB(), "query_only"); got != 1 {
 		t.Fatalf("root readDB query_only=%d, want 1 (ON)", got)
@@ -125,7 +126,7 @@ func TestSQLiteWAL_SplitPoolsDepthTuningAndReadOnly(t *testing.T) {
 		t.Fatalf("expected non-empty nexum.db at %q, err=%v info=%v", dbPath, err, info)
 	}
 
-	// 2. Child swarm (depth > 0): writeDB MaxOpenConns(1), readDB MaxOpenConns(2), cache_size(-2048).
+	// 2. Child swarm (depth > 0): writeDB MaxOpenConns(1), readDB MaxOpenConns(SQLiteChildReadMaxOpenConns), cache_size(SQLiteChildCachePages).
 	childID := "swm-child-d2"
 	if _, err := openSwarmStoresAtDepth(backend, childID, 2); err != nil {
 		t.Fatalf("openSwarmStoresAtDepth(child, 2): %v", err)
@@ -139,14 +140,14 @@ func TestSQLiteWAL_SplitPoolsDepthTuningAndReadOnly(t *testing.T) {
 	if got := childLease.WriteDB().Stats().MaxOpenConnections; got != 1 {
 		t.Fatalf("child writeDB MaxOpenConnections=%d, want 1", got)
 	}
-	if got := childLease.ReadDB().Stats().MaxOpenConnections; got != 2 {
-		t.Fatalf("child readDB MaxOpenConnections=%d, want 2", got)
+	if got := childLease.ReadDB().Stats().MaxOpenConnections; got != statebackend.SQLiteChildReadMaxOpenConns {
+		t.Fatalf("child readDB MaxOpenConnections=%d, want %d", got, statebackend.SQLiteChildReadMaxOpenConns)
 	}
-	if got := queryPragmaInt(t, childLease.WriteDB(), "cache_size"); got != -2048 {
-		t.Fatalf("child writeDB cache_size=%d, want -2048", got)
+	if got := queryPragmaInt(t, childLease.WriteDB(), "cache_size"); got != statebackend.SQLiteChildCachePages {
+		t.Fatalf("child writeDB cache_size=%d, want %d", got, statebackend.SQLiteChildCachePages)
 	}
-	if got := queryPragmaInt(t, childLease.ReadDB(), "cache_size"); got != -2048 {
-		t.Fatalf("child readDB cache_size=%d, want -2048", got)
+	if got := queryPragmaInt(t, childLease.ReadDB(), "cache_size"); got != statebackend.SQLiteChildCachePages {
+		t.Fatalf("child readDB cache_size=%d, want %d", got, statebackend.SQLiteChildCachePages)
 	}
 	if got := queryPragmaInt(t, childLease.ReadDB(), "query_only"); got != 1 {
 		t.Fatalf("child readDB query_only=%d, want 1", got)

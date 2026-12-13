@@ -11,7 +11,7 @@ func TestRemoteCompletionReceiptBindsSignedGenerationAndActor(t *testing.T) {
 	f := newCollabFix(t, false, 2)
 	f.spawn("worker", RoleWorker, "flash-lite")
 	f.spawn("first", RoleVerifier, "opus-high")
-	f.spawn("second", RoleVerifier, "hydrogen-high")
+	f.spawn("second", RoleVerifier, "pro")
 	f.task("remote", "receipt adoption", func(r *CreateTaskRequest) { r.Witnesses = []string{"first", "second"} })
 	f.claim("remote", "worker")
 	task := f.state().Tasks["remote"]

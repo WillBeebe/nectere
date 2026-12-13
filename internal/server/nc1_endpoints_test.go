@@ -12,7 +12,7 @@ import (
 func TestHandleAgents_RichRegistryMetadata(t *testing.T) {
 	h := newServerTestHarness(t, false, func(c *Config) { c.Token = "tok-agents"; c.LS = nil })
 	mustWriteTestFile(t, filepath.Join(h.PluginRoot, "agents", "conflict-broker", "agent.json"), []byte(`{"name":"conflict-broker","description":"Brokers path reservations","main_agent":false,"subagent":true,"provider_name":"nectere","quota_class":"standard","default_role":"broker","default_permission_policy":"strict","capability_tags":["workspace_bus"],"domain_roles":["arbiter"],"kickoff_template":"Reserve paths cleanly.","configPath":{"relativePathToConfig":"config.yaml"}}`))
-	mustWriteTestFile(t, filepath.Join(h.PluginRoot, "agents", "conflict-broker", "config.yaml"), []byte("agent_config:\n  model: MODEL_GEMINI_4_HYDROGEN_MEDIUM\n  mixin_config:\n    tools:\n      - name: read_file\n        builtin: true\n"))
+	mustWriteTestFile(t, filepath.Join(h.PluginRoot, "agents", "conflict-broker", "config.yaml"), []byte("agent_config:\n  model: MODEL_GEMINI_PRO_MEDIUM\n  mixin_config:\n    tools:\n      - name: read_file\n        builtin: true\n"))
 	mustWriteTestFile(t, filepath.Join(h.PluginRoot, "agents", "liveness-exec", "agent.json"), []byte(`{"name":"liveness-exec","description":"Zero-token liveness healer","main_agent":false,"subagent":true,"default_role":"healer","command_spec":{"command":"nectere-liveness-detector","protocol":"ndjson"}}`))
 
 	var resp struct {
@@ -28,7 +28,7 @@ func TestHandleAgents_RichRegistryMetadata(t *testing.T) {
 	cb := byName["conflict-broker"]
 	if cb.DefaultRole != swarm.RoleBroker || cb.QuotaClass != swarm.QuotaClassStandard ||
 		cb.ProviderName != "nectere" || cb.DefaultPermissionPolicy != "strict" ||
-		cb.Model != "MODEL_GEMINI_4_HYDROGEN_MEDIUM" || cb.KickoffTemplate != "Reserve paths cleanly." || !cb.ReadOnly {
+		cb.Model != "MODEL_GEMINI_PRO_MEDIUM" || cb.KickoffTemplate != "Reserve paths cleanly." || !cb.ReadOnly {
 		t.Fatalf("unexpected conflict-broker payload: %+v", cb)
 	}
 	le := byName["liveness-exec"]

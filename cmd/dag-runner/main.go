@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/worktree"
 	"gopkg.in/yaml.v3"
@@ -136,6 +138,33 @@ func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDi
 	return pluginRoot, dataDir, pluginDataDir, agentsDir
 }
 
+func registerProfileHostAliases() {
+	aliases := modelprofile.Active().HostAliases
+	if len(aliases) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(aliases))
+	for k := range aliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, alias := range keys {
+		trimmedAlias := strings.TrimSpace(alias)
+		canonical := strings.TrimSpace(aliases[alias])
+		if trimmedAlias == "" || canonical == "" {
+			continue
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[dag-runner] warning: skip invalid modelprofile host alias %q -> %q: %v", trimmedAlias, canonical, r)
+				}
+			}()
+			harness.RegisterAlias(trimmedAlias, canonical)
+		}()
+	}
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--inspect-operations" {
 		if len(os.Args) != 3 {
@@ -152,6 +181,29 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
+		return
+	}
+	exePath, _ := os.Executable()
+	loadedEnvPaths := make(map[string]struct{}, 4)
+
+	// Load NECTERE_* defaults from nectere.env / hub.env BEFORE
+	// registerProfileHostAliases() and configureMemoryLimit() so
+	// NECTERE_MODEL_PROFILE_FILE and NECTERE_MEM_LIMIT take effect before
+	// modelprofile.Active() latches.
+	preHost := peekHostFlag(os.Args[1:])
+	_, initDataDir, initPluginDataDir, _ := resolveRunnerPaths(preHost, exePath)
+	loadUnseenNectereEnvFiles(initPluginDataDir, initDataDir, loadedEnvPaths)
+	// If initial nectere.env / hub.env set NECTERE_DATA_DIR or NECTERE_HOST
+	// (e.g., selecting Codex), check newly discovered env paths before
+	// modelprofile.Active() latches.
+	_, preAliasDataDir, preAliasPluginDataDir, _ := resolveRunnerPaths(preHost, exePath)
+	if filepath.Clean(preAliasDataDir) != filepath.Clean(initDataDir) || filepath.Clean(preAliasPluginDataDir) != filepath.Clean(initPluginDataDir) {
+		loadUnseenNectereEnvFiles(preAliasPluginDataDir, preAliasDataDir, loadedEnvPaths)
+	}
+
+	registerProfileHostAliases()
 	opts, showVersion, err := parseRunnerFlags(os.Args[1:])
 	if err != nil {
 		log.Fatalf("invalid arguments: %v", err)
@@ -160,6 +212,17 @@ func main() {
 		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
 		return
 	}
+
+	pluginRoot, dataDir, pluginDataDir, agentsDir := resolveRunnerPaths(opts.Host, exePath)
+	// Re-load newly discovered nectere.env paths if the resolved host (e.g.,
+	// Codex via flag or modelprofile host alias) changed dataDir/pluginDataDir.
+	if filepath.Clean(dataDir) != filepath.Clean(preAliasDataDir) || filepath.Clean(pluginDataDir) != filepath.Clean(preAliasPluginDataDir) {
+		if loadUnseenNectereEnvFiles(pluginDataDir, dataDir, loadedEnvPaths) {
+			pluginRoot, dataDir, pluginDataDir, agentsDir = resolveRunnerPaths(opts.Host, exePath)
+		}
+	}
+
+	configureMemoryLimit()
 	bootStart := time.Now()
 
 	portStr := os.Getenv("ANTIGRAVITY_SIDECAR_WEB_PORT")
@@ -178,9 +241,6 @@ func main() {
 		token = hex.EncodeToString(b[:])
 	}
 
-	exePath, _ := os.Executable()
-	pluginRoot, dataDir, pluginDataDir, agentsDir := resolveRunnerPaths(opts.Host, exePath)
-	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
 	if err := comlinkbridge.PreflightFederationState(context.Background(), dataDir, true); err != nil {
 		log.Fatalf("sidecar data compatibility: %v", err)
 	}
@@ -929,6 +989,49 @@ func nectereEnvCandidatePaths(pluginDataDir, dataDir string) []string {
 		add(filepath.Join(home, ".config", "antigravity", "hub.env"))
 	}
 	return paths
+}
+
+// peekHostFlag extracts an explicit --host/-host CLI value before
+// registerProfileHostAliases runs so initial nectere.env discovery can resolve
+// built-in hosts like Codex before modelprofile.Active() latches.
+func peekHostFlag(args []string) string {
+	host := harness.HostAuto
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if a == "--host" || a == "-host" {
+			if i+1 < len(args) {
+				host = args[i+1]
+				i++
+			}
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--host="); ok {
+			host = v
+		} else if v, ok := strings.CutPrefix(a, "-host="); ok {
+			host = v
+		}
+	}
+	return host
+}
+
+func loadUnseenNectereEnvFiles(pluginDataDir, dataDir string, seen map[string]struct{}) bool {
+	candidates := nectereEnvCandidatePaths(pluginDataDir, dataDir)
+	var unseen []string
+	for _, p := range candidates {
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		unseen = append(unseen, p)
+	}
+	if len(unseen) == 0 {
+		return false
+	}
+	loadNectereEnvFiles(unseen)
+	return true
 }
 
 type comlinkLifecycle struct {

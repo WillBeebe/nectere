@@ -1,7 +1,9 @@
 package backend
 
 import (
+	"database/sql"
 	"path/filepath"
+	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -87,7 +89,10 @@ func NexumTotalCacheBudgetBytesFromEnv() int64           { return nexumTotalCach
 func ComputeDynamicCacheFloor(n int64, active int) int64 { return computeDynamicCacheFloor(n, active) }
 func AddStoreStats(a, b nex.StoreStats) nex.StoreStats   { return addStoreStats(a, b) }
 func SQLiteReadURI(p string, d int) (string, error)      { return sqliteReadURI(p, d) }
+func SQLiteColdReadURI(p string) (string, error)         { return sqliteColdReadURI(p) }
 func SQLiteWriteURI(p string, d int) (string, error)     { return sqliteWriteURI(p, d) }
+func ShrinkSQLiteMemory(db *sql.DB)                      { shrinkSQLiteMemory(db) }
+func ConnIdleForDepth(depth int) time.Duration           { return connIdleForDepth(depth) }
 func ResolveShardedGoalStoreEnabled(o ShardedGoalStoreOptions) (bool, error) {
 	return resolveShardedGoalStoreEnabled(o)
 }

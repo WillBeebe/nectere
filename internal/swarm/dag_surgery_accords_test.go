@@ -19,7 +19,7 @@ func TestDagSurgeryAccords_ResolveAccordAutoBypassAndCascade(t *testing.T) {
 	})
 	f.spawn("w1", RoleWorker, "flash-next", parked)
 	v1 := f.spawn("v1", RoleVerifier, "opus-high", parked)
-	v2 := f.spawn("v2", RoleVerifier, "hydrogen-high", parked)
+	v2 := f.spawn("v2", RoleVerifier, "pro", parked)
 
 	autoFalse := false
 	f.openAccord("gate_deploy", "Choose deploy path", []string{"v1", "v2"}, []AccordOptionSpec{
@@ -117,7 +117,7 @@ func TestAutoBypass_ExpireAccordAndAutoResolve(t *testing.T) {
 	})
 	f.spawn("w1", RoleWorker, "flash-next", parked)
 	v1 := f.spawn("v1", RoleVerifier, "opus-high", parked)
-	v2 := f.spawn("v2", RoleVerifier, "hydrogen-high", parked)
+	v2 := f.spawn("v2", RoleVerifier, "pro", parked)
 
 	// 1. AutoResolve=true on CastAccordBallot automatically bypasses losing branch.
 	f.openAccord("gate_auto", "Auto-resolve decision", []string{"v1", "v2"}, []AccordOptionSpec{
@@ -177,7 +177,7 @@ func TestExportSwarmProofs_AndVerifySwarmProofs_LifecycleReceipts(t *testing.T) 
 	})
 	f.spawn("w1", RoleWorker, "flash-next", parked)
 	v1 := f.spawn("v1", RoleVerifier, "opus-high", parked)
-	v2 := f.spawn("v2", RoleVerifier, "hydrogen-high", parked)
+	v2 := f.spawn("v2", RoleVerifier, "pro", parked)
 
 	// 1. Normal task -> accepted.
 	f.task("t_done", "Accepted task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })

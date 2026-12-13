@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -19,20 +20,24 @@ import (
 // NX-1 ReturnManifest disposition (continue | retry | renegotiate | refuse), and proposed
 // successor ProtocolSpec SHA-256 IDs (successor_specs[]).
 type ResolveTaskRequest struct {
-	SwarmID        string   `json:"swarm_id"`
-	CallerConvID   string   `json:"caller_conv_id"`
-	TaskName       string   `json:"task_name"`
-	Outcome        string   `json:"outcome"`                   // accept | reject | breach | incomplete | skip | supersede | cancel
-	Disposition    string   `json:"disposition,omitempty"`     // continue | retry | renegotiate | refuse
-	SuccessorSpecs []string `json:"successor_specs,omitempty"` // 0..16 unique 64-hex SHA-256 successor ProtocolSpec IDs
-	SupersededBy   []string `json:"superseded_by,omitempty"`   // replacement task names for outcome=supersede
-	Cascade        bool     `json:"cascade,omitempty"`         // cascade dead-branch bypass for outcome=skip|supersede|cancel
-	Reason         string   `json:"reason"`
-	PartialNote    string   `json:"partial_content,omitempty"` // optional partial artifact for incomplete closeout
-	AutoReclaim    bool     `json:"auto_reclaim,omitempty"`    // when reject, atomically claim gen+1 and wake assignee
-	ReassignTo     string   `json:"reassign_to,omitempty"`     // optional new assignee when AutoReclaim is true
-	WakeAssignee   bool     `json:"wake_assignee,omitempty"`   // when reject without AutoReclaim, optionally notify assignee
-	AutoSettled    bool     `json:"-"`                         // internal marker for engine auto-settlement board metadata
+	SwarmID              string   `json:"swarm_id"`
+	CallerConvID         string   `json:"caller_conv_id"`
+	TaskName             string   `json:"task_name"`
+	Outcome              string   `json:"outcome"`                   // accept | reject | breach | incomplete | skip | supersede | cancel
+	Disposition          string   `json:"disposition,omitempty"`     // continue | retry | renegotiate | refuse
+	SuccessorSpecs       []string `json:"successor_specs,omitempty"` // 0..16 unique 64-hex SHA-256 successor ProtocolSpec IDs
+	SupersededBy         []string `json:"superseded_by,omitempty"`   // replacement task names for outcome=supersede
+	Cascade              bool     `json:"cascade,omitempty"`         // cascade dead-branch bypass for outcome=skip|supersede|cancel
+	Reason               string   `json:"reason"`
+	PartialNote          string   `json:"partial_content,omitempty"` // optional partial artifact for incomplete closeout
+	AutoReclaim          bool     `json:"auto_reclaim,omitempty"`    // when reject, atomically claim gen+1 and wake assignee
+	ReassignTo           string   `json:"reassign_to,omitempty"`     // optional new assignee when AutoReclaim is true
+	WakeAssignee         bool     `json:"wake_assignee,omitempty"`   // when reject without AutoReclaim, optionally notify assignee
+	AutoSettled          bool     `json:"-"`                         // internal marker for engine auto-settlement board metadata
+	autoEscalateOnRework bool
+	isInfraRetry         bool
+	dissentAssessment    string
+	liveCodexModels      []lsclient.ModelInfo
 }
 
 // ResolveTasksBatchRequest finalizes multiple tasks in one batched operation (and/or all clean reviewed tasks).
@@ -396,6 +401,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		if req.AutoSettled {
 			meta["auto_settled"] = "true"
 		}
+		if req.isInfraRetry {
+			meta["infra_retry"] = "true"
+		}
 		if settlementJournal != nil {
 			meta["operation_id"] = settlementJournal.record.OperationID
 		}
@@ -464,6 +472,46 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 
 		am := ls.aggregate.Member(autoReclaimAssignee)
+		// Mesh Bugs #3, #7, #9:
+		//  - Always pin AnnealBlockedGen >= rec.Generation+1 on the member ACTUALLY receiving the gen+1 lease
+		//    so thermostat annealing never downgrades a gen>=2 rework worker (even when AutoEscalate=false).
+		//  - Only escalate/re-heat the member actually receiving the gen+1 lease (never re-heat priorAssignee
+		//    if they already moved on to another task).
+		//  - Never auto-escalate trivial/read_only micro-shard-scout workers on spec_defect / missing-file dissent.
+		if am != nil {
+			nextGen := rec.Generation + 1
+			if (!req.isInfraRetry || rec.CodeReworkCount > 0) && am.AnnealBlockedGen < nextGen {
+				if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), nextGen); err == nil {
+					*am = *next
+				}
+				ls.dirtySet.MarkMember(autoReclaimAssignee)
+			}
+			if req.autoEscalateOnRework && !req.isInfraRetry {
+				skipScoutSpecDefect := isSpecDefectOrMissingFileDissent(rec, req.dissentAssessment) &&
+					isTrivialReadOnlyScoutMemberOrTask(am, rec)
+				if !skipScoutSpecDefect {
+					escReason := fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
+					isFirstCodeRework := rec.CodeReworkCount <= 1 && int(rec.Generation)-rec.InfraRetryCount <= 1
+					jumpToCeiling := isFirstCodeRework && shouldJumpToCeilingOnDissentLocked(ls, rec)
+					if autoReclaimAssignee == priorAssignee || am.AnnealStep > 0 || jumpToCeiling {
+						if newLabel, escalated := m.escalateMemberForTaskWithOptionsLocked(ls, autoReclaimAssignee, escReason, rec, jumpToCeiling, req.liveCodexModels); escalated {
+							if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {
+								if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(cur), nextGen); err == nil {
+									*cur = *next
+								}
+							}
+							am = ls.aggregate.Member(autoReclaimAssignee)
+							tag := "re-heated"
+							if autoReclaimAssignee == priorAssignee || (jumpToCeiling && am != nil && am.AnnealStep == 0) {
+								tag = "auto-escalated"
+							}
+							reclaimReason += fmt.Sprintf(" [%s @%s -> %s]", tag, autoReclaimAssignee, newLabel)
+							ls.dirtySet.MarkMember(autoReclaimAssignee)
+						}
+					}
+				}
+			}
+		}
 		leaseHeld := false
 		if !memberBypassesLocalPathIndex(am) && m != nil && m.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
 			acquired, conflict, aff, pErr := m.pathIndex.ReclaimOrQueueWrite(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, autoReclaimAssignee))
@@ -674,6 +722,9 @@ func (manager *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecor
 			continue
 		}
 		if !memberMatchesTaskRequirements(m, rec) {
+			continue
+		}
+		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(m, rec) {
 			continue
 		}
 		if m.TaskPrefix != "" {

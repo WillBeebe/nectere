@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -71,12 +72,19 @@ func NewHTTPClient(env activeconv.ExecAuthEnvelope) (*HTTPClient, error) {
 	if err := activeconv.ValidateExecAuthEnvelope(env); err != nil {
 		return nil, err
 	}
-	n, tr := env.Normalize(), &http.Transport{}
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		tr = base.Clone()
+	n := env.Normalize()
+	// Plain-HTTP loopback Transport: never clone http.DefaultTransport TLS/HTTP2 config or use HTTP_PROXY.
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     15 * time.Second,
+		ForceAttemptHTTP2:   false,
 	}
-	// Loopback sidecar calls must never traverse HTTP_PROXY/HTTPS_PROXY.
-	tr.Proxy, tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.IdleConnTimeout = nil, 16, 16, 60*time.Second
 	return &HTTPClient{
 		baseURL: n.SidecarURL, token: n.ExecToken,
 		httpClient: &http.Client{
@@ -174,20 +182,35 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, body, out 
 	}
 	defer resp.Body.Close()
 
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxSidecarResponseLen+1))
-	if err != nil {
-		return fmt.Errorf("execagents: read %s %s response: %w", method, path, err)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil {
+			return fmt.Errorf("execagents: read %s %s error response: %w", method, path, err)
+		}
+		return fmt.Errorf("execagents: %s %s returned HTTP %d: %s", method, path, resp.StatusCode, truncateString(strings.TrimSpace(string(errBody)), 259))
 	}
-	if len(rawResp) > maxSidecarResponseLen {
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil
+	}
+	lr := &io.LimitedReader{R: resp.Body, N: maxSidecarResponseLen + 1}
+	if err := json.NewDecoder(lr).Decode(out); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if lr.N <= 0 {
+			return fmt.Errorf("execagents: response from %s exceeds %d byte cap", path, maxSidecarResponseLen)
+		}
+		return fmt.Errorf("execagents: decode %s %s response: %w", method, path, err)
+	}
+	if lr.N <= 0 {
 		return fmt.Errorf("execagents: response from %s exceeds %d byte cap", path, maxSidecarResponseLen)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("execagents: %s %s returned HTTP %d: %s", method, path, resp.StatusCode, truncateString(strings.TrimSpace(string(rawResp)), 259))
+	if _, err := io.Copy(io.Discard, lr); err != nil {
+		return fmt.Errorf("execagents: read %s %s response: %w", method, path, err)
 	}
-	if out != nil && len(bytes.TrimSpace(rawResp)) > 0 {
-		if err := json.Unmarshal(rawResp, out); err != nil {
-			return fmt.Errorf("execagents: decode %s %s response: %w", method, path, err)
-		}
+	if lr.N <= 0 {
+		return fmt.Errorf("execagents: response from %s exceeds %d byte cap", path, maxSidecarResponseLen)
 	}
 	return nil
 }

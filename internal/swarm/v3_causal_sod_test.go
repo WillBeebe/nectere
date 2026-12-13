@@ -71,10 +71,10 @@ func TestV3CausalSoD_ForkTaintLaunderingAndMultiHopSubLeaseClosure(t *testing.T)
 	f0 := newTestHarness(t, withNoLS()).initSwarm("conv-coord-sod0", "V3 CausalSoD Multi-Hop Tree", "Verify Blueprint 7.5 fork-taint & transitive SubLease closure", func(r *InitSwarmRequest) {
 		r.AutoSettle, r.AutoDepthDecay = true, boolPtr(false)
 	})
-	w0 := f0.spawn("w0", RoleWorker, "hydrogen-high")
+	w0 := f0.spawn("w0", RoleWorker, "pro")
 	w0Fork1 := f0.spawn("w0-fork1", RoleWorker, "opus-high", func(r *SpawnMemberRequest) { r.ForkFrom = "w0" })
 	w0Fork2 := f0.spawn("w0-fork2", RoleWorker, "opus-high", func(r *SpawnMemberRequest) { r.ForkFrom = "w0-fork1" })
-	w0Sib := f0.spawn("w0-sib", RoleWorker, "hydrogen-high", func(r *SpawnMemberRequest) { r.ForkFrom = "w0" })
+	w0Sib := f0.spawn("w0-sib", RoleWorker, "pro", func(r *SpawnMemberRequest) { r.ForkFrom = "w0" })
 	vClean := f0.spawn("v-clean", RoleVerifier, "opus-high")
 
 	f0.task("t0_delegate", "Root task", func(r *CreateTaskRequest) {
@@ -85,15 +85,15 @@ func TestV3CausalSoD_ForkTaintLaunderingAndMultiHopSubLeaseClosure(t *testing.T)
 	f1 := f0.sprout("w0", "t0_delegate", "S1 Child", func(r *InitSwarmRequest) {
 		r.PathEnvelope, r.AutoSettle, r.AutoDepthDecay = []string{"internal/swarm"}, true, boolPtr(false)
 	})
-	f1.spawn("w1", RoleWorker, "hydrogen-high")
+	f1.spawn("w1", RoleWorker, "pro")
 	f1.task("t1_delegate", "Child task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"internal/swarm"} })
 	f1.claim("t1_delegate", "w1")
 
 	f2 := f1.sprout("w1", "t1_delegate", "S2 Grandchild", func(r *InitSwarmRequest) {
 		r.PathEnvelope, r.AutoSettle, r.AutoDepthDecay = []string{"internal/swarm"}, true, boolPtr(false)
 	})
-	w2 := f2.spawn("w2", RoleWorker, "hydrogen-high")
-	s2Decider := f2.spawn("s2-decider", RoleOperator, "hydrogen-high")
+	w2 := f2.spawn("w2", RoleWorker, "pro")
+	s2Decider := f2.spawn("s2-decider", RoleOperator, "pro")
 
 	ls2 := f2.live()
 	ls2.mu.RLock()

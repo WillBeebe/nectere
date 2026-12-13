@@ -85,6 +85,19 @@ const (
 	// EnvPlasmaBrightness specifies the fallback elemental brightness percentage (20..200) when ui_prefs.json is absent.
 	EnvPlasmaBrightness = "NECTERE_PLASMA_BRIGHTNESS"
 
+	// UIScaleAuto adapts board density automatically to viewport size (default).
+	UIScaleAuto = "auto"
+	// UIScale100 renders the board at fixed 100% scale.
+	UIScale100 = "100"
+	// UIScale125 renders the board at fixed 125% scale.
+	UIScale125 = "125"
+	// UIScale150 renders the board at fixed 150% scale.
+	UIScale150 = "150"
+	// DefaultUIScale is the default board UI scale ("auto").
+	DefaultUIScale = UIScaleAuto
+	// EnvUIScale specifies the fallback UI scale when ui_prefs.json is absent.
+	EnvUIScale = "NECTERE_UI_SCALE"
+
 	uiPrefsFileName = "ui_prefs.json"
 )
 
@@ -96,6 +109,7 @@ type UIPrefs struct {
 	ProgressStyle       string `json:"progress_style,omitempty"`
 	GraphBgTheme        string `json:"graph_bg_theme,omitempty"`
 	PlasmaBrightness    int    `json:"plasma_brightness,omitempty"`
+	UIScale             string `json:"ui_scale,omitempty"`
 }
 
 var (
@@ -137,6 +151,36 @@ func DefaultUIPrefs() UIPrefs {
 		ProgressStyle:       NormalizeProgressStyle(os.Getenv(EnvProgressStyle)),
 		GraphBgTheme:        NormalizeGraphBgTheme(os.Getenv(EnvGraphBgTheme)),
 		PlasmaBrightness:    ParsePlasmaBrightnessEnv(os.Getenv(EnvPlasmaBrightness)),
+		UIScale:             NormalizeUIScale(os.Getenv(EnvUIScale)),
+	}
+}
+
+// IsValidUIScale reports whether raw (after trimming and lowercasing) matches
+// a supported UI scale ("auto", "100", "125", or "150", optionally with a trailing '%' on numeric presets).
+func IsValidUIScale(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case UIScaleAuto,
+		UIScale100, UIScale100 + "%",
+		UIScale125, UIScale125 + "%",
+		UIScale150, UIScale150 + "%":
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeUIScale canonicalizes raw into "auto", "100", "125", or "150",
+// stripping a trailing '%' on numeric presets and defaulting empty or invalid input to "auto".
+func NormalizeUIScale(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case UIScale100, UIScale100 + "%":
+		return UIScale100
+	case UIScale125, UIScale125 + "%":
+		return UIScale125
+	case UIScale150, UIScale150 + "%":
+		return UIScale150
+	default:
+		return DefaultUIScale
 	}
 }
 
@@ -349,6 +393,10 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	if disk.PlasmaBrightness > 0 {
 		brightness = NormalizePlasmaBrightness(disk.PlasmaBrightness)
 	}
+	uiScale := def.UIScale
+	if IsValidUIScale(disk.UIScale) {
+		uiScale = NormalizeUIScale(disk.UIScale)
+	}
 	return UIPrefs{
 		ModelIconPack:       pack,
 		MeshPlacementPolicy: policy,
@@ -356,6 +404,7 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 		ProgressStyle:       progStyle,
 		GraphBgTheme:        graphBg,
 		PlasmaBrightness:    brightness,
+		UIScale:             uiScale,
 	}
 }
 
@@ -377,6 +426,7 @@ func SaveUIPrefs(dataDir string, prefs UIPrefs) error {
 		ProgressStyle:       NormalizeProgressStyle(prefs.ProgressStyle),
 		GraphBgTheme:        NormalizeGraphBgTheme(prefs.GraphBgTheme),
 		PlasmaBrightness:    NormalizePlasmaBrightness(prefs.PlasmaBrightness),
+		UIScale:             NormalizeUIScale(prefs.UIScale),
 	}
 	payload, err := json.MarshalIndent(norm, "", "  ")
 	if err != nil {

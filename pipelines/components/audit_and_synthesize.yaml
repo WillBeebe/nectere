@@ -20,7 +20,7 @@ nodes:
   - id: red_team_audit
     name: Red Team Audit (Read-Only)
     agent: red-team-auditor
-    model: Gemini 4 Hydrogen (High)
+    model: Gemini Pro
     session_mode: new_session
     goal: >-
       Independently verify claims in the research brief on {{inputs.topic}} and
@@ -43,7 +43,7 @@ nodes:
   - id: executive_brief
     name: Final Executive Synthesis
     agent: synthesizer
-    model: Gemini 4 Hydrogen (High)
+    model: Gemini Pro
     depends_on:
       - node: red_team_audit
         outcome: any

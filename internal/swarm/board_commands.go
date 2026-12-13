@@ -491,6 +491,51 @@ func (m *Manager) ReadBoardWithOptions(opts ReadBoardOptions) (*BoardWindowResul
 				unlockBoard()
 				return &BoardWindowResult{HeadSeq: headSeq}, lErr
 			}
+			releaseSQLBoardLease := func() {
+				_ = lease.Release()
+				m.closeColdSwarmDBIfUnpinned(ls)
+			}
+			if filterMention == "" && format == "digest" {
+				dc, dErr := ls.sqlState.DigestBoardWithLease(lease, pageQ)
+				var mentionCands []BoardEntry
+				var mErr error
+				if dErr == nil && callerMem != nil {
+					mentionCands, mErr = ls.sqlState.QueryBoardMentionsWithLease(lease, pageQ, callerMem.Name)
+				}
+				releaseSQLBoardLease()
+				if dErr != nil {
+					unlockBoard()
+					return &BoardWindowResult{HeadSeq: headSeq}, dErr
+				}
+				if mErr != nil {
+					unlockBoard()
+					return &BoardWindowResult{HeadSeq: headSeq}, mErr
+				}
+				digest = &BoardDigest{
+					KindCounts:   dc.ByKind,
+					ActionCounts: dc.ByKindAction,
+				}
+				totalMatching = dc.Total
+				lastMatchedSeq = dc.LatestSeq
+				if callerMem != nil {
+					for _, e := range mentionCands {
+						if !boardFilter.Matches(e) {
+							continue
+						}
+						if e.Author != callerMem.Name && (slices.Contains(e.Mentions, callerMem.Name) || slices.Contains(e.Mentions, "all")) {
+							cp := cloneBoardEntry(e)
+							cp.Text = truncateText(cp.Text, defaultCompactBoardCap)
+							digest.MentionsForMe = append(digest.MentionsForMe, cp)
+						}
+					}
+					if len(digest.MentionsForMe) > limit {
+						digest.MentionsForMe = digest.MentionsForMe[len(digest.MentionsForMe)-limit:]
+					}
+					digest.PendingActions = ls.describePendingActionsLocked(callerMem)
+				}
+				out = []BoardEntry{}
+				goto afterBoardQuery
+			}
 			if filterMention == "" && format != "digest" {
 				pageQ.Limit = limit
 				entries, qErr := ls.sqlState.QueryBoardWithLease(lease, pageQ)
@@ -499,7 +544,7 @@ func (m *Manager) ReadBoardWithOptions(opts ReadBoardOptions) (*BoardWindowResul
 				if qErr == nil {
 					cnt, cErr = ls.sqlState.CountBoardWithLease(lease, pageQ)
 				}
-				_ = lease.Release()
+				releaseSQLBoardLease()
 				if qErr != nil {
 					unlockBoard()
 					return &BoardWindowResult{HeadSeq: headSeq}, qErr
@@ -516,7 +561,7 @@ func (m *Manager) ReadBoardWithOptions(opts ReadBoardOptions) (*BoardWindowResul
 				goto afterBoardQuery
 			}
 			entries, qErr := ls.sqlState.QueryBoardWithLease(lease, pageQ)
-			_ = lease.Release()
+			releaseSQLBoardLease()
 			if qErr != nil {
 				unlockBoard()
 				return &BoardWindowResult{HeadSeq: headSeq}, qErr
@@ -871,8 +916,11 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 
 	// Under AutoDispatch, a free worker attempting to park immediately steals any ready,
 	// non-conflicting task matching its pool in the same tool call (zero park/wake latency).
+	var autoPauseWakes []wakeRequest
 	if !ls.aggregate.Paused() && ls.aggregate.AutoDispatch() && IsDispatchableWorkerRole(mem.Role) && len(pending.ActiveTasks) == 0 {
-		if cand := m.findAutoDispatchTaskForWorkerLocked(ls, mem); cand != nil {
+		if pw, pausedNow := m.maybeTriggerAutoPauseLocked(ls, false); pausedNow {
+			autoPauseWakes = pw
+		} else if cand := m.findAutoDispatchTaskForWorkerLocked(ls, mem); cand != nil {
 			claimed, _, claimErr := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{
 				SwarmID:      ls.aggregate.SwarmID(),
 				TaskName:     cand.Name,
@@ -952,6 +1000,9 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 		}
 	} else {
 		m.waker.CancelStale(parkedSwarmID, caller, parkedSeq)
+	}
+	for _, wk := range autoPauseWakes {
+		m.waker.ScheduleEvent(wk)
 	}
 	m.scheduleActiveConvsSync()
 	m.RecordMCPActivity(callerConvID)

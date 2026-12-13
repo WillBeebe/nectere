@@ -17,6 +17,7 @@ const (
 	hookFormatAuto        = "auto"
 	hookFormatAntigravity = activeconv.AntigravityHostID
 	hookFormatCodex       = "codex"
+	hookFormatCursor      = "cursor"
 )
 
 type codexHookInput struct {
@@ -94,30 +95,38 @@ func parseHookCLI(args []string) (format string, event string, rawEvent string, 
 }
 
 func normalizeHookFormat(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case hookFormatAuto:
-		return hookFormatAuto
-	case hookFormatAntigravity, "antigravity":
-		return hookFormatAntigravity
-	case hookFormatCodex:
-		return hookFormatCodex
-	default:
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
 		return ""
 	}
+	if builtin, ok := normalizeBuiltinHookFormat(s); ok {
+		return builtin
+	}
+	return lookupHookFormatAlias(s)
 }
 
 func normalizeHookEvent(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "session-start", "sessionstart":
 		return "session-start"
+	case "before-submit-prompt", "beforesubmitprompt":
+		return "before-submit-prompt"
 	case "pre-tool-use", "pretooluse":
 		return "pre-tool-use"
+	case "before-mcp-execution", "beforemcpexecution":
+		return "before-mcp-execution"
 	case "pre-invocation", "preinvocation", "user-prompt-submit", "userpromptsubmit", "pre-model-request", "premodelrequest":
 		return "pre-invocation"
 	case "post-tool-use", "posttooluse":
 		return "post-tool-use"
+	case "after-file-edit", "afterfileedit":
+		return "after-file-edit"
+	case "post-tool-use-failure", "posttoolusefailure":
+		return "post-tool-use-failure"
 	case "stop":
 		return "stop"
+	case "after-mcp-execution", "aftermcpexecution":
+		return "after-mcp-execution"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
@@ -152,7 +161,7 @@ var (
 )
 
 func detectHookFormat(requestedFormat string, raw []byte) string {
-	if requestedFormat == hookFormatCodex || requestedFormat == hookFormatAntigravity {
+	if requestedFormat == hookFormatCursor || requestedFormat == hookFormatCodex || requestedFormat == hookFormatAntigravity {
 		return requestedFormat
 	}
 	var keys map[string]json.RawMessage
@@ -166,6 +175,16 @@ func detectHookFormat(requestedFormat string, raw []byte) string {
 			}
 		}
 		return false
+	}
+	// Cursor-unique keys and event names take precedence before Codex/Antigravity heuristics.
+	if hasKey(cursorStrongKeys) {
+		return hookFormatCursor
+	}
+	if rawEvent, ok := keys["hook_event_name"]; ok {
+		var eventName string
+		if json.Unmarshal(rawEvent, &eventName) == nil && isCursorUniqueEvent(eventName) {
+			return hookFormatCursor
+		}
 	}
 	hasCodexStrong := hasKey(codexStrongKeys)
 	hasAntigravityCamel := hasKey(antigravityCamelKeys)
@@ -488,24 +507,45 @@ func isNormalStopReason(reason string) bool {
 }
 
 func handleHookWithFormat(format, event string, raw []byte) map[string]any {
+	out, _ := handleHookWithFormatAndExit(format, event, raw)
+	return out
+}
+
+func handleHookWithFormatAndExit(format, event string, raw []byte) (map[string]any, int) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
-		return map[string]any{}
+		return map[string]any{}, 0
 	}
 	rawCLIEvent := strings.TrimSpace(event)
 	event = normalizeHookEvent(rawCLIEvent)
 	resolvedFormat := detectHookFormat(format, raw)
+	if (format == "" || format == hookFormatAuto) && resolvedFormat == hookFormatAntigravity && isCursorUniqueEvent(rawCLIEvent) {
+		resolvedFormat = hookFormatCursor
+	}
+	if resolvedFormat == hookFormatCursor {
+		cin, parsed, _, err := parseCursorInput(raw, rawCLIEvent)
+		if err != nil {
+			return map[string]any{}, 0
+		}
+		if event == "" && parsed.HookEventName != "" {
+			event = normalizeHookEvent(parsed.HookEventName)
+		}
+		if event == "" {
+			return map[string]any{}, 0
+		}
+		return handleCursorHook(event, cin, parsed)
+	}
 	var in hookInput
 	var codexCWD string
 	if resolvedFormat == hookFormatCodex {
 		parsed, cwd, err := parseCodexInput(raw)
 		if err != nil {
-			return map[string]any{}
+			return map[string]any{}, 0
 		}
 		in = parsed
 		codexCWD = cwd
 	} else {
 		if err := json.Unmarshal(raw, &in); err != nil {
-			return map[string]any{}
+			return map[string]any{}, 0
 		}
 	}
 
@@ -513,7 +553,7 @@ func handleHookWithFormat(format, event string, raw []byte) map[string]any {
 		event = normalizeHookEvent(in.HookEventName)
 	}
 	if event == "" {
-		return map[string]any{}
+		return map[string]any{}, 0
 	}
 
 	if resolvedFormat == hookFormatCodex && event == "post-tool-use" && in.ToolCall != nil {
@@ -530,17 +570,17 @@ func handleHookWithFormat(format, event string, raw []byte) map[string]any {
 
 	out := handleHook(event, sidecarIn)
 	if resolvedFormat == hookFormatCodex {
-		return formatCodexOutput(event, rawCLIEvent, in, rawResult, out)
+		return formatCodexOutput(event, rawCLIEvent, in, rawResult, out), 0
 	}
-	return out
+	return out, 0
 }
 
-func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string, antigravityOut map[string]any) map[string]any {
+func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string, sidecarOut map[string]any) map[string]any {
 	switch event {
 	case "pre-tool-use":
-		return formatCodexPreToolUse(in, antigravityOut)
+		return formatCodexPreToolUse(in, sidecarOut)
 	case "session-start":
-		ctxText := extractHookAdditionalContext(antigravityOut)
+		ctxText := extractHookAdditionalContext(sidecarOut)
 		if ctxText == "" {
 			return map[string]any{}
 		}
@@ -551,7 +591,7 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 			},
 		}
 	case "pre-invocation":
-		ctxText := extractHookAdditionalContext(antigravityOut)
+		ctxText := extractHookAdditionalContext(sidecarOut)
 		if ctxText == "" {
 			return map[string]any{}
 		}
@@ -566,7 +606,7 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 			},
 		}
 	case "post-tool-use":
-		adv := extractPostToolAdvisory(rawResult, antigravityOut)
+		adv := extractPostToolAdvisory(rawResult, sidecarOut)
 		if adv == "" {
 			return map[string]any{}
 		}
@@ -577,10 +617,10 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 			},
 		}
 	case "stop":
-		decision, _ := antigravityOut["decision"].(string)
+		decision, _ := sidecarOut["decision"].(string)
 		if decision == "continue" || decision == "block" {
 			out := map[string]any{"decision": "block"}
-			if reason, _ := antigravityOut["reason"].(string); strings.TrimSpace(reason) != "" {
+			if reason, _ := sidecarOut["reason"].(string); strings.TrimSpace(reason) != "" {
 				out["reason"] = reason
 			}
 			return out
@@ -591,19 +631,19 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 	}
 }
 
-func formatCodexPreToolUse(in hookInput, antigravityOut map[string]any) map[string]any {
+func formatCodexPreToolUse(in hookInput, sidecarOut map[string]any) map[string]any {
 	decision := "allow"
-	if d, _ := antigravityOut["decision"].(string); d == "deny" {
+	if d, _ := sidecarOut["decision"].(string); d == "deny" {
 		decision = "deny"
 	}
 	hso := map[string]any{
 		"hookEventName":      "PreToolUse",
 		"permissionDecision": decision,
 	}
-	if reason, _ := antigravityOut["reason"].(string); strings.TrimSpace(reason) != "" {
+	if reason, _ := sidecarOut["reason"].(string); strings.TrimSpace(reason) != "" {
 		hso["permissionDecisionReason"] = reason
 	}
-	if ow, ok := antigravityOut["overwrite"].(map[string]any); ok && len(ow) > 0 && in.ToolCall != nil {
+	if ow, ok := sidecarOut["overwrite"].(map[string]any); ok && len(ow) > 0 && in.ToolCall != nil {
 		updated := make(map[string]any, len(in.ToolCall.Args)+len(ow))
 		for k, v := range in.ToolCall.Args {
 			updated[k] = v

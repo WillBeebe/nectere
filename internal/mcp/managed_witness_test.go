@@ -330,6 +330,9 @@ func isolatedWitnessPlugin(t *testing.T) string {
 			if err != nil {
 				t.Fatalf("build %s: %v %s", command, err, output)
 			}
+			if err := os.Chmod(dest, 0755); err != nil {
+				t.Fatal(err)
+			}
 			continue
 		}
 		from := filepath.Join(source, relative)

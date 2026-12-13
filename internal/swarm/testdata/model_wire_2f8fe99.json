@@ -1,7 +1,7 @@
 {
   "baseline_sha": "2f8fe99",
-  "schema_hash": "c2a11bdd1c24f52161d366fc94839cb13e83e3e512c62c0deb83ce1f1f2cb43a",
-  "record_count": 61,
+  "schema_hash": "f53fbb3df3880a36a2f1a057279f0704f22113af3ea897eeb5d5996a1d7ae7f6",
+  "record_count": 62,
   "samples": {
     "blackboard": {
       "json": {
@@ -44,7 +44,6 @@
     },
     "board": {
       "json": {
-        "seq": 7,
         "kind": "commitment",
         "action": "witness_reviewed",
         "author": "witness",
@@ -60,19 +59,20 @@
           "all_reviewed": "true",
           "dissent": "false"
         },
-        "timestamp": "2026-12-11T12:00:00Z"
+        "timestamp": "2026-12-11T12:00:00Z",
+        "seq": 7
       },
-      "hash": "2f2bb60bfaa36b8f2a5a25759b34cbd0416f7d2b45cdcf1c27a5ec37cd278b21"
+      "hash": "e764043acf4fe936b1ad8b72c4cb5e2225a9c2a25677d0a41fdaa462064e4a63"
     },
     "board_zero": {
       "json": {
-        "seq": 0,
         "kind": "",
         "author": "",
         "text": "",
-        "timestamp": "0001-01-01T00:00:00Z"
+        "timestamp": "0001-01-01T00:00:00Z",
+        "seq": 0
       },
-      "hash": "64d0f8cf9923c28e7ec1ba5c4aff2f1e16ae877e5e9e4f1f2398b2909b9df358"
+      "hash": "341bfb20a612c6197849186cf43fcca07d3cedb6d51b9df579f5c9267acb09c6"
     },
     "dependency_object": {
       "json": {
@@ -128,15 +128,12 @@
         "coordinator_conversation_id": "",
         "nexum_goal_id": "",
         "nexum_plan_head": "",
-        "height": 0,
-        "board_seq": 0,
         "members": {
           "worker": {
             "name": "worker",
             "role": "worker",
             "conversation_id": "",
             "public_id": "",
-            "last_model_switch_at": "0001-01-01T00:00:00Z",
             "workspace_mode": "",
             "worktree": {
               "repo_root": "/repo",
@@ -147,12 +144,13 @@
             },
             "state": "",
             "wake_mode": "",
+            "last_model_switch_at": "0001-01-01T00:00:00Z",
+            "created_at": "0001-01-01T00:00:00Z",
+            "last_active_at": "0001-01-01T00:00:00Z",
             "last_read_seq": 0,
             "last_seen_prompt_seq": 0,
             "last_woken_seq": 0,
-            "post_count": 0,
-            "created_at": "0001-01-01T00:00:00Z",
-            "last_active_at": "0001-01-01T00:00:00Z"
+            "post_count": 0
           }
         },
         "tasks": {
@@ -161,7 +159,6 @@
             "purpose": "",
             "acceptance_criteria": "",
             "scope": "",
-            "heavy_compute": true,
             "outputs": null,
             "failure_outputs": null,
             "pending_deps": [
@@ -174,8 +171,6 @@
             ],
             "dissent_policy": "",
             "status": "superseded",
-            "plan_registered": false,
-            "generation": 3,
             "superseded_by": [
               "new"
             ],
@@ -184,7 +179,6 @@
             "bypassed_by_gate": "gate",
             "hold_reason": "review",
             "pre_hold_status": "active",
-            "spec_revision": 2,
             "prior_task_ids": [
               "task-v1"
             ],
@@ -209,7 +203,11 @@
               "signature": "signed"
             },
             "created_at": "0001-01-01T00:00:00Z",
-            "updated_at": "0001-01-01T00:00:00Z"
+            "updated_at": "0001-01-01T00:00:00Z",
+            "generation": 3,
+            "spec_revision": 2,
+            "heavy_compute": true,
+            "plan_registered": false
           }
         },
         "attention": [
@@ -238,12 +236,14 @@
             ]
           }
         ],
-        "archived": true,
-        "paused": true,
         "created_at": "0001-01-01T00:00:00Z",
-        "updated_at": "0001-01-01T00:00:00Z"
+        "updated_at": "0001-01-01T00:00:00Z",
+        "height": 0,
+        "board_seq": 0,
+        "archived": true,
+        "paused": true
       },
-      "hash": "402287a387411b8cd6ddb35093b1fd616238570719be0c0e3d0e6550967fe9b5"
+      "hash": "29cd7ef8e78b547a7ddf0a89e771ac9d44a0c61e64419a28e754668d17662299"
     },
     "snapshot_zero": {
       "json": {
@@ -255,14 +255,14 @@
         "coordinator_conversation_id": "",
         "nexum_goal_id": "",
         "nexum_plan_head": "",
-        "height": 0,
-        "board_seq": 0,
         "members": null,
         "tasks": null,
         "created_at": "0001-01-01T00:00:00Z",
-        "updated_at": "0001-01-01T00:00:00Z"
+        "updated_at": "0001-01-01T00:00:00Z",
+        "height": 0,
+        "board_seq": 0
       },
-      "hash": "8d98b5bb477256499bad2907ca4c4411b48af448f84bd60b84dfcbd1d74bca7d"
+      "hash": "133ac9d6389b1f690ac6e62dde0f0e86271bdfcc0bc58eabd017c4345bfb62be"
     }
   }
 }

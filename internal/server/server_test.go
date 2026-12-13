@@ -30,10 +30,10 @@ type stubLS struct {
 }
 
 func (stubLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
-	return []lsclient.ModelInfo{{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_GEMINI_4_NEON_XHIGH"}, {Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH"}}, nil
+	return []lsclient.ModelInfo{{Label: "Gemini Pro Max", ModelEnum: "MODEL_GEMINI_PRO_MAX"}, {Label: "Gemini Pro (High)", ModelEnum: "MODEL_GEMINI_PRO_HIGH"}}, nil
 }
 func (stubLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
-	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: q}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO_HIGH", Label: q}, nil
 }
 func (s stubLS) StartCascade(ctx context.Context, p lsclient.StartCascadeParams) (string, error) {
 	if s.startFn != nil {
@@ -515,8 +515,8 @@ func TestServer_NestedTreePruneVerifyBlackboardAndUsage(t *testing.T) {
 	rootCoord := "conv-root-coord"
 	s0 := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: "Root Tree Swarm", GoalPurpose: "Verify nested routes", CoordinatorConvID: rootCoord})
 	w1 := mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "w1", Role: swarm.RoleWorker, Brief: "Parent worker"})
-	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "v1", Role: swarm.RoleVerifier, Model: "Gemini 4 Hydrogen (High)", Brief: "V1", StartParked: true})
-	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "v2", Role: swarm.RoleVerifier, Model: "Claude Opus 5.5 (High)", Brief: "V2", StartParked: true})
+	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "v1", Role: swarm.RoleVerifier, Model: "Gemini Pro (High)", Brief: "V1", StartParked: true})
+	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "v2", Role: swarm.RoleVerifier, Model: "Claude Opus (High)", Brief: "V2", StartParked: true})
 	_, err := h.Swarms.CreateTask(swarm.CreateTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "t_parent", Purpose: "Delegate", OwnedPaths: []string{"pkg/"}, Witnesses: []string{"v1", "v2"}})
 	srvMust(t, err)
 	_, err = h.Swarms.ClaimTask(swarm.ClaimTaskRequest{SwarmID: s0.SwarmID, CallerConvID: w1.ConversationID, TaskName: "t_parent"})
@@ -782,7 +782,7 @@ const activeSwarmObj = {
   },
   members: {
     coordinator: { name: 'coordinator', role: 'coordinator', state: 'waiting', conversation_id: 'conv-c' },
-    w1: { name: 'w1', role: 'worker', state: 'working', model_requested: 'hydrogen-xhigh', model_label: 'Gemini 4 Hydrogen (XHigh)', conversation_id: 'conv-w1' },
+    w1: { name: 'w1', role: 'worker', state: 'working', model_requested: 'pro-max', model_label: 'Gemini Pro Max', conversation_id: 'conv-w1' },
     v1: { name: 'v1', role: 'verifier', state: 'waiting', model_requested: 'flash-next', model_label: 'Gemini Flash Next', conversation_id: 'conv-v1' },
   },
   accords: {}, attention: [],
@@ -1571,4 +1571,31 @@ assert(sumWrites === 1, 'second identical meshLoaded triggered zero extra render
 	runJSHarness(t, "store_reactive_sse_integ",
 		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/07_boot.js"},
 		true, prelude, body)
+}
+
+func TestModelFormatting_GenericAndDataDriven(t *testing.T) {
+	body := `
+const fmt = window.__nectere.fmt;
+const bLite = fmt.resolveModelBadge('Gemini Flash Lite', [], 'elements');
+assert(bLite.kind === 'flash-next' && bLite.tone === 'lite' && bLite.text === 'lite', 'flash-lite badge');
+const bFlash = fmt.resolveModelBadge('Gemini Flash Next', [], 'elements');
+assert(bFlash.kind === 'flash-next' && bFlash.tone === 'flash' && bFlash.text === 'flash', 'flash-next badge');
+const bPro = fmt.resolveModelBadge('Gemini Pro Max', [], 'elements');
+assert(bPro.kind === 'pro-next' && bPro.tone === 'pro' && bPro.text === 'pro-max', 'pro-max badge');
+const bOpus = fmt.resolveModelBadge('Claude Opus (High)', [], 'elements');
+assert(bOpus.kind === '3p' && bOpus.tone === '3p' && bOpus.symbol === 'Op', 'opus 3p badge');
+const bCustom = fmt.resolveModelBadge('Aurora (XHigh)', [], 'elements');
+const bCustomLow = fmt.resolveModelBadge('Aurora (Low)', [], 'elements');
+assert(bCustom.kind === 'element' && bCustom.symbol === 'Au' && bCustom.tone === bCustomLow.tone, 'custom family deterministic tone & symbol');
+const bEnum = fmt.resolveModelBadge({ model_enum: 'MODEL_CUSTOM_ENGINE_HIGH' }, [], 'elements');
+assert(bEnum.fullLabel === 'Custom Engine (High)' && bEnum.symbol === 'CE', 'humanized enum fallback');
+assert(fmt.shortBucketLabel('google-flash-lite') === 'flash-lite', 'shortBucketLabel google-flash-lite');
+assert(fmt.shortBucketLabel('google-pro') === 'pro', 'shortBucketLabel google-pro');
+assert(fmt.shortBucketLabel('anthropic-3p') === '3p', 'shortBucketLabel anthropic-3p');
+assert(fmt.shortBucketLabel('custom-pool-v2') === 'custom-pool', 'shortBucketLabel custom-pool-v2');
+assert(fmt.redactPaths('/home/user/repo/a.go') === '…/repo/a.go', 'redactPaths home');
+`
+	runJSHarness(t, "model_formatting_generic",
+		[]string{"assets/js/01_format.js"},
+		false, jsDOMShim+"\nglobalThis.window = globalThis;\n", body)
 }

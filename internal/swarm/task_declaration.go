@@ -5,11 +5,54 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+var (
+	swarmDirGlobTasksMu sync.RWMutex
+	swarmDirGlobTasks   = make(map[string]bool)
+)
+
+func hasRawDirGlobOwnedPath(paths []string) bool {
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "**" || strings.HasSuffix(p, "/**") || strings.HasSuffix(p, `\**`) || strings.Contains(p, "/**/") || strings.Contains(p, `\**\`) || strings.HasSuffix(p, "/**/*") || strings.Contains(p, "**") {
+			return true
+		}
+	}
+	return false
+}
+
+func recordSwarmDirGlobTask(swarmID, taskName string, hasDirGlob bool) {
+	if swarmID == "" || taskName == "" {
+		return
+	}
+	key := swarmID + "\x00" + taskName
+	swarmDirGlobTasksMu.Lock()
+	defer swarmDirGlobTasksMu.Unlock()
+	if hasDirGlob {
+		if len(swarmDirGlobTasks) >= 8192 {
+			swarmDirGlobTasks = make(map[string]bool)
+		}
+		swarmDirGlobTasks[key] = true
+	} else {
+		delete(swarmDirGlobTasks, key)
+	}
+}
+
+func hasSwarmDirGlobTask(swarmID, taskName string) bool {
+	if swarmID == "" || taskName == "" {
+		return false
+	}
+	key := swarmID + "\x00" + taskName
+	swarmDirGlobTasksMu.RLock()
+	defer swarmDirGlobTasksMu.RUnlock()
+	return swarmDirGlobTasks[key]
+}
 
 // CreateTaskRequest appends a task to the swarm's GoalPlan (immediately if deps are
 // finalized, or automatically upon upstream finalization for upfront multi-stage graphs).
@@ -77,6 +120,8 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	type preparedTask struct {
 		req                   CreateTaskRequest
 		name                  string
+		costTier              string
+		rawDirGlob            bool
 		requiredAgent         string
 		capabilityTags        []string
 		ownedPaths            []string
@@ -101,6 +146,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		if _, dup := ls.aggregate.LookupTask(name); dup || batchNames[name] {
 			return nil, fmt.Errorf("task %q already exists", name)
 		}
+		rawDirGlob := hasRawDirGlobOwnedPath(req.OwnedPaths)
 		cleanOwned, cleanRead, pathErr := ValidateTaskPathsAgainstEnvelope(
 			name, req.OwnedPaths, req.ReadPaths, req.ReadOnly, ls.depth, pathEnvelope, "", false,
 		)
@@ -159,10 +205,17 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		if !explicitPolicy && (len(witnesses) >= 2 || (len(witnesses) == 0 && ls.aggregate.DefaultWitnessCount() >= 2)) {
 			dissentPolicy = "block_fast"
 		}
+		costTier := NormalizeCostTier(req.CostTier)
+		if costTier == "" && !req.ReadOnly && (rawDirGlob || HasMultiFileOwnedScope(cleanOwned)) &&
+			HasConcurrencySignal(name, req.Purpose, "", capTags, cleanOwned, req.OwnedPaths) {
+			costTier = CostTierComplex
+		}
 		batchNames[name] = true
 		prepared = append(prepared, preparedTask{
 			req:                   req,
 			name:                  name,
+			costTier:              costTier,
+			rawDirGlob:            rawDirGlob,
 			requiredAgent:         reqAgent,
 			capabilityTags:        capTags,
 			ownedPaths:            cleanOwned,
@@ -286,7 +339,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			Purpose:               pt.req.Purpose,
 			AcceptanceCriteria:    nonEmpty(pt.req.AcceptanceCriteria, "Satisfy task purpose with verifiable primary-source evidence"),
 			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
-			CostTier:              NormalizeCostTier(pt.req.CostTier),
+			CostTier:              pt.costTier,
 			HeavyCompute:          heavyCompute,
 			RequiredAgent:         pt.requiredAgent,
 			CapabilityTags:        slices.Clone(pt.capabilityTags),
@@ -311,6 +364,9 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 
 	if err := ls.aggregate.DeclareTasks(staged); err != nil {
 		return nil, err
+	}
+	for _, pt := range prepared {
+		recordSwarmDirGlobTask(ls.swarmID, pt.name, pt.rawDirGlob)
 	}
 
 	// Anchor all ready tasks into Nexum GoalStore in chunked PlanRevisions (<= 256 tasks/rev).

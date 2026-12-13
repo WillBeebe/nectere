@@ -1,6 +1,6 @@
 // Package harness defines the host-agnostic runtime driver registry,
 // capabilities metadata, transcript abstraction, and Driver interface used by
-// Nectere across Antigravity and external CLI hosts (such as Codex).
+// Nectere across Antigravity and external CLI hosts (such as Codex and Cursor).
 package harness
 
 import (
@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,10 +25,12 @@ const (
 	HostAntigravity = activeconv.AntigravityHostID
 	// HostCodex identifies the OpenAI Codex host driver.
 	HostCodex = "codex"
+	// HostCursor identifies the Cursor IDE / CLI host driver.
+	HostCursor = "cursor"
 	// HostAuto enables automatic host detection from NECTERE_HOST and runtime env.
 	HostAuto = "auto"
 
-	// EnvHost overrides the active host driver ("antigravity", "codex", or "auto").
+	// EnvHost overrides the active host driver ("antigravity", "codex", "cursor", or "auto").
 	EnvHost = "NECTERE_HOST"
 )
 
@@ -90,6 +94,13 @@ type TranscriptProvider interface {
 	GetTranscript(ctx context.Context, conversationID string) (*Transcript, error)
 }
 
+// TailTranscriptProvider is an optional TranscriptProvider extension that bounds
+// transcript reads to the newest limit items (when limit > 0) without loading
+// the full transcript into memory.
+type TailTranscriptProvider interface {
+	GetTranscriptTail(ctx context.Context, conversationID string, limit int) (*Transcript, error)
+}
+
 // Driver is the host-agnostic runtime interface consumed by Nectere.
 // It embeds lsclient.API for 100% drop-in compatibility with existing engine,
 // coordinator, swarm, server, MCP, and Comlink callers, and adds host metadata
@@ -107,11 +118,14 @@ type Config struct {
 	DataDir             string
 	AgentsDir           string
 	CodexBin            string
+	CursorBin           string
 	ApprovalPolicy      string
 	MCPURL              string
 	CodexArgs           []string
+	CursorArgs          []string
 	ExtraEnv            map[string]string
 	AgentPromptResolver func(agentName string) string
+	ExecTokenResolver   func(convID string) string
 
 	// Optional host-specific configuration fields.
 	PluginDataDir string
@@ -151,27 +165,222 @@ func ParseTranscriptJSONL(raw []byte) []TranscriptItem {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
-	reader := bufio.NewReader(bytes.NewReader(raw))
-	var items []TranscriptItem
+	return ParseTranscriptReader(bytes.NewReader(raw), 0, 0)
+}
+
+// ParseTranscriptReader streams JSONL transcript lines from r without buffering
+// the full file in memory. When maxBytes > 0, scanning stops at maxBytes (ignoring
+// any partial line that crosses the cap). When limit > 0, only the newest limit
+// items are retained via a bounded ring buffer.
+func ParseTranscriptReader(r io.Reader, maxBytes int64, limit int) []TranscriptItem {
+	if r == nil {
+		return nil
+	}
+	if maxBytes > 0 {
+		r = io.LimitReader(r, maxBytes+1)
+	}
+	reader := bufio.NewReaderSize(r, 32*1024)
+
+	var (
+		items   []TranscriptItem
+		ring    []TranscriptItem
+		ringIdx int
+		ringCnt int
+		readTot int64
+	)
+	if limit > 0 {
+		ring = make([]TranscriptItem, limit)
+	}
+
 	for idx := 0; ; {
 		lineBytes, err := reader.ReadBytes('\n')
+		readTot += int64(len(lineBytes))
+		if maxBytes > 0 && readTot > maxBytes {
+			// Drop any trailing partial line that crossed maxBytes (matching
+			// LastIndexByte('\n') truncation without buffering maxBytes).
+			break
+		}
 		trimmed := bytes.TrimSpace(lineBytes)
 		if len(trimmed) > 0 {
-			items = append(items, parseTranscriptLine(idx, trimmed))
+			item := parseTranscriptLine(idx, trimmed)
 			idx++
+			if limit > 0 {
+				ring[ringIdx] = item
+				ringIdx = (ringIdx + 1) % limit
+				if ringCnt < limit {
+					ringCnt++
+				}
+			} else {
+				items = append(items, item)
+			}
 		}
 		if err != nil {
 			break
 		}
 	}
+
+	if limit > 0 {
+		if ringCnt == 0 {
+			return nil
+		}
+		out := make([]TranscriptItem, ringCnt)
+		start := 0
+		if ringCnt == limit {
+			start = ringIdx
+		}
+		for i := range ringCnt {
+			out[i] = ring[(start+i)%limit]
+		}
+		return slices.Clone(out)
+	}
 	return items
 }
 
+type tailRawLine struct {
+	data   []byte
+	offset int64
+}
+
+// joinReversedCarry concatenates prefix followed by revParts in reverse order in
+// a single O(L) allocation, avoiding O(L^2 / chunkSize) repeated reallocations
+// on multi-megabyte single lines.
+func joinReversedCarry(prefix []byte, revParts [][]byte, revTotal int) []byte {
+	total := len(prefix) + revTotal
+	if total == 0 {
+		return nil
+	}
+	if len(revParts) == 0 {
+		return prefix
+	}
+	if len(prefix) == 0 && len(revParts) == 1 {
+		return revParts[0]
+	}
+	combined := make([]byte, total)
+	off := copy(combined, prefix)
+	for i := len(revParts) - 1; i >= 0; i-- {
+		off += copy(combined[off:], revParts[i])
+	}
+	return combined
+}
+
+// ReadTranscriptTailFile reads normalized transcript items from f without calling
+// io.ReadAll on up to maxBytes. When limit > 0, it performs a reverse tail-scan
+// from EOF using bounded 64 KiB chunks (joining multi-chunk lines once in O(L))
+// and returns slices.Clone of the newest limit items. For non-JSON raw lines,
+// fallback IDs use "line-<i>" when the entire file was scanned from BOF, and
+// stable byte-offset IDs ("line-off-<byteOffset>") on partial tail scans so IDs
+// do not shift as new lines are appended. When limit <= 0, it streams via
+// ParseTranscriptReader.
+func ReadTranscriptTailFile(f *os.File, fileSize, maxBytes int64, limit int) ([]TranscriptItem, error) {
+	if f == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		return ParseTranscriptReader(f, maxBytes, 0), nil
+	}
+	if fileSize <= 0 {
+		return nil, nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = 128 << 20
+	}
+
+	const tailChunkSize = 64 * 1024
+	buf := make([]byte, tailChunkSize)
+	lines := make([]tailRawLine, 0, min(limit, 64))
+	var carryParts [][]byte
+	var carryBytes int
+	pos := fileSize
+	lastEnd := 0
+	var scanned int64
+
+	for pos > 0 && scanned < maxBytes && len(lines) < limit {
+		step := min(int64(tailChunkSize), pos, maxBytes-scanned)
+		if step <= 0 {
+			break
+		}
+		start := pos - step
+		n, err := f.ReadAt(buf[:step], start)
+		if n > 0 {
+			if n < int(step) {
+				// Concurrent truncation left a gap before previous chunks; discard partial carry.
+				carryParts = carryParts[:0]
+				carryBytes = 0
+			}
+			chunk := buf[:n]
+			scanned += int64(n)
+			pos = start
+			end := len(chunk)
+			for end > 0 && len(lines) < limit {
+				nl := bytes.LastIndexByte(chunk[:end], '\n')
+				if nl >= 0 {
+					seg := chunk[nl+1 : end]
+					lineOffset := start + int64(nl+1)
+					if len(carryParts) > 0 {
+						joined := joinReversedCarry(seg, carryParts, carryBytes)
+						carryParts = carryParts[:0]
+						carryBytes = 0
+						if trimmed := bytes.TrimSpace(joined); len(trimmed) > 0 {
+							lines = append(lines, tailRawLine{data: trimmed, offset: lineOffset})
+						}
+					} else if trimmed := bytes.TrimSpace(seg); len(trimmed) > 0 {
+						lines = append(lines, tailRawLine{data: bytes.Clone(trimmed), offset: lineOffset})
+					}
+					end = nl
+				} else {
+					seg := chunk[:end]
+					if len(seg) > 0 {
+						carryParts = append(carryParts, bytes.Clone(seg))
+						carryBytes += len(seg)
+					}
+					end = 0
+				}
+			}
+			lastEnd = end
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if n == 0 {
+			break
+		}
+	}
+
+	if pos == 0 && lastEnd == 0 && len(carryParts) > 0 && len(lines) < limit {
+		joined := joinReversedCarry(nil, carryParts, carryBytes)
+		if trimmed := bytes.TrimSpace(joined); len(trimmed) > 0 {
+			lines = append(lines, tailRawLine{data: trimmed, offset: 0})
+		}
+	}
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	slices.Reverse(lines)
+	scannedAllFromBOF := pos == 0 && lastEnd == 0
+	items := make([]TranscriptItem, len(lines))
+	for i, l := range lines {
+		rawID := ""
+		if !scannedAllFromBOF {
+			rawID = "line-off-" + strconv.FormatInt(l.offset, 10)
+		}
+		items[i] = parseTranscriptLineWithRawID(i, rawID, l.data)
+	}
+	return slices.Clone(items), nil
+}
+
 func parseTranscriptLine(index int, line []byte) TranscriptItem {
+	return parseTranscriptLineWithRawID(index, "", line)
+}
+
+func parseTranscriptLineWithRawID(index int, rawID string, line []byte) TranscriptItem {
 	var obj map[string]any
 	if err := json.Unmarshal(line, &obj); err != nil || obj == nil {
+		id := rawID
+		if id == "" {
+			id = "line-" + strconv.Itoa(index)
+		}
 		return TranscriptItem{
-			ID:   "line-" + strconv.Itoa(index),
+			ID:   id,
 			Kind: "raw",
 			Text: string(line),
 		}
@@ -206,6 +415,21 @@ func parseTranscriptLine(index int, line []byte) TranscriptItem {
 		}
 		if item.Timestamp == "" {
 			item.Timestamp = firstStr(payload, "timestamp", "ts", "created_at", "time")
+		}
+	}
+
+	if msgMap, ok := obj["message"].(map[string]any); ok {
+		if item.ID == "" {
+			item.ID = firstStr(msgMap, "id", "item_id", "call_id")
+		}
+		if item.Role == "" {
+			item.Role = firstStr(msgMap, "role", "author")
+		}
+		if item.ToolName == "" {
+			item.ToolName = firstStr(msgMap, "tool_name", "tool", "name")
+		}
+		if item.Status == "" {
+			item.Status = firstStr(msgMap, "status")
 		}
 	}
 
@@ -296,6 +520,11 @@ func extractTranscriptText(obj map[string]any) string {
 			if t := firstStr(inner, "userErrorMessage", "message"); t != "" {
 				return t
 			}
+		}
+	}
+	if msgMap, ok := obj["message"].(map[string]any); ok {
+		if t := extractTranscriptText(msgMap); t != "" {
+			return t
 		}
 	}
 	if payload, ok := obj["payload"].(map[string]any); ok {

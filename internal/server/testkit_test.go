@@ -38,7 +38,7 @@ func (l *tkStubLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	return append([]lsclient.ModelInfo(nil), l.models...), nil
 }
 func (l *tkStubLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
-	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: q}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO_HIGH", Label: q}, nil
 }
 func (l *tkStubLS) StartCascade(context.Context, lsclient.StartCascadeParams) (string, error) {
 	return "conv-tk-" + strconv.FormatInt(l.seq.Add(1), 10), nil

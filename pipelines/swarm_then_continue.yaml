@@ -57,7 +57,7 @@ nodes:
       2. Declare orthogonal 4-stage tapered tasks via `nex_task_create(tasks=[...])`
          with explicit `cost_tier` (`trivial`/`standard`/`complex`/`critical`)
          for Warm Recon, Crystallize, Flash Trust Execution, and Verification.
-      3. Spawn tier-matched cross-family read-only verifiers first (`start_parked: true`: `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`hydrogen-xhigh`), then cost-tiered workers (`micro-shard-scout` on `flash-lite`/Electron for `<=3`-file `trivial` recon, `flash-next` `M381` for `standard`/wide `complex`, 40k Flash Trust `M674`/`M483` + Reversible Annealing for narrow `complex`, `pro-next` `M260` for `critical` with `pro-orchestrator` `M415` reserved for Op C/D fallback, honoring `40%` `3p-wtu-daily` reserve and Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`).
+      3. Spawn tier-matched cross-family read-only verifiers first (`start_parked: true`: `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`), then cost-tiered workers (`micro-shard-scout` on `flash-lite` for `<=3`-file `trivial` recon, `flash-next` for `standard`/wide `complex`, `pro` + Reversible Annealing for narrow `complex`, `pro-max` / `pro-next` for `critical`, honoring `40%` `anthropic-3p` reserve and Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`).
       4. Park with `nex_wait(wake_mode="events")` until all tasks auto-settle,
          close cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`,
          and deliver the complete structured research brief.

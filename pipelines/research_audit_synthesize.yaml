@@ -4,8 +4,8 @@ description: >-
   Three-stage Research/GTM DAG using composable `uses:` sub-DAG handoff:
   swarm-researcher running a Nectere Nexum Swarm (swarm_mode: nexum,
   auto_settle, auto_escalate, cross-family witnesses) -> reusable
-  audit_and_synthesize sub-DAG (strictly read-only red-team-auditor on Hydrogen
-  High -> synthesizer on Hydrogen High), with an automatic incomplete-evidence
+  audit_and_synthesize sub-DAG (strictly read-only red-team-auditor on Gemini
+  Pro -> synthesizer on Gemini Pro), with an automatic incomplete-evidence
   fallback branch.
 
 inputs:
@@ -42,7 +42,7 @@ nodes:
     prompt: |
       Conduct a thorough multi-worker Nectere Nexum Swarm investigation on:
       {{inputs.topic}}.
-      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)`, batch-declare cost-tiered tasks via `nex_task_create(tasks=[...])` (Warm Recon `micro-shard-scout` on `flash-lite`/Electron for `<=3`-file `trivial` shards; `flash-next` `M381` for `standard`/wide `complex`; 40k Flash Trust `M674`/`M483` + Reversible Annealing for narrow `complex`; `pro-next` `M260` for `critical`, reserving `pro-orchestrator` `M415` for Op C/D fallback and honoring `40%` `3p-wtu-daily` reserve + Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`), spawn tier-matched cross-family verifiers first (`opus-low`/`opus-medium`/`opus-high` + `flash-next`/`hydrogen-xhigh`, `start_parked: true`) then workers, park via `nex_wait(wake_mode="events")`, close via `nex_worker_manage(action="finish", status="completed", kill_members=true)`, and synthesize the evidence brief.
+      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)`, batch-declare cost-tiered tasks via `nex_task_create(tasks=[...])` (Warm Recon `micro-shard-scout` on `flash-lite` for `<=3`-file `trivial` shards; `flash-next` for `standard`/wide `complex`; `pro` + Reversible Annealing for narrow `complex`; `pro-max` / `pro-next` for `critical`, honoring `40%` `anthropic-3p` reserve + Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`), spawn tier-matched cross-family verifiers first (`opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, `start_parked: true`) then workers, park via `nex_wait(wake_mode="events")`, close via `nex_worker_manage(action="finish", status="completed", kill_members=true)`, and synthesize the evidence brief.
 
   - id: audit_and_deliver
     name: Audit & Executive Synthesis
@@ -59,7 +59,7 @@ nodes:
   - id: incomplete_recovery
     name: Partial-Evidence Triage Brief
     agent: synthesizer
-    model: Gemini 3.5 Flash Lite
+    model: Gemini Flash Lite
     depends_on:
       - node: swarm_research
         outcome: incomplete

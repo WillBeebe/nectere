@@ -29,52 +29,56 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
 2. **Zero-Token Parking (`nex_wait`):** Park via `nex_wait(swarm_id="all", wake_mode="mentions"|"events"|"any")` and end your turn cleanly; never poll with `sleep` or timers.
 3. **Dirty Workspace Etiquette (`nex_workspace`):** Never revert peer dirty files, run `git add -A`, or run `git checkout -- .` when sibling sessions are active.
 
-## Bundled LLM Agent Profiles (`codex/agents/*.toml`, 31 Total)
+## Bundled LLM Agent Profiles (`codex/agents/*.toml`, 32 Total)
 
 | Agent | Default Role | Effort | Sandbox | Artifact |
 | --- | --- | --- | --- | --- |
-| `accord-stage-architect` | `` | `high` | `read-only` | `agents/accord-stage-architect.toml` |
-| `batch-fast-witness` | `` | `medium` | `read-only` | `agents/batch-fast-witness.toml` |
-| `breach-incomplete-salvager` | `` | `medium` | `read-only` | `agents/breach-incomplete-salvager.toml` |
-| `capability-auction-dispatcher` | `` | `medium` | `read-only` | `agents/capability-auction-dispatcher.toml` |
-| `comlink-remote-executor` | `` | `medium` | `workspace-write` | `agents/comlink-remote-executor.toml` |
-| `constitutional-invariant-guardian` | `` | `medium` | `read-only` | `agents/constitutional-invariant-guardian.toml` |
-| `context-compactor-reducer` | `` | `medium` | `read-only` | `agents/context-compactor-reducer.toml` |
-| `cross-repo-conductor` | `` | `high` | `read-only` | `agents/cross-repo-conductor.toml` |
-| `dag-coordinator` | `` | `medium` | `read-only` | `agents/dag-coordinator.toml` |
-| `emergent-knowledge-crystallizer` | `` | `medium` | `read-only` | `agents/emergent-knowledge-crystallizer.toml` |
-| `external-ci-incident-responder` | `` | `medium` | `workspace-write` | `agents/external-ci-incident-responder.toml` |
-| `federated-verifier-guild` | `` | `medium` | `read-only` | `agents/federated-verifier-guild.toml` |
-| `fractal-subswarm-architect` | `` | `high` | `read-only` | `agents/fractal-subswarm-architect.toml` |
-| `hypothesis-tournament-director` | `` | `high` | `read-only` | `agents/hypothesis-tournament-director.toml` |
-| `kv-prefix-primer` | `` | `medium` | `read-only` | `agents/kv-prefix-primer.toml` |
-| `liveness-deadlock-healer` | `` | `medium` | `read-only` | `agents/liveness-deadlock-healer.toml` |
-| `micro-shard-scout` | `` | `low` | `read-only` | `agents/micro-shard-scout.toml` |
-| `mobile-accord-concierge` | `` | `medium` | `read-only` | `agents/mobile-accord-concierge.toml` |
-| `nexum-verifier` | `` | `medium` | `read-only` | `agents/nexum-verifier.toml` |
-| `nexum-worker` | `` | `high` | `workspace-write` | `agents/nexum-worker.toml` |
-| `red-team-auditor` | `` | `high` | `read-only` | `agents/red-team-auditor.toml` |
-| `sandbox-hw-executor` | `` | `medium` | `workspace-write` | `agents/sandbox-hw-executor.toml` |
-| `sealed-veto-councilor` | `` | `medium` | `read-only` | `agents/sealed-veto-councilor.toml` |
-| `spec-defect-renegotiator` | `` | `medium` | `read-only` | `agents/spec-defect-renegotiator.toml` |
-| `speculative-hedge-racer` | `` | `medium` | `workspace-write` | `agents/speculative-hedge-racer.toml` |
-| `split-verdict-mediator` | `` | `medium` | `read-only` | `agents/split-verdict-mediator.toml` |
-| `swarm-researcher` | `` | `high` | `workspace-write` | `agents/swarm-researcher.toml` |
-| `synthesizer` | `` | `high` | `workspace-write` | `agents/synthesizer.toml` |
-| `topology-dag-refactorer` | `` | `medium` | `read-only` | `agents/topology-dag-refactorer.toml` |
-| `workspace-conflict-arbiter` | `` | `medium` | `read-only` | `agents/workspace-conflict-arbiter.toml` |
-| `worktree-merge-train` | `` | `medium` | `workspace-write` | `agents/worktree-merge-train.toml` |
+| `accord-stage-architect` | `planner` | `high` | `read-only` | `agents/accord-stage-architect.toml` |
+| `batch-fast-witness` | `verifier` | `medium` | `read-only` | `agents/batch-fast-witness.toml` |
+| `breach-incomplete-salvager` | `worker` | `medium` | `read-only` | `agents/breach-incomplete-salvager.toml` |
+| `capability-auction-dispatcher` | `broker` | `medium` | `read-only` | `agents/capability-auction-dispatcher.toml` |
+| `comlink-remote-executor` | `worker` | `medium` | `workspace-write` | `agents/comlink-remote-executor.toml` |
+| `constitutional-invariant-guardian` | `verifier` | `medium` | `read-only` | `agents/constitutional-invariant-guardian.toml` |
+| `context-compactor-reducer` | `worker` | `medium` | `read-only` | `agents/context-compactor-reducer.toml` |
+| `cross-repo-conductor` | `planner` | `high` | `read-only` | `agents/cross-repo-conductor.toml` |
+| `dag-coordinator` | `coordinator` | `medium` | `read-only` | `agents/dag-coordinator.toml` |
+| `dynamic-steering-controller` | `operator` | `medium` | `read-only` | `agents/dynamic-steering-controller.toml` |
+| `emergent-knowledge-crystallizer` | `worker` | `medium` | `read-only` | `agents/emergent-knowledge-crystallizer.toml` |
+| `external-ci-incident-responder` | `worker` | `medium` | `workspace-write` | `agents/external-ci-incident-responder.toml` |
+| `federated-verifier-guild` | `verifier` | `medium` | `read-only` | `agents/federated-verifier-guild.toml` |
+| `fractal-subswarm-architect` | `worker` | `high` | `read-only` | `agents/fractal-subswarm-architect.toml` |
+| `hypothesis-tournament-director` | `worker` | `high` | `read-only` | `agents/hypothesis-tournament-director.toml` |
+| `kv-prefix-primer` | `worker` | `medium` | `read-only` | `agents/kv-prefix-primer.toml` |
+| `liveness-deadlock-healer` | `healer` | `medium` | `read-only` | `agents/liveness-deadlock-healer.toml` |
+| `micro-shard-scout` | `worker` | `low` | `read-only` | `agents/micro-shard-scout.toml` |
+| `mobile-accord-concierge` | `worker` | `medium` | `read-only` | `agents/mobile-accord-concierge.toml` |
+| `nexum-verifier` | `verifier` | `medium` | `read-only` | `agents/nexum-verifier.toml` |
+| `nexum-worker` | `worker` | `high` | `workspace-write` | `agents/nexum-worker.toml` |
+| `red-team-auditor` | `verifier` | `high` | `read-only` | `agents/red-team-auditor.toml` |
+| `sandbox-hw-executor` | `worker` | `medium` | `workspace-write` | `agents/sandbox-hw-executor.toml` |
+| `sealed-veto-councilor` | `verifier` | `medium` | `read-only` | `agents/sealed-veto-councilor.toml` |
+| `spec-defect-renegotiator` | `planner` | `medium` | `read-only` | `agents/spec-defect-renegotiator.toml` |
+| `speculative-hedge-racer` | `worker` | `medium` | `workspace-write` | `agents/speculative-hedge-racer.toml` |
+| `split-verdict-mediator` | `verifier` | `medium` | `read-only` | `agents/split-verdict-mediator.toml` |
+| `swarm-researcher` | `worker` | `high` | `workspace-write` | `agents/swarm-researcher.toml` |
+| `synthesizer` | `worker` | `high` | `workspace-write` | `agents/synthesizer.toml` |
+| `topology-dag-refactorer` | `planner` | `medium` | `read-only` | `agents/topology-dag-refactorer.toml` |
+| `workspace-conflict-arbiter` | `planner` | `medium` | `read-only` | `agents/workspace-conflict-arbiter.toml` |
+| `worktree-merge-train` | `worker` | `medium` | `workspace-write` | `agents/worktree-merge-train.toml` |
 
-## Bundled Zero-Token Style #3 Exec Manifests (`codex/agents/*/agent.json`, 7 Total)
+## Bundled Zero-Token Style #3 Exec Manifests (`codex/agents/*/agent.json`, 10 Total)
 
 Executed deterministically by the daemon over `Authorization: Bearer nexexec1.*` (`0` LLM tokens; intentionally omitted from LLM subagent `.toml` discovery):
 
 | Agent | Default Role | Binary Command | Artifact |
 | --- | --- | --- | --- |
+| `bft-authority-node` | `operator` | `bin/nectere-exec --role bft-authority` | `agents/bft-authority-node/agent.json` |
 | `binding-actuation-executor` | `actuator` | `bin/nectere-actuator` | `agents/binding-actuation-executor/agent.json` |
+| `brokered-verify-worker` | `worker` | `bin/nectere-exec --role verify-worker` | `agents/brokered-verify-worker/agent.json` |
 | `comlink-event-sentinel` | `operator` | `bin/nectere-event-sentinel` | `agents/comlink-event-sentinel/agent.json` |
 | `comlink-mesh-broker` | `broker` | `bin/nectere-mesh-broker` | `agents/comlink-mesh-broker/agent.json` |
 | `crypto-proof-verifier` | `verifier` | `bin/nectere-proof-verifier` | `agents/crypto-proof-verifier/agent.json` |
-| `throughput-pacer-daemon` | `worker` | `bin/nectere-pacer` | `agents/throughput-pacer-daemon/agent.json` |
-| `tree-budget-treasurer` | `worker` | `bin/nectere-budget-treasurer` | `agents/tree-budget-treasurer/agent.json` |
+| `threshold-decrypt-custodian` | `operator` | `bin/nectere-exec --role threshold-custodian` | `agents/threshold-decrypt-custodian/agent.json` |
+| `throughput-pacer-daemon` | `operator` | `bin/nectere-pacer` | `agents/throughput-pacer-daemon/agent.json` |
+| `tree-budget-treasurer` | `operator` | `bin/nectere-budget-treasurer` | `agents/tree-budget-treasurer/agent.json` |
 | `zero-token-gate-witness` | `verifier` | `bin/nectere-gate-witness` | `agents/zero-token-gate-witness/agent.json` |

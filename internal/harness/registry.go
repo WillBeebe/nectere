@@ -15,20 +15,88 @@ type Factory func(ctx context.Context, cfg Config) (Driver, error)
 var (
 	registryMu sync.RWMutex
 	factories  = make(map[string]Factory)
+	aliases    = make(map[string]string)
 )
 
-// NormalizeHost maps public host names and aliases to stable driver IDs.
-func NormalizeHost(raw string) string {
-	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
+func normalizeBuiltinHost(s string) (string, bool) {
+	switch s {
 	case "", HostAuto, "default":
-		return HostAuto
+		return HostAuto, true
 	case HostAntigravity, "antigravity", "agy":
-		return HostAntigravity
+		return HostAntigravity, true
 	case HostCodex, "openai-codex":
-		return HostCodex
+		return HostCodex, true
+	case HostCursor, "cursor-cli", "cursor-agent":
+		return HostCursor, true
 	default:
-		return s
+		return s, false
 	}
+}
+
+func normalizeHostLocked(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if canonical, ok := normalizeBuiltinHost(s); ok {
+		return canonical
+	}
+	cur := s
+	for i := 0; i < len(aliases); i++ {
+		next, ok := aliases[cur]
+		if !ok || next == "" || next == cur {
+			break
+		}
+		if canonical, ok := normalizeBuiltinHost(next); ok {
+			return canonical
+		}
+		cur = next
+	}
+	return cur
+}
+
+// NormalizeHost canonicalizes a host name or known alias ("agy" -> "antigravity",
+// "openai-codex" -> "codex", "cursor-cli"/"cursor-agent" -> "cursor", "default" -> "auto",
+// plus any alias registered via RegisterAlias).
+func NormalizeHost(raw string) string {
+	registryMu.RLock()
+	canonical := normalizeHostLocked(raw)
+	registryMu.RUnlock()
+	return canonical
+}
+
+// RegisterAlias registers a case-insensitive host alias mapping to canonical
+// (for example, registering a private host brand alias to HostAntigravity).
+// Registering an empty/"auto"/"default" alias or canonical host, rebinding a
+// built-in canonical host to a different target, or creating a cycle panics.
+func RegisterAlias(alias, canonical string) {
+	key := strings.ToLower(strings.TrimSpace(alias))
+	if key == "" || key == HostAuto || key == "default" {
+		panic("harness: RegisterAlias alias must not be empty or \"auto\"")
+	}
+	rawCanonical := strings.ToLower(strings.TrimSpace(canonical))
+	if rawCanonical == "" {
+		panic("harness: RegisterAlias canonical host must not be empty")
+	}
+
+	registryMu.Lock()
+	defer registryMu.Unlock()
+
+	target := normalizeHostLocked(rawCanonical)
+	if target == HostAuto {
+		panic("harness: RegisterAlias canonical host must not be \"auto\"")
+	}
+	if builtin, ok := normalizeBuiltinHost(key); ok {
+		if builtin == target {
+			return
+		}
+		panic(fmt.Sprintf("harness: RegisterAlias cannot rebind built-in host %q to %q", alias, canonical))
+	}
+	if rawCanonical == key {
+		delete(aliases, key)
+		return
+	}
+	if target == key {
+		panic(fmt.Sprintf("harness: RegisterAlias(%q, %q) would create an alias cycle", alias, canonical))
+	}
+	aliases[key] = target
 }
 
 // Register registers a host Driver Factory under name (case-insensitive).
@@ -58,7 +126,7 @@ func Registered() []string {
 	return out
 }
 
-// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", or custom host)
+// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", "cursor", or custom host)
 // against NECTERE_HOST and runtime environment indicators, defaulting to HostAntigravity.
 func ResolveHost(explicit string) string {
 	return resolveHostWithLookup(explicit, os.LookupEnv)
@@ -95,6 +163,19 @@ func resolveHostWithLookup(explicit string, lookup func(string) (string, bool)) 
 		"CODEX_HOME",
 	) {
 		return HostCodex
+	}
+	if hasAnyEnv(lookup,
+		"CURSOR_AGENT",
+		"CURSOR_CLI",
+		"CURSOR_TRACE_ID",
+		"CURSOR_CONFIG_DIR",
+		"CURSOR_INVOKED_AS",
+		"CURSOR_API_KEY",
+	) {
+		return HostCursor
+	}
+	if tp, ok := lookup("TERM_PROGRAM"); ok && strings.EqualFold(strings.TrimSpace(tp), "cursor") {
+		return HostCursor
 	}
 	return HostAntigravity
 }

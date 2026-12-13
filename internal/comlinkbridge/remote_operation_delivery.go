@@ -25,6 +25,8 @@ type remoteDelivery interface {
 	sendV2RawOp(context.Context, string, remoteOpMessage, bool) error
 	ProbeRepoHeadsWithURIs(context.Context, string, string, []string) ([]string, error)
 	SendTransfer(context.Context, string, string, string, string, string, []byte) (string, string, error)
+	peerSupportsROCommitSync(string) bool
+	syncCommittedRepoToPeerSingleFlight(context.Context, string, string, string, string, int, string, string, string, []string, bool, bool) (CodeSyncSpec, string, func(error), error)
 }
 
 func (f *RemoteOperations) prepareTaskForwardCodeSync(
@@ -34,15 +36,33 @@ func (f *RemoteOperations) prepareTaskForwardCodeSync(
 	wsURIs []string,
 	peerSupportsGitRef bool,
 ) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, error) {
-	if f == nil || task == nil || task.ReadOnly {
-		return nil, "", nil, nil, nil
+	peerSupportsROSync := false
+	if f != nil && f.delivery != nil {
+		peerSupportsROSync = f.delivery.peerSupportsROCommitSync(peerNum)
+	}
+	primary, primarySHA, specs, shaMap, rel, err := f.prepareTaskForwardCodeSyncWithRelease(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
+	if rel != nil {
+		rel(err)
+	}
+	return primary, primarySHA, specs, shaMap, err
+}
+
+func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef, peerSupportsROSync bool,
+) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, func(error), error) {
+	if f == nil || task == nil {
+		return nil, "", nil, nil, nil, nil
 	}
 	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
 	if repoErr != nil {
-		return nil, "", nil, nil, repoErr
+		return nil, "", nil, nil, nil, repoErr
 	}
 	if len(repos) == 0 {
-		return nil, "", nil, nil, nil
+		return nil, "", nil, nil, nil, nil
 	}
 	gen := int(task.Generation)
 	if gen <= 0 {
@@ -51,12 +71,50 @@ func (f *RemoteOperations) prepareTaskForwardCodeSync(
 
 	var specs []CodeSyncSpec
 	var shaMap map[string]string
+	var releases []func(error)
+	abortReleases := func(err error) {
+		if rel := combineReleaseFuncs(releases); rel != nil {
+			rel(err)
+		}
+	}
+
 	for _, repo := range repos {
+		if task.ReadOnly {
+			headSHA, hErr := resolveCommitSHA(ctx, repo.dir, "HEAD")
+			if hErr != nil {
+				abortReleases(hErr)
+				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch resolve HEAD for read_only repo %s (%s): %w", repo.dir, repo.fp, hErr)
+			}
+			specCopy, totalSHA, rel, sErr := f.delivery.syncCommittedRepoToPeerSingleFlight(
+				ctx, peerNum, swarmID, normMem, task.Name, gen,
+				repo.dir, repo.fp, headSHA, wsURIs, peerSupportsGitRef, peerSupportsROSync,
+			)
+			if sErr != nil {
+				abortReleases(sErr)
+				return nil, "", nil, nil, nil, sErr
+			}
+			if rel != nil {
+				releases = append(releases, rel)
+			}
+			if specCopy.Mode == "" || specCopy.Mode == CodeSyncModeNone {
+				continue
+			}
+			if specCopy.TransferID != "" && totalSHA != "" {
+				if shaMap == nil {
+					shaMap = make(map[string]string, len(repos))
+				}
+				shaMap[specCopy.TransferID] = totalSHA
+			}
+			specs = append(specs, specCopy)
+			continue
+		}
+
 		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
 		peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
 		probeCancel()
 		if probeErr != nil {
-			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: task_dispatch repo_sync_probe failed for %s (%s): %w", repo.dir, repo.fp, probeErr)
+			abortReleases(probeErr)
+			return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch repo_sync_probe failed for %s (%s): %w", repo.dir, repo.fp, probeErr)
 		}
 		prepReq := PrepareCodeSyncRequest{
 			Mode:                     CodeSyncModeGitBundle,
@@ -69,22 +127,62 @@ func (f *RemoteOperations) prepareTaskForwardCodeSync(
 			MaxBundleBytes:           f.maxTransferBytes,
 			PeerSupportsGitRefRemote: peerSupportsGitRef,
 		}
-		switch {
-		case len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)):
-			// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
-			// NEVER mutating parent HEAD or .git/index.
-			prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
-			prepReq.AutoCheckpoint = true
-		case f.autoCheckpointWorkspace:
-			// Opt-in whole-workspace ephemeral snapshot (still leaves parent HEAD and .git/index untouched).
-			prepReq.ScopedPaths = []string{"."}
-			prepReq.AutoCheckpoint = true
-		default:
-			prepReq.AutoCheckpoint = false
+
+		// Gen+1 rework: seed the remote worktree from the newest prior clean deliverable
+		// refs/nectere/<swarm>/<task>/g<prev>/out (TargetRev = prevOutRef) instead of base HEAD,
+		// so the worker patches the previous attempt incrementally rather than rewriting it.
+		// TargetRev bundles that exact commit and leaves parent HEAD/.git/index untouched.
+		var prepared *PreparedCodeSync
+		var prepErr error
+		var seed *PriorOutSeed
+		if gen > 1 {
+			cand, seedErr := ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			if seedErr != nil {
+				log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed lookup failed (swarm=%s task=%s gen=%d repo=%s): %v; using base HEAD",
+					swarmID, task.Name, gen, repo.fp, seedErr)
+			} else if cand != nil {
+				seedReq := prepReq
+				seedReq.TargetRev = cand.RefName
+				seedReq.AutoCheckpoint = false
+				seeded, seededErr := PrepareCodeSync(ctx, seedReq)
+				switch {
+				case seededErr != nil:
+					if ctx.Err() != nil {
+						abortReleases(seededErr)
+						return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, seededErr)
+					}
+					log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed from %s (%s) failed (swarm=%s task=%s gen=%d): %v; falling back to base HEAD",
+						cand.RefName, shortSeedSHA(cand.CommitSHA), swarmID, task.Name, gen, seededErr)
+				case seeded == nil || seeded.Spec.Mode == "" || seeded.Spec.Mode == CodeSyncModeNone || seeded.Spec.CommitSHA != cand.CommitSHA:
+					log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed from %s (%s) produced no matching sync (swarm=%s task=%s gen=%d); falling back to base HEAD",
+						cand.RefName, shortSeedSHA(cand.CommitSHA), swarmID, task.Name, gen)
+				default:
+					prepared, seed = seeded, cand
+					log.Printf("[comlinkbridge/federation] task_dispatch gen=%d seeded from g%d/out (%s) (swarm=%s task=%s repo=%s)",
+						gen, cand.Generation, shortSeedSHA(cand.CommitSHA), swarmID, task.Name, repo.fp)
+				}
+			}
 		}
-		prepared, prepErr := PrepareCodeSync(ctx, prepReq)
+		if seed == nil {
+			// Gen 1, or no prior clean out ref: base HEAD (+ optional ephemeral scoped snapshot).
+			switch {
+			case len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)):
+				// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
+				// NEVER mutating parent HEAD or .git/index.
+				prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
+				prepReq.AutoCheckpoint = true
+			case f.autoCheckpointWorkspace:
+				// Opt-in whole-workspace ephemeral snapshot (still leaves parent HEAD and .git/index untouched).
+				prepReq.ScopedPaths = []string{"."}
+				prepReq.AutoCheckpoint = true
+			default:
+				prepReq.AutoCheckpoint = false
+			}
+			prepared, prepErr = PrepareCodeSync(ctx, prepReq)
+		}
 		if prepErr != nil {
-			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
+			abortReleases(prepErr)
+			return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
 		}
 		if prepared == nil || prepared.Spec.Mode == "" || prepared.Spec.Mode == CodeSyncModeNone {
 			continue
@@ -93,10 +191,17 @@ func (f *RemoteOperations) prepareTaskForwardCodeSync(
 		if specCopy.RepoFingerprint == "" {
 			specCopy.RepoFingerprint = repo.fp
 		}
+		if seed != nil {
+			// Seed provenance travels on the spec so the remote host can tell the worker its
+			// worktree is pre-seeded from g<prev>/out (validated by ValidateCodeSyncSeed).
+			specCopy.SeedRef = seed.RefName
+			specCopy.SeedGeneration = seed.Generation
+		}
 		if len(prepared.BundleBytes) > 0 {
 			xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
 			if sErr != nil {
-				return nil, "", nil, nil, fmt.Errorf("comlinkbridge: task_dispatch SendTransfer(git_bundle) failed for %s (%s): %w", repo.dir, repo.fp, sErr)
+				abortReleases(sErr)
+				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch SendTransfer(git_bundle) failed for %s (%s): %w", repo.dir, repo.fp, sErr)
 			}
 			specCopy.TransferID = xferID
 			if totalSHA != "" {
@@ -109,14 +214,15 @@ func (f *RemoteOperations) prepareTaskForwardCodeSync(
 		specs = append(specs, specCopy)
 	}
 	if len(specs) == 0 {
-		return nil, "", nil, nil, nil
+		abortReleases(nil)
+		return nil, "", nil, nil, nil, nil
 	}
 	primary := specs[0]
 	var primarySHA string
 	if primary.TransferID != "" && shaMap != nil {
 		primarySHA = shaMap[primary.TransferID]
 	}
-	return &primary, primarySHA, specs, shaMap, nil
+	return &primary, primarySHA, specs, shaMap, combineReleaseFuncs(releases), nil
 }
 
 // DispatchRemoteTask opens a ProtocolVersionV2 agreement over the peer's hostCircuit
@@ -128,7 +234,7 @@ func (f *RemoteOperations) DispatchRemoteTask(ctx context.Context, swarmID strin
 // DispatchRemoteTaskWithNotes opens a ProtocolVersionV2 agreement over the peer's
 // hostCircuit, optionally prepares and streams forward CodeSync (Direction="in")
 // without mutating parent HEAD/.git/index, and delivers task instructions + rework notes.
-func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string, reworkNotes string) error {
+func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string, reworkNotes string) (retErr error) {
 	if f == nil || mem == nil || task == nil {
 		return nil
 	}
@@ -136,7 +242,7 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 	if err != nil {
 		return err
 	}
-	peerNum, callID, canSendNow, protoVer, peerSupportsGitRef := route.peerNumber, route.callID, route.canSendNow, route.protoVersion, route.supportsGitRef
+	peerNum, callID, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.callID, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
 	normMem := normalizeMember(mem.Name)
 
 	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
@@ -153,9 +259,15 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 	var codeSyncSHA string
 	var codeSyncs []CodeSyncSpec
 	var codeSyncSHAs map[string]string
-	if canSendNow && protoVer == ComlinkProtoV2 && !task.ReadOnly {
+	var releaseSync func(error)
+	defer func() {
+		if releaseSync != nil {
+			releaseSync(retErr)
+		}
+	}()
+	if canSendNow && protoVer == ComlinkProtoV2 {
 		var csErr error
-		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, csErr = f.prepareTaskForwardCodeSync(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef)
+		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, releaseSync, csErr = f.prepareTaskForwardCodeSyncWithRelease(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
 		if csErr != nil {
 			return csErr
 		}
@@ -241,109 +353,290 @@ func (f *RemoteOperations) prepareReviewForwardCodeSync(
 	wsURIs []string,
 	peerSupportsGitRef bool,
 ) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, error) {
-	if f == nil || task == nil {
-		return nil, "", nil, nil, nil
+	peerSupportsROSync := false
+	if f != nil && f.delivery != nil {
+		peerSupportsROSync = f.delivery.peerSupportsROCommitSync(peerNum)
 	}
-	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
-	if repoErr != nil || len(repos) == 0 {
-		return nil, "", nil, nil, repoErr
+	primary, primarySHA, specs, shaMap, rel, err := f.prepareReviewForwardCodeSyncWithRelease(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
+	if rel != nil {
+		rel(err)
+	}
+	return primary, primarySHA, specs, shaMap, err
+}
+
+// reviewCodeSyncMaxAttempts and reviewCodeSyncRetryBackoff bound the in-dispatch retry of
+// transient review code_sync failures (repo_sync_probe timeouts, chunk transfer hiccups,
+// transient git errors). The swarm layer retries the whole dispatch on top of this.
+const reviewCodeSyncMaxAttempts = 3
+
+func reviewCodeSyncRetryBackoff(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	return time.Duration(attempt*attempt) * 250 * time.Millisecond
+}
+
+// isPermanentReviewCodeSyncError reports failures that an immediate retry cannot fix.
+func isPermanentReviewCodeSyncError(err error) bool {
+	return errors.Is(err, ErrInvalidGitSpec) ||
+		errors.Is(err, ErrBundleTooLarge) ||
+		errors.Is(err, ErrNoCommonGitBase) ||
+		errors.Is(err, ErrDirtyWorktree) ||
+		errors.Is(err, ErrGitRefRemoteDisabled)
+}
+
+// resolveReviewDeliverableSHA returns the commit a witness must inspect for task generation
+// gen in repoDir: refs/nectere/<swarm>/<task>/g<gen>/out, else the newest prior out ref
+// (g<gen-1>..g1). It returns "" when the task has no remote worker deliverable commit.
+func resolveReviewDeliverableSHA(ctx context.Context, repoDir, swarmID, taskName string, gen int) string {
+	for g := gen; g >= 1; g-- {
+		ref, rErr := BuildDisjointRefName(swarmID, taskName, g, CodeSyncDirectionOut)
+		if rErr != nil || ref == "" {
+			continue
+		}
+		if sha, shaErr := resolveCommitSHA(ctx, repoDir, ref); shaErr == nil && sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+// reviewDeliverableTargetSHA reports the deliverable commit (if any) that a review_request
+// for task MUST carry code_sync for. It probes on a short detached context so an expired
+// dispatch deadline can never be mistaken for "no deliverable".
+func reviewDeliverableTargetSHA(ctx context.Context, swarmID string, task *swarm.TaskRecord, wsURIs []string) string {
+	if task == nil || len(wsURIs) == 0 {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	repos, err := resolveAllLocalGitReposFromURIs(probeCtx, wsURIs)
+	if err != nil {
+		return ""
 	}
 	gen := int(task.Generation)
 	if gen <= 0 {
 		gen = 1
 	}
-	outRef, _ := BuildDisjointRefName(swarmID, task.Name, gen, CodeSyncDirectionOut)
+	for _, repo := range repos {
+		if sha := resolveReviewDeliverableSHA(probeCtx, repo.dir, swarmID, task.Name, gen); sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+// prepareReviewForwardCodeSyncWithRetry wraps prepareReviewForwardCodeSyncWithRelease with a
+// bounded retry for transient failures so one flaky probe or chunk transfer never strips the
+// deliverable from a witness review.
+func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRetry(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef, peerSupportsROSync bool,
+) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, func(error), error) {
+	var lastErr error
+	for attempt := 1; attempt <= reviewCodeSyncMaxAttempts; attempt++ {
+		primary, primarySHA, specs, shaMap, rel, err := f.prepareReviewForwardCodeSyncWithRelease(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
+		if err == nil {
+			return primary, primarySHA, specs, shaMap, rel, nil
+		}
+		if rel != nil {
+			rel(err)
+		}
+		lastErr = err
+		if ctx.Err() != nil || isPermanentReviewCodeSyncError(err) || attempt == reviewCodeSyncMaxAttempts {
+			break
+		}
+		taskName := ""
+		if task != nil {
+			taskName = task.Name
+		}
+		log.Printf("[comlinkbridge/federation] review_request code_sync attempt %d/%d failed (swarm=%s member=%s task=%s): %v; retrying",
+			attempt, reviewCodeSyncMaxAttempts, swarmID, normMem, taskName, err)
+		timer := time.NewTimer(reviewCodeSyncRetryBackoff(attempt))
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, "", nil, nil, nil, lastErr
+		}
+	}
+	return nil, "", nil, nil, nil, lastErr
+}
+
+// reviewRouteOnlineWait / reviewRouteOnlinePoll bound how long DispatchRemoteReview waits for
+// a not-yet-online v2 verifier circuit before refusing to queue a code-less review of an
+// existing deliverable commit.
+const (
+	reviewRouteOnlineWait = 8 * time.Second
+	reviewRouteOnlinePoll = 200 * time.Millisecond
+)
+
+// awaitReviewRouteOnline re-resolves the verifier route until it can send now (or stops being
+// a v2 route), the wait elapses, or ctx is done, and returns the freshest route observed.
+func (f *RemoteOperations) awaitReviewRouteOnline(ctx context.Context, swarmID string, mem *swarm.MemberRecord, route operationRoute) operationRoute {
+	deadline := time.NewTimer(reviewRouteOnlineWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(reviewRouteOnlinePoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return route
+		case <-deadline.C:
+			return route
+		case <-tick.C:
+			next, err := f.delivery.memberRoute(swarmID, mem, true)
+			if err != nil {
+				return route
+			}
+			route = next
+			if route.canSendNow || route.protoVersion != ComlinkProtoV2 {
+				return route
+			}
+		}
+	}
+}
+
+func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef, peerSupportsROSync bool,
+) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, func(error), error) {
+	if f == nil || task == nil {
+		return nil, "", nil, nil, nil, nil
+	}
+	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
+	if repoErr != nil || len(repos) == 0 {
+		return nil, "", nil, nil, nil, repoErr
+	}
+	gen := int(task.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
 
 	var specs []CodeSyncSpec
 	var shaMap map[string]string
+	var releases []func(error)
+	abortReleases := func(err error) {
+		if rel := combineReleaseFuncs(releases); rel != nil {
+			rel(err)
+		}
+	}
+
 	for _, repo := range repos {
-		prepReq := PrepareCodeSyncRequest{
-			Mode:                     CodeSyncModeGitBundle,
-			RepoDir:                  repo.dir,
-			SwarmID:                  swarmID,
-			TaskName:                 task.Name,
-			Generation:               gen,
-			Direction:                CodeSyncDirectionIn,
-			MaxBundleBytes:           f.maxTransferBytes,
-			PeerSupportsGitRefRemote: peerSupportsGitRef,
-		}
-		hasTarget := false
-		if outRef != "" {
-			if _, shaErr := resolveCommitSHA(ctx, repo.dir, outRef); shaErr == nil {
-				prepReq.TargetRev = outRef
-				hasTarget = true
+		// Worker deliverable for this generation; if swap_stalled_witness rolled task generation
+		// forward (g1 -> g2) without a new worker run, the newest prior landed out ref (g<gen-1>..g1).
+		targetSHA := resolveReviewDeliverableSHA(ctx, repo.dir, swarmID, task.Name, gen)
+
+		// Local-worker writable deliverable (no remote reverse code_sync ref): ephemerally snapshot
+		// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
+		if targetSHA == "" && !task.ReadOnly && len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)) {
+			probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
+			peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
+			probeCancel()
+			if probeErr != nil {
+				abortReleases(probeErr)
+				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: review_request repo_sync_probe failed for %s (%s): %w", repo.dir, repo.fp, probeErr)
 			}
-		}
-		// If swap_stalled_witness rolled task generation forward (g1 -> g2) without a new
-		// worker run, fall back to the newest prior landed worker out ref (g<gen-1>..g1).
-		for prevGen := gen - 1; !hasTarget && prevGen >= 1; prevGen-- {
-			if prevRef, rErr := BuildDisjointRefName(swarmID, task.Name, prevGen, CodeSyncDirectionOut); rErr == nil && prevRef != "" {
-				if _, shaErr := resolveCommitSHA(ctx, repo.dir, prevRef); shaErr == nil {
-					prepReq.TargetRev = prevRef
-					hasTarget = true
+			prepReq := PrepareCodeSyncRequest{
+				Mode:                     CodeSyncModeGitBundle,
+				RepoDir:                  repo.dir,
+				SwarmID:                  swarmID,
+				TaskName:                 task.Name,
+				Generation:               gen,
+				Direction:                CodeSyncDirectionIn,
+				PeerTips:                 peerTips,
+				ScopedPaths:              append([]string(nil), task.OwnedPaths...),
+				AutoCheckpoint:           true,
+				MaxBundleBytes:           f.maxTransferBytes,
+				PeerSupportsGitRefRemote: peerSupportsGitRef,
+			}
+			prepared, prepErr := PrepareCodeSync(ctx, prepReq)
+			if prepErr != nil {
+				abortReleases(prepErr)
+				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: review_request PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
+			}
+			if prepared == nil || prepared.Spec.Mode == "" || prepared.Spec.Mode == CodeSyncModeNone {
+				continue
+			}
+			specCopy := prepared.Spec
+			if specCopy.RepoFingerprint == "" {
+				specCopy.RepoFingerprint = repo.fp
+			}
+			if len(prepared.BundleBytes) > 0 {
+				xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
+				if sErr != nil {
+					abortReleases(sErr)
+					return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: review_request SendTransfer(git_bundle) failed for %s (%s): %w", repo.dir, repo.fp, sErr)
+				}
+				specCopy.TransferID = xferID
+				if totalSHA != "" {
+					if shaMap == nil {
+						shaMap = make(map[string]string, len(repos))
+					}
+					shaMap[xferID] = totalSHA
 				}
 			}
-		}
-		if !hasTarget && !task.ReadOnly && len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)) {
-			// Local-worker deliverable (no remote reverse code_sync ref): ephemerally snapshot
-			// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
-			prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
-			prepReq.AutoCheckpoint = true
-			hasTarget = true
-		}
-		if !hasTarget {
+			specs = append(specs, specCopy)
 			continue
 		}
 
-		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
-		peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
-		probeCancel()
-		if probeErr != nil {
-			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request repo_sync_probe failed for %s (%s): %w", repo.dir, repo.fp, probeErr)
+		// Read-only tasks and clean tasks with no worker outRef still sync committed HEAD via
+		// O(1) single-flight commit sync so remote verifiers never inspect stale checkouts.
+		if targetSHA == "" {
+			headSHA, hErr := resolveCommitSHA(ctx, repo.dir, "HEAD")
+			if hErr != nil || headSHA == "" {
+				continue
+			}
+			targetSHA = headSHA
 		}
-		prepReq.PeerTips = peerTips
 
-		prepared, prepErr := PrepareCodeSync(ctx, prepReq)
-		if prepErr != nil {
-			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
+		specCopy, totalSHA, rel, sErr := f.delivery.syncCommittedRepoToPeerSingleFlight(
+			ctx, peerNum, swarmID, normMem, task.Name, gen,
+			repo.dir, repo.fp, targetSHA, wsURIs, peerSupportsGitRef, peerSupportsROSync,
+		)
+		if sErr != nil {
+			abortReleases(sErr)
+			return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: review_request commit sync failed for %s (%s): %w", repo.dir, repo.fp, sErr)
 		}
-		if prepared == nil || prepared.Spec.Mode == "" || prepared.Spec.Mode == CodeSyncModeNone {
+		if rel != nil {
+			releases = append(releases, rel)
+		}
+		if specCopy.Mode == "" || specCopy.Mode == CodeSyncModeNone {
 			continue
 		}
-		specCopy := prepared.Spec
-		if specCopy.RepoFingerprint == "" {
-			specCopy.RepoFingerprint = repo.fp
-		}
-		if len(prepared.BundleBytes) > 0 {
-			xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
-			if sErr != nil {
-				return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request SendTransfer(git_bundle) failed for %s (%s): %w", repo.dir, repo.fp, sErr)
+		if specCopy.TransferID != "" && totalSHA != "" {
+			if shaMap == nil {
+				shaMap = make(map[string]string, len(repos))
 			}
-			specCopy.TransferID = xferID
-			if totalSHA != "" {
-				if shaMap == nil {
-					shaMap = make(map[string]string, len(repos))
-				}
-				shaMap[xferID] = totalSHA
-			}
+			shaMap[specCopy.TransferID] = totalSHA
 		}
 		specs = append(specs, specCopy)
 	}
 	if len(specs) == 0 {
-		return nil, "", nil, nil, nil
+		abortReleases(nil)
+		return nil, "", nil, nil, nil, nil
 	}
 	primary := specs[0]
 	var primarySHA string
 	if primary.TransferID != "" && shaMap != nil {
 		primarySHA = shaMap[primary.TransferID]
 	}
-	return &primary, primarySHA, specs, shaMap, nil
+	return &primary, primarySHA, specs, shaMap, combineReleaseFuncs(releases), nil
 }
 
 // DispatchRemoteReview delivers a reported task digest and full artifact bytes to a
 // remote transport="comlink" verifier via SayFrame (zero 32,000 B truncation; automatically
 // switches to 40 KiB SHA-256 chunked transfer whenever the marshaled JSON frame exceeds 56,000 B).
-func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, artifactDigest string, artifactBytes []byte) error {
+func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, artifactDigest string, artifactBytes []byte) (retErr error) {
 	if f == nil || mem == nil || task == nil {
 		return nil
 	}
@@ -352,9 +645,23 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 	if err != nil {
 		return err
 	}
-	peerNum, canSendNow, protoVer, peerSupportsGitRef := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef
-
 	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
+
+	// A v2 verifier circuit that is not online yet would get this frame queued and later
+	// flushed without any git_bundle transfer, i.e. a code-less review the witness cannot
+	// materialize. When a deliverable commit exists, wait briefly for the circuit, then fail
+	// the dispatch (the swarm layer retries and escalates) rather than queue CodeSync: nil.
+	if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
+		if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
+			route = f.awaitReviewRouteOnline(ctx, swarmID, mem, route)
+			if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
+				return fmt.Errorf("comlinkbridge: review_request for deliverable %s cannot carry code_sync while the peer circuit is not online (swarm=%s member=%s task=%s gen=%d); refusing to queue review without code",
+					shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation)
+			}
+		}
+	}
+	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
+
 	costTier := mem.CostTier
 	if costTier == "" {
 		costTier = task.CostTier
@@ -368,11 +675,38 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 	var codeSyncSHA string
 	var codeSyncs []CodeSyncSpec
 	var codeSyncSHAs map[string]string
+	var releaseSync func(error)
+	defer func() {
+		if releaseSync != nil {
+			releaseSync(retErr)
+		}
+	}()
 	if canSendNow && protoVer == ComlinkProtoV2 {
 		var csErr error
-		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, csErr = f.prepareReviewForwardCodeSync(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef)
+		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, releaseSync, csErr = f.prepareReviewForwardCodeSyncWithRetry(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
 		if csErr != nil {
-			log.Printf("[comlinkbridge/federation] review_request code_sync skipped (swarm=%s member=%s task=%s): %v", swarmID, normMem, task.Name, csErr)
+			codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs = nil, "", nil, nil
+		}
+		if codeSyncSpec == nil {
+			// A witness that receives review_request without code_sync cannot materialize the
+			// worker's commit. When a deliverable commit exists, fail the dispatch (the swarm
+			// layer retries and escalates) instead of silently sending CodeSync: nil.
+			if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
+				if csErr == nil {
+					csErr = errors.New("code_sync preparation produced no spec")
+				}
+				return fmt.Errorf("comlinkbridge: review_request code_sync failed for deliverable %s (swarm=%s member=%s task=%s gen=%d); refusing to dispatch review without code: %w",
+					shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation, csErr)
+			}
+			if csErr != nil {
+				log.Printf("[comlinkbridge/federation] review_request code_sync skipped, no deliverable commit to sync (swarm=%s member=%s task=%s): %v", swarmID, normMem, task.Name, csErr)
+			}
+		}
+	} else if protoVer != ComlinkProtoV2 {
+		// Legacy v1 peers have no code_sync channel at all; make the degraded review loud.
+		if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
+			log.Printf("[comlinkbridge/federation] WARNING review_request to v1 peer cannot carry code_sync for deliverable %s (swarm=%s member=%s task=%s gen=%d)",
+				shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation)
 		}
 	}
 

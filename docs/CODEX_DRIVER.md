@@ -14,9 +14,9 @@ Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across 
   - `TranscriptProvider` exposes `GetTranscript(ctx, conversationID) (*Transcript, error)` returning normalized `TranscriptItem` entries, backed by `ParseTranscriptJSONL` for JSONL session logs.
   - `Config` configures `Host`, `PluginRoot`, `DataDir`, `AgentsDir`, `CodexBin`, `ApprovalPolicy`, `MCPURL`, `CodexArgs`, `ExtraEnv`, `AgentPromptResolver`, `LSClient`, and `AuthToken`.
 - **Host Resolution (`internal/harness/registry.go`):**
-  - `Register(name, factory)`, `Registered()`, `ResolveHost(explicit)`, and `Open(ctx, cfg)`.
-  - `NormalizeHost` maps `"antigravity"` / `"agy"` to the stable `HostAntigravity` wire ID, `"openai-codex"` -> `"codex"` (`HostCodex`), and `""` / `"default"` -> `"auto"` (`HostAuto`).
-  - `ResolveHost` checks explicit overrides, then `NECTERE_HOST`, then Antigravity environment markers (such as `ANTIGRAVITY_LS_ADDRESS`), then Codex environment markers (`CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CODEX_APP_SERVER_URL`, `CODEX_CI`, `CODEX_MANAGED_BY_NPM`, `CODEX_HOME`), defaulting to Antigravity.
+  - `Register(name, factory)`, `RegisterAlias(alias, canonical)`, `Registered()`, `ResolveHost(explicit)`, and `Open(ctx, cfg)`.
+  - `NormalizeHost` maps `"antigravity"` / `"agy"` to the stable `HostAntigravity` wire ID, `"openai-codex"` -> `"codex"` (`HostCodex`), `"cursor"` -> `"cursor"` (`HostCursor`), and `""` / `"default"` -> `"auto"` (`HostAuto`), plus any overlay aliases registered via `RegisterAlias`.
+  - `ResolveHost` checks explicit overrides, then `NECTERE_HOST`, then Antigravity environment markers (`ANTIGRAVITY_*`, `NECTERE_RUNTIME_FILE`), then Codex environment markers (`CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CODEX_APP_SERVER_URL`, `CODEX_CI`, `CODEX_MANAGED_BY_NPM`, `CODEX_HOME`), defaulting to Antigravity.
 - **Antigravity Driver (`internal/harness/antigravity`):**
   - Wraps `*lsclient.Client` (nil-safe degraded offline mode) and preserves optional Language Server interfaces (`TokenUsageProvider`, `FreshTrajectoriesProvider`, `ModelsCacheInvalidator`, `RateLimitHookSetter`, `ModelStatusProvider`).
 
@@ -32,7 +32,7 @@ Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across 
   - `StartCascade` -> `thread/start` (passing working directory, `ApprovalPolicy`, sandbox mode derived from `codex/agents/<name>.toml` or `Config.AgentsDir`, and developer instructions from `AgentPromptResolver` / `codex/agents/*.toml`).
   - `SendUserCascadeMessage` -> `turn/start` (injecting the MCP Streamable HTTP endpoint `MCPURL` and member-scoped `Authorization: Bearer nexexec1.*` auth so spawned workers authenticate directly).
   - `ForkCascade` -> `thread/fork` (enabling `kv-prefix-primer` worker prefix reuse while honoring `RoleVerifier` `fork_from` bans).
-  - `GetModels` -> `model/list` (discovered dynamically as a Codex catalog without Antigravity `MODEL_PLACEHOLDER_*` identifiers).
+  - `GetModels` -> `model/list` (discovered dynamically as a Codex catalog without Antigravity language-server enum placeholders).
   - `GetTranscript` / `GetCascadeTrajectory` -> `thread/read` + JSONL transcript normalization via `harness.ParseTranscriptJSONL`.
   - Notification events (`turn/completed`, `item/*`, `error`) wake idle swarm members cleanly without Antigravity Language Server polling.
 
@@ -42,7 +42,7 @@ Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across 
 
 Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internally), standalone Codex sessions run Nectere via a flock-guarded self-managed daemon (`internal/daemon/daemon.go`):
 
-- **Lifecycle API (`internal/daemon`):** `EnsureRunning(ctx, opts)`, `Status(ctx, opts)`, `Stop(ctx, opts)`, `DashboardURL(rt, swarmID)`, `ResolveHost(explicit)`, `ResolveDataDir(opts)`.
+- **Lifecycle API (`internal/daemon`):** `EnsureRunning(ctx, opts)`, `Status(ctx, opts)`, `Stop(ctx, opts)`, `DashboardURL(rt, swarmID)`, `ResolveHost(explicit)`, `ResolveDataDir(opts)`, `NormalizeHost(raw)`, `RegisterHostAlias(alias, canonical, defaultDataDir)`.
 - **CLI Commands (`cmd/dag-ctl/daemon.go`):**
   ```bash
   dag-ctl daemon start  [--host auto|antigravity|codex] [--data-dir DIR] [--port N] [--timeout 15s] [--json]

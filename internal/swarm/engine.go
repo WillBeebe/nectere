@@ -31,7 +31,10 @@ import (
 const (
 	defaultDirtyFlushInterval     = 15 * time.Millisecond
 	maxHistoricalSnapshotLRU      = 24
-	defaultArchiveWorkerPoolCount = 8
+	defaultArchiveWorkerPoolCount = 2
+	archiveWorkerIdleTimeout      = 5 * time.Second
+	boardCacheRingSlack           = 128
+	maxBootConcurrency            = 4
 	maxAttentionEvents            = lifecycle.MaxAttentionEvents
 	maxSpawnBoardTextLen          = 240
 	maxReviewBoardTextLen         = 400
@@ -42,6 +45,11 @@ const (
 	wakeTaskTextTruncatedSuffix   = "...[truncated; call nex_swarm_status for full task]"
 	MemberStateMCPDetached        = "mcp_detached"
 )
+
+type memberActKeyPair struct {
+	swarmID    string
+	memberName string
+}
 
 type stopGuardState struct {
 	strikes    int
@@ -55,10 +63,10 @@ var ErrQueueEmpty = errors.New("no ready unclaimed tasks available")
 var stateTmpSeq atomic.Uint64
 
 type liveSwarm struct {
-	mu      sync.RWMutex
-	swarmID string
-	depth   int
-	dir     string
+	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
+	swarmID     string
+	rootSwarmID string
+	dir         string
 
 	// Residency owns store handles and borrower lifetimes; its lock is a leaf below ls.mu.
 	residency *statebackend.Residency
@@ -68,15 +76,15 @@ type liveSwarm struct {
 	stateStore SwarmStateStore
 	// sqlState is strictly immutable once initialized in InitSwarm/loadExistingSwarms
 	// before ls is published into Manager.swarms, so unlocked/RLock nil checks are race-free.
-	sqlState      *sqlStateStore
-	dirtySet      SwarmDirtySet
-	boardPath     string
-	statePath     string
-	boardCache    []BoardEntry
-	boardLoaded   bool
-	readyCacheKey string
-	readyCache    []string
-	witnessRR     uint64
+	sqlState       *sqlStateStore
+	dirtySet       SwarmDirtySet
+	boardPath      string
+	statePath      string
+	boardCache     []BoardEntry
+	boardBuf       []BoardEntry
+	readyCache     []string
+	readyCacheKey  string
+	readyCacheMeta readyTasksCacheKey
 
 	// Per-task inFlightOp serialization and provisional witness load reservations (guarded by ls.mu.Lock()).
 	aggregate lifecycle.Aggregate
@@ -88,7 +96,6 @@ type liveSwarm struct {
 	pendingEffects    postUnlockEffects
 
 	// Leaf-locked typed blackboard store and Track 4.2 thread/rate-limit state.
-	bbMu       sync.Mutex
 	blackboard *BlackboardStore
 	discussion *collaboration.Discussion
 
@@ -97,19 +104,32 @@ type liveSwarm struct {
 	shardedOpts        ShardedGoalStoreOptions
 	v3ClusterID        string
 	v3AuthorityMembers []string
-	v3Mu               sync.Mutex
 	v3CausalSoD        *V3CausalSoDManager
 	v3Specs            map[string]nex.ProtocolSpecV3
 	v3Sessions         map[string]*V3ProtocolSession
 	v3Streaming        map[string]*nex.StreamingWorkReport
 
-	boardLoadedAtomic    atomic.Bool
+	cachedEffStats EffectiveTaskStats
+	lightView      atomic.Pointer[swarmLightView]
+	snapshots      snapshotCache
+
+	// Pointer-free scalar, mutex, and atomic tail (zero GC scan overhead).
+	mu                   sync.RWMutex
+	bbMu                 sync.Mutex
+	v3Mu                 sync.Mutex
+	witnessRR            uint64
+	cachedEffSeq         uint64
 	lastActivityUnixNano atomic.Int64
+	taskMutationSeq      atomic.Uint64
+	depth                int
+	boardHead            int
+	cachedPendingAtt     int
+	boardLoadedAtomic    atomic.Bool
 	active               atomic.Bool
 	dirty                atomic.Bool
 	idxDirty             atomic.Bool
-	lightView            atomic.Pointer[swarmLightView]
-	taskMutationSeq      atomic.Uint64
+	boardLoaded          bool
+	cachedEffValid       bool
 }
 
 type swarmLightView struct {
@@ -131,6 +151,7 @@ type archiveTranscriptJob struct {
 // Nexum stores, member key vaults, content-addressed artifacts, git worktrees,
 // event-driven wake router, coalesced async persistence flusher, and Zero-HITL watchdog.
 type Manager struct {
+	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
 	v3Accords                 atomic.Pointer[v3.V3AccordManager]
 	localAuthoritySharesOwner atomic.Pointer[v3.LocalAuthorityShares]
 	v3AuthorityLogs           atomic.Pointer[v3.V3AuthorityLogManager]
@@ -139,7 +160,6 @@ type Manager struct {
 	dataDir                   string
 	pluginDataDir             string
 	brainDir                  string
-	brainDirDenied            atomic.Bool
 	vaultKey                  []byte
 	backend                   StoreBackend
 	operationJournal          *statebackend.OperationJournal
@@ -149,40 +169,23 @@ type Manager struct {
 	pathIndex                 *pathLeaseIndex
 	wsBus                     *workspaceBus
 	usageTracker              *UsageTracker
+	storeRegistry             *statebackend.Registry
 
-	storeRegistry      *statebackend.Registry
-	dispatchRootCursor atomic.Uint64
-	waitingPathCursor  atomic.Uint64
+	flushStop  chan struct{}
+	flushDone  chan struct{}
+	dirtyCh    chan struct{}
+	idxSyncCh  chan struct{}
+	deliveries swarmruntime.Deliveries
 
-	flushInterval time.Duration
-	flushStop     chan struct{}
-	flushDone     chan struct{}
-	dirtyCh       chan struct{}
-	idxSyncCh     chan struct{}
-	flushCloseMu  sync.Mutex
-	flushStopped  bool
-	asyncWG       sync.WaitGroup
-	deliveries    swarmruntime.Deliveries
-	closing       atomic.Bool
-
-	histLRUMu sync.Mutex
 	histLRU   []*liveSwarm
+	archiveCh chan archiveTranscriptJob
 
-	archiveMu     sync.Mutex
-	archiveClosed bool
-	archiveCh     chan archiveTranscriptJob
-	archiveWG     sync.WaitGroup
-
-	mu                      sync.RWMutex
-	syncIdxMu               sync.Mutex
-	writtenActiveConv       map[string]string                               // convID -> marshaled normalized activeconv.Meta JSON
+	writtenActiveConv       map[string]uint64                               // convID -> FNV-1a 64-bit hash of normalized activeconv.Meta
 	swarmConvEntries        map[string]map[string]activeconv.SwarmMetaEntry // swarmID -> convID -> entry (protected by syncIdxMu)
-	idxSyncLockedSwarms     atomic.Int64
 	swarms                  map[string]*liveSwarm
 	byConv                  map[string][]ConvMembership // conversationID -> memberships sorted by (Depth asc, SwarmID asc)
-	treeTrackers            map[string]*rootTreeTracker // rootSwarmID -> leaf-locked tree tracker
+	treeTrackers            map[string]*rootTreeTracker // rootSwarmID -> leaf-locked tree tracker (active trees only)
 	localActive             *localActiveIndex           // per-host NECTERE_MAX_LOCAL_ACTIVE tracker
-	maxLocalActive          atomic.Int64
 	quotaCtrl               *FamilyQuotaController
 	bucketCtrl              *BucketQuotaController
 	congestion              atomic.Pointer[CongestionLoader]
@@ -190,28 +193,74 @@ type Manager struct {
 	latencyTracker          *LatencyTracker
 	lineageClockNow         func() time.Time
 	lineageClockAtomic      atomic.Pointer[func() time.Time]
-	remoteSlotsMu           sync.Mutex
 	taskResources           *resources.TaskReservations
 	remoteTaskSlots         map[string]string // "swarmID:taskName" -> remote comlink peer
-	peerWakeCap             int
-	peerWakeWindow          time.Duration
 	escalationNotifier      EscalationNotifier
 	federationDispatcher    FederationDispatcher
 	wsMeshDispatcher        atomic.Pointer[WorkspaceMeshDispatcher]
 	placementPolicyProvider atomic.Pointer[func() string]
-	wsDebounceMu            sync.Mutex
 	wsDebounceTimers        map[string]*time.Timer
 	onChange                atomic.Pointer[func(swarmID string, boardSeq uint64)]
 	execProcesses           atomic.Pointer[execruntime.Pool]
-	execAuthMu              sync.RWMutex
 	execAuth                *execauth.Issuer
 	sidecarURL              string
 	execEnvelopes           map[string]activeconv.ExecAuthEnvelope
 	effects                 *effectManagerState
-	memberActivityNano      sync.Map // "conv:<cid>" | "mem:<sid>|<name>" -> *atomic.Int64
+	memberActivityNano      sync.Map // interned "conv:<cid>" | "mem:<sid>|<name>" -> *atomic.Int64
 	mcpSuccessSeq           sync.Map // convID -> *atomic.Uint64
-	stopGuardMu             sync.Mutex
+	convActKeyBox           map[string]any
+	memActKeyBox            map[memberActKeyPair]any
 	stopGuard               map[string]*stopGuardState
+	summaries               summariesCacheOwner
+
+	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
+	mu                   sync.RWMutex
+	execAuthMu           sync.RWMutex
+	actKeyMu             sync.RWMutex
+	flushCloseMu         sync.Mutex
+	histLRUMu            sync.Mutex
+	archiveMu            sync.Mutex
+	syncIdxMu            sync.Mutex
+	remoteSlotsMu        sync.Mutex
+	wsDebounceMu         sync.Mutex
+	stopGuardMu          sync.Mutex
+	asyncMu              sync.Mutex
+	asyncWG              sync.WaitGroup
+	archiveWG            sync.WaitGroup
+	flushInterval        time.Duration
+	peerWakeWindow       time.Duration
+	archiveIdleTimeout   time.Duration
+	dispatchRootCursor   atomic.Uint64
+	waitingPathCursor    atomic.Uint64
+	idxSyncLockedSwarms  atomic.Int64
+	maxLocalActive       atomic.Int64
+	peerWakeCap          int
+	archiveWorkers       int
+	lastSyncedSwarmCount int
+	brainDirDenied       atomic.Bool
+	closing              atomic.Bool
+	flushStopped         bool
+	archiveClosed        bool
+}
+
+// launchAsync starts fn in a tracked goroutine guarded by asyncMu so
+// Manager.Close cannot race asyncWG.Wait() against concurrent asyncWG.Add(1).
+func (m *Manager) launchAsync(fn func()) bool {
+	if m == nil || fn == nil {
+		return false
+	}
+	m.asyncMu.Lock()
+	if m.closing.Load() {
+		m.asyncMu.Unlock()
+		return false
+	}
+	m.asyncWG.Add(1)
+	m.asyncMu.Unlock()
+	go func() {
+		defer m.asyncWG.Done()
+		fn()
+	}()
+	return true
 }
 
 func (m *Manager) touchMemberActivityAtomic(swarmID, memberName, convID string, now time.Time) {
@@ -222,8 +271,8 @@ func (m *Manager) touchMemberActivityAtomic(swarmID, memberName, convID string, 
 		now = m.nowForLineage().UTC()
 	}
 	ns := now.UnixNano()
-	bump := func(key string) {
-		if key == "" {
+	bump := func(key any) {
+		if key == nil {
 			return
 		}
 		raw, ok := m.memberActivityNano.Load(key)
@@ -239,10 +288,10 @@ func (m *Manager) touchMemberActivityAtomic(swarmID, memberName, convID string, 
 		atomicMaxInt64(raw.(*atomic.Int64), ns)
 	}
 	if cid := strings.TrimSpace(convID); cid != "" {
-		bump("conv:" + cid)
+		bump(m.getOrInternConvActKey(cid))
 	}
 	if sid, mn := strings.TrimSpace(swarmID), normalizeMemberName(memberName); sid != "" && mn != "" {
-		bump("mem:" + sid + "|" + mn)
+		bump(m.getOrInternMemActKey(sid, mn))
 	}
 	if m.wsBus != nil {
 		m.wsBus.touchMemberActivityAtomic(swarmID, memberName, convID, now)
@@ -254,37 +303,40 @@ func (m *Manager) getMemberAtomicLastActiveAt(swarmID, memberName, convID string
 		return time.Time{}
 	}
 	var bestNs int64
-	check := func(key string) {
-		if key == "" {
+	checkMap := func(sm *sync.Map, key any) {
+		if key == nil {
 			return
 		}
-		if raw, ok := m.memberActivityNano.Load(key); ok {
+		if raw, ok := sm.Load(key); ok {
 			if ns := raw.(*atomic.Int64).Load(); ns > bestNs {
 				bestNs = ns
 			}
 		}
 	}
 	if cid := strings.TrimSpace(convID); cid != "" {
-		check("conv:" + cid)
+		convBox := m.getOrInternConvActKey(cid)
+		checkMap(&m.memberActivityNano, convBox)
+		if m.wsBus != nil {
+			if ns := m.wsBus.LoadMemberActivityNano(convBox); ns > bestNs {
+				bestNs = ns
+			}
+		}
 	}
-	if sid, mn := strings.TrimSpace(swarmID), normalizeMemberName(memberName); sid != "" && mn != "" {
-		check("mem:" + sid + "|" + mn)
+	if sid := strings.TrimSpace(swarmID); sid != "" && memberName != "" {
+		if mn := normalizeMemberName(memberName); mn != "" {
+			memBox := m.getOrInternMemActKey(sid, mn)
+			checkMap(&m.memberActivityNano, memBox)
+			if m.wsBus != nil {
+				if ns := m.wsBus.LoadMemberActivityNano(memBox); ns > bestNs {
+					bestNs = ns
+				}
+			}
+		}
 	}
-	var best time.Time
 	if bestNs > 0 {
-		best = time.Unix(0, bestNs).UTC()
+		return time.Unix(0, bestNs).UTC()
 	}
-	if cid := strings.TrimSpace(convID); cid != "" {
-		if t := m.LastFileEditActivity(cid); t.After(best) {
-			best = t
-		}
-	}
-	if sid, mn := strings.TrimSpace(swarmID), normalizeMemberName(memberName); sid != "" && mn != "" {
-		if t := m.MemberLastActivityAt(sid, mn); t.After(best) {
-			best = t
-		}
-	}
-	return best
+	return time.Time{}
 }
 
 func (m *Manager) mcpSuccessCount(convID string) uint64 {
@@ -559,7 +611,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		flushDone:         make(chan struct{}),
 		dirtyCh:           make(chan struct{}, 1),
 		idxSyncCh:         make(chan struct{}, 1),
-		writtenActiveConv: make(map[string]string),
+		writtenActiveConv: make(map[string]uint64),
 		swarmConvEntries:  make(map[string]map[string]activeconv.SwarmMetaEntry),
 		swarms:            make(map[string]*liveSwarm),
 		byConv:            make(map[string][]ConvMembership),
@@ -621,9 +673,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	}
 	m.reconcilePendingEffectsOnStartup()
 	m.reconcileActiveConvsOnStartup()
-	m.startArchivePool()
 	m.startDirtyFlusher()
-	WarmPaillierKeyPool()
 	m.watchdog.Start()
 	journalStarted = true
 	m.resumeJournaledReworkOnStartup()
@@ -728,7 +778,9 @@ func (m *Manager) FlushDirty() {
 // flushes all pending dirty state, releases resident store leases, and closes any
 // closeable StoreBackend (such as SQLStoreBackend).
 func (m *Manager) Close() {
+	m.asyncMu.Lock()
 	m.closing.Store(true)
+	m.asyncMu.Unlock()
 	m.deliveries.Stop()
 	if pool := m.execProcesses.Load(); pool != nil {
 		pool.Close()
@@ -789,6 +841,9 @@ func (m *Manager) Close() {
 	}
 	_ = m.storeRegistry.Close()
 	m.closeEffectOutboxes()
+	if m.wt != nil {
+		_ = m.wt.Close()
+	}
 	if closer, ok := m.backend.(io.Closer); ok {
 		_ = closer.Close()
 	}
@@ -797,12 +852,13 @@ func (m *Manager) Close() {
 			log.Printf("[swarm] close operation journal: %v", err)
 		}
 	}
+	m.clearRuntimeCachesOnClose()
 }
 
 // SetTimingForTests overrides watchdog poll interval and wake debounce for fast hermetic tests.
 func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 	if strings.TrimSpace(os.Getenv(EnvCongestionPickerPath)) == "" {
-		// Insulate hermetic tests from live host /google/data/.../picker.json congestion shifts.
+		// Insulate hermetic tests from live host congestion picker shifts.
 		m.congestion.Store(nil)
 	}
 	if m.waker != nil && wakeDebounce > 0 {

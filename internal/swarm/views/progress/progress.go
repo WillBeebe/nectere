@@ -31,6 +31,14 @@ func OrderedTasksFromSnapshot(snap *model.SwarmSnapshot) []*model.TaskRecord {
 	if snap == nil || len(snap.Tasks) == 0 {
 		return nil
 	}
+	if len(snap.Tasks) == 1 {
+		for _, t := range snap.Tasks {
+			if t != nil {
+				return []*model.TaskRecord{t}
+			}
+		}
+		return nil
+	}
 	seen := make(map[string]struct{}, len(snap.Tasks))
 	out := make([]*model.TaskRecord, 0, len(snap.Tasks))
 	for _, rawName := range snap.TaskOrder {
@@ -41,6 +49,9 @@ func OrderedTasksFromSnapshot(snap *model.SwarmSnapshot) []*model.TaskRecord {
 				out = append(out, t)
 			}
 		}
+	}
+	if len(out) == len(snap.Tasks) {
+		return out
 	}
 	var extras []string
 	for name, t := range snap.Tasks {
@@ -107,13 +118,40 @@ func extractTaskLineageDeps(t *model.TaskRecord, nameByTaskID map[string]string)
 }
 
 func ComputeTaskRecoveryLineage(snap *model.SwarmSnapshot) TaskRecoveryLineage {
-	lineage := TaskRecoveryLineage{
-		SupersededBy: make(map[string]string),
-		BypassedBy:   make(map[string]BypassedTaskInfo),
+	return computeTaskRecoveryLineageForTasks(OrderedTasksFromSnapshot(snap), true)
+}
+
+func computeTaskRecoveryLineageForTasks(tasks []*model.TaskRecord, allocEmptyMaps bool) TaskRecoveryLineage {
+	var lineage TaskRecoveryLineage
+	if allocEmptyMaps {
+		lineage.SupersededBy = make(map[string]string)
+		lineage.BypassedBy = make(map[string]BypassedTaskInfo)
 	}
-	tasks := OrderedTasksFromSnapshot(snap)
 	if len(tasks) == 0 {
 		return lineage
+	}
+	// Fast path: recovery/bypass lineage can only be non-empty if at least one task is
+	// incomplete, bypassed, or carries explicit SupersededBy/SupersededFrom surgery metadata.
+	hasLineageCandidate := false
+	for _, t := range tasks {
+		if len(t.SupersededBy) > 0 || t.SupersededFrom != "" {
+			hasLineageCandidate = true
+			break
+		}
+		st := strings.ToLower(strings.TrimSpace(t.Status))
+		if st == model.TaskStatusIncomplete || st == model.TaskStatusBypassed {
+			hasLineageCandidate = true
+			break
+		}
+	}
+	if !hasLineageCandidate {
+		return lineage
+	}
+	if lineage.SupersededBy == nil {
+		lineage.SupersededBy = make(map[string]string)
+	}
+	if lineage.BypassedBy == nil {
+		lineage.BypassedBy = make(map[string]BypassedTaskInfo)
 	}
 
 	byName := make(map[string]*model.TaskRecord, len(tasks))
@@ -333,16 +371,16 @@ func ComputeTaskRecoveryLineage(snap *model.SwarmSnapshot) TaskRecoveryLineage {
 const nexOutcomeIncomplete = "incomplete"
 
 func ComputeEffectiveTaskStats(snap *model.SwarmSnapshot) model.EffectiveTaskStats {
-	stats := model.EffectiveTaskStats{
-		AllTaskBuckets: make(map[string]string),
-	}
+	var stats model.EffectiveTaskStats
 	if snap == nil {
+		stats.AllTaskBuckets = make(map[string]string)
 		return stats
 	}
 
 	tasks := OrderedTasksFromSnapshot(snap)
 	stats.TotalTasks = len(tasks)
 	if len(tasks) == 0 {
+		stats.AllTaskBuckets = make(map[string]string)
 		for _, ac := range snap.Accords {
 			if ac == nil {
 				continue
@@ -356,14 +394,17 @@ func ComputeEffectiveTaskStats(snap *model.SwarmSnapshot) model.EffectiveTaskSta
 		return stats
 	}
 
-	pendingMember := make(map[string]bool)
+	var pendingMember map[string]bool
 	for _, a := range snap.Attention {
 		if a.Pending && a.MemberName != "" {
+			if pendingMember == nil {
+				pendingMember = make(map[string]bool)
+			}
 			pendingMember[a.MemberName] = true
 		}
 	}
 
-	lineage := ComputeTaskRecoveryLineage(snap)
+	lineage := computeTaskRecoveryLineageForTasks(tasks, false)
 	stats.AllTaskBuckets = make(map[string]string, len(tasks))
 	stats.TaskBuckets = make([]string, 0, len(tasks))
 

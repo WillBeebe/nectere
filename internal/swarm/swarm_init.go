@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -27,6 +28,7 @@ type InitSwarmRequest struct {
 	AutoEscalate             *bool            `json:"auto_escalate,omitempty"`
 	EscalationLadder         []string         `json:"escalation_ladder,omitempty"`
 	MaxAutoRework            int              `json:"max_auto_rework,omitempty"`
+	InfraRetryBudget         int              `json:"infra_retry_budget,omitempty"`
 	AnnealingMode            string           `json:"annealing_mode,omitempty"`
 	AutoDepthDecay           *bool            `json:"auto_depth_decay,omitempty"`
 	WTUOffloadCtxTokens      int              `json:"wtu_offload_ctx_tokens,omitempty"`
@@ -35,6 +37,7 @@ type InitSwarmRequest struct {
 	DefaultWitnessCount      int              `json:"default_witness_count,omitempty"`
 	RequireStrictCrossFamily bool             `json:"require_strict_cross_family,omitempty"`
 	AllowPrefixStealAfterSec int              `json:"allow_prefix_steal_after_sec,omitempty"`
+	AutoPausePolicy          *AutoPausePolicy `json:"auto_pause_policy,omitempty"`
 	ConstitutionalL0         string           `json:"constitutional_l0,omitempty"`
 	PathLeaseMode            string           `json:"path_lease_mode,omitempty"`
 	PlacementPolicy          string           `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
@@ -210,16 +213,21 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		autoEscalate = true
 	}
 	if autoEscalate && len(escalationLadder) == 0 {
-		escalationLadder = slices.Clone(DefaultEscalationLadder)
+		escalationLadder = ActiveEscalationLadder()
 	}
 	maxAutoRework := req.MaxAutoRework
 	if req.AutoSettle && maxAutoRework <= 0 {
-		maxAutoRework = 2
+		maxAutoRework = model.DefaultMaxAutoRework
+	}
+	infraRetryBudget := req.InfraRetryBudget
+	if req.AutoSettle && infraRetryBudget <= 0 {
+		infraRetryBudget = model.DefaultInfraRetryBudget
 	}
 	allowPrefixStealAfterSec := req.AllowPrefixStealAfterSec
 	if allowPrefixStealAfterSec < 0 {
 		allowPrefixStealAfterSec = 0
 	}
+	autoPausePolicy := normalizeAutoPausePolicy(req.AutoPausePolicy)
 	swarmPlacementPolicy := ""
 	if strings.TrimSpace(req.PlacementPolicy) != "" {
 		swarmPlacementPolicy = NormalizePlacementPolicy(req.PlacementPolicy)
@@ -238,6 +246,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		AutoEscalate:             autoEscalate,
 		EscalationLadder:         escalationLadder,
 		MaxAutoRework:            maxAutoRework,
+		InfraRetryBudget:         infraRetryBudget,
 		AnnealingMode:            annealingMode,
 		AutoDepthDecay:           autoDepthDecay,
 		WTUOffloadCtxTokens:      wtuOffloadCtx,
@@ -245,6 +254,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		DefaultWitnessCount:      req.DefaultWitnessCount,
 		RequireStrictCrossFamily: req.RequireStrictCrossFamily,
 		AllowPrefixStealAfterSec: allowPrefixStealAfterSec,
+		AutoPausePolicy:          autoPausePolicy,
 		PathLeaseMode:            pathLeaseMode,
 		ConstitutionalL0:         rootL0,
 		ConstitutionalL0Hash:     rootL0Hash,

@@ -27,9 +27,9 @@ From a native source checkout, run the same packaged review with `make smoke-pac
 3. **Zero-Spoofing Security, `27` MCP Tools, `12` Binaries & Lifecycle Hooks:**
    - `bin/nectere-mcp` exposes **27 `nex_*` MCP tools** over JSON-RPC 2.0 stdio to `dag-runner` (with `4` eager `antigravity/alwaysLoad` tools: `nex_swarm_status`, `nex_wait`, `nex_work_report`, `nex_board_read`).
    - `bin/nectere-hook` (`hooks.json`) stamps HMAC-SHA256 caller identities on `PreToolUse` (preventing workers from forging coordinator or witness identities), injects live board deltas & AuxPane status on `SessionStart`/`PreInvocation` with a `<5ms` non-swarm fast path, and guards open leases/ballots on `Stop`.
-   - **8 zero-token Style #3 executable binaries** (`nectere-gate-witness`, `nectere-proof-verifier`, `nectere-pacer`, `nectere-budget-treasurer`, `nectere-liveness-detector`, `nectere-actuator`, `nectere-mesh-broker`, `nectere-event-sentinel`) run deterministic verification, pacing, budget accounting, Tarjan SCC deadlock detection, fenced Accord actuation, and Comlink peer placement using member-scoped NC-2 execauth tokens.
+   - **8 zero-token Style #3 executable binaries + multicall `bin/nectere-exec` (`11` roles)** (`nectere-gate-witness`, `nectere-proof-verifier`, `nectere-pacer`, `nectere-budget-treasurer`, `nectere-liveness-detector`, `nectere-actuator`, `nectere-mesh-broker`, `nectere-event-sentinel`, plus `nectere-exec --role verify-worker|threshold-custodian|bft-authority`) run deterministic verification, pacing, budget accounting, Tarjan SCC deadlock detection, fenced Accord actuation, Comlink peer placement, Phase 0B brokered verification, `(t,n)` threshold partial decryption, and Raft/HotStuff BFT authority consensus using member-scoped NC-2 execauth tokens.
 4. **Native Antigravity Integration (Tiers 1–4) & UI:**
-   - **Tier 1 (`@nectere` Context Provider & Portable Agents):** Persistent `bin/dag-ctl context-serve` provider matching `nectere://` & `sidecar://nectere/dag_runner` URIs plus 31 portable `agents/*/agent.md` + 7 Style #3 `agents/*/agent.json` manifests (38 agents total).
+   - **Tier 1 (`@nectere` Context Provider & Portable Agents):** Persistent `bin/dag-ctl context-serve` provider matching `nectere://` & `sidecar://nectere/dag_runner` URIs plus 32 portable `agents/*/agent.md` + 10 Style #3 `agents/*/agent.json` manifests (42 agents total).
    - **Tier 2 (SEP-1865 MCP Apps `ui://` Inline Cards):** Self-contained `< 100 KB` interactive HTML cards (`ui://nectere/swarm-card.html` defaulting to `Graph TD`, `ui://nectere/mesh-card.html`, and `ui://nectere/proof-card.html` with Nexum v3 sections).
    - **Tier 3 (Model-Decision Routing Rule):** `rules/nectere-routing.md` (`trigger: model_decision`) + compact `skills/nectere/SKILL.md`.
    - **Tier 4 (AuxPane Inspector, Element Icons UI & Active-Member Hooks):** Role-scoped AuxPane attention banners, Element Icons & Nerd Physics model badges with persisted preferences, superseded-incomplete / bypassed downstream lineage visualization, live Nexum v3 proof/consensus badges (`Sharded`, `BFT`, `Threshold`, `CausalSoD`, `Streaming`), Blackboard & Lineage tabs, and Comlink v3 mesh federation (`comlink-agreement-v3`).
@@ -40,24 +40,24 @@ From a native source checkout, run the same packaged review with `make smoke-pac
 ## First-Class & Specialist Agents (`agents/`)
 
 - **6 Core Main Agents:** `nexum-worker`, `nexum-verifier`, `dag-coordinator`, `swarm-researcher`, `red-team-auditor`, `synthesizer`.
-- **25 Specialist LLM Subagents:** Read-only scouts (`micro-shard-scout`), batch witnesses (`batch-fast-witness`), reducers (`context-compactor-reducer`), Accord councilors & mediators (`sealed-veto-councilor`, `split-verdict-mediator`, `accord-stage-architect`), workspace/worktree specialists (`workspace-conflict-arbiter`, `worktree-merge-train`, `cross-repo-conductor`), liveness healer (`liveness-deadlock-healer`), CI incident responder (`external-ci-incident-responder`), and more.
-- **7 Zero-Token Style #3 Executable Agents:** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`.
+- **26 Specialist LLM Subagents:** Read-only scouts (`micro-shard-scout`), batch witnesses (`batch-fast-witness`), reducers (`context-compactor-reducer`), Accord councilors & mediators (`sealed-veto-councilor`, `split-verdict-mediator`, `accord-stage-architect`), workspace/worktree specialists (`workspace-conflict-arbiter`, `worktree-merge-train`, `cross-repo-conductor`), liveness healer (`liveness-deadlock-healer`), CI incident responder (`external-ci-incident-responder`), L3–L5 steering controller (`dynamic-steering-controller`), and more.
+- **10 Zero-Token Style #3 Executable Agents:** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`, `brokered-verify-worker`, `threshold-decrypt-custodian`, `bft-authority-node`.
 
 ## Dynamic Live-Catalog Model Routing & Escalation Ladder
 
 Nectere queries the active Language Server model catalog dynamically at runtime (`nex_worker_manage(action="models")` / `dag-ctl models`) and supports `model: "auto"` width-aware tiering plus reversible intelligence annealing (`annealing_mode: "balanced"|"aggressive"|"off"`):
 
-- **Configurable escalation ladder:** `['flash-lite', 'hydrogen-medium', 'hydrogen-high', 'neon-xhigh']` (with `flash-next` supported whenever present in the live catalog).
-- **Horizontal quota-exhaustion fallback:** `flash-lite` spills to `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high` when Flash Lite remaining quota drops to or below `NECTERE_LITE_QUOTA_FLOOR_PCT` (default `5%`).
-- **Dual-family adversarial verifiers:** `opus-high` (Anthropic) + `hydrogen-high` (Google) via `default_witness_strategy: "cross_family"`.
+- **Configurable escalation ladder:** `['flash-lite', 'flash', 'pro', 'pro-max']` (declaratively configured via `ModelProfile` / `NECTERE_MODEL_PROFILE_FILE`, with `flash-next` and `pro-next` supported whenever present in the live catalog).
+- **Horizontal quota-exhaustion fallback:** `flash-lite` spills to `flash` -> `pro` -> `pro-max` when Flash Lite remaining quota drops to or below `NECTERE_LITE_QUOTA_FLOOR_PCT` (default `5%`).
+- **Dual-family adversarial verifiers:** `opus-high` (Anthropic) + `pro` / `pro-next` (Google) via `default_witness_strategy: "cross_family"`.
 
 ## Starter Pipelines (`pipelines/`)
 
 - **`nexum_swarm_sealed_accord.yaml`**: Interactive Nectere Nexum Swarm (`swarm_mode: nexum`) with dual-family witnesses, 3072-bit Paillier Sealed Accord, and `synthesizer` executive brief.
 - **`specialist_tier0_swarm.yaml`**: Wave-0 specialist swarm showcasing `micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `sealed-veto-councilor`, and Stage-1 -> Stage-2 Accord promotion.
-- **`swarm_then_continue.yaml`**: `swarm-researcher` Nexum Swarm -> `continue_session` (`executive_synthesis`) on `Gemini 4 Neon (XHigh)`.
+- **`swarm_then_continue.yaml`**: `swarm-researcher` Nexum Swarm -> `continue_session` (`executive_synthesis`) on `Gemini Pro Max`.
 - **`research_audit_synthesize.yaml`**: `swarm-researcher` Nexum Swarm -> composable `uses: ./components/audit_and_synthesize.yaml` sub-DAG (`red-team-auditor` -> `synthesizer`) with `incomplete` recovery branch.
-- **`swarm_fork_accord.yaml`**: Nectere Nexum Swarm -> parallel `fork_session` audits (`Gemini 4 Hydrogen (High)` & `Claude Opus 5.5 (High)`) -> Nexum `AccordGate` consensus vote -> synthesis or targeted remediation.
+- **`swarm_fork_accord.yaml`**: Nectere Nexum Swarm -> parallel `fork_session` audits (`Gemini Pro` & `Claude Opus (High)`) -> Nexum `AccordGate` consensus vote -> synthesis or targeted remediation.
 
 ## Quick Start
 

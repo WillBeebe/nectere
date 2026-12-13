@@ -1,7 +1,11 @@
 package comlinkbridge
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,23 +80,95 @@ func (f *PeerSessions) openProtocolAgreement(ctx context.Context, client *Client
 	}
 }
 
-// SendTransfer splits payload into 40 KiB raw (<= 54,616 B base64) chunks and transmits
-// them via SayFrame (or queues them ephemerally in memory if handshaking/reconnecting,
-// avoiding O(n^2) disk fsyncs), retaining chunks in outboundTransfers for resumable acks.
+// acquirePeerTransferSlot bounds concurrent outbound chunk transfers per peer so
+// high-fanout bursts (e.g. 64 concurrent dispatches) never overflow the receiver's
+// 128 MiB ChunkReassembler aggregate budget (preventing LRU thrashing livelocks)
+// or pin hundreds of MiB of concurrent frame slices on the sender.
+func (f *PeerSessions) acquirePeerTransferSlot(ctx context.Context, peerNumber string) (func(), *hostCircuit, error) {
+	if f == nil || peerNumber == "" {
+		return func() {}, nil, nil
+	}
+	f.mu.Lock()
+	c := f.circuits[peerNumber]
+	var sem chan struct{}
+	if c != nil {
+		if c.transferSem == nil {
+			c.transferSem = make(chan struct{}, MaxConcurrentTransfersPerPeerFromEnv())
+		}
+		sem = c.transferSem
+	}
+	f.mu.Unlock()
+	if sem == nil {
+		return func() {}, c, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, c, nil
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+}
+
+// SendTransfer splits payload into 40 KiB raw (<= 54,616 B base64) chunks and streams
+// them via SayFrame one chunk at a time (or queues them ephemerally in memory if
+// handshaking/reconnecting, avoiding O(n^2) disk fsyncs), retaining raw payload bytes
+// in outboundTransfers for resumable acks.
 func (f *PeerSessions) SendTransfer(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
-	frames, totalSHA, err := SplitIntoChunks("", kind, payload, f.maxTransferBytes)
-	if err != nil {
+	return f.sendTransfer(ctx, peerNumber, swarmID, memberName, taskName, kind, payload, true)
+}
+
+func (f *PeerSessions) sendTransfer(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte, clonePayload bool) (string, string, error) {
+	if !isValidChunkKind(kind) {
+		err := fmt.Errorf("%w: unsupported kind %q", ErrInvalidChunk, kind)
+		observeChunkSentinel(err)
 		return "", "", err
 	}
-	transferID := frames[0].TransferID
+	maxBytes := f.maxTransferBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxTransferBytesFromEnv()
+	}
+	if int64(len(payload)) > maxBytes {
+		err := fmt.Errorf("%w: %d > %d", ErrTransferTooLarge, len(payload), maxBytes)
+		observeChunkSentinel(err)
+		return "", "", err
+	}
+
+	// Acquire per-peer transfer slot BEFORE allocating chunk buffers or cloning payloads
+	// so queued dispatches hold 0 bytes of transfer scratch while waiting.
+	releaseSlot, slotCircuit, slotErr := f.acquirePeerTransferSlot(ctx, peerNumber)
+	if slotErr != nil {
+		return "", "", slotErr
+	}
+	defer releaseSlot()
+
+	transferID := "xfer-" + generateRandomHex(12)
+	sum := sha256.Sum256(payload)
+	totalSHA := hex.EncodeToString(sum[:])
+	total := 1
+	if len(payload) > 0 {
+		total = (len(payload) + ChunkRawBytes - 1) / ChunkRawBytes
+	}
+
+	storedPayload := payload
+	if clonePayload && len(payload) > 0 {
+		storedPayload = bytes.Clone(payload)
+	}
+	ackCh := make(chan struct{})
 	f.outboundTransfers.Put(transferID, &outboundTransfer{
-		peerNumber: peerNumber,
-		swarmID:    swarmID,
-		memberName: memberName,
-		taskName:   taskName,
-		kind:       kind,
-		totalBytes: int64(len(payload)),
-		frames:     frames,
+		transferID:  transferID,
+		totalSHA256: totalSHA,
+		chunkCount:  total,
+		peerNumber:  peerNumber,
+		swarmID:     swarmID,
+		memberName:  memberName,
+		taskName:    taskName,
+		kind:        kind,
+		totalBytes:  int64(len(payload)),
+		payload:     storedPayload,
+		ackCh:       ackCh,
 	})
 
 	f.ensureDualLaneForTransfer(ctx, peerNumber)
@@ -106,14 +182,42 @@ func (f *PeerSessions) SendTransfer(ctx context.Context, peerNumber, swarmID, me
 		ctrlCallID = c.callID
 		callID = f.circuitCallForOpLocked(c, OpArtifactChunk)
 		canSendNow = c.answered && c.state == CircuitOnline && c.protoVersion != 0
+		if slotCircuit == nil {
+			slotCircuit = c
+		}
 	}
 	f.mu.Unlock()
 
+	scratch := acquireChunkDecodeBuf()
+	defer releaseChunkDecodeBuf(scratch)
+	encodeChunk := func(idx int) ChunkFrame {
+		var dataB64 string
+		if len(payload) > 0 {
+			start := idx * ChunkRawBytes
+			part := payload[start:min(start+ChunkRawBytes, len(payload))]
+			encLen := base64.StdEncoding.EncodedLen(len(part))
+			if encLen <= len(scratch.src) {
+				base64.StdEncoding.Encode(scratch.src[:encLen], part)
+				dataB64 = string(scratch.src[:encLen])
+			} else {
+				dataB64 = base64.StdEncoding.EncodeToString(part)
+			}
+		}
+		return ChunkFrame{
+			TransferID:  transferID,
+			Kind:        kind,
+			TotalSHA256: totalSHA,
+			Index:       idx,
+			Total:       total,
+			DataB64:     dataB64,
+		}
+	}
+
 	if !canSendNow {
-		batch := make([]queuedOutbound, 0, len(frames))
+		batch := make([]queuedOutbound, 0, total)
 		now := time.Now().UTC()
-		for i := range frames {
-			fr := frames[i]
+		for i := range total {
+			fr := encodeChunk(i)
 			msg := remoteOpMessage{
 				NectereOp:    OpArtifactChunk,
 				ProtoVersion: ComlinkProtoV2,
@@ -125,6 +229,7 @@ func (f *PeerSessions) SendTransfer(ctx context.Context, peerNumber, swarmID, me
 			}
 			raw, mErr := json.Marshal(msg)
 			if mErr != nil {
+				f.outboundTransfers.Delete(transferID)
 				return "", "", mErr
 			}
 			batch = append(batch, queuedOutbound{
@@ -140,14 +245,14 @@ func (f *PeerSessions) SendTransfer(ctx context.Context, peerNumber, swarmID, me
 		}
 		if err := f.enqueueOutboundChunks(peerNumber, batch); err != nil {
 			f.outboundTransfers.Delete(transferID)
-			observeChunkTransferTelemetry("outbound", kind, 0, int64(len(payload)), len(frames), 0, false, false)
+			observeChunkTransferTelemetry("outbound", kind, 0, int64(len(payload)), total, 0, false, false)
 			return "", "", err
 		}
 		return transferID, totalSHA, nil
 	}
 
-	for i := range frames {
-		fr := frames[i]
+	for i := range total {
+		fr := encodeChunk(i)
 		msg := remoteOpMessage{
 			NectereOp:    OpArtifactChunk,
 			ProtoVersion: ComlinkProtoV2,
@@ -180,6 +285,21 @@ func (f *PeerSessions) SendTransfer(ctx context.Context, peerNumber, swarmID, me
 		}
 	}
 	f.outboundTransfers.MarkSendDone(transferID)
+
+	// Closed-loop ACK pacing: once a peer has demonstrated OpArtifactAck support
+	// (live Comlink peers), hold our per-peer transfer slot until the receiver confirms
+	// reassembly (bounded by defaultOutboundTransferAckPaceTimeout) so concurrent
+	// multi-MiB transfers never pile up past the receiver's 128 MiB reassembler cap.
+	if slotCircuit != nil && slotCircuit.seenArtifactAck.Load() && total > 1 {
+		paceTimer := time.NewTimer(defaultOutboundTransferAckPaceTimeout)
+		select {
+		case <-ackCh:
+			paceTimer.Stop()
+		case <-paceTimer.C:
+		case <-ctx.Done():
+			paceTimer.Stop()
+		}
+	}
 	return transferID, totalSHA, nil
 }
 
@@ -270,19 +390,18 @@ func (f *PeerSessions) sendFrameOrQueue(ctx context.Context, peerNum, callID str
 	f.mu.Lock()
 	client := f.client
 	f.mu.Unlock()
-	item := queuedOutbound{
-		MsgID:      op.MsgID,
-		Op:         op.NectereOp,
-		SwarmID:    op.SwarmID,
-		MemberName: op.MemberName,
-		TaskName:   op.TaskName,
-		FrameJSON:  string(raw),
-		Ephemeral:  op.NectereOp == OpArtifactChunk,
-	}
 	if client == nil || callID == "" {
-		return f.enqueueOutboundItem(peerNum, item)
+		return f.enqueueOutboundItem(peerNum, queuedOutbound{
+			MsgID:      op.MsgID,
+			Op:         op.NectereOp,
+			SwarmID:    op.SwarmID,
+			MemberName: op.MemberName,
+			TaskName:   op.TaskName,
+			FrameJSON:  string(raw),
+			Ephemeral:  op.NectereOp == OpArtifactChunk,
+		})
 	}
-	err := f.sendDurableFrame(ctx, client, callID, op, raw)
+	err := f.sendFrameViaDataLaneOrControl(ctx, client, peerNum, callID, op, raw)
 	if err != nil {
 		if errors.Is(err, ErrFrameTooLarge) {
 			return err
@@ -291,7 +410,15 @@ func (f *PeerSessions) sendFrameOrQueue(ctx context.Context, peerNum, callID str
 			return err
 		}
 		// Transient transport error: queue for replay after redial.
-		_ = f.enqueueOutboundItem(peerNum, item)
+		_ = f.enqueueOutboundItem(peerNum, queuedOutbound{
+			MsgID:      op.MsgID,
+			Op:         op.NectereOp,
+			SwarmID:    op.SwarmID,
+			MemberName: op.MemberName,
+			TaskName:   op.TaskName,
+			FrameJSON:  string(raw),
+			Ephemeral:  op.NectereOp == OpArtifactChunk,
+		})
 		return err
 	}
 	return nil
@@ -664,9 +791,12 @@ func (f *PeerSessions) EnsureDualLaneBulkCall(ctx context.Context, peerNumber st
 		if cur.bulkCallID != "" {
 			cur.bulkInbound = false
 			cur.bulkConfirmed = false
-			if cur.earlyBulkAnswerCallID == cur.bulkCallID {
+			if cur.earlyBulkAnswerCallID == cur.bulkCallID || (cur.earlyDataAnswers != nil && cur.earlyDataAnswers[cur.bulkCallID]) {
 				cur.bulkAnswered = true
 				cur.earlyBulkAnswerCallID = ""
+				if cur.earlyDataAnswers != nil {
+					delete(cur.earlyDataAnswers, cur.bulkCallID)
+				}
 				closeBulkAnswerChLocked(cur)
 			} else {
 				cur.bulkAnswered = false
@@ -934,13 +1064,40 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 		acceptsSelf bool
 	}
 	var targets []target
+	var staleDialCalls []string
+	now := time.Now().UTC()
+	snapDirty := false
+	const defaultDialAnswerTimeout = 20 * time.Second
 	for peerNum, c := range f.circuits {
 		if c.state == CircuitOnline && c.protoVersion == ComlinkProtoV2 && c.callID != "" {
 			_, acceptsSelf := f.allowedParents[peerNum]
 			targets = append(targets, target{peerNum: peerNum, callID: c.callID, acceptsSelf: acceptsSelf})
+			continue
+		}
+		if c.state == CircuitDialing && !c.dialing && !c.redialing && c.callID != "" &&
+			(!c.inbound || f.isWorkspacePeerLocked(peerNum) || f.hasAllowedWorkerLocked(peerNum)) &&
+			(c.lastActivity.IsZero() || now.Sub(c.lastActivity) > defaultDialAnswerTimeout) {
+			staleDialCalls = append(staleDialCalls, c.callID)
+			delete(f.callToPeer, c.callID)
+			c.callID = ""
+			_ = f.clearAllDataLanesLocked(c)
+			resetHandshakeStateLocked(c)
+			c.state = CircuitReconnecting
+			c.disconnectedAt = now
+			c.lastDropReason = "dial_timeout"
+			f.startRedialLocked(c)
+			snapDirty = true
 		}
 	}
+	if snapDirty {
+		f.publishPeerDirSnapshotLocked()
+	}
 	f.mu.Unlock()
+	for _, cid := range staleDialCalls {
+		huCtx, huCancel := context.WithTimeout(ctx, 3*time.Second)
+		_ = client.Hangup(huCtx, cid)
+		huCancel()
+	}
 	if len(targets) == 0 {
 		return
 	}
@@ -971,6 +1128,31 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 
 func (f *PeerSessions) evictStaleTransfers() {
 	now := time.Now()
+	if f.outboundTransfers != nil {
+		f.outboundTransfers.EvictExpired()
+	}
+	f.bundleCreateMu.Lock()
+	for k, ent := range f.bundleCache {
+		if now.Sub(ent.createdAt) >= defaultBundleCacheTTL {
+			delete(f.bundleCache, k)
+		}
+	}
+	f.bundleCreateMu.Unlock()
+	f.syncCommitMu.Lock()
+	syncTTL := f.syncedCommitTTL
+	if syncTTL == 0 {
+		syncTTL = defaultSyncedCommitTTL
+	}
+	if syncTTL > 0 {
+		for k, ent := range f.syncedCommits {
+			if now.Sub(ent.syncedAt) >= syncTTL {
+				delete(f.syncedCommits, k)
+			}
+		}
+	}
+	f.syncCommitMu.Unlock()
+
+	var expiredPending int
 	f.mu.Lock()
 	for id, entry := range f.completedXfers {
 		if now.Sub(entry.receivedAt) > DefaultTransferTTL {
@@ -982,6 +1164,8 @@ func (f *PeerSessions) evictStaleTransfers() {
 		for _, p := range list {
 			if now.Sub(p.receivedAt) <= DefaultTransferTTL {
 				kept = append(kept, p)
+			} else {
+				expiredPending++
 			}
 		}
 		if len(kept) == 0 {
@@ -991,4 +1175,7 @@ func (f *PeerSessions) evictStaleTransfers() {
 		}
 	}
 	f.mu.Unlock()
+	if expiredPending > 0 {
+		log.Printf("[comlinkbridge/federation] expired %d pending inbound op(s) awaiting incomplete chunk transfers after %s TTL", expiredPending, DefaultTransferTTL)
+	}
 }

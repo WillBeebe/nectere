@@ -127,6 +127,8 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		HostLabel:               hostLabel,
 		MaxCalls:                mc,
 		MaxTransferBytes:        int64(cfg.MaxTransferMB) << 20,
+		DataLaneCount:           DataLanesFromEnv(),
+		TaskBatchWindow:         TaskBatchWindowFromEnv(),
 		AutoCheckpointWorkspace: cfg.AutoCheckpointWorkspace || parseEnvTruthy(os.Getenv(EnvAutoCheckpointWorkspace)),
 	})
 

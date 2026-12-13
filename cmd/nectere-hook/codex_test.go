@@ -25,6 +25,7 @@ func TestParseHookCLIAndDetectFormat(t *testing.T) {
 		{[]string{"--format", "codex", "PreToolUse"}, hookFormatCodex, "pre-tool-use", false},
 		{[]string{"post-tool-use", "-format=antigravity"}, hookFormatAntigravity, "post-tool-use", false},
 		{[]string{"post-tool-use", "-format=" + activeconv.AntigravityHostID}, hookFormatAntigravity, "post-tool-use", false},
+		{[]string{"post-tool-use", "-format=agy"}, hookFormatAntigravity, "post-tool-use", false},
 		{[]string{"--format=codex"}, hookFormatCodex, "", false},
 		{[]string{"--version"}, hookFormatAuto, "", true},
 	} {
@@ -247,9 +248,9 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 	}
 
 	// Ensure Antigravity camelCase format remains completely intact under auto-detection.
-	antigravityPort, antigravityHits, _ := startHookListener(t, `{"decision":"continue","reason":"keep working"}`)
-	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: antigravityPort, Token: "tok", PID: os.Getpid()})
-	jStop := handleHookWithFormat(hookFormatAuto, "stop", []byte(`{"conversationId":"codex-enrolled","terminationReason":"NO_TOOL_CALL"}`))
-	hookReq(t, antigravityHits.Load() == 1 && jStop["decision"] == "continue" && jStop["reason"] == "keep working", "Antigravity Stop should preserve the continue response")
+	agyPort, agyHits, _ := startHookListener(t, `{"decision":"continue","reason":"keep working"}`)
+	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: agyPort, Token: "tok", PID: os.Getpid()})
+	aStop := handleHookWithFormat(hookFormatAuto, "stop", []byte(`{"conversationId":"codex-enrolled","terminationReason":"NO_TOOL_CALL"}`))
+	hookReq(t, agyHits.Load() == 1 && aStop["decision"] == "continue" && aStop["reason"] == "keep working", "antigravity regression: %v", aStop)
 	_ = filepath.Base(lastPath.Load().(string))
 }

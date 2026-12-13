@@ -14,7 +14,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.0.0** via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.0.0** via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):
 
 - **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
 - **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via `codex app-server` notifications (or host driver wake notifications across Comlink peers).
@@ -77,7 +77,7 @@ If a tier is unavailable, Nectere selects another eligible catalog model and use
 Keep `nex_work_report.content` concise and evidence-cited (`<=200 lines` default unless a long-form spec/doc is explicitly requested).
 
 ### 6. Specialist Catalog (`38` Agents, `12` Binaries), `27` MCP Tools & Kernel Enforcement
-Full 38-agent catalog (`31` LLM `.toml` profiles + `7` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.
+Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.
 - **38 Shipped Agents (`6` Core + `20` Wave-0 + `6` Wave-1 + `6` Wave-2) & `12` Binaries:** Resolved via `AgentRegistry` (`GET /api/agents`) with `quota_class` routing and 5 attenuated sub-roles (`broker`, `healer`, `operator`, `accord_compiler`, `actuator`). Prefer specialist `agent` slugs (`micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `accord-stage-architect`, `sealed-veto-councilor`, `split-verdict-mediator`, `fractal-subswarm-architect`, `workspace-conflict-arbiter`, `constitutional-invariant-guardian`, `capability-auction-dispatcher`, `external-ci-incident-responder`) over generic `nexum-worker`.
 - **Zero-Token Exec Agents (`7` Pure + `1` Hybrid, `8` Exec + `4` Core = `12` Binaries):** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, and `comlink-event-sentinel` run via `transport: "exec"` (`nexexec1.*` HMAC, `0` LLM tokens). Hybrid `liveness-deadlock-healer` pairs `bin/nectere-liveness-detector` with `swap_stalled_witness` and `break_review_pin_livelock`.
 - **Wave-2 Highlights (`NX-1..NX-6`, `CL-1..CL-4`, `27` MCP Tools):**

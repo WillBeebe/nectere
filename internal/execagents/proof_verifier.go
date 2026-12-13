@@ -947,18 +947,23 @@ func VerifyChildRollupInput(name string, in ChildRollupVerifyInput) ProofCheckIt
 			item.Error = fmt.Sprintf("child rollup v2 invalid gzip: %v", err)
 			return item
 		}
-		decompressed, err := io.ReadAll(io.LimitReader(gz, maxRollupV2DecompressedBytes+1))
-		_ = gz.Close()
-		if err != nil {
-			item.Error = fmt.Sprintf("child rollup v2 decompress error: %v", err)
-			return item
+		lr := &io.LimitedReader{R: gz, N: maxRollupV2DecompressedBytes + 1}
+		decErr := json.NewDecoder(lr).Decode(&pubs)
+		var drainErr error
+		if decErr == nil {
+			_, drainErr = io.Copy(io.Discard, lr)
 		}
-		if len(decompressed) > maxRollupV2DecompressedBytes {
+		_ = gz.Close()
+		if lr.N <= 0 {
 			item.Error = fmt.Sprintf("child rollup v2 exceeds decompressed cap (%d bytes)", maxRollupV2DecompressedBytes)
 			return item
 		}
-		if err := json.Unmarshal(decompressed, &pubs); err != nil {
-			item.Error = fmt.Sprintf("child rollup v2 invalid pub IDs JSON: %v", err)
+		if decErr != nil {
+			item.Error = fmt.Sprintf("child rollup v2 invalid pub IDs JSON: %v", decErr)
+			return item
+		}
+		if drainErr != nil {
+			item.Error = fmt.Sprintf("child rollup v2 decompress error: %v", drainErr)
 			return item
 		}
 

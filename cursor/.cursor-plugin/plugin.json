@@ -1,0 +1,28 @@
+{
+  "name": "cursor-nectere",
+  "displayName": "Nectere",
+  "version": "1.2.3",
+  "description": "Nectere v1.2.3 for Cursor — interactive Nexum v3.1.0 multi-agent Swarm orchestration (32 LLM subagent profiles + 10 zero-token Style #3 exec manifests = 42 shipped agents, Streamable HTTP /mcp & stdio MCP, self-managed daemon lifecycle, flat v1 Cursor hooks with single-use args_sha256 ticket fallback, multi-vendor model/tier routing, SEP-1865 MCP Apps, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
+  "author": {
+    "name": "Will Beebe"
+  },
+  "homepage": "https://github.com/WillBeebe/nectere",
+  "repository": "https://github.com/WillBeebe/nectere",
+  "keywords": [
+    "cursor",
+    "swarm",
+    "multi-agent",
+    "nexum",
+    "dag",
+    "accords",
+    "verification",
+    "orchestration",
+    "mcp"
+  ],
+  "logo": "./assets/logo.svg",
+  "rules": "./rules/",
+  "skills": "./skills/",
+  "agents": "./agents/",
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./.mcp.json"
+}

@@ -40,6 +40,16 @@ func TestInitRegistersAntigravityAndOpenVariants(t *testing.T) {
 	}
 	_ = offDrv.Close()
 
+	// Built-in "agy" alias opens the Antigravity driver cleanly.
+	agyDrv, err := harness.Open(context.Background(), harness.Config{Host: "agy"})
+	if err != nil {
+		t.Fatalf("Open(agy) err = %v", err)
+	}
+	if agyDrv.DriverMeta().Name != harness.HostAntigravity {
+		t.Fatalf("Open(agy) DriverMeta().Name = %q, want %q", agyDrv.DriverMeta().Name, harness.HostAntigravity)
+	}
+	_ = agyDrv.Close()
+
 	// Partial credentials or RequireOnline without creds fail closed.
 	if _, err := Open(context.Background(), harness.Config{
 		ExtraEnv: map[string]string{"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:5387"},
@@ -119,9 +129,9 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 		case "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"clientModelConfigs": []map[string]any{
-					{"label": "Gemini 4 Neon (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_TIER_NEON_HIGH"}},
+					{"label": "Gemini Flash Lite", "modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_LITE"}},
 				},
-				"defaultOverrideModelConfig": map[string]any{"modelOrAlias": map[string]any{"model": "MODEL_TEST_TIER_NEON_HIGH"}},
+				"defaultOverrideModelConfig": map[string]any{"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_LITE"}},
 			})
 		case "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
 			"/exa.language_server_pb.LanguageServerService/GetAvailableModels":
@@ -166,7 +176,7 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 	}
 
 	models, err := drv.GetModels(ctx)
-	if err != nil || len(models) != 1 || models[0].ModelEnum != "MODEL_TEST_TIER_NEON_HIGH" {
+	if err != nil || len(models) != 1 || models[0].ModelEnum != "MODEL_TEST_FLASH_LITE" {
 		t.Fatalf("GetModels = %+v err=%v", models, err)
 	}
 	if cnt, ok := drv.CachedModelStatus(); !ok || cnt != 1 {
@@ -174,8 +184,8 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 	}
 	drv.InvalidateModelsCache()
 
-	resolved, err := drv.ResolveModel(ctx, "neon-high")
-	if err != nil || resolved.Enum != "MODEL_TEST_TIER_NEON_HIGH" {
+	resolved, err := drv.ResolveModel(ctx, "flash-lite")
+	if err != nil || resolved.Enum != "MODEL_TEST_FLASH_LITE" {
 		t.Fatalf("ResolveModel = %+v err=%v", resolved, err)
 	}
 
@@ -280,7 +290,7 @@ func TestDriver_NilAndOfflineSafety(t *testing.T) {
 
 			_, err := d.GetModels(ctx)
 			checkOffline("GetModels", err)
-			_, err = d.ResolveModel(ctx, "neon-high")
+			_, err = d.ResolveModel(ctx, "flash-lite")
 			checkOffline("ResolveModel", err)
 			_, err = d.StartCascade(ctx, lsclient.StartCascadeParams{})
 			checkOffline("StartCascade", err)

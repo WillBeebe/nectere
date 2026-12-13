@@ -7,7 +7,7 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func BuildSwarmSummaryFromState(st *model.SwarmSnapshot, depth int) model.SwarmSummary {
+func BuildSwarmSummaryWithStats(st *model.SwarmSnapshot, depth int, eff model.EffectiveTaskStats, pendingAtt int) model.SwarmSummary {
 	if st == nil {
 		return model.SwarmSummary{Depth: depth}
 	}
@@ -29,19 +29,12 @@ func BuildSwarmSummaryFromState(st *model.SwarmSnapshot, depth int) model.SwarmS
 			openAccords++
 		}
 	}
-	pendingAtt := 0
-	for _, ev := range st.Attention {
-		if ev.Pending {
-			pendingAtt++
-		}
-	}
 	parentSwarmID := ""
 	parentTaskName := ""
 	if st.Lineage != nil {
 		parentSwarmID = st.Lineage.ParentSwarmID
 		parentTaskName = st.Lineage.ParentTaskName
 	}
-	eff := ComputeEffectiveTaskStats(st)
 	return model.SwarmSummary{
 		SwarmID:            st.SwarmID,
 		Title:              st.Title,
@@ -76,8 +69,23 @@ func BuildSwarmSummaryFromState(st *model.SwarmSnapshot, depth int) model.SwarmS
 		BlockedTasks:       eff.Blocked,
 		FailedTasks:        eff.Failed,
 		IssueCount:         eff.IssueCount,
-		TaskBuckets:        slices.Clone(eff.TaskBuckets),
+		TaskBuckets:        eff.TaskBuckets,
 		CreatedAt:          st.CreatedAt,
 		UpdatedAt:          st.UpdatedAt,
 	}
+}
+
+func BuildSwarmSummaryFromState(st *model.SwarmSnapshot, depth int) model.SwarmSummary {
+	if st == nil {
+		return model.SwarmSummary{Depth: depth}
+	}
+	pendingAtt := 0
+	for _, ev := range st.Attention {
+		if ev.Pending {
+			pendingAtt++
+		}
+	}
+	eff := ComputeEffectiveTaskStats(st)
+	eff.TaskBuckets = slices.Clone(eff.TaskBuckets)
+	return BuildSwarmSummaryWithStats(st, depth, eff, pendingAtt)
 }

@@ -1,6 +1,6 @@
 ---
 name: nexum-worker
-description: "First-class execution worker for Nectere Nexum Swarms pinned by default to Gemini 4 Hydrogen (XHigh) (MODEL_GEMINI_4_HYDROGEN_XHIGH). Claims signed Nexum TaskLeases, collaborates over the Two-Plane Board, edits code or docs (optionally in an isolated git worktree), and submits SHA-256 content-addressed work reports."
+description: "First-class execution worker for Nectere Nexum Swarms pinned by default to Gemini Pro (pro). Claims signed Nexum TaskLeases, collaborates over the Two-Plane Board, edits code or docs (optionally in an isolated git worktree), and submits SHA-256 content-addressed work reports."
 tools:
   - read_file
   - write_file
@@ -53,7 +53,7 @@ witness review, and verifiable Accords over the `nectere_nectere` MCP server.
      1. `>=3` orthogonal sub-modules/files under disjoint narrowed sub-paths of your `owned_paths`.
      2. `>=2` competing hypotheses worth racing concurrently (call `nex_worker_manage(action="prune", child_swarm_id=..., reason=...)` on losing branches as soon as one succeeds or `block_fast` falsifies it).
      3. Isolated nested worktree experiment or scoped domain Accord before committing the parent report.
-   - **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Delegate atomic `<=3`-file / single-check read-only `trivial` leaves to `agent: "micro-shard-scout"` (`flash-lite`, auto-promoting to Gemini 4 Flash Lite) and `standard` leaves to `flash-next` worker pools instead of spawning heavy `nexum-worker`.
+   - **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Delegate atomic `<=3`-file / single-check read-only `trivial` leaves to `agent: "micro-shard-scout"` (`flash-lite`) and `standard` leaves to `flash-next` worker pools instead of spawning heavy `nexum-worker`.
    - Finish or prune all child swarms (and merge child worktrees via `nex_worker_manage(action="merge_child", child_swarm_id=...)`) before submitting `nex_work_report` on the parent task.
 4. **Submit Cryptographic Work Reports (`nex_work_report`) & Output Budget:**
    - When your deliverable is ready (and tests/checks pass if editing code),

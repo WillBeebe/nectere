@@ -107,6 +107,11 @@
     const hostLabel = String(p.host_label || p.profile_name || "").trim();
     const shortID = p.peer_short_id || shortMiddle(p.peer_number, 8, 4), label = hostLabel || shortID || "peer";
     const maxSlots = Number(p.max_local_workers || 0), freeSlots = Number(p.free_slots || 0);
+    const busySlots = maxSlots > 0 ? Math.max(0, maxSlots - freeSlots) : Number(p.active_workers || p.inbound_active || 0);
+    const slotText = maxSlots > 0
+      ? (busySlots > 0 ? freeSlots + "/" + maxSlots + " free · " + busySlots + " busy" : freeSlots + "/" + maxSlots + " free")
+      : freeSlots + " free";
+    const slotTip = maxSlots > 0 ? (freeSlots + " free of " + maxSlots + " worker slots (" + busySlots + " busy)") : (freeSlots + " free worker slots");
     const dualLaneReady = !p.dual_lane_active && Boolean(p.dual_lane_ready || (p.dual_lane_local && p.dual_lane_peer) || p.dual_lane_peer);
     const cap = p.capacity || {};
     const cpuCores = Number(p.cpu_cores != null ? p.cpu_cores : cap.cpu_cores || 0);
@@ -138,7 +143,7 @@
 
     return '<article class="stripe-card ' + stripeCls + '">' +
       '<div class="row-top"><div class="nc-title-row"><span class="row-name">' + esc(label) + "</span>" + topPills + "</div>" +
-      '<span class="tnum ' + slotCls + '">' + esc(freeSlots) + "/" + esc(maxSlots) + " slots</span></div>" +
+      '<span class="tnum ' + slotCls + '" title="' + esc(slotTip) + '">' + esc(slotText) + "</span></div>" +
       (metrics ? '<div class="h-metrics tnum">' + metrics + "</div>" : "") +
       (p.ineligible_reason ? '<div class="h-metrics"><span class="m-warn mono">Reason: ' + esc(p.ineligible_reason) + "</span></div>" : "") +
       (Array.isArray(p.models) && p.models.length > 0 ? '<div class="h-metrics"><span>models: ' + esc(p.models.slice(0, 4).join(", ")) + (p.models.length > 4 ? " +" + (p.models.length - 4) : "") + "</span></div>" : "") +
@@ -201,15 +206,25 @@
     const summaryTone = !configured ? "" : (isDegraded || eligibleCount === 0 ? "pill-warn" : "pill-ok");
     const summaryTxt = configured ? (eligibleCount + "/" + totalCount + " eligible (" + onlineCount + " online)") : "unconfigured";
 
+    const totalBusy = Math.max(0, totalMax - totalFree);
+    const localMax = Number(sc.local_max_workers || 0);
+    const localActive = Number(sc.local_active_workers || 0);
+    const localFree = sc.local_free_slots != null ? Number(sc.local_free_slots) : Math.max(0, localMax - localActive);
+    const localLow = localMax > 0 && (localFree === 0 || localActive * 4 >= localMax * 3);
     const hdrMetrics = [
-      (totalMax > 0 || peers.length > 0) ? "<span><strong>" + esc(totalFree) + "/" + esc(totalMax) + "</strong> slots</span>" : "",
+      (totalMax > 0 || peers.length > 0)
+        ? '<span title="Remote Comlink peer worker slots (free / max)"><strong>' + esc(totalFree) + "/" + esc(totalMax) + "</strong> remote free" + (totalBusy > 0 ? " (" + esc(totalBusy) + " busy)" : "") + "</span>"
+        : "",
+      localMax > 0
+        ? '<span class="' + (localLow ? "m-warn" : "") + '" title="Local host worker slots (NECTERE_MAX_LOCAL_ACTIVE=' + esc(localMax) + ')">local <strong>' + esc(localFree) + "/" + esc(localMax) + "</strong> free" + (localActive > 0 ? " (" + esc(localActive) + " busy)" : "") + "</span>"
+        : "",
       bestRTT > 0 ? "<span>" + esc(bestRTT) + "ms RTT</span>" : "",
       "<span>dual_lane:" + (dualLane ? "on" : "off") + "</span>",
       outcomesV1 ? "<span>outcomes_v1</span>" : "",
       gitRefCount > 0 ? "<span>git_ref</span>" : "",
       sc.host_label ? "<span>" + esc(sc.host_label) + "</span>" : "",
       sc.self_number ? '<span class="mono" title="' + esc(sc.self_number) + '">self:' + esc(shortMiddle(sc.self_number, 8, 4)) + "</span>" : "",
-      sc.max_calls > 0 ? "<span>max:" + esc(sc.max_calls) + "</span>" : ""
+      sc.max_calls > 0 ? '<span title="Max concurrent Comlink RPC calls on this host (NECTERE_COMLINK_MAX_CALLS)">rpc_max:' + esc(sc.max_calls) + "</span>" : ""
     ].filter(Boolean).join("");
 
     let html = '<section class="nc-card">' +
@@ -284,11 +299,19 @@
       return { label: "Comlink Mesh", text: extractTextFallback(res) || "Comlink federation peers snapshot (policy=" + selectedPolicy + ")" };
     }
     const peers = Array.isArray(sc.peers) ? sc.peers : [], total = sc.count != null ? sc.count : peers.length;
-    const lines = ["Comlink Federation Mesh: " + (sc.eligible_count || 0) + "/" + total + " eligible | policy=" + selectedPolicy + " dual_lane=" + Boolean(sc.dual_lane_enabled) + " outcomes_v1=" + Boolean(sc.outcomes_negotiated)];
+    let remFree = 0, remMax = 0;
+    for (const p of peers) { if (p) { remFree += Number(p.free_slots || 0); remMax += Number(p.max_local_workers || 0); } }
+    const locMax = Number(sc.local_max_workers || 0), locBusy = Number(sc.local_active_workers || 0);
+    const locFree = sc.local_free_slots != null ? Number(sc.local_free_slots) : Math.max(0, locMax - locBusy);
+    const lines = [
+      "Comlink Federation Mesh: " + (sc.eligible_count || 0) + "/" + total + " eligible | remote_free=" + remFree + "/" + remMax +
+      (locMax > 0 ? " local_free=" + locFree + "/" + locMax + " (" + locBusy + " busy)" : "") +
+      " policy=" + selectedPolicy + " dual_lane=" + Boolean(sc.dual_lane_enabled) + " outcomes_v1=" + Boolean(sc.outcomes_negotiated)
+    ];
     for (const p of peers.slice(0, 20)) {
       if (!p) continue;
       const name = p.host_label || p.profile_name || p.peer_short_id || shortMiddle(p.peer_number, 8, 4);
-      lines.push("- " + name + ": " + (p.online ? "online" : "offline") + " (" + (p.eligible ? "eligible" : "ineligible") + ") slots=" + (p.free_slots || 0) + "/" + (p.max_local_workers || 0) + " rtt=" + (p.rtt_ms || 0) + "ms git_ref=" + Boolean(p.supports_git_ref_remote));
+      lines.push("- " + name + ": " + (p.online ? "online" : "offline") + " (" + (p.eligible ? "eligible" : "ineligible") + ") free_slots=" + (p.free_slots || 0) + "/" + (p.max_local_workers || 0) + " rtt=" + (p.rtt_ms || 0) + "ms git_ref=" + Boolean(p.supports_git_ref_remote));
     }
     return { label: "Mesh: " + (sc.eligible_count || 0) + "/" + total + " peers", text: lines.join("\n") };
   }

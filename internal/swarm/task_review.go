@@ -11,6 +11,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -317,7 +318,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	reviewResult, transitionErr := ls.aggregate.CommitReview(taskName, opTok, lifecycle.ReviewTransition{
 		Expected: expectedVersion, Commit: reviewCommit, Receipt: reviewReceipt, Record: revRec,
 		V3Blocking: v3ReviewMeta != nil && v3ReviewMeta.blocking, Now: now,
-		Automatic: ls.aggregate.AutoSettle(), MaxRework: ls.aggregate.MaxAutoRework(),
+		Automatic: ls.aggregate.AutoSettle(), MaxRework: ls.aggregate.MaxAutoRework(), InfraRetryBudget: ls.aggregate.InfraRetryBudget(),
 	})
 	if transitionErr != nil {
 		if journalReview != nil {
@@ -511,43 +512,28 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			}
 			// Fall through to urgent coordinator wake on unexpected resolution error.
 		} else {
-			maxRework := ls.aggregate.MaxAutoRework()
-			if maxRework <= 0 {
-				maxRework = 2
-			}
-			if reviewResult.Settlement == reviewpolicy.Rework {
-				escNote := ""
-				if ls.aggregate.AutoEscalate() && rec.Assignee != "" {
-					prevAnnealStep := 0
-					if am := ls.aggregate.Member(rec.Assignee); am != nil {
-						prevAnnealStep = am.AnnealStep
-					}
-					escalationModels := liveCodexModels
-					if codexAssignee && !assigneeModel.Matches(ls.aggregate.Member(rec.Assignee)) {
-						escalationModels = nil
-					}
-					if newLabel, escalated := m.escalateMemberLocked(ls, rec.Assignee, fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, rec.Generation+1), escalationModels); escalated {
-						if am := ls.aggregate.Member(rec.Assignee); am != nil && (am.AnnealStep < prevAnnealStep || (am.AnnealBlockedGen > 0 && am.AnnealBlockedGen >= rec.Generation)) {
-							if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), rec.Generation+1); err == nil {
-								*am = *next
-							}
-						}
-						escNote = fmt.Sprintf(" [auto-escalated @%s -> %s]", rec.Assignee, newLabel)
-						ls.dirtySet.MarkMember(rec.Assignee)
-					} else if am := ls.aggregate.Member(rec.Assignee); am != nil && am.AnnealBlockedGen > 0 && am.AnnealBlockedGen == rec.Generation {
-						if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), rec.Generation+1); err == nil {
-							*am = *next
-						}
-						ls.dirtySet.MarkMember(rec.Assignee)
-					}
+			maxRework, infraBudget := effectiveReworkBudgetsLocked(ls)
+			if reviewResult.Settlement == reviewpolicy.InfraRetry || reviewResult.Settlement == reviewpolicy.Rework {
+				isInfra := reviewResult.Settlement == reviewpolicy.InfraRetry
+				reason := fmt.Sprintf("auto-rework gen %d->%d after blocking witness dissent", rec.Generation, rec.Generation+1)
+				if isInfra {
+					reason = fmt.Sprintf("auto-infra-retry gen %d->%d (%d/%d infra retries used) after infrastructure/remote failure", rec.Generation, rec.Generation+1, rec.InfraRetryCount, infraBudget)
+				}
+				escalationModels := liveCodexModels
+				if codexAssignee && !assigneeModel.Matches(ls.aggregate.Member(rec.Assignee)) {
+					escalationModels = nil
 				}
 				reclaimedRec, _, resWakes, resAffected, resErr := m.resolveTaskLocked(ls, RoleCoordinator, ResolveTaskRequest{
-					SwarmID:     ls.aggregate.SwarmID(),
-					TaskName:    taskName,
-					Outcome:     "reject",
-					Reason:      fmt.Sprintf("auto-rework gen %d->%d after blocking witness dissent%s", rec.Generation, rec.Generation+1, escNote),
-					AutoReclaim: true,
-					AutoSettled: true,
+					SwarmID:              ls.aggregate.SwarmID(),
+					TaskName:             taskName,
+					Outcome:              "reject",
+					Reason:               reason,
+					AutoReclaim:          true,
+					AutoSettled:          true,
+					autoEscalateOnRework: !isInfra && ls.aggregate.AutoEscalate(),
+					isInfraRetry:         isInfra,
+					dissentAssessment:    req.Assessment,
+					liveCodexModels:      escalationModels,
 				}, false, false, deferPersist, opTok)
 				if resErr == nil {
 					return reclaimedRec, resWakes, resAffected, siblingCancels, nil
@@ -556,9 +542,12 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 					return nil, resWakes, resAffected, siblingCancels, resErr
 				}
 			} else if m != nil {
-				// Rework budget exhausted even after escalation: surface a real human blocker.
+				// Rework or infra-retry budget exhausted even after escalation: surface a real human blocker.
 				evID := fmt.Sprintf("rework-exhausted-%s-g%d-%d", taskName, rec.Generation, ls.aggregate.BoardSeq())
 				summary := fmt.Sprintf("Task %q exhausted max_auto_rework=%d after blocking dissent from @%s", taskName, maxRework, caller)
+				if reviewpolicy.IsInfraFailure(rec, rec.Reviews) {
+					summary = fmt.Sprintf("Task %q exhausted infra_retry_budget=%d after infrastructure/remote failure on @%s", taskName, infraBudget, caller)
+				}
 				ls.aggregate.AppendAttention(AttentionEvent{
 					ID:         evID,
 					Timestamp:  now,
@@ -601,18 +590,12 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 					taskName, rec.Generation, len(rec.Reviews), len(rec.RequiredWitnesses), caller, verdictLabel, truncateText(req.Assessment, 180), ls.aggregate.SwarmID(), taskName)
 			case fastRejectReady && !allReviewed:
 				urgentWake = true
-				prefix := "BLOCK_FAST DISSENT"
-				if ls.aggregate.AutoSettle() {
-					prefix = fmt.Sprintf("ESCALATED BLOCK_FAST DISSENT (exceeded max_auto_rework=%d)", ls.aggregate.MaxAutoRework())
-				}
+				prefix := escalatedDissentPrefixLocked(ls, rec, "BLOCK_FAST DISSENT")
 				actionHint = fmt.Sprintf("- %s on %q (gen=%d, %d/%d reviewed; @%s dissented under block_fast): %s -> resolve immediately via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")` (no need to wait for remaining witnesses).",
 					prefix, taskName, rec.Generation, len(rec.Reviews), len(rec.RequiredWitnesses), caller, truncateText(req.Assessment, 180), ls.aggregate.SwarmID(), taskName)
 			case allReviewed && anyBlockingDissent:
 				urgentWake = true
-				prefix := "BLOCKING DISSENT"
-				if ls.aggregate.AutoSettle() {
-					prefix = fmt.Sprintf("ESCALATED BLOCKING DISSENT (exceeded max_auto_rework=%d)", ls.aggregate.MaxAutoRework())
-				}
+				prefix := escalatedDissentPrefixLocked(ls, rec, "BLOCKING DISSENT")
 				actionHint = fmt.Sprintf("- %s on %q (gen=%d, %d/%d witness reviews complete; latest @%s %s): %s -> resolve via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")`.",
 					prefix, taskName, rec.Generation, len(rec.Reviews), len(rec.RequiredWitnesses), caller, verdictLabel, truncateText(req.Assessment, 180), ls.aggregate.SwarmID(), taskName)
 			case allReviewed:
@@ -804,4 +787,38 @@ func (m *Manager) PendingReviewsForMember(swarmID, callerConvID string) []string
 		}
 	}
 	return pending
+}
+
+func shouldJumpToCeilingOnDissentLocked(ls *liveSwarm, rec *TaskRecord) bool {
+	if ls == nil || rec == nil || rec.ReadOnly {
+		return false
+	}
+	switch NormalizeCostTier(rec.CostTier) {
+	case CostTierComplex, CostTierCritical:
+		return true
+	}
+	return isTaskRecordMultiFileConcurrency(ls.swarmID, rec)
+}
+
+func effectiveReworkBudgetsLocked(ls *liveSwarm) (maxRework, infraBudget int) {
+	maxRework = ls.aggregate.MaxAutoRework()
+	if maxRework <= 0 {
+		maxRework = model.DefaultMaxAutoRework
+	}
+	infraBudget = ls.aggregate.InfraRetryBudget()
+	if infraBudget <= 0 {
+		infraBudget = model.DefaultInfraRetryBudget
+	}
+	return maxRework, infraBudget
+}
+
+func escalatedDissentPrefixLocked(ls *liveSwarm, rec *TaskRecord, base string) string {
+	if !ls.aggregate.AutoSettle() {
+		return base
+	}
+	maxRework, infraBudget := effectiveReworkBudgetsLocked(ls)
+	if reviewpolicy.IsInfraFailure(rec, rec.Reviews) {
+		return fmt.Sprintf("ESCALATED %s (exceeded infra_retry_budget=%d)", base, infraBudget)
+	}
+	return fmt.Sprintf("ESCALATED %s (exceeded max_auto_rework=%d)", base, maxRework)
 }

@@ -76,6 +76,11 @@ func Evaluate(task *model.TaskRecord, dissent, v3Blocking, priorBlockingDissent 
 	return d
 }
 
+const (
+	DefaultMaxAutoRework    = model.DefaultMaxAutoRework
+	DefaultInfraRetryBudget = model.DefaultInfraRetryBudget
+)
+
 type Settlement string
 
 const (
@@ -83,16 +88,289 @@ const (
 	Manual      Settlement = "manual"
 	Accept      Settlement = "accept"
 	Rework      Settlement = "rework"
+	InfraRetry  Settlement = "infra_retry"
 	Renegotiate Settlement = "renegotiate"
 	Exhausted   Settlement = "exhausted"
 )
 
-func DecideSettlement(task *model.TaskRecord, decision Decision, automatic bool, maxRework int) Settlement {
+// IsInfraFailure deterministically classifies whether a failed or dissented attempt
+// was caused by infrastructure, RPC/command timeout, credential, code_sync/worktree,
+// or remote verifier execution/dispatch failure rather than a genuine code, test, or
+// specification defect.
+func IsInfraFailure(task *model.TaskRecord, reviews []model.ReviewRecord) bool {
+	if task != nil && task.ReportOutcome == nex.WorkSpecDefect {
+		return false
+	}
+	revs := reviews
+	if revs == nil && task != nil {
+		revs = task.Reviews
+	}
+	isFailedSafely := task != nil && task.ReportOutcome == nex.WorkFailedSafely
+	workerInfra := isFailedSafely && isInfraFailureText(task.ReportSummary, true)
+	dissentCount := 0
+	infraDissentCount := 0
+	nonInfraDissentCount := 0
+	for _, r := range revs {
+		if !r.Dissent {
+			continue
+		}
+		dissentCount++
+		if isInfraFailureText(r.Assessment, isFailedSafely) {
+			infraDissentCount++
+		} else {
+			nonInfraDissentCount++
+		}
+	}
+	if workerInfra {
+		return true
+	}
+	if dissentCount > 0 {
+		return infraDissentCount > 0 && nonInfraDissentCount == 0
+	}
+	return false
+}
+
+func isInfraFailureText(raw string, isFailedSafely bool) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" {
+		return false
+	}
+	return isInfraCredentialText(low) ||
+		isInfraTimeoutText(low, isFailedSafely) ||
+		isInfraCodeSyncOrWorktreeText(low) ||
+		isInfraRemoteExecutionText(low, isFailedSafely)
+}
+
+func isInfraCredentialText(low string) bool {
+	for _, needle := range []string{
+		"gcert",
+		"loas2",
+		"loas 2",
+		"loas_",
+		"loas credential",
+		"blade:sso",
+		"blade sso",
+		"sso credential",
+		"credential expired",
+		"credentials expired",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isInfraTimeoutText(low string, isFailedSafely bool) bool {
+	for _, needle := range []string{
+		"context deadline exceeded",
+		"deadline exceeded",
+		"rpc timeout",
+		"rpc timed out",
+		"command timeout",
+		"command timed out",
+		"execution timeout",
+		"execution timed out",
+		"connection timed out",
+		"i/o timeout",
+		"dial tcp",
+		"timed out waiting",
+		"transport is closing",
+		"connection reset by peer",
+		"no comlink circuit",
+		"comlink peer offline",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	if strings.Contains(low, "waitforconversationfullyidle") {
+		if isFailedSafely {
+			return true
+		}
+		for _, ctxCue := range []string{
+			"fail",
+			"timeout",
+			"timed out",
+			"deadline",
+			"rpc",
+			"stalled",
+			"hang",
+			"hung",
+			"unavailable",
+			"aborted",
+			"cancel",
+			"waitforconversationfullyidle:",
+			"waitforconversationfullyidle err",
+			"in waitforconversationfullyidle",
+			"remote verifier",
+			"fail-closed",
+		} {
+			if strings.Contains(low, ctxCue) {
+				return true
+			}
+		}
+	}
+	if isFailedSafely && strings.Contains(low, "timed out") &&
+		!strings.Contains(low, "unit test") && !strings.Contains(low, "go test") {
+		return true
+	}
+	return false
+}
+
+func isInfraCodeSyncOrWorktreeText(low string) bool {
+	for _, needle := range []string{
+		"commit not materialized",
+		"commit-not-materialized",
+		"commits not materialized",
+		"changes not materialized",
+		"worktree not materialized",
+		"not materialized",
+		"code_sync unpack fail",
+		"code_sync unpack error",
+		"code_sync unpack err",
+		"code_sync unpack timeout",
+		"code_sync unpack timed out",
+		"code_sync unpack mismatch",
+		"code_sync unpack:",
+		"code_sync worktree unpack",
+		"unpacking code_sync",
+		"failed to unpack code_sync",
+		"worktree unpack failed",
+		"isolated git worktree setup failed",
+		"reverse code_sync failed",
+		"task_dispatch code_sync",
+		"preparecodesync failed",
+		"apply incoming code_sync",
+		"apply reverse work_report code_sync",
+		"code_sync transfer failed",
+		"review_request code_sync failed",
+		"refusing to queue review without code",
+		"refusing to dispatch review without code",
+		"no matching local git repository",
+		"repo fingerprint mismatch",
+		"missing code_sync",
+		"code_sync missing",
+		"without code_sync",
+		"no code_sync",
+		"code_sync failed",
+		"code_sync error",
+		"code_sync timeout",
+		"code_sync timed out",
+		"code_sync mismatch",
+		"code_sync unavailable",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	if strings.Contains(low, "deliverable git worktree") {
+		for _, missCue := range []string{
+			"missing",
+			"absent",
+			"without",
+			"empty",
+			"lacks",
+			"unavailable",
+			"not found",
+			"not present",
+			"not provided",
+			"not attached",
+			"not unpacked",
+			"not materialized",
+			"stale",
+			"failed",
+			"error",
+			"mismatch",
+			"no deliverable git worktree",
+		} {
+			if strings.Contains(low, missCue) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isInfraRemoteExecutionText(low string, isFailedSafely bool) bool {
+	for _, needle := range []string{
+		"fail-closed dissent: remote verifier",
+		"remote verifier execution failed",
+		"remote verifier dispatch failed",
+		"remote verifier startcascade failed",
+		"remote verifier sendusercascademessage failed",
+		"remote verifier executor error",
+		"remote verifier code_sync",
+		"remote verifier returned empty reply",
+		"remote verifier provided no assessment",
+		"dispatchremotereview",
+		"review dispatch failed",
+		"review_request failed",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	if strings.Contains(low, "remote verifier") {
+		for _, errCue := range []string{
+			"failed",
+			"failure",
+			"error",
+			"timeout",
+			"timed out",
+			"offline",
+			"unavailable",
+			"unreachable",
+			"dispatch fail",
+			"dispatch error",
+			"dispatch timeout",
+			"dispatch timed out",
+			"failed to dispatch",
+			"unable to dispatch",
+			"cannot dispatch",
+			"could not dispatch",
+			"empty reply",
+			"no assessment",
+			"not found",
+			"disconnected",
+			"crashed",
+			"panicked",
+		} {
+			if strings.Contains(low, errCue) {
+				return true
+			}
+		}
+	}
+	if isFailedSafely && strings.Contains(low, "remote worker") {
+		for _, errCue := range []string{
+			"execution failed",
+			"dispatch failed",
+			"startcascade failed",
+			"sendusercascademessage failed",
+			"reverse code_sync failed",
+			"worktree setup failed",
+			"executor error",
+			"empty reply",
+			"timed out",
+			"timeout",
+		} {
+			if strings.Contains(low, errCue) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func DecideSettlement(task *model.TaskRecord, decision Decision, automatic bool, maxRework int, infraBudget ...int) Settlement {
 	if !automatic {
 		return Manual
 	}
 	if !decision.AllReviewed && !decision.FastRejectReady {
 		return Wait
+	}
+	if task == nil {
+		return Exhausted
 	}
 	if task.ReportOutcome == nex.WorkSpecDefect {
 		return Renegotiate
@@ -100,10 +378,26 @@ func DecideSettlement(task *model.TaskRecord, decision Decision, automatic bool,
 	if !decision.AnyBlockingDissent {
 		return Accept
 	}
-	if maxRework <= 0 {
-		maxRework = 2
+	if IsInfraFailure(task, task.Reviews) {
+		maxInfra := DefaultInfraRetryBudget
+		if len(infraBudget) > 0 && infraBudget[0] > 0 {
+			maxInfra = infraBudget[0]
+		}
+		if task.InfraRetryCount < maxInfra {
+			return InfraRetry
+		}
+		return Exhausted
 	}
-	if int(task.Generation) <= maxRework {
+	if maxRework <= 0 {
+		maxRework = DefaultMaxAutoRework
+	}
+	usedReworks := task.CodeReworkCount
+	if usedReworks == 0 && task.Generation > 1 {
+		if derived := int(task.Generation) - 1 - task.InfraRetryCount; derived > 0 {
+			usedReworks = derived
+		}
+	}
+	if usedReworks < maxRework {
 		return Rework
 	}
 	return Exhausted
@@ -149,5 +443,5 @@ func Truncate(s string, limit int) string {
 	for limit > 0 && !utf8.RuneStart(s[limit]) {
 		limit--
 	}
-	return s[:limit]
+	return strings.TrimSpace(s[:limit])
 }

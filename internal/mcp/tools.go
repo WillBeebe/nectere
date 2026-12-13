@@ -1,5 +1,10 @@
 package mcp
 
+import (
+	"encoding/json"
+	"sync"
+)
+
 // ToolDef matches the MCP 2025-03-26 tools/list Tool schema with optional
 // SEP-1865 / Antigravity _meta extensions.
 type ToolDef struct {
@@ -9,8 +14,31 @@ type ToolDef struct {
 	Meta        map[string]any `json:"_meta,omitempty"`
 }
 
-// ToolDefinitions returns all 29 Nectere Nexum Swarm MCP tools.
+var (
+	cachedToolDefinitions = sync.OnceValue(buildToolDefinitions)
+	cachedToolsListJSON   = sync.OnceValue(func() json.RawMessage {
+		raw, err := json.Marshal(struct {
+			Tools []ToolDef `json:"tools"`
+		}{Tools: cachedToolDefinitions()})
+		if err != nil {
+			return json.RawMessage(`{"tools":[]}`)
+		}
+		return json.RawMessage(raw)
+	})
+)
+
+// ToolDefinitions returns all 29 Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
 func ToolDefinitions() []ToolDef {
+	return cachedToolDefinitions()
+}
+
+// ToolDefinitionsListJSON returns the pre-marshaled {"tools":[...]} JSON payload
+// for MCP tools/list responses, cached once via sync.OnceValue.
+func ToolDefinitionsListJSON() json.RawMessage {
+	return cachedToolsListJSON()
+}
+
+func buildToolDefinitions() []ToolDef {
 	obj := func(props map[string]any, required ...string) map[string]any {
 		s := map[string]any{
 			"type":       "object",
@@ -107,7 +135,7 @@ func ToolDefinitions() []ToolDef {
 		"name":                str("Unique task slug"),
 		"purpose":             str("Concrete task objective"),
 		"acceptance_criteria": str("Explicit verification criteria"),
-		"cost_tier":           str("Optional complexity/cost tier (auto-classified when omitted: read_only/recon/explore/audit -> trivial, test/doc/fmt/config/chore -> standard, unclassified untagged -> flash-next on auto): trivial (flash-lite / Electron; quota fallback: flash-next; balanced R1 anneal eligible) | standard (flash-next primary; Op A spillover: hydrogen-medium / neon-low) | complex (Next-First: pro-next narrow <6 / flash-next wide >=6, annealing down to flash-next and pacing Hydrogen/Neon ~10% behind Next) | critical (pro-next, offloading <=10% to flash-next / hydrogen-xhigh with pro-orchestrator Op C/D fallback)"),
+		"cost_tier":           str("Optional complexity/cost tier (auto-classified when omitted: read_only/recon/explore/audit -> trivial, test/doc/fmt/config/chore -> standard, unclassified untagged -> flash-next on auto): trivial (flash-lite; quota fallback: flash-next; balanced R1 anneal eligible) | standard (flash-next primary; spillover: flash / pro) | complex (pro / flash-next width-aware routing, annealing down to flash-next) | critical (pro-max / pro-next, offloading overflow to flash-next / pro with fallback)"),
 		"required_agent":      str("Optional required agent archetype restricting auto-dispatch, next_ready claims, and steals to matching members"),
 		"reserve_for_agent":   str("Alias for required_agent"),
 		"capability_tags":     strArr("Optional required capability tags matched against worker capabilities"),
@@ -157,7 +185,7 @@ func ToolDefinitions() []ToolDef {
 		"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
 		"agent":                str("Optional custom agent name (defaults to nexum-worker, nexum-verifier, or liveness-deadlock-healer; resolves role/quota_class/capability_tags via AgentRegistry)"),
 		"quota_class":          str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
-		"permissions":          strArr("Optional coordinator-only explicit permission grants (e.g. assign_witnesses)"),
+		"permissions":          strArr("Optional coordinator-only explicit permission grants: assign_witnesses, external_effects, or steer_l3_l5 (grants RoleOperator scoped L3..L5 nex_steer authority)"),
 		"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
 		"model":                str(modelSelection),
 		"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced (default when swarm annealing_mode=balanced), or aggressive"),
@@ -199,28 +227,38 @@ func ToolDefinitions() []ToolDef {
 				"placement_policy":             enumStr("Swarm-wide mesh placement policy: auto_resource (default: keep light work local when idle and offload HeavyCompute/degraded hosts), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
 				"auto_settle":                  boolP("Enable autonomous engine-level Nexum settlement on unanimous witness approval and automatic gen+1 rework on blocking dissent (up to max_auto_rework), eliminating coordinator round-trips"),
 				"auto_dispatch":                boolP("Automatically claim and wake idle parked workers/integrators when downstream tasks unlock (defaults true when auto_settle=true)"),
-				"auto_escalate":                boolP("Automatically re-heat annealed workers (including balanced R1 read_only/trivial lanes and complex workers annealed down to flash-next) or promote a worker one rung up escalation_ladder (default: flash-lite -> flash-next -> hydrogen-high -> pro-next; standard spills to hydrogen-medium/neon-low via Op A, flash-lite <=5% spills to flash-next, and pro-next <=10% / WTU offload prefer flash-next/pro-next ahead of hydrogen-xhigh while pro-orchestrator serves M260 congestion/disabled fallback) on blocking witness dissent or active-lease IDLE stall (defaults true whenever auto_settle=true)"),
-				"escalation_ladder":            strArr("Custom ordered model escalation ladder (defaults to ['flash-lite', 'flash-next', 'hydrogen-high', 'pro-next'] when auto_escalate=true)"),
-				"max_auto_rework":              intP("Maximum automatic gen+1 rework cycles on blocking witness dissent when auto_settle=true before escalating to @coordinator (default 2)"),
-				"annealing_mode":               str("Top-down Reversible Intelligence Annealing mode: balanced (default when auto_settle=true; steps workers down at safe dispatch/claim boundaries after contracts/tasks/steps (6 for read_only/trivial, 12 default)/WTU context, allowing R1 flash-lite annealing on read_only/trivial tasks while preserving a Rank-2 warm-lease floor for writable standard+ work and symmetrically re-heating on escalation), aggressive (allows Electron/Gluon R1 lite floor broadly & 48k WTU offload), or off"),
+				"auto_escalate":                boolP("Automatically re-heat annealed workers (including balanced R1 read_only/trivial lanes and complex workers annealed down to flash-next) or promote a worker one rung up escalation_ladder (default: flash-lite -> flash -> pro -> pro-max, with quota/congestion spillover across tiers) on blocking witness dissent or active-lease IDLE stall (defaults true whenever auto_settle=true)"),
+				"escalation_ladder":            strArr("Custom ordered model escalation ladder (defaults to ['flash-lite', 'flash', 'pro', 'pro-max'] when auto_escalate=true)"),
+				"max_auto_rework":              intP("Maximum automatic gen+1 rework cycles on blocking witness dissent when auto_settle=true before escalating to @coordinator (default 3)"),
+				"infra_retry_budget":           intP("Separate maximum automatic gen+1 retry cycles for infrastructure/remote/auth/code_sync failures when auto_settle=true without burning max_auto_rework or escalating worker models (default 3)"),
+				"annealing_mode":               str("Top-down Reversible Intelligence Annealing mode: balanced (default when auto_settle=true; steps workers down at safe dispatch/claim boundaries after contracts/tasks/steps (6 for read_only/trivial, 12 default)/WTU context, allowing R1 flash-lite annealing on read_only/trivial tasks while preserving a Rank-2 warm-lease floor for writable standard+ work and symmetrically re-heating on escalation), aggressive (allows R1 lite floor broadly & 48k WTU offload), or off"),
 				"auto_depth_decay":             boolP("Enable automatic Spatial Depth Decay on nested child swarms (defaults true when auto_settle=true and annealing_mode != 'off'; sets child MaxCostTierRank = max(2, parentRank-1) at depth <= 2, Rank 2 at depth >= 3, and Rank 1 when read_only=true or parent task is read_only+trivial)"),
-				"wtu_offload_ctx_tokens":       intP("Estimated context token threshold above which WTU-metered Neon workers soft-offload to call-metered 40k Flash Trust (default 80000; 48000 in aggressive mode)"),
+				"wtu_offload_ctx_tokens":       intP("Estimated context token threshold above which WTU-metered workers soft-offload to call-metered Flash capacity (default 80000; 48000 in aggressive mode)"),
 				"default_witness_strategy":     str("Swarm-wide default witness strategy when tasks omit explicit witnesses: least_loaded (default), cross_family (guarantees >=1 Anthropic + >=1 Google), round_robin, or all_verifiers"),
 				"default_witness_count":        intP("Swarm-wide default number of independent witnesses per task (default 2 when default_witness_strategy=cross_family, 1 otherwise)"),
 				"require_strict_cross_family":  boolP("Opt-in strict cross-family enforcement: block/error instead of automatically cascading 3P-exhausted verifiers to equivalent-rank checkpoint-diverse Google models (default false)"),
 				"allow_prefix_steal_after_sec": intP("Seconds a prefix-dedicated ready task may wait before idle capable workers outside its TaskPrefix pool may steal it (default 0 = disabled)"),
-				"constitutional_l0":            str("Optional immutable Layer-0 constitutional rule text locked at swarm initialization (protected by ErrConstitutionalLock)"),
-				"path_lease_mode":              str("Shared-filesystem path lease mode on ReportWork: downgrade_to_read_on_report (default), hold_through_review, or release_on_report"),
-				"workspace_uris":               strArr("Optional workspace file:// URIs (defaults to current workspace)"),
-				"parent_swarm_id":              str("Optional parent swarm ID when sprouting a nested child swarm"),
-				"child_request_id":             str("Optional stable ID for a nested child creation when operation journaling is enabled. Reuse it with the original request after a lost acknowledgement."),
-				"parent_task_name":             str("Optional parent task name whose active lease authorizes this nested child swarm"),
-				"read_only":                    boolP("Mark this swarm (particularly nested child swarms) as read-only so automatic Spatial Depth Decay sets MaxCostTierRank = 1 (flash-lite / Electron) and read-only auto-routing favors trivial/lite capacity"),
-				"budget_share":                 intP("Optional child TreeBudget share in basis points (0..10000; default 0 = draw from shared root pool)"),
-				"inherit_verifiers":            boolP("For nested child swarms: lazily attach ancestor verifier pool on demand (default true)"),
-				"idle_ttl_seconds":             intP("Inactivity TTL in seconds before reaping idle child swarm (default 900; paused while admission-queued)"),
-				"ttl_seconds":                  intP("Optional hard wall-clock TTL in seconds for child swarm (default 0 = disabled)"),
-				"path_envelope":                strArr("Optional narrowed sub-path envelope for nested child swarm tasks (relative paths/globs under parent owned_paths)"),
+				"auto_pause_policy": func() map[string]any {
+					s := obj(map[string]any{
+						"max_failed_tasks":            intP("Auto-pause swarm when failed tasks >= max_failed_tasks (0 = disabled)"),
+						"max_issue_ratio":             numP("Auto-pause swarm when issue_count / effective_total >= max_issue_ratio in [0.0, 1.0] (0 = disabled)"),
+						"pause_on_tampered_rationale": boolP("Auto-pause swarm when any Accord reports tampered rationales"),
+					})
+					s["description"] = "Optional opt-in circuit-breaker thresholds evaluated atomically in auto-dispatch"
+					return s
+				}(),
+				"constitutional_l0": str("Optional immutable Layer-0 constitutional rule text locked at swarm initialization (protected by ErrConstitutionalLock)"),
+				"path_lease_mode":   str("Shared-filesystem path lease mode on ReportWork: downgrade_to_read_on_report (default), hold_through_review, or release_on_report"),
+				"workspace_uris":    strArr("Optional workspace file:// URIs (defaults to current workspace)"),
+				"parent_swarm_id":   str("Optional parent swarm ID when sprouting a nested child swarm"),
+				"child_request_id":  str("Optional stable ID for a nested child creation when operation journaling is enabled. Reuse it with the original request after a lost acknowledgement."),
+				"parent_task_name":  str("Optional parent task name whose active lease authorizes this nested child swarm"),
+				"read_only":         boolP("Mark this swarm (particularly nested child swarms) as read-only so automatic Spatial Depth Decay sets MaxCostTierRank = 1 (flash-lite) and read-only auto-routing favors trivial/lite capacity"),
+				"budget_share":      intP("Optional child TreeBudget share in basis points (0..10000; default 0 = draw from shared root pool)"),
+				"inherit_verifiers": boolP("For nested child swarms: lazily attach ancestor verifier pool on demand (default true)"),
+				"idle_ttl_seconds":  intP("Inactivity TTL in seconds before reaping idle child swarm (default 900; paused while admission-queued)"),
+				"ttl_seconds":       intP("Optional hard wall-clock TTL in seconds for child swarm (default 0 = disabled)"),
+				"path_envelope":     strArr("Optional narrowed sub-path envelope for nested child swarm tasks (relative paths/globs under parent owned_paths)"),
 				"recursion_policy": obj(map[string]any{
 					"max_depth":               intP("Maximum nesting depth (1..10)"),
 					"max_children_per_node":   intP("Maximum children per parent swarm (1..20)"),
@@ -271,7 +309,7 @@ func ToolDefinitions() []ToolDef {
 				"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
 				"agent":                str("Optional custom agent name (defaults to nexum-worker, nexum-verifier, or liveness-deadlock-healer; resolves role/quota_class/capability_tags via AgentRegistry)"),
 				"quota_class":          str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
-				"permissions":          strArr("Optional coordinator-only explicit permission grants (e.g. assign_witnesses)"),
+				"permissions":          strArr("Optional coordinator-only explicit permission grants: assign_witnesses, external_effects, or steer_l3_l5 (grants RoleOperator scoped L3..L5 nex_steer authority)"),
 				"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
 				"model":                str(modelSelection),
 				"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced, or aggressive (defaults to swarm annealing_mode)"),
@@ -330,7 +368,7 @@ func ToolDefinitions() []ToolDef {
 				"name":                str("Unique task slug (required for single-task mode)"),
 				"purpose":             str("Concrete task objective (required for single-task mode)"),
 				"acceptance_criteria": str("Explicit verification criteria enforced by witness"),
-				"cost_tier":           str("Optional complexity/cost routing tier (auto-classified when omitted: read_only or recon/explore/audit/inventory/summary/extract/lint -> trivial; test/doc/fmt/config/chore without complex signals -> standard; unclassified untagged -> auto routes to flash-next): trivial (flash-lite / Electron; quota fallback: flash-next; balanced R1 anneal eligible), standard (flash-next primary; Op A spillover: hydrogen-medium / neon-low), complex (Next-First: pro-next narrow <6 / flash-next wide >=6, annealing down to flash-next while pacing Hydrogen/Neon ~10% behind Next; neon-high/xhigh reserved for explicit pins or overflow), or critical (pro-next, offloading <=10% to flash-next / hydrogen-xhigh with pro-orchestrator Op C/D fallback)"),
+				"cost_tier":           str("Optional complexity/cost routing tier (auto-classified when omitted: read_only or recon/explore/audit/inventory/summary/extract/lint -> trivial; test/doc/fmt/config/chore without complex signals -> standard; unclassified untagged -> auto routes to flash-next): trivial (flash-lite; quota fallback: flash-next; balanced R1 anneal eligible), standard (flash-next primary; spillover: flash / pro), complex (pro / flash-next width-aware routing, annealing down to flash-next), or critical (pro-max / pro-next, offloading overflow to flash-next / pro)"),
 				"required_agent":      str("Optional required agent archetype (e.g. 'security-auditor', 'go-specialist'); restricts auto-dispatch, next_ready claims, and MarkWait steals to matching members"),
 				"reserve_for_agent":   str("Alias for required_agent"),
 				"capability_tags":     strArr("Optional required capability tags that an assigned worker must advertise"),
@@ -486,6 +524,7 @@ func ToolDefinitions() []ToolDef {
 				"reassign_to":         str("Optional new worker member name when outcome=reject and auto_reclaim=true"),
 				"wake_assignee":       boolP("When outcome=reject without auto_reclaim, notify the previous assignee on the board"),
 				"accept_all_reviewed": boolP("Batch mode: accept all clean reviewed tasks where every required witness approved with zero blocking dissents"),
+				"dry_run":             boolP("Optional dry-run preview mode for skip | supersede | cancel: validates and simulates inside surgeryTx with zero mutations, returning would_affect, would_bypass, and effective_stats_before/after"),
 				"tasks": map[string]any{
 					"type":        "array",
 					"description": "Batch list of task resolutions committed with a single downstream unlock pass and state write",
@@ -530,6 +569,7 @@ func ToolDefinitions() []ToolDef {
 				"cost_tier":           str("For update: updated cost_tier (trivial | standard | complex | critical)"),
 				"heavy_compute":       boolP("For update: updated heavy_compute flag"),
 				"swarm_wide":          boolP("For hold/resume: pause or resume swarm-wide auto-claiming/auto-dispatch instead of a single task"),
+				"dry_run":             boolP("Optional dry-run preview mode: validates and simulates inside surgeryTx with zero state/disk/board/wake mutations, returning would_affect, would_bypass, and effective_stats_before/after"),
 			}, "action"),
 		},
 		{
@@ -950,12 +990,12 @@ func ToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_steer",
-			Description: "Manage cryptographically signed L1-L5 dynamic steering directives (nex.SignSteerDirective / VerifySteerDirective / ComposeContextStack) persisted on the swarm and injected on member wake/context composition. Layer 0 is constitutionally immutable and ALWAYS fails closed with ErrConstitutionalLock. Mutating actions (set, revoke) are gated to coordinator / authorized steering authority.",
+			Description: "Manage cryptographically signed L1-L5 dynamic steering directives (nex.SignSteerDirective / VerifySteerDirective / ComposeContextStack) persisted on the swarm and injected on member wake/context composition. Layer 0 is constitutionally immutable and ALWAYS fails closed with ErrConstitutionalLock. Mutating actions (set, revoke) are gated to @coordinator (L1-L5) or RoleOperator members holding explicit PermitSteer ('steer_l3_l5') permission (strictly capped to L3-L5; L1-L2 remain coordinator-only).",
 			InputSchema: obj(map[string]any{
 				"swarm_id":                 str("Optional swarm ID (inferred from current conversation)"),
 				"action":                   str("Action: set | revoke | compose | list (default list)"),
 				"directive_id":             str("Unique directive slug (auto-generated on set if omitted; required on revoke)"),
-				"layer":                    intP("Steering layer 1..5 (Layer 0 is immutable and ALWAYS rejected with ErrConstitutionalLock)"),
+				"layer":                    intP("Steering layer 1..5 (Layer 0 is immutable and ALWAYS rejected with ErrConstitutionalLock; non-coordinator operators with PermitSteer 'steer_l3_l5' are capped to L3..L5)"),
 				"op":                       str("For set: append (default) | replace; for revoke: revoke"),
 				"content":                  str("Directive UTF-8 text payload (committed by SHA-256 digest in SteerDirective.PayloadSHA256)"),
 				"priority":                 intP("Priority within layer (higher wins on replace; ties break by lowest directive_id)"),

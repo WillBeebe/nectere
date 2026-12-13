@@ -9,6 +9,31 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+// SplitTaskResult captures the superseded original task, created replacement
+// subtasks, and any downstream tasks whose dependencies were rewired.
+type SplitTaskResult struct {
+	Superseded        *model.TaskRecord   `json:"superseded"`
+	Subtasks          []*model.TaskRecord `json:"subtasks"`
+	RewiredDownstream []string            `json:"rewired_downstream,omitempty"`
+}
+
+// DagSurgeryPreview captures the deterministic dry-run outcome and impact of a
+// DAG surgery operation simulated inside surgeryTx and rolled back with zero mutations.
+type DagSurgeryPreview struct {
+	DryRun               bool                     `json:"dry_run"`
+	Action               string                   `json:"action"`
+	TaskName             string                   `json:"task_name,omitempty"`
+	WouldAffect          []string                 `json:"would_affect,omitempty"`
+	WouldBypass          []string                 `json:"would_bypass,omitempty"`
+	WouldUnlock          []string                 `json:"would_unlock,omitempty"`
+	RewiredDownstream    []string                 `json:"rewired_downstream,omitempty"`
+	EffectiveStatsBefore model.EffectiveTaskStats `json:"effective_stats_before"`
+	EffectiveStatsAfter  model.EffectiveTaskStats `json:"effective_stats_after"`
+	Task                 *model.TaskRecord        `json:"task,omitempty"`
+	SplitResult          *SplitTaskResult         `json:"split_result,omitempty"`
+	SwarmPausedAfter     *bool                    `json:"swarm_paused_after,omitempty"`
+}
+
 // SurgeryCheckpoint is an owner-bound rollback point. It exposes no mutable
 // records. Surgery holds the aggregate lock through all plan/signing operations;
 // committed plan chunks survive rollback while uncommitted edits are restored.

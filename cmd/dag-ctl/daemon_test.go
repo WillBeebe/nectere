@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/daemon"
+	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 func buildMockDagRunnerBinary(t *testing.T) string {
@@ -237,5 +239,91 @@ func TestDaemonStatusUsesPublicHostNameAndStableJSONID(t *testing.T) {
 	var report daemon.StatusReport
 	if err := json.Unmarshal(raw.Bytes(), &report); err != nil || report.Host != daemon.HostAntigravity {
 		t.Fatalf("daemon status JSON: %s, %v", raw.Bytes(), err)
+	}
+}
+
+func TestDaemonCLI_CursorHostLifecycle(t *testing.T) {
+	runner := buildMockDagRunnerBinary(t)
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		var sink bytes.Buffer
+		_ = runDaemon([]string{"stop", "--host", "cursor", "--data-dir", dataDir}, &sink)
+	})
+
+	// Usage error must advertise cursor alongside auto|antigravity|codex.
+	var usageBuf bytes.Buffer
+	if err := runDaemon(nil, &usageBuf); err == nil || !strings.Contains(err.Error(), "auto|antigravity|codex|cursor") {
+		t.Fatalf("expected usage with cursor host, got err=%v", err)
+	}
+
+	var startBuf bytes.Buffer
+	if err := runDaemon([]string{"start", "--host", "cursor", "--data-dir", dataDir, "--runner", runner, "--json"}, &startBuf); err != nil {
+		t.Fatalf("daemon start --host cursor: %v", err)
+	}
+	var startResp struct {
+		Running      bool   `json:"running"`
+		Started      bool   `json:"started"`
+		Host         string `json:"host"`
+		PID          int    `json:"pid"`
+		Port         int    `json:"port"`
+		DashboardURL string `json:"dashboard_url"`
+	}
+	if err := json.Unmarshal(startBuf.Bytes(), &startResp); err != nil {
+		t.Fatalf("unmarshal cursor start json: %v (%s)", err, startBuf.String())
+	}
+	if !startResp.Running || !startResp.Started || startResp.Host != daemon.HostCursor || startResp.PID <= 0 || startResp.Port <= 0 {
+		t.Fatalf("unexpected cursor start resp: %+v", startResp)
+	}
+
+	var statusBuf bytes.Buffer
+	if err := runDaemon([]string{"status", "--host", "cursor", "--data-dir", dataDir, "--json"}, &statusBuf); err != nil {
+		t.Fatalf("daemon status --host cursor: %v", err)
+	}
+	var rep daemon.StatusReport
+	if err := json.Unmarshal(statusBuf.Bytes(), &rep); err != nil || !rep.Running || !rep.Healthy || rep.Host != daemon.HostCursor {
+		t.Fatalf("unexpected cursor status: rep=%+v err=%v", rep, err)
+	}
+
+	var urlBuf bytes.Buffer
+	if err := runDaemon([]string{"url", "--host", "cursor", "--data-dir", dataDir, "--swarm", "swm-cur", "--json"}, &urlBuf); err != nil {
+		t.Fatalf("daemon url --host cursor: %v", err)
+	}
+	var urlResp struct {
+		URL     string `json:"url"`
+		Host    string `json:"host"`
+		SwarmID string `json:"swarm_id"`
+	}
+	if err := json.Unmarshal(urlBuf.Bytes(), &urlResp); err != nil || urlResp.Host != daemon.HostCursor || urlResp.SwarmID != "swm-cur" || !strings.Contains(urlResp.URL, "&swarm=swm-cur") {
+		t.Fatalf("unexpected cursor url resp: %+v err=%v", urlResp, err)
+	}
+
+	var stopBuf bytes.Buffer
+	if err := runDaemon([]string{"stop", "--host", "cursor", "--data-dir", dataDir, "--json"}, &stopBuf); err != nil {
+		t.Fatalf("daemon stop --host cursor: %v", err)
+	}
+	var stopResp struct {
+		Stopped bool `json:"stopped"`
+	}
+	if err := json.Unmarshal(stopBuf.Bytes(), &stopResp); err != nil || !stopResp.Stopped {
+		t.Fatalf("expected stopped=true, got err=%v out=%s", err, stopBuf.String())
+	}
+}
+
+func TestRegisterProfileHostAliases(t *testing.T) {
+	p := modelprofile.PublicDefault()
+	p.HostAliases["custom-ctl-agy"] = harness.HostAntigravity
+	// Include invalid entries to verify startup registration skips them safely without panicking.
+	p.HostAliases["auto"] = harness.HostAntigravity
+	p.HostAliases[harness.HostAntigravity] = harness.HostCodex
+	restore := modelprofile.SetActiveForTest(p)
+	defer restore()
+
+	registerProfileHostAliases()
+
+	if got := daemon.NormalizeHost("custom-ctl-agy"); got != daemon.HostAntigravity {
+		t.Fatalf("daemon.NormalizeHost(custom-ctl-agy) = %q, want %q", got, daemon.HostAntigravity)
+	}
+	if got := harness.NormalizeHost("custom-ctl-agy"); got != harness.HostAntigravity {
+		t.Fatalf("harness.NormalizeHost(custom-ctl-agy) = %q, want %q", got, harness.HostAntigravity)
 	}
 }

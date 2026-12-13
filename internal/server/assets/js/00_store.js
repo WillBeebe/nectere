@@ -13,6 +13,7 @@
   const VALID_MODEL_ICON_PACKS = new Set(['elements', 'physics', 'text']);
   const VALID_MESH_PLACEMENT_POLICIES = new Set(['auto_resource', 'prefer_mesh', 'local_only', 'mesh_only']);
   const VALID_PROGRESS_STYLES = new Set(['studio', 'breakout', 'pulse', 'equalizer', 'hatch', 'charge']);
+  const VALID_UI_SCALES = new Set(['auto', '100', '125', '150']);
   const GRAPH_BG_THEME_ALIASES = Object.freeze({
     kr: 'krypton', krypton: 'krypton',
     h: 'hydrogen', hydrogen: 'hydrogen',
@@ -124,6 +125,12 @@
     const n = Number(raw);
     if (!Number.isFinite(n) || n <= 0) return DEFAULT_PLASMA_BRIGHTNESS;
     return Math.max(MIN_PLASMA_BRIGHTNESS, Math.min(MAX_PLASMA_BRIGHTNESS, Math.round(n)));
+  }
+
+  function normalizeUIScale(val) {
+    if (val === null || val === undefined || val === '') return 'auto';
+    const clean = String(val).trim().toLowerCase().replace(/%$/, '').trim();
+    return VALID_UI_SCALES.has(clean) ? clean : 'auto';
   }
 
   function shallowEqual(a, b) {
@@ -420,6 +427,7 @@
         progressStyle: normalizeProgressStyle(safeStorageGet('nectere.progressStyle')),
         graphBgTheme: normalizeGraphBgTheme(safeStorageGet('nectere.graphBgTheme')),
         plasmaBrightness: normalizePlasmaBrightness(safeStorageGet('nectere.plasmaBrightness')),
+        uiScale: normalizeUIScale(safeStorageGet('nectere.uiScale')),
         epoch: 0,
         meshEpoch: 0,
         brightnessEpoch: 0,
@@ -593,12 +601,17 @@
         if (!prevSum) return state;
         const rawBbCount = action.blackboardCount ?? action.blackboard_count ?? sw.blackboard_count;
         const hasBbCount = rawBbCount !== undefined && rawBbCount !== null && Number.isFinite(Number(rawBbCount));
+        const membersArr = (sw.members && typeof sw.members === 'object') ? Object.values(sw.members).filter(Boolean) : null;
         const nextSum = {
           ...prevSum,
           title: sw.title ?? prevSum.title,
           status: sw.status ?? prevSum.status,
           board_seq: sw.board_seq ?? prevSum.board_seq,
-          member_count: sw.members ? Object.keys(sw.members).length : prevSum.member_count,
+          member_count: membersArr ? membersArr.length : prevSum.member_count,
+          ...(membersArr ? {
+            active_members: membersArr.filter((m) => m.state !== 'killed').length,
+            working_members: membersArr.filter((m) => m.state === 'working').length,
+          } : {}),
           ...(hasBbCount ? { blackboard_count: Math.max(0, Number(rawBbCount)) } : {}),
         };
         if (shallowEqual(prevSum, nextSum)) return state;
@@ -1332,6 +1345,7 @@
     const rawProg = payload.progressStyle ?? payload.progress_style;
     const rawBg = payload.graphBgTheme ?? payload.graph_bg_theme;
     const rawBrightness = payload.plasmaBrightness ?? payload.plasma_brightness;
+    const rawUiScale = payload.uiScale ?? payload.ui_scale;
 
     const nextPack = rawPack !== undefined ? normalizeModelIconPack(rawPack) : state.modelIconPack;
     let nextPolicy = state.meshPlacementPolicy;
@@ -1347,11 +1361,13 @@
     const nextProg = rawProg !== undefined ? normalizeProgressStyle(rawProg) : state.progressStyle;
     const nextBg = rawBg !== undefined ? normalizeGraphBgTheme(rawBg) : state.graphBgTheme;
     const nextBrightness = rawBrightness !== undefined ? normalizePlasmaBrightness(rawBrightness) : state.plasmaBrightness;
+    const nextUiScale = rawUiScale !== undefined ? normalizeUIScale(rawUiScale) : state.uiScale;
 
-    const nextEpoch = !fromServer ? state.epoch + 1 : state.epoch;
-    const nextMeshEpoch = (!fromServer && rawPolicy !== undefined) ? state.meshEpoch + 1 : state.meshEpoch;
-    const nextBrightnessEpoch = (!fromServer && rawBrightness !== undefined) ? state.brightnessEpoch + 1 : state.brightnessEpoch;
-    const nextBgEpoch = (!fromServer && rawBg !== undefined) ? state.bgEpoch + 1 : state.bgEpoch;
+    const isSeed = Boolean(payload.fromCache);
+    const nextEpoch = (!fromServer && !isSeed) ? state.epoch + 1 : state.epoch;
+    const nextMeshEpoch = (!fromServer && !isSeed && rawPolicy !== undefined) ? state.meshEpoch + 1 : state.meshEpoch;
+    const nextBrightnessEpoch = (!fromServer && !isSeed && rawBrightness !== undefined) ? state.brightnessEpoch + 1 : state.brightnessEpoch;
+    const nextBgEpoch = (!fromServer && !isSeed && rawBg !== undefined) ? state.bgEpoch + 1 : state.bgEpoch;
     const nextLoaded = fromServer ? true : state.loaded;
 
     if (
@@ -1361,6 +1377,7 @@
       nextProg === state.progressStyle &&
       nextBg === state.graphBgTheme &&
       nextBrightness === state.plasmaBrightness &&
+      nextUiScale === state.uiScale &&
       nextEpoch === state.epoch &&
       nextMeshEpoch === state.meshEpoch &&
       nextBrightnessEpoch === state.brightnessEpoch &&
@@ -1376,6 +1393,7 @@
       progressStyle: nextProg,
       graphBgTheme: nextBg,
       plasmaBrightness: nextBrightness,
+      uiScale: nextUiScale,
       epoch: nextEpoch,
       meshEpoch: nextMeshEpoch,
       brightnessEpoch: nextBrightnessEpoch,
@@ -2177,7 +2195,7 @@
       },
     });
 
-    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'plasmaBrightness'];
+    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'plasmaBrightness', 'uiScale'];
     const uiPrefsProxy = new Proxy({}, {
       get(_, prop) {
         if (typeof prop === 'symbol') return undefined;

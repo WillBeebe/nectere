@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,6 +162,19 @@ func memberCostRank(mem *MemberRecord) int {
 	return InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
 }
 
+func (ls *liveSwarm) isReadOnlyWorkerBlockedFromWritableTaskLocked(mem *MemberRecord, t *TaskRecord) bool {
+	if ls == nil || !ls.aggregate.Hydrated() || mem == nil || t == nil || t.ReadOnly {
+		return false
+	}
+	if !ls.aggregate.MemberPriorTaskWasReadOnly(mem.Name) {
+		return false
+	}
+	if mem.TaskPrefix != "" && strings.HasPrefix(t.Name, mem.TaskPrefix) {
+		return false
+	}
+	return true
+}
+
 // findAutoDispatchTaskForWorkerLocked returns the best unclaimed ready, non-conflicting task
 // eligible for mem (honoring mem.TaskPrefix, dedicated prefix pools, and cost-optimal tier matching
 // so cheap tasks route to cheap workers and critical tasks stay reserved for capable tiers).
@@ -218,6 +232,9 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 			continue
 		}
 		if !memberMatchesTaskRequirements(mem, t) {
+			continue
+		}
+		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) {
 			continue
 		}
 		isStolen := false
@@ -304,6 +321,117 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 	return bestTask
 }
 
+func normalizeAutoPausePolicy(p *AutoPausePolicy) *AutoPausePolicy {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if cp.MaxFailedTasks < 0 {
+		cp.MaxFailedTasks = 0
+	}
+	if cp.MaxIssueRatio < 0 {
+		cp.MaxIssueRatio = 0
+	}
+	return &cp
+}
+
+// maybeTriggerAutoPauseLocked evaluates opt-in AutoPausePolicy thresholds atomically under ls.mu.
+// When any configured threshold trips, it sets Paused=true, appends a #hazards board card,
+// and returns an urgent @coordinator wakeRequest.
+func (m *Manager) maybeTriggerAutoPauseLocked(ls *liveSwarm, deferPersist bool) ([]wakeRequest, bool) {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return nil, false
+	}
+	if ls.aggregate.Paused() {
+		return nil, true
+	}
+	meta := ls.aggregate.Metadata()
+	var pol *AutoPausePolicy
+	if meta != nil {
+		pol = meta.AutoPausePolicy
+	}
+	if pol == nil || (pol.MaxFailedTasks <= 0 && pol.MaxIssueRatio <= 0 && !pol.PauseOnTamperedRationale) {
+		return nil, false
+	}
+
+	var reasons []string
+	eff := ls.aggregate.EffectiveTaskStats()
+	if pol.MaxFailedTasks > 0 && eff.Failed >= pol.MaxFailedTasks {
+		reasons = append(reasons, fmt.Sprintf("failed_tasks=%d >= max_failed_tasks=%d", eff.Failed, pol.MaxFailedTasks))
+	}
+	if pol.MaxIssueRatio > 0 && eff.EffectiveTotal > 0 && eff.IssueCount > 0 {
+		ratio := float64(eff.IssueCount) / float64(eff.EffectiveTotal)
+		if ratio >= pol.MaxIssueRatio {
+			reasons = append(reasons, fmt.Sprintf("issue_ratio=%.3f (%d/%d) >= max_issue_ratio=%.3f", ratio, eff.IssueCount, eff.EffectiveTotal, pol.MaxIssueRatio))
+		}
+	}
+	tamperedTotal := 0
+	if pol.PauseOnTamperedRationale {
+		if accords := ls.aggregate.Accords().Snapshot(); len(accords) > 0 {
+			var tamperedGates []string
+			for gid, acc := range accords {
+				if acc != nil && acc.TamperedRationales > 0 {
+					tamperedTotal += acc.TamperedRationales
+					tamperedGates = append(tamperedGates, fmt.Sprintf("%s(%d)", gid, acc.TamperedRationales))
+				}
+			}
+			if tamperedTotal > 0 {
+				slices.Sort(tamperedGates)
+				reasons = append(reasons, fmt.Sprintf("tampered_rationales=%d on %s", tamperedTotal, strings.Join(tamperedGates, ",")))
+			}
+		}
+	}
+	if len(reasons) == 0 {
+		return nil, false
+	}
+
+	now := time.Now().UTC()
+	if m != nil {
+		now = m.nowForLineage().UTC()
+	}
+	ls.aggregate.SetPaused(true)
+	ls.aggregate.Touch(now)
+	swarmID := ls.aggregate.SwarmID()
+	reasonText := strings.Join(reasons, "; ")
+	entry, _ := m.appendBoardLocked(ls, BoardEntry{
+		Kind:     BoardKindCommitment,
+		Action:   "auto_paused",
+		Author:   RoleCoordinator,
+		Channel:  DefaultChannelHazards,
+		Intent:   BoardIntentRequestReply,
+		Mentions: []string{RoleCoordinator},
+		Text:     fmt.Sprintf("@coordinator Auto-paused swarm %s (%s). Inspect issues and resume via nex_dag_surgery(action=\"resume\", swarm_wide=true).", swarmID, reasonText),
+		Meta: map[string]string{
+			"paused":           "true",
+			"reason":           reasonText,
+			"failed_tasks":     strconv.Itoa(eff.Failed),
+			"issue_count":      strconv.Itoa(eff.IssueCount),
+			"effective_total":  strconv.Itoa(eff.EffectiveTotal),
+			"tampered_accords": strconv.Itoa(tamperedTotal),
+		},
+	})
+	ls.dirtySet.MarkMeta()
+	if !deferPersist {
+		m.scheduleDirtyFlushLocked(ls)
+	}
+
+	var wakes []wakeRequest
+	if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled && coordMem.ConversationID != "" {
+		wakes = append(wakes, wakeRequest{
+			swarmID:      swarmID,
+			memberName:   RoleCoordinator,
+			convID:       coordMem.ConversationID,
+			modelEnum:    coordMem.ModelEnum,
+			seq:          entry.Seq,
+			reason:       fmt.Sprintf("auto-pause circuit breaker tripped (%s)", reasonText),
+			actionPrompt: fmt.Sprintf("- [AUTO-PAUSED] Swarm %s auto-paused by AutoPausePolicy (%s). Inspect failed/blocked tasks or tampered Accords, resolve hazards, and resume via `nex_dag_surgery(swarm_id=%q, action=\"resume\", swarm_wide=true)`.", swarmID, reasonText, swarmID),
+			urgent:       true,
+			commitment:   true,
+		})
+	}
+	return wakes, true
+}
+
 // autoDispatchUnlockedLocked matches unclaimed ready tasks to idle parked workers/integrators,
 // honoring longest TaskPrefix matches, OwnedPaths exclusivity, TreeBudget limits,
 // MaxConcurrentActive, NECTERE_MAX_LOCAL_ACTIVE, AIMD family windows + worker-only spillover,
@@ -311,6 +439,9 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) []wakeRequest {
 	if ls == nil || !ls.aggregate.Hydrated() || ls.aggregate.Paused() {
 		return nil
+	}
+	if pauseWakes, pausedNow := m.maybeTriggerAutoPauseLocked(ls, deferPersist); pausedNow {
+		return pauseWakes
 	}
 	if ls.treeTracker != nil {
 		var ut *UsageTracker
@@ -435,6 +566,9 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				if !memberMatchesTaskRequirements(cw, t) {
 					continue
 				}
+				if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(cw, t) {
+					continue
+				}
 				if _, ok := isPrefixEligible(cw); !ok {
 					continue
 				}
@@ -458,6 +592,9 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				continue
 			}
 			if !memberMatchesTaskRequirements(curW, t) {
+				continue
+			}
+			if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(curW, t) {
 				continue
 			}
 			wRank := memberCostRank(curW)
@@ -592,7 +729,7 @@ func (m *Manager) runPostSettlementAutoDispatch(ls *liveSwarm) {
 	var dWakes []wakeRequest
 	if ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive && ls.aggregate.AutoDispatch() {
 		dWakes = m.autoDispatchUnlockedLocked(ls, true)
-		if len(dWakes) > 0 {
+		if len(dWakes) > 0 || ls.aggregate.Paused() {
 			m.scheduleDirtyFlushLocked(ls)
 		}
 	}

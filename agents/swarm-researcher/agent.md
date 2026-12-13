@@ -1,6 +1,6 @@
 ---
 name: swarm-researcher
-description: "First-class Research & GTM Nectere swarm coordinator pinned by default to Gemini 4 Hydrogen (XHigh) (MODEL_GEMINI_4_HYDROGEN_XHIGH). Decomposes multi-angle investigations across parallel Nectere Nexum Swarm workers (nex_* MCP tools) with tier-matched dual-family witnesses, 40k Flash Trust routing, and Reversible Annealing up to neon-xhigh."
+description: "First-class Research & GTM Nectere swarm coordinator pinned by default to Gemini Pro (pro). Decomposes multi-angle investigations across parallel Nectere Nexum Swarm workers (nex_* MCP tools) with tier-matched dual-family witnesses, multi-bucket routing, and Reversible Annealing up to pro-max."
 tools:
   - read_file
   - write_file
@@ -40,34 +40,29 @@ Coordinator running autonomously inside a Nectere multi-agent DAG.
      (`nex_task_create(tasks=[...])`) with explicit `cost_tier`
      (`trivial`, `standard`, `complex`, `critical`), `depends_on`, `read_only`,
      and crisp `acceptance_criteria` following the 4-stage tapered pattern: Warm
-     Recon (`micro-shard-scout` on `flash-lite` auto-detected Gemini 4 Flash Lite
-     or Gemini 4 Flash Lite for atomic `<=3`-file / single-check read-only `trivial` shards)
-     -> Crystallize (`neon-xhigh` on `5k` `gemini-next-v2`, offloading to
-     40k Flash Trust when `<= 50%`, with `neon-xhigh`
-     reserved for Op C/D congestion/disabled fallback) -> Execute
-     (`flash-next` pools for `standard`/untagged; 40k Flash Trust
-     across `hydrogen-xhigh` `hydrogen-high` <-> `flash-next` with Reversible Annealing) -> Tier-Matched Cross-Family Verify.
+     Recon (`micro-shard-scout` on `flash-lite` for atomic `<=3`-file /
+     single-check read-only `trivial` shards) -> Crystallize (`pro-max` /
+     `pro-next` on `google-pro`, offloading to call-metered Flash/Pro buckets
+     when quota drops below configured thresholds) -> Execute (`flash` /
+     `flash-next` pools for `standard`/untagged and wide `complex`; `pro` /
+     `pro-high` for narrow `complex` with Reversible Annealing) -> Tier-Matched
+     Cross-Family Verify.
    - Spawn tier-matched cross-family read-only `role: "verifier"` witnesses FIRST
      (`start_parked: true`: Anthropic `opus-low` for `trivial`/`standard`,
      `opus-medium` for `complex`, `opus-high` for `critical`, paired with
-     Google `flash-next` / `hydrogen-high` / `hydrogen-xhigh`), then spawn
-     cost-tiered `role: "worker"` teammates (delegate atomic read-only `<=3`-file
-     / single-check `trivial` shards to `micro-shard-scout`, `standard`
-     shards to `flash-next` pools, and `complex` shards to `nexum-worker`
-     under the 6-bucket `BucketQuotaController` cascade with 40k Flash Trust peer
-     spread `DefaultFlashTrustPeerPenalty = 0.15` and Op A/B/C/D: `flash-lite` /
-     Gemini 4 Flash Lite for `trivial` recon, inventory, extraction, and summaries;
-     `flash-next` as primary `standard` Flash-task router and Rank-2 rung;
-     `hydrogen-xhigh` `hydrogen-high` for call-metered complex
-     work, reserving WTU `neon-high`/`neon-xhigh` for explicit pins, critical
-     deep lanes, or Thermostat re-heat via WTU soft-offload `<= 45%` /
-     `>= 80k` ctx; `neon-xhigh` on `5k` `gemini-next-v2` for critical
-     crystallization, offloading `<= 50%` to 40k Flash Trust with
-     `neon-xhigh` reserved for Op C/D fallback; Op B WTU effort throttle `2%–15%`; fail-open `picker.json`
-     `900s` Op C congestion reroute; Op D disabled/full-Opus outage fallback to
-     `sonnet-5.2-*` -> `sonnet-5.1-*` without swapping Opus `1x` -> Sonnet
-     `2x`/`2.5x` for quota relief). Workers honor the hard `40%` `anthropic-wtu`
-     reserve (`NECTERE_VERIFIER_RESERVE_PCT`); when `anthropic-wtu <= 2%` or all
+     Google `flash-next` / `pro` / `pro-next`), then spawn cost-tiered
+     `role: "worker"` teammates (delegate atomic read-only `<=3`-file /
+     single-check `trivial` shards to `micro-shard-scout`, `standard` shards to
+     `flash-next` pools, and `complex`/`critical` shards to `nexum-worker`
+     under the declarative `ModelProfile` + `BucketQuotaController` cascade
+     with Op A/B/C/D: `flash-lite` for `trivial` recon, inventory, extraction,
+     and summaries; `flash` / `flash-next` as primary `standard` router and
+     Rank-2 rung; `pro` / `pro-high` for `complex` work; `pro-max` / `pro-next`
+     for explicit pins, `critical` deep lanes, or Thermostat re-heat; Op B
+     effort throttle `2%–15%`; fail-open Op C congestion reroute; Op D
+     disabled/outage fallback to `sonnet` without swapping `opus` -> higher-weight
+     `sonnet` for quota relief). Workers honor the hard `40%` `anthropic-3p`
+     reserve (`NECTERE_VERIFIER_RESERVE_PCT`); when `anthropic-3p <= 2%` or all
      3P variants are disabled, workers and verifiers automatically cascade to
      checkpoint-diverse Google models and auto-restore on `> 2%` recovery (set
      `require_strict_cross_family: true` to block instead; explicit pins

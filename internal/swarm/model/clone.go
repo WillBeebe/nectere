@@ -1,9 +1,11 @@
 package model
 
 import (
+	"slices"
+	"time"
+
 	worktree "github.com/WillBeebe/nectere/internal/worktree/model"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"slices"
 )
 
 // CloneWorktreeInfo preserves the detached-copy behavior of the public swarm view.
@@ -323,32 +325,159 @@ func CloneTreeBudget(b *TreeBudget) *TreeBudget {
 	return &cp
 }
 
-// CloneSwarmSnapshot preserves the detached-copy behavior of the public swarm view.
+// CloneAutoPausePolicy preserves the detached-copy behavior of the public swarm view.
+func CloneAutoPausePolicy(p *AutoPausePolicy) *AutoPausePolicy {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+type clonedSnapBox struct {
+	snap  SwarmSnapshot
+	rm    SwarmRuntimeMetrics
+	lin   SwarmLineage
+	rec   RecursionPolicy
+	bud   TreeBudget
+	pause AutoPausePolicy
+}
+
+func cloneStringsInto(slab []string, pos *int, src []string) []string {
+	if src == nil {
+		return nil
+	}
+	if len(src) == 0 {
+		return []string{}
+	}
+	start := *pos
+	end := start + len(src)
+	*pos = end
+	dst := slab[start:end:end]
+	copy(dst, src)
+	return dst
+}
+
+func cloneTimeInto(slab []time.Time, pos *int, src *time.Time) *time.Time {
+	if src == nil {
+		return nil
+	}
+	idx := *pos
+	*pos = idx + 1
+	slab[idx] = *src
+	return &slab[idx]
+}
+
+// CloneSwarmSnapshot preserves the detached-copy behavior of the public swarm view
+// while coalescing small heap allocations into contiguous capacity-clamped slabs.
 func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 	if st == nil {
 		return nil
 	}
-	cp := *st
-	cp.EscalationLadder = slices.Clone(st.EscalationLadder)
-	cp.SteeringDirectives = ClonePersistedSteerDirectives(st.SteeringDirectives)
-	cp.WorkspaceURIs = slices.Clone(st.WorkspaceURIs)
-	cp.Lineage = CloneSwarmLineage(st.Lineage)
-	cp.Recursion = CloneRecursionPolicy(st.Recursion)
-	cp.Budget = CloneTreeBudget(st.Budget)
+	// Pre-compute exact string-slice and *time.Time slab sizes to replace dozens of small
+	// heap allocations per clone with contiguous capacity-clamped slabs ([:n:n] isolation).
+	strCount := len(st.EscalationLadder) + len(st.WorkspaceURIs) + len(st.TaskOrder) + len(st.AccordOrder)
+	if st.Lineage != nil {
+		strCount += len(st.Lineage.AncestorWitnessIDs) +
+			len(st.Lineage.PathEnvelope) + len(st.Lineage.LineageConvIDs) + len(st.Lineage.ChildSwarmIDs)
+	}
+	for i := range st.SeededBlackboard {
+		strCount += len(st.SeededBlackboard[i].Files)
+	}
+	timeCount := 0
 	if st.PrunedAt != nil {
-		pt := *st.PrunedAt
-		cp.PrunedAt = &pt
+		timeCount++
 	}
-	if st.RuntimeMetrics != nil {
-		rm := *st.RuntimeMetrics
-		if st.RuntimeMetrics.LastSampleAt != nil {
-			lsAt := *st.RuntimeMetrics.LastSampleAt
-			rm.LastSampleAt = &lsAt
+	if st.RuntimeMetrics != nil && st.RuntimeMetrics.LastSampleAt != nil {
+		timeCount++
+	}
+	for _, mem := range st.Members {
+		if mem == nil {
+			continue
 		}
-		cp.RuntimeMetrics = &rm
+		strCount += len(mem.Permissions) + len(mem.CapabilityTags) + len(mem.Subscriptions)
+		if mem.ExecTokenExpiresAt != nil {
+			timeCount++
+		}
 	}
-	cp.TaskOrder = slices.Clone(st.TaskOrder)
-	cp.AccordOrder = slices.Clone(st.AccordOrder)
+	for _, t := range st.Tasks {
+		if t == nil {
+			continue
+		}
+		strCount += len(t.CapabilityTags) + len(t.OwnedPaths) + len(t.ReadPaths) +
+			len(t.ChildSwarmIDs) + len(t.ChildRollupDigests) + len(t.Outputs) +
+			len(t.FailureOutputs) + len(t.PriorSplitApprovers) + len(t.RequiredWitnesses) +
+			len(t.SuccessorSpecs) + len(t.SupersededBy) + len(t.PriorTaskIDs) + len(t.MissingObligations)
+		if t.ReportedAt != nil {
+			timeCount++
+		}
+		if t.ClaimedAt != nil {
+			timeCount++
+		}
+		if t.FirstReadyAt != nil {
+			timeCount++
+		}
+		if t.PhaseEnteredAt != nil {
+			timeCount++
+		}
+	}
+	var strSlab []string
+	if strCount > 0 {
+		strSlab = make([]string, strCount)
+	}
+	strPos := 0
+	var timeSlab []time.Time
+	if timeCount > 0 {
+		timeSlab = make([]time.Time, timeCount)
+	}
+	timePos := 0
+
+	box := &clonedSnapBox{snap: *st}
+	cp := &box.snap
+	if st.RuntimeMetrics != nil {
+		box.rm = *st.RuntimeMetrics
+		box.rm.LastSampleAt = cloneTimeInto(timeSlab, &timePos, st.RuntimeMetrics.LastSampleAt)
+		cp.RuntimeMetrics = &box.rm
+	}
+	if st.Lineage != nil {
+		l := st.Lineage
+		box.lin = *l
+		box.lin.AncestorTasks = slices.Clone(l.AncestorTasks)
+		box.lin.AncestorWitnessIDs = cloneStringsInto(strSlab, &strPos, l.AncestorWitnessIDs)
+		box.lin.PathEnvelope = cloneStringsInto(strSlab, &strPos, l.PathEnvelope)
+		box.lin.ParentLease = CloneNexParentLeaseRef(l.ParentLease)
+		box.lin.SubLeaseEnvelope = CloneNexAttenuatedEnvelope(l.SubLeaseEnvelope)
+		box.lin.DelegationGrant = CloneDelegationGrant(l.DelegationGrant)
+		if len(l.GrantChain) > 0 {
+			box.lin.GrantChain = make([]DelegationGrant, len(l.GrantChain))
+			for i := range l.GrantChain {
+				box.lin.GrantChain[i] = *CloneDelegationGrant(&l.GrantChain[i])
+			}
+		} else if l.GrantChain != nil {
+			box.lin.GrantChain = []DelegationGrant{}
+		}
+		box.lin.LineageConvIDs = cloneStringsInto(strSlab, &strPos, l.LineageConvIDs)
+		box.lin.ChildSwarmIDs = cloneStringsInto(strSlab, &strPos, l.ChildSwarmIDs)
+		cp.Lineage = &box.lin
+	}
+	if st.Recursion != nil {
+		box.rec = *st.Recursion
+		cp.Recursion = &box.rec
+	}
+	if st.Budget != nil {
+		box.bud = *st.Budget
+		cp.Budget = &box.bud
+	}
+	if st.AutoPausePolicy != nil {
+		box.pause = *st.AutoPausePolicy
+		cp.AutoPausePolicy = &box.pause
+	}
+	cp.EscalationLadder = cloneStringsInto(strSlab, &strPos, st.EscalationLadder)
+	cp.SteeringDirectives = ClonePersistedSteerDirectives(st.SteeringDirectives)
+	cp.WorkspaceURIs = cloneStringsInto(strSlab, &strPos, st.WorkspaceURIs)
+	cp.PrunedAt = cloneTimeInto(timeSlab, &timePos, st.PrunedAt)
+	cp.TaskOrder = cloneStringsInto(strSlab, &strPos, st.TaskOrder)
+	cp.AccordOrder = cloneStringsInto(strSlab, &strPos, st.AccordOrder)
 	cp.Attention = slices.Clone(st.Attention)
 	for i := range cp.Attention {
 		cp.Attention[i] = CloneAttentionEvent(cp.Attention[i])
@@ -357,29 +486,122 @@ func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 		cp.SeededBlackboard = make([]BlackboardEntry, len(st.SeededBlackboard))
 		for i := range st.SeededBlackboard {
 			eb := st.SeededBlackboard[i]
-			eb.Files = slices.Clone(eb.Files)
+			eb.Files = cloneStringsInto(strSlab, &strPos, eb.Files)
 			cp.SeededBlackboard[i] = eb
 		}
+	} else if st.SeededBlackboard != nil {
+		cp.SeededBlackboard = []BlackboardEntry{}
 	}
 	if st.Members != nil {
 		cp.Members = make(map[string]*MemberRecord, len(st.Members))
-		for k, v := range st.Members {
-			cp.Members[k] = CloneMember(v)
+		if len(st.Members) > 0 {
+			memberSlab := make([]MemberRecord, len(st.Members))
+			mi := 0
+			for k, v := range st.Members {
+				if v == nil {
+					cp.Members[k] = nil
+					continue
+				}
+				dst := &memberSlab[mi]
+				mi++
+				*dst = *v
+				dst.Permissions = cloneStringsInto(strSlab, &strPos, v.Permissions)
+				dst.CapabilityTags = cloneStringsInto(strSlab, &strPos, v.CapabilityTags)
+				dst.Worktree = CloneWorktreeInfo(v.Worktree)
+				dst.Subscriptions = cloneStringsInto(strSlab, &strPos, v.Subscriptions)
+				dst.ExecTokenExpiresAt = cloneTimeInto(timeSlab, &timePos, v.ExecTokenExpiresAt)
+				cp.Members[k] = dst
+			}
 		}
 	}
 	if st.Tasks != nil {
 		cp.Tasks = make(map[string]*TaskRecord, len(st.Tasks))
-		for k, v := range st.Tasks {
-			cp.Tasks[k] = CloneTask(v)
+		if len(st.Tasks) > 0 {
+			taskSlab := make([]TaskRecord, len(st.Tasks))
+			ti := 0
+			for k, v := range st.Tasks {
+				if v == nil {
+					cp.Tasks[k] = nil
+					continue
+				}
+				dst := &taskSlab[ti]
+				ti++
+				*dst = *v
+				dst.CapabilityTags = cloneStringsInto(strSlab, &strPos, v.CapabilityTags)
+				dst.OwnedPaths = cloneStringsInto(strSlab, &strPos, v.OwnedPaths)
+				dst.ReadPaths = cloneStringsInto(strSlab, &strPos, v.ReadPaths)
+				dst.ChildSwarmIDs = cloneStringsInto(strSlab, &strPos, v.ChildSwarmIDs)
+				dst.ChildRollupDigests = cloneStringsInto(strSlab, &strPos, v.ChildRollupDigests)
+				dst.PendingReclaim = ClonePendingReclaimSpec(v.PendingReclaim)
+				dst.Outputs = cloneStringsInto(strSlab, &strPos, v.Outputs)
+				dst.FailureOutputs = cloneStringsInto(strSlab, &strPos, v.FailureOutputs)
+				dst.PendingDeps = slices.Clone(v.PendingDeps)
+				dst.PinnedDeps = slices.Clone(v.PinnedDeps)
+				dst.GateDeps = slices.Clone(v.GateDeps)
+				dst.ContextRefs = slices.Clone(v.ContextRefs)
+				dst.PriorSplitApprovers = cloneStringsInto(strSlab, &strPos, v.PriorSplitApprovers)
+				dst.RequiredWitnesses = cloneStringsInto(strSlab, &strPos, v.RequiredWitnesses)
+				dst.Reviews = slices.Clone(v.Reviews)
+				for i := range dst.Reviews {
+					if dst.Reviews[i].Attestation != nil {
+						attCp := *dst.Reviews[i].Attestation
+						dst.Reviews[i].Attestation = &attCp
+					}
+				}
+				if v.ReportAttestation != nil {
+					attCp := *v.ReportAttestation
+					dst.ReportAttestation = &attCp
+				}
+				dst.SuccessorSpecs = cloneStringsInto(strSlab, &strPos, v.SuccessorSpecs)
+				dst.SupersededBy = cloneStringsInto(strSlab, &strPos, v.SupersededBy)
+				dst.PriorTaskIDs = cloneStringsInto(strSlab, &strPos, v.PriorTaskIDs)
+				dst.LifecycleReceipt = CloneTaskLifecycleReceiptPtr(v.LifecycleReceipt)
+				dst.MissingObligations = cloneStringsInto(strSlab, &strPos, v.MissingObligations)
+				dst.Lease = CloneNexTaskLease(v.Lease)
+				dst.ReportedAt = cloneTimeInto(timeSlab, &timePos, v.ReportedAt)
+				dst.ClaimedAt = cloneTimeInto(timeSlab, &timePos, v.ClaimedAt)
+				dst.FirstReadyAt = cloneTimeInto(timeSlab, &timePos, v.FirstReadyAt)
+				dst.PhaseEnteredAt = cloneTimeInto(timeSlab, &timePos, v.PhaseEnteredAt)
+				if v.PhaseDurationsMs != nil {
+					dst.PhaseDurationsMs = make(map[string]int64, len(v.PhaseDurationsMs))
+					for pk, pv := range v.PhaseDurationsMs {
+						dst.PhaseDurationsMs[pk] = pv
+					}
+				}
+				if v.Artifacts != nil {
+					dst.Artifacts = make(map[string]nex.ArtifactRef, len(v.Artifacts))
+					for ak, av := range v.Artifacts {
+						dst.Artifacts[ak] = av
+					}
+				}
+				if v.Result != nil {
+					resCp := *v.Result
+					resCp.Lease = *CloneNexTaskLease(&v.Result.Lease)
+					resCp.Artifacts = slices.Clone(v.Result.Artifacts)
+					dst.Result = &resCp
+				}
+				cp.Tasks[k] = dst
+			}
 		}
 	}
 	if st.Accords != nil {
 		cp.Accords = make(map[string]*AccordRecord, len(st.Accords))
-		for k, v := range st.Accords {
-			cp.Accords[k] = CloneAccord(v)
+		if len(st.Accords) > 0 {
+			accordSlab := make([]AccordRecord, len(st.Accords))
+			ai := 0
+			for k, v := range st.Accords {
+				if v == nil {
+					cp.Accords[k] = nil
+					continue
+				}
+				clonedAcc := CloneAccord(v)
+				accordSlab[ai] = *clonedAcc
+				cp.Accords[k] = &accordSlab[ai]
+				ai++
+			}
 		}
 	}
-	return &cp
+	return cp
 }
 
 // CloneAttentionEvent detaches nested question options and selected answers.

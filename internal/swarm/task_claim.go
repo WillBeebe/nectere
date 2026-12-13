@@ -483,9 +483,22 @@ func normalizeCapabilityTags(tags []string) []string {
 	return out
 }
 
-// memberMatchesTaskRequirements enforces P0-7 specialist task-hijack prevention:
+func isZeroTokenExecMember(mem *MemberRecord) bool {
+	if mem == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(mem.Transport), TransportExec) {
+		return true
+	}
+	return EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken || isStyle3ExecutableAgent(mem.Agent)
+}
+
+// memberMatchesTaskRequirements enforces P0-7 specialist task-hijack prevention
+// and Style #3 TransportExec/zero_token auto-dispatch isolation:
 // a member must satisfy t.RequiredAgent (if non-empty) and possess every tag in
-// t.CapabilityTags (if non-empty).
+// t.CapabilityTags (if non-empty); Style #3 TransportExec/zero_token members NEVER
+// match untagged LLM tasks (only matching when RequiredAgent, CapabilityTags, or
+// mem.TaskPrefix explicitly target them).
 func memberMatchesTaskRequirements(mem *MemberRecord, t *TaskRecord) bool {
 	if t == nil {
 		return false
@@ -496,20 +509,25 @@ func memberMatchesTaskRequirements(mem *MemberRecord, t *TaskRecord) bool {
 			return false
 		}
 	}
+	hasCapTags := false
 	if len(t.CapabilityTags) > 0 {
-		if mem == nil || len(mem.CapabilityTags) == 0 {
-			return false
-		}
 		for _, reqTag := range t.CapabilityTags {
 			normReq := strings.ToLower(strings.TrimSpace(reqTag))
 			if normReq == "" {
 				continue
 			}
-			if !slices.ContainsFunc(mem.CapabilityTags, func(have string) bool {
+			hasCapTags = true
+			if mem == nil || len(mem.CapabilityTags) == 0 || !slices.ContainsFunc(mem.CapabilityTags, func(have string) bool {
 				return strings.EqualFold(strings.TrimSpace(have), normReq)
 			}) {
 				return false
 			}
+		}
+	}
+	if isZeroTokenExecMember(mem) {
+		prefixMatched := mem.TaskPrefix != "" && strings.HasPrefix(t.Name, mem.TaskPrefix)
+		if reqAgent == "" && !hasCapTags && !prefixMatched {
+			return false
 		}
 	}
 	return true
@@ -1229,6 +1247,16 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 	ls.mu.Lock()
 	if ls.aggregate.Paused() {
 		ls.mu.Unlock()
+		return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
+	}
+	if pauseWakes, pausedNow := m.maybeTriggerAutoPauseLocked(ls, false); pausedNow {
+		eff := ls.takePostUnlockEffectsLocked()
+		ls.mu.Unlock()
+		m.runPostUnlockEffects(eff)
+		m.scheduleActiveConvsSync()
+		for _, wk := range pauseWakes {
+			m.waker.ScheduleEvent(wk)
+		}
 		return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 	}
 	assignee := normalizeMemberName(req.Assignee)

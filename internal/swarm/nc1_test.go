@@ -93,9 +93,10 @@ func TestNC1_AttenuatedSubRolesAndStrictRequiredWitnessesBan(t *testing.T) {
 }
 
 func TestNC1_QuotaClassRoutingAndVerifierReserve(t *testing.T) {
+	stdAlias := ModelForCostTier(CostTierStandard)
 	for _, tc := range []struct{ role, qc, want string }{
-		{RoleWorker, QuotaClassStandard, "flash-next"},
-		{RoleBroker, "", "flash-next"},
+		{RoleWorker, QuotaClassStandard, stdAlias},
+		{RoleBroker, "", stdAlias},
 		{RoleHealer, QuotaClassZeroToken, ""},
 		{RoleWorker, QuotaClassVerifier, "opus-high"},
 	} {
@@ -107,24 +108,24 @@ func TestNC1_QuotaClassRoutingAndVerifierReserve(t *testing.T) {
 	// the fixture on those IDs so this exercises reserve routing, not fallback
 	// resolution for a missing catalog entry.
 	models := []lsclient.ModelInfo{
-		{ModelEnum: mp("M370"), Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 30.0, BucketID: "3p-wtu-daily"},
-		{ModelEnum: mp("M483"), Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-hydrogen"},
-		{ModelEnum: mp("M484"), Label: "Gemini 4 Hydrogen (Medium)", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-hydrogen"},
-		{ModelEnum: mp("M381"), Label: "Gemini 4 Flash Next", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-flash"},
-		{ModelEnum: mp("M198"), Label: "Gemini 4 Flash Lite", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-flash-lite"},
+		{ModelEnum: "opus-high", Label: "Claude Opus (High)", QuotaKnown: true, QuotaPct: 30.0, BucketID: "anthropic-3p"},
+		{ModelEnum: "pro-max", Label: "Gemini Pro Max", QuotaKnown: true, QuotaPct: 80.0, BucketID: "google-pro"},
+		{ModelEnum: "pro", Label: "Gemini Pro", QuotaKnown: true, QuotaPct: 80.0, BucketID: "google-pro"},
+		{ModelEnum: "flash", Label: "Gemini Flash", QuotaKnown: true, QuotaPct: 80.0, BucketID: "google-flash"},
+		{ModelEnum: "flash-lite", Label: "Gemini Flash Lite", QuotaKnown: true, QuotaPct: 80.0, BucketID: "google-flash-lite"},
 	}
 	bc := NewBucketQuotaController(4)
 	bc.UpdateFromModels(models)
 
-	wantTrue(t, !bc.TryAcquireForQuotaClass("3p-wtu-daily", QuotaClassStandard, RoleVerifier), "standard must not use reserve")
-	wantTrue(t, !bc.TryAcquireForQuotaClass("3p-wtu-daily", QuotaClassTrivial, RoleBroker), "trivial must not use reserve")
-	wantTrue(t, bc.TryAcquireForQuotaClass("3p-wtu-daily", QuotaClassVerifier, RoleWorker), "verifier must use reserve")
+	wantTrue(t, !bc.TryAcquireForQuotaClass("anthropic-3p", QuotaClassStandard, RoleVerifier), "standard must not use reserve")
+	wantTrue(t, !bc.TryAcquireForQuotaClass("anthropic-3p", QuotaClassTrivial, RoleBroker), "trivial must not use reserve")
+	wantTrue(t, bc.TryAcquireForQuotaClass("anthropic-3p", QuotaClassVerifier, RoleWorker), "verifier must use reserve")
 
 	decVer, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
 		Requested: "opus-high", Role: RoleVerifier, QuotaClass: QuotaClassVerifier, AllowSpillover: true, Buckets: bc,
 	})
 	noErr(t, err, "cascade verifier")
-	wantEq(t, decVer.Resolved.Enum, mp("M370"), "verifier stays M370")
+	wantEq(t, decVer.Resolved.Enum, "opus-high", "verifier stays opus-high")
 
 	decStd, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
 		Requested: "opus-high", Role: RoleVerifier, QuotaClass: QuotaClassStandard, AllowSpillover: true, Buckets: bc,

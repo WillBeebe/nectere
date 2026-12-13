@@ -45,12 +45,21 @@ const (
 	SQLiteLayoutPerSwarm        = "per_swarm"
 	SQLiteLayoutPerTree         = "per_tree"
 	dbOwnerMarkerFile           = ".db_owner"
-	sqliteRootReadMaxOpenConns  = 8
-	sqliteChildReadMaxOpenConns = 2
-	sqliteRootCachePages        = -16384
-	sqliteChildCachePages       = -2048
-	sqliteMinCachePages         = -256
+	SQLiteRootReadMaxOpenConns  = 4
+	SQLiteChildReadMaxOpenConns = 2
+	SQLiteRootCachePages        = -512
+	SQLiteChildCachePages       = -256
+	SQLiteColdCachePages        = -256
+	SQLiteMinCachePages         = -256
+	sqliteRootReadMaxOpenConns  = SQLiteRootReadMaxOpenConns
+	sqliteChildReadMaxOpenConns = SQLiteChildReadMaxOpenConns
+	sqliteRootCachePages        = SQLiteRootCachePages
+	sqliteChildCachePages       = SQLiteChildCachePages
+	sqliteColdCachePages        = SQLiteColdCachePages
+	sqliteMinCachePages         = SQLiteMinCachePages
 	sqliteDefaultPageSizeBytes  = int64(4096)
+	SQLiteConnMaxIdleTime       = 30 * time.Second
+	sqliteConnMaxIdleTime       = SQLiteConnMaxIdleTime
 	sqliteChildConnMaxIdleTime  = 30 * time.Second
 	sqlitePageCountCacheTTL     = 60 * time.Second
 )
@@ -710,9 +719,10 @@ func (b *LocalEncryptedBackend) OpenSwarmStoresWithOptions(swarmID string, _ int
 }
 
 type sqlHandleSchemaCache struct {
-	mu          sync.RWMutex
-	tableExists map[string]bool
-	tableCols   map[string]map[string]bool
+	tableExists        map[string]bool
+	tableCols          map[string]map[string]bool
+	mu                 sync.RWMutex
+	userVersionChecked bool
 }
 
 func newSQLHandleSchemaCache() *sqlHandleSchemaCache {
@@ -731,6 +741,7 @@ func (c *sqlHandleSchemaCache) markInitialized() {
 		cols[col] = true
 	}
 	c.tableCols["swarm_members"] = cols
+	c.userVersionChecked = true
 	c.mu.Unlock()
 }
 
@@ -786,7 +797,7 @@ func (h *swarmDBHandle) pageCacheStatsWithMode(allowCached bool) (estBytes, capB
 	pageSize, probed, pageCount, lastProbe := h.pageSizeBytes, h.pageSizeProbed, h.lastPageCount, h.lastPageProbeNano
 	h.cacheMu.Unlock()
 
-	if !allowCached || pageCount <= 0 || !probed || pageSize <= 0 || (nowNano-lastProbe) >= int64(sqlitePageCountCacheTTL) {
+	if !allowCached || lastProbe == 0 || !probed || pageSize <= 0 || (nowNano-lastProbe) >= int64(sqlitePageCountCacheTTL) {
 		if db := cmp.Or(h.readDB, h.writeDB); db != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			var ps, pc int64
@@ -804,9 +815,7 @@ func (h *swarmDBHandle) pageCacheStatsWithMode(allowCached bool) (estBytes, capB
 		}
 		h.cacheMu.Lock()
 		h.pageSizeBytes, h.pageSizeProbed = pageSize, probed
-		if pageCount > 0 {
-			h.lastPageCount, h.lastPageProbeNano = pageCount, nowNano
-		}
+		h.lastPageCount, h.lastPageProbeNano = pageCount, nowNano
 		h.cacheMu.Unlock()
 	}
 	perConnCap := sqliteCachePagesToBytes(cachePages, pageSize)
@@ -851,12 +860,22 @@ func (h *swarmDBHandle) applyPageCacheBudget(targetTotalBytes int64) (int64, int
 	return est, capB
 }
 
+func shrinkSQLiteMemory(db *sql.DB) {
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	_, _ = db.ExecContext(ctx, "PRAGMA shrink_memory;")
+	cancel()
+}
+
 func (h *swarmDBHandle) closeDBsWithMode(passiveOnly bool) error {
 	if h == nil {
 		return nil
 	}
 	var firstErr error
 	if h.readDB != nil && h.readDB != h.writeDB {
+		shrinkSQLiteMemory(h.readDB)
 		firstErr = h.readDB.Close()
 	}
 	clearSQLDBSchemaCache(h.readDB)
@@ -876,6 +895,7 @@ func (h *swarmDBHandle) closeDBsWithMode(passiveOnly bool) error {
 			_, _ = h.writeDB.ExecContext(ckCtx, "PRAGMA wal_checkpoint("+mode+");")
 			ckCancel()
 		}
+		shrinkSQLiteMemory(h.writeDB)
 		firstErr = cmp.Or(firstErr, closeNonNilDBs(true, h.writeDB))
 	}
 	return firstErr
@@ -940,7 +960,8 @@ func (l *SwarmDBLease) EnsureStateSchema(ctx context.Context) error {
 	if l.handle == nil && l.backend == nil {
 		return InitStateSchemaForDialect(ctx, writeDB, dialect)
 	}
-	mu, done := &sync.Mutex{}, new(bool)
+	var mu *sync.Mutex
+	var done *bool
 	if l.handle != nil {
 		mu, done = &l.handle.schemaMu, &l.handle.stateSchemaInit
 	} else {
@@ -955,8 +976,7 @@ func (l *SwarmDBLease) EnsureStateSchema(ctx context.Context) error {
 		return err
 	}
 	*done = true
-	if l.handle != nil {
-		l.handle.schemaCache = cmp.Or(l.handle.schemaCache, newSQLHandleSchemaCache())
+	if l.handle != nil && l.handle.schemaCache != nil {
 		l.handle.schemaCache.markInitialized()
 	}
 	return nil
@@ -1076,7 +1096,7 @@ func connIdleForDepth(depth int) time.Duration {
 	if depth > 0 {
 		return sqliteChildConnMaxIdleTime
 	}
-	return 0
+	return sqliteConnMaxIdleTime
 }
 
 func openSQLiteReadPool(driver, dbPath string, depth int, pingTimeout time.Duration) (*sql.DB, error) {
@@ -1150,6 +1170,9 @@ func sqliteWriteURI(dbPath string, depth int) (string, error) {
 }
 func sqliteReadURI(dbPath string, depth int) (string, error) {
 	return sqliteURIWithQuery(dbPath, fmt.Sprintf("mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)&_pragma=query_only(ON)", sqliteCachePagesForDepth(depth)))
+}
+func sqliteColdReadURI(dbPath string) (string, error) {
+	return sqliteURIWithQuery(dbPath, fmt.Sprintf("mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)&_pragma=query_only(ON)", sqliteColdCachePages))
 }
 
 func (b *SQLStoreBackend) openSQLiteDB(dsn string) (*sql.DB, error) {
@@ -1343,6 +1366,11 @@ func (b *SQLStoreBackend) closeRetiredHandle(h *swarmDBHandle, onLock func() boo
 		shouldClose = h.readyDone && h.inFlight == 0 && !h.closed
 		if shouldClose {
 			h.closed = true
+			for k, owner := range b.dbOwners {
+				if k == h.swarmID || owner == h.swarmID {
+					delete(b.dbOwners, k)
+				}
+			}
 		}
 	}
 	b.mu.Unlock()
@@ -1378,6 +1406,9 @@ func (b *SQLStoreBackend) CloseSwarmDB(swarmID string) error {
 		return nil
 	}
 	ownerID, _ := b.resolveDBOwnerLocked(swarmID, 0)
+	if ownerID != swarmID {
+		delete(b.dbOwners, swarmID)
+	}
 	h := b.handles[ownerID]
 	b.mu.Unlock()
 	if h == nil {
@@ -1502,6 +1533,8 @@ func (b *SQLStoreBackend) Close() error {
 	}
 	b.mu.Lock()
 	b.closed = true
+	clear(b.dbOwners)
+	b.dbOwners = nil
 	var toClose []*swarmDBHandle
 	for id, h := range b.handles {
 		delete(b.handles, id)

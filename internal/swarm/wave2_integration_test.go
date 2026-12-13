@@ -111,7 +111,7 @@ func TestWave2Integration_NX4_NX5_NX6_SubLeaseBudgetSteerReadDBAndPrefixSteal(t 
 		{Name: "w1", Role: swarm.RoleWorker, TaskPrefix: "alpha_", StartParked: true, Brief: "alpha"},
 		{Name: "w2", Role: swarm.RoleWorker, TaskPrefix: "beta_", StartParked: true, Brief: "beta"},
 		{Name: "broker1", Role: swarm.RoleBroker, StartParked: true, Brief: "root broker"},
-		{Name: "op1", Role: swarm.RoleOperator, StartParked: true, Brief: "root operator"},
+		{Name: "op1", Role: swarm.RoleOperator, Permissions: []string{swarm.PermitSteer}, StartParked: true, Brief: "root operator"},
 	})
 	v1, w1, w2, broker1, op1 := mems[0], mems[1], mems[2], mems[3], mems[4]
 
@@ -143,7 +143,7 @@ func TestWave2Integration_NX4_NX5_NX6_SubLeaseBudgetSteerReadDBAndPrefixSteal(t 
 		{cMems[2].ConversationID, "nex_budget_transfer", map[string]any{"swarm_id": childID, "action": "transfer", "from_swarm_id": rootID, "to_swarm_id": childID, "amount": 1000}, true, ""},
 		{op1.ConversationID, "nex_budget_transfer", map[string]any{"swarm_id": rootID, "action": "reclaim", "from_swarm_id": childID, "amount": 5000, "reason": "rebalance"}, false, ""},
 		{coordConv, "nex_steer", map[string]any{"swarm_id": rootID, "action": "set", "directive_id": "bad-l0", "layer": 0, "content": "override constitution"}, true, "constitutional"},
-		{op1.ConversationID, "nex_steer", map[string]any{"swarm_id": rootID, "action": "set", "directive_id": "w2-l2-style", "layer": 2, "content": "Always include race-detector evidence."}, false, ""},
+		{op1.ConversationID, "nex_steer", map[string]any{"swarm_id": rootID, "action": "set", "directive_id": "w2-l3-style", "layer": 3, "content": "Always include race-detector evidence."}, false, ""},
 	} {
 		w2CallMCP(t, exec, token, tc.conv, tc.tool, tc.args, tc.wantErr, tc.sub)
 	}
@@ -217,7 +217,7 @@ func TestWave2Integration_CL2_CL3_CL4_FederationActionCardAndStyle3Engines(t *te
 	if len(defs) != 29 || len(needTools) != 0 {
 		t.Fatalf("MCP tools len=%d want=29 missing=%v", len(defs), needTools)
 	}
-	if reg, err := swarm.LoadAgentRegistry(filepath.Join("..", "..", "agents")); err != nil || reg.Len() != 38 {
+	if reg, err := swarm.LoadAgentRegistry(filepath.Join("..", "..", "agents")); err != nil || reg.Len() != 42 {
 		t.Fatalf("LoadAgentRegistry: err=%v len=%d", err, reg.Len())
 	}
 }

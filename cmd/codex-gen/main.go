@@ -86,7 +86,7 @@ type agentSpec struct {
 	QuotaClass              string
 	DefaultPermissionPolicy string
 	CapabilityTags          []string
-	AntigravityModel        string
+	ConfiguredModel         string
 	Tools                   []string
 	HasMutatingTool         bool
 	IsExecutable            bool
@@ -158,15 +158,9 @@ type codexHookCommand struct {
 	Timeout int    `json:"timeout"`
 }
 
-const modelPlaceholderPrefix = "MODEL_PLACEHOLDER_"
-
 var (
-	reLegacyHostName      = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(activeconv.AntigravityHostID))
-	rePlaceholderModel    = regexp.MustCompile(`\b` + modelPlaceholderPrefix + `M\d+\b`)
-	reShortModelCode      = regexp.MustCompile(`\bM(?:198|260|367|369|370|381|383|385|386|387|415|483|484|674|684|685|686|687)\b`)
-	reFableVersioned      = regexp.MustCompile(`\bfable-5\.[12]-[a-z0-9*]+\b`)
-	reOpusOutage          = regexp.MustCompile(`\bopus-5\.5-[a-z0-9*]+\b`)
-	reAnyAntigravityModel = regexp.MustCompile(`\b(?:flash-lite|flash-next|hydrogen-(?:low|medium|high|xhigh)|neon-(?:low|medium|high|xhigh)|pro-next|pro-orchestrator|opus-(?:low|medium|high|max)|fable-(?:high|xhigh)|3p-wtu-daily)\b`)
+	reLegacyHostName    = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(activeconv.AntigravityHostID))
+	rePublicGoogleModel = regexp.MustCompile(`\b(?:flash-lite|flash-next|pro-next|pro-high|pro-max|opus-(?:low|medium|high|max)|anthropic-3p|google-flash-lite|google-flash|google-pro)\b`)
 )
 
 func main() {
@@ -265,7 +259,7 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 	files["hooks.json"] = hooksBytes
 
 	files["AGENTS.md"] = []byte(buildAgentsMarkdown(version, agents))
-	files[filepath.ToSlash(filepath.Join("skills", "nectere", "SKILL.md"))] = []byte(adaptSkillForCodex(string(rawSkill)))
+	files[filepath.ToSlash(filepath.Join("skills", "nectere", "SKILL.md"))] = []byte(adaptSkillForCodex(string(rawSkill), agents))
 
 	for _, a := range agents {
 		if a.IsExecutable {
@@ -546,6 +540,9 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 				spec.HasMutatingTool = true
 			}
 		}
+		if spec.DefaultRole == "" {
+			spec.DefaultRole = inferDefaultRole(spec)
+		}
 		body = strings.TrimSpace(body)
 		if body != "" {
 			spec.Instructions = translatePromptForCodex(name, body)
@@ -594,7 +591,7 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 		if err := yaml.Unmarshal(rawYAML, &cy); err != nil {
 			return agentSpec{}, fmt.Errorf("parse agents/%s/%s: %w", slug, cfgRel, err)
 		}
-		spec.AntigravityModel = strings.TrimSpace(cy.AgentConfig.Model)
+		spec.ConfiguredModel = strings.TrimSpace(cy.AgentConfig.Model)
 		for _, t := range cy.AgentConfig.MixinConfig.Tools {
 			tn := strings.TrimSpace(t.Name)
 			if tn == "" {
@@ -682,19 +679,39 @@ func inferDefaultRole(spec agentSpec) string {
 		return "coordinator"
 	case strings.Contains(spec.Name, "verifier") || strings.Contains(spec.Name, "witness") ||
 		spec.Name == "red-team-auditor" || spec.Name == "sealed-veto-councilor" ||
-		spec.Name == "split-verdict-mediator":
+		spec.Name == "split-verdict-mediator" || spec.Name == "constitutional-invariant-guardian":
 		return "verifier"
 	case strings.Contains(spec.Name, "healer"):
 		return "healer"
-	case strings.Contains(spec.Name, "broker"):
+	case spec.Name == "brokered-verify-worker" || strings.Contains(spec.Name, "verify-worker"):
+		return "worker"
+	case strings.Contains(spec.Name, "broker") || spec.Name == "capability-auction-dispatcher":
 		return "broker"
-	case strings.Contains(spec.Name, "actuator"):
+	case strings.Contains(spec.Name, "actuator") || spec.Name == "binding-actuation-executor":
 		return "actuator"
-	case strings.Contains(spec.Name, "planner") || spec.Name == "accord-stage-architect":
+	case strings.Contains(spec.Name, "pacer") || strings.Contains(spec.Name, "treasurer") ||
+		strings.Contains(spec.Name, "sentinel") || strings.Contains(spec.Name, "steering") ||
+		strings.Contains(spec.Name, "authority") || strings.Contains(spec.Name, "custodian") ||
+		strings.Contains(spec.Name, "operator"):
+		return "operator"
+	case strings.Contains(spec.Name, "planner") || spec.Name == "accord-stage-architect" ||
+		spec.Name == "workspace-conflict-arbiter" || spec.Name == "topology-dag-refactorer" ||
+		spec.Name == "spec-defect-renegotiator" || spec.Name == "cross-repo-conductor":
 		return "planner"
 	default:
 		return "worker"
 	}
+}
+
+func countAgentKinds(agents []agentSpec) (llmCount, execCount int) {
+	for _, a := range agents {
+		if a.IsExecutable {
+			execCount++
+		} else {
+			llmCount++
+		}
+	}
+	return llmCount, execCount
 }
 
 func codexSandboxMode(spec agentSpec) string {
@@ -708,17 +725,15 @@ func codexReasoningEffort(spec agentSpec) string {
 	if spec.IsExecutable || spec.QuotaClass == "zero_token" || spec.Name == "micro-shard-scout" {
 		return "low"
 	}
-	if code, ok := strings.CutPrefix(spec.AntigravityModel, modelPlaceholderPrefix); ok {
-		switch code {
-		case "M198":
-			return "low"
-		case "M381", "M484":
-			return "medium"
-		case "M260", "M483":
-			return "high"
-		case "M674", "M684", "M370":
-			return "xhigh"
-		}
+	switch strings.ToLower(strings.TrimSpace(spec.ConfiguredModel)) {
+	case "flash-lite":
+		return "low"
+	case "flash", "flash-next":
+		return "medium"
+	case "pro", "pro-high", "opus-medium":
+		return "high"
+	case "pro-max", "pro-next", "opus-high", "opus-max":
+		return "xhigh"
 	}
 	switch strings.ToLower(spec.QuotaClass) {
 	case "trivial":
@@ -742,17 +757,17 @@ func codexReasoningEffort(spec agentSpec) string {
 
 func rewriteDescriptionForCodex(desc string) string {
 	r := strings.NewReplacer(
-		" pinned by default to Gemini 4 Hydrogen (XHigh) (MODEL_GEMINI_4_HYDROGEN_XHIGH)", "",
-		" pinned to Gemini 4 Hydrogen (XHigh)", "",
-		" pinned to Gemini 4 Hydrogen High", "",
 		" pinned to Gemini Flash Next (Tier 0: Full)", " (Tier 0: Full)",
-		"40k Flash Trust routing, and Reversible Annealing up to neon-xhigh", "live Codex cost-tier routing",
-		"pinned by default to Gemini Pro Next (M260)", "configured for Codex complex/critical execution (high reasoning effort)",
-		"pinned by default to Gemini Pro Next ("+modelPlaceholderPrefix+"M260)", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned by default to Gemini Pro (pro)", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned by default to Gemini Pro Max", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned by default to Gemini Pro Next", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned to Gemini Pro (pro-high)", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned to Gemini Pro (pro)", "configured for Codex complex/critical execution (high reasoning effort)",
 		"pinned by default to Gemini Flash Next", "configured for Codex standard verification (medium reasoning effort)",
-		"pinned to Gemini Flash Next (M381)", "configured for Codex standard execution (medium reasoning effort)",
-		"(M381, bounded_research)", "(codex standard tier, bounded_research)",
-		"(RolePlanner advisory Accord blueprint compiler, M260 Pro Next)", "(RolePlanner advisory Accord blueprint compiler, complex tier)",
+		"pinned to Gemini Flash Next", "configured for Codex standard execution (medium reasoning effort)",
+		"pinned by default to Gemini Flash", "configured for Codex standard verification (medium reasoning effort)",
+		"pinned to Gemini Flash", "configured for Codex standard execution (medium reasoning effort)",
+		"Antigravity", "host",
 	)
 	out := r.Replace(desc)
 	out = rewriteModelAndToolTokens(out)
@@ -760,7 +775,7 @@ func rewriteDescriptionForCodex(desc string) string {
 }
 
 func translatePromptForCodex(agentName, text string) string {
-	// Replace dense coordinator/researcher Antigravity-bucket routing paragraphs with
+	// Replace dense coordinator/researcher multi-bucket routing paragraphs with
 	// Codex-native tier routing before generic token rewrites.
 	if agentName == "dag-coordinator" {
 		const start = "   dynamic model tiering per task"
@@ -796,12 +811,19 @@ func normalizeSourceHost(text string) string {
 }
 
 func rewriteModelAndToolTokens(text string) string {
-	// 1. Exact phrase and Antigravity-specific tool/harness rewrites.
+	// 1. Exact phrase and host-specific tool/harness rewrites.
 	phraseReplacer := strings.NewReplacer(
+		"`~/.gemini/antigravity/mcp/nectere_nectere/*.json` schema files", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/nectere_nectere/*.json` schemas", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/nectere_nectere/*.json`", "MCP schema files",
+		"~/.gemini/antigravity/mcp/nectere_nectere/*.json", "MCP schema files",
 		"`~/.gemini/antigravity/mcp/*.json` schemas", "MCP schema files",
 		"`~/.gemini/antigravity/mcp/*.json`", "MCP schema files",
 		"~/.gemini/antigravity/mcp/*.json", "MCP schema files",
-		"nectere", "nectere",
+		"`ServerName=\"nectere_nectere\"`", "`nectere` MCP",
+		"ServerName=\"nectere_nectere\"", "nectere MCP",
+		"`nectere_nectere`", "`nectere`",
+		"nectere_nectere", "nectere",
 		"`call_mcp_tool`", "the `nectere` MCP tools (`nex_*`)",
 		"call_mcp_tool", "nectere MCP tools",
 		"solo Antigravity chats", "solo sessions",
@@ -847,92 +869,34 @@ func rewriteModelAndToolTokens(text string) string {
 		"manage_subagents", "subagent management",
 		"send_message", "agent messaging",
 		"manage_task", "task management",
-		// Specific compound model strings before generic regex passes.
-		"`flash-lite`, auto-promoting to Gemini 4 Flash Lite", "`auto:trivial`",
-		"`flash-lite` / Gemini 4 Flash Lite", "`auto:trivial`",
-		"( `flash-next` `hydrogen-medium`)", "(`auto:standard`)",
-		"`complex`/`critical` (`hydrogen-high`/`hydrogen-xhigh`)", "`complex`/`critical` (`auto:complex`/`auto:critical`)",
-		"Electron/Gluon", "Codex trivial tier",
-		"40k Flash Trust", "Codex complex tier",
+		// Generic routing & public model label rewrites for live Codex catalog bundles.
 		"BucketQuotaController", "host_models.go",
-		"`M198` / `flash-lite`", "`auto:trivial`",
-		"`flash-lite` `M198`", "`auto:trivial`",
-		"`micro-shard-scout` (`M198`)", "`micro-shard-scout` (`auto:trivial`)",
-		"`micro-shard-scout` `M198`", "`micro-shard-scout` (`auto:trivial`)",
-		"`flash-next` (`M381`)", "`auto:standard`",
-		"`flash-next` `M381`", "`auto:standard`",
-		"`pro-next` (`M260`)", "`auto:critical`",
-		"`pro-next` `M260`", "`auto:critical`",
-		"`hydrogen-high` (`M483`)", "`auto:complex`",
-		"`hydrogen-high` `M483`", "`auto:complex`",
-		"`hydrogen-medium` (`M484`)", "`auto:standard`",
-		"`hydrogen-medium` `M484`", "`auto:standard`",
-		"`hydrogen-xhigh` (`M674`)", "`auto:complex`",
-		"`hydrogen-xhigh` `M674`", "`auto:complex`",
-		"`pro-orchestrator` (`M415`)", "`auto:critical`",
-		"`pro-orchestrator` `M415`", "`auto:critical`",
-		"`neon-xhigh` (`M684`)", "`auto:critical`",
-		"`neon-high` (`M685`)", "`auto:critical`",
-		"`neon-medium` (`M686`)", "`auto:complex`",
-		"`neon-low` (`M687`)", "`auto:standard`",
-		"`opus-low` (`M369`)", "cross-family `low` verifier",
-		"`opus-medium` (`M367`)", "cross-family `medium` verifier",
-		"`opus-high` (`M370`)", "cross-family `high` verifier",
+		"`pro`/`pro-max`", "`auto:complex`/`auto:critical`",
+		"`pro-max` / `pro`", "`auto:critical` / `auto:complex`",
+		"`flash-next` / `flash`", "`auto:standard`",
+		"Gemini Flash Lite", "auto:trivial",
+		"Gemini Flash Next", "auto:standard",
+		"Gemini Flash", "auto:standard",
+		"Gemini Pro Max", "auto:critical",
+		"Gemini Pro Next", "auto:critical",
+		"Gemini Pro", "auto:complex",
 	)
 	out := phraseReplacer.Replace(normalizeSourceHost(text))
 
-	// 2. Placeholder tokens (MODEL_PLACEHOLDER_Mxxx).
-	out = rePlaceholderModel.ReplaceAllStringFunc(out, func(tok string) string {
-		switch strings.TrimPrefix(tok, modelPlaceholderPrefix) {
-		case "M198":
-			return "auto:trivial"
-		case "M381", "M484", "M687":
-			return "auto:standard"
-		case "M260", "M415", "M684", "M685":
-			return "auto:critical"
-		case "M483", "M674", "M686":
-			return "auto:complex"
-		case "M367", "M369", "M370":
-			return "cross-family verifier"
-		default:
-			return "auto"
-		}
-	})
-
-	// 3. Remaining short Mxxx model codes.
-	out = reShortModelCode.ReplaceAllStringFunc(out, func(tok string) string {
+	// 2. Remaining public Google/Anthropic tier aliases -> Codex live auto tiers.
+	out = rePublicGoogleModel.ReplaceAllStringFunc(out, func(tok string) string {
 		switch tok {
-		case "M198":
+		case "flash-lite", "google-flash-lite":
 			return "auto:trivial"
-		case "M381", "M484", "M687":
+		case "flash-next", "google-flash":
 			return "auto:standard"
-		case "M483", "M674", "M686":
+		case "pro-high", "google-pro":
 			return "auto:complex"
-		case "M260", "M415", "M684", "M685":
+		case "pro-next", "pro-max":
 			return "auto:critical"
-		case "M367", "M369", "M370", "M383", "M385", "M386", "M387":
+		case "opus-low", "opus-medium", "opus-high", "opus-max":
 			return "cross-family verifier"
-		default:
-			return "auto"
-		}
-	})
-
-	// 4. Remaining Antigravity bucket / tier aliases.
-	out = reFableVersioned.ReplaceAllString(out, "cross-family fallback verifier")
-	out = reOpusOutage.ReplaceAllString(out, "cross-family primary verifier")
-	out = reAnyAntigravityModel.ReplaceAllStringFunc(out, func(tok string) string {
-		switch tok {
-		case "flash-lite", "hydrogen-low":
-			return "auto:trivial"
-		case "flash-next", "hydrogen-medium", "neon-low":
-			return "auto:standard"
-		case "hydrogen-high", "hydrogen-xhigh", "neon-medium":
-			return "auto:complex"
-		case "pro-next", "pro-orchestrator", "neon-high", "neon-xhigh":
-			return "auto:critical"
-		case "opus-low", "opus-medium", "opus-high", "opus-max", "fable-high", "fable-xhigh":
-			return "cross-family verifier"
-		case "3p-wtu-daily":
+		case "anthropic-3p":
 			return "cross-family verifier quota"
 		default:
 			return tok
@@ -1048,14 +1012,7 @@ func formatTOMLMultilineBasicString(s string) string {
 }
 
 func buildPluginManifest(version string, meta rootPluginMeta, agents []agentSpec) codexPluginManifest {
-	llmCount, execCount := 0, 0
-	for _, a := range agents {
-		if a.IsExecutable {
-			execCount++
-		} else {
-			llmCount++
-		}
-	}
+	llmCount, execCount := countAgentKinds(agents)
 	desc := fmt.Sprintf(
 		"Nectere v%s for OpenAI Codex — interactive Nexum v3.1.0 multi-agent Swarm orchestration (%d LLM subagent TOMLs + %d zero-token Style #3 exec manifests = %d shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, dual-format Codex/Antigravity hooks, host model/tier routing, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
 		version, llmCount, execCount, len(agents),
@@ -1159,14 +1116,7 @@ func buildHooksConfig() codexHooksConfig {
 }
 
 func buildAgentsMarkdown(version string, agents []agentSpec) string {
-	llmCount, execCount := 0, 0
-	for _, a := range agents {
-		if a.IsExecutable {
-			execCount++
-		} else {
-			llmCount++
-		}
-	}
+	llmCount, execCount := countAgentKinds(agents)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Nectere v%s — Codex Agent Plugins 1.0.0 Guide\n\n", version)
 	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent swarm orchestration plugin running on OpenAI Codex CLI/Desktop.\n\n")
@@ -1217,15 +1167,22 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	return b.String()
 }
 
-func adaptSkillForCodex(raw string) string {
+func adaptSkillForCodex(raw string, agents []agentSpec) string {
 	fm, body := splitYAMLFrontmatter(normalizeSourceHost(raw))
 	fm = strings.ReplaceAll(fm, "live AuxPane visualization", "standalone browser dashboard & transcript visualization")
 	body = strings.ReplaceAll(body, "\r\n", "\n")
+
+	llmCount, execCount := countAgentKinds(agents)
+	catalogSummary := fmt.Sprintf("Full %d-agent catalog (`%d` LLM `.toml` profiles + `%d` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.", len(agents), llmCount, execCount)
 
 	replacements := []struct {
 		old string
 		new string
 	}{
+		{
+			"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
+			"via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+		},
 		{
 			"via the `nectere` MCP server (**`29` `nex_*` MCP tools**):",
 			"via the `nectere` MCP server (**`29` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
@@ -1260,11 +1217,11 @@ func adaptSkillForCodex(raw string) string {
 		},
 		{
 			"Full 42-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.",
+			catalogSummary,
 		},
 		{
 			"Full 38-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 38-agent catalog (`31` LLM `.toml` profiles + `7` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.",
+			catalogSummary,
 		},
 		{
 			"(full fields: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)):",
@@ -1280,7 +1237,7 @@ func adaptSkillForCodex(raw string) string {
 		body = strings.ReplaceAll(body, r.old, r.new)
 	}
 
-	// Replace Step 2.4 Antigravity-specific quota-bucket narrative with Codex CLI/Desktop tier routing.
+	// Replace Step 2.4 Antigravity quota-bucket narrative with Codex CLI/Desktop tier routing.
 	const step24Start = "### 4. Multi-Bucket Cascade, Next-First Pacing & Reversible Annealing (`model: \"auto\"`)"
 	const step25Start = "### 5. Output-Size Budget (`<=200 lines`)"
 	if sIdx := strings.Index(body, step24Start); sIdx >= 0 {

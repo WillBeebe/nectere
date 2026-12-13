@@ -103,7 +103,22 @@ func (e *EvidenceProtocolSpec) UnmarshalJSON(data []byte) error {
 }
 
 func SanitizeName(s string) string {
+	// Zero-alloc ASCII fast path for already-sanitized names.
+	if n := len(s); n > 0 && n <= 60 && s[0] != '-' && s[n-1] != '-' {
+		clean := true
+		for i := 0; i < n; i++ {
+			c := s[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return s
+		}
+	}
 	var b strings.Builder
+	b.Grow(min(len(s), 60))
 	for _, r := range strings.TrimSpace(s) {
 		switch {
 		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':

@@ -12,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,17 +27,41 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/daemon"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 const (
 	maxConcurrentRequests  = 256
+	maxMCPFrameBytes       = 8 * 1024 * 1024
+	maxMCPResponseBytes    = 16 << 20
+	maxPooledScratchCap    = 64 * 1024
 	envMCPComlinkProbe     = "NECTERE_MCP_COMLINK_PROBE"
 	envMCPAutoDaemon       = "NECTERE_AUTO_DAEMON"
 	envNectereHost         = "NECTERE_HOST"
 	defaultComlinkProbeTTL = 1500 * time.Millisecond
 	maxToolReplyBytes      = 16 << 20
 )
+
+var scratchBufferPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func getScratchBuffer() *bytes.Buffer {
+	buf := scratchBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putScratchBuffer(buf *bytes.Buffer) {
+	if buf != nil && buf.Cap() <= maxPooledScratchCap {
+		buf.Reset()
+		scratchBufferPool.Put(buf)
+	}
+}
 
 // ComlinkProbeStatus summarizes optional Comlink federation bridge configuration
 // and live loopback sidecar health without adding boot latency when unconfigured.
@@ -103,11 +129,17 @@ type mcpBridge struct {
 }
 
 func newMCPBridge() *mcpBridge {
-	var tr *http.Transport
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		tr = base.Clone()
-	} else {
-		tr = &http.Transport{}
+	// Plain-HTTP loopback Transport (avoid cloning http.DefaultTransport TLS/HTTP2 config).
+	tr := &http.Transport{
+		Proxy: nil, // Strictly loopback 127.0.0.1 daemon calls must never traverse HTTP_PROXY.
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     15 * time.Second,
+		ForceAttemptHTTP2:   false,
 	}
 	maxPerHost := effectiveMaxConcurrentRequests()
 	maxIdle := 512
@@ -148,12 +180,11 @@ func shouldAutoStartDaemon() bool {
 	case "0", "false", "no", "off":
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))) {
-	case daemon.HostCodex, "openai-codex":
-		return true
-	default:
-		return false
+	if raw := strings.TrimSpace(os.Getenv(envNectereHost)); raw != "" {
+		norm := daemon.NormalizeHost(raw)
+		return norm == daemon.HostCodex || norm == daemon.HostCursor
 	}
+	return false
 }
 
 func (b *mcpBridge) autoDaemonEnabled() bool {
@@ -169,9 +200,13 @@ func (b *mcpBridge) ensureDaemonRunning() (*mcp.RuntimeInfo, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	pluginRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT"))
+	if pluginRoot == "" {
+		pluginRoot = strings.TrimSpace(os.Getenv("CURSOR_PLUGIN_ROOT"))
+	}
 	opts := daemon.Options{
 		Host:       strings.TrimSpace(os.Getenv(envNectereHost)),
-		PluginRoot: strings.TrimSpace(os.Getenv("PLUGIN_ROOT")),
+		PluginRoot: pluginRoot,
 		DataDir:    strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")),
 	}
 	switch strings.ToLower(opts.Host) {
@@ -268,9 +303,9 @@ func (b *mcpBridge) ProbeComlink(ctx context.Context) ComlinkProbeStatus {
 		b.storeProbeStatus(st)
 		return st
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		st.Error = fmt.Sprintf("sidecar HTTP %d", resp.StatusCode)
 		b.storeProbeStatus(st)
 		return st
@@ -288,7 +323,7 @@ func (b *mcpBridge) ProbeComlink(ctx context.Context) ComlinkProbeStatus {
 			EligibleCount      int    `json:"eligible_count"`
 		} `json:"structuredContent"`
 	}
-	if err := json.Unmarshal(body, &callRes); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&callRes); err != nil {
 		st.Error = "decode probe response: " + err.Error()
 		b.storeProbeStatus(st)
 		return st
@@ -380,7 +415,47 @@ func (b *mcpBridge) invalidateRuntime(stale *mcp.RuntimeInfo) {
 	b.rtMu.Unlock()
 }
 
+func registerProfileHostAliases() {
+	p := modelprofile.Active()
+	if len(p.HostAliases) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(p.HostAliases))
+	for k := range p.HostAliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, alias := range keys {
+		trimmedAlias := strings.TrimSpace(alias)
+		canonical := strings.TrimSpace(p.HostAliases[alias])
+		if trimmedAlias == "" || canonical == "" {
+			continue
+		}
+		dataDir := strings.TrimSpace(p.HostDataDirs[alias])
+		if dataDir == "" {
+			dataDir = strings.TrimSpace(p.HostDataDirs[strings.ToLower(trimmedAlias)])
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[nectere-mcp] warning: skip invalid modelprofile daemon host alias %q -> %q: %v", trimmedAlias, canonical, r)
+				}
+			}()
+			daemon.RegisterHostAlias(trimmedAlias, canonical, dataDir)
+		}()
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[nectere-mcp] warning: skip invalid modelprofile harness host alias %q -> %q: %v", trimmedAlias, canonical, r)
+				}
+			}()
+			harness.RegisterAlias(trimmedAlias, canonical)
+		}()
+	}
+}
+
 func main() {
+	registerProfileHostAliases()
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
 		fmt.Printf("nectere-mcp %s\n", activeconv.BinaryVersion)
 		return
@@ -393,9 +468,43 @@ func main() {
 	serveStdio(os.Stdin, os.Stdout, newMCPBridge())
 }
 
+var errFrameTooLarge = errors.New("stdio frame exceeds max size")
+
+// readStdioFrame reads one newline-delimited frame from br without retaining a
+// permanently grown 8 MiB scanner buffer across the lifetime of the process.
+func readStdioFrame(br *bufio.Reader, maxBytes int) ([]byte, func(), error) {
+	frag, err := br.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return bytes.TrimSpace(frag), nil, err
+	}
+	buf := getScratchBuffer()
+	tooLarge := false
+	for {
+		if !tooLarge {
+			if buf.Len()+len(frag) > maxBytes {
+				tooLarge = true
+				buf.Reset()
+			} else {
+				_, _ = buf.Write(frag)
+			}
+		}
+		if err != bufio.ErrBufferFull {
+			if tooLarge {
+				putScratchBuffer(buf)
+				if err == nil || errors.Is(err, io.EOF) {
+					return nil, nil, errFrameTooLarge
+				}
+				return nil, nil, err
+			}
+			trimmed := bytes.TrimSpace(buf.Bytes())
+			return trimmed, func() { putScratchBuffer(buf) }, err
+		}
+		frag, err = br.ReadSlice('\n')
+	}
+}
+
 func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	br := bufio.NewReaderSize(r, 16*1024)
 	enc := json.NewEncoder(w)
 
 	var writeMu sync.Mutex
@@ -409,56 +518,68 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 	var allWG sync.WaitGroup
 	curWG := &sync.WaitGroup{}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var req rpcRequest
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
+	for {
+		trimmed, release, readErr := readStdioFrame(br, maxMCPFrameBytes)
+		if errors.Is(readErr, errFrameTooLarge) {
 			writeResp(rpcResponse{
 				JSONRPC: "2.0",
-				Error:   &rpcError{Code: -32700, Message: "parse error: " + err.Error()},
+				Error:   &rpcError{Code: -32700, Message: "parse error: frame exceeds 8 MiB limit"},
 			})
 			continue
 		}
-		// Notifications have no id and expect no reply.
-		if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
-			continue
+		if len(trimmed) > 0 {
+			var req rpcRequest
+			unmarshalErr := json.Unmarshal(trimmed, &req)
+			if release != nil {
+				release()
+			}
+			if unmarshalErr != nil {
+				writeResp(rpcResponse{
+					JSONRPC: "2.0",
+					Error:   &rpcError{Code: -32700, Message: "parse error: " + unmarshalErr.Error()},
+				})
+				if readErr != nil {
+					break
+				}
+				continue
+			}
+			// Notifications have no id and expect no reply.
+			if len(req.ID) != 0 && string(bytes.TrimSpace(req.ID)) != "null" {
+				// Local non-I/O protocol control methods execute inline to preserve handshake ordering.
+				if req.Method != "tools/call" {
+					writeResp(bridge.handleRequest(req))
+				} else if bytes.Contains(req.Params, []byte("nex_wait")) && isWaitToolCall(req.Params) {
+					// nex_wait acts as an ordering barrier for previously pipelined tool calls
+					// without blocking the stdio reader loop for subsequent requests while parked.
+					prevWG := curWG
+					curWG = &sync.WaitGroup{}
+					sem <- struct{}{}
+					allWG.Add(1)
+					go func(r rpcRequest, waitPrev *sync.WaitGroup) {
+						defer allWG.Done()
+						defer func() { <-sem }()
+						waitPrev.Wait()
+						writeResp(bridge.handleRequest(r))
+					}(req, prevWG)
+				} else {
+					sem <- struct{}{}
+					curWG.Add(1)
+					allWG.Add(1)
+					batchWG := curWG
+					go func(r rpcRequest, w *sync.WaitGroup) {
+						defer allWG.Done()
+						defer w.Done()
+						defer func() { <-sem }()
+						writeResp(bridge.handleRequest(r))
+					}(req, batchWG)
+				}
+			}
+		} else if release != nil {
+			release()
 		}
-
-		// Local non-I/O protocol control methods execute inline to preserve handshake ordering.
-		if req.Method != "tools/call" {
-			writeResp(bridge.handleRequest(req))
-			continue
+		if readErr != nil {
+			break
 		}
-
-		// nex_wait acts as an ordering barrier for previously pipelined tool calls
-		// without blocking the stdio reader loop for subsequent requests while parked.
-		if bytes.Contains(req.Params, []byte("nex_wait")) && isWaitToolCall(req.Params) {
-			prevWG := curWG
-			curWG = &sync.WaitGroup{}
-			sem <- struct{}{}
-			allWG.Add(1)
-			go func(r rpcRequest, waitPrev *sync.WaitGroup) {
-				defer allWG.Done()
-				defer func() { <-sem }()
-				waitPrev.Wait()
-				writeResp(bridge.handleRequest(r))
-			}(req, prevWG)
-			continue
-		}
-
-		sem <- struct{}{}
-		curWG.Add(1)
-		allWG.Add(1)
-		batchWG := curWG
-		go func(r rpcRequest, w *sync.WaitGroup) {
-			defer allWG.Done()
-			defer w.Done()
-			defer func() { <-sem }()
-			writeResp(bridge.handleRequest(r))
-		}(req, batchWG)
 	}
 	allWG.Wait()
 }
@@ -484,6 +605,11 @@ func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
 			"resources": map[string]any{
 				"subscribe":   false,
 				"listChanged": false,
+			},
+			"extensions": map[string]any{
+				"io.modelcontextprotocol/ui": map[string]any{
+					"mimeTypes": []string{mcp.MCPAppMimeType},
+				},
 			},
 		}
 		cfgFn := b.comlinkConfigFn
@@ -531,14 +657,14 @@ func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": mcp.ToolDefinitions()},
+			Result:  mcp.ToolDefinitionsListJSON(),
 		}
 
 	case "resources/list":
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"resources": mcp.MCPAppResourceDefinitions()},
+			Result:  mcp.MCPAppResourceDefinitionsListJSON(),
 		}
 
 	case "resources/read":
@@ -590,12 +716,13 @@ func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
 				Error:   &rpcError{Code: -32602, Message: "invalid tools/call params: expected JSON object"},
 			}
 		}
-		// Forward raw json.RawMessage params directly without unmarshaling/re-marshaling arguments.
-		callRes := b.forwardToolPayload(trimmed)
+		// Forward raw json.RawMessage params and pass 2xx json.RawMessage verbatim
+		// without unmarshaling into mcp.CallResult/map[string]any and re-marshaling.
+		rawRes := b.forwardToolPayloadRaw(trimmed)
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  callRes,
+			Result:  rawRes,
 		}
 
 	default:
@@ -615,7 +742,31 @@ func (b *mcpBridge) forwardToolCall(toolName string, args map[string]any) mcp.Ca
 	if err != nil {
 		return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: "Error marshaling request: " + err.Error()}}}
 	}
-	return b.forwardToolPayload(payload)
+	raw := b.forwardToolPayloadRaw(payload)
+	var out mcp.CallResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: "Error decoding sidecar response: " + err.Error()}}}
+	}
+	return out
+}
+
+func errorCallResultJSON(msg string) json.RawMessage {
+	raw, err := json.Marshal(mcp.CallResult{
+		IsError: true,
+		Content: []mcp.ContentBlock{{Type: "text", Text: msg}},
+	})
+	if err != nil {
+		return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"internal error"}]}`)
+	}
+	return json.RawMessage(raw)
+}
+
+func (b *mcpBridge) forwardToolPayloadRaw(payload []byte) json.RawMessage {
+	raw, err := json.Marshal(b.forwardToolPayload(payload))
+	if err != nil {
+		return errorCallResultJSON("Error encoding sidecar response: " + err.Error())
+	}
+	return json.RawMessage(raw)
 }
 
 func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {

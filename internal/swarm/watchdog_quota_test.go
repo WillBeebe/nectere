@@ -15,7 +15,7 @@ func TestWatchdogLiteQuotaCascadeFencesHostObservation(t *testing.T) {
 		for _, mode := range []string{"matching", "model", "enrollment", "generation"} {
 			t.Run(quota+"/"+mode, func(t *testing.T) {
 				base := newTestFakeLS()
-				base.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 80), mkInfo("Gemini Flash Next", "M381", 90)})
+				base.setModels([]lsclient.ModelInfo{mkInfo("Gemini Flash Lite", "flash-lite", 80), mkInfo("Gemini Flash", "flash", 90)})
 				api := &recoveryHookLS{testFakeLS: base}
 				h := &testHarness{t: t, ctx: context.Background(), dir: t.TempDir(), ls: base}
 				h.mgr = h.initManager(api, harnessConfig{poll: time.Hour, wake: time.Hour})
@@ -34,7 +34,7 @@ func TestWatchdogLiteQuotaCascadeFencesHostObservation(t *testing.T) {
 				})
 				live.mu.Unlock()
 				if quota == "depleted" {
-					base.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 0), mkInfo("Gemini Flash Next", "M381", 90)})
+					base.setModels([]lsclient.ModelInfo{mkInfo("Gemini Flash Lite", "flash-lite", 0), mkInfo("Gemini Flash", "flash", 90)})
 				}
 				observed := stalledActiveTask{swarmID: f.id, taskName: task.Name, generation: task.Generation,
 					assignee: worker.Name, assigneeConvID: worker.ConversationID, assigneeModel: worker.ModelEnum, assigneeLabel: worker.ModelLabel}
@@ -50,7 +50,7 @@ func TestWatchdogLiteQuotaCascadeFencesHostObservation(t *testing.T) {
 					switch mode {
 					case "model":
 						mutateMemberForTest(live, worker.Name, func(member *MemberRecord) {
-							member.ModelRequested, member.ModelEnum, member.ModelLabel = "hydrogen-high", mp("M483"), "Gemini 4 Hydrogen (High)"
+							member.ModelRequested, member.ModelEnum, member.ModelLabel = "pro", "pro", "Gemini Pro"
 						})
 					case "enrollment":
 						mutateMemberForTest(live, worker.Name, func(member *MemberRecord) { member.PublicID = "replacement-public-id" })
@@ -71,12 +71,12 @@ func TestWatchdogLiteQuotaCascadeFencesHostObservation(t *testing.T) {
 				live.mu.RUnlock()
 				if mode == "matching" {
 					if quota == "healthy" {
-						if after.ModelEnum != mp("M381") || after.EscalationRung != before.EscalationRung+1 || after.HorizontalSwitches != before.HorizontalSwitches {
+						if after.ModelEnum != "flash" || after.EscalationRung != before.EscalationRung+1 || after.HorizontalSwitches != before.HorizontalSwitches {
 							t.Fatalf("healthy recovery did not escalate capability: before=%+v after=%+v", before, after)
 						}
 						return
 					}
-					if after.ModelEnum != mp("M381") || after.ModelRequested != "flash-next" || after.EscalationRung != before.EscalationRung || after.HorizontalSwitches != before.HorizontalSwitches+1 {
+					if after.ModelEnum != "flash" || after.ModelRequested != "flash" || after.EscalationRung != before.EscalationRung || after.HorizontalSwitches != before.HorizontalSwitches+1 {
 						t.Fatalf("matching quota recovery did not cascade horizontally: before=%+v after=%+v", before, after)
 					}
 					if afterSeq <= boardSeq || !slices.ContainsFunc(afterAttention, func(event AttentionEvent) bool {

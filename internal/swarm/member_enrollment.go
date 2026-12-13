@@ -88,7 +88,18 @@ type batchRouting struct {
 	workerWidth, verifierSlot, totalVerifiers int
 }
 
+type spawnModelHints struct {
+	workerWidth      int
+	hasWorkerWidth   bool
+	multiFileConc    bool
+	hasMultiFileConc bool
+}
+
 func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, batch *batchRouting, preCommitGate <-chan struct{}) (*MemberRecord, error) {
+	return m.spawnMemberInternalWithHints(ctx, req, deferPersist, hoistedFork, batch, preCommitGate, spawnModelHints{})
+}
+
+func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, batch *batchRouting, preCommitGate <-chan struct{}, hints spawnModelHints) (*MemberRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
 		return nil, err
@@ -207,8 +218,9 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	swarmAnnealMode := ls.aggregate.AnnealingMode()
 	swarmPlacementPolicy := ls.aggregate.PlacementPolicy()
 	maxRankCapPre := ls.maxCostTierRankLocked()
-	inferredTierPre, inferredReadOnlyPre := ls.inferSpawnTaskContextLocked(req.TaskName, req.TaskPrefix)
+	inferredTierPre, inferredReadOnlyPre, inferredMultiFileConcPre := ls.inferSpawnTaskRoutingLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags, req.ScopedPaths)
 	spawnHeavyCompute, explicitLightOverride := ls.inferSpawnHeavyComputeLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags)
+	isBrokeredVerifyTarget := ls.isBrokeredVerifySpawnTargetLocked(req.Agent, req.TaskName, req.TaskPrefix)
 	liveWorkersPre := 0
 	liveVerifiersPre := 0
 	for _, mem := range ls.aggregate.Members() {
@@ -285,11 +297,18 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	explicitPin := req.ExplicitModelPin || (rawReqModel != "" && !isAutoReq)
 	requestedModel := rawReqModel
 	isAuto := isAutoReq
-	inferredTier := ""
-	inferredReadOnly := false
+	inferredTier := inferredTierPre
+	inferredReadOnly := inferredReadOnlyPre
+	multiFileConc := inferredMultiFileConcPre || (hints.hasMultiFileConc && hints.multiFileConc)
+	if multiFileConc && inferredTier == "" && !inferredReadOnly {
+		inferredTier = CostTierComplex
+	}
 	width := batchRouting{workerWidth: liveWorkersPre + 1, verifierSlot: liveVerifiersPre, totalVerifiers: liveVerifiersPre + 1}
 	if batch != nil {
 		width = *batch
+	}
+	if hints.hasWorkerWidth && hints.workerWidth > 0 {
+		width.workerWidth = hints.workerWidth
 	}
 	var liveModels []lsclient.ModelInfo
 	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken && m.ls != nil {
@@ -316,11 +335,11 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 				return nil, fmt.Errorf("unknown Codex task tier %q", tier)
 			}
 		} else {
-			taskTier := inferredTierPre
-			if inferredReadOnlyPre && taskTier == "" && !UsesVerifierReserve(effectiveQC, role) {
+			taskTier := inferredTier
+			if inferredReadOnly && taskTier == "" && !UsesVerifierReserve(effectiveQC, role) {
 				taskTier = CostTierTrivial
 			}
-			targetTier = inferCodexTargetTier("auto", CascadeRequest{Role: role, QuotaClass: effectiveQC, CostTier: taskTier, WorkerWidth: width.workerWidth})
+			targetTier = inferCodexTargetTier("auto", CascadeRequest{Role: role, QuotaClass: effectiveQC, CostTier: taskTier, WorkerWidth: width.workerWidth, NoWidthDowngrade: multiFileConc})
 		}
 		if maxRankCapPre > 0 && CostTierRank(targetTier) > maxRankCapPre {
 			targetTier = CostTierFromRank(maxRankCapPre)
@@ -337,7 +356,6 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 				(effectiveQC == QuotaClassWorker && InferModelCostRank("", "", descModel) <= 2))
 			if isNonCriticalSpecialist {
 				requestedModel = descModel
-				inferredTier, inferredReadOnly = inferredTierPre, inferredReadOnlyPre
 				if maxRankCapPre > 0 && !req.ExplicitModelPin {
 					requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
 				}
@@ -356,8 +374,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		}
 		if strings.EqualFold(requestedModel, "auto") {
 			isAuto = true
-			inferredTier, inferredReadOnly = inferredTierPre, inferredReadOnlyPre
-			requestedModel = resolveAutoModelWithReadOnly(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, m.latencyTracker)
+			requestedModel = resolveAutoModelForTask(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, multiFileConc, m.latencyTracker)
 		}
 		if isAuto && maxRankCapPre > 0 && requestedModel != "" {
 			requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
@@ -383,6 +400,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 				QuotaClass:               effectiveQC,
 				CostTier:                 inferredTier,
 				WorkerWidth:              width.workerWidth,
+				NoWidthDowngrade:         multiFileConc,
 				AllowSpillover:           allowSpill,
 				RequireStrictCrossFamily: requireStrictCrossFamily,
 				IsAuto:                   codexCatalog && isAuto,
@@ -490,13 +508,13 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		if transportMode == TransportComlink {
 			policyForProfile = PlacementPolicyMeshOnly
 		}
-		taskKind := "llm_worker"
+		taskKind := TaskKindLLMWorker
 		preferredRole := "worker"
 		if role == RoleVerifier {
-			taskKind = "verifier"
+			taskKind = TaskKindVerifier
 			preferredRole = "verifier_farm"
-		} else if spawnHeavyCompute {
-			taskKind = "build_test"
+		} else if spawnHeavyCompute || isBrokeredVerifyTarget {
+			taskKind = TaskKindBuildTest
 		}
 		routingBucketID := bucketID
 		if m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
@@ -1098,4 +1116,29 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return cp, nil
+}
+
+func (ls *liveSwarm) isBrokeredVerifySpawnTargetLocked(reqAgent, taskName, taskPrefix string) bool {
+	if normalizeAgentArchetype(reqAgent) == "brokered-verify-worker" {
+		return true
+	}
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	if rawTask := strings.TrimSpace(taskName); rawTask != "" {
+		t := ls.aggregate.Task(sanitizeName(rawTask))
+		if t == nil {
+			t = ls.aggregate.Task(rawTask)
+		}
+		return t != nil && normalizeAgentArchetype(t.RequiredAgent) == "brokered-verify-worker"
+	}
+	if prefix := strings.TrimSpace(taskPrefix); prefix != "" {
+		for _, t := range ls.aggregate.Tasks() {
+			if t != nil && !IsTaskTerminalStatus(t.Status) && strings.HasPrefix(t.Name, prefix) &&
+				normalizeAgentArchetype(t.RequiredAgent) == "brokered-verify-worker" {
+				return true
+			}
+		}
+	}
+	return false
 }

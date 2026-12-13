@@ -1014,6 +1014,10 @@
         p.mesh_placement_policy = p.meshPlacementPolicy;
         delete p.meshPlacementPolicy;
       }
+      if (p.ui_scale === undefined && p.uiScale !== undefined) {
+        p.ui_scale = p.uiScale;
+        delete p.uiScale;
+      }
       return postJson('/api/prefs', p);
     },
   };

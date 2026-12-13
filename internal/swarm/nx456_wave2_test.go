@@ -385,7 +385,14 @@ func TestNX4_SteeringConstitutionalLockComposeRevokeAndWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	op1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
-		SwarmID: sid, CallerConvID: coordConv, Name: "op1", Role: RoleOperator, Brief: "Operator",
+		SwarmID: sid, CallerConvID: coordConv, Name: "op1", Role: RoleOperator,
+		Permissions: []string{PermitSteer}, Brief: "Operator with PermitSteer",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opNoPerm, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: sid, CallerConvID: coordConv, Name: "op-noperm", Role: RoleOperator, Brief: "Operator without PermitSteer",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -405,7 +412,7 @@ func TestNX4_SteeringConstitutionalLockComposeRevokeAndWake(t *testing.T) {
 		t.Fatalf("expected ErrConstitutionalLock on L0 revoke, got %v", err)
 	}
 
-	// 2. Unauthorized roles (worker, verifier) MUST be rejected with ErrSteerUnauthorized.
+	// 2. Unauthorized roles (worker, verifier, and operator without PermitSteer) MUST be rejected with ErrSteerUnauthorized.
 	if _, err := mgr.Steer(SteerRequest{
 		SwarmID: sid, CallerConvID: w1.ConversationID, Action: "set",
 		Layer: nx456IntPtr(2), Content: "worker attempt",
@@ -417,6 +424,12 @@ func TestNX4_SteeringConstitutionalLockComposeRevokeAndWake(t *testing.T) {
 		Layer: nx456IntPtr(2), Content: "verifier attempt",
 	}); err == nil || !errors.Is(err, nex.ErrSteerUnauthorized) {
 		t.Fatalf("expected ErrSteerUnauthorized for verifier set, got %v", err)
+	}
+	if _, err := mgr.Steer(SteerRequest{
+		SwarmID: sid, CallerConvID: opNoPerm.ConversationID, Action: "set",
+		Layer: nx456IntPtr(4), Op: nex.SteerAppend, Content: "unpermitted operator attempt",
+	}); err == nil || !errors.Is(err, nex.ErrSteerUnauthorized) {
+		t.Fatalf("expected ErrSteerUnauthorized for operator without PermitSteer, got %v", err)
 	}
 
 	// 3. Coordinator and Operator issue signed L1, L2 (append + higher-pri replace), and L4 directives.
@@ -442,6 +455,22 @@ func TestNX4_SteeringConstitutionalLockComposeRevokeAndWake(t *testing.T) {
 		Content:  "Strict zero new go.mod deps.",
 	}); err != nil {
 		t.Fatalf("Steer set l2-go-replace: %v", err)
+	}
+	// Operators WITH PermitSteer are strictly capped to L3..L5 (L1..L2 coordinator-only, L0 ErrConstitutionalLock).
+	for _, coordOnlyLayer := range []int{1, 2} {
+		if _, err := mgr.Steer(SteerRequest{
+			SwarmID: sid, CallerConvID: op1.ConversationID, Action: "set",
+			DirectiveID: fmt.Sprintf("op-bad-l%d", coordOnlyLayer), Layer: nx456IntPtr(coordOnlyLayer),
+			Op: nex.SteerAppend, Content: "operator L1/L2 escalation",
+		}); err == nil || !errors.Is(err, nex.ErrSteerUnauthorized) {
+			t.Fatalf("expected ErrSteerUnauthorized for PermitSteer operator at L%d, got %v", coordOnlyLayer, err)
+		}
+	}
+	if _, err := mgr.Steer(SteerRequest{
+		SwarmID: sid, CallerConvID: op1.ConversationID, Action: "revoke",
+		DirectiveID: "l1-global",
+	}); err == nil || !errors.Is(err, nex.ErrSteerUnauthorized) {
+		t.Fatalf("expected ErrSteerUnauthorized for PermitSteer operator revoking coordinator L1 directive, got %v", err)
 	}
 	if _, err := mgr.Steer(SteerRequest{
 		SwarmID: sid, CallerConvID: op1.ConversationID, Action: "set",

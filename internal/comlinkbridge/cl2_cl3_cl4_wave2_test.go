@@ -105,7 +105,7 @@ func TestCL2_SignedIntroductionProfileAndPeerDirectory(t *testing.T) {
 		check(t, !bad.Valid(), "invalid profile accepted: %+v", bad)
 	}
 
-	profA := IntroductionProfile{Name: "VerFarm-Alpha", Bio: "role=verifier_farm;tags=gpu,hydrogen;region=us-west"}
+	profA := IntroductionProfile{Name: "VerFarm-Alpha", Bio: "role=verifier_farm;tags=gpu,flash;region=us-west"}
 	signedA, err := SignIntroduction(peerAID, peerANum, "sess-alpha-1", profA)
 	must(t, err)
 	tamperedA := *signedA
@@ -143,7 +143,7 @@ func TestCL2_SignedIntroductionProfileAndPeerDirectory(t *testing.T) {
 		}},
 	})
 	now := time.Now().UTC()
-	seedAutoRoutingCircuit(fed, peerANum, fmt.Sprintf("%064x", 0xA1), HostCapacity{MaxLocalWorkers: 32, ActiveWorkers: 16, FreeSlots: 16, RoleHint: "verifier_farm", Models: []string{"gemini-4-hydrogen", "claude-4.6-opus"}, FamilyQuotaPct: map[string]int{"google": 95, "anthropic": 80}, SupportsGitRefRemote: true, RTTMs: 12, UpdatedAt: now})
+	seedAutoRoutingCircuit(fed, peerANum, fmt.Sprintf("%064x", 0xA1), HostCapacity{MaxLocalWorkers: 32, ActiveWorkers: 16, FreeSlots: 16, RoleHint: "verifier_farm", Models: []string{"gemini-pro", "claude-opus-high"}, FamilyQuotaPct: map[string]int{"google": 95, "anthropic": 80}, SupportsGitRefRemote: true, RTTMs: 12, UpdatedAt: now})
 	fed.mu.Lock()
 	fed.circuits[peerANum].peerDualLane, fed.circuits[peerANum].bulkCallID = true, fmt.Sprintf("%064x", 0xA2)
 	fed.mu.Unlock()

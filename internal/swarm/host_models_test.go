@@ -70,8 +70,8 @@ func TestIsCodexModelIDAndCatalog(t *testing.T) {
 		}
 	}
 	for _, non := range []string{
-		"", mp("M381"), mp("M992"),
-		"Gemini Flash Next", "Claude Opus 5.5 (High)", "flash-lite",
+		"", "MODEL_GEMINI_FLASH", "MODEL_GEMINI_PRO_MAX",
+		"Gemini Flash Next", "Claude Opus (High)", "flash-lite",
 		"flash-next", "pro-next", "opus-high", "Mystery Alpha", "hello3",
 	} {
 		if IsCodexModelID(non) {
@@ -87,12 +87,12 @@ func TestIsCodexModelIDAndCatalog(t *testing.T) {
 	if IsCodexModelCatalog(nil) {
 		t.Fatal("expected IsCodexModelCatalog(nil) = false")
 	}
-	if IsCodexModelCatalog(makeFullCascadeTestCatalog(now)) {
+	if IsCodexModelCatalog(makePublicDefaultTestCatalog(now)) {
 		t.Fatal("expected IsCodexModelCatalog(antigravity) = false")
 	}
-	mixed := append(slices.Clone(codexCat), lsclient.ModelInfo{ModelEnum: mp("M381"), Label: "Gemini Flash Next"})
+	mixed := append(slices.Clone(codexCat), lsclient.ModelInfo{ModelEnum: "MODEL_GEMINI_FLASH", Label: "Gemini Flash"})
 	if IsCodexModelCatalog(mixed) {
-		t.Fatal("expected mixed catalog with MODEL_PLACEHOLDER_* to return IsCodexModelCatalog=false")
+		t.Fatal("expected mixed catalog with MODEL_* to return IsCodexModelCatalog=false")
 	}
 }
 
@@ -256,9 +256,9 @@ func TestCodexVerticalEscalationAnnealingAndAntigravitySafety(t *testing.T) {
 	}
 
 	// Regression guard: Antigravity/Gemini routing remains completely undisturbed.
-	ag := makeFullCascadeTestCatalog(now)
+	ag := makePublicDefaultTestCatalog(now)
 	decAG, err := ResolveModelWithCascadeFromModels(ag, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now})
-	if err != nil || decAG.Resolved.Enum != mp("M381") || decAG.Family != "google" || strings.Contains(decAG.Operator, "codex") {
+	if err != nil || decAG.Resolved.Enum != "flash" || decAG.Family != "google" || strings.Contains(decAG.Operator, "codex") {
 		t.Fatalf("Antigravity routing disturbed: %+v err=%v", decAG, err)
 	}
 }
