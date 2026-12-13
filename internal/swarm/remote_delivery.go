@@ -34,13 +34,16 @@ func (m *Manager) dispatchRemote(ls *liveSwarm, task *TaskRecord, mem *MemberRec
 			}
 			return cur.Status == TaskStatusActive && cur.Assignee == mem.Name
 		}
-		err := swarmruntime.RetryRemote(ctx, valid, send)
+		attempts, err := swarmruntime.RetryRemoteWithPolicy(ctx, valid, send, isNonRetryableRemoteDispatchErr)
 		if err == nil || ctx.Err() != nil || !valid() {
 			return
 		}
-		guidance := "Dispatch failed. Inspect the destination before reassigning."
+		if attempts <= 0 {
+			attempts = 1
+		}
+		guidance := fmt.Sprintf("Remote dispatch failed after %d attempt(s). Inspect the destination before reassigning.", attempts)
 		if swarmruntime.OutcomeUnknown(err) {
-			guidance = "Delivery outcome unknown. Retain the lease and reconcile the original operation with the peer."
+			guidance = fmt.Sprintf("Delivery outcome unknown after %d attempt(s). Retain the lease and reconcile the original operation with the peer.", attempts)
 		}
 		_, _ = m.PostBoard(PostBoardRequest{SwarmID: ls.swarmID, CallerConvID: coord, TaskName: task.Name, Channel: "hazards", Intent: "request_reply", Notify: []string{RoleCoordinator},
 			Text: fmt.Sprintf("@coordinator %s Task %q, generation %d, member @%s: %v", guidance, task.Name, task.Generation, mem.Name, err)})

@@ -13,6 +13,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func (m *Manager) registerBlackboardAnnealHook(swarmID string) {
@@ -482,8 +483,68 @@ func (m *Manager) tryAnnealMemberModelLocked(ls *liveSwarm, mem *MemberRecord, t
 	return m.tryAnnealMemberModelWithMinRankLocked(ls, mem, taskName, trigger, 0)
 }
 
+func isTrivialReadOnlyScoutMemberOrTask(mem *MemberRecord, rec *TaskRecord) bool {
+	if mem != nil && strings.EqualFold(strings.TrimSpace(mem.Agent), "micro-shard-scout") {
+		return true
+	}
+	if rec != nil && rec.ReadOnly {
+		tier := strings.TrimSpace(rec.CostTier)
+		if tier == "" || strings.EqualFold(tier, CostTierTrivial) {
+			return true
+		}
+		if mem != nil && EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassTrivial {
+			return true
+		}
+	}
+	return false
+}
+
+func isSpecDefectOrMissingFileDissent(rec *TaskRecord, assessment string) bool {
+	if rec != nil && rec.ReportOutcome == nex.WorkSpecDefect {
+		return true
+	}
+	hasIndicator := func(raw string) bool {
+		low := strings.ToLower(raw)
+		for _, needle := range []string{
+			"spec_defect",
+			"specification_defect",
+			"specification defect",
+			"missing file",
+			"missing-file",
+			"file not found",
+			"no such file",
+			"does not exist",
+			"path not found",
+			"stale checkout",
+			"stale remote",
+			"nonexistent file",
+			"non-existent file",
+		} {
+			if strings.Contains(low, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	if hasIndicator(assessment) {
+		return true
+	}
+	if rec != nil {
+		for _, rev := range rec.Reviews {
+			if rev.Dissent && hasIndicator(rev.Assessment) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *MemberRecord, taskName, trigger string, minRank int) (bool, string) {
 	if ls == nil || !ls.aggregate.Hydrated() || mem == nil || mem.State == MemberStateKilled {
+		return false, ""
+	}
+	// Mesh Bug #3: never anneal DOWN on gen>=2 blocking dissent rework.
+	if ls.aggregate.IsReworkTaskForMember(mem.Name, taskName) {
 		return false, ""
 	}
 	if mem.Transport == TransportExec || EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken {
@@ -673,7 +734,11 @@ func (m *Manager) maybeAnnealEligibleWorkerLocked(ls *liveSwarm, mem *MemberReco
 // rungs, and cascading exhausted 3P verifiers to checkpoint-diverse Google models unless
 // RequireStrictCrossFamily is set) without killing its conversation.
 func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason string) (string, bool) {
-	return manager.escalateMemberWithOptionsLocked(ls, memberName, reason, false)
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, nil, false)
+}
+
+func (manager *Manager) escalateMemberForTaskLocked(ls *liveSwarm, memberName, reason string, rec *TaskRecord) (string, bool) {
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, rec, false)
 }
 
 // escalateMemberWithOptionsLocked promotes memberName up the capability ladder
@@ -681,11 +746,19 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 // via SelectNextVerticalRung. When jumpToCeiling is true, it jumps directly to the
 // highest healthy rung under maxCostTierRankLocked instead of stepping 1 rung at a time.
 func (manager *Manager) escalateMemberWithOptionsLocked(ls *liveSwarm, memberName, reason string, jumpToCeiling bool) (string, bool) {
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, nil, jumpToCeiling)
+}
+
+func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, memberName, reason string, rec *TaskRecord, jumpToCeiling bool) (string, bool) {
 	mem := ls.aggregate.Member(memberName)
 	if mem == nil || mem.State == MemberStateKilled {
 		return "", false
 	}
 	maxRank := ls.maxCostTierRankLocked()
+	// Mesh Bug #7: never auto-escalate trivial/read_only micro-shard-scout workers above Rank 2 (Flash Next) into Pro Next.
+	if isTrivialReadOnlyScoutMemberOrTask(mem, rec) && (maxRank <= 0 || maxRank > 2) {
+		maxRank = 2
+	}
 	var (
 		models           []lsclient.ModelInfo
 		bc               *BucketQuotaController

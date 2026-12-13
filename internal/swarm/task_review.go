@@ -508,35 +508,15 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 				maxRework = 2
 			}
 			if reviewResult.Settlement == reviewpolicy.Rework {
-				escNote := ""
-				if ls.aggregate.AutoEscalate() && rec.Assignee != "" {
-					prevAnnealStep := 0
-					if am := ls.aggregate.Member(rec.Assignee); am != nil {
-						prevAnnealStep = am.AnnealStep
-					}
-					jumpToCeiling := rec.Generation <= 1 && shouldJumpToCeilingOnDissentLocked(ls, rec)
-					if newLabel, escalated := m.escalateMemberWithOptionsLocked(ls, rec.Assignee, fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, rec.Generation+1), jumpToCeiling); escalated {
-						if am := ls.aggregate.Member(rec.Assignee); am != nil && (jumpToCeiling || am.AnnealStep < prevAnnealStep || (am.AnnealBlockedGen > 0 && am.AnnealBlockedGen >= rec.Generation)) {
-							if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), rec.Generation+1); err == nil {
-								*am = *next
-							}
-						}
-						escNote = fmt.Sprintf(" [auto-escalated @%s -> %s]", rec.Assignee, newLabel)
-						ls.dirtySet.MarkMember(rec.Assignee)
-					} else if am := ls.aggregate.Member(rec.Assignee); am != nil && ((am.AnnealBlockedGen > 0 && am.AnnealBlockedGen == rec.Generation) || (jumpToCeiling && am.AnnealBlockedGen < rec.Generation+1)) {
-						if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), rec.Generation+1); err == nil {
-							*am = *next
-						}
-						ls.dirtySet.MarkMember(rec.Assignee)
-					}
-				}
 				reclaimedRec, _, resWakes, resAffected, resErr := m.resolveTaskLocked(ls, RoleCoordinator, ResolveTaskRequest{
-					SwarmID:     ls.aggregate.SwarmID(),
-					TaskName:    taskName,
-					Outcome:     "reject",
-					Reason:      fmt.Sprintf("auto-rework gen %d->%d after blocking witness dissent%s", rec.Generation, rec.Generation+1, escNote),
-					AutoReclaim: true,
-					AutoSettled: true,
+					SwarmID:              ls.aggregate.SwarmID(),
+					TaskName:             taskName,
+					Outcome:              "reject",
+					Reason:               fmt.Sprintf("auto-rework gen %d->%d after blocking witness dissent", rec.Generation, rec.Generation+1),
+					AutoReclaim:          true,
+					AutoSettled:          true,
+					autoEscalateOnRework: ls.aggregate.AutoEscalate(),
+					dissentAssessment:    req.Assessment,
 				}, false, false, deferPersist, opTok)
 				if resErr == nil {
 					return reclaimedRec, resWakes, resAffected, siblingCancels, nil
