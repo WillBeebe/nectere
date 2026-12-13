@@ -53,17 +53,23 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Build and verify all three plugin bundles
+      - name: Build and verify all six plugin bundles
         run: |
-          make dist dist-codex dist-cursor
+          make dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode
           make verify-dist-platform
       - name: Smoke-test the packaged Linux binaries
         if: matrix.os == 'linux' && matrix.arch == 'amd64'
         run: |
           tar -xzf dist/nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           tar -xzf dist/codex-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          tar -xzf dist/claude-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          tar -xzf dist/opencode-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/codex-nectere/bin/dag-runner" --version
           "$RUNNER_TEMP/codex-nectere/bin/dag-ctl" --version
+          "$RUNNER_TEMP/claude-nectere/bin/dag-runner" --version
+          "$RUNNER_TEMP/claude-nectere/bin/dag-ctl" --version
+          "$RUNNER_TEMP/opencode-nectere/bin/dag-runner" --version
+          "$RUNNER_TEMP/opencode-nectere/bin/dag-ctl" --version
           NECTERE_SMOKE_PLUGIN_ROOT="$RUNNER_TEMP/nectere" go test -count=1 -timeout 5m ./internal/mcp -run '^TestPackagedWitness(Review|PendingReviewResumesAfterRestart)$'
       - uses: actions/upload-artifact@v7
         with:
@@ -72,6 +78,9 @@ jobs:
             dist/nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
             dist/codex-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
             dist/cursor-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.mcpb
+            dist/opencode-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -88,7 +97,7 @@ jobs:
           pattern: release-*-*
           path: dist
           merge-multiple: true
-      - name: Generate checksums for all twelve archives
+      - name: Generate checksums for all twenty-four archives
         run: make dist-checksums
       - uses: actions/upload-artifact@v7
         with:
@@ -120,4 +129,5 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*.tar.gz
+            dist/*.mcpb
             dist/SHA256SUMS

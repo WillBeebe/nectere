@@ -7,7 +7,7 @@ DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
-DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz)
+DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz)
 
 .PHONY: all build test test-race itest-offline itest-live tidy install dist dist-all dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
 
@@ -61,7 +61,7 @@ dist-darwin:
 dist-all:
 	rm -f "$(DIST_DIR)/SHA256SUMS"
 	set -e; for platform in $(DIST_PLATFORMS); do \
-		$(MAKE) dist dist-codex dist-cursor TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
+		$(MAKE) dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 		$(MAKE) verify-dist-platform TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 	done
 	$(MAKE) dist-checksums
@@ -256,6 +256,8 @@ dist-claude: claude-agents
 	chmod +x $(CLAUDE_DIST_STAGE)/bin/*
 	cp claude/.mcp.json claude/claude_desktop_config.example.json .runtime_version README.md $(CLAUDE_DIST_STAGE)/
 	cp -R claude/.claude-plugin claude/hooks claude/skills claude/agents claude/assets $(CLAUDE_DIST_STAGE)/
+	mkdir -p $(CLAUDE_DIST_STAGE)/docs
+	cp docs/first-swarm.md docs/CLAUDE_DRIVER.md $(CLAUDE_DIST_STAGE)/docs/
 	COPYFILE_DISABLE=1 tar -czf $(CLAUDE_DIST_TARBALL) -C $(DIST_DIR)/staging claude-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Claude plugin bundle: $(CLAUDE_DIST_TARBALL)"
 
@@ -371,6 +373,8 @@ dist-opencode: opencode-agents
 	chmod +x $(OPENCODE_DIST_STAGE)/bin/*
 	cp opencode/opencode.json opencode/AGENTS.md .runtime_version README.md $(OPENCODE_DIST_STAGE)/
 	cp -R opencode/plugins opencode/agents opencode/skills opencode/commands opencode/assets $(OPENCODE_DIST_STAGE)/
+	mkdir -p $(OPENCODE_DIST_STAGE)/docs
+	cp docs/first-swarm.md docs/OPENCODE_DRIVER.md $(OPENCODE_DIST_STAGE)/docs/
 	COPYFILE_DISABLE=1 tar -czf $(OPENCODE_DIST_TARBALL) -C $(DIST_DIR)/staging opencode-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) OpenCode plugin bundle: $(OPENCODE_DIST_TARBALL)"
 
