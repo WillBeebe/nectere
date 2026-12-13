@@ -81,40 +81,44 @@ var (
 
 // ExecutionReceipt is the Ed25519-signed attestation of a brokered command run.
 type ExecutionReceipt struct {
-	Domain          string    `json:"domain"`
-	RunnerID        string    `json:"runner_id"`
-	WorkspaceKey    string    `json:"workspace_key"`
-	BaseCommitSHA   string    `json:"base_commit_sha"`
-	TreeSHA256      string    `json:"tree_sha256"`
-	PkgClosureHash  string    `json:"pkg_closure_hash,omitempty"`
-	CacheKey        string    `json:"cache_key,omitempty"`
-	CommandArgv     []string  `json:"command_argv"`
-	ExitCode        int       `json:"exit_code"`
-	StdoutSHA256    string    `json:"stdout_sha256"`
-	StdoutTail      string    `json:"stdout_tail"`
-	StdoutBytes     int64     `json:"stdout_bytes,omitempty"`
-	StdoutTruncated bool      `json:"stdout_truncated,omitempty"`
-	DurationMs      int64     `json:"duration_ms"`
-	TimestampUTC    time.Time `json:"timestamp_utc"`
-	Signature       []byte    `json:"signature"`
+	Domain               string    `json:"domain"`
+	RunnerID             string    `json:"runner_id"`
+	WorkspaceKey         string    `json:"workspace_key"`
+	BaseCommitSHA        string    `json:"base_commit_sha"`
+	TreeSHA256           string    `json:"tree_sha256"`
+	PkgClosureHash       string    `json:"pkg_closure_hash,omitempty"`
+	CacheKey             string    `json:"cache_key,omitempty"`
+	InputBundleSHA256    string    `json:"input_bundle_sha256,omitempty"`
+	OutputArtifactSHA256 string    `json:"output_artifact_sha256,omitempty"`
+	CommandArgv          []string  `json:"command_argv"`
+	ExitCode             int       `json:"exit_code"`
+	StdoutSHA256         string    `json:"stdout_sha256"`
+	StdoutTail           string    `json:"stdout_tail"`
+	StdoutBytes          int64     `json:"stdout_bytes,omitempty"`
+	StdoutTruncated      bool      `json:"stdout_truncated,omitempty"`
+	DurationMs           int64     `json:"duration_ms"`
+	TimestampUTC         time.Time `json:"timestamp_utc"`
+	Signature            []byte    `json:"signature"`
 }
 
 type receiptSigningPayload struct {
-	Domain          string   `json:"domain"`
-	RunnerID        string   `json:"runner_id"`
-	WorkspaceKey    string   `json:"workspace_key"`
-	BaseCommitSHA   string   `json:"base_commit_sha"`
-	TreeSHA256      string   `json:"tree_sha256"`
-	PkgClosureHash  string   `json:"pkg_closure_hash,omitempty"`
-	CacheKey        string   `json:"cache_key,omitempty"`
-	CommandArgv     []string `json:"command_argv"`
-	ExitCode        int      `json:"exit_code"`
-	StdoutSHA256    string   `json:"stdout_sha256"`
-	StdoutTail      string   `json:"stdout_tail"`
-	StdoutBytes     int64    `json:"stdout_bytes,omitempty"`
-	StdoutTruncated bool     `json:"stdout_truncated,omitempty"`
-	DurationMs      int64    `json:"duration_ms"`
-	TimestampUTC    string   `json:"timestamp_utc"`
+	Domain               string   `json:"domain"`
+	RunnerID             string   `json:"runner_id"`
+	WorkspaceKey         string   `json:"workspace_key"`
+	BaseCommitSHA        string   `json:"base_commit_sha"`
+	TreeSHA256           string   `json:"tree_sha256"`
+	PkgClosureHash       string   `json:"pkg_closure_hash,omitempty"`
+	CacheKey             string   `json:"cache_key,omitempty"`
+	InputBundleSHA256    string   `json:"input_bundle_sha256,omitempty"`
+	OutputArtifactSHA256 string   `json:"output_artifact_sha256,omitempty"`
+	CommandArgv          []string `json:"command_argv"`
+	ExitCode             int      `json:"exit_code"`
+	StdoutSHA256         string   `json:"stdout_sha256"`
+	StdoutTail           string   `json:"stdout_tail"`
+	StdoutBytes          int64    `json:"stdout_bytes,omitempty"`
+	StdoutTruncated      bool     `json:"stdout_truncated,omitempty"`
+	DurationMs           int64    `json:"duration_ms"`
+	TimestampUTC         string   `json:"timestamp_utc"`
 }
 
 // Clone returns a deep copy of r with isolated CommandArgv and Signature slices.
@@ -145,6 +149,16 @@ func (r ExecutionReceipt) ValidateFields() error {
 	}
 	if strings.TrimSpace(r.TreeSHA256) == "" {
 		return fmt.Errorf("%w: tree_sha256 is required", ErrInvalidReceipt)
+	}
+	if r.InputBundleSHA256 != "" {
+		if err := validateSHA256("input_bundle_sha256", r.InputBundleSHA256); err != nil {
+			return err
+		}
+	}
+	if r.OutputArtifactSHA256 != "" {
+		if err := validateSHA256("output_artifact_sha256", r.OutputArtifactSHA256); err != nil {
+			return err
+		}
 	}
 	if len(r.CommandArgv) == 0 {
 		return fmt.Errorf("%w: command_argv is required", ErrInvalidReceipt)
@@ -181,21 +195,23 @@ func (r ExecutionReceipt) ValidateFields() error {
 // CanonicalSigningBytes returns the domain-separated deterministic payload signed by Ed25519.
 func (r ExecutionReceipt) CanonicalSigningBytes() ([]byte, error) {
 	payload := receiptSigningPayload{
-		Domain:          r.Domain,
-		RunnerID:        r.RunnerID,
-		WorkspaceKey:    r.WorkspaceKey,
-		BaseCommitSHA:   r.BaseCommitSHA,
-		TreeSHA256:      r.TreeSHA256,
-		PkgClosureHash:  r.PkgClosureHash,
-		CacheKey:        r.CacheKey,
-		CommandArgv:     r.CommandArgv,
-		ExitCode:        r.ExitCode,
-		StdoutSHA256:    r.StdoutSHA256,
-		StdoutTail:      r.StdoutTail,
-		StdoutBytes:     r.StdoutBytes,
-		StdoutTruncated: r.StdoutTruncated,
-		DurationMs:      r.DurationMs,
-		TimestampUTC:    r.TimestampUTC.UTC().Format(receiptTimeLayout),
+		Domain:               r.Domain,
+		RunnerID:             r.RunnerID,
+		WorkspaceKey:         r.WorkspaceKey,
+		BaseCommitSHA:        r.BaseCommitSHA,
+		TreeSHA256:           r.TreeSHA256,
+		PkgClosureHash:       r.PkgClosureHash,
+		CacheKey:             r.CacheKey,
+		InputBundleSHA256:    r.InputBundleSHA256,
+		OutputArtifactSHA256: r.OutputArtifactSHA256,
+		CommandArgv:          r.CommandArgv,
+		ExitCode:             r.ExitCode,
+		StdoutSHA256:         r.StdoutSHA256,
+		StdoutTail:           r.StdoutTail,
+		StdoutBytes:          r.StdoutBytes,
+		StdoutTruncated:      r.StdoutTruncated,
+		DurationMs:           r.DurationMs,
+		TimestampUTC:         r.TimestampUTC.UTC().Format(receiptTimeLayout),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -322,6 +338,19 @@ func LoadOrCreateSigningKey(path string) (ed25519.PrivateKey, ed25519.PublicKey,
 	}
 	cleanupTmp = false
 	return priv, pub, nil
+}
+
+func validateSHA256(field, val string) error {
+	if len(val) != 2*sha256.Size {
+		return fmt.Errorf("%w: %s must be %d lowercase hex characters (got %d)", ErrInvalidReceipt, field, 2*sha256.Size, len(val))
+	}
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return fmt.Errorf("%w: %s must be lowercase hex", ErrInvalidReceipt, field)
+		}
+	}
+	return nil
 }
 
 func publicKeyFingerprint(pub ed25519.PublicKey) string {
