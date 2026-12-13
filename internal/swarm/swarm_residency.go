@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 )
 
 func (m *Manager) ensureSnapshotHydrated(ls *liveSwarm) error {
@@ -47,6 +48,7 @@ func (m *Manager) ensureSnapshotHydrated(ls *liveSwarm) error {
 	normalizeLoadedSnapshot(st)
 	rehydrateAccordProposalPolicies(st.SwarmID, st.Accords)
 
+	ls.snapshots.bindSummaries(&m.summaries)
 	ls.mu.Lock()
 	if !ls.aggregate.Hydrated() {
 		ls.aggregate.Restore(st)
@@ -62,6 +64,26 @@ func (m *Manager) ensureSnapshotHydrated(ls *liveSwarm) error {
 		m.recordHistoricalLRUHit(ls)
 	}
 	return nil
+}
+
+func (m *Manager) closeColdSwarmDBIfUnpinned(ls *liveSwarm) {
+	if m == nil || ls == nil || ls.active.Load() {
+		return
+	}
+	if ls.residency != nil {
+		_ = ls.residency.ReleaseIdleDB()
+	}
+}
+
+func (ls *liveSwarm) evictHistoricalProjectionLocked() {
+	ls.aggregate.Restore(nil)
+	ls.snapshots.invalidatePublished()
+	ls.resetBoardCacheLocked()
+	ls.readyCacheKey = ""
+	ls.readyCacheMeta = readyTasksCacheKey{}
+	ls.readyCache = nil
+	ls.vault = nil
+	ls.artifacts = nil
 }
 
 func (m *Manager) recordHistoricalLRUHit(ls *liveSwarm) {
@@ -86,27 +108,77 @@ func (m *Manager) recordHistoricalLRUHit(ls *liveSwarm) {
 	}
 	m.histLRU = append(m.histLRU, ls)
 	var evicted []*liveSwarm
-	for len(m.histLRU) > maxHistoricalSnapshotLRU {
-		evicted = append(evicted, m.histLRU[0])
-		m.histLRU = m.histLRU[1:]
+	if excess := len(m.histLRU) - maxHistoricalSnapshotLRU; excess > 0 {
+		evicted = make([]*liveSwarm, excess)
+		copy(evicted, m.histLRU[:excess])
+		rem := len(m.histLRU) - excess
+		copy(m.histLRU[:rem], m.histLRU[excess:])
+		clear(m.histLRU[rem:])
+		m.histLRU = m.histLRU[:rem]
 	}
 	m.histLRUMu.Unlock()
 
+	var reenqueue []*liveSwarm
 	for _, victim := range evicted {
 		if victim == nil || victim == ls || victim.active.Load() {
 			continue
 		}
+		pinned := false
+		needCloseIdleStores := false
 		victim.mu.Lock()
-		hasStores := victim.residency.InUse()
-		if !victim.active.Load() && !victim.dirty.Load() && victim.aggregate.Hydrated() && !hasStores && victim.aggregate.EnrollmentReservations() == 0 && victim.aggregate.TaskOperationCount() == 0 && victim.aggregate.AccordOperationCount() == 0 {
-			victim.aggregate.Restore(nil)
-			victim.boardCache = nil
-			victim.boardLoaded = false
-			victim.boardLoadedAtomic.Store(false)
-			victim.readyCacheKey = ""
-			victim.readyCache = nil
+		resSnap := victim.residency.Snapshot()
+		hasOps := victim.aggregate.EnrollmentReservations() > 0 ||
+			victim.aggregate.TaskOperationCount() > 0 ||
+			victim.aggregate.AccordOperationCount() > 0
+		if !victim.active.Load() && !victim.dirty.Load() {
+			if resSnap.Borrowers > 0 || hasOps {
+				pinned = true
+			} else if resSnap.Resident {
+				needCloseIdleStores = true
+			} else if victim.aggregate.Hydrated() {
+				victim.evictHistoricalProjectionLocked()
+			}
+		} else if !victim.active.Load() && victim.aggregate.Hydrated() {
+			pinned = true
 		}
 		victim.mu.Unlock()
+
+		if needCloseIdleStores {
+			_ = victim.residency.MarkClosing()
+			victim.mu.Lock()
+			resSnap = victim.residency.Snapshot()
+			hasOps = victim.aggregate.EnrollmentReservations() > 0 ||
+				victim.aggregate.TaskOperationCount() > 0 ||
+				victim.aggregate.AccordOperationCount() > 0
+			if !victim.active.Load() && !victim.dirty.Load() {
+				if resSnap.Borrowers > 0 || resSnap.Resident || hasOps {
+					pinned = true
+				} else if victim.aggregate.Hydrated() {
+					victim.evictHistoricalProjectionLocked()
+				}
+			} else if !victim.active.Load() && victim.aggregate.Hydrated() {
+				pinned = true
+			}
+			victim.mu.Unlock()
+		}
+		if pinned {
+			reenqueue = append(reenqueue, victim)
+		}
+	}
+	if len(reenqueue) > 0 {
+		m.histLRUMu.Lock()
+		for _, v := range reenqueue {
+			if v == nil || v.active.Load() {
+				continue
+			}
+			if !slices.Contains(m.histLRU, v) {
+				// Re-enqueue pinned victims at the front so they remain eligible on next eviction pass.
+				m.histLRU = append(m.histLRU, nil)
+				copy(m.histLRU[1:], m.histLRU[:len(m.histLRU)-1])
+				m.histLRU[0] = v
+			}
+		}
+		m.histLRUMu.Unlock()
 	}
 }
 

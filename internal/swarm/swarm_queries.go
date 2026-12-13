@@ -179,9 +179,19 @@ func (m *Manager) ListSwarms() []*SwarmSnapshot {
 	return out
 }
 
-// ListSwarmSummaries returns lightweight metadata summaries for all swarms sorted newest first,
-// reading atomic summary views lock-free without hydrating historical snapshots or deep-cloning.
-func (m *Manager) ListSwarmSummaries() []SwarmSummary {
+func (m *Manager) loadOrBuildSummariesCache() *cachedSwarmSummaries {
+	if m == nil {
+		return &cachedSwarmSummaries{}
+	}
+	if c, _ := m.summaries.Load(); c != nil {
+		return c
+	}
+	m.summaries.buildMu.Lock()
+	defer m.summaries.buildMu.Unlock()
+	if c, _ := m.summaries.Load(); c != nil {
+		return c
+	}
+	seqBefore := m.summaries.MutationSeq()
 	m.mu.RLock()
 	list := make([]*liveSwarm, 0, len(m.swarms))
 	for _, ls := range m.swarms {
@@ -190,59 +200,104 @@ func (m *Manager) ListSwarmSummaries() []SwarmSummary {
 	m.mu.RUnlock()
 
 	out := make([]SwarmSummary, 0, len(list))
+	var counts SwarmCounts
 	for _, ls := range list {
-		if lv := ls.lightView.Load(); lv != nil {
-			out = append(out, lv.Summary)
+		if ls == nil {
 			continue
 		}
-		ls.mu.RLock()
-		if ls.aggregate.Hydrated() {
-			out = append(out, ls.aggregate.Summary(ls.depth))
+		ls.snapshots.bindSummaries(&m.summaries)
+		var sum SwarmSummary
+		var have bool
+		if lv := ls.lightView.Load(); lv != nil {
+			sum = lv.Summary
+			have = true
+		} else {
+			ls.mu.RLock()
+			if ls.aggregate.Hydrated() {
+				sum = ls.aggregate.Summary(ls.depth)
+				have = true
+			}
+			ls.mu.RUnlock()
 		}
-		ls.mu.RUnlock()
+		if !have {
+			continue
+		}
+		out = append(out, sum)
+		counts.Total++
+		switch sum.Status {
+		case SwarmStatusActive:
+			counts.Active++
+		case SwarmStatusCancelled:
+			counts.Cancelled++
+		default:
+			counts.Completed++
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
-	return out
+	built := &cachedSwarmSummaries{summaries: out, counts: counts, seq: seqBefore}
+	m.summaries.storeIfSeq(built, seqBefore)
+	return built
 }
 
-// SwarmCounts returns active/completed/cancelled/total swarm counts lock-free without cloning snapshots.
+// ListSwarmSummaries returns lightweight metadata summaries for all swarms sorted newest first,
+// serving an immutable copy-on-write atomic slice cache (0 B/op on steady reads).
+func (m *Manager) ListSwarmSummaries() []SwarmSummary {
+	return m.loadOrBuildSummariesCache().summaries
+}
+
+// SwarmCounts returns active/completed/cancelled/total swarm counts lock-free from the COW summary cache.
 func (m *Manager) SwarmCounts() SwarmCounts {
-	m.mu.RLock()
-	list := make([]*liveSwarm, 0, len(m.swarms))
-	for _, ls := range m.swarms {
-		list = append(list, ls)
-	}
-	m.mu.RUnlock()
-
-	var c SwarmCounts
-	for _, ls := range list {
-		var status string
-		if lv := ls.lightView.Load(); lv != nil {
-			status = lv.Summary.Status
-		} else {
-			ls.mu.RLock()
-			if ls.aggregate.Hydrated() {
-				status = ls.aggregate.Status()
-			}
-			ls.mu.RUnlock()
-		}
-		c.Total++
-		switch status {
-		case SwarmStatusActive:
-			c.Active++
-		case SwarmStatusCancelled:
-			c.Cancelled++
-		default:
-			c.Completed++
-		}
-	}
-	return c
+	return m.loadOrBuildSummariesCache().counts
 }
 
-// GetSwarm returns a deep-cloned snapshot of swarmID without hydrating historical Nexum stores.
-func (m *Manager) GetSwarm(swarmID string) (*SwarmSnapshot, bool) {
+func (m *Manager) snapshotActivityStale(pub *SwarmSnapshot) bool {
+	if pub == nil {
+		return true
+	}
+	for _, mem := range pub.Members {
+		if mem == nil {
+			continue
+		}
+		if atomAct := m.getMemberAtomicLastActiveAt(pub.SwarmID, mem.Name, mem.ConversationID); atomAct.After(mem.LastActiveAt) {
+			return true
+		}
+	}
+	return false
+}
+
+// overlayAtomicLastActiveShallow returns a read-only shallow copy of pub with a cloned
+// Members map containing updated MemberRecord copies for any member whose atomic
+// LastActiveAt advanced beyond pub. pub itself is never mutated.
+func (m *Manager) overlayAtomicLastActiveShallow(pub *SwarmSnapshot) *SwarmSnapshot {
+	if pub == nil {
+		return nil
+	}
+	cp := *pub
+	if len(pub.Members) > 0 {
+		members := make(map[string]*MemberRecord, len(pub.Members))
+		for k, mem := range pub.Members {
+			if mem == nil {
+				members[k] = nil
+				continue
+			}
+			if atomAct := m.getMemberAtomicLastActiveAt(pub.SwarmID, mem.Name, mem.ConversationID); atomAct.After(mem.LastActiveAt) {
+				mCopy := *mem
+				mCopy.LastActiveAt = atomAct
+				members[k] = &mCopy
+			} else {
+				members[k] = mem
+			}
+		}
+		cp.Members = members
+	}
+	return &cp
+}
+
+// GetSwarmReadOnly returns an immutable versioned copy-on-write snapshot of swarmID without hydrating
+// historical Nexum stores (0 B/op on steady reads). Callers MUST NOT mutate the returned *SwarmSnapshot.
+func (m *Manager) GetSwarmReadOnly(swarmID string) (*SwarmSnapshot, bool) {
 	if m == nil {
 		return nil, false
 	}
@@ -250,28 +305,92 @@ func (m *Manager) GetSwarm(swarmID string) (*SwarmSnapshot, bool) {
 	if err != nil {
 		return nil, false
 	}
-	if err := m.ensureSnapshotHydrated(ls); err != nil {
-		return nil, false
-	}
-	if err := m.rlockHydrated(ls); err != nil {
-		return nil, false
-	}
-	snap := ls.snapshotLocked()
-	ls.mu.RUnlock()
-	if snap != nil {
-		for _, mem := range snap.Members {
-			if mem == nil {
-				continue
+	// Lock-free fast path: serve published COW snapshot without ever blocking on writers holding ls.mu.Lock().
+	// When only atomic member LastActiveAt advanced, shallow-overlay Members without deep-cloning ls.aggregate.
+	if pub := ls.snapshots.loadPublished(); pub != nil {
+		if !m.snapshotActivityStale(pub) {
+			if !ls.active.Load() {
+				m.recordHistoricalLRUHit(ls)
 			}
-			if atomAct := m.getMemberAtomicLastActiveAt(snap.SwarmID, mem.Name, mem.ConversationID); atomAct.After(mem.LastActiveAt) {
-				mem.LastActiveAt = atomAct
-			}
+			return pub, true
 		}
+		overlaid := m.overlayAtomicLastActiveShallow(pub)
+		ls.snapshots.casPublished(pub, overlaid)
+		if !ls.active.Load() {
+			m.recordHistoricalLRUHit(ls)
+		}
+		return overlaid, true
+	}
+	ls.mu.RLock()
+	if pub := ls.snapshots.loadPublished(); pub != nil {
+		ls.mu.RUnlock()
+		if m.snapshotActivityStale(pub) {
+			overlaid := m.overlayAtomicLastActiveShallow(pub)
+			ls.snapshots.casPublished(pub, overlaid)
+			pub = overlaid
+		}
+		if !ls.active.Load() {
+			m.recordHistoricalLRUHit(ls)
+		}
+		return pub, true
+	}
+	if !ls.aggregate.Hydrated() {
+		ls.mu.RUnlock()
+		if err := m.ensureSnapshotHydrated(ls); err != nil {
+			return nil, false
+		}
+		if err := m.rlockHydrated(ls); err != nil {
+			return nil, false
+		}
+	}
+	ls.snapshots.buildMu.Lock()
+	pub := ls.snapshots.loadPublished()
+	if pub == nil {
+		snap := ls.snapshotLocked()
+		if snap != nil {
+			for _, mem := range snap.Members {
+				if mem == nil {
+					continue
+				}
+				if atomAct := m.getMemberAtomicLastActiveAt(snap.SwarmID, mem.Name, mem.ConversationID); atomAct.After(mem.LastActiveAt) {
+					mem.LastActiveAt = atomAct
+				}
+			}
+			// Safe to publish while holding ls.mu.RLock()+ls.snapshots.buildMu: no writer holds ls.mu.Lock().
+			ls.snapshots.storePublished(snap)
+		}
+		pub = snap
+	}
+	ls.snapshots.buildMu.Unlock()
+	ls.mu.RUnlock()
+	if pub != nil && m.snapshotActivityStale(pub) {
+		overlaid := m.overlayAtomicLastActiveShallow(pub)
+		ls.snapshots.casPublished(pub, overlaid)
+		pub = overlaid
 	}
 	if !ls.active.Load() {
 		m.recordHistoricalLRUHit(ls)
 	}
-	return snap, true
+	return pub, pub != nil
+}
+
+// GetSwarm returns a mutation-isolated snapshot of swarmID without hydrating historical Nexum stores.
+// Backed by ls.snapshots so ls.mu.RLock() is bypassed on steady reads and the slab-allocated
+// clone runs completely lock-free outside ls.mu.
+func (m *Manager) GetSwarm(swarmID string) (*SwarmSnapshot, bool) {
+	pub, ok := m.GetSwarmReadOnly(swarmID)
+	if !ok || pub == nil {
+		return nil, false
+	}
+	return cloneSwarmSnapshot(pub), true
+}
+
+type readyTasksCacheKey struct {
+	planHead        string
+	height          uint64
+	taskMutationSeq uint64
+	paused          bool
+	valid           bool
 }
 
 // ReadyTasks returns tasks currently unlocked according to Nexum CoordinationStore.ReadyTasks,
@@ -283,8 +402,14 @@ func (m *Manager) ReadyTasks(swarmID string) ([]string, error) {
 	}
 	ls.mu.RLock()
 	if ls.aggregate.Hydrated() {
-		cacheKey := fmt.Sprintf("%s|%d|%d|%t", ls.aggregate.NexumPlanHead(), ls.aggregate.Height(), ls.taskMutationSeq.Load(), ls.aggregate.Paused())
-		if ls.readyCacheKey == cacheKey {
+		cacheKey := readyTasksCacheKey{
+			planHead:        ls.aggregate.NexumPlanHead(),
+			height:          ls.aggregate.Height(),
+			taskMutationSeq: ls.taskMutationSeq.Load(),
+			paused:          ls.aggregate.Paused(),
+			valid:           true,
+		}
+		if ls.readyCacheMeta == cacheKey {
 			cached := slices.Clone(ls.readyCache)
 			ls.mu.RUnlock()
 			return cached, nil
@@ -300,12 +425,19 @@ func (m *Manager) ReadyTasks(swarmID string) ([]string, error) {
 	if err := m.ensureStateLocked(ls); err != nil {
 		return nil, err
 	}
-	cacheKey := fmt.Sprintf("%s|%d|%d|%t", ls.aggregate.NexumPlanHead(), ls.aggregate.Height(), ls.taskMutationSeq.Load(), ls.aggregate.Paused())
-	if ls.readyCacheKey == cacheKey {
+	cacheKey := readyTasksCacheKey{
+		planHead:        ls.aggregate.NexumPlanHead(),
+		height:          ls.aggregate.Height(),
+		taskMutationSeq: ls.taskMutationSeq.Load(),
+		paused:          ls.aggregate.Paused(),
+		valid:           true,
+	}
+	if ls.readyCacheMeta == cacheKey {
 		return slices.Clone(ls.readyCache), nil
 	}
 	if ls.aggregate.Paused() {
-		ls.readyCacheKey = cacheKey
+		ls.readyCacheMeta = cacheKey
+		ls.readyCacheKey = nonEmpty(ls.aggregate.NexumPlanHead(), "paused")
 		ls.readyCache = []string{}
 		return []string{}, nil
 	}
@@ -348,7 +480,8 @@ func (m *Manager) ReadyTasks(swarmID string) ([]string, error) {
 			names = append(names, tn)
 		}
 	}
-	ls.readyCacheKey = cacheKey
+	ls.readyCacheMeta = cacheKey
+	ls.readyCacheKey = nonEmpty(ls.aggregate.NexumPlanHead(), "ready")
 	ls.readyCache = slices.Clone(names)
 	return names, nil
 }

@@ -28,30 +28,63 @@ type KillMemberResult struct {
 }
 
 func (m *Manager) startArchivePool() {
-	if m == nil {
-		return
-	}
-	m.archiveMu.Lock()
-	if m.archiveCh != nil || m.archiveClosed {
-		m.archiveMu.Unlock()
-		return
-	}
-	m.archiveCh = make(chan archiveTranscriptJob, 128)
-	ch := m.archiveCh
-	m.archiveMu.Unlock()
+	// Archive workers are spawned lazily on demand (max defaultArchiveWorkerPoolCount=2)
+	// in enqueueArchiveMemberTranscript so idle daemons retain 0 archive goroutines.
+}
 
-	workers := min(defaultArchiveWorkerPoolCount, max(1, runtime.NumCPU()))
-	for i := 0; i < workers; i++ {
-		m.archiveWG.Add(1)
-		go func() {
-			defer m.archiveWG.Done()
-			for job := range ch {
-				dst := compressTranscriptGzip(job.srcPath, job.dstPath)
-				if job.done != nil {
-					job.done <- dst
+func (m *Manager) archiveWorkerIdleDuration() time.Duration {
+	if m != nil && m.archiveIdleTimeout > 0 {
+		return m.archiveIdleTimeout
+	}
+	return archiveWorkerIdleTimeout
+}
+
+func (m *Manager) runArchiveWorker(ch <-chan archiveTranscriptJob) {
+	defer m.archiveWG.Done()
+	idleTimeout := m.archiveWorkerIdleDuration()
+	timer := time.NewTimer(idleTimeout)
+	defer func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}()
+	for {
+		select {
+		case job, ok := <-ch:
+			if !ok {
+				m.archiveMu.Lock()
+				if m.archiveWorkers > 0 {
+					m.archiveWorkers--
+				}
+				m.archiveMu.Unlock()
+				return
+			}
+			dst := compressTranscriptGzip(job.srcPath, job.dstPath)
+			if job.done != nil {
+				job.done <- dst
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
 				}
 			}
-		}()
+			timer.Reset(idleTimeout)
+		case <-timer.C:
+			m.archiveMu.Lock()
+			if len(ch) == 0 {
+				if m.archiveWorkers > 0 {
+					m.archiveWorkers--
+				}
+				m.archiveMu.Unlock()
+				return
+			}
+			m.archiveMu.Unlock()
+			timer.Reset(idleTimeout)
+		}
 	}
 }
 
@@ -64,6 +97,7 @@ func (m *Manager) stopArchivePool() {
 		m.archiveClosed = true
 		if m.archiveCh != nil {
 			close(m.archiveCh)
+			m.archiveCh = nil
 		}
 	}
 	m.archiveMu.Unlock()
@@ -129,14 +163,6 @@ func (m *Manager) enqueueArchiveMemberTranscript(swarmID, memberName, convID str
 	dst := filepath.Join(dstDir, sanitizeName(memberName)+".jsonl.gz")
 	done := make(chan string, 1)
 
-	m.archiveMu.Lock()
-	closed := m.archiveClosed
-	ch := m.archiveCh
-	m.archiveMu.Unlock()
-	if closed || ch == nil {
-		done <- compressTranscriptGzip(src, dst)
-		return done
-	}
 	job := archiveTranscriptJob{
 		swarmID:    swarmID,
 		memberName: memberName,
@@ -144,11 +170,45 @@ func (m *Manager) enqueueArchiveMemberTranscript(swarmID, memberName, convID str
 		dstPath:    dst,
 		done:       done,
 	}
+
+	// Hold archiveMu across non-blocking enqueue + worker/overflow archiveWG.Add(1) so:
+	// (1) a worker cannot idle-exit seeing len(ch)==0 before job is pushed (prevents deadlock),
+	// (2) stopArchivePool() cannot close(m.archiveCh) before ch<-job (prevents send-on-closed panic),
+	// (3) archiveWG.Add(1) strictly happens-before stopArchivePool()'s archiveWG.Wait() (prevents WG race).
+	m.archiveMu.Lock()
+	if m.archiveClosed {
+		m.archiveMu.Unlock()
+		done <- compressTranscriptGzip(src, dst)
+		return done
+	}
+	if m.archiveCh == nil {
+		m.archiveCh = make(chan archiveTranscriptJob, 16)
+	}
+	ch := m.archiveCh
+	enqueued := false
 	select {
 	case ch <- job:
+		enqueued = true
 	default:
-		// Pool queue saturated: run in tracked async helper or inline cleanly without blocking forever.
+	}
+	spawnWorker := false
+	spawnOverflow := false
+	if enqueued {
+		maxWorkers := min(defaultArchiveWorkerPoolCount, max(1, runtime.NumCPU()))
+		if m.archiveWorkers < maxWorkers {
+			m.archiveWorkers++
+			m.archiveWG.Add(1)
+			spawnWorker = true
+		}
+	} else {
 		m.archiveWG.Add(1)
+		spawnOverflow = true
+	}
+	m.archiveMu.Unlock()
+
+	if spawnWorker {
+		go m.runArchiveWorker(ch)
+	} else if spawnOverflow {
 		go func() {
 			defer m.archiveWG.Done()
 			done <- compressTranscriptGzip(src, dst)

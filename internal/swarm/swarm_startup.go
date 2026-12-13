@@ -2,7 +2,7 @@ package swarm
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	sqlstore "github.com/WillBeebe/nectere/internal/swarm/state/sql"
 	"github.com/WillBeebe/nectere/internal/swarm/views"
 	"github.com/WillBeebe/nectere/internal/worktree"
@@ -78,6 +80,10 @@ func cloneTreeBudgetPtr(b *TreeBudget) *TreeBudget {
 	return model.CloneTreeBudgetPtr(b)
 }
 
+func buildSwarmSummaryWithStats(st *SwarmSnapshot, depth int, eff EffectiveTaskStats, pendingAtt int) SwarmSummary {
+	return views.BuildSwarmSummaryWithStats(st, depth, eff, pendingAtt)
+}
+
 func buildSwarmSummaryFromState(st *SwarmSnapshot, depth int) SwarmSummary {
 	return views.BuildSwarmSummaryFromState(st, depth)
 }
@@ -86,13 +92,30 @@ func (ls *liveSwarm) refreshLightViewLocked() {
 	if ls == nil || !ls.aggregate.Hydrated() {
 		return
 	}
+	ls.snapshots.invalidatePublished()
+	pendingAtt := ls.aggregate.PendingAttentionCount()
+	curSeq := ls.taskMutationSeq.Load()
+	var eff EffectiveTaskStats
+	if ls.cachedEffValid && ls.cachedEffSeq == curSeq && ls.cachedPendingAtt == pendingAtt {
+		eff = ls.cachedEffStats
+	} else {
+		eff = ls.aggregate.EffectiveTaskStats()
+		eff.AllTaskBuckets = nil // not needed in cached summary view
+		ls.cachedEffStats = eff
+		ls.cachedEffSeq = curSeq
+		ls.cachedPendingAtt = pendingAtt
+		ls.cachedEffValid = true
+	}
 	lv := &swarmLightView{
-		Summary:     ls.aggregate.Summary(ls.depth),
+		Summary:     ls.aggregate.SummaryWithStats(ls.depth, eff, pendingAtt),
 		Lineage:     ls.aggregate.Lineage(),
 		Budget:      ls.aggregate.Budget(),
 		CoordConvID: ls.aggregate.CoordinatorConvID(),
 	}
 	ls.lightView.Store(lv)
+	// Strictly invalidate summariesCache AFTER storing the new lightView so concurrent
+	// loadOrBuildSummariesCache readers cannot observe a post-bump seq with a stale lightView.
+	ls.snapshots.invalidateSummaries()
 }
 
 // restoreTerminalHeader rebuilds runtime indexes without hydrating historical records.
@@ -175,21 +198,28 @@ func restoreTerminalHeader(header *sqlstore.TerminalHeader, dir, statePath strin
 		ConsensusMode:     metaSnap.ConsensusMode,
 		ProtocolVersion:   metaSnap.ProtocolVersion,
 		EpochHeight:       metaSnap.EpochHeight,
+		Archived:          metaSnap.Archived,
+		Paused:            metaSnap.Paused,
 		CreatedAt:         metaSnap.CreatedAt,
 		UpdatedAt:         metaSnap.UpdatedAt,
 	}
 
+	var openOpts ShardedGoalStoreOptions
+	if strings.TrimSpace(metaSnap.GoalStoreMode) != "" {
+		openOpts = ShardedGoalStoreOptions{Mode: metaSnap.GoalStoreMode}
+	}
 	ls := &liveSwarm{
-		swarmID: metaSnap.SwarmID,
-		depth:   depth,
-		dir:     dir,
+		swarmID:     metaSnap.SwarmID,
+		rootSwarmID: rootID,
+		depth:       depth,
+		dir:         dir,
 
 		stateStore: stateStore,
 		sqlState:   sqlSt,
 		boardPath:  filepath.Join(dir, "board.jsonl"),
 		statePath:  statePath,
 
-		shardedOpts: swarmStoreOpenOpts(&metaSnap),
+		shardedOpts: openOpts,
 	}
 	if !metaSnap.UpdatedAt.IsZero() {
 		ls.lastActivityUnixNano.Store(metaSnap.UpdatedAt.UnixNano())
@@ -203,8 +233,8 @@ func restoreTerminalHeader(header *sqlstore.TerminalHeader, dir, statePath strin
 	ls.active.Store(false)
 	ls.lightView.Store(&swarmLightView{
 		Summary:     sum,
-		Lineage:     cloneSwarmLineagePtr(metaSnap.Lineage),
-		Budget:      cloneTreeBudgetPtr(metaSnap.Budget),
+		Lineage:     metaSnap.Lineage,
+		Budget:      metaSnap.Budget,
 		CoordConvID: metaSnap.CoordinatorConvID,
 	})
 
@@ -246,32 +276,13 @@ func (m *Manager) loadExistingSwarms() error {
 		return nil
 	}
 
-	var headers sqlstore.TerminalHeaders
-	defer headers.Close()
-
-	loadOne := func(swarmDirName string) *bootLoadedSwarm {
+	loadFallback := func(swarmDirName string) *bootLoadedSwarm {
 		dir := filepath.Join(swarmsRoot, swarmDirName)
 		statePath := filepath.Join(dir, "state.json")
 
 		stateStore, sErr := NewSwarmStateStore(dir, swarmDirName, 0, m.backend)
 		if sErr != nil {
 			return nil
-		}
-
-		// Fast path: header-only read for terminal SQLite swarms (skips full JSON unmarshal,
-		// schema DDL, Nexum stores, KeyVault, ArtifactStore, and WAL checkpoint/TRUNCATE).
-		if stateStore.BackendMode() == StoreBackendSQLite {
-			dbPath := filepath.Join(dir, "nexum.db")
-			if owner, oErr := readDBOwnerMarker(dir); oErr == nil && owner != "" {
-				dbPath = filepath.Join(swarmsRoot, owner, "nexum.db")
-			}
-			if info, stErr := os.Stat(dbPath); stErr == nil && !info.IsDir() {
-				if header, err := headers.Read(context.Background(), dbPath, swarmDirName); err == nil && header != nil {
-					if row := restoreTerminalHeader(header, dir, statePath, m.backend); row != nil {
-						return row
-					}
-				}
-			}
 		}
 
 		st, loadErr := stateStore.LoadSnapshot()
@@ -300,10 +311,24 @@ func (m *Manager) loadExistingSwarms() error {
 		}
 		sqlSt, _ := stateStore.(*sqlStateStore)
 
+		rootID := st.SwarmID
+		parentID := ""
+		parentTask := ""
+		poolID := ""
+		if st.Lineage != nil {
+			if st.Lineage.RootSwarmID != "" {
+				rootID = st.Lineage.RootSwarmID
+			}
+			parentID = st.Lineage.ParentSwarmID
+			parentTask = st.Lineage.ParentTaskName
+			poolID = st.Lineage.VerifierPoolSwarmID
+		}
+
 		ls := &liveSwarm{
-			swarmID: st.SwarmID,
-			depth:   depth,
-			dir:     dir,
+			swarmID:     st.SwarmID,
+			rootSwarmID: rootID,
+			depth:       depth,
+			dir:         dir,
 
 			stateStore: stateStore,
 			sqlState:   sqlSt,
@@ -319,19 +344,6 @@ func (m *Manager) loadExistingSwarms() error {
 		if authCfg, ok := loadAuthorityClusterConfig(dir); ok {
 			ls.v3ClusterID = authCfg.ClusterID
 			ls.v3AuthorityMembers = slices.Clone(authCfg.Members)
-		}
-
-		rootID := st.SwarmID
-		parentID := ""
-		parentTask := ""
-		poolID := ""
-		if st.Lineage != nil {
-			if st.Lineage.RootSwarmID != "" {
-				rootID = st.Lineage.RootSwarmID
-			}
-			parentID = st.Lineage.ParentSwarmID
-			parentTask = st.Lineage.ParentTaskName
-			poolID = st.Lineage.VerifierPoolSwarmID
 		}
 
 		ls.aggregate.Restore(st)
@@ -475,18 +487,93 @@ func (m *Manager) loadExistingSwarms() error {
 		}
 		ls.active.Store(false)
 		ls.aggregate.Restore(nil)
+		ls.snapshots.invalidatePublished()
 		_ = closeBackendSwarmDB(m.backend, st.SwarmID)
 		return out
 	}
 
+	// Group swarm directories by resolved SQLite dbPath (or standalone fallback) BEFORE opening any DB
+	// so at most maxBootConcurrency (4) short-lived cache_size=-256 single-conn SQLite handles are
+	// ever open simultaneously, and every handle shrinks & closes immediately after its group finishes.
+	type bootItem struct {
+		idx     int
+		dirName string
+	}
+	type bootDBGroup struct {
+		dbPath string // empty => direct fallback (flat-file / non-SQLite / missing db)
+		items  []bootItem
+	}
+	groupByDB := make(map[string]int)
+	groups := make([]bootDBGroup, 0, len(dirs))
+	for i, d := range dirs {
+		dir := filepath.Join(swarmsRoot, d)
+		dbPath := ""
+		if stStore, sErr := NewSwarmStateStore(dir, d, 0, m.backend); sErr == nil && stStore.BackendMode() == StoreBackendSQLite {
+			cand := filepath.Join(dir, "nexum.db")
+			if owner, oErr := readDBOwnerMarker(dir); oErr == nil && owner != "" {
+				cand = filepath.Join(swarmsRoot, owner, "nexum.db")
+			}
+			if info, stErr := os.Stat(cand); stErr == nil && !info.IsDir() {
+				dbPath = cand
+			}
+		}
+		if dbPath == "" {
+			groups = append(groups, bootDBGroup{items: []bootItem{{idx: i, dirName: d}}})
+			continue
+		}
+		if gIdx, ok := groupByDB[dbPath]; ok {
+			groups[gIdx].items = append(groups[gIdx].items, bootItem{idx: i, dirName: d})
+		} else {
+			groupByDB[dbPath] = len(groups)
+			groups = append(groups, bootDBGroup{dbPath: dbPath, items: []bootItem{{idx: i, dirName: d}}})
+		}
+	}
+
 	results := make([]*bootLoadedSwarm, len(dirs))
-	numWorkers := min(8, max(1, runtime.NumCPU()))
-	if numWorkers > len(dirs) {
-		numWorkers = len(dirs)
+	processGroup := func(g bootDBGroup) {
+		if g.dbPath == "" {
+			for _, it := range g.items {
+				results[it.idx] = loadFallback(it.dirName)
+			}
+			return
+		}
+		var fallbackItems []bootItem
+		if readDSN, dErr := statebackend.SQLiteColdReadURI(g.dbPath); dErr == nil {
+			if rdb, oErr := sql.Open("sqlite", readDSN); oErr == nil {
+				rdb.SetMaxOpenConns(1)
+				rdb.SetMaxIdleConns(1)
+				rdb.SetConnMaxIdleTime(statebackend.SQLiteConnMaxIdleTime)
+				for _, it := range g.items {
+					dir := filepath.Join(swarmsRoot, it.dirName)
+					statePath := filepath.Join(dir, "state.json")
+					if header, hErr := sqlstore.ReadTerminalHeaderFromDB(context.Background(), rdb, it.dirName); hErr == nil && header != nil {
+						if row := restoreTerminalHeader(header, dir, statePath, m.backend); row != nil {
+							results[it.idx] = row
+							continue
+						}
+					}
+					fallbackItems = append(fallbackItems, it)
+				}
+				statebackend.ShrinkSQLiteMemory(rdb)
+				_ = rdb.Close()
+			} else {
+				fallbackItems = g.items
+			}
+		} else {
+			fallbackItems = g.items
+		}
+		for _, it := range fallbackItems {
+			results[it.idx] = loadFallback(it.dirName)
+		}
+	}
+
+	numWorkers := min(maxBootConcurrency, max(1, runtime.NumCPU()))
+	if numWorkers > len(groups) {
+		numWorkers = len(groups)
 	}
 	if numWorkers <= 1 {
-		for i, d := range dirs {
-			results[i] = loadOne(d)
+		for _, g := range groups {
+			processGroup(g)
 		}
 	} else {
 		var nextIdx atomic.Int64
@@ -497,10 +584,10 @@ func (m *Manager) loadExistingSwarms() error {
 				defer wg.Done()
 				for {
 					idx := int(nextIdx.Add(1) - 1)
-					if idx >= len(dirs) {
+					if idx >= len(groups) {
 						return
 					}
-					results[idx] = loadOne(dirs[idx])
+					processGroup(groups[idx])
 				}
 			}()
 		}
@@ -509,10 +596,12 @@ func (m *Manager) loadExistingSwarms() error {
 
 	loaded := make([]*bootLoadedSwarm, 0, len(results))
 	var historical []*bootLoadedSwarm
+	activeRoots := make(map[string]bool)
 	for _, r := range results {
 		if r == nil || r.ls == nil {
 			continue
 		}
+		r.ls.snapshots.bindSummaries(&m.summaries)
 		if r.ls.residency == nil {
 			if err := m.registerSwarmResidency(r.ls, nil, nil, r.isActive); err != nil {
 				log.Printf("[swarm] register store residency %q: %v", r.swarmID, err)
@@ -522,6 +611,7 @@ func (m *Manager) loadExistingSwarms() error {
 		m.swarms[r.swarmID] = r.ls
 		loaded = append(loaded, r)
 		if r.isActive {
+			activeRoots[r.rootID] = true
 			m.registerBlackboardAnnealHook(r.swarmID)
 			for _, ce := range r.convEntries {
 				m.addConvMembershipLocked(ce.convID, ConvMembership{
@@ -548,57 +638,62 @@ func (m *Manager) loadExistingSwarms() error {
 		}
 	}
 
-	// Pass 2: Initialize per-root treeTrackers, pool verifier mirrors, and active execution slots
-	// in strictly ascending (Depth, SwarmID) order so root vaults & trackers exist before children attach.
-	sort.Slice(loaded, func(i, j int) bool {
-		if loaded[i].depth != loaded[j].depth {
-			return loaded[i].depth < loaded[j].depth
-		}
-		return loaded[i].swarmID < loaded[j].swarmID
-	})
-	for _, item := range loaded {
-		tr := m.treeTrackers[item.rootID]
-		if tr == nil {
-			tr = newRootTreeTracker(item.rootID, item.policy, item.budget, m.nowForLineage())
-			m.treeTrackers[item.rootID] = tr
-		}
-		item.ls.treeTracker = tr
-		actTime := item.updatedAt
-		if actTime.IsZero() {
-			actTime = m.nowForLineage().UTC()
-		}
-		tr.RegisterSwarm(item.swarmID, item.parentID, &item.ls.lastActivityUnixNano, item.isActive, actTime)
-		if item.isActive && item.depth > 0 && item.hasBudget {
-			tr.RegisterChildBudget(item.swarmID, item.budget)
-		}
-		if item.isActive && item.ls.vault != nil {
-			tr.SetPoolVault(item.swarmID, item.ls.vault, item.coordConvID)
-		}
-		if item.poolID != "" {
-			item.ls.verifierPoolVault = tr.PoolVault(item.poolID)
-		}
-		if item.isActive {
-			for _, am := range item.activeMembers {
-				if am.convID != "" {
-					tr.RegisterExistingMember(item.swarmID, am.convID)
-				}
-				if am.role == RoleVerifier && !am.inherited {
-					tr.UpsertPoolVerifier(item.swarmID, am.poolVerifierInfo)
-				}
+	// Pass 2: Initialize per-root treeTrackers ONLY for active root trees (lazy for terminal trees,
+	// eliminating cold boot tracker overhead) in strictly ascending (Depth, SwarmID) order.
+	if len(activeRoots) > 0 {
+		sort.Slice(loaded, func(i, j int) bool {
+			if loaded[i].depth != loaded[j].depth {
+				return loaded[i].depth < loaded[j].depth
 			}
-			for _, slot := range item.activeSlots {
-				var generation uint64
-				var host *resources.HostActive
-				if item.ls.aggregate.Hydrated() {
-					if task := item.ls.aggregate.Task(slot.taskName); task != nil {
-						generation = task.Generation
-						if member := item.ls.aggregate.Member(task.Assignee); member != nil && isLocalActiveConvEligible(member.ConversationID, member.Transport) {
-							host = m.localActive
-						}
+			return loaded[i].swarmID < loaded[j].swarmID
+		})
+		for _, item := range loaded {
+			if !activeRoots[item.rootID] {
+				continue
+			}
+			tr := m.treeTrackers[item.rootID]
+			if tr == nil {
+				tr = newRootTreeTracker(item.rootID, item.policy, item.budget, m.nowForLineage())
+				m.treeTrackers[item.rootID] = tr
+			}
+			item.ls.treeTracker = tr
+			actTime := item.updatedAt
+			if actTime.IsZero() {
+				actTime = m.nowForLineage().UTC()
+			}
+			tr.RegisterSwarm(item.swarmID, item.parentID, &item.ls.lastActivityUnixNano, item.isActive, actTime)
+			if item.isActive && item.depth > 0 && item.hasBudget {
+				tr.RegisterChildBudget(item.swarmID, item.budget)
+			}
+			if item.isActive && item.ls.vault != nil {
+				tr.SetPoolVault(item.swarmID, item.ls.vault, item.coordConvID)
+			}
+			if item.poolID != "" {
+				item.ls.verifierPoolVault = tr.PoolVault(item.poolID)
+			}
+			if item.isActive {
+				for _, am := range item.activeMembers {
+					if am.convID != "" {
+						tr.RegisterExistingMember(item.swarmID, am.convID)
+					}
+					if am.role == RoleVerifier && !am.inherited {
+						tr.UpsertPoolVerifier(item.swarmID, am.poolVerifierInfo)
 					}
 				}
-				scope := resources.Scope{SwarmID: item.swarmID, TaskName: slot.taskName, Generation: generation}
-				m.taskResources.SetExecution(scope, resources.RestoreExecution(scope, slot.convID, tr.RootResources, host, m.maxLocalActiveLimit()))
+				for _, slot := range item.activeSlots {
+					var generation uint64
+					var host *resources.HostActive
+					if item.ls.aggregate.Hydrated() {
+						if task := item.ls.aggregate.Task(slot.taskName); task != nil {
+							generation = task.Generation
+							if member := item.ls.aggregate.Member(task.Assignee); member != nil && isLocalActiveConvEligible(member.ConversationID, member.Transport) {
+								host = m.localActive
+							}
+						}
+					}
+					scope := resources.Scope{SwarmID: item.swarmID, TaskName: slot.taskName, Generation: generation}
+					m.taskResources.SetExecution(scope, resources.RestoreExecution(scope, slot.convID, tr.RootResources, host, m.maxLocalActiveLimit()))
+				}
 			}
 		}
 	}
@@ -620,6 +715,7 @@ func (m *Manager) loadExistingSwarms() error {
 			}
 		}
 	}
+	m.invalidateSummariesCache()
 	return nil
 }
 
@@ -759,11 +855,15 @@ func (m *Manager) collectActiveConvMetas() map[string]activeconv.Meta {
 	}
 
 	m.mu.RLock()
-	dirtyList := make([]*liveSwarm, 0, len(m.swarms))
+	swarmCount := len(m.swarms)
+	dirtyList := make([]*liveSwarm, 0, swarmCount)
 	for _, ls := range m.swarms {
-		// Fast-path skip clean swarms without acquiring ls.mu.Lock().
-		if ls.idxDirty.Load() {
-			dirtyList = append(dirtyList, ls)
+		if ls != nil {
+			ls.snapshots.bindSummaries(&m.summaries)
+			// Fast-path skip clean swarms without acquiring ls.mu.Lock().
+			if ls.idxDirty.Load() {
+				dirtyList = append(dirtyList, ls)
+			}
 		}
 	}
 	for sid := range m.swarmConvEntries {
@@ -773,6 +873,10 @@ func (m *Manager) collectActiveConvMetas() map[string]activeconv.Meta {
 		}
 	}
 	m.mu.RUnlock()
+	if swarmCount != m.lastSyncedSwarmCount {
+		m.lastSyncedSwarmCount = swarmCount
+		m.invalidateSummariesCache()
+	}
 
 	// Sort only idxDirty swarms by (depth asc, swarmID asc) to maintain strict global lock order.
 	sort.Slice(dirtyList, func(i, j int) bool {
@@ -844,6 +948,55 @@ func (m *Manager) collectActiveConvMetas() map[string]activeconv.Meta {
 	return out
 }
 
+func activeConvMetaHash(meta activeconv.Meta) uint64 {
+	const (
+		fnvOffset64 = uint64(14695981039346656037)
+		fnvPrime64  = uint64(1099511628211)
+	)
+	h := fnvOffset64
+	mixByte := func(b byte) {
+		h ^= uint64(b)
+		h *= fnvPrime64
+	}
+	mixStr := func(s string) {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= fnvPrime64
+		}
+		mixByte(0xff)
+	}
+	mixU64 := func(v uint64) {
+		for i := 0; i < 8; i++ {
+			h ^= (v >> (uint(i) * 8)) & 0xff
+			h *= fnvPrime64
+		}
+	}
+	mixBool := func(b bool) {
+		if b {
+			mixByte(1)
+		} else {
+			mixByte(0)
+		}
+	}
+	mixStr(meta.ConversationID)
+	mixBool(meta.AnyUnread)
+	mixBool(meta.AnyPendingAction)
+	mixU64(uint64(len(meta.Swarms)))
+	for _, e := range meta.Swarms {
+		mixStr(e.SwarmID)
+		mixStr(e.MemberName)
+		mixStr(e.Role)
+		mixStr(e.Status)
+		mixU64(uint64(e.Depth))
+		mixStr(e.ParentSwarmID)
+		mixU64(e.RelevantBoardSeq)
+		mixBool(e.BoardSeq > 0)
+		mixU64(e.LastSeenSeq)
+		mixBool(e.HasPendingAction)
+	}
+	return h
+}
+
 func (m *Manager) reconcileActiveConvsOnStartup() {
 	m.syncIdxMu.Lock()
 	defer m.syncIdxMu.Unlock()
@@ -852,14 +1005,9 @@ func (m *Manager) reconcileActiveConvsOnStartup() {
 	activeSet := make(map[string]struct{}, len(cur))
 	for convID, meta := range cur {
 		activeSet[convID] = struct{}{}
-		dirtyKey := activeConvDirtyKey(meta)
-		if dirtyKey == "" {
-			if raw, err := json.Marshal(meta); err == nil {
-				dirtyKey = string(raw)
-			}
-		}
+		dirtyHash := activeConvMetaHash(meta)
 		if err := activeconv.WriteConvMeta(m.pluginDataDir, convID, meta); err == nil {
-			m.writtenActiveConv[convID] = dirtyKey
+			m.writtenActiveConv[convID] = dirtyHash
 		}
 	}
 	_ = activeconv.ReconcileShards(m.pluginDataDir, activeSet)
@@ -874,22 +1022,14 @@ func (m *Manager) syncActiveConvsIndex() {
 
 	cur := m.collectActiveConvMetas()
 
-	// Dirty-tracked per-conversation shard writes (zero O(N) monolithic rewrites; skips comlink: IDs
-	// and unaffected members whose RelevantBoardSeq/LastSeenSeq/HasPendingAction did not change).
+	// Dirty-tracked per-conversation shard writes using zero-alloc 64-bit FNV-1a dirty hashes.
 	for convID, meta := range cur {
-		dirtyKey := activeConvDirtyKey(meta)
-		if dirtyKey == "" {
-			raw, err := json.Marshal(meta)
-			if err != nil {
-				continue
-			}
-			dirtyKey = string(raw)
-		}
-		if prev, ok := m.writtenActiveConv[convID]; ok && prev == dirtyKey {
+		dirtyHash := activeConvMetaHash(meta)
+		if prev, ok := m.writtenActiveConv[convID]; ok && prev == dirtyHash {
 			continue
 		}
 		if err := activeconv.WriteConvMeta(m.pluginDataDir, convID, meta); err == nil {
-			m.writtenActiveConv[convID] = dirtyKey
+			m.writtenActiveConv[convID] = dirtyHash
 		}
 	}
 	for convID := range m.writtenActiveConv {
