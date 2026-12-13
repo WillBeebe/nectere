@@ -92,30 +92,53 @@ func IsPolicyZDRAttested(policy ZDRPolicy) bool {
 }
 
 // IsConfigZDRAttested reports whether OpenAI ZDR attestation is active for cfg,
-// giving Config.ExtraEnv precedence over Config.Options and os.LookupEnv.
+// giving Config.ExtraEnv (exact key first, then fail-closed case-insensitive match)
+// precedence over Config.Options (fail-closed across matching attestation keys)
+// and os.LookupEnv.
 func IsConfigZDRAttested(cfg harness.Config) bool {
 	if cfg.ExtraEnv != nil {
 		if v, ok := cfg.ExtraEnv[EnvOpenAIZDRAttested]; ok {
 			return strings.TrimSpace(v) == "1"
 		}
+		matched := false
 		for k, v := range cfg.ExtraEnv {
 			if strings.EqualFold(strings.TrimSpace(k), EnvOpenAIZDRAttested) {
-				return strings.TrimSpace(v) == "1"
+				matched = true
+				if strings.TrimSpace(v) != "1" {
+					return false
+				}
 			}
+		}
+		if matched {
+			return true
 		}
 	}
 	if cfg.Options != nil {
-		for _, k := range []string{"openai_zdr_attested", "NECTERE_OPENAI_ZDR_ATTESTED", "nectere_openai_zdr_attested"} {
-			raw, ok := cfg.Options[k]
-			if !ok || raw == nil {
+		matched := false
+		for k, raw := range cfg.Options {
+			if raw == nil {
 				continue
 			}
+			trimmedKey := strings.TrimSpace(k)
+			if !strings.EqualFold(trimmedKey, "openai_zdr_attested") && !strings.EqualFold(trimmedKey, EnvOpenAIZDRAttested) {
+				continue
+			}
+			matched = true
 			switch v := raw.(type) {
 			case bool:
-				return v
+				if !v {
+					return false
+				}
 			case string:
-				return strings.TrimSpace(v) == "1"
+				if strings.TrimSpace(v) != "1" {
+					return false
+				}
+			default:
+				return false
 			}
+		}
+		if matched {
+			return true
 		}
 	}
 	val, ok := os.LookupEnv(EnvOpenAIZDRAttested)
@@ -151,12 +174,14 @@ func ValidateZDRPolicy(policy ZDRPolicy) error {
 }
 
 // ValidateModelForConfig validates model against fail-closed Vertex MaaS ZDR rules
-// using cfg's attestation configuration.
+// using cfg's attestation configuration. It treats IsConfigZDRAttested(cfg) as
+// authoritative so explicit opt-outs via Config.Options or case-variant
+// Config.ExtraEnv keys cannot fall back to ambient NECTERE_OPENAI_ZDR_ATTESTED=1.
 func ValidateModelForConfig(model string, cfg harness.Config) error {
 	return ValidateZDRPolicy(ZDRPolicy{
 		Model:             model,
 		OpenAIZDRAttested: IsConfigZDRAttested(cfg),
-		LookupEnv:         cfg.LookupEnv,
+		LookupEnv:         func(string) (string, bool) { return "", false },
 	})
 }
 

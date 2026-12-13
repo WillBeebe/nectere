@@ -272,9 +272,6 @@ func runHelperCodexAPIModeProcess() {
 							"turn":     map[string]any{"id": turnID, "status": "completed"},
 						},
 					})
-				case "google/gemini-2.5-flash":
-					// Unreachable inside int switch; clean up outer branch below.
-
 				default:
 					writeMsg(map[string]any{
 						"jsonrpc": "2.0",
@@ -1384,6 +1381,163 @@ func TestITest_Offline_GPT6_ZDRFailClosedAndAllow(t *testing.T) {
 			t.Fatalf("ResolveModel(%q) even when attested = %v, want ErrZDRPolicyDenied", spoofed, err)
 		}
 	}
+
+	// 4. Explicit config opt-outs must override ambient NECTERE_OPENAI_ZDR_ATTESTED=1 fail-closed.
+	optOutCases := []struct {
+		name     string
+		extraEnv map[string]string
+		options  map[string]any
+	}{
+		{
+			name:    "option_bool_false",
+			options: map[string]any{"openai_zdr_attested": false},
+		},
+		{
+			name:    "option_string_zero",
+			options: map[string]any{"openai_zdr_attested": "0"},
+		},
+		{
+			name:    "option_string_empty",
+			options: map[string]any{"openai_zdr_attested": ""},
+		},
+		{
+			name:    "option_env_upper_false",
+			options: map[string]any{"NECTERE_OPENAI_ZDR_ATTESTED": false},
+		},
+		{
+			name:    "option_env_lower_zero",
+			options: map[string]any{"nectere_openai_zdr_attested": "0"},
+		},
+		{
+			name:    "option_mixed_case_false",
+			options: map[string]any{"OpenAI_ZDR_Attested": false},
+		},
+		{
+			name:    "option_invalid_type",
+			options: map[string]any{"openai_zdr_attested": 1},
+		},
+		{
+			name:    "option_conflicting_keys_fail_closed",
+			options: map[string]any{"openai_zdr_attested": true, "NECTERE_OPENAI_ZDR_ATTESTED": false},
+		},
+		{
+			name:     "extra_env_lowercase_zero",
+			extraEnv: map[string]string{"nectere_openai_zdr_attested": "0"},
+		},
+		{
+			name:     "extra_env_padded_zero",
+			extraEnv: map[string]string{" NECTERE_OPENAI_ZDR_ATTESTED ": "0"},
+		},
+		{
+			name: "extra_env_conflicting_case_variants_fail_closed",
+			extraEnv: map[string]string{
+				"nectere_openai_zdr_attested": "0",
+				"Nectere_OpenAI_ZDR_Attested": "1",
+			},
+		},
+	}
+	hitsBeforeOptOut := vertexHits.Load()
+	for _, tc := range optOutCases {
+		t.Run("opt_out_"+tc.name, func(t *testing.T) {
+			extraEnv := map[string]string{
+				"GOOGLE_APPLICATION_CREDENTIALS": "",
+				"CLOUDSDK_CONFIG":                t.TempDir(),
+				"GO_WANT_FAKE_GCLOUD_HELPER":     "1",
+				"FAKE_GCLOUD_TOKEN":              "fake-gcloud-gpt6-token",
+			}
+			for k, v := range tc.extraEnv {
+				extraEnv[k] = v
+			}
+			opts := map[string]any{
+				"gcloud_bin":          exe,
+				"disable_default_adc": true,
+			}
+			for k, v := range tc.options {
+				opts[k] = v
+			}
+			cfg := harness.Config{
+				Host:     harness.HostVertexMaaS,
+				Endpoint: vertexSrv.URL + "/v1",
+				ExtraEnv: extraEnv,
+				Options:  opts,
+			}
+			if vertexmaas.IsConfigZDRAttested(cfg) {
+				t.Fatalf("IsConfigZDRAttested = true, want false for %s", tc.name)
+			}
+			for _, blocked := range []string{"openai/gpt-6.3-astra", "gpt-6.3-astra", "openai/gpt-5.4"} {
+				if err := vertexmaas.ValidateModelForConfig(blocked, cfg); !errors.Is(err, vertexmaas.ErrZDRPolicyDenied) {
+					t.Fatalf("ValidateModelForConfig(%q) = %v, want ErrZDRPolicyDenied", blocked, err)
+				}
+			}
+
+			defaultModelOpts := map[string]any{"default_model": "openai/gpt-6.3-astra"}
+			for k, v := range opts {
+				defaultModelOpts[k] = v
+			}
+			if _, err := harness.Open(ctx, harness.Config{
+				Host:     harness.HostVertexMaaS,
+				Endpoint: vertexSrv.URL + "/v1",
+				ExtraEnv: extraEnv,
+				Options:  defaultModelOpts,
+			}); !errors.Is(err, vertexmaas.ErrZDRPolicyDenied) {
+				t.Fatalf("Open(default_model=openai/gpt-6.3-astra) = %v, want ErrZDRPolicyDenied", err)
+			}
+
+			drvOptOut, err := harness.Open(ctx, cfg)
+			if err != nil {
+				t.Fatalf("Open(opt-out %s) err = %v", tc.name, err)
+			}
+			defer func() { _ = drvOptOut.Close() }()
+
+			models, err := drvOptOut.GetModels(ctx)
+			if err != nil {
+				t.Fatalf("GetModels err = %v", err)
+			}
+			for _, m := range models {
+				if (strings.Contains(m.ModelEnum, "gpt-6") || strings.Contains(m.ModelEnum, "gpt-5")) && !m.Disabled {
+					t.Fatalf("expected %q Disabled=true under opt-out %s", m.ModelEnum, tc.name)
+				}
+			}
+			crit, err := drvOptOut.ResolveModel(ctx, "auto:critical")
+			if err != nil || strings.Contains(crit.Enum, "gpt-6") || strings.Contains(crit.Enum, "gpt-5") {
+				t.Fatalf("ResolveModel(auto:critical) = (%+v, %v)", crit, err)
+			}
+			for _, blocked := range []string{"openai/gpt-6.3-astra", "gpt-6.2-sol", "openai/gpt-5.4"} {
+				if _, err := drvOptOut.ResolveModel(ctx, blocked); !errors.Is(err, vertexmaas.ErrZDRPolicyDenied) {
+					t.Fatalf("ResolveModel(%q) = %v, want ErrZDRPolicyDenied", blocked, err)
+				}
+				if _, err := drvOptOut.StartCascade(ctx, lsclient.StartCascadeParams{RequestedModel: blocked}); !errors.Is(err, vertexmaas.ErrZDRPolicyDenied) {
+					t.Fatalf("StartCascade(%q) = %v, want ErrZDRPolicyDenied", blocked, err)
+				}
+				if err := drvOptOut.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: "s-optout", PlanModel: blocked, Prompt: "hi"}); !errors.Is(err, vertexmaas.ErrZDRPolicyDenied) {
+					t.Fatalf("SendUserCascadeMessage(%q) = %v, want ErrZDRPolicyDenied", blocked, err)
+				}
+			}
+		})
+	}
+	if vertexHits.Load() != hitsBeforeOptOut {
+		t.Fatalf("expected 0 Vertex HTTP hits during ZDR opt-out checks, got %d", vertexHits.Load()-hitsBeforeOptOut)
+	}
+
+	// 5. Explicit config attestation works when ambient env is unset, while ExtraEnv still beats Options.
+	t.Run("explicit_opt_in_and_precedence_without_ambient", func(t *testing.T) {
+		t.Setenv(vertexmaas.EnvOpenAIZDRAttested, "")
+		optInCfg := harness.Config{Options: map[string]any{"openai_zdr_attested": true}}
+		if err := vertexmaas.ValidateModelForConfig("openai/gpt-6.3-astra", optInCfg); err != nil {
+			t.Fatalf("ValidateModelForConfig(option true) err = %v", err)
+		}
+		lowerInCfg := harness.Config{ExtraEnv: map[string]string{"nectere_openai_zdr_attested": "1"}}
+		if err := vertexmaas.ValidateModelForConfig("openai/gpt-6.3-astra", lowerInCfg); err != nil {
+			t.Fatalf("ValidateModelForConfig(lowercase env 1) err = %v", err)
+		}
+		envBeatsOptCfg := harness.Config{
+			ExtraEnv: map[string]string{"nectere_openai_zdr_attested": "0"},
+			Options:  map[string]any{"openai_zdr_attested": true},
+		}
+		if err := vertexmaas.ValidateModelForConfig("openai/gpt-6.3-astra", envBeatsOptCfg); !errors.Is(err, vertexmaas.ErrZDRPolicyDenied) {
+			t.Fatalf("ValidateModelForConfig(extraEnv 0 beats option true) = %v, want ErrZDRPolicyDenied", err)
+		}
+	})
 }
 
 func TestITest_Offline_CodexAPIMode_MockVertex(t *testing.T) {
