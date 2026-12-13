@@ -18,6 +18,10 @@ var (
 	aliases    = make(map[string]string)
 )
 
+// HostVertexMaaS identifies the Google Cloud Vertex AI Model-as-a-Service
+// OpenAI-compatible host driver.
+const HostVertexMaaS = "vertex-maas"
+
 func normalizeBuiltinHost(s string) (string, bool) {
 	switch s {
 	case "", HostAuto, "default":
@@ -28,6 +32,8 @@ func normalizeBuiltinHost(s string) (string, bool) {
 		return HostCodex, true
 	case HostCursor, "cursor-cli", "cursor-agent":
 		return HostCursor, true
+	case HostVertexMaaS, "vertexmaas", "vertex_maas", "vertex-ai-maas":
+		return HostVertexMaaS, true
 	default:
 		return s, false
 	}
@@ -53,7 +59,8 @@ func normalizeHostLocked(raw string) string {
 }
 
 // NormalizeHost canonicalizes a host name or known alias ("agy" -> "antigravity",
-// "openai-codex" -> "codex", "cursor-cli"/"cursor-agent" -> "cursor", "default" -> "auto",
+// "openai-codex" -> "codex", "cursor-cli"/"cursor-agent" -> "cursor",
+// "vertexmaas"/"vertex_maas"/"vertex-ai-maas" -> "vertex-maas", "default" -> "auto",
 // plus any alias registered via RegisterAlias).
 func NormalizeHost(raw string) string {
 	registryMu.RLock()
@@ -126,7 +133,7 @@ func Registered() []string {
 	return out
 }
 
-// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", "cursor", or custom host)
+// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", "cursor", "vertex-maas", or custom host)
 // against NECTERE_HOST and runtime environment indicators, defaulting to HostAntigravity.
 func ResolveHost(explicit string) string {
 	return resolveHostWithLookup(explicit, os.LookupEnv)
@@ -176,6 +183,12 @@ func resolveHostWithLookup(explicit string, lookup func(string) (string, bool)) 
 	}
 	if tp, ok := lookup("TERM_PROGRAM"); ok && strings.EqualFold(strings.TrimSpace(tp), "cursor") {
 		return HostCursor
+	}
+	if hasAnyEnv(lookup,
+		"NECTERE_VERTEX_MAAS_ENDPOINT",
+		"VERTEX_MAAS_ENDPOINT",
+	) {
+		return HostVertexMaaS
 	}
 	return HostAntigravity
 }

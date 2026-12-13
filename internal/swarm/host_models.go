@@ -164,6 +164,58 @@ func isCodexModelCatalogWithProfile(models []lsclient.ModelInfo, prof *compiledP
 	return hasCodex
 }
 
+// normalizeCodexModelSlug strips repository path prefixes (e.g. "openai/" or
+// "publishers/openai/models/"), trailing "-maas" qualifiers, and effort suffixes.
+func normalizeCodexModelSlug(s string) string {
+	id := strings.ToLower(strings.TrimSpace(s))
+	if idx := strings.LastIndexByte(id, '/'); idx >= 0 {
+		id = strings.TrimSpace(id[idx+1:])
+	}
+	id = strings.TrimSuffix(id, "-maas")
+	id = strings.ToLower(strings.TrimSpace(stripCodexEffortSuffix(id)))
+	if strings.HasPrefix(id, "gpt-6") || strings.HasPrefix(id, "gpt-oss") {
+		for _, eff := range []string{"-xhigh", "-high", "-medium", "-med", "-low", "-max", "-minimal"} {
+			if strings.HasSuffix(id, eff) {
+				id = strings.TrimSuffix(id, eff)
+				break
+			}
+		}
+		id = strings.TrimSuffix(id, "-maas")
+	}
+	return id
+}
+
+func inferGPTOSSRank(joined, slug string) int {
+	tok := tokenizeModelText(joined + " " + slug)
+	switch {
+	case tok["max"] || tok["xhigh"] || tok["pro"] || tok["astra"] || tok["405b"] || tok["400b"]:
+		return 4
+	case tok["120b"] || tok["70b"] || tok["high"] || tok["sol"]:
+		return 3
+	case tok["20b"] || tok["mini"] || tok["nano"] || tok["lite"] || tok["low"] || tok["luna"] || tok["7b"] || tok["8b"] || tok["9b"]:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func inferCodexGPT6Rank(joined, slug string) (int, bool) {
+	tok := tokenizeModelText(joined + " " + slug)
+	isGPT6 := strings.HasPrefix(slug, "gpt-6") || (tok["gpt"] && tok["6"])
+	switch {
+	case containsAny(joined, "gpt-6.3-astra", "6.3-astra") || (isGPT6 && tok["astra"]):
+		return 4, true
+	case containsAny(joined, "gpt-6.2-sol", "6.2-sol") || (isGPT6 && tok["sol"]):
+		return 3, true
+	case containsAny(joined, "gpt-6.1-terra", "6.1-terra") || (isGPT6 && tok["terra"]):
+		return 2, true
+	case containsAny(joined, "gpt-6-luna", "gpt-6.0-luna") || (isGPT6 && tok["luna"]):
+		return 1, true
+	default:
+		return 0, false
+	}
+}
+
 // InferCodexModelRank maps an OpenAI/Codex model label/enum/query to a 1..4 cost rank.
 func InferCodexModelRank(label, enum, requested string) (int, bool) {
 	if strings.Contains(strings.ToUpper(enum), "MODEL_") {
@@ -172,10 +224,16 @@ func InferCodexModelRank(label, enum, requested string) (int, bool) {
 	if !IsCodexModelID(label) && !IsCodexModelID(enum) && !IsCodexModelID(requested) {
 		return 0, false
 	}
-	if enum == "" {
-		enum = requested
+	rawID := nonEmpty(enum, requested)
+	slug := normalizeCodexModelSlug(rawID)
+	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	if rk, ok := inferCodexGPT6Rank(joined, slug); ok {
+		return rk, true
 	}
-	return codexmodel.Rank(stripCodexEffortSuffix(enum), label), true
+	if strings.HasPrefix(slug, "gpt-oss") || containsAny(joined, "gpt-oss") {
+		return inferGPTOSSRank(joined, slug), true
+	}
+	return codexmodel.Rank(slug, label), true
 }
 
 // InferCodexCheckpoint returns a canonical checkpoint family for Codex/OpenAI models.
@@ -183,15 +241,37 @@ func InferCodexCheckpoint(label, enum, requested string) string {
 	if !IsCodexModelID(label) && !IsCodexModelID(enum) && !IsCodexModelID(requested) {
 		return ""
 	}
-	// Use the full picker ID for new checkpoints. Keep historical groupings
-	// for older GPT models whose variants share an underlying checkpoint.
-	id := strings.ToLower(stripCodexEffortSuffix(nonEmpty(enum, requested)))
-	if major, minor := codexmodel.Generation(id); major > 5 || (major == 5 && minor > 4) {
-		return id
-	}
+	// Use the normalized model slug for new checkpoints and gpt-oss variants.
+	// Keep historical groupings for older GPT models whose variants share an
+	// underlying checkpoint.
+	slug := normalizeCodexModelSlug(nonEmpty(enum, requested))
 	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
 	tok := tokenizeModelText(joined)
+	if strings.HasPrefix(slug, "gpt-oss") {
+		return slug
+	}
+	if slug != "" {
+		if major, minor := codexmodel.Generation(slug); major > 5 || (major == 5 && minor > 4) {
+			return slug
+		}
+	}
 	switch {
+	case containsAny(joined, "gpt-6.3-astra", "6.3-astra") || ((tok["gpt"] && tok["6"]) && tok["astra"]):
+		return "gpt-6.3-astra"
+	case containsAny(joined, "gpt-6.2-sol", "6.2-sol") || ((tok["gpt"] && tok["6"]) && tok["sol"]):
+		return "gpt-6.2-sol"
+	case containsAny(joined, "gpt-6.1-terra", "6.1-terra") || ((tok["gpt"] && tok["6"]) && tok["terra"]):
+		return "gpt-6.1-terra"
+	case containsAny(joined, "gpt-6-luna", "gpt-6.0-luna") || ((tok["gpt"] && tok["6"]) && tok["luna"]):
+		return "gpt-6-luna"
+	case containsAny(joined, "gpt-oss"):
+		if tok["120b"] {
+			return "gpt-oss-120b"
+		}
+		if tok["20b"] {
+			return "gpt-oss-20b"
+		}
+		return "gpt-oss"
 	case containsAny(joined, "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.1-codex-mini", "codex-mini"):
 		return "codex-mini"
 	case strings.Contains(joined, "o4-mini"):

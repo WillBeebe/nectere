@@ -858,6 +858,354 @@ func TestSubprocessTransport_HandshakeAndEnvSanitization(t *testing.T) {
 	}
 }
 
+func TestBuildSubprocessConfig_APIModeForwardingAndSanitization(t *testing.T) {
+	t.Run("ambient_env_forwarding", func(t *testing.T) {
+		t.Setenv("OPENAI_BASE_URL", " https://zdr.openai.example/v1 ")
+		t.Setenv("OPENAI_API_KEY", "sk-ambient-123")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "1")
+		t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "strip-csrf")
+
+		sub := buildSubprocessConfig(harness.Config{
+			CodexBin:     "/usr/local/bin/codex",
+			CodexArgs:    []string{"--sandbox", "workspace-write"},
+			WorkspaceDir: "/tmp/ws",
+			MCPURL:       "http://127.0.0.1:4555/mcp",
+		})
+		if sub.Binary != "/usr/local/bin/codex" || sub.WorkDir != "/tmp/ws" {
+			t.Fatalf("unexpected SubprocessConfig metadata: %+v", sub)
+		}
+		if sub.ExtraEnv["OPENAI_BASE_URL"] != "https://zdr.openai.example/v1" {
+			t.Fatalf("OPENAI_BASE_URL = %q", sub.ExtraEnv["OPENAI_BASE_URL"])
+		}
+		if sub.ExtraEnv["OPENAI_API_KEY"] != "sk-ambient-123" {
+			t.Fatalf("OPENAI_API_KEY = %q", sub.ExtraEnv["OPENAI_API_KEY"])
+		}
+		if sub.ExtraEnv["NECTERE_OPENAI_ZDR_ATTESTED"] != "1" {
+			t.Fatalf("NECTERE_OPENAI_ZDR_ATTESTED = %q", sub.ExtraEnv["NECTERE_OPENAI_ZDR_ATTESTED"])
+		}
+		if sub.ExtraEnv["NECTERE_MCP_URL"] != "http://127.0.0.1:4555/mcp" {
+			t.Fatalf("NECTERE_MCP_URL = %q", sub.ExtraEnv["NECTERE_MCP_URL"])
+		}
+		if _, leaked := sub.ExtraEnv["ANTIGRAVITY_CSRF_TOKEN"]; leaked {
+			t.Fatalf("host secret leaked into ExtraEnv: %+v", sub.ExtraEnv)
+		}
+	})
+
+	t.Run("extra_env_precedence_and_sanitization", func(t *testing.T) {
+		t.Setenv("OPENAI_BASE_URL", "https://ambient.example/v1")
+		t.Setenv("OPENAI_API_KEY", "sk-ambient")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "0")
+
+		sub := buildSubprocessConfig(harness.Config{
+			ExtraEnv: map[string]string{
+				"OPENAI_BASE_URL":              "https://override.example/v1",
+				"openai_api_key":               "sk-override-lower",
+				"NECTERE_OPENAI_ZDR_ATTESTED":  "true",
+				"ANTIGRAVITY_CSRF_TOKEN":       "must-strip",
+				"antigravity_sidecar_ui_token": "must-strip-lower",
+				"ANTIGRAVITY_LS_ADDRESS":       "127.0.0.1:9999",
+				"NECTERE_RUNTIME_FILE":         "/tmp/rt.json",
+				"ANTIGRAVITY_DAG_RUNTIME_FILE": "/tmp/dag.json",
+				"CUSTOM_TAG":                   "keep-me",
+			},
+		})
+		if sub.ExtraEnv["OPENAI_BASE_URL"] != "https://override.example/v1" {
+			t.Fatalf("OPENAI_BASE_URL = %q", sub.ExtraEnv["OPENAI_BASE_URL"])
+		}
+		if sub.ExtraEnv["OPENAI_API_KEY"] != "sk-override-lower" {
+			t.Fatalf("OPENAI_API_KEY = %q", sub.ExtraEnv["OPENAI_API_KEY"])
+		}
+		if _, hasLower := sub.ExtraEnv["openai_api_key"]; hasLower {
+			t.Fatalf("expected lowercase openai_api_key to normalize to uppercase: %+v", sub.ExtraEnv)
+		}
+		if sub.ExtraEnv["NECTERE_OPENAI_ZDR_ATTESTED"] != "true" {
+			t.Fatalf("NECTERE_OPENAI_ZDR_ATTESTED = %q", sub.ExtraEnv["NECTERE_OPENAI_ZDR_ATTESTED"])
+		}
+		if sub.ExtraEnv["CUSTOM_TAG"] != "keep-me" {
+			t.Fatalf("CUSTOM_TAG = %q", sub.ExtraEnv["CUSTOM_TAG"])
+		}
+		for _, blocked := range []string{
+			"ANTIGRAVITY_CSRF_TOKEN",
+			"antigravity_sidecar_ui_token",
+			"ANTIGRAVITY_LS_ADDRESS",
+			"NECTERE_RUNTIME_FILE",
+			"ANTIGRAVITY_DAG_RUNTIME_FILE",
+		} {
+			if _, leaked := sub.ExtraEnv[blocked]; leaked {
+				t.Fatalf("blocked key %q leaked into ExtraEnv", blocked)
+			}
+		}
+	})
+
+	t.Run("extra_env_explicit_empty_shadow", func(t *testing.T) {
+		t.Setenv("OPENAI_BASE_URL", "https://ambient.example/v1")
+		t.Setenv("OPENAI_API_KEY", "sk-ambient")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "1")
+
+		sub := buildSubprocessConfig(harness.Config{
+			ExtraEnv: map[string]string{"OPENAI_API_KEY": ""},
+			Options:  map[string]any{"openai_api_key": "must-not-override"},
+		})
+		val, exists := sub.ExtraEnv["OPENAI_API_KEY"]
+		if !exists || val != "" {
+			t.Fatalf("OPENAI_API_KEY = (%q, %v), want (\"\", true)", val, exists)
+		}
+		if sub.ExtraEnv["OPENAI_BASE_URL"] != "https://ambient.example/v1" {
+			t.Fatalf("OPENAI_BASE_URL = %q", sub.ExtraEnv["OPENAI_BASE_URL"])
+		}
+	})
+
+	t.Run("options_fallback_and_bool_zdr", func(t *testing.T) {
+		t.Setenv("OPENAI_BASE_URL", "")
+		t.Setenv("OPENAI_API_KEY", "")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "")
+
+		sub := buildSubprocessConfig(harness.Config{
+			Options: map[string]any{
+				"openai_base_url":     "https://opts.example/v1",
+				"openai_api_key":      "sk-opts",
+				"openai_zdr_attested": true,
+			},
+		})
+		if sub.ExtraEnv["OPENAI_BASE_URL"] != "https://opts.example/v1" ||
+			sub.ExtraEnv["OPENAI_API_KEY"] != "sk-opts" ||
+			sub.ExtraEnv["NECTERE_OPENAI_ZDR_ATTESTED"] != "1" {
+			t.Fatalf("unexpected options ExtraEnv: %+v", sub.ExtraEnv)
+		}
+
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "1")
+		subFalse := buildSubprocessConfig(harness.Config{
+			Options: map[string]any{"nectere_openai_zdr_attested": false},
+		})
+		if subFalse.ExtraEnv["NECTERE_OPENAI_ZDR_ATTESTED"] != "0" {
+			t.Fatalf("bool false override = %q, want 0", subFalse.ExtraEnv["NECTERE_OPENAI_ZDR_ATTESTED"])
+		}
+	})
+}
+
+func TestSubprocessOpen_APIModeEnvForwardingAndSanitization(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readDump := func(t *testing.T, path string) map[string]string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read env dump %s: %v", path, err)
+		}
+		var env map[string]string
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatalf("unmarshal env dump: %v", err)
+		}
+		return env
+	}
+
+	assertSecretsStripped := func(t *testing.T, env map[string]string) {
+		t.Helper()
+		for _, secretKey := range []string{
+			"ANTIGRAVITY_CSRF_TOKEN",
+			"ANTIGRAVITY_SIDECAR_UI_TOKEN",
+			"ANTIGRAVITY_LS_ADDRESS",
+			"NECTERE_RUNTIME_FILE",
+			"ANTIGRAVITY_DAG_RUNTIME_FILE",
+		} {
+			if v, ok := env[secretKey]; ok && v != "" {
+				t.Fatalf("leaked secret env %s=%q in subprocess", secretKey, v)
+			}
+		}
+	}
+
+	writeCatalog := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(`{"data":[{"model":"gpt-6.2-astra","isDefault":true}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("ambient_api_mode_and_catalog_refresh", func(t *testing.T) {
+		t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "must-strip-csrf")
+		t.Setenv("ANTIGRAVITY_SIDECAR_UI_TOKEN", "must-strip-ui")
+		t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999")
+		t.Setenv("NECTERE_RUNTIME_FILE", "/tmp/rt.json")
+		t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "/tmp/dag.json")
+		t.Setenv("HTTP_PROXY", "http://127.0.0.1:3128")
+		t.Setenv("OPENAI_BASE_URL", "https://api-zdr.example.com/v1")
+		t.Setenv("OPENAI_API_KEY", "sk-codex-apimode-1")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "1")
+
+		dir := t.TempDir()
+		writeCatalog(t, dir)
+		dumpPath := filepath.Join(dir, "env_dump.json")
+
+		drvRaw, err := harness.Open(context.Background(), harness.Config{
+			Host:         harness.HostCodex,
+			CodexBin:     exe,
+			WorkspaceDir: dir,
+			MCPURL:       "http://127.0.0.1:4399/mcp",
+			ExtraEnv: map[string]string{
+				"GO_WANT_CODEX_HELPER_PROCESS": "1",
+				"CODEX_TEST_ENV_DUMP":          dumpPath,
+			},
+		})
+		if err != nil {
+			t.Fatalf("Open(SubprocessTransport) err = %v", err)
+		}
+		defer func() { _ = drvRaw.Close() }()
+
+		env := readDump(t, dumpPath)
+		assertSecretsStripped(t, env)
+		if env["OPENAI_BASE_URL"] != "https://api-zdr.example.com/v1" ||
+			env["OPENAI_API_KEY"] != "sk-codex-apimode-1" ||
+			env["NECTERE_OPENAI_ZDR_ATTESTED"] != "1" ||
+			env["NECTERE_MCP_URL"] != "http://127.0.0.1:4399/mcp" ||
+			env["HTTP_PROXY"] != "http://127.0.0.1:3128" {
+			t.Fatalf("unexpected subprocess API-mode env: base=%q key=%q zdr=%q mcp=%q proxy=%q",
+				env["OPENAI_BASE_URL"], env["OPENAI_API_KEY"], env["NECTERE_OPENAI_ZDR_ATTESTED"], env["NECTERE_MCP_URL"], env["HTTP_PROXY"])
+		}
+
+		// Verify catalog refresh subprocess preserves forwarded API-mode env vars.
+		drv := drvRaw.(*Driver)
+		if drv.catalogProcess == nil || drv.catalogProcess.ExtraEnv["OPENAI_API_KEY"] != "sk-codex-apimode-1" {
+			t.Fatalf("catalogProcess missing API-mode ExtraEnv: %+v", drv.catalogProcess)
+		}
+		if _, err := drv.GetModels(context.Background()); err != nil {
+			t.Fatalf("initial GetModels err = %v", err)
+		}
+		_ = os.Remove(dumpPath)
+		t.Setenv("OPENAI_API_KEY", "")
+		t.Setenv("OPENAI_BASE_URL", "")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "")
+		drv.modelsMu.Lock()
+		drv.modelsFetched = time.Now().Add(-2 * defaultModelsCacheTTL)
+		drv.modelsMu.Unlock()
+		if _, err := drv.GetModels(context.Background()); err != nil {
+			t.Fatalf("refresh GetModels err = %v", err)
+		}
+		refreshEnv := readDump(t, dumpPath)
+		assertSecretsStripped(t, refreshEnv)
+		if refreshEnv["OPENAI_BASE_URL"] != "https://api-zdr.example.com/v1" ||
+			refreshEnv["OPENAI_API_KEY"] != "sk-codex-apimode-1" ||
+			refreshEnv["NECTERE_OPENAI_ZDR_ATTESTED"] != "1" {
+			t.Fatalf("catalog refresh subprocess dropped API-mode env: base=%q key=%q zdr=%q",
+				refreshEnv["OPENAI_BASE_URL"], refreshEnv["OPENAI_API_KEY"], refreshEnv["NECTERE_OPENAI_ZDR_ATTESTED"])
+		}
+	})
+
+	t.Run("extra_env_override_and_dirty_secret_stripping", func(t *testing.T) {
+		t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "ambient-secret")
+		t.Setenv("OPENAI_BASE_URL", "https://ambient.example.com/v1")
+		t.Setenv("OPENAI_API_KEY", "sk-ambient")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "0")
+
+		dir := t.TempDir()
+		writeCatalog(t, dir)
+		dumpPath := filepath.Join(dir, "env_override.json")
+
+		drvRaw, err := harness.Open(context.Background(), harness.Config{
+			Host:         harness.HostCodex,
+			CodexBin:     exe,
+			WorkspaceDir: dir,
+			ExtraEnv: map[string]string{
+				"GO_WANT_CODEX_HELPER_PROCESS": "1",
+				"CODEX_TEST_ENV_DUMP":          dumpPath,
+				"OPENAI_BASE_URL":              "https://override-zdr.example.com/v1",
+				"OPENAI_API_KEY":               "sk-override-2",
+				"NECTERE_OPENAI_ZDR_ATTESTED":  "true",
+				"ANTIGRAVITY_CSRF_TOKEN":       "extra-secret-csrf",
+				"antigravity_sidecar_ui_token": "extra-secret-ui",
+				"NECTERE_RUNTIME_FILE":         "/tmp/extra-rt.json",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Open err = %v", err)
+		}
+		defer func() { _ = drvRaw.Close() }()
+
+		env := readDump(t, dumpPath)
+		assertSecretsStripped(t, env)
+		if env["OPENAI_BASE_URL"] != "https://override-zdr.example.com/v1" ||
+			env["OPENAI_API_KEY"] != "sk-override-2" ||
+			env["NECTERE_OPENAI_ZDR_ATTESTED"] != "true" {
+			t.Fatalf("unexpected override env: base=%q key=%q zdr=%q",
+				env["OPENAI_BASE_URL"], env["OPENAI_API_KEY"], env["NECTERE_OPENAI_ZDR_ATTESTED"])
+		}
+	})
+
+	t.Run("extra_env_empty_shadow_clears_ambient", func(t *testing.T) {
+		t.Setenv("OPENAI_BASE_URL", "https://ambient.example.com/v1")
+		t.Setenv("OPENAI_API_KEY", "sk-ambient")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "1")
+
+		dir := t.TempDir()
+		writeCatalog(t, dir)
+		dumpPath := filepath.Join(dir, "env_shadow.json")
+
+		drvRaw, err := harness.Open(context.Background(), harness.Config{
+			Host:         harness.HostCodex,
+			CodexBin:     exe,
+			WorkspaceDir: dir,
+			ExtraEnv: map[string]string{
+				"GO_WANT_CODEX_HELPER_PROCESS": "1",
+				"CODEX_TEST_ENV_DUMP":          dumpPath,
+				"OPENAI_API_KEY":               "",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Open err = %v", err)
+		}
+		defer func() { _ = drvRaw.Close() }()
+
+		env := readDump(t, dumpPath)
+		if env["OPENAI_API_KEY"] != "" {
+			t.Fatalf("expected empty OPENAI_API_KEY shadow, got %q", env["OPENAI_API_KEY"])
+		}
+		if env["OPENAI_BASE_URL"] != "https://ambient.example.com/v1" || env["NECTERE_OPENAI_ZDR_ATTESTED"] != "1" {
+			t.Fatalf("unexpected sibling env after shadow: base=%q zdr=%q", env["OPENAI_BASE_URL"], env["NECTERE_OPENAI_ZDR_ATTESTED"])
+		}
+	})
+
+	t.Run("options_api_mode_forwarding", func(t *testing.T) {
+		t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "must-strip-csrf")
+		t.Setenv("OPENAI_BASE_URL", "")
+		t.Setenv("OPENAI_API_KEY", "")
+		t.Setenv("NECTERE_OPENAI_ZDR_ATTESTED", "")
+
+		dir := t.TempDir()
+		writeCatalog(t, dir)
+		dumpPath := filepath.Join(dir, "env_opts.json")
+
+		drvRaw, err := harness.Open(context.Background(), harness.Config{
+			Host:         harness.HostCodex,
+			CodexBin:     exe,
+			WorkspaceDir: dir,
+			ExtraEnv: map[string]string{
+				"GO_WANT_CODEX_HELPER_PROCESS": "1",
+				"CODEX_TEST_ENV_DUMP":          dumpPath,
+			},
+			Options: map[string]any{
+				"openai_base_url":     "https://opts-zdr.example.com/v1",
+				"openai_api_key":      "sk-opts-3",
+				"openai_zdr_attested": true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("Open err = %v", err)
+		}
+		defer func() { _ = drvRaw.Close() }()
+
+		env := readDump(t, dumpPath)
+		assertSecretsStripped(t, env)
+		if env["OPENAI_BASE_URL"] != "https://opts-zdr.example.com/v1" ||
+			env["OPENAI_API_KEY"] != "sk-opts-3" ||
+			env["NECTERE_OPENAI_ZDR_ATTESTED"] != "1" {
+			t.Fatalf("unexpected options subprocess env: base=%q key=%q zdr=%q",
+				env["OPENAI_BASE_URL"], env["OPENAI_API_KEY"], env["NECTERE_OPENAI_ZDR_ATTESTED"])
+		}
+	})
+}
+
 func TestDriver_StartCascadeIncludesMCPAuthAndSignedMemberHeaders(t *testing.T) {
 	mock := newMockAppServer(t)
 	var gotStartParams map[string]any
@@ -937,7 +1285,23 @@ func runHelperCodexAppServer() {
 			os.Exit(2)
 		}
 	}
-	if os.Getenv("HTTP_PROXY") != "http://127.0.0.1:3128" || os.Getenv("CUSTOM_CODEX_TAG") != "subproc-ok" {
+	if dumpPath := os.Getenv("CODEX_TEST_ENV_DUMP"); dumpPath != "" {
+		envMap := make(map[string]string)
+		for _, kv := range os.Environ() {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				envMap[k] = v
+			}
+		}
+		b, err := json.Marshal(envMap)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "marshal env dump: %v\n", err)
+			os.Exit(6)
+		}
+		if err := os.WriteFile(dumpPath, b, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "write env dump: %v\n", err)
+			os.Exit(6)
+		}
+	} else if os.Getenv("HTTP_PROXY") != "http://127.0.0.1:3128" || os.Getenv("CUSTOM_CODEX_TAG") != "subproc-ok" {
 		fmt.Fprintf(os.Stderr, "missing expected proxy/extra env\n")
 		os.Exit(3)
 	}

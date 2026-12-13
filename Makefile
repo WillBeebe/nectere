@@ -9,7 +9,7 @@ DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz)
 
-.PHONY: all build test test-race tidy install dist dist-all dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
+.PHONY: all build test test-race itest-offline itest-live tidy install dist dist-all dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -37,6 +37,14 @@ test:
 
 test-race:
 	GOCACHE=$(GOCACHE) go test -race -v ./...
+
+NECTERE_VERTEX_MAAS_LIVE_ITEST ?= 1
+
+itest-offline:
+	GOCACHE=$(GOCACHE) go test -race -count=1 -v ./internal/harness/... ./internal/swarm -run 'Test(AutoEnroll|InferCodex|CrossFamily|ZDR|ITest_|Host|BuildSubprocessConfig|Open_APIMode)'
+
+itest-live:
+	GOCACHE=$(GOCACHE) NECTERE_VERTEX_MAAS_LIVE_ITEST=$(NECTERE_VERTEX_MAAS_LIVE_ITEST) go test -tags=itest -race -count=1 -v ./internal/harness/vertexmaas -run '^TestLiveITest_'
 
 install: build
 	mkdir -p $(dir $(PLUGIN_LINK))
