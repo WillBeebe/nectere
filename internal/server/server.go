@@ -43,7 +43,7 @@ var embeddedAssets embed.FS
 
 var appJSModules = []string{
 	"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js",
-	"assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/07_boot.js",
+	"assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/06_workspace_graph.js", "assets/js/07_boot.js",
 }
 
 // Config configures the Sidecar HTTP server.

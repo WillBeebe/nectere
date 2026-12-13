@@ -194,13 +194,28 @@
               <div class="workspace-main">
                 <div id="sw-ov-graph-view" class="graph-surface">
                   <div class="graph-float-bar" aria-label="Swarm graph controls">
-                    <div class="graph-glass-pill">
-                      <div class="segmented glass-seg" role="group" aria-label="Graph orientation">
-                        <button id="btn-ov-orient-td" type="button" class="seg-btn active" aria-pressed="true" data-ov-orient="TD">TD</button>
-                        <button id="btn-ov-orient-lr" type="button" class="seg-btn" aria-pressed="false" data-ov-orient="LR">LR</button>
+                    <div class="graph-float-left">
+                      <div id="sw-ov-orient-pill" class="graph-glass-pill">
+                        <div class="segmented glass-seg" role="group" aria-label="Graph orientation">
+                          <button id="btn-ov-orient-td" type="button" class="seg-btn active" aria-pressed="true" data-ov-orient="TD">TD</button>
+                          <button id="btn-ov-orient-lr" type="button" class="seg-btn" aria-pressed="false" data-ov-orient="LR">LR</button>
+                        </div>
+                      </div>
+                      <div id="sw-ov-ws-layout-pill" class="graph-glass-pill hidden">
+                        <div class="segmented glass-seg" role="group" aria-label="Workspace graph layout">
+                          <button id="btn-ws-layout-portals" type="button" class="seg-btn active" aria-pressed="true" data-ws-layout="portals">⬡ Portals</button>
+                          <button id="btn-ws-layout-metro" type="button" class="seg-btn" aria-pressed="false" data-ws-layout="metro">≡ Metro</button>
+                        </div>
+                      </div>
+                      <div id="sw-ov-scope-pill" class="graph-glass-pill">
+                        <div class="segmented glass-seg" role="group" aria-label="Graph scope">
+                          <button id="btn-graph-scope-swarm" type="button" class="seg-btn active" aria-pressed="true" data-graph-scope="swarm">Swarm</button>
+                          <button id="btn-graph-scope-workspace" type="button" class="seg-btn" aria-pressed="false" data-graph-scope="workspace">Workspace <span id="ws-scope-count" class="ws-scope-badge tnum">0</span></button>
+                        </div>
                       </div>
                     </div>
                     <div id="sw-ov-right-pill" class="graph-glass-pill hidden">
+                      <button id="btn-ws-clear-focus" type="button" class="btn-secondary btn-sm hidden">Clear spotlight ✕</button>
                       <button id="btn-sw-contextual" type="button" class="btn-secondary btn-sm hidden"></button>
                     </div>
                   </div>
@@ -208,6 +223,7 @@
                     <svg id="swarm-svg" class="dag-svg" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Swarm task and Accord graph. Use arrow keys to traverse nodes and Enter to inspect."></svg>
                     <div id="swarm-graph-empty" class="graph-empty hidden">No tasks or Accords declared yet.</div>
                   </div>
+                  <div id="workspace-graph-box" class="ws-graph-viewport hidden" aria-label="Workspace multi-swarm graph"></div>
                 </div>
 
                 <div id="sw-ov-list-view" class="flat-list hidden"></div>

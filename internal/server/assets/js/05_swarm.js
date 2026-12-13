@@ -30,6 +30,9 @@
   let wsPeersPending = false;
   let wsPeersReqSeq = 0;
   let wsEventsReqSeq = 0;
+  let wsGraphReqSeq = 0;
+  let wsGraphTimer = null;
+  const WS_GRAPH_DEBOUNCE_MS = 180;
   let refreshSeq = 0;
   let refreshInFlight = false;
   let refreshPending = false;
@@ -134,9 +137,11 @@
     swarmTree: null, swarmTreeKey: '', swarmTreeAt: 0,
     wsWorkspaces: [], wsActiveReport: null, wsPeersOpen: false, wsPeersAt: 0,
     wsEvents: [], wsEventsWsKey: '', wsEventsHeadSeq: 0, wsEventsLoaded: false,
+    wsGraph: null, wsGraphWsKey: '', wsGraphAt: 0, wsGraphLoading: false, wsGraphError: '',
     swarmUsage: null, swarmUsageSwarmId: '', models: [], workspaceUris: [],
     switcherFilter: 'all', memberStateFilter: 'all', memberFilterText: '',
-    overviewMode: 'graph', swarmDetailsOpen: false, goalExpanded: false,
+    overviewMode: 'graph', graphScope: 'swarm', wsGraphLayout: 'portals', wsGraphFocus: '',
+    swarmDetailsOpen: false, goalExpanded: false,
     attentionDrafts: {}, lastSyncAt: 0, consecutiveErrors: 0,
   };
 
@@ -226,11 +231,19 @@
         wsEventsWsKey: ws.eventsWsKey || '',
         wsEventsHeadSeq: ws.eventsHeadSeq || 0,
         wsEventsLoaded: Boolean(ws.eventsLoaded),
+        wsGraph: ws.graph || null,
+        wsGraphWsKey: ws.graphWsKey || '',
+        wsGraphAt: ws.graphAt || 0,
+        wsGraphLoading: Boolean(ws.graphLoading),
+        wsGraphError: ws.graphError || '',
         lastSyncAt: health.lastSyncAt || 0,
         consecutiveErrors: health.consecutiveErrors || 0,
         ui,
         subtab: ui.activeSubTab || 'overview',
         overviewMode: ui.overviewMode || 'graph',
+        graphScope: ui.graphScope === 'workspace' ? 'workspace' : 'swarm',
+        wsGraphLayout: ui.wsGraphLayout === 'metro' ? 'metro' : 'portals',
+        wsGraphFocus: ui.wsGraphFocus || '',
         switcherFilter: ui.switcherFilter || 'all',
         memberStateFilter: ui.memberStateFilter || 'all',
         memberFilterText: ui.memberFilterText || '',
@@ -320,8 +333,15 @@
     renderedBranchExpanded.clear();
     if (hasStore()) {
       dispatch(N.actions.swarmSelected(swarmId));
+      if (typeof N.actions.graphScopeSet === 'function') dispatch(N.actions.graphScopeSet('swarm'));
+      if (view().wsGraphFocus && typeof N.actions.wsGraphFocusSet === 'function') dispatch(N.actions.wsGraphFocusSet(''));
       const v = view();
-      if (!isStoreSubscribed()) renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), v.swarmUsage, 'Agent');
+      if (!isStoreSubscribed()) {
+        renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), v.swarmUsage, 'Agent');
+        syncOverviewBoardControls(v);
+        hide('workspace-graph-box', true);
+        hide('swarm-graph-box', v.overviewMode !== 'graph');
+      }
       N.syncSseSwarmId?.();
       hide('swarm-details-drawer', true);
       hide('swarm-peers-drawer', true);
@@ -343,6 +363,7 @@
       activeEffectiveStats: effectiveStatsBySwarm.get(swarmId) || null,
       activeOrphanHints: orphanHintsBySwarm.get(swarmId) || [],
       proofReport: null, proofSwarmId: null, proofHasRaw: false, swarmDetailsOpen: false,
+      graphScope: 'swarm', wsGraphFocus: '',
       wsPeersOpen: false, wsPeersAt: 0, boardChannel: '', boardThread: '', boardFilterText: '',
       bbKind: '', bbIncludeAncestors: null, bbEntries: [], bbSwarmId: null, bbFilterText: '',
       bbLoading: false, bbLoadingSwarmId: '', bbFetchKey: '', bbFetchAt: 0, swarmTreeKey: '',
@@ -350,6 +371,9 @@
     });
     ['foldedDoneExpanded', 'subSwarmExpanded'].forEach((k) => S[k]?.clear?.());
     renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), S.swarmUsage, 'Agent');
+    syncOverviewBoardControls(S);
+    hide('workspace-graph-box', true);
+    hide('swarm-graph-box', S.overviewMode !== 'graph');
     N.syncSseSwarmId?.();
     hide('swarm-details-drawer', true);
     hide('swarm-peers-drawer', true);
@@ -1460,6 +1484,7 @@
         + `<span>Active · ${activeRoots.length}</span>`
         + `<span class="switcher-sec-line" aria-hidden="true"></span>`
         + `<span class="switcher-sec-meta tnum"${activeGroupTip ? ` title="${esc(activeGroupTip)}"` : ''}>${esc(activeGroupLabel)}</span>`
+        + `<button type="button" class="switcher-ws-graph-btn" data-open-ws-graph="portals" title="Open Workspace Graph">⬡ Graph ↗</button>`
         + `</div>`;
       listHtml += activeRoots.map((sw) => renderNode(sw, 0, new Set())).join('');
     }
@@ -1473,6 +1498,15 @@
       listHtml += renderRestWithCancelFolding(restRoots);
     }
     list.innerHTML = listHtml;
+    list.querySelectorAll('[data-open-ws-graph]').forEach((btn) => {
+      btn.addEventListener('keydown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const layout = btn.dataset?.openWsGraph || 'portals';
+        N.ui?.closeAllPopovers?.();
+        openWorkspaceGraph(layout);
+      });
+    });
     list.querySelectorAll('[data-tree-toggle]').forEach((btn) => btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const tid = btn.dataset.treeToggle;
@@ -2291,13 +2325,304 @@
     return '';
   }
 
-  function syncOverviewBoardControls() {
-    const orient = (N.ui?.getGraphOrientation?.() || storeState()?.prefs?.graphOrientation || swarmGraph?.getOrientation?.() || 'TD').toUpperCase();
-    document.querySelectorAll('[data-ov-orient]').forEach((b) => {
-      const on = b.dataset.ovOrient === orient;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', String(on));
+  function activeWorkspaceReport(v = view()) {
+    return v.wsActiveReport || resolveActiveWorkspaceReport(v.activeSwarm, v.wsWorkspaces) || (v.wsWorkspaces || [])[0] || null;
+  }
+
+  function activeWorkspaceKey(v = view()) {
+    const rep = activeWorkspaceReport(v);
+    if (rep?.ws_key) return rep.ws_key;
+    const raw = (v.activeSwarm?.workspace_uris || [])[0] || v.workspaceUris?.[0] || '';
+    return normalizeWsKey(raw) || v.wsGraphWsKey || '';
+  }
+
+  function activeWorkspaceSwarmCount(v = view()) {
+    const rep = activeWorkspaceReport(v);
+    const ids = new Set();
+    if (rep) {
+      for (const ps of (rep.swarms || [])) {
+        if (ps?.swarm_id && (!ps.status || ps.status === 'active')) ids.add(ps.swarm_id);
+      }
+    } else if (Array.isArray(v.wsGraph?.swarms) && v.wsGraph.swarms.length) {
+      for (const gs of v.wsGraph.swarms) {
+        if (gs?.swarm_id && (!gs.status || gs.status === 'active')) ids.add(gs.swarm_id);
+      }
+    } else {
+      for (const sw of (v.swarms || [])) {
+        if (sw?.swarm_id && sw.status === 'active' && !sw.archived) ids.add(sw.swarm_id);
+      }
+    }
+    if (v.activeSwarm?.swarm_id && v.activeSwarm.status === 'active') ids.add(v.activeSwarm.swarm_id);
+    return ids.size;
+  }
+
+  function buildFallbackWorkspaceGraph(v = view()) {
+    const rep = activeWorkspaceReport(v);
+    const wsKey = activeWorkspaceKey(v);
+    const byId = new Map();
+    const sumById = new Map((v.swarms || []).map((s) => [s?.swarm_id, s]));
+    const activeSw = v.activeSwarm;
+    const upsertSwarm = (raw) => {
+      if (!raw?.swarm_id) return;
+      const sum = sumById.get(raw.swarm_id) || {};
+      const det = activeSw?.swarm_id === raw.swarm_id ? activeSw : null;
+      const prog = det ? computeEffectiveProgress(det) : null;
+      const tasksObj = det?.tasks || {};
+      const taskOrder = det?.task_order?.length ? det.task_order : Object.keys(tasksObj);
+      const nodes = det ? taskOrder.map((name) => {
+        const t = tasksObj[name];
+        return {
+          name, label: humanizeTaskTitle(name), status: t?.status || 'pending',
+          assignee: t?.assignee || '', host: t?.host || '', wave: 0,
+          depends_on: taskUpstreamDeps(t, tasksObj), generation: t?.generation || 1,
+          owned_paths: Array.isArray(t?.owned_paths) ? t.owned_paths : [],
+        };
+      }) : [];
+      const edges = [];
+      for (const n of nodes) for (const dep of n.depends_on) edges.push({ from: dep, to: n.name });
+      const totalTasks = prog ? prog.effectiveTotal : Number(raw.total_tasks ?? sum.effective_task_count ?? sum.task_count ?? 0);
+      const doneTasks = prog ? prog.accepted : Number(raw.done_tasks ?? sum.accepted_tasks ?? 0);
+      const totalAgents = det ? Object.keys(det.members || {}).length : Number(raw.total_agents ?? sum.member_count ?? raw.active_members ?? 0);
+      const activeAgents = det
+        ? Object.values(det.members || {}).filter((m) => m && m.state !== 'killed').length
+        : Number(raw.active_agents ?? raw.active_members ?? sum.active_agent_count ?? 0);
+      byId.set(raw.swarm_id, {
+        swarm_id: raw.swarm_id,
+        parent_swarm_id: raw.parent_swarm_id || sum.parent_swarm_id || det?.lineage?.parent_swarm_id || '',
+        title: raw.title || sum.title || det?.title || raw.swarm_id,
+        goal: raw.goal || det?.goal_purpose || sum.goal_purpose || '',
+        status: raw.status || det?.status || sum.status || 'active',
+        branch: raw.branch || '',
+        isolated_worktree: Boolean(raw.isolated_worktree),
+        active_agents: activeAgents,
+        total_agents: totalAgents,
+        effective_pct: totalTasks > 0 ? Math.min(100, Math.round((doneTasks / totalTasks) * 100)) : ((raw.status || sum.status) === 'completed' ? 100 : 0),
+        done_tasks: doneTasks,
+        total_tasks: totalTasks,
+        total_tokens: Number(raw.total_tokens ?? sum.total_tokens ?? 0),
+        dominant_model: raw.dominant_model || sum.dominant_model || '',
+        element_key: raw.element_key || sum.element_key || '',
+        nodes,
+        edges,
+      });
+    };
+    for (const ps of (rep?.swarms || [])) upsertSwarm(ps);
+    if (!byId.size) for (const s of (v.swarms || [])) if (s?.status === 'active' && !s.archived) upsertSwarm(s);
+    if (activeSw?.swarm_id) upsertSwarm(activeSw);
+    const swarms = Array.from(byId.values());
+    const swarmSet = new Set(swarms.map((s) => s.swarm_id));
+    const links = swarms.filter((s) => s.parent_swarm_id && swarmSet.has(s.parent_swarm_id))
+      .map((s) => ({ from: s.parent_swarm_id, to: s.swarm_id, kind: 'lineage' }));
+    const overlaps = (Array.isArray(rep?.overlaps) ? rep.overlaps : [])
+      .map((o) => ({ path: o.path || '', owners: Array.isArray(o.owners) ? o.owners : [], seq: Number(o.seq || 0), body: o.body || '' }));
+    if (!overlaps.length) {
+      for (const ev of (v.wsEvents || [])) {
+        if ((ev?.kind === 'overlap' || ev?.kind === 'overlap_notice') && (ev.paths?.length || ev.body)) {
+          overlaps.push({ path: ev.paths?.[0] || '', owners: [ev.from_session, ev.to_session].filter(Boolean), seq: Number(ev.seq || 0), body: ev.body || '' });
+        }
+      }
+    }
+    return {
+      ws_key: wsKey,
+      repo_name: rep?.repo_name || (wsKey ? shortWorkspaceName(wsKey) : 'Workspace'),
+      branch: rep?.branch || '',
+      dirty_unmerged: Boolean(rep?.dirty_unmerged),
+      bus_seq: Number(rep?.bus_seq || 0),
+      swarms,
+      solos: Array.isArray(rep?.solos) ? rep.solos : [],
+      remotes: Array.isArray(rep?.remotes) ? rep.remotes : [],
+      links,
+      overlaps,
+    };
+  }
+
+  function setWsGraphFocus(focusId) {
+    ensureUiState();
+    const next = String(focusId || '').trim();
+    if (hasStore() && typeof N.actions?.wsGraphFocusSet === 'function') dispatch(N.actions.wsGraphFocusSet(next));
+    else S.wsGraphFocus = next;
+    if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+  }
+
+  function setWsGraphLayout(layout, opts = {}) {
+    ensureUiState();
+    const next = String(layout || '').toLowerCase() === 'metro' ? 'metro' : 'portals';
+    if (hasStore() && typeof N.actions?.wsGraphLayoutSet === 'function') dispatch(N.actions.wsGraphLayoutSet(next, opts));
+    else S.wsGraphLayout = next;
+    syncOverviewBoardControls();
+    if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+  }
+
+  function openWorkspacePeersFromGraph() {
+    ensureUiState();
+    const v = view();
+    if (!v.activeSwarm || v.activeSwarm.status !== 'active') return;
+    N.ui?.closeAllPopovers?.('swarm-peers-drawer');
+    if (hasStore()) dispatch(N.actions.workspacePeersOpenSet(true));
+    else S.wsPeersOpen = true;
+    renderWorkspacePeersChip();
+    renderWorkspacePeersDrawer(true);
+    refreshWorkspacePeers(true);
+  }
+
+  function diveIntoSwarmFromWorkspaceGraph(swarmId) {
+    if (!swarmId) return;
+    ensureUiState();
+    if (hasStore()) {
+      if (typeof N.actions?.graphScopeSet === 'function') dispatch(N.actions.graphScopeSet('swarm'));
+      if (view().wsGraphFocus && typeof N.actions?.wsGraphFocusSet === 'function') dispatch(N.actions.wsGraphFocusSet(''));
+    } else {
+      S.graphScope = 'swarm';
+      S.wsGraphFocus = '';
+    }
+    selectSwarm(swarmId);
+    if (!isStoreSubscribed()) renderSwarmOverview(true);
+  }
+
+  function renderWorkspaceGraphCanvas(v = view()) {
+    const box = qs('workspace-graph-box');
+    if (!box || typeof N.wsGraph?.render !== 'function') return null;
+    const data = (v.wsGraph && typeof v.wsGraph === 'object') ? v.wsGraph : buildFallbackWorkspaceGraph(v);
+    const layout = v.wsGraphLayout === 'metro' ? 'metro' : 'portals';
+    const focusId = v.wsGraphFocus || '';
+    const prevKey = box.dataset?.wsRenderedKey || '';
+    const nextKey = `${data.ws_key || ''}|${layout}|${v.wsGraphAt || 0}|${(data.swarms || []).length}`;
+    const preserveView = prevKey === nextKey && Boolean(v.wsGraphAt);
+    if (box.dataset) box.dataset.wsRenderedKey = nextKey;
+    return N.wsGraph.render(box, data, {
+      layout,
+      focusId,
+      preserveView,
+      onDiveSwarm: (swarmId) => diveIntoSwarmFromWorkspaceGraph(swarmId),
+      onFocusChange: (nextFocus) => setWsGraphFocus(nextFocus),
+      onSelectSolo: (solo) => {
+        if (solo?.conv_id) N.api?.openConversation?.(solo.conv_id);
+      },
+      onSelectRemote: () => openWorkspacePeersFromGraph(),
     });
+  }
+
+  async function refreshWorkspaceGraph(force = false) {
+    ensureUiState();
+    clearTimeout(wsGraphTimer);
+    wsGraphTimer = null;
+    const v0 = view();
+    const wsKey = activeWorkspaceKey(v0);
+    if (!force && v0.wsGraphLoading) return v0.wsGraph || null;
+    if (!force && v0.wsGraph && v0.wsGraphWsKey === wsKey && v0.wsGraphAt && (Date.now() - v0.wsGraphAt) < 800) {
+      return v0.wsGraph;
+    }
+    const reqId = ++wsGraphReqSeq;
+    if (typeof N.api?.getWorkspaceGraph !== 'function') {
+      const fb = buildFallbackWorkspaceGraph(v0);
+      if (hasStore() && typeof N.actions?.workspaceGraphLoaded === 'function') {
+        dispatch(N.actions.workspaceGraphLoaded(wsKey || fb.ws_key, fb, { graphAt: Date.now() }));
+      } else {
+        Object.assign(S, { wsGraph: fb, wsGraphWsKey: wsKey || fb.ws_key, wsGraphAt: Date.now(), wsGraphLoading: false, wsGraphError: '' });
+      }
+      if (!isStoreSubscribed() && view().graphScope === 'workspace' && isSubTabVisible('subtab-overview')) renderWorkspaceGraphCanvas(view());
+      return fb;
+    }
+    if (hasStore() && typeof N.actions?.workspaceGraphLoading === 'function') {
+      dispatch(N.actions.workspaceGraphLoading(wsKey, true));
+    } else {
+      Object.assign(S, { wsGraphWsKey: wsKey, wsGraphLoading: true, wsGraphError: '' });
+    }
+    try {
+      const resp = await N.api.getWorkspaceGraph(wsKey);
+      if (reqId !== wsGraphReqSeq) return view().wsGraph || null;
+      const curView = view();
+      const graph = (resp && typeof resp === 'object') ? resp : buildFallbackWorkspaceGraph(curView);
+      const resolvedKey = graph.ws_key || wsKey || '';
+      if (hasStore() && typeof N.actions?.workspaceGraphLoaded === 'function') {
+        dispatch(N.actions.workspaceGraphLoaded(resolvedKey, graph, { graphAt: Date.now() }));
+      } else {
+        Object.assign(S, { wsGraph: graph, wsGraphWsKey: resolvedKey, wsGraphAt: Date.now(), wsGraphLoading: false, wsGraphError: '' });
+      }
+      if (!isStoreSubscribed() && view().graphScope === 'workspace' && isSubTabVisible('subtab-overview')) renderWorkspaceGraphCanvas(view());
+      return graph;
+    } catch (err) {
+      if (reqId !== wsGraphReqSeq) return view().wsGraph || null;
+      const msg = err?.message || 'Failed to load workspace graph';
+      if (hasStore() && typeof N.actions?.workspaceGraphFailed === 'function') {
+        dispatch(N.actions.workspaceGraphFailed(wsKey, msg));
+      } else {
+        Object.assign(S, { wsGraphLoading: false, wsGraphError: msg });
+      }
+      if (!isStoreSubscribed() && view().graphScope === 'workspace' && isSubTabVisible('subtab-overview')) renderWorkspaceGraphCanvas(view());
+      return view().wsGraph || null;
+    }
+  }
+
+  function scheduleWorkspaceGraphRefresh(force = false) {
+    if (force) return refreshWorkspaceGraph(true);
+    clearTimeout(wsGraphTimer);
+    wsGraphTimer = setTimeout(() => {
+      wsGraphTimer = null;
+      if (view().graphScope === 'workspace') refreshWorkspaceGraph(true);
+    }, WS_GRAPH_DEBOUNCE_MS);
+  }
+
+  function setGraphScope(scope) {
+    ensureUiState();
+    const nextScope = String(scope || '').toLowerCase() === 'workspace' ? 'workspace' : 'swarm';
+    const prevScope = view().graphScope;
+    if (hasStore() && typeof N.actions?.graphScopeSet === 'function') dispatch(N.actions.graphScopeSet(nextScope));
+    else S.graphScope = nextScope;
+    syncOverviewBoardControls();
+    if (nextScope === 'workspace') {
+      if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+      if (!view().wsGraphLoading && (prevScope !== 'workspace' || !view().wsGraph)) refreshWorkspaceGraph(prevScope !== 'workspace');
+    } else if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) {
+      renderSwarmOverview(true);
+    }
+  }
+
+  function openWorkspaceGraph(layout = 'portals') {
+    ensureUiState();
+    const normLayout = String(layout || '').toLowerCase() === 'metro' ? 'metro' : 'portals';
+    N.ui?.closeAllPopovers?.();
+    closeWorkspacePeersDrawer();
+    if (hasStore()) {
+      if (typeof N.actions?.wsGraphLayoutSet === 'function') dispatch(N.actions.wsGraphLayoutSet(normLayout));
+      if (view().overviewMode !== 'graph') dispatch(N.actions.uiUpdated({ overviewMode: 'graph' }));
+      if (typeof N.switchSubTab === 'function') {
+        if (view().subtab !== 'overview') N.switchSubTab('overview');
+      } else if (typeof N.actions?.uiSubtabSet === 'function') {
+        dispatch(N.actions.uiSubtabSet('overview'));
+      }
+      if (typeof N.actions?.graphScopeSet === 'function') dispatch(N.actions.graphScopeSet('workspace'));
+    } else {
+      Object.assign(S, { wsGraphLayout: normLayout, overviewMode: 'graph', graphScope: 'workspace' });
+      if (typeof N.switchSubTab === 'function' && S.subtab !== 'overview') N.switchSubTab('overview');
+    }
+    syncOverviewBoardControls();
+    if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+    refreshWorkspaceGraph(true);
+  }
+
+  function syncOverviewBoardControls(vArg = null) {
+    const v = vArg || view();
+    const orient = (N.ui?.getGraphOrientation?.() || storeState()?.prefs?.graphOrientation || swarmGraph?.getOrientation?.() || 'TD').toUpperCase();
+    const setSeg = (b, on) => {
+      if (!b) return;
+      b.classList?.toggle('active', on);
+      b.setAttribute?.('aria-pressed', String(on));
+    };
+    const orientBtns = new Set([qs('btn-ov-orient-td'), qs('btn-ov-orient-lr'), ...(document.querySelectorAll?.('[data-ov-orient]') || [])].filter(Boolean));
+    orientBtns.forEach((b) => setSeg(b, (b.dataset?.ovOrient || b.getAttribute?.('data-ov-orient')) === orient));
+    const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
+    const layout = v.wsGraphLayout === 'metro' ? 'metro' : 'portals';
+    const scopeBtns = new Set([qs('btn-graph-scope-swarm'), qs('btn-graph-scope-workspace'), ...(document.querySelectorAll?.('[data-graph-scope]') || [])].filter(Boolean));
+    scopeBtns.forEach((b) => setSeg(b, (b.dataset?.graphScope || b.getAttribute?.('data-graph-scope')) === scope));
+    const layoutBtns = new Set([qs('btn-ws-layout-portals'), qs('btn-ws-layout-metro'), ...(document.querySelectorAll?.('[data-ws-layout]') || [])].filter(Boolean));
+    layoutBtns.forEach((b) => setSeg(b, (b.dataset?.wsLayout || b.getAttribute?.('data-ws-layout')) === layout));
+    const activeCount = activeWorkspaceSwarmCount(v);
+    const countEl = qs('ws-scope-count');
+    if (countEl) countEl.textContent = String(activeCount);
+    hide('sw-ov-scope-pill', !(activeCount >= 1 || Boolean(v.activeSwarm)));
+    hide('sw-ov-orient-pill', scope === 'workspace');
+    hide('sw-ov-ws-layout-pill', scope !== 'workspace');
   }
 
   function renderSwarmStepBar(allTasks, pendingSet, lineage, progArg = null) {
@@ -2399,55 +2724,82 @@
     ensureUiState();
     const v = view();
     const sw = v.activeSwarm;
-    if (!sw || !isSubTabVisible('subtab-overview')) return;
-    syncGoalCaption(sw);
-    const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = filteredSwarmItems(sw);
-    const runT = allTasks.filter((t) => t.status === 'active').length;
+    const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
+    if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) return;
+    if (sw) syncGoalCaption(sw);
+    const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = sw
+      ? filteredSwarmItems(sw)
+      : { tasks: [], accords: [], allTasks: [], allAccords: [], pendingSet: new Set(), lineage: { supersededBy: new Map(), bypassedBy: new Map() } };
     const issueTs = allTasks.filter((t) => ['failed', 'blocked'].includes(
       effectiveTaskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage)
     ));
     const issueAs = allAccords.filter((a) => accordBucket(a) === 'failed');
-    const issueCount = issueTs.length + issueAs.length;
-    const pendingAttns = (sw.attention || []).filter((a) => a.pending);
-    renderBoardHeaderBar(sw);
-    syncOverviewBoardControls();
-    const cta = qs('btn-sw-contextual');
-    if (cta) {
-      const setCta = (txt, cls, fn) => {
-        cta.textContent = txt;
-        cta.className = cls;
-        cta.onclick = fn;
-        hide('sw-ov-right-pill', !txt);
-      };
-      if (pendingAttns.length) {
-        setCta('Jump to blocker', 'btn-secondary btn-sm', () => {
-          const r = qs('swarm-blockers');
-          r?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          r?.querySelector('input, button')?.focus();
-        });
-      } else if (issueTs[0] || issueAs[0]) {
-        const target = issueTs[0] ? { kind: 'task', id: issueTs[0].name } : { kind: 'accord', id: issueAs[0].gate_id };
-        setCta('Inspect issue', 'btn-danger-soft btn-sm', () => {
-          if (hasStore()) {
-            dispatch(N.actions.itemSelected(target));
-          } else {
-            S.selectedSwarmItem = target;
-          }
-          const k = `${target.kind}:${target.id}`;
-          ensureGraph().focusNode(k);
-          ensureGraph().setSelectedKey(k);
-          if (!isStoreSubscribed()) {
-            renderSwarmDetailInspector();
-            renderSwarmList(sw);
-          }
-        });
-      } else setCta('', 'btn-secondary btn-sm hidden', null);
-    }
+    const pendingAttns = sw ? (sw.attention || []).filter((a) => a.pending) : [];
+    if (sw) renderBoardHeaderBar(sw);
+    syncOverviewBoardControls(v);
     const isGraph = v.overviewMode === 'graph';
+    const isWsGraph = isGraph && scope === 'workspace';
+    const clearFocusBtn = qs('btn-ws-clear-focus');
+    const cta = qs('btn-sw-contextual');
+    let showClearFocus = false;
+    let showCta = false;
+    if (isWsGraph) {
+      showClearFocus = Boolean(v.wsGraphFocus);
+      if (clearFocusBtn) hide('btn-ws-clear-focus', !showClearFocus);
+      if (cta) {
+        cta.textContent = '';
+        cta.className = 'btn-secondary btn-sm hidden';
+        cta.onclick = null;
+      }
+    } else {
+      if (clearFocusBtn) hide('btn-ws-clear-focus', true);
+      if (cta) {
+        const setCta = (txt, cls, fn) => {
+          cta.textContent = txt;
+          cta.className = cls;
+          cta.onclick = fn;
+          showCta = Boolean(txt);
+        };
+        if (pendingAttns.length) {
+          setCta('Jump to blocker', 'btn-secondary btn-sm', () => {
+            const r = qs('swarm-blockers');
+            r?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            r?.querySelector('input, button')?.focus();
+          });
+        } else if (issueTs[0] || issueAs[0]) {
+          const target = issueTs[0] ? { kind: 'task', id: issueTs[0].name } : { kind: 'accord', id: issueAs[0].gate_id };
+          setCta('Inspect issue', 'btn-danger-soft btn-sm', () => {
+            if (hasStore()) {
+              dispatch(N.actions.itemSelected(target));
+            } else {
+              S.selectedSwarmItem = target;
+            }
+            const k = `${target.kind}:${target.id}`;
+            ensureGraph().focusNode(k);
+            ensureGraph().setSelectedKey(k);
+            if (!isStoreSubscribed()) {
+              renderSwarmDetailInspector();
+              renderSwarmList(sw);
+            }
+          });
+        } else setCta('', 'btn-secondary btn-sm hidden', null);
+      }
+    }
+    hide('sw-ov-right-pill', !(showClearFocus || showCta));
     hide('sw-ov-graph-view', !isGraph);
     hide('sw-ov-list-view', isGraph);
-    if (isGraph) renderSwarmGraph(sw, tasks, accords, pendingSet, immediate || sw.status !== 'active', lineage);
-    else renderSwarmList(sw);
+    hide('swarm-graph-box', !isGraph || scope === 'workspace');
+    hide('workspace-graph-box', !isGraph || scope !== 'workspace');
+    if (isGraph) {
+      if (scope === 'workspace') {
+        renderWorkspaceGraphCanvas(v);
+      } else {
+        N.wsGraph?.clear?.(qs('workspace-graph-box'));
+        if (sw) renderSwarmGraph(sw, tasks, accords, pendingSet, immediate || sw.status !== 'active', lineage);
+      }
+    } else if (sw) {
+      renderSwarmList(sw);
+    }
     renderSwarmDetailInspector();
   }
 
@@ -4159,6 +4511,7 @@
       '<span id="peers-drawer-meta" class="muted-text mono peers-drawer-meta"></span></div>',
       '<div class="peers-drawer-head-actions">',
       '<span id="peers-drawer-status" class="pill pill-ok peers-hub-status">Disjoint</span>',
+      btnHtml('peers-ws-graph-btn', 'id="btn-peers-open-ws-graph" data-open-ws-graph="portals" title="Open Workspace Graph"', '⬡ Graph ↗'),
       btnHtml('btn-ghost btn-icon peers-head-icon', 'id="btn-refresh-swarm-peers" aria-label="Refresh workspace peers" title="Refresh"', '↻'),
       btnHtml('btn-ghost btn-icon peers-head-icon', 'id="btn-close-swarm-peers" aria-label="Close workspace peers" title="Close"', '✕'),
       '</div></div>',
@@ -4183,12 +4536,24 @@
     else if (anchor.parentNode) insertBeforeFirstChild(anchor.parentNode, drawer, anchor.nextSibling);
     drawer.addEventListener('click', (e) => {
       e?.stopPropagation?.();
+      const wsGraphBtn = e?.target?.closest?.('[data-open-ws-graph]');
+      if (wsGraphBtn?.dataset?.openWsGraph) {
+        const layout = wsGraphBtn.dataset.openWsGraph;
+        closeWorkspacePeersDrawer();
+        openWorkspaceGraph(layout);
+        return;
+      }
       const tabBtn = e?.target?.closest?.('[data-peers-tab]');
       if (tabBtn?.dataset?.peersTab) {
         wsPeersTab = tabBtn.dataset.peersTab;
         renderWorkspacePeersDrawer(true);
         if (wsPeersTab === 'send') qs('peers-msg-text')?.focus?.();
       }
+    });
+    qs('btn-peers-open-ws-graph')?.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      closeWorkspacePeersDrawer();
+      openWorkspaceGraph('portals');
     });
     qs('btn-close-swarm-peers')?.addEventListener('click', closeWorkspacePeersDrawer);
     qs('btn-refresh-swarm-peers')?.addEventListener('click', () => refreshWorkspacePeers(true));
@@ -4344,14 +4709,21 @@
         ovBanner.classList.remove('hidden');
         ovBanner.innerHTML = `<span class="peers-ov-text"><strong>Overlap:</strong> ${
           firstPath ? `<span class="mono">${esc(firstPath)}</span>` : esc(redactPaths(latest.body || 'Shared path touched by multiple peers'))
-        }</span><span class="pill pill-warn tnum">${overlaps.length} warn</span>`;
+        }</span><span class="pill pill-warn tnum">${overlaps.length} warn</span>`
+          + '<button type="button" class="peers-ov-metro-btn" data-open-ws-graph="metro">Inspect in Metro ↗</button>';
       } else if (report?.dirty_unmerged) {
         ovBanner.classList.remove('hidden');
-        ovBanner.innerHTML = '<span class="peers-ov-text"><strong>Notice:</strong> Unmerged dirty paths detected across peers.</span><span class="pill pill-warn">Dirty</span>';
+        ovBanner.innerHTML = '<span class="peers-ov-text"><strong>Notice:</strong> Unmerged dirty paths detected across peers.</span><span class="pill pill-warn">Dirty</span>'
+          + '<button type="button" class="peers-ov-metro-btn" data-open-ws-graph="metro">Inspect in Metro ↗</button>';
       } else {
         ovBanner.classList.add('hidden');
         ovBanner.innerHTML = '';
       }
+      ovBanner.querySelectorAll?.('[data-open-ws-graph]')?.forEach((btn) => btn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        closeWorkspacePeersDrawer();
+        openWorkspaceGraph(btn.dataset?.openWsGraph || 'metro');
+      }));
     }
 
     const toEl = qs('peers-msg-to');
@@ -4599,6 +4971,7 @@
       selectSwarmsSlice, selectSelection, selectActiveBoard, selectActiveBlackboard,
       selectActiveUsage, selectActiveProofs, selectActiveTree, selectRootSwarmId,
       selectModels, selectWorkspaceUris, selectWorkspace, selectUI,
+      selectGraphScope, selectWsGraphLayout, selectWsGraphFocus,
     } = N.selectors;
 
     storeUnsubscribes.push(
@@ -4689,9 +5062,11 @@
       }),
       subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
-        if (!sw || !isSubTabVisible('subtab-overview')) return { key: 'hidden', immediate: false };
-        const sel = selectSelection(st);
         const ui = selectUI(st);
+        const scope = (selectGraphScope ? selectGraphScope(st) : ui.graphScope) || 'swarm';
+        if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) return { key: 'hidden', immediate: false };
+        const sel = selectSelection(st);
+        const ws = selectWorkspace(st);
         const proofs = selectActiveProofs(st);
         const usage = selectActiveUsage(st) || null;
         const rootId = selectRootSwarmId(st);
@@ -4700,7 +5075,12 @@
         const childSig = childCacheRenderSig(sws.childById);
         const subExpSig = Object.entries(ui.subSwarmExpanded || {}).map(([k, v]) => `${k}=${v ? 1 : 0}`).sort().join(',');
         const foldExpSig = sortedKeys(ui.foldedDoneExpanded).join(',');
-        const swKey = [
+        const wsLayout = (selectWsGraphLayout ? selectWsGraphLayout(st) : ui.wsGraphLayout) || 'portals';
+        const wsFocus = (selectWsGraphFocus ? selectWsGraphFocus(st) : ui.wsGraphFocus) || '';
+        const wsRep = ws.activeReport || resolveActiveWorkspaceReport(sw, ws.workspaces);
+        const wsScopeSig = `${(ws.workspaces || []).map((r) => `${r.ws_key}:${(r.swarms || []).length}:${r.version || 0}`).join(';')}|${wsRep?.ws_key || ''}:${(wsRep?.swarms || []).length}|${(sws.list || []).filter((s) => s?.status === 'active' && !s.archived).length}`;
+        const wsGraphSig = `${ws.graphAt || 0}:${ws.graphWsKey || ''}:${ws.graphLoading ? 1 : 0}:${ws.graphError || ''}:${(ws.graph?.swarms || []).length}`;
+        const swKey = !sw ? 'none' : [
           sw.swarm_id, sw.status || '', sw.goal_purpose || '', sw.constraints || '',
           (sw.task_order || []).map((n) => {
             const t = sw.tasks?.[n];
@@ -4715,9 +5095,9 @@
         ].join(';');
         return {
           key: [
-            ui.activeSubTab || '', ui.overviewMode || 'graph', ui.goalExpanded ? 1 : 0,
+            ui.activeSubTab || '', ui.overviewMode || 'graph', scope, wsLayout, wsFocus, wsScopeSig, wsGraphSig, ui.goalExpanded ? 1 : 0,
             sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '',
-            (selectActiveSwarmReady(st) || []).join(','), proofs?.report ? sw.swarm_id : '', proofs?.report?.verified_at_utc || '',
+            (selectActiveSwarmReady(st) || []).join(','), proofs?.report ? sw?.swarm_id || '' : '', proofs?.report?.verified_at_utc || '',
             treeKey, usagePayloadSig(usage), childSig, subExpSig, foldExpSig,
             N.ui?.getModelIconPack?.() || 'elements',
             st.prefs?.graphOrientation || N.ui?.getGraphOrientation?.() || 'TD',
@@ -4725,10 +5105,33 @@
             N.ui?.getProgressStyle?.() || 'breakout',
             swKey,
           ].join('#'),
-          immediate: sw.status !== 'active',
+          immediate: !sw || sw.status !== 'active',
         };
       }, ({ key, immediate }) => {
         if (key !== 'hidden') renderSwarmOverview(Boolean(immediate));
+      }),
+      subscribeKeyed((st) => {
+        const ui = selectUI(st);
+        const scope = (selectGraphScope ? selectGraphScope(st) : ui.graphScope) || 'swarm';
+        if (scope !== 'workspace') return { key: 'swarm', scope: 'swarm' };
+        const sw = selectActiveSwarm(st);
+        const sws = selectSwarmsSlice(st);
+        const ws = selectWorkspace(st);
+        const rep = ws.activeReport || resolveActiveWorkspaceReport(sw, ws.workspaces);
+        const wsSig = (ws.workspaces || []).map((r) => `${r.ws_key}:${r.version || 0}:${r.bus_seq || 0}:${(r.swarms || []).length}:${(r.solos || []).length}:${(r.remotes || []).length}:${r.dirty_unmerged ? 1 : 0}`).join(';');
+        const listSig = (sws.list || []).map((s) => `${s.swarm_id}:${s.status || ''}:${s.updated_at || ''}:${s.accepted_tasks || 0}/${s.effective_task_count ?? s.task_count ?? 0}`).join(',');
+        return {
+          key: [
+            sw?.swarm_id || '', sw?.updated_at || '', sw?.board_seq || 0,
+            rep?.ws_key || '', rep?.version || 0, rep?.bus_seq || 0,
+            ws.eventsHeadSeq || 0, wsSig, listSig,
+          ].join('|'),
+          scope: 'workspace',
+        };
+      }, (val, prev) => {
+        if (val.scope !== 'workspace') return;
+        if (prev?.scope !== 'workspace') refreshWorkspaceGraph(false);
+        else scheduleWorkspaceGraphRefresh(false);
       }),
       subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
@@ -5018,14 +5421,29 @@
         if (!isStoreSubscribed()) rerenderOverview();
       } else rerenderOverview();
     });
-    document.querySelectorAll('[data-ov-orient]').forEach((btn) => {
+    const orientBtns = new Set([qs('btn-ov-orient-td'), qs('btn-ov-orient-lr'), ...(document.querySelectorAll?.('[data-ov-orient]') || [])].filter(Boolean));
+    orientBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         swarmGraph?.clearManualOrientation?.();
-        if (N.ui?.setGraphOrientation) N.ui.setGraphOrientation(btn.dataset.ovOrient);
-        else ensureGraph().setOrientation?.(btn.dataset.ovOrient);
+        const orientVal = btn.dataset?.ovOrient || btn.getAttribute?.('data-ov-orient');
+        if (N.ui?.setGraphOrientation) N.ui.setGraphOrientation(orientVal);
+        else ensureGraph().setOrientation?.(orientVal);
         syncOverviewBoardControls();
       });
     });
+    const scopeBtns = new Set([qs('btn-graph-scope-swarm'), qs('btn-graph-scope-workspace'), ...(document.querySelectorAll?.('[data-graph-scope]') || [])].filter(Boolean));
+    scopeBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setGraphScope(btn.dataset?.graphScope || btn.getAttribute?.('data-graph-scope') || 'swarm');
+      });
+    });
+    const layoutBtns = new Set([qs('btn-ws-layout-portals'), qs('btn-ws-layout-metro'), ...(document.querySelectorAll?.('[data-ws-layout]') || [])].filter(Boolean));
+    layoutBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setWsGraphLayout(btn.dataset?.wsLayout || btn.getAttribute?.('data-ws-layout') || 'portals');
+      });
+    });
+    qs('btn-ws-clear-focus')?.addEventListener('click', () => setWsGraphFocus(''));
     delegateClick(qs('sw-step-bar'), [['[data-step-task]', (el) => {
       const taskName = el.dataset.stepTask;
       const v = view();
@@ -5176,6 +5594,7 @@
     bindEvents: bindSwarmEvents, bindStoreSubscriptions: bindSwarmStoreSubscriptions,
     refresh: refreshSwarmView, refreshUsage: refreshSwarmUsage,
     refreshBlackboard: refreshSwarmBlackboard, refreshPeers: refreshWorkspacePeers,
+    openWorkspaceGraph, refreshWorkspaceGraph,
     renderSwitcherList: renderSwarmSwitcherList, renderMembers: renderSwarmMembers,
     renderSubTab: (name) => {
       ensureUiState();
