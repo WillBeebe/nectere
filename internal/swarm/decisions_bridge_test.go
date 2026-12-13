@@ -139,7 +139,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 		fn: func(context.Context, string, decisions.PromptSpec, decisions.ShadowMeta) (decisions.SyncDecisionResult, string, error) {
 			remoteCalls.Add(1)
 			resp := choiceResp("cost_tier", "trivial", 0.87, nil)
-			return decisions.SyncDecisionResult{Response: resp, DecisionID: "rem-1", UsedModel: decisions.DefaultModel}, "peer-cloudtop", nil
+			return decisions.SyncDecisionResult{Response: resp, DecisionID: "rem-1", UsedModel: decisions.DefaultModel}, "peer-remote", nil
 		},
 	}
 	mgr.SetDecisionsRunner(localRunner)
@@ -158,7 +158,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 	}, nil)
 	mgr.SetDecisionsRunner(errRunner)
 	gotRemote := mgr.EvaluateCostTier(ctx, "sw-1", decisions.CostRouterInput{TaskName: "t2", Purpose: "Read README", CurrentTier: "standard"})
-	wantTrue(t, gotRemote.Applied && gotRemote.CostTier == CostTierTrivial && gotRemote.Source == "remote:peer-cloudtop" && gotRemote.Peer == "peer-cloudtop", "remote fallback: %+v", gotRemote)
+	wantTrue(t, gotRemote.Applied && gotRemote.CostTier == CostTierTrivial && gotRemote.Source == "remote:peer-remote" && gotRemote.Peer == "peer-remote", "remote fallback: %+v", gotRemote)
 	wantEq(t, remoteCalls.Load(), int32(1), "remote call count")
 
 	// Unrecognized tier fails open preserving baseline.
@@ -211,7 +211,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 	stubbyRunner := newTestDecisionRunner(t, decisions.NewStubbyTransport(decisions.StubbyConfig{StubbyBin: "/nonexistent-stubby"}), nil)
 	mgr.SetDecisionsRunner(stubbyRunner)
 	gotStubbyRemote := mgr.EvaluateCostTier(ctx, "sw-1", decisions.CostRouterInput{TaskName: "t6", CurrentTier: "standard"})
-	wantTrue(t, gotStubbyRemote.Applied && gotStubbyRemote.CostTier == CostTierTrivial && gotStubbyRemote.Source == "remote:peer-cloudtop", "stubby remote fallback: %+v", gotStubbyRemote)
+	wantTrue(t, gotStubbyRemote.Applied && gotStubbyRemote.CostTier == CostTierTrivial && gotStubbyRemote.Source == "remote:peer-remote", "stubby remote fallback: %+v", gotStubbyRemote)
 
 	mgr.SetRemoteDecisionEvaluator(nil)
 	gotStubbyShadow := mgr.EvaluateCostTier(ctx, "sw-1", decisions.CostRouterInput{TaskName: "t7", CurrentTier: "standard"})

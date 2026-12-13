@@ -119,10 +119,10 @@ func TestInfraRetryBudget_InfraBlipsDoNotBurnReworkOrEscalateAndPreserveFirstCod
 			wantGen:   2,
 		},
 		{
-			name:      "gcert LOAS2 blade:sso credential error",
+			name:      "SSO credential expired error",
 			outcome:   nex.WorkFailedSafely,
-			summary:   "gcert expired; LOAS2 authentication failed on blade:sso",
-			dissent:   "credential refresh needed for gcert / blade:sso",
+			summary:   "credential expired; SSO authentication failed",
+			dissent:   "credential refresh needed for expired SSO credential",
 			wantInfra: 2,
 			wantGen:   3,
 		},

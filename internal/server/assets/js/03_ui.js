@@ -91,10 +91,14 @@
     };
   }
 
+  function getMeshDegradedHint() {
+    return String(getHealthSlice().data?.mesh_degraded_hint || '').trim();
+  }
+
   function isCredentialErrorText(msg) {
     const text = String(msg || '').trim();
     if (!text) return false;
-    return /auth[_-]?err|unauthoriz|cred|gcert|loas|fido2?|ssh|token|cert|expired|hello_unverified|permission\s*denied|\b401\b|\b403\b/i.test(text);
+    return /auth[_-]?err|unauthoriz|cred|token|cert|expired|hello_unverified|permission\s*denied|\b401\b|\b403\b/i.test(text);
   }
 
   function compactPeerId(raw) {
@@ -181,7 +185,7 @@
     const gitRefPeers = peers.filter((p) => Boolean(p && (p.supports_git_ref_remote || p.git_ref))).length;
     const gitRefSupported = Boolean(snap?.git_ref_enabled || gitRefPeers > 0);
     const degraded = configured && (hasAuthError || hasOfflineOrDegraded || Boolean(errText));
-    const needsCredRefresh = authExpired || (configured && (hasAuthError || hasOfflineOrDegraded)) || (!configured && isCredentialErrorText(errText));
+    const needsCredRefresh = authExpired || (configured && hasAuthError) || (!configured && isCredentialErrorText(errText));
     return {
       configured,
       snap,
@@ -251,11 +255,12 @@
           ? `Comlink mesh credential or circuit auth error (${detail}). Refresh credentials to restore remote peers.`
           : 'Comlink mesh credential or circuit auth error. Refresh credentials to restore remote peers.';
       } else {
+        const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
         text.textContent = detail
-          ? `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online (${detail}). Refresh credentials if gcert/FIDO2 or SSH expired.`
-          : `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online. Refresh credentials if gcert/FIDO2 or SSH expired.`;
+          ? `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online (${detail}). ${hint}`
+          : `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online. ${hint}`;
       }
-      refreshBtn?.classList.remove('hidden');
+      refreshBtn?.classList.toggle('hidden', !mesh.needsCredRefresh);
       retryBtn?.classList.remove('hidden');
       banner.classList.remove('hidden');
       return;
@@ -395,10 +400,11 @@
       const { authExpired } = getHealthSlice();
       if (!authExpired && (mesh.errText || mesh.degraded)) {
         const detail = describeMeshDegradation(mesh);
+        const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
         alertEl.className = `mesh-alert ${isErr ? 'err' : 'warn'}`;
         alertEl.textContent = mesh.hasAuthError
           ? (detail ? `Auth/credential issue (${detail}) — refresh credentials.` : 'Auth/credential issue on Comlink mesh — refresh credentials.')
-          : (detail ? `Degraded peers (${detail}) — refresh credentials if gcert/FIDO2 or SSH expired.` : 'Comlink peers degraded or offline — refresh credentials if gcert/FIDO2 or SSH expired.');
+          : (detail ? `Degraded peers (${detail}) — ${hint}` : `Comlink peers degraded or offline — ${hint}`);
       } else {
         alertEl.className = 'mesh-alert hidden';
         alertEl.textContent = '';
@@ -1413,6 +1419,7 @@
         snapKey: meshSnapKey(s.mesh.snap),
         error: s.mesh.error,
         authExpired: s.health.authExpired,
+        meshDegradedHint: s.health.data?.mesh_degraded_hint || '',
         meshPlacementPolicy: s.prefs.meshPlacementPolicy,
         progressStyle: s.prefs.progressStyle,
         graphBgTheme: s.prefs.graphBgTheme,
@@ -1439,6 +1446,7 @@
       (s) => ({
         authExpired: s.health.authExpired,
         outageMessage: s.health.outageMessage,
+        meshDegradedHint: s.health.data?.mesh_degraded_hint || '',
         meshSnapKey: meshSnapKey(s.mesh.snap),
         meshError: s.mesh.error,
       }),

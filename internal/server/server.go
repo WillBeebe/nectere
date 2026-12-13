@@ -34,6 +34,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -1165,13 +1166,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Swarms != nil {
 		swarmCounts, storeStats = s.cfg.Swarms.SwarmCounts(), s.cfg.Swarms.AggregateStoreStats()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"status": "ok", "uptime_seconds": int(time.Since(s.started).Seconds()),
 		"ls_connected": lsOK, "model_count": modelCount, "active_runs": active, "total_runs": totalRuns,
 		"active_swarms": swarmCounts.Active, "total_swarms": swarmCounts.Total,
 		"active_sse_subscribers": s.events.ActiveCount(), "swarm_counts": swarmCounts, "store_stats": storeStats,
 		"plugin_root": s.cfg.PluginRoot, "data_dir": s.cfg.DataDir,
-	})
+	}
+	if hint := modelprofile.Active().MeshDegradedHint; hint != "" {
+		payload["mesh_degraded_hint"] = hint
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {

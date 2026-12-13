@@ -115,7 +115,7 @@ func TestApplyReview_InfraRetryVsCodeReworkCounters(t *testing.T) {
 	in.Commit.Generation = 1
 	in.Receipt.Generation = 1
 	in.Receipt.CommitHash = nex.Hash(in.Commit)
-	in.Record.Assessment = "fail-closed dissent: remote verifier execution failed (gcert blade:sso expired)"
+	in.Record.Assessment = "fail-closed dissent: remote verifier execution failed (SSO credential expired)"
 	in.Commit.AssessmentHash = nex.Hash(in.Record.Assessment)
 	in.Receipt.CommitHash = nex.Hash(in.Commit)
 

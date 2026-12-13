@@ -100,7 +100,7 @@
     appHost.contentEl.innerHTML = '<section class="nc-card"><header class="nc-header"><div class="nc-header-top"><div class="nc-header-left">' +
       ringSVGHTML(0, { color: "#4f8cff", label: "…" }) +
       '<div class="nc-title-block"><div class="nc-title-row"><h1 class="hdr-title">Comlink Federation Mesh</h1>' +
-      pillHTML("Probing peers…", "pill-info") + '</div><div class="h-metrics"><span>Querying Cloudtop federation directory…</span></div></div></div></div></header></section>';
+      pillHTML("Probing peers…", "pill-info") + '</div><div class="h-metrics"><span>Querying Comlink federation directory…</span></div></div></div></div></header></section>';
     appHost.scheduleSizeReport();
   }
 
@@ -252,7 +252,7 @@
 
       if (!configured || peers.length === 0) {
         html += '<div class="stripe-card stripe-muted"><div class="h-metrics"><span>' +
-          (configured ? "No remote Cloudtop peers matched the current filter." : "Comlink federation is not configured on this daemon (0 peers).") +
+          (configured ? "No remote peers matched the current filter." : "Comlink federation is not configured on this daemon (0 peers).") +
           "</span></div></div>";
       } else {
         html += '<div class="peer-list">' + peers.filter(Boolean).map((p) => renderPeerRow(p, outcomesV1)).join("") + "</div>";

@@ -39,7 +39,7 @@ func TestSidecarSandboxHardening(t *testing.T) {
 	}
 	for _, mount := range append(slices.Clone(cfg.Sandbox.ReadOnlyPaths), cfg.Sandbox.ReadWritePaths...) {
 		clean := filepath.Clean(mount)
-		for _, bad := range []string{"/run/credentials-cache", "/run/ccache", "/run/loas", "/run/connectd", "/run/user", "/var/run/credentials-cache", "/var/run/ccache", "/var/run/loas", "/var/run/connectd", "/var/run/user"} {
+		for _, bad := range []string{"/run/credentials-cache", "/run/ccache", "/run/connectd", "/run/user", "/var/run/credentials-cache", "/var/run/ccache", "/var/run/connectd", "/var/run/user"} {
 			req(t, clean != bad && !strings.HasPrefix(clean, bad+"/"), "protected mount %q", mount)
 		}
 	}

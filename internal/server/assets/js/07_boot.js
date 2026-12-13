@@ -218,7 +218,11 @@
       }
       if (body) body.innerHTML = `<div><strong>Sidecar unreachable</strong></div><div class="muted-text">${esc(redactPaths(err.message))}</div>`;
     } finally { healthInFlight = false; }
-    if (!N.store) N.ui.updateFreshnessUI();
+    if (!N.store) {
+      N.ui.renderFederationMesh?.();
+      N.ui.updateFreshnessUI();
+      N.ui.syncConnectionBanner?.();
+    }
   }
   async function loadModels() {
     try {

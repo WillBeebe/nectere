@@ -1011,7 +1011,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_federation_peers",
-			Description: "List and rank live Nectere Comlink v2 federation peers combining HostCapacity, signed introduction.Profile capability metadata, circuit verification state, and DualLane bulk-lane status for multi-Cloudtop Nexum Swarm worker/verifier routing. ONLY for Nectere swarm federation — do NOT call for unrelated SSH, SCP, Mac, or local file sync requests.",
+			Description: "List and rank live Nectere Comlink v2 federation peers combining HostCapacity, signed introduction.Profile capability metadata, circuit verification state, and DualLane bulk-lane status for multi-host Nexum Swarm worker/verifier routing. ONLY for Nectere swarm federation — do NOT call for unrelated SSH, SCP, Mac, or local file sync requests.",
 			Meta: map[string]any{
 				"ui": map[string]any{
 					"resourceUri": MCPAppMeshCardURI,

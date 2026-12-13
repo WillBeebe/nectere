@@ -37,10 +37,10 @@ func TestIsInfraFailure(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "failed_safely gcert LOAS2 blade:sso credential error",
+			name: "failed_safely SSO credential expired error",
 			task: &model.TaskRecord{
 				ReportOutcome: nex.WorkFailedSafely,
-				ReportSummary: "gcert expired; LOAS2 handshake failed calling blade:sso",
+				ReportSummary: "SSO credential expired; authentication handshake failed",
 			},
 			want: true,
 		},
