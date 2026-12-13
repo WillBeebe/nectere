@@ -436,3 +436,14 @@ overlay-dev: build
 	rm -rf "$(OVERLAY_DIR)/assets" "$(OVERLAY_DIR)/skills" "$(OVERLAY_DIR)/rules" "$(OVERLAY_DIR)/pipelines"
 	cp -R assets skills rules pipelines "$(OVERLAY_DIR)/"
 	@echo "Staged overlay agents, assets, and binaries into $(OVERLAY_DIR)"
+
+.PHONY: bump-version version-check
+
+bump-version:
+	@test -n "$(VERSION)" || { echo "ERROR: VERSION is required (e.g. make bump-version VERSION=1.4.0)" >&2; exit 1; }
+	python3 scripts/bump-version.py --version "$(VERSION)"$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
+	$(MAKE) codex-agents cursor-agents claude-agents opencode-agents
+	python3 scripts/bump-version.py --check$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
+
+version-check:
+	python3 scripts/bump-version.py --check$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
