@@ -91,6 +91,20 @@ def _count_file_lines(path: Path) -> int:
         return sum(1 for _ in fh)
 
 
+def _count_pinned_or_disk_lines(root_path: Path, rel_path: str, base_sha: str) -> int:
+    import subprocess
+
+    proc = subprocess.run(
+        ["git", "-C", str(root_path), "show", f"{base_sha}:{rel_path}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return len(proc.stdout.splitlines())
+    return _count_file_lines(root_path / rel_path)
+
+
 def validate_manifest(
     manifest: dict[str, Any],
     repo_root: str | Path | None = None,
@@ -165,7 +179,7 @@ def validate_manifest(
                 if not disk_p.is_file():
                     raise ManifestValidationError(f"{tid}: owned_path missing on disk: {p}")
                 if p not in line_count_cache:
-                    line_count_cache[p] = _count_file_lines(disk_p)
+                    line_count_cache[p] = _count_pinned_or_disk_lines(root_path, p, PINNED_BASE_SHA)
 
         read_paths = task.get("read_paths", [])
         if not isinstance(read_paths, list):

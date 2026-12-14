@@ -125,7 +125,9 @@ func TestDAGReflex_ReportWorkWitnessReviewAndBlackboard_PopulatesKahnDepthAndDDP
 	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks after t2 report")
 	noErr(t, h.mgr.flushJevAdvisories(ctx), "flushJevAdvisories after t2 report")
 
-	// Reset call counter before WitnessReview to confirm TriggerDAGReflexAsync still fires with JevRunner != nil.
+	// Clear JevRunner before WitnessReview so Path B TriggerDAGReflexAsync fires
+	// (1714ca3 intentionally suppresses Path B dag_reflex when JevRunner != nil).
+	h.mgr.SetJevRunner(nil)
 	reflexCalls.Store(0)
 
 	_, err = h.mgr.WitnessReview(WitnessReviewRequest{
@@ -141,7 +143,7 @@ func TestDAGReflex_ReportWorkWitnessReviewAndBlackboard_PopulatesKahnDepthAndDDP
 	wantContains(t, advisory.Text, "[decision:dag_reflex]", "dag_reflex advisory prefix")
 	wantContains(t, advisory.Text, "trigger=witness_dissent", "witness_dissent trigger")
 	wantContains(t, advisory.Text, "should_mutate=true", "should_mutate annotation")
-	wantEq(t, int(reflexCalls.Load()), 1, "WitnessReview dag_reflex must still fire once when JevRunner != nil")
+	wantEq(t, int(reflexCalls.Load()), 1, "WitnessReview dag_reflex must fire once when JevRunner == nil")
 
 	h.mgr.asyncWG.Wait()
 	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks after t2 review")
@@ -226,15 +228,18 @@ func TestDAGReflex_ChildSwarmKahnDepthDistinctFromLineageDepth(t *testing.T) {
 
 	child.claim("c1", cw.Name)
 	child.report(cw.Name, "c1", "hop 1 deliverable")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks after child report")
+	noErr(t, h.mgr.flushJevAdvisories(ctx), "flushJevAdvisories after child report")
+
+	// Clear JevRunner before WitnessReview so Path B TriggerDAGReflexAsync fires (1714ca3 !hasJev guard).
+	h.mgr.SetJevRunner(nil)
 	child.review(cv.Name, "c1", true, "hop 1 defect")
 
 	_ = waitForAdvisory(t, child, "task=c1", 2*time.Second)
 
 	h.mgr.asyncWG.Wait()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks")
-	noErr(t, h.mgr.flushJevAdvisories(ctx), "flushJevAdvisories")
 
 	reqMu.Lock()
 	captured := append([]string(nil), reflexInputs...)
@@ -356,15 +361,11 @@ func TestDAGReflex_ShouldMutateGating_SuppressesFalseAllowsTrueAndOmitted(t *tes
 	wantContains(t, eOmitted.Text, "action=split_task", "omitted should_mutate emits action")
 	wantEq(t, eOmitted.Meta["should_mutate"], "", "omitted should_mutate leaves meta empty")
 
-	// 5. WitnessReview with JevRunner != nil fires TriggerDAGReflexAsync once,
+	// 5. WitnessReview with JevRunner == nil fires Path B TriggerDAGReflexAsync once,
 	//    and should_mutate=false suppresses the board advisory cleanly.
-	f.mgr.SetJevRunner(r)
+	f.mgr.SetJevRunner(nil)
 	f.claim("t_gate", w.Name)
 	f.report(w.Name, "t_gate", "work output")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks after ReportWork")
-	noErr(t, h.mgr.flushJevAdvisories(ctx), "flushJevAdvisories after ReportWork")
 	for len(done) > 0 {
 		<-done
 	}
@@ -380,8 +381,12 @@ func TestDAGReflex_ShouldMutateGating_SuppressesFalseAllowsTrueAndOmitted(t *tes
 		Assessment:   "minor fix needed",
 	})
 	noErr(t, err, "WitnessReview dissent")
-	<-done
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WitnessReview dag_reflex call when JevRunner == nil")
+	}
 	h.mgr.asyncWG.Wait()
-	wantEq(t, int(reflexCalls.Load()), 1, "expected WitnessReview dag_reflex to fire once")
+	wantEq(t, int(reflexCalls.Load()), 1, "expected WitnessReview dag_reflex to fire once when JevRunner == nil")
 	wantEq(t, countAdvisories(t, f), beforeCount, "expected should_mutate=false to suppress WitnessReview dag_reflex advisory")
 }

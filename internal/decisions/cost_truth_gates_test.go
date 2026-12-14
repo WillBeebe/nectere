@@ -42,7 +42,7 @@ func TestDefaultQueueCap15_DropNewestAndEnvelope(t *testing.T) {
 			}
 			return CreateDecisionResponse{
 				Answers: map[string]Answer{
-					"priority": {Confidence: 0.9, Choice: &ChoiceAnswer{Choice: "normal"}},
+					"action": {Confidence: 0.9, Choice: &ChoiceAnswer{Choice: "none"}},
 				},
 			}, nil
 		},
@@ -60,7 +60,7 @@ func TestDefaultQueueCap15_DropNewestAndEnvelope(t *testing.T) {
 		_ = r.Close()
 	}()
 
-	spec := BuildWakeRouterPrompt(WakeRouterInput{SwarmID: "swm-cap", MemberName: "w1", Reason: "envelope"})
+	spec := BuildDAGReflexPrompt(DAGReflexInput{RunID: "swm-cap", NodeID: "t1", TriggerEvent: "work_reported"})
 	for i := 0; i < DefaultMaxConcurrency; i++ {
 		if !r.SubmitPrompt(spec, ShadowMeta{}) {
 			t.Fatalf("initial worker slot %d should enqueue", i)
@@ -604,7 +604,7 @@ func TestScorecard_ExcludeRunIDsAndBaselineFallbackGate(t *testing.T) {
 		ts := base.Add(time.Duration(i) * time.Second)
 		if err := st.RecordObservation(ctx, Observation{
 			DecisionID:     id,
-			Hook:           HookGoalGate,
+			Hook:           HookDissentTriage,
 			QuestionID:     "verdict",
 			QuestionType:   string(QuestionTypeChoice),
 			Model:          DefaultModel,
@@ -621,7 +621,7 @@ func TestScorecard_ExcludeRunIDsAndBaselineFallbackGate(t *testing.T) {
 		}
 		if err := st.RecordOutcome(ctx, Outcome{
 			DecisionID:    id,
-			Hook:          HookGoalGate,
+			Hook:          HookDissentTriage,
 			BaselineLabel: "ACCEPT",
 			CreatedAt:     ts,
 		}); err != nil {
@@ -631,7 +631,7 @@ func TestScorecard_ExcludeRunIDsAndBaselineFallbackGate(t *testing.T) {
 
 	// 1) ExcludeRunIDs skips stress runs while keeping live and empty RunIDs.
 	exclSC, err := ComputeScorecard(ctx, st, ScorecardFilter{
-		Hook:          HookGoalGate,
+		Hook:          HookDissentTriage,
 		ExcludeRunIDs: []string{"run-stress-1", " run-stress-2 ", ""},
 	})
 	if err != nil {
@@ -642,7 +642,7 @@ func TestScorecard_ExcludeRunIDsAndBaselineFallbackGate(t *testing.T) {
 	}
 
 	// 2) Default IncludeBaselineFallback=false MUST NOT use BaselineLabel for calibration/Brier/verdict.
-	defaultSC, err := ComputeScorecard(ctx, st, ScorecardFilter{Hook: HookGoalGate})
+	defaultSC, err := ComputeScorecard(ctx, st, ScorecardFilter{Hook: HookDissentTriage})
 	if err != nil {
 		t.Fatalf("ComputeScorecard default: %v", err)
 	}
@@ -661,7 +661,7 @@ func TestScorecard_ExcludeRunIDsAndBaselineFallbackGate(t *testing.T) {
 
 	// 3) Explicit IncludeBaselineFallback=true opts into baseline fallback for calibration/Brier/verdict.
 	fallbackSC, err := ComputeScorecard(ctx, st, ScorecardFilter{
-		Hook:                    HookGoalGate,
+		Hook:                    HookDissentTriage,
 		IncludeBaselineFallback: true,
 	})
 	if err != nil {
@@ -682,15 +682,15 @@ func TestScorecard_ExcludeRunIDsAndBaselineFallbackGate(t *testing.T) {
 		id := fmt.Sprintf("actual-wrong-%d", i)
 		ts := base.Add(time.Duration(20+i) * time.Second)
 		_ = st.RecordObservation(ctx, Observation{
-			DecisionID: id, Hook: HookGoalGate, QuestionID: "verdict", QuestionType: string(QuestionTypeChoice),
+			DecisionID: id, Hook: HookDissentTriage, QuestionID: "verdict", QuestionType: string(QuestionTypeChoice),
 			Model: DefaultModel, ABGroup: "v5xs", RunID: "run-live",
 			PredictedLabel: "ACCEPT", Confidence: 0.90, Applicability: 1.0, LatencyMs: 40, InputTokens: 100, CreatedAt: ts,
 		})
 		_ = st.RecordOutcome(ctx, Outcome{
-			DecisionID: id, Hook: HookGoalGate, BaselineLabel: "ACCEPT", ActualLabel: "REJECT", CreatedAt: ts,
+			DecisionID: id, Hook: HookDissentTriage, BaselineLabel: "ACCEPT", ActualLabel: "REJECT", CreatedAt: ts,
 		})
 	}
-	mixedSC, err := ComputeScorecard(ctx, st, ScorecardFilter{Hook: HookGoalGate})
+	mixedSC, err := ComputeScorecard(ctx, st, ScorecardFilter{Hook: HookDissentTriage})
 	if err != nil {
 		t.Fatalf("ComputeScorecard mixed: %v", err)
 	}

@@ -38,12 +38,16 @@ def _create_exact_schema(conn: sqlite3.Connection, *, with_cost_valid: bool = Fa
     taper_sql = _extract_go_backtick_const(
         REPO_ROOT / "internal" / "decisions" / "taper_store.go", "taperTrialsSchema"
     )
+    if not with_cost_valid:
+        taper_sql = re.sub(r"^\s*cost_valid\b[^\n]*,?\n", "", taper_sql, flags=re.MULTILINE)
     conn.executescript(store_sql)
     conn.executescript(taper_sql)
     if with_cost_valid:
-        conn.execute(
-            "ALTER TABLE jev_taper_trials ADD COLUMN cost_valid INTEGER NOT NULL DEFAULT 1"
-        )
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(jev_taper_trials)")}
+        if "cost_valid" not in cols:
+            conn.execute(
+                "ALTER TABLE jev_taper_trials ADD COLUMN cost_valid INTEGER NOT NULL DEFAULT 1"
+            )
     conn.commit()
 
 
