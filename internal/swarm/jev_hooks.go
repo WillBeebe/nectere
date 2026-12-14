@@ -2,9 +2,9 @@ package swarm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,7 +13,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/coordinator"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -117,8 +116,6 @@ const (
 	jevEvReportWork
 	jevEvWitnessReview
 	jevEvBlackboardPut
-	jevEvAskQuestion
-	jevEvPermEval
 	jevEvAttentionResolved
 	jevEvTaskFinalized
 	jevEvTaskBypassed
@@ -131,19 +128,26 @@ type jevTaskKey struct {
 }
 
 type jevPlanLintEntry struct {
-	decisionID string
-	swarmID    string
-	mutated    bool
-	finalized  bool
+	decisionID    string
+	swarmID       string
+	baselineSound bool
+	mutated       bool
+	finalized     bool
 }
 
 type jevBatchPlanEntry struct {
-	decisionID string
-	swarmID    string
-	pending    map[string]bool
-	failed     bool
-	mutated    bool
-	finalized  bool
+	decisionID    string
+	swarmID       string
+	pending       map[string]bool
+	baselineSound bool
+	failed        bool
+	mutated       bool
+	finalized     bool
+}
+
+type jevPlanTaskScope struct {
+	name       string
+	ownedPaths []string
 }
 
 type jevCostRouterEntry struct {
@@ -169,22 +173,6 @@ type jevDissentEntry struct {
 	baseline   string
 	generation uint64
 	escalated  bool
-	finalized  bool
-}
-
-type jevWakeEntry struct {
-	id         string
-	decisionID string
-	kind       string
-	domain     string
-	author     string
-	baseline   string
-	finalized  bool
-}
-
-type jevPermEntry struct {
-	decisionID string
-	baseline   string
 	finalized  bool
 }
 
@@ -224,8 +212,6 @@ type jevHookState struct {
 	dagReflexes    map[jevTaskKey][]*jevDAGReflexEntry
 	bbHazards      map[string][]*jevDAGReflexEntry
 	dissentTriages map[jevTaskKey]*jevDissentEntry
-	wakeRouters    map[string][]*jevWakeEntry
-	pendingPerms   map[string]*jevPermEntry
 	branchByTask   map[jevTaskKey]*jevBranchEntry
 	branchByChild  map[string]*jevBranchEntry
 	childInfo      map[string]*jevChildMeta
@@ -260,8 +246,6 @@ func newJevHookState(mgr *Manager, runner *decisions.ShadowRunner) *jevHookState
 		dagReflexes:    make(map[jevTaskKey][]*jevDAGReflexEntry),
 		bbHazards:      make(map[string][]*jevDAGReflexEntry),
 		dissentTriages: make(map[jevTaskKey]*jevDissentEntry),
-		wakeRouters:    make(map[string][]*jevWakeEntry),
-		pendingPerms:   make(map[string]*jevPermEntry),
 		branchByTask:   make(map[jevTaskKey]*jevBranchEntry),
 		branchByChild:  make(map[string]*jevBranchEntry),
 		childInfo:      make(map[string]*jevChildMeta),
@@ -555,14 +539,6 @@ func (st *jevHookState) dispatch(ev jevAsyncEvent) {
 		if ev.blackboard != nil {
 			st.handleBlackboardPut(ev.blackboard)
 		}
-	case jevEvAskQuestion:
-		if ev.askQ != nil {
-			st.handleAskQuestion(ev.askQ)
-		}
-	case jevEvPermEval:
-		if ev.perm != nil {
-			st.handlePermEval(ev.perm)
-		}
 	case jevEvAttentionResolved:
 		if ev.attnResolved != nil {
 			st.handleAttentionResolved(ev.attnResolved)
@@ -589,8 +565,6 @@ type jevAsyncEvent struct {
 	report       *jevReportSignal
 	witnesses    []jevWitnessSignal
 	blackboard   *BlackboardEntry
-	askQ         *jevAskQuestionPayload
-	perm         *jevPermEvalPayload
 	attnResolved *jevAttentionResolvedPayload
 	taskFinal    *jevTaskFinalizedPayload
 	bypass       *jevTasksBypassedPayload
@@ -618,6 +592,7 @@ type jevTaskCreateItem struct {
 	purpose           string
 	acceptance        string
 	requiredAgent     string
+	dissentPolicy     string
 	explicitCostTier  string
 	suggestedCostTier string
 	ownedPaths        []string
@@ -635,6 +610,8 @@ type jevBatchContext struct {
 	permissionPolicy string
 	annealingMode    string
 	caller           string
+	existingActive   []jevPlanTaskScope
+	allDeps          map[string][]string
 	depth            int
 	maxCostTierRank  int
 	totalTasksBefore int
@@ -703,42 +680,13 @@ type jevWitnessSignal struct {
 	autoSettle          bool
 	autoEscalate        bool
 	isSpecDefect        bool
-}
-
-type jevAskQuestionPayload struct {
-	swarmID            string
-	pipelineName       string
-	pipelineGoal       string
-	memberName         string
-	taskName           string
-	taskGoal           string
-	acceptanceCriteria string
-	conversationID     string
-	source             string
-	questions          []lsclient.AskQuestionEntry
-}
-
-type jevPermEvalPayload struct {
-	swarmID        string
-	memberName     string
-	conversationID string
-	stepKey        string
-	policy         string
-	toolName       string
-	command        string
-	actionSummary  string
-	specSummary    string
-	decision       coordinator.PermissionDecision
-	pendingManual  bool
-	handledOK      bool
+	reworkExhausted     bool
 }
 
 type jevAttentionResolvedPayload struct {
 	swarmID     string
-	eventID     string
 	kind        string
 	taskName    string
-	allow       bool
 	hasGuidance bool
 }
 
@@ -831,15 +779,33 @@ func (m *Manager) snapshotJevBatchContextLocked(ls *liveSwarm, caller string, ad
 		totalBefore = 0
 	}
 	midFlight := false
-	for i := 0; i < totalBefore && i < len(taskOrder); i++ {
-		if t := ls.aggregate.Task(taskOrder[i]); t != nil {
-			if t.Status != TaskStatusUnclaimed && t.Status != TaskStatusWaitingDeps && t.Status != TaskStatusWaitingGate {
-				midFlight = true
-				break
+	allDeps := make(map[string][]string, len(taskOrder))
+	var existingActive []jevPlanTaskScope
+	for i, tn := range taskOrder {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		if len(t.PendingDeps) > 0 {
+			deps := make([]string, 0, len(t.PendingDeps))
+			for _, d := range t.PendingDeps {
+				if d.TaskName != "" {
+					deps = append(deps, d.TaskName)
+				}
 			}
-			if t.ClaimedAt != nil || t.Generation > 1 {
+			if len(deps) > 0 {
+				allDeps[t.Name] = deps
+			}
+		}
+		if i < totalBefore {
+			if !midFlight && ((t.Status != TaskStatusUnclaimed && t.Status != TaskStatusWaitingDeps && t.Status != TaskStatusWaitingGate) || t.ClaimedAt != nil || t.Generation > 1) {
 				midFlight = true
-				break
+			}
+			if !jevIsTerminalTaskStatus(t.Status) && !t.ReadOnly && len(t.OwnedPaths) > 0 {
+				existingActive = append(existingActive, jevPlanTaskScope{
+					name:       t.Name,
+					ownedPaths: slices.Clone(t.OwnedPaths),
+				})
 			}
 		}
 	}
@@ -850,6 +816,8 @@ func (m *Manager) snapshotJevBatchContextLocked(ls *liveSwarm, caller string, ad
 		permissionPolicy: ls.aggregate.PermissionPolicy(),
 		annealingMode:    ls.aggregate.AnnealingMode(),
 		caller:           caller,
+		existingActive:   existingActive,
+		allDeps:          allDeps,
 		depth:            ls.depth,
 		maxCostTierRank:  ls.maxCostTierRankLocked(),
 		totalTasksBefore: totalBefore,
@@ -908,6 +876,7 @@ func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskReco
 			purpose:           rec.Purpose,
 			acceptance:        rec.AcceptanceCriteria,
 			requiredAgent:     rec.RequiredAgent,
+			dissentPolicy:     rec.DissentPolicy,
 			explicitCostTier:  NormalizeCostTier(rec.CostTier),
 			suggestedCostTier: SuggestAutoTaskCostTier(rec.Name, rec.Purpose, rec.ReadOnly),
 			ownedPaths:        slices.Clone(rec.OwnedPaths),
@@ -1037,7 +1006,7 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 	caller string,
 	req WitnessReviewRequest,
 	revRec ReviewRecord,
-	effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady bool,
+	effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady, reworkExhausted bool,
 ) {
 	if ls == nil || m == nil || !ls.aggregate.Hydrated() || rec == nil {
 		return
@@ -1048,7 +1017,7 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 	}
 	wantDissent := effectiveDissent && isBlockPolicy
 	wantAutoAccept := ls.aggregate.AutoSettle() && (allReviewed || fastRejectReady) && !anyBlockingDissent && rec.ReportOutcome != nex.WorkSpecDefect
-	if !wantDissent && !wantAutoAccept {
+	if !wantDissent && !wantAutoAccept && !reworkExhausted {
 		return
 	}
 	maxRework := ls.aggregate.MaxAutoRework()
@@ -1076,6 +1045,7 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 		autoSettle:          ls.aggregate.AutoSettle(),
 		autoEscalate:        ls.aggregate.AutoEscalate(),
 		isSpecDefect:        rec.ReportOutcome == nex.WorkSpecDefect,
+		reworkExhausted:     reworkExhausted,
 	}
 	st.enqueue(jevAsyncEvent{
 		kind:      jevEvWitnessReview,
@@ -1087,7 +1057,7 @@ func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
 	if m == nil {
 		return
 	}
-	if entry.Kind != BlackboardKindHazard && entry.Kind != BlackboardKindContract && entry.Kind != BlackboardKindInterfaceReservation {
+	if entry.Kind != BlackboardKindHazard && entry.Kind != BlackboardKindContract {
 		return
 	}
 	st := m.jevState.Load()
@@ -1102,72 +1072,16 @@ func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
 	})
 }
 
-func (m *Manager) jevOnAskQuestion(target watchedMember, ws lsclient.WaitingStep, answers []lsclient.AskQuestionEntry, source string) {
-	if m == nil || len(answers) == 0 {
-		return
-	}
-	st := m.jevState.Load()
-	if st == nil {
-		return
-	}
-	qs := make([]lsclient.AskQuestionEntry, len(answers))
-	for i, a := range answers {
-		qs[i] = lsclient.AskQuestionEntry{
-			Question:          a.Question,
-			Options:           slices.Clone(a.Options),
-			IsMultiSelect:     a.IsMultiSelect,
-			SelectedOptionIDs: slices.Clone(a.SelectedOptionIDs),
-			WriteInResponse:   a.WriteInResponse,
-			Skipped:           a.Skipped,
-		}
-	}
-	st.enqueue(jevAsyncEvent{
-		kind: jevEvAskQuestion,
-		askQ: &jevAskQuestionPayload{
-			swarmID:        target.swarmID,
-			pipelineName:   target.swarmID,
-			pipelineGoal:   target.swarmGoal,
-			memberName:     target.memberName,
-			conversationID: ws.ConversationID,
-			source:         source,
-			questions:      qs,
-		},
-	})
+// jevOnAskQuestion is a no-op retained for watchdog bridge compatibility; ask_question shadow hook was pruned.
+func (m *Manager) jevOnAskQuestion(watchedMember, lsclient.WaitingStep, []lsclient.AskQuestionEntry, string) {
 }
 
-func (m *Manager) jevOnPermissionEval(target watchedMember, ws lsclient.WaitingStep, dec coordinator.PermissionDecision, stepKey string, pendingManual, handledOK bool) {
-	if m == nil {
-		return
-	}
-	if target.permissionPolicy != schema.PermissionPolicyStrict && target.permissionPolicy != schema.PermissionPolicyBoundedResearch {
-		return
-	}
-	st := m.jevState.Load()
-	if st == nil {
-		return
-	}
-	toolName, cmd, summary, rawSpec := extractPermSpecDetails(ws.PermissionSpec)
-	st.enqueue(jevAsyncEvent{
-		kind: jevEvPermEval,
-		perm: &jevPermEvalPayload{
-			swarmID:        target.swarmID,
-			memberName:     target.memberName,
-			conversationID: ws.ConversationID,
-			stepKey:        stepKey,
-			policy:         target.permissionPolicy,
-			toolName:       toolName,
-			command:        cmd,
-			actionSummary:  summary,
-			specSummary:    rawSpec,
-			decision:       dec,
-			pendingManual:  pendingManual,
-			handledOK:      handledOK,
-		},
-	})
+// jevOnPermissionEval is a no-op retained for watchdog bridge compatibility; perm_triage shadow hook was pruned.
+func (m *Manager) jevOnPermissionEval(watchedMember, lsclient.WaitingStep, coordinator.PermissionDecision, string, bool, bool) {
 }
 
-func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string, allow, hasGuidance bool) {
-	if m == nil || swarmID == "" || eventID == "" {
+func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string, _, hasGuidance bool) {
+	if m == nil || swarmID == "" || eventID == "" || kind != "rework_exhausted" || taskName == "" {
 		return
 	}
 	st := m.jevState.Load()
@@ -1178,10 +1092,8 @@ func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string
 		kind: jevEvAttentionResolved,
 		attnResolved: &jevAttentionResolvedPayload{
 			swarmID:     swarmID,
-			eventID:     eventID,
 			kind:        kind,
 			taskName:    taskName,
-			allow:       allow,
 			hasGuidance: hasGuidance,
 		},
 	})
@@ -1341,35 +1253,121 @@ func (st *jevHookState) handleInitSwarm(p *jevInitSwarmPayload) {
 			)
 		}
 	}
-	if st.runner == nil {
+	if st.runner == nil || p.nodeCount == 0 {
 		return
 	}
+	var warnNotes []string
+	if strings.TrimSpace(p.goalPurpose) == "" {
+		warnNotes = append(warnNotes, "missing swarm goal")
+	}
+	hasStructuralWarning := len(warnNotes) > 0
+	baseSound := !hasStructuralWarning
 	decID := st.nextID(decisions.HookPlanLint, p.swarmID, "init")
 	spec := decisions.BuildPlanLintPrompt(decisions.PlanLintInput{
 		PipelineName:       nonEmpty(p.title, p.swarmID),
 		Description:        p.goalPurpose,
 		PermissionPolicy:   p.permissionPolicy,
+		Warnings:           strings.Join(warnNotes, "; "),
 		Summary:            fmt.Sprintf("init_swarm id=%s depth=%d parent=%s auto_settle=%t annealing=%s auto_depth_decay=%t", p.swarmID, p.depth, p.parentSwarmID, p.autoSettle, p.annealingMode, p.autoDepthDecay),
 		CoordinatorEnabled: true,
 		NodeCount:          p.nodeCount,
 		GateCount:          p.gateCount,
 	})
-	baseSound := strings.TrimSpace(p.goalPurpose) != ""
-	baseLbl := "true"
-	if !baseSound {
-		baseLbl = "false"
-	}
 	st.runner.SubmitPrompt(spec, decisions.ShadowMeta{
 		DecisionID:    decID,
 		SwarmID:       p.swarmID,
 		RunID:         p.swarmID,
-		BaselineLabel: baseLbl,
+		BaselineLabel: strconv.FormatBool(baseSound),
 		BaselineBool:  jevBoolPtr(baseSound),
 	})
 	st.swarmPlans[p.swarmID] = append(st.swarmPlans[p.swarmID], &jevPlanLintEntry{
-		decisionID: decID,
-		swarmID:    p.swarmID,
+		decisionID:    decID,
+		swarmID:       p.swarmID,
+		baselineSound: baseSound,
 	})
+}
+
+func jevIsTerminalTaskStatus(status string) bool {
+	switch status {
+	case TaskStatusAccepted, TaskStatusRejected, TaskStatusIncomplete,
+		TaskStatusSkipped, TaskStatusCancelled, TaskStatusSuperseded, TaskStatusBypassed:
+		return true
+	default:
+		return false
+	}
+}
+
+func jevTaskDepsReachable(allDeps map[string][]string, from, target string) bool {
+	if from == "" || target == "" || from == target {
+		return false
+	}
+	visited := make(map[string]bool)
+	stack := append([]string(nil), allDeps[from]...)
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == target {
+			return true
+		}
+		if visited[cur] {
+			continue
+		}
+		visited[cur] = true
+		stack = append(stack, allDeps[cur]...)
+	}
+	return false
+}
+
+func jevTasksOrderedByDeps(allDeps map[string][]string, a, b string) bool {
+	return jevTaskDepsReachable(allDeps, a, b) || jevTaskDepsReachable(allDeps, b, a)
+}
+
+func evaluatePlanLintBatchWarnings(bctx jevBatchContext, tasks []jevTaskCreateItem) []string {
+	var warnNotes []string
+	if strings.TrimSpace(bctx.goalPurpose) == "" {
+		warnNotes = append(warnNotes, "missing swarm goal")
+	}
+	for _, t := range tasks {
+		if strings.TrimSpace(t.acceptance) == "" {
+			warnNotes = append(warnNotes, fmt.Sprintf("task %s missing acceptance_criteria", t.name))
+		}
+		if !t.readOnly && len(t.ownedPaths) > 0 && strings.EqualFold(t.dissentPolicy, "record") {
+			warnNotes = append(warnNotes, fmt.Sprintf("task %s mutates paths with non-blocking dissent_policy=record", t.name))
+		}
+	}
+	// Warn only on genuine concurrent owned_paths overlaps between non-read-only tasks
+	// that are not serialized by dependency edges. Disjoint paths, read-only tasks, and
+	// dependency-ordered mutations never trigger false-alarm overlap warnings.
+	for i := range tasks {
+		a := tasks[i]
+		if a.readOnly || len(a.ownedPaths) == 0 {
+			continue
+		}
+		for j := i + 1; j < len(tasks); j++ {
+			b := tasks[j]
+			if b.readOnly || len(b.ownedPaths) == 0 {
+				continue
+			}
+			if jevTasksOrderedByDeps(bctx.allDeps, a.name, b.name) {
+				continue
+			}
+			if healerPathsOverlapAny(a.ownedPaths, b.ownedPaths) {
+				warnNotes = append(warnNotes, fmt.Sprintf("concurrent owned_paths overlap between %s and %s", a.name, b.name))
+			}
+		}
+		for _, ex := range bctx.existingActive {
+			if ex.name == a.name || len(ex.ownedPaths) == 0 {
+				continue
+			}
+			if jevTasksOrderedByDeps(bctx.allDeps, a.name, ex.name) {
+				continue
+			}
+			if healerPathsOverlapAny(a.ownedPaths, ex.ownedPaths) {
+				warnNotes = append(warnNotes, fmt.Sprintf("concurrent owned_paths overlap between %s and %s", a.name, ex.name))
+			}
+		}
+	}
+	return warnNotes
 }
 
 func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload) {
@@ -1378,32 +1376,25 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload) {
 	}
 	bctx := p.ctx
 
-	// If tasks are being added mid-flight to an already-active swarm, correlate earlier open plan_lint
-	// and dag_reflex entries (organic follow-up task appended after prior work reports/hazards).
+	// Benign additive mid-flight task creation correlates open dag_reflex entries as add_followup
+	// without conflating organic follow-up additions with plan_lint failures.
 	if bctx.midFlight {
 		note := fmt.Sprintf("mid_flight_task_creation(+%d tasks)", len(p.tasks))
-		st.markSwarmPlanMutated(bctx.swarmID, note)
 		st.correlateOpenDAGReflexSwarm(bctx.swarmID, "add_followup", true, note)
 	}
 
 	// 1. plan_lint for the newly declared task batch.
 	var summaryLines []string
 	pendingSet := make(map[string]bool, len(p.tasks))
-	var warnNotes []string
-	if bctx.midFlight {
-		warnNotes = append(warnNotes, "mid_flight_task_creation")
-	}
-	if bctx.permissionPolicy == schema.PermissionPolicyYOLO {
-		warnNotes = append(warnNotes, "permission_policy=yolo")
-	}
 	for _, t := range p.tasks {
 		pendingSet[t.name] = true
-		if len(t.ownedPaths) > 0 && t.witnessCount == 0 {
-			warnNotes = append(warnNotes, fmt.Sprintf("task %s mutates %d paths with default witnesses", t.name, len(t.ownedPaths)))
-		}
 		summaryLines = append(summaryLines, fmt.Sprintf("- %s (agent=%s ro=%t tier=%s deps=%d): %s",
 			t.name, t.requiredAgent, t.readOnly, nonEmpty(t.explicitCostTier, nonEmpty(t.suggestedCostTier, "auto")), t.depCount, truncateText(t.purpose, 140)))
 	}
+	warnNotes := evaluatePlanLintBatchWarnings(bctx, p.tasks)
+	hasStructuralWarning := len(warnNotes) > 0
+	baseSound := !hasStructuralWarning
+
 	lintID := st.nextID(decisions.HookPlanLint, bctx.swarmID, "tasks")
 	lintSpec := decisions.BuildPlanLintPrompt(decisions.PlanLintInput{
 		PipelineName:       nonEmpty(bctx.title, bctx.swarmID),
@@ -1421,13 +1412,14 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload) {
 		SwarmID:       bctx.swarmID,
 		TaskName:      firstTask,
 		RunID:         bctx.swarmID,
-		BaselineLabel: "true",
-		BaselineBool:  jevBoolPtr(true),
+		BaselineLabel: strconv.FormatBool(baseSound),
+		BaselineBool:  jevBoolPtr(baseSound),
 	})
 	st.batchPlans[bctx.swarmID] = append(st.batchPlans[bctx.swarmID], &jevBatchPlanEntry{
-		decisionID: lintID,
-		swarmID:    bctx.swarmID,
-		pending:    pendingSet,
+		decisionID:    lintID,
+		swarmID:       bctx.swarmID,
+		pending:       pendingSet,
+		baselineSound: baseSound,
 	})
 
 	// 2. cost_router for each created task, factoring SuggestAutoTaskCostTier & annealing boundaries.
@@ -1660,6 +1652,10 @@ func (st *jevHookState) handleWitnessReview(sig *jevWitnessSignal) {
 	}
 	tk := jevTaskKey{swarmID: sig.swarmID, taskName: sig.taskName}
 
+	if sig.reworkExhausted {
+		st.markTaskPlanUnsound(sig.swarmID, sig.taskName, fmt.Sprintf("rework_exhausted(%s gen=%d)", sig.taskName, sig.generation))
+	}
+
 	// 1. dissent_triage on blocking dissent BEFORE AutoRework/escalate.
 	if sig.effectiveDissent && sig.isBlockPolicy {
 		baseline := "rework"
@@ -1734,47 +1730,7 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry) {
 	}
 	low := strings.ToLower(e.Title + " " + e.Body)
 
-	// 1. wake_router for hazard / contract / interface_reservation.
-	wakeBaseline := "normal"
-	switch e.Kind {
-	case BlackboardKindHazard:
-		wakeBaseline = "urgent"
-	case BlackboardKindContract:
-		if containsAny(low, "urgent", "breaking", "blocker", "critical") {
-			wakeBaseline = "urgent"
-		}
-	case BlackboardKindInterfaceReservation:
-		wakeBaseline = "normal"
-	}
-	siblingBurst := len(st.wakeRouters[e.SwarmID])
-	wakeID := st.nextID(decisions.HookWakeRouter, e.SwarmID, e.Kind)
-	wakeSpec := decisions.BuildWakeRouterPrompt(decisions.WakeRouterInput{
-		SwarmID:       e.SwarmID,
-		MemberName:    e.Author,
-		Reason:        fmt.Sprintf("blackboard %s (domain=%s): %s", e.Kind, e.Domain, e.Title),
-		ActionPrompt:  e.Body,
-		Context:       fmt.Sprintf("id=%s domain=%s status=%s files=%s ref=%s", e.ID, e.Domain, e.Status, strings.Join(e.Files, ","), e.EvidenceRef),
-		PendingSeq:    e.Seq,
-		SiblingCount:  siblingBurst,
-		HasCommitment: true,
-	})
-	st.runner.SubmitPrompt(wakeSpec, decisions.ShadowMeta{
-		DecisionID:    wakeID,
-		SwarmID:       e.SwarmID,
-		RunID:         e.SwarmID,
-		NodeID:        e.ID,
-		BaselineLabel: wakeBaseline,
-	})
-	st.wakeRouters[e.SwarmID] = append(st.wakeRouters[e.SwarmID], &jevWakeEntry{
-		id:         e.ID,
-		decisionID: wakeID,
-		kind:       e.Kind,
-		domain:     e.Domain,
-		author:     e.Author,
-		baseline:   wakeBaseline,
-	})
-
-	// 2. dag_reflex (shadow-only) for blackboard hazard / contract topology edits.
+	// dag_reflex (shadow-only) for blackboard hazard / contract topology edits.
 	if e.Kind == BlackboardKindHazard || e.Kind == BlackboardKindContract {
 		if e.Kind == BlackboardKindContract {
 			for _, hx := range st.bbHazards[e.SwarmID] {
@@ -1839,170 +1795,12 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry) {
 	}
 }
 
-func (st *jevHookState) handleAskQuestion(p *jevAskQuestionPayload) {
-	if st.runner == nil {
-		return
-	}
-	for idx, q := range p.questions {
-		opts := make([]decisions.AskQuestionOption, 0, len(q.Options))
-		rawCriteria := make(map[string]string, len(q.Options))
-		rawOrder := make([]string, 0, len(q.Options))
-		for _, o := range q.Options {
-			opts = append(opts, decisions.AskQuestionOption{
-				ID:    o.ID,
-				Label: o.Text,
-			})
-			id := strings.TrimSpace(o.ID)
-			if id == "" {
-				id = strings.TrimSpace(o.Text)
-			}
-			if id != "" {
-				if _, ok := rawCriteria[id]; !ok {
-					rawCriteria[id] = nonEmpty(strings.TrimSpace(o.Text), id)
-					rawOrder = append(rawOrder, id)
-				}
-			}
-		}
-
-		taskName := nonEmpty(p.taskName, st.memberTasks[p.swarmID+"|"+p.memberName])
-		baseline := resolveAskQuestionBaseline(q, rawCriteria, rawOrder, p.source)
-		itemTag := fmt.Sprintf("%s-q%d", p.memberName, idx)
-		decID := st.nextID(decisions.HookAskQuestion, p.swarmID, itemTag)
-		spec := decisions.BuildAskQuestionPrompt(decisions.AskQuestionInput{
-			PipelineName:       p.pipelineName,
-			PipelineGoal:       p.pipelineGoal,
-			NodeID:             nonEmpty(taskName, p.memberName),
-			NodeName:           nonEmpty(taskName, p.memberName),
-			NodeGoal:           nonEmpty(p.taskGoal, p.pipelineGoal),
-			AcceptanceCriteria: p.acceptanceCriteria,
-			QuestionPrompt:     q.Question,
-			Options:            opts,
-		})
-		st.runner.SubmitPrompt(spec, decisions.ShadowMeta{
-			DecisionID:    decID,
-			SwarmID:       p.swarmID,
-			TaskName:      taskName,
-			RunID:         p.conversationID,
-			NodeID:        p.memberName,
-			BaselineLabel: baseline,
-		})
-		// Immediate live ground-truth correlation from watchdog resolution.
-		st.runner.RecordOutcomeAsync(decisions.Outcome{
-			DecisionID:     decID,
-			Hook:           decisions.HookAskQuestion,
-			BaselineLabel:  baseline,
-			ActualLabel:    baseline,
-			OutcomeSuccess: jevBoolPtr(p.source != "deterministic_fallback"),
-			Notes:          fmt.Sprintf("live source=%s member=%s", p.source, p.memberName),
-		})
-	}
-}
-
-func resolveAskQuestionBaseline(q lsclient.AskQuestionEntry, rawCriteria map[string]string, rawOrder []string, source string) string {
-	if len(rawCriteria) >= 2 {
-		_, _, rev := decisions.SanitizeChoiceCriteria(rawCriteria, rawOrder)
-		origToSan := make(map[string]string, len(rev))
-		for san, orig := range rev {
-			origToSan[orig] = san
-		}
-		for _, sel := range q.SelectedOptionIDs {
-			sel = strings.TrimSpace(sel)
-			if san, ok := origToSan[sel]; ok {
-				return san
-			}
-			if sel != "" {
-				return decisions.SanitizeOptionID(sel)
-			}
-		}
-		if strings.TrimSpace(q.WriteInResponse) != "" {
-			return "none_of_the_above"
-		}
-		return decisions.SanitizeOptionID(rawOrder[0])
-	}
-	low := strings.ToLower(strings.TrimSpace(q.WriteInResponse))
-	switch {
-	case containsAny(low, "escalate_human", "ask human", "requires human", "manual approval"):
-		return "escalate_human"
-	case source == "supervisor_coord_retry" || containsAny(low, "conservative", "safe", "reversible"):
-		return "use_conservative_safe"
-	case containsAny(low, "clarif", "acceptance criteria", "constraint"):
-		return "clarify_with_goal_context"
-	default:
-		return "proceed_default"
-	}
-}
-
-func (st *jevHookState) handlePermEval(p *jevPermEvalPayload) {
-	if st.runner == nil {
-		return
-	}
-	baseline := permDecisionLabel(p.decision)
-	decID := st.nextID(decisions.HookPermTriage, p.swarmID, p.memberName)
-	spec := decisions.BuildPermTriagePrompt(decisions.PermTriageInput{
-		Policy:                p.policy,
-		NodeID:                p.memberName,
-		ConversationID:        p.conversationID,
-		ToolName:              p.toolName,
-		Command:               p.command,
-		ActionSummary:         p.actionSummary,
-		PermissionSpecSummary: p.specSummary,
-	})
-	st.runner.SubmitPrompt(spec, decisions.ShadowMeta{
-		DecisionID:    decID,
-		SwarmID:       p.swarmID,
-		TaskName:      st.memberTasks[p.swarmID+"|"+p.memberName],
-		RunID:         p.conversationID,
-		NodeID:        p.memberName,
-		BaselineLabel: baseline,
-	})
-	if p.pendingManual {
-		st.pendingPerms[p.swarmID+"|"+p.stepKey] = &jevPermEntry{
-			decisionID: decID,
-			baseline:   baseline,
-		}
-		return
-	}
-	st.runner.RecordOutcomeAsync(decisions.Outcome{
-		DecisionID:     decID,
-		Hook:           decisions.HookPermTriage,
-		BaselineLabel:  baseline,
-		ActualLabel:    baseline,
-		OutcomeSuccess: jevBoolPtr(p.handledOK),
-		Notes:          fmt.Sprintf("policy=%s reason=%s", p.policy, truncateText(p.decision.Reason, 160)),
-	})
-}
-
-func permDecisionLabel(dec coordinator.PermissionDecision) string {
-	if !dec.Allow {
-		return "deny"
-	}
-	if strings.Contains(strings.ToUpper(dec.Scope), "CONVERSATION") {
-		return "allow_conversation"
-	}
-	return "allow_once"
-}
-
 func (st *jevHookState) handleAttentionResolved(p *jevAttentionResolvedPayload) {
 	if st.runner == nil {
 		return
 	}
-	key := p.swarmID + "|" + p.eventID
-	if perm, ok := st.pendingPerms[key]; ok && !perm.finalized {
-		perm.finalized = true
-		actual := "deny"
-		if p.allow {
-			actual = "allow_conversation"
-		}
-		st.runner.RecordOutcomeAsync(decisions.Outcome{
-			DecisionID:     perm.decisionID,
-			Hook:           decisions.HookPermTriage,
-			BaselineLabel:  perm.baseline,
-			ActualLabel:    actual,
-			OutcomeSuccess: jevBoolPtr(true),
-			Notes:          fmt.Sprintf("manual_attention allow=%t", p.allow),
-		})
-	}
 	if p.kind == "rework_exhausted" && p.taskName != "" {
+		st.markTaskPlanUnsound(p.swarmID, p.taskName, "rework_exhausted attention resolved")
 		if dt := st.dissentTriages[jevTaskKey{swarmID: p.swarmID, taskName: p.taskName}]; dt != nil && !dt.finalized {
 			dt.escalated = true
 			st.runner.RecordOutcomeAsync(decisions.Outcome{
@@ -2200,28 +1998,8 @@ func (st *jevHookState) handleTaskFinalized(p *jevTaskFinalizedPayload) {
 		})
 	}
 
-	// 5. wake_router correlation when task progresses cleanly.
-	if p.outcome == "accept" {
-		for _, wk := range st.wakeRouters[p.swarmID] {
-			if wk.finalized {
-				continue
-			}
-			if wk.author == p.assignee || wk.author == p.caller {
-				wk.finalized = true
-				st.runner.RecordOutcomeAsync(decisions.Outcome{
-					DecisionID:     wk.decisionID,
-					Hook:           decisions.HookWakeRouter,
-					BaselineLabel:  wk.baseline,
-					ActualLabel:    wk.baseline,
-					OutcomeSuccess: jevBoolPtr(true),
-					Notes:          fmt.Sprintf("task %s accepted", p.taskName),
-				})
-			}
-		}
-	}
-
-	// 6. plan_lint batch progress correlation.
-	st.updateBatchPlanOnTaskFinalize(p.swarmID, p.taskName, p.outcome)
+	// 5. plan_lint batch progress correlation.
+	st.updateBatchPlanOnTaskFinalize(p.swarmID, p.taskName, p.outcome, p.reworkExhausted)
 }
 
 func (st *jevHookState) handleTasksBypassed(p *jevTasksBypassedPayload) {
@@ -2235,11 +2013,49 @@ func (st *jevHookState) handleTasksBypassed(p *jevTasksBypassedPayload) {
 	}
 }
 
-func (st *jevHookState) updateBatchPlanOnTaskFinalize(swarmID, taskName, outcome string) {
+func (st *jevHookState) recordPlanLintOutcome(decisionID string, baselineSound, actualSound bool, notes string) {
+	if st.runner == nil || decisionID == "" {
+		return
+	}
+	st.runner.RecordOutcomeAsync(decisions.Outcome{
+		DecisionID:     decisionID,
+		Hook:           decisions.HookPlanLint,
+		BaselineLabel:  strconv.FormatBool(baselineSound),
+		BaselineBool:   jevBoolPtr(baselineSound),
+		ActualLabel:    strconv.FormatBool(actualSound),
+		ActualBool:     jevBoolPtr(actualSound),
+		OutcomeSuccess: jevBoolPtr(actualSound),
+		Notes:          notes,
+	})
+}
+
+func (st *jevHookState) markTaskPlanUnsound(swarmID, taskName, note string) {
 	if st.runner == nil {
 		return
 	}
-	isFailure := outcome != "accept"
+	for _, pl := range st.swarmPlans[swarmID] {
+		if pl.finalized {
+			continue
+		}
+		pl.mutated = true
+		pl.finalized = true
+		st.recordPlanLintOutcome(pl.decisionID, pl.baselineSound, false, note)
+	}
+	for _, bp := range st.batchPlans[swarmID] {
+		if bp.finalized || (taskName != "" && !bp.pending[taskName]) {
+			continue
+		}
+		bp.failed = true
+		bp.finalized = true
+		st.recordPlanLintOutcome(bp.decisionID, bp.baselineSound, false, note)
+	}
+}
+
+func (st *jevHookState) updateBatchPlanOnTaskFinalize(swarmID, taskName, outcome string, reworkExhausted bool) {
+	if st.runner == nil {
+		return
+	}
+	isFailure := outcome != "accept" || reworkExhausted
 	for _, bp := range st.batchPlans[swarmID] {
 		if bp.finalized || !bp.pending[taskName] {
 			continue
@@ -2251,20 +2067,17 @@ func (st *jevHookState) updateBatchPlanOnTaskFinalize(swarmID, taskName, outcome
 		if len(bp.pending) == 0 || bp.failed {
 			bp.finalized = true
 			ok := !bp.failed && !bp.mutated
-			lbl := "true"
-			if !ok {
-				lbl = "false"
+			st.recordPlanLintOutcome(bp.decisionID, bp.baselineSound, ok, fmt.Sprintf("batch task=%s outcome=%s mutated=%t", taskName, outcome, bp.mutated))
+		}
+	}
+	if isFailure {
+		for _, pl := range st.swarmPlans[swarmID] {
+			if pl.finalized {
+				continue
 			}
-			st.runner.RecordOutcomeAsync(decisions.Outcome{
-				DecisionID:     bp.decisionID,
-				Hook:           decisions.HookPlanLint,
-				BaselineLabel:  "true",
-				BaselineBool:   jevBoolPtr(true),
-				ActualLabel:    lbl,
-				ActualBool:     jevBoolPtr(ok),
-				OutcomeSuccess: jevBoolPtr(ok),
-				Notes:          fmt.Sprintf("batch task=%s outcome=%s mutated=%t", taskName, outcome, bp.mutated),
-			})
+			pl.mutated = true
+			pl.finalized = true
+			st.recordPlanLintOutcome(pl.decisionID, pl.baselineSound, false, fmt.Sprintf("task=%s outcome=%s", taskName, outcome))
 		}
 	}
 }
@@ -2324,16 +2137,7 @@ func (st *jevHookState) markSwarmPlanMutated(swarmID, note string) {
 		}
 		pl.mutated = true
 		pl.finalized = true
-		st.runner.RecordOutcomeAsync(decisions.Outcome{
-			DecisionID:     pl.decisionID,
-			Hook:           decisions.HookPlanLint,
-			BaselineLabel:  "true",
-			BaselineBool:   jevBoolPtr(true),
-			ActualLabel:    "false",
-			ActualBool:     jevBoolPtr(false),
-			OutcomeSuccess: jevBoolPtr(false),
-			Notes:          note,
-		})
+		st.recordPlanLintOutcome(pl.decisionID, pl.baselineSound, false, note)
 	}
 	for _, bp := range st.batchPlans[swarmID] {
 		if bp.finalized {
@@ -2341,16 +2145,7 @@ func (st *jevHookState) markSwarmPlanMutated(swarmID, note string) {
 		}
 		bp.mutated = true
 		bp.finalized = true
-		st.runner.RecordOutcomeAsync(decisions.Outcome{
-			DecisionID:     bp.decisionID,
-			Hook:           decisions.HookPlanLint,
-			BaselineLabel:  "true",
-			BaselineBool:   jevBoolPtr(true),
-			ActualLabel:    "false",
-			ActualBool:     jevBoolPtr(false),
-			OutcomeSuccess: jevBoolPtr(false),
-			Notes:          note,
-		})
+		st.recordPlanLintOutcome(bp.decisionID, bp.baselineSound, false, note)
 	}
 }
 
@@ -2360,26 +2155,6 @@ func (st *jevHookState) handleBoardLifecycle(p *jevBoardLifecyclePayload) {
 		if p.taskName != "" && p.author != "" {
 			st.memberTasks[p.swarmID+"|"+p.author] = p.taskName
 			st.taskAssignees[jevTaskKey{swarmID: p.swarmID, taskName: p.taskName}] = p.author
-		}
-		if st.runner != nil {
-			for _, wk := range st.wakeRouters[p.swarmID] {
-				if wk.finalized {
-					continue
-				}
-				wk.finalized = true
-				actual := wk.baseline
-				if wk.baseline == "defer_silent" {
-					actual = "normal"
-				}
-				st.runner.RecordOutcomeAsync(decisions.Outcome{
-					DecisionID:     wk.decisionID,
-					Hook:           decisions.HookWakeRouter,
-					BaselineLabel:  wk.baseline,
-					ActualLabel:    actual,
-					OutcomeSuccess: jevBoolPtr(true),
-					Notes:          "follow-up claim by " + p.author,
-				})
-			}
 		}
 
 	case "model_escalated":
@@ -2520,23 +2295,20 @@ func (st *jevHookState) handleBoardLifecycle(p *jevBoardLifecyclePayload) {
 				}
 			}
 		}
+		pruneNote := "swarm pruned: " + truncateText(p.text, 120)
 		for _, pl := range st.swarmPlans[childID] {
 			if pl.finalized {
 				continue
 			}
 			pl.finalized = true
-			if st.runner != nil {
-				st.runner.RecordOutcomeAsync(decisions.Outcome{
-					DecisionID:     pl.decisionID,
-					Hook:           decisions.HookPlanLint,
-					BaselineLabel:  "true",
-					BaselineBool:   jevBoolPtr(true),
-					ActualLabel:    "false",
-					ActualBool:     jevBoolPtr(false),
-					OutcomeSuccess: jevBoolPtr(false),
-					Notes:          "swarm pruned: " + truncateText(p.text, 120),
-				})
+			st.recordPlanLintOutcome(pl.decisionID, pl.baselineSound, false, pruneNote)
+		}
+		for _, bp := range st.batchPlans[childID] {
+			if bp.finalized {
+				continue
 			}
+			bp.finalized = true
+			st.recordPlanLintOutcome(bp.decisionID, bp.baselineSound, false, pruneNote)
 		}
 
 	case "swarm_completed", "swarm_cancelled":
@@ -2550,30 +2322,13 @@ func (st *jevHookState) handleBoardLifecycle(p *jevBoardLifecyclePayload) {
 		if st.runner == nil {
 			return
 		}
-		actualPlanLbl := "true"
-		if !ok {
-			actualPlanLbl = "false"
-		}
 		for _, pl := range st.swarmPlans[p.swarmID] {
 			if pl.finalized {
 				continue
 			}
 			pl.finalized = true
 			finalOK := ok && !pl.mutated
-			finalLbl := "true"
-			if !finalOK {
-				finalLbl = "false"
-			}
-			st.runner.RecordOutcomeAsync(decisions.Outcome{
-				DecisionID:     pl.decisionID,
-				Hook:           decisions.HookPlanLint,
-				BaselineLabel:  "true",
-				BaselineBool:   jevBoolPtr(true),
-				ActualLabel:    finalLbl,
-				ActualBool:     jevBoolPtr(finalOK),
-				OutcomeSuccess: jevBoolPtr(finalOK),
-				Notes:          fmt.Sprintf("%s mutated=%t", p.action, pl.mutated),
-			})
+			st.recordPlanLintOutcome(pl.decisionID, pl.baselineSound, finalOK, fmt.Sprintf("%s mutated=%t", p.action, pl.mutated))
 		}
 		for _, bp := range st.batchPlans[p.swarmID] {
 			if bp.finalized {
@@ -2581,20 +2336,7 @@ func (st *jevHookState) handleBoardLifecycle(p *jevBoardLifecyclePayload) {
 			}
 			bp.finalized = true
 			finalOK := ok && !bp.failed && !bp.mutated
-			finalLbl := actualPlanLbl
-			if !finalOK {
-				finalLbl = "false"
-			}
-			st.runner.RecordOutcomeAsync(decisions.Outcome{
-				DecisionID:     bp.decisionID,
-				Hook:           decisions.HookPlanLint,
-				BaselineLabel:  "true",
-				BaselineBool:   jevBoolPtr(true),
-				ActualLabel:    finalLbl,
-				ActualBool:     jevBoolPtr(finalOK),
-				OutcomeSuccess: jevBoolPtr(finalOK),
-				Notes:          p.action,
-			})
+			st.recordPlanLintOutcome(bp.decisionID, bp.baselineSound, finalOK, p.action)
 		}
 		disp := "keep"
 		if !ok {
@@ -2623,20 +2365,6 @@ func (st *jevHookState) handleBoardLifecycle(p *jevBoardLifecyclePayload) {
 					Notes:          p.action,
 				})
 			}
-		}
-		for _, wk := range st.wakeRouters[p.swarmID] {
-			if wk.finalized {
-				continue
-			}
-			wk.finalized = true
-			st.runner.RecordOutcomeAsync(decisions.Outcome{
-				DecisionID:     wk.decisionID,
-				Hook:           decisions.HookWakeRouter,
-				BaselineLabel:  wk.baseline,
-				ActualLabel:    wk.baseline,
-				OutcomeSuccess: jevBoolPtr(ok),
-				Notes:          p.action,
-			})
 		}
 	}
 }
@@ -2670,49 +2398,4 @@ func classifyPruneDisposition(meta map[string]string, text string, keepPartial b
 	default:
 		return "prune_stalled"
 	}
-}
-
-func extractPermSpecDetails(spec map[string]any) (toolName, command, summary, rawJSON string) {
-	if len(spec) == 0 {
-		return "", "", "", ""
-	}
-	b, _ := json.Marshal(spec)
-	rawJSON = string(b)
-
-	findStr := func(keys ...string) string {
-		for _, k := range keys {
-			if v, ok := spec[k]; ok {
-				if s, isStr := v.(string); isStr && strings.TrimSpace(s) != "" {
-					return strings.TrimSpace(s)
-				}
-			}
-		}
-		return ""
-	}
-	toolName = findStr("tool", "tool_name", "toolName", "kind", "type")
-	command = findStr("command", "cmd", "command_line", "commandLine", "runCommand")
-	summary = findStr("summary", "action", "description", "path", "file", "target", "url")
-	if command == "" {
-		// Inspect common nested permission spec shapes without panicking.
-		for _, nestedKey := range []string{"runCommand", "run_command", "writeToFile", "write_to_file", "commandSpec"} {
-			if sub, ok := spec[nestedKey].(map[string]any); ok {
-				if toolName == "" {
-					toolName = nestedKey
-				}
-				if c, ok := sub["commandLine"].(string); ok && strings.TrimSpace(c) != "" {
-					command = strings.TrimSpace(c)
-				} else if c, ok := sub["command"].(string); ok && strings.TrimSpace(c) != "" {
-					command = strings.TrimSpace(c)
-				}
-				if summary == "" {
-					if p, ok := sub["targetFile"].(string); ok && strings.TrimSpace(p) != "" {
-						summary = strings.TrimSpace(p)
-					} else if p, ok := sub["path"].(string); ok && strings.TrimSpace(p) != "" {
-						summary = strings.TrimSpace(p)
-					}
-				}
-			}
-		}
-	}
-	return toolName, command, summary, rawJSON
 }

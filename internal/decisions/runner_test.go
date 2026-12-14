@@ -223,7 +223,7 @@ func TestShadowRunner_QueueCap128DropNewestAndConcurrency4(t *testing.T) {
 			curConc.Add(-1)
 			return CreateDecisionResponse{
 				Answers: map[string]Answer{
-					"priority": {Confidence: 0.9, Choice: &ChoiceAnswer{Choice: "normal"}},
+					"cost_tier": {Confidence: 0.9, Choice: &ChoiceAnswer{Choice: "standard"}},
 				},
 			}, nil
 		},
@@ -242,7 +242,7 @@ func TestShadowRunner_QueueCap128DropNewestAndConcurrency4(t *testing.T) {
 		_ = r.Close()
 	}()
 
-	spec := BuildWakeRouterPrompt(WakeRouterInput{SwarmID: "swm-1", MemberName: "w1", Reason: "test"})
+	spec := BuildCostRouterPrompt(CostRouterInput{TaskName: "t1", Purpose: "route task"})
 
 	// Saturate all 4 workers at the barrier.
 	for i := 0; i < DefaultMaxConcurrency; i++ {
@@ -351,9 +351,9 @@ func TestBuildObservation_ChoiceLeavesPredictedBoolNil(t *testing.T) {
 			choice: "retry",
 		},
 		{
-			hook:   HookWakeRouter,
-			spec:   BuildWakeRouterPrompt(WakeRouterInput{SwarmID: "s1", MemberName: "w1", Reason: "r"}),
-			choice: "urgent",
+			hook:   HookBranchPrune,
+			spec:   BuildBranchPrunePrompt(BranchPruneInput{ParentSwarmID: "s1", ChildSwarmID: "c1", Hypothesis: "h1"}),
+			choice: "keep",
 		},
 		{
 			hook:   HookDissentTriage,
@@ -655,13 +655,32 @@ func TestCircuitBreakerAndFallbackDecider(t *testing.T) {
 	}
 	defer func() { _ = r.Close() }()
 
-	if !r.IsHookActive(HookCostRouter) || !r.IsHookActive(HookDAGReflex) || !r.IsHookActive(HookDissentTriage) {
-		t.Fatalf("expected cost_router, dag_reflex, and dissent_triage active by default")
+	if !slices.Equal(cfg.ActiveHooks, []string{HookCostRouter, HookDAGReflex}) {
+		t.Fatalf("expected DefaultConfig.ActiveHooks=[cost_router dag_reflex], got %v", cfg.ActiveHooks)
 	}
-	for _, shadowHook := range []string{HookPlanLint, HookWakeRouter, HookAskQuestion, HookGoalGate, HookPermTriage, HookBranchPrune} {
+	if !r.IsHookActive(HookCostRouter) || !r.IsHookActive(HookDAGReflex) {
+		t.Fatalf("expected cost_router and dag_reflex active by default")
+	}
+	for _, shadowHook := range []string{HookPlanLint, HookDissentTriage, HookBranchPrune, HookTaskStartRouter, HookModelTaper} {
 		if r.IsHookActive(shadowHook) {
 			t.Fatalf("expected %s to remain shadow-only by default", shadowHook)
 		}
+	}
+	// Verify zero-value ActiveHooks fallback in NewShadowRunner matches DefaultConfig.
+	fallbackRunner, err := NewShadowRunner(Config{
+		Mode:      ModeShadow,
+		Transport: cfg.Transport,
+		MaxQPS:    -1,
+	})
+	if err != nil {
+		t.Fatalf("NewShadowRunner default ActiveHooks fallback: %v", err)
+	}
+	defer func() { _ = fallbackRunner.Close() }()
+	if !fallbackRunner.IsHookActive(HookCostRouter) || !fallbackRunner.IsHookActive(HookDAGReflex) {
+		t.Fatalf("expected zero-value ActiveHooks fallback to activate cost_router and dag_reflex")
+	}
+	if fallbackRunner.IsHookActive(HookDissentTriage) {
+		t.Fatalf("expected dissent_triage to remain shadow-only in zero-value ActiveHooks fallback")
 	}
 	if r.DAGReflexMinConf() != DefaultDAGReflexMinConf || r.DissentRejectMinConf() != DefaultDissentRejectMinConf {
 		t.Fatalf("unexpected default advisory thresholds: dag=%v dissent=%v", r.DAGReflexMinConf(), r.DissentRejectMinConf())

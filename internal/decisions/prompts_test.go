@@ -6,7 +6,11 @@ import (
 	"testing"
 )
 
-func TestAll9PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
+func TestAll7PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
+	if len(AllHooks) != 7 {
+		t.Fatalf("expected 7 canonical hooks in AllHooks, got %d (%v)", len(AllHooks), AllHooks)
+	}
+
 	secretBlob := strings.Join([]string{
 		"Authorization: Bearer super_secret_bearer_token_123456",
 		"api_key=AIzaSyDummyKeyValue1234567890abcdef",
@@ -49,30 +53,6 @@ func TestAll9PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
 			CurrentTier:        "standard",
 			ContextSummary:     strings.Repeat("ctx ", 300),
 		}),
-		BuildAskQuestionPrompt(AskQuestionInput{
-			PipelineName:       "p1",
-			PipelineGoal:       "Fix bug",
-			NodeID:             "n2",
-			NodeName:           "Investigate",
-			NodeGoal:           "Resolve ambiguity",
-			AcceptanceCriteria: "Tests green",
-			QuestionPrompt:     "Which option should proceed? " + secretBlob,
-			Options: []AskQuestionOption{
-				{ID: "opt_a", Label: "Option A", Description: "Use fast path"},
-				{ID: "opt_b", Label: "Option B", Description: "Use safe path"},
-			},
-		}),
-		BuildGoalGatePrompt(GoalGateInput{
-			PipelineName:       "p1",
-			PipelineGoal:       "Ship package",
-			NodeID:             "n1",
-			NodeName:           "Worker",
-			Turn:               1,
-			MaxTurns:           5,
-			NodeGoal:           "Complete implementation",
-			AcceptanceCriteria: "100% pass",
-			AgentOutput:        "Done! " + secretBlob + "\n" + strings.Repeat("detail ", 400),
-		}),
 		BuildDissentTriagePrompt(DissentTriageInput{
 			SwarmID:             "swm-1",
 			TaskName:            "t1",
@@ -84,25 +64,6 @@ func TestAll9PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
 			Assessment:          "Defect at scorecard.go " + secretBlob,
 			ChallengeAssessment: "Verified against test fixture",
 			ReportSummary:       "Submitted report",
-		}),
-		BuildWakeRouterPrompt(WakeRouterInput{
-			SwarmID:       "swm-1",
-			MemberName:    "w1",
-			HasCommitment: true,
-			PendingSeq:    12,
-			SiblingCount:  3,
-			Reason:        "blocking dissent rework " + secretBlob,
-			ActionPrompt:  "Re-claim gen 2",
-			Context:       "urgent handoff",
-		}),
-		BuildPermTriagePrompt(PermTriageInput{
-			Policy:                "bounded_research",
-			NodeID:                "n1",
-			ConversationID:        "conv-1",
-			ToolName:              "run_command",
-			Command:               "go test -race ./internal/decisions",
-			ActionSummary:         "Run unit tests " + secretBlob,
-			PermissionSpecSummary: "read+test",
 		}),
 		BuildBranchPrunePrompt(BranchPruneInput{
 			ParentSwarmID:      "swm-parent",
@@ -226,48 +187,90 @@ func TestAll9PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
 	}
 }
 
-func TestBuildAskQuestionPrompt_SanitizesLargeAndWeirdOptionSets(t *testing.T) {
-	opts := make([]AskQuestionOption, 0, 72)
-	opts = append(opts, AskQuestionOption{
-		ID:          "weird 🚀 " + strings.Repeat("z", 140),
-		Label:       "Weird long option",
-		Description: "Tests 128-char ASCII truncation",
-	})
+func TestSanitizeChoiceCriteria_LargeAndWeirdOptionSets(t *testing.T) {
+	criteria := make(map[string]string, 72)
+	order := make([]string, 0, 72)
+	weirdID := "weird 🚀 " + strings.Repeat("z", 140)
+	criteria[weirdID] = "Tests 128-char ASCII truncation"
+	order = append(order, weirdID)
 	for i := 0; i < 71; i++ {
-		opts = append(opts, AskQuestionOption{
-			ID:          fmt.Sprintf("opt_%02d", i),
-			Label:       fmt.Sprintf("Option %d", i),
-			Description: fmt.Sprintf("Desc %d", i),
-		})
+		id := fmt.Sprintf("opt_%02d", i)
+		criteria[id] = fmt.Sprintf("Desc %d", i)
+		order = append(order, id)
 	}
 
-	spec := BuildAskQuestionPrompt(AskQuestionInput{
-		PipelineName:   "test",
-		NodeID:         "n1",
-		QuestionPrompt: "Pick one of 72 options",
-		Options:        opts,
-	})
-	q := spec.Request.Questions[spec.PrimaryQuestionID]
-	if q.Choice == nil {
-		t.Fatalf("expected choice question")
+	sanitized, sanOrder, reverse := SanitizeChoiceCriteria(criteria, order)
+	if len(sanitized) != MaxChoiceOptions || len(sanOrder) != MaxChoiceOptions {
+		t.Fatalf("expected %d sanitized options, got map=%d order=%d", MaxChoiceOptions, len(sanitized), len(sanOrder))
 	}
-	if len(q.Choice.Criteria) >= 64 {
-		t.Fatalf("expected <64 options, got %d", len(q.Choice.Criteria))
-	}
-	for id := range q.Choice.Criteria {
+	for _, id := range sanOrder {
 		if len(id) < 1 || len(id) > MaxOptionIDLen {
 			t.Fatalf("invalid option length %d for %q", len(id), id)
 		}
+		if _, ok := reverse[id]; !ok {
+			t.Fatalf("missing reverse mapping for %q", id)
+		}
+	}
+	if reverse[sanOrder[0]] != weirdID {
+		t.Fatalf("expected first sanitized key %q to map back to weirdID, got %q", sanOrder[0], reverse[sanOrder[0]])
+	}
+}
+
+func TestBuildPlanLintPrompt_OmittedOptionalFieldsAndContrastiveCriteria(t *testing.T) {
+	spec := BuildPlanLintPrompt(PlanLintInput{
+		PipelineName:       "auth-refactor",
+		Description:        "Refactor verifier and add unit tests",
+		CoordinatorEnabled: true,
+		NodeCount:          3,
+		GateCount:          0,
+		Summary:            "initial_nodes=3 final_nodes=3 dag_depth=2 max_width=2",
+	})
+	if spec.Hook != HookPlanLint || spec.PrimaryQuestionID != "plan_sound" {
+		t.Fatalf("unexpected header: hook=%q primary=%q", spec.Hook, spec.PrimaryQuestionID)
+	}
+	inputText := spec.Request.Input[0].Text.Text
+	for _, want := range []string{
+		"permission_policy: default",
+		"gate_count: 0 (optional)",
+		"warnings: none",
+	} {
+		if !strings.Contains(inputText, want) {
+			t.Fatalf("expected omitted optional field marker %q in input:\n%s", want, inputText)
+		}
 	}
 
-	// Fallback when <2 options provided.
-	fb := BuildAskQuestionPrompt(AskQuestionInput{
-		PipelineName:   "test",
-		NodeID:         "n1",
-		QuestionPrompt: "Open ended question?",
+	ps := spec.Request.Questions["plan_sound"]
+	if ps.Noul == nil || ps.Noul.Criteria == nil || len(ps.Instructions) == 0 || ps.Instructions[0].Text == nil {
+		t.Fatalf("plan_sound missing Noul instructions/criteria")
+	}
+	instrLow := strings.ToLower(ps.Instructions[0].Text.Text)
+	trueLow := strings.ToLower(ps.Noul.Criteria.TrueDescription)
+	falseLow := strings.ToLower(ps.Noul.Criteria.FalseDescription)
+	if !strings.Contains(instrLow, "omitted optional fields") || !strings.Contains(instrLow, "must not be treated as defects") {
+		t.Fatalf("plan_sound instruction must guard omitted optional fields: %q", ps.Instructions[0].Text.Text)
+	}
+	if !strings.Contains(trueLow, "omitted") || !strings.Contains(trueLow, "gate_count=0") {
+		t.Fatalf("plan_sound TrueDescription must explicitly allow omitted optional fields and gate_count=0: %q", ps.Noul.Criteria.TrueDescription)
+	}
+	if !strings.Contains(falseLow, "explicitly evidence") || !strings.Contains(falseLow, "not false merely because optional fields are omitted") {
+		t.Fatalf("plan_sound FalseDescription must require explicitly evidenced defects and reject omitted-field collapse: %q", ps.Noul.Criteria.FalseDescription)
+	}
+
+	cat := spec.Request.Questions["issue_category"]
+	if cat.Choice == nil || !strings.Contains(strings.ToLower(cat.Choice.Criteria["none"]), "not defects") {
+		t.Fatalf("issue_category 'none' must state omitted optional fields are not defects: %+v", cat.Choice)
+	}
+
+	withWarnings := BuildPlanLintPrompt(PlanLintInput{
+		PipelineName:     "cyclic-plan",
+		Description:      "Broken DAG",
+		PermissionPolicy: "bounded_research",
+		NodeCount:        2,
+		GateCount:        1,
+		Warnings:         "cycle detected in task dependency graph",
 	})
-	fbQ := fb.Request.Questions[fb.PrimaryQuestionID]
-	if fbQ.Choice == nil || len(fbQ.Choice.Criteria) < 2 {
-		t.Fatalf("expected >=2 fallback options for open-ended question")
+	warnText := withWarnings.Request.Input[0].Text.Text
+	if !strings.Contains(warnText, "gate_count: 1\n") || !strings.Contains(warnText, "warnings: cycle detected") {
+		t.Fatalf("explicit gate_count and warnings should be preserved verbatim:\n%s", warnText)
 	}
 }

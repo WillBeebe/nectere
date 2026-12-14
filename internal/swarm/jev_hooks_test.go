@@ -182,7 +182,7 @@ func TestJev_AutoPausePolicyToolNameTypoFixed(t *testing.T) {
 	wantTrue(t, found, "expected auto_paused board entry")
 }
 
-func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
+func TestJev_SwarmSurfacesAndCorrelation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -196,7 +196,7 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 	h.mgr.SetJevRunner(runner)
 
 	// 1. Main AutoSettle + Annealing + Rework + Model Escalation swarm.
-	f := h.initSwarm("conv-coord-jev-all", "All 8 Jev Surfaces", "Exercise all swarm hooks & outcome correlation", func(r *InitSwarmRequest) {
+	f := h.initSwarm("conv-coord-jev-all", "All Kept Jev Surfaces", "Exercise kept swarm hooks & outcome correlation", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
 		r.AutoEscalate = boolPtr(true)
 		r.AnnealingMode = "balanced"
@@ -266,7 +266,7 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 		},
 	)
 
-	// 2. BlackboardPut: hazard, contract, interface_reservation -> wake_router + dag_reflex.
+	// 2. BlackboardPut: hazard, contract -> dag_reflex (interface_reservation & wake_router pruned).
 	_, err := h.mgr.PutBlackboardEntry(ctx, PutBlackboardRequest{
 		SwarmID: f.id, CallerConvID: wLite.ConversationID,
 		Kind: BlackboardKindHazard, Domain: "auth", Title: "Token race hazard", Body: "Concurrent refresh hazard",
@@ -404,7 +404,7 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 	_, err = h.mgr.PruneChildSwarmWithDisposition(ctx, fChildParent.coordConv, cLose.id, "superseded by winning branch", "prune_lost", false)
 	noErr(t, err, "PruneChildSwarmWithDisposition")
 
-	// 7. Watchdog ask_question (live correlation) & perm_triage (bounded_research + strict auto-allow + strict manual -> ResolvePendingAttention).
+	// 7. Watchdog ask_question & permission handling still work live while emitting zero pruned shadow hooks.
 	wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
 	wd.SetWitnessStallTimeout(10 * time.Second)
 	wd.SetActiveStallTimeout(10 * time.Second)
@@ -455,7 +455,7 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 	wd.tick()
 	wd.Wait()
 
-	// Resolve strict manual permission via ResolvePendingAttention -> correlates perm_triage to allow_conversation!
+	// Resolve strict manual permission via ResolvePendingAttention (no pruned perm_triage emitted).
 	pendingStepKey := fmt.Sprintf("%s:%d", wStrict.ConversationID, 21)
 	noErr(t, h.mgr.ResolvePendingAttention(ctx, f.id, pendingStepKey, true, "approved by user"), "ResolvePendingAttention manual perm")
 
@@ -468,24 +468,12 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 
 	obsByHook := make(map[string]int)
 	outcomesByHook := make(map[string]int)
-	var permStrictAutoAllowCount int
-	var foundAskQuestionMatch, foundManualPermOverride, foundBypass, foundChildPrune, foundEscalationCost bool
+	var foundBypass, foundChildPrune, foundEscalationCost bool
 	for _, ev := range evals {
 		obsByHook[ev.Observation.Hook]++
 		if ev.Outcome != nil {
 			outcomesByHook[ev.Observation.Hook]++
 			switch ev.Observation.Hook {
-			case decisions.HookAskQuestion:
-				if ev.Outcome.ActualLabel == "opt_safe" && ev.Outcome.ActualLabel == ev.Outcome.BaselineLabel && ev.Outcome.OutcomeSuccess != nil && *ev.Outcome.OutcomeSuccess {
-					foundAskQuestionMatch = true
-				}
-			case decisions.HookPermTriage:
-				if ev.Outcome.BaselineLabel == "deny" && ev.Outcome.ActualLabel == "allow_conversation" {
-					foundManualPermOverride = true
-				}
-				if strings.Contains(ev.Outcome.Notes, "policy="+schema.PermissionPolicyStrict) && ev.Outcome.BaselineLabel != "deny" {
-					permStrictAutoAllowCount++
-				}
 			case decisions.HookCostRouter:
 				if strings.Contains(ev.Outcome.Notes, "outcome=bypass") && ev.Outcome.OutcomeSuccess != nil && !*ev.Outcome.OutcomeSuccess {
 					foundBypass = true
@@ -505,10 +493,7 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 		decisions.HookPlanLint,
 		decisions.HookCostRouter,
 		decisions.HookDAGReflex,
-		decisions.HookAskQuestion,
 		decisions.HookDissentTriage,
-		decisions.HookWakeRouter,
-		decisions.HookPermTriage,
 		decisions.HookBranchPrune,
 	}
 	for _, hk := range requiredHooks {
@@ -519,9 +504,11 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 			t.Fatalf("expected >0 correlated outcomes for hook %s, got map=%v", hk, outcomesByHook)
 		}
 	}
-	wantTrue(t, foundAskQuestionMatch, "expected live ask_question correlation with BaselineLabel==ActualLabel")
-	wantTrue(t, foundManualPermOverride, "expected strict manual perm_triage delayed correlation deny->allow_conversation")
-	wantTrue(t, permStrictAutoAllowCount == 1, "expected strict read-only auto-allow perm_triage emitted exactly once (no double emit), got %d", permStrictAutoAllowCount)
+	for _, pruned := range []string{"wake_router", "ask_question", "goal_gate", "perm_triage"} {
+		if obsByHook[pruned] != 0 || outcomesByHook[pruned] != 0 {
+			t.Fatalf("pruned hook %s must emit 0 observations/outcomes, got obs=%d outcomes=%d", pruned, obsByHook[pruned], outcomesByHook[pruned])
+		}
+	}
 	wantTrue(t, foundBypass, "expected cost_router delayed correlation for bypassed task t_bypassed")
 	wantTrue(t, foundChildPrune, "expected child swarm branch_prune correlated with prune_lost for %s", cLose.id)
 	wantTrue(t, foundEscalationCost, "expected cost_router escalation/rework correlation for t_rework")
@@ -648,7 +635,19 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 			}, nil
 		},
 	}
-	runner := newTestJevRunner(t, tr)
+	cfg := decisions.DefaultConfig(t.TempDir())
+	cfg.Mode = decisions.ModeShadow
+	cfg.DBPath = filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+	cfg.Transport = tr
+	cfg.ActiveHooks = []string{decisions.HookCostRouter, decisions.HookDAGReflex, decisions.HookDissentTriage}
+	cfg.ActiveHooksSet = true
+	cfg.MaxQPS = -1
+	cfg.MaxConcurrency = 2
+	cfg.QueueCap = 512
+	cfg.ABSampleRate = 0
+	cfg.CallTimeout = 2 * time.Second
+	runner, err := decisions.NewShadowRunner(cfg)
+	noErr(t, err, "NewShadowRunner")
 	defer func() { _ = runner.Close() }()
 	// Keep async Jev hook telemetry on a separate runner so background SubmitPrompt
 	// calls from jevOnCreateTasksBatch cannot race with synchronous calls counting.
@@ -818,7 +817,19 @@ func TestJevLiveAdvisories_DAGReflexAndDissentTriage(t *testing.T) {
 			}, nil
 		},
 	}
-	runner := newTestJevRunner(t, tr)
+	cfg := decisions.DefaultConfig(t.TempDir())
+	cfg.Mode = decisions.ModeShadow
+	cfg.DBPath = filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+	cfg.Transport = tr
+	cfg.ActiveHooks = []string{decisions.HookCostRouter, decisions.HookDAGReflex, decisions.HookDissentTriage}
+	cfg.ActiveHooksSet = true
+	cfg.MaxQPS = -1
+	cfg.MaxConcurrency = 2
+	cfg.QueueCap = 512
+	cfg.ABSampleRate = 0
+	cfg.CallTimeout = 2 * time.Second
+	runner, err := decisions.NewShadowRunner(cfg)
+	noErr(t, err, "NewShadowRunner")
 	defer func() { _ = runner.Close() }()
 
 	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
@@ -831,7 +842,7 @@ func TestJevLiveAdvisories_DAGReflexAndDissentTriage(t *testing.T) {
 	f.task("t_hi", "Task missing prerequisite")
 	f.task("t_low", "Task low_conf steady")
 	f.claim("t_hi", w.Name)
-	_, err := h.mgr.ReportWork(ReportWorkRequest{
+	_, err = h.mgr.ReportWork(ReportWorkRequest{
 		SwarmID: f.id, CallerConvID: w.ConversationID, TaskName: "t_hi",
 		Content: "blocked on missing pkg", Summary: "missing prerequisite package",
 	})
@@ -885,4 +896,325 @@ func TestJevLiveAdvisories_DAGReflexAndDissentTriage(t *testing.T) {
 	wantTrue(t, sawReflexHi, "expected live dag_reflex rewire advisory for t_hi, got %+v", advisories)
 	wantTrue(t, sawDissentHi, "expected live dissent_triage reject_or_abort advisory for t_hi, got %+v", advisories)
 	wantEq(t, len(advisories), 2, "expected exactly 2 advisories (deduped, filtered)")
+}
+
+func TestPlanLint_SkipsInitSwarmWhenNodeCountZero(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var seenReqs []decisions.CreateDecisionRequest
+	runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &seenReqs))
+	defer func() { _ = runner.Close() }()
+
+	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	defer h.mgr.Close()
+	h.mgr.SetJevRunner(runner)
+
+	// InitSwarm declares 0 tasks (nodeCount==0) -> plan_lint MUST NOT emit.
+	f := h.initSwarm("conv-coord-pl-init0", "Init Zero Nodes", "Goal with zero initial tasks")
+	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks after InitSwarm")
+	noErr(t, runner.Flush(ctx), "runner.Flush after InitSwarm")
+
+	evals, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookPlanLint})
+	noErr(t, err, "ListJoinedEvaluations")
+	wantEq(t, len(evals), 0, "expected 0 plan_lint observations on InitSwarm with nodeCount==0")
+
+	// Direct handleInitSwarm with nodeCount>0 DOES emit plan_lint with structural baseline.
+	st := h.mgr.jevState.Load()
+	st.enqueue(jevAsyncEvent{
+		kind: jevEvInitSwarm,
+		initSwarm: &jevInitSwarmPayload{
+			swarmID:     f.id + "-nonempty-ok",
+			title:       "Populated Init",
+			goalPurpose: "Concrete goal",
+			nodeCount:   2,
+		},
+	})
+	st.enqueue(jevAsyncEvent{
+		kind: jevEvInitSwarm,
+		initSwarm: &jevInitSwarmPayload{
+			swarmID:     f.id + "-nonempty-nogoal",
+			title:       "Populated No Goal",
+			goalPurpose: "",
+			nodeCount:   2,
+		},
+	})
+	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks after non-empty init")
+	noErr(t, runner.Flush(ctx), "runner.Flush after non-empty init")
+
+	evals, err = runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookPlanLint})
+	noErr(t, err, "ListJoinedEvaluations non-empty")
+	wantEq(t, len(evals), 2, "expected 2 plan_lint observations when nodeCount>0")
+	var sawGoalTrue, sawNoGoalFalse bool
+	for _, ev := range evals {
+		if ev.Observation.SwarmID == f.id+"-nonempty-ok" && ev.Outcome != nil && ev.Outcome.BaselineLabel == "true" && ev.Outcome.BaselineBool != nil && *ev.Outcome.BaselineBool {
+			sawGoalTrue = true
+		}
+		if ev.Observation.SwarmID == f.id+"-nonempty-nogoal" && ev.Outcome != nil && ev.Outcome.BaselineLabel == "false" && ev.Outcome.BaselineBool != nil && !*ev.Outcome.BaselineBool {
+			sawNoGoalFalse = true
+		}
+	}
+	wantTrue(t, sawGoalTrue, "expected nodeCount>0 with goal to have BaselineLabel=true")
+	wantTrue(t, sawNoGoalFalse, "expected nodeCount>0 without goal to have BaselineLabel=false")
+}
+
+func TestPlanLint_BenignMidFlightAdditionNotConflatedWithFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var seenReqs []decisions.CreateDecisionRequest
+	runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &seenReqs))
+	defer func() { _ = runner.Close() }()
+
+	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	defer h.mgr.Close()
+	h.mgr.SetJevRunner(runner)
+
+	f := h.initSwarm("conv-coord-pl-midflight", "Benign Mid-Flight Swarm", "Verify additive mid-flight tasks do not poison plan_lint")
+	w := f.spawn("w1", RoleWorker, "")
+	v := f.spawn("v1", RoleVerifier, "")
+
+	// Batch 1: disjoint mutating task t1.
+	f.tasks(CreateTaskRequest{
+		Name: "t1", Purpose: "Implement module A", OwnedPaths: []string{"internal/a/mod.go"},
+	})
+	f.claim("t1", w.Name)
+
+	// Mid-flight Batch 2: benign additive disjoint follow-up task t2 while t1 is active.
+	f.tasks(CreateTaskRequest{
+		Name: "t2", Purpose: "Implement independent module B", OwnedPaths: []string{"internal/b/mod.go"},
+	})
+
+	// Both tasks complete and are accepted cleanly.
+	f.complete("t1", w.Name, v.Name, "module A done")
+	f.claim("t2", w.Name)
+	f.complete("t2", w.Name, v.Name, "module B done")
+	f.finish(SwarmStatusCompleted, true)
+
+	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks")
+	noErr(t, runner.Flush(ctx), "runner.Flush")
+
+	evals, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookPlanLint})
+	noErr(t, err, "ListJoinedEvaluations")
+	wantEq(t, len(evals), 2, "expected 2 plan_lint evals (batch 1 + batch 2, 0 from InitSwarm)")
+
+	for _, ev := range evals {
+		wantTrue(t, ev.Outcome != nil, "expected correlated outcome for %s", ev.Observation.DecisionID)
+		wantTrue(t, ev.Outcome.BaselineLabel == "true", "clean disjoint batch baseline must be true (task=%s got=%q)", ev.Observation.TaskName, ev.Outcome.BaselineLabel)
+		wantTrue(t, ev.Outcome.BaselineBool != nil && *ev.Outcome.BaselineBool, "expected BaselineBool=true")
+		wantTrue(t, ev.Outcome.ActualLabel == "true", "benign mid-flight addition must NOT mark batch unsound (task=%s got=%q notes=%s)", ev.Observation.TaskName, ev.Outcome.ActualLabel, ev.Outcome.Notes)
+		wantTrue(t, ev.Outcome.ActualBool != nil && *ev.Outcome.ActualBool, "expected ActualBool=true")
+		wantTrue(t, ev.Outcome.OutcomeSuccess != nil && *ev.Outcome.OutcomeSuccess, "expected OutcomeSuccess=true")
+	}
+
+	mu.Lock()
+	for _, req := range seenReqs {
+		if _, isPlanLint := req.Questions["plan_sound"]; !isPlanLint {
+			continue
+		}
+		txt := req.Input[0].Text.Text
+		wantTrue(t, !strings.Contains(txt, "mid_flight_task_creation"), "benign mid-flight batch must not emit mid_flight_task_creation warning: %s", txt)
+		wantTrue(t, !strings.Contains(txt, "\nwarnings:"), "clean disjoint batches must emit zero warnings: %s", txt)
+	}
+	mu.Unlock()
+}
+
+func TestPlanLint_UnsoundOnFailureRejectionReworkExhaustedAndCorrectiveSurgery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t.Run("TaskRejectionMarksUnsound", func(t *testing.T) {
+		runner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
+		defer func() { _ = runner.Close() }()
+		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		defer h.mgr.Close()
+		h.mgr.SetJevRunner(runner)
+
+		f := h.initSwarm("conv-coord-pl-rej", "Reject Swarm", "Task rejection marks plan unsound")
+		w := f.spawn("w1", RoleWorker, "")
+		v := f.spawn("v1", RoleVerifier, "")
+		f.tasks(CreateTaskRequest{Name: "t_rej", Purpose: "Will fail", OwnedPaths: []string{"pkg/fail.go"}, Witnesses: []string{v.Name}})
+		f.claim("t_rej", w.Name)
+		f.report(w.Name, "t_rej", "broken attempt")
+		f.review(v.Name, "t_rej", true, "unfixable error")
+		f.resolve("t_rej", "reject", "hard reject")
+
+		noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks")
+		noErr(t, runner.Flush(ctx), "runner.Flush")
+		evals, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookPlanLint})
+		noErr(t, err, "ListJoinedEvaluations")
+		wantEq(t, len(evals), 1, "expected 1 plan_lint eval")
+		wantTrue(t, evals[0].Outcome != nil && evals[0].Outcome.ActualLabel == "false" && evals[0].Outcome.ActualBool != nil && !*evals[0].Outcome.ActualBool,
+			"expected rejected task to mark plan unsound, got %+v", evals[0].Outcome)
+	})
+
+	t.Run("ReworkExhaustedMarksUnsound", func(t *testing.T) {
+		runner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
+		defer func() { _ = runner.Close() }()
+		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		defer h.mgr.Close()
+		h.mgr.SetJevRunner(runner)
+
+		f := h.initSwarm("conv-coord-pl-exh", "Exhaust Swarm", "Rework exhaustion marks plan unsound", func(r *InitSwarmRequest) {
+			r.AutoSettle = true
+			r.MaxAutoRework = 1
+		})
+		w := f.spawn("w1", RoleWorker, "")
+		v := f.spawn("v1", RoleVerifier, "")
+		f.tasks(CreateTaskRequest{Name: "t_exh", Purpose: "Exhaust rework", OwnedPaths: []string{"pkg/exh.go"}, Witnesses: []string{v.Name}})
+		f.claim("t_exh", w.Name)
+		// Gen 1 dissent -> AutoRework to gen 2.
+		f.report(w.Name, "t_exh", "gen 1 broken")
+		f.review(v.Name, "t_exh", true, "still broken gen 1")
+		// Gen 2 dissent -> exceeds max_auto_rework=1 -> Settlement == Exhausted.
+		f.report(w.Name, "t_exh", "gen 2 still broken")
+		f.review(v.Name, "t_exh", true, "still broken gen 2")
+
+		noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks")
+		noErr(t, runner.Flush(ctx), "runner.Flush")
+		evals, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookPlanLint})
+		noErr(t, err, "ListJoinedEvaluations")
+		wantEq(t, len(evals), 1, "expected 1 plan_lint eval")
+		wantTrue(t, evals[0].Outcome != nil && evals[0].Outcome.ActualLabel == "false" && evals[0].Outcome.ActualBool != nil && !*evals[0].Outcome.ActualBool &&
+			strings.Contains(evals[0].Outcome.Notes, "rework_exhausted"),
+			"expected rework_exhausted to mark plan unsound, got %+v", evals[0].Outcome)
+	})
+
+	t.Run("CorrectiveSurgeryMarksUnsound", func(t *testing.T) {
+		runner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
+		defer func() { _ = runner.Close() }()
+		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		defer h.mgr.Close()
+		h.mgr.SetJevRunner(runner)
+
+		f := h.initSwarm("conv-coord-pl-surg", "Surgery Swarm", "Corrective split marks plan unsound")
+		v := f.spawn("v1", RoleVerifier, "")
+		f.tasks(CreateTaskRequest{Name: "t_big", Purpose: "Overloaded task", OwnedPaths: []string{"pkg/big.go"}, Witnesses: []string{v.Name}})
+		_, err := h.mgr.SplitTask(SplitTaskRequest{
+			SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_big", Reason: "Too wide",
+			Subtasks: []CreateTaskRequest{
+				{Name: "t_big_1", Purpose: "Part 1", OwnedPaths: []string{"pkg/big_1.go"}, Witnesses: []string{v.Name}},
+				{Name: "t_big_2", Purpose: "Part 2", OwnedPaths: []string{"pkg/big_2.go"}, Witnesses: []string{v.Name}},
+			},
+		})
+		noErr(t, err, "SplitTask")
+
+		noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks")
+		noErr(t, runner.Flush(ctx), "runner.Flush")
+		evals, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookPlanLint})
+		noErr(t, err, "ListJoinedEvaluations")
+		var sawSplitUnsound bool
+		for _, ev := range evals {
+			if ev.Observation.TaskName == "t_big" && ev.Outcome != nil &&
+				ev.Outcome.ActualLabel == "false" && ev.Outcome.ActualBool != nil && !*ev.Outcome.ActualBool &&
+				strings.Contains(ev.Outcome.Notes, "task_split") {
+				sawSplitUnsound = true
+			}
+		}
+		wantTrue(t, sawSplitUnsound, "expected SplitTask corrective surgery to mark initial plan unsound, evals=%+v", evals)
+	})
+}
+
+func TestPlanLint_StructuralHeuristicBaselineAndNoFalseAlarmWarnings(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var planLintPrompts []string
+	tr := &jevMockTransport{
+		fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+			if _, ok := req.Questions["plan_sound"]; ok && len(req.Input) > 0 && req.Input[0].Text != nil {
+				mu.Lock()
+				planLintPrompts = append(planLintPrompts, req.Input[0].Text.Text)
+				mu.Unlock()
+			}
+			return defaultJevAnswerTransport(nil, nil).CreateDecision(ctx, req)
+		},
+	}
+	runner := newTestJevRunner(t, tr)
+	defer func() { _ = runner.Close() }()
+
+	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	defer h.mgr.Close()
+	h.mgr.SetJevRunner(runner)
+
+	// 1. Read-only tasks (even sharing read_paths, under default yolo, no explicit witnesses) -> zero warnings, BaselineLabel="true".
+	fRO := h.initSwarm("conv-coord-pl-ro", "ReadOnly Swarm", "Inspect shared files read-only")
+	fRO.tasks(
+		CreateTaskRequest{Name: "ro_a", Purpose: "Inspect A", ReadOnly: true, ReadPaths: []string{"internal/shared.go"}},
+		CreateTaskRequest{Name: "ro_b", Purpose: "Inspect B", ReadOnly: true, ReadPaths: []string{"internal/shared.go"}},
+	)
+	fRO.finish(SwarmStatusCancelled, true)
+
+	// 2. Disjoint mutating tasks + dep-ordered overlapping tasks -> zero warnings, BaselineLabel="true".
+	fClean := h.initSwarm("conv-coord-pl-clean", "Disjoint Swarm", "Clean disjoint and dep-ordered mutations")
+	fClean.tasks(
+		CreateTaskRequest{Name: "mut_a", Purpose: "Edit pkg a", OwnedPaths: []string{"pkg/a/main.go"}},
+		CreateTaskRequest{Name: "mut_b", Purpose: "Edit pkg b", OwnedPaths: []string{"pkg/b/main.go"}},
+		CreateTaskRequest{Name: "mut_a2", Purpose: "Follow-up edit pkg a", OwnedPaths: []string{"pkg/a/main.go"}, DependsOn: []PendingTaskDep{{TaskName: "mut_a"}}},
+	)
+	fClean.finish(SwarmStatusCancelled, true)
+
+	// 3. Concurrent overlapping mutating tasks (no dep edge) -> structural warning, BaselineLabel="false" preserved in Outcome!
+	fOverlap := h.initSwarm("conv-coord-pl-ov", "Overlap Swarm", "Conflicting concurrent writers")
+	fOverlap.tasks(
+		CreateTaskRequest{Name: "ov_1", Purpose: "Write shared dir", OwnedPaths: []string{"pkg/shared/**"}},
+		CreateTaskRequest{Name: "ov_2", Purpose: "Write shared file concurrently", OwnedPaths: []string{"pkg/shared/file.go"}},
+	)
+	fOverlap.finish(SwarmStatusCancelled, true)
+
+	// 4. Mutating task with non-blocking dissent_policy="record" -> structural warning, BaselineLabel="false" preserved in Outcome!
+	fRec := h.initSwarm("conv-coord-pl-rec", "Record Policy Swarm", "Unprotected mutating write")
+	fRec.tasks(
+		CreateTaskRequest{Name: "rec_1", Purpose: "Write without blocking review", OwnedPaths: []string{"pkg/risky.go"}, DissentPolicy: "record"},
+	)
+	fRec.finish(SwarmStatusCancelled, true)
+
+	noErr(t, h.mgr.flushJevHooks(ctx), "flushJevHooks")
+	noErr(t, runner.Flush(ctx), "runner.Flush")
+
+	evals, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookPlanLint})
+	noErr(t, err, "ListJoinedEvaluations")
+	wantEq(t, len(evals), 4, "expected 4 batch plan_lint evals across 4 swarms")
+
+	bySwarm := make(map[string]decisions.JoinedEvaluation, 4)
+	for _, ev := range evals {
+		bySwarm[ev.Observation.SwarmID] = ev
+	}
+
+	for _, tc := range []struct {
+		name     string
+		swarmID  string
+		wantBase string
+	}{
+		{"read_only", fRO.id, "true"},
+		{"disjoint_and_ordered", fClean.id, "true"},
+		{"concurrent_overlap", fOverlap.id, "false"},
+		{"non_blocking_record", fRec.id, "false"},
+	} {
+		ev, ok := bySwarm[tc.swarmID]
+		wantTrue(t, ok, "missing plan_lint eval for %s", tc.name)
+		wantTrue(t, ev.Outcome != nil, "missing outcome for %s", tc.name)
+		wantTrue(t, ev.Outcome.BaselineLabel == tc.wantBase, "unexpected structural baseline for %s: got=%q want=%q (outcome=%+v)", tc.name, ev.Outcome.BaselineLabel, tc.wantBase, ev.Outcome)
+		wantBool := tc.wantBase == "true"
+		wantTrue(t, ev.Outcome.BaselineBool != nil && *ev.Outcome.BaselineBool == wantBool, "unexpected BaselineBool for %s", tc.name)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantEq(t, len(planLintPrompts), 4, "expected 4 plan_lint prompts")
+	for _, prompt := range planLintPrompts {
+		switch {
+		case strings.Contains(prompt, "ReadOnly Swarm") || strings.Contains(prompt, "Disjoint Swarm"):
+			wantTrue(t, !strings.Contains(prompt, "\nwarnings:"), "disjoint/read-only prompt must have no warnings: %s", prompt)
+			wantTrue(t, !strings.Contains(prompt, "default witnesses"), "must not emit default witnesses false alarm: %s", prompt)
+			wantTrue(t, !strings.Contains(prompt, "permission_policy=yolo"), "must not emit yolo false alarm: %s", prompt)
+		case strings.Contains(prompt, "Overlap Swarm"):
+			wantContains(t, prompt, "concurrent owned_paths overlap between ov_1 and ov_2", "overlap prompt warning")
+		case strings.Contains(prompt, "Record Policy Swarm"):
+			wantContains(t, prompt, "non-blocking dissent_policy=record", "record policy warning")
+		}
+	}
 }

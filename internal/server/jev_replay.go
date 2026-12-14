@@ -31,13 +31,12 @@ const (
 	maxReplayCasesPerHookPerSwarm = 6
 )
 
-// DefaultReplayHooks lists the 5 decision surfaces evaluated during historical swarm replay.
+// DefaultReplayHooks lists the 4 decision surfaces evaluated during historical swarm replay.
 var DefaultReplayHooks = []string{
 	decisions.HookCostRouter,
 	decisions.HookDissentTriage,
 	decisions.HookDAGReflex,
 	decisions.HookPlanLint,
-	decisions.HookWakeRouter,
 }
 
 var replayStrataOrder = []string{
@@ -145,7 +144,7 @@ func hasPersistedSwarmMarker(dir string) bool {
 
 // ReplayHistoricalSwarms scans persisted swarms in swarmsDir using swarm.LoadPersistedSwarmDir,
 // performs stratified sampling across real engineering, surgery/mutation, dissent-heavy, and
-// stress-test strata, evaluates cost_router, dissent_triage, dag_reflex, plan_lint, and wake_router
+// stress-test strata, evaluates cost_router, dissent_triage, dag_reflex, and plan_lint
 // against historical ground truth, persists source='replay' observations and outcomes in
 // jev_shadow.db (unless DryRun is true), and returns the Scorecard report.
 func ReplayHistoricalSwarms(
@@ -653,9 +652,6 @@ func extractSwarmReplayCases(sw loadedReplaySwarm, wantHooks map[string]bool) []
 	}
 	if wantHooks[decisions.HookPlanLint] {
 		out = append(out, extractPlanLintCase(sw, tasks, overlaps, boardDissents))
-	}
-	if wantHooks[decisions.HookWakeRouter] {
-		out = append(out, extractWakeRouterCases(sw, sortedBoard)...)
 	}
 	return out
 }
@@ -1431,161 +1427,6 @@ func extractPlanLintCase(
 		Notes: fmt.Sprintf("source=replay; stratum=%s; surgery=%d; added=%d; removed=%d; reworks=%d",
 			sw.stratum, sw.topo.TotalSurgeryActions, sw.topo.NodesAddedMidFlight, sw.topo.NodesRemovedMidFlight, totalReworks),
 	}
-}
-
-func isUrgentBoardEntry(e swarm.BoardEntry) bool {
-	act := strings.ToLower(strings.TrimSpace(e.Action))
-	if act == "task_rejected" || act == "spec_defect_routed" || act == "member_stalled" || act == "swarm_paused" {
-		return true
-	}
-	if act == "witness_reviewed" {
-		if e.Meta != nil && strings.EqualFold(strings.TrimSpace(e.Meta["dissent"]), "true") {
-			return true
-		}
-		if strings.Contains(strings.ToUpper(e.Text), "DISSENT") {
-			return true
-		}
-	}
-	return false
-}
-
-func extractWakeRouterCases(sw loadedReplaySwarm, board []swarm.BoardEntry) []replayCase {
-	if len(board) == 0 {
-		return nil
-	}
-	type scoredEntry struct {
-		idx      int
-		priority int
-		siblings int
-	}
-	var candidates []scoredEntry
-	for i, e := range board {
-		act := strings.ToLower(strings.TrimSpace(e.Action))
-		kind := strings.ToLower(strings.TrimSpace(e.Kind))
-		if act == "" && kind == "" {
-			continue
-		}
-		siblings := countSiblingBoardBurst(board, i)
-		prio := 1
-		switch {
-		case isUrgentBoardEntry(e):
-			prio = 5
-		case act == "work_reported" && siblings >= 2:
-			prio = 4
-		case act == "work_reported" || act == "task_claimed" || act == "task_finalized":
-			prio = 3
-		case kind == swarm.BoardKindChat && e.Intent == swarm.BoardIntentFYI && len(e.Mentions) == 0:
-			prio = 2
-		case kind == swarm.BoardKindSystem:
-			prio = 0
-		}
-		if prio == 0 {
-			continue
-		}
-		candidates = append(candidates, scoredEntry{idx: i, priority: prio, siblings: siblings})
-	}
-	slices.SortStableFunc(candidates, func(a, b scoredEntry) int {
-		if c := cmp.Compare(b.priority, a.priority); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.idx, b.idx)
-	})
-	if len(candidates) > maxReplayCasesPerHookPerSwarm {
-		candidates = candidates[:maxReplayCasesPerHookPerSwarm]
-	}
-
-	out := make([]replayCase, 0, len(candidates))
-	for _, cand := range candidates {
-		i := cand.idx
-		e := board[i]
-		siblings := cand.siblings
-		hasCommitment := e.Kind == swarm.BoardKindCommitment || e.TaskName != "" || e.AccordGateID != ""
-
-		baseline := "normal"
-		switch {
-		case e.Kind == swarm.BoardKindChat && e.Intent == swarm.BoardIntentFYI && len(e.Mentions) == 0:
-			baseline = "defer_silent"
-		case siblings >= 2 && strings.EqualFold(e.Action, "work_reported"):
-			baseline = "fan_in"
-		case isUrgentBoardEntry(e):
-			baseline = "urgent"
-		}
-
-		actual := "normal"
-		hasImmediateIntervention := false
-		for j := i + 1; j < len(board) && j <= i+3; j++ {
-			nextAct := strings.ToLower(strings.TrimSpace(board[j].Action))
-			if nextAct == "task_rejected" || nextAct == "task_split" || nextAct == "task_skipped" ||
-				nextAct == "swarm_paused" || nextAct == "model_cascaded" || nextAct == "spec_defect_routed" {
-				hasImmediateIntervention = true
-				break
-			}
-		}
-		switch {
-		case isUrgentBoardEntry(e) || hasImmediateIntervention:
-			actual = "urgent"
-		case siblings >= 2 && (strings.EqualFold(e.Action, "work_reported") || strings.EqualFold(e.Action, "witness_reviewed")):
-			actual = "fan_in"
-		case e.Kind == swarm.BoardKindChat && e.Intent == swarm.BoardIntentFYI && len(e.Mentions) == 0:
-			actual = "defer_silent"
-		}
-
-		targetMember := swarm.RoleCoordinator
-		if len(e.Mentions) > 0 && strings.TrimSpace(e.Mentions[0]) != "" {
-			targetMember = strings.TrimSpace(e.Mentions[0])
-		} else if strings.EqualFold(e.Action, "task_claimed") || strings.EqualFold(e.Action, "task_finalized") {
-			targetMember = cmp.Or(strings.TrimSpace(e.Author), swarm.RoleCoordinator)
-		}
-
-		spec := decisions.BuildWakeRouterPrompt(decisions.WakeRouterInput{
-			SwarmID:       sw.snap.SwarmID,
-			MemberName:    targetMember,
-			Reason:        cmp.Or(e.Action, e.Kind),
-			ActionPrompt:  e.Text,
-			Context:       fmt.Sprintf("intent=%s task=%s status=%s", e.Intent, e.TaskName, sw.snap.Status),
-			PendingSeq:    e.Seq,
-			SiblingCount:  siblings,
-			HasCommitment: hasCommitment,
-		})
-		succ := sw.snap.Status == swarm.SwarmStatusCompleted
-		out = append(out, replayCase{
-			Hook:           decisions.HookWakeRouter,
-			SwarmID:        sw.snap.SwarmID,
-			TaskName:       e.TaskName,
-			NodeID:         fmt.Sprintf("seq-%d", e.Seq),
-			Spec:           spec,
-			BaselineLabel:  baseline,
-			ActualLabel:    actual,
-			OutcomeSuccess: &succ,
-			Notes:          fmt.Sprintf("source=replay; stratum=%s; seq=%d; siblings=%d", sw.stratum, e.Seq, siblings),
-		})
-	}
-	return out
-}
-
-func countSiblingBoardBurst(board []swarm.BoardEntry, idx int) int {
-	cur := board[idx]
-	count := 0
-	for j := max(0, idx-4); j <= min(len(board)-1, idx+4); j++ {
-		if j == idx {
-			continue
-		}
-		other := board[j]
-		if !strings.EqualFold(strings.TrimSpace(other.Action), strings.TrimSpace(cur.Action)) {
-			continue
-		}
-		if !cur.Timestamp.IsZero() && !other.Timestamp.IsZero() {
-			diff := cur.Timestamp.Sub(other.Timestamp)
-			if diff < 0 {
-				diff = -diff
-			}
-			if diff > 10*time.Second {
-				continue
-			}
-		}
-		count++
-	}
-	return count
 }
 
 func cloneBoolPtr(b *bool) *bool {

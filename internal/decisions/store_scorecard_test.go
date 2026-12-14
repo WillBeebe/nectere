@@ -82,6 +82,7 @@ func TestStructLayouts_PointerGrouping(t *testing.T) {
 		{"ShadowRunner", reflect.TypeOf(ShadowRunner{})},
 		{"Observation", reflect.TypeOf(Observation{})},
 		{"Scorecard", reflect.TypeOf(Scorecard{})},
+		{"PlanLintInput", reflect.TypeOf(PlanLintInput{})},
 	} {
 		sz := tc.typ.Size()
 		ptrEnd := lastPtrEnd(tc.typ)
@@ -111,8 +112,8 @@ func TestStoreSQLiteWAL_ObservationsOutcomesAndUpsertMerge(t *testing.T) {
 	now := time.Now().UTC()
 	if err := st.RecordObservation(ctx, Observation{
 		DecisionID:     "d-wal-1",
-		Hook:           HookPermTriage,
-		QuestionID:     "safe_to_allow",
+		Hook:           HookPlanLint,
+		QuestionID:     "plan_sound",
 		QuestionType:   string(QuestionTypeNoul),
 		Model:          DefaultModel,
 		ABGroup:        "v5xs",
@@ -133,8 +134,8 @@ func TestStoreSQLiteWAL_ObservationsOutcomesAndUpsertMerge(t *testing.T) {
 	// First record baseline outcome, then update later with actual ground truth.
 	if err := st.RecordOutcome(ctx, Outcome{
 		DecisionID:    "d-wal-1",
-		Hook:          HookPermTriage,
-		BaselineLabel: "allow",
+		Hook:          HookPlanLint,
+		BaselineLabel: "true",
 		BaselineBool:  boolPtr(true),
 		CreatedAt:     now,
 	}); err != nil {
@@ -142,7 +143,7 @@ func TestStoreSQLiteWAL_ObservationsOutcomesAndUpsertMerge(t *testing.T) {
 	}
 	if err := st.RecordOutcome(ctx, Outcome{
 		DecisionID:     "d-wal-1",
-		ActualLabel:    "allow",
+		ActualLabel:    "true",
 		ActualBool:     boolPtr(true),
 		OutcomeSuccess: boolPtr(true),
 		CreatedAt:      now.Add(time.Second),
@@ -150,14 +151,14 @@ func TestStoreSQLiteWAL_ObservationsOutcomesAndUpsertMerge(t *testing.T) {
 		t.Fatalf("RecordOutcome actual: %v", err)
 	}
 
-	joined, err := st.ListJoinedEvaluations(ctx, ScorecardFilter{Hook: HookPermTriage})
+	joined, err := st.ListJoinedEvaluations(ctx, ScorecardFilter{Hook: HookPlanLint})
 	if err != nil {
 		t.Fatalf("ListJoinedEvaluations: %v", err)
 	}
 	if len(joined) != 1 || joined[0].Outcome == nil {
 		t.Fatalf("expected 1 joined evaluation, got %+v", joined)
 	}
-	if joined[0].Outcome.BaselineLabel != "allow" || joined[0].Outcome.ActualLabel != "allow" {
+	if joined[0].Outcome.BaselineLabel != "true" || joined[0].Outcome.ActualLabel != "true" {
 		t.Fatalf("expected preserved baseline + updated actual, got %+v", joined[0].Outcome)
 	}
 }
@@ -221,14 +222,14 @@ func TestComputeScorecard_MultiClassChoiceDisagreementsNotInflated(t *testing.T)
 	}{
 		{HookDAGReflex, DefaultModel, "v5xs", "retry", "escalate_model"},
 		{HookDAGReflex, DefaultModel, "v5xs", "skip_continue", "fail_fast"},
-		{HookWakeRouter, DefaultModel, "v5xs", "normal", "urgent"},
+		{HookBranchPrune, DefaultModel, "v5xs", "keep", "prune_lost"},
 		{HookDissentTriage, DefaultModel, "v5xs", "override_accept", "reject_or_abort"},
 		{HookDAGReflex, DefaultABModel, "v4xs", "retry", "escalate_model"},
 		{HookDAGReflex, DefaultABModel, "v4xs", "skip_continue", "fail_fast"},
-		{HookWakeRouter, DefaultABModel, "v4xs", "normal", "urgent"},
+		{HookBranchPrune, DefaultABModel, "v4xs", "keep", "prune_lost"},
 		{HookDissentTriage, DefaultABModel, "v4xs", "override_accept", "reject_or_abort"},
 		{HookDAGReflex, DefaultModel, "v5xs", "retry", "escalate_model"},
-		{HookWakeRouter, DefaultModel, "v5xs", "normal", "urgent"},
+		{HookBranchPrune, DefaultModel, "v5xs", "keep", "prune_lost"},
 		{HookDissentTriage, DefaultABModel, "v4xs", "override_accept", "reject_or_abort"},
 		{HookDAGReflex, DefaultABModel, "v4xs", "skip_continue", "fail_fast"},
 	}
@@ -315,38 +316,38 @@ func TestComputeScorecard_MetricsVerdictsABAndCalibration(t *testing.T) {
 		t.Fatalf("expected INSUFFICIENT_DATA, got %q", insufSC.Verdict)
 	}
 
-	// 2) KEEP scorecard on goal_gate with calibrated V5XS (better/faster) vs V4XS.
+	// 2) KEEP scorecard on dissent_triage with calibrated V5XS (better/faster) vs V4XS.
 	for i := 0; i < 20; i++ {
 		id := fmt.Sprintf("keep-%02d", i)
 		model, ab := DefaultModel, "v5xs"
 		lat := int64(50 + i)
 		tok := int64(100 + i*2)
 		conf := 0.96
-		pred := "ACCEPT"
-		actual := "ACCEPT"
+		pred := "override_accept"
+		actual := "override_accept"
 		if i%2 == 1 {
-			pred = "REJECT"
-			actual = "REJECT"
+			pred = "reject_or_abort"
+			actual = "reject_or_abort"
 		}
 		if i >= 16 { // 4 V4XS samples, 1 wrong
 			model, ab = DefaultABModel, "v4xs"
 			lat += 100
 			if i == 19 {
-				actual = "ACCEPT" // false deny on V4XS
+				actual = "override_accept" // false deny on V4XS
 				conf = 0.65
 			}
 		}
 		ts := base.Add(time.Duration(i) * time.Second)
 		_ = st.RecordObservation(ctx, Observation{
-			DecisionID: id, Hook: HookGoalGate, QuestionID: "verdict", QuestionType: string(QuestionTypeChoice),
+			DecisionID: id, Hook: HookDissentTriage, QuestionID: "triage_action", QuestionType: string(QuestionTypeChoice),
 			Model: model, ABGroup: ab, PredictedLabel: pred, Confidence: conf, Applicability: 1.0,
 			LatencyMs: lat, InputTokens: tok, CreatedAt: ts,
 		})
 		_ = st.RecordOutcome(ctx, Outcome{
-			DecisionID: id, Hook: HookGoalGate, BaselineLabel: pred, ActualLabel: actual, CreatedAt: ts,
+			DecisionID: id, Hook: HookDissentTriage, BaselineLabel: pred, ActualLabel: actual, CreatedAt: ts,
 		})
 	}
-	keepSC, err := ComputeScorecard(ctx, st, ScorecardFilter{Hook: HookGoalGate})
+	keepSC, err := ComputeScorecard(ctx, st, ScorecardFilter{Hook: HookDissentTriage})
 	if err != nil {
 		t.Fatalf("ComputeScorecard keep: %v", err)
 	}

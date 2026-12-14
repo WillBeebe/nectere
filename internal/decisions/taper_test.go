@@ -25,8 +25,8 @@ func TestTaperHooks_AppendedToAllHooksAndPromptRubrics(t *testing.T) {
 	if HookModelTaper != "model_taper" {
 		t.Fatalf("HookModelTaper=%q want %q", HookModelTaper, "model_taper")
 	}
-	if n := len(AllHooks); n < 11 {
-		t.Fatalf("expected >=11 hooks in AllHooks, got %d", n)
+	if n := len(AllHooks); n != 7 {
+		t.Fatalf("expected 7 hooks in AllHooks, got %d (%v)", n, AllHooks)
 	}
 	if AllHooks[len(AllHooks)-2] != HookTaskStartRouter || AllHooks[len(AllHooks)-1] != HookModelTaper {
 		t.Fatalf("expected HookTaskStartRouter & HookModelTaper appended to AllHooks, got tail %v", AllHooks[len(AllHooks)-2:])

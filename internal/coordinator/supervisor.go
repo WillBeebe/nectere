@@ -2,14 +2,11 @@ package coordinator
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
@@ -79,7 +76,6 @@ type Supervisor struct {
 	// coordTurnCh is a 1-slot semaphore serializing coordinator turns across nodes
 	// without holding s.mu across WaitForConversationFullyIdle.
 	coordTurnCh chan struct{}
-	jevSeq      atomic.Uint64
 }
 
 // NewSupervisor constructs a Zero-HITL autonomous Supervisor for one DAG run.
@@ -131,21 +127,6 @@ func (s *Supervisor) JevRunner() *decisions.ShadowRunner {
 	r := s.jevRunner
 	s.mu.Unlock()
 	return r
-}
-
-func (s *Supervisor) nextJevDecisionID(hook, nodeID string, tag int) string {
-	seq := s.jevSeq.Add(1)
-	var rnd [4]byte
-	_, _ = rand.Read(rnd[:])
-	return fmt.Sprintf("jev-%s-%s-%s-%d-%d-%s-%d",
-		decisions.SanitizeQuestionID(hook),
-		shortID(nonEmpty(s.runID, "run")),
-		decisions.SanitizeQuestionID(nodeID),
-		tag,
-		time.Now().UTC().UnixNano(),
-		hex.EncodeToString(rnd[:]),
-		seq,
-	)
 }
 
 // NotifyActivity wakes an active interaction watchdog immediately without waiting
@@ -484,45 +465,8 @@ func (s *Supervisor) watchInteractions(
 
 				switch ws.Kind {
 				case "permission":
-					normPolicy := strings.ToLower(strings.TrimSpace(req.Node.PermissionPolicy))
-					isShadowPermPolicy := normPolicy == schema.PermissionPolicyStrict || normPolicy == schema.PermissionPolicyBoundedResearch
-					var jev *decisions.ShadowRunner
-					var decID string
-					var submitted bool
-					if isShadowPermPolicy {
-						if jev = s.JevRunner(); jev != nil {
-							decID = s.nextJevDecisionID(decisions.HookPermTriage, req.Node.ID, int(ws.StepIndex))
-							spec := decisions.BuildPermTriagePrompt(buildPermTriageInput(normPolicy, req.Node.ID, ws))
-							submitted = jev.SubmitPrompt(spec, decisions.ShadowMeta{
-								DecisionID: decID,
-								RunID:      nonEmpty(req.RunID, s.runID),
-								NodeID:     req.Node.ID,
-							})
-						}
-					}
-					liveStart := time.Now()
 					dec := EvaluatePermission(req.Node.PermissionPolicy, ws)
 					err := s.ls.HandlePermission(ctx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, dec.Allow, dec.Scope, dec.DenyInstruction)
-					if submitted && jev != nil {
-						liveLatencyMs := time.Since(liveStart).Milliseconds()
-						liveOK := err == nil
-						liveLabel := permDecisionToJevLabel(dec)
-						notes := fmt.Sprintf("live_latency_ms=%d policy=%s scope=%s step=%d conv=%s", liveLatencyMs, normPolicy, dec.Scope, ws.StepIndex, ws.ConversationID)
-						if err != nil {
-							notes += " err=" + decisions.RedactAndCompact(err.Error(), 160)
-						}
-						out := decisions.Outcome{
-							DecisionID:     decID,
-							Hook:           decisions.HookPermTriage,
-							BaselineLabel:  liveLabel,
-							OutcomeSuccess: &liveOK,
-							Notes:          notes,
-						}
-						if err == nil {
-							out.ActualLabel = liveLabel
-						}
-						jev.RecordOutcomeAsync(out)
-					}
 					if err == nil {
 						handledMu.Lock()
 						res.PermissionsSolved++
@@ -675,55 +619,11 @@ Respond ONLY with valid JSON matching:
   "rationale": "<one-sentence reason>"
 }`, req.PipelineName, s.pipelineGoal, req.Node.ID, req.Node.Name, req.Goal, req.Acceptance, string(qBytes))
 
-	jev := s.JevRunner()
-	type askShadow struct {
-		decisionID string
-		submitted  bool
-	}
-	var shadows []askShadow
-	if jev != nil && len(ws.Questions) > 0 {
-		shadows = make([]askShadow, len(ws.Questions))
-		for i, q := range ws.Questions {
-			opts := make([]decisions.AskQuestionOption, 0, len(q.Options))
-			for _, o := range q.Options {
-				opts = append(opts, decisions.AskQuestionOption{
-					ID:    o.ID,
-					Label: o.Text,
-				})
-			}
-			spec := decisions.BuildAskQuestionPrompt(decisions.AskQuestionInput{
-				PipelineName:       nonEmpty(req.PipelineName, s.pipelineName),
-				PipelineGoal:       s.pipelineGoal,
-				NodeID:             req.Node.ID,
-				NodeName:           req.Node.Name,
-				NodeGoal:           req.Goal,
-				AcceptanceCriteria: req.Acceptance,
-				QuestionPrompt:     q.Question,
-				Options:            opts,
-			})
-			decID := s.nextJevDecisionID(decisions.HookAskQuestion, req.Node.ID, int(ws.StepIndex)*100+i)
-			submitted := jev.SubmitPrompt(spec, decisions.ShadowMeta{
-				DecisionID: decID,
-				RunID:      nonEmpty(req.RunID, s.runID),
-				NodeID:     req.Node.ID,
-			})
-			shadows[i] = askShadow{decisionID: decID, submitted: submitted}
-		}
-	}
-
-	liveStart := time.Now()
 	out := make([]lsclient.AskQuestionEntry, len(ws.Questions))
 	copy(out, ws.Questions)
 
-	source := "fallback_disabled"
-	usedCoord := false
-	var coordErr error
 	if s.spec.IsEnabled() {
-		rawReply, err := s.queryCoordinator(ctx, prompt)
-		if err != nil {
-			coordErr = err
-			source = "fallback_error"
-		} else {
+		if rawReply, err := s.queryCoordinator(ctx, prompt); err == nil {
 			var parsed askQuestionCoordinatorReply
 			if jsonStr := extractJSONObject(rawReply); jsonStr != "" && json.Unmarshal([]byte(jsonStr), &parsed) == nil && len(parsed.Answers) > 0 {
 				for _, a := range parsed.Answers {
@@ -732,90 +632,12 @@ Respond ONLY with valid JSON matching:
 						out[a.QuestionIndex].WriteInResponse = a.WriteInResponse
 					}
 				}
-				source = "coordinator"
-				usedCoord = true
-			} else {
-				source = "fallback_unparsed"
 			}
 		}
 	}
 
 	// Deterministic safe fallback so a worker NEVER stalls forever.
-	out = ensureNonEmptyAnswers(out)
-
-	if jev != nil && len(shadows) > 0 {
-		liveLatencyMs := time.Since(liveStart).Milliseconds()
-		liveOK := coordErr == nil
-		for i, sh := range shadows {
-			if !sh.submitted {
-				continue
-			}
-			liveLabel := resolveAskOutcomeLabel(out[i], ws.Questions[i], usedCoord)
-			notes := fmt.Sprintf("live_latency_ms=%d source=%s step=%d conv=%s", liveLatencyMs, source, ws.StepIndex, ws.ConversationID)
-			if coordErr != nil {
-				notes += " err=" + decisions.RedactAndCompact(coordErr.Error(), 160)
-			}
-			jev.RecordOutcomeAsync(decisions.Outcome{
-				DecisionID:     sh.decisionID,
-				Hook:           decisions.HookAskQuestion,
-				BaselineLabel:  liveLabel,
-				ActualLabel:    liveLabel,
-				OutcomeSuccess: &liveOK,
-				Notes:          notes,
-			})
-		}
-	}
-	return out
-}
-
-func resolveAskOutcomeLabel(answered, orig lsclient.AskQuestionEntry, usedCoord bool) string {
-	if len(orig.Options) >= 2 && len(answered.SelectedOptionIDs) > 0 {
-		if sel := strings.TrimSpace(answered.SelectedOptionIDs[0]); sel != "" {
-			return sel
-		}
-	}
-	if usedCoord && strings.TrimSpace(answered.WriteInResponse) != "" {
-		return "clarify_with_goal_context"
-	}
-	return "proceed_default"
-}
-
-func buildPermTriageInput(policy, nodeID string, ws lsclient.WaitingStep) decisions.PermTriageInput {
-	cmd := extractSpecString(ws.PermissionSpec, 0, "command", "commandLine", "command_line", "cmd")
-	tool := extractSpecString(ws.PermissionSpec, 0, "tool", "tool_name", "toolName", "mcp_tool", "mcpTool", "action", "operation", "permission_type", "permissionType", "kind", "type")
-	actionSummary := extractSpecString(ws.PermissionSpec, 0, "description", "summary", "reason", "title", "message", "path", "filePath", "file_path")
-	if actionSummary == "" {
-		actionSummary = strings.TrimSpace(ws.StepType)
-	}
-	var specSummary string
-	if len(ws.PermissionSpec) > 0 {
-		if raw, err := json.Marshal(ws.PermissionSpec); err == nil {
-			specSummary = string(raw)
-		}
-	} else if len(ws.RawStep) > 0 {
-		if raw, err := json.Marshal(ws.RawStep); err == nil {
-			specSummary = string(raw)
-		}
-	}
-	return decisions.PermTriageInput{
-		Policy:                policy,
-		NodeID:                nodeID,
-		ConversationID:        ws.ConversationID,
-		ToolName:              tool,
-		Command:               cmd,
-		ActionSummary:         actionSummary,
-		PermissionSpecSummary: specSummary,
-	}
-}
-
-func permDecisionToJevLabel(dec PermissionDecision) string {
-	if !dec.Allow {
-		return "deny"
-	}
-	if strings.EqualFold(strings.TrimSpace(dec.Scope), "PERMISSION_SCOPE_CONVERSATION") {
-		return "allow_conversation"
-	}
-	return "allow_once"
+	return ensureNonEmptyAnswers(out)
 }
 
 func ensureNonEmptyAnswers(entries []lsclient.AskQuestionEntry) []lsclient.AskQuestionEntry {
@@ -863,52 +685,7 @@ Respond ONLY with valid JSON:
   "assessment": "<concise 1-2 sentence witness assessment>"
 }`, req.PipelineName, s.pipelineGoal, req.Node.ID, req.Node.Name, turn, maxTurns, req.Goal, req.Acceptance, trimmedOut)
 
-	jev := s.JevRunner()
-	var decID string
-	var submitted bool
-	if jev != nil {
-		decID = s.nextJevDecisionID(decisions.HookGoalGate, req.Node.ID, turn)
-		spec := decisions.BuildGoalGatePrompt(decisions.GoalGateInput{
-			PipelineName:       nonEmpty(req.PipelineName, s.pipelineName),
-			PipelineGoal:       s.pipelineGoal,
-			NodeID:             req.Node.ID,
-			NodeName:           req.Node.Name,
-			NodeGoal:           req.Goal,
-			AcceptanceCriteria: req.Acceptance,
-			AgentOutput:        trimmedOut,
-			Turn:               turn,
-			MaxTurns:           maxTurns,
-		})
-		submitted = jev.SubmitPrompt(spec, decisions.ShadowMeta{
-			DecisionID: decID,
-			RunID:      nonEmpty(req.RunID, s.runID),
-			NodeID:     req.Node.ID,
-		})
-	}
-
-	liveStart := time.Now()
-	verdict, err := s.evaluateGoalGateCoordinator(ctx, prompt)
-	if submitted && jev != nil {
-		liveLatencyMs := time.Since(liveStart).Milliseconds()
-		liveOK := err == nil
-		normVerdict := ""
-		if err == nil {
-			normVerdict = normalizeGoalGateVerdictLabel(verdict.Verdict)
-		}
-		notes := fmt.Sprintf("live_latency_ms=%d turn=%d/%d", liveLatencyMs, turn, maxTurns)
-		if err != nil {
-			notes += " err=" + decisions.RedactAndCompact(err.Error(), 160)
-		}
-		jev.RecordOutcomeAsync(decisions.Outcome{
-			DecisionID:     decID,
-			Hook:           decisions.HookGoalGate,
-			BaselineLabel:  normVerdict,
-			ActualLabel:    normVerdict,
-			OutcomeSuccess: &liveOK,
-			Notes:          notes,
-		})
-	}
-	return verdict, err
+	return s.evaluateGoalGateCoordinator(ctx, prompt)
 }
 
 func (s *Supervisor) evaluateGoalGateCoordinator(ctx context.Context, prompt string) (goalGateVerdict, error) {
@@ -917,19 +694,6 @@ func (s *Supervisor) evaluateGoalGateCoordinator(ctx context.Context, prompt str
 		return goalGateVerdict{}, err
 	}
 	return ParseGoalGateVerdict(rawReply)
-}
-
-func normalizeGoalGateVerdictLabel(raw string) string {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "ACCEPT":
-		return "ACCEPT"
-	case "CONTINUE":
-		return "CONTINUE"
-	case "REJECT":
-		return "REJECT"
-	default:
-		return "ACCEPT"
-	}
 }
 
 var fencedJSONRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")

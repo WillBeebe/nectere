@@ -271,8 +271,14 @@ func TestOfflineJevReplayCLI_EmptyAndDryRunPopulated(t *testing.T) {
 	drReq(t, runOfflineJevCLI(context.Background(), optsEmpty, "", &emptyOut) == nil, "runOfflineJevCLI empty replay")
 	var emptyRes server.ReplayResult
 	drReq(t, json.Unmarshal(emptyOut.Bytes(), &emptyRes) == nil, "unmarshal empty replay")
-	drReq(t, emptyRes.DryRun && emptyRes.SwarmsScanned == 0 && len(emptyRes.Experiments) == len(server.DefaultReplayHooks),
+	drReq(t, emptyRes.DryRun && emptyRes.SwarmsScanned == 0 && len(emptyRes.Experiments) == len(server.DefaultReplayHooks) && len(server.DefaultReplayHooks) == 4,
 		"unexpected emptyRes: %+v", emptyRes)
+	for _, pruned := range []string{"wake_router", "ask_question", "goal_gate", "perm_triage"} {
+		optsPruned, _, err := parseRunnerFlags([]string{"--jev-replay", "--experiments", pruned, "--dry-run", "--data-dir", dataDir})
+		drReq(t, err == nil, "parseRunnerFlags pruned %s: %v", pruned, err)
+		var prunedOut bytes.Buffer
+		drReq(t, runOfflineJevCLI(context.Background(), optsPruned, "", &prunedOut) != nil, "expected error for pruned replay experiment %s", pruned)
+	}
 
 	// Populated swarms/ runs dry-run replay over historical swarm records.
 	swarmsDir := filepath.Join(dataDir, "swarms")

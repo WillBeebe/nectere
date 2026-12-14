@@ -313,16 +313,6 @@ func defaultTestDecisionResponse(req decisions.CreateDecisionRequest) decisions.
 				}
 			case "action":
 				choice = "retry"
-			case "priority":
-				txt := strings.ToLower(fmtInputText(req.Input))
-				switch {
-				case strings.Contains(txt, "dissent") || strings.Contains(txt, "rejected"):
-					choice = "urgent"
-				case strings.Contains(txt, "intent=fyi"):
-					choice = "defer_silent"
-				default:
-					choice = "normal"
-				}
 			}
 			answers[qid] = decisions.Answer{
 				Confidence:    0.90,
@@ -559,6 +549,9 @@ func TestJevAndReplayEndpoints_ScorecardSourceFilterAndReplay(t *testing.T) {
 	}
 	if rec := h.doRec(http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"experiments": []string{"not_a_hook"}}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid experiment replay want 400, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"experiments": []string{"wake_router"}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("pruned wake_router replay want 400, got %d", rec.Code)
 	}
 	if rec := h.doRec(http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"swarms_dir": filepath.Join(dataDir, "missing")}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing swarms_dir replay want 400, got %d", rec.Code)
