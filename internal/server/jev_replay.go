@@ -16,6 +16,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
@@ -101,11 +102,13 @@ type replayCase struct {
 }
 
 type boardDissentEvent struct {
-	TaskName   string
-	Witness    string
-	Severity   string
-	Assessment string
-	Seq        uint64
+	TaskName     string
+	Witness      string
+	Severity     string
+	Assessment   string
+	Seq          uint64
+	FromReviews  bool
+	IsSpecDefect bool
 }
 
 func normalizeReplayExperiments(raw []string) ([]string, error) {
@@ -636,22 +639,23 @@ func extractSwarmReplayCases(sw loadedReplaySwarm, wantHooks map[string]bool) []
 	sortedBoard := sortBoardEntriesCopy(sw.board)
 	bbEntries := mergeBlackboardEntries(sw.snap.SeededBlackboard, sw.blackboard)
 	overlaps := computeBlackboardTaskOverlaps(tasks, bbEntries)
+	midFlightAdded := collectMidFlightAddedTasks(tasks, sortedBoard)
+	initialTasks := initialTasksForReplay(tasks, midFlightAdded, sw.topo.InitialNodes)
 	escalatedMembers := collectEscalatedMembers(sw.snap, sortedBoard)
 	boardDissents := collectBoardDissents(sortedBoard)
-	downstream := computeDownstreamCounts(tasks)
 
 	var out []replayCase
 	if wantHooks[decisions.HookCostRouter] {
-		out = append(out, extractCostRouterCases(sw, tasks, overlaps, escalatedMembers, boardDissents)...)
+		out = append(out, extractCostRouterCases(sw, tasks, initialTasks, midFlightAdded, overlaps, escalatedMembers, boardDissents)...)
 	}
 	if wantHooks[decisions.HookDissentTriage] {
 		out = append(out, extractDissentTriageCases(sw, tasks, sortedBoard, boardDissents)...)
 	}
 	if wantHooks[decisions.HookDAGReflex] {
-		out = append(out, extractDAGReflexCases(sw, tasks, sortedBoard, escalatedMembers, boardDissents, downstream)...)
+		out = append(out, extractDAGReflexCases(sw, tasks, initialTasks, midFlightAdded, sortedBoard, escalatedMembers, boardDissents)...)
 	}
 	if wantHooks[decisions.HookPlanLint] {
-		out = append(out, extractPlanLintCase(sw, tasks, overlaps, boardDissents))
+		out = append(out, extractPlanLintCase(sw, tasks, initialTasks, boardDissents))
 	}
 	return out
 }
@@ -755,48 +759,164 @@ func pathsOverlap(a, b string) bool {
 	return ba == bb && strings.Contains(ba, ".")
 }
 
-func computeBlackboardTaskOverlaps(tasks []namedTaskPair, bb []swarm.BlackboardEntry) map[string]int {
-	overlaps := make(map[string]int, len(tasks))
+func collectMidFlightAddedTasks(tasks []namedTaskPair, board []swarm.BoardEntry) map[string]bool {
+	added := make(map[string]bool)
 	for _, nt := range tasks {
-		tPaths := make([]string, 0, len(nt.rec.OwnedPaths)+len(nt.rec.ReadPaths))
-		tPaths = append(tPaths, nt.rec.OwnedPaths...)
-		tPaths = append(tPaths, nt.rec.ReadPaths...)
-		if len(tPaths) == 0 {
+		if strings.TrimSpace(nt.rec.SupersededFrom) != "" {
+			added[nt.name] = true
+		}
+	}
+	var firstClaimSeq uint64
+	var firstClaimTime time.Time
+	for _, e := range board {
+		if strings.EqualFold(strings.TrimSpace(e.Action), "task_claimed") {
+			firstClaimSeq = e.Seq
+			firstClaimTime = e.Timestamp
+			break
+		}
+	}
+	if firstClaimSeq == 0 && firstClaimTime.IsZero() {
+		return added
+	}
+	for _, e := range board {
+		afterClaim := (firstClaimSeq > 0 && e.Seq > firstClaimSeq) ||
+			(firstClaimSeq == 0 && !firstClaimTime.IsZero() && !e.Timestamp.IsZero() && e.Timestamp.After(firstClaimTime))
+		if !afterClaim {
 			continue
 		}
-		cnt := 0
-		for _, entry := range bb {
-			matched := false
-			for _, bf := range entry.Files {
-				for _, tp := range tPaths {
-					if pathsOverlap(tp, bf) {
-						matched = true
-						break
+		act := strings.ToLower(strings.TrimSpace(e.Action))
+		switch act {
+		case "task_created":
+			if tn := strings.TrimSpace(e.TaskName); tn != "" {
+				added[tn] = true
+			}
+		case "task_split":
+			if e.Meta != nil {
+				for _, part := range strings.Split(e.Meta["superseded_by"], ",") {
+					if tn := strings.TrimSpace(part); tn != "" {
+						added[tn] = true
 					}
 				}
-				if matched {
+			}
+		case "accord_binding_actuated":
+			if e.Meta != nil {
+				if tn := strings.TrimSpace(e.Meta["created_task"]); tn != "" {
+					added[tn] = true
+				}
+			}
+			if tn := strings.TrimSpace(e.TaskName); tn != "" && (e.Meta == nil || e.Meta["binding_kind"] != "disposition") {
+				added[tn] = true
+			}
+		}
+	}
+	if !firstClaimTime.IsZero() {
+		for _, nt := range tasks {
+			if !nt.rec.CreatedAt.IsZero() && nt.rec.CreatedAt.After(firstClaimTime) {
+				added[nt.name] = true
+			}
+		}
+	}
+	return added
+}
+
+func initialTasksForReplay(tasks []namedTaskPair, midFlightAdded map[string]bool, expectedInitial int) []namedTaskPair {
+	if len(tasks) == 0 {
+		return nil
+	}
+	out := make([]namedTaskPair, 0, len(tasks))
+	for _, nt := range tasks {
+		if !midFlightAdded[nt.name] && strings.TrimSpace(nt.rec.SupersededFrom) == "" {
+			out = append(out, nt)
+		}
+	}
+	if len(out) == 0 {
+		for _, nt := range tasks {
+			if strings.TrimSpace(nt.rec.SupersededFrom) == "" {
+				out = append(out, nt)
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = slices.Clone(tasks)
+	}
+	if expectedInitial > 0 && len(out) > expectedInitial {
+		out = out[:expectedInitial]
+	}
+	return out
+}
+
+func preDecisionBlackboardForTask(nt namedTaskPair, sw loadedReplaySwarm, midFlightAdded map[string]bool) []swarm.BlackboardEntry {
+	if !midFlightAdded[nt.name] || nt.rec.CreatedAt.IsZero() {
+		return sw.snap.SeededBlackboard
+	}
+	out := slices.Clone(sw.snap.SeededBlackboard)
+	seen := make(map[string]bool, len(out))
+	for _, e := range out {
+		if e.ID != "" {
+			seen[e.ID] = true
+		}
+	}
+	for _, e := range sw.blackboard {
+		if e.ID != "" && seen[e.ID] {
+			continue
+		}
+		if !e.CreatedAt.IsZero() && !e.CreatedAt.After(nt.rec.CreatedAt) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func countTaskBlackboardAndSiblingOverlaps(nt namedTaskPair, siblings []namedTaskPair, bb []swarm.BlackboardEntry) int {
+	tPaths := make([]string, 0, len(nt.rec.OwnedPaths)+len(nt.rec.ReadPaths))
+	tPaths = append(tPaths, nt.rec.OwnedPaths...)
+	tPaths = append(tPaths, nt.rec.ReadPaths...)
+	if len(tPaths) == 0 {
+		return 0
+	}
+	cnt := 0
+	for _, entry := range bb {
+		matched := false
+		for _, bf := range entry.Files {
+			for _, tp := range tPaths {
+				if pathsOverlap(tp, bf) {
+					matched = true
 					break
 				}
 			}
 			if matched {
-				cnt++
+				break
 			}
 		}
-		for _, other := range tasks {
-			if other.name == nt.name {
-				continue
-			}
-			for _, op := range nt.rec.OwnedPaths {
-				for _, sp := range other.rec.OwnedPaths {
-					if pathsOverlap(op, sp) {
-						cnt++
-						goto nextSibling
-					}
+		if matched {
+			cnt++
+		}
+	}
+	for _, other := range siblings {
+		if other.name == nt.name {
+			continue
+		}
+		for _, op := range nt.rec.OwnedPaths {
+			for _, sp := range other.rec.OwnedPaths {
+				if pathsOverlap(op, sp) {
+					cnt++
+					goto nextSib
 				}
 			}
-		nextSibling:
 		}
-		if cnt > 0 {
+	nextSib:
+	}
+	return cnt
+}
+
+func computePreDecisionTaskOverlaps(tasks []namedTaskPair, seededBB []swarm.BlackboardEntry) map[string]int {
+	return computeBlackboardTaskOverlaps(tasks, seededBB)
+}
+
+func computeBlackboardTaskOverlaps(tasks []namedTaskPair, bb []swarm.BlackboardEntry) map[string]int {
+	overlaps := make(map[string]int, len(tasks))
+	for _, nt := range tasks {
+		if cnt := countTaskBlackboardAndSiblingOverlaps(nt, tasks, bb); cnt > 0 {
 			overlaps[nt.name] = cnt
 		}
 	}
@@ -853,11 +973,12 @@ func collectBoardDissents(board []swarm.BoardEntry) map[string][]boardDissentEve
 			sev = strings.TrimSpace(e.Meta["review_severity"])
 		}
 		out[tn] = append(out[tn], boardDissentEvent{
-			TaskName:   tn,
-			Witness:    strings.TrimSpace(e.Author),
-			Severity:   sev,
-			Assessment: strings.TrimSpace(e.Text),
-			Seq:        e.Seq,
+			TaskName:     tn,
+			Witness:      strings.TrimSpace(e.Author),
+			Severity:     sev,
+			Assessment:   strings.TrimSpace(e.Text),
+			Seq:          e.Seq,
+			IsSpecDefect: act == "spec_defect_routed",
 		})
 	}
 	return out
@@ -880,6 +1001,97 @@ func boardHasActionForTask(board []swarm.BoardEntry, taskName, action string) bo
 		}
 	}
 	return false
+}
+
+func countBoardActionForTaskBeforeSeq(board []swarm.BoardEntry, taskName, action string, maxSeq uint64) int {
+	if maxSeq == 0 {
+		return 0
+	}
+	n := 0
+	for _, e := range board {
+		if e.Seq > 0 && e.Seq < maxSeq && strings.EqualFold(strings.TrimSpace(e.Action), action) && strings.TrimSpace(e.TaskName) == taskName {
+			n++
+		}
+	}
+	return n
+}
+
+func boardHasActionForTaskBeforeOrAtSeq(board []swarm.BoardEntry, taskName, action string, maxSeq uint64) bool {
+	for _, e := range board {
+		if (maxSeq == 0 || e.Seq <= maxSeq) && strings.EqualFold(strings.TrimSpace(e.Action), action) && strings.TrimSpace(e.TaskName) == taskName {
+			return true
+		}
+	}
+	return false
+}
+
+func boardHasActionForTaskAfterSeq(board []swarm.BoardEntry, taskName, action string, minSeq uint64) bool {
+	if minSeq == 0 {
+		return false
+	}
+	for _, e := range board {
+		if e.Seq > minSeq && strings.EqualFold(strings.TrimSpace(e.Action), action) && strings.TrimSpace(e.TaskName) == taskName {
+			return true
+		}
+	}
+	return false
+}
+
+func boardReportBeforeSeq(board []swarm.BoardEntry, taskName string, maxSeq uint64) (worker, summary string) {
+	for _, e := range board {
+		if maxSeq > 0 && e.Seq > maxSeq {
+			break
+		}
+		if strings.EqualFold(strings.TrimSpace(e.Action), "work_reported") && strings.TrimSpace(e.TaskName) == taskName {
+			worker = strings.TrimSpace(e.Author)
+			summary = strings.TrimSpace(e.Text)
+		}
+	}
+	return worker, summary
+}
+
+func taskDeclaredDepCount(t *swarm.TaskRecord) int {
+	if len(t.PendingDeps) > 0 {
+		return len(t.PendingDeps)
+	}
+	return len(t.PinnedDeps)
+}
+
+func causalTasksForNode(nt namedTaskPair, allTasks []namedTaskPair, midFlightAdded map[string]bool) []namedTaskPair {
+	out := make([]namedTaskPair, 0, len(allTasks))
+	for _, other := range allTasks {
+		if other.name != nt.name {
+			if strings.TrimSpace(other.rec.SupersededFrom) == nt.name {
+				continue
+			}
+			if midFlightAdded[other.name] {
+				if nt.rec.CreatedAt.IsZero() || other.rec.CreatedAt.IsZero() || other.rec.CreatedAt.After(nt.rec.CreatedAt) {
+					continue
+				}
+			}
+			if !nt.rec.CreatedAt.IsZero() && !other.rec.CreatedAt.IsZero() && other.rec.CreatedAt.Sub(nt.rec.CreatedAt) >= 15*time.Second {
+				continue
+			}
+		}
+		out = append(out, other)
+	}
+	return out
+}
+
+func computeReplayDAGShape(tasks []namedTaskPair) swarm.DAGTopology {
+	if len(tasks) == 0 {
+		return swarm.DAGTopology{}
+	}
+	tMap := make(map[string]*swarm.TaskRecord, len(tasks))
+	tOrder := make([]string, 0, len(tasks))
+	for _, nt := range tasks {
+		tMap[nt.name] = nt.rec
+		tOrder = append(tOrder, nt.name)
+	}
+	return swarm.ComputeDAGTopology(&swarm.SwarmSnapshot{
+		Tasks:     tMap,
+		TaskOrder: tOrder,
+	}, nil)
 }
 
 func computeDownstreamCounts(tasks []namedTaskPair) map[string]int {
@@ -952,7 +1164,13 @@ func inferBaselineCostTier(nt namedTaskPair, snap *swarm.SwarmSnapshot) string {
 			if tier := validCostTierOrEmpty(mem.CostTier); tier != "" {
 				return tier
 			}
-			rank := swarm.InferModelCostRank(cmp.Or(mem.InitialModel, mem.ModelLabel), mem.ModelEnum, "")
+			// Prefer pre-escalation InitialModel without mixing post-hoc ModelEnum.
+			var rank int
+			if strings.TrimSpace(mem.InitialModel) != "" {
+				rank = swarm.InferModelCostRank(mem.InitialModel, "", "")
+			} else {
+				rank = swarm.InferModelCostRank(mem.ModelLabel, mem.ModelEnum, "")
+			}
 			if tier := validCostTierOrEmpty(swarm.CostTierFromRank(rank)); tier != "" {
 				return tier
 			}
@@ -977,6 +1195,8 @@ func escalateCostTier(tier string) string {
 func extractCostRouterCases(
 	sw loadedReplaySwarm,
 	tasks []namedTaskPair,
+	initialTasks []namedTaskPair,
+	midFlightAdded map[string]bool,
 	overlaps map[string]int,
 	escalatedMembers map[string]bool,
 	boardDissents map[string][]boardDissentEvent,
@@ -1041,19 +1261,22 @@ func extractCostRouterCases(
 			}
 		}
 
-		agentName := t.RequiredAgent
-		if agentName == "" && t.Assignee != "" {
-			if mem := sw.snap.Members[t.Assignee]; mem != nil {
-				agentName = cmp.Or(mem.Agent, mem.Role)
-			}
+		// Prompt features strictly exclude post-decision assignee, final generation/status,
+		// and runtime blackboard entries discovered after task creation.
+		preBB := preDecisionBlackboardForTask(nt, sw, midFlightAdded)
+		preSiblings := initialTasks
+		if midFlightAdded[nt.name] {
+			preSiblings = causalTasksForNode(nt, tasks, midFlightAdded)
 		}
-		ctxSummary := fmt.Sprintf("deps=%d bb_overlaps=%d gen=%d status=%s",
-			len(t.PendingDeps)+len(t.PinnedDeps), bbOverlap, t.Generation, t.Status)
+		preOverlap := countTaskBlackboardAndSiblingOverlaps(nt, preSiblings, preBB)
+		depCount := taskDeclaredDepCount(t)
+		ctxSummary := fmt.Sprintf("deps=%d bb_overlaps=%d heavy_compute=%t witnesses=%d",
+			depCount, preOverlap, t.HeavyCompute, len(t.RequiredWitnesses))
 		spec := decisions.BuildCostRouterPrompt(decisions.CostRouterInput{
 			TaskName:           nt.name,
 			Purpose:            t.Purpose,
 			AcceptanceCriteria: t.AcceptanceCriteria,
-			Agent:              agentName,
+			Agent:              t.RequiredAgent,
 			CurrentTier:        baseline,
 			ContextSummary:     ctxSummary,
 			OwnedPaths:         t.OwnedPaths,
@@ -1081,11 +1304,6 @@ func extractDissentTriageCases(
 	board []swarm.BoardEntry,
 	boardDissents map[string][]boardDissentEvent,
 ) []replayCase {
-	taskMap := make(map[string]*swarm.TaskRecord, len(tasks))
-	for _, nt := range tasks {
-		taskMap[nt.name] = nt.rec
-	}
-
 	var out []replayCase
 	for _, nt := range tasks {
 		t := nt.rec
@@ -1098,10 +1316,11 @@ func extractDissentTriageCases(
 			w := strings.TrimSpace(r.Witness)
 			seenWitness[w+"|"+strings.TrimSpace(r.Assessment)] = true
 			events = append(events, boardDissentEvent{
-				TaskName:   nt.name,
-				Witness:    w,
-				Severity:   string(r.ReviewSeverity),
-				Assessment: r.Assessment,
+				TaskName:    nt.name,
+				Witness:     w,
+				Severity:    string(r.ReviewSeverity),
+				Assessment:  r.Assessment,
+				FromReviews: true,
 			})
 		}
 		for _, bd := range boardDissents[nt.name] {
@@ -1115,24 +1334,52 @@ func extractDissentTriageCases(
 			if len(out) >= maxReplayCasesPerHookPerSwarm {
 				return out
 			}
+
+			finalGen := max(uint64(1), t.Generation)
+			dissentGen := finalGen
+			hasLaterReport := false
+			reportSummary := t.ReportSummary
+			worker := t.Assignee
+			if !ev.FromReviews && ev.Seq > 0 {
+				dissentGen = min(finalGen, uint64(1+countBoardActionForTaskBeforeSeq(board, nt.name, "task_rejected", ev.Seq)))
+				hasLaterReport = boardHasActionForTaskAfterSeq(board, nt.name, "work_reported", ev.Seq)
+				if hasLaterReport || dissentGen < finalGen {
+					prevWorker, prevSummary := boardReportBeforeSeq(board, nt.name, ev.Seq)
+					reportSummary = prevSummary
+					if prevWorker != "" {
+						worker = prevWorker
+					}
+				}
+			}
+
+			isSpecDefectAtDissent := ev.IsSpecDefect ||
+				boardHasActionForTaskBeforeOrAtSeq(board, nt.name, "spec_defect_routed", ev.Seq) ||
+				(!hasLaterReport && dissentGen >= finalGen && t.ReportOutcome == nex.WorkSpecDefect)
+
 			baseline := "rework"
 			if strings.EqualFold(t.DissentPolicy, "record") {
 				baseline = "override_accept"
-			} else if t.Status == swarm.TaskStatusSuperseded || boardHasActionForTask(board, nt.name, "spec_defect_routed") {
+			} else if isSpecDefectAtDissent {
 				baseline = "escalate_witness"
 			}
 
 			actual := "rework"
 			switch {
-			case t.Status == swarm.TaskStatusAccepted && t.Generation <= 1 && !boardHasActionForTask(board, nt.name, "task_rejected"):
+			case t.Status == swarm.TaskStatusAccepted && t.Generation <= 1 &&
+				!boardHasActionForTask(board, nt.name, "task_rejected") &&
+				!boardHasActionForTask(board, nt.name, "spec_defect_routed"):
 				actual = "override_accept"
-			case t.Status == swarm.TaskStatusSuperseded || boardHasActionForTask(board, nt.name, "spec_defect_routed") ||
-				strings.Contains(strings.ToLower(t.ResolutionDisposition), "renegotiate") || len(t.GateDeps) > 0:
+			case t.Status == swarm.TaskStatusSuperseded ||
+				strings.Contains(strings.ToLower(t.ResolutionDisposition), "renegotiate"):
+				actual = "escalate_witness"
+			case t.Status == swarm.TaskStatusRejected ||
+				t.Status == swarm.TaskStatusIncomplete ||
+				t.Status == swarm.TaskStatusCancelled:
+				actual = "reject_or_abort"
+			case boardHasActionForTask(board, nt.name, "spec_defect_routed") || len(t.GateDeps) > 0:
 				actual = "escalate_witness"
 			case t.Generation > 1 || boardHasActionForTask(board, nt.name, "task_rejected") || t.Status == swarm.TaskStatusAccepted:
 				actual = "rework"
-			case t.Status == swarm.TaskStatusRejected || t.Status == swarm.TaskStatusIncomplete || t.Status == swarm.TaskStatusCancelled:
-				actual = "reject_or_abort"
 			}
 
 			spec := decisions.BuildDissentTriagePrompt(decisions.DissentTriageInput{
@@ -1140,11 +1387,11 @@ func extractDissentTriageCases(
 				TaskName:       nt.name,
 				DissentPolicy:  t.DissentPolicy,
 				Witness:        ev.Witness,
-				Worker:         t.Assignee,
+				Worker:         worker,
 				ReviewSeverity: ev.Severity,
 				Assessment:     ev.Assessment,
-				ReportSummary:  t.ReportSummary,
-				Generation:     max(1, t.Generation),
+				ReportSummary:  reportSummary,
+				Generation:     dissentGen,
 			})
 			succ := t.Status == swarm.TaskStatusAccepted
 			out = append(out, replayCase{
@@ -1160,7 +1407,6 @@ func extractDissentTriageCases(
 			})
 		}
 	}
-	_ = taskMap
 	return out
 }
 
@@ -1194,10 +1440,11 @@ func hasLaterDependentTask(nt namedTaskPair, tasks []namedTaskPair) bool {
 func extractDAGReflexCases(
 	sw loadedReplaySwarm,
 	tasks []namedTaskPair,
+	initialTasks []namedTaskPair,
+	midFlightAdded map[string]bool,
 	board []swarm.BoardEntry,
 	escalatedMembers map[string]bool,
 	boardDissents map[string][]boardDissentEvent,
-	downstream map[string]int,
 ) []replayCase {
 	_ = escalatedMembers
 	type candidate struct {
@@ -1227,29 +1474,30 @@ func extractDAGReflexCases(
 		isSprout := strings.TrimSpace(t.DelegatedChildSwarmID) != "" || len(t.ChildSwarmIDs) > 0
 		isFollowup := !isSplit && !isRewire && !isPrune && !isSprout && hasLaterDependentTask(nt, tasks)
 
+		causalTrig := "work_reported"
+		if t.ReportOutcome == nex.WorkSpecDefect || boardHasActionForTask(board, nt.name, "spec_defect_routed") {
+			causalTrig = "spec_defect_reported"
+		} else if hasTaskDissent(t, nt.name, boardDissents) {
+			causalTrig = "witness_dissent"
+		}
+
 		switch {
 		case isSprout:
-			mutated = append(mutated, candidate{nt: nt, actual: "sprout_subswarm", trigger: "work_reported", prio: 5})
+			mutated = append(mutated, candidate{nt: nt, actual: "sprout_subswarm", trigger: causalTrig, prio: 5})
 		case isSplit:
-			mutated = append(mutated, candidate{nt: nt, actual: "split_task", trigger: "task_progress", prio: 5})
+			mutated = append(mutated, candidate{nt: nt, actual: "split_task", trigger: causalTrig, prio: 5})
 		case isRewire:
-			trig := "task_progress"
-			if boardHasActionForTask(board, nt.name, "spec_defect_routed") {
-				trig = "spec_defect_reported"
-			}
-			mutated = append(mutated, candidate{nt: nt, actual: "rewire", trigger: trig, prio: 4})
+			mutated = append(mutated, candidate{nt: nt, actual: "rewire", trigger: causalTrig, prio: 4})
 		case isPrune:
-			mutated = append(mutated, candidate{nt: nt, actual: "prune_branch", trigger: "task_progress", prio: 4})
+			mutated = append(mutated, candidate{nt: nt, actual: "prune_branch", trigger: causalTrig, prio: 4})
 		case isFollowup:
-			mutated = append(mutated, candidate{nt: nt, actual: "add_followup", trigger: "work_reported", prio: 3})
+			mutated = append(mutated, candidate{nt: nt, actual: "add_followup", trigger: causalTrig, prio: 3})
 		case st == swarm.TaskStatusAccepted || st == swarm.TaskStatusRejected || st == swarm.TaskStatusIncomplete:
 			prio := 1
-			trig := "work_reported"
-			if hasTaskDissent(t, nt.name, boardDissents) || t.Generation > 1 {
+			if causalTrig == "witness_dissent" || t.Generation > 1 {
 				prio = 2
-				trig = "witness_dissent"
 			}
-			steady = append(steady, candidate{nt: nt, actual: "none", trigger: trig, prio: prio})
+			steady = append(steady, candidate{nt: nt, actual: "none", trigger: causalTrig, prio: prio})
 		}
 	}
 
@@ -1270,33 +1518,47 @@ func extractDAGReflexCases(
 		picked = append(picked, mutated[i])
 	}
 
-	var siblingNames []string
-	for _, nt := range tasks {
-		if len(siblingNames) >= 12 {
-			break
-		}
-		siblingNames = append(siblingNames, nt.name)
+	initialTopo := computeReplayDAGShape(initialTasks)
+	initialNodeCount := sw.topo.InitialNodes
+	if initialNodeCount <= 0 {
+		initialNodeCount = len(initialTasks)
 	}
-	siblings := strings.Join(siblingNames, ", ")
+	initialDepth := initialTopo.DAGDepth
+	if initialDepth <= 0 {
+		initialDepth = 1
+	}
 
 	out := make([]replayCase, 0, len(picked))
 	for _, c := range picked {
 		nt := c.nt
 		t := nt.rec
 		baseline := "none"
-		if boardHasActionForTask(board, nt.name, "spec_defect_routed") {
+		if c.trigger == "spec_defect_reported" {
 			baseline = "rewire"
 		}
 
-		detail := ""
-		if len(boardDissents[nt.name]) > 0 {
-			detail = boardDissents[nt.name][0].Assessment
+		causalSiblingsList := causalTasksForNode(nt, tasks, midFlightAdded)
+		causalDownstream := computeDownstreamCounts(causalSiblingsList)
+		var siblingNames []string
+		for _, snt := range causalSiblingsList {
+			if len(siblingNames) >= 12 {
+				break
+			}
+			siblingNames = append(siblingNames, snt.name)
 		}
-		if detail == "" {
-			for _, r := range t.Reviews {
-				if r.Dissent && strings.TrimSpace(r.Assessment) != "" {
-					detail = r.Assessment
-					break
+		siblings := strings.Join(siblingNames, ", ")
+
+		detail := ""
+		if c.trigger == "witness_dissent" || c.trigger == "spec_defect_reported" {
+			if len(boardDissents[nt.name]) > 0 {
+				detail = boardDissents[nt.name][0].Assessment
+			}
+			if detail == "" {
+				for _, r := range t.Reviews {
+					if r.Dissent && strings.TrimSpace(r.Assessment) != "" {
+						detail = r.Assessment
+						break
+					}
 				}
 			}
 		}
@@ -1304,12 +1566,16 @@ func extractDAGReflexCases(
 			detail = fmt.Sprintf("owned_paths=%s", strings.Join(t.OwnedPaths, ", "))
 		}
 		if detail == "" {
-			detail = fmt.Sprintf("gen=%d deps=%d", max(1, t.Generation), len(t.PendingDeps)+len(t.PinnedDeps))
+			detail = fmt.Sprintf("deps=%d", taskDeclaredDepCount(t))
 		}
 
 		modelLabel := ""
 		if mem := sw.snap.Members[t.Assignee]; mem != nil {
-			modelLabel = cmp.Or(mem.ModelLabel, mem.InitialModel)
+			modelLabel = cmp.Or(mem.InitialModel, mem.ModelLabel)
+		}
+		attempt := int(max(1, t.Generation))
+		if c.trigger == "work_reported" && (c.actual == "add_followup" || c.actual == "split_task" || c.actual == "prune_branch") {
+			attempt = 1
 		}
 		spec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
 			RunID:           sw.snap.SwarmID,
@@ -1324,11 +1590,11 @@ func extractDAGReflexCases(
 			SiblingSummary:  siblings,
 			ErrorMessage:    detail,
 			PartialOutput:   t.ReportSummary,
-			Attempt:         int(max(1, t.Generation)),
+			Attempt:         attempt,
 			MaxRetries:      max(1, sw.snap.MaxAutoRework),
-			DownstreamCount: downstream[nt.name],
-			TotalNodes:      max(sw.topo.InitialNodes, len(tasks)),
-			DAGDepth:        sw.topo.DAGDepth,
+			DownstreamCount: causalDownstream[nt.name],
+			TotalNodes:      max(initialNodeCount, len(causalSiblingsList)),
+			DAGDepth:        initialDepth,
 		})
 		st := strings.ToLower(strings.TrimSpace(t.Status))
 		succ := sw.snap.Status == swarm.SwarmStatusCompleted &&
@@ -1342,7 +1608,7 @@ func extractDAGReflexCases(
 			BaselineLabel:  baseline,
 			ActualLabel:    c.actual,
 			OutcomeSuccess: &succ,
-			Notes:          fmt.Sprintf("source=replay; stratum=%s; status=%s; gen=%d; downstream=%d", sw.stratum, t.Status, t.Generation, downstream[nt.name]),
+			Notes:          fmt.Sprintf("source=replay; stratum=%s; status=%s; gen=%d; downstream=%d", sw.stratum, t.Status, t.Generation, causalDownstream[nt.name]),
 		})
 	}
 	return out
@@ -1351,15 +1617,17 @@ func extractDAGReflexCases(
 func extractPlanLintCase(
 	sw loadedReplaySwarm,
 	tasks []namedTaskPair,
-	overlaps map[string]int,
+	initialTasks []namedTaskPair,
 	boardDissents map[string][]boardDissentEvent,
 ) replayCase {
+	// Prompt features & baseline use strictly pre-launch initial plan state (no final_nodes,
+	// no mid-flight added/split tasks, and no runtime blackboard hazards).
+	initialTopo := computeReplayDAGShape(initialTasks)
+	preOverlaps := computePreDecisionTaskOverlaps(initialTasks, sw.snap.SeededBlackboard)
 	missingCriteria := 0
 	unverifiedMutating := 0
-	totalReworks := 0
-	failedTasks := 0
 	overlapTasks := 0
-	for _, nt := range tasks {
+	for _, nt := range initialTasks {
 		t := nt.rec
 		if strings.TrimSpace(t.AcceptanceCriteria) == "" {
 			missingCriteria++
@@ -1367,19 +1635,25 @@ func extractPlanLintCase(
 		if !t.ReadOnly && len(t.RequiredWitnesses) == 0 && len(t.OwnedPaths) > 0 {
 			unverifiedMutating++
 		}
+		if preOverlaps[nt.name] > 0 {
+			overlapTasks++
+		}
+	}
+
+	totalReworks := 0
+	failedTasks := 0
+	for _, nt := range tasks {
+		t := nt.rec
 		if t.Generation > 1 || len(boardDissents[nt.name]) > 0 {
 			totalReworks++
 		}
 		if t.Status == swarm.TaskStatusRejected || t.Status == swarm.TaskStatusIncomplete {
 			failedTasks++
 		}
-		if overlaps[nt.name] > 0 {
-			overlapTasks++
-		}
 	}
 
 	var warnings []string
-	if sw.topo.HasCycle {
+	if initialTopo.HasCycle {
 		warnings = append(warnings, "cycle detected in task dependency graph")
 	}
 	if missingCriteria > 0 {
@@ -1392,20 +1666,24 @@ func extractPlanLintCase(
 		warnings = append(warnings, fmt.Sprintf("%d tasks overlap blackboard/sibling owned_paths", overlapTasks))
 	}
 
-	summary := fmt.Sprintf("initial_nodes=%d final_nodes=%d dag_depth=%d max_width=%d dag_edges=%d gate_edges=%d",
-		sw.topo.InitialNodes, sw.topo.FinalNodes, sw.topo.DAGDepth, sw.topo.MaxWidth, sw.topo.DAGEdges, sw.topo.GateDepEdges)
+	initialNodeCount := sw.topo.InitialNodes
+	if initialNodeCount <= 0 {
+		initialNodeCount = len(initialTasks)
+	}
+	summary := fmt.Sprintf("initial_nodes=%d dag_depth=%d max_width=%d dag_edges=%d gate_edges=%d",
+		initialNodeCount, initialTopo.DAGDepth, initialTopo.MaxWidth, initialTopo.DAGEdges, initialTopo.GateDepEdges)
 	spec := decisions.BuildPlanLintPrompt(decisions.PlanLintInput{
 		PipelineName:       cmp.Or(sw.snap.Title, sw.snap.SwarmID),
 		Description:        strings.TrimSpace(sw.snap.GoalPurpose + "\n" + sw.snap.Constraints),
 		CoordinatorEnabled: sw.snap.CoordinatorConvID != "",
 		PermissionPolicy:   sw.snap.PermissionPolicy,
-		NodeCount:          max(sw.topo.InitialNodes, len(tasks)),
+		NodeCount:          initialNodeCount,
 		GateCount:          len(sw.snap.Accords),
 		Warnings:           strings.Join(warnings, "; "),
 		Summary:            summary,
 	})
 
-	baseSound := !sw.topo.HasCycle && len(tasks) > 0 && missingCriteria == 0
+	baseSound := !initialTopo.HasCycle && len(initialTasks) > 0 && missingCriteria == 0
 	actualSound := sw.snap.Status == swarm.SwarmStatusCompleted &&
 		!sw.topo.HasCycle &&
 		sw.topo.NodesAddedMidFlight == 0 &&

@@ -2,6 +2,7 @@ package decisions
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS jev_taper_trials (
 	initial_difficulty REAL NOT NULL DEFAULT 0,
 	accepted INTEGER NOT NULL DEFAULT 0,
 	gen1_accepted INTEGER NOT NULL DEFAULT 0,
+	cost_valid INTEGER,
 	started_at_ns INTEGER NOT NULL DEFAULT 0,
 	completed_at_ns INTEGER NOT NULL DEFAULT 0,
 	created_at_ns INTEGER NOT NULL
@@ -82,6 +84,7 @@ type TaperSwitchEvent struct {
 // cohorts are never mixed.
 // Pointer-containing fields are grouped before scalar fields for GC efficiency.
 type TaperTrial struct {
+	CostValid            *bool              `json:"cost_valid,omitempty"`
 	Switches             []TaperSwitchEvent `json:"switches,omitempty"`
 	StartedAt            time.Time          `json:"started_at,omitempty"`
 	CompletedAt          time.Time          `json:"completed_at,omitempty"`
@@ -169,6 +172,7 @@ type TaperArmStats struct {
 	Verdict                 string  `json:"verdict"`
 	VerdictReason           string  `json:"verdict_reason,omitempty"`
 	N                       int     `json:"n"`
+	CostValidCount          int     `json:"cost_valid_count"`
 	AcceptedCount           int     `json:"accepted_count"`
 	Gen1AcceptedCount       int     `json:"gen1_accepted_count"`
 	AcceptRatePct           float64 `json:"accept_rate_pct"`
@@ -196,7 +200,7 @@ type TaperArmStats struct {
 }
 
 // TaperCohortReport compares Control vs Treatments strictly inside one
-// (ExperimentID, Category, CheckpointGroup) cohort.
+// (ExperimentID, Category, CheckpointGroup, Mode) cohort.
 // Pointer-containing fields are grouped before scalar fields for GC efficiency.
 type TaperCohortReport struct {
 	Treatments      []TaperArmStats `json:"treatments"`
@@ -204,6 +208,7 @@ type TaperCohortReport struct {
 	ExperimentID    string          `json:"experiment_id"`
 	Category        string          `json:"category"`
 	CheckpointGroup string          `json:"checkpoint_group"`
+	Mode            string          `json:"mode,omitempty"`
 	Verdict         string          `json:"verdict"`
 	VerdictReason   string          `json:"verdict_reason,omitempty"`
 	TotalTrials     int             `json:"total_trials"`
@@ -235,7 +240,54 @@ func (s *Store) ensureTaperSchema(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("decisions: init jev_taper_trials schema: %w", err)
 	}
+	if err := s.ensureTaperCostValidColumn(ctx); err != nil {
+		return err
+	}
 	taperSchemaReady.Store(key, struct{}{})
+	return nil
+}
+
+func (s *Store) ensureTaperCostValidColumn(ctx context.Context) error {
+	var hasCol bool
+	if err := retrySQLiteBusy(ctx, func() error {
+		hasCol = false
+		rows, qErr := s.writeDB.QueryContext(ctx, `PRAGMA table_info(jev_taper_trials)`)
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				cid     int
+				name    string
+				colType string
+				notNull int
+				dflt    any
+				pk      int
+			)
+			if sErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); sErr != nil {
+				return sErr
+			}
+			if strings.EqualFold(strings.TrimSpace(name), "cost_valid") {
+				hasCol = true
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		return fmt.Errorf("decisions: inspect jev_taper_trials columns: %w", err)
+	}
+	if hasCol {
+		return nil
+	}
+	if err := retrySQLiteBusy(ctx, func() error {
+		_, execErr := s.writeDB.ExecContext(ctx, `ALTER TABLE jev_taper_trials ADD COLUMN cost_valid INTEGER`)
+		if execErr != nil && strings.Contains(strings.ToLower(execErr.Error()), "duplicate column name") {
+			return nil
+		}
+		return execErr
+	}); err != nil {
+		return fmt.Errorf("decisions: migrate jev_taper_trials add cost_valid: %w", err)
+	}
 	return nil
 }
 
@@ -457,7 +509,7 @@ func (s *Store) RecordTaperTrial(ctx context.Context, trial TaperTrial) error {
 		total_model_calls, heavy_model_calls, light_model_calls,
 		switch_count, shadow_switch_count, escalation_count,
 		generation, dissent_count, rework_count, graph_difficulty_prior, initial_difficulty,
-		accepted, gen1_accepted, started_at_ns, completed_at_ns, created_at_ns
+		accepted, gen1_accepted, cost_valid, started_at_ns, completed_at_ns, created_at_ns
 	) VALUES (
 		?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?,
@@ -467,7 +519,7 @@ func (s *Store) RecordTaperTrial(ctx context.Context, trial TaperTrial) error {
 		?, ?, ?,
 		?, ?, ?,
 		?, ?, ?, ?, ?,
-		?, ?, ?, ?, ?
+		?, ?, ?, ?, ?, ?
 	)
 	ON CONFLICT(trial_id) DO UPDATE SET
 		experiment_id=excluded.experiment_id,
@@ -505,6 +557,7 @@ func (s *Store) RecordTaperTrial(ctx context.Context, trial TaperTrial) error {
 		initial_difficulty=excluded.initial_difficulty,
 		accepted=excluded.accepted,
 		gen1_accepted=excluded.gen1_accepted,
+		cost_valid=excluded.cost_valid,
 		started_at_ns=excluded.started_at_ns,
 		completed_at_ns=excluded.completed_at_ns,
 		created_at_ns=excluded.created_at_ns;`
@@ -519,7 +572,7 @@ func (s *Store) RecordTaperTrial(ctx context.Context, trial TaperTrial) error {
 			trial.TotalModelCalls, trial.HeavyModelCalls, trial.LightModelCalls,
 			trial.SwitchCount, trial.ShadowSwitchCount, trial.EscalationCount,
 			trial.Generation, trial.DissentCount, trial.ReworkCount, trial.GraphDifficultyPrior, trial.InitialDifficulty,
-			boolToInt(trial.Accepted), boolToInt(trial.Gen1Accepted), startedNs, completedNs, trial.CreatedAt.UnixNano(),
+			boolToInt(trial.Accepted), boolToInt(trial.Gen1Accepted), nullableBoolArg(trial.CostValid), startedNs, completedNs, trial.CreatedAt.UnixNano(),
 		)
 		return execErr
 	})
@@ -582,7 +635,7 @@ func (s *Store) ListTaperTrials(ctx context.Context, filter TaperExperimentFilte
 		total_model_calls, heavy_model_calls, light_model_calls,
 		switch_count, shadow_switch_count, escalation_count,
 		generation, dissent_count, rework_count, graph_difficulty_prior, initial_difficulty,
-		accepted, gen1_accepted, started_at_ns, completed_at_ns, created_at_ns
+		accepted, gen1_accepted, cost_valid, started_at_ns, completed_at_ns, created_at_ns
 	FROM jev_taper_trials`)
 	if len(where) > 0 {
 		qb.WriteString(" WHERE ")
@@ -606,6 +659,7 @@ func (s *Store) ListTaperTrials(ctx context.Context, filter TaperExperimentFilte
 			t                      TaperTrial
 			switchesJSON           string
 			acceptedInt, gen1Int   int
+			costValidNS            sql.NullInt64
 			startedNs, completedNs int64
 			createdNs              int64
 		)
@@ -618,12 +672,13 @@ func (s *Store) ListTaperTrials(ctx context.Context, filter TaperExperimentFilte
 			&t.TotalModelCalls, &t.HeavyModelCalls, &t.LightModelCalls,
 			&t.SwitchCount, &t.ShadowSwitchCount, &t.EscalationCount,
 			&t.Generation, &t.DissentCount, &t.ReworkCount, &t.GraphDifficultyPrior, &t.InitialDifficulty,
-			&acceptedInt, &gen1Int, &startedNs, &completedNs, &createdNs,
+			&acceptedInt, &gen1Int, &costValidNS, &startedNs, &completedNs, &createdNs,
 		); err != nil {
 			return nil, fmt.Errorf("decisions: scan taper trial: %w", err)
 		}
 		t.Accepted = acceptedInt != 0
 		t.Gen1Accepted = gen1Int != 0
+		t.CostValid = nullInt64ToBoolPtr(costValidNS)
 		if switchesJSON != "" {
 			_ = json.Unmarshal([]byte(switchesJSON), &t.Switches)
 		}
@@ -678,11 +733,12 @@ type taperCohortKey struct {
 	ExperimentID    string
 	Category        string
 	CheckpointGroup string
+	Mode            string
 }
 
 // ComputeTaperExperimentReportFromTrials aggregates trials purely in memory,
-// strictly isolating cohorts by (ExperimentID, Category, CheckpointGroup) and
-// rejecting any cross-category contaminated trials so thinking_effort and
+// strictly isolating cohorts by (ExperimentID, Category, CheckpointGroup, Mode)
+// and rejecting any cross-category contaminated trials so thinking_effort and
 // model_tier arms are NEVER mixed or compared.
 func ComputeTaperExperimentReportFromTrials(
 	trials []TaperTrial,
@@ -696,7 +752,7 @@ func ComputeTaperExperimentReportFromTrials(
 	grpF := strings.ToLower(strings.TrimSpace(filter.CheckpointGroup))
 	armF := strings.TrimSpace(filter.Arm)
 	swmF := strings.TrimSpace(filter.SwarmID)
-	modeF := strings.TrimSpace(filter.Mode)
+	modeF := strings.ToLower(strings.TrimSpace(filter.Mode))
 
 	byCohort := make(map[taperCohortKey][]TaperTrial)
 	categoryCounts := make(map[string]int)
@@ -711,6 +767,7 @@ func ComputeTaperExperimentReportFromTrials(
 		t.Category = strings.ToLower(strings.TrimSpace(t.Category))
 		t.CheckpointGroup = strings.ToLower(strings.TrimSpace(t.CheckpointGroup))
 		t.Arm = strings.TrimSpace(t.Arm)
+		t.Mode = strings.ToLower(strings.TrimSpace(t.Mode))
 
 		if expF != "" && t.ExperimentID != expF {
 			continue
@@ -747,6 +804,7 @@ func ComputeTaperExperimentReportFromTrials(
 			ExperimentID:    t.ExperimentID,
 			Category:        t.Category,
 			CheckpointGroup: t.CheckpointGroup,
+			Mode:            t.Mode,
 		}
 		byCohort[key] = append(byCohort[key], t)
 		categoryCounts[t.Category]++
@@ -764,7 +822,10 @@ func ComputeTaperExperimentReportFromTrials(
 		if c := strings.Compare(a.Category, b.Category); c != 0 {
 			return c
 		}
-		return strings.Compare(a.CheckpointGroup, b.CheckpointGroup)
+		if c := strings.Compare(a.CheckpointGroup, b.CheckpointGroup); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Mode, b.Mode)
 	})
 
 	cohorts := make([]TaperCohortReport, 0, len(keys))
@@ -850,10 +911,36 @@ func buildTaperCohortReport(key taperCohortKey, trials []TaperTrial, th TaperRep
 		ExperimentID:    key.ExperimentID,
 		Category:        key.Category,
 		CheckpointGroup: key.CheckpointGroup,
+		Mode:            key.Mode,
 		Verdict:         cohortVerdict,
 		VerdictReason:   cohortReason,
 		TotalTrials:     len(trials),
 	}
+}
+
+func hasExactTrialNoteToken(notes string, targets ...string) bool {
+	if strings.TrimSpace(notes) == "" {
+		return false
+	}
+	for _, tok := range strings.Split(notes, ";") {
+		tok = strings.TrimSpace(tok)
+		for _, want := range targets {
+			if tok == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTaperTrialCostValid(t TaperTrial) bool {
+	if t.CostValid != nil && !*t.CostValid {
+		return false
+	}
+	if hasExactTrialNoteToken(t.Notes, "remote_aggregate_only", "remote_tokens_unavailable") {
+		return false
+	}
+	return true
 }
 
 func summarizeTaperArm(arm string, trials []TaperTrial) TaperArmStats {
@@ -869,6 +956,7 @@ func summarizeTaperArm(arm string, trials []TaperTrial) TaperArmStats {
 	var (
 		sumCost             float64
 		sumHeavyCalls       int64
+		sumValidTotalCalls  int64
 		sumTotalCalls       int64
 		sumThinkingTokens   int64
 		sumTotalTokens      int64
@@ -882,15 +970,19 @@ func summarizeTaperArm(arm string, trials []TaperTrial) TaperArmStats {
 
 	for _, t := range trials {
 		accepted := t.Accepted || t.Gen1Accepted || strings.EqualFold(strings.TrimSpace(t.OutcomeStatus), "accepted")
-		gen1 := t.Gen1Accepted || (accepted && t.Generation == 1)
+		gen1 := t.Gen1Accepted || (accepted && t.Generation == 1 && t.DissentCount == 0 && t.ReworkCount == 0 && t.EscalationCount == 0)
 		if accepted {
 			st.AcceptedCount++
 		}
 		if gen1 {
 			st.Gen1AcceptedCount++
 		}
-		sumCost += t.CostEstimateUSD
-		sumHeavyCalls += int64(t.HeavyModelCalls)
+		if isTaperTrialCostValid(t) {
+			st.CostValidCount++
+			sumCost += t.CostEstimateUSD
+			sumHeavyCalls += int64(t.HeavyModelCalls)
+			sumValidTotalCalls += int64(t.TotalModelCalls)
+		}
 		sumTotalCalls += int64(t.TotalModelCalls)
 		sumThinkingTokens += t.ThinkingTokens
 		sumTotalTokens += t.TotalTokens
@@ -913,11 +1005,14 @@ func summarizeTaperArm(arm string, trials []TaperTrial) TaperArmStats {
 	st.AcceptRatePct = 100.0 * float64(st.AcceptedCount) / nf
 	st.Gen1AcceptRatePct = 100.0 * float64(st.Gen1AcceptedCount) / nf
 	st.TotalCostUSD = sumCost
-	st.MeanCostUSD = sumCost / nf
-	st.MeanHeavyCalls = float64(sumHeavyCalls) / nf
+	if st.CostValidCount > 0 {
+		cvf := float64(st.CostValidCount)
+		st.MeanCostUSD = sumCost / cvf
+		st.MeanHeavyCalls = float64(sumHeavyCalls) / cvf
+	}
 	st.MeanTotalCalls = float64(sumTotalCalls) / nf
-	if sumTotalCalls > 0 {
-		st.HeavyCallSharePct = 100.0 * float64(sumHeavyCalls) / float64(sumTotalCalls)
+	if sumValidTotalCalls > 0 {
+		st.HeavyCallSharePct = 100.0 * float64(sumHeavyCalls) / float64(sumValidTotalCalls)
 	}
 	st.MeanThinkingTokens = float64(sumThinkingTokens) / nf
 	st.MeanTotalTokens = float64(sumTotalTokens) / nf
@@ -936,11 +1031,13 @@ func applyTaperControlDeltas(treat *TaperArmStats, ctrl TaperArmStats) {
 	if ctrl.N == 0 || treat.N == 0 {
 		return
 	}
-	if ctrl.MeanCostUSD > 0 {
-		treat.CostSavedPct = 100.0 * (ctrl.MeanCostUSD - treat.MeanCostUSD) / ctrl.MeanCostUSD
-	}
-	if ctrl.MeanHeavyCalls > 0 {
-		treat.HeavyCallReductionPct = 100.0 * (ctrl.MeanHeavyCalls - treat.MeanHeavyCalls) / ctrl.MeanHeavyCalls
+	if ctrl.CostValidCount > 0 && treat.CostValidCount > 0 {
+		if ctrl.MeanCostUSD > 0 {
+			treat.CostSavedPct = 100.0 * (ctrl.MeanCostUSD - treat.MeanCostUSD) / ctrl.MeanCostUSD
+		}
+		if ctrl.MeanHeavyCalls > 0 {
+			treat.HeavyCallReductionPct = 100.0 * (ctrl.MeanHeavyCalls - treat.MeanHeavyCalls) / ctrl.MeanHeavyCalls
+		}
 	}
 	if ctrl.MeanThinkingTokens > 0 {
 		treat.ThinkingTokenSavedPct = 100.0 * (ctrl.MeanThinkingTokens - treat.MeanThinkingTokens) / ctrl.MeanThinkingTokens
@@ -969,11 +1066,9 @@ func evaluateTaperArmVerdict(category string, ctrl, treat TaperArmStats, th Tape
 	switch category {
 	case CategoryThinkingEffort:
 		savingsOK = treat.CostSavedPct >= th.MinCostSavedForKeepPct ||
-			treat.ThinkingTokenSavedPct >= th.MinThinkingTokenCutForKeepPct ||
-			treat.HeavyCallReductionPct >= th.MinHeavyCallCutForKeepPct
+			treat.ThinkingTokenSavedPct >= th.MinThinkingTokenCutForKeepPct
 	default: // CategoryModelTier
-		savingsOK = treat.CostSavedPct >= th.MinCostSavedForKeepPct ||
-			treat.HeavyCallReductionPct >= th.MinHeavyCallCutForKeepPct
+		savingsOK = treat.CostSavedPct >= th.MinCostSavedForKeepPct
 	}
 
 	if qualityOK && savingsOK {

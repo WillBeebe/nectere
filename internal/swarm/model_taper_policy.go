@@ -66,7 +66,8 @@ const (
 	EnvTaperAllowLiteTail           = "NECTERE_TAPER_ALLOW_LITE_TAIL"
 	EnvTaperParentMidTaskComlink    = "NECTERE_TAPER_PARENT_MIDTASK_COMLINK"
 
-	taperArmDomainPrefix = "nectere.taper.arm.v1\x00"
+	taperArmDomainPrefix       = "nectere.taper.arm.v1\x00"
+	taperArmSaltedDomainPrefix = "nectere.taper.arm.v2\x00"
 )
 
 // DefaultDynamicModelPolicy returns the safe default shadow-mode taper policy.
@@ -254,17 +255,35 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	return NormalizeDynamicModelPolicy(p)
 }
 
-// AssignExperimentArm deterministically maps unitKey to a SHA-256 bucket in
-// [0, 100) and returns TaperArmTreatment when bucket < clamped(treatmentPct),
-// otherwise TaperArmControl.
-func AssignExperimentArm(unitKey string, treatmentPct int) (arm string, bucket int) {
-	sum := sha256.Sum256([]byte(taperArmDomainPrefix + strings.TrimSpace(unitKey)))
+// AssignExperimentArmForExperiment deterministically maps (experimentID, unitKey)
+// to a SHA-256 bucket in [0, 100) and returns TaperArmTreatment when
+// bucket < clamped(treatmentPct), otherwise TaperArmControl.
+// Salting with experimentID gives distinct experiments independent arm buckets
+// for the same unitKey; an empty experimentID hashes the legacy v1 domain
+// prefix so AssignExperimentArm stays bit-for-bit identical.
+func AssignExperimentArmForExperiment(experimentID, unitKey string, treatmentPct int) (arm string, bucket int) {
+	exp := strings.TrimSpace(experimentID)
+	uk := strings.TrimSpace(unitKey)
+	var payload string
+	if exp == "" {
+		payload = taperArmDomainPrefix + uk
+	} else {
+		payload = taperArmSaltedDomainPrefix + strconv.Itoa(len(exp)) + ":" + exp + "\x00" + uk
+	}
+	sum := sha256.Sum256([]byte(payload))
 	bucket = int(binary.BigEndian.Uint64(sum[:8]) % 100)
 	pct := clampIntRange(treatmentPct, 0, 100)
 	if bucket < pct {
 		return TaperArmTreatment, bucket
 	}
 	return TaperArmControl, bucket
+}
+
+// AssignExperimentArm deterministically maps unitKey to a SHA-256 bucket in
+// [0, 100) and returns TaperArmTreatment when bucket < clamped(treatmentPct),
+// otherwise TaperArmControl.
+func AssignExperimentArm(unitKey string, treatmentPct int) (arm string, bucket int) {
+	return AssignExperimentArmForExperiment("", unitKey, treatmentPct)
 }
 
 // ============================================================================

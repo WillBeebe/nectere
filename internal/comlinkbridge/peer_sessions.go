@@ -45,6 +45,7 @@ type PeerSessions struct {
 
 	mu                 trackingMutex
 	peerDirSnap        atomic.Pointer[peerDirectorySnapshot]
+	authBreaker        atomic.Pointer[PeerAuthBreaker]
 	stickyCount        atomic.Int64
 	client             *Client
 	selfNumber         string

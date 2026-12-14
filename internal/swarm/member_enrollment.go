@@ -602,6 +602,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	explicitTransport := strings.ToLower(strings.TrimSpace(req.Transport))
 	explicitAutoPeer := strings.EqualFold(strings.TrimSpace(req.ComlinkPeer), "auto")
 	hasCrossHostHint := effectiveRequiredHostKind != "" || prefHostKind != "" || (foreignToLocal && !hasPeerDir)
+	var transportFallback bool
 	_, hasProfileSel := disp.(RemoteHostProfileSelector)
 	_, hasTaskProfileSel := disp.(RemoteHostTaskProfileSelector)
 	if disp != nil && !hasProfileSel && !hasTaskProfileSel && !hasCrossHostHint &&
@@ -660,6 +661,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			}
 			// Fail-closed fallback to local scheduling when transport="auto" finds 0 qualifying remote peers.
 			transportMode = TransportLocal
+			transportFallback = true
 			comlinkPeer = ""
 		} else if !sel.Local && strings.TrimSpace(sel.Peer) != "" {
 			transportMode = TransportComlink
@@ -670,6 +672,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			return nil, fmt.Errorf("placement_policy=mesh_only failed closed for @%s: no eligible remote peers", name)
 		} else {
 			transportMode = TransportLocal
+			if strings.Contains(sel.Reason, "fallback_local") {
+				transportFallback = true
+			}
 			comlinkPeer = ""
 		}
 	}
@@ -792,6 +797,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				ConversationID:    convID,
 				PublicID:          pub.ID(),
 				Transport:         TransportComlink,
+				ActualTransport:   TransportComlink,
 				HostKind:          memberHostKind,
 				PreferredHostKind: prefHostKind,
 				ComlinkPeer:       comlinkPeer,
@@ -807,6 +813,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				if wasAutoTransport && resolvedPlacementPolicy != PlacementPolicyMeshOnly && !(reqHostKind != "" && localHK != "" && reqHostKind != localHK) {
 					log.Printf("[swarm] transport=auto remote registration failed for @%s on peer %q (%v); falling back to local scheduling", name, comlinkPeer, rerr)
 					transportMode = TransportLocal
+					transportFallback = true
 					comlinkPeer = ""
 					comlinkCallID = ""
 					convID = ""
@@ -963,6 +970,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		InitialModel:      initialModel,
 		ExplicitModelPin:  explicitPin,
 		Transport:         transportMode,
+		ActualTransport:   transportMode,
+		TransportFallback: transportFallback,
 		HostKind:          memberHostKind,
 		PreferredHostKind: prefHostKind,
 		ComlinkPeer:       comlinkPeer,

@@ -152,6 +152,7 @@ type MemberRecord struct {
 	InitialModel       string         `json:"initial_model,omitempty"`
 	AnnealedFrom       string         `json:"annealed_from,omitempty"`
 	Transport          string         `json:"transport,omitempty"`
+	ActualTransport    string         `json:"actual_transport,omitempty"`
 	HostKind           string         `json:"host_kind,omitempty"`
 	PreferredHostKind  string         `json:"preferred_host_kind,omitempty"`
 	ComlinkPeer        string         `json:"comlink_peer,omitempty"`
@@ -188,6 +189,7 @@ type MemberRecord struct {
 	QuestionsAnswered   int    `json:"questions_answered,omitempty"`
 	PermissionsSolved   int    `json:"permissions_solved,omitempty"`
 	FallbackFrom3P      bool   `json:"fallback_from_3p,omitempty"`
+	TransportFallback   bool   `json:"transport_fallback,omitempty"`
 	AllowSpillover      bool   `json:"allow_spillover,omitempty"`
 	ContractPosted      bool   `json:"contract_posted,omitempty"`
 	StepAnnealEligible  bool   `json:"step_anneal_eligible,omitempty"`

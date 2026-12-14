@@ -1672,7 +1672,13 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		mCancel()
 	}
 
-	arm, _ := AssignExperimentArm(swarmID+":"+canonicalTaskName, pol.TreatmentPct)
+	expID := DefaultTaperExperimentID
+	c.mu.Lock()
+	if existing := c.trials[taperTaskKey{swarmID: swarmID, taskName: canonicalTaskName}]; existing != nil && !existing.Finalized && strings.TrimSpace(existing.ExperimentID) != "" {
+		expID = existing.ExperimentID
+	}
+	c.mu.Unlock()
+	arm, _ := AssignExperimentArmForExperiment(expID, swarmID+":"+canonicalTaskName, pol.TreatmentPct)
 	baseProfile := baselineStartProfileForModel(cat, cpGroup, curEnum, curLabel, curRequested)
 
 	if ctx == nil {
@@ -1740,7 +1746,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		SwarmID:           swarmID,
 		TaskName:          canonicalTaskName,
 		MemberName:        normMem,
-		ExperimentID:      DefaultTaperExperimentID,
+		ExperimentID:      expID,
 		Category:          cat,
 		CheckpointGroup:   cpGroup,
 		Arm:               arm,
@@ -1884,7 +1890,14 @@ func (c *dynamicModelController) shouldSuppressLegacyAnnealLocked(ls *liveSwarm,
 		return false
 	}
 	if canonTask != "" {
-		arm, _ := AssignExperimentArm(ls.aggregate.SwarmID()+":"+canonTask, pol.TreatmentPct)
+		swarmID := ls.aggregate.SwarmID()
+		expID := DefaultTaperExperimentID
+		c.mu.Lock()
+		if st := c.trials[taperTaskKey{swarmID: swarmID, taskName: canonTask}]; st != nil && !st.Finalized && strings.TrimSpace(st.ExperimentID) != "" {
+			expID = st.ExperimentID
+		}
+		c.mu.Unlock()
+		arm, _ := AssignExperimentArmForExperiment(expID, swarmID+":"+canonTask, pol.TreatmentPct)
 		return arm == TaperArmTreatment
 	}
 	return pol.TreatmentPct >= 100
@@ -2070,7 +2083,6 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 
 	swarmID := ls.aggregate.SwarmID()
 	key := taperTaskKey{swarmID: swarmID, taskName: rec.Name}
-	arm, _ := AssignExperimentArm(swarmID+":"+rec.Name, pol.TreatmentPct)
 	now := c.nowUTC()
 
 	curUsage, _, isRemote := c.currentMemberTokenUsageForTask(ls, mem, rec.Name, rec.Generation)
@@ -2084,6 +2096,13 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 		}
 	}
 	existing := c.trials[key]
+	expID := DefaultTaperExperimentID
+	if existing != nil && !existing.Finalized && strings.TrimSpace(existing.ExperimentID) != "" {
+		expID = existing.ExperimentID
+	} else if prep != nil && strings.TrimSpace(prep.ExperimentID) != "" {
+		expID = prep.ExperimentID
+	}
+	arm, _ := AssignExperimentArmForExperiment(expID, swarmID+":"+rec.Name, pol.TreatmentPct)
 	if existing == nil || existing.Finalized {
 		initEnum := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
 		existing = &taperTrialState{
@@ -2091,7 +2110,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 			TaskName:             rec.Name,
 			MemberName:           mem.Name,
 			ConvID:               mem.ConversationID,
-			ExperimentID:         DefaultTaperExperimentID,
+			ExperimentID:         expID,
 			Category:             cat,
 			CheckpointGroup:      cpGroup,
 			Arm:                  arm,
@@ -2653,6 +2672,7 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 						if st := c.trials[taperTaskKey{swarmID: trial.SwarmID, taskName: trial.TaskName}]; st != nil {
 							accountUsageDeltaLocked(st, *u, payload.CurEnum, payload.CurLabel, payload.CurReq, st.IsRemote || payload.IsRemote)
 							trial.CostEstimateUSD = st.CostEstimateUSD
+							trial.Notes = st.Notes
 							trial.InputTokens = st.TaskUsage.InputTokens
 							trial.OutputTokens = st.TaskUsage.OutputTokens
 							trial.ThinkingTokens = st.TaskUsage.ThinkingTokens
@@ -2716,13 +2736,18 @@ func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum,
 	st.TaskUsage.ThinkingTokens += dThink
 	st.TaskUsage.ModelCalls += dCalls
 	aggregateOnlyRemote := isRemote && dIn > 0 && dCache == 0 && dCacheWrite == 0 && dOut == 0 && dThink == 0
-	if !aggregateOnlyRemote {
-		st.CostEstimateUSD += estimateTaperSegmentCostUSD(rank, dIn, dCache, dOut, dThink, dCalls)
+	if aggregateOnlyRemote {
+		appendUniqueTrialNote(st, "remote_aggregate_only")
+	} else {
+		st.CostEstimateUSD += estimateTaperSegmentCostUSD(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls)
 	}
 	st.LastAccountedUsage = clampMonotonicTokenUsage(cur, prev)
 }
 
-func estimateTaperSegmentCostUSD(rank int, dIn, dCache, dOut, dThink int64, dCalls int) float64 {
+// estimateTaperSegmentCostUSD computes an approximate USD segment cost using
+// proxy list-price rates per cost-tier rank (not contractual billing rates).
+// Cache writes are priced explicitly at 1.25x inPerM per rank.
+func estimateTaperSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int) float64 {
 	var inPerM, cachePerM, outPerM, perCallFloor float64
 	switch rank {
 	case 4:
@@ -2734,7 +2759,8 @@ func estimateTaperSegmentCostUSD(rank int, dIn, dCache, dOut, dThink int64, dCal
 	default: // rank 2
 		inPerM, cachePerM, outPerM, perCallFloor = 0.50, 0.05, 2.50, 0.0003
 	}
-	tokCost := (float64(dIn)*inPerM + float64(dCache)*cachePerM + float64(dOut+dThink)*outPerM) / 1_000_000.0
+	cacheWritePerM := 1.25 * inPerM
+	tokCost := (float64(dIn)*inPerM + float64(dCache)*cachePerM + float64(dCacheWrite)*cacheWritePerM + float64(dOut+dThink)*outPerM) / 1_000_000.0
 	if tokCost <= 0 && dCalls > 0 {
 		return float64(dCalls) * perCallFloor
 	}
@@ -3000,11 +3026,14 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	}
 
 	key := taperTaskKey{swarmID: swarmID, taskName: canonTask}
-	arm, _ = AssignExperimentArm(swarmID+":"+canonTask, pol.TreatmentPct)
+	expID := DefaultTaperExperimentID
 
 	c.mu.Lock()
 	st := c.trials[key]
 	if st != nil {
+		if strings.TrimSpace(st.ExperimentID) != "" {
+			expID = st.ExperimentID
+		}
 		startedAt = st.StartedAt
 		priorSwitches = countMidTaskSwitches(st.Switches)
 		if st.Generation == snapGen {
@@ -3014,6 +3043,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		prevCalls = st.LastCheckCalls
 	}
 	c.mu.Unlock()
+	arm, _ = AssignExperimentArmForExperiment(expID, swarmID+":"+canonTask, pol.TreatmentPct)
 	if switchesInGen >= pol.MaxSwitchesPerGen {
 		return false, "", nil
 	}
@@ -3070,7 +3100,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			TaskName:             canonTask,
 			MemberName:           normMem,
 			ConvID:               convID,
-			ExperimentID:         DefaultTaperExperimentID,
+			ExperimentID:         expID,
 			Category:             cat,
 			CheckpointGroup:      cpGroup,
 			Arm:                  arm,
@@ -3554,7 +3584,9 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	commitNow := c.nowUTC()
 	var (
 		prevLabel        string
+		prevRawLabel     string
 		prevEnum         string
+		prevRequested    string
 		newTaperSwitches int
 		committed        bool
 	)
@@ -3572,7 +3604,9 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			upOK := taperAction == "escalate" && !(curMem.ExplicitModelPin && !curMem.AllowSpillover)
 			if (downOK || upOK) && c.targetPassesCommitGuardsLocked(ls, curTask, curMem, target) {
 				prevLabel = nonEmpty(curMem.ModelLabel, nonEmpty(curMem.ModelRequested, nonEmpty(curMem.ModelEnum, "default")))
+				prevRawLabel = curMem.ModelLabel
 				prevEnum = curMem.ModelEnum
+				prevRequested = curMem.ModelRequested
 				prevModelRef := nonEmpty(curMem.ModelRequested, nonEmpty(prevEnum, prevLabel))
 				kind := lifecycle.ModelTaperMid
 				boardAction := "model_tapered"
@@ -3659,6 +3693,23 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	}
 
 	if !isRemote {
+		// Snapshot and account monotonic pre-switch usage immediately before
+		// SendUserCascadeMessage so pre-switch tokens are billed at the previous
+		// rank and post-switch tokens start cleanly under the new rank.
+		preSwitchUsage, hasPreSwitchUsage := c.snapshotMonotonicUsageOffLock(ctx, convID, ss)
+		c.mu.Lock()
+		if st := c.trials[key]; st != nil {
+			if hasPreSwitchUsage {
+				accountUsageDeltaLocked(st, preSwitchUsage, prevEnum, prevRawLabel, prevRequested, st.IsRemote)
+			}
+			st.CurrentEnum = target.Enum
+			st.CurrentLabel = target.Label
+			st.CurrentRequested = target.Alias
+			st.FinalModel = target.Enum
+			modelCalls = max(st.TaskUsage.ModelCalls, st.TotalModelCalls)
+		}
+		c.mu.Unlock()
+
 		// Send idempotent continuation prompt outside ls.mu with new PlanModel.
 		msgID := fmt.Sprintf("nectere-taper-%s-%s-g%d-s%d-%s", swarmID, sanitizeName(canonTask), snapGen, newTaperSwitches, sanitizeName(target.Enum))
 		contPrompt := fmt.Sprintf(
@@ -3707,10 +3758,12 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			accountUsageDeltaLocked(st, *remoteRes.Usage, curEnum, curLabel, curRequested, true)
 			modelCalls = max(st.TaskUsage.ModelCalls, st.TotalModelCalls)
 		}
-		st.CurrentEnum = target.Enum
-		st.CurrentLabel = target.Label
-		st.CurrentRequested = target.Alias
-		st.FinalModel = target.Enum
+		if isRemote {
+			st.CurrentEnum = target.Enum
+			st.CurrentLabel = target.Label
+			st.CurrentRequested = target.Alias
+			st.FinalModel = target.Enum
+		}
 		st.LastSwitchAt = postNow
 		st.InterruptOverheadMs += overheadMs
 		st.SwitchesThisGen++
@@ -3738,6 +3791,52 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	c.mu.Unlock()
 
 	return true, taperAction, nil
+}
+
+func (c *dynamicModelController) snapshotMonotonicUsageOffLock(ctx context.Context, convID string, ss *lsclient.SessionState) (lsclient.TokenUsage, bool) {
+	if c == nil || c.mgr == nil || convID == "" {
+		return lsclient.TokenUsage{}, false
+	}
+	var usage lsclient.TokenUsage
+	hasUsage := false
+	if c.mgr.ls != nil && !isComlinkConvID(convID) && !activeconv.IsExecConvID(convID) {
+		uTimeout := 1200 * time.Millisecond
+		if c.actionRPCTimeout > 0 && c.actionRPCTimeout < uTimeout {
+			uTimeout = c.actionRPCTimeout
+		}
+		if up, ok := c.mgr.ls.(lsclient.TokenUsageProvider); ok {
+			uCtx, uCancel := context.WithTimeout(ctx, uTimeout)
+			if u, uErr := up.GetCascadeTokenUsage(uCtx, convID); uErr == nil && u != nil {
+				usage = *u
+				hasUsage = true
+			}
+			uCancel()
+		} else if ssp, ok := c.mgr.ls.(lsclient.SessionStateProvider); ok {
+			uCtx, uCancel := context.WithTimeout(ctx, uTimeout)
+			if curSS, sErr := ssp.GetCascadeSessionState(uCtx, convID); sErr == nil && curSS != nil && curSS.Usage != nil {
+				usage = *curSS.Usage
+				hasUsage = true
+			}
+			uCancel()
+		}
+	}
+	if ss != nil && ss.Usage != nil {
+		if hasUsage {
+			usage = clampMonotonicTokenUsage(usage, *ss.Usage)
+		} else {
+			usage = *ss.Usage
+			hasUsage = true
+		}
+	}
+	if c.mgr.usageTracker != nil {
+		if hasUsage {
+			usage = c.mgr.usageTracker.ApplyMonotonicUsage(convID, usage)
+		} else if hw := c.mgr.usageTracker.HighWater(convID); hw != (lsclient.TokenUsage{}) {
+			usage = hw
+			hasUsage = true
+		}
+	}
+	return usage, hasUsage
 }
 
 func (c *dynamicModelController) targetPassesCommitGuardsLocked(ls *liveSwarm, rec *TaskRecord, mem *MemberRecord, target TaperRungDecision) bool {
@@ -3822,7 +3921,7 @@ func (c *dynamicModelController) maybeEmitGraphSplitHint(ls *liveSwarm, taskName
 				Author:   RoleCoordinator,
 				TaskName: taskName,
 				Channel:  DefaultChannelHazards,
-				Text: fmt.Sprintf("Advisory graph_split_hint for %q (gen %d): sustained still_hard churn (%d checks) with %d owned_paths and %d recent_errors; coordinator may optionally split via nex_task_mutate.",
+				Text: fmt.Sprintf("Advisory graph_split_hint for %q (gen %d): sustained still_hard churn (%d checks, %d owned_paths, %d recent_errors); active task cannot be split - let it complete, renegotiate, or wait until inactive.",
 					taskName, gen, churnCount, ownedPathCount, recentErrors),
 				Meta: map[string]string{
 					"silent":        "true",

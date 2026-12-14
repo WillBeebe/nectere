@@ -134,7 +134,8 @@ func TestShadowRunner_ABSamplingAndFallback(t *testing.T) {
 	cfg := DefaultConfig(t.TempDir())
 	cfg.Mode = ModeShadow
 	cfg.Transport = tr
-	cfg.MaxQPS = -1 // no artificial rate delay for 50-call A/B verification
+	cfg.MaxQPS = -1   // no artificial rate delay for 50-call A/B verification
+	cfg.QueueCap = 64 // 50-call burst exceeds DefaultQueueCap (15)
 	r, err := NewShadowRunner(cfg)
 	if err != nil {
 		t.Fatalf("NewShadowRunner: %v", err)
@@ -229,10 +230,12 @@ func TestShadowRunner_QueueCap128DropNewestAndConcurrency4(t *testing.T) {
 		},
 	}
 
+	const testQueueCap = 128
 	cfg := DefaultConfig(t.TempDir())
 	cfg.Mode = ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
+	cfg.QueueCap = testQueueCap
 	r, err := NewShadowRunner(cfg)
 	if err != nil {
 		t.Fatalf("NewShadowRunner: %v", err)
@@ -260,9 +263,9 @@ func TestShadowRunner_QueueCap128DropNewestAndConcurrency4(t *testing.T) {
 
 	// Fill all 128 bounded queue slots without blocking.
 	startFill := time.Now()
-	for i := 0; i < DefaultQueueCap; i++ {
+	for i := 0; i < testQueueCap; i++ {
 		if !r.SubmitPrompt(spec, ShadowMeta{}) {
-			t.Fatalf("queue slot %d/%d should not drop while workers blocked", i, DefaultQueueCap)
+			t.Fatalf("queue slot %d/%d should not drop while workers blocked", i, testQueueCap)
 		}
 	}
 	// Next 10 items MUST drop immediately (drop-newest, never blocks caller).
@@ -276,7 +279,7 @@ func TestShadowRunner_QueueCap128DropNewestAndConcurrency4(t *testing.T) {
 	}
 
 	st := r.Stats()
-	if st.Enqueued != uint64(DefaultMaxConcurrency+DefaultQueueCap) || st.Dropped != 10 {
+	if st.Enqueued != uint64(DefaultMaxConcurrency+testQueueCap) || st.Dropped != 10 {
 		t.Fatalf("unexpected stats before release: %+v", st)
 	}
 	if maxConc.Load() != int32(DefaultMaxConcurrency) {
