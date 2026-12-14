@@ -179,7 +179,9 @@ func buildToolDefinitions() []ToolDef {
 		},
 	}
 
-	const modelSelection = "Optional model ID or alias from nex_worker_manage(action=models). Use 'auto' to inherit the bound task's cost_tier, or 'auto:<tier>' for trivial, standard, complex or critical. Codex chooses an available model and supported reasoning effort for the tier. Antigravity uses its quota-aware cascade (e.g. flash-lite, flash-next, pro-next)."
+	const modelSelection = "Optional model ID or alias from nex_worker_manage(action=models). Workers default to omitted/'auto' (inherit task cost_tier) or 'auto:<tier>' (trivial/standard/complex/critical). A concrete model on a worker is a soft starting hint (spillover, annealing, and tapering eligible) unless strict_model_pin=true or allow_spillover=false; verifiers and Codex explicit pins stay hard-pinned. Codex picks an available model/effort; Antigravity uses its quota-aware cascade."
+	const allowSpilloverDesc = "Allow automatic cross-bucket/cross-model quota & congestion spillover. Enabled by default for auto/flash-lite, verifiers, and soft concrete worker models; pass false on a concrete worker model to hard-pin it (conflicts with strict_model_pin=true)."
+	const strictModelPinDesc = "Hard-pin a concrete non-auto worker model (disables spillover, annealing, and tapering; conflicts with allow_spillover=true). No effect on omitted/'auto' models; verifiers and Codex explicit pins already hard-pin."
 	memberSpecProps := map[string]any{
 		"name":                 str("Lowercase unique member name (e.g. ver-a, coder-1)"),
 		"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
@@ -207,7 +209,8 @@ func buildToolDefinitions() []ToolDef {
 		"witness_strategy":     str("Optional witness selection strategy: least_loaded (default), cross_family (guarantees >=1 Anthropic + >=1 Google least-loaded), round_robin, or all_verifiers"),
 		"witness_count":        intP("Optional number of independent witnesses to auto-select (defaults to 2 for cross_family, 1 otherwise)"),
 		"start_parked":         boolP("Enroll parked with zero cold-start LLM turn until first wake (defaults true for verifiers when no task is reported; pass false to boot immediately)"),
-		"allow_spillover":      boolP("Allow automatic cross-bucket/cross-model quota & congestion spillover even for explicit model pins"),
+		"allow_spillover":      boolP(allowSpilloverDesc),
+		"strict_model_pin":     boolP(strictModelPinDesc),
 		"subscriptions":        strArr("Optional scoped channel subscriptions (auto-merged with contracts, hazards, and claimed task channels)"),
 		"scoped_paths":         strArr("Optional relative paths for scoped dirty snapshot / disjoint worktree creation when workspace='worktree'"),
 		"include_dirty_paths":  boolP("When workspace='worktree' and scoped_paths[] is set, snapshot only matching dirty files via temporary GIT_INDEX_FILE without mutating main HEAD or .git/index"),
@@ -349,7 +352,7 @@ func buildToolDefinitions() []ToolDef {
 				"swarm_id":             str("Optional swarm ID (inferred from conversation)"),
 				"name":                 str("Lowercase worker name or base prefix when n>1 or tasks[] is set (required unless members[] or pools[] is provided)"),
 				"members":              map[string]any{"type": "array", "description": "Heterogeneous batch spawn list (max 512): enrolls verifiers first (default start_parked=true), then boots workers/planners concurrently", "items": memberSpecItem},
-				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, provider_family, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, host_kind, preferred_host_kind, required_host_kind, placement_policy, start_parked, allow_spillover, workspace, subscriptions[])", "items": poolSpecItem},
+				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, provider_family, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, host_kind, preferred_host_kind, required_host_kind, placement_policy, start_parked, allow_spillover, strict_model_pin, workspace, subscriptions[])", "items": poolSpecItem},
 				"n":                    intP("Optional homogeneous worker count (spawns <name>-1..<name>-N concurrently, max 512; also accepts count alias)"),
 				"tasks":                strArr("Optional list of task names to shard across <name>-1..<name>-K (each claims one task atomically, max 512)"),
 				"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
@@ -378,7 +381,8 @@ func buildToolDefinitions() []ToolDef {
 				"witness_strategy":     str("Optional witness selection strategy: least_loaded (default), cross_family (>=1 Anthropic + >=1 Google), round_robin, or all_verifiers"),
 				"witness_count":        intP("Optional number of independent witnesses to auto-select per claimed task (default 2 for cross_family, 1 otherwise)"),
 				"start_parked":         boolP("Skip cold-boot kickoff LLM turn until first wake (defaults true for role=verifier when no task is reported; pass false to boot immediately)"),
-				"allow_spillover":      boolP("Allow automatic cross-bucket/cross-model quota & congestion spillover even for explicit model pins (auto/flash-lite/verifiers enable spillover by default)"),
+				"allow_spillover":      boolP(allowSpilloverDesc),
+				"strict_model_pin":     boolP(strictModelPinDesc),
 				"subscriptions":        strArr("Optional scoped channel subscriptions (auto-merged with contracts, hazards, and claimed task channels)"),
 				"scoped_paths":         strArr("Optional relative paths for scoped dirty snapshot / disjoint worktree creation when workspace='worktree'"),
 				"include_dirty_paths":  boolP("When workspace='worktree' and scoped_paths[] is set, snapshot only matching dirty files via temporary GIT_INDEX_FILE without mutating main HEAD or .git/index"),

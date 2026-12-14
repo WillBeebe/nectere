@@ -1391,7 +1391,7 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	}
 	topStrategy := strings.ToLower(strArg(args, "witness_strategy"))
 	topCount := intArg(args, "witness_count")
-	topAllowSpillover, _ := args["allow_spillover"].(bool)
+	topPin := readWorkerSpawnPinFlags(args)
 	topAnnealingMode := strArg(args, "annealing_mode")
 	topTransport := strArg(args, "transport")
 	topComlinkPeer := strArg(args, "comlink_peer")
@@ -1424,8 +1424,17 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 			return nil, "", err
 		}
 		if len(poolWrap.Pools) > 0 {
+			poolPinFlags := extractMemberPinFlags(rawPools)
 			var expanded []swarm.SpawnMemberRequest
-			for _, p := range poolWrap.Pools {
+			for poolIdx, p := range poolWrap.Pools {
+				var itemPin workerSpawnPinFlags
+				if poolIdx < len(poolPinFlags) {
+					itemPin = poolPinFlags[poolIdx]
+				}
+				pAllowSpillover, pStrictModelPin, pinErr := resolveMemberSpawnPin(topPin, itemPin, p.Model, fmt.Sprintf("pool %q", p.Name))
+				if pinErr != nil {
+					return nil, "", pinErr
+				}
 				count := p.N
 				if len(p.Tasks) > count {
 					count = len(p.Tasks)
@@ -1503,9 +1512,10 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						WitnessCount:       wCnt,
 						StartParked:        p.StartParked,
 						StartImmediate:     p.StartImmediate,
-						AllowSpillover:     p.AllowSpillover || topAllowSpillover,
+						AllowSpillover:     pAllowSpillover,
 						AnnealingMode:      nonEmpty(p.AnnealingMode, topAnnealingMode),
 						ExplicitModelPin:   p.ExplicitModelPin,
+						StrictModelPin:     pStrictModelPin,
 						Subscriptions:      p.Subscriptions,
 						ScopedPaths:        scoped,
 						IncludeDirtyPaths:  incDirty,
@@ -1560,7 +1570,16 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 			mixedReq.CallerConvID = callerConvID
 			memberStrategies := extractMemberStrategies(rawMembers)
 			memberPrefHK, memberReqHK, memberHostHK, memberProvFam := extractMemberSpawnRoutingHints(rawMembers)
+			memberPinFlags := extractMemberPinFlags(rawMembers)
 			for i := range mixedReq.Members {
+				var itemPin workerSpawnPinFlags
+				if i < len(memberPinFlags) {
+					itemPin = memberPinFlags[i]
+				}
+				mAllowSpillover, mStrictModelPin, pinErr := resolveMemberSpawnPin(topPin, itemPin, mixedReq.Members[i].Model, fmt.Sprintf("member %q", mixedReq.Members[i].Name))
+				if pinErr != nil {
+					return nil, "", pinErr
+				}
 				strat := topStrategy
 				if i < len(memberStrategies) && memberStrategies[i] != "" {
 					strat = memberStrategies[i]
@@ -1571,9 +1590,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				if mixedReq.Members[i].WitnessCount <= 0 && topCount > 0 {
 					mixedReq.Members[i].WitnessCount = topCount
 				}
-				if topAllowSpillover && !mixedReq.Members[i].AllowSpillover {
-					mixedReq.Members[i].AllowSpillover = true
-				}
+				mixedReq.Members[i].AllowSpillover = mAllowSpillover
+				mixedReq.Members[i].StrictModelPin = mStrictModelPin
 				if mixedReq.Members[i].AnnealingMode == "" && topAnnealingMode != "" {
 					mixedReq.Members[i].AnnealingMode = topAnnealingMode
 				}
@@ -1669,6 +1687,12 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	if err := remarshal(args, &batchReq); err != nil {
 		return nil, "", err
 	}
+	batchAllowSpillover, batchStrictModelPin, pinErr := resolveMemberSpawnPin(topPin, workerSpawnPinFlags{}, batchReq.Model, "")
+	if pinErr != nil {
+		return nil, "", pinErr
+	}
+	batchReq.AllowSpillover = batchAllowSpillover
+	batchReq.StrictModelPin = batchStrictModelPin
 	if rawSP, hasSP := args["start_parked"]; hasSP {
 		if sp, ok := rawSP.(bool); ok && !sp {
 			batchReq.StartImmediate = true
@@ -1765,9 +1789,10 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 					WitnessCount:       wCnt,
 					StartParked:        batchReq.StartParked,
 					StartImmediate:     batchReq.StartImmediate,
-					AllowSpillover:     batchReq.AllowSpillover || topAllowSpillover,
+					AllowSpillover:     batchReq.AllowSpillover,
 					AnnealingMode:      nonEmpty(batchReq.AnnealingMode, topAnnealingMode),
 					ExplicitModelPin:   batchReq.ExplicitModelPin,
+					StrictModelPin:     batchReq.StrictModelPin,
 					Subscriptions:      append([]string(nil), batchReq.Subscriptions...),
 					ScopedPaths:        append([]string(nil), topScopedPaths...),
 					IncludeDirtyPaths:  topIncludeDirty,
@@ -1814,6 +1839,12 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	if err := remarshal(args, &req); err != nil {
 		return nil, "", err
 	}
+	singleAllowSpillover, singleStrictModelPin, pinErr := resolveMemberSpawnPin(topPin, workerSpawnPinFlags{}, req.Model, "")
+	if pinErr != nil {
+		return nil, "", pinErr
+	}
+	req.AllowSpillover = singleAllowSpillover
+	req.StrictModelPin = singleStrictModelPin
 	if req.TaskName == "" && len(batchReq.Tasks) == 1 {
 		req.TaskName = batchReq.Tasks[0]
 	}
@@ -2035,6 +2066,92 @@ func extractMemberStrategies(raw any) []string {
 		}
 	}
 	return out
+}
+
+type workerSpawnPinFlags struct {
+	allowSpillover    bool
+	hasAllowSpillover bool
+	strictModelPin    bool
+	hasStrictModelPin bool
+}
+
+func boolArgPresence(m map[string]any, key string) (val bool, present bool) {
+	if m == nil {
+		return false, false
+	}
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return false, false
+	}
+	b, ok := raw.(bool)
+	if !ok {
+		return false, false
+	}
+	return b, true
+}
+
+func readWorkerSpawnPinFlags(m map[string]any) workerSpawnPinFlags {
+	allow, hasAllow := boolArgPresence(m, "allow_spillover")
+	strict, hasStrict := boolArgPresence(m, "strict_model_pin")
+	return workerSpawnPinFlags{
+		allowSpillover:    allow,
+		hasAllowSpillover: hasAllow,
+		strictModelPin:    strict,
+		hasStrictModelPin: hasStrict,
+	}
+}
+
+func extractMemberPinFlags(raw any) []workerSpawnPinFlags {
+	var out []workerSpawnPinFlags
+	switch list := raw.(type) {
+	case []any:
+		out = make([]workerSpawnPinFlags, len(list))
+		for i, el := range list {
+			if m, ok := el.(map[string]any); ok {
+				out[i] = readWorkerSpawnPinFlags(m)
+			}
+		}
+	case []map[string]any:
+		out = make([]workerSpawnPinFlags, len(list))
+		for i, m := range list {
+			out[i] = readWorkerSpawnPinFlags(m)
+		}
+	}
+	return out
+}
+
+func isConcreteNonAutoModel(model string) bool {
+	raw := strings.TrimSpace(model)
+	if raw == "" {
+		return false
+	}
+	if strings.EqualFold(raw, "auto") || strings.HasPrefix(strings.ToLower(raw), "auto:") {
+		return false
+	}
+	return true
+}
+
+func resolveMemberSpawnPin(top, item workerSpawnPinFlags, model, label string) (allowSpillover, strictModelPin bool, err error) {
+	effAllow := top.allowSpillover
+	hasEffAllow := top.hasAllowSpillover
+	if item.hasAllowSpillover {
+		effAllow = item.allowSpillover
+		hasEffAllow = true
+	}
+	effStrict := top.strictModelPin
+	if item.hasStrictModelPin {
+		effStrict = item.strictModelPin
+	}
+	if effStrict && effAllow {
+		if label != "" {
+			return false, false, fmt.Errorf("%s: strict_model_pin and allow_spillover are mutually exclusive", label)
+		}
+		return false, false, fmt.Errorf("strict_model_pin and allow_spillover are mutually exclusive")
+	}
+	if hasEffAllow && !effAllow && isConcreteNonAutoModel(model) {
+		effStrict = true
+	}
+	return effAllow, effStrict, nil
 }
 
 func (e *Executor) collectSpawnVerifiers(swarmID string, pending []swarm.SpawnMemberRequest, exclude string) []string {
