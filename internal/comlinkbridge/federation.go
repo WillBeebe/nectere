@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
@@ -38,6 +39,7 @@ const (
 	ComlinkAgreementV3     = "comlink-agreement-v3"
 	ComlinkCapROCommitSync = "comlink/ro-commit-sync-v1"
 	ComlinkCapPacketMesh   = "packet_mesh"
+	ComlinkCapMidTaskTaper = "comlink/mid-task-taper-v1"
 
 	defaultSyncedCommitTTL = 15 * time.Minute
 	defaultBundleCacheTTL  = 2 * time.Minute
@@ -71,6 +73,9 @@ const (
 	OpTaskDispatch        = "task_dispatch"
 	OpReviewRequest       = "review_request"
 	OpTaskCancel          = "task_cancel"
+	OpTaskProgress        = "task_progress"
+	OpMidTaskTaper        = "mid_task_taper"
+	OpMidTaskTaperAck     = "mid_task_taper_ack"
 	OpWorkReport          = "work_report"
 	OpWitnessReview       = "witness_review"
 	OpAccordVoteRequest   = "accord_vote_request"
@@ -121,6 +126,9 @@ func IsKnownFederationOp(op string) bool {
 		OpTaskDispatchBatch,
 		OpReviewRequest,
 		OpTaskCancel,
+		OpTaskProgress,
+		OpMidTaskTaper,
+		OpMidTaskTaperAck,
 		OpWorkReport,
 		OpWitnessReview,
 		OpAccordVoteRequest,
@@ -172,6 +180,7 @@ func DefaultFederationCapabilities() []string {
 		ComlinkCapROCommitSync,
 		ComlinkCapDataLanes,
 		ComlinkCapTaskBatch,
+		ComlinkCapMidTaskTaper,
 	}
 }
 
@@ -540,16 +549,20 @@ type remoteOpMessage struct {
 	ProofArchiveSHA256     string          `json:"proof_archive_sha256,omitempty"`
 
 	// Hybrid code sync, chunking & backpressure
-	CodeSync        *CodeSyncSpec     `json:"code_sync,omitempty"`
-	CodeSyncSHA256  string            `json:"code_sync_sha256,omitempty"`
-	CodeSyncs       []CodeSyncSpec    `json:"code_syncs,omitempty"`
-	CodeSyncSHA256s map[string]string `json:"code_sync_sha256s,omitempty"`
-	Chunk           *ChunkFrame       `json:"chunk,omitempty"`
-	Ack             *ChunkAck         `json:"ack,omitempty"`
-	QueueDepth      int               `json:"queue_depth,omitempty"`
-	Dropped         uint64            `json:"dropped,omitempty"`
-	BoardDelta      json.RawMessage   `json:"board_delta,omitempty"`
-	TokenUsage      map[string]uint64 `json:"token_usage,omitempty"`
+	CodeSync        *CodeSyncSpec        `json:"code_sync,omitempty"`
+	CodeSyncSHA256  string               `json:"code_sync_sha256,omitempty"`
+	CodeSyncs       []CodeSyncSpec       `json:"code_syncs,omitempty"`
+	CodeSyncSHA256s map[string]string    `json:"code_sync_sha256s,omitempty"`
+	Chunk           *ChunkFrame          `json:"chunk,omitempty"`
+	Ack             *ChunkAck            `json:"ack,omitempty"`
+	QueueDepth      int                  `json:"queue_depth,omitempty"`
+	Dropped         uint64               `json:"dropped,omitempty"`
+	BoardDelta      json.RawMessage      `json:"board_delta,omitempty"`
+	TokenUsage      map[string]uint64    `json:"token_usage,omitempty"`
+	UsageDetail     *lsclient.TokenUsage `json:"usage_detail,omitempty"`
+	TaskProgress    *RemoteTaskProgress  `json:"task_progress,omitempty"`
+	MidTaskTaper    *MidTaskTaperRequest `json:"mid_task_taper,omitempty"`
+	MidTaskTaperAck *MidTaskTaperAck     `json:"mid_task_taper_ack,omitempty"`
 
 	// Peer Workspace Bus mesh envelopes (v2 only; strictly authorized by NECTERE_COMLINK_WORKSPACE_PEERS)
 	WorkspaceAnnounceRaw   json.RawMessage   `json:"workspace_announce_raw,omitempty"`
@@ -656,31 +669,34 @@ type InboundMessageContext struct {
 // FederationHooks exposes clean raw-JSON callbacks on FederationBridge for
 // Wave-3 InboundDaemonHandler wiring (t7b_comlink_daemon_wiring).
 type FederationHooks struct {
-	OnTaskDispatch          func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnReviewRequest         func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnTaskCancel            func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnWorkReportCodeSync    func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, gen int, codeSync *CodeSyncSpec) error
-	OnChildSwarmDispatch    func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
-	OnChildSwarmPrune       func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
-	OnChildRollupReturn     func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
-	OnBlackboardPromote     func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
-	OnAccordVoteRequest     func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
-	OnAccordVoteSubmit      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
-	OnBoardDelta            func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
-	OnHostCapacity          func(ctx context.Context, peerNumber string, cap HostCapacity)
-	OnRemoteTokenUsage      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
-	OnRepoSyncProbe         func(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error)
-	OnRepoSyncProbeWithURIs func(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error)
-	OnTransferComplete      func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
-	OnBackpressure          func(ctx context.Context, peerNumber string, queueDepth int, dropped uint64)
-	OnLeaseExpired          func(rec RemoteDispatchRecord)
-	OnWorkspaceAnnounce     func(ctx context.Context, meta InboundMessageContext, announce swarm.RemoteWorkspaceAnnounce) (needFullSync bool)
-	OnWorkspaceLeaseDelta   func(ctx context.Context, meta InboundMessageContext, delta swarm.RemoteWorkspaceLeaseDelta) (needFullSync bool)
-	OnWorkspaceMessage      func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
-	OnWorkspaceBlackboard   func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
-	OnWorkspacePeerOnline   func(ctx context.Context, peerNumber, peerPubID string)
-	OnWorkspacePeerOffline  func(peerNumber string)
-	OnPeerProfile           func(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool)
+	OnTaskDispatch           func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnReviewRequest          func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnTaskCancel             func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnTaskProgress           func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)
+	OnMidTaskTaper           func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnWorkReportCodeSync     func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, gen int, codeSync *CodeSyncSpec) error
+	OnChildSwarmDispatch     func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
+	OnChildSwarmPrune        func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
+	OnChildRollupReturn      func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
+	OnBlackboardPromote      func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
+	OnAccordVoteRequest      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
+	OnAccordVoteSubmit       func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
+	OnBoardDelta             func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
+	OnHostCapacity           func(ctx context.Context, peerNumber string, cap HostCapacity)
+	OnRemoteTokenUsage       func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
+	OnRemoteTokenUsageDetail func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)
+	OnRepoSyncProbe          func(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error)
+	OnRepoSyncProbeWithURIs  func(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error)
+	OnTransferComplete       func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
+	OnBackpressure           func(ctx context.Context, peerNumber string, queueDepth int, dropped uint64)
+	OnLeaseExpired           func(rec RemoteDispatchRecord)
+	OnWorkspaceAnnounce      func(ctx context.Context, meta InboundMessageContext, announce swarm.RemoteWorkspaceAnnounce) (needFullSync bool)
+	OnWorkspaceLeaseDelta    func(ctx context.Context, meta InboundMessageContext, delta swarm.RemoteWorkspaceLeaseDelta) (needFullSync bool)
+	OnWorkspaceMessage       func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
+	OnWorkspaceBlackboard    func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
+	OnWorkspacePeerOnline    func(ctx context.Context, peerNumber, peerPubID string)
+	OnWorkspacePeerOffline   func(peerNumber string)
+	OnPeerProfile            func(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool)
 }
 
 // FederationOptions configures optional FederationBridge v2 behavior.
@@ -1509,6 +1525,113 @@ func repoHasOwnedPathCandidate(repoDir string, ownedPaths []string) bool {
 	return false
 }
 
+// RemoteTaskProgress carries periodic best-effort live execution progress and
+// split token usage from a remote worker daemon back to its parent swarm host
+// via OpTaskProgress for parent-driven mid-task model tapering.
+// Pointer-containing fields are grouped before scalar fields to eliminate padding and cut GC ptrdata.
+type RemoteTaskProgress struct {
+	SwarmID           string                        `json:"swarm_id"`
+	MemberName        string                        `json:"member_name"`
+	TaskName          string                        `json:"task_name"`
+	CascadeID         string                        `json:"cascade_id,omitempty"`
+	Status            string                        `json:"status,omitempty"`
+	CurrentModel      string                        `json:"current_model,omitempty"`
+	CurrentModelLabel string                        `json:"current_model_label,omitempty"`
+	LastReplyExcerpt  string                        `json:"last_reply_excerpt,omitempty"`
+	LastError         string                        `json:"last_error,omitempty"`
+	RecentSteps       []lsclient.SessionStepSummary `json:"recent_steps,omitempty"`
+	Usage             *lsclient.TokenUsage          `json:"usage,omitempty"`
+
+	// Pointer-free scalar tail.
+	Generation         uint64 `json:"generation,omitempty"`
+	ObservedAtUnixMs   int64  `json:"observed_at_unix_ms,omitempty"`
+	StepCount          int    `json:"step_count"`
+	UserTurns          int    `json:"user_turns,omitempty"`
+	PlannerResponses   int    `json:"planner_responses,omitempty"`
+	ReadSteps          int    `json:"read_steps,omitempty"`
+	EditSteps          int    `json:"edit_steps,omitempty"`
+	CommandSteps       int    `json:"command_steps,omitempty"`
+	MCPSteps           int    `json:"mcp_steps,omitempty"`
+	ErrorSteps         int    `json:"error_steps,omitempty"`
+	RecentErrors       int    `json:"recent_errors,omitempty"`
+	WaitingStepCount   int    `json:"waiting_step_count,omitempty"`
+	ActiveMutatingTool bool   `json:"active_mutating_tool,omitempty"`
+	ReportingWork      bool   `json:"reporting_work,omitempty"`
+	ContractToolCalled bool   `json:"contract_tool_called,omitempty"`
+}
+
+// MidTaskTaperRequest commands a remote worker daemon to perform a safe-step
+// non-destructive pause and model transition on an active inbound task cascade.
+// Pointer-containing fields are grouped before scalar fields to eliminate padding and cut GC ptrdata.
+type MidTaskTaperRequest struct {
+	RequestID          string `json:"request_id,omitempty"`
+	SwarmID            string `json:"swarm_id"`
+	MemberName         string `json:"member_name"`
+	TaskName           string `json:"task_name"`
+	Action             string `json:"action,omitempty"`
+	FromModel          string `json:"from_model,omitempty"`
+	TargetModelEnum    string `json:"target_model_enum"`
+	TargetModelLabel   string `json:"target_model_label,omitempty"`
+	TargetModelAlias   string `json:"target_model_alias,omitempty"`
+	ContinuationPrompt string `json:"continuation_prompt,omitempty"`
+	ClientMessageID    string `json:"client_message_id,omitempty"`
+	DecisionID         string `json:"decision_id,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+
+	// Pointer-free scalar tail.
+	Generation        uint64 `json:"generation"`
+	SafeStepTimeoutMs int64  `json:"safe_step_timeout_ms,omitempty"`
+	WaitIdleTimeoutMs int64  `json:"wait_idle_timeout_ms,omitempty"`
+	SwitchIndex       int    `json:"switch_index,omitempty"`
+}
+
+// MidTaskTaperAck returns the correlated outcome of an OpMidTaskTaper command
+// from a remote worker daemon back to its parent swarm host.
+// Pointer-containing fields are grouped before scalar fields to eliminate padding and cut GC ptrdata.
+type MidTaskTaperAck struct {
+	RequestID         string               `json:"request_id"`
+	SwarmID           string               `json:"swarm_id,omitempty"`
+	MemberName        string               `json:"member_name,omitempty"`
+	TaskName          string               `json:"task_name,omitempty"`
+	CascadeID         string               `json:"cascade_id,omitempty"`
+	PreviousModelEnum string               `json:"previous_model_enum,omitempty"`
+	AppliedModelEnum  string               `json:"applied_model_enum,omitempty"`
+	AppliedModelLabel string               `json:"applied_model_label,omitempty"`
+	Reason            string               `json:"reason,omitempty"`
+	Error             string               `json:"error,omitempty"`
+	Usage             *lsclient.TokenUsage `json:"usage,omitempty"`
+
+	// Pointer-free scalar tail.
+	Generation          uint64 `json:"generation,omitempty"`
+	InterruptOverheadMs int64  `json:"interrupt_overhead_ms,omitempty"`
+	StepCount           int    `json:"step_count,omitempty"`
+	Switched            bool   `json:"switched"`
+	Skipped             bool   `json:"skipped,omitempty"`
+}
+
+func cloneTokenUsage(u *lsclient.TokenUsage) *lsclient.TokenUsage {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	return &cp
+}
+
+func cloneRemoteTaskProgress(p RemoteTaskProgress) RemoteTaskProgress {
+	out := p
+	if len(p.RecentSteps) > 0 {
+		out.RecentSteps = append([]lsclient.SessionStepSummary(nil), p.RecentSteps...)
+	}
+	out.Usage = cloneTokenUsage(p.Usage)
+	return out
+}
+
+func cloneMidTaskTaperAck(a MidTaskTaperAck) MidTaskTaperAck {
+	out := a
+	out.Usage = cloneTokenUsage(a.Usage)
+	return out
+}
+
 // WorkReportRequest carries the payload sent by a remote worker daemon to its
 // parent swarm host via FederationBridge.SendWorkReport.
 type WorkReportRequest struct {
@@ -1522,6 +1645,7 @@ type WorkReportRequest struct {
 	Outcome     nex.WorkOutcome
 	Attestation *nex.ExecutionAttestation
 	TokenUsage  map[string]uint64
+	UsageDetail *lsclient.TokenUsage
 	Capacity    *HostCapacity
 	CodeSync    *PreparedCodeSync
 }

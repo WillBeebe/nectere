@@ -43,7 +43,7 @@ type AutomaticModelChange struct {
 	Kind                                               string
 	Requested, Enum, Label, Family, CostTier, BucketID string
 	PreviousModel                                      string
-	UpdateBucket, FallbackFrom3P                       bool
+	UpdateBucket, FallbackFrom3P, StepUp               bool
 	BlockGeneration                                    uint64
 	Now                                                time.Time
 }
@@ -109,6 +109,22 @@ func (a *Aggregate) AdaptMemberModel(cmd AutomaticModelChange) (*model.MemberRec
 	case ModelTaperStart:
 		if member.InitialModel == "" {
 			member.InitialModel = cmd.PreviousModel
+		}
+		if cmd.StepUp {
+			if member.AnnealStep > 0 {
+				member.AnnealStep--
+				if member.AnnealStep == 0 {
+					member.AnnealedFrom = ""
+				} else {
+					member.AnnealedFrom = member.InitialModel
+				}
+			}
+		} else {
+			if cmd.PreviousModel != "" {
+				member.AnnealedFrom = cmd.PreviousModel
+			}
+			member.AnnealStep++
+			member.StepAnnealEligible = false
 		}
 	case ModelTaperMid:
 		if member.InitialModel == "" {

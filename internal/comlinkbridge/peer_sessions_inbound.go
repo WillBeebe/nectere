@@ -12,6 +12,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -590,6 +591,12 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		}
 	case OpWorkReport:
 		f.handleWorkReport(ctx, peerNum, ev.Call, op)
+	case OpTaskProgress:
+		f.handleTaskProgress(ctx, peerNum, ev.Call, op)
+	case OpMidTaskTaper:
+		f.handleMidTaskTaper(ctx, peerNum, ev.Call, op)
+	case OpMidTaskTaperAck:
+		f.handleMidTaskTaperAck(peerNum, op)
 	case OpWitnessReview:
 		f.handleWitnessReview(ctx, peerNum, ev.Call, op)
 	case OpAccordVoteSubmit:
@@ -1737,7 +1744,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	var capSnap *HostCapacity
 	var onCap func(context.Context, string, HostCapacity)
 	var onTokenUsage func(context.Context, InboundMessageContext, string, string, map[string]uint64)
+	var onTokenUsageDetail func(context.Context, InboundMessageContext, string, string, string, uint64, lsclient.TokenUsage)
 	var tokenUsage map[string]uint64
+	var usageDetail *lsclient.TokenUsage
 	curCircuit := f.circuits[peerNum]
 	originCallValid := initCallValid && callID != "" && curCircuit != nil && curCircuit.callID == callID && f.callToPeer[callID] == peerNum
 	if op.Capacity != nil && originCallValid {
@@ -1760,6 +1769,15 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 			}
 		}
 		tokenUsage = merged
+	}
+	if op.UsageDetail != nil {
+		usageDetail = cloneTokenUsage(op.UsageDetail)
+		onTokenUsageDetail = f.hooks.OnRemoteTokenUsageDetail
+		if len(tokenUsage) == 0 {
+			if fallbackMap := tokenUsageDetailToMap(usageDetail); len(fallbackMap) > 0 {
+				tokenUsage = fallbackMap
+			}
+		}
 	}
 	if len(tokenUsage) > 0 {
 		onTokenUsage = f.hooks.OnRemoteTokenUsage
@@ -1856,6 +1874,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		if onTokenUsage != nil && len(tokenUsage) > 0 {
 			onTokenUsage(runCtx, meta, swarmID, memberName, tokenUsage)
 		}
+		if onTokenUsageDetail != nil && usageDetail != nil {
+			onTokenUsageDetail(runCtx, meta, swarmID, memberName, targetTask, expectedGen, *usageDetail)
+		}
 		submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
 		if submitted {
 			f.mu.lockInternal()
@@ -1873,6 +1894,134 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 			}
 		}
 	})
+}
+
+func (f *PeerSessions) handleTaskProgress(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
+	if op.TaskProgress == nil {
+		return
+	}
+	f.mu.Lock()
+	swarmID, memberName, authorized := f.resolveAuthorizedStreamLocked(peerNum, op)
+	if !authorized {
+		f.mu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		log.Printf("[comlinkbridge/federation] rejected unauthorized task_progress from %.16s for (%q, %q)", peerNum, op.SwarmID, op.MemberName)
+		return
+	}
+	if f.isDuplicateMsg(peerNum, op.MsgID) {
+		f.mu.Unlock()
+		return
+	}
+	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
+	hook := f.hooks.OnTaskProgress
+	f.mu.Unlock()
+
+	if hook == nil {
+		return
+	}
+	prog := cloneRemoteTaskProgress(*op.TaskProgress)
+	prog.SwarmID = swarmID
+	prog.MemberName = memberName
+	if prog.TaskName == "" {
+		prog.TaskName = strings.TrimSpace(op.TaskName)
+	}
+	if prog.Generation == 0 {
+		prog.Generation = op.Generation
+	}
+	f.dispatchInboundControlAsync(ctx, defaultMidTaskTaperRPCTimeout+3*time.Second, func(runCtx context.Context) {
+		hook(runCtx, meta, prog)
+	})
+}
+
+func (f *PeerSessions) handleMidTaskTaper(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
+	f.mu.Lock()
+	pin, allowed := f.allowedParents[peerNum]
+	c := f.circuits[peerNum]
+	if !allowed || c == nil {
+		f.mu.Unlock()
+		if !allowed {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
+		}
+		log.Printf("[comlinkbridge/federation] rejected inbound %s from non-allowlisted peer %.16s", op.NectereOp, peerNum)
+		return
+	}
+	if pin != "" && (!c.helloVerified || c.peerPubID != pin) {
+		f.mu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
+		log.Printf("[comlinkbridge/federation] rejected inbound %s from peer %.16s lacking verified Ed25519 key pin", op.NectereOp, peerNum)
+		return
+	}
+	if c.protoVersion == ComlinkProtoV1 {
+		f.mu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
+		log.Printf("[comlinkbridge/federation] rejected v2-only op %s on v1 circuit %.16s", op.NectereOp, peerNum)
+		return
+	}
+	if f.isDuplicateMsg(peerNum, op.MsgID) {
+		f.mu.Unlock()
+		return
+	}
+	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
+	hook := f.hooks.OnMidTaskTaper
+	f.mu.Unlock()
+
+	if hook != nil {
+		f.dispatchInboundControlAsync(ctx, defaultMidTaskTaperRPCTimeout+3*time.Second, func(runCtx context.Context) {
+			if err := hook(runCtx, meta, op); err != nil {
+				log.Printf("[comlinkbridge/federation] OnMidTaskTaper(peer=%.16s swarm=%s member=%s task=%s): %v",
+					peerNum, op.SwarmID, op.MemberName, op.TaskName, err)
+			}
+		})
+		return
+	}
+	if op.MidTaskTaper != nil && strings.TrimSpace(op.MidTaskTaper.RequestID) != "" {
+		ack := MidTaskTaperAck{
+			RequestID:  strings.TrimSpace(op.MidTaskTaper.RequestID),
+			SwarmID:    nonEmptyString(strings.TrimSpace(op.MidTaskTaper.SwarmID), strings.TrimSpace(op.SwarmID)),
+			MemberName: normalizeMember(nonEmptyString(op.MidTaskTaper.MemberName, op.MemberName)),
+			TaskName:   nonEmptyString(strings.TrimSpace(op.MidTaskTaper.TaskName), strings.TrimSpace(op.TaskName)),
+			Generation: op.MidTaskTaper.Generation,
+			Switched:   false,
+			Skipped:    true,
+			Reason:     "no_handler",
+		}
+		f.dispatchInboundControlAsync(ctx, 5*time.Second, func(runCtx context.Context) {
+			_ = f.SendMidTaskTaperAck(runCtx, peerNum, ack)
+		})
+	}
+}
+
+func (f *PeerSessions) handleMidTaskTaperAck(peerNum string, op remoteOpMessage) {
+	if op.MidTaskTaperAck == nil {
+		return
+	}
+	reqID := strings.TrimSpace(op.MidTaskTaperAck.RequestID)
+	if reqID == "" {
+		return
+	}
+	if f.isDuplicateMsg(peerNum, op.MsgID) {
+		return
+	}
+	f.midTaskMu.Lock()
+	entry, ok := f.midTaskPending[reqID]
+	if !ok {
+		f.midTaskMu.Unlock()
+		return
+	}
+	if entry.peerNum != peerNum {
+		f.midTaskMu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		log.Printf("[comlinkbridge/federation] rejected cross-peer mid_task_taper_ack from %.16s (want %.16s)", peerNum, entry.peerNum)
+		return
+	}
+	delete(f.midTaskPending, reqID)
+	f.midTaskMu.Unlock()
+
+	ack := cloneMidTaskTaperAck(*op.MidTaskTaperAck)
+	select {
+	case entry.ch <- ack:
+	default:
+	}
 }
 
 func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ string, op remoteOpMessage) {
@@ -2282,6 +2431,7 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 	resetHandshakeStateLocked(c)
 	f.invalidateSyncedCommitsForPeer(peerNum)
 	f.failPendingComputeRPCsLocked(peerNum, droppedCallID, ErrComputeCircuitClosed)
+	f.failPendingMidTaskTapers(peerNum, "circuit_dropped")
 
 	isWSPeer := f.isWorkspacePeerLocked(peerNum)
 	isComputePeer := f.isComputePeerLocked(peerNum)

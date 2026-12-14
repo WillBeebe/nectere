@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -84,6 +85,9 @@ type InboundDaemonOptions struct {
 	// WaitPollInterval controls WaitingSteps polling cadence during inbound execution
 	// (default 500ms; lower values allow fast deterministic tests).
 	WaitPollInterval time.Duration
+	// TaskProgressInterval controls periodic OpTaskProgress emission cadence during
+	// inbound worker execution (default 2s; lower values allow fast deterministic tests).
+	TaskProgressInterval time.Duration
 
 	// AllowedRootAuthorityPubs optionally maps a verified 128-char peer number to
 	// the expected 64-hex Ed25519 root swarm authority public ID (distinct from
@@ -103,6 +107,9 @@ type InboundDaemonOptions struct {
 	OnInboundTaskDispatch      func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
 	OnInboundReviewRequest     func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
 	OnInboundTaskCancel        func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnInboundMidTaskTaper      func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnTaskProgress             func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)
+	OnRemoteTokenUsageDetail   func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)
 	OnInboundAccordVoteRequest func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
 	OnInboundBoardDelta        func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
 	OnRemoteArtifactReceived   func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
@@ -154,25 +161,28 @@ type RemoteChildDispatchPayload struct {
 // blackboard seed/promote, RemoteChildProofArchive streaming, hybrid code sync,
 // and HostCapacity.TokenUsage budget forwarding onto a FederationBridge.
 type InboundDaemonHandler struct {
-	swarms           *swarm.Manager
-	fed              *FederationBridge
-	opts             InboundDaemonOptions
-	maxTransferBytes int64
-	gitRemote        string
-	clock            func() time.Time
-	taskTimeout      time.Duration
-	waitPollInterval time.Duration
-	execSem          chan struct{}
-	hostMetrics      *HostMetricsCollector
+	swarms               *swarm.Manager
+	fed                  *FederationBridge
+	opts                 InboundDaemonOptions
+	maxTransferBytes     int64
+	gitRemote            string
+	clock                func() time.Time
+	taskTimeout          time.Duration
+	waitPollInterval     time.Duration
+	taskProgressInterval time.Duration
+	execSem              chan struct{}
+	hostMetrics          *HostMetricsCollector
 
 	execCtx    context.Context
 	execCancel context.CancelFunc
 	execWG     sync.WaitGroup
 
-	rcMu                 sync.RWMutex
-	remoteControlHandler *RemoteControlHandler
-	swarmRPCHandler      SwarmRPCHandler
-	operatorReadHandler  OperatorReadHandler
+	rcMu                     sync.RWMutex
+	remoteControlHandler     *RemoteControlHandler
+	swarmRPCHandler          SwarmRPCHandler
+	operatorReadHandler      OperatorReadHandler
+	onTaskProgress           func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)
+	onRemoteTokenUsageDetail func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)
 
 	mu                sync.Mutex
 	seenLocalNonces   map[string]time.Time
@@ -280,29 +290,32 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		NowFn:            clock,
 	})
 	h := &InboundDaemonHandler{
-		swarms:               swarms,
-		fed:                  fed,
-		opts:                 opts,
-		maxTransferBytes:     maxXfer,
-		gitRemote:            gitRemote,
-		clock:                clock,
-		taskTimeout:          inboundTaskTimeoutFromEnv(opts.TaskTimeout),
-		waitPollInterval:     inboundWaitPollInterval(opts.WaitPollInterval),
-		execSem:              make(chan struct{}, maxActive),
-		hostMetrics:          metrics,
-		execCtx:              execCtx,
-		execCancel:           execCancel,
-		remoteControlHandler: cloneRemoteControlHandler(opts.RemoteControlHandler),
-		swarmRPCHandler:      opts.SwarmRPCHandler,
-		seenLocalNonces:      make(map[string]time.Time),
-		localChildren:        make(map[string]*RemoteChildRecord),
-		returning:            make(map[string]bool),
-		inFlightExecs:        make(map[inboundExecKey]bool),
-		activeRuns:           make(map[inboundExecKey]*inboundRunHandle),
-		completedExecs:       make(map[inboundExecKey]time.Time),
-		activeCascades:       make(map[string]struct{}),
-		activeWorktrees:      make(map[string]activeRemoteWorktree),
-		watchNotify:          make(chan struct{}, 1),
+		swarms:                   swarms,
+		fed:                      fed,
+		opts:                     opts,
+		maxTransferBytes:         maxXfer,
+		gitRemote:                gitRemote,
+		clock:                    clock,
+		taskTimeout:              inboundTaskTimeoutFromEnv(opts.TaskTimeout),
+		waitPollInterval:         inboundWaitPollInterval(opts.WaitPollInterval),
+		taskProgressInterval:     inboundTaskProgressInterval(opts.TaskProgressInterval),
+		execSem:                  make(chan struct{}, maxActive),
+		hostMetrics:              metrics,
+		execCtx:                  execCtx,
+		execCancel:               execCancel,
+		remoteControlHandler:     cloneRemoteControlHandler(opts.RemoteControlHandler),
+		swarmRPCHandler:          opts.SwarmRPCHandler,
+		onTaskProgress:           opts.OnTaskProgress,
+		onRemoteTokenUsageDetail: opts.OnRemoteTokenUsageDetail,
+		seenLocalNonces:          make(map[string]time.Time),
+		localChildren:            make(map[string]*RemoteChildRecord),
+		returning:                make(map[string]bool),
+		inFlightExecs:            make(map[inboundExecKey]bool),
+		activeRuns:               make(map[inboundExecKey]*inboundRunHandle),
+		completedExecs:           make(map[inboundExecKey]time.Time),
+		activeCascades:           make(map[string]struct{}),
+		activeWorktrees:          make(map[string]activeRemoteWorktree),
+		watchNotify:              make(chan struct{}, 1),
 	}
 	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.StatePath() == "" {
 		if err := fed.SetStateDir(opts.DataDir); err != nil {
@@ -347,6 +360,7 @@ func AttachInboundDaemonHandler(b *Bridge, swarms *swarm.Manager, opts InboundDa
 	swarms.SetWorkspaceMeshDispatcher(b.Federation)
 	swarms.SetRemoteControlBridge(b.Federation)
 	swarms.SetRemoteDecisionEvaluator(b.Federation)
+	swarms.SetRemoteMidTaskTaperFunc(NewRemoteMidTaskTaperFunc(b.Federation))
 	if r := swarms.DecisionsRunner(); r != nil && b.Federation.DecisionsRunner() == nil {
 		b.Federation.SetDecisionsRunner(r)
 	}
@@ -531,29 +545,32 @@ func (h *InboundDaemonHandler) Close() {
 // FederationHooks returns the complete FederationHooks struct wired to h.
 func (h *InboundDaemonHandler) FederationHooks() FederationHooks {
 	return FederationHooks{
-		OnTaskDispatch:          h.HandleTaskDispatch,
-		OnReviewRequest:         h.HandleReviewRequest,
-		OnTaskCancel:            h.HandleTaskCancel,
-		OnWorkReportCodeSync:    h.HandleWorkReportCodeSync,
-		OnChildSwarmDispatch:    h.HandleChildSwarmDispatch,
-		OnChildSwarmPrune:       h.HandleChildSwarmPrune,
-		OnChildRollupReturn:     h.HandleChildRollupReturn,
-		OnBlackboardPromote:     h.HandleBlackboardPromote,
-		OnAccordVoteRequest:     h.HandleAccordVoteRequest,
-		OnAccordVoteSubmit:      h.HandleAccordVoteSubmit,
-		OnBoardDelta:            h.HandleBoardDelta,
-		OnHostCapacity:          h.HandleHostCapacity,
-		OnRemoteTokenUsage:      h.HandleRemoteTokenUsage,
-		OnRepoSyncProbe:         h.HandleRepoSyncProbe,
-		OnRepoSyncProbeWithURIs: h.HandleRepoSyncProbeWithURIs,
-		OnTransferComplete:      h.opts.OnRemoteArtifactReceived,
-		OnWorkspaceAnnounce:     h.HandleWorkspaceAnnounce,
-		OnWorkspaceLeaseDelta:   h.HandleWorkspaceLeaseDelta,
-		OnWorkspaceMessage:      h.HandleWorkspaceMessage,
-		OnWorkspaceBlackboard:   h.HandleWorkspaceBlackboard,
-		OnWorkspacePeerOnline:   h.HandleWorkspacePeerOnline,
-		OnWorkspacePeerOffline:  h.HandleWorkspacePeerOffline,
-		OnPeerProfile:           h.HandlePeerProfile,
+		OnTaskDispatch:           h.HandleTaskDispatch,
+		OnReviewRequest:          h.HandleReviewRequest,
+		OnTaskCancel:             h.HandleTaskCancel,
+		OnTaskProgress:           h.HandleTaskProgress,
+		OnMidTaskTaper:           h.HandleMidTaskTaper,
+		OnWorkReportCodeSync:     h.HandleWorkReportCodeSync,
+		OnChildSwarmDispatch:     h.HandleChildSwarmDispatch,
+		OnChildSwarmPrune:        h.HandleChildSwarmPrune,
+		OnChildRollupReturn:      h.HandleChildRollupReturn,
+		OnBlackboardPromote:      h.HandleBlackboardPromote,
+		OnAccordVoteRequest:      h.HandleAccordVoteRequest,
+		OnAccordVoteSubmit:       h.HandleAccordVoteSubmit,
+		OnBoardDelta:             h.HandleBoardDelta,
+		OnHostCapacity:           h.HandleHostCapacity,
+		OnRemoteTokenUsage:       h.HandleRemoteTokenUsage,
+		OnRemoteTokenUsageDetail: h.HandleRemoteTokenUsageDetail,
+		OnRepoSyncProbe:          h.HandleRepoSyncProbe,
+		OnRepoSyncProbeWithURIs:  h.HandleRepoSyncProbeWithURIs,
+		OnTransferComplete:       h.opts.OnRemoteArtifactReceived,
+		OnWorkspaceAnnounce:      h.HandleWorkspaceAnnounce,
+		OnWorkspaceLeaseDelta:    h.HandleWorkspaceLeaseDelta,
+		OnWorkspaceMessage:       h.HandleWorkspaceMessage,
+		OnWorkspaceBlackboard:    h.HandleWorkspaceBlackboard,
+		OnWorkspacePeerOnline:    h.HandleWorkspacePeerOnline,
+		OnWorkspacePeerOffline:   h.HandleWorkspacePeerOffline,
+		OnPeerProfile:            h.HandlePeerProfile,
 	}
 }
 
@@ -3582,6 +3599,153 @@ func (h *InboundDaemonHandler) HandleRemoteTokenUsage(_ context.Context, meta In
 		return
 	}
 	h.forwardTokenUsage(meta.PeerNumber, swarmID, memberName, tokenUsage)
+}
+
+// SetOnTaskProgress installs or clears the OpTaskProgress callback on h.
+func (h *InboundDaemonHandler) SetOnTaskProgress(fn func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)) {
+	if h == nil {
+		return
+	}
+	h.rcMu.Lock()
+	h.onTaskProgress = fn
+	h.rcMu.Unlock()
+}
+
+// SetOnRemoteTokenUsageDetail installs or clears the split-usage callback for OpWorkReport frames.
+func (h *InboundDaemonHandler) SetOnRemoteTokenUsageDetail(fn func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)) {
+	if h == nil {
+		return
+	}
+	h.rcMu.Lock()
+	h.onRemoteTokenUsageDetail = fn
+	h.rcMu.Unlock()
+}
+
+// NewRemoteMidTaskTaperFunc builds the decoupled swarm.RemoteMidTaskTaperFunc
+// callback that dispatches parent-driven mid-task taper commands over fed with
+// fail-open semantics (Applied==true ONLY when remote Switched==true and err==nil).
+func NewRemoteMidTaskTaperFunc(fed *FederationBridge) swarm.RemoteMidTaskTaperFunc {
+	if fed == nil {
+		return nil
+	}
+	return func(ctx context.Context, req swarm.RemoteMidTaskTaperRequest) (swarm.RemoteMidTaskTaperResult, error) {
+		ack, err := fed.SendMidTaskTaper(ctx, req.Peer, MidTaskTaperRequest{
+			SwarmID:          req.SwarmID,
+			MemberName:       req.MemberName,
+			TaskName:         req.TaskName,
+			Action:           req.Action,
+			FromModel:        nonEmptyString(req.FromModelEnum, req.FromModelLabel),
+			TargetModelEnum:  req.TargetModelEnum,
+			TargetModelLabel: req.TargetModelLabel,
+			TargetModelAlias: req.TargetModelAlias,
+			ClientMessageID:  req.ClientMessageID,
+			DecisionID:       req.DecisionID,
+			Reason:           req.Reason,
+			Generation:       req.Generation,
+		})
+		var stepCount uint32
+		if ack.StepCount > 0 {
+			stepCount = uint32(ack.StepCount)
+		}
+		return swarm.RemoteMidTaskTaperResult{
+			Reason:              nonEmptyString(ack.Reason, ack.Error),
+			ActualModelEnum:     ack.AppliedModelEnum,
+			ActualModelLabel:    ack.AppliedModelLabel,
+			Usage:               cloneTokenUsage(ack.Usage),
+			InterruptOverheadMs: ack.InterruptOverheadMs,
+			StepCount:           stepCount,
+			Applied:             ack.Switched && err == nil,
+		}, err
+	}
+}
+
+func remoteTaskProgressToSwarmSnapshot(peer string, progress RemoteTaskProgress) swarm.RemoteTaskProgressSnapshot {
+	snap := swarm.RemoteTaskProgressSnapshot{
+		SwarmID:            progress.SwarmID,
+		MemberName:         progress.MemberName,
+		TaskName:           progress.TaskName,
+		ConvID:             progress.CascadeID,
+		Peer:               peer,
+		Status:             progress.Status,
+		CurrentModelEnum:   progress.CurrentModel,
+		LastReplyExcerpt:   progress.LastReplyExcerpt,
+		LastError:          progress.LastError,
+		RecentSteps:        slices.Clone(progress.RecentSteps),
+		Usage:              cloneTokenUsage(progress.Usage),
+		Generation:         progress.Generation,
+		StepCount:          progress.StepCount,
+		ReadSteps:          progress.ReadSteps,
+		EditSteps:          progress.EditSteps,
+		CommandSteps:       progress.CommandSteps,
+		MCPSteps:           progress.MCPSteps,
+		ErrorSteps:         progress.ErrorSteps,
+		RecentErrors:       progress.RecentErrors,
+		WaitingStepCount:   progress.WaitingStepCount,
+		ActiveMutatingTool: progress.ActiveMutatingTool,
+		ReportingWork:      progress.ReportingWork,
+		ContractToolCalled: progress.ContractToolCalled,
+	}
+	if progress.ObservedAtUnixMs > 0 {
+		snap.ObservedAt = time.UnixMilli(progress.ObservedAtUnixMs).UTC()
+	}
+	return snap
+}
+
+// HandleTaskProgress ingests periodic best-effort OpTaskProgress snapshots from remote
+// workers, updates monotonic tree token accounting, forwards progress to the parent
+// swarm's dynamic model controller, and invokes any registered OnTaskProgress hook.
+func (h *InboundDaemonHandler) HandleTaskProgress(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress) {
+	if h == nil {
+		return
+	}
+	if h.swarms != nil && progress.SwarmID != "" && progress.MemberName != "" {
+		if progress.Usage != nil {
+			if usageMap := tokenUsageDetailToMap(progress.Usage); len(usageMap) > 0 {
+				h.forwardTokenUsage(meta.PeerNumber, progress.SwarmID, progress.MemberName, usageMap)
+			}
+		}
+		h.swarms.RecordRemoteTaskProgress(remoteTaskProgressToSwarmSnapshot(meta.PeerNumber, progress))
+	}
+	h.rcMu.RLock()
+	fn := h.onTaskProgress
+	h.rcMu.RUnlock()
+	if fn != nil {
+		fn(ctx, meta, progress)
+	}
+}
+
+// HandleRemoteTokenUsageDetail forwards split TokenUsage counters carried on OpWorkReport frames
+// to the parent swarm's dynamic model controller and any registered OnRemoteTokenUsageDetail hook.
+func (h *InboundDaemonHandler) HandleRemoteTokenUsageDetail(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage) {
+	if h == nil {
+		return
+	}
+	if h.swarms != nil && swarmID != "" && memberName != "" {
+		uCopy := usage
+		h.swarms.RecordRemoteTaskProgress(swarm.RemoteTaskProgressSnapshot{
+			SwarmID:    swarmID,
+			MemberName: memberName,
+			TaskName:   taskName,
+			Peer:       meta.PeerNumber,
+			Generation: generation,
+			Usage:      &uCopy,
+		})
+	}
+	h.rcMu.RLock()
+	fn := h.onRemoteTokenUsageDetail
+	h.rcMu.RUnlock()
+	if fn != nil {
+		fn(ctx, meta, swarmID, memberName, taskName, generation, usage)
+	}
+}
+
+// SendMidTaskTaper dispatches a correlated OpMidTaskTaper command to peerNum through
+// the attached FederationBridge with bounded fail-open semantics.
+func (h *InboundDaemonHandler) SendMidTaskTaper(ctx context.Context, peerNum string, req MidTaskTaperRequest) (MidTaskTaperAck, error) {
+	if h == nil || h.fed == nil {
+		return (*PeerSessions)(nil).SendMidTaskTaper(ctx, peerNum, req)
+	}
+	return h.fed.SendMidTaskTaper(ctx, peerNum, req)
 }
 
 func (h *InboundDaemonHandler) forwardTokenUsage(peerNumber, explicitSwarmID, explicitMember string, tokenUsage map[string]uint64) {

@@ -750,8 +750,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 				ap.MaxFailedTasks, ap.MaxIssueRatio, ap.PauseOnTamperedRationale)
 		}
 		if dmp := snap.DynamicModelPolicy; dmp != nil {
-			txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`",
-				dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail)
+			txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`, parent_mid_task_comlink=`%t`",
+				dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail, dmp.ParentMidTaskComlinkEnabled)
 		}
 		if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 			(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
@@ -5320,7 +5320,7 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 				return nil, fmt.Errorf("dynamic_model_policy.treatment_pct must be in [0, 100] (got %d)", n)
 			}
 			pol.TreatmentPct = n
-		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail":
+		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail", "parent_mid_task_comlink_enabled":
 			b, ok := v.(bool)
 			if !ok {
 				return nil, fmt.Errorf("dynamic_model_policy.%s must be a boolean (got %T)", k, v)
@@ -5334,6 +5334,8 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 				pol.GraphPropagationEnabled = b
 			case "allow_lite_tail":
 				pol.AllowLiteTail = b
+			case "parent_mid_task_comlink_enabled":
+				pol.ParentMidTaskComlinkEnabled = b
 			}
 		default:
 			return nil, fmt.Errorf("dynamic_model_policy contains unknown field %q", k)

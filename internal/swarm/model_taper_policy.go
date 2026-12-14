@@ -30,21 +30,22 @@ const (
 	TaperArmTreatment = "treatment"
 
 	// Default DynamicModelPolicy values.
-	DefaultTaperMode                    = TaperModeShadow
-	DefaultTaperSafeStepGate            = true
-	DefaultTaperStartRoutingEnabled     = true
-	DefaultTaperGraphPropagationEnabled = true
-	DefaultTaperMinModelCalls           = 2
-	DefaultTaperMinSteps                = 6
-	DefaultTaperCheckIntervalCalls      = 2
-	DefaultTaperCheckIntervalSteps      = 6
-	DefaultTaperSwitchCooldownSec       = 30
-	DefaultTaperMaxSwitchesPerGen       = 2
-	DefaultTaperSyncDecisionTimeoutMs   = 2500
-	DefaultTaperTreatmentPct            = 50
-	DefaultTaperMinConfThinking         = 0.68
-	DefaultTaperMinConfModel            = 0.75
-	DefaultTaperMinConfEscalate         = 0.75
+	DefaultTaperMode                        = TaperModeShadow
+	DefaultTaperSafeStepGate                = true
+	DefaultTaperStartRoutingEnabled         = true
+	DefaultTaperGraphPropagationEnabled     = true
+	DefaultTaperParentMidTaskComlinkEnabled = true
+	DefaultTaperMinModelCalls               = 2
+	DefaultTaperMinSteps                    = 6
+	DefaultTaperCheckIntervalCalls          = 2
+	DefaultTaperCheckIntervalSteps          = 6
+	DefaultTaperSwitchCooldownSec           = 30
+	DefaultTaperMaxSwitchesPerGen           = 2
+	DefaultTaperSyncDecisionTimeoutMs       = 2500
+	DefaultTaperTreatmentPct                = 50
+	DefaultTaperMinConfThinking             = 0.68
+	DefaultTaperMinConfModel                = 0.75
+	DefaultTaperMinConfEscalate             = 0.75
 
 	// Environment variable keys for DynamicModelPolicyFromEnv.
 	EnvTaperMode                    = "NECTERE_TAPER_MODE"
@@ -63,6 +64,7 @@ const (
 	EnvTaperMinConfModel            = "NECTERE_TAPER_MIN_CONF_MODEL"
 	EnvTaperMinConfEscalate         = "NECTERE_TAPER_MIN_CONF_ESCALATE"
 	EnvTaperAllowLiteTail           = "NECTERE_TAPER_ALLOW_LITE_TAIL"
+	EnvTaperParentMidTaskComlink    = "NECTERE_TAPER_PARENT_MIDTASK_COMLINK"
 
 	taperArmDomainPrefix = "nectere.taper.arm.v1\x00"
 )
@@ -70,22 +72,23 @@ const (
 // DefaultDynamicModelPolicy returns the safe default shadow-mode taper policy.
 func DefaultDynamicModelPolicy() DynamicModelPolicy {
 	return DynamicModelPolicy{
-		Mode:                     DefaultTaperMode,
-		MinConfThinking:          DefaultTaperMinConfThinking,
-		MinConfModel:             DefaultTaperMinConfModel,
-		MinConfEscalate:          DefaultTaperMinConfEscalate,
-		MinModelCallsBeforeTaper: DefaultTaperMinModelCalls,
-		MinStepsBeforeTaper:      DefaultTaperMinSteps,
-		CheckIntervalCalls:       DefaultTaperCheckIntervalCalls,
-		CheckIntervalSteps:       DefaultTaperCheckIntervalSteps,
-		SwitchCooldownSec:        DefaultTaperSwitchCooldownSec,
-		MaxSwitchesPerGen:        DefaultTaperMaxSwitchesPerGen,
-		SyncDecisionTimeoutMs:    DefaultTaperSyncDecisionTimeoutMs,
-		TreatmentPct:             DefaultTaperTreatmentPct,
-		SafeStepGate:             DefaultTaperSafeStepGate,
-		StartRoutingEnabled:      DefaultTaperStartRoutingEnabled,
-		GraphPropagationEnabled:  DefaultTaperGraphPropagationEnabled,
-		AllowLiteTail:            false,
+		Mode:                        DefaultTaperMode,
+		MinConfThinking:             DefaultTaperMinConfThinking,
+		MinConfModel:                DefaultTaperMinConfModel,
+		MinConfEscalate:             DefaultTaperMinConfEscalate,
+		MinModelCallsBeforeTaper:    DefaultTaperMinModelCalls,
+		MinStepsBeforeTaper:         DefaultTaperMinSteps,
+		CheckIntervalCalls:          DefaultTaperCheckIntervalCalls,
+		CheckIntervalSteps:          DefaultTaperCheckIntervalSteps,
+		SwitchCooldownSec:           DefaultTaperSwitchCooldownSec,
+		MaxSwitchesPerGen:           DefaultTaperMaxSwitchesPerGen,
+		SyncDecisionTimeoutMs:       DefaultTaperSyncDecisionTimeoutMs,
+		TreatmentPct:                DefaultTaperTreatmentPct,
+		SafeStepGate:                DefaultTaperSafeStepGate,
+		StartRoutingEnabled:         DefaultTaperStartRoutingEnabled,
+		GraphPropagationEnabled:     DefaultTaperGraphPropagationEnabled,
+		AllowLiteTail:               false,
+		ParentMidTaskComlinkEnabled: DefaultTaperParentMidTaskComlinkEnabled,
 	}
 }
 
@@ -236,6 +239,7 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	p.StartRoutingEnabled = parseTaperEnvBool(p.StartRoutingEnabled, EnvTaperStartRoutingEnabled, "NECTERE_TAPER_START_ROUTING")
 	p.GraphPropagationEnabled = parseTaperEnvBool(p.GraphPropagationEnabled, EnvTaperGraphPropagationEnabled, "NECTERE_TAPER_GRAPH_PROPAGATION")
 	p.AllowLiteTail = parseTaperEnvBool(p.AllowLiteTail, EnvTaperAllowLiteTail)
+	p.ParentMidTaskComlinkEnabled = parseTaperEnvBool(p.ParentMidTaskComlinkEnabled, EnvTaperParentMidTaskComlink)
 	p.MinModelCallsBeforeTaper = parseTaperEnvPositiveInt(p.MinModelCallsBeforeTaper, EnvTaperMinModelCalls, "NECTERE_TAPER_MIN_CALLS")
 	p.MinStepsBeforeTaper = parseTaperEnvPositiveInt(p.MinStepsBeforeTaper, EnvTaperMinSteps, "NECTERE_TAPER_MIN_STEPS")
 	p.CheckIntervalCalls = parseTaperEnvPositiveInt(p.CheckIntervalCalls, EnvTaperCheckIntervalCalls)

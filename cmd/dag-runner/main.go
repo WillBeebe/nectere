@@ -633,6 +633,7 @@ func main() {
 				if swarmMgr != nil {
 					swarmMgr.SetRemoteControlBridge(nil)
 					swarmMgr.SetRemoteDecisionEvaluator(nil)
+					swarmMgr.SetRemoteMidTaskTaperFunc(nil)
 					swarmMgr.FlushDirty()
 					swarmMgr.Close()
 				}
@@ -1857,6 +1858,7 @@ func wireComlinkBridgeHandlers(cb *comlinkbridge.Bridge, swarmMgr *swarm.Manager
 	if swarmMgr != nil && cb.Federation != nil {
 		swarmMgr.SetRemoteControlBridge(cb.Federation)
 		swarmMgr.SetRemoteDecisionEvaluator(cb.Federation)
+		swarmMgr.SetRemoteMidTaskTaperFunc(comlinkbridge.NewRemoteMidTaskTaperFunc(cb.Federation))
 	}
 	if mcpExec != nil {
 		cb.SetSwarmRPCHandler(newComlinkSwarmRPCHandler(swarmMgr, mcpExec))
@@ -2109,6 +2111,7 @@ func clearSwarmAndEngineRunners(swarmMgr *swarm.Manager, engineMgr *engine.Manag
 	if swarmMgr != nil {
 		swarmMgr.SetRemoteControlBridge(nil)
 		swarmMgr.SetRemoteDecisionEvaluator(nil)
+		swarmMgr.SetRemoteMidTaskTaperFunc(nil)
 		swarmMgr.SetDecisionsRunner(nil)
 		swarmMgr.SetJevRunner(nil)
 	}

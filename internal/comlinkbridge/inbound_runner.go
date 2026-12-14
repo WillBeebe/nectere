@@ -48,6 +48,15 @@ const (
 
 	defaultInboundTaskTimeout           = 35 * time.Minute
 	defaultInboundWaitPollInterval      = 500 * time.Millisecond
+	defaultTaskProgressInterval         = 2 * time.Second
+	defaultMidTaskSafeStepTimeout       = 5 * time.Second
+	defaultMidTaskSafeStepPoll          = 150 * time.Millisecond
+	defaultMidTaskWaitIdleTimeout       = 4 * time.Second
+	defaultMidTaskActionTimeout         = 3 * time.Second
+	maxProgressRecentSteps              = 8
+	maxProgressReplyExcerpt             = 240
+	maxProgressErrorExcerpt             = 512
+	maxProgressStepDetail               = 160
 	defaultInboundShutdownCancelTimeout = 5 * time.Second
 	defaultInboundReportSendTimeout     = 30 * time.Second
 	defaultInboundCodeSyncSendTimeout   = 2 * time.Minute
@@ -811,13 +820,173 @@ func (h *InboundDaemonHandler) ensureInboundCommitReady(
 	return nil
 }
 
+// inboundTaskRun aliases inboundRunHandle for active inbound worker/verifier task runs.
+type inboundTaskRun = inboundRunHandle
+
+type inboundTaperState uint32
+
+const (
+	taperStatePending inboundTaperState = iota
+	taperStateActive
+	taperStateClosed
+)
+
 type inboundRunHandle struct {
-	key             inboundExecKey
-	ctx             context.Context
-	cancel          context.CancelFunc
-	cascadeID       string
-	canceled        bool
-	cascadeCanceled bool
+	key               inboundExecKey
+	ctx               context.Context
+	cancel            context.CancelFunc
+	cascadeID         string
+	canceled          bool
+	cascadeCanceled   bool
+	midTaskSwitching  atomic.Bool
+	taperBusy         atomic.Bool
+	taperState        atomic.Uint32
+	switchEpoch       atomic.Uint64
+	switchMu          sync.Mutex
+	switchDone        chan struct{}
+	switchErr         error
+	currentModelEnum  string
+	currentModelLabel string
+}
+
+func (r *inboundRunHandle) setCurrentModel(enum, label string) {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	r.currentModelEnum = strings.TrimSpace(enum)
+	r.currentModelLabel = strings.TrimSpace(label)
+	r.switchMu.Unlock()
+}
+
+func (r *inboundRunHandle) currentModel() (enum, label string) {
+	if r == nil {
+		return "", ""
+	}
+	r.switchMu.Lock()
+	enum = r.currentModelEnum
+	label = r.currentModelLabel
+	r.switchMu.Unlock()
+	return enum, label
+}
+
+func (r *inboundRunHandle) openForTaper() {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	if inboundTaperState(r.taperState.Load()) == taperStatePending {
+		r.taperState.Store(uint32(taperStateActive))
+	}
+	r.switchMu.Unlock()
+}
+
+func (r *inboundRunHandle) closeForTaper() {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	r.taperState.Store(uint32(taperStateClosed))
+	r.switchMu.Unlock()
+}
+
+func (r *inboundRunHandle) isTaperActive() bool {
+	return r != nil && inboundTaperState(r.taperState.Load()) == taperStateActive
+}
+
+func (r *inboundRunHandle) switchFailure() error {
+	if r == nil {
+		return nil
+	}
+	r.switchMu.Lock()
+	err := r.switchErr
+	r.switchMu.Unlock()
+	return err
+}
+
+// tryCloseForTaper atomically transitions an active run to taperStateClosed
+// iff no mid-task switch is in progress, no new switch epoch occurred since
+// epochBefore, and no unrecovered switch error was recorded.
+func (r *inboundRunHandle) tryCloseForTaper(epochBefore uint64) (closed bool, switchErr error) {
+	if r == nil {
+		return true, nil
+	}
+	r.switchMu.Lock()
+	defer r.switchMu.Unlock()
+	if r.switchErr != nil {
+		r.taperState.Store(uint32(taperStateClosed))
+		return false, r.switchErr
+	}
+	if r.midTaskSwitching.Load() || r.switchEpoch.Load() != epochBefore {
+		return false, nil
+	}
+	r.taperState.Store(uint32(taperStateClosed))
+	return true, nil
+}
+
+func (r *inboundRunHandle) beginMidTaskSwitch() (func(didResume bool, switchErr error), bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.switchMu.Lock()
+	if inboundTaperState(r.taperState.Load()) != taperStateActive || r.switchErr != nil {
+		r.switchMu.Unlock()
+		return nil, false
+	}
+	ch := make(chan struct{})
+	r.switchDone = ch
+	r.midTaskSwitching.Store(true)
+	r.switchMu.Unlock()
+
+	var once sync.Once
+	return func(didResume bool, switchErr error) {
+		once.Do(func() {
+			r.switchMu.Lock()
+			if switchErr != nil && r.switchErr == nil {
+				r.switchErr = switchErr
+				r.taperState.Store(uint32(taperStateClosed))
+			}
+			if didResume {
+				r.switchEpoch.Add(1)
+			}
+			r.midTaskSwitching.Store(false)
+			if r.switchDone == ch {
+				close(ch)
+				r.switchDone = nil
+			}
+			r.switchMu.Unlock()
+		})
+	}, true
+}
+
+func (r *inboundRunHandle) waitIfMidTaskSwitching(ctx context.Context) error {
+	if r == nil || !r.midTaskSwitching.Load() {
+		return nil
+	}
+	r.switchMu.Lock()
+	if !r.midTaskSwitching.Load() || r.switchDone == nil {
+		r.switchMu.Unlock()
+		return nil
+	}
+	ch := r.switchDone
+	r.switchMu.Unlock()
+	if ctx == nil {
+		<-ch
+		return nil
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func inboundTaskProgressInterval(explicit time.Duration) time.Duration {
+	if explicit > 0 {
+		return explicit
+	}
+	return defaultTaskProgressInterval
 }
 
 func inboundTaskTimeoutFromEnv(explicit time.Duration) time.Duration {
@@ -2210,6 +2379,9 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	defer cancel()
 
 	resolved := resolveInboundModel(runCtx, h.opts.LS, op, false)
+	if handle != nil {
+		handle.setCurrentModel(resolved.Enum, resolved.Label)
+	}
 	att := buildInboundAttestation(op, resolved)
 	effectivePolicy := clampInboundPermissionPolicy(op.PermissionPolicy, h.opts.PermissionPolicy, op.ReadOnly, false)
 	fallbackDir := h.resolveRepoDir(op.SwarmID, op.TaskName, "", "", op.CodeSync)
@@ -2218,7 +2390,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	agentName := nonEmptyString(op.Agent, defaultWorkerAgentName)
 	memberNorm := normalizeMember(op.MemberName)
 
-	sendFailure := func(reason string, tokenUsage map[string]uint64) {
+	sendFailure := func(reason string, tokenUsage map[string]uint64, usageDetail *lsclient.TokenUsage) {
 		if h.isClosing() || h.fed == nil {
 			return
 		}
@@ -2235,6 +2407,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			Outcome:     nex.WorkFailedSafely,
 			Attestation: att,
 			TokenUsage:  tokenUsage,
+			UsageDetail: usageDetail,
 		}); err != nil {
 			log.Printf("[comlinkbridge/inbound_runner] SendWorkReport(failed_safely swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, err)
@@ -2252,7 +2425,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			}
 			log.Printf("[comlinkbridge/inbound_runner] packet_mesh task artifact verification failed (swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, err)
-			sendFailure(fmt.Sprintf("remote worker packet_mesh artifact verification failed: %v", err), nil)
+			sendFailure(fmt.Sprintf("remote worker packet_mesh artifact verification failed: %v", err), nil, nil)
 			return true
 		}
 		op.ArtifactPreview = string(verified.Payload)
@@ -2268,7 +2441,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			}
 			log.Printf("[comlinkbridge/inbound_runner] isolated worktree setup failed (swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, wtErr)
-			sendFailure(fmt.Sprintf("remote worker isolated git worktree setup failed: %v", wtErr), nil)
+			sendFailure(fmt.Sprintf("remote worker isolated git worktree setup failed: %v", wtErr), nil, nil)
 			return true
 		}
 		if wt != nil {
@@ -2302,7 +2475,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		}
 		log.Printf("[comlinkbridge/inbound_runner] worker StartCascade failed (swarm=%s member=%s task=%s): %v",
 			op.SwarmID, memberNorm, op.TaskName, err)
-		sendFailure(fmt.Sprintf("remote worker StartCascade failed: %v", err), nil)
+		sendFailure(fmt.Sprintf("remote worker StartCascade failed: %v", err), nil, nil)
 		return true
 	}
 
@@ -2327,11 +2500,12 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		}
 		log.Printf("[comlinkbridge/inbound_runner] worker SendUserCascadeMessage failed (swarm=%s member=%s task=%s cascade=%s): %v",
 			op.SwarmID, memberNorm, op.TaskName, cascadeID, err)
-		sendFailure(fmt.Sprintf("remote worker SendUserCascadeMessage failed: %v", err), collectCascadeTokenUsage(h.execCtx, h.opts.LS, cascadeID))
+		usageDetail := collectCascadeTokenUsageDetail(h.execCtx, h.opts.LS, cascadeID)
+		sendFailure(fmt.Sprintf("remote worker SendUserCascadeMessage failed: %v", err), tokenUsageDetailToMap(usageDetail), usageDetail)
 		return true
 	}
 
-	snap, waitErr := h.driveInboundCascade(runCtx, cascadeID, effectivePolicy)
+	snap, waitErr := h.driveInboundCascade(runCtx, handle, cascadeID, effectivePolicy)
 	if waitErr != nil {
 		if h.isClosing() || h.isRunCanceled(handle) {
 			h.ensureRunCascadeCanceled(handle, cascadeID)
@@ -2340,10 +2514,10 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		if errors.Is(waitErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			cancelCascadeBounded(h.opts.LS, cascadeID)
 		}
-		tokenUsage := collectCascadeTokenUsage(h.execCtx, h.opts.LS, cascadeID)
+		usageDetail := collectCascadeTokenUsageDetail(h.execCtx, h.opts.LS, cascadeID)
 		log.Printf("[comlinkbridge/inbound_runner] worker execution failed (swarm=%s member=%s task=%s cascade=%s): %v",
 			op.SwarmID, memberNorm, op.TaskName, cascadeID, waitErr)
-		sendFailure(fmt.Sprintf("remote worker execution failed: %v", waitErr), tokenUsage)
+		sendFailure(fmt.Sprintf("remote worker execution failed: %v", waitErr), tokenUsageDetailToMap(usageDetail), usageDetail)
 		return true
 	}
 
@@ -2351,7 +2525,16 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		return false
 	}
 
-	tokenUsage := collectCascadeTokenUsage(h.execCtx, h.opts.LS, cascadeID)
+	if handle != nil && handle.switchEpoch.Load() > 0 {
+		if curEnum, curLabel := handle.currentModel(); curEnum != "" {
+			if updated := buildInboundAttestation(op, lsclient.ResolvedModel{Enum: curEnum, Label: curLabel}); updated != nil {
+				att = updated
+			}
+		}
+	}
+
+	usageDetail := collectCascadeTokenUsageDetail(h.execCtx, h.opts.LS, cascadeID)
+	tokenUsage := tokenUsageDetailToMap(usageDetail)
 	lastReply := ""
 	lastError := ""
 	if snap != nil {
@@ -2363,7 +2546,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		if lastError != "" {
 			reason = fmt.Sprintf("remote worker executor error: %s", lastError)
 		}
-		sendFailure(reason, tokenUsage)
+		sendFailure(reason, tokenUsage, usageDetail)
 		return true
 	}
 
@@ -2384,7 +2567,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			}
 			log.Printf("[comlinkbridge/inbound_runner] reverse code_sync failed (swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, syncErr)
-			sendFailure(fmt.Sprintf("remote worker reverse code_sync failed: %v", syncErr), tokenUsage)
+			sendFailure(fmt.Sprintf("remote worker reverse code_sync failed: %v", syncErr), tokenUsage, usageDetail)
 			return true
 		}
 		if cs != nil && cs.Spec.Mode != "" && cs.Spec.Mode != CodeSyncModeNone {
@@ -2416,6 +2599,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			Outcome:     outcome,
 			Attestation: att,
 			TokenUsage:  tokenUsage,
+			UsageDetail: usageDetail,
 			CodeSync:    preparedCS,
 		}
 		var lastSendErr error
@@ -2609,7 +2793,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return true
 	}
 
-	snap, waitErr := h.driveInboundCascade(runCtx, cascadeID, effectivePolicy)
+	snap, waitErr := h.driveInboundCascade(runCtx, handle, cascadeID, effectivePolicy)
 	if waitErr != nil {
 		if h.isClosing() || h.isRunCanceled(handle) {
 			h.ensureRunCascadeCanceled(handle, cascadeID)
@@ -2646,15 +2830,21 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 
 // driveInboundCascade drives cascadeID to completion while running a concurrent
 // WaitingSteps watcher so permission/question steps NEVER deadlock behind a
-// blocking WaitForConversationFullyIdle RPC.
+// blocking WaitForConversationFullyIdle RPC, emitting periodic best-effort
+// OpTaskProgress telemetry and looping cleanly across mid-task model switches.
 func (h *InboundDaemonHandler) driveInboundCascade(
 	runCtx context.Context,
+	handle *inboundRunHandle,
 	cascadeID string,
 	effectivePolicy string,
 ) (*lsclient.TrajectorySnapshot, error) {
 	pollInterval := h.waitPollInterval
 	if pollInterval <= 0 {
 		pollInterval = defaultInboundWaitPollInterval
+	}
+	progressInterval := h.taskProgressInterval
+	if progressInterval <= 0 {
+		progressInterval = defaultTaskProgressInterval
 	}
 
 	var handledMu sync.Mutex
@@ -2697,6 +2887,15 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		}
 	}
 
+	emitProgressEnabled := handle != nil && handle.key.opKind == OpTaskDispatch && handle.key.peerNumber != "" && h.fed != nil
+	if handle != nil && handle.key.opKind == OpTaskDispatch {
+		handle.openForTaper()
+		defer handle.closeForTaper()
+	}
+	driveStartedAt := h.clock().UTC()
+	var lastProgressSentAt time.Time
+	lastProgressStep := -1
+
 	var pollTick uint64
 	const childSweepEveryNTicks = 10
 	pollOnce := func(watchCtx context.Context) int {
@@ -2717,6 +2916,28 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 				}
 				if handleStep(watchCtx, ws) {
 					handled++
+				}
+			}
+			if emitProgressEnabled && !h.isRunCanceled(handle) && !handle.midTaskSwitching.Load() {
+				now := h.clock().UTC()
+				curStep := int(snap.StepCount)
+				shouldEmit := false
+				if curStep > 0 && curStep != lastProgressStep {
+					shouldEmit = true
+				} else if lastProgressSentAt.IsZero() {
+					if now.Sub(driveStartedAt) >= progressInterval {
+						shouldEmit = true
+					}
+				} else if now.Sub(lastProgressSentAt) >= progressInterval {
+					shouldEmit = true
+				}
+				if shouldEmit {
+					prog := h.buildRemoteTaskProgress(watchCtx, handle, cascadeID, snap, now)
+					lastProgressSentAt = now
+					lastProgressStep = prog.StepCount
+					sendCtx, sendCancel := context.WithTimeout(watchCtx, time.Second)
+					_ = h.fed.SendTaskProgress(sendCtx, handle.key.peerNumber, prog)
+					sendCancel()
 				}
 			}
 		}
@@ -2753,6 +2974,17 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		if runCtx.Err() != nil {
 			return nil, runCtx.Err()
 		}
+		var epochBefore uint64
+		if handle != nil {
+			if err := handle.waitIfMidTaskSwitching(runCtx); err != nil {
+				return nil, err
+			}
+			if swErr := handle.switchFailure(); swErr != nil {
+				return nil, swErr
+			}
+			epochBefore = handle.switchEpoch.Load()
+		}
+
 		watchCtx, stopWatch := context.WithCancel(runCtx)
 		watchDone := make(chan struct{})
 		go func() {
@@ -2773,6 +3005,29 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		timedOut, waitErr := h.opts.LS.WaitForConversationFullyIdle(runCtx, cascadeID, true)
 		stopWatch()
 		<-watchDone
+
+		if handle != nil {
+			if h.isClosing() || h.isRunCanceled(handle) || runCtx.Err() != nil {
+				if waitErr != nil {
+					return nil, waitErr
+				}
+				if runCtx.Err() != nil {
+					return nil, runCtx.Err()
+				}
+				return nil, context.Canceled
+			}
+			if handle.midTaskSwitching.Load() {
+				if err := handle.waitIfMidTaskSwitching(runCtx); err != nil {
+					return nil, err
+				}
+			}
+			if swErr := handle.switchFailure(); swErr != nil {
+				return nil, swErr
+			}
+			if handle.switchEpoch.Load() != epochBefore {
+				continue
+			}
+		}
 
 		if waitErr != nil {
 			return nil, waitErr
@@ -2802,6 +3057,26 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 			}
 		}
 
+		if handle != nil {
+			if handle.midTaskSwitching.Load() {
+				if err := handle.waitIfMidTaskSwitching(runCtx); err != nil {
+					return nil, err
+				}
+			}
+			if swErr := handle.switchFailure(); swErr != nil {
+				return nil, swErr
+			}
+			if handle.switchEpoch.Load() != epochBefore {
+				if h.isClosing() || h.isRunCanceled(handle) || runCtx.Err() != nil {
+					if runCtx.Err() != nil {
+						return nil, runCtx.Err()
+					}
+					return nil, context.Canceled
+				}
+				continue
+			}
+		}
+
 		if timedOut && snap != nil && isRunningCascadeStatus(snap.Status) && runCtx.Err() == nil {
 			timer := time.NewTimer(pollInterval)
 			select {
@@ -2812,8 +3087,618 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 			}
 			continue
 		}
+
+		if handle != nil && handle.key.opKind == OpTaskDispatch {
+			closed, swErr := handle.tryCloseForTaper(epochBefore)
+			if swErr != nil {
+				return nil, swErr
+			}
+			if !closed {
+				continue
+			}
+		}
 		return snap, nil
 	}
+}
+
+func compactSessionRecentSteps(steps []lsclient.SessionStepSummary) []lsclient.SessionStepSummary {
+	if len(steps) == 0 {
+		return nil
+	}
+	start := 0
+	if len(steps) > maxProgressRecentSteps {
+		start = len(steps) - maxProgressRecentSteps
+	}
+	out := make([]lsclient.SessionStepSummary, 0, len(steps)-start)
+	for _, s := range steps[start:] {
+		out = append(out, lsclient.SessionStepSummary{
+			Type:      truncateRunes(strings.TrimSpace(s.Type), 64),
+			Status:    truncateRunes(strings.TrimSpace(s.Status), 64),
+			Category:  truncateRunes(strings.TrimSpace(s.Category), 32),
+			ToolName:  truncateRunes(strings.TrimSpace(s.ToolName), maxProgressStepDetail),
+			Target:    truncateRunes(strings.TrimSpace(s.Target), maxProgressStepDetail),
+			Error:     truncateRunes(strings.TrimSpace(s.Error), maxProgressStepDetail),
+			StepIndex: s.StepIndex,
+			Mutating:  s.Mutating,
+		})
+	}
+	return out
+}
+
+func (h *InboundDaemonHandler) buildRemoteTaskProgress(
+	ctx context.Context,
+	handle *inboundRunHandle,
+	cascadeID string,
+	snap *lsclient.TrajectorySnapshot,
+	now time.Time,
+) RemoteTaskProgress {
+	curEnum, curLabel := handle.currentModel()
+	prog := RemoteTaskProgress{
+		SwarmID:           handle.key.swarmID,
+		MemberName:        handle.key.memberName,
+		TaskName:          handle.key.taskName,
+		CascadeID:         cascadeID,
+		CurrentModel:      nonEmptyString(curEnum, curLabel),
+		CurrentModelLabel: curLabel,
+		Generation:        handle.key.generation,
+		ObservedAtUnixMs:  now.UnixMilli(),
+	}
+
+	pCtx, pCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer pCancel()
+
+	var ss *lsclient.SessionState
+	if ssp, ok := h.opts.LS.(lsclient.SessionStateProvider); ok {
+		if fetched, err := ssp.GetCascadeSessionState(pCtx, cascadeID); err == nil && fetched != nil {
+			ss = fetched
+		}
+	}
+
+	if ss != nil {
+		prog.Status = ss.Status
+		if prog.Status == "" && snap != nil {
+			prog.Status = snap.Status
+		}
+		prog.StepCount = ss.StepCount
+		if snap != nil && int(snap.StepCount) > prog.StepCount {
+			prog.StepCount = int(snap.StepCount)
+		}
+		prog.UserTurns = ss.UserTurns
+		prog.PlannerResponses = ss.PlannerResponses
+		prog.ReadSteps = ss.ReadSteps
+		prog.EditSteps = ss.EditSteps
+		prog.CommandSteps = ss.CommandSteps
+		prog.MCPSteps = ss.MCPSteps
+		prog.ErrorSteps = ss.ErrorSteps
+		prog.RecentErrors = ss.RecentErrors
+		prog.WaitingStepCount = ss.WaitingStepCount
+		if snap != nil && len(snap.WaitingSteps) > prog.WaitingStepCount {
+			prog.WaitingStepCount = len(snap.WaitingSteps)
+		}
+		prog.ActiveMutatingTool = ss.ActiveMutatingTool
+		prog.ReportingWork = ss.ReportingWork
+		prog.ContractToolCalled = ss.ContractToolCalled
+		reply := strings.TrimSpace(ss.LastReplyExcerpt)
+		if reply == "" && snap != nil {
+			reply = strings.TrimSpace(snap.LastReply)
+		}
+		prog.LastReplyExcerpt = truncateRunes(reply, maxProgressReplyExcerpt)
+		errText := strings.TrimSpace(ss.LastError)
+		if errText == "" && snap != nil {
+			errText = strings.TrimSpace(snap.LastError)
+		}
+		prog.LastError = truncateRunes(errText, maxProgressErrorExcerpt)
+		prog.RecentSteps = compactSessionRecentSteps(ss.RecentSteps)
+		if hasNonZeroTokenUsage(ss.Usage) {
+			prog.Usage = cloneTokenUsage(ss.Usage)
+		}
+	} else if snap != nil {
+		prog.Status = snap.Status
+		prog.StepCount = int(snap.StepCount)
+		prog.WaitingStepCount = len(snap.WaitingSteps)
+		if prog.WaitingStepCount == 0 && strings.Contains(strings.ToUpper(strings.TrimSpace(snap.Status)), "WAITING") {
+			prog.WaitingStepCount = 1
+		}
+		prog.LastReplyExcerpt = truncateRunes(strings.TrimSpace(snap.LastReply), maxProgressReplyExcerpt)
+		prog.LastError = truncateRunes(strings.TrimSpace(snap.LastError), maxProgressErrorExcerpt)
+		if prog.LastError != "" {
+			prog.ErrorSteps = 1
+			prog.RecentErrors = 1
+		}
+	}
+
+	if prog.Usage == nil {
+		prog.Usage = collectCascadeTokenUsageDetail(pCtx, h.opts.LS, cascadeID)
+	}
+	return prog
+}
+
+func fetchInboundSessionState(ctx context.Context, ls lsclient.API, cascadeID string) (*lsclient.SessionState, error) {
+	if isNilLS(ls) || strings.TrimSpace(cascadeID) == "" {
+		return nil, errors.New("comlinkbridge: language server unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if ssp, ok := ls.(lsclient.SessionStateProvider); ok {
+		return ssp.GetCascadeSessionState(sCtx, cascadeID)
+	}
+	traj, err := ls.GetCascadeTrajectory(sCtx, cascadeID)
+	if err != nil || traj == nil {
+		return nil, err
+	}
+	ss := &lsclient.SessionState{
+		CascadeID:        cascadeID,
+		TrajectoryID:     traj.TrajectoryID,
+		Status:           traj.Status,
+		LastReplyExcerpt: truncateRunes(strings.TrimSpace(traj.LastReply), maxProgressReplyExcerpt),
+		LastError:        truncateRunes(strings.TrimSpace(traj.LastError), maxProgressErrorExcerpt),
+		StepCount:        int(traj.StepCount),
+		WaitingStepCount: len(traj.WaitingSteps),
+	}
+	if ss.WaitingStepCount == 0 && strings.Contains(strings.ToUpper(strings.TrimSpace(traj.Status)), "WAITING") {
+		ss.WaitingStepCount = 1
+	}
+	if traj.LastError != "" {
+		ss.ErrorSteps = 1
+		ss.RecentErrors = 1
+	}
+	if u := collectCascadeTokenUsageDetail(sCtx, ls, cascadeID); u != nil {
+		ss.Usage = u
+	}
+	return ss, nil
+}
+
+func isInboundSessionUnsafeToInterrupt(ss *lsclient.SessionState) (reporting, unsafe bool) {
+	if ss == nil {
+		return false, true
+	}
+	if ss.ReportingWork {
+		return true, true
+	}
+	upper := strings.ToUpper(strings.TrimSpace(ss.Status))
+	unsafe = ss.WaitingStepCount > 0 || ss.ActiveMutatingTool || strings.Contains(upper, "WAITING")
+	return false, unsafe
+}
+
+func isTerminalCascadeStatus(status string) bool {
+	up := strings.ToUpper(strings.TrimSpace(status))
+	return strings.Contains(up, "IDLE") ||
+		strings.Contains(up, "DONE") ||
+		strings.Contains(up, "COMPLETE") ||
+		strings.Contains(up, "FAIL") ||
+		strings.Contains(up, "CANCEL") ||
+		strings.Contains(up, "ERROR")
+}
+
+func confirmInboundCascadeIdle(ctx context.Context, ls lsclient.API, cascadeID string) bool {
+	if isNilLS(ls) || strings.TrimSpace(cascadeID) == "" {
+		return false
+	}
+	qCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	traj, err := ls.GetCascadeTrajectory(qCtx, cascadeID)
+	if err != nil || traj == nil || len(traj.WaitingSteps) > 0 {
+		return false
+	}
+	st := strings.ToUpper(strings.TrimSpace(traj.Status))
+	return st != "" && strings.Contains(st, "IDLE")
+}
+
+func buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName string, gen uint64) string {
+	fromStr := nonEmptyString(prevLabel, nonEmptyString(prevEnum, "previous"))
+	toStr := nonEmptyString(targetLabel, targetEnum)
+	return fmt.Sprintf(
+		"[Dynamic Model Transition: %s -> %s (%s)]\nContinue executing your remote task %q (gen %d) from the exact step where you left off without redoing finished work.\nDo NOT call nex_* MCP tools; return your final deliverable as your final message.",
+		fromStr, toStr, targetEnum, taskName, gen,
+	)
+}
+
+func (h *InboundDaemonHandler) isRunActiveForTaper(key inboundExecKey, run *inboundRunHandle) bool {
+	if h == nil || run == nil || !run.isTaperActive() {
+		return false
+	}
+	h.mu.Lock()
+	active := !h.closed && h.activeRuns[key] == run && !run.canceled && !run.cascadeCanceled && run.cascadeID != ""
+	h.mu.Unlock()
+	if !active {
+		return false
+	}
+	if h.execCtx != nil && h.execCtx.Err() != nil {
+		return false
+	}
+	return run.ctx == nil || run.ctx.Err() == nil
+}
+
+// HandleMidTaskTaper processes an inbound OpMidTaskTaper command strictly fail-closed:
+// verifies NECTERE_COMLINK_ALLOWED_PARENTS, validates active (swarmID, memberName,
+// taskName, generation) and !canceled, waits <=5s for a safe step, pauses non-destructively
+// via CancelCascadeInvocation(ctx, cascadeID, false), waits <=4s for IDLE, resumes with
+// SendUserCascadeMessage on TargetModelEnum, and replies with OpMidTaskTaperAck.
+func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error {
+	if h == nil {
+		return nil
+	}
+	if err := h.requireAllowedParent(meta); err != nil {
+		return err
+	}
+	if meta.ProtoVersion == ComlinkProtoV1 {
+		return ErrRemoteParentUnsupported
+	}
+	if h.opts.OnInboundMidTaskTaper != nil {
+		return h.opts.OnInboundMidTaskTaper(ctx, meta, op)
+	}
+	if op.MidTaskTaper == nil {
+		return errors.New("comlinkbridge: missing mid_task_taper payload")
+	}
+
+	req := *op.MidTaskTaper
+	reqID := strings.TrimSpace(req.RequestID)
+	swarmID := nonEmptyString(strings.TrimSpace(req.SwarmID), strings.TrimSpace(op.SwarmID))
+	memberName := normalizeMember(nonEmptyString(req.MemberName, op.MemberName))
+	taskName := nonEmptyString(strings.TrimSpace(req.TaskName), strings.TrimSpace(op.TaskName))
+	gen := req.Generation
+	if gen == 0 {
+		gen = op.Generation
+	}
+	targetEnum := strings.TrimSpace(req.TargetModelEnum)
+	targetLabel := strings.TrimSpace(req.TargetModelLabel)
+
+	sendAck := func(ack MidTaskTaperAck) {
+		if h.fed == nil || reqID == "" || h.isClosing() {
+			return
+		}
+		ack.RequestID = reqID
+		ack.SwarmID = swarmID
+		ack.MemberName = memberName
+		ack.TaskName = taskName
+		ack.Generation = gen
+		base := h.execCtx
+		if base == nil {
+			base = context.Background()
+		}
+		ackCtx, ackCancel := context.WithTimeout(base, 5*time.Second)
+		_ = h.fed.SendMidTaskTaperAck(ackCtx, meta.PeerNumber, ack)
+		ackCancel()
+	}
+
+	if swarmID == "" || memberName == "" || taskName == "" || gen == 0 || targetEnum == "" {
+		sendAck(MidTaskTaperAck{
+			Switched: false,
+			Skipped:  true,
+			Reason:   "invalid_request",
+			Error:    "swarm_id, member_name, task_name, generation, and target_model_enum are required",
+		})
+		return nil
+	}
+	if isNilLS(h.opts.LS) {
+		sendAck(MidTaskTaperAck{
+			Switched: false,
+			Skipped:  true,
+			Reason:   "ls_unavailable",
+			Error:    "language server unavailable",
+		})
+		return nil
+	}
+
+	key := inboundExecKey{
+		peerNumber: meta.PeerNumber,
+		swarmID:    swarmID,
+		memberName: memberName,
+		taskName:   taskName,
+		generation: gen,
+		opKind:     OpTaskDispatch,
+	}
+
+	h.mu.Lock()
+	run := h.activeRuns[key]
+	active := !h.closed && run != nil && !run.canceled && !run.cascadeCanceled && run.cascadeID != ""
+	var cascadeID string
+	if active {
+		cascadeID = run.cascadeID
+	}
+	h.mu.Unlock()
+	if !active || !run.isTaperActive() || (run.ctx != nil && run.ctx.Err() != nil) {
+		sendAck(MidTaskTaperAck{
+			Switched: false,
+			Skipped:  true,
+			Reason:   "task_not_active",
+		})
+		return nil
+	}
+	if !run.taperBusy.CompareAndSwap(false, true) {
+		sendAck(MidTaskTaperAck{
+			Switched:  false,
+			Skipped:   true,
+			Reason:    "taper_in_flight",
+			CascadeID: cascadeID,
+		})
+		return nil
+	}
+	defer run.taperBusy.Store(false)
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	taperCtx, taperCancel := context.WithCancel(ctx)
+	defer taperCancel()
+	if run.ctx != nil {
+		stopRunLink := context.AfterFunc(run.ctx, taperCancel)
+		defer stopRunLink()
+	}
+
+	prevEnum, prevLabel := run.currentModel()
+	if prevEnum == "" {
+		prevEnum = strings.TrimSpace(req.FromModel)
+	}
+
+	safeStepTimeout := defaultMidTaskSafeStepTimeout
+	if req.SafeStepTimeoutMs > 0 {
+		if d := time.Duration(req.SafeStepTimeoutMs) * time.Millisecond; d < safeStepTimeout {
+			safeStepTimeout = d
+		}
+	}
+	waitIdleTimeout := defaultMidTaskWaitIdleTimeout
+	if req.WaitIdleTimeoutMs > 0 {
+		if d := time.Duration(req.WaitIdleTimeoutMs) * time.Millisecond; d < waitIdleTimeout {
+			waitIdleTimeout = d
+		}
+	}
+	pollEvery := defaultMidTaskSafeStepPoll
+	if h.waitPollInterval > 0 && h.waitPollInterval < pollEvery {
+		pollEvery = h.waitPollInterval
+	}
+
+	// 1. Wait <= 5s for a safe step boundary (never interrupt WaitingSteps, ActiveMutatingTool, or ReportingWork).
+	safeDeadline := time.Now().Add(safeStepTimeout)
+	var ss *lsclient.SessionState
+	for {
+		if !h.isRunActiveForTaper(key, run) {
+			sendAck(MidTaskTaperAck{Switched: false, Skipped: true, Reason: "task_not_active", CascadeID: cascadeID, PreviousModelEnum: prevEnum})
+			return nil
+		}
+		curSS, ssErr := fetchInboundSessionState(taperCtx, h.opts.LS, cascadeID)
+		if ssErr != nil || curSS == nil {
+			errMsg := "session state unavailable"
+			if ssErr != nil {
+				errMsg = ssErr.Error()
+			}
+			sendAck(MidTaskTaperAck{Switched: false, Skipped: true, Reason: "session_state_unavailable", Error: errMsg, CascadeID: cascadeID, PreviousModelEnum: prevEnum})
+			return nil
+		}
+		ss = curSS
+		if isTerminalCascadeStatus(ss.Status) {
+			sendAck(MidTaskTaperAck{Switched: false, Skipped: true, Reason: "cascade_already_finished", CascadeID: cascadeID, PreviousModelEnum: prevEnum, StepCount: ss.StepCount, Usage: cloneTokenUsage(ss.Usage)})
+			return nil
+		}
+		reporting, unsafe := isInboundSessionUnsafeToInterrupt(ss)
+		if reporting {
+			sendAck(MidTaskTaperAck{Switched: false, Skipped: true, Reason: "reporting_work", CascadeID: cascadeID, PreviousModelEnum: prevEnum, StepCount: ss.StepCount, Usage: cloneTokenUsage(ss.Usage)})
+			return nil
+		}
+		if !unsafe {
+			break
+		}
+		rem := time.Until(safeDeadline)
+		if rem <= 0 {
+			sendAck(MidTaskTaperAck{Switched: false, Skipped: true, Reason: "unsafe_step_timeout", CascadeID: cascadeID, PreviousModelEnum: prevEnum, StepCount: ss.StepCount, Usage: cloneTokenUsage(ss.Usage)})
+			return nil
+		}
+		timer := time.NewTimer(min(pollEvery, rem))
+		select {
+		case <-timer.C:
+		case <-taperCtx.Done():
+			timer.Stop()
+			reason := "context_canceled"
+			if !h.isRunActiveForTaper(key, run) {
+				reason = "task_canceled"
+			}
+			sendAck(MidTaskTaperAck{Switched: false, Skipped: true, Reason: reason, Error: taperCtx.Err().Error(), CascadeID: cascadeID, PreviousModelEnum: prevEnum})
+			return nil
+		}
+	}
+
+	if !h.isRunActiveForTaper(key, run) {
+		sendAck(MidTaskTaperAck{Switched: false, Skipped: true, Reason: "task_not_active", CascadeID: cascadeID, PreviousModelEnum: prevEnum})
+		return nil
+	}
+
+	// 2. Mark midTaskSwitching BEFORE pausing so driveInboundCascade loops cleanly instead of exiting early.
+	endSwitch, ok := run.beginMidTaskSwitch()
+	if !ok {
+		sendAck(MidTaskTaperAck{
+			Switched:          false,
+			Skipped:           true,
+			Reason:            "task_not_active",
+			CascadeID:         cascadeID,
+			PreviousModelEnum: prevEnum,
+			StepCount:         ss.StepCount,
+			Usage:             cloneTokenUsage(ss.Usage),
+		})
+		return nil
+	}
+	paused := false
+	resumed := false
+	var switchErr error
+	defer func() {
+		if paused && !resumed && switchErr == nil {
+			switchErr = errors.New("mid-task taper paused cascade without resuming")
+		}
+		endSwitch(resumed, switchErr)
+	}()
+
+	interruptStart := time.Now()
+	cCtx, cCancel := context.WithTimeout(taperCtx, defaultMidTaskActionTimeout)
+	cancelErr := h.opts.LS.CancelCascadeInvocation(cCtx, cascadeID, false)
+	cCancel()
+	if cancelErr != nil {
+		sendAck(MidTaskTaperAck{
+			Switched:          false,
+			Skipped:           true,
+			Reason:            "cancel_failed",
+			Error:             cancelErr.Error(),
+			CascadeID:         cascadeID,
+			PreviousModelEnum: prevEnum,
+			StepCount:         ss.StepCount,
+			Usage:             cloneTokenUsage(ss.Usage),
+		})
+		return nil
+	}
+	paused = true
+
+	// 3. Wait <= 4s for IDLE.
+	wCtx, wCancel := context.WithTimeout(taperCtx, waitIdleTimeout)
+	timedOut, waitErr := h.opts.LS.WaitForConversationFullyIdle(wCtx, cascadeID, true)
+	wCancel()
+	if waitErr != nil || timedOut {
+		if !h.isRunActiveForTaper(key, run) {
+			switchErr = errors.New("mid-task taper aborted: task became inactive while waiting for IDLE")
+			sendAck(MidTaskTaperAck{
+				Switched:            false,
+				Skipped:             true,
+				Reason:              "task_canceled_during_pause",
+				CascadeID:           cascadeID,
+				PreviousModelEnum:   prevEnum,
+				InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
+				StepCount:           ss.StepCount,
+				Usage:               cloneTokenUsage(ss.Usage),
+			})
+			return nil
+		}
+		if !confirmInboundCascadeIdle(taperCtx, h.opts.LS, cascadeID) {
+			// Cascade did not transition to IDLE (still running); bump switchEpoch so
+			// driveInboundCascade loops back into WaitForConversationFullyIdle.
+			resumed = true
+			errMsg := "timed out waiting for cascade IDLE"
+			if waitErr != nil {
+				errMsg = waitErr.Error()
+			}
+			sendAck(MidTaskTaperAck{
+				Switched:            false,
+				Skipped:             true,
+				Reason:              "wait_idle_timeout",
+				Error:               errMsg,
+				CascadeID:           cascadeID,
+				PreviousModelEnum:   prevEnum,
+				InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
+				StepCount:           ss.StepCount,
+				Usage:               cloneTokenUsage(ss.Usage),
+			})
+			return nil
+		}
+	}
+
+	// 4. TOCTOU guard: re-verify task is still active & uncanceled before sending continuation prompt.
+	if !h.isRunActiveForTaper(key, run) {
+		switchErr = errors.New("mid-task taper aborted: task became inactive during pause")
+		sendAck(MidTaskTaperAck{
+			Switched:            false,
+			Skipped:             true,
+			Reason:              "task_canceled_during_pause",
+			CascadeID:           cascadeID,
+			PreviousModelEnum:   prevEnum,
+			InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
+		})
+		return nil
+	}
+
+	contPrompt := strings.TrimSpace(req.ContinuationPrompt)
+	if contPrompt == "" {
+		contPrompt = buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName, gen)
+	}
+	msgID := strings.TrimSpace(req.ClientMessageID)
+	if msgID == "" {
+		msgID = fmt.Sprintf("comlink-taper-%s-%s-g%d-%s",
+			sanitizeIDToken(swarmID), sanitizeIDToken(taskName), gen, sanitizeIDToken(nonEmptyString(reqID, generateRandomHex(6))))
+	}
+
+	sCtx, sCancel := context.WithTimeout(taperCtx, defaultMidTaskActionTimeout)
+	sendErr := h.opts.LS.SendUserCascadeMessage(sCtx, lsclient.SendMessageParams{
+		CascadeID:       cascadeID,
+		Prompt:          contPrompt,
+		PlanModel:       targetEnum,
+		ClientMessageID: msgID,
+	})
+	sCancel()
+	if sendErr != nil {
+		// Best-effort fallback resume on previous model so the paused cascade is not left stranded.
+		var fallbackErr error
+		if prevEnum != "" && !strings.EqualFold(prevEnum, targetEnum) && h.isRunActiveForTaper(key, run) {
+			fCtx, fCancel := context.WithTimeout(taperCtx, defaultMidTaskActionTimeout)
+			fallbackErr = h.opts.LS.SendUserCascadeMessage(fCtx, lsclient.SendMessageParams{
+				CascadeID:       cascadeID,
+				Prompt:          buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, prevLabel, prevEnum, taskName, gen),
+				PlanModel:       prevEnum,
+				ClientMessageID: msgID + "-fallback",
+			})
+			fCancel()
+			if fallbackErr == nil {
+				if h.isRunActiveForTaper(key, run) {
+					resumed = true
+				} else {
+					cancelCascadeBounded(h.opts.LS, cascadeID)
+				}
+			}
+		}
+		if !resumed {
+			if fallbackErr != nil {
+				switchErr = fmt.Errorf("mid-task taper resume failed after non-destructive pause (target=%s: %w; fallback=%s: %v)",
+					targetEnum, sendErr, prevEnum, fallbackErr)
+			} else {
+				switchErr = fmt.Errorf("mid-task taper resume failed after non-destructive pause (target=%s): %w",
+					targetEnum, sendErr)
+			}
+		}
+		sendAck(MidTaskTaperAck{
+			Switched:            false,
+			Skipped:             false,
+			Reason:              "resume_send_failed",
+			Error:               sendErr.Error(),
+			CascadeID:           cascadeID,
+			PreviousModelEnum:   prevEnum,
+			InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
+			StepCount:           ss.StepCount,
+			Usage:               cloneTokenUsage(ss.Usage),
+		})
+		return nil
+	}
+
+	if !h.isRunActiveForTaper(key, run) {
+		cancelCascadeBounded(h.opts.LS, cascadeID)
+		switchErr = errors.New("mid-task taper aborted: task became inactive during resume")
+		sendAck(MidTaskTaperAck{
+			Switched:            false,
+			Skipped:             true,
+			Reason:              "task_canceled_during_pause",
+			CascadeID:           cascadeID,
+			PreviousModelEnum:   prevEnum,
+			InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
+		})
+		return nil
+	}
+
+	appliedLabel := nonEmptyString(targetLabel, targetEnum)
+	run.setCurrentModel(targetEnum, appliedLabel)
+	usage := collectCascadeTokenUsageDetail(taperCtx, h.opts.LS, cascadeID)
+	if usage == nil {
+		usage = cloneTokenUsage(ss.Usage)
+	}
+	resumed = true
+	endSwitch(true, nil)
+
+	sendAck(MidTaskTaperAck{
+		Switched:            true,
+		CascadeID:           cascadeID,
+		PreviousModelEnum:   prevEnum,
+		AppliedModelEnum:    targetEnum,
+		AppliedModelLabel:   appliedLabel,
+		InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
+		StepCount:           ss.StepCount,
+		Usage:               usage,
+	})
+	return nil
 }
 
 func isRunningCascadeStatus(status string) bool {
@@ -3326,21 +4211,12 @@ func filterLocalWorkspaceURIs(uris []string, fallbackDir string) []string {
 	return nil
 }
 
-func collectCascadeTokenUsage(ctx context.Context, ls lsclient.API, cascadeID string) map[string]uint64 {
-	if isNilLS(ls) || strings.TrimSpace(cascadeID) == "" {
-		return nil
-	}
-	prov, ok := ls.(lsclient.TokenUsageProvider)
-	if !ok {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	uCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	u, err := prov.GetCascadeTokenUsage(uCtx, cascadeID)
-	if err != nil || u == nil {
+func hasNonZeroTokenUsage(u *lsclient.TokenUsage) bool {
+	return u != nil && (u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 || u.ThinkingTokens > 0 || u.ModelCalls > 0)
+}
+
+func tokenUsageDetailToMap(u *lsclient.TokenUsage) map[string]uint64 {
+	if u == nil {
 		return nil
 	}
 	var total uint64
@@ -3363,6 +4239,30 @@ func collectCascadeTokenUsage(ctx context.Context, ls lsclient.API, cascadeID st
 		return nil
 	}
 	return map[string]uint64{"total": total}
+}
+
+func collectCascadeTokenUsageDetail(ctx context.Context, ls lsclient.API, cascadeID string) *lsclient.TokenUsage {
+	if isNilLS(ls) || strings.TrimSpace(cascadeID) == "" {
+		return nil
+	}
+	prov, ok := ls.(lsclient.TokenUsageProvider)
+	if !ok {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	uCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	u, err := prov.GetCascadeTokenUsage(uCtx, cascadeID)
+	if err != nil || !hasNonZeroTokenUsage(u) {
+		return nil
+	}
+	return cloneTokenUsage(u)
+}
+
+func collectCascadeTokenUsage(ctx context.Context, ls lsclient.API, cascadeID string) map[string]uint64 {
+	return tokenUsageDetailToMap(collectCascadeTokenUsageDetail(ctx, ls, cascadeID))
 }
 
 func buildInboundWorkerPrompt(op remoteOpMessage, effectivePolicy string) string {

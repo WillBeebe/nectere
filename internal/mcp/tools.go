@@ -232,7 +232,7 @@ func buildToolDefinitions() []ToolDef {
 	return []ToolDef{
 		{
 			Name:        "nex_swarm_init",
-			Description: "Initialize a Two-Plane Nexum Swarm anchored on this conversation as @coordinator (creates an encrypted Nexum GoalSpec), or sprout a nested child swarm when called by an active leased parent worker (set parent_swarm_id/parent_task_name). Default permission_policy is yolo (Full Zero-HITL). Enable auto_settle=true for autonomous Nexum settlement & auto-dispatch.",
+			Description: "Initialize a Two-Plane Nexum Swarm anchored on this conversation as @coordinator (creates an encrypted Nexum GoalSpec), or sprout a nested child swarm when called by an active leased parent worker (set parent_swarm_id/parent_task_name). Default permission_policy is yolo (Full Zero-HITL). Enable auto_settle=true for autonomous Nexum settlement & auto-dispatch, and use dynamic_model_policy (where parent-driven mid-task tapering for local and remote Comlink workers is enabled by default) to capture quality-safe cost savings.",
 			Meta: map[string]any{
 				"ui": map[string]any{
 					"resourceUri": MCPAppSwarmCardURI,
@@ -272,25 +272,26 @@ func buildToolDefinitions() []ToolDef {
 				}(),
 				"dynamic_model_policy": func() map[string]any {
 					s := obj(map[string]any{
-						"mode":                         enumStr("Dynamic model tapering mode: off, shadow (default), ab (deterministic A/B treatment split), or active", "off", "shadow", "ab", "active"),
-						"min_conf_thinking":            numP("Minimum confidence in (0, 1] required for thinking-effort taper decisions (default 0.68)"),
-						"min_conf_model":               numP("Minimum confidence in (0, 1] required for model-tier taper decisions (default 0.75)"),
-						"min_conf_escalate":            numP("Minimum confidence in (0, 1] required for escalation decisions (default 0.75)"),
-						"min_model_calls_before_taper": intP("Minimum model calls (>= 1) before tapering may evaluate (default 2)"),
-						"min_steps_before_taper":       intP("Minimum execution steps (>= 1) before tapering may evaluate (default 6)"),
-						"check_interval_calls":         intP("Model-call cadence (>= 1) between taper checks (default 2)"),
-						"check_interval_steps":         intP("Step cadence (>= 1) between taper checks (default 6)"),
-						"switch_cooldown_sec":          intP("Minimum cooldown in seconds (>= 1) between dynamic model switches (default 30)"),
-						"max_switches_per_gen":         intP("Maximum dynamic model switches (>= 1) permitted per task generation (default 2)"),
-						"sync_decision_timeout_ms":     intP("Synchronous taper decision timeout in milliseconds (>= 1; default 2500)"),
-						"treatment_pct":                intP("Deterministic A/B treatment arm percentage in [0, 100] (default 50)"),
-						"safe_step_gate":               boolP("Require a safe-step boundary before applying mid-turn switches (default true)"),
-						"start_routing_enabled":        boolP("Enable dynamic model policy routing at worker start/dispatch boundaries (default true)"),
-						"graph_propagation_enabled":    boolP("Propagate dynamic model policy signals across dependent swarm graph tasks (default true)"),
-						"allow_lite_tail":              boolP("Allow tapering into lite-tier models during tail execution (default false)"),
+						"mode":                            enumStr("Dynamic model tapering mode: off, shadow (default), ab (deterministic A/B treatment split), or active", "off", "shadow", "ab", "active"),
+						"min_conf_thinking":               numP("Minimum confidence in (0, 1] required for thinking-effort taper decisions (default 0.68)"),
+						"min_conf_model":                  numP("Minimum confidence in (0, 1] required for model-tier taper decisions (default 0.75)"),
+						"min_conf_escalate":               numP("Minimum confidence in (0, 1] required for escalation decisions (default 0.75)"),
+						"min_model_calls_before_taper":    intP("Minimum model calls (>= 1) before tapering may evaluate (default 2)"),
+						"min_steps_before_taper":          intP("Minimum execution steps (>= 1) before tapering may evaluate (default 6)"),
+						"check_interval_calls":            intP("Model-call cadence (>= 1) between taper checks (default 2)"),
+						"check_interval_steps":            intP("Step cadence (>= 1) between taper checks (default 6)"),
+						"switch_cooldown_sec":             intP("Minimum cooldown in seconds (>= 1) between dynamic model switches (default 30)"),
+						"max_switches_per_gen":            intP("Maximum dynamic model switches (>= 1) permitted per task generation (default 2)"),
+						"sync_decision_timeout_ms":        intP("Synchronous taper decision timeout in milliseconds (>= 1; default 2500)"),
+						"treatment_pct":                   intP("Deterministic A/B treatment arm percentage in [0, 100] (default 50)"),
+						"safe_step_gate":                  boolP("Require a safe-step boundary before applying mid-turn switches (default true)"),
+						"start_routing_enabled":           boolP("Enable dynamic model policy routing at worker start/dispatch boundaries (default true)"),
+						"graph_propagation_enabled":       boolP("Propagate dynamic model policy signals across dependent swarm graph tasks (default true)"),
+						"allow_lite_tail":                 boolP("Allow tapering into lite-tier models during tail execution (default false)"),
+						"parent_mid_task_comlink_enabled": boolP("Enable parent-driven mid-task tapering for remote Comlink workers using cached remote progress and safe-step remote switches (default true)"),
 					})
 					s["additionalProperties"] = false
-					s["description"] = "Optional per-swarm dynamic thinking-effort and model-tier tapering policy with confidence/cooldown gates and deterministic A/B splits. Note: thinking_effort vs model_tier experiment categories remain strictly isolated automatically by model classification."
+					s["description"] = "Optional per-swarm dynamic thinking-effort and model-tier tapering policy with confidence/cooldown gates and deterministic A/B splits. Parent-driven mid-task tapering is enabled by default for both local and remote Comlink workers (parent_mid_task_comlink_enabled=true) and is recommended to maximize quality-safe cost savings across federated swarms. Note: thinking_effort vs model_tier experiment categories remain strictly isolated automatically by model classification."
 					return s
 				}(),
 				"constitutional_l0": str("Optional immutable Layer-0 constitutional rule text locked at swarm initialization (protected by ErrConstitutionalLock)"),
@@ -1138,7 +1139,7 @@ func buildToolDefinitions() []ToolDef {
 			Name:        "nex_decision_eval",
 			Description: "Run an explicit bounded Beyond Decisions evaluation locally or over a Comlink decisions_api peer (Manager.EvaluateDecision).",
 			InputSchema: obj(map[string]any{
-				"hook":                str("Decision hook name (e.g. cost_router, dag_reflex, dissent_triage, goal_gate, branch_prune, custom)"),
+				"hook":                str("Decision hook name (e.g. cost_router, dag_reflex, dissent_triage, plan_lint, branch_prune, task_start_router, model_taper, custom)"),
 				"swarm_id":            str("Optional swarm ID context"),
 				"task_name":           str("Optional task name context"),
 				"prompt":              str("Decision prompt or primary input text"),
