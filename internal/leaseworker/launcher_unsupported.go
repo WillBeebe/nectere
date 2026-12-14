@@ -25,3 +25,11 @@ func Probe(context.Context, Spec) error {
 func StopUnit(context.Context, string) error {
 	return errLinuxOnly
 }
+
+func RunWithGrant(context.Context, Spec, string, time.Time, RuntimeGrant) (string, error) {
+	return "", errLinuxOnly
+}
+
+func UnitActive(context.Context, string) (bool, bool) {
+	return false, false
+}

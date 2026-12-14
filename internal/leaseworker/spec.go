@@ -2,6 +2,7 @@
 package leaseworker
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,14 +43,30 @@ func ValidateUnit(unit string) error {
 	return nil
 }
 
+// AcceleratorSpec declares optional discrete accelerator requirements for a profile.
+type AcceleratorSpec struct {
+	Model      string `json:"model,omitempty"`
+	Count      int64  `json:"count"`
+	MinVRAMMiB int64  `json:"min_vram_mib,omitempty"`
+}
+
+// RuntimeGrant carries launcher-only identifiers bound to an admitted reservation
+// (never loaded from the operator profile file or caller-supplied YAML).
+type RuntimeGrant struct {
+	Unit           string
+	VisibleDevices []int64
+}
+
 // Spec comes from the operator's profile file. Command arguments are literal.
 type Spec struct {
-	Workspace      string   `json:"workspace"`
-	Command        []string `json:"command"`
-	WriteDirs      []string `json:"write_dirs"`
-	MemoryBytes    int64    `json:"memory_bytes"`
-	CPUPercent     int      `json:"cpu_percent"`
-	TimeoutSeconds int      `json:"timeout_seconds"`
+	Workspace      string            `json:"workspace"`
+	Command        []string          `json:"command"`
+	WriteDirs      []string          `json:"write_dirs"`
+	MemoryBytes    int64             `json:"memory_bytes"`
+	CPUPercent     int               `json:"cpu_percent"`
+	TimeoutSeconds int               `json:"timeout_seconds"`
+	Accelerators   []AcceleratorSpec `json:"accelerators,omitempty"`
+	MaxOpenFiles   uint64            `json:"max_open_files,omitempty"`
 }
 
 func (s Spec) Validate() error {
@@ -80,7 +98,68 @@ func (s Spec) Validate() error {
 			}
 		}
 	}
+	seenModels := make(map[string]struct{}, len(s.Accelerators))
+	var totalAccel int64
+	for i, a := range s.Accelerators {
+		if a.Model != strings.TrimSpace(a.Model) || strings.IndexByte(a.Model, 0) >= 0 {
+			return fmt.Errorf("accelerators[%d].model must not have padding or NUL", i)
+		}
+		if a.Count <= 0 {
+			return fmt.Errorf("accelerators[%d].count must be positive", i)
+		}
+		if a.MinVRAMMiB < 0 {
+			return fmt.Errorf("accelerators[%d].min_vram_mib must be non-negative", i)
+		}
+		if a.Count > (1<<63-1)-totalAccel {
+			return errors.New("accelerator count sum overflows")
+		}
+		totalAccel += a.Count
+		if a.Model != "" {
+			if _, dup := seenModels[a.Model]; dup {
+				return fmt.Errorf("duplicate accelerator model %q", a.Model)
+			}
+			seenModels[a.Model] = struct{}{}
+		}
+	}
 	return nil
+}
+
+// NewUnitName returns a fresh transient systemd user unit name for a lease worker.
+func NewUnitName() (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return unitPrefix + hex.EncodeToString(nonce[:]) + unitSuffix, nil
+}
+
+func formatVisibleDevices(spec Spec, devices []int64) (string, error) {
+	if len(devices) == 0 {
+		return "", nil
+	}
+	if len(spec.Accelerators) == 0 {
+		return "", errors.New("visible_devices provided for profile without accelerators")
+	}
+	var want int64
+	for _, a := range spec.Accelerators {
+		want += a.Count
+	}
+	if int64(len(devices)) != want {
+		return "", fmt.Errorf("visible_devices count %d does not match requested accelerators %d", len(devices), want)
+	}
+	seen := make(map[int64]struct{}, len(devices))
+	parts := make([]string, len(devices))
+	for i, id := range devices {
+		if id < 0 {
+			return "", fmt.Errorf("visible_devices contains negative index %d", id)
+		}
+		if _, dup := seen[id]; dup {
+			return "", fmt.Errorf("visible_devices contains duplicate index %d", id)
+		}
+		seen[id] = struct{}{}
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(parts, ","), nil
 }
 
 // Digest is the specification hash committed by the task claim. A versioned

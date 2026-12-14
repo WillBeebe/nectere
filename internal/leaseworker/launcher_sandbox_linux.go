@@ -20,7 +20,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func runSandbox(ctx context.Context, spec Spec) error {
+func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
+	cudaVisible, err := formatVisibleDevices(spec, visibleDevices)
+	if err != nil {
+		return err
+	}
 	locked, err := lockWorkspace(spec.Workspace)
 	if err != nil {
 		return err
@@ -38,6 +42,11 @@ func runSandbox(ctx context.Context, spec Spec) error {
 		"--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
 		"--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C",
 		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+	}
+	// Pin CUDA_VISIBLE_DEVICES solely from the admitted reservation grant.
+	// Host GPU device nodes (/dev/nvidia*) are intentionally not auto-mounted.
+	if cudaVisible != "" {
+		args = append(args, "--setenv", "CUDA_VISIBLE_DEVICES", cudaVisible)
 	}
 	// Provide only installed runtime binaries and libraries. User homes,
 	// runtime sockets, /etc, and the host's cgroup hierarchy stay outside.

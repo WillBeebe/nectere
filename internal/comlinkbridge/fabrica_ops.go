@@ -1,0 +1,898 @@
+package comlinkbridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"weak"
+
+	"github.com/WillBeebe/fabrica"
+	"github.com/WillBeebe/nectere/internal/fabricaadmit"
+	"github.com/WillBeebe/nectere/internal/nexumledger"
+	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+const (
+	// CapabilityFabricaCompute advertises that a Comlink peer exposes durable
+	// Fabrica compute admission gated by signed Nexum claims/agreements.
+	CapabilityFabricaCompute = "fabrica_compute"
+
+	OpFabricaReserve  = "fabrica_reserve"
+	OpFabricaExtend   = "fabrica_extend"
+	OpFabricaRelease  = "fabrica_release"
+	OpFabricaCapacity = "fabrica_capacity"
+	OpFabricaResp     = "fabrica_resp"
+
+	defaultFabricaRPCTimeout = 10 * time.Second
+	maxFabricaRPCTimeout     = 30 * time.Second
+	maxFabricaPayloadBytes   = 48 * 1024
+)
+
+var (
+	ErrNoFabricaPeer        = errors.New("comlinkbridge: no eligible peer advertising fabrica_compute capability")
+	ErrFabricaDisabled      = errors.New("comlinkbridge: remote fabrica admission disabled on peer")
+	ErrFabricaAuthInvalid   = errors.New("comlinkbridge: invalid Nexum authorization for fabrica request")
+	ErrFabricaOwnerMismatch = errors.New("comlinkbridge: fabrica request owner must match verified peer")
+)
+
+// IsFabricaOp reports whether op is a cross-host Fabrica compute wire op.
+func IsFabricaOp(op string) bool {
+	switch op {
+	case OpFabricaReserve, OpFabricaExtend, OpFabricaRelease, OpFabricaCapacity, OpFabricaResp:
+		return true
+	default:
+		return false
+	}
+}
+
+// FabricaNexumAuth carries a signed Nexum ProtocolV2 claim binding a remote
+// compute reservation request to the caller's verified Comlink daemon identity.
+type FabricaNexumAuth struct {
+	Authority   nex.Public       `json:"authority"`
+	Task        nex.TaskSpec     `json:"task"`
+	Spec        nex.ProtocolSpec `json:"spec"`
+	Claim       nex.ClaimRequest `json:"claim"`
+	ClaimSig    []byte           `json:"claim_sig"`
+	GrantDigest string           `json:"grant_digest"`
+	Deadline    time.Time        `json:"deadline"`
+	AgreementID string           `json:"agreement_id,omitempty"`
+}
+
+// SignFabricaNexumAuth constructs a self-contained, signed Nexum ProtocolV2
+// claim for a remote Fabrica reservation request.
+func SignFabricaNexumAuth(authority nex.Identity, goalID, taskNonce, scope, grantDigest, agreementID string, generation uint64, deadline time.Time, workerPub nex.Public) (FabricaNexumAuth, error) {
+	if generation == 0 {
+		return FabricaNexumAuth{}, fmt.Errorf("%w: generation must be positive", ErrFabricaAuthInvalid)
+	}
+	if deadline.IsZero() {
+		return FabricaNexumAuth{}, fmt.Errorf("%w: deadline is required", ErrFabricaAuthInvalid)
+	}
+	authPub, err := authority.Public()
+	if err != nil {
+		return FabricaNexumAuth{}, err
+	}
+	if err := workerPub.Validate(); err != nil {
+		return FabricaNexumAuth{}, err
+	}
+	witnessID, err := nex.NewIdentity()
+	if err != nil {
+		return FabricaNexumAuth{}, err
+	}
+	witnessPub, err := witnessID.Public()
+	if err != nil {
+		return FabricaNexumAuth{}, err
+	}
+	deadline = deadline.UTC()
+	taskSpec := nex.TaskSpec{
+		GoalID:            goalID,
+		Nonce:             taskNonce,
+		Purpose:           "Fabrica remote compute reservation",
+		Scope:             scope,
+		Authority:         authPub,
+		SpecificationHash: grantDigest,
+		AcceptanceHash:    nex.Hash(scope + ":" + grantDigest),
+		FailurePolicyHash: nex.Hash("Release reservation cleanly on failure or expiry"),
+		Outputs:           []string{"output"},
+		FailureOutputs:    []string{"partial"},
+	}
+	pSpec := nex.ProtocolSpec{
+		Version:           nex.ProtocolVersionV2,
+		TaskID:            taskSpec.ID(),
+		Generation:        generation,
+		Nonce:             fmt.Sprintf("%s-g%d", taskNonce, generation),
+		Purpose:           taskSpec.Purpose,
+		IntendedOutcome:   taskSpec.Purpose,
+		Scope:             scope,
+		SpecificationHash: grantDigest,
+		AcceptanceHash:    taskSpec.AcceptanceHash,
+		FailurePolicyHash: taskSpec.FailurePolicyHash,
+		Initiator:         authPub.ID(),
+		Participants:      []nex.Public{authPub, workerPub, witnessPub},
+		Roles: []nex.RoleGrant{
+			{ID: "owner", Actor: authPub.ID(), Label: "owner", Scope: scope, Permissions: []nex.ProtocolPermission{nex.PermitCommit, nex.PermitDecide, nex.PermitReturn}, ExpiresAtHeight: 80, LimitsHash: nex.Hash(scope + ":owner"), EvidenceObligation: taskSpec.AcceptanceHash},
+			{ID: "worker", Actor: workerPub.ID(), Label: "worker", Scope: scope, Permissions: []nex.ProtocolPermission{nex.PermitWork, nex.PermitReturn}, ExpiresAtHeight: 80, LimitsHash: nexumledger.WorkerLimitsHash(grantDigest, deadline), EvidenceObligation: taskSpec.AcceptanceHash},
+			{ID: "witness", Actor: witnessPub.ID(), Label: "witness", Scope: scope, Permissions: []nex.ProtocolPermission{nex.PermitReview}, ExpiresAtHeight: 80, LimitsHash: nex.Hash(scope + ":witness"), EvidenceObligation: taskSpec.AcceptanceHash},
+		},
+		WorkByHeight:      50,
+		ReturnByHeight:    80,
+		RequiredWitnesses: []string{witnessPub.ID()},
+		DissentPolicy:     "block",
+		MaxEvents:         32,
+		Return:            nex.ReturnRequirements{SuccessArtifacts: []string{"output"}, FailureArtifacts: []string{"partial"}, AllowedDisposition: []string{"continue", "retry"}},
+	}
+	protoInst, err := nex.NewProtocol(pSpec)
+	if err != nil {
+		return FabricaNexumAuth{}, err
+	}
+	claim := nex.ClaimRequest{
+		GoalID:             goalID,
+		TaskID:             taskSpec.ID(),
+		WorkerID:           workerPub.ID(),
+		RequestID:          fmt.Sprintf("fabrica-%s-g%d", taskNonce, generation),
+		ProtocolID:         protoInst.View().ID,
+		ExpectedGeneration: generation - 1,
+		LeaseUntilHeight:   90,
+	}
+	sig := nex.Sign(authority, nex.ClaimSignatureDomain, claim)
+	return FabricaNexumAuth{
+		Authority:   authPub,
+		Task:        taskSpec,
+		Spec:        pSpec,
+		Claim:       claim,
+		ClaimSig:    sig,
+		GrantDigest: grantDigest,
+		Deadline:    deadline,
+		AgreementID: agreementID,
+	}, nil
+}
+
+type fabricaWireRequest struct {
+	RequestID       string                  `json:"request_id"`
+	Auth            *FabricaNexumAuth       `json:"auth,omitempty"`
+	Reserve         *fabrica.ReserveRequest `json:"reserve,omitempty"`
+	AllowPreemption bool                    `json:"allow_preemption,omitempty"`
+	ReservationID   string                  `json:"reservation_id,omitempty"`
+	FenceToken      uint64                  `json:"fence_token,omitempty"`
+	ExtendSeconds   int64                   `json:"extend_seconds,omitempty"`
+	TimeoutMs       int64                   `json:"timeout_ms,omitempty"`
+}
+
+type fabricaWireResponse struct {
+	RequestID  string                   `json:"request_id"`
+	Grant      *fabricaadmit.Grant      `json:"grant,omitempty"`
+	Transcript *fabricaadmit.Transcript `json:"transcript,omitempty"`
+	Snapshot   *fabrica.Snapshot        `json:"snapshot,omitempty"`
+	ErrorCode  string                   `json:"error_code,omitempty"`
+	Error      string                   `json:"error,omitempty"`
+}
+
+// RemoteFabricaMember describes one peer slot in a cross-host gang reservation.
+type RemoteFabricaMember struct {
+	Peer            string
+	Auth            FabricaNexumAuth
+	Request         fabrica.ReserveRequest
+	AllowPreemption bool
+}
+
+// RemoteFabricaGrant pairs a remote peer identifier with its admitted Grant.
+type RemoteFabricaGrant struct {
+	Peer  string             `json:"peer"`
+	Grant fabricaadmit.Grant `json:"grant"`
+}
+
+type pendingFabricaRPC struct {
+	ch      chan fabricaWireResponse
+	peerNum string
+}
+
+type peerFabricaState struct {
+	mu       sync.Mutex
+	admitter *fabricaadmit.Admitter
+	pending  map[string]pendingFabricaRPC
+}
+
+var (
+	fabricaStateMu sync.RWMutex
+	fabricaStates  = make(map[weak.Pointer[PeerSessions]]*peerFabricaState)
+)
+
+func cleanupPeerFabricaState(wp weak.Pointer[PeerSessions]) {
+	fabricaStateMu.Lock()
+	delete(fabricaStates, wp)
+	fabricaStateMu.Unlock()
+}
+
+func (f *PeerSessions) getOrCreateFabricaState() *peerFabricaState {
+	wp := weak.Make(f)
+	fabricaStateMu.RLock()
+	st := fabricaStates[wp]
+	fabricaStateMu.RUnlock()
+	if st != nil {
+		return st
+	}
+	fabricaStateMu.Lock()
+	st = fabricaStates[wp]
+	existed := st != nil
+	if !existed {
+		st = &peerFabricaState{pending: make(map[string]pendingFabricaRPC)}
+		fabricaStates[wp] = st
+	}
+	fabricaStateMu.Unlock()
+	if !existed {
+		runtime.AddCleanup(f, cleanupPeerFabricaState, wp)
+	}
+	return st
+}
+
+func (f *PeerSessions) loadFabricaState() *peerFabricaState {
+	if f == nil {
+		return nil
+	}
+	wp := weak.Make(f)
+	fabricaStateMu.RLock()
+	st := fabricaStates[wp]
+	fabricaStateMu.RUnlock()
+	return st
+}
+
+// SetFabricaAdmitter attaches (or clears when a == nil) the durable local
+// Fabrica admitter serving inbound Comlink compute RPCs.
+func (f *PeerSessions) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
+	if f == nil {
+		return
+	}
+	defer runtime.KeepAlive(f)
+	if a == nil {
+		if st := f.loadFabricaState(); st != nil {
+			st.mu.Lock()
+			st.admitter = nil
+			st.mu.Unlock()
+		}
+		return
+	}
+	st := f.getOrCreateFabricaState()
+	st.mu.Lock()
+	st.admitter = a
+	st.mu.Unlock()
+}
+
+// FabricaAdmitter returns the local Fabrica admitter, or nil.
+func (f *PeerSessions) FabricaAdmitter() *fabricaadmit.Admitter {
+	if f == nil {
+		return nil
+	}
+	defer runtime.KeepAlive(f)
+	st := f.loadFabricaState()
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	a := st.admitter
+	st.mu.Unlock()
+	return a
+}
+
+func (f *PeerSessions) RequestFabricaReserve(ctx context.Context, peer string, auth FabricaNexumAuth, req fabrica.ReserveRequest, allowPreemption bool) (fabricaadmit.Grant, string, error) {
+	resp, peerNum, err := f.callFabricaRPC(ctx, peer, nil, OpFabricaReserve, fabricaWireRequest{
+		Auth:            &auth,
+		Reserve:         &req,
+		AllowPreemption: allowPreemption,
+	})
+	if err != nil || resp.Grant == nil {
+		return fabricaadmit.Grant{}, peerNum, err
+	}
+	return *resp.Grant, peerNum, nil
+}
+
+func (f *PeerSessions) RequestFabricaExtend(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64, extra time.Duration) (fabricaadmit.Grant, string, error) {
+	if extra <= 0 {
+		return fabricaadmit.Grant{}, "", fmt.Errorf("%w: extension duration must be positive", fabrica.ErrInvalidRequest)
+	}
+	sec := int64(extra / time.Second)
+	if extra%time.Second != 0 {
+		sec++
+	}
+	resp, peerNum, err := f.callFabricaRPC(ctx, peer, nil, OpFabricaExtend, fabricaWireRequest{
+		Auth:          &auth,
+		ReservationID: reservationID,
+		FenceToken:    fenceToken,
+		ExtendSeconds: sec,
+	})
+	if err != nil || resp.Grant == nil {
+		return fabricaadmit.Grant{}, peerNum, err
+	}
+	return *resp.Grant, peerNum, nil
+}
+
+func (f *PeerSessions) RequestFabricaRelease(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64) (fabricaadmit.Transcript, string, error) {
+	resp, peerNum, err := f.callFabricaRPC(ctx, peer, nil, OpFabricaRelease, fabricaWireRequest{
+		Auth:          &auth,
+		ReservationID: reservationID,
+		FenceToken:    fenceToken,
+	})
+	if err != nil || resp.Transcript == nil {
+		return fabricaadmit.Transcript{}, peerNum, err
+	}
+	return *resp.Transcript, peerNum, nil
+}
+
+func (f *PeerSessions) QueryFabricaCapacity(ctx context.Context, peer string) (fabrica.Snapshot, string, error) {
+	resp, peerNum, err := f.callFabricaRPC(ctx, peer, nil, OpFabricaCapacity, fabricaWireRequest{})
+	if err != nil || resp.Snapshot == nil {
+		return fabrica.Snapshot{}, peerNum, err
+	}
+	return *resp.Snapshot, peerNum, nil
+}
+
+// RequestFabricaReserveGroup reserves one slot per member across distinct
+// verified Comlink peers. If any member fails, previously granted slots are
+// released on a best-effort compensating pass before returning the error.
+func (f *PeerSessions) RequestFabricaReserveGroup(ctx context.Context, members []RemoteFabricaMember) ([]RemoteFabricaGrant, error) {
+	if len(members) == 0 {
+		return nil, fmt.Errorf("%w: empty remote gang", fabrica.ErrInvalidRequest)
+	}
+	excluded := make(map[string]bool, len(members))
+	grants := make([]RemoteFabricaGrant, 0, len(members))
+	auths := make([]FabricaNexumAuth, 0, len(members))
+	for _, m := range members {
+		var ex map[string]bool
+		if strings.TrimSpace(m.Peer) == "" && len(excluded) > 0 {
+			ex = excluded
+		}
+		resp, peerNum, err := f.callFabricaRPC(ctx, m.Peer, ex, OpFabricaReserve, fabricaWireRequest{
+			Auth:            &m.Auth,
+			Reserve:         &m.Request,
+			AllowPreemption: m.AllowPreemption,
+		})
+		if err != nil || resp.Grant == nil {
+			if err == nil {
+				err = errors.New("comlinkbridge: empty fabrica grant response")
+			}
+			relCtx, cancel := context.WithTimeout(context.Background(), defaultFabricaRPCTimeout)
+			for i, g := range grants {
+				_, _, _ = f.RequestFabricaRelease(relCtx, g.Peer, auths[i], g.Grant.Reservation.ID, g.Grant.Reservation.FenceToken)
+			}
+			cancel()
+			return nil, err
+		}
+		excluded[peerNum] = true
+		grants = append(grants, RemoteFabricaGrant{Peer: peerNum, Grant: *resp.Grant})
+		auths = append(auths, m.Auth)
+	}
+	return grants, nil
+}
+
+func (f *PeerSessions) callFabricaRPC(ctx context.Context, peer string, excludePeers map[string]bool, opKind string, wireReq fabricaWireRequest) (fabricaWireResponse, string, error) {
+	if f == nil {
+		return fabricaWireResponse{}, "", errors.New("comlinkbridge: federation bridge unavailable")
+	}
+	defer runtime.KeepAlive(f)
+	if err := f.InitializationError(); err != nil {
+		return fabricaWireResponse{}, "", err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultFabricaRPCTimeout)
+		defer cancel()
+	}
+
+	target := strings.TrimSpace(peer)
+	var peerNum string
+	if target == "" {
+		selected, ok := f.SelectBestRemotePeer(PeerSelectionRequest{
+			RequiredCapabilities: []string{CapabilityFabricaCompute},
+			MinFreeSlots:         1,
+			ExcludePeers:         excludePeers,
+		})
+		if !ok || selected == "" {
+			return fabricaWireResponse{}, "", ErrNoFabricaPeer
+		}
+		peerNum = selected
+	} else {
+		resolved, _, err := f.resolvePeerCircuit(ctx, target)
+		if err != nil {
+			return fabricaWireResponse{}, "", err
+		}
+		peerNum = resolved
+	}
+
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return fabricaWireResponse{}, peerNum, errors.New("comlinkbridge: federation bridge closed")
+	}
+	client := f.client
+	c := f.circuits[peerNum]
+	if c == nil || c.state != CircuitOnline || !c.answered || c.callID == "" {
+		f.mu.Unlock()
+		return fabricaWireResponse{}, peerNum, fmt.Errorf("comlinkbridge: peer %.16s not online for %s", peerNum, opKind)
+	}
+	if c.protoVersion != ComlinkProtoV2 && c.protoVersion != ComlinkProtoV3 {
+		f.mu.Unlock()
+		return fabricaWireResponse{}, peerNum, ErrRemoteParentUnsupported
+	}
+	if !c.helloVerified {
+		f.mu.Unlock()
+		return fabricaWireResponse{}, peerNum, fmt.Errorf("comlinkbridge: peer %.16s circuit handshake unverified", peerNum)
+	}
+	if !f.isPeerAllowedForOutboundLocked(peerNum, c) {
+		f.mu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
+		return fabricaWireResponse{}, peerNum, ErrPeerNotAllowed
+	}
+	if c.peerAcceptsSelfKnown && !c.peerAcceptsSelf {
+		f.mu.Unlock()
+		return fabricaWireResponse{}, peerNum, ErrPeerNotAllowed
+	}
+	callID := c.callID
+	protoVer := c.protoVersion
+	f.mu.Unlock()
+
+	if client == nil {
+		return fabricaWireResponse{}, peerNum, errors.New("comlinkbridge: comlink client unavailable")
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			if err := ctx.Err(); err != nil {
+				return fabricaWireResponse{}, peerNum, err
+			}
+			return fabricaWireResponse{}, peerNum, context.DeadlineExceeded
+		}
+		wireReq.TimeoutMs = rem.Milliseconds()
+		if rem%time.Millisecond != 0 {
+			wireReq.TimeoutMs++
+		}
+	}
+	reqID := "fab-" + generateRandomHex(12)
+	wireReq.RequestID = reqID
+	payload, err := json.Marshal(wireReq)
+	if err != nil {
+		return fabricaWireResponse{}, peerNum, err
+	}
+	if len(payload) > maxFabricaPayloadBytes {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+		return fabricaWireResponse{}, peerNum, fmt.Errorf("%w: %s payload %d exceeds %d bytes", ErrFrameTooLarge, opKind, len(payload), maxFabricaPayloadBytes)
+	}
+	msg := remoteOpMessage{
+		NectereOp:    opKind,
+		ProtoVersion: protoVer,
+		MsgID:        newMsgID(),
+		Payload:      payload,
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return fabricaWireResponse{}, peerNum, err
+	}
+	if ShouldChunkFrame(raw) {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+		return fabricaWireResponse{}, peerNum, fmt.Errorf("%w: frame %s size %d exceeds %d bytes", ErrFrameTooLarge, opKind, len(raw), FrameChunkTriggerBytes)
+	}
+
+	ch := make(chan fabricaWireResponse, 1)
+	st := f.getOrCreateFabricaState()
+	st.mu.Lock()
+	if st.pending == nil {
+		st.pending = make(map[string]pendingFabricaRPC)
+	}
+	st.pending[reqID] = pendingFabricaRPC{ch: ch, peerNum: peerNum}
+	st.mu.Unlock()
+	defer func() {
+		st.mu.Lock()
+		delete(st.pending, reqID)
+		st.mu.Unlock()
+	}()
+
+	if err := client.SayFrame(ctx, callID, string(raw)); err != nil {
+		return fabricaWireResponse{}, peerNum, err
+	}
+	select {
+	case resp := <-ch:
+		if resp.Error != "" {
+			return resp, peerNum, decodeFabricaWireError(resp.ErrorCode, resp.Error)
+		}
+		return resp, peerNum, nil
+	case <-ctx.Done():
+		return fabricaWireResponse{}, peerNum, ctx.Err()
+	}
+}
+
+// HandleFabricaOp processes inbound Fabrica compute requests and replies
+// fail-closed against allowlisted parent/worker circuits with verified Ed25519 pins.
+func (f *PeerSessions) HandleFabricaOp(ctx context.Context, peerNum, callID string, op remoteOpMessage) error {
+	if f == nil {
+		return errors.New("comlinkbridge: federation bridge unavailable")
+	}
+	defer runtime.KeepAlive(f)
+	if err := f.InitializationError(); err != nil {
+		return err
+	}
+	isResp := op.NectereOp == OpFabricaResp
+	replyCallID, peerPubID, protoVer, client, err := f.authorizeInboundFabricaPeer(peerNum, callID, isResp)
+	if err != nil {
+		log.Printf("[comlinkbridge/federation] rejected inbound %s from peer %.16s: %v", op.NectereOp, peerNum, err)
+		return err
+	}
+	if f.isDuplicateMsg(peerNum, op.MsgID) {
+		return nil
+	}
+	if len(op.Payload) == 0 {
+		return fmt.Errorf("comlinkbridge: empty payload for %s", op.NectereOp)
+	}
+	if len(op.Payload) > maxFabricaPayloadBytes {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+		return fmt.Errorf("%w: inbound %s payload %d exceeds %d bytes", ErrFrameTooLarge, op.NectereOp, len(op.Payload), maxFabricaPayloadBytes)
+	}
+	if op.NectereOp == OpFabricaResp {
+		return f.handleFabricaResp(peerNum, op.Payload)
+	}
+	return f.handleFabricaReq(ctx, peerNum, peerPubID, replyCallID, protoVer, client, op.NectereOp, op.Payload)
+}
+
+func (f *PeerSessions) authorizeInboundFabricaPeer(peerNum, callID string, isResp bool) (replyCallID, peerPubID string, protoVer int, client *Client, err error) {
+	if !numberBase36Regex.MatchString(peerNum) {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
+		return "", "", 0, nil, ErrPeerNotAllowed
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return "", "", 0, nil, errors.New("comlinkbridge: federation bridge closed")
+	}
+	pPin, inParents := f.allowedParents[peerNum]
+	wPin, inWorkers := f.allowedWorkers[peerNum]
+	if isResp {
+		if !inParents && !inWorkers {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
+			return "", "", 0, nil, ErrPeerNotAllowed
+		}
+	} else if !inParents {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
+		return "", "", 0, nil, ErrPeerNotAllowed
+	}
+	c := f.circuits[peerNum]
+	if c == nil || c.state != CircuitOnline {
+		return "", "", 0, nil, fmt.Errorf("comlinkbridge: peer %.16s circuit not online", peerNum)
+	}
+	if c.protoVersion != ComlinkProtoV2 && c.protoVersion != ComlinkProtoV3 {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
+		return "", "", 0, nil, ErrRemoteParentUnsupported
+	}
+	if !c.helloVerified || c.peerPubID == "" {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
+		return "", "", 0, nil, fmt.Errorf("comlinkbridge: peer %.16s circuit handshake unverified", peerNum)
+	}
+	for _, pin := range []string{pPin, wPin} {
+		if pin != "" && c.peerPubID != pin {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
+			return "", "", 0, nil, ErrPeerKeyPinMismatch
+		}
+	}
+	if callID != "" && c.callID != "" && callID != c.callID {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		return "", "", 0, nil, ErrUnauthorizedStream
+	}
+	replyCallID = callID
+	if replyCallID == "" {
+		replyCallID = c.callID
+	}
+	return replyCallID, c.peerPubID, c.protoVersion, f.client, nil
+}
+
+func (f *PeerSessions) handleFabricaResp(peerNum string, payload json.RawMessage) error {
+	var wireResp fabricaWireResponse
+	if err := json.Unmarshal(payload, &wireResp); err != nil {
+		return fmt.Errorf("comlinkbridge: invalid %s payload: %w", OpFabricaResp, err)
+	}
+	reqID := strings.TrimSpace(wireResp.RequestID)
+	if reqID == "" {
+		return fmt.Errorf("comlinkbridge: %s missing request_id", OpFabricaResp)
+	}
+	st := f.loadFabricaState()
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	entry, ok := st.pending[reqID]
+	st.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	if entry.peerNum != peerNum {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		return ErrUnauthorizedStream
+	}
+	select {
+	case entry.ch <- wireResp:
+	default:
+	}
+	return nil
+}
+
+func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID, callID string, protoVer int, client *Client, opKind string, payload json.RawMessage) error {
+	var wireReq fabricaWireRequest
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wireReq); err != nil {
+		return fmt.Errorf("comlinkbridge: invalid %s payload: %w", opKind, err)
+	}
+	reqID := strings.TrimSpace(wireReq.RequestID)
+	if reqID == "" {
+		return fmt.Errorf("comlinkbridge: %s missing request_id", opKind)
+	}
+	if client == nil || callID == "" {
+		return errors.New("comlinkbridge: comlink client unavailable for fabrica reply")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sendReply := func(resp fabricaWireResponse) error {
+		resp.RequestID = reqID
+		respPayload, err := json.Marshal(resp)
+		if err != nil {
+			return err
+		}
+		if len(respPayload) > maxFabricaPayloadBytes {
+			respPayload, err = json.Marshal(fabricaWireResponse{RequestID: reqID, Error: ErrFrameTooLarge.Error()})
+			if err != nil {
+				return err
+			}
+		}
+		frame := remoteOpMessage{
+			NectereOp:    OpFabricaResp,
+			ProtoVersion: protoVer,
+			MsgID:        newMsgID(),
+			Payload:      respPayload,
+		}
+		raw, err := json.Marshal(frame)
+		if err != nil {
+			return err
+		}
+		if ShouldChunkFrame(raw) {
+			fallback, mErr := json.Marshal(fabricaWireResponse{RequestID: reqID, Error: ErrFrameTooLarge.Error()})
+			if mErr != nil {
+				return mErr
+			}
+			frame.Payload = fallback
+			raw, err = json.Marshal(frame)
+			if err != nil {
+				return err
+			}
+		}
+		return client.SayFrame(ctx, callID, string(raw))
+	}
+	replyErr := func(err error) error {
+		_ = sendReply(fabricaWireResponse{ErrorCode: fabrica.ErrorCode(err), Error: err.Error()})
+		return err
+	}
+
+	admitter := f.FabricaAdmitter()
+	if admitter == nil {
+		return replyErr(ErrFabricaDisabled)
+	}
+	timeout := defaultFabricaRPCTimeout
+	if wireReq.TimeoutMs > 0 {
+		timeout = min(time.Duration(wireReq.TimeoutMs)*time.Millisecond, maxFabricaRPCTimeout)
+	}
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	if opKind == OpFabricaCapacity {
+		snap, err := admitter.Snapshot()
+		if err != nil {
+			return replyErr(err)
+		}
+		return sendReply(fabricaWireResponse{Snapshot: &snap})
+	}
+
+	if wireReq.Auth == nil {
+		return replyErr(fmt.Errorf("%w: missing Nexum auth", ErrFabricaAuthInvalid))
+	}
+	requireFuture := opKind == OpFabricaReserve || opKind == OpFabricaExtend
+	now := time.Now().UTC()
+	leaseRef, err := verifyFabricaNexumAuth(opCtx, *wireReq.Auth, peerPubID, client, now, requireFuture)
+	if err != nil {
+		return replyErr(err)
+	}
+	expectedOwner := "peer:" + peerPubID
+
+	switch opKind {
+	case OpFabricaReserve:
+		if wireReq.Reserve == nil {
+			return replyErr(fmt.Errorf("%w: missing reserve request", fabrica.ErrInvalidRequest))
+		}
+		req := *wireReq.Reserve
+		if req.Owner != "" && req.Owner != expectedOwner {
+			return replyErr(ErrFabricaOwnerMismatch)
+		}
+		if req.DurationSeconds > 0 {
+			dur := time.Duration(req.DurationSeconds) * time.Second
+			if dur/time.Second != time.Duration(req.DurationSeconds) {
+				return replyErr(fabrica.ErrOverflow)
+			}
+			if now.Add(dur).After(wireReq.Auth.Deadline) {
+				return replyErr(fmt.Errorf("%w: requested duration exceeds signed deadline", ErrFabricaAuthInvalid))
+			}
+		}
+		req.Owner = expectedOwner
+		grant, err := admitter.Reserve(fabricaadmit.ReserveInput{
+			Owner:           expectedOwner,
+			Lease:           leaseRef,
+			Request:         &req,
+			AllowPreemption: wireReq.AllowPreemption,
+		})
+		if err != nil {
+			return replyErr(err)
+		}
+		return sendReply(fabricaWireResponse{Grant: &grant})
+
+	case OpFabricaExtend:
+		if wireReq.ReservationID == "" || wireReq.ExtendSeconds <= 0 {
+			return replyErr(fmt.Errorf("%w: invalid extend parameters", fabrica.ErrInvalidRequest))
+		}
+		extra := time.Duration(wireReq.ExtendSeconds) * time.Second
+		if extra/time.Second != time.Duration(wireReq.ExtendSeconds) {
+			return replyErr(fabrica.ErrOverflow)
+		}
+		if cur, ok, gErr := admitter.Get(wireReq.ReservationID); gErr == nil && ok {
+			if cur.ExpiresAt.Add(extra).After(wireReq.Auth.Deadline) {
+				return replyErr(fmt.Errorf("%w: extended expiry exceeds signed deadline", ErrFabricaAuthInvalid))
+			}
+		}
+		grant, err := admitter.Extend(wireReq.ReservationID, wireReq.FenceToken, leaseRef, extra)
+		if err != nil {
+			return replyErr(err)
+		}
+		return sendReply(fabricaWireResponse{Grant: &grant})
+
+	case OpFabricaRelease:
+		if wireReq.ReservationID == "" {
+			return replyErr(fmt.Errorf("%w: missing reservation_id", fabrica.ErrInvalidRequest))
+		}
+		tr, err := admitter.Release(wireReq.ReservationID, wireReq.FenceToken, leaseRef)
+		if err != nil {
+			return replyErr(err)
+		}
+		return sendReply(fabricaWireResponse{Transcript: &tr})
+
+	default:
+		_ = peerNum
+		return replyErr(fmt.Errorf("comlinkbridge: unsupported fabrica op %q", opKind))
+	}
+}
+
+func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubID string, client *Client, now time.Time, requireFuture bool) (fabricaadmit.LeaseRef, error) {
+	if err := auth.Authority.Validate(); err != nil {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
+	}
+	if auth.Authority.ID() != peerPubID || auth.Task.Authority.ID() != peerPubID {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: authority does not match peer identity", ErrFabricaAuthInvalid)
+	}
+	if auth.GrantDigest == "" {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: empty grant_digest", ErrFabricaAuthInvalid)
+	}
+	if auth.Spec.Version != nex.ProtocolVersionV2 {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: unsupported protocol version %d", ErrFabricaAuthInvalid, auth.Spec.Version)
+	}
+	if auth.Task.GoalID != auth.Claim.GoalID || auth.Task.ID() != auth.Claim.TaskID ||
+		auth.Task.SpecificationHash != auth.GrantDigest ||
+		auth.Spec.TaskID != auth.Claim.TaskID || auth.Spec.SpecificationHash != auth.GrantDigest ||
+		auth.Spec.Generation == 0 || auth.Claim.ExpectedGeneration == ^uint64(0) ||
+		auth.Spec.Generation != auth.Claim.ExpectedGeneration+1 ||
+		nex.Hash(auth.Spec) != auth.Claim.ProtocolID {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: task/spec/claim binding mismatch", ErrFabricaAuthInvalid)
+	}
+	if auth.Deadline.IsZero() {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: missing deadline", ErrFabricaAuthInvalid)
+	}
+	if requireFuture && !now.Before(auth.Deadline) {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: deadline elapsed", ErrFabricaAuthInvalid)
+	}
+	wantLimits := nexumledger.WorkerLimitsHash(auth.GrantDigest, auth.Deadline)
+	workerMatched := false
+	for _, role := range auth.Spec.Roles {
+		if role.ID == "worker" {
+			workerMatched = role.Actor == auth.Claim.WorkerID && role.LimitsHash == wantLimits
+			break
+		}
+	}
+	if !workerMatched {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: worker role cutoff mismatch", ErrFabricaAuthInvalid)
+	}
+	if err := nex.Verify(auth.Authority, nex.ClaimSignatureDomain, auth.Claim, auth.ClaimSig); err != nil {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
+	}
+	if auth.AgreementID != "" && client != nil {
+		if _, err := client.AgreementView(ctx, auth.AgreementID); err != nil {
+			return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: agreement_view failed: %v", ErrFabricaAuthInvalid, err)
+		}
+	}
+	return fabricaadmit.LeaseRef{
+		GoalID:      auth.Claim.GoalID,
+		TaskID:      auth.Claim.TaskID,
+		ProtocolID:  auth.Claim.ProtocolID,
+		Generation:  auth.Spec.Generation,
+		WorkerID:    auth.Claim.WorkerID,
+		GrantDigest: auth.GrantDigest,
+		AgreementID: auth.AgreementID,
+	}, nil
+}
+
+func decodeFabricaWireError(code, errText string) error {
+	switch code {
+	case "insufficient_capacity":
+		return fmt.Errorf("%w: %s", fabrica.ErrInsufficientCapacity, errText)
+	case "budget_exceeded":
+		return fmt.Errorf("%w: %s", fabrica.ErrBudgetExceeded, errText)
+	case "request_conflict":
+		return fmt.Errorf("%w: %s", fabrica.ErrRequestConflict, errText)
+	case "no_matching_machine":
+		return fmt.Errorf("%w: %s", fabrica.ErrNoMatchingMachine, errText)
+	case "fenced":
+		return fmt.Errorf("%w: %s", fabrica.ErrFenced, errText)
+	case "already_released":
+		return fmt.Errorf("%w: %s", fabrica.ErrAlreadyReleased, errText)
+	case "already_expired":
+		return fmt.Errorf("%w: %s", fabrica.ErrAlreadyExpired, errText)
+	case "already_preempted":
+		return fmt.Errorf("%w: %s", fabrica.ErrAlreadyPreempted, errText)
+	case "invalid_request":
+		return fmt.Errorf("%w: %s", fabrica.ErrInvalidRequest, errText)
+	case "overflow":
+		return fmt.Errorf("%w: %s", fabrica.ErrOverflow, errText)
+	default:
+		switch {
+		case strings.Contains(errText, ErrFabricaDisabled.Error()):
+			return fmt.Errorf("%w: %s", ErrFabricaDisabled, errText)
+		case strings.Contains(errText, ErrFabricaAuthInvalid.Error()):
+			return fmt.Errorf("%w: %s", ErrFabricaAuthInvalid, errText)
+		case strings.Contains(errText, ErrFabricaOwnerMismatch.Error()):
+			return fmt.Errorf("%w: %s", ErrFabricaOwnerMismatch, errText)
+		default:
+			return decodeDecisionEvalWireError(errText)
+		}
+	}
+}
+
+func (f *FederationBridge) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
+	f.sessionOwner().SetFabricaAdmitter(a)
+}
+
+func (f *FederationBridge) FabricaAdmitter() *fabricaadmit.Admitter {
+	return f.sessionOwner().FabricaAdmitter()
+}
+
+func (f *FederationBridge) RequestFabricaReserve(ctx context.Context, peer string, auth FabricaNexumAuth, req fabrica.ReserveRequest, allowPreemption bool) (fabricaadmit.Grant, string, error) {
+	return f.sessionOwner().RequestFabricaReserve(ctx, peer, auth, req, allowPreemption)
+}
+
+func (f *FederationBridge) RequestFabricaExtend(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64, extra time.Duration) (fabricaadmit.Grant, string, error) {
+	return f.sessionOwner().RequestFabricaExtend(ctx, peer, auth, reservationID, fenceToken, extra)
+}
+
+func (f *FederationBridge) RequestFabricaRelease(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64) (fabricaadmit.Transcript, string, error) {
+	return f.sessionOwner().RequestFabricaRelease(ctx, peer, auth, reservationID, fenceToken)
+}
+
+func (f *FederationBridge) QueryFabricaCapacity(ctx context.Context, peer string) (fabrica.Snapshot, string, error) {
+	return f.sessionOwner().QueryFabricaCapacity(ctx, peer)
+}
+
+func (f *FederationBridge) RequestFabricaReserveGroup(ctx context.Context, members []RemoteFabricaMember) ([]RemoteFabricaGrant, error) {
+	return f.sessionOwner().RequestFabricaReserveGroup(ctx, members)
+}
+
+func (f *FederationBridge) HandleFabricaOp(ctx context.Context, peerNum, callID string, op remoteOpMessage) error {
+	return f.sessionOwner().HandleFabricaOp(ctx, peerNum, callID, op)
+}

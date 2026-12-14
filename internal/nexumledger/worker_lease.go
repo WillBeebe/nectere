@@ -25,6 +25,12 @@ func validateGrantDigest(digest string) error {
 
 // The immutable protocol ID covers this commitment. The task authority signs
 // that ID in the claim, so extending a deadline requires a new signed attempt.
+// WorkerLimitsHash returns the domain-separated commitment binding a worker
+// grant digest and wall-clock deadline inside a Nexum ProtocolSpec worker role.
+func WorkerLimitsHash(grantDigest string, deadline time.Time) string {
+	return workerLimitsHash(grantDigest, deadline)
+}
+
 func workerLimitsHash(grantDigest string, deadline time.Time) string {
 	return nex.Hash(struct{ Domain, GrantDigest, DeadlineUTC string }{
 		"nectere/worker-limit/v1", grantDigest, deadline.UTC().Format(time.RFC3339Nano),

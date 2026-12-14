@@ -24,6 +24,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/coordinator"
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
@@ -52,39 +53,41 @@ const (
 // NodeRunState holds durable live state, Nexum receipt pointers, and outputs for one DAG node.
 // Pointer-containing fields are grouped before scalar fields to eliminate padding and cut GC ptrdata.
 type NodeRunState struct {
-	StartedAt         *time.Time                 `json:"started_at,omitempty"`
-	FinishedAt        *time.Time                 `json:"finished_at,omitempty"`
-	Finalized         *nexumledger.FinalizedNode `json:"finalized,omitempty"`
-	WorkerReceipt     *nexumledger.FinalizedNode `json:"worker_receipt,omitempty"` // original handoff retained across resume
-	ID                string                     `json:"id"`
-	Name              string                     `json:"name"`
-	Agent             string                     `json:"agent"`
-	LeaseWorker       string                     `json:"lease_worker,omitempty"`
-	WorkerGrantDigest string                     `json:"worker_grant_digest,omitempty"`
-	SessionMode       string                     `json:"session_mode"`
-	SessionFrom       string                     `json:"session_from,omitempty"`
-	SwarmMode         string                     `json:"swarm_mode,omitempty"`
-	NexumSwarmID      string                     `json:"nexum_swarm_id,omitempty"`
-	ModelRequested    string                     `json:"model_requested,omitempty"`
-	ModelEnum         string                     `json:"model_enum,omitempty"`
-	ModelLabel        string                     `json:"model_label,omitempty"`
-	ModelWarning      string                     `json:"model_warning,omitempty"`
-	Status            string                     `json:"status"`
-	Outcome           string                     `json:"outcome,omitempty"` // accepted | incomplete | rejected
-	ConversationID    string                     `json:"conversation_id,omitempty"`
-	Output            string                     `json:"output,omitempty"`
-	Assessment        string                     `json:"assessment,omitempty"`
-	Error             string                     `json:"error,omitempty"`
-	NexumTaskID       string                     `json:"nexum_task_id,omitempty"`
-	NexumProtocolID   string                     `json:"nexum_protocol_id,omitempty"`
-	NexumHead         string                     `json:"nexum_head,omitempty"`
-	HandoffDigest     string                     `json:"handoff_digest,omitempty"`
-	Turns             int                        `json:"turns,omitempty"`
-	QuestionsAnswered int                        `json:"questions_answered,omitempty"`
-	PermissionsSolved int                        `json:"permissions_solved,omitempty"`
-	Attempts          int                        `json:"attempts,omitempty"`
-	EndStepIndex      int32                      `json:"end_step_index,omitempty"`
-	Swarm             bool                       `json:"swarm"`
+	StartedAt               *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt              *time.Time                 `json:"finished_at,omitempty"`
+	Finalized               *nexumledger.FinalizedNode `json:"finalized,omitempty"`
+	WorkerReceipt           *nexumledger.FinalizedNode `json:"worker_receipt,omitempty"` // original handoff retained across resume
+	ID                      string                     `json:"id"`
+	Name                    string                     `json:"name"`
+	Agent                   string                     `json:"agent"`
+	LeaseWorker             string                     `json:"lease_worker,omitempty"`
+	WorkerGrantDigest       string                     `json:"worker_grant_digest,omitempty"`
+	FabricaReservationID    string                     `json:"fabrica_reservation_id,omitempty"`
+	FabricaTranscriptDigest string                     `json:"fabrica_transcript_digest,omitempty"`
+	SessionMode             string                     `json:"session_mode"`
+	SessionFrom             string                     `json:"session_from,omitempty"`
+	SwarmMode               string                     `json:"swarm_mode,omitempty"`
+	NexumSwarmID            string                     `json:"nexum_swarm_id,omitempty"`
+	ModelRequested          string                     `json:"model_requested,omitempty"`
+	ModelEnum               string                     `json:"model_enum,omitempty"`
+	ModelLabel              string                     `json:"model_label,omitempty"`
+	ModelWarning            string                     `json:"model_warning,omitempty"`
+	Status                  string                     `json:"status"`
+	Outcome                 string                     `json:"outcome,omitempty"` // accepted | incomplete | rejected
+	ConversationID          string                     `json:"conversation_id,omitempty"`
+	Output                  string                     `json:"output,omitempty"`
+	Assessment              string                     `json:"assessment,omitempty"`
+	Error                   string                     `json:"error,omitempty"`
+	NexumTaskID             string                     `json:"nexum_task_id,omitempty"`
+	NexumProtocolID         string                     `json:"nexum_protocol_id,omitempty"`
+	NexumHead               string                     `json:"nexum_head,omitempty"`
+	HandoffDigest           string                     `json:"handoff_digest,omitempty"`
+	Turns                   int                        `json:"turns,omitempty"`
+	QuestionsAnswered       int                        `json:"questions_answered,omitempty"`
+	PermissionsSolved       int                        `json:"permissions_solved,omitempty"`
+	Attempts                int                        `json:"attempts,omitempty"`
+	EndStepIndex            int32                      `json:"end_step_index,omitempty"`
+	Swarm                   bool                       `json:"swarm"`
 }
 
 // GateRunState records the verified Nexum AccordGate resolution for a pipeline gate.
@@ -298,8 +301,10 @@ type Manager struct {
 	jevRunner           *decisions.ShadowRunner
 	fallbackBucketCtrl  *swarm.BucketQuotaController
 	fallbackCongestion  *swarm.CongestionLoader
+	fabrica             *fabricaadmit.Admitter
 	onChange            atomic.Pointer[func(runID, status string)]
 	runWorker           func(context.Context, leaseworker.Spec, string, time.Time) (string, error)
+	runWorkerWithGrant  func(context.Context, leaseworker.Spec, string, time.Time, leaseworker.RuntimeGrant) (string, error)
 	runs                map[string]*RunState
 	runIndex            map[string]runSummary
 	coldCache           *coldRunLRU
@@ -348,7 +353,6 @@ func NewManager(ls lsclient.API, dataDir string) (*Manager, error) {
 	}
 	m := &Manager{
 		ls:             ls,
-		runWorker:      leaseworker.Run,
 		runs:           make(map[string]*RunState),
 		runIndex:       make(map[string]runSummary),
 		coldCache:      newColdRunLRU(defaultColdRunCacheCap),
@@ -387,6 +391,27 @@ func (m *Manager) SetJevRunner(r *decisions.ShadowRunner) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.jevRunner = r
+}
+
+// SetFabricaAdmitter attaches (or clears when a == nil) the durable Fabrica
+// admission controller used to gate lease_worker executions on this host.
+func (m *Manager) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fabrica = a
+}
+
+// FabricaAdmitter returns the configured Fabrica admitter, or nil.
+func (m *Manager) FabricaAdmitter() *fabricaadmit.Admitter {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fabrica
 }
 
 // JevRunner returns the currently attached Jev shadow evaluation runner, if any.
@@ -854,6 +879,7 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 			if n.LeaseWorker != "" {
 				n.Finalized, n.WorkerReceipt = nil, nil
 				n.WorkerGrantDigest, n.NexumHead, n.HandoffDigest = "", "", ""
+				n.FabricaReservationID, n.FabricaTranscriptDigest = "", ""
 				n.NexumTaskID, n.NexumProtocolID = "", ""
 				n.Output, n.Assessment = "", ""
 				n.Attempts = 0

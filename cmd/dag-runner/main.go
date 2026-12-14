@@ -30,12 +30,14 @@ import (
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/exchange"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/harness/antigravity"
 	_ "github.com/WillBeebe/nectere/internal/harness/claude"
 	_ "github.com/WillBeebe/nectere/internal/harness/codex"
 	_ "github.com/WillBeebe/nectere/internal/harness/cursor"
 	_ "github.com/WillBeebe/nectere/internal/harness/opencode"
+	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
@@ -555,6 +557,21 @@ func main() {
 		_ = drv.Close()
 		log.Fatalf("init DAG manager: %v", err)
 	}
+	fabricaAdmitter, err := fabricaadmit.OpenFromEnv(dataDir)
+	if err != nil {
+		_ = drv.Close()
+		log.Fatalf("init fabrica admitter: %v", err)
+	}
+	if fabricaAdmitter != nil {
+		rec, rErr := fabricaAdmitter.Reconcile(context.Background(), leaseworker.UnitActive, nil)
+		if rErr != nil {
+			_ = drv.Close()
+			log.Fatalf("reconcile fabrica state: %v", rErr)
+		}
+		log.Printf("[fabrica] enabled state=%s expired=%d released=%d retained=%d",
+			fabricaAdmitter.StatePath(), len(rec.Expired), len(rec.Released), len(rec.Retained))
+		mgr.SetFabricaAdmitter(fabricaAdmitter)
+	}
 
 	vaultKey, err := nexumledger.LoadOrCreateVaultKey(filepath.Join(dataDir, "vault.key"))
 	if err != nil {
@@ -721,6 +738,7 @@ func main() {
 				}
 			}()
 		}
+		cb.SetFabricaAdmitter(fabricaAdmitter)
 	})
 
 	httpSrv := &http.Server{
@@ -1571,6 +1589,7 @@ func (l *comlinkLifecycle) closeBridge() {
 		cb.SetSwarmRPCHandler(nil)
 		cb.SetOperatorReadHandler(nil)
 		cb.SetDecisionsRunner(nil)
+		cb.SetFabricaAdmitter(nil)
 		cb.Close()
 	}
 }

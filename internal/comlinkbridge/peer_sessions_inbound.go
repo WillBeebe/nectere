@@ -650,6 +650,17 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 				log.Printf("[comlinkbridge/federation] compute op (peer=%.16s): %v", peerNum, err)
 			}
 		})
+	case OpFabricaResp:
+		if err := f.HandleFabricaOp(ctx, peerNum, ev.Call, op); err != nil {
+			log.Printf("[comlinkbridge/federation] fabrica response (peer=%.16s): %v", peerNum, err)
+		}
+	case OpFabricaReserve, OpFabricaExtend, OpFabricaRelease, OpFabricaCapacity:
+		callID := ev.Call
+		f.dispatchInboundControlAsync(ctx, maxFabricaRPCTimeout+2*time.Second, func(runCtx context.Context) {
+			if err := f.HandleFabricaOp(runCtx, peerNum, callID, op); err != nil {
+				log.Printf("[comlinkbridge/federation] fabrica op %s (peer=%.16s): %v", op.NectereOp, peerNum, err)
+			}
+		})
 	}
 	return true
 }

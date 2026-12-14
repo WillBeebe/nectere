@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/schema"
@@ -20,7 +21,7 @@ func (m *Manager) runLeaseWorkerNode(ctx context.Context, runID string, node sch
 	workspaceURIs []string, ledger *nexumledger.RunLedger, goal, acceptance string,
 	deps []nexumledger.PinnedDep, gateDeps []nex.TaskGateDependency, inputs []nex.NamedArtifact) (runErr error) {
 	var final *nexumledger.FinalizedNode
-	var output, assessment string
+	var output, assessment, fabricaResID, fabricaTranscriptDigest string
 	defer func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -29,6 +30,12 @@ func (m *Manager) runLeaseWorkerNode(ctx context.Context, runID string, node sch
 		now := time.Now().UTC()
 		ns.FinishedAt = &now
 		st.UpdatedAt = now
+		if fabricaResID != "" {
+			ns.FabricaReservationID = fabricaResID
+		}
+		if fabricaTranscriptDigest != "" {
+			ns.FabricaTranscriptDigest = fabricaTranscriptDigest
+		}
 		if runErr == nil {
 			ns.Status = NodeStatusCompleted
 		} else {
@@ -63,6 +70,51 @@ func (m *Manager) runLeaseWorkerNode(ctx context.Context, runID string, node sch
 		if err != nil {
 			return err
 		}
+		var (
+			runtimeGrant leaseworker.RuntimeGrant
+			fabGrant     *fabricaadmit.Grant
+			leaseRef     fabricaadmit.LeaseRef
+			fabReleased  bool
+		)
+		admitter := m.FabricaAdmitter()
+		if admitter != nil {
+			leaseRef = fabricaadmit.LeaseRef{
+				GoalID:      attempt.Lease.GoalID,
+				TaskID:      attempt.Lease.TaskID,
+				ProtocolID:  attempt.Lease.ProtocolID,
+				Generation:  attempt.Lease.Generation,
+				WorkerID:    attempt.Lease.WorkerID,
+				GrantDigest: grant,
+			}
+			fg, fErr := admitter.Reserve(fabricaadmit.ReserveInput{
+				Owner:        runID,
+				Profile:      node.LeaseWorker,
+				RunID:        runID,
+				NodeID:       node.ID,
+				Lease:        leaseRef,
+				Spec:         &spec,
+				TTL:          ttl,
+				AllocateUnit: true,
+			})
+			if fErr != nil {
+				err = fmt.Errorf("fabrica reserve: %w", fErr)
+			} else {
+				fabGrant = &fg
+				runtimeGrant = fg.RuntimeGrant
+				fabricaResID = fg.Reservation.ID
+			}
+		}
+		releaseFabrica := func() error {
+			if admitter == nil || fabGrant == nil || fabReleased {
+				return nil
+			}
+			fabReleased = true
+			tr, rErr := admitter.Release(fabGrant.Reservation.ID, fabGrant.Reservation.FenceToken, leaseRef)
+			if rErr == nil {
+				fabricaTranscriptDigest = tr.Digest
+			}
+			return rErr
+		}
 		m.mu.Lock()
 		st := m.runs[runID]
 		ns := st.Nodes[node.ID]
@@ -70,14 +122,26 @@ func (m *Manager) runLeaseWorkerNode(ctx context.Context, runID string, node sch
 		ns.NexumTaskID = attempt.Task.ID()
 		ns.NexumProtocolID = attempt.Lease.ProtocolID
 		ns.WorkerGrantDigest = grant
+		ns.FabricaReservationID = fabricaResID
 		st.NexumPlanHead = ledger.PlanHead()
 		st.UpdatedAt = time.Now().UTC()
 		m.persistLocked(st)
 		m.mu.Unlock()
 
-		output, err = m.executeLeaseWorker(ctx, spec, workspace, attempt.WorkerDeadline, func() error {
-			return ledger.CheckWorkerLease(attempt, grant)
-		})
+		if err == nil {
+			output, err = m.executeLeaseWorkerWithGrant(ctx, spec, workspace, attempt.WorkerDeadline, runtimeGrant, func() error {
+				if lErr := ledger.CheckWorkerLease(attempt, grant); lErr != nil {
+					return lErr
+				}
+				if admitter != nil && fabGrant != nil {
+					return admitter.Check(fabGrant.Reservation.ID, fabGrant.Reservation.FenceToken, leaseRef)
+				}
+				return nil
+			})
+			if relErr := releaseFabrica(); err == nil && relErr != nil {
+				err = fmt.Errorf("fabrica release: %w", relErr)
+			}
+		}
 		if err == nil && !utf8.ValidString(output) {
 			err = errors.New("worker text output must be valid UTF-8")
 		}
@@ -108,7 +172,11 @@ func (m *Manager) resolveWorker(profile string, workspaceURIs []string) (leasewo
 	if err != nil {
 		return leaseworker.Spec{}, "", err
 	}
-	for _, authorityDir := range []string{m.dataDir, strings.TrimSpace(os.Getenv("PLUGIN_DATA"))} {
+	authorityDirs := []string{m.dataDir, strings.TrimSpace(os.Getenv("PLUGIN_DATA"))}
+	if a := m.FabricaAdmitter(); a != nil {
+		authorityDirs = append(authorityDirs, filepath.Dir(a.StatePath()), a.InventoryPath())
+	}
+	for _, authorityDir := range authorityDirs {
 		if authorityDir == "" {
 			continue
 		}
@@ -130,6 +198,10 @@ func (m *Manager) resolveWorker(profile string, workspaceURIs []string) (leasewo
 }
 
 func (m *Manager) executeLeaseWorker(ctx context.Context, spec leaseworker.Spec, workspace string, deadline time.Time, checkLease func() error) (string, error) {
+	return m.executeLeaseWorkerWithGrant(ctx, spec, workspace, deadline, leaseworker.RuntimeGrant{}, checkLease)
+}
+
+func (m *Manager) executeLeaseWorkerWithGrant(ctx context.Context, spec leaseworker.Spec, workspace string, deadline time.Time, grant leaseworker.RuntimeGrant, checkLease func() error) (string, error) {
 	if err := checkLease(); err != nil {
 		return "", err
 	}
@@ -157,7 +229,16 @@ func (m *Manager) executeLeaseWorker(ctx context.Context, spec leaseworker.Spec,
 			}
 		}
 	}()
-	output, err := m.runWorker(workCtx, spec, workspace, deadline)
+	var output string
+	var err error
+	switch {
+	case m.runWorkerWithGrant != nil:
+		output, err = m.runWorkerWithGrant(workCtx, spec, workspace, deadline, grant)
+	case m.runWorker != nil:
+		output, err = m.runWorker(workCtx, spec, workspace, deadline)
+	default:
+		output, err = leaseworker.RunWithGrant(workCtx, spec, workspace, deadline, grant)
+	}
 	cause := context.Cause(workCtx)
 	stop(nil)
 	<-done

@@ -2163,6 +2163,9 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	if isHealthyDecisionsRunner(decRunner) && !capabilitySliceContains(capInfo.Capabilities, CapabilityDecisionsAPI) {
 		capInfo.Capabilities = append(capInfo.Capabilities, CapabilityDecisionsAPI)
 	}
+	if h != nil && h.fed != nil && h.fed.FabricaAdmitter() != nil && !capabilitySliceContains(capInfo.Capabilities, CapabilityFabricaCompute) {
+		capInfo.Capabilities = append(capInfo.Capabilities, CapabilityFabricaCompute)
+	}
 	if h.gitRemote != "" || strings.TrimSpace(h.opts.GitRemote) != "" {
 		capInfo.SupportsGitRefRemote = true
 	}

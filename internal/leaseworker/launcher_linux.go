@@ -6,8 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,9 +29,10 @@ const (
 // The same installed binary runs as the transient service's main process.
 // An inherited Unix socket carries the request and a pinned coordinator pidfd.
 type serviceRequest struct {
-	Spec     Spec
-	Deadline time.Time
-	Unit     string
+	Spec           Spec
+	Deadline       time.Time
+	Unit           string
+	VisibleDevices []int64 `json:"visible_devices,omitempty"`
 }
 
 func init() {
@@ -49,11 +48,10 @@ func init() {
 // Run starts a confined process tree on the local Linux user service manager
 // under a freshly generated transient unit name.
 func Run(ctx context.Context, spec Spec, workspace string, deadline time.Time) (string, error) {
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
+	unit, err := NewUnitName()
+	if err != nil {
 		return "", err
 	}
-	unit := unitPrefix + hex.EncodeToString(nonce[:]) + unitSuffix
 	return RunUnit(ctx, unit, spec, workspace, deadline)
 }
 
@@ -63,7 +61,16 @@ func RunUnit(ctx context.Context, unit string, spec Spec, workspace string, dead
 	if err := ValidateUnit(unit); err != nil {
 		return "", err
 	}
+	return RunWithGrant(ctx, spec, workspace, deadline, RuntimeGrant{Unit: unit})
+}
+
+// RunWithGrant starts a confined process tree using an optional pre-allocated
+// transient unit name and accelerator device indices from an admitted reservation.
+func RunWithGrant(ctx context.Context, spec Spec, workspace string, deadline time.Time, grant RuntimeGrant) (string, error) {
 	if err := spec.Validate(); err != nil {
+		return "", err
+	}
+	if _, err := formatVisibleDevices(spec, grant.VisibleDevices); err != nil {
 		return "", err
 	}
 	if workspace != spec.Workspace || !filepath.IsAbs(workspace) || workspace != filepath.Clean(workspace) {
@@ -89,7 +96,16 @@ func RunUnit(ctx context.Context, unit string, spec Spec, workspace string, dead
 	if strings.ContainsAny(executable, "%$") {
 		return "", errors.New("launcher path contains a systemd expansion character")
 	}
-	req, err := json.Marshal(serviceRequest{spec, deadline, unit})
+	unit := grant.Unit
+	if unit == "" {
+		unit, err = NewUnitName()
+		if err != nil {
+			return "", err
+		}
+	} else if err := ValidateUnit(unit); err != nil {
+		return "", err
+	}
+	req, err := json.Marshal(serviceRequest{spec, deadline, unit, append([]int64(nil), grant.VisibleDevices...)})
 	if err != nil || len(req) >= maxRequest {
 		return "", errors.New("invalid or oversized lease worker specification")
 	}
@@ -110,8 +126,11 @@ func RunUnit(ctx context.Context, unit string, spec Spec, workspace string, dead
 		"-p", "RestrictRealtime=yes", "-p", "SystemCallArchitectures=native",
 		"-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
 		"-p", "SystemCallFilter=~@keyring bpf perf_event_open io_uring_setup",
-		"--", executable, serviceArg,
 	}
+	if spec.MaxOpenFiles > 0 {
+		args = append(args, "-p", fmt.Sprintf("LimitNOFILE=%d", spec.MaxOpenFiles))
+	}
+	args = append(args, "--", executable, serviceArg)
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", args...)
 	cmd.Stdin = input
 	output, diagnostic := &boundedOutput{}, &boundedOutput{}
@@ -221,7 +240,7 @@ func serveWorker() error {
 	}
 	defer stopWatch()
 	worker := make(chan error, 1)
-	go func() { worker <- runSandbox(ctx, req.Spec) }()
+	go func() { worker <- runSandbox(ctx, req.Spec, req.VisibleDevices) }()
 	select {
 	case err := <-worker:
 		return err
@@ -255,4 +274,34 @@ func verifyCgroup(req serviceRequest) error {
 	return verifyCgroupValues(trimmed, req.Unit, req.Spec, func(name string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(dir, name))
 	})
+}
+
+// UnitActive reports whether a transient lease-worker systemd user unit is
+// still running. When systemd cannot be queried or returns an unrecognized
+// state, it returns (false, false) so restart reconciliation fails closed.
+func UnitActive(ctx context.Context, unit string) (active bool, known bool) {
+	if err := ValidateUnit(unit); err != nil {
+		return false, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--user", "is-active", unit).Output()
+	state := strings.TrimSpace(string(out))
+	switch state {
+	case "active", "activating", "reloading", "deactivating", "refreshing":
+		return true, true
+	case "inactive", "failed":
+		return false, true
+	default:
+		if err == nil && state != "" {
+			return true, true
+		}
+		return false, false
+	}
 }

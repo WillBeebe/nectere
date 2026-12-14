@@ -132,7 +132,12 @@ func normalizeNectereOp(raw string) string {
 		OpOperatorRead,
 		OpOperatorReadResp,
 		OpDecisionEval,
-		OpDecisionEvalResp:
+		OpDecisionEvalResp,
+		OpFabricaReserve,
+		OpFabricaExtend,
+		OpFabricaRelease,
+		OpFabricaCapacity,
+		OpFabricaResp:
 		return raw
 	default:
 		return "other"

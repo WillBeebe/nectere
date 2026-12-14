@@ -17,6 +17,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
@@ -314,6 +315,23 @@ func (b *Bridge) DecisionsRunner() *decisions.ShadowRunner {
 		return nil
 	}
 	return b.Federation.DecisionsRunner()
+}
+
+// SetFabricaAdmitter attaches (or clears when a == nil) the durable Fabrica
+// admitter used to serve inbound Comlink compute RPCs and advertise fabrica_compute.
+func (b *Bridge) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
+	if b == nil || b.Federation == nil {
+		return
+	}
+	b.Federation.SetFabricaAdmitter(a)
+}
+
+// FabricaAdmitter returns the Fabrica admitter attached to b.Federation, or nil.
+func (b *Bridge) FabricaAdmitter() *fabricaadmit.Admitter {
+	if b == nil || b.Federation == nil {
+		return nil
+	}
+	return b.Federation.FabricaAdmitter()
 }
 
 // SetPacketMeshFetcher attaches (or clears when fetcher == nil) the PacketMeshFetcher

@@ -145,7 +145,7 @@ func IsKnownFederationOp(op string) bool {
 		OpCustodyStatusReply:
 		return true
 	default:
-		return IsRemoteControlOp(op) || IsDecisionEvalOp(op) || IsComputeOp(op) || IsPacketOp(op)
+		return IsRemoteControlOp(op) || IsDecisionEvalOp(op) || IsComputeOp(op) || IsFabricaOp(op) || IsPacketOp(op)
 	}
 }
 
