@@ -37,6 +37,10 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 		if strings.TrimSpace(mem.GraphBgTheme) != "" {
 			graphBg = mcp.NormalizeGraphBgTheme(mem.GraphBgTheme)
 		}
+		graphTexture := def.GraphBgTexture
+		if mcp.IsValidGraphBgTexture(mem.GraphBgTexture) {
+			graphTexture = mcp.NormalizeGraphBgTexture(mem.GraphBgTexture)
+		}
 		brightness := def.PlasmaBrightness
 		if mem.PlasmaBrightness > 0 {
 			brightness = mcp.NormalizePlasmaBrightness(mem.PlasmaBrightness)
@@ -51,6 +55,7 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 			GraphOrientation:    orient,
 			ProgressStyle:       progStyle,
 			GraphBgTheme:        graphBg,
+			GraphBgTexture:      graphTexture,
 			PlasmaBrightness:    brightness,
 			UIScale:             uiScale,
 		}
@@ -68,6 +73,7 @@ type uiPrefsUpdateRequest struct {
 	GraphOrientation    *string `json:"graph_orientation"`
 	ProgressStyle       *string `json:"progress_style"`
 	GraphBgTheme        *string `json:"graph_bg_theme"`
+	GraphBgTexture      *string `json:"graph_bg_texture"`
 	PlasmaBrightness    *int    `json:"plasma_brightness"`
 	UIScale             *string `json:"ui_scale"`
 }
@@ -127,6 +133,16 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var rawGraphTexture string
+	if req.GraphBgTexture != nil {
+		rawGraphTexture = strings.TrimSpace(*req.GraphBgTexture)
+		if rawGraphTexture != "" && !mcp.IsValidGraphBgTexture(rawGraphTexture) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid graph_bg_texture: must be strokes, ascii, braille, hex, katakana, circuit, halftone, blocks, runes, or topo",
+			})
+			return
+		}
+	}
 	if req.PlasmaBrightness != nil {
 		if !mcp.IsValidPlasmaBrightness(*req.PlasmaBrightness) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -161,6 +177,9 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 	}
 	if rawGraphBg != "" {
 		prefs.GraphBgTheme = mcp.NormalizeGraphBgTheme(rawGraphBg)
+	}
+	if rawGraphTexture != "" {
+		prefs.GraphBgTexture = mcp.NormalizeGraphBgTexture(rawGraphTexture)
 	}
 	if req.PlasmaBrightness != nil {
 		prefs.PlasmaBrightness = mcp.NormalizePlasmaBrightness(*req.PlasmaBrightness)

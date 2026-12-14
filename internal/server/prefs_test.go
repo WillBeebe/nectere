@@ -221,6 +221,7 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 	t.Setenv(mcp.EnvGraphOrientation, "")
 	t.Setenv(mcp.EnvProgressStyle, "")
 	t.Setenv(mcp.EnvMeshPlacementPolicy, "")
+	t.Setenv(mcp.EnvGraphBgTexture, "")
 	t.Setenv(mcp.EnvUIScale, "")
 
 	const tok = "prefs-sse-tok"
@@ -249,6 +250,7 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 		"graph_orientation":     "LR",
 		"progress_style":        "studio",
 		"mesh_placement_policy": "prefer_mesh",
+		"graph_bg_texture":      "circuit",
 		"plasma_brightness":     145,
 		"ui_scale":              "125%",
 	}); code != http.StatusOK {
@@ -265,13 +267,13 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 		}
 		if got.ModelIconPack != mcp.ModelIconPackPhysics || got.GraphOrientation != mcp.GraphOrientationLR ||
 			got.ProgressStyle != mcp.ProgressStyleStudio || got.MeshPlacementPolicy != mcp.MeshPlacementPreferMesh ||
-			got.PlasmaBrightness != 145 || got.UIScale != mcp.UIScale125 {
+			got.GraphBgTexture != mcp.GraphBgTextureCircuit || got.PlasmaBrightness != 145 || got.UIScale != mcp.UIScale125 {
 			t.Fatalf("%s unexpected prefs payload: %+v", label, got)
 		}
 	}
 
 	// 2. Rejected POST /api/prefs and failed set_ui_prefs must NOT publish SSE prefs events.
-	for _, bad := range []string{`{"model_icon_pack":"bogus"}`, `{"ui_scale":"200"}`} {
+	for _, bad := range []string{`{"model_icon_pack":"bogus"}`, `{"graph_bg_texture":"bogus"}`, `{"ui_scale":"200"}`} {
 		if code, _, _ := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", bad); code != http.StatusBadRequest {
 			t.Fatalf("invalid POST /api/prefs %s status=%d, want 400", bad, code)
 		}
@@ -290,11 +292,18 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 	if !errScaleMCP.IsError {
 		t.Fatalf("expected invalid set_ui_prefs.ui_scale MCP call to fail, got %+v", errScaleMCP)
 	}
+	errTexMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 3, "nex_swarm_status", map[string]any{
+		"swarm_id":     snap.SwarmID,
+		"set_ui_prefs": map[string]any{"graph_bg_texture": "invalid_texture"},
+	})
+	if !errTexMCP.IsError {
+		t.Fatalf("expected invalid set_ui_prefs.graph_bg_texture MCP call to fail, got %+v", errTexMCP)
+	}
 
 	// 3. Successful MCP call with set_ui_prefs publishes updated event="prefs" globally (no skipped failure event).
-	okMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 3, "nex_swarm_status", map[string]any{
+	okMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 4, "nex_swarm_status", map[string]any{
 		"swarm_id":     snap.SwarmID,
-		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "progress_style": "equalizer", "ui_scale": "150%"},
+		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "progress_style": "equalizer", "graph_bg_texture": "matrix", "ui_scale": "150%"},
 	})
 	if okMCP.IsError {
 		t.Fatalf("valid set_ui_prefs MCP call failed: %+v", okMCP)
@@ -308,12 +317,12 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &got); err != nil {
 			t.Fatalf("%s unmarshal mcp prefs: %v", label, err)
 		}
-		if got.ModelIconPack != mcp.ModelIconPackText || got.ProgressStyle != mcp.ProgressStyleEqualizer || got.UIScale != mcp.UIScale150 {
+		if got.ModelIconPack != mcp.ModelIconPackText || got.ProgressStyle != mcp.ProgressStyleEqualizer || got.GraphBgTexture != mcp.GraphBgTextureKatakana || got.UIScale != mcp.UIScale150 {
 			t.Fatalf("%s unexpected mcp prefs payload: %+v", label, got)
 		}
 	}
 
-	// 4. In-memory POST /api/prefs (DataDir="") also broadcasts event="prefs" with normalized ui_scale.
+	// 4. In-memory POST /api/prefs (DataDir="") also broadcasts event="prefs" with normalized ui_scale and graph_bg_texture.
 	hMem := newServerTestHarness(t, false, func(c *Config) { c.DataDir = ""; c.Token = "mem-sse-tok"; c.LS = nil })
 	hMem.Srv.events.mu.Lock()
 	hMem.Srv.events.coalesce = 2 * time.Second
@@ -322,12 +331,12 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 	tsMem := mustLiveServer(t, hMem.Handler)
 	subMem := openSSEStreamQuery(t, tsMem.Client(), tsMem.URL, "mem-sse-tok", "?swarm_id=sw-only", 5*time.Second)
 	defer subMem.close()
-	if code, _, body := hMem.doLive(t, tsMem.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics","ui_scale":"125%"}`); code != http.StatusOK {
+	if code, _, body := hMem.doLive(t, tsMem.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics","graph_bg_texture":"dots","ui_scale":"125%"}`); code != http.StatusOK {
 		t.Fatalf("in-memory POST /api/prefs status=%d body=%s", code, body)
 	}
 	ev, data := readSSEEventWithin(t, subMem, "subMem", 500*time.Millisecond)
 	var memGot mcp.UIPrefs
-	if ev != "prefs" || json.Unmarshal([]byte(data), &memGot) != nil || memGot.ModelIconPack != mcp.ModelIconPackPhysics || memGot.UIScale != mcp.UIScale125 {
+	if ev != "prefs" || json.Unmarshal([]byte(data), &memGot) != nil || memGot.ModelIconPack != mcp.ModelIconPackPhysics || memGot.GraphBgTexture != mcp.GraphBgTextureHalftone || memGot.UIScale != mcp.UIScale125 {
 		t.Fatalf("in-memory prefs SSE mismatch: ev=%q data=%s", ev, data)
 	}
 }
@@ -831,6 +840,158 @@ func TestPrefs_UIScaleHTTPAndSSEPersistWithoutSnapBack(t *testing.T) {
 			srv2.Handler().ServeHTTP(rec, req)
 			var reloaded mcp.UIPrefs
 			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reloaded) != nil || reloaded.UIScale != mcp.UIScale150 {
+				t.Fatalf("reloaded GET /api/prefs status=%d got=%+v body=%s", rec.Code, reloaded, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestPrefs_GraphBgTextureEndpointPersistenceAndValidation(t *testing.T) {
+	t.Setenv(mcp.EnvGraphBgTexture, "")
+	t.Setenv(mcp.EnvProgressStyle, "")
+
+	for _, mode := range []struct {
+		name     string
+		inMemory bool
+	}{
+		{"disk", false},
+		{"in_memory", true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			tok := "bg-texture-tok-" + mode.name
+			h := newServerTestHarness(t, false, func(c *Config) {
+				c.Token = tok
+				c.LS = nil
+				if mode.inMemory {
+					c.DataDir = ""
+				}
+			})
+			h.Srv.events.mu.Lock()
+			h.Srv.events.coalesce = 2 * time.Second
+			h.Srv.events.ping = 30 * time.Second
+			h.Srv.events.mu.Unlock()
+			ts := mustLiveServer(t, h.Handler)
+			sub := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "?swarm_id=sw-unrelated", 15*time.Second)
+			defer sub.close()
+
+			getTexture := func(label string) string {
+				t.Helper()
+				var cur mcp.UIPrefs
+				if code := h.liveJSON(t, ts.URL, http.MethodGet, "/api/prefs", nil, &cur); code != http.StatusOK {
+					t.Fatalf("%s: GET /api/prefs status=%d", label, code)
+				}
+				return cur.GraphBgTexture
+			}
+			nextPrefsEvent := func(label string) mcp.UIPrefs {
+				t.Helper()
+				ev, data := readSSEEventWithin(t, sub, label, 2*time.Second)
+				var pushed mcp.UIPrefs
+				if ev != "prefs" {
+					t.Fatalf("%s: SSE event=%q, want prefs (data=%s)", label, ev, data)
+				}
+				if err := json.Unmarshal([]byte(data), &pushed); err != nil {
+					t.Fatalf("%s: unmarshal SSE prefs: %v (data=%s)", label, err, data)
+				}
+				return pushed
+			}
+
+			// Env fallback works when no prefs are persisted yet.
+			t.Setenv(mcp.EnvGraphBgTexture, "runes")
+			if got := getTexture("env fallback"); got != mcp.GraphBgTextureRunes {
+				t.Fatalf("env fallback graph_bg_texture = %q, want %q", got, mcp.GraphBgTextureRunes)
+			}
+			t.Setenv(mcp.EnvGraphBgTexture, "")
+			if got := getTexture("default"); got != mcp.GraphBgTextureStrokes {
+				t.Fatalf("default graph_bg_texture = %q, want %q", got, mcp.GraphBgTextureStrokes)
+			}
+
+			// Invalid non-empty values return HTTP 400 and never persist or broadcast SSE.
+			for _, bad := range []string{"bogus", "sparkle", "krypton", "plasma"} {
+				code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", map[string]any{"graph_bg_texture": bad})
+				if code != http.StatusBadRequest {
+					t.Fatalf("POST graph_bg_texture=%q status=%d (%s), want 400", bad, code, body)
+				}
+				if !strings.Contains(string(body), "invalid graph_bg_texture") {
+					t.Fatalf("POST graph_bg_texture=%q error body=%s, want invalid graph_bg_texture", bad, body)
+				}
+			}
+			if !mode.inMemory {
+				if _, err := os.Stat(filepath.Join(h.DataDir, "ui_prefs.json")); !os.IsNotExist(err) {
+					t.Fatalf("ui_prefs.json should not exist after rejected POST, stat err=%v", err)
+				}
+			}
+
+			// All 10 canonical textures and 7 aliases normalize, persist, and broadcast via SSE.
+			cases := []struct{ in, want string }{
+				{"strokes", mcp.GraphBgTextureStrokes},
+				{"ascii", mcp.GraphBgTextureASCII},
+				{"braille", mcp.GraphBgTextureBraille},
+				{"hex", mcp.GraphBgTextureHex},
+				{"katakana", mcp.GraphBgTextureKatakana},
+				{"circuit", mcp.GraphBgTextureCircuit},
+				{"halftone", mcp.GraphBgTextureHalftone},
+				{"blocks", mcp.GraphBgTextureBlocks},
+				{"runes", mcp.GraphBgTextureRunes},
+				{"topo", mcp.GraphBgTextureTopo},
+				{"default", mcp.GraphBgTextureStrokes},
+				{"flow", mcp.GraphBgTextureStrokes},
+				{" DOTS ", mcp.GraphBgTextureHalftone},
+				{"contour", mcp.GraphBgTextureTopo},
+				{"Contours", mcp.GraphBgTextureTopo},
+				{"Matrix", mcp.GraphBgTextureKatakana},
+				{"binary", mcp.GraphBgTextureHex},
+				{" ASCII ", mcp.GraphBgTextureASCII},
+			}
+			for _, tc := range cases {
+				var echoed mcp.UIPrefs
+				if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", map[string]any{"graph_bg_texture": tc.in}, &echoed); code != http.StatusOK {
+					t.Fatalf("POST graph_bg_texture=%q status=%d", tc.in, code)
+				}
+				if echoed.GraphBgTexture != tc.want {
+					t.Fatalf("POST graph_bg_texture=%q echoed %q, want %q", tc.in, echoed.GraphBgTexture, tc.want)
+				}
+				if pushed := nextPrefsEvent("texture=" + tc.in); pushed.GraphBgTexture != tc.want {
+					t.Fatalf("POST graph_bg_texture=%q SSE pushed %q, want %q", tc.in, pushed.GraphBgTexture, tc.want)
+				}
+				if got := getTexture("after " + tc.in); got != tc.want {
+					t.Fatalf("GET graph_bg_texture after %q = %q, want %q", tc.in, got, tc.want)
+				}
+				if !mode.inMemory {
+					if disk := mcp.LoadUIPrefs(h.DataDir); disk.GraphBgTexture != tc.want {
+						t.Fatalf("disk graph_bg_texture after %q = %q, want %q", tc.in, disk.GraphBgTexture, tc.want)
+					}
+				}
+			}
+
+			// Whitespace graph_bg_texture and sibling-only updates preserve current texture ("ascii").
+			var echoed mcp.UIPrefs
+			if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_bg_texture":"   "}`, &echoed); code != http.StatusOK || echoed.GraphBgTexture != mcp.GraphBgTextureASCII {
+				t.Fatalf("whitespace graph_bg_texture POST status=%d got=%+v, want ascii", code, echoed)
+			}
+			if pushed := nextPrefsEvent("whitespace texture"); pushed.GraphBgTexture != mcp.GraphBgTextureASCII {
+				t.Fatalf("whitespace texture SSE = %+v, want ascii", pushed)
+			}
+			if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"progress_style":"studio"}`, &echoed); code != http.StatusOK ||
+				echoed.GraphBgTexture != mcp.GraphBgTextureASCII || echoed.ProgressStyle != mcp.ProgressStyleStudio {
+				t.Fatalf("sibling-only POST status=%d got=%+v, want ascii + studio", code, echoed)
+			}
+			if pushed := nextPrefsEvent("sibling-only update"); pushed.GraphBgTexture != mcp.GraphBgTextureASCII || pushed.ProgressStyle != mcp.ProgressStyleStudio {
+				t.Fatalf("sibling-only SSE = %+v, want ascii + studio", pushed)
+			}
+
+			if mode.inMemory {
+				return
+			}
+			// Survives fresh Server restart.
+			srv2 := New(Config{DataDir: h.DataDir, Token: h.Token})
+			defer srv2.Close()
+			req := httptest.NewRequest(http.MethodGet, "/api/prefs", nil)
+			req.Header.Set("Authorization", "Bearer "+h.Token)
+			rec := httptest.NewRecorder()
+			srv2.Handler().ServeHTTP(rec, req)
+			var reloaded mcp.UIPrefs
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reloaded) != nil ||
+				reloaded.GraphBgTexture != mcp.GraphBgTextureASCII || reloaded.ProgressStyle != mcp.ProgressStyleStudio {
 				t.Fatalf("reloaded GET /api/prefs status=%d got=%+v body=%s", rec.Code, reloaded, rec.Body.String())
 			}
 		})

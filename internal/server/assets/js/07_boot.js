@@ -31,6 +31,23 @@
     N.ui?.syncUIScaleButtons?.(effective);
   };
   applyCachedUIScaleAtBoot();
+  const applyCachedGraphBgTextureAtBoot = () => {
+    let cachedTex = '';
+    try {
+      const raw = root.localStorage?.getItem('nectere.graphBgTexture');
+      if (raw !== null && raw !== undefined && raw !== '') {
+        cachedTex = N.ui?.normalizeGraphBgTexture
+          ? N.ui.normalizeGraphBgTexture(raw)
+          : String(raw).trim().toLowerCase();
+      }
+    } catch (_) {}
+    const effective = cachedTex || N.ui?.getGraphBgTexture?.() || N.ui?.readLocalGraphBgTexture?.() || 'strokes';
+    if (cachedTex && N.store && N.actions?.prefsUpdated && !N.store.getState().prefs.loaded && N.store.getState().prefs.graphBgTexture !== cachedTex) {
+      N.store.dispatch(N.actions.prefsUpdated({ graphBgTexture: cachedTex }, { fromCache: true }));
+    }
+    N.ui?.syncGraphBgTextureUI?.(effective);
+  };
+  applyCachedGraphBgTextureAtBoot();
 
   if (N.store && N.actions) {
     const stInit = N.store.getState();
@@ -61,6 +78,7 @@
       proofReport: null, proofSwarmId: null, proofHasRaw: false, proofLoading: false, expandedProofs: new Set(),
       uiPrefs: {
         modelIconPack: N.ui?.readLocalModelIconPack?.() || 'elements',
+        graphBgTexture: N.ui?.readLocalGraphBgTexture?.() || 'strokes',
         uiScale: N.ui?.readLocalUIScale?.() || 'auto',
       },
       lastSwarmRenderSig: '', lastMembersRenderSig: '', lastBoardRenderSig: '', lastBoardChanSig: '',
@@ -248,10 +266,16 @@
       const d = await N.api.getPrefs();
       if (N.store && N.actions?.prefsLoaded) {
         if (N.store.getState().prefs.epoch !== epoch) return;
+        const prevTex = N.store.getState().prefs.graphBgTexture;
         N.store.dispatch(N.actions.prefsLoaded(d || {}, { expectedEpoch: epoch }));
-        const curScale = N.store.getState().prefs.uiScale;
-        N.ui?.applyUIScaleDOM?.(curScale);
-        N.ui?.syncUIScaleButtons?.(curScale);
+        const curPrefs = N.store.getState().prefs;
+        N.ui?.applyUIScaleDOM?.(curPrefs.uiScale);
+        N.ui?.syncUIScaleButtons?.(curPrefs.uiScale);
+        N.ui?.syncGraphBgTextureUI?.(curPrefs.graphBgTexture);
+        const uiHandledTex = Boolean(N.ui?.setGraphBgTexture) && curPrefs.graphBgTexture !== prevTex;
+        if (!uiHandledTex && N.graph?.setGraphBgTexture && N.graph?.getGraphBgTexture?.() !== curPrefs.graphBgTexture) {
+          N.graph.setGraphBgTexture(curPrefs.graphBgTexture, { persist: false, fromServer: true, broadcast: false });
+        }
         return;
       }
       if ((N.ui.getPrefsEpoch?.() || 0) !== epoch) return;
@@ -263,6 +287,12 @@
       if (rawOrient && N.ui.setGraphOrientation) N.ui.setGraphOrientation(rawOrient, { persist: false, fromServer: true });
       const rawProg = d?.progress_style ?? d?.progressStyle;
       if (rawProg && N.ui.setProgressStyle) N.ui.setProgressStyle(rawProg, { persist: false, fromServer: true });
+      const rawTex = d?.graph_bg_texture ?? d?.graphBgTexture;
+      if (rawTex) {
+        if (N.ui.setGraphBgTexture) N.ui.setGraphBgTexture(rawTex, { persist: false, fromServer: true });
+        else if (N.graph?.setGraphBgTexture) N.graph.setGraphBgTexture(rawTex, { persist: false, fromServer: true, broadcast: false });
+        else N.livingGrid?.setTexture?.(rawTex, { persist: false, fromServer: true, broadcast: false });
+      }
       const rawBright = d?.plasma_brightness ?? d?.plasmaBrightness;
       if (rawBright !== undefined && N.ui.setPlasmaBrightness) N.ui.setPlasmaBrightness(rawBright, { persist: false, fromServer: true });
       const rawScale = d?.ui_scale ?? d?.uiScale;
@@ -442,10 +472,16 @@
       if (document.hidden) return;
       if (eventName === 'prefs') {
         if (N.store && N.actions?.prefsSseEvent) {
+          const prevTex = N.store.getState().prefs.graphBgTexture;
           N.store.dispatch(N.actions.prefsSseEvent(payload || {}));
-          const curScale = N.store.getState().prefs.uiScale;
-          N.ui?.applyUIScaleDOM?.(curScale);
-          N.ui?.syncUIScaleButtons?.(curScale);
+          const curPrefs = N.store.getState().prefs;
+          N.ui?.applyUIScaleDOM?.(curPrefs.uiScale);
+          N.ui?.syncUIScaleButtons?.(curPrefs.uiScale);
+          N.ui?.syncGraphBgTextureUI?.(curPrefs.graphBgTexture);
+          const uiHandledTex = Boolean(N.ui?.setGraphBgTexture) && curPrefs.graphBgTexture !== prevTex;
+          if (!uiHandledTex && N.graph?.setGraphBgTexture && N.graph?.getGraphBgTexture?.() !== curPrefs.graphBgTexture) {
+            N.graph.setGraphBgTexture(curPrefs.graphBgTexture, { persist: false, fromServer: true, broadcast: false });
+          }
         } else {
           const rawPack = payload?.model_icon_pack ?? payload?.modelIconPack;
           if (rawPack && N.ui?.setModelIconPack) N.ui.setModelIconPack(rawPack, { persist: false, fromServer: true });
@@ -467,6 +503,12 @@
           }
           const rawBg = payload?.graph_bg_theme ?? payload?.graphBgTheme;
           if (rawBg && N.livingGrid?.setTheme) N.livingGrid.setTheme(rawBg, { persist: false, fromServer: true, broadcast: false });
+          const rawTex = payload?.graph_bg_texture ?? payload?.graphBgTexture;
+          if (rawTex) {
+            if (N.ui?.setGraphBgTexture) N.ui.setGraphBgTexture(rawTex, { persist: false, fromServer: true });
+            else if (N.graph?.setGraphBgTexture) N.graph.setGraphBgTexture(rawTex, { persist: false, fromServer: true, broadcast: false });
+            else if (N.livingGrid?.setTexture) N.livingGrid.setTexture(rawTex, { persist: false, fromServer: true, broadcast: false });
+          }
         }
         return;
       }

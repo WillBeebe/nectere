@@ -780,6 +780,7 @@
   const MESH_PLACEMENT_POLICY_KEY = 'nectere.meshPlacementPolicy';
   const GRAPH_ORIENTATION_KEY = 'nectere.graphOrientation';
   const PROGRESS_STYLE_KEY = 'nectere.progressStyle';
+  const GRAPH_BG_TEXTURE_KEY = 'nectere.graphBgTexture';
   const PLASMA_BRIGHTNESS_KEY = 'nectere.plasmaBrightness';
   const UI_SCALE_KEY = 'nectere.uiScale';
   const MIN_PLASMA_BRIGHTNESS = 20;
@@ -799,11 +800,24 @@
   const VALID_MESH_PLACEMENT_POLICIES = new Set(['auto_resource', 'prefer_mesh', 'local_only', 'mesh_only']);
   const VALID_PROGRESS_STYLES = new Set(['studio', 'breakout', 'pulse', 'equalizer', 'hatch', 'charge']);
   const VALID_UI_SCALES = new Set(['auto', '100', '125', '150']);
+  const GRAPH_BG_TEXTURE_ALIASES = Object.freeze({
+    strokes: 'strokes', default: 'strokes', flow: 'strokes',
+    ascii: 'ascii',
+    braille: 'braille',
+    hex: 'hex', binary: 'hex',
+    katakana: 'katakana', matrix: 'katakana',
+    circuit: 'circuit',
+    halftone: 'halftone', dots: 'halftone',
+    blocks: 'blocks',
+    runes: 'runes',
+    topo: 'topo', contour: 'topo', contours: 'topo',
+  });
   let prefsEpoch = 0;
   let meshPrefEpoch = 0;
   let meshPrefsLoaded = false;
   let meshPrefsInFlight = false;
   let brightnessSaveTimer = null;
+  let syncingGraphTexInSet = false;
 
   function normalizePlasmaBrightness(val) {
     if (val === null || val === undefined || val === '') return DEFAULT_PLASMA_BRIGHTNESS;
@@ -939,6 +953,28 @@
     } catch (_) {}
   }
 
+  function normalizeGraphBgTexture(tex) {
+    const clean = String(tex || '').trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(GRAPH_BG_TEXTURE_ALIASES, clean)
+      ? GRAPH_BG_TEXTURE_ALIASES[clean]
+      : 'strokes';
+  }
+
+  function readLocalGraphBgTexture() {
+    try {
+      const raw = root.localStorage?.getItem(GRAPH_BG_TEXTURE_KEY);
+      return normalizeGraphBgTexture(raw);
+    } catch (_) {
+      return 'strokes';
+    }
+  }
+
+  function writeLocalGraphBgTexture(tex) {
+    try {
+      root.localStorage?.setItem(GRAPH_BG_TEXTURE_KEY, normalizeGraphBgTexture(tex));
+    } catch (_) {}
+  }
+
   function normalizeUIScale(val) {
     if (val === null || val === undefined || val === '') return DEFAULT_UI_SCALE;
     const clean = String(val).trim().toLowerCase().replace(/%$/, '').trim();
@@ -978,6 +1014,7 @@
         meshPlacementPolicy: readLocalMeshPlacementPolicy(),
         graphOrientation: readLocalGraphOrientation(),
         progressStyle: readLocalProgressStyle(),
+        graphBgTexture: readLocalGraphBgTexture(),
         plasmaBrightness: readLocalPlasmaBrightness(),
         uiScale: readLocalUIScale(),
       };
@@ -997,6 +1034,11 @@
         N.state.uiPrefs.progressStyle = readLocalProgressStyle();
       } else {
         N.state.uiPrefs.progressStyle = normalizeProgressStyle(N.state.uiPrefs.progressStyle);
+      }
+      if (N.state.uiPrefs.graphBgTexture === undefined) {
+        N.state.uiPrefs.graphBgTexture = readLocalGraphBgTexture();
+      } else {
+        N.state.uiPrefs.graphBgTexture = normalizeGraphBgTexture(N.state.uiPrefs.graphBgTexture);
       }
       if (N.state.uiPrefs.plasmaBrightness === undefined) {
         N.state.uiPrefs.plasmaBrightness = readLocalPlasmaBrightness();
@@ -1022,6 +1064,10 @@
 
   function getProgressStyle() {
     return ensureUiPrefs().progressStyle;
+  }
+
+  function getGraphBgTexture() {
+    return normalizeGraphBgTexture(ensureUiPrefs().graphBgTexture);
   }
 
   function getPlasmaBrightness() {
@@ -1078,6 +1124,29 @@
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
+  }
+
+  function syncGraphBgTextureUI(tex) {
+    const activeTex = normalizeGraphBgTexture(tex === undefined ? getGraphBgTexture() : tex);
+    if (typeof document === 'undefined') return activeTex;
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('[data-pref-graph-texture], [data-pref-graph-tex], [data-pref-graph-bg-texture]').forEach((btn) => {
+        const raw = btn.dataset?.prefGraphTexture
+          ?? btn.dataset?.prefGraphTex
+          ?? btn.dataset?.prefGraphBgTexture
+          ?? btn.getAttribute?.('data-pref-graph-texture')
+          ?? btn.getAttribute?.('data-pref-graph-tex')
+          ?? btn.getAttribute?.('data-pref-graph-bg-texture');
+        const active = raw !== undefined && raw !== null && raw !== '' && normalizeGraphBgTexture(raw) === activeTex;
+        btn.classList?.toggle('active', active);
+        btn.setAttribute?.('aria-pressed', String(active));
+      });
+    }
+    const surface = qs('sw-ov-graph-view');
+    if (surface && typeof surface.setAttribute === 'function') {
+      surface.setAttribute('data-living-texture', activeTex);
+    }
+    return activeTex;
   }
 
   function getMeshPlacementPolicy() {
@@ -1202,6 +1271,64 @@
     }
     if (opts.persist !== false && N.api?.savePrefs) {
       Promise.resolve(N.api.savePrefs({ progress_style: next })).catch(() => {});
+    }
+    return next;
+  }
+
+  function applyGraphBgTextureEffects(tex, opts = {}) {
+    const next = normalizeGraphBgTexture(tex);
+    writeLocalGraphBgTexture(next);
+    syncGraphBgTextureUI(next);
+    const gridOpts = {
+      persist: false,
+      fromServer: true,
+      broadcast: opts.broadcast !== undefined ? Boolean(opts.broadcast) : !opts.fromServer,
+    };
+    if (N.graph && typeof N.graph.setGraphBgTexture === 'function') {
+      N.graph.setGraphBgTexture(next, gridOpts);
+    } else if (N.livingGrid && typeof N.livingGrid.setTexture === 'function') {
+      N.livingGrid.setTexture(next, gridOpts);
+    }
+    return next;
+  }
+
+  function setGraphBgTexture(tex, opts = {}) {
+    const next = normalizeGraphBgTexture(tex);
+    if (N.store && N.actions?.prefsUpdated) {
+      const prev = normalizeGraphBgTexture(N.store.getState().prefs.graphBgTexture);
+      syncingGraphTexInSet = true;
+      try {
+        N.store.dispatch(N.actions.prefsUpdated(
+          { graphBgTexture: next },
+          { fromServer: Boolean(opts.fromServer), expectedEpoch: opts.expectedEpoch }
+        ));
+      } finally {
+        syncingGraphTexInSet = false;
+      }
+      const cur = normalizeGraphBgTexture(N.store.getState().prefs.graphBgTexture);
+      const changed = cur !== prev;
+      if (changed || opts.expectedEpoch === undefined) {
+        applyGraphBgTextureEffects(cur, {
+          fromServer: Boolean(opts.fromServer),
+          broadcast: opts.broadcast !== undefined ? Boolean(opts.broadcast) : !opts.fromServer,
+        });
+      }
+      if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+        Promise.resolve(N.api.savePrefs({ graph_bg_texture: cur })).catch(() => {});
+      }
+      return cur;
+    }
+    const prefs = ensureUiPrefs();
+    if (!opts.fromServer) {
+      prefsEpoch += 1;
+    }
+    prefs.graphBgTexture = next;
+    applyGraphBgTextureEffects(next, {
+      fromServer: Boolean(opts.fromServer),
+      broadcast: opts.broadcast !== undefined ? Boolean(opts.broadcast) : !opts.fromServer,
+    });
+    if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+      Promise.resolve(N.api.savePrefs({ graph_bg_texture: next })).catch(() => {});
     }
     return next;
   }
@@ -1356,6 +1483,10 @@
         if (rawScale !== undefined) {
           setUIScale(rawScale, { persist: false, fromServer: true });
         }
+        const rawTex = data.graph_bg_texture ?? data.graphBgTexture;
+        if (rawTex) {
+          setGraphBgTexture(rawTex, { persist: false, fromServer: true });
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -1462,6 +1593,7 @@
         const styleChanged = nextPrefs.progressStyle !== prevPrefs?.progressStyle;
         const policyChanged = nextPrefs.meshPlacementPolicy !== prevPrefs?.meshPlacementPolicy;
         const bgChanged = nextPrefs.graphBgTheme !== prevPrefs?.graphBgTheme;
+        const texChanged = nextPrefs.graphBgTexture !== prevPrefs?.graphBgTexture;
         const brightnessChanged = nextPrefs.plasmaBrightness !== prevPrefs?.plasmaBrightness;
         const uiScaleChanged = nextPrefs.uiScale !== prevPrefs?.uiScale;
         if (packChanged) {
@@ -1483,6 +1615,12 @@
         if (bgChanged && nextPrefs.graphBgTheme) {
           setPlasmaSliderHue(nextPrefs.graphBgTheme);
           N.livingGrid?.setTheme?.(nextPrefs.graphBgTheme, { persist: false, fromServer: true, broadcast: false });
+        }
+        if (texChanged && !syncingGraphTexInSet) {
+          applyGraphBgTextureEffects(nextPrefs.graphBgTexture, {
+            fromServer: true,
+            broadcast: false,
+          });
         }
         if (brightnessChanged) {
           writeLocalPlasmaBrightness(nextPrefs.plasmaBrightness);
@@ -1516,6 +1654,14 @@
     syncModelIconPackButtons(getModelIconPack());
     syncGraphOrientationButtons(getGraphOrientation());
     syncProgressStyleButtons(getProgressStyle());
+    const initTexture = getGraphBgTexture();
+    syncGraphBgTextureUI(initTexture);
+    const curGridTex = (N.livingGrid && typeof N.livingGrid.getTexture === 'function')
+      ? N.livingGrid.getTexture()
+      : N.graph?.getGraphBgTexture?.();
+    if (curGridTex !== undefined && normalizeGraphBgTexture(curGridTex) !== initTexture) {
+      applyGraphBgTextureEffects(initTexture, { fromServer: true, broadcast: false });
+    }
     syncMeshPlacementPolicyControls(getMeshPlacementPolicy());
     const initBrightness = getPlasmaBrightness();
     applyPlasmaBrightnessDOM(initBrightness);
@@ -1563,6 +1709,18 @@
         setProgressStyle(btn.dataset.prefProgressStyle);
       });
     });
+    document.querySelectorAll('[data-pref-graph-texture]').forEach((btn) => {
+      if (btn.dataset?.prefBound === '1' || btn.dataset?.prefGraphTexBound === '1') return;
+      if (btn.dataset) {
+        btn.dataset.prefBound = '1';
+        btn.dataset.prefGraphTexBound = '1';
+      }
+      btn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        const val = btn.dataset?.prefGraphTexture ?? btn.getAttribute?.('data-pref-graph-texture');
+        setGraphBgTexture(val);
+      });
+    });
     document.querySelectorAll('[data-pref-ui-scale]').forEach((btn) => {
       if (btn.dataset?.prefBound === '1') return;
       if (btn.dataset) btn.dataset.prefBound = '1';
@@ -1586,15 +1744,17 @@
     });
   }
 
-  // Seed elemental plasma CSS brightness & display scale immediately to avoid flash before hydration
+  // Seed elemental plasma CSS brightness, texture UI, and display scale immediately to avoid flash before hydration
   applyPlasmaBrightnessDOM(readLocalPlasmaBrightness());
   applyUIScaleDOM(readLocalUIScale());
+  syncGraphBgTextureUI(readLocalGraphBgTexture());
 
   N.ui = {
     normalizeModelIconPack,
     normalizeMeshPlacementPolicy,
     normalizeGraphOrientation,
     normalizeProgressStyle,
+    normalizeGraphBgTexture,
     normalizePlasmaBrightness,
     normalizeUIScale,
     effectiveMeshPlacementPolicy,
@@ -1602,18 +1762,21 @@
     readLocalMeshPlacementPolicy,
     readLocalGraphOrientation,
     readLocalProgressStyle,
+    readLocalGraphBgTexture,
     readLocalPlasmaBrightness,
     readLocalUIScale,
     getModelIconPack,
     getMeshPlacementPolicy,
     getGraphOrientation,
     getProgressStyle,
+    getGraphBgTexture,
     getPlasmaBrightness,
     getUIScale,
     setModelIconPack,
     setMeshPlacementPolicy,
     setGraphOrientation,
     setProgressStyle,
+    setGraphBgTexture,
     setPlasmaBrightness,
     setUIScale,
     setPlasmaSliderHue,
@@ -1622,6 +1785,7 @@
     syncModelIconPackButtons,
     syncGraphOrientationButtons,
     syncProgressStyleButtons,
+    syncGraphBgTextureUI,
     syncMeshPlacementPolicyControls,
     syncPlasmaBrightnessControls,
     syncUIScaleButtons,

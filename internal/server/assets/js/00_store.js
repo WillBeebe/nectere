@@ -23,6 +23,19 @@
     ar: 'argon', argon: 'argon',
     off: 'off', static: 'off', none: 'off',
   });
+  const GRAPH_BG_TEXTURE_STORAGE_KEY = 'nectere.graphBgTexture';
+  const GRAPH_BG_TEXTURE_ALIASES = Object.freeze({
+    strokes: 'strokes', default: 'strokes', flow: 'strokes',
+    ascii: 'ascii',
+    braille: 'braille',
+    hex: 'hex', binary: 'hex',
+    katakana: 'katakana', matrix: 'katakana',
+    circuit: 'circuit',
+    halftone: 'halftone', dots: 'halftone',
+    blocks: 'blocks',
+    runes: 'runes',
+    topo: 'topo', contour: 'topo', contours: 'topo',
+  });
   const MIN_PLASMA_BRIGHTNESS = 20;
   const MAX_PLASMA_BRIGHTNESS = 200;
   const DEFAULT_PLASMA_BRIGHTNESS = 100;
@@ -141,6 +154,11 @@
   function normalizeGraphBgTheme(theme) {
     const clean = String(theme || '').trim().toLowerCase();
     return GRAPH_BG_THEME_ALIASES[clean] || 'krypton';
+  }
+
+  function normalizeGraphBgTexture(texture) {
+    const clean = String(texture || '').trim().toLowerCase();
+    return hasOwn(GRAPH_BG_TEXTURE_ALIASES, clean) ? GRAPH_BG_TEXTURE_ALIASES[clean] : 'strokes';
   }
 
   function normalizePlasmaBrightness(val) {
@@ -511,6 +529,7 @@
         graphOrientation: normalizeGraphOrientation(safeStorageGet('nectere.graphOrientation')),
         progressStyle: normalizeProgressStyle(safeStorageGet('nectere.progressStyle')),
         graphBgTheme: normalizeGraphBgTheme(safeStorageGet('nectere.graphBgTheme')),
+        graphBgTexture: normalizeGraphBgTexture(safeStorageGet(GRAPH_BG_TEXTURE_STORAGE_KEY)),
         plasmaBrightness: normalizePlasmaBrightness(safeStorageGet('nectere.plasmaBrightness')),
         uiScale: normalizeUIScale(safeStorageGet('nectere.uiScale')),
         epoch: 0,
@@ -1467,6 +1486,7 @@
     const rawOrient = payload.graphOrientation ?? payload.graph_orientation;
     const rawProg = payload.progressStyle ?? payload.progress_style;
     const rawBg = payload.graphBgTheme ?? payload.graph_bg_theme;
+    const rawTexture = payload.graphBgTexture ?? payload.graph_bg_texture;
     const rawBrightness = payload.plasmaBrightness ?? payload.plasma_brightness;
     const rawUiScale = payload.uiScale ?? payload.ui_scale;
 
@@ -1483,14 +1503,18 @@
     const nextOrient = rawOrient !== undefined ? normalizeGraphOrientation(rawOrient) : state.graphOrientation;
     const nextProg = rawProg !== undefined ? normalizeProgressStyle(rawProg) : state.progressStyle;
     const nextBg = rawBg !== undefined ? normalizeGraphBgTheme(rawBg) : state.graphBgTheme;
+    const nextTexture = rawTexture !== undefined ? normalizeGraphBgTexture(rawTexture) : state.graphBgTexture;
     const nextBrightness = rawBrightness !== undefined ? normalizePlasmaBrightness(rawBrightness) : state.plasmaBrightness;
     const nextUiScale = rawUiScale !== undefined ? normalizeUIScale(rawUiScale) : state.uiScale;
 
     const isSeed = Boolean(payload.fromCache);
+    if (rawTexture !== undefined && !isSeed && payload.persist !== false && (nextTexture !== state.graphBgTexture || !fromServer)) {
+      safeStorageSet(GRAPH_BG_TEXTURE_STORAGE_KEY, nextTexture);
+    }
     const nextEpoch = (!fromServer && !isSeed) ? state.epoch + 1 : state.epoch;
     const nextMeshEpoch = (!fromServer && !isSeed && rawPolicy !== undefined) ? state.meshEpoch + 1 : state.meshEpoch;
     const nextBrightnessEpoch = (!fromServer && !isSeed && rawBrightness !== undefined) ? state.brightnessEpoch + 1 : state.brightnessEpoch;
-    const nextBgEpoch = (!fromServer && !isSeed && rawBg !== undefined) ? state.bgEpoch + 1 : state.bgEpoch;
+    const nextBgEpoch = (!fromServer && !isSeed && (rawBg !== undefined || rawTexture !== undefined)) ? state.bgEpoch + 1 : state.bgEpoch;
     const nextLoaded = fromServer ? true : state.loaded;
 
     if (
@@ -1499,6 +1523,7 @@
       nextOrient === state.graphOrientation &&
       nextProg === state.progressStyle &&
       nextBg === state.graphBgTheme &&
+      nextTexture === state.graphBgTexture &&
       nextBrightness === state.plasmaBrightness &&
       nextUiScale === state.uiScale &&
       nextEpoch === state.epoch &&
@@ -1515,6 +1540,7 @@
       graphOrientation: nextOrient,
       progressStyle: nextProg,
       graphBgTheme: nextBg,
+      graphBgTexture: nextTexture,
       plasmaBrightness: nextBrightness,
       uiScale: nextUiScale,
       epoch: nextEpoch,
@@ -2063,6 +2089,7 @@
   const selectModels = (state) => state.health.models;
   const selectPrefs = (state) => state.prefs;
   const selectEffectiveMeshPlacementPolicy = (state) => state.prefs.meshPlacementPolicy || 'auto_resource';
+  const selectGraphBgTexture = (state) => normalizeGraphBgTexture(state?.prefs?.graphBgTexture);
   const selectUI = (state) => state.ui;
   const selectGraphScope = (state) => state.ui.graphScope || 'swarm';
   const selectWsGraphLayout = (state) => state.ui.wsGraphLayout || 'portals';
@@ -2136,6 +2163,7 @@
     selectModels,
     selectPrefs,
     selectEffectiveMeshPlacementPolicy,
+    selectGraphBgTexture,
     selectUI,
     selectGraphScope,
     selectWsGraphLayout,
@@ -2344,7 +2372,7 @@
       },
     });
 
-    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'plasmaBrightness', 'uiScale'];
+    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'graphBgTexture', 'plasmaBrightness', 'uiScale'];
     const uiPrefsProxy = new Proxy({}, {
       get(_, prop) {
         if (typeof prop === 'symbol') return undefined;

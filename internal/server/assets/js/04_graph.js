@@ -332,9 +332,12 @@
       const s = sigOf(n);
       (groups.get(s) || groups.set(s, []).get(s)).push(n);
     }
+    const usedGroupSigs = new Set();
     applyPass((n) => {
-      const grp = (n.shape === 'rect' && !n.dock) ? groups.get(sigOf(n)) : null;
+      const s = (n.shape === 'rect' && !n.dock && !isGhostBucket(n.bucket) && n.bucket !== 'waiting_hold') ? sigOf(n) : '';
+      const grp = (s && !usedGroupSigs.has(s)) ? groups.get(s) : null;
       if (!grp || grp.length < 4 || grp.some((m) => isHotBucket(m.bucket))) return null;
+      usedGroupSigs.add(s);
       const ck = `cluster:fan:${grp[0].key}`;
       if (expandedClusters.has(ck)) return null;
       const ok = grp.filter((m) => m.bucket === 'ok').length;
@@ -631,7 +634,9 @@
       if (m) dockMetrics.set(n.key, m);
     }
     const isDense = (n) => n.shape === 'rect' && Boolean(n.dense);
-    const nodeH = (n) => (n.shape === 'cluster' ? 46 : (isDense(n) ? metrics.cardH : 54));
+    const isCluster = (n) => n.shape === 'cluster';
+    const clusterH = Math.round(lerpNum(56, 62, metrics.t));
+    const nodeH = (n) => (isCluster(n) ? clusterH : (isDense(n) ? metrics.cardH : 54));
     const placeBox = (n, x, y, nw, fx, fy, fw, layer) => {
       const [h, dm] = [nodeH(n), dockMetrics.get(n.key) || null];
       const fh = dm ? h + DOCK.STEM_H + dm.h : h;
@@ -651,7 +656,8 @@
       const avail = Math.floor((containerW - pad * 2 - gapX * (cols - 1)) / cols);
       const baseW = Math.min(metrics.baseLrMax, Math.max(metrics.baseLrMin, avail));
       const denseW = Math.min(metrics.cardWMax, Math.max(metrics.denseLrMin, avail));
-      const nwOf = (n) => (isDense(n) ? denseW : baseW);
+      const clusterW = Math.max(baseW, Math.min(metrics.cardWMax, Math.round(lerpNum(212, 248, metrics.t))));
+      const nwOf = (n) => (isDense(n) ? denseW : (isCluster(n) ? clusterW : baseW));
       const colWidths = layers.map((l) => Math.max(baseW, ...l.map((n) => Math.max(nwOf(n), dockMetrics.get(n.key)?.w || 0))));
       const colHeights = layers.map((l) => l.reduce((s, n, i) => {
         const dm = dockMetrics.get(n.key);
@@ -692,7 +698,10 @@
         const denseMin = Math.min(metrics.cardWMin, Math.max(212, W - pad * 2));
         const denseCap = m === 1 ? Math.min(metrics.singleCapW, W - pad * 2) : metrics.cardWMax;
         const denseW = Math.min(Math.max(denseMin, denseCap), Math.max(denseMin, rawSlot));
-        const nwOf = (n) => (isDense(n) ? denseW : baseW);
+        const clusterMin = Math.min(metrics.cardWMax, Math.max(212, W - pad * 2));
+        const clusterCap = m === 1 ? Math.min(metrics.singleCapW, W - pad * 2) : metrics.cardWMax;
+        const clusterW = Math.max(baseW, Math.min(Math.max(clusterMin, clusterCap), Math.max(clusterMin, rawSlot)));
+        const nwOf = (n) => (isDense(n) ? denseW : (isCluster(n) ? clusterW : baseW));
         const slotW = row.map((n) => Math.max(nwOf(n), dockMetrics.get(n.key)?.w || 0));
         let curX = Math.max(pad, Math.floor((W - (slotW.reduce((s, sw) => s + sw, 0) + (m - 1) * gapX)) / 2));
         let rowMaxH = 0;
@@ -1836,6 +1845,42 @@
     const clean = (!isIP && hostPart.includes('.')) ? (hostPart.split('.')[0] || raw).trim() : raw;
     return clean || String(hostTag || '').trim();
   }
+  const GHOST_RING_X_PATH = 'M8.5 8.5L15.5 15.5M15.5 8.5L8.5 15.5';
+  const GHOST_RING_RET_PATH = 'M10.5 16H13A3 3 0 0 0 13 10H8.2M10.8 7.5L8.2 10L10.8 12.5';
+
+  function parseClusterCardDisplay(node) {
+    const rawTitle = String(node?.title || 'Grouped items').trim();
+    const childLen = Array.isArray(node?.children) ? node.children.length : 0;
+    const numProp = Number(node?.count);
+    const fallbackCount = Number.isFinite(numProp) && numProp > 0
+      ? String(Math.round(numProp))
+      : (childLen > 0 ? String(childLen) : '');
+    const isChain = String(node?.key || node?.id || '').startsWith('cluster:chain:');
+    const defaultUnit = isChain ? 'steps' : 'items';
+    const dotMatch = rawTitle.match(/^(.*?)\s*[·•]\s*(\d+)\s*$/);
+    if (dotMatch) {
+      return {
+        title: dotMatch[1].trim() || rawTitle,
+        count: dotMatch[2],
+        unit: defaultUnit,
+      };
+    }
+    const leadMatch = rawTitle.match(/^(\d+)\s+(.+)$/);
+    if (leadMatch) {
+      const rest = leadMatch[2].trim();
+      return {
+        title: rest ? (rest.charAt(0).toUpperCase() + rest.slice(1)) : 'Settled steps',
+        count: leadMatch[1],
+        unit: /\bsteps?\b/i.test(rest) ? 'steps' : defaultUnit,
+      };
+    }
+    return {
+      title: rawTitle,
+      count: fallbackCount,
+      unit: fallbackCount ? defaultUnit : '',
+    };
+  }
+
   function setSvgFontSize(el, px) {
     if (!el || !el.style || !px) return;
     el.style.fontSize = `${Math.max(12, px)}px`;
@@ -1926,13 +1971,19 @@
       'data-node-key': node.key, 'data-kind': node.kind, 'data-id': node.id, transform: tx(box.x, box.y),
     });
     const tip = addTip(g, '');
-    let [cp, stackEl, bgEl, accentEl, echoEl] = [null, null, null, null, null];
+    let [cp, stackEl, bgEl, accentEl, clusterRailEl, echoEl] = [null, null, null, null, null, null];
     let [topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0] = [null, null, null, null, null, null, null];
     const safeKey = node.key.replace(/[^a-zA-Z0-9_-]/g, '_');
     const idSeed = `${markerPrefix}-n-${safeKey}`;
     if (node.shape === 'cluster') {
-      stackEl = addSvg(g, 'rect', { class: 'node-stack', x: 4, y: 4, width: box.w - 8, height: box.h, rx: 10 });
+      const cClipId = `${idSeed}-cclip`;
+      const cDefs = addSvg(g, 'defs', {});
+      cp = addSvg(cDefs, 'clipPath', { id: cClipId });
+      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
+      stackEl = addSvg(g, 'rect', { class: 'node-stack', x: 5, y: 5, width: Math.max(20, box.w - 10), height: box.h, rx: 10 });
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
+      const clipBody = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${cClipId})` });
+      clusterRailEl = addSvg(clipBody, 'rect', { class: 'node-cluster-rail', x: 0, y: 0, width: 5, height: box.h });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
     } else if (node.shape === 'hex') {
       bgEl = addSvg(g, 'polygon', { class: 'node-bg', points: hexPoints(box.w, box.h, 0) });
@@ -1970,24 +2021,53 @@
       accentEl = addSvg(g, 'rect', { class: 'node-accent', x: 0, y: 0, width: 3, height: box.h, 'clip-path': `url(#${clipId})` });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 9 });
     }
-    const leftPad = node.shape === 'hex' ? 17 : (isDense ? 14 : 12);
-    const textX = isDense ? leftPad : (leftPad + 18);
+    const leftPad = node.shape === 'hex' ? 17 : (node.shape === 'cluster' ? 16 : (isDense ? 14 : 12));
+    const textX = (isDense || node.shape === 'cluster') ? leftPad : (leftPad + 18);
     const refs = {
-      isDense, shape: node.shape, leftPad, idSeed, tip, bgEl, stackEl, accentEl,
+      isDense, shape: node.shape, leftPad, idSeed, tip, bgEl, stackEl, accentEl, clusterRailEl,
       topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0,
       clipRectEl: cp ? cp.firstChild : null, echoEl,
       glyphHost: addSvg(g, 'g', {
         class: 'node-glyph',
-        transform: tx(leftPad, node.shape === 'cluster' ? 11 : (isDense ? 14 : 13)),
-        ...(isDense ? { style: 'display:none' } : {}),
+        transform: tx(leftPad, node.shape === 'cluster' ? 14 : (isDense ? 14 : 13)),
+        ...((isDense || node.shape === 'cluster') ? { style: 'display:none' } : {}),
       }),
-      titleEl: addSvg(g, 'text', { class: 'node-title', x: textX, y: node.shape === 'cluster' ? 21 : (isDense ? 28 : 23) }),
-      subEl: addSvg(g, 'text', { class: 'node-sub', x: textX, y: node.shape === 'cluster' ? 37 : (isDense ? 47 : 41) }),
+      titleEl: addSvg(g, 'text', { class: 'node-title', x: textX, y: node.shape === 'cluster' ? Math.round(box.h * 0.43) : (isDense ? 28 : 23) }),
+      subEl: addSvg(g, 'text', { class: 'node-sub', x: textX, y: node.shape === 'cluster' ? Math.round(box.h * 0.75) : (isDense ? 47 : 41) }),
       boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h,
       textW: box.w - textX - (node.shape === 'hex' ? 14 : 11),
       glyphId: '', modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, crownSig: '', gradSig: '',
     };
+    if (node.shape === 'cluster') {
+      refs.clusterCountEl = addSvg(g, 'text', {
+        class: 'node-cluster-count',
+        x: box.w - 14,
+        y: Math.round(box.h * 0.45),
+        'text-anchor': 'end',
+        style: 'font-size:18px;display:none',
+      });
+      refs.clusterUnitEl = addSvg(g, 'text', {
+        class: 'node-cluster-unit',
+        x: box.w - 14,
+        y: Math.round(box.h * 0.76),
+        'text-anchor': 'end',
+        style: 'font-size:12px;display:none',
+      });
+    }
     if (node.shape === 'rect') {
+      refs.ghostRingEl = addSvg(g, 'g', {
+        class: 'node-ghost-ring',
+        'data-ring-kind': 'cancelled',
+        'aria-hidden': 'true',
+        transform: tx(leftPad, isDense ? 17 : 14),
+        style: 'display:none',
+      });
+      refs.ghostRingCircle = addSvg(refs.ghostRingEl, 'circle', {
+        class: 'node-ghost-ring-circle', cx: 12, cy: 12, r: 10.5,
+      });
+      refs.ghostRingMark = addSvg(refs.ghostRingEl, 'path', {
+        class: 'node-ghost-ring-mark', d: GHOST_RING_X_PATH,
+      });
       refs.modelPillEl = addSvg(g, 'g', { class: 'node-model-pill', style: 'display:none' });
       if (isDense) {
         refs.witPipsEl = addSvg(g, 'g', { class: 'node-wit-pips', style: 'display:none' });
@@ -2034,8 +2114,14 @@
       } else {
         setAttrs(refs.echoEl, { width: box.w + 4, height: box.h + 4 });
         [refs.clipRectEl, refs.bgEl, refs.topWashEl, refs.mistEl].forEach((el) => el && setAttrs(el, { width: box.w, height: box.h }));
-        if (refs.shape === 'cluster') setAttrs(refs.stackEl, { width: box.w - 8, height: box.h });
-        else if (refs.isDense) {
+        if (refs.shape === 'cluster') {
+          setAttrs(refs.stackEl, { width: Math.max(20, box.w - 10), height: box.h });
+          refs.clusterRailEl?.setAttribute('height', String(box.h));
+          refs.titleEl?.setAttribute('y', String(Math.round(box.h * 0.43)));
+          refs.subEl?.setAttribute('y', String(Math.round(box.h * 0.75)));
+          refs.clusterCountEl && setAttrs(refs.clusterCountEl, { x: box.w - 14, y: Math.round(box.h * 0.45) });
+          refs.clusterUnitEl && setAttrs(refs.clusterUnitEl, { x: box.w - 14, y: Math.round(box.h * 0.76) });
+        } else if (refs.isDense) {
           refs.accentEl?.setAttribute('height', String(Math.max(10, box.h - 6)));
           applyDenseCardMetrics(refs, box);
           refs.crownSig = '';
@@ -2048,7 +2134,9 @@
         }
       }
       if (!refs.isDense) {
-        const textX = (refs.leftPad || (refs.shape === 'hex' ? 17 : 12)) + 18;
+        const textX = refs.shape === 'cluster'
+          ? (refs.leftPad || 16)
+          : ((refs.leftPad || (refs.shape === 'hex' ? 17 : 12)) + 18);
         refs.textW = box.w - textX - (refs.shape === 'hex' ? 14 : 11);
       }
     }
@@ -2526,11 +2614,372 @@
   };
   const LA_STORAGE_KEY = 'nectere.graphBgTheme';
   const LA_CHANNEL_NAME = 'nectere-graph-bg-theme';
-  let cachedLivingAtlas = null;
+  const LA_TEX_STORAGE_KEY = 'nectere.graphBgTexture';
+  const LA_TEX_CHANNEL_NAME = 'nectere-graph-bg-texture';
+  const LA_TEXTURE_ORDER = ['strokes', 'ascii', 'braille', 'hex', 'katakana', 'circuit', 'halftone', 'blocks', 'runes', 'topo'];
+  const LA_TEXTURE_ALIASES = {
+    strokes: 'strokes', stroke: 'strokes', wind: 'strokes', brush: 'strokes', default: 'strokes', flow: 'strokes',
+    ascii: 'ascii', term: 'ascii', terminal: 'ascii',
+    braille: 'braille', mist: 'braille', stipple: 'braille',
+    hex: 'hex', binary: 'hex', hexbinary: 'hex',
+    katakana: 'katakana', kana: 'katakana', cyber: 'katakana', cyberkatakana: 'katakana', matrix: 'katakana',
+    circuit: 'circuit', pcb: 'circuit', traces: 'circuit', circuittraces: 'circuit', pcbtraces: 'circuit',
+    halftone: 'halftone', dots: 'halftone', dotmatrix: 'halftone', dotsmatrix: 'halftone',
+    blocks: 'blocks', quantum: 'blocks', quantumblocks: 'blocks', shade: 'blocks',
+    runes: 'runes', constellation: 'runes', constellationrunes: 'runes',
+    topo: 'topo', topographic: 'topo', contour: 'topo', contours: 'topo', topographiccontours: 'topo',
+  };
+  const cachedLivingAtlases = new Map();
+  let currentGraphBgTexture = 'strokes';
+  try {
+    const savedTexInit = root.localStorage?.getItem(LA_TEX_STORAGE_KEY);
+    if (savedTexInit) currentGraphBgTexture = normalizeGraphBgTexture(savedTexInit);
+  } catch (_) {}
 
   function normalizeGraphBgTheme(raw) {
     const clean = String(raw || '').trim().toLowerCase();
     return LA_THEME_ALIASES[clean] || 'krypton';
+  }
+
+  function normalizeGraphBgTexture(raw) {
+    const clean = String(raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+    return LA_TEXTURE_ALIASES[clean] || 'strokes';
+  }
+
+  const LA_EXTRA_ASCII = {
+    ',': ['.....', '.....', '.....', '.....', '.....', '..#..', '.#...'],
+    ';': ['.....', '.....', '..#..', '.....', '.....', '..#..', '.#...'],
+    '`': ['.#...', '..#..', '.....', '.....', '.....', '.....', '.....'],
+    '~': ['.....', '.....', '.#.#.', '#.#..', '.....', '.....', '.....'],
+    '/': ['....#', '...#.', '..#..', '..#..', '.#...', '#....', '.....'],
+    '\\': ['#....', '.#...', '..#..', '..#..', '...#.', '....#', '.....'],
+    '|': ['..#..', '..#..', '..#..', '..#..', '..#..', '..#..', '.....'],
+    'x': ['.....', '.....', '#...#', '.#.#.', '..#..', '.#.#.', '#...#'],
+    '%': ['.#..#', '...#.', '..#..', '..#..', '.#...', '#..#.', '.....'],
+    '&': ['.##..', '#..#.', '.##..', '#.#..', '#..#.', '.##.#', '.....'],
+    '$': ['..#..', '.####', '#.#..', '.###.', '..#.#', '####.', '..#..'],
+    'W': ['#...#', '#...#', '#...#', '#.#.#', '##.##', '#...#', '.....'],
+  };
+
+  const LA_BRAILLE_GLYPHS = {
+    b0:  ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    b1:  ['.....', '.....', '.#...', '.....', '.....', '.....', '.....'],
+    b2:  ['.#...', '.....', '.....', '.....', '.....', '.....', '.....'],
+    b3:  ['.#...', '.....', '.#...', '.....', '.....', '.....', '.....'],
+    b4:  ['...#.', '.....', '.#...', '.....', '.....', '.....', '.....'],
+    b5:  ['.#...', '.....', '.....', '.....', '.#...', '.....', '.....'],
+    b6:  ['.#.#.', '.....', '.#...', '.....', '.....', '.....', '.....'],
+    b7:  ['.#...', '.....', '.#.#.', '.....', '.#...', '.....', '.....'],
+    b8:  ['...#.', '.....', '.#.#.', '.....', '...#.', '.....', '.....'],
+    b9:  ['.#.#.', '.....', '.#.#.', '.....', '.....', '.....', '.....'],
+    b10: ['.#...', '.....', '...#.', '.....', '.#...', '.....', '...#.'],
+    b11: ['.#.#.', '.....', '.#...', '.....', '.#.#.', '.....', '.....'],
+    b12: ['.#...', '.....', '.#.#.', '.....', '.#.#.', '.....', '.....'],
+    b13: ['.#.#.', '.....', '.#.#.', '.....', '.#...', '.....', '...#.'],
+    b14: ['.#.#.', '.....', '.#.#.', '.....', '.#.#.', '.....', '.....'],
+    b15: ['.#.#.', '.....', '.#.#.', '.....', '.#.#.', '.....', '.#.#.'],
+  };
+
+  const LA_HEX_GLYPHS = {
+    h_dot: ['.....', '.....', '.....', '..#..', '.....', '.....', '.....'],
+    '0': ['.##..', '#..#.', '#.##.', '##.#.', '#..#.', '.##..', '.....'],
+    '1': ['..#..', '.##..', '..#..', '..#..', '..#..', '.###.', '.....'],
+    '2': ['###..', '...#.', '..#..', '.#...', '#....', '####.', '.....'],
+    '3': ['###..', '...#.', '.##..', '...#.', '...#.', '###..', '.....'],
+    '4': ['#..#.', '#..#.', '####.', '...#.', '...#.', '...#.', '.....'],
+    '5': ['####.', '#....', '###..', '...#.', '#..#.', '.##..', '.....'],
+    '6': ['.##..', '#....', '###..', '#..#.', '#..#.', '.##..', '.....'],
+    '7': ['####.', '...#.', '..#..', '..#..', '.#...', '.#...', '.....'],
+    '8': ['.##..', '#..#.', '.##..', '#..#.', '#..#.', '.##..', '.....'],
+    '9': ['.##..', '#..#.', '.###.', '...#.', '...#.', '##...', '.....'],
+    A:   ['.##..', '#..#.', '#..#.', '####.', '#..#.', '#..#.', '.....'],
+    B:   ['###..', '#..#.', '###..', '#..#.', '#..#.', '###..', '.....'],
+    C:   ['.###.', '#....', '#....', '#....', '#....', '.###.', '.....'],
+    D:   ['###..', '#..#.', '#..#.', '#..#.', '#..#.', '###..', '.....'],
+    E:   ['####.', '#....', '###..', '#....', '#....', '####.', '.....'],
+    F:   ['####.', '#....', '###..', '#....', '#....', '#....', '.....'],
+  };
+
+  const LA_KANA_GLYPHS = {
+    sp:  ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    dot: ['.....', '.....', '.....', '..#..', '.....', '.....', '.....'],
+    sub: ['.....', '.#...', '..#..', '.....', '.....', '.....', '.....'],
+    no:  ['...#.', '...#.', '..#..', '..#..', '.#...', '#....', '.....'],
+    ri:  ['#..#.', '#..#.', '#..#.', '...#.', '..#..', '.#...', '.....'],
+    i:   ['...#.', '..#..', '.##..', '#.#..', '..#..', '..#..', '.....'],
+    to:  ['.#...', '.#...', '.###.', '.#...', '.#...', '.#...', '.....'],
+    ni:  ['.....', '.###.', '.....', '.....', '####.', '.....', '.....'],
+    ha:  ['.....', '.#.#.', '#...#', '#...#', '.....', '.....', '.....'],
+    ko:  ['####.', '...#.', '...#.', '...#.', '...#.', '####.', '.....'],
+    shi: ['#....', '.#...', '....#', '#..#.', '.##..', '.....', '.....'],
+    tsu: ['#.#..', '#.#..', '...#.', '..#..', '..#..', '.#...', '.....'],
+    ku:  ['.#...', '.###.', '#..#.', '...#.', '..#..', '.#...', '.....'],
+    ta:  ['.#...', '.###.', '#..#.', '.##..', '..#..', '.#...', '.....'],
+    na:  ['..#..', '####.', '..#..', '..#..', '.#...', '#....', '.....'],
+    te:  ['.###.', '.....', '####.', '..#..', '.#...', '.#...', '.....'],
+    ra:  ['.##..', '.....', '####.', '...#.', '..#..', '.#...', '.....'],
+    wa:  ['####.', '#..#.', '#..#.', '...#.', '..#..', '.#...', '.....'],
+    a:   ['####.', '...#.', '..#..', '..#..', '.#...', '#....', '.....'],
+    ka:  ['.#...', '####.', '.#.#.', '.#.#.', '#..#.', '..#..', '.....'],
+    sa:  ['.#.#.', '####.', '.#.#.', '.#.#.', '...#.', '..#..', '.....'],
+    mi:  ['.###.', '.....', '.###.', '.....', '..###', '.....', '.....'],
+    ro:  ['####.', '#..#.', '#..#.', '#..#.', '#..#.', '####.', '.....'],
+    mu:  ['..#..', '.#...', '#....', '####.', '...#.', '....#', '.....'],
+    ma:  ['####.', '...#.', '..#..', '.#...', '..#..', '...#.', '.....'],
+    mo:  ['.###.', '..#..', '####.', '..#..', '..#..', '..##.', '.....'],
+    ki:  ['..#..', '####.', '..#..', '####.', '..#..', '...#.', '.....'],
+    yo:  ['####.', '...#.', '####.', '...#.', '...#.', '####.', '.....'],
+    e:   ['####.', '..#..', '..#..', '..#..', '..#..', '####.', '.....'],
+    ne:  ['..#..', '####.', '..#..', '.##..', '#.#.#', '..#..', '.....'],
+  };
+
+  const LA_CIRCUIT_GLYPHS = {
+    sp:     ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    dot:    ['.....', '.....', '.....', '..#..', '.....', '.....', '.....'],
+    pad:    ['.....', '.....', '..#..', '.#.#.', '..#..', '.....', '.....'],
+    hz:     ['.....', '.....', '.....', '#####', '.....', '.....', '.....'],
+    vt:     ['..#..', '..#..', '..#..', '..#..', '..#..', '..#..', '..#..'],
+    tl:     ['.....', '.....', '.....', '..###', '..#..', '..#..', '..#..'],
+    tr:     ['.....', '.....', '.....', '###..', '..#..', '..#..', '..#..'],
+    bl:     ['..#..', '..#..', '..#..', '..###', '.....', '.....', '.....'],
+    br:     ['..#..', '..#..', '..#..', '###..', '.....', '.....', '.....'],
+    teeR:   ['..#..', '..#..', '..#..', '..###', '..#..', '..#..', '..#..'],
+    teeL:   ['..#..', '..#..', '..#..', '###..', '..#..', '..#..', '..#..'],
+    teeD:   ['.....', '.....', '.....', '#####', '..#..', '..#..', '..#..'],
+    teeU:   ['..#..', '..#..', '..#..', '#####', '.....', '.....', '.....'],
+    plus:   ['..#..', '..#..', '..#..', '#####', '..#..', '..#..', '..#..'],
+    dHz:    ['.....', '.....', '#####', '.....', '#####', '.....', '.....'],
+    dVt:    ['.#.#.', '.#.#.', '.#.#.', '.#.#.', '.#.#.', '.#.#.', '.#.#.'],
+    dCross: ['.#.#.', '.#.#.', '#####', '.#.#.', '#####', '.#.#.', '.#.#.'],
+    viaH:   ['.....', '.....', '.###.', '#.#.#', '.###.', '.....', '.....'],
+    viaV:   ['..#..', '.###.', '.#.#.', '.###.', '..#..', '..#..', '..#..'],
+    dogF0:  ['.....', '...##', '..#..', '.#...', '##...', '.....', '.....'],
+    dogF1:  ['....#', '...#.', '..#..', '.#...', '#....', '.....', '.....'],
+    dogF2:  ['...##', '..##.', '.#.#.', '##...', '#....', '.....', '.....'],
+    dogB0:  ['.....', '##...', '..#..', '...#.', '....#', '.....', '.....'],
+    dogB1:  ['#....', '.#...', '..#..', '...#.', '....#', '.....', '.....'],
+    dogB2:  ['##...', '.#.#.', '..##.', '...##', '....#', '.....', '.....'],
+  };
+
+  const LA_HALFTONE_GLYPHS = {
+    h0: ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    h1: ['.....', '.....', '.....', '..#..', '.....', '.....', '.....'],
+    h2: ['.....', '.....', '..#..', '.....', '..#..', '.....', '.....'],
+    h3: ['.....', '.....', '..#..', '.###.', '..#..', '.....', '.....'],
+    h4: ['.....', '.....', '.###.', '.###.', '.###.', '.....', '.....'],
+    h5: ['.....', '..#..', '.###.', '.###.', '.###.', '..#..', '.....'],
+    h6: ['.....', '.###.', '.###.', '#####', '.###.', '.###.', '.....'],
+    h7: ['.....', '.###.', '#####', '#####', '#####', '.###.', '.....'],
+    h8: ['..#..', '.###.', '#####', '#####', '#####', '.###.', '..#..'],
+    h9: ['.###.', '#####', '#####', '#####', '#####', '#####', '.###.'],
+    hA: ['.....', '.....', '.#...', '..#..', '.....', '.....', '.....'],
+    hB: ['.....', '.....', '...#.', '..#..', '.....', '.....', '.....'],
+  };
+
+  const LA_BLOCK_GLYPHS = {
+    b_sp:   ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    b_pt:   ['#....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    b_ul:   ['##...', '##...', '##...', '.....', '.....', '.....', '.....'],
+    b_ur:   ['...##', '...##', '...##', '.....', '.....', '.....', '.....'],
+    b_ll:   ['.....', '.....', '.....', '.....', '##...', '##...', '##...'],
+    b_lr:   ['.....', '.....', '.....', '.....', '...##', '...##', '...##'],
+    b_top:  ['#####', '#####', '#####', '.....', '.....', '.....', '.....'],
+    b_bot:  ['.....', '.....', '.....', '.....', '#####', '#####', '#####'],
+    b_left: ['##...', '##...', '##...', '##...', '##...', '##...', '##...'],
+    b_rgt:  ['...##', '...##', '...##', '...##', '...##', '...##', '...##'],
+    b_d1:   ['##...', '##...', '##...', '.....', '...##', '...##', '...##'],
+    b_d2:   ['...##', '...##', '...##', '.....', '##...', '##...', '##...'],
+    b_sh1:  ['#.#.#', '.....', '.#.#.', '.....', '#.#.#', '.....', '.#.#.'],
+    b_sh2:  ['#.#.#', '.#.#.', '#.#.#', '.#.#.', '#.#.#', '.#.#.', '#.#.#'],
+    b_q1:   ['#####', '#####', '#####', '.....', '##...', '##...', '##...'],
+    b_q2:   ['#####', '#####', '#####', '.....', '...##', '...##', '...##'],
+    b_q3:   ['##...', '##...', '##...', '.....', '#####', '#####', '#####'],
+    b_q4:   ['...##', '...##', '...##', '.....', '#####', '#####', '#####'],
+    b_sh3:  ['#####', '.#.#.', '#####', '#.#.#', '#####', '.#.#.', '#####'],
+    b_frm:  ['#####', '#...#', '#.#.#', '#...#', '#.#.#', '#...#', '#####'],
+    b_full: ['#####', '#####', '#####', '#####', '#####', '#####', '#####'],
+  };
+
+  const LA_RUNE_GLYPHS = {
+    sp:    ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    dot:   ['.....', '.....', '.....', '..#..', '.....', '.....', '.....'],
+    circ:  ['.....', '.....', '..#..', '.#.#.', '..#..', '.....', '.....'],
+    plus:  ['.....', '..#..', '..#..', '#####', '..#..', '..#..', '.....'],
+    mul:   ['.....', '#...#', '.#.#.', '..#..', '.#.#.', '#...#', '.....'],
+    ring:  ['.....', '.###.', '#...#', '#...#', '#...#', '.###.', '.....'],
+    diam:  ['..#..', '.#.#.', '#...#', '#...#', '.#.#.', '..#..', '.....'],
+    star4h:['..#..', '..#..', '.#.#.', '##.##', '.#.#.', '..#..', '..#..'],
+    star4s:['..#..', '.###.', '.###.', '#####', '.###.', '.###.', '..#..'],
+    hex:   ['..#..', '.#.#.', '#...#', '#...#', '#...#', '.#.#.', '..#..'],
+    hexC:  ['..#..', '.#.#.', '#...#', '#.#.#', '#...#', '.#.#.', '..#..'],
+    star6: ['..#..', '#.#.#', '.###.', '.....', '.###.', '#.#.#', '..#..'],
+    sun:   ['.....', '.###.', '#...#', '#.#.#', '#...#', '.###.', '.....'],
+    star8: ['#.#.#', '.###.', '#####', '.###.', '#.#.#', '..#..', '.....'],
+  };
+
+  const LA_TOPO_GLYPHS = {
+    sp:   ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    dot:  ['.....', '.....', '.....', '..#..', '.....', '.....', '.....'],
+    tild: ['.....', '.....', '.##..', '#..##', '.....', '.....', '.....'],
+    hz1:  ['.....', '.....', '.....', '#####', '.....', '.....', '.....'],
+    hz2:  ['.....', '##.##', '..#..', '.....', '.#.#.', '##.##', '.....'],
+    eq2:  ['.....', '.....', '#####', '.....', '#####', '.....', '.....'],
+    tri:  ['.....', '#####', '.....', '#####', '.....', '#####', '.....'],
+    triH: ['#####', '.....', '#####', '.....', '#####', '.....', '#####'],
+    vt1:  ['..#..', '..#..', '..#..', '..#..', '..#..', '..#..', '..#..'],
+    vt2:  ['.#.#.', '.#.#.', '.#.#.', '.#.#.', '.#.#.', '.#.#.', '.#.#.'],
+    vt3:  ['#.#.#', '#.#.#', '#.#.#', '#.#.#', '#.#.#', '#.#.#', '#.#.#'],
+    s1:   ['....#', '...#.', '..#..', '..#..', '.#...', '#....', '.....'],
+    s2:   ['...##', '..#..', '.#..#', '#..#.', '..#..', '.#...', '#....'],
+    s3:   ['##.##', '#..#.', '.##..', '#..#.', '..##.', '#..#.', '.##..'],
+    bs1:  ['#....', '.#...', '..#..', '..#..', '...#.', '....#', '.....'],
+    bs2:  ['##...', '..#..', '#..#.', '.#..#', '..#..', '...#.', '....#'],
+    bs3:  ['##.##', '.#..#', '..##.', '.#..#', '.##..', '.#..#', '##.##'],
+  };
+
+  function laBuildGlyphRows(normTex) {
+    const rev = (g) => g.slice().reverse();
+    const asciiSrc = Object.assign({}, LA_FONT5X7, LA_EXTRA_ASCII);
+    const fillFromPools = (rampArr, tierPools) => {
+      const out = [];
+      for (let i = 0; i < LA_RAMP.length; i++) out.push(rev(rampArr[i] || rampArr[rampArr.length - 1]));
+      for (let w = 0; w < LA_WEIGHTS.length; w++) {
+        const pool = tierPools[w];
+        for (let b = 0; b < LA_BINS; b++) out.push(rev(pool[b % pool.length]));
+      }
+      return out;
+    };
+    if (normTex === 'ascii') {
+      const a = (ch) => asciiSrc[ch] || asciiSrc['.'];
+      return fillFromPools(
+        [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'].map(a),
+        [
+          ['.', ',', ':', ';', '-', '~', '`', '.'].map(a),
+          ['-', '/', '+', '=', '|', '\\', '~', 'o'].map(a),
+          ['*', 'x', '=', '+', 'o', '&', '%', '#'].map(a),
+          ['#', '@', '%', '&', '#', '$', '@', 'W'].map(a),
+        ]
+      );
+    }
+    if (normTex === 'braille') {
+      const br = (k) => LA_BRAILLE_GLYPHS[k];
+      return fillFromPools(
+        ['b0', 'b1', 'b3', 'b4', 'b6', 'b7', 'b9', 'b11', 'b13', 'b15'].map(br),
+        [
+          ['b1', 'b2', 'b3', 'b4', 'b5', 'b1', 'b2', 'b4'].map(br),
+          ['b6', 'b7', 'b8', 'b9', 'b10', 'b7', 'b8', 'b6'].map(br),
+          ['b11', 'b12', 'b13', 'b10', 'b11', 'b12', 'b14', 'b13'].map(br),
+          ['b14', 'b15', 'b13', 'b14', 'b15', 'b14', 'b15', 'b13'].map(br),
+        ]
+      );
+    }
+    if (normTex === 'hex') {
+      const hx = (k) => LA_HEX_GLYPHS[k] || LA_HEX_GLYPHS['0'];
+      return fillFromPools(
+        ['h_dot', '1', '7', 'C', '3', 'A', '5', '6', '0', '8'].map(hx),
+        [
+          ['0', '1', '0', '1', '7', '1', '0', 'C'].map(hx),
+          ['2', '3', '4', '5', '7', 'C', 'F', '1'].map(hx),
+          ['6', '9', 'A', 'D', 'E', '3', '5', 'F'].map(hx),
+          ['8', 'B', '0', 'D', 'E', 'A', '6', '9'].map(hx),
+        ]
+      );
+    }
+    if (normTex === 'katakana') {
+      const ka = (k) => LA_KANA_GLYPHS[k] || LA_KANA_GLYPHS.dot;
+      return fillFromPools(
+        ['sp', 'dot', 'sub', 'no', 'ni', 'to', 'ha', 'ku', 'ka', 'ro'].map(ka),
+        [
+          ['no', 'ri', 'to', 'ni', 'ha', 'ko', 'shi', 'i'].map(ka),
+          ['tsu', 'ku', 'ta', 'na', 'ra', 'wa', 'te', 'a'].map(ka),
+          ['ka', 'sa', 'e', 'mi', 'ro', 'mu', 'ma', 'mo'].map(ka),
+          ['ki', 'yo', 'ne', 'ka', 'sa', 'ro', 'mo', 'ne'].map(ka),
+        ]
+      );
+    }
+    if (normTex === 'halftone') {
+      const ht = (k) => LA_HALFTONE_GLYPHS[k];
+      return fillFromPools(
+        ['h0', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'h7', 'h8', 'h9'].map(ht),
+        [
+          ['h1', 'hA', 'h2', 'hB', 'h1', 'h2', 'hA', 'hB'].map(ht),
+          ['h3', 'h4', 'h3', 'h4', 'h3', 'h4', 'h3', 'h2'].map(ht),
+          ['h5', 'h6', 'h5', 'h6', 'h5', 'h6', 'h5', 'h6'].map(ht),
+          ['h7', 'h8', 'h9', 'h8', 'h7', 'h9', 'h8', 'h9'].map(ht),
+        ]
+      );
+    }
+    if (normTex === 'blocks') {
+      const bl = (k) => LA_BLOCK_GLYPHS[k];
+      return fillFromPools(
+        ['b_sp', 'b_pt', 'b_ul', 'b_sh1', 'b_bot', 'b_sh2', 'b_d1', 'b_q2', 'b_sh3', 'b_frm'].map(bl),
+        [
+          ['b_ul', 'b_ur', 'b_ll', 'b_lr', 'b_sh1', 'b_ul', 'b_lr', 'b_pt'].map(bl),
+          ['b_top', 'b_bot', 'b_left', 'b_rgt', 'b_d1', 'b_d2', 'b_sh1', 'b_top'].map(bl),
+          ['b_q1', 'b_q2', 'b_q3', 'b_q4', 'b_sh2', 'b_d1', 'b_d2', 'b_sh2'].map(bl),
+          ['b_sh3', 'b_frm', 'b_full', 'b_sh3', 'b_frm', 'b_sh2', 'b_sh3', 'b_full'].map(bl),
+        ]
+      );
+    }
+    if (normTex === 'runes') {
+      const rn = (k) => LA_RUNE_GLYPHS[k];
+      return fillFromPools(
+        ['sp', 'dot', 'circ', 'plus', 'mul', 'ring', 'diam', 'star4h', 'star4s', 'hex'].map(rn),
+        [
+          ['dot', 'circ', 'dot', 'circ', 'dot', 'plus', 'circ', 'dot'].map(rn),
+          ['plus', 'mul', 'diam', 'ring', 'plus', 'mul', 'diam', 'circ'].map(rn),
+          ['ring', 'diam', 'star4h', 'hex', 'sun', 'star6', 'star4h', 'mul'].map(rn),
+          ['star4s', 'hexC', 'star8', 'sun', 'hex', 'star4s', 'star6', 'hexC'].map(rn),
+        ]
+      );
+    }
+    if (normTex === 'circuit') {
+      const cc = (k) => LA_CIRCUIT_GLYPHS[k];
+      const binTiers = [
+        ['hz', 'dogF0', 'dogF1', 'viaV', 'vt', 'viaV', 'dogB1', 'dogB0'],
+        ['viaH', 'bl', 'dogF1', 'tl', 'viaV', 'tr', 'dogB1', 'br'],
+        ['teeD', 'teeR', 'dogF2', 'teeU', 'plus', 'teeL', 'dogB2', 'teeD'],
+        ['dHz', 'dCross', 'dogF2', 'dVt', 'dCross', 'dVt', 'dogB2', 'dHz'],
+      ];
+      return fillFromPools(
+        ['sp', 'dot', 'pad', 'hz', 'bl', 'teeR', 'teeU', 'plus', 'dHz', 'dCross'].map(cc),
+        binTiers.map((row) => row.map(cc))
+      );
+    }
+    if (normTex === 'topo') {
+      const tp = (k) => LA_TOPO_GLYPHS[k];
+      const binTiers = [
+        ['tild', 's1', 's1', 's1', 'vt1', 'bs1', 'bs1', 'bs1'],
+        ['hz2', 's1', 's2', 's1', 'vt2', 'bs1', 'bs2', 'bs1'],
+        ['eq2', 's2', 's2', 's3', 'vt2', 'bs2', 'bs2', 'bs3'],
+        ['triH', 's3', 's3', 's2', 'vt3', 'bs3', 'bs3', 'bs2'],
+      ];
+      return fillFromPools(
+        ['sp', 'dot', 'tild', 's1', 'bs1', 'eq2', 's2', 'tri', 'triH', 's3'].map(tp),
+        binTiers.map((row) => row.map(tp))
+      );
+    }
+    // Fallback: strokes (never reached for known canonical IDs)
+    return null;
+  }
+
+  function laPackRowSpans(glyphBottomUp) {
+    const spans = [];
+    for (let y = 0; y < LA_CELL_H; y++) {
+      const topY = LA_CELL_H - 1 - y;
+      const row = glyphBottomUp[y];
+      let x = 0;
+      while (x < LA_CELL_W) {
+        if (row.charCodeAt(x) === 35) {
+          const sx = x;
+          while (x < LA_CELL_W && row.charCodeAt(x) === 35) x++;
+          spans.push([sx, topY, x - sx]);
+        } else {
+          x++;
+        }
+      }
+    }
+    return spans;
   }
 
   function resolveElementSpectrum(themeId) {
@@ -2602,25 +3051,31 @@
     return best || laStrokeGlyph(theta, halfLen, 0.55);
   }
 
-  function getLivingAsciiAtlas() {
-    if (cachedLivingAtlas) return cachedLivingAtlas;
-    const glyphs = [];
-    for (let i = 0; i < LA_RAMP.length; i++) {
-      glyphs.push(LA_FONT5X7[LA_RAMP[i]].slice().reverse());
-    }
-    for (let w = 0; w < LA_WEIGHTS.length; w++) {
-      for (let b = 0; b < LA_BINS; b++) {
-        glyphs.push(laFitStroke((b / LA_BINS) * Math.PI, LA_WEIGHTS[w][0], LA_WEIGHTS[w][1]));
+  function getLivingAsciiAtlas(texture = 'strokes') {
+    const normTex = normalizeGraphBgTexture(texture);
+    if (cachedLivingAtlases.has(normTex)) return cachedLivingAtlases.get(normTex);
+    let glyphs = normTex === 'strokes' ? null : laBuildGlyphRows(normTex);
+    if (!glyphs) {
+      glyphs = [];
+      for (let i = 0; i < LA_RAMP.length; i++) {
+        glyphs.push(LA_FONT5X7[LA_RAMP[i]].slice().reverse());
+      }
+      for (let w = 0; w < LA_WEIGHTS.length; w++) {
+        for (let b = 0; b < LA_BINS; b++) {
+          glyphs.push(laFitStroke((b / LA_BINS) * Math.PI, LA_WEIGHTS[w][0], LA_WEIGHTS[w][1]));
+        }
       }
     }
     const count = glyphs.length;
     const width = LA_CELL_W * count;
     const data = new Uint8Array(width * LA_CELL_H * 4);
     const covers = new Float32Array(count);
+    const spans = new Array(count);
     for (let gi = 0; gi < count; gi++) {
       const g = glyphs[gi];
       const cov = Math.max(0.02, laLitCount(g) / (LA_CELL_W * LA_CELL_H));
       covers[gi] = cov;
+      spans[gi] = laPackRowSpans(g);
       const covByte = Math.max(1, Math.min(255, Math.round(cov * 255)));
       for (let y = 0; y < LA_CELL_H; y++) {
         const row = g[y];
@@ -2634,8 +3089,44 @@
         }
       }
     }
-    cachedLivingAtlas = { data, width, height: LA_CELL_H, count, strokes: LA_RAMP.length, glyphs, covers };
-    return cachedLivingAtlas;
+    const atlas = { texture: normTex, data, width, height: LA_CELL_H, count, strokes: LA_RAMP.length, glyphs, covers, spans };
+    cachedLivingAtlases.set(normTex, atlas);
+    return atlas;
+  }
+
+  function getGraphBgTexture() {
+    if (N.livingGrid && typeof N.livingGrid.getTexture === 'function') {
+      return N.livingGrid.getTexture();
+    }
+    const storeTex = N.store?.getState?.()?.prefs?.graphBgTexture;
+    if (storeTex) return normalizeGraphBgTexture(storeTex);
+    return currentGraphBgTexture;
+  }
+
+  function setGraphBgTexture(tex, opts = {}) {
+    const next = normalizeGraphBgTexture(tex);
+    currentGraphBgTexture = next;
+    try { root.localStorage?.setItem(LA_TEX_STORAGE_KEY, next); } catch (_) {}
+    if (N.livingGrid && typeof N.livingGrid.setTexture === 'function') {
+      return N.livingGrid.setTexture(next, opts);
+    }
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('[data-pref-graph-tex], [data-pref-graph-texture], [data-pref-graph-bg-texture]').forEach((btn) => {
+        const raw = btn.getAttribute('data-pref-graph-tex')
+          || btn.getAttribute('data-pref-graph-texture')
+          || btn.getAttribute('data-pref-graph-bg-texture');
+        const isOn = normalizeGraphBgTexture(raw) === next;
+        btn.classList.toggle('active', isOn);
+        btn.setAttribute('aria-pressed', String(isOn));
+      });
+    }
+    if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
+      N.store.dispatch(N.actions.prefsUpdated({ graphBgTexture: next }, { fromServer: false }));
+    }
+    if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+      Promise.resolve(N.api.savePrefs({ graph_bg_texture: next })).catch(() => {});
+    }
+    return next;
   }
 
   function parseCssRgb(str, fallback) {
@@ -3000,21 +3491,40 @@
     const noop = {
       syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
       emitPulse() {}, resize() {}, setTheme() {}, getTheme: () => 'off',
+      setTexture(tex) {
+        const next = normalizeGraphBgTexture(tex);
+        currentGraphBgTexture = next;
+        try { root.localStorage?.setItem(LA_TEX_STORAGE_KEY, next); } catch (_) {}
+        return next;
+      },
+      getTexture: () => currentGraphBgTexture,
       setBrightness() {}, getBrightness: () => 100, destroy() {},
     };
     if (!HAS_CANVAS || typeof document === 'undefined' || !viewport || !viewport.parentElement) return noop;
     const surface = viewport.parentElement;
     if (typeof surface.insertBefore !== 'function' || typeof surface.getBoundingClientRect !== 'function') return noop;
 
-    // Seed fast zero-flash paint hint from localStorage; authoritative Antigravity/AGY ui_prefs.json loads via /api/prefs
+    // Seed fast zero-flash paint hint from localStorage; authoritative ui_prefs.json loads via /api/prefs
     let theme = 'krypton';
+    let texture = currentGraphBgTexture || 'strokes';
     let userSetEpoch = 0;
+    let texSetEpoch = 0;
     try {
       const saved = root.localStorage?.getItem(LA_STORAGE_KEY);
       if (saved && LA_THEME_ALIASES[String(saved).trim().toLowerCase()]) {
         theme = normalizeGraphBgTheme(saved);
       }
+      const savedTex = root.localStorage?.getItem(LA_TEX_STORAGE_KEY);
+      if (savedTex) {
+        texture = normalizeGraphBgTexture(savedTex);
+        currentGraphBgTexture = texture;
+      }
     } catch (_) {}
+    const storeTex = N.store?.getState?.()?.prefs?.graphBgTexture;
+    if (storeTex) {
+      texture = normalizeGraphBgTexture(storeTex);
+      currentGraphBgTexture = texture;
+    }
 
     // Create backing canvas positioned cleanly beneath viewport SVG (no graph toolbar controls; settings-only)
     const canvas = document.createElement('canvas');
@@ -3022,7 +3532,7 @@
     canvas.setAttribute('aria-hidden', 'true');
     surface.insertBefore(canvas, surface.firstChild);
 
-    const atlas = getLivingAsciiAtlas();
+    let activeAtlas = getLivingAsciiAtlas(texture);
     let gl = null;
     let glState = null;
     let ctx2d = null;
@@ -3106,7 +3616,7 @@
         ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.NEAREST);
         ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
         ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
-        ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, atlas.width, atlas.height, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, atlas.data);
+        ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, activeAtlas.width, activeAtlas.height, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, activeAtlas.data);
 
         const u = (name) => ctx.getUniformLocation(prog, name);
         gl = ctx;
@@ -3271,12 +3781,31 @@
           const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * (light ? 0.72 : 1) * brGain) * 255));
           const baseAlpha = light ? (0.14 + 0.32 * v) : (0.18 + 0.46 * v);
           const alpha = Math.max(0.03, Math.min(1, baseAlpha * curBright)).toFixed(2);
-          ctx2d.strokeStyle = `rgba(${cr},${cg},${cb},${alpha})`;
-          ctx2d.lineWidth = Math.max(1, (0.9 + v * 1.1) * zoom);
-          ctx2d.beginPath();
-          ctx2d.moveTo(x - dx, y - dy);
-          ctx2d.lineTo(x + dx, y + dy);
-          ctx2d.stroke();
+          const colCss = `rgba(${cr},${cg},${cb},${alpha})`;
+          if (texture === 'strokes' || !activeAtlas?.spans) {
+            ctx2d.strokeStyle = colCss;
+            ctx2d.lineWidth = Math.max(1, (0.9 + v * 1.1) * zoom);
+            ctx2d.beginPath();
+            ctx2d.moveTo(x - dx, y - dy);
+            ctx2d.lineTo(x + dx, y + dy);
+            ctx2d.stroke();
+          } else {
+            const theta = ((Math.atan2(-Math.sin(ang), Math.cos(ang)) % Math.PI) + Math.PI) % Math.PI;
+            const bin = Math.floor(theta / (Math.PI / LA_BINS) + 0.5) % LA_BINS;
+            const idx = v > 0.14
+              ? (LA_RAMP.length + (v < 0.28 ? 0 : v < 0.50 ? 1 : v < 0.74 ? 2 : 3) * LA_BINS + bin)
+              : Math.min(LA_RAMP.length - 1, Math.max(0, Math.floor(v * LA_RAMP.length)));
+            const glyphSpans = activeAtlas.spans[idx];
+            if (!glyphSpans || !glyphSpans.length) continue;
+            const dot = Math.max(1, 1.15 * zoom);
+            const bx = x - (LA_CELL_W * dot) * 0.5;
+            const by = y - (LA_CELL_H * dot) * 0.5;
+            ctx2d.fillStyle = colCss;
+            for (let si = 0; si < glyphSpans.length; si++) {
+              const sp = glyphSpans[si];
+              ctx2d.fillRect(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
+            }
+          }
         }
       }
     }
@@ -3358,10 +3887,24 @@
       });
     }
 
+    function syncTextureButtons(activeTexture) {
+      if (typeof document.querySelectorAll !== 'function') return;
+      document.querySelectorAll('[data-pref-graph-tex], [data-pref-graph-texture], [data-pref-graph-bg-texture]').forEach((btn) => {
+        const raw = btn.getAttribute('data-pref-graph-tex')
+          || btn.getAttribute('data-pref-graph-texture')
+          || btn.getAttribute('data-pref-graph-bg-texture');
+        const isOn = normalizeGraphBgTexture(raw) === activeTexture;
+        btn.classList.toggle('active', isOn);
+        btn.setAttribute('aria-pressed', String(isOn));
+      });
+    }
+
     function applyThemeVisuals(instant = false) {
       surface.setAttribute('data-living-grid', theme);
+      surface.setAttribute('data-living-texture', texture);
       canvas.style.display = theme === 'off' || !hasRenderer ? 'none' : '';
       syncSettingsButtons(theme);
+      syncTextureButtons(texture);
       N.ui?.setPlasmaSliderHue?.(theme);
       const spec = resolveElementSpectrum(theme);
       if (spec) {
@@ -3379,6 +3922,7 @@
     }
 
     let bc = null;
+    let texBc = null;
     try {
       if (typeof root.BroadcastChannel === 'function') {
         bc = new root.BroadcastChannel(LA_CHANNEL_NAME);
@@ -3386,8 +3930,46 @@
           const incoming = ev?.data?.graph_bg_theme;
           if (incoming) setTheme(incoming, { persist: false, fromServer: true, broadcast: false });
         };
+        texBc = new root.BroadcastChannel(LA_TEX_CHANNEL_NAME);
+        texBc.onmessage = (ev) => {
+          const incomingTex = ev?.data?.graph_bg_texture;
+          if (incomingTex) setTexture(incomingTex, { persist: false, fromServer: true, broadcast: false });
+        };
       }
     } catch (_) {}
+
+    function setTexture(nextTex, opts = {}) {
+      const next = normalizeGraphBgTexture(nextTex);
+      const changed = next !== texture || activeAtlas?.texture !== next;
+      if (!opts.fromServer) texSetEpoch += 1;
+      texture = next;
+      currentGraphBgTexture = next;
+      try { root.localStorage?.setItem(LA_TEX_STORAGE_KEY, next); } catch (_) {}
+      const nextAtlas = getLivingAsciiAtlas(next);
+      activeAtlas = nextAtlas;
+      surface.setAttribute('data-living-texture', next);
+      syncTextureButtons(next);
+      if (gl && glState?.tex && changed) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, nextAtlas.width, nextAtlas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, nextAtlas.data);
+      }
+      if (theme !== 'off') {
+        drawFrame();
+        schedule();
+      }
+      if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
+        N.store.dispatch(N.actions.prefsUpdated({ graphBgTexture: next }, { fromServer: false }));
+      }
+      if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+        Promise.resolve(N.api.savePrefs({ graph_bg_texture: next })).catch(() => {});
+      }
+      if (opts.broadcast !== false && texBc) {
+        try { texBc.postMessage({ graph_bg_texture: next }); } catch (_) {}
+      }
+      return next;
+    }
 
     function setTheme(nextTheme, opts = {}) {
       const next = normalizeGraphBgTheme(nextTheme);
@@ -3438,18 +4020,39 @@
           setTheme(btn.getAttribute('data-pref-graph-bg'), { persist: true });
         });
       });
+      document.querySelectorAll('[data-pref-graph-tex], [data-pref-graph-texture], [data-pref-graph-bg-texture]').forEach((btn) => {
+        if (btn.dataset.prefGraphTexBound === '1') return;
+        btn.dataset.prefGraphTexBound = '1';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const raw = btn.getAttribute('data-pref-graph-tex')
+            || btn.getAttribute('data-pref-graph-texture')
+            || btn.getAttribute('data-pref-graph-bg-texture');
+          setTexture(raw, { persist: true });
+        });
+      });
       syncSettingsButtons(theme);
+      syncTextureButtons(texture);
     }
 
     function hydrateFromServerPrefs(instant = false) {
       if (!N.api?.getPrefs) return;
       const epochAtReq = userSetEpoch;
+      const texEpochAtReq = texSetEpoch;
       Promise.resolve(N.api.getPrefs())
         .then((d) => {
-          if (destroyed || epochAtReq !== userSetEpoch || !d || typeof d !== 'object') return;
-          const raw = d.graph_bg_theme ?? d.graphBgTheme;
-          if (raw && LA_THEME_ALIASES[String(raw).trim().toLowerCase()]) {
-            setTheme(raw, { persist: false, fromServer: true, broadcast: false, instant });
+          if (destroyed || !d || typeof d !== 'object') return;
+          if (epochAtReq === userSetEpoch) {
+            const raw = d.graph_bg_theme ?? d.graphBgTheme;
+            if (raw && LA_THEME_ALIASES[String(raw).trim().toLowerCase()]) {
+              setTheme(raw, { persist: false, fromServer: true, broadcast: false, instant });
+            }
+          }
+          if (texEpochAtReq === texSetEpoch) {
+            const rawTex = d.graph_bg_texture ?? d.graphBgTexture;
+            if (rawTex) {
+              setTexture(rawTex, { persist: false, fromServer: true, broadcast: false });
+            }
           }
         })
         .catch(() => {});
@@ -3578,6 +4181,8 @@
       resize,
       setTheme,
       getTheme: () => theme,
+      setTexture,
+      getTexture: () => texture,
       setBrightness,
       getBrightness: () => Math.round(tgtBright * 100),
       hydrateFromServerPrefs,
@@ -3588,6 +4193,7 @@
         mo?.disconnect();
         subtabMo?.disconnect();
         try { bc?.close(); } catch (_) {}
+        try { texBc?.close(); } catch (_) {}
         document.removeEventListener('visibilitychange', onVis);
         if (typeof root.removeEventListener === 'function') root.removeEventListener('focus', onFocus);
         canvas.remove();
@@ -3816,6 +4422,28 @@
         refs.tip.textContent = node.tooltip || `${node.title} — ${node.subtitle}`;
         let [reservedRight, subBadgeReserve, modelRightReserve] = [0, 0, 0];
         const dm = refs.isDense ? (refs.dm || denseCardMetrics({ w: refs.boxW, h: refs.boxH, wideInfo: refs.wideInfo })) : null;
+        let ghostTextStart = refs.isDense ? dm.padX : (refs.shape === 'cluster' ? (refs.leftPad || 16) : ((refs.leftPad || 12) + 18));
+        if (refs.ghostRingEl) {
+          if (isGhost) {
+            const ringKind = effectiveBucket === 'superseded' ? 'superseded' : 'cancelled';
+            const ringX = refs.isDense ? dm.padX : (refs.leftPad || 12);
+            const ringY = refs.isDense ? (dm.iconTopY + Math.round((dm.iconSize - 24) / 2)) : 14;
+            setAttrs(refs.ghostRingEl, {
+              'data-ring-kind': ringKind,
+              'data-ring-symbol': ringKind === 'superseded' ? '↩' : '×',
+              transform: tx(ringX, ringY),
+            });
+            refs.ghostRingMark?.setAttribute('d', ringKind === 'superseded' ? GHOST_RING_RET_PATH : GHOST_RING_X_PATH);
+            showEl(refs.ghostRingEl, true);
+            ghostTextStart = refs.isDense ? (dm.padX + 32) : ((refs.leftPad || 12) + 30);
+            if (!refs.isDense && refs.glyphHost) showEl(refs.glyphHost, false);
+          } else {
+            showEl(refs.ghostRingEl, false);
+            if (!refs.isDense && refs.shape !== 'cluster' && refs.glyphHost) showEl(refs.glyphHost, true);
+          }
+        }
+        refs.titleEl?.setAttribute('x', String(ghostTextStart));
+        refs.subEl?.setAttribute('x', String(ghostTextStart));
         const resolvedBadge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null);
         const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
         if (refs.isDense) {
@@ -4017,24 +4645,53 @@
             populateMetaLine(refs.footerMetaEl, node.durationLabel || '', node.genLabel || '', Boolean(node.isRetry), 'node-footer-gen');
           }
         }
-        const titleCharPx = refs.isDense ? (7.2 + dm.hT * 0.2) : 7.4;
-        const titleAvailPx = refs.isDense
-          ? Math.max(36, refs.boxW - dm.padX - (reservedRight > 0 ? reservedRight + 2 : 12))
-          : Math.max(36, refs.textW - reservedRight);
-        const nextTitle = trim(node.title, Math.max(8, Math.floor(titleAvailPx / titleCharPx)));
-        const rawSub = node.subtitle || (isHold ? 'On hold' : '');
-        const subCharPx = refs.isDense ? (6.6 + dm.hT * 0.3) : 6.7;
-        const subAvailPx = refs.isDense
-          ? Math.max(36, refs.boxW - dm.padX - (subRightReserve > 0 ? subRightReserve : 12))
-          : Math.max(36, refs.textW - subRightReserve);
-        const nextSub = trim(rawSub, Math.max(8, Math.floor(subAvailPx / subCharPx)));
-        if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
-        if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
-        if (!refs.isDense) {
-          const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: node.shape === 'cluster', sealed: node.accordType === 'sealed' });
-          if (refs.glyphId !== nextGlyph) {
-            refs.glyphId = nextGlyph;
-            populateGlyphHost(refs.glyphHost, nextGlyph);
+        if (refs.shape === 'cluster') {
+          const cd = parseClusterCardDisplay(node);
+          let clusterRightReserve = 0;
+          if (refs.clusterCountEl && refs.clusterUnitEl) {
+            if (cd.count) {
+              refs.clusterCountEl.setAttribute('x', String(refs.boxW - 14));
+              refs.clusterUnitEl.setAttribute('x', String(refs.boxW - 14));
+              if (refs.clusterCountEl.textContent !== cd.count) refs.clusterCountEl.textContent = cd.count;
+              if (refs.clusterUnitEl.textContent !== cd.unit) refs.clusterUnitEl.textContent = cd.unit;
+              showEl(refs.clusterCountEl, true);
+              showEl(refs.clusterUnitEl, Boolean(cd.unit));
+              const countW = Math.ceil(cd.count.length * 11.2);
+              const unitW = cd.unit ? Math.ceil(cd.unit.length * 6.8) : 0;
+              clusterRightReserve = Math.max(countW, unitW) + 18;
+            } else {
+              refs.clusterCountEl.textContent = '';
+              refs.clusterUnitEl.textContent = '';
+              showEl(refs.clusterCountEl, false);
+              showEl(refs.clusterUnitEl, false);
+            }
+          }
+          const clusterAvailPx = Math.max(40, refs.boxW - ghostTextStart - (clusterRightReserve > 0 ? clusterRightReserve + 12 : 14));
+          const nextTitle = trim(cd.title, Math.max(4, Math.floor(clusterAvailPx / 8.0)));
+          const nextSub = trim(node.subtitle || '', Math.max(4, Math.floor(clusterAvailPx / 6.7)));
+          if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
+          if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
+        } else {
+          const titleCharPx = refs.isDense ? (7.2 + dm.hT * 0.2) : 7.4;
+          const titleRightMargin = refs.shape === 'hex' ? 14 : (reservedRight > 0 ? reservedRight + 4 : 12);
+          const titleAvailPx = Math.max(32, refs.boxW - ghostTextStart - titleRightMargin);
+          const minTitleChars = isGhost || reservedRight > 0 ? 4 : 8;
+          const nextTitle = trim(node.title, Math.max(minTitleChars, Math.floor(titleAvailPx / titleCharPx)));
+          const rawSub = node.subtitle || (isHold ? 'On hold' : '');
+          const subCharPx = refs.isDense ? (6.6 + dm.hT * 0.3) : 6.7;
+          const subRightMargin = refs.shape === 'hex' ? 14 : (subRightReserve > 0 ? subRightReserve + 2 : 12);
+          const subAvailPx = refs.boxW - ghostTextStart - subRightMargin;
+          const nextSub = subAvailPx < 22
+            ? ''
+            : trim(rawSub, Math.max(isGhost || subRightReserve > 0 ? 3 : 8, Math.floor(subAvailPx / subCharPx)));
+          if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
+          if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
+          if (!refs.isDense && !isGhost) {
+            const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: false, sealed: node.accordType === 'sealed' });
+            if (refs.glyphId !== nextGlyph) {
+              refs.glyphId = nextGlyph;
+              populateGlyphHost(refs.glyphHost, nextGlyph);
+            }
           }
         }
         if (refs.hopEl) {
@@ -4534,5 +5191,6 @@
   N.graph = {
     createGraphController, extractTaskDeps, computeTaskRecoveryLineage, populateModelBadge, humanizeTaskTitle,
     optionCScaleMetrics, computeLayout, denseCardMetrics,
+    getLivingAsciiAtlas, normalizeGraphBgTexture, getGraphBgTexture, setGraphBgTexture,
   };
 })(window);

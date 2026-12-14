@@ -340,3 +340,195 @@ func TestUIPrefs_SetUIPrefsUIScalePatchAndPartialPreservation(t *testing.T) {
 		t.Fatalf("disk prefs mutated after invalid patch: %+v", disk)
 	}
 }
+
+func TestUIPrefs_GraphBgTextureValidationNormalizeAndPersistence(t *testing.T) {
+	if DefaultGraphBgTexture != GraphBgTextureStrokes {
+		t.Fatalf("DefaultGraphBgTexture = %q, want %q", DefaultGraphBgTexture, GraphBgTextureStrokes)
+	}
+	t.Setenv(EnvGraphBgTexture, "")
+	if got := DefaultUIPrefs().GraphBgTexture; got != GraphBgTextureStrokes {
+		t.Fatalf("DefaultUIPrefs().GraphBgTexture = %q, want %q", got, GraphBgTextureStrokes)
+	}
+
+	canonicalTextures := []string{
+		GraphBgTextureStrokes,
+		GraphBgTextureASCII,
+		GraphBgTextureBraille,
+		GraphBgTextureHex,
+		GraphBgTextureKatakana,
+		GraphBgTextureCircuit,
+		GraphBgTextureHalftone,
+		GraphBgTextureBlocks,
+		GraphBgTextureRunes,
+		GraphBgTextureTopo,
+	}
+	for _, tex := range canonicalTextures {
+		if !IsValidGraphBgTexture(tex) {
+			t.Fatalf("IsValidGraphBgTexture(%q) = false, want true", tex)
+		}
+		if !IsValidGraphBgTexture(" " + strings.ToUpper(tex) + " ") {
+			t.Fatalf("IsValidGraphBgTexture(upper/trimmed %q) = false, want true", tex)
+		}
+		if got := NormalizeGraphBgTexture(" " + strings.ToUpper(tex) + " "); got != tex {
+			t.Fatalf("NormalizeGraphBgTexture(%q) = %q, want %q", tex, got, tex)
+		}
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"", false}, {"   ", false}, {"bogus", false}, {"sparkle", false}, {"krypton", false}, {"123", false},
+		{"default", true}, {"flow", true}, {"dots", true}, {"contour", true}, {"contours", true}, {"matrix", true}, {"binary", true},
+		{" DEFAULT ", true}, {"Flow", true}, {" DOTS ", true}, {"Contour", true}, {"CONTOURS", true}, {"Matrix", true}, {"Binary", true},
+	} {
+		if got := IsValidGraphBgTexture(tc.in); got != tc.want {
+			t.Fatalf("IsValidGraphBgTexture(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct{ in, want string }{
+		{"", GraphBgTextureStrokes},
+		{"   ", GraphBgTextureStrokes},
+		{"unknown", GraphBgTextureStrokes},
+		{"default", GraphBgTextureStrokes},
+		{" FLOW ", GraphBgTextureStrokes},
+		{"dots", GraphBgTextureHalftone},
+		{" DOTS ", GraphBgTextureHalftone},
+		{"contour", GraphBgTextureTopo},
+		{"CONTOURS", GraphBgTextureTopo},
+		{"matrix", GraphBgTextureKatakana},
+		{" Matrix ", GraphBgTextureKatakana},
+		{"binary", GraphBgTextureHex},
+		{" BINARY ", GraphBgTextureHex},
+	} {
+		if got := NormalizeGraphBgTexture(tc.in); got != tc.want {
+			t.Fatalf("NormalizeGraphBgTexture(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	t.Setenv(EnvGraphBgTexture, "matrix")
+	if got := LoadUIPrefs("").GraphBgTexture; got != GraphBgTextureKatakana {
+		t.Fatalf("LoadUIPrefs(\"\") env fallback = %q, want %q", got, GraphBgTextureKatakana)
+	}
+	if got := ResolveGraphBgTexture(""); got != GraphBgTextureKatakana {
+		t.Fatalf("ResolveGraphBgTexture(\"\") env fallback = %q, want %q", got, GraphBgTextureKatakana)
+	}
+	if got := LoadUIPrefs(dir).GraphBgTexture; got != GraphBgTextureKatakana {
+		t.Fatalf("LoadUIPrefs(missing file) env fallback = %q, want %q", got, GraphBgTextureKatakana)
+	}
+	if got := ResolveGraphBgTexture(dir); got != GraphBgTextureKatakana {
+		t.Fatalf("ResolveGraphBgTexture(missing file) = %q, want %q", got, GraphBgTextureKatakana)
+	}
+	t.Setenv(EnvGraphBgTexture, "not-a-texture")
+	if got := ResolveGraphBgTexture(dir); got != GraphBgTextureStrokes {
+		t.Fatalf("ResolveGraphBgTexture(invalid env) = %q, want %q", got, GraphBgTextureStrokes)
+	}
+	t.Setenv(EnvGraphBgTexture, "")
+
+	for _, tex := range canonicalTextures {
+		if err := SaveUIPrefs(dir, UIPrefs{ModelIconPack: ModelIconPackPhysics, GraphBgTexture: tex}); err != nil {
+			t.Fatalf("SaveUIPrefs(%q): %v", tex, err)
+		}
+		loaded := LoadUIPrefs(dir)
+		if loaded.GraphBgTexture != tex || loaded.ModelIconPack != ModelIconPackPhysics {
+			t.Fatalf("LoadUIPrefs after save(%q) = %+v", tex, loaded)
+		}
+		if resolved := ResolveGraphBgTexture(dir); resolved != tex {
+			t.Fatalf("ResolveGraphBgTexture(%q) = %q, want %q", tex, resolved, tex)
+		}
+	}
+
+	// Aliases persist normalized on disk.
+	for _, tc := range []struct{ in, want string }{
+		{"dots", GraphBgTextureHalftone},
+		{"contour", GraphBgTextureTopo},
+		{"binary", GraphBgTextureHex},
+		{"flow", GraphBgTextureStrokes},
+	} {
+		if err := SaveUIPrefs(dir, UIPrefs{ModelIconPack: ModelIconPackText, GraphBgTexture: tc.in}); err != nil {
+			t.Fatalf("SaveUIPrefs alias %q: %v", tc.in, err)
+		}
+		if got := ResolveGraphBgTexture(dir); got != tc.want {
+			t.Fatalf("ResolveGraphBgTexture after alias %q = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Partial JSON on disk preserves sibling fields and normalizes alias.
+	prefsPath := filepath.Join(dir, "ui_prefs.json")
+	mustWriteFile(t, prefsPath, []byte(`{"model_icon_pack":"text","graph_bg_texture":"contours"}`), 0o600)
+	partial := LoadUIPrefs(dir)
+	if partial.GraphBgTexture != GraphBgTextureTopo || partial.ModelIconPack != ModelIconPackText || partial.GraphOrientation != GraphOrientationTD {
+		t.Fatalf("LoadUIPrefs partial = %+v, want graph_bg_texture=topo + text + TD", partial)
+	}
+
+	// Invalid graph_bg_texture on disk falls back to DefaultUIPrefs().GraphBgTexture while keeping valid sibling fields.
+	t.Setenv(EnvGraphBgTexture, "braille")
+	mustWriteFile(t, prefsPath, []byte(`{"model_icon_pack":"physics","graph_bg_texture":"bogus"}`), 0o600)
+	fallback := LoadUIPrefs(dir)
+	if fallback.GraphBgTexture != GraphBgTextureBraille || fallback.ModelIconPack != ModelIconPackPhysics {
+		t.Fatalf("LoadUIPrefs invalid disk graph_bg_texture = %+v, want braille + physics", fallback)
+	}
+	if got := ResolveGraphBgTexture(dir); got != GraphBgTextureBraille {
+		t.Fatalf("ResolveGraphBgTexture invalid disk = %q, want braille", got)
+	}
+}
+
+func TestUIPrefs_SetUIPrefsGraphBgTexturePatchAndPartialPreservation(t *testing.T) {
+	t.Setenv(EnvGraphBgTexture, "")
+	t.Setenv(EnvModelIcons, "")
+	t.Setenv(EnvProgressStyle, "")
+	h := newMCPTestHarnessWithLS(t, nil, true)
+	sid := h.init(t, "conv-texture-coord", "Texture Prefs", "Verify set_ui_prefs.graph_bg_texture", nil).SwarmID
+
+	if prefs, ok := h.sc(t, "conv-texture-coord", "nex_swarm_status", map[string]any{"swarm_id": sid})["ui_prefs"].(UIPrefs); !ok || prefs.GraphBgTexture != GraphBgTextureStrokes {
+		t.Fatalf("initial ui_prefs = %#v, want graph_bg_texture=strokes", prefs)
+	}
+
+	sc1 := h.sc(t, "conv-texture-coord", "nex_swarm_status", map[string]any{
+		"swarm_id": sid,
+		"set_ui_prefs": map[string]any{
+			"model_icon_pack":  "physics",
+			"graph_bg_texture": "matrix",
+		},
+	})
+	p1, ok := sc1["ui_prefs"].(UIPrefs)
+	if !ok || p1.GraphBgTexture != GraphBgTextureKatakana || p1.ModelIconPack != ModelIconPackPhysics {
+		t.Fatalf("after matrix patch ui_prefs = %#v", sc1["ui_prefs"])
+	}
+
+	// Sibling patch preserves graph_bg_texture.
+	sc2 := h.sc(t, "conv-texture-coord", "nex_swarm_status", map[string]any{
+		"swarm_id":     sid,
+		"set_ui_prefs": map[string]any{"progress_style": "studio"},
+	})
+	p2, ok := sc2["ui_prefs"].(UIPrefs)
+	if !ok || p2.GraphBgTexture != GraphBgTextureKatakana || p2.ProgressStyle != ProgressStyleStudio || p2.ModelIconPack != ModelIconPackPhysics {
+		t.Fatalf("partial sibling patch clobbered graph_bg_texture: %#v", sc2["ui_prefs"])
+	}
+
+	// Whitespace graph_bg_texture patch is a no-op.
+	scEmpty := h.sc(t, "conv-texture-coord", "nex_swarm_status", map[string]any{
+		"swarm_id":     sid,
+		"set_ui_prefs": map[string]any{"graph_bg_texture": "   "},
+	})
+	pEmpty, ok := scEmpty["ui_prefs"].(UIPrefs)
+	if !ok || pEmpty.GraphBgTexture != GraphBgTextureKatakana {
+		t.Fatalf("empty graph_bg_texture patch should preserve katakana, got %#v", scEmpty["ui_prefs"])
+	}
+
+	// Invalid graph_bg_texture patches fail without mutating disk state.
+	for _, bad := range []any{"sparkle", 42} {
+		res := h.Exec.Execute(context.Background(), "nex_swarm_status", map[string]any{
+			"swarm_id":     sid,
+			"set_ui_prefs": map[string]any{"graph_bg_texture": bad},
+		})
+		if !res.IsError {
+			t.Fatalf("expected error for invalid set_ui_prefs.graph_bg_texture=%#v, got %+v", bad, res)
+		}
+	}
+	if disk := LoadUIPrefs(h.Dir); disk.GraphBgTexture != GraphBgTextureKatakana || disk.ProgressStyle != ProgressStyleStudio {
+		t.Fatalf("disk prefs mutated after invalid graph_bg_texture patch: %+v", disk)
+	}
+}

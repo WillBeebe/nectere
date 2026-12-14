@@ -78,6 +78,31 @@ const (
 	// EnvGraphBgTheme specifies the fallback graph background theme when ui_prefs.json is absent.
 	EnvGraphBgTheme = "NECTERE_GRAPH_BG_THEME"
 
+	// GraphBgTextureStrokes renders the living plasma flow strokes texture (default).
+	GraphBgTextureStrokes = "strokes"
+	// GraphBgTextureASCII renders the living plasma background with ASCII density glyphs.
+	GraphBgTextureASCII = "ascii"
+	// GraphBgTextureBraille renders the living plasma background with Braille dot-matrix glyphs.
+	GraphBgTextureBraille = "braille"
+	// GraphBgTextureHex renders the living plasma background with hexadecimal / binary glyphs.
+	GraphBgTextureHex = "hex"
+	// GraphBgTextureKatakana renders the living plasma background with Katakana rain glyphs.
+	GraphBgTextureKatakana = "katakana"
+	// GraphBgTextureCircuit renders the living plasma background with circuit-trace glyphs.
+	GraphBgTextureCircuit = "circuit"
+	// GraphBgTextureHalftone renders the living plasma background with halftone dot glyphs.
+	GraphBgTextureHalftone = "halftone"
+	// GraphBgTextureBlocks renders the living plasma background with block-shade glyphs.
+	GraphBgTextureBlocks = "blocks"
+	// GraphBgTextureRunes renders the living plasma background with runic glyphs.
+	GraphBgTextureRunes = "runes"
+	// GraphBgTextureTopo renders the living plasma background with topographic contour glyphs.
+	GraphBgTextureTopo = "topo"
+	// DefaultGraphBgTexture is the default Living Plasma background texture ("strokes").
+	DefaultGraphBgTexture = GraphBgTextureStrokes
+	// EnvGraphBgTexture specifies the fallback graph background texture when ui_prefs.json is absent.
+	EnvGraphBgTexture = "NECTERE_GRAPH_BG_TEXTURE"
+
 	// DefaultPlasmaBrightness is the calibrated 100% elemental plasma brightness level.
 	DefaultPlasmaBrightness = 100
 	// MinPlasmaBrightness is the minimum elemental plasma brightness percentage.
@@ -110,6 +135,7 @@ type UIPrefs struct {
 	GraphOrientation    string `json:"graph_orientation,omitempty"`
 	ProgressStyle       string `json:"progress_style,omitempty"`
 	GraphBgTheme        string `json:"graph_bg_theme,omitempty"`
+	GraphBgTexture      string `json:"graph_bg_texture,omitempty"`
 	PlasmaBrightness    int    `json:"plasma_brightness,omitempty"`
 	UIScale             string `json:"ui_scale,omitempty"`
 }
@@ -152,6 +178,7 @@ func DefaultUIPrefs() UIPrefs {
 		GraphOrientation:    NormalizeGraphOrientation(os.Getenv(EnvGraphOrientation)),
 		ProgressStyle:       NormalizeProgressStyle(os.Getenv(EnvProgressStyle)),
 		GraphBgTheme:        NormalizeGraphBgTheme(os.Getenv(EnvGraphBgTheme)),
+		GraphBgTexture:      NormalizeGraphBgTexture(os.Getenv(EnvGraphBgTexture)),
 		PlasmaBrightness:    ParsePlasmaBrightnessEnv(os.Getenv(EnvPlasmaBrightness)),
 		UIScale:             NormalizeUIScale(os.Getenv(EnvUIScale)),
 	}
@@ -256,6 +283,59 @@ func NormalizeGraphBgTheme(raw string) string {
 	default:
 		return GraphBgThemeKrypton
 	}
+}
+
+// IsValidGraphBgTexture reports whether raw matches one of the 10 supported Living Plasma
+// graph background textures (or supported aliases: default, flow, dots, contour, contours, matrix, binary).
+func IsValidGraphBgTexture(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case GraphBgTextureStrokes, "default", "flow",
+		GraphBgTextureASCII,
+		GraphBgTextureBraille,
+		GraphBgTextureHex, "binary",
+		GraphBgTextureKatakana, "matrix",
+		GraphBgTextureCircuit,
+		GraphBgTextureHalftone, "dots",
+		GraphBgTextureBlocks,
+		GraphBgTextureRunes,
+		GraphBgTextureTopo, "contour", "contours":
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeGraphBgTexture canonicalizes raw into one of the 10 supported Living Plasma
+// graph background textures, falling back to DefaultGraphBgTexture ("strokes") when empty or unrecognized.
+func NormalizeGraphBgTexture(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case GraphBgTextureASCII:
+		return GraphBgTextureASCII
+	case GraphBgTextureBraille:
+		return GraphBgTextureBraille
+	case GraphBgTextureHex, "binary":
+		return GraphBgTextureHex
+	case GraphBgTextureKatakana, "matrix":
+		return GraphBgTextureKatakana
+	case GraphBgTextureCircuit:
+		return GraphBgTextureCircuit
+	case GraphBgTextureHalftone, "dots":
+		return GraphBgTextureHalftone
+	case GraphBgTextureBlocks:
+		return GraphBgTextureBlocks
+	case GraphBgTextureRunes:
+		return GraphBgTextureRunes
+	case GraphBgTextureTopo, "contour", "contours":
+		return GraphBgTextureTopo
+	default:
+		return DefaultGraphBgTexture
+	}
+}
+
+// ResolveGraphBgTexture resolves the effective Living Plasma background texture for dataDir
+// from ui_prefs.json or NECTERE_GRAPH_BG_TEXTURE, defaulting to "strokes".
+func ResolveGraphBgTexture(dataDir string) string {
+	return LoadUIPrefs(dataDir).GraphBgTexture
 }
 
 // IsValidProgressStyle reports whether raw matches one of the 6 supported progress bar styles.
@@ -394,6 +474,10 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	if strings.TrimSpace(disk.GraphBgTheme) != "" {
 		graphBg = NormalizeGraphBgTheme(disk.GraphBgTheme)
 	}
+	graphTexture := def.GraphBgTexture
+	if IsValidGraphBgTexture(disk.GraphBgTexture) {
+		graphTexture = NormalizeGraphBgTexture(disk.GraphBgTexture)
+	}
 	brightness := def.PlasmaBrightness
 	if disk.PlasmaBrightness > 0 {
 		brightness = NormalizePlasmaBrightness(disk.PlasmaBrightness)
@@ -408,6 +492,7 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 		GraphOrientation:    orient,
 		ProgressStyle:       progStyle,
 		GraphBgTheme:        graphBg,
+		GraphBgTexture:      graphTexture,
 		PlasmaBrightness:    brightness,
 		UIScale:             uiScale,
 	}
@@ -430,6 +515,7 @@ func SaveUIPrefs(dataDir string, prefs UIPrefs) error {
 		GraphOrientation:    NormalizeGraphOrientation(prefs.GraphOrientation),
 		ProgressStyle:       NormalizeProgressStyle(prefs.ProgressStyle),
 		GraphBgTheme:        NormalizeGraphBgTheme(prefs.GraphBgTheme),
+		GraphBgTexture:      NormalizeGraphBgTexture(prefs.GraphBgTexture),
 		PlasmaBrightness:    NormalizePlasmaBrightness(prefs.PlasmaBrightness),
 		UIScale:             NormalizeUIScale(prefs.UIScale),
 	}

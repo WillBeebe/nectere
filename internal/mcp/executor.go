@@ -3227,6 +3227,7 @@ func (e *Executor) applyInlineUIPrefsPatch(args map[string]any) (UIPrefs, error)
 		{"graph_orientation", "must be TD or LR", false, IsValidGraphOrientation, NormalizeGraphOrientation, &merged.GraphOrientation},
 		{"progress_style", "must be studio, breakout, pulse, equalizer, hatch, or charge", false, IsValidProgressStyle, NormalizeProgressStyle, &merged.ProgressStyle},
 		{"graph_bg_theme", "must be krypton, hydrogen, helium, neon, titanium, argon, or off", false, IsValidGraphBgTheme, NormalizeGraphBgTheme, &merged.GraphBgTheme},
+		{"graph_bg_texture", "must be strokes, ascii, braille, hex, katakana, circuit, halftone, blocks, runes, or topo", false, IsValidGraphBgTexture, NormalizeGraphBgTexture, &merged.GraphBgTexture},
 		{"mesh_placement_policy", "must be auto_resource, prefer_mesh, local_only, mesh_only, or empty", true, IsValidMeshPlacementPolicy, NormalizeMeshPlacementPolicy, &merged.MeshPlacementPolicy},
 		{"ui_scale", "must be auto, 100, 125, or 150", false, IsValidUIScale, NormalizeUIScale, &merged.UIScale},
 	}

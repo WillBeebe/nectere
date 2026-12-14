@@ -565,6 +565,10 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 	t.Setenv(EnvMeshPlacementPolicy, "")
 	t.Setenv(EnvGraphOrientation, "")
 	t.Setenv(EnvProgressStyle, "")
+	t.Setenv(EnvGraphBgTheme, "")
+	t.Setenv(EnvGraphBgTexture, "")
+	t.Setenv(EnvPlasmaBrightness, "")
+	t.Setenv(EnvUIScale, "")
 
 	h := newMCPTestHarnessWithLS(t, nil, true)
 	h.Mgr.SetFederationDispatcher(stubMeshPrefsDispatcher{})
@@ -605,7 +609,7 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 			"graph_orientation": "LR",
 		},
 	})
-	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
+	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, GraphBgTexture: DefaultGraphBgTexture, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
 	assertMetaPrefs(res1, want1)
 	if sc, ok := res1.StructuredContent.(map[string]any); !ok || sc["ui_prefs"] != want1 {
 		t.Fatalf("nex_swarm_status ui_prefs = %#v, want %#v", res1.StructuredContent, want1)
@@ -615,7 +619,7 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 	res2 := h.Exec.Execute(context.Background(), "nex_federation_peers", map[string]any{
 		"set_ui_prefs": map[string]any{"mesh_placement_policy": "mesh_only"},
 	})
-	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
+	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, GraphBgTexture: DefaultGraphBgTexture, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
 	assertMetaPrefs(res2, want2)
 	if snapSC, ok := res2.StructuredContent.(swarm.FederationPeersSnapshot); !ok || !snapSC.Configured || snapSC.Count != 1 {
 		t.Fatalf("nex_federation_peers StructuredContent = %T (%+v), want swarm.FederationPeersSnapshot", res2.StructuredContent, res2.StructuredContent)
@@ -626,7 +630,7 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 		"swarm_id":     sid,
 		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "graph_bg_theme": "hydrogen", "plasma_brightness": 165, "ui_scale": "125%"},
 	})
-	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen, PlasmaBrightness: 165, UIScale: UIScale125}
+	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen, GraphBgTexture: DefaultGraphBgTexture, PlasmaBrightness: 165, UIScale: UIScale125}
 	assertMetaPrefs(res3, want3)
 	if bundleSC, ok := res3.StructuredContent.(*swarm.ProofExportBundle); !ok || bundleSC == nil || bundleSC.SwarmID != sid {
 		t.Fatalf("nex_proof_export StructuredContent = %T (%+v), want *swarm.ProofExportBundle", res3.StructuredContent, res3.StructuredContent)
@@ -653,6 +657,8 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 		map[string]any{"plasma_brightness": "bright"},
 		map[string]any{"ui_scale": "200"},
 		map[string]any{"ui_scale": 125},
+		map[string]any{"graph_bg_texture": "sparkle"},
+		map[string]any{"graph_bg_texture": 99},
 		map[string]any{"progress_style": 42},
 		123,
 	} {
@@ -666,6 +672,21 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 	}
 	if diskAfter := LoadUIPrefs(h.Dir); diskAfter != want3 {
 		t.Fatalf("invalid set_ui_prefs mutated persisted prefs: got %#v, want %#v", diskAfter, want3)
+	}
+
+	// 4. Patch graph_bg_texture (via alias) and verify _meta.ui_prefs + StructuredContent + disk persistence.
+	res4 := h.Exec.Execute(context.Background(), "nex_swarm_status", map[string]any{
+		"swarm_id":     sid,
+		"set_ui_prefs": map[string]any{"graph_bg_texture": "matrix"},
+	})
+	want4 := want3
+	want4.GraphBgTexture = GraphBgTextureKatakana
+	assertMetaPrefs(res4, want4)
+	if sc, ok := res4.StructuredContent.(map[string]any); !ok || sc["ui_prefs"] != want4 {
+		t.Fatalf("nex_swarm_status graph_bg_texture ui_prefs = %#v, want %#v", res4.StructuredContent, want4)
+	}
+	if disk := LoadUIPrefs(h.Dir); disk != want4 {
+		t.Fatalf("LoadUIPrefs after graph_bg_texture patch = %#v, want %#v", disk, want4)
 	}
 
 	// Empty DataDir rejects set_ui_prefs write cleanly.
