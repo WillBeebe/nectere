@@ -51,8 +51,8 @@ const (
 	DefaultMaxQPS = 2.0
 	// DefaultMaxConcurrency caps concurrent shadow workers at 4.
 	DefaultMaxConcurrency = 4
-	// DefaultQueueCap caps buffered async shadow requests at 128 (drop-newest).
-	DefaultQueueCap = 128
+	// DefaultQueueCap caps buffered async shadow requests at 15 (drop-newest; ~56s < 60s breaker window).
+	DefaultQueueCap = 15
 	// DefaultCallTimeout bounds each transport invocation.
 	DefaultCallTimeout = 15 * time.Second
 
@@ -455,12 +455,15 @@ type Scorecard struct {
 }
 
 // ScorecardFilter scopes queries in Store and ComputeScorecard.
+// Pointer-containing fields are grouped before scalar fields for GC efficiency.
 type ScorecardFilter struct {
-	Since             time.Time
-	Hook              string
-	Model             string
-	HiConfThreshold   float64
-	DisagreementLimit int
+	ExcludeRunIDs           []string
+	Since                   time.Time
+	Hook                    string
+	Model                   string
+	HiConfThreshold         float64
+	DisagreementLimit       int
+	IncludeBaselineFallback bool
 }
 
 // ScorecardThresholds configures KEEP / TUNE / TOSS / INSUFFICIENT_DATA decisions.

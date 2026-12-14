@@ -1014,7 +1014,8 @@ func (cb *CircuitBreakerTransport) CreateDecision(ctx context.Context, req Creat
 		return CreateDecisionResponse{}, err
 	}
 	var stErr *httpStatusError
-	if errors.As(err, &stErr) && stErr.statusCode >= 400 && stErr.statusCode < 500 {
+	if errors.As(err, &stErr) && stErr.statusCode >= 400 && stErr.statusCode < 500 &&
+		stErr.statusCode != http.StatusUnauthorized && stErr.statusCode != http.StatusForbidden {
 		return CreateDecisionResponse{}, err
 	}
 	cb.failures++

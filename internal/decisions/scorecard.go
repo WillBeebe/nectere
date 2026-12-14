@@ -43,7 +43,7 @@ func ComputeScorecardFromEvaluations(evals []JoinedEvaluation, filter ScorecardF
 	thresholds = normalizeThresholds(thresholds)
 
 	filtered := filterEvaluations(evals, filter)
-	overall := summarizeEvaluations(filtered, hiConf, disLimit)
+	overall := summarizeEvaluations(filtered, hiConf, disLimit, filter.IncludeBaselineFallback)
 	overall.Hook = strings.TrimSpace(filter.Hook)
 	overall.HiConfThreshold = hiConf
 
@@ -57,8 +57,8 @@ func ComputeScorecardFromEvaluations(evals []JoinedEvaluation, filter ScorecardF
 		}
 	}
 
-	v5Summary := summarizeEvaluations(v5xsEvals, hiConf, 0)
-	v4Summary := summarizeEvaluations(v4xsEvals, hiConf, 0)
+	v5Summary := summarizeEvaluations(v5xsEvals, hiConf, 0, filter.IncludeBaselineFallback)
+	v4Summary := summarizeEvaluations(v4xsEvals, hiConf, 0, filter.IncludeBaselineFallback)
 
 	ab := ABComparison{
 		V5XS: toABArmStats(DefaultModel, v5Summary),
@@ -78,7 +78,7 @@ func ComputeScorecardFromEvaluations(evals []JoinedEvaluation, filter ScorecardF
 		}
 	}
 	overall.AB = ab
-	overall.Verdict, overall.VerdictReason = evaluateVerdict(overall, thresholds)
+	overall.Verdict, overall.VerdictReason = evaluateVerdict(overall, thresholds, filter.IncludeBaselineFallback)
 	return overall
 }
 
@@ -133,7 +133,16 @@ func normalizeThresholds(t ScorecardThresholds) ScorecardThresholds {
 func filterEvaluations(evals []JoinedEvaluation, filter ScorecardFilter) []JoinedEvaluation {
 	hook := strings.TrimSpace(filter.Hook)
 	model := strings.TrimSpace(filter.Model)
-	if hook == "" && model == "" && filter.Since.IsZero() {
+	var excludeRunIDs map[string]struct{}
+	for _, raw := range filter.ExcludeRunIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			if excludeRunIDs == nil {
+				excludeRunIDs = make(map[string]struct{}, len(filter.ExcludeRunIDs))
+			}
+			excludeRunIDs[id] = struct{}{}
+		}
+	}
+	if hook == "" && model == "" && filter.Since.IsZero() && len(excludeRunIDs) == 0 {
 		return evals
 	}
 	out := make([]JoinedEvaluation, 0, len(evals))
@@ -146,6 +155,11 @@ func filterEvaluations(evals []JoinedEvaluation, filter ScorecardFilter) []Joine
 		}
 		if !filter.Since.IsZero() && ev.Observation.CreatedAt.Before(filter.Since) {
 			continue
+		}
+		if len(excludeRunIDs) > 0 {
+			if _, excluded := excludeRunIDs[strings.TrimSpace(ev.Observation.RunID)]; excluded {
+				continue
+			}
 		}
 		out = append(out, ev)
 	}
@@ -183,7 +197,7 @@ func toABArmStats(model string, s Scorecard) ABArmStats {
 	}
 }
 
-func summarizeEvaluations(evals []JoinedEvaluation, hiConf float64, disLimit int) Scorecard {
+func summarizeEvaluations(evals []JoinedEvaluation, hiConf float64, disLimit int, includeBaselineFallback bool) Scorecard {
 	sc := Scorecard{
 		N:               len(evals),
 		HiConfThreshold: hiConf,
@@ -247,7 +261,8 @@ func summarizeEvaluations(evals []JoinedEvaluation, hiConf float64, disLimit int
 			}
 		}
 
-		// Use ground-truth actual outcome when available; otherwise fall back to baseline target.
+		// Use ground-truth actual outcome for calibration/Brier; only fall back
+		// to baseline target when IncludeBaselineFallback is explicitly enabled.
 		var targetLabel string
 		var targetBool *bool
 		var targetMatched bool
@@ -257,7 +272,7 @@ func summarizeEvaluations(evals []JoinedEvaluation, hiConf float64, disLimit int
 			targetBool = out.ActualBool
 			targetMatched = actualMatched
 			hasTarget = true
-		} else if hasBaseline {
+		} else if includeBaselineFallback && hasBaseline {
 			targetLabel = out.BaselineLabel
 			targetBool = out.BaselineBool
 			targetMatched = baselineMatched
@@ -432,7 +447,7 @@ func effectiveConfidence(obs Observation) float64 {
 	return c
 }
 
-func evaluateVerdict(sc Scorecard, th ScorecardThresholds) (string, string) {
+func evaluateVerdict(sc Scorecard, th ScorecardThresholds, includeBaselineFallback bool) (string, string) {
 	if sc.N < th.MinSamples {
 		return VerdictInsufficientData, fmt.Sprintf("insufficient observations (%d < %d)", sc.N, th.MinSamples)
 	}
@@ -444,12 +459,16 @@ func evaluateVerdict(sc Scorecard, th ScorecardThresholds) (string, string) {
 	accPct := sc.OutcomeAccuracyPct
 	accSrc := "outcome_accuracy"
 	if evalCount < th.MinSamples {
-		if sc.MatchedBaselineCount >= th.MinSamples {
+		if includeBaselineFallback && sc.MatchedBaselineCount >= th.MinSamples {
 			evalCount = sc.MatchedBaselineCount
 			accPct = sc.AgreementPct
 			accSrc = "baseline_agreement"
 		} else {
-			return VerdictInsufficientData, fmt.Sprintf("insufficient labeled outcomes (%d < %d)", max(sc.MatchedOutcomeCount, sc.MatchedBaselineCount), th.MinSamples)
+			observed := sc.MatchedOutcomeCount
+			if includeBaselineFallback {
+				observed = max(sc.MatchedOutcomeCount, sc.MatchedBaselineCount)
+			}
+			return VerdictInsufficientData, fmt.Sprintf("insufficient labeled outcomes (%d < %d)", observed, th.MinSamples)
 		}
 	}
 
