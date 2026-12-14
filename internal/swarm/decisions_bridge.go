@@ -298,9 +298,10 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 }
 
 // TriggerDAGReflexAsync dispatches a bounded async HookDAGReflex evaluation for swarmID.
-// When the predicted action is actionable (non-empty and not "none") and meets
-// DAGReflexMinConf, it posts a structured [decision:dag_reflex] advisory mentioning
-// and scheduling a wake for @coordinator. Returns true if the async evaluation launched.
+// When the predicted action is actionable (non-empty and not "none"), meets
+// DAGReflexMinConf, and does not explicitly answer should_mutate=false, it posts
+// a structured [decision:dag_reflex] advisory mentioning and scheduling a wake
+// for @coordinator. Returns true if the async evaluation launched.
 func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexInput) bool {
 	sid := strings.TrimSpace(swarmID)
 	if m == nil || sid == "" || m.closing.Load() {
@@ -345,6 +346,10 @@ func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexIn
 		if !ok || action == "" || strings.EqualFold(action, "none") || conf < minConf {
 			return
 		}
+		shouldMutate, mutateProb, _, hasMutate := res.NoulAnswer("should_mutate")
+		if hasMutate && !shouldMutate {
+			return
+		}
 
 		metaMap := map[string]string{
 			"hook":       decisions.HookDAGReflex,
@@ -365,7 +370,7 @@ func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexIn
 			metaMap["trigger"] = trigClean
 			fmt.Fprintf(&b, " trigger=%s", trigClean)
 		}
-		if shouldMutate, mutateProb, _, hasMutate := res.NoulAnswer("should_mutate"); hasMutate {
+		if hasMutate {
 			metaMap["should_mutate"] = strconv.FormatBool(shouldMutate)
 			fmt.Fprintf(&b, " should_mutate=%t(p=%.2f)", shouldMutate, mutateProb)
 		}

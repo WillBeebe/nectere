@@ -86,34 +86,39 @@ func scoreQ(instr string, levels ...string) Question {
 // DAGReflexInput summarizes a live swarm/DAG task event for organic graph-edit scoring.
 // Existing failure fields remain supported alongside optional topology-context fields.
 type DAGReflexInput struct {
-	RunID              string
-	NodeID             string
-	NodeName           string
-	Agent              string
-	Model              string
-	OnFailure          string
-	ErrorMessage       string
-	PartialOutput      string
-	SwarmGoal          string
-	TriggerEvent       string
-	TaskSummary        string
-	SiblingSummary     string
-	BudgetRemainingPct float64
-	Attempt            int
-	MaxRetries         int
-	DownstreamCount    int
-	ActiveNodes        int
-	TotalNodes         int
-	DAGDepth           int
-	MaxInputBytes      int
+	RunID                string
+	NodeID               string
+	NodeName             string
+	Agent                string
+	Model                string
+	OnFailure            string
+	ErrorMessage         string
+	PartialOutput        string
+	SwarmGoal            string
+	TriggerEvent         string
+	TaskSummary          string
+	SiblingSummary       string
+	BudgetRemainingPct   float64
+	Attempt              int
+	MaxRetries           int
+	DownstreamCount      int
+	ActiveNodes          int
+	TotalNodes           int
+	DAGDepth             int
+	KahnDepth            int
+	GraphDifficultyPrior int
+	MaxInputBytes        int
 }
 
 // BuildDAGReflexPrompt builds the contrastive dag_reflex decision request for
 // mid-flight organic DAG topology edits.
 func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 	var topology string
-	if in.TotalNodes > 0 || in.ActiveNodes > 0 || in.DAGDepth > 0 {
+	if in.TotalNodes > 0 || in.ActiveNodes > 0 || in.DAGDepth > 0 || in.KahnDepth > 0 {
 		topology = fmt.Sprintf("active=%d total=%d depth=%d", in.ActiveNodes, in.TotalNodes, in.DAGDepth)
+		if in.KahnDepth > 0 {
+			topology += fmt.Sprintf(" kahn_depth=%d", in.KahnDepth)
+		}
 	}
 	var budget string
 	if in.BudgetRemainingPct > 0 {
@@ -127,7 +132,7 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 		{Key: "run_id", Value: in.RunID, Limit: 96},
 		{Key: "trigger", Value: in.TriggerEvent, Limit: 64},
 		{Key: "swarm_goal", Value: in.SwarmGoal, Limit: 400},
-		{Key: "topology", Value: topology, Limit: 64},
+		{Key: "topology", Value: topology, Limit: 96},
 		{Key: "budget_remaining", Value: budget, Limit: 24},
 		{Key: "node_id", Value: in.NodeID, Limit: 96},
 		{Key: "node_name", Value: in.NodeName, Limit: 160},
@@ -135,6 +140,7 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 		{Key: "model", Value: in.Model, Limit: 96},
 		{Key: "attempt", Value: attempt, Limit: 32},
 		{Key: "policy", Value: in.OnFailure, Limit: 48},
+		{Key: "ddp_prior", Value: fmt.Sprintf("%+d", in.GraphDifficultyPrior), Limit: 16},
 		{Key: "downstream_dependents", Value: strconv.Itoa(in.DownstreamCount), Limit: 32},
 		{Key: "siblings", Value: in.SiblingSummary, Limit: 400},
 		{Key: "task_summary", Value: in.TaskSummary, Limit: 700},

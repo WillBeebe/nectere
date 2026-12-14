@@ -113,23 +113,27 @@ func (m *Manager) snapshotReviewDecisionEventLocked(
 			}
 		}
 	}
+	snap := ls.snapshotLocked()
+	kahnDepth := ComputeDAGTopology(snap, nil).DAGDepth
 	maxRework, _ := effectiveReworkBudgetsLocked(ls)
 	ev.dagReflex = &decisions.DAGReflexInput{
-		RunID:           sid,
-		NodeID:          rec.Name,
-		NodeName:        rec.Name,
-		Agent:           caller,
-		SwarmGoal:       ls.aggregate.GoalPurpose(),
-		TriggerEvent:    trigger,
-		TaskSummary:     rec.Purpose,
-		ErrorMessage:    req.Assessment,
-		PartialOutput:   rec.ReportSummary,
-		Attempt:         int(max(1, rec.Generation)),
-		MaxRetries:      maxRework,
-		DownstreamCount: downstream,
-		ActiveNodes:     activeNodes,
-		TotalNodes:      ls.aggregate.TaskCount(),
-		DAGDepth:        ls.depth,
+		RunID:                sid,
+		NodeID:               rec.Name,
+		NodeName:             rec.Name,
+		Agent:                caller,
+		SwarmGoal:            ls.aggregate.GoalPurpose(),
+		TriggerEvent:         trigger,
+		TaskSummary:          rec.Purpose,
+		ErrorMessage:         req.Assessment,
+		PartialOutput:        rec.ReportSummary,
+		Attempt:              int(max(1, rec.Generation)),
+		MaxRetries:           maxRework,
+		DownstreamCount:      downstream,
+		ActiveNodes:          activeNodes,
+		TotalNodes:           ls.aggregate.TaskCount(),
+		DAGDepth:             ls.depth,
+		KahnDepth:            kahnDepth,
+		GraphDifficultyPrior: rec.GraphDifficultyPrior,
 	}
 	return ev
 }
