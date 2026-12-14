@@ -1369,7 +1369,7 @@ var publicRankRules = []struct {
 	rank int
 	subs []string
 }{
-	{1, []string{"flash-lite", "flash lite", "4.0-flash-lite", "4-flash-lite", "4.0 flash lite", "4 flash lite"}},
+	{1, []string{"flash-lite", "flash lite", "flash_lite", "4.0-flash-lite", "4-flash-lite", "4.0 flash lite", "4 flash lite"}},
 	{4, []string{"pro-max", "pro max", "pro-next", "pro next", "pro-orchestrator", "pro orchestrator", "opus-high", "opus-max", "opus (high)", "opus (max)"}},
 	{2, []string{"flash-next", "flash next", "opus-low", "opus (low)"}},
 }
@@ -2829,21 +2829,22 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		effectiveTier = quotaClassDefaultTier[qc]
 	}
 
-	var reqEnum, reqFam string
+	var reqEnum, reqLabel, reqFam string
+	reqRank := 0
 	if !isAuto && requested != "" {
 		if m, _, ok := matchModelInCatalogWithProfile(eval.models, requested, prof); ok {
-			reqEnum, reqFam = strings.TrimSpace(m.ModelEnum), prof.autoEnrollModel(m).family
+			enrolled := prof.autoEnrollModel(m)
+			reqEnum, reqLabel, reqFam, reqRank = strings.TrimSpace(m.ModelEnum), strings.TrimSpace(m.Label), enrolled.family, enrolled.rank
 		} else {
-			reqEnum, _, reqFam, _, _ = resolveModelOrInfer(requested)
+			reqEnum, reqLabel, reqFam, reqRank, _ = resolveModelOrInfer(requested)
 		}
 	}
 
 	reqEntry, reqKnown := prof.entryByUpperEnum[strings.ToUpper(strings.TrimSpace(reqEnum))]
-	reqRank := 0
-	if reqKnown {
+	if reqKnown && reqEntry.rank > 0 {
 		reqRank = reqEntry.rank
-	} else if reqEnum != "" {
-		reqRank = prof.inferCostRank(requested, reqEnum, requested)
+	} else if reqRank <= 0 && reqEnum != "" {
+		reqRank = prof.inferCostRank(nonEmpty(reqLabel, requested), reqEnum, requested)
 	}
 
 	isConcreteLiteReq := !verifier && !isAuto && reqEnum != "" && reqRank == 1 && !strings.EqualFold(reqFam, "anthropic")
