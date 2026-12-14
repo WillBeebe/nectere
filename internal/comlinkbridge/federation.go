@@ -99,6 +99,10 @@ const (
 	EnvComlinkDualLane = "NECTERE_COMLINK_DUAL_LANE"
 	// EnvHostRoleHint sets the advertised HostCapacity.RoleHint ("general", "worker", "verifier_farm", "edge").
 	EnvHostRoleHint = "NECTERE_HOST_ROLE_HINT"
+	// EnvComlinkAuthProbeCmd optionally configures a local-only executable probe command
+	// used during HostCapacity construction to populate AuthOK/AuthCheckedAt/AuthExpiresAt.
+	// Output is parsed solely for status/expiry metadata and is never logged or relayed.
+	EnvComlinkAuthProbeCmd = "NECTERE_COMLINK_AUTH_PROBE_CMD"
 )
 
 // IsDecisionEvalOp reports whether op is one of the Track 4 cross-host decision
@@ -301,7 +305,15 @@ type HostCapacity struct {
 	GoCacheWarm               bool              `json:"gocache_warm,omitempty"`
 	AvailableTools            []string          `json:"available_tools,omitempty"`
 	ComputeQuote              *compute.Quote    `json:"compute_quote,omitempty"`
+	AuthExpiresAt             time.Time         `json:"auth_expires_at,omitempty,omitzero"`
+	AuthCheckedAt             time.Time         `json:"auth_checked_at,omitempty,omitzero"`
+	AuthOK                    bool              `json:"auth_ok,omitempty"`
 }
+
+// AuthProbeFunc performs a local-only authentication health check and returns
+// whether local inference auth is healthy along with an optional expiry timestamp.
+// Implementations must never log, return, or relay credential bytes or tokens.
+type AuthProbeFunc func() (ok bool, expiresAt time.Time)
 
 func cloneHostCapacity(c HostCapacity) HostCapacity {
 	out := c
@@ -1229,6 +1241,7 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		operations:  newRemoteOperations(swarms, persistence),
 		persistence: persistence,
 	}
+	f.authBreaker.Store(NewPeerAuthBreaker(nil))
 	f.operations.delivery = f
 	f.operations.maxTransferBytes = f.maxTransferBytes
 	f.operations.autoCheckpointWorkspace = autoCheckpointWS
@@ -2112,6 +2125,7 @@ type HostCandidate struct {
 	Allowed             bool
 	AcceptsSelfKnown    bool
 	SupportsAgreementV3 bool
+	AuthQuarantined     bool
 }
 
 // ScoredHostCandidate is one eligible candidate evaluated by ScoreHost.
@@ -2285,6 +2299,12 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		}
 		if !capInfo.UpdatedAt.IsZero() && cfg.now.Sub(capInfo.UpdatedAt) > cfg.maxStale {
 			return 0, false, "stale_capacity"
+		}
+		if h.AuthQuarantined {
+			return 0, false, "auth_breaker_quarantined"
+		}
+		if ok, reason := isPeerAuthHealthy(capInfo, cfg.now); !ok {
+			return 0, false, reason
 		}
 		if capInfo.FreeSlots < cfg.minFree {
 			return 0, false, "insufficient_free_slots"

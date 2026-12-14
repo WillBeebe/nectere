@@ -111,6 +111,15 @@ type InboundDaemonOptions struct {
 	// Optional Track 2 remote control / OpSwarmRPC / OpMemberWake callback seams.
 	RemoteControlHandler *RemoteControlHandler
 	SwarmRPCHandler      SwarmRPCHandler
+
+	// AuthProbeFunc optionally performs a local-only authentication health probe
+	// during LocalCapacity() to populate HostCapacity.AuthOK, AuthCheckedAt, and
+	// AuthExpiresAt. When nil and NECTERE_COMLINK_AUTH_PROBE_CMD is unset, auth
+	// fields remain zero for backwards compatibility with older peers.
+	AuthProbeFunc AuthProbeFunc
+	// AuthProbeTimeout optionally overrides DefaultAuthProbeTimeout (2s) when
+	// executing NECTERE_COMLINK_AUTH_PROBE_CMD.
+	AuthProbeTimeout time.Duration
 }
 
 // SwarmRPCHandler handles verified inbound OpSwarmRPC invocations routed
@@ -164,6 +173,8 @@ type InboundDaemonHandler struct {
 	waitPollInterval time.Duration
 	execSem          chan struct{}
 	hostMetrics      *HostMetricsCollector
+	authProbeFunc    AuthProbeFunc
+	authProbeTimeout time.Duration
 
 	execCtx    context.Context
 	execCancel context.CancelFunc
@@ -279,6 +290,10 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		PermissionPolicy: strings.TrimSpace(opts.PermissionPolicy),
 		NowFn:            clock,
 	})
+	authProbeTimeout := opts.AuthProbeTimeout
+	if authProbeTimeout <= 0 {
+		authProbeTimeout = DefaultAuthProbeTimeout
+	}
 	h := &InboundDaemonHandler{
 		swarms:               swarms,
 		fed:                  fed,
@@ -290,6 +305,8 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		waitPollInterval:     inboundWaitPollInterval(opts.WaitPollInterval),
 		execSem:              make(chan struct{}, maxActive),
 		hostMetrics:          metrics,
+		authProbeFunc:        opts.AuthProbeFunc,
+		authProbeTimeout:     authProbeTimeout,
 		execCtx:              execCtx,
 		execCancel:           execCancel,
 		remoteControlHandler: cloneRemoteControlHandler(opts.RemoteControlHandler),
@@ -693,6 +710,55 @@ func (h *InboundDaemonHandler) SetRemoteControlWakeHandler(fn RemoteControlWakeH
 	if h.fed != nil {
 		h.fed.SetRemoteControlWakeHandler(h.HandleMemberWake)
 	}
+}
+
+// SetAuthProbeFunc installs or clears the local-only auth probe callback used by LocalCapacity.
+func (h *InboundDaemonHandler) SetAuthProbeFunc(fn AuthProbeFunc) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.authProbeFunc = fn
+	h.mu.Unlock()
+}
+
+func (h *InboundDaemonHandler) runLocalAuthProbe() (checked bool, authOK bool, expiresAt time.Time, checkedAt time.Time) {
+	var (
+		probeFn   AuthProbeFunc
+		parentCtx context.Context
+		timeout   time.Duration
+		clock     func() time.Time
+	)
+	if h != nil {
+		h.mu.Lock()
+		probeFn = h.authProbeFunc
+		parentCtx = h.execCtx
+		timeout = h.authProbeTimeout
+		clock = h.clock
+		h.mu.Unlock()
+	}
+	now := func() time.Time {
+		if clock != nil {
+			return clock().UTC()
+		}
+		return time.Now().UTC()
+	}
+	if probeFn != nil {
+		ok, exp := probeFn()
+		if !exp.IsZero() {
+			exp = exp.UTC()
+		}
+		return true, ok, exp, now()
+	}
+	rawCmd := strings.TrimSpace(os.Getenv(EnvComlinkAuthProbeCmd))
+	if rawCmd == "" {
+		return false, false, time.Time{}, time.Time{}
+	}
+	ok, exp := runAuthProbeCommand(parentCtx, rawCmd, timeout, clock)
+	if !exp.IsZero() {
+		exp = exp.UTC()
+	}
+	return true, ok, exp, now()
 }
 
 // HandleSwarmRPC routes verified OpSwarmRPC requests to the registered
@@ -2147,6 +2213,11 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		GoCacheWarm:               metricsSnap.GoCacheWarm,
 		AvailableTools:            metricsSnap.AvailableTools,
 		UpdatedAt:                 time.Now().UTC(),
+	}
+	if checked, authOK, authExp, authCheckedAt := h.runLocalAuthProbe(); checked {
+		capInfo.AuthOK = authOK
+		capInfo.AuthCheckedAt = authCheckedAt
+		capInfo.AuthExpiresAt = authExp
 	}
 	if h != nil && h.fed != nil && h.fed.PacketMeshFetcher() != nil && !capabilitySliceContains(capInfo.Capabilities, ComlinkCapPacketMesh) {
 		capInfo.Capabilities = append(capInfo.Capabilities, ComlinkCapPacketMesh)
