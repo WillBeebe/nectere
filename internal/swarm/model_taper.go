@@ -25,6 +25,7 @@ const (
 
 	// DefaultTaperExperimentID identifies the dynamic tapering ledger cohort.
 	DefaultTaperExperimentID = "dynamic-model-taper-v1"
+	taperActionStart         = "taper_start"
 
 	defaultSafeStepGraceTimeout       = 5 * time.Second
 	defaultSafeStepPollInterval       = 150 * time.Millisecond
@@ -129,25 +130,29 @@ type taperDecisionRecord struct {
 // startRouterPrepared caches an evaluated task_start_router decision prior to ClaimTask commit.
 // Pointer-containing fields precede the scalar tail.
 type startRouterPrepared struct {
-	SwarmID         string
-	TaskName        string
-	MemberName      string
-	ExperimentID    string
-	Category        string
-	CheckpointGroup string
-	Arm             string
-	Mode            string
-	Strategy        string
-	StartProfile    string
-	BaselineProfile string
-	StartDecisionID string
-	Notes           string
-	Target          TaperRungDecision
-	EvaluatedAt     time.Time
+	SwarmID          string
+	TaskName         string
+	MemberName       string
+	ExperimentID     string
+	Category         string
+	CheckpointGroup  string
+	Arm              string
+	Mode             string
+	Strategy         string
+	StartProfile     string
+	BaselineProfile  string
+	StartDecisionID  string
+	Notes            string
+	AppliedFromModel string
+	AppliedToModel   string
+	Target           TaperRungDecision
+	EvaluatedAt      time.Time
+	AppliedAt        time.Time
 
 	// Pointer-free scalar tail.
 	TaskGen           uint64
 	InitialDifficulty float64
+	StartConfidence   float64
 	ShouldSwitch      bool
 	Applied           bool
 }
@@ -520,6 +525,7 @@ func selectStartProfileRung(
 	req TaperRungRequest,
 	cat, cpGroup, profile string,
 	noTaperDown bool,
+	floorRank, curRank int,
 ) (TaperRungDecision, bool) {
 	models, eval, hasCatalog, foreign := taperCatalogAndEval(req)
 	if foreign {
@@ -594,6 +600,9 @@ func selectStartProfileRung(
 				return TaperRungDecision{}, false
 			}
 			if dec, ok := candidatePassesTaperGuards(prof, req, eval, hasCatalog, rungs[idx], false, ModelExpCategoryThinkingEffort, "task_start_router:"+profile); ok {
+				if floorRank > 0 && dec.CostRank < floorRank && dec.CostRank < curRank {
+					continue
+				}
 				return dec, true
 			}
 		}
@@ -659,6 +668,9 @@ func selectStartProfileRung(
 				return TaperRungDecision{}, false
 			}
 			if dec, ok := candidatePassesTaperGuards(prof, req, eval, hasCatalog, cnd.enum, cnd.isLite, ModelExpCategoryModelTier, "task_start_router:"+profile); ok {
+				if floorRank > 0 && dec.CostRank < floorRank && dec.CostRank < curRank {
+					continue
+				}
 				return dec, true
 			}
 		}
@@ -1228,9 +1240,10 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		return nil, evalErr
 	}
 
-	chosenProfile, _, hasChoice := res.ChoiceAnswer("start_profile")
+	chosenProfile, chosenConf, hasChoice := res.ChoiceAnswer("start_profile")
 	if !hasChoice || chosenProfile == "" {
 		chosenProfile = baseProfile
+		chosenConf = res.Observation.Confidence
 	}
 	initDiff, _, _, _ := res.ScoreAnswer("initial_difficulty")
 
@@ -1252,10 +1265,10 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 			ReadOnly:         readOnly,
 			AllowLiteTail:    pol.AllowLiteTail,
 		}
-		if dec, ok := selectStartProfileRung(tReq, cat, cpGroup, chosenProfile, isRework); ok &&
+		curRank := InferModelCostRank(curLabel, curEnum, curRequested)
+		floorRank := annealMinRank(taskCostTier)
+		if dec, ok := selectStartProfileRung(tReq, cat, cpGroup, chosenProfile, isRework, floorRank, curRank); ok &&
 			!strings.EqualFold(dec.Enum, curEnum) {
-			curRank := InferModelCostRank(curLabel, curEnum, curRequested)
-			floorRank := annealMinRank(taskCostTier)
 			if floorRank <= 0 || dec.CostRank >= floorRank || dec.CostRank >= curRank {
 				target = dec
 				shouldSwitch = true
@@ -1281,6 +1294,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		EvaluatedAt:       c.nowUTC(),
 		TaskGen:           taskGen,
 		InitialDifficulty: initDiff,
+		StartConfidence:   chosenConf,
 		ShouldSwitch:      shouldSwitch,
 	}
 
@@ -1431,6 +1445,7 @@ func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, cal
 		return
 	}
 	now := c.nowUTC()
+	prevEnum := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
 	prevModel := nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, mem.ModelLabel))
 	if _, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 		Expected:      lifecycle.ObserveMemberModel(mem),
@@ -1453,7 +1468,40 @@ func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, cal
 
 	c.mu.Lock()
 	prep.Applied = true
+	prep.AppliedFromModel = prevEnum
+	prep.AppliedToModel = nonEmpty(prep.Target.Enum, nonEmpty(prep.Target.Alias, prep.Target.Label))
+	prep.AppliedAt = now
 	c.mu.Unlock()
+}
+
+func buildStartSwitchEvent(prep *startRouterPrepared, fallbackAt time.Time) (decisions.TaperSwitchEvent, bool) {
+	if prep == nil || !prep.Applied || prep.AppliedFromModel == "" || prep.AppliedToModel == "" ||
+		strings.EqualFold(prep.AppliedFromModel, prep.AppliedToModel) {
+		return decisions.TaperSwitchEvent{}, false
+	}
+	at := prep.AppliedAt
+	if at.IsZero() {
+		at = fallbackAt
+	}
+	return decisions.TaperSwitchEvent{
+		At:         at,
+		Action:     taperActionStart,
+		FromModel:  prep.AppliedFromModel,
+		ToModel:    prep.AppliedToModel,
+		Reason:     prep.Target.Note,
+		DecisionID: prep.StartDecisionID,
+		Confidence: prep.StartConfidence,
+	}, true
+}
+
+func countMidTaskSwitches(switches []decisions.TaperSwitchEvent) int {
+	n := 0
+	for _, sw := range switches {
+		if sw.Action != taperActionStart {
+			n++
+		}
+	}
+	return n
 }
 
 func (c *dynamicModelController) onBlackboardPut(entry BlackboardEntry) {
@@ -1576,6 +1624,10 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 			existing.InitialDifficulty = prep.InitialDifficulty
 			existing.Notes = prep.Notes
 			existing.StartSwitched = prep.Applied
+			if ev, ok := buildStartSwitchEvent(prep, now); ok {
+				existing.InitialModel = prep.AppliedFromModel
+				existing.Switches = append(existing.Switches, ev)
+			}
 		} else {
 			existing.StartProfile = baselineStartProfileForModel(cat, cpGroup, mem.ModelEnum, mem.ModelLabel, mem.ModelRequested)
 			existing.BaselineProfile = existing.StartProfile
@@ -1610,6 +1662,12 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 					Generation:      rec.Generation,
 					StartSwitched:   prep.Applied,
 				})
+			}
+			if ev, ok := buildStartSwitchEvent(prep, now); ok &&
+				!slices.ContainsFunc(existing.Switches, func(sw decisions.TaperSwitchEvent) bool {
+					return sw.Action == taperActionStart && sw.DecisionID != "" && sw.DecisionID == ev.DecisionID
+				}) {
+				existing.Switches = append(existing.Switches, ev)
 			}
 		}
 		existing.MemberName = mem.Name
@@ -1923,12 +1981,13 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		}
 
 		isNonWorkTerminal := !accepted && outcome != "reject" && outcome != "incomplete"
+		midSwitches := countMidTaskSwitches(st.Switches)
 		var outcomes []taperDecisionOutcome
 		if st.StartDecisionID != "" {
 			outcomes = append(outcomes, correlateStartDecisionOutcome(
 				st.StartDecisionID, st.StartProfile, st.BaselineProfile, st.StartSwitched,
 				outcome, accepted, gen1Accepted, isNonWorkTerminal,
-				st.EscalationCount, len(st.Switches), rec.Generation,
+				st.EscalationCount, midSwitches, rec.Generation,
 			))
 		}
 		for _, sd := range st.ExtraStartDecisions {
@@ -1938,7 +1997,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 			outcomes = append(outcomes, correlateStartDecisionOutcome(
 				sd.DecisionID, sd.StartProfile, sd.BaselineProfile, sd.StartSwitched,
 				outcome, accepted, gen1Accepted, isNonWorkTerminal,
-				st.EscalationCount, len(st.Switches), rec.Generation,
+				st.EscalationCount, midSwitches, rec.Generation,
 			))
 		}
 		for _, dr := range st.TaperDecisionIDs {
@@ -2429,7 +2488,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	st := c.trials[key]
 	if st != nil {
 		startedAt = st.StartedAt
-		priorSwitches = len(st.Switches)
+		priorSwitches = countMidTaskSwitches(st.Switches)
 		if st.Generation == snapGen {
 			switchesInGen = st.SwitchesThisGen
 		}

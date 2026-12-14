@@ -1,8 +1,10 @@
 package swarm
 
 import (
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -320,5 +322,160 @@ func TestModelTaper_Fixes_StartEvalClaimableStatusGuards(t *testing.T) {
 		noErr(t, err, "EvaluateTaskStart "+status)
 		wantTrue(t, prep != nil && prep.ShouldSwitch, "EvaluateTaskStart must evaluate claimable status %s", status)
 		wantEq(t, len(tr.snapshotReqs(decisions.HookTaskStartRouter))-beforeRPCs, 1, "1 Decisions RPC for claimable status "+status)
+	}
+}
+
+func TestModelTaper_Fixes_StartSwitchRecordedInTrialTelemetry(t *testing.T) {
+	tr := &taperTestTransport{
+		handler: func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+			if hook == decisions.HookTaskStartRouter {
+				return makeStartRouterResp("lite_mechanical", 0.96, 0, 0.11)
+			}
+			return makeModelTaperResp("keep", 0.90, false, 1)
+		},
+	}
+	h, tls, runner := newTaperTestHarness(t, tr)
+	tls.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{
+		synthBucketLite:      80,
+		synthBucketFlashNext: 60,
+		synthBucketProNext:   90,
+		synthBucket3P:        85,
+	}))
+
+	f := h.initSwarm("conv-coord-start-tel", "Start Switch Telemetry", "Record taper_start in jev_taper_trials without breaking outcome label", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.Mode = TaperModeActive
+			p.TreatmentPct = 100
+			p.StartRoutingEnabled = true
+			p.AllowLiteTail = true
+		})
+	})
+	wSw := spawnTaperable(f, "w-sw", "flash-next")
+	spawnParked(f, "v-sw", RoleVerifier, "opus-high")
+	f.task("t_start_sw", "Trivial task switches flash-next -> flash-lite", func(r *CreateTaskRequest) {
+		r.CostTier = CostTierTrivial
+		r.OwnedPaths = []string{"tel/sw.go"}
+	})
+	f.claim("t_start_sw", wSw.Name)
+	wantEq(t, f.state().Members[wSw.Name].ModelEnum, synthCodeLite, "worker stepped down to flash-lite")
+	f.report(wSw.Name, "t_start_sw", "done")
+	f.review("v-sw", "t_start_sw", false, "clean gen-1 accept")
+
+	// Control arm must keep SwitchCount=0, empty Switches, and InitialModel == FinalModel.
+	fCtrl := h.initSwarm("conv-coord-start-tel-ctrl", "Start Switch Control", "Unacted control records zero switches", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.Mode = TaperModeAB
+			p.TreatmentPct = 0
+			p.StartRoutingEnabled = true
+			p.AllowLiteTail = true
+		})
+	})
+	wCtrl := spawnTaperable(fCtrl, "w-ctrl", "flash-next")
+	spawnParked(fCtrl, "v-ctrl", RoleVerifier, "opus-high")
+	fCtrl.task("t_start_ctrl", "Control task stays on flash-next", func(r *CreateTaskRequest) {
+		r.CostTier = CostTierTrivial
+		r.OwnedPaths = []string{"tel/ctrl.go"}
+	})
+	fCtrl.claim("t_start_ctrl", wCtrl.Name)
+	fCtrl.report(wCtrl.Name, "t_start_ctrl", "done")
+	fCtrl.review("v-ctrl", "t_start_ctrl", false, "clean gen-1 accept")
+
+	noErr(t, h.mgr.dynamicModel.flush(h.ctx), "flush taper trials")
+	noErr(t, runner.Flush(h.ctx), "flush shadow outcomes")
+
+	trials, err := runner.Store().ListTaperTrials(h.ctx, decisions.TaperExperimentFilter{Category: decisions.CategoryModelTier})
+	noErr(t, err, "ListTaperTrials")
+	byTask := make(map[string]decisions.TaperTrial, len(trials))
+	for _, trRow := range trials {
+		byTask[trRow.TaskName] = trRow
+	}
+
+	swTrial, ok := byTask["t_start_sw"]
+	wantTrue(t, ok, "missing t_start_sw trial")
+	wantEq(t, swTrial.InitialModel, synthCodeFlashNext, "InitialModel preserves pre-switch model")
+	wantEq(t, swTrial.FinalModel, synthCodeLite, "FinalModel reflects post-switch model")
+	wantEq(t, swTrial.SwitchCount, 1, "SwitchCount includes taper_start")
+	wantEq(t, len(swTrial.Switches), 1, "Switches contains taper_start event")
+	wantEq(t, swTrial.Switches[0].Action, taperActionStart, "switch action")
+	wantEq(t, swTrial.Switches[0].FromModel, synthCodeFlashNext, "switch from_model")
+	wantEq(t, swTrial.Switches[0].ToModel, synthCodeLite, "switch to_model")
+	wantEq(t, swTrial.Switches[0].DecisionID, swTrial.StartDecisionID, "switch decision_id matches StartDecisionID")
+	wantTrue(t, math.Abs(swTrial.Switches[0].Confidence-0.96) < 1e-9, "switch confidence preserved, got %v", swTrial.Switches[0].Confidence)
+
+	ctrlTrial, ok := byTask["t_start_ctrl"]
+	wantTrue(t, ok, "missing t_start_ctrl trial")
+	wantEq(t, ctrlTrial.InitialModel, synthCodeFlashNext, "control InitialModel unchanged")
+	wantEq(t, ctrlTrial.FinalModel, synthCodeFlashNext, "control FinalModel unchanged")
+	wantEq(t, ctrlTrial.SwitchCount, 0, "control SwitchCount stays 0")
+	wantEq(t, len(ctrlTrial.Switches), 0, "control Switches stays empty")
+
+	joined, jErr := runner.Store().ListJoinedEvaluations(h.ctx, decisions.ScorecardFilter{Hook: decisions.HookTaskStartRouter})
+	noErr(t, jErr, "ListJoinedEvaluations")
+	var found bool
+	for _, je := range joined {
+		if je.Observation.TaskName == "t_start_sw" && je.Outcome != nil {
+			found = true
+			wantEq(t, je.Outcome.ActualLabel, "lite_mechanical", "start-only switch must not overwrite lite_mechanical with fast_standard")
+			wantTrue(t, strings.Contains(je.Outcome.Notes, "switches=0 start_switched=true"), "unexpected outcome notes: %s", je.Outcome.Notes)
+		}
+	}
+	wantTrue(t, found, "expected joined start_router outcome for t_start_sw")
+}
+
+func TestModelTaper_Fixes_StartRouterClampsToFloorRank(t *testing.T) {
+	tr := &taperTestTransport{
+		handler: func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+			if hook == decisions.HookTaskStartRouter {
+				return makeStartRouterResp("lite_mechanical", 0.92, 0, 0.20)
+			}
+			return makeModelTaperResp("keep", 0.90, false, 1)
+		},
+	}
+	h, tls, _ := newTaperTestHarness(t, tr)
+	tls.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{
+		synthBucketLite:      80,
+		synthBucketFlashNext: 60,
+		synthBucketProNext:   90,
+	}))
+	f := h.initSwarm("conv-coord-floor-clamp", "Start Router Floor Clamp", "Clamp lite_mechanical prediction to annealMinRank instead of dropping step-down", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.Mode = TaperModeActive
+			p.TreatmentPct = 100
+			p.StartRoutingEnabled = true
+			p.AllowLiteTail = true
+		})
+	})
+
+	cases := []struct {
+		name         string
+		startModel   string
+		costTier     string
+		wantSwitch   bool
+		wantTargetEn string
+	}{
+		{name: "t_complex_clamps", startModel: "pro-next", costTier: CostTierComplex, wantSwitch: true, wantTargetEn: synthCodeFlashNext},
+		{name: "t_standard_stays", startModel: "flash-next", costTier: CostTierStandard, wantSwitch: false, wantTargetEn: ""},
+		{name: "t_trivial_drops_lite", startModel: "flash-next", costTier: CostTierTrivial, wantSwitch: true, wantTargetEn: synthCodeLite},
+		{name: "t_critical_stays", startModel: "pro-next", costTier: CostTierCritical, wantSwitch: false, wantTargetEn: ""},
+	}
+	for i, tc := range cases {
+		w := spawnTaperable(f, "w-fl-"+string(rune('a'+i)), tc.startModel)
+		f.task(tc.name, "Floor clamp case "+tc.name, func(r *CreateTaskRequest) {
+			r.CostTier = tc.costTier
+			r.OwnedPaths = []string{"floor/" + tc.name + ".go"}
+		})
+		prep, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, tc.name, w.Name)
+		noErr(t, err, "EvaluateTaskStart "+tc.name)
+		wantTrue(t, prep != nil, "expected prep for %s", tc.name)
+		wantEq(t, prep.ShouldSwitch, tc.wantSwitch, "ShouldSwitch for "+tc.name)
+		if tc.wantSwitch {
+			wantEq(t, prep.Target.Enum, tc.wantTargetEn, "Target.Enum for "+tc.name)
+		}
 	}
 }

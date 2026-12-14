@@ -1244,7 +1244,10 @@ func TestModelTaper_OutcomeCorrelationAndCategoryIsolatedTrials(t *testing.T) {
 	wantEq(t, len(thinkTrials), 1, "1 thinking_effort trial")
 	wantEq(t, thinkTrials[0].CheckpointGroup, "alpha", "alpha checkpoint group")
 	wantTrue(t, thinkTrials[0].Accepted && thinkTrials[0].Gen1Accepted, "thinking_effort gen1 accepted")
-	wantEq(t, thinkTrials[0].SwitchCount, 1, "thinking_effort switch count")
+	wantEq(t, thinkTrials[0].SwitchCount, 2, "thinking_effort switch count (start + mid-task)")
+	wantEq(t, len(thinkTrials[0].Switches), 2, "thinking_effort switch events")
+	wantEq(t, thinkTrials[0].Switches[0].Action, taperActionStart, "first switch is taper_start")
+	wantEq(t, thinkTrials[0].Switches[1].Action, "taper_thinking", "second switch is taper_thinking")
 	wantTrue(t, thinkTrials[0].TotalTokens > 0 && thinkTrials[0].CostEstimateUSD > 0, "token and cost accounting populated")
 
 	tierTrials, err := runner.Store().ListTaperTrials(h.ctx, decisions.TaperExperimentFilter{Category: decisions.CategoryModelTier})
