@@ -52,6 +52,7 @@ func setupHookEnv(t *testing.T) (baseDir, rtPath string) {
 	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "")
 	t.Setenv("NECTERE_HOOK_FORMAT", "")
 	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "")
+	t.Setenv("NECTERE_FILE_LENGTH_ADVISORIES", "")
 	clearHostDetectEnv(t)
 	return baseDir, rtPath
 }

@@ -8,6 +8,8 @@
   "quota_class": "zero_token",
   "capability_tags": ["observability", "event_sentinel", "hazards", "zero_token"],
   "command_spec": {
-    "command": "bin/nectere-event-sentinel"
+    "command": "bin/nectere-exec",
+    "args": ["--role", "event-sentinel"],
+    "protocol": "ndjson"
   }
 }

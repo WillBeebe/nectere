@@ -1,0 +1,99 @@
+name: Dependency Verification & Manifests
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+  pull_request:
+    branches: [main]
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "claude/tui/go.mod"
+      - "claude/tui/go.sum"
+      - "extensions.lock.json"
+      - "extensions/**"
+      - "docs/dependencies.md"
+      - "scripts/check-dependencies.*"
+      - "scripts/dependency_versions.py"
+      - ".github/workflows/dependencies.yml"
+  schedule:
+    # Weekly Monday review check for the release maintainer.
+    - cron: "23 14 * * 1"
+  workflow_dispatch:
+    inputs:
+      compare_base:
+        description: "Optional Git ref (branch, commit, or tag) to compare selected module graphs against"
+        type: string
+        default: ""
+      run_clean_cache:
+        description: "Run the empty-GOMODCACHE clean-cache verification job"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v') && inputs.run_clean_cache == false && '["offline"]' || '["offline","clean-cache"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOWORK: "off"
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: ${{ matrix.mode == 'offline' }}
+          cache-dependency-path: |
+            go.sum
+            claude/tui/go.sum
+      - name: Test the dependency checker
+        run: python3 -B scripts/check-dependencies.test.py
+      - name: Populate both module caches before disabling downloads
+        if: matrix.mode == 'offline'
+        shell: bash
+        run: |
+          for module in . claude/tui; do
+            (cd "$module" && go mod download && go mod tidy -diff && go list -mod=readonly -m all >/dev/null)
+          done
+          git diff --exit-code -- go.mod go.sum claude/tui/go.mod claude/tui/go.sum
+      - name: Verify pins, compare module graphs and run consumer tests
+        env:
+          COMPARE_BASE: ${{ inputs.compare_base || github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            COMPARE_BASE=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ || git rev-parse HEAD^)
+          elif [[ -z "$COMPARE_BASE" || "$COMPARE_BASE" == 0000000000000000000000000000000000000000 ]]; then
+            COMPARE_BASE=$(git describe --tags --abbrev=0 --match 'v*' || git rev-parse HEAD)
+          fi
+          base=$(git rev-parse --verify --end-of-options "${COMPARE_BASE}^{commit}")
+          python3 -B scripts/check-dependencies.py --mode "$MODE" --compare-base "$base" --out-dir "$RUNNER_TEMP/deps"
+          (cd "$RUNNER_TEMP/deps" && sha256sum --check --strict SHA256SUMS)
+      - name: Summarize dependency changes
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/deps/dependencies-report.md"; then
+            cat "$RUNNER_TEMP/deps/dependencies-report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dependencies-${{ matrix.mode == 'offline' && 'offline' || startsWith(github.ref, 'refs/tags/v') && format('release-{0}', github.ref_name) || 'manifest' }}
+          path: ${{ runner.temp }}/deps/
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true

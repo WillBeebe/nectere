@@ -15,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cmd/claude-gen/internal/plugingen"
+	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 	"gopkg.in/yaml.v3"
 )
 

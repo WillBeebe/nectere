@@ -3,7 +3,6 @@ package swarm
 import (
 	"context"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -107,54 +106,6 @@ func completeTestTask(t *testing.T, mgr *Manager, swarmID, coordConv, workerConv
 	return fin
 }
 
-func TestAccord_LockFreePaillierKeygenAndPreGenerator(t *testing.T) {
-	t.Parallel()
-	pool := newPaillierKeyPool(1, 1)
-	pool.Warm()
-
-	// Wait for the async pre-generator to populate the 1-key channel.
-	waitUntil(t, 60*time.Second, "async 1-slot Paillier pool pre-warm", func() bool {
-		return pool.Stats().Available == 1
-	})
-
-	// Acquire should return immediately from the pre-warmed slot and trigger refill.
-	start := time.Now()
-	k1, err := pool.Acquire()
-	elapsed := time.Since(start)
-	if err != nil || k1 == nil {
-		t.Fatalf("pool.Acquire() failed: %v", err)
-	}
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("expected pre-warmed Acquire() to be near-instant, took %v", elapsed)
-	}
-
-	// Verify Release recycles an unused key cleanly without blocking.
-	k2, err := pool.Acquire()
-	if err != nil || k2 == nil {
-		t.Fatalf("second pool.Acquire() failed: %v", err)
-	}
-	if slices.Equal(k1.PublicKey(), k2.PublicKey()) {
-		t.Fatalf("expected distinct 3072-bit Paillier moduli from pool")
-	}
-	pool.Release(k2)
-
-	// Verify OpenAccord(sealed_paillier) does not hold ls.mu while acquiring a Paillier key
-	// (even if validation fails after acquiring, the unused key is recycled safely).
-	mgr, _, sid, coordConv, _ := setupAccordTestSwarm(t, "v1", "v2")
-	WarmPaillierKeyPool()
-	if _, err := mgr.OpenAccord(OpenAccordRequest{
-		SwarmID:      sid,
-		CallerConvID: coordConv,
-		GateID:       "sealed_bad_voter",
-		Purpose:      "Should reject unknown voter after lock-free keygen",
-		Privacy:      nex.BallotPrivacySealedPaillier,
-		Voters:       []string{"v1", "nonexistent_voter"},
-		Options:      []AccordOptionSpec{{ID: "opt_a", Title: "A"}},
-	}); err == nil {
-		t.Fatalf("expected error for unknown voter")
-	}
-}
-
 func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	t.Parallel()
 	voters := []string{"v1", "v2", "v3", "v4", "v5", "v6"}
@@ -196,6 +147,23 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	}
 	defer releaseStores()
 	beforeStats := stores.Accords.Stats()
+
+	if testing.Short() {
+		// Rehydrate once after eviction and ensure every subsequent lookup
+		// hits the cache. The live job also checks per-ballot writes and decrypts.
+		v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, ac.AccordID))
+		_, err = loadAccordSpecOffLock(sid, stores, ac.AccordID)
+		noErr(t, err, "cold spec")
+		warm := stores.Accords.Stats()
+		for range voters {
+			_, err = loadAccordSpecOffLock(sid, stores, ac.AccordID)
+			noErr(t, err, "warm spec")
+		}
+		if after := stores.Accords.Stats(); after.CheckpointReads != warm.CheckpointReads || after.AuthDecryptOps != warm.AuthDecryptOps {
+			t.Fatalf("warm lookup changed store stats: %+v -> %+v", warm, after)
+		}
+		return
+	}
 
 	// Cast concurrent sealed ballots.
 	var wg sync.WaitGroup

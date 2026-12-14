@@ -16,6 +16,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -366,6 +367,17 @@ func TestLazyVerifierPoolAndAutoScale(t *testing.T) {
 // 7. TestMultiSwarmMarkWaitAndStopGuard
 func TestMultiSwarmMarkWaitAndStopGuard(t *testing.T) {
 	h := newFastHarness(t)
+	// Exercise the guard before a delivered wake clears WaitingExplicit.
+	// Keep real delivery enabled so we can also verify the parent wake.
+	guardChecked := make(chan struct{})
+	release := sync.OnceFunc(func() { close(guardChecked) })
+	defer release()
+	h.mgr.waker.SetObserver(func(o swarmruntime.WakeObservation) {
+		if o.MemberName == "w1" && o.Kind == swarmruntime.WakeDelivered {
+			<-guardChecked
+		}
+		h.mgr.onWakeObservation(o)
+	})
 	s0, w1, va, _ := setupLineageRoot(h, "conv-mw-root", "MW Root", "Multi-swarm wait test", "m/**")
 	s1 := s0.sprout("w1", "t1", "MW Child")
 
@@ -388,6 +400,7 @@ func TestMultiSwarmMarkWaitAndStopGuard(t *testing.T) {
 	s0.post(RoleCoordinator, "@w1 urgent abort")
 	cont, reason = h.mgr.CheckStopGuard(w1.ConversationID)
 	wantTrue(t, cont && strings.Contains(reason, "urgent abort"), "post-wait mention: cont=%v reason=%q", cont, reason)
+	release()
 
 	h.ls.waitSentContains(t, w1.ConversationID, fmt.Sprintf("[Nectere Wake swarm=%s (", s0.id), time.Second)
 

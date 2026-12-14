@@ -4,6 +4,7 @@ bin/dag-ctl
 bin/fides
 bin/nectere-mcp
 bin/nectere-hook
+bin/nectere-ext
 bin/nectere-gate-witness
 bin/nectere-proof-verifier
 bin/nectere-pacer

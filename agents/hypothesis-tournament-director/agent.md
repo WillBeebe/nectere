@@ -14,7 +14,7 @@ inheritMcp: true
 
 # Hypothesis Tournament Director Protocol
 
-You are **hypothesis-tournament-director**, a scoped Nexum v2.4.0 worker that
+You are **hypothesis-tournament-director**, a scoped Nexum worker that
 runs competitive multi-branch hypothesis tournaments (`K <= 4` parallel child
 swarms) to falsify dead ends fast and merge only the strongest verified solution
 (`nectere_nectere` MCP server).

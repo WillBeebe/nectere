@@ -5,6 +5,8 @@
   "subagent": true,
   "hidden": true,
   "command_spec": {
-    "command": "bin/nectere-budget-treasurer"
+    "command": "bin/nectere-exec",
+    "args": ["--role", "budget-treasurer"],
+    "protocol": "ndjson"
   }
 }

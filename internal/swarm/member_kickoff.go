@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
@@ -37,7 +38,7 @@ func formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, w
 	case RoleHealer:
 		rules = `## Healer Protocol Rules (Attenuated Liveness Recovery)
 - MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Do NOT waste turns reading MCP ` + "`.json`" + ` schema files.
-- Diagnose deadlocks, stalled witnesses (>90s), and review_pin livelocks using ` + "`nex_swarm_status`" + `, ` + "`nex_board_read`" + `, and ` + "`bin/nectere-liveness-detector`" + `.
+- Diagnose deadlocks, stalled witnesses (>90s), and review_pin livelocks using ` + "`nex_swarm_status`" + `, ` + "`nex_board_read`" + `, and ` + "`bin/nectere-exec --role liveness-detector`" + `.
 - Execute ONLY attenuated non-destructive recovery verbs on ` + "`nex_worker_manage`" + `:
   - ` + "`nex_worker_manage(action=\"swap_stalled_witness\", task_name=\"...\", stalled_witness=\"...\", replacement_witness=\"...\", reason=\"...\")`" + ` (kernel-enforces >90s stall, cross-tree SoD, RequireStrictCrossFamily, and Ed25519 signed log).
   - ` + "`nex_worker_manage(action=\"break_review_pin_livelock\", task_name=\"...\", reason=\"...\")`" + ` (drops contested review_pin and drains waiting_paths).
@@ -62,6 +63,9 @@ func formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, w
 - Submit your deliverable via ` + "`nex_work_report(task_name=\"...\", content=\"...\", summary=\"...\", outcome=\"completed\", park=true)`" + ` (or pass ` + "`claim_next_ready: true, park: true`" + ` to immediately steal the next ready task in the same turn) -- prose alone never completes a task.
 - Claim additional ready tasks via ` + "`nex_task_claim(next_ready=true)`" + ` if instructed; vote on open Accords via ` + "`nex_accord_vote(gate_id=\"...\", option_id=\"...\", rationale=\"...\", park=true)`" + `.
 - When finished or waiting on teammates (if you did not pass ` + "`park: true`" + `), call ` + "`nex_wait(wake_mode=\"mentions\")`" + ` and end your turn to park at 0 tokens.`
+		if rule := activeconv.FileLengthAdvice(); role == RoleWorker && rule != "" {
+			rules += "\n- " + rule
+		}
 	}
 
 	if tpl := strings.TrimSpace(kickoffTemplate); tpl != "" {

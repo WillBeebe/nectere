@@ -90,7 +90,7 @@ func buildTestTar(t *testing.T, useGzip bool, entries []tarTestEntry) []byte {
 
 func TestSandboxZeroInternalDeps(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, fname := range []string{"broker.go", "receipt.go", "sandbox_runner.go"} {
+	for _, fname := range []string{"broker.go", "validation.go", "fingerprint.go", "receipt.go", "sandbox_runner.go"} {
 		f, err := parser.ParseFile(fset, fname, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatalf("parse %s: %v", fname, err)

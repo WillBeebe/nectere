@@ -35,7 +35,10 @@ func makeTestPeer(t *testing.T, id, numHex, daemonHex string) (secrets, PeerConf
 
 func makeMultiPeerConfig(t *testing.T, id string, peers []PeerConfig) Config {
 	t.Helper()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(root, "state")
 	ws := filepath.Join(root, "ws")
 	if err := mkPrivateDir(dir); err != nil {

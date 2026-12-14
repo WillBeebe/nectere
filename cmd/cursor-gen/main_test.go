@@ -24,6 +24,7 @@ var (
 		`nectere_nectere`,
 		`\.gemini/antigravity`,
 		`sidecar://`,
+		`\bNexum\s+v[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`,
 	}, `|`))
 )
 

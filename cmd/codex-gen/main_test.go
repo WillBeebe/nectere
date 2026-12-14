@@ -225,6 +225,9 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read codex/AGENTS.md: %v", err)
 	}
+	if leaks := findHostLeaks(string(agentsMD)); len(leaks) > 0 {
+		t.Fatalf("codex/AGENTS.md leaked host or stale release references: %v", leaks)
+	}
 	for _, tok := range []string{
 		"dag-ctl daemon", "POST|GET|DELETE http://127.0.0.1:<port>/mcp",
 		"Authorization: Bearer nexexec1.*", "nectere-hook --format=codex",
@@ -517,6 +520,7 @@ var hostLeakPattern = regexp.MustCompile(strings.Join([]string{
 	`\.gemini/` + regexp.QuoteMeta(activeconv.AntigravityHostID),
 	`\.gemini/antigravity`,
 	`sidecar://`,
+	`\bNexum\s+v[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`,
 }, `|`))
 
 func findHostLeaks(text string) []string {

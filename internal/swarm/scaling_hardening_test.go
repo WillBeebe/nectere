@@ -340,7 +340,9 @@ func TestWorkspaceBroadcastToAllTargetsRootsOnly(t *testing.T) {
 }
 
 func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
-	h := newTestHarness(t, withTiming(25*time.Millisecond, 5*time.Millisecond), withIdleWait(true))
+	// Drive the watchdog with the explicit tick below, after every child
+	// and both controls have their final state.
+	h := newTestHarness(t, withTiming(time.Hour, 5*time.Millisecond), withIdleWait(true))
 	root := h.initSwarm("conv-wd-empty-root", "WD Empty Child Root", "Recover stalled empty child swarms on IDLE/ERROR/FAILED",
 		func(r *InitSwarmRequest) { r.AutoSettle = true; r.AutoEscalate = boolPtr(true) })
 
@@ -363,11 +365,15 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 
 	type caseRec struct{ workerName, convID, childID string }
 	var cases []caseRec
+	// Delegation is simulated synchronously. A delayed claim notification
+	// would refresh LastActiveAt after we age the lease. Recovery wakes
+	// remain enabled and must reach all three workers.
+	delegated := func(r *ClaimTaskRequest) { r.SuppressWake = true }
 	for i, st := range []string{"CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_ERROR", "CASCADE_RUN_STATUS_FAILED"} {
 		wn, tn := "w_empty_"+string(rune('a'+i)), "t_empty_"+string(rune('a'+i))
 		w := root.spawn(wn, RoleWorker, "flash-lite")
 		root.task(tn, "delegate", roTask)
-		root.claim(tn, wn)
+		root.claim(tn, wn, delegated)
 		ch := root.sprout(wn, tn, "Empty Child "+tn)
 		h.ls.setStatus(w.ConversationID, st)
 		age(tn, wn, ch.id)
@@ -376,7 +382,7 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 
 	wNonEmpty := root.spawn("w_nonempty", RoleWorker, "flash-lite")
 	root.task("t_nonempty", "delegate 1-task child", roTask)
-	root.claim("t_nonempty", "w_nonempty")
+	root.claim("t_nonempty", "w_nonempty", delegated)
 	chNonEmpty := root.sprout("w_nonempty", "t_nonempty", "1-Task Child")
 	chNonEmpty.task("sub_t1", "child work", roTask)
 	h.ls.setStatus(wNonEmpty.ConversationID, "CASCADE_RUN_STATUS_IDLE")
@@ -384,7 +390,7 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 
 	wRemote := root.spawn("w_remote", RoleWorker, "flash-lite")
 	root.task("t_remote", "delegate remote", roTask)
-	root.claim("t_remote", "w_remote")
+	root.claim("t_remote", "w_remote", delegated)
 	lsRoot, err := h.mgr.getLiveShallow(root.id)
 	noErr(t, err, "lsRoot")
 	lsRoot.mu.Lock()
@@ -395,6 +401,7 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 	age("t_remote", "w_remote", "")
 
 	_, _, _, stalled := h.mgr.collectWatchdogState(45*time.Second, 60*time.Second)
+	wantEq(t, len(stalled), len(cases), "all empty child leases eligible for recovery")
 	for _, sa := range stalled {
 		wantTrue(t, sa.taskName != "t_nonempty" && sa.taskName != "t_remote", "control %q leaked: %+v", sa.taskName, sa)
 	}

@@ -716,6 +716,7 @@ type AutoTransport struct {
 	stubbyTransport *StubbyTransport
 	probeClient     *http.Client
 	lookPath        func(string) (string, error)
+	cfg             AutoTransportConfig
 	localProxyURL   string
 	healthURL       string
 	stubbyBin       string
@@ -778,6 +779,7 @@ func NewAutoTransport(cfg AutoTransportConfig) *AutoTransport {
 		stubbyTransport: stubbyTr,
 		probeClient:     &http.Client{Timeout: probeTO, Transport: probeTr},
 		lookPath:        lookPath,
+		cfg:             cfg,
 		localProxyURL:   proxyURL,
 		healthURL:       hURL,
 		stubbyBin:       stubbyBin,
@@ -1032,4 +1034,38 @@ func (cb *CircuitBreakerTransport) Close() error {
 		return c.Close()
 	}
 	return nil
+}
+
+// isolateTransport returns a Transport sharing the same underlying evaluator
+// as tr while isolating mutable circuit-breaker and auto-probe state.
+// The second return value reports whether the returned Transport owns newly
+// allocated resources that the caller must Close.
+func isolateTransport(tr Transport) (Transport, bool) {
+	if tr == nil {
+		return nil, false
+	}
+	switch t := tr.(type) {
+	case *CircuitBreakerTransport:
+		if t == nil {
+			return nil, false
+		}
+		inner, ownInner := isolateTransport(t.inner)
+		nowFn := t.nowFn
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		return &CircuitBreakerTransport{
+			inner:     inner,
+			nowFn:     nowFn,
+			cooldown:  t.cooldown,
+			threshold: t.threshold,
+		}, ownInner
+	case *AutoTransport:
+		if t == nil {
+			return nil, false
+		}
+		return NewAutoTransport(t.cfg), true
+	default:
+		return tr, false
+	}
 }

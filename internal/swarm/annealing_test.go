@@ -232,6 +232,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		}
 
 		f.claim("t_c2", "w2", func(r *ClaimTaskRequest) { r.Witnesses = []string{"ver1"} })
+		f.waitForKickoff("w2")
 		f.report("w2", "t_c2", "ok", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkCompleted, "" })
 		wantEq(t, f.state().Members["w2"].TasksCompleted, 1, "w2.TasksCompleted")
 		f.task("t_c3", "next", func(r *CreateTaskRequest) {

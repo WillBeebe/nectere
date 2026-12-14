@@ -68,7 +68,7 @@ unsub();
 s.dispatch(actions.prefsUpdated({ ui_scale: '125' }));
 assert(events[events.length - 1].next === '100', 'unsubscribed listener receives no more notifications');
 `
-	runJSHarness(t, "store_uiscale", []string{"assets/js/00_store.js"}, false, "", body)
+	runJSHarness(t, "store_uiscale", appJSFamilyModules("store"), false, "", body)
 }
 
 func TestServerMCP_ValidationErrorHintsAndUIScalePatch(t *testing.T) {

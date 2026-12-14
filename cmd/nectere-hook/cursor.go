@@ -188,7 +188,7 @@ func parseCursorInput(raw []byte, cliEvent string) (cursorHookInput, hookInput, 
 			toolName = "afterFileEdit"
 		}
 		if event == "post-tool-use" || event == "after-file-edit" {
-			normalizeCodexToolEditedPath(args, toolName, baseCWD, in.WorkspacePaths)
+			in.additionalEdits = normalizeCodexToolEditedPath(args, toolName, baseCWD, in.WorkspacePaths)
 		}
 		in.ToolCall = &hookToolCall{
 			ID:   strings.TrimSpace(cin.ToolUseID),
@@ -285,12 +285,11 @@ func handleCursorPreToolUse(cin cursorHookInput, in hookInput) (map[string]any, 
 	}
 
 	var contextParts []string
-	if in.ConversationID != "" && !activeconv.IsSyntheticConvID(in.ConversationID) &&
-		(hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1") {
-		if queued := drainCursorAdvisories(in.ConversationID); len(queued) > 0 {
-			contextParts = append(contextParts, queued...)
-		}
-		if needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
+	if !activeconv.IsSyntheticConvID(in.ConversationID) {
+		// Local edit advice can be queued even when workspace tracking is off.
+		contextParts = drainCursorAdvisories(in.ConversationID)
+		tracked := hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1"
+		if tracked && needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
 			preInv := callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
 			if denyMsg, denied := extractCursorDeny(preInv); denied {
 				return cursorDenyOutput(denyMsg), 2
@@ -342,7 +341,7 @@ func handleCursorPostToolUse(cin cursorHookInput, in hookInput) map[string]any {
 	}
 
 	var advisoryParts []string
-	if adv := handleCursorRecordFileEditRaw(cin, in); adv != "" {
+	if adv := postEditAdvisory(in, cin.ToolUseID); adv != "" {
 		advisoryParts = append(advisoryParts, adv)
 	}
 	if in.ConversationID != "" && !activeconv.IsSyntheticConvID(in.ConversationID) &&
@@ -362,35 +361,9 @@ func handleCursorPostToolUse(cin cursorHookInput, in hookInput) map[string]any {
 }
 
 func handleCursorRecordFileEdit(cin cursorHookInput, in hookInput) {
-	if adv := handleCursorRecordFileEditRaw(cin, in); adv != "" && in.ConversationID != "" && !activeconv.IsSyntheticConvID(in.ConversationID) {
+	if adv := postEditAdvisory(in, cin.ToolUseID); adv != "" {
 		appendCursorAdvisory(in.ConversationID, adv)
 	}
-}
-
-func handleCursorRecordFileEditRaw(cin cursorHookInput, in hookInput) string {
-	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
-		return ""
-	}
-	editedPath := extractEditedPath(in.ToolCall.Args)
-	if editedPath == "" {
-		return ""
-	}
-	wsKey := matchWorkspaceKey(editedPath, in.WorkspacePaths)
-	if wsKey == "" {
-		return ""
-	}
-	if !hasWorkspaceMarker(wsKey) && strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) != "1" {
-		return ""
-	}
-	if toolUseID := strings.TrimSpace(cin.ToolUseID); toolUseID != "" {
-		if !markCursorToolUseSeen(in.ConversationID, toolUseID) {
-			return ""
-		}
-	}
-	sidecarIn := in
-	sidecarIn.Result = ""
-	resp := callSidecarHook("/api/hooks/post-tool-use", sidecarIn, 120*time.Millisecond)
-	return extractPostToolAdvisory("", resp)
 }
 
 func handleCursorPostToolUseFailure(in hookInput) map[string]any {
@@ -687,11 +660,6 @@ func cursorHookStateDir() string {
 	return filepath.Join(os.TempDir(), "nectere-cursor-hook-state")
 }
 
-func cursorConvKeyHash(convID string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(convID)))
-	return hex.EncodeToString(sum[:12])
-}
-
 func markCursorToolUseSeen(convID, toolUseID string) bool {
 	convID = strings.TrimSpace(convID)
 	toolUseID = strings.TrimSpace(toolUseID)
@@ -699,7 +667,7 @@ func markCursorToolUseSeen(convID, toolUseID string) bool {
 		return true
 	}
 	dir := cursorHookStateDir()
-	path := filepath.Join(dir, "seen_"+cursorConvKeyHash(convID)+".json")
+	path := filepath.Join(dir, "seen_"+hookKeyHash(convID)+".json")
 	var st cursorSeenToolUsesState
 	if raw, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(raw, &st)
@@ -713,7 +681,7 @@ func markCursorToolUseSeen(convID, toolUseID string) bool {
 	if len(st.IDs) > cursorMaxSeenToolUses {
 		st.IDs = st.IDs[len(st.IDs)-cursorMaxSeenToolUses:]
 	}
-	_ = writeCursorStateAtomic(dir, path, st)
+	_ = writeHookStateAtomic(dir, path, st)
 	return true
 }
 
@@ -723,7 +691,7 @@ func appendCursorAdvisory(convID, advisory string) {
 		return
 	}
 	dir := cursorHookStateDir()
-	path := filepath.Join(dir, "adv_"+cursorConvKeyHash(convID)+".json")
+	path := filepath.Join(dir, "adv_"+hookKeyHash(convID)+".json")
 	var st cursorAdvisoryState
 	if raw, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(raw, &st)
@@ -737,14 +705,14 @@ func appendCursorAdvisory(convID, advisory string) {
 	if len(st.Advisories) > cursorMaxQueuedAdvises {
 		st.Advisories = st.Advisories[len(st.Advisories)-cursorMaxQueuedAdvises:]
 	}
-	_ = writeCursorStateAtomic(dir, path, st)
+	_ = writeHookStateAtomic(dir, path, st)
 }
 
 func drainCursorAdvisories(convID string) []string {
 	if strings.TrimSpace(convID) == "" {
 		return nil
 	}
-	path := filepath.Join(cursorHookStateDir(), "adv_"+cursorConvKeyHash(convID)+".json")
+	path := filepath.Join(cursorHookStateDir(), "adv_"+hookKeyHash(convID)+".json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
@@ -755,38 +723,4 @@ func drainCursorAdvisories(convID string) []string {
 		return nil
 	}
 	return st.Advisories
-}
-
-func writeCursorStateAtomic(dir, path string, val any) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	data, err := json.Marshal(val)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
 }

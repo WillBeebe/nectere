@@ -227,6 +227,7 @@ type Manager struct {
 	execAuthMu           sync.RWMutex
 	actKeyMu             sync.RWMutex
 	flushCloseMu         sync.Mutex
+	catalogObservationMu sync.Mutex // orders bucket and family sequence allocation before host I/O
 	histLRUMu            sync.Mutex
 	archiveMu            sync.Mutex
 	syncIdxMu            sync.Mutex
@@ -431,16 +432,12 @@ func (m *Manager) EnrichedModels(ctx context.Context) ([]EnrichedModelInfo, erro
 	if m == nil || m.ls == nil {
 		return nil, errors.New("language server client unavailable")
 	}
+	obs := m.beginCatalogObservation()
 	models, err := m.ls.GetModels(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if m.bucketCtrl != nil {
-		m.bucketCtrl.UpdateFromModels(models)
-	}
-	if m.quotaCtrl != nil {
-		m.quotaCtrl.UpdateFromModels(models)
-	}
+	models = obs.apply(models)
 	return ModelMetadataForAPI(models, m.bucketCtrl, m.CongestionSnapshot()), nil
 }
 

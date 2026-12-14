@@ -34,21 +34,56 @@ type DagSurgeryPreview struct {
 	SwarmPausedAfter     *bool                    `json:"swarm_paused_after,omitempty"`
 }
 
+type surgeryMemberSubscriptions struct {
+	expected      EnrollmentObservation
+	subscriptions []string
+}
+
 // SurgeryCheckpoint is an owner-bound rollback point. It exposes no mutable
 // records. Surgery holds the aggregate lock through all plan/signing operations;
-// committed plan chunks survive rollback while uncommitted edits are restored.
+// committed plan chunks survive rollback while uncommitted edits, subscriptions,
+// and metadata changes are restored.
 type SurgeryCheckpoint struct {
-	owner  *Aggregate
-	used   bool
-	tasks  map[string]*model.TaskRecord
-	order  []string
-	tokens map[string]uint64
+	owner      *Aggregate
+	used       bool
+	tasks      map[string]*model.TaskRecord
+	order      []string
+	tokens     map[string]uint64
+	memberSubs map[string]surgeryMemberSubscriptions
+	hasMeta    bool
+	height     uint64
+	planHead   string
+	updatedAt  time.Time
+	archived   bool
+	paused     bool
 }
 
 func (a *Aggregate) BeginSurgery() *SurgeryCheckpoint {
-	cp := &SurgeryCheckpoint{owner: a, tasks: cloneTasks(a.tasks), order: slices.Clone(a.taskOrder), tokens: make(map[string]uint64, len(a.tasks))}
+	cp := &SurgeryCheckpoint{
+		owner:      a,
+		tasks:      cloneTasks(a.tasks),
+		order:      slices.Clone(a.taskOrder),
+		tokens:     make(map[string]uint64, len(a.tasks)),
+		memberSubs: make(map[string]surgeryMemberSubscriptions, len(a.members)),
+	}
 	for name := range a.tasks {
 		cp.tokens[name] = a.operations.Token(name)
+	}
+	for name, mem := range a.members {
+		if mem != nil {
+			cp.memberSubs[name] = surgeryMemberSubscriptions{
+				expected:      ObserveEnrollment(mem),
+				subscriptions: slices.Clone(mem.Subscriptions),
+			}
+		}
+	}
+	if a.meta != nil {
+		cp.hasMeta = true
+		cp.height = a.meta.Height
+		cp.planHead = a.meta.NexumPlanHead
+		cp.updatedAt = a.meta.UpdatedAt
+		cp.archived = a.meta.Archived
+		cp.paused = a.meta.Paused
 	}
 	return cp
 }
@@ -62,6 +97,11 @@ func (a *Aggregate) RollbackSurgery(cp *SurgeryCheckpoint, committed []string) e
 			return fmt.Errorf("task %q commitment changed after surgery checkpoint", name)
 		}
 		if a.operations.Token(name) != cp.tokens[name] {
+			return fmt.Errorf("surgery reservation changed for %q", name)
+		}
+	}
+	for name, tok := range cp.tokens {
+		if a.operations.Token(name) != tok {
 			return fmt.Errorf("surgery reservation changed for %q", name)
 		}
 	}
@@ -87,18 +127,41 @@ func (a *Aggregate) RollbackSurgery(cp *SurgeryCheckpoint, committed []string) e
 		}
 	}
 	a.tasks, a.taskOrder = restored, order
+	if cp.hasMeta && a.meta != nil {
+		if len(keep) == 0 {
+			a.meta.Height = cp.height
+			a.meta.NexumPlanHead = cp.planHead
+		}
+		a.meta.UpdatedAt = cp.updatedAt
+		a.meta.Archived = cp.archived
+		a.meta.Paused = cp.paused
+	}
+	for _, prior := range cp.memberSubs {
+		_, _ = a.ReplaceMemberSubscriptions(prior.expected, prior.subscriptions)
+	}
 	cp.used = true
 	return nil
 }
 func surgeryEditable(r *model.TaskRecord) bool {
-	if r == nil || r.Lease != nil {
+	return r != nil && r.Lease == nil && IsSurgeryEditableStatus(r.Status)
+}
+
+// AllTasksTerminal reports whether the aggregate has at least one task and
+// every ordered task is in a terminal status.
+func (a *Aggregate) AllTasksTerminal() bool {
+	if a == nil || len(a.taskOrder) == 0 {
 		return false
 	}
-	switch r.Status {
-	case model.TaskStatusUnclaimed, model.TaskStatusWaitingDeps, model.TaskStatusWaitingGate, model.TaskStatusWaitingPaths, model.TaskStatusWaitingHold:
-		return true
+	for _, tn := range a.taskOrder {
+		t := a.tasks[tn]
+		if t == nil {
+			continue
+		}
+		if !IsTaskTerminalStatus(t.Status) {
+			return false
+		}
 	}
-	return false
+	return true
 }
 
 // CompleteSurgeryTask applies only a signed lifecycle transition. Authority and

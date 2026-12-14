@@ -3,6 +3,7 @@ package server
 import (
 	"io/fs"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -18,14 +19,19 @@ import (
 // fix relies on: 05_swarm.js only reaches into a bypass lineage entry through
 // optional chaining, so a null recoveryTask / supersededTask cannot throw.
 func TestSwarmGraphBypassed_LineageNamesAreReadNullSafely(t *testing.T) {
-	raw, err := fs.ReadFile(embeddedAssets, "assets/js/05_swarm.js")
-	if err != nil {
-		t.Fatalf("read embedded 05_swarm.js: %v", err)
+	var combined strings.Builder
+	for _, mod := range appJSFamilyModules("swarm") {
+		raw, err := fs.ReadFile(embeddedAssets, mod)
+		if err != nil {
+			t.Fatalf("read embedded %s: %v", mod, err)
+		}
+		combined.Write(raw)
+		combined.WriteByte('\n')
 	}
-	src := string(raw)
+	src := combined.String()
 
 	if m := regexp.MustCompile(`\bbyp\.[A-Za-z_$]`).FindAllString(src, -1); len(m) > 0 {
-		t.Errorf("05_swarm.js dereferences byp without optional chaining %d time(s), e.g. %q", len(m), m[0])
+		t.Errorf("swarm JS modules dereference byp without optional chaining %d time(s), e.g. %q", len(m), m[0])
 	}
 	// Every lineage-field mention in code (comments excluded) must be the
 	// guarded byp?.<field>?.name read.
@@ -33,10 +39,10 @@ func TestSwarmGraphBypassed_LineageNamesAreReadNullSafely(t *testing.T) {
 	all := regexp.MustCompile(`\b(?:recoveryTask|supersededTask)\b`).FindAllString(code, -1)
 	safe := regexp.MustCompile(`\bbyp\?\.(?:recoveryTask|supersededTask)\?\.name\b`).FindAllString(code, -1)
 	if len(all) == 0 {
-		t.Fatal("05_swarm.js no longer reads recoveryTask/supersededTask; update this regression check")
+		t.Fatal("swarm JS modules no longer read recoveryTask/supersededTask; update this regression check")
 	}
 	if len(all) != len(safe) {
-		t.Errorf("05_swarm.js has %d recoveryTask/supersededTask reads but only %d are byp?.<field>?.name", len(all), len(safe))
+		t.Errorf("swarm JS modules have %d recoveryTask/supersededTask reads but only %d are byp?.<field>?.name", len(all), len(safe))
 	}
 }
 
@@ -228,6 +234,6 @@ for (const k of WITH_RECOVERY) {
 }
 `
 	runJSHarness(t, "swarm_graph_bypassed",
-		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/04_graph.js", "assets/js/05_swarm.js"},
+		appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"),
 		true, prelude, body)
 }

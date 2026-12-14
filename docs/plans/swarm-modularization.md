@@ -2,6 +2,8 @@
 
 The implementation branch covers P00–P25. Start with the [P25 checkpoint](swarm-p25-checkpoint.md) for the delivered architecture, rollout floor and validation scope. To run a task, follow the [first swarm tutorial](../first-swarm.md).
 
+See the [consolidation checkpoint](nectere-consolidation.md#implementation-checkpoint) for P26–P31 ownership, release builds and compatibility checks.
+
 The [P10 checkpoint](swarm-p10-checkpoint.md), [P18 checkpoint](swarm-p18-checkpoint.md) and [P18 writer audit](swarm-p18-writer-audit.md) record the intermediate states. The design and phase ledger below preserve the migration sequence.
 
 Prepared 2026-12-11 against `3722d80`; refreshed after `git pull --ff-only` against `2f8fe99` (post-v1.2.3). Source anchors refer to the refreshed checkout. This plan covers the architecture migration, associated correctness work, documentation, and release validation.

@@ -1,0 +1,1089 @@
+(function (root) {
+  const N = (root.__nectere = root.__nectere || {});
+  const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
+  const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick, bindActivatedRows } = N.dom || {};
+  const C = N._swarmInternals;
+  const { domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
+
+  function resolveSwitcherTaskBuckets(sw) {
+    if (Array.isArray(sw?.task_buckets) && sw.task_buckets.length) {
+      return sw.task_buckets
+        .map((b) => String(b || '').toLowerCase())
+        .filter((lo) => !isGhostStatus(lo))
+        .map((lo) => ((lo === 'ok' || lo === 'running' || lo === 'blocked' || lo === 'failed' || lo === 'waiting') ? lo : 'pending'));
+    }
+    if (sw?.tasks && typeof sw.tasks === 'object' && Object.keys(sw.tasks).length) {
+      return computeEffectiveProgress(sw).taskBuckets;
+    }
+    const rawTotal = Number(sw?.task_count || 0);
+    const skipped = Number(sw?.skipped_tasks || 0);
+    const total = typeof sw?.effective_task_count === 'number'
+      ? Math.max(0, sw.effective_task_count)
+      : Math.max(0, rawTotal - skipped);
+    if (total <= 0) return [];
+    const cap = Math.min(total, 32);
+    const scale = (n) => (total <= 32 ? n : Math.round((n / total) * cap));
+    const acc = Math.max(0, scale(Number(sw.accepted_tasks || 0)));
+    const fail = Math.max(0, scale(Number(sw.failed_tasks || 0)));
+    const blk = Math.max(0, scale(Number(sw.blocked_tasks || 0)));
+    const activeRaw = sw.active_tasks !== undefined ? Number(sw.active_tasks || 0)
+      : (sw.status === 'active' ? Math.min(Number(sw.active_members || 0), Math.max(0, total - Number(sw.accepted_tasks || 0))) : 0);
+    const run = Math.max(0, scale(activeRaw));
+    const out = [];
+    const pushN = (b, n) => { for (let i = 0; i < n && out.length < cap; i++) out.push(b); };
+    pushN('ok', acc);
+    pushN('failed', fail);
+    pushN('blocked', blk);
+    pushN('running', run);
+    while (out.length < cap) out.push('pending');
+    return out;
+  }
+
+  function summarizeSwarmSwitcher(sw) {
+    const buckets = resolveSwitcherTaskBuckets(sw);
+    const hasTasksObj = Boolean(sw?.tasks && typeof sw.tasks === 'object' && Object.keys(sw.tasks).length);
+    const localProg = hasTasksObj ? computeEffectiveProgress(sw) : null;
+    const skippedCount = typeof sw.skipped_tasks === 'number'
+      ? Math.max(0, sw.skipped_tasks)
+      : (localProg ? localProg.skipped : 0);
+    const rawTotal = typeof sw.task_count === 'number'
+      ? Math.max(0, sw.task_count)
+      : (localProg ? localProg.totalTasks : buckets.length);
+    const tCount = typeof sw.effective_task_count === 'number'
+      ? Math.max(0, sw.effective_task_count)
+      : (localProg ? localProg.effectiveTotal
+        : (typeof sw.skipped_tasks === 'number' ? Math.max(0, rawTotal - skippedCount)
+          : (buckets.length || rawTotal)));
+    const accCount = typeof sw.accepted_tasks === 'number'
+      ? Math.max(0, sw.accepted_tasks)
+      : (localProg ? localProg.accepted : buckets.filter((b) => b === 'ok').length);
+    const membersArr = (sw?.members && typeof sw.members === 'object') ? Object.values(sw.members).filter(Boolean) : null;
+    const mCount = sw.member_count ?? (membersArr ? membersArr.length : 0);
+    const hasLiveCount = typeof sw.active_members === 'number' || Boolean(membersArr);
+    const liveCount = typeof sw.active_members === 'number'
+      ? Math.max(0, sw.active_members)
+      : (membersArr ? membersArr.filter((m) => m.state !== 'killed').length : mCount);
+    const hasWorkingCount = typeof sw.working_members === 'number' || Boolean(membersArr);
+    const workingCount = typeof sw.working_members === 'number'
+      ? Math.max(0, sw.working_members)
+      : (membersArr ? membersArr.filter((m) => m.state === 'working').length : null);
+    const killedCount = Math.max(0, mCount - liveCount);
+    const failedCount = typeof sw.failed_tasks === 'number'
+      ? Math.max(0, sw.failed_tasks)
+      : (localProg ? localProg.failed : buckets.filter((b) => b === 'failed').length);
+    const blockedCount = typeof sw.blocked_tasks === 'number'
+      ? Math.max(0, sw.blocked_tasks)
+      : (localProg ? localProg.blocked : buckets.filter((b) => b === 'blocked').length);
+    const attnCount = Number(sw.pending_attention || 0);
+    const hasExplicitIssue = typeof sw.issue_count === 'number';
+    const issueCount = hasExplicitIssue
+      ? Math.max(0, sw.issue_count)
+      : (localProg ? localProg.issueCount : (failedCount + blockedCount));
+    const hasErr = hasExplicitIssue
+      ? ((issueCount > 0 && failedCount > 0) || attnCount > 0 || (issueCount > 0 && blockedCount === 0))
+      : (failedCount > 0 || attnCount > 0);
+    const hasWarn = !hasErr && (hasExplicitIssue ? (issueCount > 0 && blockedCount > 0) : blockedCount > 0);
+    const hasIssue = hasErr || hasWarn;
+    const isDone = sw.status === 'completed';
+    const isArchived = Boolean(sw.archived);
+    return {
+      sw, buckets, tCount, rawTotal, skippedCount, accCount, mCount,
+      liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
+      failedCount, blockedCount, attnCount, issueCount, hasErr, hasWarn, hasIssue, isDone, isArchived,
+    };
+  }
+
+  function renderSwarmSwitcherList() {
+    ensureUiState();
+    const v = view();
+    const [bar, list] = [qs('swarm-switcher-bar'), qs('swarm-switcher-list')];
+    if (!list) return;
+    const filter = ['all', 'issues', 'done', 'archived'].includes(v.switcherFilter) ? v.switcherFilter : 'all';
+    if (!hasStore()) C.S.switcherFilter = filter;
+    const summaries = v.swarms.map(summarizeSwarmSwitcher);
+    const metaById = new Map(summaries.map((m) => [m.sw.swarm_id, m]));
+    const liveSummaries = summaries.filter((m) => !m.isArchived);
+    const archivedSummaries = summaries.filter((m) => m.isArchived);
+    const issueCount = liveSummaries.filter((m) => m.hasIssue).length;
+    const doneCount = liveSummaries.filter((m) => m.isDone).length;
+    const activeSummaries = liveSummaries.filter((m) => m.sw.status === 'active');
+    const activeRosterAgents = activeSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+    const activeLiveAgents = activeSummaries.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
+    const activeWorkingAgents = activeSummaries.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
+    const activeKilledAgents = activeSummaries.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
+    const activeHasWorking = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasWorkingCount);
+    const activeHasLive = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasLiveCount);
+    const totalAgents = liveSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+    const visible = filter === 'archived'
+      ? archivedSummaries
+      : liveSummaries.filter((m) => (filter === 'issues' ? m.hasIssue : filter === 'done' ? m.isDone : true));
+    const visibleAgents = visible.reduce((sum, m) => sum + Number((m.sw.status === 'active' && m.hasLiveCount) ? m.liveCount : (m.mCount || 0)), 0);
+    let fleetLabel = `${visibleAgents === 1 ? '1 agent' : `${visibleAgents} agents`}`;
+    let fleetTip = `${activeRosterAgents} agents across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} · ${totalAgents} total across ${liveSummaries.length} swarms`;
+    if (filter === 'all' && activeSummaries.length > 0) {
+      if (activeHasWorking) {
+        fleetLabel = `${activeWorkingAgents} running`;
+        const parked = Math.max(0, activeLiveAgents - activeWorkingAgents);
+        fleetTip = `${activeWorkingAgents} running · ${parked} parked${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster · ${totalAgents} total across ${liveSummaries.length} swarms)`;
+      } else if (activeHasLive) {
+        fleetLabel = `${activeLiveAgents} live`;
+        fleetTip = `${activeLiveAgents} live (non-killed)${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster)`;
+      } else if (activeRosterAgents > 0) {
+        fleetLabel = activeRosterAgents === 1 ? '1 active agent' : `${activeRosterAgents} active`;
+      }
+    }
+    if (bar) {
+      bar.innerHTML = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
+        + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${liveSummaries.length}</button>`
+        + `<button type="button" class="filter-chip${filter === 'issues' ? ' active' : ''}" data-switcher-filter="issues" aria-pressed="${filter === 'issues'}"><span class="chip-issue-dot" aria-hidden="true">●</span> Issues ${issueCount}</button>`
+        + `<button type="button" class="filter-chip${filter === 'done' ? ' active' : ''}" data-switcher-filter="done" aria-pressed="${filter === 'done'}">Done ${doneCount}</button>`
+        + `<button type="button" class="filter-chip${filter === 'archived' ? ' active' : ''}" data-switcher-filter="archived" aria-pressed="${filter === 'archived'}">Archived (${archivedSummaries.length})</button>`
+        + `</div>`
+        + `<span class="switcher-fleet-agents tnum" title="${esc(fleetTip)}">${esc(fleetLabel)}</span>`;
+      if (!bar._stopClickBound) {
+        bar._stopClickBound = true;
+        bar.addEventListener('click', (e) => e.stopPropagation());
+      }
+      bar.querySelectorAll('[data-switcher-filter]').forEach((btn) => btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const next = btn.dataset.switcherFilter || 'all';
+        if (view().switcherFilter !== next) {
+          if (hasStore()) {
+            dispatch(N.actions.uiUpdated({ switcherFilter: next }));
+            renderSwarmSwitcherList();
+          } else {
+            C.S.switcherFilter = next;
+            renderSwarmSwitcherList();
+          }
+        }
+      }));
+    }
+    if (!v.swarms.length) {
+      list.innerHTML = emptyHint('No swarms yet.', 'padding:8px;');
+      return;
+    }
+    if (!visible.length) {
+      const msg = filter === 'issues' ? 'No swarms with active issues.'
+        : filter === 'done' ? 'No completed swarms yet.'
+        : filter === 'archived' ? 'No archived swarms.'
+        : 'All swarms are archived.';
+      list.innerHTML = emptyHint(msg, 'padding:12px;');
+      return;
+    }
+    const recencyMs = (sw) => {
+      const raw = sw?.updated_at || sw?.created_at || '';
+      const parsed = raw ? Date.parse(raw) : 0;
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const byRecentDesc = (a, b) => recencyMs(b) - recencyMs(a) || String(b.swarm_id || '').localeCompare(String(a.swarm_id || ''));
+    const visById = new Map(visible.map((m) => [m.sw.swarm_id, m.sw]));
+    const kidsMap = new Map();
+    const roots = [];
+    for (const { sw } of visible) {
+      const pid = sw.parent_swarm_id || '';
+      if (pid && visById.has(pid) && pid !== sw.swarm_id) (kidsMap.get(pid) || kidsMap.set(pid, []).get(pid)).push(sw);
+      else roots.push(sw);
+    }
+    for (const kids of kidsMap.values()) kids.sort(byRecentDesc);
+    const activeRoots = roots.filter((sw) => sw.status === 'active').sort(byRecentDesc);
+    const restRoots = roots.filter((sw) => sw.status !== 'active').sort(byRecentDesc);
+    const style = N.ui?.getProgressStyle?.() || 'breakout';
+    const renderNode = (sw, depth, seen) => {
+      if (!sw || seen.has(sw.swarm_id)) return '';
+      seen.add(sw.swarm_id);
+      const {
+        buckets, tCount, skippedCount, accCount, mCount, liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
+        failedCount, blockedCount, attnCount, issueCount: swIssueCount,
+        hasErr, hasWarn, isDone, isArchived,
+      } = metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw);
+      const isCancelled = sw.status === 'cancelled' || sw.status === 'pruned';
+      const isPaused = sw.status !== 'active' || Boolean(sw.paused);
+      const pct = tCount > 0 ? Math.min(100, Math.round((accCount / tCount) * 100)) : (isDone ? 100 : 0);
+      const ringTone = isCancelled ? 'muted'
+        : hasErr ? 'err' : hasWarn ? 'warn'
+        : (isDone || (tCount > 0 && accCount >= tCount)) ? 'ok' : 'info';
+      const children = kidsMap.get(sw.swarm_id) || [];
+      const collapsed = hasFlag(v.collapsedTreeNodes, sw.swarm_id);
+      const ctxTag = sw.parent_task_name ? `d=${sw.depth || depth} · ${C.humanizeTaskTitle(sw.parent_task_name)} · ` : (depth > 0 ? `d=${sw.depth || depth} · ` : '');
+      const tog = children.length
+        ? btnHtml('tree-toggle', `data-tree-toggle="${esc(sw.swarm_id)}" aria-expanded="${!collapsed}" `
+            + `aria-label="${collapsed ? 'Expand' : 'Collapse'} child swarms"`, collapsed ? '▸' : '▾')
+        : (depth > 0 ? '<span class="tree-branch-mark" aria-hidden="true">└</span>' : '');
+      const ringPct = tCount > 0 ? pct : (isDone ? 100 : (isCancelled ? 0 : 25));
+      const ringTitle = tCount > 0
+        ? `${pct}% accepted${skippedCount > 0 ? ` (${accCount}/${tCount} · ${skippedCount} skipped)` : ''}`
+        : (isDone ? 'Completed' : formatStatusLabel(sw.status || 'active'));
+      const leadRing = C.swarmProgressRingHtml(ringPct, 20, ringTone, ringTitle);
+      let rightPillCls = (isDone || (!isCancelled && tCount > 0 && accCount >= tCount)) ? 'pill-ok' : (isCancelled ? '' : 'pill-info');
+      let stLbl = isDone ? '100%'
+        : sw.status === 'pruned' ? 'Pruned'
+        : sw.status === 'cancelled' ? 'Cancelled'
+        : (tCount > 0 ? `${pct}%` : formatStatusLabel(sw.status || 'active'));
+      if (!isCancelled && hasErr) {
+        rightPillCls = 'pill-err';
+        stLbl = failedCount > 0 ? `${failedCount} fail` : (attnCount > 0 ? `${attnCount} attn` : `${swIssueCount} issue${swIssueCount === 1 ? '' : 's'}`);
+      } else if (!isCancelled && hasWarn) {
+        rightPillCls = 'pill-warn';
+        stLbl = blockedCount > 0 ? `${blockedCount} block` : `${swIssueCount} issue${swIssueCount === 1 ? '' : 's'}`;
+      }
+      const cachedUsage = (sw.swarm_id === v.activeSwarm?.swarm_id && v.swarmUsage)
+        ? v.swarmUsage
+        : (hasStore()
+          ? (getEntry(v.swarmUsageCache, sw.swarm_id)?.data || null)
+          : (N.api?.lruGetUsage?.(v.swarmUsageCache, sw.swarm_id)?.data || getEntry(v.swarmUsageCache, sw.swarm_id)?.data || null));
+      const tokNum = cachedUsage?.total
+        ? (cachedUsage.total.input_tokens || 0) + (cachedUsage.total.cache_read_tokens || 0) + (cachedUsage.total.output_tokens || 0)
+        : Number(sw.total_tokens || sw.tokens || 0);
+      const tokStr = tokNum > 0 ? ` · ${formatTokens(tokNum)} tok` : '';
+      const attnStr = !isCancelled && failedCount > 0 && attnCount > 0 ? ` · ${attnCount} attn` : '';
+      const taskFrag = tCount > 0
+        ? `${accCount}/${tCount}${skippedCount > 0 ? ` · ${skippedCount} skipped` : ''}`
+        : (skippedCount > 0 ? `0/0 · ${skippedCount} skipped` : '0 tasks');
+      let agentFrag = `${mCount} agent${mCount === 1 ? '' : 's'}`;
+      let agentTip = '';
+      if (sw.status === 'active') {
+        if (hasWorkingCount) {
+          agentFrag = `${workingCount}/${liveCount} running`;
+          const parked = Math.max(0, liveCount - workingCount);
+          agentTip = `${workingCount} running · ${parked} parked${killedCount > 0 ? ` · ${killedCount} killed` : ''} (${mCount} total roster)`;
+        } else if (hasLiveCount) {
+          agentFrag = `${liveCount} live`;
+          agentTip = `${liveCount} live (non-killed)${killedCount > 0 ? ` · ${killedCount} killed` : ''} (${mCount} total roster)`;
+        }
+      }
+      const metaLine = `${ctxTag}${taskFrag} · ${agentFrag}${tokStr}${attnStr}`;
+      const barHtml = buckets.length > 0
+        ? `<div class="board-step-bar is-mini style-${esc(style)}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}" data-progress-style="${esc(style)}" style="grid-template-columns:repeat(${buckets.length}, minmax(0, 1fr));" aria-hidden="true">`
+          + buckets.map((b, idx) => {
+            const stCls = C.stepSegClassForBucket(b);
+            return `<span class="board-step-seg ${stCls}">${C.buildStepBarInnerHtml(stCls, style, idx)}</span>`;
+          }).join('') + '</div>'
+        : '';
+      const titleText = sw.title || sw.swarm_id;
+      const archLbl = isArchived ? 'Unarchive' : 'Archive';
+      const archBtn = btnHtml('btn-ghost btn-sm switcher-archive-btn',
+        `data-archive-swarm="${esc(sw.swarm_id)}" data-archive-next="${isArchived ? '0' : '1'}" title="${archLbl} ${esc(titleText)}" aria-label="${archLbl} ${esc(titleText)}"`,
+        archLbl);
+      const cardCls = `run-picker-item${depth > 0 || children.length ? ' tree-row' : ''}${sw.swarm_id === v.selectedSwarmId ? ' active' : ''}${!isCancelled && hasErr ? ' is-err' : ''}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}${isArchived ? ' is-archived' : ''}`;
+      const indentAttr = depth > 0 ? ` style="margin-left:${Math.min(depth, 5) * 14}px;"` : '';
+      let html = `<div class="${cardCls}" role="button" tabindex="0" data-switch-swarm="${esc(sw.swarm_id)}"${indentAttr}>`
+        + `<div class="switcher-card-top">`
+        + `<div class="switcher-card-left">${tog}${leadRing}<div class="switcher-card-info">`
+        + `<div class="switcher-card-title" title="${esc(titleText)}">${esc(titleText)}</div>`
+        + `<div class="switcher-card-sub tnum"${agentTip ? ` title="${esc(agentTip)}"` : ''}>${esc(metaLine)}</div>`
+        + `</div></div>`
+        + `<div class="switcher-card-right">${archBtn}${pill(`${rightPillCls} switcher-status-pill tnum`, stLbl)}</div>`
+        + `</div>${barHtml}</div>`;
+      if (children.length && !collapsed) for (const ch of children) html += renderNode(ch, depth + 1, seen);
+      return html;
+    };
+    const isFoldableCancelled = (sw) => (sw?.status === 'cancelled' || sw?.status === 'pruned') && !(kidsMap.get(sw.swarm_id)?.length);
+    const normStackTitle = (sw) => String(sw?.title || sw?.swarm_id || '').trim().toLowerCase();
+    const renderRestWithCancelFolding = (items) => {
+      let out = '';
+      for (let i = 0; i < items.length; ) {
+        const first = items[i];
+        if (!isFoldableCancelled(first)) {
+          out += renderNode(first, 0, new Set());
+          i += 1;
+          continue;
+        }
+        const keyTitle = normStackTitle(first);
+        let j = i + 1;
+        while (j < items.length && isFoldableCancelled(items[j]) && normStackTitle(items[j]) === keyTitle) j += 1;
+        const group = items.slice(i, j);
+        i = j;
+        if (group.length < 2) {
+          out += renderNode(first, 0, new Set());
+          continue;
+        }
+        const stackKey = `cancel-stack:${first.swarm_id}:${group.length}`;
+        const expanded = isCancelStackExpanded(stackKey);
+        const stackTitle = first.title || first.swarm_id;
+        const latestWhen = first.updated_at || first.created_at;
+        const subTxt = `${group.length} consecutive cancelled runs${latestWhen ? ` · latest ${formatShortTime(latestWhen)}` : ''}`;
+        out += `<div class="run-picker-item is-cancelled switcher-cancel-stack${expanded ? ' is-expanded' : ''}" role="button" tabindex="0" data-cancel-stack="${esc(stackKey)}" aria-expanded="${expanded}">`
+          + `<div class="switcher-card-top">`
+          + `<div class="switcher-card-left"><span class="tree-toggle" aria-hidden="true">${expanded ? '▾' : '▸'}</span>`
+          + `${C.swarmProgressRingHtml(0, 20, 'muted', `${group.length} cancelled runs`)}`
+          + `<div class="switcher-card-info">`
+          + `<div class="switcher-card-title" title="${esc(stackTitle)}">${esc(stackTitle)}</div>`
+          + `<div class="switcher-card-sub tnum">${esc(subTxt)}</div>`
+          + `</div></div>`
+          + `<div class="switcher-card-right">${pill('switcher-cancel-stack-pill switcher-status-pill tnum', `×${group.length} cancelled`)}</div>`
+          + `</div></div>`;
+        if (expanded) {
+          out += `<div class="switcher-cancel-stack-body">${group.map((sw) => renderNode(sw, 0, new Set())).join('')}</div>`;
+        }
+      }
+      return out;
+    };
+    const activeGroupMetas = activeRoots.map((sw) => metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw));
+    const activeGroupRoster = activeGroupMetas.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+    const activeGroupLive = activeGroupMetas.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
+    const activeGroupWorking = activeGroupMetas.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
+    const activeGroupKilled = activeGroupMetas.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
+    const activeGroupHasWorking = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasWorkingCount);
+    const activeGroupHasLive = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasLiveCount);
+    const activeGroupLabel = activeGroupHasWorking
+      ? `${activeGroupWorking}/${activeGroupLive} running`
+      : (activeGroupHasLive
+        ? `${activeGroupLive} live`
+        : `${activeGroupRoster} agent${activeGroupRoster === 1 ? '' : 's'}`);
+    const activeGroupTip = activeGroupHasWorking
+      ? `${activeGroupWorking} running · ${Math.max(0, activeGroupLive - activeGroupWorking)} parked${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+      : (activeGroupHasLive
+        ? `${activeGroupLive} live (non-killed)${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+        : '');
+    let listHtml = '';
+    if (activeRoots.length) {
+      listHtml += `<div class="switcher-sec-divider is-active">`
+        + `<span class="switcher-sec-dot" aria-hidden="true"></span>`
+        + `<span>Active · ${activeRoots.length}</span>`
+        + `<span class="switcher-sec-line" aria-hidden="true"></span>`
+        + `<span class="switcher-sec-meta tnum"${activeGroupTip ? ` title="${esc(activeGroupTip)}"` : ''}>${esc(activeGroupLabel)}</span>`
+        + `<button type="button" class="switcher-ws-graph-btn" data-open-ws-graph="portals" title="Open Workspace Graph">⬡ Graph ↗</button>`
+        + `</div>`;
+      listHtml += activeRoots.map((sw) => renderNode(sw, 0, new Set())).join('');
+    }
+    if (restRoots.length) {
+      if (activeRoots.length) {
+        listHtml += `<div class="switcher-sec-divider">`
+          + `<span>Recent · ${restRoots.length}</span>`
+          + `<span class="switcher-sec-line" aria-hidden="true"></span>`
+          + `</div>`;
+      }
+      listHtml += renderRestWithCancelFolding(restRoots);
+    }
+    list.innerHTML = listHtml;
+    list.querySelectorAll('[data-open-ws-graph]').forEach((btn) => {
+      btn.addEventListener('keydown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const layout = btn.dataset?.openWsGraph || 'portals';
+        N.ui?.closeAllPopovers?.();
+        C.openWorkspaceGraph(layout);
+      });
+    });
+    list.querySelectorAll('[data-tree-toggle]').forEach((btn) => btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const tid = btn.dataset.treeToggle;
+      if (hasStore()) {
+        dispatch(N.actions.treeNodeCollapsedToggled(tid));
+        if (!isStoreSubscribed()) renderSwarmSwitcherList();
+      } else {
+        toggleSet(C.S.collapsedTreeNodes, tid);
+        renderSwarmSwitcherList();
+      }
+    }));
+    list.querySelectorAll('[data-archive-swarm]').forEach((btn) => {
+      btn.addEventListener('keydown', (e) => e.stopPropagation());
+      btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const sid = btn.dataset.archiveSwarm;
+      const nextArch = btn.dataset.archiveNext !== '0';
+      if (!sid) return;
+      btn.disabled = true;
+      try {
+        const resp = await apiArchiveSwarm(sid, nextArch);
+        const archivedNow = typeof resp?.archived === 'boolean' ? resp.archived : nextArch;
+        applySwarmSummaryPatch(sid, { archived: archivedNow });
+        if (!hasStore() && C.S.activeSwarm?.swarm_id === sid) {
+          C.S.activeSwarm = { ...S.activeSwarm, archived: archivedNow };
+        }
+        const swTitle = (view().swarms || []).find((s) => s.swarm_id === sid)?.title || sid;
+        N.ui?.showToast?.(`${archivedNow ? 'Archived' : 'Restored'} "${swTitle}".`, { variant: 'ok' });
+        renderSwarmSwitcherList();
+      } catch (err) {
+        N.ui?.showToast?.(redactPaths(err?.message || `Could not ${nextArch ? 'archive' : 'restore'} swarm.`), { variant: 'err' });
+      } finally {
+        btn.disabled = false;
+      }
+      });
+    });
+    bindActivatedRows(list, 'data-cancel-stack', (row) => {
+      const sk = row.dataset.cancelStack;
+      if (!sk) return;
+      toggleCancelStackExpanded(sk);
+      renderSwarmSwitcherList();
+    });
+    bindActivatedRows(list, 'data-switch-swarm', (row) => selectSwarm(row.dataset.switchSwarm));
+  }
+
+  function renderSwarmBreadcrumb(sw) {
+    ensureUiState();
+    const v = view();
+    const [bar, nav] = [qs('swarm-lineage-bar'), qs('swarm-breadcrumb')];
+    if (!bar || !nav) return;
+    const isChild = (sw?.lineage?.depth || 0) > 0 && Boolean(sw?.lineage?.parent_swarm_id);
+    const hasKids = (sw?.lineage?.child_swarm_ids || []).length > 0;
+    const canPrune = Boolean(sw && isChild && sw.status === 'active');
+    hide('btn-prune-branch', !canPrune);
+    hide('menu-swarm-prune', !canPrune);
+    if (!sw || (!isChild && !hasKids)) {
+      bar.classList.add('hidden');
+      nav.innerHTML = '';
+      return;
+    }
+    let chain = v.swarmTree ? buildTreePath(v.swarmTree, sw.swarm_id)?.map((n) => ({
+      swarm_id: n.summary.swarm_id, title: n.summary.title || n.summary.swarm_id, depth: n.summary.depth || 0,
+      parent_task_name: n.summary.parent_task_name || '', parent_member: n.lineage?.parent_member || '', budget_pct: n.budget_pct || 0,
+    })) : null;
+    if (!chain) {
+      const byId = new Map(v.swarms.map((s) => [s.swarm_id, s]));
+      const [rev, seen] = [[], new Set()];
+      let cur = {
+        swarm_id: sw.swarm_id, title: sw.title || sw.swarm_id, depth: sw.lineage?.depth || 0,
+        parent_task_name: sw.lineage?.parent_task_name || '', parent_member: sw.lineage?.parent_member || '',
+        budget_pct: 0, parent_swarm_id: sw.lineage?.parent_swarm_id || '',
+      };
+      while (cur && !seen.has(cur.swarm_id)) {
+        seen.add(cur.swarm_id);
+        rev.push(cur);
+        const pid = cur.parent_swarm_id;
+        if (!pid) break;
+        const p = byId.get(pid);
+        cur = {
+          swarm_id: p?.swarm_id || pid, title: p?.title || p?.swarm_id || pid,
+          depth: p ? (p.depth || 0) : Math.max(0, (cur.depth || 1) - 1),
+          parent_task_name: p?.parent_task_name || '', parent_member: '', budget_pct: 0, parent_swarm_id: p?.parent_swarm_id || '',
+        };
+      }
+      chain = rev.reverse();
+    }
+    bar.classList.remove('hidden');
+    nav.innerHTML = chain.map((c, idx) => {
+      const isLast = idx === chain.length - 1;
+      const mp = [`d=${c.depth}`, c.budget_pct > 0 ? `${Math.round(c.budget_pct)}%` : ''].filter(Boolean);
+      const lbl = idx === 0 ? trim(c.title || 'Root', 18)
+        : (c.parent_member && c.parent_task_name && !isLast) ? `@${c.parent_member} (${c.parent_task_name})`
+        : `${trim(c.title || c.swarm_id, 18)} [${mp.join(' · ')}]`;
+      const el = isLast ? tag('span', 'crumb-current tnum', esc(lbl), 'aria-current="page"')
+        : btnHtml('crumb-btn tnum', `data-crumb-swarm="${esc(c.swarm_id)}" title="Switch to ${esc(c.title)}"`, esc(lbl));
+      return idx > 0 ? `<span class="crumb-sep" aria-hidden="true">›</span>${el}` : el;
+    }).join('');
+    nav.querySelectorAll('[data-crumb-swarm]').forEach((b) => b.addEventListener('click', () => selectSwarm(b.dataset.crumbSwarm)));
+  }
+
+  function promptPruneSwarm(swarmId, title, parentSwarmID) {
+    if (!swarmId) return;
+    N.ui.openConfirmDialog({
+      title: 'Prune branch?',
+      body: `Stops child swarm "${title || swarmId}", closes open tasks with incomplete_return `
+        + '(preserving shared inherited verifiers in parent swarms), and wakes the parent task.',
+      confirmLabel: 'Prune Branch', danger: true,
+      onConfirm: async (dlg) => {
+        await N.api.pruneSwarm(swarmId, { reason: 'pruned_from_ui', keepPartial: true });
+        dlg.close();
+        N.ui.showToast(`Pruned "${title || swarmId}".`, { variant: 'ok' });
+        if (parentSwarmID && view().selectedSwarmId === swarmId) selectSwarm(parentSwarmID);
+        else {
+          const rid = view().swarmTreeRootId;
+          if (hasStore() && rid) dispatch(N.actions.treeCleared(rid));
+          else if (!hasStore()) C.S.swarmTreeKey = '';
+          await refreshSwarmView();
+        }
+      },
+    });
+  }
+
+  function renderSwarmHeaderV3Badges(sw) {
+    initDom();
+    const strip = qs('swarm-v3-badges');
+    if (!strip) return;
+    const hasSharded = sw?.goal_store_mode === 'sharded';
+    const hasCons = Boolean(sw?.consensus_mode && sw.consensus_mode !== 'single');
+    const hasThresh = Object.values(sw?.accords || {}).some((a) => a && (a.privacy === 'threshold_paillier' || (a.threshold_t || 0) > 0));
+    const hasStream = Object.values(sw?.tasks || {}).some((t) => t?.streaming_root_digest);
+    const hasV3 = Boolean(sw && ((sw.protocol_version || 0) >= 3 || hasSharded || hasCons || (sw.epoch_height || 0) > 0 || hasThresh || hasStream));
+    strip.classList.toggle('hidden', !hasV3);
+    if (!hasV3) {
+      strip.innerHTML = '';
+      return;
+    }
+    const b = [
+      pill('pill-info', 'Nexum v3'),
+      hasSharded && pill('pill-ok', 'sharded'),
+      hasCons && pill('pill-info', `${sw.consensus_mode}${sw.epoch_height ? ` #${sw.epoch_height}` : ''}`),
+      (hasThresh || (sw.threshold_t || 0) > 0) && pill('pill-sealed', sw.threshold_t ? `(${sw.threshold_t},${sw.threshold_n || '?'})` : 'threshold'),
+      hasStream && pill('', 'streaming'),
+    ].filter(Boolean);
+    strip.innerHTML = b.join('');
+  }
+
+  function renderSwarmDetailsDrawer() {
+    ensureUiState();
+    const v = view();
+    const drawer = qs('swarm-details-drawer');
+    const sw = v.activeSwarm;
+    if (!drawer) return;
+    if (!v.swarmDetailsOpen || !sw) return drawer.classList.add('hidden');
+    drawer.classList.remove('hidden');
+    const strategy = sw.default_witness_strategy
+      ? `${sw.default_witness_strategy}${sw.default_witness_count ? ` ×${sw.default_witness_count}` : ''}` : 'manual';
+    const showV3 = (sw.protocol_version || 0) >= 3 || sw.goal_store_mode || (sw.consensus_mode && sw.consensus_mode !== 'single');
+    const rows = [
+      ['Status', formatStatusLabel(sw.status || 'active'), false], ['Policy', sw.permission_policy || 'yolo', true],
+      ['Witnesses', strategy, true], ['Created', formatDateTime(sw.created_at), false],
+      ['Goal ID', sw.nexum_goal_id || '—', true], ['Plan head', sw.nexum_plan_head || '—', true], ['Swarm ID', sw.swarm_id, true],
+      ['Workspace', shortWorkspaceName((sw.workspace_uris || [])[0] || v.workspaceUris[0]), true],
+      ...(showV3 ? [
+        ['Protocol', `v${sw.protocol_version || 2}`, true], ['Goal store', sw.goal_store_mode || 'default', true],
+        ['Consensus', `${sw.consensus_mode || 'single'}${sw.epoch_height ? ` (epoch #${sw.epoch_height})` : ''}`, true],
+        sw.state_root && ['State root', sw.state_root, true],
+      ].filter(Boolean) : []),
+    ];
+    drawer.innerHTML = tag('div', 'inspector-head', tag('span', 'inspector-title', 'Swarm details')
+      + btnHtml('btn-ghost btn-icon', 'id="btn-close-swarm-details" aria-label="Close swarm details"', '✕'), 'style="margin-bottom:8px;"')
+      + kvGrid(rows, '', 'margin-bottom:0;');
+    qs('btn-close-swarm-details')?.addEventListener('click', () => {
+      if (hasStore()) {
+        dispatch(N.actions.uiUpdated({ swarmDetailsOpen: false }));
+      } else {
+        C.S.swarmDetailsOpen = false;
+      }
+      drawer.classList.add('hidden');
+    });
+  }
+
+  function syncFreshnessPlacement(swarmActive) {
+    const anchor = qs('freshness-anchor');
+    const topbar = qs('app-topbar');
+    const heroActions = qs('swarm-hero-actions');
+    if (!anchor) return;
+    if (swarmActive && heroActions) {
+      if (anchor.parentNode !== heroActions) {
+        insertBeforeFirstChild(heroActions, anchor, qs('swarm-peers-anchor'), qs('btn-swarm-peers'), qs('btn-swarm-peek-coord'), heroActions.firstChild);
+      }
+      topbar?.classList.add('hidden');
+    } else if (topbar) {
+      if (anchor.parentNode !== topbar) topbar.appendChild(anchor);
+      topbar.classList.remove('hidden');
+    }
+  }
+
+  function computeSubtabCountsView() {
+    if (hasStore()) return N.selectors.selectSubtabCounts(storeState());
+    const v = view();
+    const sw = v.activeSwarm;
+    if (!sw) return { board: 0, members: 0, proofs: 0, blackboard: 0 };
+    const summary = v.swarms.find((s) => s.swarm_id === sw.swarm_id);
+    const bbLoaded = v.bbSwarmId === sw.swarm_id;
+    const bb = bbLoaded
+      ? (v.bbEntries || []).length
+      : Number(sw.blackboard_count ?? summary?.blackboard_count ?? 0);
+    const rep = (v.proofSwarmId === sw.swarm_id) ? v.proofReport : null;
+    let proofs = 0;
+    if (rep && typeof rep === 'object') {
+      proofs = Math.max(0, Number(rep.total_checked || 0), Array.isArray(rep.items) ? rep.items.length : 0);
+    } else {
+      for (const t of Object.values(sw.tasks || {})) {
+        if (!t) continue;
+        if (t.result != null) proofs += 1;
+        if (t.lifecycle_receipt != null || /^(?:skipped|cancelled|superseded|bypassed)$/i.test(String(t.status || ''))) proofs += 1;
+        if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) proofs += 1;
+      }
+      for (const ac of Object.values(sw.accords || {})) {
+        if (ac && ac.phase && String(ac.phase).toLowerCase() !== 'open') proofs += 1;
+      }
+      if (sw.nexum_goal_id && sw.nexum_plan_head) proofs += 1;
+    }
+    return {
+      board: Number(sw.board_seq || (v.boardEntries || []).length || 0),
+      members: Object.keys(sw.members || {}).length,
+      proofs,
+      blackboard: Number.isFinite(bb) ? bb : 0,
+    };
+  }
+
+  function renderSubtabBadges(countsOverride = null) {
+    ensureUiState();
+    const c = countsOverride || computeSubtabCountsView();
+    if (qs('subtab-board-badge')) qs('subtab-board-badge').textContent = String(c.board ?? 0);
+    if (qs('subtab-members-badge')) qs('subtab-members-badge').textContent = String(c.members ?? 0);
+    if (qs('subtab-proofs-badge')) qs('subtab-proofs-badge').textContent = String(c.proofs ?? 0);
+    if (qs('subtab-blackboard-badge')) qs('subtab-blackboard-badge').textContent = String(c.blackboard ?? 0);
+  }
+
+  function syncSegActiveDom(attr, dataKey, curVal) {
+    document.querySelectorAll(`[${attr}]`).forEach((b) => {
+      const active = b.dataset[dataKey] === curVal;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function syncFilterControlsDom(vArg = null) {
+    const v = vArg || view();
+    syncSegActiveDom('data-ov-mode', 'ovMode', v.overviewMode || 'graph');
+    syncSegActiveDom('data-board-kind', 'boardKind', v.boardKind || 'all');
+    syncSegActiveDom('data-mem-state', 'memState', v.memberStateFilter || 'all');
+    syncSegActiveDom('data-bb-kind', 'bbKind', v.bbKind || '');
+    const syncInput = (id, val) => {
+      const el = qs(id);
+      if (el && document.activeElement !== el && el.value !== val) el.value = val;
+    };
+    syncInput('board-filter-text', v.boardFilterText || '');
+    syncInput('mem-filter-text', v.memberFilterText || '');
+    syncInput('bb-filter-text', v.bbFilterText || '');
+  }
+
+  function renderSwarmChrome() {
+    ensureUiState();
+    const v = view();
+    const [loaded, sw] = [v.swarmsLoaded, v.activeSwarm];
+    const has = Boolean(sw);
+    syncFreshnessPlacement(loaded && has);
+    hide('swarm-loading', loaded);
+    hide('swarm-empty', !loaded || has);
+    hide('swarm-workspace', !loaded || !has);
+    hide('swarm-hero-header', !loaded || !has);
+    hide('swarm-detached-bar', !(v.chatSwarmId && v.selectedSwarmId && v.selectedSwarmId !== v.chatSwarmId));
+    if (!loaded || !has) {
+      hide('swarm-blockers');
+      hide('swarm-details-drawer');
+      C.hideWorkspacePeersUI();
+      renderSwarmBreadcrumb(null);
+      renderSubtabBadges({ board: 0, members: 0, blackboard: 0 });
+      return N.ui?.syncSheetBodyPadding?.();
+    }
+    renderSwarmBreadcrumb(sw);
+    renderSwarmHeaderV3Badges(sw);
+    const titleText = sw.title || sw.swarm_id;
+    const multi = v.swarms.length > 1;
+    const [plain, swBtn, swTxt] = [qs('swarm-title'), qs('btn-swarm-switcher'), qs('swarm-switcher-text')];
+    if (plain && swBtn && swTxt) {
+      plain.textContent = plain.title = swTxt.textContent = titleText;
+      swBtn.title = `${titleText} — click to switch swarm`;
+      swBtn.removeAttribute('aria-busy');
+      plain.classList.toggle('hidden', multi);
+      swBtn.classList.toggle('hidden', !multi);
+    }
+    const workingCount = Object.values(sw.members || {}).filter((m) => m.state === 'working').length;
+    const pendingAttns = (sw.attention || []).filter((a) => a.pending).length;
+    const prog = computeEffectiveProgress(sw);
+    const hasFailed = prog.failed > 0;
+    const hasBlocked = prog.blocked > 0;
+    const hb = sw.status === 'completed' ? 'ok' : (sw.status === 'cancelled' || sw.status === 'pruned') ? 'cancelled'
+      : hasFailed ? 'failed' : (pendingAttns > 0 || hasBlocked) ? 'blocked' : (workingCount > 0 || prog.runningOnly > 0) ? 'running' : 'waiting';
+    if (qs('swarm-status-glyph')) {
+      if (prog.effectiveTotal > 0 || prog.totalTasks > 0) {
+        const ringTone = hasFailed ? 'err'
+          : (pendingAttns > 0 || hasBlocked) ? 'warn'
+          : (sw.status === 'completed' || (prog.effectiveTotal > 0 && prog.accepted >= prog.effectiveTotal)) ? 'ok'
+          : (sw.status === 'cancelled' || sw.status === 'pruned' || prog.effectiveTotal === 0) ? 'muted'
+          : 'info';
+        const ringTitle = prog.effectiveTotal > 0
+          ? `${prog.pct}% (${prog.accepted}/${prog.effectiveTotal}${prog.skipped > 0 ? ` · ${prog.skipped} skipped` : ''})`
+          : `${prog.skipped} skipped`;
+        qs('swarm-status-glyph').innerHTML = C.swarmProgressRingHtml(prog.pct, 28, ringTone, ringTitle);
+      } else {
+        qs('swarm-status-glyph').innerHTML = glyphHtml(glyphIdForBucket(hb), toneForBucket(hb), 14);
+      }
+    }
+    hide('menu-swarm-finish', sw.status !== 'active');
+    const coordConv = sw.coordinator_conversation_id;
+    hide('btn-swarm-peek-coord', !coordConv || Boolean(N.api.isAuxView && coordConv === N.api.currentConvId()));
+    C.renderWorkspacePeersChip();
+    renderSubtabBadges();
+    syncFilterControlsDom(v);
+    if (v.swarmDetailsOpen) renderSwarmDetailsDrawer();
+    else hide('swarm-details-drawer');
+    C.renderBoardHeaderBar(sw);
+    updateSwarmTabTitle();
+  }
+
+  function renderSwarm(force = true) {
+    ensureUiState();
+    renderSwarmChrome();
+    const v = view();
+    const sw = v.activeSwarm;
+    if (!v.swarmsLoaded || !sw) return;
+    renderSwarmBlockers(sw);
+    for (const [sub, fn] of [
+      ['subtab-overview', () => C.renderSwarmOverview(force)], ['subtab-board', C.renderSwarmBoard],
+      ['subtab-members', C.renderSwarmMembers], ['subtab-proofs', C.renderSwarmProofs], ['subtab-blackboard', C.renderSwarmBlackboard],
+    ]) if (isSubTabVisible(sub)) fn();
+  }
+
+  function normalizeQuestionEntries(rawList) {
+    return rawList.filter((q) => q && typeof q === 'object').map((q) => ({
+      question: String(q.question || '').trim() || 'Provide a response',
+      isMultiSelect: Boolean(q.isMultiSelect || q.is_multi_select),
+      options: Array.isArray(q.options) ? q.options.map((o, idx) => (typeof o === 'string'
+        ? { id: o || `opt_${idx}`, text: o || `Option ${idx + 1}` }
+        : {
+            id: String(o?.id || String(o?.text || o?.label || `opt_${idx}`).trim()).trim(),
+            text: String(o?.text || o?.label || o?.id || `Option ${idx + 1}`).trim(),
+          })) : [],
+    }));
+  }
+
+  function parseAttentionQuestions(ev) {
+    if (Array.isArray(ev?.questions) && ev.questions.length) {
+      const p = normalizeQuestionEntries(ev.questions);
+      if (p.length) return p;
+    }
+    const raw = String(ev?.detail || '').trim();
+    if (raw.startsWith('[')) {
+      try {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length) {
+          const p = normalizeQuestionEntries(arr);
+          if (p.length) return p;
+        }
+      } catch (_) {}
+    }
+    return [{ question: redactPaths(raw || ev?.summary || 'Provide a response'), isMultiSelect: false, options: [] }];
+  }
+
+  function ensureQuestionDraft(eventId, count) {
+    const drafts = view().attentionDrafts || {};
+    const ex = drafts[eventId];
+    if (ex && typeof ex === 'object' && Array.isArray(ex.answers) && ex.answers.length === count) {
+      const cloned = {
+        step: Math.max(0, Math.min(count - 1, ex.step || 0)),
+        error: ex.error || '',
+        answers: ex.answers.map((a) => ({
+          selected: Array.isArray(a?.selected) ? a.selected.slice() : [],
+          otherChecked: Boolean(a?.otherChecked),
+          writeIn: a?.writeIn || '',
+          skipped: Boolean(a?.skipped),
+        })),
+      };
+      if (!hasStore()) C.S.attentionDrafts[eventId] = cloned;
+      return cloned;
+    }
+    const fresh = {
+      step: 0, error: '', answers: Array.from({ length: count }, () => ({ selected: [], otherChecked: false, writeIn: '', skipped: false })),
+    };
+    if (hasStore()) dispatch(N.actions.attentionDraftSet(eventId, fresh));
+    else C.S.attentionDrafts[eventId] = fresh;
+    return fresh;
+  }
+
+  function saveQuestionDraft(eventId, draft) {
+    if (hasStore()) {
+      dispatch(N.actions.attentionDraftSet(eventId, {
+        step: draft.step || 0,
+        error: draft.error || '',
+        answers: (draft.answers || []).map((a) => ({
+          selected: Array.isArray(a?.selected) ? a.selected.slice() : [],
+          otherChecked: Boolean(a?.otherChecked),
+          writeIn: a?.writeIn || '',
+          skipped: Boolean(a?.skipped),
+        })),
+      }));
+    } else {
+      C.S.attentionDrafts[eventId] = draft;
+    }
+  }
+
+  const isQuestionAnswered = (a) => Boolean(a && (a.skipped || a.selected.length > 0 || (a.writeIn || '').trim() !== ''));
+
+  function buildQuestionCardInner(ev, qsList, draft) {
+    const [total, step] = [qsList.length, draft.step];
+    const [q, ans] = [qsList[step], draft.answers[step]];
+    const [isMulti, hasOpts, member] = [q.isMultiSelect, q.options.length > 0, ev.member_name || 'worker'];
+    const pager = total > 1 ? `<div class="q-pager-meta tnum"><div class="q-dots" role="tablist" aria-label="Questions">`
+      + qsList.map((_, i) => {
+        const a = draft.answers[i];
+        const cls = i === step ? 'is-current' : a.skipped ? 'is-skipped' : isQuestionAnswered(a) ? 'is-answered' : '';
+        const w = a.skipped ? 'skipped' : isQuestionAnswered(a) ? 'answered' : 'unanswered';
+        return btnHtml(`q-dot ${cls}`, `data-q-step="${i}" aria-label="Question ${i + 1} of ${total} (${w})" `
+          + `aria-current="${i === step ? 'step' : 'false'}"`, '<span class="q-dot-pip" aria-hidden="true"></span>');
+      }).join('') + `</div><span>${step + 1} of ${total}</span></div>` : '';
+    const indMark = (sel) => (!sel ? '' : isMulti ? glyphHtml('g-ok', '', 10) : '<span class="q-ind-mark" aria-hidden="true"></span>');
+    let bodyHtml;
+    if (hasOpts) {
+      const optBtn = (sel, attrs, num, txt, extra = '') => tag('div', 'q-opt-wrap',
+        btnHtml(`q-opt${sel ? ' is-selected' : ''}`, `role="${isMulti ? 'checkbox' : 'radio'}" aria-checked="${sel}" ${attrs}`,
+          `<span class="q-indicator ${isMulti ? 'check' : 'radio'}" aria-hidden="true">${indMark(sel)}</span>`
+          + `<span class="q-num tnum">${num}</span><span class="q-opt-text">${txt}</span>`) + extra);
+      const preset = q.options.map((o, idx) =>
+        optBtn(ans.selected.includes(o.id), `data-q-opt="${esc(o.id)}"`, idx + 1, esc(redactPaths(o.text)))).join('');
+      const otherBox = ans.otherChecked
+        ? `<div class="q-other-box"><input type="text" class="q-other-input" data-attn-input="${esc(ev.id)}:${step}" `
+          + `aria-label="Custom response for question ${step + 1}" placeholder="Type your response…" value="${esc(ans.writeIn)}"></div>` : '';
+      bodyHtml = tag('div', 'q-list', preset + optBtn(Boolean(ans.otherChecked), 'data-q-other="1"', q.options.length + 1, 'Other', otherBox),
+        `role="${isMulti ? 'group' : 'radiogroup'}" aria-label="${esc(q.question)}"`);
+    } else {
+      bodyHtml = `<input type="text" class="q-free-input" data-attn-input="${esc(ev.id)}:${step}" `
+        + `aria-label="${esc(q.question)}" placeholder="Reply to @${esc(member)}…" value="${esc(ans.writeIn)}">`;
+    }
+    const backBtn = total > 1 && step > 0 ? btnHtml('btn-secondary btn-sm', 'data-q-prev="1"', '← Back') : '';
+    const nextBtn = step === total - 1
+      ? btnHtml('btn-primary btn-sm', 'data-q-submit="1"', total > 1 ? 'Submit answers' : 'Send answer')
+      : btnHtml('btn-primary btn-sm', 'data-q-next="1"', 'Next →');
+    const errCls = `blocker-validation${draft.error ? '' : ' hidden'}`;
+    return `<div class="blocker-head"><span class="blocker-head-main">${glyphHtml('g-warn', 'tone-warn', 14)}`
+      + `<span>@${esc(member)} needs ${total > 1 ? 'input' : 'an answer'}</span></span>${pager}</div>`
+      + `<fieldset class="q-fieldset"><legend class="q-prompt">${esc(redactPaths(q.question))}</legend>`
+      + `${hasOpts && isMulti ? '<span class="q-hint">Select all that apply</span>' : ''}`
+      + `${ans.skipped ? '<span class="q-hint">Marked skipped</span>' : ''}${bodyHtml}</fieldset>`
+      + `<div class="${errCls}" data-attn-err="${esc(ev.id)}" role="alert">${esc(draft.error || '')}</div>`
+      + `<div class="q-foot">${btnHtml('btn-ghost btn-sm', 'data-q-skip="1"', 'Skip')}<div class="q-foot-nav">${backBtn}${nextBtn}</div></div>`;
+  }
+
+  function mountQuestionCard(card, ev, focusSelector = '') {
+    const qsList = parseAttentionQuestions(ev);
+    const draft = ensureQuestionDraft(ev.id, qsList.length);
+    card.innerHTML = buildQuestionCardInner(ev, qsList, draft);
+    const [q, ans] = [qsList[draft.step], draft.answers[draft.step]];
+    const redraw = (focus = '') => {
+      draft.error = '';
+      saveQuestionDraft(ev.id, draft);
+      mountQuestionCard(card, ev, focus);
+    };
+    const setStep = (s) => {
+      draft.step = s;
+      redraw();
+    };
+    delegateClick(card, [
+      ['[data-q-step]', (el) => setStep(Number(el.dataset.qStep))],
+      ['[data-q-prev]', () => setStep(Math.max(0, draft.step - 1))],
+      ['[data-q-next]', () => setStep(Math.min(qsList.length - 1, draft.step + 1))],
+      ['[data-q-opt]', (el) => {
+        const id = el.dataset.qOpt;
+        if (q.isMultiSelect) {
+          const i = ans.selected.indexOf(id);
+          if (i >= 0) ans.selected.splice(i, 1);
+          else ans.selected.push(id);
+        } else {
+          Object.assign(ans, { selected: [id], otherChecked: false, writeIn: '' });
+        }
+        ans.skipped = false;
+        redraw(`[data-q-opt="${CSS.escape(id)}"]`);
+      }],
+      ['[data-q-other]', () => {
+        ans.otherChecked = q.isMultiSelect ? !ans.otherChecked : true;
+        if (q.isMultiSelect && !ans.otherChecked) ans.writeIn = '';
+        if (!q.isMultiSelect) ans.selected = [];
+        ans.skipped = false;
+        redraw(ans.otherChecked ? '.q-other-input' : '[data-q-other]');
+      }],
+      ['[data-q-skip]', () => {
+        Object.assign(ans, { selected: [], otherChecked: false, writeIn: '', skipped: true });
+        if (draft.step < qsList.length - 1) return setStep(draft.step + 1);
+        const miss = draft.answers.findIndex((a) => !isQuestionAnswered(a));
+        if (miss >= 0) {
+          draft.step = miss;
+          draft.error = 'Answer or skip this question before submitting.';
+          saveQuestionDraft(ev.id, draft);
+          return mountQuestionCard(card, ev);
+        }
+        submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
+      }],
+      ['[data-q-submit]', (el) => submitQuestionCard(card, ev, qsList, draft, el)],
+    ]);
+    const inp = card.querySelector('.q-other-input, .q-free-input');
+    if (inp) {
+      inp.addEventListener('input', () => {
+        ans.writeIn = inp.value;
+        ans.skipped = false;
+        draft.error = '';
+        saveQuestionDraft(ev.id, draft);
+        card.querySelector(`[data-attn-err="${CSS.escape(ev.id)}"]`)?.classList.add('hidden');
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey) return;
+        e.preventDefault();
+        if (draft.step < qsList.length - 1) {
+          draft.step += 1;
+          saveQuestionDraft(ev.id, draft);
+          redraw('.q-other-input, .q-free-input, .q-opt');
+        } else submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
+      });
+    }
+    card.onkeydown = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea') || !q.options.length || e.key < '1' || e.key > '9') return;
+      const idx = Number(e.key) - 1;
+      const sel = idx < q.options.length ? `[data-q-opt="${CSS.escape(q.options[idx].id)}"]`
+        : idx === q.options.length ? '[data-q-other]' : '';
+      if (!sel) return;
+      e.preventDefault();
+      card.querySelector(sel)?.click();
+    };
+    if (focusSelector) card.querySelector(focusSelector)?.focus();
+  }
+
+  function submitQuestionCard(card, ev, qsList, draft, triggerBtn) {
+    const missing = draft.answers.findIndex((a) => !isQuestionAnswered(a));
+    if (missing >= 0) {
+      draft.step = missing;
+      draft.error = qsList.length > 1 ? 'Answer or skip this question before submitting.'
+        : (qsList[0].options.length ? 'Choose an option, type a response, or click Skip.' : 'Enter a response or click Skip.');
+      saveQuestionDraft(ev.id, draft);
+      return mountQuestionCard(card, ev, '.q-other-input, .q-free-input');
+    }
+    const answers = draft.answers.map((a, i) => ({
+      question_index: i, selected_option_ids: a.skipped ? [] : a.selected.slice(),
+      write_in_response: a.skipped ? '' : (a.writeIn || '').trim(), skipped: Boolean(a.skipped),
+    }));
+    resolveAttention(ev.id, { allow: true, answers }, triggerBtn, qsList.length > 1 ? 'Answers sent.' : 'Answer sent.');
+  }
+
+  function escalationHeading(ev) {
+    const kind = String(ev?.kind || '');
+    if (kind === 'accord_deadlocked') return 'Accord deadlocked';
+    if (kind === 'rework_exhausted') return ev.member_name ? `Rework limit reached · @${ev.member_name}` : 'Rework limit reached';
+    return ev.member_name ? `Attention needed · @${ev.member_name}` : 'Swarm attention needed';
+  }
+
+  const blockerShell = (heading, summary, detail, controlsHtml) =>
+    `<div class="blocker-head"><span class="blocker-head-main">${glyphHtml('g-warn', 'tone-warn', 14)}`
+    + `<span>${esc(heading)}</span></span></div>`
+    + `<div class="blocker-detail">${esc(redactPaths(summary))}${detail ? esc(`\n${redactPaths(detail)}`) : ''}</div>`
+    + `<div class="blocker-controls">${controlsHtml}</div>`;
+
+  function mountEscalationCard(card, ev, isActive) {
+    const draftText = typeof C.S.attentionDrafts[ev.id] === 'string' ? C.S.attentionDrafts[ev.id] : '';
+    const controlsHtml = isActive
+      ? `<input type="text" data-attn-input="${esc(ev.id)}" placeholder="Optional guidance for @coordinator…" `
+        + 'aria-label="Optional guidance for coordinator">'
+        + btnHtml('btn-secondary btn-sm', `data-attn-guide="${esc(ev.id)}"${draftText.trim() ? '' : ' disabled'}`, 'Send guidance')
+        + btnHtml('btn-ghost btn-sm', `data-attn-dismiss="${esc(ev.id)}"`, 'Dismiss')
+      : btnHtml('btn-secondary btn-sm', `data-attn-dismiss="${esc(ev.id)}"`, 'Dismiss');
+    card.innerHTML = blockerShell(escalationHeading(ev), ev.summary, ev.detail, controlsHtml);
+    const [inp, guideBtn] = [card.querySelector('[data-attn-input]'), card.querySelector('[data-attn-guide]')];
+    const sendGuide = (btn) => {
+      if (inp?.value.trim()) resolveAttention(ev.id, { allow: true, answer: inp.value.trim() }, btn, 'Guidance sent to @coordinator.');
+    };
+    if (inp) {
+      inp.value = draftText;
+      inp.addEventListener('input', () => {
+        C.S.attentionDrafts[ev.id] = inp.value;
+        if (guideBtn) guideBtn.disabled = !inp.value.trim();
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && inp.value.trim()) {
+          e.preventDefault();
+          sendGuide(guideBtn || inp);
+        }
+      });
+    }
+    guideBtn?.addEventListener('click', (e) => sendGuide(e.currentTarget));
+    card.querySelector('[data-attn-dismiss]')?.addEventListener('click', (e) =>
+      resolveAttention(ev.id, { allow: true, answer: '' }, e.currentTarget, 'Notice dismissed.')
+    );
+  }
+
+  function blockerContentSig(sw) {
+    if (!sw) return '';
+    const pending = (sw.attention || []).filter((a) => Boolean(a.pending));
+    if (!pending.length) return '';
+    return `${sw.swarm_id || ''}|${sw.status || ''}|` + pending.map(
+      (ev) => `${ev.id}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${JSON.stringify(ev.questions || [])}`
+    ).join('|');
+  }
+
+  function renderSwarmBlockers(sw) {
+    ensureUiState();
+    const region = qs('swarm-blockers');
+    if (!region) return;
+    const pending = (sw?.attention || []).filter((a) => Boolean(a.pending));
+    if (!hasStore()) {
+      const ids = new Set(pending.map((ev) => ev.id));
+      for (const k of Object.keys(C.S.attentionDrafts || {})) if (!ids.has(k)) delete C.S.attentionDrafts[k];
+    }
+    if (!pending.length) {
+      domKeyCache?.delete(region);
+      region.classList.add('hidden');
+      region.innerHTML = '';
+      return;
+    }
+    region.classList.remove('hidden');
+    const sig = blockerContentSig(sw);
+    if (sameDomKey(region, 'blockers', sig)) return;
+    const activeEl = document.activeElement;
+    const [prevFocus, ps, pe] = [activeEl?.dataset?.attnInput || null, activeEl?.selectionStart, activeEl?.selectionEnd];
+    region.innerHTML = '';
+    for (const ev of pending) {
+      const card = document.createElement('div');
+      card.className = 'blocker-card';
+      card.dataset.attnId = ev.id;
+      const kind = String(ev.kind || '');
+      const isPerm = kind === 'pending_permission';
+      if (kind === 'pending_question' || kind.includes('question')) mountQuestionCard(card, ev);
+      else if (isPerm) {
+        card.innerHTML = blockerShell(
+          `@${ev.member_name || 'worker'} needs permission`, ev.summary, ev.detail,
+          btnHtml('btn-ok-soft btn-sm', `data-attn-allow="${esc(ev.id)}"`, 'Allow')
+            + btnHtml('btn-danger-soft btn-sm', `data-attn-deny="${esc(ev.id)}"`, 'Deny')
+        );
+        delegateClick(card, [
+          ['[data-attn-allow]', (el) => resolveAttention(ev.id, { allow: true, answer: '' }, el, 'Permission granted.')],
+          ['[data-attn-deny]', (el) => resolveAttention(ev.id, { allow: false, answer: '' }, el, 'Permission denied.')],
+        ]);
+      } else mountEscalationCard(card, ev, sw.status === 'active');
+      region.appendChild(card);
+    }
+    if (prevFocus) {
+      const r = region.querySelector(`[data-attn-input="${CSS.escape(prevFocus)}"]`);
+      if (r) {
+        r.focus();
+        if (typeof ps === 'number' && typeof pe === 'number') try { r.setSelectionRange(ps, pe); } catch (_) {}
+      }
+    }
+  }
+
+  async function resolveAttention(eventId, payload, triggerBtn, okMessage) {
+    const sw = view().activeSwarm;
+    if (!sw) return;
+    const card = triggerBtn?.closest('.blocker-card');
+    const controls = card ? Array.from(card.querySelectorAll('button, input')) : [];
+    const prevDis = new Map(controls.map((el) => [el, el.disabled]));
+    const isBtn = triggerBtn?.tagName === 'BUTTON';
+    const prevLbl = isBtn ? triggerBtn.textContent : null;
+    for (const el of controls) el.disabled = true;
+    if (isBtn) triggerBtn.textContent = 'Sending…';
+    try {
+      await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/attention/${encodeURIComponent(eventId)}`, {
+        method: 'POST', body: JSON.stringify(payload),
+      });
+      if (hasStore()) dispatch(N.actions.attentionDraftDeleted(eventId));
+      else delete C.S.attentionDrafts[eventId];
+      domKeyCache?.delete(qs('swarm-blockers'));
+      N.ui.showToast(okMessage || 'Submitted.', { variant: 'ok' });
+      await refreshSwarmView();
+    } catch (err) {
+      for (const el of controls) el.disabled = Boolean(prevDis.get(el));
+      if (isBtn && prevLbl) triggerBtn.textContent = prevLbl;
+      N.ui.showToast(`Could not resolve request: ${redactPaths(err.message)}`, { variant: 'err' });
+    }
+  }
+
+  function syncGoalCaption(sw) {
+    const v = view();
+    const [nBtn, wBtn, exp] = [qs('sw-ov-goal'), qs('sw-ov-goal-wide'), qs('sw-ov-goal-expanded')];
+    const [goal, cons] = [(sw?.goal_purpose || '').trim(), (sw?.constraints || '').trim()];
+    if (!goal && !cons) {
+      [nBtn, wBtn, exp].forEach((el) => el?.classList.add('hidden'));
+      return;
+    }
+    const text = goal || `Constraints: ${cons}`;
+    if (nBtn) {
+      nBtn.textContent = text;
+      nBtn.classList.remove('hidden');
+      nBtn.classList.add('has-inline-mirror');
+      nBtn.setAttribute('aria-expanded', String(v.goalExpanded));
+    }
+    if (wBtn) {
+      wBtn.textContent = `— ${text}`;
+      wBtn.title = text;
+      wBtn.classList.remove('hidden');
+      wBtn.setAttribute('aria-expanded', String(v.goalExpanded));
+    }
+    if (exp) {
+      exp.classList.toggle('hidden', !v.goalExpanded);
+      if (v.goalExpanded) {
+        exp.innerHTML = `${goal ? `<div>${esc(goal)}</div>` : ''}${cons ? `<div class="goal-constraints">Constraints: ${esc(cons)}</div>` : ''}`;
+      }
+    }
+  }
+
+
+  Object.assign(C, {
+    resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, renderSwarmBreadcrumb, promptPruneSwarm, renderSwarmHeaderV3Badges, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption,
+  });
+})(window);

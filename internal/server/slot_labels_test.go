@@ -107,6 +107,6 @@ assert(domIds['sw-summary-agents'].textContent === '2/3 running', 'hero header s
 assert(domIds['sw-summary-agents'].title.includes('2 running · 1 parked · 2 killed'), 'hero header tooltip includes breakdown: ' + domIds['sw-summary-agents'].title);
 `
 	runJSHarness(t, "slot_labels_runtime_test",
-		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"},
+		appJSFamilyModules("store", "format", "api", "ui", "swarm"),
 		false, prelude, body)
 }

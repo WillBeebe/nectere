@@ -636,7 +636,7 @@ func (s *Server) handleTelemetryJevReplay(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	res, err := ReplayHistoricalSwarms(r.Context(), swarmsDir, runner, ReplayOptions{
+	res, err := runIsolatedJevReplay(r.Context(), runner, swarmsDir, ReplayOptions{
 		Experiments:  exps,
 		Model:        req.Model,
 		ABModel:      req.ABModel,
@@ -645,6 +645,10 @@ func (s *Server) handleTelemetryJevReplay(w http.ResponseWriter, r *http.Request
 		DryRun:       req.DryRun,
 	})
 	if err != nil {
+		if errors.Is(err, decisions.ErrShadowRunnerClosed) {
+			writeErr(w, http.StatusServiceUnavailable, "jev shadow runner unavailable (closed)")
+			return
+		}
 		if errors.Is(err, context.Canceled) {
 			writeErr(w, http.StatusRequestTimeout, err.Error())
 			return

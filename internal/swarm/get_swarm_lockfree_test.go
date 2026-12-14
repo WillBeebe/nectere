@@ -523,34 +523,33 @@ func TestArchivePool_LazyStartIdleExitAndConcurrentCloseRaceFree(t *testing.T) {
 }
 
 func TestAccordCaches_BoundedSyncLRUAndNeverEvictUnclosed(t *testing.T) {
-	lru := newBoundedSyncLRU[int](maxAccordCacheEntries)
+	support := v3.NewAccordSupport(maxAccordCacheEntries)
 	for i := range 80 {
-		lru.Store(fmt.Sprintf("k-%02d", i), i)
+		support.StoreSpec(fmt.Sprintf("k-%02d", i), nex.AccordSpec{Version: 3, Nonce: fmt.Sprintf("n-%02d", i)})
 	}
-	wantEq(t, lru.Len(), maxAccordCacheEntries, "LRU Len()")
-	if _, ok := lru.Load("k-00"); ok {
+	wantEq(t, support.SpecLen(), maxAccordCacheEntries, "AccordSupport SpecLen()")
+	if _, ok := support.Spec("k-00"); ok {
 		t.Fatal("expected oldest entry k-00 to be evicted")
 	}
-	if v, ok := lru.Load("k-16"); !ok || v.(int) != 16 {
-		t.Fatalf("expected k-16 to be present, got ok=%v v=%v", ok, v)
+	if v, ok := support.Spec("k-16"); !ok || v.Nonce != "n-16" {
+		t.Fatalf("expected k-16 to be present, got ok=%v v=%+v", ok, v)
 	}
-	lru.Store("k-new", 999)
-	if _, ok := lru.Load("k-17"); ok {
+	support.StoreSpec("k-new", nex.AccordSpec{Version: 3, Nonce: "n-new"})
+	if _, ok := support.Spec("k-17"); ok {
 		t.Fatal("expected k-17 to be evicted after k-16 touch")
 	}
-	if _, ok := lru.Load("k-16"); !ok {
+	if _, ok := support.Spec("k-16"); !ok {
 		t.Fatal("expected touched k-16 to remain in LRU")
 	}
-	lru.Delete("k-16")
-	if _, ok := lru.Load("k-16"); ok {
+	support.ForgetSpec("k-16")
+	if _, ok := support.Spec("k-16"); ok {
 		t.Fatal("expected deleted k-16 to be absent")
 	}
 
-	wantEq(t, accordSpecCache.maxSize, maxAccordCacheEntries, "accordSpecCache maxSize")
-	wantEq(t, accordProposalMeta.maxSize, maxAccordCacheEntries, "accordProposalMeta maxSize")
+	wantEq(t, v3.DefaultAccordSupport().MaxCacheEntries(), maxAccordCacheEntries, "DefaultAccordSupport maxCacheEntries")
 
 	// Verify openAccordInternal never evicts unclosed AllowProposals policies across >64 accords
-	// and that accordSpecCache evictions mirror into v3.DefaultAccordSupport().
+	// and that AccordSupport evicts oldest specs at capacity.
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2")
 	const totalOpen = 70
 	var firstAccordID string
@@ -573,11 +572,11 @@ func TestAccordCaches_BoundedSyncLRUAndNeverEvictUnclosed(t *testing.T) {
 			firstAccordID = ac.AccordID
 		}
 	}
-	if _, ok := accordProposalMeta.Load(accordCacheKey(sid, firstAccordID)); !ok {
+	if _, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(sid, firstAccordID)); !ok {
 		t.Fatalf("expected unclosed policy for first accord %s to never be evicted", firstAccordID)
 	}
 	if _, ok := v3.DefaultAccordSupport().Spec(accordCacheKey(sid, firstAccordID)); ok {
-		t.Fatalf("expected evicted oldest spec %s to also be forgotten from v3.DefaultAccordSupport", firstAccordID)
+		t.Fatalf("expected evicted oldest spec %s to be forgotten from v3.DefaultAccordSupport", firstAccordID)
 	}
 	if _, err := mgr.CastAccordBallot(CastBallotRequest{
 		SwarmID: sid, CallerConvID: convs["v1"], GateID: "g_bb22c_00",
@@ -592,11 +591,11 @@ func TestAccordCaches_BoundedSyncLRUAndNeverEvictUnclosed(t *testing.T) {
 		})
 		noErr(t, err, "CloseAccordProposals "+gateID)
 	}
-	accordProposalMeta.Store("test-evict-closed:acc-extra", &accordProposalPolicy{closed: true})
-	if got := accordProposalMeta.Len(); got > maxAccordCacheEntries {
-		t.Fatalf("expected closed accordProposalMeta entries to evict back to <= %d, got %d", maxAccordCacheEntries, got)
+	v3.DefaultAccordSupport().StoreProposal("test-evict-closed:acc-extra", v3.ProposalPolicy{Closed: true})
+	if got := v3.DefaultAccordSupport().ProposalLen(); got > maxAccordCacheEntries {
+		t.Fatalf("expected closed AccordSupport proposal entries to evict back to <= %d, got %d", maxAccordCacheEntries, got)
 	}
-	accordProposalMeta.Delete("test-evict-closed:acc-extra")
+	v3.DefaultAccordSupport().ForgetProposal("test-evict-closed:acc-extra")
 }
 
 func TestCongestionLoader_CompactAndTTLEviction(t *testing.T) {

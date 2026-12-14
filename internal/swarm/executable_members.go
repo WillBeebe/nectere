@@ -76,7 +76,7 @@ func (m *Manager) resumeExecutableReviews(ctx context.Context) error {
 		if task != nil && task.Status == TaskStatusReported && task.Generation == r.ExpectedGeneration {
 			for _, name := range task.RequiredWitnesses {
 				mem := ls.aggregate.Member(name)
-				if mem == nil || mem.Transport != TransportExec || mem.State == MemberStateKilled || mem.Agent != "zero-token-gate-witness" {
+				if mem == nil || mem.Transport != TransportExec || mem.State == MemberStateKilled || !m.executableWitness(mem) {
 					continue
 				}
 				reviewed := false
@@ -119,24 +119,120 @@ func (m *Manager) stopExecutable(sid string, mem *MemberRecord) {
 		pool.Stop(execEnrollment(sid, mem))
 	}
 }
-func (m *Manager) prepareExecutable(ctx context.Context, sid string, mem *MemberRecord, desc *AgentDescriptor, dir string) (*execruntime.Process, error) {
-	pool := m.execProcesses.Load()
-	if pool == nil || mem.Transport != TransportExec {
-		return nil, nil
+func (m *Manager) executableWitness(mem *MemberRecord) bool {
+	if mem == nil || mem.Role != RoleVerifier || mem.Transport != TransportExec {
+		return false
+	}
+	d, ok := m.AgentRegistry().Get(mem.Agent)
+	return ok && d.ExtensionHelper && d.ExtensionWitness && d.ExtensionSHA256 != ""
+}
+
+var builtinExecutableRoles = map[string]execruntime.BuiltinRole{
+	"binding-actuation-executor":  execruntime.RoleActuator,
+	"bft-authority-node":          execruntime.RoleBFTAuthority,
+	"tree-budget-treasurer":       execruntime.RoleBudgetTreasurer,
+	"custody-gate":                execruntime.RoleCustodyGate,
+	"comlink-event-sentinel":      execruntime.RoleEventSentinel,
+	"liveness-detector":           execruntime.RoleLivenessDetector,
+	"comlink-mesh-broker":         execruntime.RoleMeshBroker,
+	"crypto-proof-verifier":       execruntime.RoleProofVerifier,
+	"threshold-decrypt-custodian": execruntime.RoleThresholdCustodian,
+	"brokered-verify-worker":      execruntime.RoleVerifyWorker,
+}
+
+func executableLaunchSpec(mem *MemberRecord, desc *AgentDescriptor, dir string) (execruntime.LaunchSpec, error) {
+	if mem == nil {
+		return execruntime.LaunchSpec{}, errors.New("executable member missing")
 	}
 	if desc == nil || desc.CommandSpec == nil {
-		return nil, fmt.Errorf("no executable command configured for @%s", mem.Name)
+		return execruntime.LaunchSpec{}, fmt.Errorf("no executable command configured for @%s", mem.Name)
+	}
+	agentKey := normalizeAgentArchetype(mem.Agent)
+	if agentKey == "" {
+		return execruntime.LaunchSpec{}, fmt.Errorf("no executable agent configured for @%s", mem.Name)
+	}
+	if desc.Name != "" && normalizeAgentArchetype(desc.Name) != agentKey {
+		return execruntime.LaunchSpec{}, fmt.Errorf("executable descriptor %q does not match agent %q", desc.Name, mem.Agent)
 	}
 	spec := desc.CommandSpec
-	if len(spec.Args) != 0 || len(spec.Env) != 0 || spec.WorkDir != "" || spec.TimeoutSeconds != 0 || spec.Protocol != "" {
-		return nil, errors.New("unsupported executable command configuration")
+	if len(spec.Env) != 0 || spec.WorkDir != "" || spec.TimeoutSeconds != 0 {
+		return execruntime.LaunchSpec{}, errors.New("unsupported executable command configuration")
 	}
-	proc, err := pool.Start(execEnrollment(sid, mem), spec.EffectiveCommand(), strings.TrimPrefix(dir, "file://"))
+	if strings.TrimSpace(spec.Command) != "" && strings.TrimSpace(spec.Binary) != "" {
+		return execruntime.LaunchSpec{}, errors.New("unsupported executable command configuration")
+	}
+	cmd := spec.EffectiveCommand()
+	if cmd == "" {
+		return execruntime.LaunchSpec{}, fmt.Errorf("no executable command configured for @%s", mem.Name)
+	}
+	if (spec.Command != "" && spec.Command != cmd) || (spec.Binary != "" && spec.Binary != cmd) {
+		return execruntime.LaunchSpec{}, errors.New("unsupported executable command configuration")
+	}
+	if desc.ExtensionHelper {
+		if desc.ExtensionWitness != (mem.Role == RoleVerifier) || desc.ExtensionSHA256 == "" {
+			return execruntime.LaunchSpec{}, errors.New("extension role is not approved")
+		}
+	} else if agentKey == "zero-token-gate-witness" || agentKey == "throughput-pacer-daemon" {
+		return execruntime.LaunchSpec{}, errors.New("missing signed extension approval")
+	}
+	cleanDir := strings.TrimPrefix(dir, "file://")
+	if cmd == execruntime.MulticallCommand {
+		if desc.ExtensionHelper || spec.Binary != "" {
+			return execruntime.LaunchSpec{}, errors.New("unsupported executable command configuration")
+		}
+		role, ok := builtinExecutableRoles[agentKey]
+		if !ok {
+			return execruntime.LaunchSpec{}, fmt.Errorf("agent %q has no supported builtin executable role", mem.Agent)
+		}
+		if len(spec.Args) != 2 || spec.Args[0] != "--role" {
+			return execruntime.LaunchSpec{}, errors.New("unsupported executable command arguments")
+		}
+		if execruntime.BuiltinRole(spec.Args[1]) != role {
+			return execruntime.LaunchSpec{}, fmt.Errorf("mismatched executable role %q for %s", spec.Args[1], mem.Agent)
+		}
+		if spec.Protocol != execruntime.ProtocolNDJSON {
+			return execruntime.LaunchSpec{}, fmt.Errorf("unsupported executable protocol %q", spec.Protocol)
+		}
+		launch := execruntime.LaunchSpec{
+			Command:  execruntime.MulticallCommand,
+			Role:     role,
+			Protocol: execruntime.ProtocolNDJSON,
+			Dir:      cleanDir,
+		}
+		if err := launch.Validate(); err != nil {
+			return execruntime.LaunchSpec{}, err
+		}
+		return launch, nil
+	}
+	if len(spec.Args) != 0 || spec.Protocol != "" {
+		return execruntime.LaunchSpec{}, errors.New("unsupported executable command configuration")
+	}
+	launch := execruntime.LaunchSpec{
+		Command: cmd,
+		Dir:     cleanDir,
+		Digest:  desc.ExtensionSHA256,
+	}
+	if err := launch.Validate(); err != nil {
+		return execruntime.LaunchSpec{}, err
+	}
+	return launch, nil
+}
+
+func (m *Manager) prepareExecutable(ctx context.Context, sid string, mem *MemberRecord, desc *AgentDescriptor, dir string) (*execruntime.Process, error) {
+	pool := m.execProcesses.Load()
+	if pool == nil || mem == nil || mem.Transport != TransportExec {
+		return nil, nil
+	}
+	launch, err := executableLaunchSpec(mem, desc, dir)
 	if err != nil {
 		return nil, err
 	}
-	ack, err := proc.Exchange(ctx, execagents.IncomingMessage{Type: "ping"}, "pong")
-	if err != nil || ack.Agent != mem.Agent || ack.ProtocolVersion != execagents.ProtocolVersion {
+	launch.ExpectedAgent = mem.Agent
+	proc, err := pool.StartSpec(execEnrollment(sid, mem), launch)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := proc.Exchange(ctx, execagents.IncomingMessage{Type: "ping"}, "pong"); err != nil {
 		proc.Stop()
 		return nil, fmt.Errorf("invalid executable handshake for %s", mem.Agent)
 	}
@@ -150,13 +246,8 @@ func (m *Manager) executableForMember(ctx context.Context, sid string, mem *Memb
 	if pool == nil {
 		return nil, errors.New("executable runtime unavailable")
 	}
-	key := execEnrollment(sid, mem)
-	if proc := pool.Get(key); proc != nil {
-		return proc, nil
-	}
-	desc, found := m.AgentRegistry().Get(mem.Agent)
-	if !found {
-		return nil, fmt.Errorf("unregistered executable %q", mem.Agent)
+	if mem == nil || mem.Transport != TransportExec {
+		return nil, errors.New("executable enrollment changed")
 	}
 	ls, err := m.getLive(sid)
 	if err != nil {
@@ -169,10 +260,24 @@ func (m *Manager) executableForMember(ctx context.Context, sid string, mem *Memb
 	} else if len(ls.aggregate.WorkspaceURIs()) > 0 {
 		dir = ls.aggregate.WorkspaceURIs()[0]
 	}
+	current := ls.aggregate.Member(mem.Name)
 	active := ls.aggregate.Status() == SwarmStatusActive
+	enrollmentMatches := current != nil && current.State != MemberStateKilled &&
+		current.Transport == TransportExec && current.Agent == mem.Agent && lifecycle.ObserveEnrollment(mem).Matches(current)
 	ls.mu.RUnlock()
 	if !active {
 		return nil, errors.New("executable swarm is closed")
+	}
+	if !enrollmentMatches {
+		return nil, errors.New("executable enrollment changed")
+	}
+	key := execEnrollment(sid, mem)
+	if proc := pool.Get(key); proc != nil {
+		return proc, nil
+	}
+	desc, found := m.AgentRegistry().Get(mem.Agent)
+	if !found {
+		return nil, fmt.Errorf("unregistered executable %q", mem.Agent)
 	}
 	proc, err := m.prepareExecutable(ctx, sid, mem, &desc, dir)
 	if errors.Is(err, execruntime.ErrAlreadyRunning) {
@@ -202,7 +307,7 @@ func (m *Manager) deliverExecutableReview(ctx context.Context, sid string, mem *
 	if pool == nil {
 		return nil
 	}
-	if mem.Agent != "zero-token-gate-witness" {
+	if !m.executableWitness(mem) {
 		return fmt.Errorf("executable %s does not support task review", mem.Agent)
 	}
 
@@ -231,7 +336,10 @@ func (m *Manager) deliverExecutableReview(ctx context.Context, sid string, mem *
 		return err
 	}
 	_, err = proc.Exchange(ctx, execagents.IncomingMessage{ID: "review-" + task.ReportHash, Type: "wake", ExecToken: env.ExecToken, Payload: data, TaskName: task.Name, SwarmID: sid}, "turn_result")
-	if errors.Is(err, execruntime.ErrOutcomeUnknown) {
+	if err == nil || errors.Is(err, execruntime.ErrOutcomeUnknown) {
+		if err == nil {
+			err = errors.New("witness acknowledged without a committed review")
+		}
 		ls, lookupErr := m.getLive(sid)
 		if lookupErr != nil {
 			return errors.Join(err, lookupErr)

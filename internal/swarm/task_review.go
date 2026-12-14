@@ -164,6 +164,11 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	if !ok {
 		return nil, nil, nil, nil, emptyDec, fmt.Errorf("task %q not found", req.TaskName)
 	}
+	if member := ls.aggregate.Member(caller); member != nil && member.Transport == TransportExec && m.execProcesses.Load() != nil {
+		if !m.executableWitness(member) || req.ExpectedReportHash == "" {
+			return nil, nil, nil, nil, emptyDec, errors.New("managed review requires a signed witness extension and expected report hash")
+		}
+	}
 	if req.ExpectedReportHash != "" && req.ExpectedReportHash != rec.ReportHash {
 		return nil, nil, nil, nil, emptyDec, errors.New("review belongs to a previous report")
 	}

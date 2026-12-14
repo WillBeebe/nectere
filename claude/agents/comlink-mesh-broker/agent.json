@@ -8,6 +8,8 @@
   "quota_class": "zero_token",
   "capability_tags": ["comlink", "mesh_placement", "peer_broker", "zero_token"],
   "command_spec": {
-    "command": "bin/nectere-mesh-broker"
+    "command": "bin/nectere-exec",
+    "args": ["--role", "mesh-broker"],
+    "protocol": "ndjson"
   }
 }

@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cmd/opencode-gen/internal/plugingen"
+	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 	"gopkg.in/yaml.v3"
 )
 
@@ -406,7 +406,7 @@ func buildOpenCodeAgentsMarkdown(version string, agents []plugingen.AgentSpec) s
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Nectere v%s — OpenCode Plugin Guide\n\n", version)
-	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent swarm orchestration plugin running on OpenCode CLI, Desktop, and Web.\n\n")
+	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm orchestration plugin running on OpenCode CLI, Desktop, and Web.\n\n")
 	b.WriteString("## When to Use `/nectere` vs. Direct Execution\n\n")
 	b.WriteString("- **Skip Nectere (do directly or use 1 subagent):** `<= 2` file edits, sequential steps with tight dependencies (`< 3` tracks), or `< 25%` remaining budget.\n")
 	b.WriteString("- **Use Nectere (`nex_*` MCP tools):** `3+` parallel tracks, independent read-only verification (`workers ∩ (reviewers ∪ deciders) = ∅`), multi-agent Accords (`public`, `sealed_paillier`, `two_phase_sealed`, `threshold_paillier`), competing hypothesis races (`prune`), Comlink v3 multi-host execution (`preferred_host_kind` / `required_host_kind`), or dirty multi-session repo contention (`nex_workspace`).\n")

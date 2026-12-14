@@ -577,9 +577,11 @@ func TestJevAndReplayEndpoints_ScorecardSourceFilterAndReplay(t *testing.T) {
 	}
 
 	// Verify GET /api/telemetry/jev source filtering (all vs live vs replay) and experiment filtering.
+	// HTTP replay runs on an isolated ShadowRunner, so live RunnerStats.Completed remains 1
+	// while jev_shadow.db contains 3 joined rows (1 live + 2 replay).
 	var allRep, liveRep, replayRep, expRep JevReportResponse
 	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/jev", nil, &allRep); code != http.StatusOK ||
-		allRep.Source != "all" || allRep.Scorecard.N != 3 || len(allRep.Disagreements) != 1 || allRep.RunnerStats.Completed != 3 {
+		allRep.Source != "all" || allRep.Scorecard.N != 3 || len(allRep.Disagreements) != 1 || allRep.RunnerStats.Completed != 1 {
 		t.Fatalf("GET /api/telemetry/jev?source=all code=%d rep=%+v", code, allRep)
 	}
 	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/jev?source=live", nil, &liveRep); code != http.StatusOK ||

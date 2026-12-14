@@ -103,7 +103,10 @@ for plat in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
   CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${bin_dir}/nectere-sup" ./cmd/nectere-sup
   CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${bin_dir}/nectere-mcp" ./cmd/nectere-mcp
   CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${bin_dir}/nectere-hook" ./cmd/nectere-hook
-  for b in nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec; do
+  CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${bin_dir}/nectere-ext" ./cmd/nectere-ext
+  CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${bin_dir}/nectere-exec" ./cmd/nectere-exec
+  # Legacy standalone compatibility wrappers (built-in descriptors launch via bin/nectere-exec --role <canonical>):
+  for b in nectere-proof-verifier nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel; do
     CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${bin_dir}/${b}" "./cmd/${b}"
   done
 
@@ -143,6 +146,7 @@ done
 ```
 
 Notes:
+- Built-in executable agent descriptors invoke `bin/nectere-exec --role <canonical>` over `ndjson` (including `bin/nectere-exec --role liveness-detector`), while the six in-tree standalone `nectere-*` wrapper binaries remain bundled for legacy compatibility. Signed extension helpers (`zero-token-gate-witness` -> `bin/nectere-gate-witness` and `throughput-pacer-daemon` -> `bin/nectere-pacer`) are standalone verified binaries staged from `extensions.lock.json` via `nectere-ext stage --root . --out <plugin-root> --target "${plat}"`, not built from `./cmd/`.
 - Keep `dag-runner --state-compatibility` compatible with any pinned rollback floor (`NECTERE_ROLLBACK_GUARD_BINARY` / `NECTERE_ROLLBACK_GUARD_SHA256`) when operation journaling is enabled; `Manifest.MinProtoV` lets releases enforce minimum compatible protocol versions (`ErrUnsupportedProtocol`).
 - Never use symlinks or path traversal inside tarballs; `internal/release` enforces `CleanSafeRelPath` and verifies both archive SHA-256 and per-binary SHA-256 digests prior to staging.
 

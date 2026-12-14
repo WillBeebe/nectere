@@ -167,6 +167,7 @@ type hookInput struct {
 	Result               string        `json:"result,omitempty"`
 	Error                string        `json:"error,omitempty"`
 	ToolCall             *hookToolCall `json:"toolCall"`
+	additionalEdits      []string      // local size checks only, never forwarded to the sidecar
 	codex                bool
 	claude               bool
 }
@@ -353,25 +354,38 @@ func allowWithoutSignature(isLazy bool, args map[string]any) map[string]any {
 }
 
 func handlePostToolUse(in hookInput) map[string]any {
-	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
+	advice := postEditAdvisory(in, "")
+	if advice == "" {
 		return map[string]any{}
+	}
+	if strings.TrimSpace(in.Result) != "" {
+		advice = strings.TrimRight(in.Result, "\r\n") + "\n\n" + advice
+	}
+	return map[string]any{"overwriteResult": advice}
+}
+
+// postEditAdvisory keeps workspace tracking opt-in for solo sessions. Only
+// the existing tracked path is sent to the sidecar. Ownership takes priority.
+func postEditAdvisory(in hookInput, cursorToolUseID string) string {
+	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
+		return ""
 	}
 	editedPath := extractEditedPath(in.ToolCall.Args)
-	if editedPath == "" {
-		return map[string]any{}
-	}
 	wsKey := matchWorkspaceKey(editedPath, in.WorkspacePaths)
 	if wsKey == "" {
-		return map[string]any{}
+		return ""
 	}
-	if !hasWorkspaceMarker(wsKey) && strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) != "1" {
-		return map[string]any{}
+	if hasWorkspaceMarker(wsKey) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1" {
+		if cursorToolUseID != "" && !markCursorToolUseSeen(in.ConversationID, cursorToolUseID) {
+			return ""
+		}
+		in.Result = ""
+		resp := callSidecarHook("/api/hooks/post-tool-use", in, 120*time.Millisecond)
+		if adv := extractPostToolAdvisory("", resp); adv != "" {
+			return adv
+		}
 	}
-	resp := callSidecarHook("/api/hooks/post-tool-use", in, 120*time.Millisecond)
-	if ow, ok := resp["overwriteResult"].(string); ok && ow != "" {
-		return map[string]any{"overwriteResult": ow}
-	}
-	return map[string]any{}
+	return fileLengthAdvisory(in, editedPath)
 }
 
 func extractEditedPath(args map[string]any) string {

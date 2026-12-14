@@ -1,0 +1,428 @@
+package comlinkbridge
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// TransientGoWorkResult summarizes a generated transient go.work workspace file.
+type TransientGoWorkResult struct {
+	GoWorkPath         string
+	GoVersion          string
+	UsedModules        []string
+	ModuleNames        map[string]string
+	OverriddenReplaces []string
+}
+
+type parsedGoModReplace struct {
+	oldMod    string
+	newTarget string
+}
+
+type parsedGoMod struct {
+	modulePath    string
+	goVersion     string
+	localReplaces []parsedGoModReplace
+}
+
+// WriteTransientGoWork writes a transient go.work file inside workDir (outside tracked git
+// repositories) referencing all Go modules in moduleDirs, overriding local absolute or
+// sibling relative replace directives (such as ../nexum or /abs/path/nexum) in go.mod
+// without modifying or dirtying any tracked go.mod file.
+func WriteTransientGoWork(workDir string, moduleDirs []string, extraReplaces map[string]string) (*TransientGoWorkResult, error) {
+	workDir = strings.TrimSpace(workDir)
+	if workDir == "" {
+		return nil, fmt.Errorf("%w: work_dir is required for go.work", ErrInvalidGitSpec)
+	}
+	absWorkDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve go.work dir %q: %w", workDir, err)
+	}
+	absWorkDir = filepath.Clean(absWorkDir)
+	if err := os.MkdirAll(absWorkDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create go.work dir %q: %w", absWorkDir, err)
+	}
+
+	candidates := moduleDirs
+	if len(candidates) == 0 {
+		if entries, err := os.ReadDir(absWorkDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+					candidates = append(candidates, filepath.Join(absWorkDir, e.Name()))
+				}
+			}
+		}
+	}
+
+	seenDirs := make(map[string]struct{}, len(candidates))
+	validDirs := make([]string, 0, len(candidates))
+	moduleNames := make(map[string]string, len(candidates))
+	dirByMod := make(map[string]string, len(candidates))
+	var parsedList []parsedGoMod
+	maxGoVer := "1.26.0"
+	hasExplicitGoVer := false
+
+	for _, rawDir := range candidates {
+		trimmed := strings.TrimSpace(rawDir)
+		if trimmed == "" {
+			continue
+		}
+		absDir, aErr := filepath.Abs(trimmed)
+		if aErr != nil {
+			continue
+		}
+		absDir = filepath.Clean(absDir)
+		if _, dup := seenDirs[absDir]; dup {
+			continue
+		}
+		goModPath := filepath.Join(absDir, "go.mod")
+		st, sErr := os.Stat(goModPath)
+		if sErr != nil || st.IsDir() {
+			continue
+		}
+		parsed, pErr := parseGoModInfo(goModPath)
+		if pErr != nil {
+			return nil, fmt.Errorf("parse %s: %w", goModPath, pErr)
+		}
+		seenDirs[absDir] = struct{}{}
+		validDirs = append(validDirs, absDir)
+		if parsed.modulePath != "" {
+			moduleNames[absDir] = parsed.modulePath
+			if _, exists := dirByMod[parsed.modulePath]; !exists {
+				dirByMod[parsed.modulePath] = absDir
+			}
+		}
+		if parsed.goVersion != "" {
+			if !hasExplicitGoVer || compareGoVersions(parsed.goVersion, maxGoVer) > 0 {
+				maxGoVer = parsed.goVersion
+				hasExplicitGoVer = true
+			}
+		}
+		parsedList = append(parsedList, parsed)
+	}
+	if len(validDirs) == 0 {
+		return nil, fmt.Errorf("%w: no Go module directories with go.mod found under %s", ErrInvalidGitSpec, absWorkDir)
+	}
+	sort.Strings(validDirs)
+
+	usedModules := make([]string, 0, len(validDirs))
+	for _, absDir := range validDirs {
+		usedModules = append(usedModules, formatGoWorkPath(absWorkDir, absDir))
+	}
+
+	overriddenSet := make(map[string]struct{})
+	replaceLines := make(map[string]string)
+
+	for _, parsed := range parsedList {
+		for _, rep := range parsed.localReplaces {
+			if _, inWorkspace := dirByMod[rep.oldMod]; inWorkspace {
+				// Workspace `use (...)` resolves this module directly to the mounted worktree,
+				// overriding go.mod's local replace without dirtying tracked go.mod.
+				overriddenSet[rep.oldMod] = struct{}{}
+				continue
+			}
+			if target, ok := extraReplaces[rep.oldMod]; ok && strings.TrimSpace(target) != "" {
+				resolved, rErr := resolveGoWorkReplaceTarget(absWorkDir, target)
+				if rErr != nil {
+					return nil, rErr
+				}
+				replaceLines[rep.oldMod] = resolved
+				overriddenSet[rep.oldMod] = struct{}{}
+			}
+		}
+	}
+	for mod, target := range extraReplaces {
+		mod = strings.TrimSpace(mod)
+		target = strings.TrimSpace(target)
+		if mod == "" || target == "" {
+			continue
+		}
+		if _, inWorkspace := dirByMod[mod]; inWorkspace {
+			// Go forbids unversioned `replace` of a workspace `use` module; `use` already wins.
+			overriddenSet[mod] = struct{}{}
+			continue
+		}
+		resolved, rErr := resolveGoWorkReplaceTarget(absWorkDir, target)
+		if rErr != nil {
+			return nil, rErr
+		}
+		replaceLines[mod] = resolved
+		overriddenSet[mod] = struct{}{}
+	}
+
+	overridden := make([]string, 0, len(overriddenSet))
+	for mod := range overriddenSet {
+		overridden = append(overridden, mod)
+	}
+	sort.Strings(overridden)
+
+	var b strings.Builder
+	b.WriteString("// Code generated by Nectere transient workspace materializer; DO NOT COMMIT.\n")
+	fmt.Fprintf(&b, "go %s\n\n", maxGoVer)
+	b.WriteString("use (\n")
+	for _, u := range usedModules {
+		fmt.Fprintf(&b, "\t%s\n", u)
+	}
+	b.WriteString(")\n")
+	if len(replaceLines) > 0 {
+		mods := make([]string, 0, len(replaceLines))
+		for mod := range replaceLines {
+			mods = append(mods, mod)
+		}
+		sort.Strings(mods)
+		b.WriteString("\nreplace (\n")
+		for _, mod := range mods {
+			fmt.Fprintf(&b, "\t%s => %s\n", mod, replaceLines[mod])
+		}
+		b.WriteString(")\n")
+	}
+
+	goWorkPath := filepath.Join(absWorkDir, "go.work")
+	tmp, err := os.CreateTemp(absWorkDir, ".go.work.tmp-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp go.work: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, goWorkPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("install transient go.work: %w", err)
+	}
+
+	return &TransientGoWorkResult{
+		GoWorkPath:         goWorkPath,
+		GoVersion:          maxGoVer,
+		UsedModules:        usedModules,
+		ModuleNames:        moduleNames,
+		OverriddenReplaces: overridden,
+	}, nil
+}
+
+func formatGoWorkPath(absWorkDir, absTarget string) string {
+	rel, err := filepath.Rel(absWorkDir, absTarget)
+	if err == nil && rel != "" && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+		return "./" + filepath.ToSlash(rel)
+	}
+	return filepath.Clean(absTarget)
+}
+
+func resolveGoWorkReplaceTarget(absWorkDir, rawTarget string) (string, error) {
+	t := strings.TrimSpace(rawTarget)
+	if t == "" {
+		return "", fmt.Errorf("%w: empty go.work replace target", ErrInvalidGitSpec)
+	}
+	absTarget, err := filepath.Abs(t)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve go.work replace target %q: %v", ErrInvalidGitSpec, t, err)
+	}
+	absTarget = filepath.Clean(absTarget)
+	return formatGoWorkPath(absWorkDir, absTarget), nil
+}
+
+func parseGoModInfo(goModPath string) (parsedGoMod, error) {
+	raw, err := os.ReadFile(goModPath)
+	if err != nil {
+		return parsedGoMod{}, err
+	}
+	var res parsedGoMod
+	inReplaceBlock := false
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimSpace(stripGoModComment(rawLine))
+		if line == "" {
+			continue
+		}
+		if inReplaceBlock {
+			if line == ")" {
+				inReplaceBlock = false
+				continue
+			}
+			if rep, ok := parseGoModReplaceClause(line); ok {
+				res.localReplaces = append(res.localReplaces, rep)
+			}
+			continue
+		}
+		if line == "replace" || strings.HasPrefix(line, "replace ") || strings.HasPrefix(line, "replace\t") || strings.HasPrefix(line, "replace(") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "replace"))
+			if rest == "(" {
+				inReplaceBlock = true
+				continue
+			}
+			if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
+				inner := strings.TrimSpace(rest[1 : len(rest)-1])
+				if rep, ok := parseGoModReplaceClause(inner); ok {
+					res.localReplaces = append(res.localReplaces, rep)
+				}
+				continue
+			}
+			if rep, ok := parseGoModReplaceClause(rest); ok {
+				res.localReplaces = append(res.localReplaces, rep)
+			}
+			continue
+		}
+		toks := splitGoModTokens(line)
+		if len(toks) >= 2 && toks[0] == "module" {
+			res.modulePath = toks[1]
+		} else if len(toks) >= 2 && toks[0] == "go" {
+			res.goVersion = toks[1]
+		}
+	}
+	return res, nil
+}
+
+func parseGoModReplaceClause(clause string) (parsedGoModReplace, bool) {
+	arrowIdx := strings.Index(clause, "=>")
+	if arrowIdx < 0 {
+		return parsedGoModReplace{}, false
+	}
+	left := splitGoModTokens(clause[:arrowIdx])
+	right := splitGoModTokens(clause[arrowIdx+2:])
+	if len(left) == 0 || len(right) == 0 {
+		return parsedGoModReplace{}, false
+	}
+	oldMod := left[0]
+	newTarget := right[0]
+	if !isLocalGoModReplaceTarget(newTarget) {
+		return parsedGoModReplace{}, false
+	}
+	return parsedGoModReplace{oldMod: oldMod, newTarget: newTarget}, true
+}
+
+func isLocalGoModReplaceTarget(target string) bool {
+	if target == "" {
+		return false
+	}
+	if strings.HasPrefix(target, "/") ||
+		strings.HasPrefix(target, "./") ||
+		strings.HasPrefix(target, "../") ||
+		strings.HasPrefix(target, `.\`) ||
+		strings.HasPrefix(target, `..\`) ||
+		filepath.IsAbs(target) {
+		return true
+	}
+	return len(target) >= 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':'
+}
+
+func stripGoModComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '`' {
+			quote = c
+			continue
+		}
+		if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func splitGoModTokens(s string) []string {
+	var toks []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '"' || s[i] == '`' {
+			q := s[i]
+			i++
+			start := i
+			var b strings.Builder
+			for i < len(s) {
+				if q == '"' && s[i] == '\\' && i+1 < len(s) {
+					b.WriteByte(s[i+1])
+					i += 2
+					continue
+				}
+				if s[i] == q {
+					break
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if i == start && b.Len() == 0 {
+				toks = append(toks, "")
+			} else {
+				toks = append(toks, b.String())
+			}
+			if i < len(s) && s[i] == q {
+				i++
+			}
+			continue
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' {
+			i++
+		}
+		toks = append(toks, s[start:i])
+	}
+	return toks
+}
+
+func compareGoVersions(a, b string) int {
+	pa := parseGoVerNums(a)
+	pb := parseGoVerNums(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1
+		}
+		if pa[i] > pb[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
+func parseGoVerNums(v string) [3]int {
+	var nums [3]int
+	v = strings.TrimPrefix(strings.TrimSpace(v), "go")
+	for i, part := range strings.SplitN(v, ".", 3) {
+		if i >= 3 {
+			break
+		}
+		digits := part
+		for j := 0; j < len(digits); j++ {
+			if digits[j] < '0' || digits[j] > '9' {
+				digits = digits[:j]
+				break
+			}
+		}
+		if digits != "" {
+			if n, err := strconv.Atoi(digits); err == nil {
+				nums[i] = n
+			}
+		}
+	}
+	return nums
+}

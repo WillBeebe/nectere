@@ -15,7 +15,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/views"
 	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// Compile-time checks verifying facade graph metric types remain exact aliases of views types.
+var (
+	_ *DAGTopology             = (*views.DAGTopology)(nil)
+	_ *SwarmGraphRecord        = (*views.SwarmGraphRecord)(nil)
+	_ *IntPercentiles          = (*views.IntPercentiles)(nil)
+	_ *GraphMetricsPercentiles = (*views.GraphMetricsPercentiles)(nil)
+	_ *SwarmScanError          = (*views.SwarmScanError)(nil)
+	_ *GraphMetricsLeaderboard = (*views.GraphMetricsLeaderboard)(nil)
 )
 
 func TestGraphMetrics_NoModerncSQLiteImport(t *testing.T) {

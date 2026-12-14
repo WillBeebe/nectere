@@ -72,7 +72,7 @@ for (const s of ['gpu-farm-west', 'peer0001alpha000', '12/16 free · 4 busy', '1
 })());
 `
 	runJSHarness(t, "mesh_labels_browser_runtime",
-		[]string{"assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "js:" + swarmStubs, "assets/js/07_boot.js"},
+		appJSFixtureAssets("format", "api", "ui", "js:"+swarmStubs, "boot"),
 		false, prelude, body)
 }
 
@@ -173,7 +173,7 @@ assert(scaleButtons[3].classList.contains('active') && scaleButtons[3].getAttrib
 assert(saved.length === savedBeforeSSE, 'SSE prefs update must not re-POST savePrefs');
 `
 	runJSHarness(t, "option_c_display_scale_runtime",
-		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js"},
+		appJSFamilyModules("store", "format", "api", "ui"),
 		true, prelude, body)
 }
 
@@ -414,6 +414,6 @@ for (let i = 1; i < renderedCoords.length; i++) {
 }
 `
 	runJSHarness(t, "option_c_graph_and_tdlr_runtime",
-		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/04_graph.js"},
+		appJSFamilyModules("store", "format", "api", "ui", "graph"),
 		true, prelude, body)
 }

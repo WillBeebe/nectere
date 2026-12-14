@@ -54,7 +54,7 @@ func makeTempGoModule(t *testing.T, testBody string) string {
 
 func TestZeroInternalDeps(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, fname := range []string{"broker.go", "receipt.go"} {
+	for _, fname := range []string{"broker.go", "validation.go", "fingerprint.go", "receipt.go"} {
 		f, err := parser.ParseFile(fset, fname, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatalf("parse %s: %v", fname, err)

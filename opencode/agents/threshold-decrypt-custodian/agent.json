@@ -1,6 +1,6 @@
 {
   "name": "threshold-decrypt-custodian",
-  "description": "Zero-LLM-token deterministic Style #3 executable (t,n)-Threshold Paillier share custodian isolating a single authority secret share (zero single-host private-key custody), verifying frozen TwoPhaseThresholdSnapshot commitments, and contributing Chaum-Pedersen partial decryptions via nex_accord_resolve (contribute_partial=true) over member-scoped nexexec1.* auth (Nexum v3.1.0, RoleOperator).",
+  "description": "Zero-LLM-token deterministic Style #3 executable (t,n)-Threshold Paillier share custodian isolating a single authority secret share (zero single-host private-key custody), verifying frozen TwoPhaseThresholdSnapshot commitments, and contributing Chaum-Pedersen partial decryptions via nex_accord_resolve (contribute_partial=true) over member-scoped nexexec1.* auth (Nexum, RoleOperator).",
   "main_agent": false,
   "subagent": true,
   "hidden": true,

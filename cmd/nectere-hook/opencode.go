@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"strings"
 	"time"
 
@@ -97,22 +96,8 @@ func handleOpenCodePostToolUse(in hookInput, baseCWD string) map[string]any {
 	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
 		return map[string]any{}
 	}
-	normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, baseCWD, in.WorkspacePaths)
-	editedPath := extractEditedPath(in.ToolCall.Args)
-	if editedPath == "" {
-		return map[string]any{}
-	}
-	wsKey := matchWorkspaceKey(editedPath, in.WorkspacePaths)
-	if wsKey == "" {
-		return map[string]any{}
-	}
-	if !hasWorkspaceMarker(wsKey) && strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) != "1" {
-		return map[string]any{}
-	}
-	sidecarIn := in
-	sidecarIn.Result = ""
-	resp := callSidecarHook("/api/hooks/post-tool-use", sidecarIn, 120*time.Millisecond)
-	adv := extractPostToolAdvisory("", resp)
+	in.additionalEdits = normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, baseCWD, in.WorkspacePaths)
+	adv := postEditAdvisory(in, "")
 	if adv == "" {
 		return map[string]any{}
 	}

@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/profiletext"
 	"gopkg.in/yaml.v3"
 )
 
@@ -505,6 +506,7 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 		if mdErr != nil {
 			return agentSpec{}, fmt.Errorf("read agents/%s/agent.md: %w", slug, mdErr)
 		}
+		rawMD = profiletext.ForHostRender(slug, rawMD)
 		fm, body := splitYAMLFrontmatter(string(rawMD))
 		var pfm struct {
 			Name                    string   `yaml:"name"`
@@ -620,6 +622,7 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 	// sections (such as Peer Workspace Bus etiquette on nexum-worker).
 	portablePath := filepath.Join(repoRoot, "agents_portable", slug, "agent.md")
 	if rawMD, err := os.ReadFile(portablePath); err == nil {
+		rawMD = profiletext.ForHostRender(slug, rawMD)
 		fm, body := splitYAMLFrontmatter(string(rawMD))
 		if len(spec.Tools) == 0 {
 			var pfm rawPortableFrontmatter
@@ -826,8 +829,6 @@ func rewriteModelAndToolTokens(text string) string {
 		"ServerName=\"nectere_nectere\"", "nectere MCP",
 		"`nectere_nectere`", "`nectere`",
 		"nectere_nectere", "nectere",
-		"(Nexum v2.4.0)", "(Nexum v3.1.0)",
-		"Nexum v2.4.0", "Nexum v3.1.0",
 		"`call_mcp_tool`", "the `nectere` MCP tools (`nex_*`)",
 		"call_mcp_tool", "nectere MCP tools",
 		"solo Antigravity chats", "solo sessions",
@@ -1122,7 +1123,7 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	llmCount, execCount := countAgentKinds(agents)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Nectere v%s — Codex Agent Plugins 1.0.0 Guide\n\n", version)
-	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent swarm orchestration plugin running on OpenAI Codex CLI/Desktop.\n\n")
+	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm orchestration plugin running on OpenAI Codex CLI/Desktop.\n\n")
 	b.WriteString("## When to Use `/nectere` vs. Direct Execution\n\n")
 	b.WriteString("- **Skip Nectere (do directly or use 1 subagent):** `<= 2` file edits, sequential steps with tight dependencies (`< 3` tracks), or `< 25%` remaining budget.\n")
 	b.WriteString("- **Use Nectere (`nex_*` MCP tools):** `3+` parallel tracks, independent read-only verification (`workers ∩ (reviewers ∪ deciders) = ∅`), multi-agent Accords (`public`, `sealed_paillier`, `two_phase_sealed`, `threshold_paillier`), competing hypothesis races (`prune`), or dirty multi-session repo contention (`nex_workspace`).\n")

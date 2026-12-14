@@ -5,6 +5,8 @@
   "subagent": true,
   "hidden": true,
   "command_spec": {
-    "command": "bin/nectere-proof-verifier"
+    "command": "bin/nectere-exec",
+    "args": ["--role", "proof-verifier"],
+    "protocol": "ndjson"
   }
 }

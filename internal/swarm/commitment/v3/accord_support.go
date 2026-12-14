@@ -1,6 +1,7 @@
 package v3
 
 import (
+	"container/list"
 	"encoding/json"
 	"sync"
 	"time"
@@ -8,18 +9,160 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// AccordSupport owns operation serialization and recoverable caches. Persisted
-// Accord records remain authoritative; these values can be discarded on restart.
-type AccordSupport struct {
-	operations sync.Map
-	specs      sync.Map
-	policies   sync.Map
-	policyMu   sync.Mutex
+// DefaultMaxAccordCacheEntries caps the recoverable Accord spec and closed
+// proposal policy caches. Unclosed proposal policies are never evicted while
+// their proposal window remains open so restarts and cache pressure cannot
+// cause fail-open ballot acceptance.
+const DefaultMaxAccordCacheEntries = 64
+
+type boundedLRUEntry[V any] struct {
+	key string
+	val V
 }
 
-var defaultAccordSupport = &AccordSupport{}
+type boundedLRU[V any] struct {
+	mu      sync.Mutex
+	ll      *list.List
+	entries map[string]*list.Element
+}
+
+func (c *boundedLRU[V]) load(key string) (V, bool) {
+	var zero V
+	if key == "" {
+		return zero, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.entries[key]; ok {
+		c.ll.MoveToFront(el)
+		return el.Value.(*boundedLRUEntry[V]).val, true
+	}
+	return zero, false
+}
+
+func (c *boundedLRU[V]) store(key string, val V, limit int, canEvict func(V) bool) {
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.ll = list.New()
+		c.entries = make(map[string]*list.Element)
+	}
+	if el, ok := c.entries[key]; ok {
+		el.Value.(*boundedLRUEntry[V]).val = val
+		c.ll.MoveToFront(el)
+		c.evictLocked(limit, canEvict, el)
+		return
+	}
+	el := c.ll.PushFront(&boundedLRUEntry[V]{key: key, val: val})
+	c.entries[key] = el
+	c.evictLocked(limit, canEvict, nil)
+}
+
+func (c *boundedLRU[V]) update(key string, fn func(*V), limit int, canEvict func(V) bool) bool {
+	if key == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.entries[key]
+	if !ok {
+		return false
+	}
+	entry := el.Value.(*boundedLRUEntry[V])
+	fn(&entry.val)
+	c.ll.MoveToFront(el)
+	c.evictLocked(limit, canEvict, el)
+	return true
+}
+
+func (c *boundedLRU[V]) evictLocked(limit int, canEvict func(V) bool, skip *list.Element) {
+	if limit <= 0 {
+		limit = DefaultMaxAccordCacheEntries
+	}
+	for len(c.entries) > limit {
+		var victim *list.Element
+		if canEvict == nil {
+			for cur := c.ll.Back(); cur != nil; cur = cur.Prev() {
+				if cur == skip {
+					continue
+				}
+				victim = cur
+				break
+			}
+		} else {
+			for cur := c.ll.Back(); cur != nil; cur = cur.Prev() {
+				if cur == skip {
+					continue
+				}
+				if canEvict(cur.Value.(*boundedLRUEntry[V]).val) {
+					victim = cur
+					break
+				}
+			}
+		}
+		if victim == nil {
+			break
+		}
+		vKey := victim.Value.(*boundedLRUEntry[V]).key
+		c.ll.Remove(victim)
+		delete(c.entries, vKey)
+	}
+}
+
+func (c *boundedLRU[V]) delete(key string) {
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.entries[key]; ok {
+		c.ll.Remove(el)
+		delete(c.entries, key)
+	}
+}
+
+func (c *boundedLRU[V]) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+func canEvictProposalPolicy(p ProposalPolicy) bool {
+	return p.Closed
+}
+
+// AccordSupport owns operation serialization and bounded recoverable caches.
+// Persisted Accord records remain authoritative; cached values can be discarded
+// on restart and rehydrated from persisted state or stores.
+type AccordSupport struct {
+	operations      sync.Map
+	maxCacheEntries int
+	specs           boundedLRU[[]byte]
+	policies        boundedLRU[ProposalPolicy]
+}
+
+var defaultAccordSupport = NewAccordSupport(DefaultMaxAccordCacheEntries)
+
+// NewAccordSupport constructs an AccordSupport with a bounded cache capacity.
+// Non-positive capacities fall back to DefaultMaxAccordCacheEntries.
+func NewAccordSupport(maxCacheEntries int) *AccordSupport {
+	if maxCacheEntries <= 0 {
+		maxCacheEntries = DefaultMaxAccordCacheEntries
+	}
+	return &AccordSupport{maxCacheEntries: maxCacheEntries}
+}
 
 func DefaultAccordSupport() *AccordSupport { return defaultAccordSupport }
+
+func (s *AccordSupport) MaxCacheEntries() int {
+	if s == nil || s.maxCacheEntries <= 0 {
+		return DefaultMaxAccordCacheEntries
+	}
+	return s.maxCacheEntries
+}
 
 type ProposalPolicy struct {
 	RequireClose   bool
@@ -43,48 +186,77 @@ func (s *AccordSupport) Acquire(swarm, gate string) func() {
 // The cache stores encoded immutable specifications; reads decode detached
 // slices and keys instead of exposing a mutable object retained by the owner.
 func (s *AccordSupport) StoreSpec(key string, spec nex.AccordSpec) {
+	if s == nil || key == "" {
+		return
+	}
 	raw, err := json.Marshal(spec)
 	if err == nil {
-		s.specs.Store(key, raw)
+		s.specs.store(key, raw, s.MaxCacheEntries(), nil)
 	}
 }
+
 func (s *AccordSupport) Spec(key string) (nex.AccordSpec, bool) {
-	raw, ok := s.specs.Load(key)
+	if s == nil || key == "" {
+		return nex.AccordSpec{}, false
+	}
+	raw, ok := s.specs.load(key)
 	if !ok {
 		return nex.AccordSpec{}, false
 	}
 	var spec nex.AccordSpec
-	if json.Unmarshal(raw.([]byte), &spec) != nil {
+	if json.Unmarshal(raw, &spec) != nil {
 		return nex.AccordSpec{}, false
 	}
 	return spec, true
 }
-func (s *AccordSupport) ForgetSpec(key string) { s.specs.Delete(key) }
-func (s *AccordSupport) StoreProposal(key string, p ProposalPolicy) {
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	s.policies.Store(key, p)
+
+func (s *AccordSupport) ForgetSpec(key string) {
+	if s == nil || key == "" {
+		return
+	}
+	s.specs.delete(key)
 }
+
+func (s *AccordSupport) SpecLen() int {
+	if s == nil {
+		return 0
+	}
+	return s.specs.len()
+}
+
+func (s *AccordSupport) StoreProposal(key string, p ProposalPolicy) {
+	if s == nil || key == "" {
+		return
+	}
+	s.policies.store(key, p, s.MaxCacheEntries(), canEvictProposalPolicy)
+}
+
 func (s *AccordSupport) Proposal(key string) (ProposalPolicy, bool) {
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	raw, ok := s.policies.Load(key)
-	if !ok {
+	if s == nil || key == "" {
 		return ProposalPolicy{}, false
 	}
-	return raw.(ProposalPolicy), true
+	return s.policies.load(key)
 }
+
 func (s *AccordSupport) CloseProposal(key string) {
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	if raw, ok := s.policies.Load(key); ok {
-		p := raw.(ProposalPolicy)
-		p.Closed = true
-		s.policies.Store(key, p)
+	if s == nil || key == "" {
+		return
 	}
+	s.policies.update(key, func(p *ProposalPolicy) {
+		p.Closed = true
+	}, s.MaxCacheEntries(), canEvictProposalPolicy)
 }
+
 func (s *AccordSupport) ForgetProposal(key string) {
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	s.policies.Delete(key)
+	if s == nil || key == "" {
+		return
+	}
+	s.policies.delete(key)
+}
+
+func (s *AccordSupport) ProposalLen() int {
+	if s == nil {
+		return 0
+	}
+	return s.policies.len()
 }

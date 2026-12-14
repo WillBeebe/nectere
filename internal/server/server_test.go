@@ -670,7 +670,7 @@ Object.assign(N.api, { createEventStream: () => ({ start: noop, stop: noop, paus
 		t.Run(tc[0], func(t *testing.T) {
 			prelude := jsDOMShim + "\nwindow.__ANTIGRAVITY_SIDECAR_SEARCH__ = " + strconv.Quote(tc[1]) + ";\nwindow.location = { search: '', href: 'http://127.0.0.1:46599/' };\nwindow.sidecar = { conversationId: 'conv-chat-1' };\nwindow.addEventListener = () => {};\n" + auxMocks
 			body := "runPromise(Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => {\n" + tc[2] + "\n}));\n"
-			runJSHarness(t, "aux_"+tc[0], withOptionalStore("assets/js/01_format.js", "assets/js/02_api.js", "js:"+auxBindings, "assets/js/05_swarm.js", "assets/js/07_boot.js"), false, prelude, body)
+			runJSHarness(t, "aux_"+tc[0], withOptionalStore(appJSFixtureAssets("format", "api", "js:"+auxBindings, "swarm", "boot")...), false, prelude, body)
 		})
 	}
 }
@@ -916,18 +916,26 @@ assert(domIds['sw-detail-hmetrics'].innerHTML.includes('@w1') && domIds['sw-deta
 })());
 `
 	runJSHarness(t, "board_chrome_and_subtabs",
-		withOptionalStore("assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"),
+		withOptionalStore(appJSFamilyModules("format", "api", "ui", "swarm")...),
 		true, prelude, body)
 }
 
 func hasEmbeddedStore() bool {
-	_, err := embeddedAssets.ReadFile("assets/js/00_store.js")
-	return err == nil
+	mods := appJSFamilyModules("store")
+	if len(mods) == 0 {
+		return false
+	}
+	for _, mod := range mods {
+		if _, err := embeddedAssets.ReadFile(mod); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func withOptionalStore(assets ...string) []string {
 	if hasEmbeddedStore() {
-		return append([]string{"assets/js/00_store.js"}, assets...)
+		return append(appJSFamilyModules("store"), assets...)
 	}
 	return assets
 }
@@ -1341,7 +1349,7 @@ runAsync(async () => {
 });
 `
 	runJSHarness(t, "board_dag_surgery",
-		withOptionalStore("assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"),
+		withOptionalStore(appJSFamilyModules("format", "api", "ui", "swarm")...),
 		true, prelude, body)
 }
 
@@ -1589,7 +1597,7 @@ assert(sumWrites === 1, 'second identical meshLoaded triggered zero extra render
 })());
 `
 	runJSHarness(t, "store_reactive_sse_integ",
-		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/07_boot.js"},
+		appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm", "boot"),
 		true, prelude, body)
 }
 
@@ -1616,6 +1624,6 @@ assert(fmt.shortBucketLabel('custom-pool-v2') === 'custom-pool', 'shortBucketLab
 assert(fmt.redactPaths('/home/user/repo/a.go') === '…/repo/a.go', 'redactPaths home');
 `
 	runJSHarness(t, "model_formatting_generic",
-		[]string{"assets/js/01_format.js"},
+		appJSFamilyModules("format"),
 		false, jsDOMShim+"\nglobalThis.window = globalThis;\n", body)
 }

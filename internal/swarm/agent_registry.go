@@ -36,6 +36,10 @@ func (c *CommandSpec) EffectiveCommand() string {
 
 // AgentDescriptor is the data-driven metadata record parsed from agents/<name>/{agent.json,config.yaml,agent.md}.
 type AgentDescriptor struct {
+	// Set by the trusted package loader only. Profiles cannot grant themselves review authority.
+	ExtensionHelper         bool         `json:"-" yaml:"-"`
+	ExtensionWitness        bool         `json:"-" yaml:"-"`
+	ExtensionSHA256         string       `json:"-" yaml:"-"`
 	Name                    string       `json:"name"`
 	Description             string       `json:"description,omitempty"`
 	Path                    string       `json:"path,omitempty"`
@@ -157,6 +161,11 @@ func (r *AgentRegistry) Reload() error {
 				}
 				next[key] = desc
 			}
+		}
+	}
+	if filepath.Base(dir) == "agents" {
+		if err := bindInstalledExtensions(filepath.Dir(dir), next); err != nil {
+			return fmt.Errorf("verify extension metadata: %w", err)
 		}
 	}
 	r.mu.Lock()

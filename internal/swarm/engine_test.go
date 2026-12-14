@@ -83,19 +83,29 @@ func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 	})
 	f.complete("safety_check", "bench", vH.ConversationID, "Canary safe; full rollout needs soak.")
 
+	// In -short mode, exercise the same multi-choice voting, evidence-backed veto,
+	// Manager restart, gate-dependent task unlock, and offline proof verification
+	// publicly (sealed Paillier restart/recovery stays covered in -short by
+	// TestV3Accord_SealedPaillierRestartRecoveryAndProofs). Full 3072-bit sealed
+	// Paillier runs here in the required non-short live-crypto CI lane.
+	privacy := nex.BallotPrivacySealedPaillier
+	if testing.Short() {
+		privacy = nex.BallotPrivacyPublic
+	}
+
 	autoFalse := false
 	ac := f.openAccord("rollout_gate", "Choose safe rollout strategy without anchoring bias", []string{"google-rev", "opus-rev"}, []AccordOptionSpec{
 		{ID: "full_rollout", Title: "100% Rollout", RequireEvidenceTasks: []string{"safety_check"}, RequireAccepted: true, RequireNoWitnessDissent: true},
 		{ID: "canary", Title: "5% Canary Rollout", RequireEvidenceTasks: []string{"safety_check"}, RequireAccepted: true},
 	}, func(r *OpenAccordRequest) {
-		r.Privacy = nex.BallotPrivacySealedPaillier
+		r.Privacy = privacy
 		r.AllowVeto = true
 		r.AutoResolve = &autoFalse
 		r.EvidenceTasks = []string{"safety_check"}
 		r.Quorum = 2
 		r.MinApprovalW = 2
 	})
-	wantEq(t, ac.Privacy, nex.BallotPrivacySealedPaillier, "sealed privacy")
+	wantEq(t, ac.Privacy, privacy, "accord privacy")
 
 	f.vote(vH.ConversationID, "rollout_gate", "", "", "Soak evidence blocks immediate 100% rollout", func(r *CastBallotRequest) {
 		r.Choices = map[string]nex.BallotPosition{"canary": nex.BallotApprove, "full_rollout": nex.BallotDissent}
@@ -104,15 +114,30 @@ func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 	})
 	entries, _, err := h.mgr.ReadBoard(f.id, "", 0, "", "", "rollout_gate", 50)
 	noErr(t, err, "ReadBoard rollout_gate")
+	var sawBallotEntry bool
 	for _, e := range entries {
-		wantTrue(t, e.Action != "accord_ballot_sealed" || !strings.Contains(e.Text, "canary"), "leaked ballot option: %s", e.Text)
+		if privacy == nex.BallotPrivacySealedPaillier && e.Action == "accord_ballot_sealed" {
+			sawBallotEntry = true
+			wantTrue(t, !strings.Contains(e.Text, "canary"), "leaked ballot option: %s", e.Text)
+		} else if privacy == nex.BallotPrivacyPublic && e.Action == "accord_vote" {
+			sawBallotEntry = true
+		}
 	}
+	wantTrue(t, sawBallotEntry, "expected board ballot entry for privacy=%s", privacy)
 	f.vote(vO.ConversationID, "rollout_gate", "canary", nex.BallotApprove, "Independent confirmation of canary")
 
 	f2 := f.bind(h.reopen())
-	resolved := f2.resolveAccord("rollout_gate", "Homomorphic tally after restart")
+	resolved := f2.resolveAccord("rollout_gate", "Tally after restart")
+	wantSealedProofOK := privacy == nex.BallotPrivacySealedPaillier
 	wantTrue(t, resolved.Phase == nex.AccordPhaseDecided && resolved.Outcome != nil &&
-		resolved.Outcome.WinningOptionID == "canary" && resolved.SealedProofOK, "resolved=%+v", resolved)
+		resolved.Outcome.WinningOptionID == "canary" && resolved.SealedProofOK == wantSealedProofOK, "resolved=%+v", resolved)
+	var sawVetoEffective bool
+	for _, tl := range resolved.Outcome.Tallies {
+		if tl.OptionID == "full_rollout" && tl.VetoEffective {
+			sawVetoEffective = true
+		}
+	}
+	wantTrue(t, sawVetoEffective, "expected full_rollout veto effective in %+v", resolved.Outcome.Tallies)
 
 	f2.task("canary_deploy", "Execute 5% canary", func(r *CreateTaskRequest) {
 		r.GateDependencies = []TaskGateDepSpec{{GateID: "rollout_gate", RequiredPhase: nex.AccordPhaseDecided, OptionID: "canary"}}
@@ -525,9 +550,10 @@ func TestBoardOverhaul_PrefixLookup_Delta_O1_Watermarks_AndLazyHistoricalBoot(t 
 	beforeW1, beforeW2 := len(h.ls.sentFor(w1.ConversationID)), len(h.ls.sentFor(w2.ConversationID))
 	f.post(RoleCoordinator, "@w1 silent informational note", func(r *PostBoardRequest) { r.Silent = true })
 	f.post(RoleCoordinator, "Cross-referencing @w1 output for @w2", func(r *PostBoardRequest) { r.Notify = []string{"w2"} })
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, 2*time.Second, "Notify=[w2] wakes w2", func() bool {
+		return len(h.ls.sentFor(w2.ConversationID)) > beforeW2
+	})
 	wantEq(t, len(h.ls.sentFor(w1.ConversationID)), beforeW1, "Silent/Notify must not wake w1")
-	wantTrue(t, len(h.ls.sentFor(w2.ConversationID)) > beforeW2, "Notify=[w2] wakes w2")
 
 	f.task("t_art", "Artifact test", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
 	f.claim("t_art", "w1")

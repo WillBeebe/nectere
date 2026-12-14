@@ -4,10 +4,12 @@ package execruntime
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -18,7 +20,97 @@ import (
 	"github.com/WillBeebe/nectere/internal/execagents"
 )
 
-const maxFrame = 8 << 20
+const (
+	maxFrame = 8 << 20
+	// MulticallCommand is the packaged relative path of the in-tree multicall executable.
+	MulticallCommand = "bin/nectere-exec"
+	// ProtocolNDJSON is the line-delimited JSON stdio protocol required for multicall roles.
+	ProtocolNDJSON = "ndjson"
+)
+
+// BuiltinRole identifies a canonical in-tree role launched through bin/nectere-exec.
+type BuiltinRole string
+
+const (
+	RoleActuator           BuiltinRole = "actuator"
+	RoleBFTAuthority       BuiltinRole = "bft-authority"
+	RoleBudgetTreasurer    BuiltinRole = "budget-treasurer"
+	RoleCustodyGate        BuiltinRole = "custody-gate"
+	RoleEventSentinel      BuiltinRole = "event-sentinel"
+	RoleLivenessDetector   BuiltinRole = "liveness-detector"
+	RoleMeshBroker         BuiltinRole = "mesh-broker"
+	RoleProofVerifier      BuiltinRole = "proof-verifier"
+	RoleThresholdCustodian BuiltinRole = "threshold-custodian"
+	RoleVerifyWorker       BuiltinRole = "verify-worker"
+)
+
+// Valid reports whether r is a supported in-tree multicall role.
+// Signed extension helpers launch as verified standalone binaries, not via BuiltinRole.
+func (r BuiltinRole) Valid() bool {
+	switch r {
+	case RoleActuator,
+		RoleBFTAuthority,
+		RoleBudgetTreasurer,
+		RoleCustodyGate,
+		RoleEventSentinel,
+		RoleLivenessDetector,
+		RoleMeshBroker,
+		RoleProofVerifier,
+		RoleThresholdCustodian,
+		RoleVerifyWorker:
+		return true
+	default:
+		return false
+	}
+}
+
+// LaunchSpec describes a strictly validated packaged executable launch.
+// It supports either a packaged standalone binary (optionally SHA-256 pinned for
+// signed extensions) or a known builtin role on bin/nectere-exec over NDJSON.
+// Arbitrary arguments and environment overrides are not representable.
+type LaunchSpec struct {
+	Command  string
+	Role     BuiltinRole
+	Protocol string
+	Dir      string
+	Digest   string
+	// ExpectedAgent binds both handshake replies to the managed enrollment.
+	ExpectedAgent string
+}
+
+// Validate checks that s represents a supported packaged executable launch.
+func (s LaunchSpec) Validate() error {
+	_, err := s.argv()
+	return err
+}
+
+func (s LaunchSpec) argv() ([]string, error) {
+	if filepath.Dir(s.Command) != "bin" || !filepath.IsLocal(s.Command) || filepath.Clean(s.Command) != s.Command {
+		return nil, errors.New("executable must be packaged under bin")
+	}
+	if s.Role != "" {
+		if s.Command != MulticallCommand {
+			return nil, errors.New("builtin role requires bin/nectere-exec")
+		}
+		if !s.Role.Valid() {
+			return nil, fmt.Errorf("unsupported builtin executable role %q", s.Role)
+		}
+		if s.Protocol != ProtocolNDJSON {
+			return nil, fmt.Errorf("unsupported executable protocol %q", s.Protocol)
+		}
+		if s.Digest != "" {
+			return nil, errors.New("builtin multicall role cannot carry an extension digest")
+		}
+		return []string{"--role", string(s.Role)}, nil
+	}
+	if s.Command == MulticallCommand {
+		return nil, errors.New("bin/nectere-exec requires a known builtin role")
+	}
+	if s.Protocol != "" {
+		return nil, fmt.Errorf("unsupported executable protocol %q", s.Protocol)
+	}
+	return nil, nil
+}
 
 var ErrOutcomeUnknown = errors.New("executable delivery outcome unknown")
 var ErrAlreadyRunning = errors.New("executable enrollment already running")
@@ -44,28 +136,56 @@ func New(root string) (*Pool, error) {
 }
 
 type Process struct {
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	stdout      *bufio.Scanner
-	turn        chan struct{}
-	ready       chan struct{}
-	initialized sync.Once
-	done        chan struct{}
-	stop        sync.Once
-	seq         uint64
+	cmd           *exec.Cmd
+	expectedAgent string
+	stdin         io.WriteCloser
+	stdout        *bufio.Scanner
+	turn          chan struct{}
+	ready         chan struct{}
+	initialized   sync.Once
+	done          chan struct{}
+	stop          sync.Once
+	seq           uint64
 }
 
 // Start accepts only a binary in the installed plugin's bin directory.
 func (p *Pool) Start(key, command, dir string) (*Process, error) {
-	if filepath.Dir(command) != "bin" || !filepath.IsLocal(command) {
-		return nil, errors.New("executable must be packaged under bin")
+	return p.StartVerified(key, command, dir, "")
+}
+
+// StartVerified rechecks a pinned executable at each launch, including recovery.
+func (p *Pool) StartVerified(key, command, dir, digest string) (*Process, error) {
+	return p.StartSpec(key, LaunchSpec{Command: command, Dir: dir, Digest: digest})
+}
+
+// StartSpec launches a strictly validated packaged standalone executable or
+// builtin multicall role with a minimal environment and no arbitrary arguments.
+func (p *Pool) StartSpec(key string, spec LaunchSpec) (*Process, error) {
+	args, err := spec.argv()
+	if err != nil {
+		return nil, err
 	}
-	target, err := filepath.EvalSymlinks(filepath.Join(p.root, command))
+	target, err := filepath.EvalSymlinks(filepath.Join(p.root, spec.Command))
 	if err != nil {
 		return nil, err
 	}
 	if filepath.Dir(target) != filepath.Join(p.root, "bin") {
 		return nil, errors.New("executable resolves outside plugin bin")
+	}
+	if spec.Digest != "" {
+		if target != filepath.Join(p.root, spec.Command) {
+			return nil, errors.New("extension binary must be a regular file")
+		}
+		f, err := os.Open(target)
+		if err != nil {
+			return nil, err
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil || fmt.Sprintf("%x", h.Sum(nil)) != spec.Digest {
+			return nil, errors.New("extension binary digest mismatch")
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -75,8 +195,8 @@ func (p *Pool) Start(key, command, dir string) (*Process, error) {
 	if p.closed {
 		return nil, errors.New("executable enrollment unavailable")
 	}
-	cmd := exec.Command(target)
-	cmd.Dir = dir
+	cmd := exec.Command(target, args...)
+	cmd.Dir = spec.Dir
 	if cmd.Dir == "" {
 		cmd.Dir = p.root
 	}
@@ -92,7 +212,11 @@ func (p *Pool) Start(key, command, dir string) (*Process, error) {
 		in.Close()
 		return nil, err
 	}
-	proc := &Process{cmd: cmd, stdin: in, stdout: bufio.NewScanner(out), done: make(chan struct{}), turn: make(chan struct{}, 1), ready: make(chan struct{})}
+	proc := &Process{
+		cmd: cmd, expectedAgent: spec.ExpectedAgent,
+		stdin: in, stdout: bufio.NewScanner(out),
+		done: make(chan struct{}), turn: make(chan struct{}, 1), ready: make(chan struct{}),
+	}
 	proc.stdout.Buffer(make([]byte, 65536), maxFrame)
 	if err := cmd.Start(); err != nil {
 		in.Close()
@@ -206,6 +330,13 @@ func (p *Process) Exchange(ctx context.Context, msg execagents.IncomingMessage, 
 	}
 	if !reply.OK {
 		return reply, fmt.Errorf("executable %s failed", msg.Type)
+	}
+	// A cached caller can already be waiting on ready. Check identity under
+	// the turn lock before allowing it to deliver anything to this process.
+	if p.expectedAgent != "" && (msg.Type == "ping" || msg.Type == "init") &&
+		(reply.Agent != p.expectedAgent || reply.ProtocolVersion != execagents.ProtocolVersion) {
+		p.Stop()
+		return reply, fmt.Errorf("invalid executable %s handshake for %s", msg.Type, p.expectedAgent)
 	}
 	if msg.Type == "init" {
 		p.initialized.Do(func() { close(p.ready) })

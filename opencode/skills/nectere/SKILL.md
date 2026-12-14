@@ -4,7 +4,7 @@ description: >-
   Run a coordinated multi-agent swarm on dynamic graphs inside one shared
   codebase with independent cross-family verification, optional sealed or
   threshold Accords, Comlink multi-machine routing, and
-  SEP-1865 MCP Apps, standalone browser dashboard & transcript visualization (embedded Nexum v3.1.0). Use when the user invokes
+  SEP-1865 MCP Apps, standalone browser dashboard & transcript visualization. Use when the user invokes
   /nectere or for 3+ parallel tracks, cross-host Comlink execution, dirty
   multi-session repo contention via nex_workspace, or independent verifier-gated,
   Accord, or tournament work. Do NOT use for 1-2 file edits or single subagents.
@@ -14,7 +14,18 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.1.0** via the `nectere` MCP server (**`31` `nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `nectere` MCP server (**`31` `nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):
+
+## Quick Start — First Local Task (`docs/first-swarm.md`)
+
+Run a local verified task with one worker and one independent witness—no full catalog selection or sibling installs required:
+
+1. **Init & board:** Call `nex_swarm_init` (`title`, `goal_purpose`, `auto_dispatch`/`auto_settle` `false` to step manually or `true` for autonomous runs), then share the live board link (Step 1 below).
+2. **Spawn worker + witness:** Call `nex_worker_spawn` with `worker` (`role: "worker"`) and disjoint `witness` (`role: "verifier"`, e.g., `agent: "zero-token-gate-witness"` for digest checks or a read-only LLM verifier on `model: "auto"`), both `start_parked: true`.
+3. **Create, report, review & settle:** Declare via `nex_task_create` (`acceptance_criteria`, `witnesses: ["witness"]`), claim via `nex_task_claim`, submit via `nex_work_report`, and inspect `nex_swarm_status` as the witness signs `WitnessReview` (`dissent: false` to accept via `nex_task_resolve`, or `reject` + `auto_reclaim: true` for rework).
+4. **Verify:** Inspect deliverables and signed handoffs on the board, or run `dag-ctl swarm verify <swarm_id> --pretty`. Step-by-step walk-through & recovery: `docs/first-swarm.md`.
+
+### Core Architecture & References
 
 - **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
 - **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via OpenCode CLI/ACP driver wake notifications (or Comlink v3 peer notifications).
@@ -32,7 +43,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by
    - **`auto_settle: true` (recommended):** Autonomous Nexum settlement (<5ms) on unanimous witness approval, `gen+1` rework on blocking dissent (`max_auto_rework`, default `3`), `auto_dispatch: true` for unlocked ready tasks, and **Top-Down Reversible Annealing** (`annealing_mode: "balanced"`, `auto_depth_decay: true`, `wtu_offload_ctx_tokens: 80000`; `"aggressive"` for `48k` WTU offload, or `"off"`).
    - **`default_witness_strategy: "cross_family"`, `default_witness_count: 2` (recommended):** Assigns >=1 Anthropic + >=1 Google least-loaded verifier; cascades to checkpoint-diverse Google models when `cross-family verifier quota <= 2%` (`require_strict_cross_family: true` to block instead).
    - **Nested, path-lease & Wave-2 options:** `path_lease_mode` (`"downgrade_to_read_on_report"` default | `"hold_through_review"` | `"release_on_report"`), `parent_swarm_id`, `parent_task_name`, `budget_share`, `inherit_verifiers` (default `true` for children), `idle_ttl_seconds` (`900`), `ttl_seconds`, `path_envelope` (NX-5 attenuated `SubLease`), `recursion_policy`, `tree_budget` (NX-4 `chargeledger`), `allow_prefix_steal_after_sec` (`0` = disabled), and `constitutional_l0` (immutable Layer-0 root locked by `ErrConstitutionalLock`).
-   - **Storage/caches & Nexum v3.1.0 scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
+   - **Storage/caches & scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
    - `ctx.tool.hook("execute.before")` in `plugins/nectere.ts` (`nectere-hook --format=opencode pre-tool-use`) automatically signs caller identity (`updatedInput` HMAC signing + 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket`) and attaches `workspace_uris`; spawned headless OpenCode workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp` (`NECTERE_WORKER_BEARER=1`).
 2. **Surface the live standalone Board & Transcript Viewer URL (`dag-ctl daemon url --host opencode`):**
    - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` alongside inline SEP-1865 MCP Apps (`ui://nectere/*`) cards where supported (`GET /api/driver` and `GET /api/transcripts/{conv_id}` power the browser transcript viewer modal; distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures).
@@ -79,7 +90,7 @@ Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exe
   - `NX-1`/`NX-2`: `auto_actuate_binding`, `evidence_protocols`, `allow_successors`/`successor_specs`, `EffectAdapter`, AEAD Outbox, and capability-gated **`nex_external_effect`**.
   - `NX-3`: Binary CDS94 OR-proofs (`3.78x` smaller), incremental Accord snapshots, pre-warmed Paillier key pool (`NECTERE_PAILLIER_KEY_POOL_SIZE`), raised scale caps (`256` participants / `4096` events / `2048` tasks / `128` gates), and read-only **`nex_proof_export`**.
   - `NX-4`..`NX-6`: Deterministic `chargeledger` (**`nex_budget_transfer`**), L1–L5 dynamic steering (**`nex_steer`**, immutable L0 `ErrConstitutionalLock`), attenuated `SubLease` (`NX-5`), PostgreSQL/SQLite WAL (`NX-6`).
-  - `CL-1..CL-4`: `transport: "auto"` / `comlink_peer: "auto"`, `max_calls=128`, signed `introduction.Profile` + **`nex_federation_peers`**, and `<=3500 B` Ed25519 `ActionCard` escalations.
+  - `CL-1..CL-4`: `transport: "auto"` / `comlink_peer: "auto"`, `max_calls=128`, signed `introduction.Profile` + **`nex_federation_peers`**, and bounded Ed25519 `ActionCard` escalations.
   - `kv-prefix-primer` (`bb-21`): Safe strictly as `role: "worker"` for sibling `RoleWorker` `fork_from` calls (`RoleVerifier` `fork_from` hard-banned).
 - **Small-swarm floor (`<=4` archetypes) & recovery precedence:** On swarms with `<=6` tasks or `<8` members, cap active archetypes at `<=4` and omit standing daemons. Triage stuck `gen>=2` tasks as `liveness-deadlock-healer` -> `split-verdict-mediator` -> `spec-defect-renegotiator` (`outcome: "specification_defect_reported"`).
 

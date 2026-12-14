@@ -258,3 +258,100 @@ func TestSoftQuotaFloorPctAndAdmissionThreshold(t *testing.T) {
 		t.Fatalf("expected env override 12%% to shrink family window at 10%%: got %d", got)
 	}
 }
+
+func TestStaleHostObservationsAndReplacementWorkerFencing(t *testing.T) {
+	t.Setenv(EnvSoftQuotaFloorPct, "")
+	base := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	// 1. BucketAdmission fences out-of-order sequences and stale timestamps.
+	b := NewBucketAdmission(32, nil, nil)
+	b.SetClockForTests(func() time.Time { return base })
+	modelsOld := []lsclient.ModelInfo{{ModelEnum: "M_OLD", Label: "Old", QuotaKnown: true, QuotaPct: 1.0}}
+	modelsNew := []lsclient.ModelInfo{{ModelEnum: "M_NEW", Label: "New", QuotaKnown: true, QuotaPct: 80.0}}
+	makeObs := func(pct float64, frozen bool) BucketObservations {
+		return BucketObservations{
+			ByBucket: map[string]BucketObservation{
+				"b1": {Meta: BucketMeta{BucketID: "b1", Family: "google", Unit: "calls"}, AnyEnabled: true, QuotaKnown: true, QuotaPct: pct, Frozen: frozen},
+			},
+		}
+	}
+
+	seqOld := b.BeginObservation()
+	seqNew := b.BeginObservation()
+	if !b.UpdateObservationsSeq(seqNew, modelsNew, makeObs(80.0, false), base.Add(10*time.Second)) {
+		t.Fatal("newer bucket observation should apply")
+	}
+	// Late stale observation (even with newer wall-clock delivery time) must be rejected.
+	if b.UpdateObservationsSeq(seqOld, modelsOld, makeObs(1.0, true), base.Add(20*time.Second)) {
+		t.Fatal("stale sequence bucket observation must be rejected")
+	}
+	if b.IsBucketFrozen("b1") {
+		t.Fatal("stale bucket observation froze healthy bucket")
+	}
+	if st, ok := b.Status("b1"); !ok || st.QuotaPct != 80.0 || st.Window != 16 {
+		t.Fatalf("stale bucket observation mutated bucket state: %+v", st)
+	}
+	if snap := b.ModelsSnapshot(); len(snap) != 1 || snap[0].ModelEnum != "M_NEW" {
+		t.Fatalf("stale bucket observation overwrote models snapshot: %+v", snap)
+	}
+	// Stale failure cannot wipe the newer live snapshot either.
+	if b.ForgetModelsSnapshotSeq(seqOld) {
+		t.Fatal("stale ForgetModelsSnapshotSeq must be rejected")
+	}
+	if snap := b.ModelsSnapshot(); len(snap) != 1 || snap[0].ModelEnum != "M_NEW" {
+		t.Fatalf("stale forget wiped live snapshot: %+v", snap)
+	}
+	// Direct older-timestamp update must also be ignored.
+	b.UpdateObservations(modelsOld, makeObs(0.5, true), base.Add(5*time.Second))
+	if b.IsBucketFrozen("b1") {
+		t.Fatal("older timestamp bucket observation froze healthy bucket")
+	}
+
+	// 2. FamilyAdmission fences out-of-order sequences and stale timestamps.
+	f := NewFamilyAdmission(32)
+	f.SetClockForTests(func() time.Time { return base })
+	fSeqOld := f.BeginObservation()
+	fSeqNew := f.BeginObservation()
+	if !f.UpdateObservationsSeq(fSeqNew, []FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 90}}, base.Add(10*time.Second)) {
+		t.Fatal("newer family observation should apply")
+	}
+	if f.UpdateObservationsSeq(fSeqOld, []FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 0}}, base.Add(20*time.Second)) {
+		t.Fatal("stale sequence family observation must be rejected")
+	}
+	if f.IsFrozen("google") || f.Window("google") != 16 {
+		t.Fatalf("stale family observation mutated state: frozen=%v window=%d", f.IsFrozen("google"), f.Window("google"))
+	}
+	if f.UpdateObservationsSeq(0, []FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 0}}, base.Add(5*time.Second)) {
+		t.Fatal("older timestamp family observation must be rejected")
+	}
+	if f.IsFrozen("google") {
+		t.Fatal("older timestamp froze healthy family")
+	}
+
+	// 3. Duplicate release and stale generation release cannot affect a replacement worker's quota capacity.
+	book := NewTaskReservations()
+	gen1 := Scope{SwarmID: "s1", TaskName: "t1", Generation: 1, Operation: 1}
+	gen2 := Scope{SwarmID: "s1", TaskName: "t1", Generation: 2, Operation: 2}
+	q1, err := ReserveQuota("b1", "google", false, b, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.SetQuota(gen1, q1)
+	q2, err := ReserveQuota("b1", "google", false, b, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.SetQuota(gen2, q2) // releases gen1 once and installs gen2
+	// Duplicate releases on old token and stale generation release must leave gen2's in-flight slot intact.
+	q1.Release(true)
+	q1.Release(true)
+	book.ReleaseQuota("s1", "t1", 1, true)
+	if st, _ := b.Status("b1"); st.InFlight != 1 || f.InFlight("google") != 1 || st.Window != 16 || f.Window("google") != 16 {
+		t.Fatalf("stale/duplicate release affected replacement worker: bucket=%+v famInFlight=%d famWin=%d", st, f.InFlight("google"), f.Window("google"))
+	}
+	book.ReleaseQuota("s1", "t1", 2, false)
+	book.ReleaseQuota("s1", "t1", 2, false)
+	if st, _ := b.Status("b1"); st.InFlight != 0 || f.InFlight("google") != 0 {
+		t.Fatalf("replacement release leaked capacity: bucket=%+v famInFlight=%d", st, f.InFlight("google"))
+	}
+}

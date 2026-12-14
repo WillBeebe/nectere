@@ -1,0 +1,979 @@
+(function (root) {
+  const N = (root.__nectere = root.__nectere || {});
+  const { trim, formatStatusLabel } = N.fmt;
+  const G = N._graphInternals;
+  const {
+    addSpecs, addSvg, addTip, clearEl, glyphIdForNode, isGhostBucket, mkPill,
+    populateGlyphHost, populateModelBadge, setAttrs, svgEl, tx,
+    DOCK, DOCK_PROG_COLORS, clampNum, dockProgressSegments, getDockProgressStyle,
+    humanizeTaskTitle, lerpNum,
+  } = G;
+  let dockClipSeq = 0;
+
+  function hexPoints(w, h, inset = 0) {
+    const [c, x1, y1, ym] = [11, w - inset, h - inset, h / 2];
+    return `${inset + c},${inset} ${x1 - c},${inset} ${x1},${ym} ${x1 - c},${y1} ${inset + c},${y1} ${inset},${ym}`;
+  }
+  function populateWitnessPips(host, pips, rightX, cy) {
+    clearEl(host);
+    const list = Array.isArray(pips) ? pips : [];
+    if (!list.length) {
+      host.style.display = 'none';
+      return 0;
+    }
+    const pitch = 11;
+    setAttrs(host, { transform: `translate(${rightX - (list.length - 1) * pitch - 3.5},${cy})` });
+    host.style.display = '';
+    list.forEach((p, idx) => addTip(
+      addSvg(host, 'circle', { class: 'node-wit-pip', cx: idx * pitch, cy: 0, r: 3.5, 'data-verdict': p?.state || 'pending' }),
+      `@${p?.name || 'witness'}: ${p?.state || 'pending'}`
+    ));
+    return list.length * pitch + 4;
+  }
+  function populateMetaLine(el, dur, gen, isRetry, genClass) {
+    clearEl(el);
+    if (dur && gen) el.appendChild(document.createTextNode(`${dur} · `));
+    else if (dur) {
+      el.textContent = dur;
+      return;
+    }
+    if (gen) addSvg(el, 'tspan', { class: `${genClass}${isRetry ? ' is-retry' : ''}` }, gen);
+  }
+
+  const NODE_STATUS_COLORS = Object.freeze({
+    running: '#4f8cff',
+    waiting: '#38bdf8',
+    ok: '#22c55e',
+    blocked: '#f59e0b',
+    failed: '#ef4444',
+    waiting_hold: '#f59e0b',
+    pending: '#64748b',
+    superseded: '#4b8a8e',
+    skipped: '#64748b',
+    cancelled: '#64748b',
+    bypassed: '#64748b',
+  });
+  const NODE_TONE_HEX = Object.freeze({
+    h: '#f43f5e', he: '#fbbf24', li: '#e11d48', b: '#22c55e', c: '#2dd4bf',
+    ne: '#ff5722', si: '#93c5fd', ar: '#a855f7', ti: '#60a5fa', ga: '#8b5cf6',
+    kr: '#34d399', xe: '#818cf8', el: '#06b6d4', pro: '#f59e0b', flash: '#fb923c',
+    lite: '#14b8a6', '3p': '#e07a5f',
+  });
+  function resolveNodeElementHex(badge, fallbackHex) {
+    if (!badge) return fallbackHex;
+    const key = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : String(badge.key || '').toLowerCase();
+    const plasmaHex = key && N.fmt?.ELEMENT_PLASMA?.[key]?.colors?.[0];
+    if (plasmaHex) return plasmaHex;
+    const toneHex = badge.tone && NODE_TONE_HEX[String(badge.tone).toLowerCase()];
+    return toneHex || fallbackHex;
+  }
+  function computeWitnessSummary(pips, effectiveBucket, rawStatus) {
+    const list = Array.isArray(pips) ? pips : [];
+    const tot = list.length;
+    let ok = 0;
+    let dissent = 0;
+    for (const p of list) {
+      if (p?.state === 'approve') ok += 1;
+      else if (p?.state === 'dissent') dissent += 1;
+    }
+    const inReview = Boolean(
+      tot > 0 && dissent === 0 && effectiveBucket !== 'ok' && effectiveBucket !== 'pending'
+      && (ok > 0 || effectiveBucket === 'waiting' || rawStatus === 'reported' || rawStatus === 'reviewed')
+    );
+    return { tot, ok, dissent, inReview };
+  }
+  function nodeCrownSegments(node, effectiveBucket, wit) {
+    if (isGhostBucket(effectiveBucket) || effectiveBucket === 'pending') return ['pending'];
+    if (effectiveBucket === 'waiting_hold') return ['blocked'];
+    if (effectiveBucket === 'running' && !wit.inReview && wit.dissent === 0) return ['running'];
+    if (wit.tot > 0 && (effectiveBucket === 'ok' || wit.inReview || wit.dissent > 0 || effectiveBucket === 'blocked' || effectiveBucket === 'failed')) {
+      const segs = [];
+      for (let i = 0; i < wit.tot; i += 1) {
+        if (i < wit.ok) segs.push('ok');
+        else if (i < wit.ok + wit.dissent) segs.push('failed');
+        else if (wit.inReview) segs.push('running');
+        else segs.push('blocked');
+      }
+      return segs;
+    }
+    return [effectiveBucket === 'waiting' ? 'running' : effectiveBucket];
+  }
+  function renderNodeCrownBar(crownHost, segs, boxW, elHex, skin, idSeed) {
+    clearEl(crownHost);
+    const isEq = skin === 'equalizer';
+    const isBreakout = skin === 'breakout';
+    const isStudio = skin === 'studio';
+    const isPulse = skin === 'pulse';
+    const isHatch = skin === 'hatch';
+    const isCharge = skin === 'charge';
+    const crownH = isEq ? 9 : 6;
+    crownHost.setAttribute('data-skin', skin);
+    addSvg(crownHost, 'rect', { class: 'node-crown-rail', x: 0, y: 0, width: boxW, height: crownH });
+    addSvg(crownHost, 'line', { class: 'node-crown-border', x1: 0, y1: crownH, x2: boxW, y2: crownH });
+
+    let defsEl = null;
+    const ensureDefs = () => (defsEl ||= addSvg(crownHost, 'defs', {}));
+    const hasRun = segs.includes('running');
+    const hasOk = segs.includes('ok');
+    let runGradId = '';
+    let okGradId = '';
+    let hatchPatId = '';
+    let chargeGradId = '';
+    if (isBreakout && hasRun) {
+      runGradId = `${idSeed}-crun`;
+      const g = addSvg(ensureDefs(), 'linearGradient', { id: runGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
+      addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
+      addSvg(g, 'stop', { offset: '100%', 'stop-color': elHex || '#4f8cff' });
+    }
+    if (hasOk && !isEq) {
+      okGradId = `${idSeed}-cok`;
+      const g = addSvg(ensureDefs(), 'linearGradient', { id: okGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
+      addSvg(g, 'stop', { offset: '100%', 'stop-color': elHex || '#22c55e' });
+    }
+    if ((isHatch || isStudio) && hasRun) {
+      hatchPatId = `${idSeed}-chat`;
+      const pat = addSvg(ensureDefs(), 'pattern', {
+        id: hatchPatId, class: 'node-crown-hatch-pat', width: 8, height: 8,
+        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+      });
+      addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
+      addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
+    }
+    if (isCharge && hasRun) {
+      chargeGradId = `${idSeed}-cchg`;
+      const g = addSvg(ensureDefs(), 'linearGradient', { id: chargeGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
+      addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+    }
+
+    const padX = 2;
+    const gap = segs.length > 1 ? 3 : 0;
+    const innerW = Math.max(20, boxW - padX * 2);
+    const segW = Math.max(6, (innerW - gap * (segs.length - 1)) / segs.length);
+    segs.forEach((b, idx) => {
+      const sx = Number((padX + idx * (segW + gap)).toFixed(2));
+      const sw = Number(segW.toFixed(2));
+      if (isEq) {
+        const sg = addSvg(crownHost, 'g', { class: `node-crown-seg is-${b}`, 'data-bucket': b });
+        for (let tier = 0; tier < 3; tier += 1) {
+          addSvg(sg, 'rect', {
+            class: 'node-crown-eq-tier', 'data-tier': tier,
+            x: sx, y: 1.5 + tier * 2.4, width: sw, height: 1.6, rx: 0.7,
+          });
+        }
+        return;
+      }
+      const attrs = {
+        class: `node-crown-seg is-${b}`, 'data-bucket': b,
+        x: sx, y: 1, width: sw, height: 4, rx: 1.8,
+      };
+      if (b === 'running') {
+        if (isBreakout && runGradId) attrs.fill = `url(#${runGradId})`;
+        else if ((isHatch || isStudio) && hatchPatId) attrs.fill = `url(#${hatchPatId})`;
+      } else if (b === 'ok' && okGradId) {
+        attrs.fill = `url(#${okGradId})`;
+      }
+      addSvg(crownHost, 'rect', attrs);
+      if (b === 'running') {
+        if (isBreakout || isStudio) {
+          const spW = isStudio ? 6 : 8;
+          const travel = Math.max(4, Number((sw - spW - 4).toFixed(2)));
+          addSvg(crownHost, 'rect', {
+            class: 'node-crown-spark', x: Number((sx + 2).toFixed(2)), y: 1, width: spW, height: 4, rx: 2,
+            style: `--dock-ball-dx:${travel}px;animation-delay:${((idx % 3) * 0.25).toFixed(2)}s`,
+          });
+        } else if (isPulse) {
+          const travel = Math.max(4, Number((sw - 8).toFixed(2)));
+          addSvg(crownHost, 'circle', {
+            class: 'node-crown-orb', cx: Number((sx + 4).toFixed(2)), cy: 3, r: 2.3,
+            style: `--dock-ball-dx:${travel}px;animation-delay:${((idx % 3) * 0.25).toFixed(2)}s`,
+          });
+        } else if (isCharge && sw > 8) {
+          addSvg(crownHost, 'rect', {
+            class: 'node-crown-charge', x: Number((sx + 0.8).toFixed(2)), y: 1.3,
+            width: Number(Math.max(4, (sw - 1.6) * 0.68).toFixed(2)), height: 3.4, rx: 1.4,
+            fill: chargeGradId ? `url(#${chargeGradId})` : '#60a5fa',
+          });
+        }
+      }
+    });
+    return crownH;
+  }
+  function denseCardMetrics(box) {
+    const h = box?.h || 84;
+    const hT = clampNum(0, (h - 84) / 18, 1);
+    const wideInfo = Boolean(box?.wideInfo);
+    const padX = Math.round(lerpNum(14, 16, hT));
+    const titleFont = Number(lerpNum(13.5, 14.5, hT).toFixed(2));
+    const metaFont = Number(lerpNum(12, 12.5, hT).toFixed(2));
+    const iconSize = Math.round(lerpNum(28, 32, hT));
+    const titleY = Math.round(lerpNum(28, 32, hT));
+    const subY = Math.round(lerpNum(47, 55, hT));
+    const row2PillY = Math.round(lerpNum(33, 41, hT));
+    const footerLineY = Math.round(lerpNum(56, 68, hT));
+    const footerY = Math.round(lerpNum(72, 88, hT));
+    const pillH = metaFont >= 12.3 ? 19 : 18;
+    const pillTextY = metaFont >= 12.3 ? 13.5 : 13;
+    const retryPillY = footerY - 13;
+    const iconTopY = Math.round(lerpNum(14, 17, hT));
+    const iconTopYSmall = Math.round(lerpNum(17, 20, hT));
+    const hopXOff = Math.round((iconSize + 24) / 2) + 10;
+    const hopTopY = iconTopY + Math.round((iconSize - 24) / 2);
+    const subBadgeY = Math.round(lerpNum(15, 18, hT));
+    return {
+      hT, wideInfo, padX, titleFont, metaFont, iconSize,
+      titleY, subY, row2PillY, footerLineY, footerY, pillH, pillTextY,
+      retryPillY, iconTopY, iconTopYSmall, hopXOff, hopTopY, subBadgeY,
+    };
+  }
+  function cleanFullHostLabel(hostFull, hostTag) {
+    const raw = String(hostFull || '').trim();
+    if (!raw) return String(hostTag || '').trim();
+    if (/^[a-z0-9]{48,}$/i.test(raw)) return `${raw.slice(0, 8)}…${raw.slice(-4)}`;
+    const hostPart = raw.replace(/:\d+$/, '');
+    const isIP = /^\d+(?:\.\d+){3}$/.test(hostPart) || hostPart.includes(':');
+    const clean = (!isIP && hostPart.includes('.')) ? (hostPart.split('.')[0] || raw).trim() : raw;
+    return clean || String(hostTag || '').trim();
+  }
+  const GHOST_RING_X_PATH = 'M8.5 8.5L15.5 15.5M15.5 8.5L8.5 15.5';
+  const GHOST_RING_RET_PATH = 'M10.5 16H13A3 3 0 0 0 13 10H8.2M10.8 7.5L8.2 10L10.8 12.5';
+
+  function parseClusterCardDisplay(node) {
+    const rawTitle = String(node?.title || 'Grouped items').trim();
+    const childLen = Array.isArray(node?.children) ? node.children.length : 0;
+    const numProp = Number(node?.count);
+    const fallbackCount = Number.isFinite(numProp) && numProp > 0
+      ? String(Math.round(numProp))
+      : (childLen > 0 ? String(childLen) : '');
+    const isChain = String(node?.key || node?.id || '').startsWith('cluster:chain:');
+    const defaultUnit = isChain ? 'steps' : 'items';
+    const dotMatch = rawTitle.match(/^(.*?)\s*[·•]\s*(\d+)\s*$/);
+    if (dotMatch) {
+      return {
+        title: dotMatch[1].trim() || rawTitle,
+        count: dotMatch[2],
+        unit: defaultUnit,
+      };
+    }
+    const leadMatch = rawTitle.match(/^(\d+)\s+(.+)$/);
+    if (leadMatch) {
+      const rest = leadMatch[2].trim();
+      return {
+        title: rest ? (rest.charAt(0).toUpperCase() + rest.slice(1)) : 'Settled steps',
+        count: leadMatch[1],
+        unit: /\bsteps?\b/i.test(rest) ? 'steps' : defaultUnit,
+      };
+    }
+    return {
+      title: rawTitle,
+      count: fallbackCount,
+      unit: fallbackCount ? defaultUnit : '',
+    };
+  }
+
+  function setSvgFontSize(el, px) {
+    if (!el || !el.style || !px) return;
+    el.style.fontSize = `${Math.max(12, px)}px`;
+  }
+  function applyDenseCardMetrics(refs, box) {
+    const dm = denseCardMetrics(box);
+    refs.dm = dm;
+    refs.leftPad = dm.padX;
+    refs.wideInfo = dm.wideInfo;
+    refs.textW = box.w - dm.padX - 10;
+    setAttrs(refs.titleEl, { x: dm.padX, y: dm.titleY });
+    setAttrs(refs.subEl, { x: dm.padX, y: dm.subY });
+    setSvgFontSize(refs.titleEl, dm.titleFont);
+    setSvgFontSize(refs.subEl, dm.metaFont);
+    if (refs.footerLineEl) {
+      setAttrs(refs.footerLineEl, { x1: dm.padX - 2, y1: dm.footerLineY, x2: box.w - (dm.padX - 2), y2: dm.footerLineY });
+    }
+    if (refs.footerTokEl) {
+      setAttrs(refs.footerTokEl, { x: dm.padX, y: dm.footerY });
+      setSvgFontSize(refs.footerTokEl, dm.metaFont);
+    }
+    if (refs.footerMetaEl) {
+      refs.footerMetaEl.setAttribute('y', String(dm.footerY));
+      setSvgFontSize(refs.footerMetaEl, dm.metaFont);
+    }
+    if (refs.hostBg) refs.hostBg.setAttribute('height', String(dm.pillH));
+    if (refs.hostTxt) {
+      refs.hostTxt.setAttribute('y', String(dm.pillTextY));
+      setSvgFontSize(refs.hostTxt, dm.metaFont);
+    }
+    if (refs.retryBg) refs.retryBg.setAttribute('height', String(dm.pillH));
+    if (refs.retryTxt) {
+      refs.retryTxt.setAttribute('y', String(dm.pillTextY));
+      setSvgFontSize(refs.retryTxt, dm.metaFont);
+    }
+    if (refs.statusBg) refs.statusBg.setAttribute('height', String(dm.pillH));
+    if (refs.statusTxt) {
+      refs.statusTxt.setAttribute('y', String(dm.pillTextY));
+      setSvgFontSize(refs.statusTxt, dm.metaFont);
+    }
+    if (refs.hopEl) refs.hopEl.setAttribute('transform', tx(box.w - dm.hopXOff, dm.hopTopY));
+    return dm;
+  }
+  function populateWitnessBadge(host, wit, effectiveBucket, rightX, baselineY, metaFont) {
+    clearEl(host);
+    if (!wit || (wit.dissent === 0 && effectiveBucket !== 'ok' && !wit.inReview)) {
+      host.style.display = 'none';
+      return 0;
+    }
+    if (wit.dissent > 0) {
+      const w = metaFont >= 12.3 ? 64 : 60;
+      const gx = Math.round(rightX - w);
+      setAttrs(host, { class: 'node-wit-badge is-dissent', transform: tx(gx, baselineY - 12) });
+      addTip(host, `Witness dissent (${wit.ok}/${wit.tot} approved, ${wit.dissent} dissented)`);
+      addSvg(host, 'path', { class: 'node-wit-x', d: 'M1.5 3.5L7.5 9.5M7.5 3.5L1.5 9.5' });
+      const dTxt = addSvg(host, 'text', { class: 'node-wit-text is-dissent', x: 11.5, y: 11.5 }, 'Dissent');
+      if (metaFont) setSvgFontSize(dTxt, metaFont);
+      host.style.display = '';
+      return w;
+    }
+    if (wit.tot <= 0) {
+      host.style.display = 'none';
+      return 0;
+    }
+    const frac = `${wit.ok}/${wit.tot}`;
+    const isOk = effectiveBucket === 'ok';
+    const pillH = metaFont >= 12.3 ? 19 : 18;
+    const textY = metaFont >= 12.3 ? 13.5 : 13;
+    const w = Math.max(44, Math.round(frac.length * (metaFont >= 12.3 ? 7.5 : 7.2) + 24));
+    const gx = Math.round(rightX - w);
+    setAttrs(host, { class: `node-wit-badge ${isOk ? 'is-ok' : 'is-review'}`, transform: tx(gx, baselineY - 13) });
+    addTip(host, isOk ? `Verified by ${frac} witnesses` : `In witness review (${frac} approved)`);
+    addSvg(host, 'rect', { class: 'node-wit-bg', x: 0, y: 0, width: w, height: pillH, rx: 5 });
+    addSvg(host, 'path', {
+      class: 'node-wit-shield',
+      d: 'M10.5 4.1L14.5 5.7V8.8C14.5 11.2 12.8 13.0 10.5 13.8C8.2 13.0 6.5 11.2 6.5 8.8V5.7L10.5 4.1Z',
+    });
+    const wTxt = addSvg(host, 'text', { class: 'node-wit-text', x: 19, y: textY }, frac);
+    if (metaFont) setSvgFontSize(wTxt, metaFont);
+    host.style.display = '';
+    return w;
+  }
+
+  function createNodeElement(node, box, markerPrefix) {
+    const isDense = node.shape === 'rect' && Boolean(node.dense);
+    const g = svgEl('g', {
+      class: isDense ? 'g-node is-dense' : 'g-node', role: 'button', tabindex: '-1',
+      'data-node-key': node.key, 'data-kind': node.kind, 'data-id': node.id, transform: tx(box.x, box.y),
+    });
+    const tip = addTip(g, '');
+    let [cp, stackEl, bgEl, accentEl, clusterRailEl, echoEl] = [null, null, null, null, null, null];
+    let [topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0] = [null, null, null, null, null, null, null];
+    const safeKey = node.key.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const idSeed = `${markerPrefix}-n-${safeKey}`;
+    if (node.shape === 'cluster') {
+      const cClipId = `${idSeed}-cclip`;
+      const cDefs = addSvg(g, 'defs', {});
+      cp = addSvg(cDefs, 'clipPath', { id: cClipId });
+      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
+      stackEl = addSvg(g, 'rect', { class: 'node-stack', x: 5, y: 5, width: Math.max(20, box.w - 10), height: box.h, rx: 10 });
+      bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
+      const clipBody = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${cClipId})` });
+      clusterRailEl = addSvg(clipBody, 'rect', { class: 'node-cluster-rail', x: 0, y: 0, width: 5, height: box.h });
+      echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
+    } else if (node.shape === 'hex') {
+      bgEl = addSvg(g, 'polygon', { class: 'node-bg', points: hexPoints(box.w, box.h, 0) });
+      echoEl = addSvg(g, 'polygon', { class: 'node-echo', points: hexPoints(box.w, box.h, -2) });
+    } else if (isDense) {
+      const clipId = `${idSeed}-clip`;
+      const leftGradId = `${idSeed}-lgrad`;
+      const mistGradId = `${idSeed}-mist`;
+      const topGradId = `${idSeed}-twash`;
+      const defs = addSvg(g, 'defs', {});
+      cp = addSvg(defs, 'clipPath', { id: clipId });
+      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
+      const lg = addSvg(defs, 'linearGradient', { id: leftGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
+      leftStop0 = addSvg(lg, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
+      leftStop1 = addSvg(lg, 'stop', { offset: '100%', 'stop-color': '#f59e0b' });
+      const mg = addSvg(defs, 'radialGradient', { id: mistGradId, cx: '94%', cy: '30%', r: '64%' });
+      mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#f59e0b', 'stop-opacity': '0.24' });
+      addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#f59e0b', 'stop-opacity': '0' });
+      const tg = addSvg(defs, 'linearGradient', { id: topGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
+      topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#4f8cff', 'stop-opacity': '0.12' });
+      addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#4f8cff', 'stop-opacity': '0' });
+
+      bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
+      const clipBody = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${clipId})` });
+      topWashEl = addSvg(clipBody, 'rect', { class: 'node-top-wash', x: 0, y: 0, width: box.w, height: box.h, fill: `url(#${topGradId})` });
+      mistEl = addSvg(clipBody, 'rect', { class: 'node-mist', x: 0, y: 0, width: box.w, height: box.h, fill: `url(#${mistGradId})` });
+      accentEl = addSvg(clipBody, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: `url(#${leftGradId})` });
+      crownEl = addSvg(clipBody, 'g', { class: 'node-crown' });
+      echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
+    } else {
+      const clipId = `${markerPrefix}-clip-${safeKey}`;
+      cp = addSvg(g, 'clipPath', { id: clipId });
+      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 7 });
+      bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 7 });
+      accentEl = addSvg(g, 'rect', { class: 'node-accent', x: 0, y: 0, width: 3, height: box.h, 'clip-path': `url(#${clipId})` });
+      echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 9 });
+    }
+    const leftPad = node.shape === 'hex' ? 17 : (node.shape === 'cluster' ? 16 : (isDense ? 14 : 12));
+    const textX = (isDense || node.shape === 'cluster') ? leftPad : (leftPad + 18);
+    const refs = {
+      isDense, shape: node.shape, leftPad, idSeed, tip, bgEl, stackEl, accentEl, clusterRailEl,
+      topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0,
+      clipRectEl: cp ? cp.firstChild : null, echoEl,
+      glyphHost: addSvg(g, 'g', {
+        class: 'node-glyph',
+        transform: tx(leftPad, node.shape === 'cluster' ? 14 : (isDense ? 14 : 13)),
+        ...((isDense || node.shape === 'cluster') ? { style: 'display:none' } : {}),
+      }),
+      titleEl: addSvg(g, 'text', { class: 'node-title', x: textX, y: node.shape === 'cluster' ? Math.round(box.h * 0.43) : (isDense ? 28 : 23) }),
+      subEl: addSvg(g, 'text', { class: 'node-sub', x: textX, y: node.shape === 'cluster' ? Math.round(box.h * 0.75) : (isDense ? 47 : 41) }),
+      boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h,
+      textW: box.w - textX - (node.shape === 'hex' ? 14 : 11),
+      glyphId: '', modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, crownSig: '', gradSig: '',
+    };
+    if (node.shape === 'cluster') {
+      refs.clusterCountEl = addSvg(g, 'text', {
+        class: 'node-cluster-count',
+        x: box.w - 14,
+        y: Math.round(box.h * 0.45),
+        'text-anchor': 'end',
+        style: 'font-size:18px;display:none',
+      });
+      refs.clusterUnitEl = addSvg(g, 'text', {
+        class: 'node-cluster-unit',
+        x: box.w - 14,
+        y: Math.round(box.h * 0.76),
+        'text-anchor': 'end',
+        style: 'font-size:12px;display:none',
+      });
+    }
+    if (node.shape === 'rect') {
+      refs.ghostRingEl = addSvg(g, 'g', {
+        class: 'node-ghost-ring',
+        'data-ring-kind': 'cancelled',
+        'aria-hidden': 'true',
+        transform: tx(leftPad, isDense ? 17 : 14),
+        style: 'display:none',
+      });
+      refs.ghostRingCircle = addSvg(refs.ghostRingEl, 'circle', {
+        class: 'node-ghost-ring-circle', cx: 12, cy: 12, r: 10.5,
+      });
+      refs.ghostRingMark = addSvg(refs.ghostRingEl, 'path', {
+        class: 'node-ghost-ring-mark', d: GHOST_RING_X_PATH,
+      });
+      refs.modelPillEl = addSvg(g, 'g', { class: 'node-model-pill', style: 'display:none' });
+      if (isDense) {
+        refs.witPipsEl = addSvg(g, 'g', { class: 'node-wit-pips', style: 'display:none' });
+        refs.footerLineEl = addSvg(g, 'line', { class: 'node-footer-line', x1: 12, y1: 56, x2: box.w - 12, y2: 56, style: 'display:none' });
+        refs.footerTokEl = addSvg(g, 'text', { class: 'node-footer-tok', x: 14, y: 72 });
+        const hp = mkPill(g, 'node-host-pill', '', 48, 18, 5, 'node-host-text', 6, 13);
+        Object.assign(refs, { hostPillEl: hp.g, hostTip: hp.tip, hostBg: hp.bg, hostTxt: hp.txt });
+        refs.footerMetaEl = addSvg(g, 'text', { class: 'node-footer-meta', x: box.w - 12, y: 72, 'text-anchor': 'end' });
+        const rp = mkPill(g, 'node-retry-pill', '', 28, 18, 4, 'node-retry-text', 6, 13);
+        Object.assign(refs, { retryPillEl: rp.g, retryBg: rp.bg, retryTxt: rp.txt });
+        refs.witBadgeEl = addSvg(g, 'g', { class: 'node-wit-badge', style: 'display:none' });
+      } else {
+        refs.tokenEl = addSvg(g, 'text', { class: 'node-token', x: box.w - 10, y: 23, 'text-anchor': 'end', style: 'display:none' });
+      }
+      refs.hopEl = addSvg(g, 'g', {
+        class: 'node-hop', role: 'button', tabindex: '-1', 'data-hop-conv': '', transform: tx(box.w - (isDense ? 36 : 29), isDense ? 16 : 5), style: 'display:none',
+      });
+      addTip(refs.hopEl, 'Open chat');
+      addSpecs(refs.hopEl, [['rect', { class: 'node-hop-bg', width: 24, height: 24, rx: 5 }],
+        ['path', { class: 'node-hop-arrow', d: 'M8.5 15.5L15.5 8.5M10 8.5H15.5V14' }]]);
+      const sb = mkPill(g, 'node-subswarm-badge', 'Open child swarm', 48, 18, 9, 'subswarm-badge-text', 7, 13,
+        { role: 'button', tabindex: '-1', 'data-subswarm-id': '' });
+      setAttrs(sb.bg, { class: 'subswarm-badge-bg' });
+      Object.assign(refs, { subBadgeEl: sb.g, subBadgeBg: sb.bg, subBadgeTxt: sb.txt });
+      const sp = mkPill(g, 'node-status-pill', '', 64, 18, 9, 'node-status-text', 7, 13);
+      Object.assign(refs, { statusPillEl: sp.g, statusTip: sp.tip, statusBg: sp.bg, statusTxt: sp.txt });
+      if (isDense) applyDenseCardMetrics(refs, box);
+    }
+    g._refs = refs;
+    return g;
+  }
+
+  function updateNodeGeometry(g, node, box) {
+    const refs = g?._refs;
+    if (!refs || !box || (
+      refs.boxX === box.x && refs.boxY === box.y && refs.boxW === box.w && refs.boxH === box.h
+      && (!refs.isDense || refs.wideInfo === Boolean(box.wideInfo))
+    )) return;
+    g.setAttribute('transform', tx(box.x, box.y));
+    if (refs.boxW !== box.w || refs.boxH !== box.h || (refs.isDense && refs.wideInfo !== Boolean(box.wideInfo))) {
+      if (refs.shape === 'hex') {
+        refs.bgEl?.setAttribute('points', hexPoints(box.w, box.h, 0));
+        refs.echoEl?.setAttribute('points', hexPoints(box.w, box.h, -2));
+      } else {
+        setAttrs(refs.echoEl, { width: box.w + 4, height: box.h + 4 });
+        [refs.clipRectEl, refs.bgEl, refs.topWashEl, refs.mistEl].forEach((el) => el && setAttrs(el, { width: box.w, height: box.h }));
+        if (refs.shape === 'cluster') {
+          setAttrs(refs.stackEl, { width: Math.max(20, box.w - 10), height: box.h });
+          refs.clusterRailEl?.setAttribute('height', String(box.h));
+          refs.titleEl?.setAttribute('y', String(Math.round(box.h * 0.43)));
+          refs.subEl?.setAttribute('y', String(Math.round(box.h * 0.75)));
+          refs.clusterCountEl && setAttrs(refs.clusterCountEl, { x: box.w - 14, y: Math.round(box.h * 0.45) });
+          refs.clusterUnitEl && setAttrs(refs.clusterUnitEl, { x: box.w - 14, y: Math.round(box.h * 0.76) });
+        } else if (refs.isDense) {
+          refs.accentEl?.setAttribute('height', String(Math.max(10, box.h - 6)));
+          applyDenseCardMetrics(refs, box);
+          refs.crownSig = '';
+        } else {
+          refs.accentEl?.setAttribute('height', String(box.h));
+          refs.footerLineEl?.setAttribute('x2', String(box.w - 10));
+          refs.footerMetaEl?.setAttribute('x', String(box.w - 10));
+          refs.hopEl?.setAttribute('transform', tx(box.w - 29, 5));
+          refs.tokenEl?.setAttribute('x', String(box.w - 10));
+        }
+      }
+      if (!refs.isDense) {
+        const textX = refs.shape === 'cluster'
+          ? (refs.leftPad || 16)
+          : ((refs.leftPad || (refs.shape === 'hex' ? 17 : 12)) + 18);
+        refs.textW = box.w - textX - (refs.shape === 'hex' ? 14 : 11);
+      }
+    }
+    Object.assign(refs, { boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h });
+  }
+
+  function createEdgeElement(edge, geom, markerId) {
+    const g = svgEl('g', { class: 'g-edge', 'data-edge-key': edge.key, 'data-edge-kind': edge.kind });
+    const path = addSvg(g, 'path', { d: geom.d, 'marker-end': `url(#${markerId})` });
+    let lblGroup = null;
+    let lblBg = null;
+    let lblText = null;
+    let lblW = 0;
+    if (edge.label) {
+      lblGroup = svgEl('g', { class: `edge-label-group${edge.isBranchCondition ? ' is-branch' : ''}`, 'data-edge-label-key': edge.key });
+      const txt = trim(edge.label, 18);
+      lblW = Math.max(36, txt.length * 6.8 + 14);
+      lblBg = addSvg(lblGroup, 'rect', { class: 'edge-label-bg', x: geom.lx - lblW / 2, y: geom.ly - 10, width: lblW, height: 20, rx: 10 });
+      lblText = addSvg(lblGroup, 'text', { class: 'edge-label-text', x: geom.lx, y: geom.ly + 4, 'text-anchor': 'middle' }, txt);
+    }
+    g._refs = { path, lblGroup, lblBg, lblText, lblW, geomSig: `${geom.d}|${geom.lx},${geom.ly}` };
+    return g;
+  }
+  function updateEdgeGeometry(g, geom) {
+    const refs = g?._refs;
+    if (!refs || !geom) return;
+    const sig = `${geom.d}|${geom.lx},${geom.ly}`;
+    if (refs.geomSig === sig) return;
+    refs.geomSig = sig;
+    refs.path.setAttribute('d', geom.d);
+    if (refs.lblGroup && refs.lblBg && refs.lblText) {
+      setAttrs(refs.lblBg, { x: geom.lx - refs.lblW / 2, y: geom.ly - 10 });
+      setAttrs(refs.lblText, { x: geom.lx, y: geom.ly + 4 });
+    }
+  }
+  function makeDockHopButton(x, y, swarmId, titleText) {
+    const hop = svgEl('g', {
+      class: 'dock-hop', role: 'button', tabindex: '-1', 'data-subswarm-id': swarmId,
+      transform: `translate(${x},${y})`, 'aria-label': `Open child swarm ${titleText || swarmId}`,
+    });
+    addTip(hop, `Open ${titleText || swarmId}`);
+    addSpecs(hop, [['rect', { class: 'dock-hop-bg', width: 20, height: 20, rx: 4 }],
+      ['path', { class: 'dock-hop-arrow', d: 'M6.5 13.5L13.5 6.5M8 6.5H13.5V12' }]]);
+    return hop;
+  }
+  function appendDockStem(parent, cx, y0, h, bucket) {
+    const g = addSvg(parent, 'g', { class: 'dock-stem', 'data-bucket': bucket || 'ok' });
+    addSpecs(g, [
+      ['path', { d: `M ${cx} ${y0} V ${y0 + h - 4}`, 'stroke-dasharray': '3 2.5' }],
+      ['path', { class: 'dock-stem-head', d: `M ${cx - 3.8} ${y0 + h - 6.5} L ${cx} ${y0 + h - 1.5} L ${cx + 3.8} ${y0 + h - 6.5}` }],
+    ]);
+  }
+  function makeDockChevron(x, y, isOpen) {
+    const g = svgEl('g', { transform: `translate(${x},${y})` });
+    addSvg(g, 'path', { class: isOpen ? 'dock-chevron is-open' : 'dock-chevron', d: 'M 4 2.5 L 8.5 6 L 4 9.5' });
+    return g;
+  }
+  function makeDockDepthPill(x, y, depthTxt) {
+    const txt = String(depthTxt || '');
+    const pillW = Math.max(30, Math.round(txt.length * 6.8 + 12));
+    const g = svgEl('g', { class: 'dock-depth-pill', transform: `translate(${x},${y})` });
+    addSpecs(g, [['rect', { class: 'dock-depth-bg', width: pillW, height: 18, rx: 9 }],
+      ['text', { class: 'dock-depth-text', x: pillW / 2, y: 13, 'text-anchor': 'middle' }, txt]]);
+    return { el: g, w: pillW };
+  }
+
+  const DOCK_GLYPH_COLORS = {
+    running: 'var(--info-fg)', waiting: 'var(--info-fg)', ok: 'var(--ok-fg)',
+    waiting_hold: 'var(--ink-muted)', blocked: 'var(--warn-fg)', failed: 'var(--err-fg)',
+    superseded: 'var(--superseded-fg, var(--ink-muted))',
+    skipped: 'var(--ink-muted)', cancelled: 'var(--ink-muted)', bypassed: 'var(--ink-muted)',
+  };
+  const branchMetaStr = (br, sep = ' · ') => `${br.title || br.swarmId} (${br.depthLabel || ''}) — ${br.statLabel || ''}`
+    + `${br.tokenLabel ? `${sep}${br.tokenLabel} tok` : ''}`
+    + `${br.durationLabel ? `${sep}${br.durationLabel}` : ''}${br.witnessSummary ? `${sep}${br.witnessSummary}` : ''}`;
+
+  function renderDockProgressBar(g, br, drawerW, barY) {
+    const segs = dockProgressSegments(br);
+    if (!segs.length) return;
+    const skin = getDockProgressStyle();
+    const barW = Math.max(40, drawerW - DOCK.DRAWER_PAD * 2);
+    const barG = addSvg(g, 'g', {
+      class: 'dock-prog-bar', 'data-skin': skin, transform: tx(DOCK.DRAWER_PAD, barY),
+      'aria-label': `Sub-swarm progress (${skin})`,
+    });
+    const isStudio = skin === 'studio';
+    const isPulse = skin === 'pulse';
+    const isEq = skin === 'equalizer';
+    const isHatch = skin === 'hatch';
+    const isCharge = skin === 'charge';
+    const isBreakout = skin === 'breakout';
+
+    let defsEl = null;
+    const ensureDefs = () => (defsEl ||= addSvg(barG, 'defs', {}));
+
+    if (isStudio) {
+      addSvg(barG, 'rect', {
+        class: 'dock-prog-rail', x: 0, y: 0, width: barW, height: 8, rx: 4,
+        fill: 'color-mix(in srgb, var(--surface-bg, #111318) 68%, var(--surface-content, #151820))',
+        stroke: 'var(--line, #2a303d)', 'stroke-width': 0.9,
+      });
+    }
+
+    let hatchPatId = '';
+    if (isHatch && segs.some((s) => s.bucket === 'running')) {
+      hatchPatId = `dock-hatch-${++dockClipSeq}`;
+      const pat = addSvg(ensureDefs(), 'pattern', {
+        id: hatchPatId, class: 'dock-prog-hatch-pat', width: 6, height: 6,
+        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+      });
+      addSvg(pat, 'rect', { width: 6, height: 6, fill: DOCK_PROG_COLORS.running });
+      addSvg(pat, 'rect', { width: 3, height: 6, fill: '#38bdf8' });
+    }
+
+    let chargeGradId = '';
+    if (isCharge && segs.some((s) => s.bucket === 'running')) {
+      chargeGradId = `dock-charge-${++dockClipSeq}`;
+      const grad = addSvg(ensureDefs(), 'linearGradient', { id: chargeGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      addSvg(grad, 'stop', { offset: '0%', 'stop-color': DOCK_PROG_COLORS.running });
+      addSvg(grad, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+    }
+
+    const padX = isStudio ? 2.5 : 0;
+    const innerW = Math.max(20, barW - padX * 2);
+    const gap = segs.length > 40 ? 1 : (segs.length > 24 ? 1.5 : (isEq ? 3 : 2.5));
+    const segW = Math.max(1, (innerW - gap * (segs.length - 1)) / segs.length);
+
+    segs.forEach((seg, idx) => {
+      const sx = Number((padX + idx * (segW + gap)).toFixed(2));
+      const sw = Number(segW.toFixed(2));
+      const b = seg.bucket;
+      const cls = `dock-prog-seg is-${b}`;
+      const delay = `${((idx % 4) * 0.28).toFixed(2)}s`;
+
+      if (isEq) {
+        const sg = addSvg(barG, 'g', { class: cls, 'data-bucket': b, fill: DOCK_PROG_COLORS[b] || DOCK_PROG_COLORS.pending });
+        addTip(sg, seg.label);
+        const barGap = sw >= 9 ? 1.5 : 0.8;
+        const mbW = Math.max(1, Number(((sw - barGap * 2) / 3).toFixed(2)));
+        const heights = (b === 'ok' || b === 'failed') ? [7, 7, 7]
+          : b === 'blocked' ? [5.5, 5.5, 5.5]
+          : b === 'running' ? [4.5, 7, 5.5]
+          : [2.5, 2.5, 2.5];
+        for (let bi = 0; bi < 3; bi++) {
+          const bh = heights[bi];
+          const bx = Number((sx + bi * (mbW + barGap)).toFixed(2));
+          const by = Number((7.5 - bh).toFixed(2));
+          const attrs = {
+            class: 'dock-prog-eq-bar', 'data-bar': bi, x: bx, y: by, width: mbW, height: bh, rx: 0.9,
+          };
+          if (b === 'running') {
+            if (bi === 1) attrs.fill = '#38bdf8';
+            attrs.style = `animation-delay:${((idx * 0.14) + bi * 0.16).toFixed(2)}s`;
+          }
+          addSvg(sg, 'rect', attrs);
+        }
+        return;
+      }
+
+      const segY = isStudio ? 2 : 1.5;
+      const segH = isStudio ? 4 : 5;
+      const rx = isPulse ? 2.5 : (isStudio ? 2 : 1.5);
+      const rectAttrs = {
+        class: cls, 'data-bucket': b, x: sx, y: segY, width: sw, height: segH, rx,
+        fill: DOCK_PROG_COLORS[b] || DOCK_PROG_COLORS.pending,
+      };
+      if (isBreakout && b === 'running') {
+        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #4f8cff) 28%, transparent)';
+        rectAttrs.stroke = DOCK_PROG_COLORS.running;
+        rectAttrs['stroke-width'] = 0.85;
+      } else if (isHatch && b === 'running' && hatchPatId) {
+        rectAttrs.fill = `url(#${hatchPatId})`;
+      } else if (isCharge && b === 'running') {
+        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #4f8cff) 20%, transparent)';
+        rectAttrs.stroke = DOCK_PROG_COLORS.running;
+        rectAttrs['stroke-width'] = 0.85;
+      }
+      const segEl = addSvg(barG, 'rect', rectAttrs);
+      addTip(segEl, seg.label);
+
+      if (isBreakout && b === 'running') {
+        const r = sw >= 6 ? 2.1 : Math.max(1.2, sw * 0.35);
+        const padBall = Math.min(sw / 2, r + 1.1);
+        const travel = Math.max(0, Number((sw - padBall * 2).toFixed(2)));
+        const cx = Number((travel > 0 ? sx + padBall : sx + sw / 2).toFixed(2));
+        addSvg(barG, 'circle', {
+          class: 'dock-prog-ball', cx, cy: 4, r: Number(r.toFixed(2)), fill: '#38bdf8',
+          style: `--dock-ball-dx:${travel}px;animation-delay:${delay}`,
+        });
+      } else if (isCharge && b === 'running' && sw > 3) {
+        const fillW = Math.max(1.5, Number(((sw - 1.6) * 0.68).toFixed(2)));
+        addSvg(barG, 'rect', {
+          class: 'dock-prog-charge-fill', x: Number((sx + 0.8).toFixed(2)), y: 2.2,
+          width: fillW, height: 3.6, rx: 1,
+          fill: chargeGradId ? `url(#${chargeGradId})` : '#38bdf8',
+          style: `animation-delay:${delay}`,
+        });
+      } else if (isStudio && b === 'running' && sw > 4) {
+        addSvg(barG, 'rect', {
+          class: 'dock-prog-sheen', x: Number((sx + 0.8).toFixed(2)), y: 2.4,
+          width: Number(Math.max(2, sw * 0.42).toFixed(2)), height: 3.2, rx: 1.5,
+          fill: '#38bdf8', opacity: 0.55, style: `animation-delay:${delay}`,
+        });
+      }
+    });
+  }
+
+  function renderDockTaskCard(g, br, t, tx, bodyY) {
+    const rawName = String(t.name || t.title || '').trim();
+    const displayTitle = humanizeTaskTitle(t.title || t.name || '');
+    const dockGhost = isGhostBucket(t.bucket) || isGhostBucket(t.status);
+    const dockHold = t.bucket === 'waiting_hold' || String(t.status || '').trim().toLowerCase() === 'waiting_hold';
+    const tg = addSvg(g, 'g', {
+      class: `dock-task is-dense${dockGhost ? ' is-ghost' : ''}${dockHold ? ' is-hold' : ''}`, role: 'button', tabindex: '-1',
+      'data-bucket': dockHold ? 'waiting_hold' : (t.bucket || 'ok'),
+      'data-ghost': dockGhost ? 'true' : 'false',
+      'data-subswarm-id': br.swarmId,
+      ...(rawName ? { 'data-task-name': rawName } : {}),
+      transform: `translate(${tx},${bodyY})`,
+    });
+    const fullM = t.modelBadge?.fullLabel || t.modelTag || '';
+    const tMeta = [
+      t.hostTag ? `Host: ${t.hostFull || t.hostTag} (Comlink)` : '', fullM ? `Model: ${fullM}` : '',
+      t.durationLabel ? `Duration: ${t.durationLabel}` : '',
+      t.genLabel ? `Gen: ${t.genLabel} (${t.isRetry ? 'retry ' : ''}attempt ${t.genLabel.slice(1)})` : '',
+      t.tokenLabel ? `Tokens: ${t.tokenLabel}` : '',
+    ].filter(Boolean).join(' · ');
+    const tWit = t.witnessPips?.length ? `\nWitnesses: ${t.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '';
+    const tipTitle = (displayTitle && rawName && displayTitle !== rawName)
+      ? `${displayTitle} (${rawName})` : (rawName || displayTitle);
+    const tipHead = t.subtitle ? `${tipTitle} — ${t.subtitle}` : tipTitle;
+    addTip(tg, `${tipHead}${tMeta ? `\n${tMeta}` : ''}${tWit}\nClick to open ${br.title || br.swarmId || 'child swarm'}`);
+    const clipId = `dock-clip-${++dockClipSeq}`;
+    const cp = addSvg(tg, 'clipPath', { id: clipId });
+    addSvg(cp, 'rect', { width: DOCK.TASK_W, height: DOCK.TASK_H, rx: 7 });
+    addSpecs(tg, [
+      ['rect', { class: 'dock-task-bg', width: DOCK.TASK_W, height: DOCK.TASK_H, rx: 7 }],
+      ['rect', { class: 'dock-task-accent', x: 0, y: 0, width: 3.5, height: DOCK.TASK_H, 'clip-path': `url(#${clipId})` }],
+    ]);
+    const gHost = addSvg(tg, 'g', {
+      class: 'dock-task-glyph', transform: 'translate(10,9)', style: `color:${DOCK_GLYPH_COLORS[t.bucket] || 'var(--ink-muted)'}`,
+    });
+    populateGlyphHost(gHost, glyphIdForNode(dockHold ? 'waiting_hold' : t.bucket));
+    let mRes = 9;
+    const badge = t.modelBadge || (t.modelTag ? N.fmt?.resolveModelBadge?.(t.modelTag, N.state?.models) : null);
+    if (badge && (badge.fullLabel || badge.text)) {
+      const mp = addSvg(tg, 'g', { class: 'dock-task-model-badge' });
+      const dims = populateModelBadge(mp, badge, { variant: 'dock', maxHeight: 18 });
+      const bw = dims.w || 18;
+      const my = badge.kind === 'pill' ? 6 : Math.round(5 + Math.max(0, 18 - (dims.h || 18)) / 2);
+      mp.setAttribute('transform', `translate(${DOCK.TASK_W - bw - 8},${my})`);
+      mRes = Math.ceil(bw) + 13;
+    }
+    addSvg(tg, 'text', { class: 'dock-task-title', x: 26, y: 19 },
+      trim(displayTitle, Math.max(7, Math.floor((DOCK.TASK_W - 26 - mRes) / 7.0))));
+    const pipHost = addSvg(tg, 'g', { class: 'node-wit-pips', style: 'display:none' });
+    const pipsRes = populateWitnessPips(pipHost, t.witnessPips || [], DOCK.TASK_W - 10, 31);
+    const dockSub = t.subtitle || (dockHold ? 'On hold' : (dockGhost && formatStatusLabel ? formatStatusLabel(t.bucket || t.status) : ''));
+    addSvg(tg, 'text', { class: 'dock-sub', x: 10, y: 35 }, trim(dockSub, Math.max(8, Math.floor((DOCK.TASK_W - 20 - pipsRes) / 6.7))));
+    addSvg(tg, 'line', { class: 'dock-task-line', x1: 10, y1: 44, x2: DOCK.TASK_W - 10, y2: 44 });
+    const metaCh = (t.durationLabel ? t.durationLabel.length + 3 : 0) + (t.genLabel ? t.genLabel.length : 0);
+    const dLeft = Math.max(5, Math.floor((DOCK.TASK_W - 24 - metaCh * 6.5) / 7.0));
+    const tkTxt = t.tokenLabel
+      ? (t.hostTag && (t.tokenLabel.length + 3 + t.hostTag.length <= dLeft) ? `${t.tokenLabel} · ${t.hostTag}` : t.tokenLabel)
+      : (t.hostTag ? trim(t.hostTag, dLeft) : '—');
+    addSvg(tg, 'text', { class: t.hostTag && !t.tokenLabel ? 'dock-task-tok is-host' : 'dock-task-tok', x: 10, y: 57 }, tkTxt);
+    if (t.durationLabel || t.genLabel) {
+      populateMetaLine(addSvg(tg, 'text', { class: 'dock-task-meta', x: DOCK.TASK_W - 10, y: 57, 'text-anchor': 'end' }),
+        t.durationLabel || '', t.genLabel || '', Boolean(t.isRetry), 'dock-task-gen');
+    }
+  }
+
+  function renderDockInto(container, dock, metrics, ox, oy, parentBucket) {
+    if (!dock || !metrics) return;
+    let curY = oy;
+    const centerX = ox + metrics.w / 2;
+    const addStackBg = (host, w, h, cls, layers) => {
+      if (layers >= 2) addSvg(host, 'rect', { class: `dock-stack-layer ${cls} is-deep`.trim(), x: 6, y: 8, width: w - 12, height: h, rx: 7 });
+      if (layers >= 1) addSvg(host, 'rect', { class: `dock-stack-layer ${cls}`.trim(), x: 3, y: 4, width: w - 6, height: h, rx: 7 });
+      addSvg(host, 'rect', { class: cls ? `dock-card-bg ${cls}` : 'dock-card-bg', width: w, height: h, rx: 7 });
+    };
+    const dockMetaStr = (br) => [br.tokenLabel, br.durationLabel, br.statLabel].filter(Boolean).join(' · ');
+    for (const sec of metrics.sections) {
+      const sx = Math.round(centerX - sec.w / 2);
+      if (sec.kind === 'single') {
+        const br = sec.branch;
+        const g = addSvg(container, 'g', {
+          class: 'dock-single', role: 'button', tabindex: '-1',
+          'data-bucket': br.bucket || parentBucket || 'ok', 'data-dock-toggle': br.swarmId,
+          transform: tx(sx, curY), 'aria-label': `Expand child swarm ${br.title} (${br.depthLabel}, ${br.statLabel})`,
+        });
+        addTip(g, `${branchMetaStr(br)}\nClick to expand inline; click ↗ to focus swarm.`);
+        addStackBg(g, sec.w, sec.cardH, '', sec.stackLayers);
+        g.appendChild(makeDockChevron(8, 9, false));
+        const dp = br.depthLabel ? makeDockDepthPill(0, 6, br.depthLabel) : null;
+        addSvg(g, 'text', { class: 'dock-title', x: 24, y: 19 },
+          trim(br.title || br.swarmId, Math.max(8, Math.floor((sec.w - 53 - (dp ? dp.w + 8 : 4)) / 7.1))));
+        if (dp) {
+          dp.el.setAttribute('transform', tx(sec.w - 29 - dp.w, 6));
+          g.appendChild(dp.el);
+        }
+        const subParts = [br.tokenLabel, br.durationLabel, br.descendantCount > 1 ? `${br.descendantCount}x` : ''].filter(Boolean);
+        const leftSub = subParts.length ? subParts.join(' · ')
+          : (br.descendantCount > 1 ? `${br.descendantCount} nested swarms` : `${br.taskCount || 0} task${br.taskCount === 1 ? '' : 's'}`);
+        const statStr = br.statLabel || '';
+        const leftMax = Math.max(10, Math.floor((sec.w - 20 - (statStr ? statStr.length * 7.0 + 10 : 0)) / 6.7));
+        addSvg(g, 'text', { class: 'dock-sub', x: 10, y: 42 }, trim(leftSub, leftMax));
+        addSvg(g, 'text', { class: 'dock-stat', x: sec.w - 10, y: 42, 'text-anchor': 'end' }, statStr);
+        g.appendChild(makeDockHopButton(sec.w - 25, 5, br.swarmId, br.title));
+      } else if (sec.kind === 'drawer') {
+        const br = sec.branch;
+        const g = addSvg(container, 'g', { class: 'dock-drawer', 'data-bucket': br.bucket || 'ok', transform: tx(sx, curY) });
+        addSvg(g, 'rect', { class: 'dock-drawer-bg', width: sec.w, height: sec.h, rx: 8 });
+        const hdr = addSvg(g, 'g', {
+          class: 'dock-drawer-hdr', role: 'button', tabindex: '-1',
+          'data-dock-toggle': br.swarmId, 'aria-label': `Collapse child swarm ${br.title}`,
+        });
+        addTip(hdr, `${branchMetaStr(br)}\nClick to collapse.`);
+        addSvg(hdr, 'rect', { class: 'dock-hit', x: 2, y: 2, width: Math.max(40, sec.w - 32), height: DOCK.DRAWER_HDR, rx: 6 });
+        hdr.appendChild(makeDockChevron(10, 10, true));
+        let rightX = sec.w - 32;
+        for (const [val, cls, mult] of [[br.statLabel, 'dock-stat', 6.9], [br.durationLabel, 'dock-hdr-dur', 6.8], [br.tokenLabel, 'dock-hdr-tok', 7.0]]) {
+          if (!val) continue;
+          addSvg(hdr, 'text', { class: cls, x: rightX, y: 20, 'text-anchor': 'end' }, val);
+          rightX -= Math.round(val.length * mult + 10);
+        }
+        const dp = br.depthLabel ? makeDockDepthPill(0, 7, br.depthLabel) : null;
+        const tStr = trim(br.title || br.swarmId, Math.max(6, Math.floor((rightX - 26 - (dp ? dp.w + 10 : 4)) / 7.2)));
+        addSvg(hdr, 'text', { class: 'dock-drawer-title', x: 26, y: 20 }, tStr);
+        if (dp) {
+          dp.el.setAttribute('transform', tx(Math.max(26, Math.min(rightX - dp.w - 2, 26 + Math.round(tStr.length * 7.1) + 7)), 7));
+          hdr.appendChild(dp.el);
+        }
+        g.appendChild(makeDockHopButton(sec.w - 26, 6, br.swarmId, br.title));
+        if (sec.progH > 0) renderDockProgressBar(g, br, sec.w, DOCK.DRAWER_HDR + 4);
+        let bodyY = DOCK.DRAWER_PAD + DOCK.DRAWER_HDR + (sec.progH || 0);
+        if (br.loading && !br.tasks?.length) {
+          addSvg(g, 'text', { class: 'dock-sub', x: DOCK.DRAWER_PAD, y: bodyY + 15 }, 'Loading child swarm…');
+        } else {
+          for (const row of (sec.rows || [])) {
+            let rx = Math.round((sec.w - row._w) / 2);
+            row.forEach((it, idx) => {
+              const t = it.task;
+              const tileX = rx + Math.floor((it.fw - DOCK.TASK_W) / 2);
+              renderDockTaskCard(g, br, t, tileX, bodyY);
+              if (idx < row.length - 1) {
+                const ax1 = tileX + DOCK.TASK_W + 2;
+                const ax2 = rx + it.fw + DOCK.TASK_GAP_X + Math.floor((row[idx + 1].fw - DOCK.TASK_W) / 2) - 2;
+                const ay = bodyY + DOCK.TASK_H / 2;
+                if (ax2 > ax1 + 4) {
+                  addSvg(g, 'path', {
+                    class: 'dock-mini-arrow',
+                    d: `M ${ax1} ${ay} H ${ax2 - 2} M ${ax2 - 5.5} ${ay - 3.2} L ${ax2 - 1} ${ay} L ${ax2 - 5.5} ${ay + 3.2}`,
+                  });
+                }
+              }
+              if (t.dock && it.subM) {
+                appendDockStem(g, tileX + DOCK.TASK_W / 2, bodyY + DOCK.TASK_H, DOCK.STEM_H, t.dock.bucket || t.bucket);
+                renderDockInto(g, t.dock, it.subM, rx + Math.floor((it.fw - it.subM.w) / 2), bodyY + DOCK.TASK_H + DOCK.STEM_H, t.bucket);
+              }
+              rx += it.fw + DOCK.TASK_GAP_X;
+            });
+            bodyY += row._h + DOCK.TASK_GAP_Y;
+          }
+          if (br.orphanDock && sec.orphanMetrics) {
+            renderDockInto(g, br.orphanDock, sec.orphanMetrics, Math.round((sec.w - sec.orphanMetrics.w) / 2), bodyY, br.bucket);
+          } else if (!sec.rows?.length) addSvg(g, 'text', { class: 'dock-sub', x: DOCK.DRAWER_PAD, y: bodyY + 14 }, 'No tasks declared yet.');
+        }
+      } else if (sec.kind === 'folded') {
+        const g = addSvg(container, 'g', { class: 'dock-folded', 'data-bucket': 'ok', transform: tx(sx, curY) });
+        const hdr = addSvg(g, 'g', {
+          class: 'dock-folded-hdr', role: 'button', tabindex: '-1', 'data-folded-toggle': dock.taskName,
+          'aria-expanded': String(sec.open), 'aria-label': `${sec.open ? 'Collapse' : 'Expand'} ${sec.items.length} completed child swarms`,
+        });
+        addTip(hdr, `${sec.items.length} completed child swarm${sec.items.length === 1 ? '' : 's'} folded (${dock.foldedStatLabel}). `
+          + `Click to ${sec.open ? 'collapse' : 'expand'}.`);
+        addStackBg(hdr, sec.w, DOCK.FOLDED_HDR, 'is-ok', sec.open ? 0 : 2);
+        hdr.appendChild(makeDockChevron(10, 10, sec.open));
+        const rightTxt = [dock.foldedTokenLabel && `${dock.foldedTokenLabel} tok`, dock.foldedStatLabel].filter(Boolean).join(' · ');
+        const lblMax = Math.max(10, Math.floor((sec.w - rightTxt.length * 6.8 - 40) / 6.9));
+        addSvg(hdr, 'text', { class: 'dock-folded-label', x: 25, y: 20 }, trim(`${sec.items.length} completed folded`, lblMax));
+        if (rightTxt) addSvg(hdr, 'text', { class: 'dock-stat is-ok', x: sec.w - 10, y: 20, 'text-anchor': 'end' }, rightTxt);
+        if (sec.open) {
+          const rowsTop = DOCK.FOLDED_HDR + 6;
+          const barH = sec.items.length * DOCK.FOLDED_ROW_H + Math.max(0, sec.items.length - 1) * DOCK.FOLDED_ROW_GAP;
+          addSvg(g, 'rect', { class: 'dock-folded-bar', x: 8, y: rowsTop, width: 2, height: barH, rx: 1 });
+          sec.items.forEach((br, idx) => {
+            const rw = sec.w - 16;
+            const rg = addSvg(g, 'g', {
+              class: 'dock-folded-row', role: 'button', tabindex: '-1', 'data-bucket': br.bucket || 'ok',
+              'data-dock-toggle': br.swarmId, transform: tx(16, rowsTop + idx * (DOCK.FOLDED_ROW_H + DOCK.FOLDED_ROW_GAP)),
+            });
+            addTip(rg, branchMetaStr(br));
+            addSvg(rg, 'rect', { class: 'dock-task-bg', width: rw, height: DOCK.FOLDED_ROW_H, rx: 6 });
+            rg.appendChild(makeDockChevron(8, 8, false));
+            const rm = dockMetaStr(br);
+            const rMax = Math.max(8, Math.floor((rw - rm.length * 6.8 - (br.depthLabel ? br.depthLabel.length * 7.0 + 8 : 0) - 58) / 7.0));
+            addSvg(rg, 'text', { class: 'dock-title', x: 23, y: 18 }, `${trim(br.title || br.swarmId, rMax)} ${br.depthLabel || ''}`.trimEnd());
+            if (rm) addSvg(rg, 'text', { class: 'dock-stat', x: rw - 28, y: 18, 'text-anchor': 'end' }, rm);
+            rg.appendChild(makeDockHopButton(rw - 24, 4, br.swarmId, br.title));
+          });
+        }
+      }
+      curY += sec.h + DOCK.GAP;
+    }
+  }
+  const dockContentSig = (box, dock) => `${box.w},${box.h}:${getDockProgressStyle()}:${dock?.sig || ''}`;
+  function createDockElement(node, box) {
+    if (!node.dock || !box.dockM) return null;
+    const g = svgEl('g', { class: 'g-dock', 'data-dock-for': node.key });
+    const cx = box.x + box.w / 2;
+    const stemTop = box.y + box.h;
+    appendDockStem(g, cx, stemTop, DOCK.STEM_H, node.dock.bucket || node.bucket);
+    renderDockInto(g, node.dock, box.dockM, Math.round(cx - box.dockM.w / 2), stemTop + DOCK.STEM_H, node.bucket);
+    g._dockMeta = { contentSig: dockContentSig(box, node.dock), baseX: box.x, baseY: box.y };
+    return g;
+  }
+  function ensureGraphHoverStyles() {
+    if (typeof document === 'undefined' || !document.head || !document.getElementById) return;
+    if (document.getElementById('nectere-graph-hover-css')) return;
+    const s = document.createElement('style');
+    s.id = 'nectere-graph-hover-css';
+    s.textContent = [
+      'svg[data-hovering="true"]:not([data-selected="true"]) .g-node:not([data-hover="true"]),',
+      'svg[data-hovering="true"]:not([data-selected="true"]) .g-dock:not([data-hover="true"]),',
+      'svg[data-hovering="true"]:not([data-selected="true"]) .g-edge:not([data-hover="true"]){opacity:.42}',
+      'svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"],',
+      'svg[data-hovering="true"]:not([data-selected="true"]) .g-dock[data-hover="true"],',
+      'svg[data-hovering="true"]:not([data-selected="true"]) .g-edge[data-hover="true"]{opacity:1}',
+      '.g-node[data-hover="true"] .node-bg{stroke:var(--accent-primary)}',
+      '.g-node[data-has-hop="true"][data-hover="true"] .node-hop{opacity:1;pointer-events:auto}',
+      '.g-node[data-has-hop="true"][data-hover="true"] .node-token,',
+      '.g-node[data-has-hop="true"][data-hover="true"] .node-model-pill{opacity:0}',
+      '.g-edge[data-hover="true"] path{stroke:var(--ink-fg);stroke-opacity:.78;stroke-width:1.6}',
+      '.edge-label-group[data-hover="true"]{opacity:1}',
+    ].join('');
+    document.head.appendChild(s);
+  }
+
+
+  Object.assign(G, {
+    GHOST_RING_RET_PATH, GHOST_RING_X_PATH, NODE_STATUS_COLORS, cleanFullHostLabel,
+    computeWitnessSummary, createDockElement, createEdgeElement, createNodeElement,
+    denseCardMetrics, dockContentSig, ensureGraphHoverStyles, nodeCrownSegments,
+    parseClusterCardDisplay, populateMetaLine, populateWitnessBadge, populateWitnessPips,
+    renderNodeCrownBar, resolveNodeElementHex, updateEdgeGeometry, updateNodeGeometry,
+  });
+})(window);

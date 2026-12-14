@@ -686,6 +686,16 @@ func (f *swarmFixture) selfClaim(taskName, worker string, mod ...func(*ClaimTask
 	f.t.Helper()
 	return f.claim(taskName, "", append([]func(*ClaimTaskRequest){func(r *ClaimTaskRequest) { r.CallerConvID = f.conv(worker) }}, mod...)...)
 }
+
+// A parked worker receives its first lease before reporting work. Otherwise
+// the late claim wake can mark the worker working again after MarkWait.
+func (f *swarmFixture) waitForKickoff(worker string) {
+	f.t.Helper()
+	waitFor(f.t, 2*time.Second, "initial lease delivery to "+worker, func() bool {
+		return f.state().Members[worker].KickoffDelivered
+	})
+}
+
 func (f *swarmFixture) report(worker, taskName, content string, mod ...func(*ReportWorkRequest)) *TaskRecord {
 	f.t.Helper()
 	rec, err := f.mgr.ReportWork(applyMods(ReportWorkRequest{SwarmID: f.id, CallerConvID: f.conv(worker), TaskName: taskName, Content: content, Summary: "done " + taskName}, mod))

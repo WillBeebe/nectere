@@ -2,7 +2,7 @@
 name: dag
 description: >-
   Run, monitor, validate, and compose multi-agent DAG workflows backed by
-  Nectere, parallel specialist agents, embedded Nexum v3.1.0 verifiable handoffs,
+  Nectere, parallel specialist agents, embedded Nexum verifiable handoffs,
   and live-catalog model routing.
 ---
 
@@ -17,7 +17,7 @@ cost-optimal model tiering (`flash-lite` -> `flash` / `flash-next` -> `pro` /
 `BucketQuotaController` load-spreading, WTU soft-offload, tier-matched verifiers,
 Reversible Annealing, multi-bucket Op A/B/C/D cascades, and automatic 3P-exhausted
 Google fallback), per-step model switching (`continue_session` / `fork_session` /
-`new_session`), and encrypted Nexum v3.1.0 `TaskHandoff` / `AccordGate` ledgers.
+`new_session`), and encrypted Nexum `TaskHandoff` / `AccordGate` ledgers.
 
 ## Opening Nectere UI
 

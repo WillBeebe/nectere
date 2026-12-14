@@ -214,21 +214,26 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		snap1 := f.state()
 		wantTrue(t, snap1.Members["w1"].LastActiveAt.After(past.Add(time.Minute)), "GetSwarm projects atomic StepCount LastActiveAt")
 
+		// Staleness is measured against the five-minute-old fixture. A
+		// workspace Git query can take longer than the 25 ms polling interval.
+		const activeTimeout = time.Minute
 		// Source 2: PreInvocation
 		backdate()
 		_ = h.mgr.BuildPreInvocationDelta(w1.ConversationID)
-		_, _, _, stalledPre, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, 25*time.Millisecond)
+		_, _, _, stalledPre, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, activeTimeout)
 		wantEq(t, len(stalledPre), 0, "PreInvocation atomic bump must suppress stalled active candidate")
 
 		// Source 3: RecordFileEdit
 		backdate()
+		_, _, _, beforeEdit, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, activeTimeout)
+		wantEq(t, len(beforeEdit), 1, "backdated worker must be stalled before RecordFileEdit")
 		_, err := h.mgr.RecordFileEdit(FileEditHookRequest{
 			ConversationID: w1.ConversationID,
 			WorkspacePaths: []string{repoDir},
 			EditedPath:     filepath.Join(repoDir, "pkg/a.go"),
 		})
 		noErr(t, err, "RecordFileEdit")
-		_, _, _, stalledEdit, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, 25*time.Millisecond)
+		_, _, _, stalledEdit, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, activeTimeout)
 		wantEq(t, len(stalledEdit), 0, "RecordFileEdit atomic bump must suppress stalled active candidate")
 
 		// Source 4: MCP calls + concurrent -race hammering

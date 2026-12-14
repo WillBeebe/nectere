@@ -8,6 +8,8 @@
   "quota_class": "zero_token",
   "capability_tags": ["actuation", "accord_binding", "external_effect", "zero_token"],
   "command_spec": {
-    "command": "bin/nectere-actuator"
+    "command": "bin/nectere-exec",
+    "args": ["--role", "actuator"],
+    "protocol": "ndjson"
   }
 }

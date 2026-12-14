@@ -23,10 +23,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere-extensions/helpers"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/execagents"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/extension"
+	"github.com/WillBeebe/nectere/internal/exttest"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
@@ -101,16 +104,6 @@ func soakWriteSimulatedTranscript(t *testing.T, brainDir, convID string) int64 {
 	raw := strings.Repeat(fmt.Sprintf(`{"conv":%q,"step":1,"event":"tool_call","tool":"nex_work_report","status":"ok","note":"deterministic soak transcript payload"}`+"\n", convID), 32)
 	w2NoErr(t, os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(raw), 0o600), "write transcript")
 	return int64(len(raw))
-}
-
-func soakFindStyle3Binary(pluginRoot, binName string) string {
-	home, _ := os.UserHomeDir()
-	for _, p := range []string{filepath.Join(pluginRoot, "bin", binName), filepath.Join(home, ".gemini", "config", "plugins", "nectere", "bin", binName), filepath.Join(home, "repos", "nectere", "bin", binName)} {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return p
-		}
-	}
-	return ""
 }
 
 func soakDecodeFrame(t testing.TB, raw, label string) execagents.OutgoingMessage {
@@ -593,9 +586,15 @@ func (b *soakLockedBuffer) String() string {
 	return b.buf.String()
 }
 
-func soakRunStyle3Binary(t *testing.T, ctx context.Context, binPath, rootID, wsRoot, binName, wantAction string, payload, initLine json.RawMessage, iters int) time.Duration {
+func soakRunStyle3Binary(t *testing.T, ctx context.Context, helperRoot, rootID, wsRoot, binName, wantAction string, payload, initLine json.RawMessage, iters int) time.Duration {
 	t.Helper()
-	cmd := exec.CommandContext(ctx, binPath)
+	var cmd *exec.Cmd
+	switch binName {
+	case "nectere-gate-witness", "nectere-pacer":
+		cmd = exec.CommandContext(ctx, filepath.Join(helperRoot, "bin", binName))
+	default:
+		cmd = exec.CommandContext(ctx, filepath.Join(helperRoot, "bin", "nectere-exec"), "--role", strings.TrimPrefix(binName, "nectere-"))
+	}
 	stdin, err1 := cmd.StdinPipe()
 	stdout, err2 := cmd.StdoutPipe()
 	var stderrBuf soakLockedBuffer
@@ -659,16 +658,16 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 		newEngine                   func() execagents.Engine
 		payload                     json.RawMessage
 	}{
-		{"nectere-gate-witness", "approve", gateWS, w2Eng(execagents.NewGateWitnessEngine), w2JSON(execagents.GateWitnessPayload{
+		{"nectere-gate-witness", "approve", gateWS, w2Eng(helpers.NewGateWitnessEngine), w2JSON(helpers.GateWitnessPayload{
 			SwarmID: rootID, TaskName: "t_soak_gate", SubmitReview: &submitFalse,
-			Checks: []execagents.GateCheckSpec{{Name: "file_sha", Kind: "file_exists", Path: "soak_result.json", ExpectedSHA256: hex.EncodeToString(gateSum[:])}, {Name: "json_schema", Kind: "json_valid", Path: "soak_result.json", RequiredKeys: []string{"soak_gate", "slos", "status"}, MaxLines: 5}, {Name: "cmd_ok", Kind: "command", Argv: []string{"sh", "-c", "echo PASS"}, MustContain: []string{"PASS"}}},
+			Checks: []helpers.GateCheckSpec{{Name: "file_sha", Kind: "file_exists", Path: "soak_result.json", ExpectedSHA256: hex.EncodeToString(gateSum[:])}, {Name: "json_schema", Kind: "json_valid", Path: "soak_result.json", RequiredKeys: []string{"soak_gate", "slos", "status"}, MaxLines: 5}, {Name: "cmd_ok", Kind: "command", Argv: []string{"sh", "-c", "echo PASS"}, MustContain: []string{"PASS"}}},
 		})},
 		{"nectere-proof-verifier", "verified", "", w2Eng(execagents.NewProofVerifierEngine), w2JSON(execagents.ProofVerifierPayload{
 			TaskHandoffs:       []execagents.TaskHandoffVerifyInput{{Name: sampleHO.TaskName, Handoff: sampleHO.Handoff, ExpectedTaskID: sampleHO.TaskID, ExpectedResultHash: sampleHO.ResultHash}},
 			AccordBundles:      []execagents.AccordBundleVerifyInput{{Name: pubB.GateID, Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head}},
 			ReleasedRationales: []execagents.ReleasedRationalesVerifyInput{{Name: "soak_rationale", RevealRationaleAuthors: true, ParticipatingCount: 2, CommittedHashes: []string{ratHash}, Rationales: []execagents.ReleasedRationaleRecord{{Author: "v-root-1", Text: ratText, RationaleHash: ratHash, Salt: saltHex, Verified: true}}}},
 		})},
-		{"nectere-pacer", "increase", "", w2Eng(execagents.NewPacerEngine), w2JSON(execagents.PacerInput{NowUTC: "2026-12-09T18:55:00Z", ReadyTasks: 18, ActiveWorkers: 6, QuotaBuckets: []execagents.QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 82}}})},
+		{"nectere-pacer", "increase", "", w2Eng(helpers.NewPacerEngine), w2JSON(helpers.PacerInput{NowUTC: "2026-12-09T18:55:00Z", ReadyTasks: 18, ActiveWorkers: 6, QuotaBuckets: []helpers.QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 82}}})},
 		{"nectere-budget-treasurer", "ok", "", w2Eng(execagents.NewBudgetTreasurerEngine), w2JSON(execagents.BudgetTreasurerInput{NowUTC: "2026-12-09T18:55:00Z", Budget: execagents.TreeBudgetSnapshot{MaxTokens: 1_000_000, UsedTokens: 420_000, MaxWeightedUnits: 1_000_000, UsedWeightedUnits: 420_000}, MemberUsages: []execagents.MemberUsageSample{{MemberName: "w1", Model: "Gemini Pro", CostTier: "standard", Tokens: 45_000}}})},
 		{"nectere-liveness-detector", "healthy", "", w2Eng(execagents.NewLivenessDetectorEngine), w2JSON(execagents.LivenessInput{NowUTC: "2026-12-09T18:55:00Z", StallThresholdSeconds: 300, Tasks: liveTasks, Members: []execagents.LivenessMemberNode{{Name: "w-live", Role: "worker", State: "working", LastActiveUTC: "2026-12-09T18:54:45Z"}}})},
 		{"nectere-actuator", "verified_dry_run", "", w2Eng(execagents.NewActuatorEngine), w2JSON(execagents.ActuatorPayload{SwarmID: rootID, NowUTC: "2026-12-09T18:55:00Z", Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head, ActionKind: "verify_only", DryRun: true})},
@@ -676,6 +675,15 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 		{"nectere-event-sentinel", "healthy", "", w2Eng(execagents.NewEventSentinelEngine), w2JSON(execagents.EventSentinelInput{SwarmID: rootID, ScopeKey: "soak-sentinel", NowUTC: "2026-12-09T18:55:00Z", Health: &execagents.SentinelHealthSnapshot{Status: "ok", LSConnected: &lsTrue, ActiveSSESubscribers: 2}})},
 	}
 	const iters = 20
+	// Exercise every engine in the candidate, including the two signed helpers.
+	// A developer's installed wrappers cannot stand in for missing roles.
+	helperRoot := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
+	if helperRoot == "" {
+		helperRoot = exttest.Plugin(t, "nectere-exec")
+	} else {
+		_, err := extension.VerifyPlugin(helperRoot, extension.Target(), extension.Trust())
+		w2NoErr(t, err, "SLO4 verify packaged helpers")
+	}
 	parts, worstIn, worstBin, binsTested := make([]string, 0, len(cases)), time.Duration(0), time.Duration(0), 0
 	for _, sc := range cases {
 		eng, turnLats := sc.newEngine(), make([]time.Duration, iters)
@@ -703,12 +711,10 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 			t.Fatalf("SLO4 %s p95=%v >= 1.0s", sc.binName, p95)
 		}
 		worstIn = max(worstIn, p95)
-		short, binEntry := strings.TrimPrefix(sc.binName, "nectere-"), ""
-		if binPath := soakFindStyle3Binary(env.pluginRoot, sc.binName); binPath != "" {
-			binP95 := soakRunStyle3Binary(t, env.ctx, binPath, rootID, sc.wsRoot, sc.binName, sc.wantAction, sc.payload, initLine, iters)
-			worstBin, binsTested, binEntry = max(worstBin, binP95), binsTested+1, fmt.Sprintf("/bin=%v", binP95.Round(time.Microsecond))
-		}
-		parts = append(parts, fmt.Sprintf("%s(in=%v%s)", short, p95.Round(time.Microsecond), binEntry))
+		short := strings.TrimPrefix(sc.binName, "nectere-")
+		binP95 := soakRunStyle3Binary(t, env.ctx, helperRoot, rootID, sc.wsRoot, sc.binName, sc.wantAction, sc.payload, initLine, iters)
+		worstBin, binsTested = max(worstBin, binP95), binsTested+1
+		parts = append(parts, fmt.Sprintf("%s(in=%v/bin=%v)", short, p95.Round(time.Microsecond), binP95.Round(time.Microsecond)))
 	}
 	slices.Sort(parts)
 	return fmt.Sprintf("| SLO 4 (Style #3 Zero-Token Latency) | All 8 engines >=20 iters, p95<1.0s, 0 LLM tokens | 8/8 engines (%d/8 compiled binaries) x %d iters, worst_inproc_p95=%v, worst_bin_p95=%v, llm_tokens=0 | PASS |",

@@ -530,7 +530,6 @@ func translatePromptForCursorTarget(agentName, text, serverName string) string {
 
 func rewriteForCursor(text, serverName string) string {
 	out := strings.NewReplacer(
-		"Nexum v2.4.0", "Nexum v3.1.0",
 		// MCP schema and server identifiers
 		"   - Do NOT waste a turn calling `read_file` on `~/.gemini/antigravity/mcp/nectere_nectere/*.json` schema files -- all exact tool signatures are listed below. Call `call_mcp_tool` directly in parallel with your work.",
 		"   - Invoke the `"+serverName+"` MCP tools (`nex_*`) directly; do NOT search for external MCP schema files.",
@@ -909,8 +908,6 @@ func rewriteForGenericHost(text, host string) string {
 		"ServerName=\"nectere_nectere\"", "nectere MCP",
 		"`nectere_nectere`", "`nectere`",
 		"nectere_nectere", "nectere",
-		"(Nexum v2.4.0)", "(Nexum v3.1.0)",
-		"Nexum v2.4.0", "Nexum v3.1.0",
 		"`call_mcp_tool`", "the `nectere` MCP tools (`nex_*`)",
 		"call_mcp_tool", "nectere MCP tools",
 		"sidecar://nectere/dag_runner/?view=aux", "http://127.0.0.1:<port>/?token=<token>",

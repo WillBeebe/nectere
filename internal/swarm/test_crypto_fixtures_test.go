@@ -23,8 +23,8 @@ import (
 //
 // Zero crypto downgrade: every restored Paillier key is a verified 3072-bit modulus and
 // every ballot/proof/partial decryption runs full 3072-bit arithmetic.
-// Dedicated live keygen tests (e.g., TestAccord_LockFreePaillierKeygenAndPreGenerator using
-// its own local paillierKeyPool, and live NewThresholdDKGCustody tests) remain fully active.
+// Dedicated live keygen tests (e.g., paillier_pool_test.go in non-short mode and
+// live NewThresholdDKGCustody tests) remain fully active.
 func TestMain(m *testing.M) {
 	v3.ConfigurePaillierForTesting(4, 2, restoreSharedTestPaillierKey3072)
 	v3.SuppressThresholdRefillForTesting(3072, 2, 3)
@@ -267,24 +267,111 @@ func waitWakerIdle(t *testing.T, mgr *Manager, swarmID, memberName string, timeo
 func TestCryptoFixtures_3072BitIntegrityAndParallelWipeIsolation(t *testing.T) {
 	t.Parallel()
 
-	tk := sharedTestPaillierKey3072(t)
-	if bits := new(big.Int).SetBytes(tk.PublicKey()).BitLen(); bits != 3072 {
-		t.Fatalf("sharedTestPaillierKey3072 modulus = %d bits, want 3072", bits)
+	// Production 3072-bit minimum must fail closed below 3072 bits.
+	if _, err := nex.NewSealedTallyKey(2048); err == nil {
+		t.Fatal("expected nex.NewSealedTallyKey(2048) to fail closed below 3072 bits")
+	}
+
+	tk1 := sharedTestPaillierKey3072(t)
+	tk2 := sharedTestPaillierKey3072(t)
+	if tk1 == tk2 {
+		t.Fatal("expected sharedTestPaillierKey3072 to return fresh isolated key copies")
+	}
+	for i, tk := range []*nex.SealedTallyKey{tk1, tk2} {
+		if bits := new(big.Int).SetBytes(tk.PublicKey()).BitLen(); bits != 3072 {
+			t.Fatalf("sharedTestPaillierKey3072[%d] modulus = %d bits, want 3072", i, bits)
+		}
 	}
 	if stats := DefaultPaillierKeyPoolStats(); stats.Capacity < 1 {
 		t.Fatalf("expected DefaultPaillierKeyPoolStats().Capacity >= 1, got %+v", stats)
 	}
 
-	// Verify concurrent parallel custodians can Wipe() independently without affecting peers.
+	// Build a minimal threshold snapshot with a detached unwiped peer custodian bound to
+	// the shared 3072-bit (2,3) template BEFORE parallel goroutines wipe their own custodians.
+	coordID, coordPub := v3TestIdentity(t)
+	peerA1ID, peerA1Pub := v3TestIdentity(t)
+	_, peerA2Pub := v3TestIdentity(t)
+	_, peerA3Pub := v3TestIdentity(t)
+	voterID, voterPub := v3TestIdentity(t)
+	peerAuthPubs := []nex.Public{peerA1Pub, peerA2Pub, peerA3Pub}
+
+	peerDKG := newSharedThresholdCustody3072(t, peerAuthPubs)
+	peerPubBundle, err := peerDKG.PublicBundle()
+	if err != nil {
+		t.Fatalf("peerDKG.PublicBundle: %v", err)
+	}
+	peerCust, ok := peerDKG.TakeCustodian(peerA1Pub.ID())
+	if !ok || peerCust == nil {
+		t.Fatal("peerDKG.TakeCustodian(peerA1) missing")
+	}
+	peerDKG.WipeUndetached()
+
+	v3Mgr := NewV3AccordManager()
+	const (
+		sid    = "swm-fixture-wipe-isolation"
+		gateID = "g_wipe_isolation"
+	)
+	if _, err := v3Mgr.OpenAccord(V3AccordOpenRequest{
+		SwarmID:               sid,
+		GateID:                gateID,
+		Purpose:               "Verify parallel custodian wipe isolation on shared 3072-bit fixture",
+		Privacy:               BallotPrivacyThresholdPaillier,
+		ThresholdEnabled:      true,
+		Threshold:             2,
+		ThresholdBits:         3072,
+		ThresholdPublicBundle: peerPubBundle,
+		Participants:          []nex.Public{coordPub, peerA1Pub, peerA2Pub, peerA3Pub, voterPub},
+		AuthorizedProposers:   []string{voterPub.ID()},
+		AuthorizedAttesters:   []string{coordPub.ID()},
+		FreezeAuthority:       coordPub.ID(),
+		TallyAuthority:        coordPub.ID(),
+		ThresholdAuthorities:  peerAuthPubs,
+		Voters: []nex.TwoPhaseVoter{
+			{Actor: voterPub.ID(), Weight: 1, DomainRoles: []string{"reviewer"}},
+		},
+		MinProposals:      1,
+		MaxOptions:        2,
+		BallotMode:        nex.BallotSingleChoice,
+		TieBreak:          nex.TieBreakLexicographicID,
+		MinApprovalCount:  1,
+		MinApprovalWeight: 1,
+	}); err != nil {
+		t.Fatalf("OpenAccord(wipe isolation): %v", err)
+	}
+	if _, _, err := v3Mgr.ProposeOption(sid, gateID, voterID, nex.AccordOption{
+		ID:       "opt_keep",
+		Title:    "Keep isolated shares intact",
+		Priority: 1,
+		Binding:  nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "continue", ActionHash: nex.Hash("keep")},
+	}, 100); err != nil {
+		t.Fatalf("ProposeOption: %v", err)
+	}
+	if _, _, err := v3Mgr.FreezeProposals(sid, gateID, coordID, 110); err != nil {
+		t.Fatalf("FreezeProposals: %v", err)
+	}
+	if _, err := v3Mgr.CastSealedBallot(sid, gateID, voterID, map[string]nex.BallotPosition{"opt_keep": nex.BallotApprove}, nex.Hash("wipe-rat"), 120); err != nil {
+		t.Fatalf("CastSealedBallot: %v", err)
+	}
+	snap, err := v3Mgr.PrepareThresholdSnapshot(sid, gateID)
+	if err != nil {
+		t.Fatalf("PrepareThresholdSnapshot: %v", err)
+	}
+	bundlePre, err := v3Mgr.ExportBundle(sid, gateID)
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+
+	// Verify concurrent parallel custodians can Wipe() independently and fail closed
+	// without affecting unwiped peers sharing the same underlying 3072-bit template.
 	var wg sync.WaitGroup
 	for g := range 3 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			var pubs []nex.Public
-			for range 3 {
-				_, pub := v3TestIdentity(t)
-				pubs = append(pubs, pub)
+			ids := make([]nex.Identity, 3)
+			pubs := make([]nex.Public, 3)
+			for i := range 3 {
+				ids[i], pubs[i] = v3TestIdentity(t)
 			}
 			c := newSharedThresholdCustody3072(t, pubs)
 			pb, err := c.PublicBundle()
@@ -301,8 +388,25 @@ func TestCryptoFixtures_3072BitIntegrityAndParallelWipeIsolation(t *testing.T) {
 				return
 			}
 			cust.Wipe()
+			cust.Wipe() // idempotent
+			if _, wErr := cust.ComputePartial(pb.Authorities, snap, ids[0], int64(130+idx)); wErr == nil || !strings.Contains(wErr.Error(), "wiped") {
+				t.Errorf("worker %d expected wiped custodian ComputePartial error, got %v", idx, wErr)
+			}
 			c.WipeUndetached()
 		}(g)
 	}
 	wg.Wait()
+
+	// Unwiped peer custodian must still compute and verify a valid partial after parallel wipes.
+	partial, err := peerCust.ComputePartial(bundlePre.Spec.ThresholdAuthorities, snap, peerA1ID, 150)
+	if err != nil {
+		t.Fatalf("unwiped peer custodian ComputePartial failed after parallel wipes: %v", err)
+	}
+	if err := nex.VerifyTwoPhaseThresholdPartial(bundlePre.Spec.ThresholdPublicKey, bundlePre.Spec.ThresholdAuthorities, snap, partial); err != nil {
+		t.Fatalf("VerifyTwoPhaseThresholdPartial(unwiped peer): %v", err)
+	}
+	peerCust.Wipe()
+	if _, err := peerCust.ComputePartial(bundlePre.Spec.ThresholdAuthorities, snap, peerA1ID, 151); err == nil || !strings.Contains(err.Error(), "wiped") {
+		t.Fatalf("expected peer custodian to fail closed after Wipe, got %v", err)
+	}
 }

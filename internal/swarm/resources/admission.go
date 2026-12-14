@@ -164,6 +164,9 @@ type aimdPool struct {
 	initWindow int
 	entries    map[string]*aimdEntry
 	nowFn      func() time.Time
+	nextObsSeq uint64
+	lastObsSeq uint64
+	lastObsAt  time.Time
 }
 
 func newAIMDPool(maxLocal int, seedKeys ...string) aimdPool {
@@ -190,6 +193,54 @@ func (p *aimdPool) now() time.Time {
 		return p.nowFn()
 	}
 	return time.Now()
+}
+
+// BeginObservation allocates a monotonic sequence number before an asynchronous
+// host catalog fetch so late/stale responses cannot overwrite newer observations.
+func (p *aimdPool) beginObservation() uint64 {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	p.nextObsSeq++
+	seq := p.nextObsSeq
+	p.mu.Unlock()
+	return seq
+}
+
+// LastObservationSeq returns the sequence number of the latest applied observation.
+func (p *aimdPool) LastObservationSeq() uint64 {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	seq := p.lastObsSeq
+	p.mu.Unlock()
+	return seq
+}
+
+func (p *aimdPool) acceptObservationLocked(seq uint64, observedAt time.Time) bool {
+	if seq > 0 && seq <= p.lastObsSeq {
+		return false
+	}
+	if !observedAt.IsZero() && !p.lastObsAt.IsZero() && observedAt.Before(p.lastObsAt) {
+		return false
+	}
+	if seq > 0 {
+		if seq > p.nextObsSeq {
+			p.nextObsSeq = seq
+		}
+		if seq > p.lastObsSeq {
+			p.lastObsSeq = seq
+		}
+	} else {
+		p.nextObsSeq++
+		p.lastObsSeq = p.nextObsSeq
+	}
+	if !observedAt.IsZero() && (p.lastObsAt.IsZero() || observedAt.After(p.lastObsAt)) {
+		p.lastObsAt = observedAt
+	}
+	return true
 }
 
 // HasWaiters reports whether any tracked key currently has deferred tasks awaiting dispatch.
@@ -333,6 +384,8 @@ func (p *aimdPool) setDeferred(key string, deferred, createIfMissing bool, initM
 
 type FamilyAdmission struct{ aimdPool }
 
+func (c *FamilyAdmission) BeginObservation() uint64 { return c.pool().beginObservation() }
+
 func (c *FamilyAdmission) pool() *aimdPool {
 	if c == nil {
 		return nil
@@ -388,10 +441,19 @@ func (c *FamilyAdmission) ClearDeferred(family string) {
 	c.pool().setDeferred(NormalizeFamily(family), false, false, nil)
 }
 
-// UpdateFromModels refreshes freeze and low-quota AIMD signals from live models.
+// UpdateObservations refreshes freeze and low-quota AIMD signals from live models.
 func (c *FamilyAdmission) UpdateObservations(models []FamilyObservation) {
 	if c == nil || len(models) == 0 {
 		return
+	}
+	c.UpdateObservationsSeq(0, models, c.pool().now())
+}
+
+// UpdateObservationsSeq applies family quota observations fenced by sequence and
+// timestamp, returning false without mutating state when the observation is stale.
+func (c *FamilyAdmission) UpdateObservationsSeq(seq uint64, models []FamilyObservation, observedAt time.Time) bool {
+	if c == nil || len(models) == 0 {
+		return false
 	}
 	type agg struct {
 		seen, anyEnabled, anyQuotaKnown bool
@@ -419,7 +481,15 @@ func (c *FamilyAdmission) UpdateObservations(models []FamilyObservation) {
 		}
 	}
 	softFloor := SoftQuotaFloorPct()
+	applied := false
 	c.withLock(func(now time.Time) {
+		if !c.acceptObservationLocked(seq, observedAt) {
+			return
+		}
+		effNow := observedAt
+		if effNow.IsZero() {
+			effNow = now
+		}
 		for fam, a := range byFam {
 			if !a.seen {
 				continue
@@ -432,10 +502,12 @@ func (c *FamilyAdmission) UpdateObservations(models []FamilyObservation) {
 				st.resetAt = a.resetAt
 			}
 			if a.anyEnabled && a.anyQuotaKnown && a.maxQuota < softFloor {
-				st.decrease(c.minWindow, now)
+				st.decrease(c.minWindow, effNow)
 			}
 		}
+		applied = true
 	})
+	return applied
 }
 
 func inferUnitFromBucketID(bid string) string {
@@ -473,6 +545,8 @@ type BucketAdmission struct {
 	staticHints       map[string]BucketMeta
 	enumHints         map[string]string
 }
+
+func (c *BucketAdmission) BeginObservation() uint64 { return c.pool().beginObservation() }
 
 func (c *BucketAdmission) SetModelProfile(profile string) {
 	if c == nil {
@@ -527,12 +601,21 @@ func statusFromEntry(st *aimdEntry, now time.Time) BucketStatus {
 }
 
 func (c *BucketAdmission) UpdateObservations(models []lsclient.ModelInfo, agg BucketObservations, now time.Time) {
+	c.UpdateObservationsSeq(0, models, agg, now)
+}
+
+// UpdateObservationsSeq applies bucket observations fenced by sequence and
+// timestamp, returning false without mutating state when the observation is stale.
+func (c *BucketAdmission) UpdateObservationsSeq(seq uint64, models []lsclient.ModelInfo, agg BucketObservations, now time.Time) bool {
 	if c == nil || len(models) == 0 {
-		return
+		return false
 	}
 	softFloor := SoftQuotaFloorPct()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.acceptObservationLocked(seq, now) {
+		return false
+	}
 	c.models = append([]lsclient.ModelInfo(nil), models...)
 	c.modelsUnavailable = false
 	c.modelBuckets, c.labelBuckets = maps.Clone(agg.ModelBuckets), maps.Clone(agg.LabelBuckets)
@@ -548,6 +631,7 @@ func (c *BucketAdmission) UpdateObservations(models []lsclient.ModelInfo, agg Bu
 			st.decrease(c.minWindow, now)
 		}
 	}
+	return true
 }
 
 func (c *BucketAdmission) AdvertisedBucketQuotas() (map[string]int, map[string]int) {
@@ -695,9 +779,22 @@ func (c *BucketAdmission) ModelsSnapshot() []lsclient.ModelInfo {
 // ForgetModelsSnapshot invalidates routing candidates while retaining bucket
 // accounting for admitted work and outstanding quota waits.
 func (c *BucketAdmission) ForgetModelsSnapshot() {
+	c.ForgetModelsSnapshotSeq(0)
+}
+
+// ForgetModelsSnapshotSeq invalidates routing candidates only when seq is not
+// superseded by a newer observation.
+func (c *BucketAdmission) ForgetModelsSnapshotSeq(seq uint64) bool {
+	if c == nil {
+		return false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.acceptObservationLocked(seq, time.Time{}) {
+		return false
+	}
 	c.modelsUnavailable = true
+	return true
 }
 
 func (p *aimdPool) SetClockForTests(fn func() time.Time) {
@@ -705,6 +802,7 @@ func (p *aimdPool) SetClockForTests(fn func() time.Time) {
 	defer p.mu.Unlock()
 	p.nowFn = fn
 }
+func (c *FamilyAdmission) Now() time.Time { return c.pool().now() }
 func (c *BucketAdmission) Now() time.Time { return c.pool().now() }
 func (c *BucketAdmission) LookupBucket(enum, label string) string {
 	if c == nil {

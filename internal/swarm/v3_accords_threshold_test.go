@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	v3 "github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -187,6 +190,11 @@ func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
 		Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "hold", ActionHash: nex.Hash("act:late")},
 	}, 135); !errors.Is(err, nex.ErrTwoPhasePhase) {
 		t.Fatalf("expected ErrTwoPhasePhase post-freeze, got %v", err)
+	}
+
+	if testing.Short() {
+		t.Log("Live crypto suite covers concurrent encrypted voting and proof checks")
+		return
 	}
 
 	// Phase-2 concurrent binary NXOR01 CDS94 sealed ballots under -race.
@@ -369,6 +377,11 @@ func TestV3ThresholdAccord_DKGZeroSingleHostCustodyAndSubsets(t *testing.T) {
 	}
 	if _, _, err := v3Mgr.FreezeProposals(sid, gateID, coordID, 110); err != nil {
 		t.Fatalf("FreezeProposals: %v", err)
+	}
+
+	if testing.Short() {
+		t.Log("Live crypto suite covers partial decryption and quorum proofs")
+		return
 	}
 
 	// Phase-2 Approval sealed ballots.
@@ -608,6 +621,11 @@ func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
 		OptionID: "opt_keep", VetoOptionID: "opt_upgrade", Rationale: "veto unsupported",
 	}); err == nil {
 		t.Fatal("expected blocking veto to be rejected on v3 Accord")
+	}
+
+	if testing.Short() {
+		t.Log("Live crypto suite covers encrypted deferred-evidence resolution")
+		return
 	}
 
 	// All 3 voters cast binary NXOR01 CDS94 sealed ballots while t_deferred is still incomplete -> remains open!
@@ -1087,5 +1105,189 @@ func TestV3ThresholdAccord_LiveDKG3072FloorAndCustody(t *testing.T) {
 	}
 	if rem := dkg.RemainingCount(); rem != 0 {
 		t.Fatalf("expected 0 remaining custodians after TakeCustodian, got %d", rem)
+	}
+}
+
+// TestV3Accord_SealedPaillierRestartRecoveryAndProofs verifies that an in-flight
+// 3072-bit sealed Paillier Accord survives a full Manager restart (including cache
+// eviction and vaulted tally-key restoration), settles cleanly, and verifies offline
+// after a subsequent restart.
+func TestV3Accord_SealedPaillierRestartRecoveryAndProofs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ls := newFakeSwarmLS()
+	dir := t.TempDir()
+
+	mgr, err := NewManager(ls, dir, dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager(initial): %v", err)
+	}
+	mgr.SetTimingForTests(10*time.Millisecond, 5*time.Millisecond)
+
+	coordConv := "conv-coord-" + sanitizeName(t.Name())
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Sealed Paillier Restart Recovery",
+		GoalPurpose:       "Verify sealed Accord state, vaulted 3072-bit key, and offline proofs across restarts",
+		CoordinatorConvID: coordConv,
+	})
+	if err != nil {
+		mgr.Close()
+		t.Fatalf("InitSwarm: %v", err)
+	}
+	sid := snap.SwarmID
+
+	voters := []string{"v1", "v2", "v3"}
+	convs := make(map[string]string, len(voters))
+	for _, vn := range voters {
+		mem, sErr := mgr.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID:      sid,
+			CallerConvID: coordConv,
+			Name:         vn,
+			Role:         RoleVerifier,
+			Brief:        "Vote in sealed recovery test " + vn,
+		})
+		if sErr != nil {
+			mgr.Close()
+			t.Fatalf("SpawnMember(%s): %v", vn, sErr)
+		}
+		convs[vn] = mem.ConversationID
+	}
+
+	autoFalse := false
+	ac, err := mgr.OpenAccord(OpenAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "g_sealed_restart",
+		Purpose:      "Verify sealed Paillier recovery across Manager restarts",
+		Privacy:      nex.BallotPrivacySealedPaillier,
+		AutoResolve:  &autoFalse,
+		Voters:       voters,
+		Options: []AccordOptionSpec{
+			{ID: "opt_ship", Title: "Ship verified build"},
+			{ID: "opt_hold", Title: "Hold release"},
+		},
+	})
+	if err != nil {
+		mgr.Close()
+		t.Fatalf("OpenAccord(g_sealed_restart): %v", err)
+	}
+
+	if testing.Short() {
+		// Exercise a cold read of the open gate. The non-short case also
+		// crosses two restarts with encrypted ballots and verifies the proof.
+		v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, ac.AccordID))
+		mgr.Close()
+		restored, err := NewManager(ls, dir, dir, nil)
+		noErr(t, err, "reopen sealed gate")
+		defer restored.Close()
+		live, err := restored.getLive(sid)
+		noErr(t, err, "load sealed gate")
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		_, err = restored.loadAccordSpecLocked(live, ac.AccordID)
+		noErr(t, err, "load cold sealed spec")
+		return
+	}
+
+	// Cast first sealed ballot before restart.
+	if _, err := mgr.CastAccordBallot(CastBallotRequest{
+		SwarmID:      sid,
+		CallerConvID: convs["v1"],
+		GateID:       "g_sealed_restart",
+		OptionID:     "opt_ship",
+		Rationale:    "v1 sealed rationale before restart",
+	}); err != nil {
+		mgr.Close()
+		t.Fatalf("CastAccordBallot(v1): %v", err)
+	}
+
+	// Evict in-memory spec cache and close Manager to simulate full daemon restart.
+	cacheKey := accordCacheKey(sid, ac.AccordID)
+	v3.DefaultAccordSupport().ForgetSpec(cacheKey)
+	mgr.Close()
+
+	mgr2, err := NewManager(ls, dir, dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager(restart 1): %v", err)
+	}
+	mgr2.SetTimingForTests(10*time.Millisecond, 5*time.Millisecond)
+
+	// Cast remaining ballots after restart (cold AccordSpec reload from store).
+	for _, vote := range []struct {
+		voter string
+		opt   string
+		rat   string
+	}{
+		{"v2", "opt_ship", "v2 sealed rationale after restart"},
+		{"v3", "opt_hold", "v3 sealed rationale after restart"},
+	} {
+		if _, err := mgr2.CastAccordBallot(CastBallotRequest{
+			SwarmID:      sid,
+			CallerConvID: convs[vote.voter],
+			GateID:       "g_sealed_restart",
+			OptionID:     vote.opt,
+			Rationale:    vote.rat,
+		}); err != nil {
+			mgr2.Close()
+			t.Fatalf("CastAccordBallot(%s after restart): %v", vote.voter, err)
+		}
+	}
+
+	// ResolveAccord restores the 3072-bit Paillier key from the encrypted vault,
+	// decrypts the homomorphic tally, and verifies the GMR equality proof.
+	resolved, err := mgr2.ResolveAccord(ResolveAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "g_sealed_restart",
+		Reason:       "Settle sealed Accord after restart",
+	})
+	if err != nil {
+		mgr2.Close()
+		t.Fatalf("ResolveAccord(g_sealed_restart): %v", err)
+	}
+	if resolved.Phase != nex.AccordPhaseDecided || resolved.Outcome == nil || resolved.Outcome.WinningOptionID != "opt_ship" || !resolved.SealedProofOK {
+		mgr2.Close()
+		t.Fatalf("unexpected resolved sealed Accord after restart: phase=%s outcome=%+v proofOK=%v",
+			resolved.Phase, resolved.Outcome, resolved.SealedProofOK)
+	}
+	if len(resolved.ReleasedRationales) != 3 || resolved.TamperedRationales != 0 {
+		mgr2.Close()
+		t.Fatalf("unexpected released rationales after restart: released=%d tampered=%d",
+			len(resolved.ReleasedRationales), resolved.TamperedRationales)
+	}
+	mgr2.Close()
+
+	// Second restart: verify persisted swarm proofs and standalone offline Accord bundle.
+	mgr3, err := NewManager(ls, dir, dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager(restart 2): %v", err)
+	}
+	defer mgr3.Close()
+
+	rep, err := mgr3.VerifySwarmProofs(sid, true)
+	if err != nil {
+		t.Fatalf("VerifySwarmProofs after second restart: %v", err)
+	}
+	if !rep.AllVerified || !rep.GoalPlanVerified {
+		t.Fatalf("expected AllVerified && GoalPlanVerified after restart, got %+v", rep)
+	}
+	var verifiedSealedJSON bool
+	for _, it := range rep.Items {
+		if it.Kind == "accord_bundle" && it.Name == "g_sealed_restart" {
+			if !it.Verified || !it.Sealed || it.ExportJSON == "" {
+				t.Fatalf("unexpected sealed Accord proof item after restart: %+v", it)
+			}
+			var decoded nex.AccordBundle
+			if err := json.Unmarshal([]byte(it.ExportJSON), &decoded); err != nil {
+				t.Fatalf("unmarshal exported sealed Accord bundle: %v", err)
+			}
+			if _, err := nex.VerifyAccordBundle(decoded, ac.AccordID, resolved.Head); err != nil {
+				t.Fatalf("offline nex.VerifyAccordBundle after restart: %v", err)
+			}
+			verifiedSealedJSON = true
+		}
+	}
+	if !verifiedSealedJSON {
+		t.Fatal("missing g_sealed_restart proof item in VerifySwarmProofs after restart")
 	}
 }

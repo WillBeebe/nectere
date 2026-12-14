@@ -1,6 +1,6 @@
 {
   "name": "brokered-verify-worker",
-  "description": "Zero-LLM-token deterministic Style #3 executable verification worker executing allowlisted build and test commands through the Phase 0B single-flight BuildBroker (POST /api/verify/run) with Ed25519-signed ExecutionReceipts and deterministic nex_work_report delivery over member-scoped nexexec1.* auth (Nexum v3.1.0, RoleWorker).",
+  "description": "Zero-LLM-token deterministic Style #3 executable verification worker executing allowlisted build and test commands through the Phase 0B single-flight BuildBroker (POST /api/verify/run) with Ed25519-signed ExecutionReceipts and deterministic nex_work_report delivery over member-scoped nexexec1.* auth (Nexum, RoleWorker).",
   "main_agent": false,
   "subagent": true,
   "hidden": true,

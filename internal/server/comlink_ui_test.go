@@ -226,7 +226,7 @@ assert(domIds['freshness-mesh-alert'].textContent.includes('Check custom VPN ses
 })());
 `
 	runJSHarness(t, "comlink_ui_runtime_test",
-		[]string{"assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "js:" + swarmDagStubs, "assets/js/07_boot.js"},
+		appJSFixtureAssets("format", "api", "ui", "js:"+swarmDagStubs, "boot"),
 		false, prelude, body)
 }
 
@@ -383,6 +383,6 @@ assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], '
 assert(domIds['btn-swarm-peers'].parentNode && domIds['btn-swarm-peers'].parentNode.id === 'swarm-peers-anchor', 'btn-swarm-peers stays nested in swarm-peers-anchor');
 `
 	runJSHarness(t, "peers_dropdown_p1_runtime",
-		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"},
+		appJSFamilyModules("store", "format", "api", "ui", "swarm"),
 		false, prelude, body)
 }

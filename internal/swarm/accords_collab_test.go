@@ -63,6 +63,11 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 		t.Fatalf("expected ZERO stranded rationales in KeyVault after failed Transact, got %+v", stranded)
 	}
 
+	if testing.Short() {
+		t.Log("Live crypto suite covers rationale release, shuffling and author checks")
+		return
+	}
+
 	// Cast 3 valid sealed ballots, including a combined ballot+veto by v2 testing separate VetoReason!
 	r1 := "v1 secret rationale: opt_a avoids lock contention"
 	r2 := "v2 secret rationale: opt_b has quadratic complexity"
@@ -480,6 +485,11 @@ func TestAccordPromotePublicToSealedPolicyHash(t *testing.T) {
 	if !slices.Contains(stage2Guarded.EvidenceTasks, "t_arch_ev") || len(stage2Guarded.MandatoryRoles) != 1 {
 		t.Fatalf("expected CarryGuards=true to carry EvidenceTasks & MandatoryRoles, got ev=%v roles=%+v",
 			stage2Guarded.EvidenceTasks, stage2Guarded.MandatoryRoles)
+	}
+
+	if testing.Short() {
+		t.Log("Live crypto suite covers sealed tally after public promotion")
+		return
 	}
 
 	// Vote sealed on Stage 2B -> auto-resolves homomorphically, releases anonymized rationales, AND rejects promoting sealed Stage 2B!

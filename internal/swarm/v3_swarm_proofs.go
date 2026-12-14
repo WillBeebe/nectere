@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/proof"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -107,16 +108,7 @@ func normalizeV3SwarmInitConfig(req InitSwarmRequest) (v3SwarmInitConfig, error)
 }
 
 func normalizeConsensusMode(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", ConsensusModeSingle:
-		return ConsensusModeSingle, nil
-	case ConsensusModeMajority, "raft":
-		return ConsensusModeMajority, nil
-	case ConsensusModeBFT, "bft", "hotstuff":
-		return ConsensusModeBFT, nil
-	default:
-		return "", fmt.Errorf("unsupported consensus_mode %q (want single, majority, or bft)", raw)
-	}
+	return proof.NormalizeConsensusMode(raw)
 }
 
 func swarmStoreOpenOpts(st *SwarmSnapshot) ShardedGoalStoreOptions {
@@ -426,47 +418,17 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 		return nil, err
 	}
 
-	witnessIDs := make([]string, 0, len(p.reqWitnesses)+1)
-	partMap := make(map[string]nex.Public)
-	addPart := func(pub nex.Public) {
-		if pub.ID() != "" {
-			partMap[pub.ID()] = pub
-		}
-	}
-	addPart(p.witPub)
-	addPart(p.workerPub)
-	addPart(p.coordPub)
-	for _, wn := range p.reqWitnesses {
-		if wp, ok := p.witPubByName[wn]; ok && wp.ID() != "" {
-			addPart(wp)
-			witnessIDs = append(witnessIDs, wp.ID())
-		}
-	}
-	if !slices.Contains(witnessIDs, p.witPub.ID()) {
-		witnessIDs = append(witnessIDs, p.witPub.ID())
-	}
-	participants := make([]nex.Public, 0, len(partMap))
-	for _, pub := range partMap {
-		participants = append(participants, pub)
-	}
-	workers := []string{}
-	if p.workerPubID != "" {
-		workers = []string{p.workerPubID}
-	}
-	deciders := []string{}
-	if p.coordPub.ID() != "" {
-		deciders = []string{p.coordPub.ID()}
-	}
-	totalN := max(len(witnessIDs), 1)
-	quorum := nex.WitnessQuorum{RequiredM: totalN, TotalN: totalN}
-	policy := nex.GradedReviewPolicy{
-		MaxAllowedMajor: 0,
-		BlockOnCritical: true,
-	}
-	if strings.EqualFold(strings.TrimSpace(p.dissentPolicy), "record") && p.severity != nex.SeverityBlocking && p.severity != nex.SeverityCritical {
-		policy.MaxAllowedMajor = totalN
-		policy.BlockOnCritical = false
-	}
+	plan := proof.AssembleV3WitnessReviewSpecPlan(proof.V3WitnessReviewSpecInput{
+		WitnessPub:    p.witPub,
+		WorkerPub:     p.workerPub,
+		WorkerPubID:   p.workerPubID,
+		CoordPub:      p.coordPub,
+		WitnessPubs:   p.witPubByName,
+		ReqWitnesses:  p.reqWitnesses,
+		DissentPolicy: p.dissentPolicy,
+		Dissent:       p.dissent,
+		Severity:      p.severity,
+	})
 
 	specKey := p.taskName + ":" + p.protoID
 	ls.v3Mu.Lock()
@@ -486,12 +448,12 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 			sanitizeName(fmt.Sprintf("%s-g%d", p.taskName, max(p.generation, 1))),
 			truncateText(nonEmpty(p.taskPurpose, p.taskName), 240),
 			p.stageID,
-			participants,
-			workers,
-			witnessIDs,
-			deciders,
-			quorum,
-			policy,
+			plan.Participants,
+			plan.Workers,
+			plan.WitnessIDs,
+			plan.Deciders,
+			plan.Quorum,
+			plan.Policy,
 			sodMgr,
 		)
 		if bErr != nil {
@@ -519,19 +481,11 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 		ls.v3Mu.Unlock()
 	}
 
-	severity := p.severity
-	if severity == "" {
-		if p.dissent {
-			severity = nex.SeverityBlocking
-		} else {
-			severity = nex.SeverityAdvisory
-		}
-	}
 	review, err := SignV3GradedReviewFromVault(spec, p.witVault, p.caller, V3GradedReviewInput{
 		StageID:         p.stageID,
 		TargetDigest:    p.reportHash,
 		ModelFamily:     p.witFamily,
-		Severity:        severity,
+		Severity:        plan.EffectiveSeverity,
 		Approve:         !p.dissent,
 		Score:           p.score,
 		Assessment:      p.assessment,
@@ -547,7 +501,7 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 	if _, err := sess.SubmitGradedReview(review); err != nil {
 		return nil, err
 	}
-	if err := sodMgr.RecordReviewOutcome(p.stageID, p.witPub.ID(), !p.dissent, severity, policy); err != nil {
+	if err := sodMgr.RecordReviewOutcome(p.stageID, p.witPub.ID(), !p.dissent, plan.EffectiveSeverity, plan.Policy); err != nil {
 		return nil, err
 	}
 	return &v3WitnessReviewResult{review: review, blocking: blocking}, nil
@@ -571,59 +525,15 @@ func (m *Manager) BuildSwarmCausalSoD(swarmID string) (*V3CausalSoDManager, erro
 	snap := ls.snapshotLocked()
 	ls.mu.RUnlock()
 
-	for _, tn := range snap.TaskOrder {
-		t := snap.Tasks[tn]
-		if t == nil {
-			continue
-		}
-		workerID := ""
-		if t.Assignee != "" {
-			if am := snap.Members[t.Assignee]; am != nil {
-				workerID = am.PublicID
-			}
-		}
-		if workerID == "" && len(t.Reviews) == 0 && t.CausalStageID == "" {
-			continue
-		}
-		stageID := nonEmpty(t.CausalStageID, t.Name)
-		var parents []string
-		for _, pd := range t.PendingDeps {
-			if pt := snap.Tasks[pd.TaskName]; pt != nil {
-				parents = append(parents, nonEmpty(pt.CausalStageID, pt.Name))
-			}
-		}
-		artDigest := ""
-		for _, ref := range t.Artifacts {
-			artDigest = ref.Digest
-			break
-		}
-		if err := sodMgr.EnsureStage(nex.StageArtifactEvent{
-			StageID:           stageID,
-			Generation:        max(int(t.Generation), 1),
-			WorkerID:          workerID,
-			ParentStageIDs:    parents,
-			ArtifactLineageID: artDigest,
-		}); err != nil {
+	for _, stage := range proof.ExtractCausalSoDInputs(snap) {
+		if err := sodMgr.EnsureStage(stage.Event); err != nil {
 			return nil, err
 		}
-		for _, rv := range t.Reviews {
-			witRef := nonEmpty(rv.WitnessID, rv.Witness)
-			if err := sodMgr.AdmitReviewer(stageID, witRef); err != nil {
+		for _, rv := range stage.Reviews {
+			if err := sodMgr.AdmitReviewer(stage.Event.StageID, rv.WitnessRef); err != nil {
 				return nil, err
 			}
-			sev := rv.ReviewSeverity
-			if sev == "" {
-				if rv.Dissent {
-					sev = nex.SeverityBlocking
-				} else {
-					sev = nex.SeverityAdvisory
-				}
-			}
-			pol := nex.GradedReviewPolicy{MaxAllowedMajor: 0, BlockOnCritical: true}
-			if t.DissentPolicy == "record" && sev != nex.SeverityBlocking {
-				pol.BlockOnCritical = false
-			}
-			if err := sodMgr.RecordReviewOutcome(stageID, witRef, !rv.Dissent, sev, pol); err != nil {
+			if err := sodMgr.RecordReviewOutcome(stage.Event.StageID, rv.WitnessRef, rv.Approve, rv.Severity, rv.Policy); err != nil {
 				return nil, err
 			}
 		}
@@ -811,75 +721,33 @@ func (m *Manager) enrichProofReportWithV3(rep *SwarmProofReport, swarmID string,
 	clusterID := ls.swarmClusterIDLocked()
 	ls.mu.RUnlock()
 
-	if stats, sErr := m.SwarmStoreStats(swarmID); sErr == nil && stats != nil {
-		rep.GoalStoreMode = nonEmpty(stats.GoalStoreMode, snap.GoalStoreMode)
-		rep.ShardCount = stats.ShardCount
-		rep.ConsensusMode = nonEmpty(stats.ConsensusMode, snap.ConsensusMode)
-		rep.EpochHeight = stats.EpochHeight
-		rep.EpochHead = stats.EpochHead
-		rep.StateRoot = stats.StateRoot
-	} else {
-		rep.GoalStoreMode = snap.GoalStoreMode
-		rep.ConsensusMode = snap.ConsensusMode
-		rep.EpochHeight = snap.EpochHeight
-		rep.EpochHead = snap.EpochHead
-		rep.StateRoot = snap.StateRoot
+	stats, sErr := m.SwarmStoreStats(swarmID)
+	if sErr != nil {
+		stats = nil
 	}
+	proof.ApplyV3ReportStoreStats(rep, snap, stats)
 
-	hasStreaming := false
-	hasV3Tasks := false
-	hasV3Accords := false
+	var streamingInputs []proof.StreamingReportProofInput
 	for _, tn := range snap.TaskOrder {
 		t := snap.Tasks[tn]
-		if t == nil {
+		if t == nil || (t.StreamingRootDigest == "" && t.Artifacts["streaming_report"].Digest == "") {
 			continue
 		}
-		if t.ProtocolVersion >= ProtocolVersionV3 {
-			hasV3Tasks = true
-		}
-		if t.StreamingRootDigest != "" || t.Artifacts["streaming_report"].Digest != "" {
-			hasStreaming = true
-			if workerPub, ok, _ := vault.PublicKey(t.Assignee); ok && arts != nil {
-				stItem := ProofVerificationItem{
-					Kind:            "streaming_work_report",
-					Name:            t.Name + ":streaming",
-					ID:              t.TaskID,
-					Head:            t.StreamingRootDigest,
-					Outcome:         fmt.Sprintf("chunks=%d", t.StreamingChunks),
-					ProtocolVersion: ProtocolVersionV3,
-					EpochHeight:     t.EpochHeight,
-				}
-				if sealed, sErr := LoadSealedStreamingReport(arts, t.TaskID, t.Generation, workerPub); sErr != nil {
-					stItem.Error = sErr.Error()
-					rep.AllVerified = false
-				} else {
-					stItem.Verified = true
-					stItem.Head = sealed.SealedRootDigest
-					if includeRawJSON {
-						if raw, mErr := json.Marshal(sealed.Report); mErr == nil {
-							stItem.ExportJSON = string(raw)
-						}
-					}
-				}
-				rep.Items = append(rep.Items, stItem)
-				rep.TotalChecked++
-			}
+		if workerPub, ok, _ := vault.PublicKey(t.Assignee); ok && arts != nil {
+			sealed, loadErr := LoadSealedStreamingReport(arts, t.TaskID, t.Generation, workerPub)
+			streamingInputs = append(streamingInputs, proof.StreamingReportProofInput{
+				TaskName:            t.Name,
+				TaskID:              t.TaskID,
+				StreamingRootDigest: t.StreamingRootDigest,
+				StreamingChunks:     t.StreamingChunks,
+				EpochHeight:         t.EpochHeight,
+				SealedRootDigest:    sealed.SealedRootDigest,
+				Report:              sealed.Report,
+				Err:                 loadErr,
+			})
 		}
 	}
-
-	for i := range rep.Items {
-		if rep.Items[i].Kind == "accord_bundle" {
-			if ac := snap.Accords[rep.Items[i].Name]; ac != nil && IsV3AccordPrivacy(ac.Privacy) {
-				hasV3Accords = true
-				rep.Items[i].ProtocolVersion = ProtocolVersionV3
-				if ac.Privacy == BallotPrivacyThresholdPaillier || ac.ThresholdT > 0 {
-					rep.Items[i].Kind = "two_phase_threshold_accord"
-				} else {
-					rep.Items[i].Kind = "two_phase_sealed_accord"
-				}
-			}
-		}
-	}
+	hasStreaming, hasV3Tasks, hasV3Accords := proof.ApplyV3ReportStreamingAndAccords(rep, snap, streamingInputs, includeRawJSON)
 
 	ls.v3Mu.Lock()
 	var protoKeys []string
@@ -900,101 +768,48 @@ func (m *Manager) enrichProofReportWithV3(rep *SwarmProofReport, swarmID string,
 	authStatus, authErr := m.SwarmAuthorityClusterStatus(swarmID, true)
 	hasAuthority := authErr == nil && authStatus != nil
 
-	v3Active := snap.ProtocolVersion >= ProtocolVersionV3 ||
-		rep.GoalStoreMode == GoalStoreSharded ||
-		(rep.ConsensusMode != "" && rep.ConsensusMode != ConsensusModeSingle) ||
-		hasStreaming || hasV3Tasks || hasV3Accords || hasAuthority || len(sessionsCopy) > 0
-
-	if v3Active {
-		rep.ProtocolVersion = max(snap.ProtocolVersion, ProtocolVersionV3)
+	if proof.IsV3ReportActive(snap, rep, hasStreaming, hasV3Tasks, hasV3Accords, hasAuthority, len(sessionsCopy)) {
+		causalIn := &proof.CausalSoDProofInput{}
 		if sodMgr, sErr := m.BuildSwarmCausalSoD(swarmID); sErr != nil {
-			rep.AllVerified = false
-			rep.Items = append(rep.Items, ProofVerificationItem{
-				Kind:            "causal_sod",
-				Name:            "causal_sod_graph",
-				ID:              swarmID,
-				Outcome:         "invalid",
-				Verified:        false,
-				ProtocolVersion: ProtocolVersionV3,
-				Error:           sErr.Error(),
-			})
-			rep.TotalChecked++
+			causalIn.BuildErr = sErr
 		} else {
 			bundleBytes, bundle, bErr := sodMgr.ExportAndVerifyProofBundleJSON()
-			item := ProofVerificationItem{
-				Kind:            "causal_sod",
-				Name:            "causal_sod_graph",
-				ID:              swarmID,
-				Head:            nex.Hash(bundle),
-				Outcome:         fmt.Sprintf("stages=%d", len(bundle.Stages)),
-				Verified:        bErr == nil,
-				ProtocolVersion: ProtocolVersionV3,
-			}
-			if bErr != nil {
-				item.Error = bErr.Error()
-				rep.AllVerified = false
-			} else {
-				rep.CausalSoDVerified = true
-				if includeRawJSON {
-					item.ExportJSON = string(bundleBytes)
-				}
-			}
-			rep.Items = append(rep.Items, item)
-			rep.TotalChecked++
+			causalIn.Bundle = bundle
+			causalIn.BundleJSON = bundleBytes
+			causalIn.VerifyErr = bErr
 		}
 
+		transcriptInputs := make([]proof.ProtocolV3TranscriptProofInput, 0, len(sessionsCopy))
 		for idx, sess := range sessionsCopy {
-			tr := sess.Transcript()
-			vErr := sess.VerifyTranscript()
-			item := ProofVerificationItem{
-				Kind:            "protocol_v3_transcript",
-				Name:            fmt.Sprintf("protocol_v3:%s", specsCopy[idx].Nonce),
-				ID:              specsCopy[idx].ProtocolID,
-				Head:            nex.Hash(tr),
-				Outcome:         fmt.Sprintf("stages=%d", len(specsCopy[idx].Stages)),
-				Verified:        vErr == nil,
-				ProtocolVersion: ProtocolVersionV3,
-			}
-			if vErr != nil {
-				item.Error = vErr.Error()
-				rep.AllVerified = false
-			} else if includeRawJSON {
-				if raw, mErr := json.Marshal(tr); mErr == nil {
-					item.ExportJSON = string(raw)
-				}
-			}
-			rep.Items = append(rep.Items, item)
-			rep.TotalChecked++
+			transcriptInputs = append(transcriptInputs, proof.ProtocolV3TranscriptProofInput{
+				Nonce:      specsCopy[idx].Nonce,
+				ProtocolID: specsCopy[idx].ProtocolID,
+				StageCount: len(specsCopy[idx].Stages),
+				Transcript: sess.Transcript(),
+				VerifyErr:  sess.VerifyTranscript(),
+			})
 		}
 
+		var epochIn *proof.EpochChainProofInput
 		if hasAuthority {
 			cErr := m.V3AuthorityLogs().VerifyCluster(clusterID)
-			rep.EpochHeight = authStatus.Height
-			rep.EpochHead = authStatus.HeadHash
-			rep.StateRoot = authStatus.StateRoot
-			rep.EpochChainVerified = cErr == nil
-			item := ProofVerificationItem{
-				Kind:            "epoch_chain",
-				Name:            clusterID,
-				ID:              clusterID,
-				Head:            authStatus.HeadHash,
-				Outcome:         fmt.Sprintf("%s height=%d", authStatus.Mode, authStatus.Height),
-				Verified:        cErr == nil,
-				ProtocolVersion: ProtocolVersionV3,
-				EpochHeight:     authStatus.Height,
-				Anchored:        authStatus.CheckpointCount > 0,
+			var statusJSON []byte
+			if cErr == nil && includeRawJSON {
+				statusJSON, _ = json.Marshal(authStatus)
 			}
-			if cErr != nil {
-				item.Error = cErr.Error()
-				rep.AllVerified = false
-			} else if includeRawJSON {
-				if raw, mErr := json.Marshal(authStatus); mErr == nil {
-					item.ExportJSON = string(raw)
-				}
+			epochIn = &proof.EpochChainProofInput{
+				ClusterID:       clusterID,
+				Mode:            authStatus.Mode,
+				Height:          authStatus.Height,
+				HeadHash:        authStatus.HeadHash,
+				StateRoot:       authStatus.StateRoot,
+				CheckpointCount: authStatus.CheckpointCount,
+				StatusJSON:      statusJSON,
+				VerifyErr:       cErr,
 			}
-			rep.Items = append(rep.Items, item)
-			rep.TotalChecked++
 		}
+
+		proof.ApplyV3ActiveProofItems(rep, swarmID, snap, causalIn, transcriptInputs, epochIn, includeRawJSON)
 	}
 
 	for _, ch := range rep.Children {
@@ -1002,11 +817,9 @@ func (m *Manager) enrichProofReportWithV3(rep *SwarmProofReport, swarmID string,
 			if cErr := m.enrichProofReportWithV3(ch, ch.SwarmID, includeRawJSON); cErr != nil {
 				return cErr
 			}
-			if !ch.AllVerified {
-				rep.AllVerified = false
-			}
 		}
 	}
+	proof.PropagateChildReportVerification(rep)
 	return nil
 }
 
@@ -1055,24 +868,10 @@ func (m *Manager) HasV3Artifacts(swarmID string) bool {
 	}
 	st := ls.snapshotLocked()
 	clusterID := ls.swarmClusterIDLocked()
-	if st.ProtocolVersion >= ProtocolVersionV3 || st.GoalStoreMode == GoalStoreSharded ||
-		(st.ConsensusMode != "" && st.ConsensusMode != ConsensusModeSingle) || st.EpochHeight > 0 {
-		ls.mu.RUnlock()
+	ls.mu.RUnlock()
+	if proof.SnapshotHasV3Artifacts(st) {
 		return true
 	}
-	for _, t := range st.Tasks {
-		if t != nil && (t.ProtocolVersion >= ProtocolVersionV3 || t.StreamingRootDigest != "" || t.Artifacts["streaming_report"].Digest != "") {
-			ls.mu.RUnlock()
-			return true
-		}
-	}
-	for _, ac := range st.Accords {
-		if ac != nil && IsV3AccordPrivacy(ac.Privacy) {
-			ls.mu.RUnlock()
-			return true
-		}
-	}
-	ls.mu.RUnlock()
 	if _, aErr := m.SwarmAuthorityClusterStatus(swarmID, false); aErr == nil && clusterID != "" {
 		return true
 	}
@@ -1161,36 +960,40 @@ func (m *Manager) ExportSwarmProofsWithV3(req V3ExportProofsRequest) (*V3ProofEx
 		}
 		return true
 	}
-	out.AllVerified = recomputeBaseVerified(&out.ProofExportBundle)
+	baseAllVerified := recomputeBaseVerified(&out.ProofExportBundle)
+	stats, sErr := m.SwarmStoreStats(base.SwarmID)
+	if sErr != nil {
+		stats = nil
+	}
+	sel := proof.ResolveV3ExportSelection(proof.V3ExportFlags{
+		IncludeV3Proofs:         req.IncludeV3Proofs,
+		VerifyCausalSoD:         req.VerifyCausalSoD,
+		VerifyEpochChain:        req.VerifyEpochChain,
+		IncludeStreamingReports: req.IncludeStreamingReports,
+		IncludeProtocolV3:       req.IncludeProtocolV3,
+		IncludeThresholdAccords: req.IncludeThresholdAccords,
+	})
 
-	if stats, sErr := m.SwarmStoreStats(base.SwarmID); sErr == nil && stats != nil {
-		out.GoalStoreMode = nonEmpty(stats.GoalStoreMode, snap.GoalStoreMode)
-		out.ConsensusMode = nonEmpty(stats.ConsensusMode, snap.ConsensusMode)
-		out.ShardCount = stats.ShardCount
-		out.ShardedTasks = stats.ShardedTasks
-		out.EpochHeight = stats.EpochHeight
-		out.EpochHead = stats.EpochHead
-		out.StateRoot = stats.StateRoot
-	} else {
-		out.GoalStoreMode = snap.GoalStoreMode
-		out.ConsensusMode = snap.ConsensusMode
+	assemblyIn := proof.V3ExportAssemblyInput{
+		BaseAllVerified: baseAllVerified,
+		Snapshot:        snap,
+		StoreStats:      stats,
+		Selection:       sel,
 	}
 
-	includeAll := req.IncludeV3Proofs || (!req.VerifyCausalSoD && !req.VerifyEpochChain && !req.IncludeStreamingReports && !req.IncludeProtocolV3 && !req.IncludeThresholdAccords)
-
-	if includeAll || req.VerifyCausalSoD {
-		sodMgr, sErr := m.BuildSwarmCausalSoD(base.SwarmID)
-		if sErr != nil {
-			out.AllVerified = false
-		} else if _, bundle, bErr := sodMgr.ExportAndVerifyProofBundleJSON(); bErr != nil {
-			out.AllVerified = false
+	if sel.CausalSoD {
+		causalIn := &proof.CausalSoDProofInput{}
+		if sodMgr, cErr := m.BuildSwarmCausalSoD(base.SwarmID); cErr != nil {
+			causalIn.BuildErr = cErr
 		} else {
-			out.CausalSoDVerified = true
-			out.CausalSoDBundle = &bundle
+			_, bundle, bErr := sodMgr.ExportAndVerifyProofBundleJSON()
+			causalIn.Bundle = bundle
+			causalIn.VerifyErr = bErr
 		}
+		assemblyIn.CausalSoD = causalIn
 	}
 
-	if includeAll || req.IncludeStreamingReports {
+	if sel.StreamingReports {
 		for _, tn := range snap.TaskOrder {
 			t := snap.Tasks[tn]
 			if t == nil || (t.StreamingRootDigest == "" && t.Artifacts["streaming_report"].Digest == "") {
@@ -1198,19 +1001,18 @@ func (m *Manager) ExportSwarmProofsWithV3(req V3ExportProofsRequest) (*V3ProofEx
 			}
 			workerPub, ok, _ := vault.PublicKey(t.Assignee)
 			if !ok {
-				out.AllVerified = false
+				assemblyIn.StreamingReports = append(assemblyIn.StreamingReports, proof.StreamingExportInput{MissingWorkerPub: true})
 				continue
 			}
-			sealed, sErr := LoadSealedStreamingReport(arts, t.TaskID, t.Generation, workerPub)
-			if sErr != nil || sealed.Report == nil {
-				out.AllVerified = false
-				continue
-			}
-			out.StreamingWorkReports = append(out.StreamingWorkReports, *sealed.Report)
+			sealed, loadErr := LoadSealedStreamingReport(arts, t.TaskID, t.Generation, workerPub)
+			assemblyIn.StreamingReports = append(assemblyIn.StreamingReports, proof.StreamingExportInput{
+				Report: sealed.Report,
+				Err:    loadErr,
+			})
 		}
 	}
 
-	if includeAll || req.IncludeThresholdAccords {
+	if sel.ThresholdAccords {
 		for _, gid := range snap.AccordOrder {
 			ac := snap.Accords[gid]
 			if ac == nil || !IsV3AccordPrivacy(ac.Privacy) {
@@ -1218,21 +1020,24 @@ func (m *Manager) ExportSwarmProofsWithV3(req V3ExportProofsRequest) (*V3ProofEx
 			}
 			if ac.Privacy == BallotPrivacyThresholdPaillier || ac.ThresholdT > 0 {
 				if tb, tErr := m.V3Accords().ExportThresholdBundle(base.SwarmID, ac.GateID); tErr == nil {
-					if !verifiedV3Accords[ac.GateID] && VerifyTwoPhaseThresholdAccordCached(DefaultProofCache(), tb) != nil {
-						out.AllVerified = false
-					}
-					out.TwoPhaseThresholdAccords = append(out.TwoPhaseThresholdAccords, tb)
+					assemblyIn.ThresholdAccords = append(assemblyIn.ThresholdAccords, proof.ThresholdAccordExportInput{
+						GateID:          ac.GateID,
+						AlreadyVerified: verifiedV3Accords[ac.GateID],
+						Bundle:          tb,
+					})
 				}
 			} else if sb, sErr := m.V3Accords().ExportBundle(base.SwarmID, ac.GateID); sErr == nil {
-				if !verifiedV3Accords[ac.GateID] && ac.Phase != nex.AccordPhaseOpen && VerifyTwoPhaseSealedAccordCached(DefaultProofCache(), sb) != nil {
-					out.AllVerified = false
-				}
-				out.TwoPhaseSealedAccords = append(out.TwoPhaseSealedAccords, sb)
+				assemblyIn.SealedAccords = append(assemblyIn.SealedAccords, proof.SealedAccordExportInput{
+					GateID:          ac.GateID,
+					Phase:           ac.Phase,
+					AlreadyVerified: verifiedV3Accords[ac.GateID],
+					Bundle:          sb,
+				})
 			}
 		}
 	}
 
-	if includeAll || req.IncludeProtocolV3 {
+	if sel.ProtocolV3 {
 		ls.v3Mu.Lock()
 		var keys []string
 		for k := range ls.v3Sessions {
@@ -1241,30 +1046,46 @@ func (m *Manager) ExportSwarmProofsWithV3(req V3ExportProofsRequest) (*V3ProofEx
 		sort.Strings(keys)
 		for _, k := range keys {
 			if sess := ls.v3Sessions[k]; sess != nil {
-				tr := sess.Transcript()
-				if sess.VerifyTranscript() != nil {
-					out.AllVerified = false
-				}
-				out.ProtocolV3Transcripts = append(out.ProtocolV3Transcripts, tr)
+				assemblyIn.ProtocolTranscripts = append(assemblyIn.ProtocolTranscripts, proof.ProtocolV3TranscriptExportInput{
+					Transcript: sess.Transcript(),
+					VerifyErr:  sess.VerifyTranscript(),
+				})
 			}
 		}
 		ls.v3Mu.Unlock()
 	}
 
-	if includeAll || req.VerifyEpochChain {
+	if sel.EpochChain {
 		if st, aErr := m.SwarmAuthorityClusterStatus(base.SwarmID, true); aErr == nil && st != nil {
-			out.EpochHeight = st.Height
-			out.EpochHead = st.HeadHash
-			out.StateRoot = st.StateRoot
-			out.EpochCommits = slices.Clone(st.Commits)
-			out.CertifiedCheckpoints = slices.Clone(st.Checkpoints)
-			if m.V3AuthorityLogs().VerifyCluster(st.ClusterID) != nil {
-				out.AllVerified = false
-			} else {
-				out.EpochChainVerified = true
+			assemblyIn.EpochChain = &proof.EpochChainExportInput{
+				Height:      st.Height,
+				HeadHash:    st.HeadHash,
+				StateRoot:   st.StateRoot,
+				Commits:     st.Commits,
+				Checkpoints: st.Checkpoints,
+				VerifyErr:   m.V3AuthorityLogs().VerifyCluster(st.ClusterID),
 			}
 		}
 	}
+
+	assembled := proof.AssembleV3ProofExport(DefaultProofCache(), assemblyIn)
+	out.AllVerified = assembled.AllVerified
+	out.GoalStoreMode = assembled.GoalStoreMode
+	out.ConsensusMode = assembled.ConsensusMode
+	out.ShardCount = assembled.ShardCount
+	out.ShardedTasks = assembled.ShardedTasks
+	out.CausalSoDVerified = assembled.CausalSoDVerified
+	out.CausalSoDBundle = assembled.CausalSoDBundle
+	out.EpochChainVerified = assembled.EpochChainVerified
+	out.EpochHeight = assembled.EpochHeight
+	out.EpochHead = assembled.EpochHead
+	out.StateRoot = assembled.StateRoot
+	out.TwoPhaseSealedAccords = assembled.TwoPhaseSealedAccords
+	out.TwoPhaseThresholdAccords = assembled.TwoPhaseThresholdAccords
+	out.StreamingWorkReports = assembled.StreamingWorkReports
+	out.ProtocolV3Transcripts = assembled.ProtocolV3Transcripts
+	out.EpochCommits = assembled.EpochCommits
+	out.CertifiedCheckpoints = assembled.CertifiedCheckpoints
 	return out, nil
 }
 

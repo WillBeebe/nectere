@@ -304,6 +304,7 @@ func TestDecisionsBridge_TriggerDAGReflexAsync_GatingAndBoardAdvisory(t *testing
 }
 
 func TestDecisionsBridge_TriggerDissentTriageAsync_GatingAndBoardAdvisory(t *testing.T) {
+	t.Setenv(decisions.EnvActiveHooks, "cost_router,dag_reflex,dissent_triage")
 	h := newTestHarness(t, withTiming(15*time.Millisecond, 10*time.Millisecond))
 	f := h.initSwarm("conv-coord-dissent", "Dissent Swarm", "Test dissent_triage")
 

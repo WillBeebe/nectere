@@ -11,6 +11,7 @@ import (
 )
 
 func TestReviewDecisionDedup_JevRunnerSuppressesDuplicateDissentTriage(t *testing.T) {
+	t.Setenv(decisions.EnvActiveHooks, "cost_router,dag_reflex,dissent_triage")
 	var dissentCalls atomic.Int32
 	var reflexCalls atomic.Int32
 	var remoteCalls atomic.Int32
@@ -104,6 +105,7 @@ func TestReviewDecisionDedup_JevRunnerSuppressesDuplicateDissentTriage(t *testin
 }
 
 func TestReviewDecisionDedup_RemoteOnlyFallbackWhenJevRunnerNil(t *testing.T) {
+	t.Setenv(decisions.EnvActiveHooks, "cost_router,dag_reflex,dissent_triage")
 	var remoteDissentCalls atomic.Int32
 	var remoteReflexCalls atomic.Int32
 
@@ -168,6 +170,7 @@ func TestReviewDecisionDedup_RemoteOnlyFallbackWhenJevRunnerNil(t *testing.T) {
 }
 
 func TestReviewDecisionDedup_BatchSuppressesDuplicateDissentTriage(t *testing.T) {
+	t.Setenv(decisions.EnvActiveHooks, "cost_router,dag_reflex,dissent_triage")
 	var dissentCalls atomic.Int32
 	var reflexCalls atomic.Int32
 

@@ -397,13 +397,13 @@ func parseCodexToolInput(raw any) map[string]any {
 	return args
 }
 
-func normalizeCodexToolEditedPath(args map[string]any, toolName, cwd string, wsPaths []string) {
+func normalizeCodexToolEditedPath(args map[string]any, toolName, cwd string, wsPaths []string) []string {
 	if args == nil {
-		return
+		return nil
 	}
+	var cands []string
 	p := extractEditedPath(args)
 	if p == "" {
-		var cands []string
 		for _, patchKey := range []string{"patch", "input", "patch_text", "diff", "raw"} {
 			if rawPatch, ok := args[patchKey].(string); ok && strings.TrimSpace(rawPatch) != "" {
 				cands = append(cands, extractPatchEditedPaths(rawPatch)...)
@@ -419,7 +419,7 @@ func normalizeCodexToolEditedPath(args map[string]any, toolName, cwd string, wsP
 		p = pickBestEditedPath(cands, cwd, wsPaths)
 	}
 	if p == "" {
-		return
+		return nil
 	}
 	if !filepath.IsAbs(p) && strings.TrimSpace(cwd) != "" {
 		p = filepath.Join(strings.TrimSpace(cwd), p)
@@ -427,6 +427,7 @@ func normalizeCodexToolEditedPath(args map[string]any, toolName, cwd string, wsP
 	if _, exists := args["file_path"]; !exists || !filepath.IsAbs(extractEditedPath(args)) {
 		args["file_path"] = p
 	}
+	return additionalPatchPaths(cands, p, cwd)
 }
 
 func isShellToolName(name string) bool {
@@ -613,7 +614,7 @@ func handleHookWithFormatAndExit(format, event string, raw []byte) (map[string]a
 	}
 
 	if resolvedFormat == hookFormatCodex && event == "post-tool-use" && in.ToolCall != nil {
-		normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, codexCWD, in.WorkspacePaths)
+		in.additionalEdits = normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, codexCWD, in.WorkspacePaths)
 	}
 
 	// For Codex post-tool-use, strip tool_response before calling sidecar so the

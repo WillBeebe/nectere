@@ -542,7 +542,7 @@ runPromise((async () => {
 })());
 `
 	runJSHarness(t, "transcript_viewer_ui",
-		[]string{"assets/preload.js", "assets/js/01_format.js", "assets/js/02_api.js"},
+		appJSFixtureAssets("assets/preload.js", "format", "api"),
 		true, prelude, body)
 }
 

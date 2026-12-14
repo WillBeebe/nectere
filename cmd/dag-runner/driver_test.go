@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -651,11 +652,16 @@ func TestComlinkOperatorReadHandler_StripsCallerFieldsAndRejectsDecisionEval(t *
 }
 
 type wakeWiringMockDriver struct {
-	sent atomic.Int64
+	sent     atomic.Int64
+	canceled atomic.Int64
+	closed   atomic.Int64
 }
 
 func (m *wakeWiringMockDriver) DriverMeta() harness.Meta { return harness.Meta{Name: "codex"} }
-func (m *wakeWiringMockDriver) Close() error             { return nil }
+func (m *wakeWiringMockDriver) Close() error {
+	m.closed.Add(1)
+	return nil
+}
 func (m *wakeWiringMockDriver) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	return nil, nil
 }
@@ -685,6 +691,7 @@ func (m *wakeWiringMockDriver) HandlePermission(context.Context, string, string,
 	return nil
 }
 func (m *wakeWiringMockDriver) CancelCascadeInvocation(context.Context, string, bool) error {
+	m.canceled.Add(1)
 	return nil
 }
 func (m *wakeWiringMockDriver) GetTranscript(context.Context, string) (*harness.Transcript, error) {
@@ -694,35 +701,98 @@ func (m *wakeWiringMockDriver) GetTranscriptTail(context.Context, string, int) (
 	return &harness.Transcript{}, nil
 }
 
-func TestMutableLSWiring_PreservesInterfacesAndInteractiveWakes(t *testing.T) {
+func readRunnerSSEEvent(t *testing.T, r *bufio.Reader, timeout time.Duration) (event, data string) {
+	t.Helper()
+	type res struct {
+		line string
+		err  error
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		ch := make(chan res, 1)
+		go func() {
+			l, err := r.ReadString('\n')
+			ch <- res{l, err}
+		}()
+		select {
+		case got := <-ch:
+			if got.err != nil {
+				t.Fatalf("SSE read: %v", got.err)
+			}
+			line := strings.TrimRight(got.line, "\r\n")
+			if line == "" {
+				if event != "" || data != "" {
+					return event, data
+				}
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if v, ok := strings.CutPrefix(line, "event:"); ok {
+				event = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "data:"); ok {
+				data = strings.TrimSpace(v)
+			}
+		case <-time.After(time.Until(deadline)):
+			t.Fatalf("timed out waiting for SSE event")
+		}
+	}
+	t.Fatalf("timed out waiting for complete SSE event")
+	return "", ""
+}
+
+func TestInteractiveWakeWiring_PreManagerHubSharedClientAndShutdown(t *testing.T) {
 	base := &wakeWiringMockDriver{}
-	late, setTarget := wrapMutableLS(base)
-	drReq(t, late != nil, "expected non-nil late LS")
+	wakeHub, sharedLS, executionLS := prepareInteractiveWakeClients(base)
+	drReq(t, wakeHub != nil && sharedLS != nil && executionLS == sharedLS, "expected one hub and shared decorated client")
 
-	if _, ok := late.(harness.Driver); !ok {
-		t.Fatal("late LS must preserve harness.Driver")
+	if _, ok := sharedLS.(harness.Driver); !ok {
+		t.Fatal("shared LS must preserve harness.Driver")
 	}
-	if _, ok := late.(harness.TranscriptProvider); !ok {
-		t.Fatal("late LS must preserve harness.TranscriptProvider")
+	if _, ok := sharedLS.(harness.TranscriptProvider); !ok {
+		t.Fatal("shared LS must preserve harness.TranscriptProvider")
 	}
-	if _, ok := late.(harness.TailTranscriptProvider); !ok {
-		t.Fatal("late LS must preserve harness.TailTranscriptProvider")
+	if _, ok := sharedLS.(harness.TailTranscriptProvider); !ok {
+		t.Fatal("shared LS must preserve harness.TailTranscriptProvider")
 	}
-	if _, ok := late.(lsclient.ModelStatusProvider); ok {
-		t.Fatal("late LS must NOT fabricate unimplemented lsclient.ModelStatusProvider")
+	if _, ok := sharedLS.(lsclient.ModelStatusProvider); ok {
+		t.Fatal("shared LS must NOT fabricate unimplemented lsclient.ModelStatusProvider")
 	}
 
-	srv := server.New(server.Config{PluginRoot: t.TempDir(), DataDir: t.TempDir(), Token: "tok-wake", LS: late})
+	dataDir := t.TempDir()
+	engMgr, err := engine.NewManager(executionLS, dataDir)
+	drReq(t, err == nil, "engine.NewManager: %v", err)
+	sm, err := swarm.NewManager(executionLS, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	defer sm.Close()
+
+	mcpExec := &mcp.Executor{
+		Swarms:  sm,
+		LS:      sharedLS,
+		DataDir: dataDir,
+		Token:   "tok-wake",
+	}
+	srv := server.New(server.Config{
+		PluginRoot:       t.TempDir(),
+		DataDir:          dataDir,
+		Token:            "tok-wake",
+		LS:               sharedLS,
+		InteractiveWakes: wakeHub,
+		Manager:          engMgr,
+		Swarms:           sm,
+		MCP:              mcpExec,
+	})
 	t.Cleanup(srv.Close)
-	wrapped := srv.WrapLSWithInteractiveWakes(base)
-	setTarget(wrapped)
 
-	// Verify headless fallback works when no SSE wake subscriber is connected.
-	err := late.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+	drReq(t, srv.WrapLSWithInteractiveWakes(sharedLS) == sharedLS, "server must share injected wake hub without double-wrapping")
+
+	// Verify headless fallback delivers strictly once when no SSE wake subscriber is connected.
+	err = executionLS.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
 		CascadeID: "conv-no-sub",
 		Prompt:    "hello",
 	})
-	drReq(t, err == nil && base.sent.Load() == 1, "expected fallback to base driver")
+	drReq(t, err == nil && base.sent.Load() == 1, "expected single fallback to base driver, err=%v sent=%d", err, base.sent.Load())
 
 	// Start real test HTTP server with wake SSE subscriber and verify interception.
 	ts := httptest.NewServer(srv.Handler())
@@ -735,16 +805,64 @@ func TestMutableLSWiring_PreservesInterfacesAndInteractiveWakes(t *testing.T) {
 	drReq(t, err == nil && resp.StatusCode == http.StatusOK, "SSE connect failed: resp=%v err=%v", resp, err)
 	defer resp.Body.Close()
 
+	reader := bufio.NewReader(resp.Body)
+	connLine, err := reader.ReadString('\n')
+	drReq(t, err == nil && strings.HasPrefix(connLine, ": connected"), "expected : connected, got %q err=%v", connLine, err)
+
 	// Send wake -> intercepted and NOT forwarded to base headless SendUserCascadeMessage (times out if unacked).
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	wakeErr := late.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+	wakeErr := executionLS.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
 		CascadeID:       "conv-sse-live",
 		Prompt:          "interactive wake",
 		ClientMessageID: "cmsg-dag-1",
 	})
 	drReq(t, errors.Is(wakeErr, context.DeadlineExceeded), "expected timeout error from interactive wake interception, got %v", wakeErr)
 	drReq(t, base.sent.Load() == 1, "base headless SendUserCascadeMessage must NOT run when SSE subscriber attached")
+	evName, _ := readRunnerSSEEvent(t, reader, time.Second)
+	drReq(t, evName == "wake", "expected timed-out wake frame, got %q", evName)
+
+	// Send wake and ack via HTTP -> succeeds without calling base.
+	ackErrCh := make(chan error, 1)
+	go func() {
+		ackErrCh <- sharedLS.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+			CascadeID:       "conv-sse-live",
+			Prompt:          "acked wake",
+			ClientMessageID: "cmsg-dag-ack",
+		})
+	}()
+	evName, rawData := readRunnerSSEEvent(t, reader, time.Second)
+	drReq(t, evName == "wake", "expected ack wake frame, got %q", evName)
+	var wakeEv struct {
+		ID string `json:"id"`
+	}
+	drReq(t, json.Unmarshal([]byte(rawData), &wakeEv) == nil && wakeEv.ID != "", "decode wake id: %s", rawData)
+	ackReq, err := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/conv-sse-live/wakes/"+wakeEv.ID+"/ack", nil)
+	drReq(t, err == nil, "NewRequest ack: %v", err)
+	ackReq.Header.Set("X-Sidecar-Token", "tok-wake")
+	ackResp, err := http.DefaultClient.Do(ackReq)
+	drReq(t, err == nil && ackResp.StatusCode == http.StatusOK, "POST ack failed: resp=%v err=%v", ackResp, err)
+	ackResp.Body.Close()
+	drReq(t, <-ackErrCh == nil, "acked wake must succeed")
+	drReq(t, base.sent.Load() == 1, "acked wake must not reach base")
+
+	// Cancel routes through interactive SSE when attached.
+	drReq(t, executionLS.CancelCascadeInvocation(context.Background(), "conv-sse-live", true) == nil, "interactive cancel")
+	cancelEv, _ := readRunnerSSEEvent(t, reader, time.Second)
+	drReq(t, cancelEv == "cancel" && base.canceled.Load() == 0, "expected SSE cancel without base cancel, ev=%q baseCanceled=%d", cancelEv, base.canceled.Load())
+
+	// Server owns hub shutdown and does not close the underlying driver; runner closes driver once.
+	srv.Close()
+	drReq(t, base.closed.Load() == 0, "srv.Close() must not close driver")
+
+	closedReq, err := http.NewRequest(http.MethodGet, ts.URL+"/api/sessions/conv-sse-live/wakes", nil)
+	drReq(t, err == nil, "NewRequest after close: %v", err)
+	closedReq.Header.Set("X-Sidecar-Token", "tok-wake")
+	closedResp, err := http.DefaultClient.Do(closedReq)
+	drReq(t, err == nil && closedResp.StatusCode == http.StatusServiceUnavailable, "expected 503 after srv.Close(), got resp=%v err=%v", closedResp, err)
+	closedResp.Body.Close()
+
+	drReq(t, base.Close() == nil && base.closed.Load() == 1, "driver must be closed once")
 }
 
 func assertDriverCapsExact(t *testing.T, label string, base, got lsclient.API) {
@@ -784,31 +902,43 @@ func assertDriverCapsExact(t *testing.T, label string, base, got lsclient.API) {
 	eq("ModelStatusProvider", wMSP, gMSP)
 }
 
-func TestMutableLSWiring_AllDriversExactCapabilities(t *testing.T) {
-	srv := server.New(server.Config{PluginRoot: t.TempDir(), DataDir: t.TempDir(), Token: "tok-all-drv"})
-	t.Cleanup(srv.Close)
-
+func TestInteractiveWakeWiring_AllSixDriversExactCapabilities(t *testing.T) {
 	drivers := []struct {
-		name string
-		drv  harness.Driver
+		name        string
+		drv         harness.Driver
+		wantNilExec bool
 	}{
-		{"antigravity", antigravity.New(nil)},
-		{"codex", codex.New(nil)},
-		{"claude", claude.New(nil)},
-		{"cursor", cursor.New(nil)},
-		{"opencode", opencode.New(nil)},
-		{"offline", newOfflineDriver(harness.HostAntigravity)},
+		{"antigravity", antigravity.New(nil), true},
+		{"antigravity_online", antigravity.New(&lsclient.Client{}), false},
+		{"codex", codex.New(nil), false},
+		{"claude", claude.New(nil), false},
+		{"cursor", cursor.New(nil), false},
+		{"opencode", opencode.New(nil), false},
+		{"offline", newOfflineDriver(harness.HostAntigravity), false},
 	}
 	for _, tc := range drivers {
 		t.Run(tc.name, func(t *testing.T) {
 			defer tc.drv.Close()
-			late, setTarget := wrapMutableLS(tc.drv)
-			assertDriverCapsExact(t, tc.name+"/mutable", tc.drv, late)
 
-			wrapped := srv.WrapLSWithInteractiveWakes(tc.drv)
-			assertDriverCapsExact(t, tc.name+"/wake", tc.drv, wrapped)
-			setTarget(wrapped)
-			assertDriverCapsExact(t, tc.name+"/late->wake", tc.drv, late)
+			wakeHub, sharedLS, executionLS := prepareInteractiveWakeClients(tc.drv)
+			srv := server.New(server.Config{
+				PluginRoot:       t.TempDir(),
+				DataDir:          t.TempDir(),
+				Token:            "tok-all-drv",
+				LS:               sharedLS,
+				InteractiveWakes: wakeHub,
+			})
+			defer srv.Close()
+
+			assertDriverCapsExact(t, tc.name+"/shared", tc.drv, sharedLS)
+			drReq(t, srv.WrapLSWithInteractiveWakes(sharedLS) == sharedLS, "%s: expected idempotent injected hub wrap", tc.name)
+
+			if tc.wantNilExec {
+				drReq(t, executionLS == nil, "%s: offline Antigravity must keep nil execution client", tc.name)
+			} else {
+				drReq(t, executionLS == sharedLS, "%s: execution client must share decorated client", tc.name)
+				assertDriverCapsExact(t, tc.name+"/exec", tc.drv, executionLS)
+			}
 		})
 	}
 }

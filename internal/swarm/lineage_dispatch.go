@@ -1,0 +1,1271 @@
+package swarm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/lineage"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// --- Verifier Pool & Cross-Tree Witness Independence ---
+
+// attachLazyVerifierPoolLocked wires childLS to inherit parentLS's verifier pool
+// lazily (storing VerifierPoolSwarmID + pool vault reference without copying any
+// verifier MemberRecords or private keys).
+func attachLazyVerifierPoolLocked(parentLS, childLS *liveSwarm) {
+	if parentLS == nil || childLS == nil || !childLS.aggregate.Hydrated() || childLS.aggregate.Lineage() == nil {
+		return
+	}
+	poolID := parentLS.swarmID
+	if parentLS.aggregate.Hydrated() && parentLS.aggregate.Lineage() != nil && parentLS.aggregate.Lineage().VerifierPoolSwarmID != "" {
+		poolID = parentLS.aggregate.Lineage().VerifierPoolSwarmID
+	}
+	childLS.aggregate.SetVerifierPool(poolID)
+	if parentLS.treeTracker != nil {
+		childLS.verifierPoolVault = parentLS.treeTracker.PoolVault(poolID)
+	}
+	if childLS.verifierPoolVault == nil {
+		if poolID == parentLS.swarmID {
+			childLS.verifierPoolVault = parentLS.vault
+		} else {
+			childLS.verifierPoolVault = parentLS.verifierPoolVault
+		}
+	}
+}
+
+// isCrossTreeWitnessDisjointLocked verifies witness (pubID, convID) is strictly
+// disjoint from assignee AND from all ancestor coordinator/worker identities,
+// rejects forked witnesses (non-empty ForkRootConvID / ForkSourceConvID), and
+// bans RolePlanner from serving as an independent witness.
+func (ls *liveSwarm) isCrossTreeWitnessDisjointLocked(witnessName, witnessPubID, witnessConvID string, assigneeMem *MemberRecord) bool {
+	var witnessMem *MemberRecord
+	if ls != nil && ls.aggregate.Hydrated() {
+		witnessMem = ls.aggregate.Member(witnessName)
+		if witnessMem == nil && (witnessConvID != "" || witnessPubID != "") {
+			for _, m := range ls.aggregate.Members() {
+				if m == nil {
+					continue
+				}
+				if (witnessConvID != "" && m.ConversationID == witnessConvID) ||
+					(witnessPubID != "" && m.PublicID == witnessPubID) {
+					witnessMem = m
+					break
+				}
+			}
+		}
+	}
+	if witnessMem != nil {
+		if strings.TrimSpace(witnessMem.ForkRootConvID) != "" || strings.TrimSpace(witnessMem.ForkSourceConvID) != "" {
+			return false
+		}
+		if witnessMem.Role == RolePlanner || IsAttenuatedSubRole(witnessMem.Role) {
+			return false
+		}
+	}
+	if assigneeMem != nil {
+		if witnessName == assigneeMem.Name {
+			return false
+		}
+		if witnessPubID != "" && assigneeMem.PublicID != "" && witnessPubID == assigneeMem.PublicID {
+			return false
+		}
+		if witnessConvID != "" && assigneeMem.ConversationID != "" && witnessConvID == assigneeMem.ConversationID {
+			return false
+		}
+		if witnessConvID != "" {
+			if assigneeMem.ForkRootConvID != "" && witnessConvID == assigneeMem.ForkRootConvID {
+				return false
+			}
+			if assigneeMem.ForkSourceConvID != "" && witnessConvID == assigneeMem.ForkSourceConvID {
+				return false
+			}
+			if ls != nil && ls.aggregate.Hydrated() && areConversationsForkTainted(ls.aggregate.Members(), assigneeMem.ConversationID, witnessConvID) {
+				return false
+			}
+		}
+		if witnessPubID != "" && ls != nil && ls.aggregate.Hydrated() {
+			for _, t := range ls.aggregate.Tasks() {
+				if t != nil && t.Assignee == assigneeMem.Name && t.Lease != nil && t.Lease.ParentLease != nil {
+					if witnessPubID == t.Lease.ParentLease.ParentWorkerID || slices.Contains(t.Lease.ParentLease.AncestorWorkers, witnessPubID) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	if ls.depth > 0 {
+		coordPubID := ""
+		if cm := ls.aggregate.Member(RoleCoordinator); cm != nil {
+			coordPubID = cm.PublicID
+		}
+		if !lineage.IsLineageWitnessDisjoint(ls.depth, ls.aggregate.CoordinatorConvID(), coordPubID, ls.aggregate.Lineage(), witnessName, witnessPubID, witnessConvID) {
+			return false
+		}
+	}
+	return true
+}
+
+// isBlockedAncestorWitnessLocked returns true if convID or pubID appears in
+// Lineage.AncestorWitnessIDs (forbidding ancestor witnesses from becoming workers
+// or coordinators in descendant swarms).
+func (ls *liveSwarm) isBlockedAncestorWitnessLocked(convID, pubID string) bool {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	return lineage.IsBlockedAncestorWitness(ls.aggregate.Lineage(), convID, pubID)
+}
+
+// attachLazyPoolVerifiersLocked lazily selects and attaches eligible verifiers from
+// VerifierPoolSwarmID via leaf-locked verifierPoolState (NEVER acquires S0.mu or Manager.mu!).
+// Returns chosen witness names and queues Manager.byConv adds + async auto-scale checks.
+func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, assigneeMem *MemberRecord, req ClaimTaskRequest) []string {
+	if ls == nil || !ls.aggregate.Hydrated() || ls.aggregate.Lineage() == nil || ls.treeTracker == nil {
+		return nil
+	}
+	poolID := ls.aggregate.Lineage().VerifierPoolSwarmID
+	if poolID == "" {
+		return nil
+	}
+	poolList := ls.treeTracker.ListPoolVerifiers(poolID)
+	if len(poolList) == 0 {
+		return nil
+	}
+
+	// Filter pool verifiers for cross-tree independence (PublicID + ConversationID + ForkRootConvID).
+	eligible := make([]poolVerifierInfo, 0, len(poolList))
+	for _, pv := range poolList {
+		if ls.aggregate.EnrollmentReserved(pv.Name) {
+			continue
+		}
+		if strings.TrimSpace(pv.ForkRootConvID) != "" || strings.TrimSpace(pv.ForkSourceConvID) != "" {
+			continue
+		}
+		if !ls.isCrossTreeWitnessDisjointLocked(pv.Name, pv.PublicID, pv.ConvID, assigneeMem) {
+			continue
+		}
+		eligible = append(eligible, pv)
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+
+	strategy := strings.ToLower(strings.TrimSpace(req.WitnessStrategy))
+	if strategy == "" {
+		strategy = strings.ToLower(strings.TrimSpace(ls.aggregate.DefaultWitnessStrategy()))
+	}
+	wantCount := req.WitnessCount
+	if wantCount <= 0 {
+		wantCount = ls.aggregate.DefaultWitnessCount()
+	}
+	if wantCount <= 0 {
+		if strategy == "cross_family" {
+			wantCount = 2
+		} else {
+			wantCount = 1
+		}
+	}
+	if wantCount > len(eligible) {
+		wantCount = len(eligible)
+	}
+
+	scoreVerifier := func(pv poolVerifierInfo) float64 {
+		if m != nil && m.latencyTracker != nil {
+			return m.latencyTracker.Score(pv.ModelFamily, pv.InFlight, pv.ReviewsCompleted)
+		}
+		wear := 1.0 + 0.015*float64(max(0, pv.ReviewsCompleted))
+		if wear > 1.15 {
+			wear = 1.15
+		}
+		return float64(pv.InFlight+1) * 1000.0 * wear
+	}
+
+	rrOffset := ls.witnessRR
+	ls.witnessRR++
+	sortPool := func(list []poolVerifierInfo) {
+		n := len(list)
+		if n <= 1 {
+			return
+		}
+		pos := make(map[string]int, n)
+		shift := int(rrOffset % uint64(n))
+		for i, v := range list {
+			pos[v.Name] = (i - shift + n) % n
+		}
+		sort.Slice(list, func(i, j int) bool {
+			si, sj := scoreVerifier(list[i]), scoreVerifier(list[j])
+			if si != sj {
+				return si < sj
+			}
+			return pos[list[i].Name] < pos[list[j].Name]
+		})
+	}
+
+	var chosen []poolVerifierInfo
+	switch strategy {
+	case "all_verifiers":
+		chosen = eligible
+	case "round_robin":
+		start := int(rrOffset % uint64(len(eligible)))
+		for i := 0; i < wantCount; i++ {
+			chosen = append(chosen, eligible[(start+i)%len(eligible)])
+		}
+	case "cross_family":
+		byFam := make(map[string][]poolVerifierInfo)
+		nonAutoEligible := make([]poolVerifierInfo, 0, len(eligible))
+		for _, pv := range eligible {
+			fam := strings.ToLower(strings.TrimSpace(pv.ModelFamily))
+			if fam == "" {
+				fam = inferModelFamily(pv.ModelLabel, pv.ModelEnum, pv.ModelRequested)
+			}
+			if fam == "" {
+				fam = "other"
+			}
+			if fam == "auto" {
+				continue
+			}
+			nonAutoEligible = append(nonAutoEligible, pv)
+			byFam[fam] = append(byFam[fam], pv)
+		}
+		for fam := range byFam {
+			sortPool(byFam[fam])
+		}
+		picked := make(map[string]bool, wantCount)
+		for _, fam := range []string{"anthropic", "google", "openai", "composer", "other"} {
+			if len(chosen) >= wantCount {
+				break
+			}
+			if list := byFam[fam]; len(list) > 0 {
+				chosen = append(chosen, list[0])
+				picked[list[0].Name] = true
+			}
+		}
+		if len(chosen) < wantCount {
+			var rem []poolVerifierInfo
+			for _, pv := range nonAutoEligible {
+				if !picked[pv.Name] {
+					rem = append(rem, pv)
+				}
+			}
+			sortPool(rem)
+			for _, pv := range rem {
+				if len(chosen) >= wantCount {
+					break
+				}
+				chosen = append(chosen, pv)
+			}
+		}
+	default:
+		sorted := slices.Clone(eligible)
+		sortPool(sorted)
+		chosen = sorted[:wantCount]
+	}
+
+	now := m.nowForLineage().UTC()
+	parentSwarmID := ""
+	parentTaskName := ""
+	if ls.aggregate.Lineage() != nil {
+		parentSwarmID = ls.aggregate.Lineage().ParentSwarmID
+		parentTaskName = ls.aggregate.Lineage().ParentTaskName
+	}
+
+	var names []string
+	famCount := make(map[string]int)
+	famInFlight := make(map[string]int)
+	for _, pv := range poolList {
+		fam := pv.ModelFamily
+		if fam == "" {
+			fam = "other"
+		}
+		famCount[fam]++
+		famInFlight[fam] += pv.InFlight
+	}
+
+	for _, pv := range chosen {
+		existing := ls.aggregate.Member(pv.Name)
+		if existing == nil || existing.State == MemberStateKilled {
+			_, enrollErr := ls.aggregate.EnrollInheritedVerifier(&MemberRecord{
+				Name:              pv.Name,
+				Role:              RoleVerifier,
+				Agent:             "nexum-verifier",
+				ConversationID:    pv.ConvID,
+				ForkSourceConvID:  pv.ForkSourceConvID,
+				ForkRootConvID:    pv.ForkRootConvID,
+				PublicID:          pv.PublicID,
+				ModelRequested:    pv.ModelRequested,
+				ModelEnum:         pv.ModelEnum,
+				ModelLabel:        pv.ModelLabel,
+				ModelFamily:       pv.ModelFamily,
+				CostTier:          pv.CostTier,
+				Transport:         nonEmpty(pv.Transport, TransportLocal),
+				ComlinkPeer:       pv.ComlinkPeer,
+				ComlinkCallID:     pv.ComlinkCallID,
+				PermissionPolicy:  ls.aggregate.PermissionPolicy(),
+				WorkspaceMode:     WorkspaceInherit,
+				State:             MemberStateWaiting,
+				WakeMode:          WakeModeMentions,
+				WaitingExplicit:   true,
+				KickoffDelivered:  true,
+				Inherited:         true,
+				ReviewsCompleted:  pv.ReviewsCompleted,
+				NeedsRotation:     pv.ReviewsCompleted >= VerifierRotationThreshold,
+				LastReadSeq:       ls.aggregate.BoardSeq(),
+				LastSeenPromptSeq: ls.aggregate.BoardSeq(),
+				CreatedAt:         now,
+				LastActiveAt:      now,
+			}, now)
+			if enrollErr != nil {
+				continue
+			}
+			ls.dirtySet.MarkMember(pv.Name)
+			ls.treeTracker.RegisterExistingMember(ls.swarmID, pv.ConvID)
+			ls.queueConvMembershipAddLocked(pv.ConvID, ConvMembership{
+				SwarmID:        ls.swarmID,
+				MemberName:     pv.Name,
+				Role:           RoleVerifier,
+				Depth:          ls.depth,
+				ParentSwarmID:  parentSwarmID,
+				ParentTaskName: parentTaskName,
+			})
+		}
+		names = append(names, pv.Name)
+		ls.treeTracker.AdjustPoolVerifierInFlight(poolID, pv.Name, 1)
+		fam := pv.ModelFamily
+		if fam == "" {
+			fam = "other"
+		}
+		famInFlight[fam]++
+	}
+
+	// Auto-scale pool verifiers asynchronously when queue depth per pool verifier > LazyVerifierAutoScaleQueue (4).
+	for fam, cnt := range famCount {
+		if cnt > 0 && cnt < MaxPoolVerifiersPerFamily && famInFlight[fam] > cnt*LazyVerifierAutoScaleQueue {
+			ls.queuePoolAutoScaleLocked(poolID, fam)
+		}
+	}
+	return names
+}
+
+// autoScalePoolVerifierAsync spawns a fresh parked verifier of the lagging family
+// on poolSwarmID using S0.CoordinatorConvID, guarded by atomic inFlight gate,
+// 30s cooldown, MaxPoolVerifiersPerFamily=8 cap, and AIMD freeze check.
+func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
+	if m == nil || poolSwarmID == "" || family == "" || m.closing.Load() {
+		return
+	}
+	localQuotaBlocked := (m.quotaCtrl != nil && m.quotaCtrl.IsFrozen(family)) ||
+		(m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted(family))
+	poolLS, err := m.getLiveShallow(poolSwarmID)
+	if err != nil || !poolLS.active.Load() || poolLS.treeTracker == nil {
+		return
+	}
+	modelAlias := nonEmpty(ModelForCostTier(CostTierComplex), "pro")
+	if family == "anthropic" {
+		modelAlias = "opus-high"
+	}
+	poolPlacementPolicy := ""
+	poolLS.mu.RLock()
+	// Inherit the pool's existing requested model alias for this family (e.g. opus-low)
+	// and swarm PlacementPolicy before deciding host placement.
+	if poolLS.aggregate.Hydrated() {
+		poolPlacementPolicy = poolLS.aggregate.PlacementPolicy()
+		if inherited := dominantPoolFamilyModelLocked(poolLS.snapshotLocked(), family); inherited != "" {
+			modelAlias = inherited
+		}
+	}
+	poolLS.mu.RUnlock()
+	bucketID := ""
+	routingBucketID := ""
+	if m.bucketCtrl != nil {
+		bucketID = m.bucketCtrl.BucketForModel(modelAlias, modelAlias)
+		routingBucketID = m.bucketCtrl.CanonicalBucketForModel(modelAlias, modelAlias)
+	}
+	policyForScale := m.resolveEffectivePlacementPolicy("", poolPlacementPolicy)
+	sel, selErr := m.selectHostForTaskProfile(RemoteHostProfileRequest{
+		SwarmID:            poolSwarmID,
+		TaskKind:           "verifier",
+		HeavyCompute:       false,
+		PlacementPolicy:    policyForScale,
+		PreferredRole:      "verifier_farm",
+		ModelFamily:        family,
+		ModelBucket:        routingBucketID,
+		LocalUnderPressure: localQuotaBlocked || m.isLocalUnderPressure(family, bucketID, RoleVerifier, poolLS.treeTracker),
+	})
+	transport := TransportLocal
+	comlinkPeer := ""
+	if selErr == nil && !sel.Local && strings.TrimSpace(sel.Peer) != "" {
+		transport = TransportComlink
+		comlinkPeer = strings.TrimSpace(sel.Peer)
+	} else if localQuotaBlocked || policyForScale == PlacementPolicyMeshOnly {
+		return
+	}
+
+	ok, release, coordConv, famCount := poolLS.treeTracker.TryBeginPoolAutoScale(poolSwarmID, family, m.nowForLineage())
+	if !ok || coordConv == "" {
+		return
+	}
+	defer release()
+
+	prefix := autoScaleFamilyPrefix(family)
+	idx := famCount + 1
+	poolLS.mu.RLock()
+	for poolLS.aggregate.Hydrated() && poolLS.aggregate.Members() != nil {
+		candidate := fmt.Sprintf("ver-%s-auto-%d", prefix, idx)
+		existing := poolLS.aggregate.Member(candidate)
+		if !poolLS.aggregate.EnrollmentReserved(candidate) && (existing == nil || existing.State == MemberStateKilled) {
+			break
+		}
+		idx++
+	}
+	poolLS.mu.RUnlock()
+	name := fmt.Sprintf("ver-%s-auto-%d", prefix, idx)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, spawnErr := m.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID:         poolSwarmID,
+		CallerConvID:    coordConv,
+		Name:            name,
+		Role:            RoleVerifier,
+		Model:           modelAlias,
+		Transport:       transport,
+		ComlinkPeer:     comlinkPeer,
+		PlacementPolicy: policyForScale,
+		StartParked:     true,
+		Brief:           fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
+	})
+	if spawnErr != nil && transport == TransportComlink && !localQuotaBlocked && policyForScale != PlacementPolicyMeshOnly {
+		_, _ = m.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID:         poolSwarmID,
+			CallerConvID:    coordConv,
+			Name:            name,
+			Role:            RoleVerifier,
+			Model:           modelAlias,
+			Transport:       TransportLocal,
+			PlacementPolicy: policyForScale,
+			StartParked:     true,
+			Brief:           fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
+		})
+	}
+}
+
+func dominantPoolFamilyModelLocked(st *SwarmSnapshot, family string) string {
+	if st == nil || len(st.Members) == 0 {
+		return ""
+	}
+	wantFam := strings.ToLower(strings.TrimSpace(family))
+	counts := make(map[string]int)
+	var names []string
+	for name := range st.Members {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	// Prefer non-killed pool verifiers first; fall back to killed ones if the whole family just rotated.
+	for _, includeKilled := range []bool{false, true} {
+		for _, name := range names {
+			mem := st.Members[name]
+			if mem == nil || mem.Role != RoleVerifier || mem.Inherited {
+				continue
+			}
+			if !includeKilled && mem.State == MemberStateKilled {
+				continue
+			}
+			fam := strings.ToLower(strings.TrimSpace(nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))))
+			if fam != wantFam {
+				continue
+			}
+			req := strings.TrimSpace(mem.ModelRequested)
+			if mem.FallbackFrom3P && strings.TrimSpace(mem.OriginalModel) != "" {
+				req = strings.TrimSpace(mem.OriginalModel)
+			}
+			if req != "" && !strings.EqualFold(req, "auto") && !strings.HasPrefix(strings.ToLower(req), "auto:") {
+				counts[req]++
+			}
+		}
+		if len(counts) > 0 {
+			best := ""
+			bestCnt := 0
+			for alias, cnt := range counts {
+				if cnt > bestCnt || (cnt == bestCnt && alias < best) {
+					best = alias
+					bestCnt = cnt
+				}
+			}
+			return best
+		}
+	}
+	return ""
+}
+
+func autoScaleFamilyPrefix(family string) string {
+	clean := strings.ToLower(strings.TrimSpace(family))
+	switch clean {
+	case "google", "anthropic", "openai", "other":
+		return clean
+	case "":
+		return "other"
+	default:
+		return shortStr(clean, 10)
+	}
+}
+
+// --- Multi-Swarm MarkWaitMulti ---
+
+// MarkWaitMulti parks a conversation across one explicit swarm or all active swarms
+// when swarmScope is "" or "all". When dual-enrolled (e.g., parent worker + child
+// @coordinator), atomically refuses to park if ANY active membership has blocking
+// pending work; otherwise parks child swarm(s) with WakeModeEvents and parent
+// swarm(s) with WakeModeMentions (keeping delegated parent task T1 active).
+func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResult, error) {
+	scope := strings.TrimSpace(swarmScope)
+	if scope != "" && !strings.EqualFold(scope, "all") {
+		res, err := m.MarkWait(scope, convID, wakeMode)
+		if err == nil {
+			m.RecordMCPActivity(convID)
+		}
+		return res, err
+	}
+	activeMems := m.MembershipsForConversation(convID)
+	if len(activeMems) == 0 {
+		return nil, errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
+	}
+	if len(activeMems) == 1 {
+		res, err := m.MarkWait(activeMems[0].SwarmID, convID, wakeMode)
+		if err == nil {
+			m.RecordMCPActivity(convID)
+		}
+		return res, err
+	}
+
+	modeOverride := strings.ToLower(strings.TrimSpace(wakeMode))
+	if modeOverride != "" && modeOverride != WakeModeMentions && modeOverride != WakeModeEvents && modeOverride != WakeModeAny {
+		return nil, fmt.Errorf("invalid wake_mode %q (want mentions, events, or any)", wakeMode)
+	}
+
+	// Phase 1: Inspect every active membership in ascending (Depth, SwarmID) order (single lock at a time).
+	mergedPending := &PendingWork{}
+	var refusalReasons []string
+	var lastMem *MemberRecord
+	hasChildCoord := false
+	for _, cm := range activeMems {
+		if cm.Depth > 0 && cm.Role == RoleCoordinator {
+			hasChildCoord = true
+		}
+	}
+
+	for _, cm := range activeMems {
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil {
+			continue
+		}
+		if err := m.lockHydrated(ls); err != nil {
+			continue
+		}
+		mem := ls.aggregate.Member(cm.MemberName)
+		if mem == nil || mem.State == MemberStateKilled {
+			ls.mu.Unlock()
+			continue
+		}
+		pending, maxMentionSeq := ls.collectPendingWorkLocked(mem)
+		if pending.HasBlocking() {
+			updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, MentionSeq: maxMentionSeq, Now: m.nowForLineage().UTC()})
+			if err != nil {
+				ls.mu.Unlock()
+				return nil, err
+			}
+			mem = updated
+			m.markDirtyLocked(ls)
+			lastMem = cloneMember(mem)
+			mergedPending.PendingReviews = append(mergedPending.PendingReviews, pending.PendingReviews...)
+			mergedPending.PendingResolves = append(mergedPending.PendingResolves, pending.PendingResolves...)
+			mergedPending.OpenAccords = append(mergedPending.OpenAccords, pending.OpenAccords...)
+			mergedPending.UnreadMentions = append(mergedPending.UnreadMentions, pending.UnreadMentions...)
+			refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has pending actionable work", cm.SwarmID))
+		} else if cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked() {
+			updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, Now: m.nowForLineage().UTC()})
+			if err != nil {
+				ls.mu.Unlock()
+				return nil, err
+			}
+			mem = updated
+			m.markDirtyLocked(ls)
+			lastMem = cloneMember(mem)
+			refusalReasons = append(refusalReasons, fmt.Sprintf("SWARM COMPLETE on %s: all %d tasks terminal", cm.SwarmID, len(ls.aggregate.TaskOrder())))
+		}
+		mergedPending.ActiveTasks = append(mergedPending.ActiveTasks, pending.ActiveTasks...)
+		ls.mu.Unlock()
+	}
+
+	if len(refusalReasons) > 0 {
+		return &WaitResult{
+			MemberRecord: lastMem,
+			Parked:       false,
+			Reason:       "refused to park — " + strings.Join(refusalReasons, "; "),
+			PendingWork:  mergedPending,
+		}, nil
+	}
+
+	// Phase 1b / 2: Track Phase-1 observed boardSeq so any new event arriving between Phase 1
+	// and Phase 2 triggers an immediate deferred wake flush instead of being silently cleared.
+	type parkedTarget struct {
+		swarmID   string
+		member    string
+		seq       uint64
+		flushSeq  uint64
+		convID    string
+		modelEnum string
+	}
+	var parkedList []parkedTarget
+	for _, cm := range activeMems {
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil {
+			continue
+		}
+		effMode := lineage.ResolveMultiSwarmWakeMode(cm, hasChildCoord, modeOverride)
+
+		ls.mu.Lock()
+		mem := ls.aggregate.Member(cm.MemberName)
+		if mem == nil || mem.State == MemberStateKilled {
+			ls.mu.Unlock()
+			continue
+		}
+		// Re-check for blocking pending work that raced in between Phase 1 and Phase 2.
+		racedPending, _ := ls.collectPendingWorkLocked(mem)
+		var flushSeq uint64
+		if racedPending.HasBlocking() || (cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked()) {
+			flushSeq = ls.aggregate.BoardSeq()
+		} else if mem.PendingWakeSeq > ls.aggregate.BoardSeq() {
+			flushSeq = mem.PendingWakeSeq
+		}
+		now := m.nowForLineage().UTC()
+		updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitPark, FlushSeq: flushSeq, WakeMode: effMode, Now: now})
+		if err != nil {
+			ls.mu.Unlock()
+			return nil, err
+		}
+		mem = updated
+		m.markDirtyLocked(ls)
+		lastMem = cloneMember(mem)
+		parkedList = append(parkedList, parkedTarget{
+			swarmID:   cm.SwarmID,
+			member:    cm.MemberName,
+			seq:       mem.LastReadSeq,
+			flushSeq:  flushSeq,
+			convID:    mem.ConversationID,
+			modelEnum: mem.ModelEnum,
+		})
+		ls.mu.Unlock()
+	}
+
+	for _, pt := range parkedList {
+		if pt.flushSeq > 0 && pt.convID != "" {
+			if !m.waker.FlushDeferredForMember(pt.swarmID, pt.member) {
+				m.waker.ScheduleEvent(wakeRequest{
+					swarmID:    pt.swarmID,
+					memberName: pt.member,
+					convID:     pt.convID,
+					modelEnum:  pt.modelEnum,
+					seq:        pt.flushSeq,
+					reason:     fmt.Sprintf("flushed raced wake #%d on multi-swarm park", pt.flushSeq),
+					urgent:     true,
+					commitment: true,
+				})
+			}
+			continue
+		}
+		m.waker.CancelStale(pt.swarmID, pt.member, pt.seq)
+	}
+	m.scheduleActiveConvsSync()
+	res := &WaitResult{
+		MemberRecord: lastMem,
+		Parked:       true,
+	}
+	if len(mergedPending.ActiveTasks) > 0 {
+		res.Reason = fmt.Sprintf("parked across %d active swarms (keeping delegated/active tasks %v open)", len(parkedList), mergedPending.ActiveTasks)
+		res.PendingWork = mergedPending
+	}
+	m.RecordMCPActivity(convID)
+	return res, nil
+}
+
+// --- Watchdog TTL Reaping, Periodic TreeBudget Polling, AIMD Re-Dispatch & Verifier Rotation ---
+
+// isSwarmPurelyAdmissionQueuedLocked reports whether a child swarm currently has
+// zero actively running local tasks AND at least one task waiting strictly on
+// admission/capacity limits (NECTERE_MAX_LOCAL_ACTIVE, MaxConcurrentActive, AIMD,
+// waiting_gate, or waiting_paths). Caller holds ls.mu.RLock().
+func (m *Manager) isSwarmPurelyAdmissionQueuedLocked(ls *liveSwarm) bool {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	var state lineage.AdmissionQueueState
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		switch t.Status {
+		case TaskStatusActive:
+			state.HasActiveTask = true
+		case TaskStatusWaitingGate, TaskStatusWaitingPaths:
+			state.HasQueuedTask = true
+		case TaskStatusUnclaimed:
+			if t.PlanRegistered && ls.taskDepsAndGatesReadyLocked(t) {
+				state.HasReadyUnclaimed = true
+			}
+		}
+	}
+	if !state.HasActiveTask && !state.HasQueuedTask && state.HasReadyUnclaimed {
+		for _, mem := range ls.aggregate.Members() {
+			if mem != nil && mem.State == MemberStateWaiting && mem.Transport == TransportComlink && IsDispatchableWorkerRole(mem.Role) {
+				state.HasIdleComlinkWorker = true
+				break
+			}
+		}
+		state.TreeAtConcurrentCap = ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveLimit() > 0 && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.ConcurrentActiveLimit()
+		maxLoc := m.maxLocalActiveLimit()
+		state.LocalAtActiveCap = m.localActive != nil && maxLoc > 0 && m.localActive.Count() >= maxLoc
+		state.QuotaConstrained = m.quotaCtrl != nil && (m.quotaCtrl.HasWaiters() || m.quotaCtrl.IsFrozen("google") || m.quotaCtrl.IsFrozen("anthropic"))
+		state.BucketHasWaiters = m.bucketCtrl != nil && m.bucketCtrl.HasWaiters()
+	}
+	return lineage.IsPurelyAdmissionQueued(state)
+}
+
+// CheckChildSwarmTTLs evaluates both hard wall-clock deadlines (Budget.DeadlineAtUTC -> "ttl_expired")
+// and pause-aware inactivity timeouts (IdleTTLSeconds -> "idle_ttl_expired") across all active
+// child swarms, pruning expired branches cleanly outside Manager.mu and ls.mu.
+func (m *Manager) CheckChildSwarmTTLs(ctx context.Context, now time.Time) []string {
+	if m == nil || m.closing.Load() {
+		return nil
+	}
+	if now.IsZero() {
+		now = m.nowForLineage().UTC()
+	}
+
+	m.mu.RLock()
+	candidates := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() {
+			candidates = append(candidates, ls)
+		}
+	}
+	m.mu.RUnlock()
+
+	type childItem struct {
+		ls          *liveSwarm
+		depth       int
+		deadlineStr string
+		idleTTLSec  int
+		paused      bool
+		tracker     *rootTreeTracker
+	}
+	var children []childItem
+	for _, ls := range candidates {
+		if !ls.active.Load() {
+			continue
+		}
+		ls.mu.RLock()
+		if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.depth <= 0 {
+			ls.mu.RUnlock()
+			continue
+		}
+		var deadlineStr string
+		idleTTLSec := 0
+		if ls.aggregate.Budget() != nil {
+			deadlineStr = ls.aggregate.Budget().DeadlineAtUTC
+			idleTTLSec = ls.aggregate.Budget().IdleTTLSeconds
+		}
+		if idleTTLSec == 0 && ls.aggregate.Recursion() != nil {
+			idleTTLSec = ls.aggregate.Recursion().IdleTTLSeconds
+		}
+		children = append(children, childItem{
+			ls:          ls,
+			depth:       ls.depth,
+			deadlineStr: deadlineStr,
+			idleTTLSec:  idleTTLSec,
+			paused:      m.isSwarmPurelyAdmissionQueuedLocked(ls),
+			tracker:     ls.treeTracker,
+		})
+		ls.mu.RUnlock()
+	}
+
+	// Sort descending by depth so expired leaves prune cleanly before parents.
+	lineage.OrderByDepthDesc(children, func(c childItem) int { return c.depth }, func(c childItem) string { return c.ls.swarmID })
+
+	type expireAction struct {
+		ls     *liveSwarm
+		reason string
+	}
+	var toPrune []expireAction
+
+	for _, item := range children {
+		if !item.ls.active.Load() {
+			continue
+		}
+		var checkIdle func(time.Duration) bool
+		if item.tracker != nil {
+			it := item
+			checkIdle = func(idleTTL time.Duration) bool {
+				expired, _ := it.tracker.AdvanceIdleAndCheckExpired(it.ls.swarmID, now, idleTTL, it.paused)
+				return expired
+			}
+		}
+		if reason, expired := lineage.EvaluateChildTTLExpiration(item.deadlineStr, item.idleTTLSec, now, checkIdle); expired {
+			toPrune = append(toPrune, expireAction{ls: item.ls, reason: reason})
+		}
+	}
+
+	var pruned []string
+	for _, act := range toPrune {
+		if !act.ls.active.Load() {
+			continue
+		}
+		if _, err := m.pruneChildSwarmInternal(ctx, act.ls, act.reason, "", true); err == nil {
+			pruned = append(pruned, act.ls.swarmID)
+		}
+	}
+	return pruned
+}
+
+// pollTreeBudgets runs on the 10s periodic watchdog tick to refresh shared-root
+// TreeBudget token usage from UsageTracker and emit a one-shot 80% budget warning.
+func (m *Manager) pollTreeBudgets(ctx context.Context) {
+	if m == nil || m.closing.Load() {
+		return
+	}
+	m.mu.RLock()
+	candidates := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() && ls.treeTracker != nil {
+			candidates = append(candidates, ls)
+		}
+	}
+	m.mu.RUnlock()
+
+	var roots []*liveSwarm
+	for _, ls := range candidates {
+		ls.mu.RLock()
+		isRoot := ls.depth == 0
+		ls.mu.RUnlock()
+		if isRoot {
+			roots = append(roots, ls)
+		}
+	}
+
+	for _, rootLS := range roots {
+		tracker := rootLS.treeTracker
+		rb := tracker.BudgetSnapshot()
+		if rb.MaxTokens == 0 && rb.MaxWeightedUnits == 0 {
+			continue
+		}
+		if m.ls != nil && m.usageTracker != nil {
+			// Refresh live UsageTracker high-water marks for this tree's local conversations.
+			convs := tracker.Conversations()
+			seeds := make(map[string]string, len(convs))
+			for _, cid := range convs {
+				if !activeconv.IsSyntheticConvID(cid) {
+					seeds[cid] = cid
+				}
+			}
+			if len(seeds) > 0 {
+				_ = m.usageTracker.Aggregate(ctx, m.ls, seeds)
+			}
+		}
+		used, maxTok, crossed80, _ := tracker.SyncUsageTokens(m.usageTracker)
+		rootLS.mu.Lock()
+		if rootLS.aggregate.Budget() != nil {
+			cur := tracker.BudgetSnapshot()
+			rootLS.aggregate.RecordBudgetUsage(cur.UsedTokens, cur.UsedWeightedUnits, cur.Warned80)
+		}
+		if crossed80 {
+			now := m.nowForLineage().UTC()
+			msg, _ := lineage.BuildBudgetWarning80(rootLS.swarmID, rootLS.aggregate.BoardSeq(), used, maxTok, now)
+			_, _ = m.appendBoardLocked(rootLS, BoardEntry{
+				Kind:   BoardKindSystem,
+				Action: "budget_warning_80",
+				Author: RoleCoordinator,
+				Text:   msg,
+			})
+			_, attn := lineage.BuildBudgetWarning80(rootLS.swarmID, rootLS.aggregate.BoardSeq(), used, maxTok, now)
+			rootLS.aggregate.AppendBudgetAttention(attn)
+			rootLS.dirtySet.MarkMeta()
+			rootLS.dirty.Store(true)
+		}
+		rootLS.mu.Unlock()
+	}
+}
+
+// triggerDeferredDispatches re-runs autoDispatch across active swarms when AIMD
+// quota resets or local/tree concurrency headroom opens, restores idle fallback
+// verifiers once 3P quota recovers (>2% and not disabled), and checks verifier
+// context-bloat rotation (reviews_completed >= 10 with 0 in-flight reviews).
+func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
+	if m == nil || m.closing.Load() {
+		return
+	}
+	var refreshedModels []lsclient.ModelInfo
+	if m.ls != nil && (m.quotaCtrl != nil || m.bucketCtrl != nil) {
+		qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		refreshedModels = m.refreshRecoveryModels(qCtx, m.isCodexMember(nil))
+		cancel()
+	}
+	if len(refreshedModels) == 0 && m.bucketCtrl != nil {
+		refreshedModels = m.bucketCtrl.ModelsSnapshot()
+	}
+	canRestore3P := m.bucketCtrl != nil && !m.bucketCtrl.IsFamilyExhausted("anthropic") && len(refreshedModels) > 0
+	if canRestore3P {
+		hasHealthyAnth := false
+		for _, md := range refreshedModels {
+			if md.Disabled {
+				continue
+			}
+			if inferModelFamily(md.Label, md.ModelEnum, "") == "anthropic" {
+				if !md.QuotaKnown || md.QuotaPct > DefaultHardQuotaFloorPct {
+					hasHealthyAnth = true
+					break
+				}
+			}
+		}
+		if !hasHealthyAnth {
+			canRestore3P = false
+		}
+	}
+
+	m.mu.RLock()
+	candidates := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() {
+			candidates = append(candidates, ls)
+		}
+	}
+	m.mu.RUnlock()
+
+	type activeItem struct {
+		ls     *liveSwarm
+		rootID string
+		depth  int
+	}
+	active := make([]activeItem, 0, len(candidates))
+	for _, ls := range candidates {
+		ls.mu.RLock()
+		d := ls.depth
+		rid := ls.swarmID
+		if ls.aggregate.Hydrated() && ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
+			rid = ls.aggregate.Lineage().RootSwarmID
+		}
+		ls.mu.RUnlock()
+		active = append(active, activeItem{ls: ls, rootID: rid, depth: d})
+	}
+
+	// Rotate root-tree dispatch starting cursor for cross-tree fairness under NECTERE_MAX_LOCAL_ACTIVE;
+	// under >=75% local saturation, prioritize deeper unwind work (depth desc) so branches finish
+	// and release slots before shallow roots spawn additional breadth.
+	preferDeep := m.isLocalActiveUnderPressure()
+	ordered := make([]*liveSwarm, len(active))
+	rootBySwarm := make(map[string]string, len(active))
+	depthBySwarm := make(map[string]int, len(active))
+	for i, it := range active {
+		ordered[i] = it.ls
+		rootBySwarm[it.ls.swarmID] = it.rootID
+		depthBySwarm[it.ls.swarmID] = it.depth
+	}
+	orderSwarmsFairlyWithMeta(ordered, rootBySwarm, depthBySwarm, m.dispatchRootCursor.Add(1)-1, preferDeep)
+	for i, ls := range ordered {
+		active[i] = activeItem{ls: ls, rootID: rootBySwarm[ls.swarmID], depth: depthBySwarm[ls.swarmID]}
+	}
+
+	congSnap := m.CongestionSnapshot()
+	var allWakes []wakeRequest
+	var retireTargets []struct {
+		swarmID   string
+		coordConv string
+		name      string
+	}
+	anyDispatched := false
+	for _, item := range active {
+		if m.closing.Load() {
+			break
+		}
+		ls := item.ls
+		if m.dynamicModel != nil {
+			m.preEvaluateWaitingPaths(ls)
+			m.dynamicModel.preEvaluateReadyTasks(ls)
+		}
+		ls.dispatchMu.Lock()
+		ls.mu.Lock()
+		if ls.aggregate.Status() == SwarmStatusActive {
+			// Auto-restore idle/parked fallback verifiers to their original 3P model once 3P quota recovers (>2% and not disabled).
+			if canRestore3P {
+				for _, mem := range ls.aggregate.Members() {
+					if mem == nil || mem.Role != RoleVerifier || mem.State != MemberStateWaiting || !mem.FallbackFrom3P || mem.OriginalModel == "" || m.isCodexMember(mem) {
+						continue
+					}
+					inFlightRev := false
+					for _, t := range ls.aggregate.Tasks() {
+						if t != nil && (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) &&
+							slices.Contains(t.RequiredWitnesses, mem.Name) &&
+							!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
+							inFlightRev = true
+							break
+						}
+					}
+					if inFlightRev {
+						continue
+					}
+					dec, rErr := ResolveModelWithCascadeFromModels(refreshedModels, CascadeRequest{
+						Requested:                mem.OriginalModel,
+						Role:                     RoleVerifier,
+						AllowSpillover:           true,
+						RequireStrictCrossFamily: true,
+						Buckets:                  m.bucketCtrl,
+						ModelProfile:             driverModelProfile(m.ls),
+						Congestion:               congSnap,
+					})
+					if rErr != nil || dec.Resolved.Enum == "" || dec.Family != "anthropic" || dec.FallbackFrom3P {
+						continue
+					}
+					prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "fallback"))
+					origModel := mem.OriginalModel
+					now := m.nowForLineage().UTC()
+					requested := nonEmpty(dec.Alias, origModel)
+					updated, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelRestore,
+						Requested: requested, Enum: dec.Resolved.Enum, Label: dec.Resolved.Label, Family: dec.Family, CostTier: CostTierFromRank(InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, requested)),
+						BucketID: nonEmpty(dec.BucketID, m.bucketCtrl.BucketForModel(dec.Resolved.Enum, dec.Resolved.Label)), UpdateBucket: true, Now: now})
+					if err != nil {
+						continue
+					}
+					mem = updated
+					ls.aggregate.Touch(now)
+					_, _ = m.appendBoardLocked(ls, BoardEntry{
+						Kind:   BoardKindSystem,
+						Action: "model_switched",
+						Author: RoleCoordinator,
+						Text:   fmt.Sprintf("Auto-restored @%s from %s -> %s (%s) after 3P quota recovery", mem.Name, prevLabel, mem.ModelLabel, mem.ModelEnum),
+						Meta: map[string]string{
+							"silent":        "true",
+							"restored_from": prevLabel,
+							"to_model":      mem.ModelLabel,
+							"to_enum":       mem.ModelEnum,
+							"to_alias":      mem.ModelRequested,
+							"bucket_id":     mem.BucketID,
+						},
+					})
+					ls.dirtySet.MarkMeta()
+					ls.dirtySet.MarkMember(mem.Name)
+					ls.dirty.Store(true)
+					if !mem.Inherited && ls.treeTracker != nil {
+						ls.treeTracker.UpsertPoolVerifier(ls.swarmID, poolVerifierInfo{
+							Name:             mem.Name,
+							ConvID:           mem.ConversationID,
+							PublicID:         mem.PublicID,
+							ModelEnum:        mem.ModelEnum,
+							ModelLabel:       mem.ModelLabel,
+							ModelRequested:   mem.ModelRequested,
+							ModelFamily:      mem.ModelFamily,
+							CostTier:         mem.CostTier,
+							Transport:        mem.Transport,
+							ComlinkPeer:      mem.ComlinkPeer,
+							ComlinkCallID:    mem.ComlinkCallID,
+							ReviewsCompleted: mem.ReviewsCompleted,
+						})
+					}
+				}
+			}
+			// Defense-in-depth periodic backstop: sweep any waiting_paths tasks on
+			// low-frequency periodic ticks so no waiter can starve even if a trie
+			// notification were ever missed.
+			if ls.hasWaitingPathTasksLocked() {
+				if wWait := m.drainWaitingPathsLocked(ls, false); len(wWait) > 0 {
+					allWakes = append(allWakes, wWait...)
+					anyDispatched = true
+				}
+			}
+			if ls.aggregate.AutoDispatch() {
+				wakes := m.autoDispatchUnlockedLocked(ls, false)
+				if len(wakes) > 0 {
+					allWakes = append(allWakes, wakes...)
+					anyDispatched = true
+				}
+			}
+			// Check verifier context-bloat rotation (reviews_completed >= 10) for autonomous swarms:
+			// perform 1-for-1 rolling replacement per family (preserving initial family pool floor
+			// so multiple bloated verifiers never collapse the pool to 1), and skip verifiers with
+			// in-flight reviews or active open Accord voting assignments.
+			if ls.aggregate.AutoDispatch() || ls.aggregate.AutoSettle() {
+				activeByFam := make(map[string]int)
+				healthyByFam := make(map[string]int)
+				bloatedByFam := make(map[string]int)
+				for _, mem := range ls.aggregate.Members() {
+					if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled && !mem.Inherited {
+						fam := nonEmpty(mem.ModelFamily, "other")
+						activeByFam[fam]++
+						if mem.NeedsRotation {
+							bloatedByFam[fam]++
+						} else {
+							healthyByFam[fam]++
+						}
+					}
+				}
+				for fam := range ls.verifierPoolFloor {
+					if bloatedByFam[fam] == 0 {
+						delete(ls.verifierPoolFloor, fam)
+					}
+				}
+				retiringByFam := make(map[string]int)
+				for _, mem := range ls.aggregate.Members() {
+					if mem == nil || mem.Role != RoleVerifier || mem.State == MemberStateKilled || mem.Inherited || !mem.NeedsRotation {
+						continue
+					}
+					fam := nonEmpty(mem.ModelFamily, "other")
+					if ls.verifierPoolFloor == nil {
+						ls.verifierPoolFloor = make(map[string]int)
+					}
+					if ls.verifierPoolFloor[fam] == 0 {
+						ls.verifierPoolFloor[fam] = activeByFam[fam]
+					}
+					floor := ls.verifierPoolFloor[fam]
+					if healthyByFam[fam] < floor {
+						ls.queuePoolAutoScaleLocked(ls.swarmID, fam)
+					}
+					if healthyByFam[fam] == 0 || activeByFam[fam]-retiringByFam[fam] <= floor {
+						continue
+					}
+					// Check if bloated verifier has 0 in-flight reviews on this swarm before retiring.
+					inFlight := false
+					for _, t := range ls.aggregate.Tasks() {
+						if t != nil && (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) &&
+							slices.Contains(t.RequiredWitnesses, mem.Name) &&
+							!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
+							inFlight = true
+							break
+						}
+					}
+					if inFlight {
+						continue
+					}
+					inOpenAccord := false
+					for _, ac := range ls.aggregate.Accords().Snapshot() {
+						if ac != nil && ac.Phase == nex.AccordPhaseOpen && slices.Contains(ac.Voters, mem.Name) {
+							inOpenAccord = true
+							break
+						}
+					}
+					if inOpenAccord {
+						continue
+					}
+					if ls.aggregate.CoordinatorConvID() != "" {
+						// Before retiring mem, rewrite any pre-claim tasks pinned to mem so they never
+						// strand behind a killed verifier. healthyByFam[fam] > 0 guarantees a live
+						// same-family non-bloated replacement exists.
+						if repName := ls.pickHealthyFamilyVerifierLocked(fam, mem.Name); repName != "" {
+							if rewrittenTasks := m.rewritePreClaimWitnessLocked(ls, mem.Name, repName, m.nowForLineage().UTC()); len(rewrittenTasks) > 0 {
+								m.scheduleDirtyFlushLocked(ls)
+							}
+						}
+						retiringByFam[fam]++
+						retireTargets = append(retireTargets, struct {
+							swarmID   string
+							coordConv string
+							name      string
+						}{swarmID: ls.swarmID, coordConv: ls.aggregate.CoordinatorConvID(), name: mem.Name})
+					}
+				}
+			}
+		}
+		eff := ls.takePostUnlockEffectsLocked()
+		ls.mu.Unlock()
+		ls.dispatchMu.Unlock()
+		m.runPostUnlockEffects(eff)
+	}
+	if len(retireTargets) > 0 {
+		retireSem := make(chan struct{}, 8)
+		var retireWG sync.WaitGroup
+		for _, rt := range retireTargets {
+			if m.closing.Load() {
+				break
+			}
+			target := rt
+			retireWG.Add(1)
+			go func() {
+				defer retireWG.Done()
+				select {
+				case retireSem <- struct{}{}:
+					defer func() { <-retireSem }()
+				case <-ctx.Done():
+					return
+				}
+				kCtx, kCancel := context.WithTimeout(ctx, 10*time.Second)
+				defer kCancel()
+				_, _ = m.KillMember(kCtx, target.swarmID, target.coordConv, target.name, false)
+			}()
+		}
+		retireWG.Wait()
+	}
+	if anyDispatched {
+		if m.quotaCtrl != nil {
+			m.quotaCtrl.ClearDeferred("")
+		}
+		if m.bucketCtrl != nil {
+			m.bucketCtrl.ClearDeferredBucket("")
+		}
+		m.scheduleActiveConvsSync()
+	}
+	for _, wk := range allWakes {
+		m.waker.ScheduleEvent(wk)
+	}
+}
+
+func (m *Manager) isLocalActiveUnderPressure() bool {
+	if m == nil || m.localActive == nil {
+		return false
+	}
+	limit := m.maxLocalActiveLimit()
+	if limit <= 0 {
+		limit = DefaultMaxLocalActive
+	}
+	return m.localActive.Count()*4 >= limit*3
+}
+
+func orderSwarmsFairly(targets []*liveSwarm, cursor uint64, preferDeep bool) {
+	if len(targets) <= 1 {
+		return
+	}
+	rootBySwarm := make(map[string]string, len(targets))
+	depthBySwarm := make(map[string]int, len(targets))
+	for _, ls := range targets {
+		rid := ls.swarmID
+		ls.mu.RLock()
+		d := ls.depth
+		if ls.aggregate.Hydrated() && ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
+			rid = ls.aggregate.Lineage().RootSwarmID
+		}
+		ls.mu.RUnlock()
+		rootBySwarm[ls.swarmID] = rid
+		depthBySwarm[ls.swarmID] = d
+	}
+	orderSwarmsFairlyWithMeta(targets, rootBySwarm, depthBySwarm, cursor, preferDeep)
+}
+
+func orderSwarmsFairlyWithMeta(targets []*liveSwarm, rootBySwarm map[string]string, depthBySwarm map[string]int, cursor uint64, preferDeep bool) {
+	if len(targets) <= 1 {
+		return
+	}
+	facts := make([]placement.Candidate, len(targets))
+	for i, ls := range targets {
+		facts[i] = placement.Candidate{SwarmID: ls.swarmID, RootID: rootBySwarm[ls.swarmID], Depth: depthBySwarm[ls.swarmID]}
+	}
+	order := placement.FairOrder(facts, cursor, preferDeep)
+	old := slices.Clone(targets)
+	for i, j := range order {
+		targets[i] = old[j]
+	}
+}

@@ -86,10 +86,18 @@ type DecisionEvalResult struct {
 }
 
 type managerDecisionsState struct {
-	mu          sync.RWMutex
-	runner      *decisions.ShadowRunner
-	remote      RemoteDecisionEvaluator
-	advisorySem chan struct{}
+	runner               *decisions.ShadowRunner
+	isolatedRunner       *decisions.ShadowRunner
+	isolatedJev          *jevHookState
+	remote               RemoteDecisionEvaluator
+	advisorySem          chan struct{}
+	swarmSourceOverrides map[string]string
+	swarmDetectedSources map[string]string
+	telemetry            *decisionsTelemetryStore
+
+	mu           sync.RWMutex
+	advisoryWG   sync.WaitGroup
+	dissentTrial DissentTriageTrialConfig
 }
 
 var (
@@ -104,6 +112,7 @@ func cleanupManagerDecisions(wp weak.Pointer[Manager]) {
 }
 
 func (m *Manager) getOrCreateDecisionsState() *managerDecisionsState {
+	defer runtime.KeepAlive(m)
 	wp := weak.Make(m)
 	managerDecisionsMu.RLock()
 	st := managerDecisions[wp]
@@ -116,7 +125,10 @@ func (m *Manager) getOrCreateDecisionsState() *managerDecisionsState {
 	existed := st != nil
 	if !existed {
 		st = &managerDecisionsState{
-			advisorySem: make(chan struct{}, maxConcurrentDecisionAdvisories),
+			advisorySem:          make(chan struct{}, maxConcurrentDecisionAdvisories),
+			swarmSourceOverrides: make(map[string]string),
+			swarmDetectedSources: make(map[string]string),
+			telemetry:            newDecisionsTelemetryStore(),
 		}
 		managerDecisions[wp] = st
 	}
@@ -216,6 +228,41 @@ func (m *Manager) RemoteDecisionEvaluator() RemoteDecisionEvaluator {
 // preserves NormalizeCostTier(in.CurrentTier) when Applied is false.
 func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decisions.CostRouterInput) CostTierDecision {
 	baseline := NormalizeCostTier(in.CurrentTier)
+	if m == nil {
+		return CostTierDecision{
+			CostTier: baseline,
+			Source:   "fail_open",
+			Error:    decisions.ErrDecisionsUnavailable.Error(),
+		}
+	}
+	sid := strings.TrimSpace(swarmID)
+	taskName := strings.TrimSpace(in.TaskName)
+	trafficSrc := m.resolveDecisionTrafficSource(DecisionTrafficContext{
+		SwarmID:  sid,
+		TaskName: taskName,
+	})
+	m.recordDecisionEligible(trafficSrc, decisions.HookCostRouter, 1)
+
+	spec := decisions.BuildCostRouterPrompt(in)
+	meta := decisions.ShadowMeta{
+		SwarmID:       sid,
+		TaskName:      taskName,
+		BaselineLabel: baseline,
+	}
+
+	if isNonLiveDecisionSource(trafficSrc) {
+		m.recordDecisionIsolated(trafficSrc, decisions.HookCostRouter, 1)
+		isoRunner := m.IsolatedDecisionsRunner()
+		if isoRunner == nil {
+			return CostTierDecision{
+				CostTier: baseline,
+				Source:   "isolated:" + trafficSrc,
+				Error:    fmt.Sprintf("decisions: isolated %s traffic", trafficSrc),
+			}
+		}
+		return m.evaluateCostTierOnRunner(ctx, isoRunner, trafficSrc, baseline, spec, meta)
+	}
+
 	runner, remote, _ := m.snapshotDecisions()
 	if runner == nil && remote == nil {
 		return CostTierDecision{
@@ -225,14 +272,8 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 		}
 	}
 
-	spec := decisions.BuildCostRouterPrompt(in)
-	meta := decisions.ShadowMeta{
-		SwarmID:       strings.TrimSpace(swarmID),
-		TaskName:      strings.TrimSpace(in.TaskName),
-		BaselineLabel: baseline,
-	}
 	if runner != nil && !runner.IsHookActive(decisions.HookCostRouter) {
-		runner.SubmitPrompt(spec, meta)
+		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
 		return CostTierDecision{
 			CostTier: baseline,
 			Source:   "shadow_only",
@@ -250,6 +291,9 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 	defer cancel()
 
 	res, source, usedPeer, err := m.evalLocalThenRemote(callCtx, "", false, true, spec, meta)
+	if source != "shadow_only" {
+		m.recordDecisionSubmitted(trafficSrc, decisions.HookCostRouter, false)
+	}
 	if err != nil || source == "fail_open" || source == "shadow_only" {
 		return CostTierDecision{
 			Result:     res,
@@ -263,6 +307,63 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 		}
 	}
 
+	return m.buildAppliedCostTierDecision(trafficSrc, baseline, res, source, usedPeer)
+}
+
+func (m *Manager) evaluateCostTierOnRunner(
+	ctx context.Context,
+	runner *decisions.ShadowRunner,
+	trafficSrc, baseline string,
+	spec decisions.PromptSpec,
+	meta decisions.ShadowMeta,
+) CostTierDecision {
+	if !runner.IsHookActive(decisions.HookCostRouter) {
+		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
+		return CostTierDecision{
+			CostTier: baseline,
+			Source:   "shadow_only",
+		}
+	}
+	if !runner.IsFastTransport() && !runner.HasFallbackDecider() {
+		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
+		return CostTierDecision{
+			CostTier: baseline,
+			Source:   "shadow_only",
+			Error:    decisions.ErrDecisionsUnavailable.Error(),
+		}
+	}
+	timeout := runner.CostRouterTimeout()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	m.recordDecisionSubmitted(trafficSrc, decisions.HookCostRouter, false)
+	m.recordDecisionEvaluationCalls(trafficSrc, spec.Hook, 1)
+	res, source, err := runner.EvaluateWithFallback(callCtx, spec, meta)
+	if err != nil || res.Blocked || source == "fail_open" {
+		if err == nil && res.Blocked {
+			err = fmt.Errorf("decisions: prompt blocked (%s)", res.Observation.BlockReason)
+		}
+		return CostTierDecision{
+			Result:     res,
+			CostTier:   baseline,
+			Source:     "fail_open",
+			DecisionID: res.DecisionID,
+			UsedModel:  res.UsedModel,
+			Error:      errString(err),
+			LatencyMs:  res.LatencyMs,
+		}
+	}
+	return m.buildAppliedCostTierDecision(trafficSrc, baseline, res, source, "")
+}
+
+func (m *Manager) buildAppliedCostTierDecision(
+	trafficSrc, baseline string,
+	res decisions.SyncDecisionResult,
+	source, usedPeer string,
+) CostTierDecision {
 	rawTier, conf, ok := res.ChoiceAnswer("cost_tier")
 	tier := NormalizeCostTier(rawTier)
 	if !ok || !isCanonicalCostTier(tier) {
@@ -278,6 +379,7 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 		}
 	}
 
+	m.recordDecisionApplied(trafficSrc, decisions.HookCostRouter, false)
 	needsEsc, _, _, hasEsc := res.NoulAnswer("needs_escalation")
 	_, complexity, _, hasComplexity := res.ScoreAnswer("complexity")
 	return CostTierDecision{
@@ -306,36 +408,55 @@ func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexIn
 	if m == nil || sid == "" || m.closing.Load() {
 		return false
 	}
-	runner, remote, sem := m.snapshotDecisions()
-	if runner == nil && remote == nil {
-		return false
-	}
+	taskName := strings.TrimSpace(in.NodeID)
+	trafficSrc := m.resolveDecisionTrafficSource(DecisionTrafficContext{
+		SwarmID:     sid,
+		RunID:       strings.TrimSpace(in.RunID),
+		GoalPurpose: strings.TrimSpace(in.SwarmGoal),
+		TaskName:    taskName,
+		TaskCount:   in.TotalNodes,
+	})
+	m.recordDecisionEligible(trafficSrc, decisions.HookDAGReflex, 1)
 
 	spec := decisions.BuildDAGReflexPrompt(in)
-	taskName := strings.TrimSpace(in.NodeID)
 	meta := decisions.ShadowMeta{
 		SwarmID:  sid,
 		TaskName: taskName,
 		RunID:    strings.TrimSpace(in.RunID),
 		NodeID:   taskName,
 	}
+
+	if isNonLiveDecisionSource(trafficSrc) {
+		m.recordDecisionIsolated(trafficSrc, decisions.HookDAGReflex, 1)
+		if isoRunner, _ := m.snapshotIsolatedDecisions(); isoRunner != nil {
+			m.submitDecisionShadow(isoRunner, trafficSrc, spec, meta)
+		}
+		return false
+	}
+
+	runner, remote, sem := m.snapshotDecisions()
+	if runner == nil && remote == nil {
+		return false
+	}
+
 	if runner != nil && !runner.IsHookActive(decisions.HookDAGReflex) {
-		runner.SubmitPrompt(spec, meta)
+		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
 		return false
 	}
 	if !tryAcquireSem(sem) {
 		return false
 	}
-	minConf := decisions.DefaultDAGReflexMinConf
-	if runner != nil {
-		minConf = runner.DAGReflexMinConf()
-	}
+	minConf := resolveDAGReflexMinConf(runner)
+	st := m.getOrCreateDecisionsState()
+	st.advisoryWG.Add(1)
 
 	started := m.launchAsync(func() {
+		defer st.advisoryWG.Done()
 		defer releaseSem(sem)
 		ctx, cancel := m.newAdvisoryContext(decisions.DefaultAdvisoryTimeout)
 		defer cancel()
 
+		m.recordDecisionSubmitted(trafficSrc, decisions.HookDAGReflex, false)
 		res, source, usedPeer, err := m.evalLocalThenRemote(ctx, "", false, false, spec, meta)
 		if err != nil || res.Blocked || source == "fail_open" || source == "shadow_only" {
 			return
@@ -343,14 +464,16 @@ func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexIn
 		action, conf, ok := res.ChoiceAnswer("action")
 		action = strings.TrimSpace(action)
 		if !ok || action == "" || strings.EqualFold(action, "none") || conf < minConf {
+			m.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDAGReflex, dissentAdvisorySuppressNonActionable, false)
 			return
 		}
 
 		metaMap := map[string]string{
-			"hook":       decisions.HookDAGReflex,
-			"action":     action,
-			"confidence": strconv.FormatFloat(conf, 'f', 3, 64),
-			"source":     source,
+			"hook":           decisions.HookDAGReflex,
+			"action":         action,
+			"confidence":     strconv.FormatFloat(conf, 'f', 3, 64),
+			"source":         source,
+			"traffic_source": trafficSrc,
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "@%s [decision:%s] action=%s conf=%.2f", RoleCoordinator, decisions.HookDAGReflex, action, conf)
@@ -375,9 +498,12 @@ func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexIn
 		}
 		appendDecisionSourceMeta(&b, metaMap, source, usedPeer, res)
 
-		m.postDecisionAdvisory(sid, taskName, decisions.HookDAGReflex, action, b.String(), metaMap, false)
+		if m.postDecisionAdvisory(sid, taskName, decisions.HookDAGReflex, action, b.String(), metaMap, false) {
+			m.recordDecisionApplied(trafficSrc, decisions.HookDAGReflex, true)
+		}
 	})
 	if !started {
+		st.advisoryWG.Done()
 		releaseSem(sem)
 		return false
 	}
@@ -385,64 +511,115 @@ func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexIn
 }
 
 // TriggerDissentTriageAsync dispatches a bounded async HookDissentTriage evaluation for swarmID.
-// When the predicted triage_action meets DissentRejectMinConf, it posts a structured
-// [decision:dissent_triage] advisory mentioning and scheduling a wake for @coordinator
-// (marked urgent for reject_or_abort). Returns true if the async evaluation launched.
+// When active and the predicted triage_action passes dissent advisory gating (suppressing
+// routine "rework" consistently with jev_hooks and requiring DissentRejectMinConf), it posts
+// a structured [decision:dissent_triage] advisory mentioning and scheduling a wake for
+// @coordinator (marked urgent for reject_or_abort). Returns true if an active advisory
+// evaluation launched.
 func (m *Manager) TriggerDissentTriageAsync(swarmID string, in decisions.DissentTriageInput) bool {
 	sid := strings.TrimSpace(swarmID)
 	if m == nil || sid == "" || m.closing.Load() {
 		return false
 	}
-	runner, remote, sem := m.snapshotDecisions()
-	if runner == nil && remote == nil {
-		return false
-	}
-
 	if strings.TrimSpace(in.SwarmID) == "" {
 		in.SwarmID = sid
 	}
-	spec := decisions.BuildDissentTriagePrompt(in)
 	taskName := strings.TrimSpace(in.TaskName)
+	trafficSrc := m.resolveDecisionTrafficSource(DecisionTrafficContext{
+		SwarmID:  sid,
+		TaskName: taskName,
+	})
+	m.recordDecisionEligible(trafficSrc, decisions.HookDissentTriage, 1)
+
+	spec := decisions.BuildDissentTriagePrompt(in)
 	meta := decisions.ShadowMeta{
 		SwarmID:       sid,
 		TaskName:      taskName,
 		BaselineLabel: strings.TrimSpace(in.DissentPolicy),
 	}
-	if runner != nil && !runner.IsHookActive(decisions.HookDissentTriage) {
-		runner.SubmitPrompt(spec, meta)
+
+	if isNonLiveDecisionSource(trafficSrc) {
+		m.recordDecisionIsolated(trafficSrc, decisions.HookDissentTriage, 1)
+		if isoRunner, _ := m.snapshotIsolatedDecisions(); isoRunner != nil {
+			m.submitDecisionShadow(isoRunner, trafficSrc, spec, meta)
+		}
 		return false
 	}
+
+	runner, remote, sem := m.snapshotDecisions()
+	mode, shadowFromTrial := m.resolveDissentTriageMode(runner, remote)
+	switch mode {
+	case dissentModeDisabled:
+		return false
+	case dissentModeShadowOnly:
+		if runner != nil {
+			m.submitDecisionShadow(runner, trafficSrc, spec, meta)
+			m.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDissentTriage, dissentAdvisorySuppressNonActionable, shadowFromTrial)
+			return false
+		}
+		// Remote-only shadow-only mode: evaluate remotely for shadow telemetry without
+		// posting any coordinator board notice.
+		if !tryAcquireSem(sem) {
+			return false
+		}
+		st := m.getOrCreateDecisionsState()
+		st.advisoryWG.Add(1)
+		started := m.launchAsync(func() {
+			defer st.advisoryWG.Done()
+			defer releaseSem(sem)
+			ctx, cancel := m.newAdvisoryContext(decisions.DefaultAdvisoryTimeout)
+			defer cancel()
+
+			m.recordDecisionSubmitted(trafficSrc, decisions.HookDissentTriage, true)
+			_, _, _, _ = m.evalLocalThenRemote(ctx, "", false, false, spec, meta)
+			m.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDissentTriage, dissentAdvisorySuppressNonActionable, shadowFromTrial)
+		})
+		if !started {
+			st.advisoryWG.Done()
+			releaseSem(sem)
+		}
+		return false
+	}
+
 	if !tryAcquireSem(sem) {
 		return false
 	}
-	minConf := decisions.DefaultDissentRejectMinConf
-	if runner != nil {
-		minConf = runner.DissentRejectMinConf()
-	}
+	minConf := resolveDissentRejectMinConf(runner)
+	trialCfg := m.DissentTriageTrialConfig()
+	st := m.getOrCreateDecisionsState()
+	st.advisoryWG.Add(1)
 
 	started := m.launchAsync(func() {
+		defer st.advisoryWG.Done()
 		defer releaseSem(sem)
 		ctx, cancel := m.newAdvisoryContext(decisions.DefaultAdvisoryTimeout)
 		defer cancel()
 
+		m.recordDecisionSubmitted(trafficSrc, decisions.HookDissentTriage, false)
 		res, source, usedPeer, err := m.evalLocalThenRemote(ctx, "", false, false, spec, meta)
 		if err != nil || res.Blocked || source == "fail_open" || source == "shadow_only" {
 			return
 		}
 		action, conf, ok := res.ChoiceAnswer("triage_action")
-		action = strings.TrimSpace(action)
-		if !ok || action == "" || conf < minConf {
+		if !ok {
+			m.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDissentTriage, dissentAdvisorySuppressNonActionable, false)
+			return
+		}
+		normAction, advDec := classifyDissentAdvisoryAction(action, conf, minConf, trialCfg)
+		if advDec != dissentAdvisoryAllow {
+			m.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDissentTriage, advDec, false)
 			return
 		}
 
 		metaMap := map[string]string{
-			"hook":       decisions.HookDissentTriage,
-			"action":     action,
-			"confidence": strconv.FormatFloat(conf, 'f', 3, 64),
-			"source":     source,
+			"hook":           decisions.HookDissentTriage,
+			"action":         normAction,
+			"confidence":     strconv.FormatFloat(conf, 'f', 3, 64),
+			"source":         source,
+			"traffic_source": trafficSrc,
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "@%s [decision:%s] action=%s conf=%.2f", RoleCoordinator, decisions.HookDissentTriage, action, conf)
+		fmt.Fprintf(&b, "@%s [decision:%s] action=%s conf=%.2f", RoleCoordinator, decisions.HookDissentTriage, normAction, conf)
 		if taskName != "" {
 			fmt.Fprintf(&b, " task=%s", sanitizeName(taskName))
 		}
@@ -466,10 +643,13 @@ func (m *Manager) TriggerDissentTriageAsync(swarmID string, in decisions.Dissent
 		}
 		appendDecisionSourceMeta(&b, metaMap, source, usedPeer, res)
 
-		urgent := strings.EqualFold(action, "reject_or_abort")
-		m.postDecisionAdvisory(sid, taskName, decisions.HookDissentTriage, action, b.String(), metaMap, urgent)
+		urgent := normAction == "reject_or_abort"
+		if m.postDecisionAdvisory(sid, taskName, decisions.HookDissentTriage, normAction, b.String(), metaMap, urgent) {
+			m.recordDecisionApplied(trafficSrc, decisions.HookDissentTriage, true)
+		}
 	})
 	if !started {
+		st.advisoryWG.Done()
 		releaseSem(sem)
 		return false
 	}
@@ -506,6 +686,13 @@ func (m *Manager) EvaluateDecision(ctx context.Context, req DecisionEvalRequest)
 	if strings.TrimSpace(meta.TaskName) == "" {
 		meta.TaskName = strings.TrimSpace(req.TaskName)
 	}
+	trafficSrc := m.resolveDecisionTrafficSource(DecisionTrafficContext{
+		SwarmID:    meta.SwarmID,
+		RunID:      meta.RunID,
+		DecisionID: meta.DecisionID,
+		TaskName:   meta.TaskName,
+	})
+	m.recordDecisionEligible(trafficSrc, spec.Hook, 1)
 
 	timeout := req.Timeout
 	if timeout <= 0 && req.TimeoutMs > 0 {
@@ -520,7 +707,54 @@ func (m *Manager) EvaluateDecision(ctx context.Context, req DecisionEvalRequest)
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	res, source, usedPeer, evalErr := m.evalLocalThenRemote(callCtx, strings.TrimSpace(req.Peer), req.LocalOnly, false, spec, meta)
+	peer := strings.TrimSpace(req.Peer)
+	if isNonLiveDecisionSource(trafficSrc) {
+		m.recordDecisionIsolated(trafficSrc, spec.Hook, 1)
+		isoRunner := m.IsolatedDecisionsRunner()
+		if isoRunner == nil || peer != "" {
+			return DecisionEvalResult{
+				Source:     "isolated:" + trafficSrc,
+				Hook:       spec.Hook,
+				PrimaryQID: spec.PrimaryQuestionID,
+				Error:      fmt.Sprintf("decisions: isolated %s traffic", trafficSrc),
+			}, nil
+		}
+		m.recordDecisionSubmitted(trafficSrc, spec.Hook, false)
+		m.recordDecisionEvaluationCalls(trafficSrc, spec.Hook, 1)
+		res, source, evalErr := isoRunner.EvaluateWithFallback(callCtx, spec, meta)
+		out := DecisionEvalResult{
+			Result:     res,
+			Source:     source,
+			Hook:       spec.Hook,
+			PrimaryQID: spec.PrimaryQuestionID,
+			DecisionID: res.DecisionID,
+			UsedModel:  res.UsedModel,
+			LatencyMs:  res.LatencyMs,
+			Blocked:    res.Blocked,
+		}
+		if evalErr != nil || res.Blocked || source == "fail_open" {
+			out.Source = "fail_open"
+			out.Error = errString(evalErr)
+			if out.Error == "" && res.Blocked {
+				out.Error = fmt.Sprintf("decisions: prompt blocked (%s)", res.Observation.BlockReason)
+			}
+			return out, nil
+		}
+		label, conf := extractPrimaryPrediction(spec.PrimaryQuestionID, res)
+		out.PredictedLabel = label
+		out.Confidence = conf
+		out.OK = true
+		m.recordDecisionApplied(trafficSrc, spec.Hook, false)
+		return out, nil
+	}
+
+	runner, remote, _ := m.snapshotDecisions()
+	willAttempt := (peer != "" && !req.LocalOnly && remote != nil) ||
+		(peer == "" && (runner != nil || (!req.LocalOnly && remote != nil)))
+	res, source, usedPeer, evalErr := m.evalLocalThenRemote(callCtx, peer, req.LocalOnly, false, spec, meta)
+	if willAttempt {
+		m.recordDecisionSubmitted(trafficSrc, spec.Hook, false)
+	}
 	out := DecisionEvalResult{
 		Result:     res,
 		Source:     source,
@@ -542,6 +776,7 @@ func (m *Manager) EvaluateDecision(ctx context.Context, req DecisionEvalRequest)
 	out.PredictedLabel = label
 	out.Confidence = conf
 	out.OK = true
+	m.recordDecisionApplied(trafficSrc, spec.Hook, false)
 	return out, nil
 }
 
@@ -561,6 +796,7 @@ func (m *Manager) evalLocalThenRemote(
 		if remote == nil {
 			return decisions.SyncDecisionResult{}, "fail_open", "", decisions.ErrDecisionsUnavailable
 		}
+		m.recordDecisionEvaluationCalls(DecisionTrafficSourceLive, spec.Hook, 1)
 		remRes, usedPeer, remErr := remote.EvaluateRemoteDecision(ctx, peer, spec, meta)
 		if usedPeer == "" {
 			usedPeer = peer
@@ -582,6 +818,7 @@ func (m *Manager) evalLocalThenRemote(
 	if runner != nil && (!requireFastLocal || runner.IsFastTransport()) {
 		triedLocal = true
 		var localSrc string
+		m.recordDecisionEvaluationCalls(DecisionTrafficSourceLive, spec.Hook, 1)
 		localRes, localSrc, localErr = runner.EvaluateWithFallback(ctx, spec, meta)
 		if localErr == nil && !localRes.Blocked {
 			return localRes, localSrc, "", nil
@@ -592,6 +829,7 @@ func (m *Manager) evalLocalThenRemote(
 	}
 
 	if !localOnly && remote != nil && ctx.Err() == nil {
+		m.recordDecisionEvaluationCalls(DecisionTrafficSourceLive, spec.Hook, 1)
 		remRes, usedPeer, remErr := remote.EvaluateRemoteDecision(ctx, "", spec, meta)
 		if remErr == nil && !remRes.Blocked {
 			src := "remote"
@@ -613,7 +851,7 @@ func (m *Manager) evalLocalThenRemote(
 		return localRes, "fail_open", "", localErr
 	}
 	if runner != nil && requireFastLocal && !runner.IsFastTransport() {
-		runner.SubmitPrompt(spec, meta)
+		m.submitDecisionShadow(runner, DecisionTrafficSourceLive, spec, meta)
 		return decisions.SyncDecisionResult{}, "shadow_only", "", decisions.ErrDecisionsUnavailable
 	}
 	return decisions.SyncDecisionResult{}, "fail_open", "", decisions.ErrDecisionsUnavailable
@@ -637,18 +875,18 @@ func (m *Manager) newAdvisoryContext(timeout time.Duration) (context.Context, co
 	return ctx, cancel
 }
 
-func (m *Manager) postDecisionAdvisory(swarmID, taskName, hook, action, text string, meta map[string]string, urgent bool) {
+func (m *Manager) postDecisionAdvisory(swarmID, taskName, hook, action, text string, meta map[string]string, urgent bool) bool {
 	if m == nil || m.closing.Load() {
-		return
+		return false
 	}
 	ls, err := m.getLive(swarmID)
 	if err != nil || ls == nil {
-		return
+		return false
 	}
 	ls.mu.Lock()
 	if ls.aggregate.Status() != SwarmStatusActive {
 		ls.mu.Unlock()
-		return
+		return false
 	}
 	now := m.nowForLineage().UTC()
 	entry, err := m.appendBoardLocked(ls, BoardEntry{
@@ -663,7 +901,7 @@ func (m *Manager) postDecisionAdvisory(swarmID, taskName, hook, action, text str
 	})
 	if err != nil {
 		ls.mu.Unlock()
-		return
+		return false
 	}
 	var wakeCoord *wakeRequest
 	if coord := ls.aggregate.Member(RoleCoordinator); coord != nil && coord.State != MemberStateKilled && coord.ConversationID != "" {
@@ -690,6 +928,7 @@ func (m *Manager) postDecisionAdvisory(swarmID, taskName, hook, action, text str
 		m.waker.ScheduleEvent(*wakeCoord)
 	}
 	m.notifyChange(sid, boardSeq)
+	return true
 }
 
 func buildDecisionEvalSpec(req DecisionEvalRequest) (decisions.PromptSpec, error) {

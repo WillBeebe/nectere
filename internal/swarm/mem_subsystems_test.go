@@ -60,36 +60,36 @@ func TestMemSubsystems_CleanupManagerV3Maps(t *testing.T) {
 
 func TestMemSubsystems_BoundedAccordCachesAndLazyPaillier(t *testing.T) {
 	t.Parallel()
-	lru := newBoundedSyncLRU[int](maxAccordCacheEntries)
+	support := v3.NewAccordSupport(maxAccordCacheEntries)
 	for i := range 80 {
-		lru.Store(fmt.Sprintf("k-%02d", i), i)
+		support.StoreSpec(fmt.Sprintf("k-%02d", i), nex.AccordSpec{Version: 3, Nonce: fmt.Sprintf("n-%02d", i)})
 	}
-	if got := lru.Len(); got != maxAccordCacheEntries {
-		t.Fatalf("LRU Len() = %d, want %d", got, maxAccordCacheEntries)
+	if got := support.SpecLen(); got != maxAccordCacheEntries {
+		t.Fatalf("SpecLen() = %d, want %d", got, maxAccordCacheEntries)
 	}
 	// First 16 should have been evicted; last 64 retained.
-	if _, ok := lru.Load("k-00"); ok {
+	if _, ok := support.Spec("k-00"); ok {
 		t.Fatal("expected oldest entry k-00 to be evicted")
 	}
-	if v, ok := lru.Load("k-16"); !ok || v.(int) != 16 {
-		t.Fatalf("expected k-16 to be present, got ok=%v v=%v", ok, v)
+	if v, ok := support.Spec("k-16"); !ok || v.Nonce != "n-16" {
+		t.Fatalf("expected k-16 to be present, got ok=%v v=%+v", ok, v)
 	}
 	// Refresh k-16 and insert one more: k-17 should evict, k-16 should remain.
-	lru.Store("k-new", 999)
-	if _, ok := lru.Load("k-17"); ok {
+	support.StoreSpec("k-new", nex.AccordSpec{Version: 3, Nonce: "n-new"})
+	if _, ok := support.Spec("k-17"); ok {
 		t.Fatal("expected k-17 to be evicted after k-16 touch")
 	}
-	if _, ok := lru.Load("k-16"); !ok {
+	if _, ok := support.Spec("k-16"); !ok {
 		t.Fatal("expected touched k-16 to remain in LRU")
 	}
-	lru.Delete("k-16")
-	if _, ok := lru.Load("k-16"); ok {
+	support.ForgetSpec("k-16")
+	if _, ok := support.Spec("k-16"); ok {
 		t.Fatal("expected deleted k-16 to be absent")
 	}
 
-	if accordSpecCache.maxSize != maxAccordCacheEntries || accordProposalMeta.maxSize != maxAccordCacheEntries {
-		t.Fatalf("global accord caches must be bounded to %d, got spec=%d meta=%d",
-			maxAccordCacheEntries, accordSpecCache.maxSize, accordProposalMeta.maxSize)
+	if got := v3.DefaultAccordSupport().MaxCacheEntries(); got != maxAccordCacheEntries {
+		t.Fatalf("global accord support cache must be bounded to %d, got %d",
+			maxAccordCacheEntries, got)
 	}
 
 	// Fresh Paillier pool starts completely idle (0 available, 0 in-flight) until first Acquire.
@@ -130,7 +130,7 @@ func TestMemSubsystems_BoundedAccordCachesAndLazyPaillier(t *testing.T) {
 			firstAccordID = ac.AccordID
 		}
 	}
-	if _, ok := accordProposalMeta.Load(accordCacheKey(sid, firstAccordID)); !ok {
+	if _, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(sid, firstAccordID)); !ok {
 		t.Fatalf("expected unclosed policy for first accord %s to never be evicted", firstAccordID)
 	}
 	if _, err := mgr.CastAccordBallot(CastBallotRequest{
@@ -148,11 +148,11 @@ func TestMemSubsystems_BoundedAccordCachesAndLazyPaillier(t *testing.T) {
 		}
 	}
 	// Once closed, inserting a fresh entry evicts closed entries back toward cap.
-	accordProposalMeta.Store("test-evict-closed:acc-extra", &accordProposalPolicy{closed: true})
-	if got := accordProposalMeta.Len(); got > maxAccordCacheEntries {
-		t.Fatalf("expected closed accordProposalMeta entries to evict back to <= %d, got %d", maxAccordCacheEntries, got)
+	v3.DefaultAccordSupport().StoreProposal("test-evict-closed:acc-extra", v3.ProposalPolicy{Closed: true})
+	if got := v3.DefaultAccordSupport().ProposalLen(); got > maxAccordCacheEntries {
+		t.Fatalf("expected closed AccordSupport proposal entries to evict back to <= %d, got %d", maxAccordCacheEntries, got)
 	}
-	accordProposalMeta.Delete("test-evict-closed:acc-extra")
+	v3.DefaultAccordSupport().ForgetProposal("test-evict-closed:acc-extra")
 }
 
 func TestMemSubsystems_KeyVaultSharedAEADAndLazyMaps(t *testing.T) {

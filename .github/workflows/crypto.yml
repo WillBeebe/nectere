@@ -1,0 +1,89 @@
+name: Live Cryptography & Scale Soak
+
+on:
+  workflow_call:
+    inputs:
+      run_soak:
+        description: "Run the separate 250-member/depth-8 Wave 2 scale soak job"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      run_soak:
+        description: "Run the separate 250-member/depth-8 Wave 2 scale soak job"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  live-crypto:
+    name: Live Cryptography (Non-Short)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: crypto-live-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Run non-short live cryptography, threshold, recovery, and proof suite
+        id: live_crypto
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "=== Live 3072-bit Paillier, Threshold DKG, Subsets, Sealed Voting, Recovery & Proofs ==="
+            go test -count=1 -race -timeout 45m -v ./internal/swarm \
+              -run '^Test(V3(Threshold)?Accord_.*|V3E2E_FullStack_.*|V3AuthorityLog_AnchorStreamingProtocolV3AndThresholdAccord|Accord_LockFreePaillierKeygenAndPreGenerator|Accord_SpecCacheAndZeroRedundantDecryptsOnSealedVote|AccordPromotePublicToSealedPolicyHash|AccordsTelemetrySealedPaillierAndVerifyProofs|Swarm_PaillierSealedAccordAcrossRestartAndVeto|Perf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accords|Scale50Members100Tasks|SealedAccordRationaleSaltedShuffledAndPostCommit|PaillierPool_.*|CryptoFixtures_3072BitIntegrityAndParallelWipeIsolation|SQLStoreBackend_WALPragmasEnvToggleDiscoverAndStats|LoadExistingSwarmsRecoversSQLite|BB22c_ProposalPolicyPersistsAcrossDaemonRestartSQLite|ExportSwarmProofs_AndVerifySwarmProofs_LifecycleReceipts|ProofExport_HandoffsAccordsProtocolBundlesAndChildren)$'
+            echo "=== KeyVault 3072-bit AEAD & Fides Offline Proof Portability ==="
+            go test -count=1 -race -timeout 15m ./internal/swarm/commitment/identity ./fides
+          } 2>&1 | tee "$RUNNER_TEMP/live-crypto.log"
+      - name: Annotate live crypto failures
+        if: failure() && steps.live_crypto.outcome == 'failure'
+        run: |
+          awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/live-crypto.log"
+      - name: Save failing live crypto log
+        if: failure() && steps.live_crypto.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-crypto-test-log
+          path: ${{ runner.temp }}/live-crypto.log
+          overwrite: true
+
+  soak:
+    name: Scale Soak (Wave 2)
+    if: github.event_name == 'schedule' || inputs.run_soak == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: crypto-soak-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Run Wave 2 250-member depth-8 scale soak
+        id: soak
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout 45m -v ./internal/swarm \
+            -run '^TestWave2SoakGate_250Members_Depth8_All6SLOs$' 2>&1 | tee "$RUNNER_TEMP/soak-test.log"
+      - name: Annotate soak failures
+        if: failure() && steps.soak.outcome == 'failure'
+        run: |
+          awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/soak-test.log"
+      - name: Save failing soak log
+        if: failure() && steps.soak.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-test-log
+          path: ${{ runner.temp }}/soak-test.log
+          overwrite: true

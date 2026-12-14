@@ -251,6 +251,11 @@ func TestV3E2E_FullStack_ShardedStreamingCausalThresholdBFTAndOfflineVerify(t *t
 		t.Fatalf("expected epoch height 2 after ProtocolV3 anchor, got %d", cp2.Commit.Height)
 	}
 
+	if testing.Short() {
+		t.Log("Live crypto suite covers threshold voting and proof export")
+		return
+	}
+
 	// 7. Open TwoPhaseSealedAccord with (2,3)-Threshold Paillier DKG + dynamic proposals + proposal freeze.
 	openedAccord := openTestThresholdAccordShared(t, mgr, OpenAccordRequest{
 		SwarmID:              sid,

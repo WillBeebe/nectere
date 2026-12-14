@@ -111,6 +111,19 @@ func (m *Manager) costRouterSuppressedByTaper(swarmID string) bool {
 	return isTaperActuatingMode(pol.Mode) && pol.StartRoutingEnabled
 }
 
+// upwardCostTierOverride returns predicted only when it is a canonical cost tier
+// strictly higher than the untagged task's baseline floor (never routing down to trivial).
+func upwardCostTierOverride(baseline, predicted string) string {
+	if !isCanonicalCostTier(predicted) {
+		return ""
+	}
+	floorRank := max(CostTierRank(baseline), CostTierRank(CostTierTrivial))
+	if CostTierRank(predicted) <= floorRank {
+		return ""
+	}
+	return predicted
+}
+
 func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest) []string {
 	if m == nil || len(reqs) == 0 {
 		return nil
@@ -152,8 +165,10 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 			OwnedPaths:         req.OwnedPaths,
 			ReadOnly:           req.ReadOnly,
 		})
-		if dec.Applied && isCanonicalCostTier(dec.CostTier) {
-			tiers[idx] = dec.CostTier
+		if dec.Applied {
+			if tier := upwardCostTierOverride(baseline, dec.CostTier); tier != "" {
+				tiers[idx] = tier
+			}
 		}
 	}
 	if len(untagged) == 1 {

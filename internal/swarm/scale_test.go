@@ -21,10 +21,15 @@ func TestScale50Members100Tasks(t *testing.T) {
 	numWorkers, numVerifiers := 45, 4
 	normalEnd, incompleteEnd, fallbackEnd, totalTasks := 80, 85, 90, 100
 	sealedCount, minHeadSeq, tailSize, pageSize := 50, uint64(400), 50, 120
+	restartAccordPrivacy := nex.BallotPrivacySealedPaillier
 	if testing.Short() {
 		numWorkers, numVerifiers = 15, 4
 		normalEnd, incompleteEnd, fallbackEnd, totalTasks = 12, 15, 18, 24
-		sealedCount, minHeadSeq, tailSize, pageSize = 4, 100, 25, 40
+		// In -short mode, exercise the same concurrent split-across-restart voting,
+		// guard failure, veto, and offline proof verification publicly; the full
+		// 50-voter 3072-bit sealed Paillier run executes in the required live-crypto lane.
+		sealedCount, minHeadSeq, tailSize, pageSize = 8, 100, 25, 40
+		restartAccordPrivacy = nex.BallotPrivacyPublic
 	}
 	totalMembers := 1 + numWorkers + numVerifiers
 	incompleteRef := fmt.Sprintf("t%03d", normalEnd+1)
@@ -178,15 +183,16 @@ func TestScale50Members100Tasks(t *testing.T) {
 	pubRec := f.state().Accords["pub_50_voters"]
 	wantTrue(t, pubRec.Phase == nex.AccordPhaseDecided && pubRec.Outcome != nil && pubRec.Outcome.WinningOptionID == "opt_dynamic", "pub accord: %+v", pubRec)
 
-	// Sealed Paillier Accord with guard fail + veto + mid-Accord restart.
+	// Second Accord with guard fail + veto + mid-Accord restart (3072-bit sealed Paillier
+	// in the full live-crypto lane; public concurrent restart/guard/veto in -short).
 	sealedVoters := allVoters[:sealedCount]
 	splitIdx := len(sealedVoters) / 2
-	f.openAccord("sealed_50_voters", "Paillier sealed decision across restart", sealedVoters, []AccordOptionSpec{
+	f.openAccord("sealed_50_voters", "Accord decision across restart", sealedVoters, []AccordOptionSpec{
 		{ID: "opt_guarded_fail", Title: "Requires " + incompleteRef + " accepted", RequireEvidenceTasks: []string{incompleteRef}, RequireAccepted: true},
 		{ID: "opt_vetoed_sealed", Title: "Will be vetoed"},
 		{ID: "opt_winner_sealed", Title: "Verified clean choice", RequireEvidenceTasks: []string{"t001"}, RequireAccepted: true},
 	}, func(r *OpenAccordRequest) {
-		r.Privacy = nex.BallotPrivacySealedPaillier
+		r.Privacy = restartAccordPrivacy
 		r.AllowVeto = true
 		r.AutoResolve = boolPtr(false)
 		r.EvidenceTasks = []string{"t001", incompleteRef}
@@ -222,7 +228,8 @@ func TestScale50Members100Tasks(t *testing.T) {
 	f2 := f.bind(mgr2)
 	castSealed(mgr2, splitIdx, len(sealedVoters), "post-restart")
 	resSealed := f2.resolveAccord("sealed_50_voters", "Tally after restart")
-	wantTrue(t, resSealed.Phase == nex.AccordPhaseDecided && resSealed.SealedProofOK && resSealed.Outcome.WinningOptionID == "opt_winner_sealed", "sealed: %+v", resSealed)
+	wantSealedProofOK := restartAccordPrivacy == nex.BallotPrivacySealedPaillier
+	wantTrue(t, resSealed.Phase == nex.AccordPhaseDecided && resSealed.SealedProofOK == wantSealedProofOK && resSealed.Outcome.WinningOptionID == "opt_winner_sealed", "restart accord: %+v", resSealed)
 	var sawGuardFail, sawVetoed bool
 	for _, tl := range resSealed.Outcome.Tallies {
 		if tl.OptionID == "opt_guarded_fail" && !tl.GuardPassed {

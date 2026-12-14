@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -213,6 +214,51 @@ func TestGenerateOverlay_ProfileDrivenRendering(t *testing.T) {
 		t.Fatalf("missing dynamic-steering-controller/config.yaml")
 	}
 
+	// 4b. Verify all overlay LLM agent manifests and configs omit stale Nexum release strings,
+	// preserve read-only permissions across all 24 read-only agents, and keep mobile-accord-concierge
+	// free of copied handset/transport constants.
+	staleNexumVerRe := regexp.MustCompile(`\bNexum\s+v[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`)
+	mutatingOverlayAgents := []string{
+		"comlink-remote-executor",
+		"external-ci-incident-responder",
+		"nexum-worker",
+		"sandbox-hw-executor",
+		"speculative-hedge-racer",
+		"swarm-researcher",
+		"synthesizer",
+		"worktree-merge-train",
+	}
+	for rel, raw := range files {
+		if strings.HasSuffix(rel, "/agent.json") && bytes.Contains(raw, []byte(`"command_spec"`)) {
+			continue
+		}
+		if match := staleNexumVerRe.FindString(string(raw)); match != "" {
+			t.Fatalf("overlay output %s contains stale Nexum release string %q", rel, match)
+		}
+		if strings.HasSuffix(rel, "/config.yaml") {
+			slug := strings.TrimSuffix(rel, "/config.yaml")
+			var cfg legacyAgentConfigYAML
+			if err := yaml.Unmarshal(raw, &cfg); err != nil {
+				t.Fatalf("parse %s: %v", rel, err)
+			}
+			if !slices.Contains(mutatingOverlayAgents, slug) {
+				for _, tl := range cfg.AgentConfig.MixinConfig.Tools {
+					if tl.Name == "write_file" || tl.Name == "edit_file" || tl.Name == "run_command" || tl.Name == "swarm_manage" {
+						t.Fatalf("overlay read-only agent %s unexpectedly mounted tool %q", slug, tl.Name)
+					}
+				}
+			}
+		}
+	}
+	conciergeYAML := string(files["mobile-accord-concierge/config.yaml"])
+	conciergeJSON := string(files["mobile-accord-concierge/agent.json"])
+	for _, forbidden := range []string{"handset.Native", "handset", "4,096", "4096", "3,500", "3500", "chan(64)"} {
+		if strings.Contains(strings.ToLower(conciergeYAML), strings.ToLower(forbidden)) ||
+			strings.Contains(strings.ToLower(conciergeJSON), strings.ToLower(forbidden)) {
+			t.Fatalf("overlay mobile-accord-concierge output must not duplicate transport/handset constant %q", forbidden)
+		}
+	}
+
 	// 5. WriteDir + CheckDir round-trip & drift detection.
 	outDir := filepath.Join(t.TempDir(), "overlay-agents")
 	if err := WriteDir(outDir, files); err != nil {
@@ -291,6 +337,7 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 					}
 				}
 			case TargetCodex:
+				staleNexumRe := regexp.MustCompile(`\bNexum\s+v[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`)
 				for _, want := range []string{
 					"plugin.json", ".mcp.json", "hooks.json", "AGENTS.md", "skills/nectere/SKILL.md",
 					"agents/nexum-worker.toml", "agents/dynamic-steering-controller.toml",
@@ -303,7 +350,25 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 						t.Fatalf("codex bundle missing %s", want)
 					}
 				}
+				for rel, raw := range files {
+					if strings.HasSuffix(rel, "/agent.json") && bytes.Contains(raw, []byte(`"command_spec"`)) {
+						continue
+					}
+					if match := staleNexumRe.FindString(string(raw)); match != "" {
+						t.Fatalf("codex bundle %s contains stale Nexum release string %q", rel, match)
+					}
+				}
+				conciergeTOML := string(files["agents/mobile-accord-concierge.toml"])
+				if !strings.Contains(conciergeTOML, `sandbox_mode = "read-only"`) {
+					t.Fatalf("codex mobile-accord-concierge.toml must remain read-only")
+				}
+				for _, forbidden := range []string{"handset", "4,096", "4096", "3,500", "3500", "chan(64)"} {
+					if strings.Contains(strings.ToLower(conciergeTOML), forbidden) {
+						t.Fatalf("codex mobile-accord-concierge.toml must not contain %q", forbidden)
+					}
+				}
 			case TargetCursor:
+				staleNexumRe := regexp.MustCompile(`\bNexum\s+v[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`)
 				for _, want := range []string{
 					".cursor-plugin/plugin.json",
 					".mcp.json",
@@ -321,6 +386,23 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 				} {
 					if _, ok := files[want]; !ok {
 						t.Fatalf("cursor bundle missing %s", want)
+					}
+				}
+				for rel, raw := range files {
+					if strings.HasSuffix(rel, "/agent.json") && bytes.Contains(raw, []byte(`"command_spec"`)) {
+						continue
+					}
+					if match := staleNexumRe.FindString(string(raw)); match != "" {
+						t.Fatalf("cursor bundle %s contains stale Nexum release string %q", rel, match)
+					}
+				}
+				conciergeMD := string(files["agents/mobile-accord-concierge.md"])
+				if !strings.Contains(conciergeMD, "readonly: true") {
+					t.Fatalf("cursor mobile-accord-concierge.md must remain readonly: true")
+				}
+				for _, forbidden := range []string{"handset", "4,096", "4096", "3,500", "3500", "chan(64)"} {
+					if strings.Contains(strings.ToLower(conciergeMD), forbidden) {
+						t.Fatalf("cursor mobile-accord-concierge.md must not contain %q", forbidden)
 					}
 				}
 			}

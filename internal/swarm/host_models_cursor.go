@@ -1,0 +1,503 @@
+package swarm
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/codexmodel"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
+)
+
+// DefaultCursorEscalationLadder defines the offline cost-optimal progression
+// for Cursor agent sessions from Composer 2 Fast up to Claude Opus Max.
+var DefaultCursorEscalationLadder = []string{
+	"composer-2-fast",
+	"gemini-3-flash",
+	"claude-4.6-sonnet",
+	"claude-4.6-opus-max",
+}
+
+func hasNonCursorInternalMarker(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	if hasAntigravityModelMarker(trimmed) || IsOpenCodeModelID(trimmed) {
+		return true
+	}
+	if strings.Contains(strings.ToUpper(trimmed), "MODEL_") {
+		return true
+	}
+	if _, _, _, _, isAGCanon := CanonicalModelSpec(trimmed); isAGCanon {
+		return true
+	}
+	return false
+}
+
+func isCursorAutoModelInfo(m lsclient.ModelInfo) bool {
+	e := strings.ToLower(strings.TrimSpace(m.ModelEnum))
+	l := strings.ToLower(strings.TrimSpace(m.Label))
+	return e == "auto" || (e == "" && l == "auto")
+}
+
+// IsCursorModelID reports whether s identifies a uniquely-Cursor model slug
+// (e.g. composer-*, claude-*, gemini-* without Antigravity markers or slash-prefixed
+// OpenCode provider/model slugs). Bare "auto" and Codex/OpenAI "gpt-*" IDs return
+// false unless disambiguated by ModelProfile=="cursor" in IsCursorModelCatalog.
+func IsCursorModelID(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.Contains(trimmed, "/") || strings.EqualFold(trimmed, "auto") || strings.HasPrefix(strings.ToLower(trimmed), "auto:") {
+		return false
+	}
+	if hasNonCursorInternalMarker(trimmed) || IsCodexModelID(trimmed) {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "composer-") || low == "composer" {
+		return true
+	}
+	if strings.HasPrefix(low, "claude-") || strings.HasPrefix(low, "gemini-") {
+		return true
+	}
+	tok := tokenizeModelText(low)
+	if tok["composer"] {
+		return true
+	}
+	return tok["claude"] && (tok["sonnet"] || tok["opus"] || tok["haiku"])
+}
+
+// IsCursorModelCatalog reports whether models belongs to a Cursor catalog,
+// using profile ("cursor") to disambiguate gpt-*-only or "auto"-only enterprise
+// Cursor catalogs cleanly from Codex, Claude, OpenCode, or Antigravity catalogs.
+func IsCursorModelCatalog(models []lsclient.ModelInfo, profile string) bool {
+	if len(models) == 0 {
+		return false
+	}
+	prof := strings.ToLower(strings.TrimSpace(profile))
+	if prof != "" && prof != "cursor" {
+		return false
+	}
+	hasUniqueCursor := false
+	hasCodexOrAuto := false
+	for _, m := range models {
+		if strings.Contains(strings.TrimSpace(m.ModelEnum), "/") ||
+			hasNonCursorInternalMarker(m.ModelEnum) || hasNonCursorInternalMarker(m.Label) {
+			return false
+		}
+		for _, hint := range m.AliasHints {
+			if hasNonCursorInternalMarker(hint) {
+				return false
+			}
+		}
+		if IsCursorModelID(m.ModelEnum) || IsCursorModelID(m.Label) ||
+			slices.ContainsFunc(m.AliasHints, IsCursorModelID) {
+			hasUniqueCursor = true
+		}
+		if IsCodexModelID(m.ModelEnum) || IsCodexModelID(m.Label) ||
+			slices.ContainsFunc(m.AliasHints, IsCodexModelID) || isCursorAutoModelInfo(m) {
+			hasCodexOrAuto = true
+		}
+	}
+	if prof == "cursor" {
+		return hasUniqueCursor || hasCodexOrAuto
+	}
+	return hasUniqueCursor
+}
+
+// InferCursorModelRank maps a Cursor model label/enum/query to a 1..4 cost rank.
+func InferCursorModelRank(label, enum, requested string) (int, bool) {
+	if hasNonCursorInternalMarker(label) || hasNonCursorInternalMarker(enum) || hasNonCursorInternalMarker(requested) {
+		return 0, false
+	}
+	if !IsCursorModelID(label) && !IsCursorModelID(enum) && !IsCursorModelID(requested) {
+		return 0, false
+	}
+	combined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	tok := tokenizeModelText(combined)
+	switch {
+	case tok["max"] || tok["xhigh"] || tok["ultra"]:
+		return 4, true
+	case tok["opus"]:
+		if tok["low"] {
+			return 2, true
+		}
+		return 4, true
+	case tok["fast"] || tok["mini"] || tok["nano"] || tok["lite"] || tok["haiku"]:
+		return 1, true
+	case tok["flash"]:
+		return 2, true
+	case tok["composer"]:
+		if tok["high"] {
+			return 3, true
+		}
+		return 2, true
+	case tok["sonnet"] || tok["pro"]:
+		return 3, true
+	default:
+		return 3, true
+	}
+}
+
+// InferCursorCheckpoint returns a canonical checkpoint identifier for Cursor models.
+func InferCursorCheckpoint(label, enum, requested string) string {
+	if hasNonCursorInternalMarker(label) || hasNonCursorInternalMarker(enum) || hasNonCursorInternalMarker(requested) {
+		return ""
+	}
+	if !IsCursorModelID(label) && !IsCursorModelID(enum) && !IsCursorModelID(requested) {
+		return ""
+	}
+	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	tok := tokenizeModelText(joined)
+	switch {
+	case containsAny(joined, "composer-2", "composer 2"):
+		return "composer-2"
+	case containsAny(joined, "composer-1.5", "composer 1.5"):
+		return "composer-1.5"
+	case containsAny(joined, "composer-1", "composer 1") || tok["composer"]:
+		return "composer"
+	case containsAny(joined, "claude-4.6-opus", "claude 4.6 opus", "opus-4.6", "opus 4.6"):
+		return "claude-4.6-opus"
+	case containsAny(joined, "claude-4.6-sonnet", "claude 4.6 sonnet", "sonnet-4.6", "sonnet 4.6"):
+		return "claude-4.6-sonnet"
+	case containsAny(joined, "claude-4.5-opus", "claude 4.5 opus", "opus-4.5", "opus 4.5"):
+		return "claude-4.5-opus"
+	case containsAny(joined, "claude-4.5-sonnet", "claude 4.5 sonnet", "sonnet-4.5", "sonnet 4.5"):
+		return "claude-4.5-sonnet"
+	case containsAny(joined, "claude-4.5-haiku", "claude 4.5 haiku", "haiku-4.5", "haiku 4.5") || tok["haiku"]:
+		return "claude-haiku"
+	case tok["opus"]:
+		return "claude-opus"
+	case tok["sonnet"]:
+		return "claude-sonnet"
+	case containsAny(joined, "gemini-3.1-pro", "gemini 3.1 pro"):
+		return "gemini-3.1-pro"
+	case containsAny(joined, "gemini-3-pro", "gemini 3 pro"):
+		return "gemini-3-pro"
+	case containsAny(joined, "gemini-3-flash", "gemini 3 flash"):
+		return "gemini-3-flash"
+	case containsAny(joined, "gemini-2.5-pro", "gemini 2.5 pro"):
+		return "gemini-2.5-pro"
+	case containsAny(joined, "gemini-2.5-flash", "gemini 2.5 flash"):
+		return "gemini-2.5-flash"
+	case tok["gemini"]:
+		return "gemini"
+	default:
+		return "cursor"
+	}
+}
+
+// CursorModelRoleTag returns a concise cost/role annotation for Cursor catalog models.
+func CursorModelRoleTag(m lsclient.ModelInfo) (string, bool) {
+	if hasNonCursorInternalMarker(m.ModelEnum) || hasNonCursorInternalMarker(m.Label) {
+		return "", false
+	}
+	if isCursorAutoModelInfo(m) {
+		return "auto · cursor router", true
+	}
+	if !IsCursorModelID(m.ModelEnum) && !IsCursorModelID(m.Label) {
+		return "", false
+	}
+	rank, ok := InferCursorModelRank(m.Label, m.ModelEnum, "")
+	if !ok {
+		rank = 3
+	}
+	switch rank {
+	case 1:
+		return "trivial · cursor fast", true
+	case 2:
+		return "standard · cursor", true
+	case 3:
+		return "complex · cursor", true
+	case 4:
+		return "critical · cursor", true
+	default:
+		return CostTierFromRank(rank), true
+	}
+}
+
+func inferCursorModelRankForRef(label, enum, requested string) int {
+	if rk, ok := InferCursorModelRank(label, enum, requested); ok {
+		return rk
+	}
+	return InferModelCostRank(label, enum, requested)
+}
+
+func inferCursorModelRank(m lsclient.ModelInfo) int {
+	return inferCursorModelRankForRef(m.Label, m.ModelEnum, "")
+}
+
+func cursorCapabilityAffinity(m lsclient.ModelInfo) int {
+	s := strings.ToLower(strings.TrimSpace(m.ModelEnum + " " + m.Label))
+	score := 0
+	switch {
+	case containsAny(s, "claude-4.6-opus-max", "claude 4.6 opus max"):
+		score += 90
+	case containsAny(s, "claude-4.6-opus", "claude 4.6 opus"):
+		score += 85
+	case containsAny(s, "claude-4.6-sonnet", "claude 4.6 sonnet"):
+		score += 80
+	case containsAny(s, "gemini-3-flash", "gemini 3 flash"):
+		score += 75
+	case containsAny(s, "composer-2-fast", "composer 2 fast"):
+		score += 72
+	case containsAny(s, "gemini-3.1-pro", "gemini 3.1 pro"):
+		score += 68
+	case containsAny(s, "composer-2", "composer 2"):
+		score += 64
+	case containsAny(s, "claude-4.5-haiku", "haiku"):
+		score += 60
+	case IsCodexModelID(s):
+		switch {
+		case containsAny(s, "gpt-5.4"):
+			score += 65
+		case containsAny(s, "gpt-5.3-codex"):
+			score += 60
+		case containsAny(s, "gpt-5.2-codex"):
+			score += 55
+		case containsAny(s, "gpt-5.1-codex"):
+			score += 50
+		case containsAny(s, "o3-pro", "o3"):
+			score += 48
+		case containsAny(s, "o4-mini", "mini"):
+			score += 40
+		default:
+			score += 45
+		}
+	}
+	if m.IsDefault {
+		score += 5
+	}
+	return score
+}
+
+func matchCursorModelInCatalog(models []lsclient.ModelInfo, query string) (lsclient.ModelInfo, bool) {
+	return matchHostModelInCatalog(models, query, stripCodexEffortSuffix, func(m lsclient.ModelInfo, cand string) bool {
+		return !isCursorAutoModelInfo(m) && (IsCursorModelID(cand) || IsCodexModelID(cand))
+	})
+}
+
+func inferCursorTargetTier(requestedTrim string, req CascadeRequest) string {
+	canonicalRank, hostRank := 0, 0
+	if _, _, _, cRank, ok := CanonicalModelSpec(requestedTrim); ok {
+		canonicalRank = cRank
+	}
+	if IsCursorModelID(requestedTrim) || IsCodexModelID(requestedTrim) {
+		hostRank = inferCursorModelRankForRef(requestedTrim, requestedTrim, requestedTrim)
+	}
+	return placement.InferTargetTier(placement.TargetTierRequest{
+		Requested:           requestedTrim,
+		CostTier:            req.CostTier,
+		Role:                req.Role,
+		QuotaClass:          EffectiveQuotaClass(req.QuotaClass, req.Role),
+		WorkerWidth:         req.WorkerWidth,
+		AllowWidthDowngrade: !req.NoWidthDowngrade,
+		CanonicalRank:       canonicalRank,
+		HostModelRank:       hostRank,
+	})
+}
+
+func cursorExtraCmp(models []lsclient.ModelInfo) func(a, b placement.ModelCandidate) int {
+	return func(a, b placement.ModelCandidate) int {
+		ma, mb := models[a.Index], models[b.Index]
+		if IsCodexModelID(ma.ModelEnum) && IsCodexModelID(mb.ModelEnum) {
+			return codexmodel.Compare(ma, mb)
+		}
+		return 0
+	}
+}
+
+func buildCursorCandidates(eval *cascadeEvalContext, models []lsclient.ModelInfo, excludeEnum string, avoid map[string]bool) []placement.ModelCandidate {
+	var avoidFn func(lsclient.ModelInfo) bool
+	if len(avoid) > 0 {
+		avoidFn = func(m lsclient.ModelInfo) bool { return avoid[InferModelCheckpoint(m.Label, m.ModelEnum, "")] }
+	}
+	return buildHostCandidates(eval, models, hostCandidateSpec{
+		rankFn:     inferCursorModelRank,
+		affinityFn: cursorCapabilityAffinity,
+		avoidFn:    avoidFn,
+		skipFn:     isCursorAutoModelInfo,
+		exclude:    excludeEnum,
+	})
+}
+
+func selectCursorModelForTier(eval *cascadeEvalContext, models []lsclient.ModelInfo, tier string, avoidCheckpoints []string) (lsclient.ModelInfo, bool) {
+	avoid := makeAvoidCheckpointSet(avoidCheckpoints)
+	cands := buildCursorCandidates(eval, models, "", avoid)
+	best, ok := placement.SelectForTier(cands, tier, cursorExtraCmp(models))
+	if !ok {
+		return lsclient.ModelInfo{}, false
+	}
+	return models[best.Index], true
+}
+
+func resolveCursorCascade(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
+	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), "cursor")
+	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile)
+	requestedTrim := strings.TrimSpace(req.Requested)
+	isAuto, _ := placement.ParseAutoRequest(requestedTrim, req.CostTier, req.IsAuto)
+
+	concrete := make([]lsclient.ModelInfo, 0, len(models))
+	var autoModels []lsclient.ModelInfo
+	for _, m := range models {
+		if isCursorAutoModelInfo(m) {
+			autoModels = append(autoModels, m)
+			continue
+		}
+		concrete = append(concrete, m)
+	}
+
+	if placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
+		if m, ok := matchCursorModelInCatalog(models, requestedTrim); ok {
+			return decisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
+		}
+		return CascadeDecision{}, fmt.Errorf("model %q not found in live Cursor catalog", requestedTrim)
+	}
+
+	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && (IsCursorModelID(requestedTrim) || IsCodexModelID(requestedTrim)) {
+		if m, ok := matchCursorModelInCatalog(concrete, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
+			avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
+			if len(avoid) == 0 || !avoid[InferModelCheckpoint(m.Label, m.ModelEnum, "")] {
+				return decisionFromModel(eval, m, m.ModelEnum, "primary", false, false, "", ""), nil
+			}
+		}
+	}
+
+	targetTier := inferCursorTargetTier(requestedTrim, req)
+	if best, ok := selectCursorModelForTier(eval, concrete, targetTier, req.AvoidCheckpoints); ok {
+		cascaded := !strings.EqualFold(strings.TrimSpace(best.ModelEnum), requestedTrim)
+		note := ""
+		if !isAuto && !IsLiteCascadeQuery(requestedTrim) && (IsCursorModelID(requestedTrim) || IsCodexModelID(requestedTrim)) && cascaded {
+			note = fmt.Sprintf("Cursor spillover (%s) -> %s", requestedTrim, best.ModelEnum)
+		}
+		op := "cursor_host_tier"
+		if !cascaded {
+			op = "primary"
+		}
+		dec := decisionFromModel(eval, best, best.ModelEnum, op, cascaded, false, "", note)
+		if req.WarmLease && eval.cong.IsDegraded(req.CurrentEnum, req.CurrentLabel) {
+			return dec, nil
+		}
+		return applyMidLeaseStickiness(eval, req, cascadeProfile{
+			name:         "cursor-" + targetTier,
+			primaryEnum:  best.ModelEnum,
+			primaryAlias: best.ModelEnum,
+			hardFloorPct: DefaultHardQuotaFloorPct,
+		}, dec), nil
+	}
+
+	for _, disallowDeg := range []bool{true, false} {
+		for _, m := range autoModels {
+			if isCodexModelHealthy(eval, m, !disallowDeg) {
+				dec := decisionFromModel(eval, m, m.ModelEnum, "cursor_auto_fallback", true, false, "",
+					"Cursor fallback -> auto (no enabled concrete models)")
+				dec.Family = "auto"
+				return dec, nil
+			}
+		}
+	}
+	return CascadeDecision{}, fmt.Errorf("no eligible live Cursor model found for %q (tier=%s)", req.Requested, targetTier)
+}
+
+func nextCursorOfflineLadderTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
+	if len(ladder) == 0 || isDefaultEscalationLadder(ladder) {
+		ladder = DefaultCursorEscalationLadder
+	}
+	curRank := inferCursorModelRankForRef(currentLabel, currentEnum, currentRequested)
+	curID := nonEmpty(currentEnum, nonEmpty(currentRequested, currentLabel))
+	for i, rung := range ladder {
+		if strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(curID)) ||
+			strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(currentRequested)) {
+			for _, nr := range ladder[i+1:] {
+				if r := strings.TrimSpace(nr); r != "" {
+					return r, r, r, inferModelFamily(r, r, r), true
+				}
+			}
+			return "", "", "", "", false
+		}
+	}
+	for _, nr := range ladder {
+		r := strings.TrimSpace(nr)
+		if r == "" {
+			continue
+		}
+		if inferCursorModelRankForRef(r, r, r) > curRank && !strings.EqualFold(r, curID) {
+			return r, r, r, inferModelFamily(r, r, r), true
+		}
+	}
+	return "", "", "", "", false
+}
+
+func selectNextCursorVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
+	curEnum := strings.TrimSpace(req.CurrentEnum)
+	curLabel := strings.TrimSpace(req.CurrentLabel)
+	curReq := strings.TrimSpace(req.CurrentRequested)
+	curRank := inferCursorModelRankForRef(curLabel, curEnum, curReq)
+	maxRank := 4
+	if req.MaxRank > 0 && req.MaxRank < maxRank {
+		maxRank = req.MaxRank
+	}
+	if curRank >= maxRank {
+		return "", "", "", "", "", false, false
+	}
+
+	if len(req.Models) == 0 {
+		al, en, lb, fam, found := nextCursorOfflineLadderTarget(curEnum, curLabel, curReq, req.CustomLadder)
+		if !found || inferCursorModelRankForRef(lb, en, al) > maxRank {
+			return "", "", "", "", "", false, false
+		}
+		return al, en, lb, fam, "cursor vertical escalation -> " + en, false, true
+	}
+
+	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), nonEmpty(bucketsModelProfile(req.Buckets), "cursor"))
+	eval := buildCascadeEvalContextWithProfile(req.Models, req.Buckets, req.Congestion, time.Time{}, effProfile)
+	avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
+	cands := buildCursorCandidates(eval, req.Models, curEnum, avoid)
+	if picked, r, _, found := placement.SelectVertical(cands, curRank, maxRank, false, cursorExtraCmp(req.Models)); found {
+		best := req.Models[picked.Index]
+		fam := AutoEnrollModel(best).family
+		return best.ModelEnum, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), fam,
+			fmt.Sprintf("cursor vertical escalation R%d->R%d -> %s", curRank, r, best.ModelEnum), false, true
+	}
+	return "", "", "", "", "", false, false
+}
+
+func selectNextCursorAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo) (alias, enum, label, family, note string, ok bool) {
+	curEnum := strings.TrimSpace(req.CurrentEnum)
+	curLabel := strings.TrimSpace(req.CurrentLabel)
+	curRank := inferCursorModelRankForRef(curLabel, curEnum, "")
+	if curRank <= 1 {
+		return "", "", "", "", "", false
+	}
+	curDisplay := nonEmpty(nonEmpty(curLabel, curEnum), nonEmpty(req.InitialModel, "current"))
+	effQC := EffectiveQuotaClass(req.QuotaClass, req.Role)
+	targetRanks, minRank := placement.AnnealTargetRanks(curRank, req.TaskCostTier, effQC, req.ReadOnly, req.AllowLiteFloor)
+	if len(targetRanks) == 0 {
+		return "", "", "", "", "", false
+	}
+
+	if len(models) == 0 {
+		for i := len(DefaultCursorEscalationLadder) - 1; i >= 0; i-- {
+			cand := DefaultCursorEscalationLadder[i]
+			rk := inferCursorModelRankForRef(cand, cand, cand)
+			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) {
+				fam := inferModelFamily(cand, cand, cand)
+				return cand, cand, cand, fam, fmt.Sprintf("cursor top-down anneal R%d->R%d (%s -> %s)", curRank, rk, curDisplay, cand), true
+			}
+		}
+		return "", "", "", "", "", false
+	}
+
+	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), nonEmpty(bucketsModelProfile(req.Buckets), "cursor"))
+	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, time.Time{}, effProfile)
+	cands := buildCursorCandidates(eval, models, curEnum, nil)
+	if picked, r, found := placement.SelectAnneal(cands, curRank, req.TaskCostTier, effQC, req.ReadOnly, req.AllowLiteFloor, cursorExtraCmp(models)); found {
+		best := models[picked.Index]
+		fam := AutoEnrollModel(best).family
+		return best.ModelEnum, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), fam,
+			fmt.Sprintf("cursor top-down anneal R%d->R%d (%s -> %s)", curRank, r, curDisplay, best.ModelEnum), true
+	}
+	return "", "", "", "", "", false
+}

@@ -260,20 +260,11 @@ func handleClaudePostToolUse(in hookInput, baseCWD string) map[string]any {
 	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
 		return map[string]any{}
 	}
-	normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, baseCWD, in.WorkspacePaths)
+	in.additionalEdits = normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, baseCWD, in.WorkspacePaths)
 
 	var advisoryParts []string
-	if editedPath := extractEditedPath(in.ToolCall.Args); editedPath != "" {
-		if wsKey := matchWorkspaceKey(editedPath, in.WorkspacePaths); wsKey != "" {
-			if hasWorkspaceMarker(wsKey) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1" {
-				sidecarIn := in
-				sidecarIn.Result = ""
-				resp := callSidecarHook("/api/hooks/post-tool-use", sidecarIn, 120*time.Millisecond)
-				if adv := extractPostToolAdvisory("", resp); adv != "" {
-					advisoryParts = appendUniqueContextPart(advisoryParts, adv)
-				}
-			}
-		}
+	if adv := postEditAdvisory(in, ""); adv != "" {
+		advisoryParts = append(advisoryParts, adv)
 	}
 	if in.ConversationID != "" &&
 		(hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1") {

@@ -219,10 +219,17 @@ func (m *Manager) reconcileChildrenOnStartup() error {
 		if exists && task != nil && rec.Phase != state.OperationQuarantined && c.verifyStagedGrant(child) == nil {
 			grant := child.Lineage.DelegationGrant
 			pub, ok, err := parent.vault.PublicKey(RoleCoordinator)
-			if err == nil && ok && grant.RootSwarmID == rec.RootSwarmID && grant.ParentGoalID == parent.aggregate.NexumGoalID() && grant.ParentSwarmID == rec.SwarmID && grant.ChildSwarmID == rec.ChildSwarmID &&
-				grant.ParentTaskID == task.TaskID && grant.ParentGeneration == rec.ExpectedGeneration && grant.DelegatePubID == rec.FenceOwner &&
-				child.NexumGoalID != "" && child.Lineage.DelegationGrantHash == DelegationGrantHash(*grant) &&
-				VerifyDelegationGrant(grant, &pub, rec.CreatedAt) == nil {
+			if err == nil && ok && lineage.VerifyRestartChildGrant(child, lineage.RestartGrantCheck{
+				RootSwarmID:        rec.RootSwarmID,
+				ParentSwarmID:      rec.SwarmID,
+				ParentGoalID:       parent.aggregate.NexumGoalID(),
+				ChildSwarmID:       rec.ChildSwarmID,
+				ParentTaskID:       task.TaskID,
+				FenceOwner:         rec.FenceOwner,
+				ExpectedGeneration: rec.ExpectedGeneration,
+				ParentCoordPub:     &pub,
+				CreatedAt:          rec.CreatedAt,
+			}) == nil {
 				if !attached {
 					res, err := lineage.AttachChild(parent.snapshotLocked(), lineage.ChildAttachment{ParentTaskName: rec.TaskName,
 						ParentTaskID: grant.ParentTaskID, ParentWorker: rec.Actor, RootSwarmID: rec.RootSwarmID,

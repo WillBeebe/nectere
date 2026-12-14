@@ -13,7 +13,9 @@
   <a href="https://nectere.fyi">Website</a> ·
   <a href="https://github.com/WillBeebe/nectere/releases">Releases</a> ·
   <a href="docs/first-swarm.md">First Swarm Walkthrough</a> ·
-  <a href="https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md">Ecosystem Roadmap</a>
+  <a href="docs/agent-catalog.md">Agent Catalog</a> ·
+  <a href="docs/EXTENSIONS.md">Signed Extensions</a> ·
+  <a href="docs/ecosystem.md">Optional Ecosystem Tools</a>
 </p>
 
 <p align="center">
@@ -22,21 +24,25 @@
 
 ---
 
-Type `/nectere` in chat with a real engineering task:
+## Run Your First Local Task
+
+After [installing Nectere](#quick-start), open a project in your coding host and try a small request in chat.
 
 ```text
-/nectere Refactor the auth middleware, add rate-limit tests, and run a security review across the API.
+/nectere Find a repeated date formatter, consolidate it and add tests for the current output.
 ```
 
-Nectere plans the graph, fans out parallel workers **inside your live working tree**, shares one compiled build and test pass across agents, adapts the graph mid-flight when scope changes, and requires an **independent second model family** to sign off before work settles—streaming everything inside an inline chat card, side-pane graph inspector, or interactive TUI.
+1. The coordinator assigns the task and reserves the files the worker expects to edit. These reservations help agents coordinate in a shared checkout.
+2. The worker makes the change, runs the relevant tests and submits a report with evidence.
+3. An independent verifier checks the result. A blocking objection can send the task back for another attempt.
 
-## Why Nectere
+Open the swarm card to follow the work and see the review. The [first swarm walkthrough](docs/first-swarm.md) shows how to inspect a signed handoff, retry a failed check and recover after a restart.
 
-- **One shared codebase, not a dozen stale worktrees.** Parallel swarms and solo sessions collaborate directly in the same checkout using exclusive file-path locks (`owned_paths`) and a single-flight Build & Test Broker (`nex_verify_run`). Scoped `git worktree`s (or instant Linux `fuse-overlayfs` overlays) spin up automatically only when two writers genuinely collide on the same files.
-- **Dynamic graphs that rewrite mid-flight.** Real engineering breaks upfront plans. Split overloaded tasks, rewire dependencies, hold or cancel branches, and race competing approaches in child swarms atomically without restarting the run.
-- **Independent verification built in.** Workers never grade their own work. Every deliverable is content-addressed (SHA-256) and audited by an independent read-only witness from another model family before changes settle, with dissent-driven retries and optional sealed/threshold quorum votes (Accords).
-- **Stretch across machines when you opt in.** Zero outbound network egress by default. Flip on **Mode A Mesh** over [Comlink](https://comlink.fyi) to offload heavy builds, race tests, and extra workers to your desktop, Linux build box, or paired local hosts (e.g., Codex ↔ Antigravity).
-- **One engine across five coding harnesses.** Ships native plugins, hooks, subagent profiles, and inline MCP App cards for **Antigravity**, **Claude Code / Desktop / VS Code** (plus interactive `nectere-tui`), **Cursor**, **OpenAI Codex**, and **OpenCode**.
+## When to use more than one worker
+
+Use parallel workers when changes can proceed independently, such as updating a parser and writing integration fixtures. Set dependencies when one worker needs another’s result. You can split a task or change its dependencies while the run is in progress.
+
+Start with the standard worker and verifier. The [agent catalog](docs/agent-catalog.md) explains when a specialist or executable helper is useful. [Companion tools](docs/ecosystem.md) cover optional tasks such as sharing builds with another machine.
 
 ## Quick Start
 
@@ -87,23 +93,25 @@ make install-opencode      # see docs/OPENCODE_DRIVER.md
 
 Each install target builds zero-CGo Go binaries without clobbering existing host configuration. Verify any local daemon with `bin/dag-ctl daemon status --host <host> --json`, or package host-specific release archives with `make dist-cursor`, `make dist-claude`, `make dist-claude-mcpb`, `make dist-codex`, and `make dist-opencode`.
 
-## Try Your First Swarm
-
-Walk through a live worker report, executable SHA-256 witness review, bad-artifact refusal, pending review, and sidecar restart recovery in [docs/first-swarm.md](docs/first-swarm.md)—or run the packaged end-to-end check from a native source checkout:
-
-```bash
-make smoke-package TARGET_OS="$(go env GOOS)" TARGET_ARCH="$(go env GOARCH)"
-```
+For a quick check while editing swarm policy, run `make test-swarm-fast`. It exercises eight packages without starting a swarm. Use `go test -short -count=1 ./internal/swarm` for the manager and integration tests. The [consolidation plan](docs/plans/nectere-consolidation.md) explains the full cryptography, race and scale checks.
 
 ## What's Included
 
 | Surface | What it gives you |
 | :--- | :--- |
 | **Live UI & Inline Cards** | Interactive SEP-1865 inline chat cards (`swarm-card`, `mesh-card`, `proof-card`), Antigravity AuxPane Graph Inspector (TD/LR, Living ASCII plasma grid, Elemental badges), Claude interactive TUI (`nectere-tui`), and standalone browser dashboard. |
-| **42 Shipped Agents (`agents/`)** | 6 core agents (`nexum-worker`, `nexum-verifier`, `dag-coordinator`, `swarm-researcher`, `red-team-auditor`, `synthesizer`), 26 specialist subagents, and 10 zero-token executable helpers. |
+| **6 Core Profiles + Optional Catalog (`agents/`)** | Start with the **6 core profiles** (`nexum-worker`, `nexum-verifier`, `dag-coordinator`, `swarm-researcher`, `red-team-auditor`, `synthesizer`). Add from **26 optional specialists/experimental subagents** and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) only when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
 | **Live-Catalog Model Routing** | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |
-| **31 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server, HMAC-authenticated hooks (`<5ms` non-swarm fast path), multicall `nectere-exec`, and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
+| **31 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server, HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
 | **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, research-audit-synthesize, and fork-and-vote flows. |
+
+### Keeping source files manageable
+
+By default in every project, Nectere asks the editing agent to try **one cleanup pass** when a hand-written production source file grows to **1,500 lines or more**. The agent can remove duplication or extract a cohesive unit within its assignment, then run focused tests. If that would expand the task or risk behavior, the agent can move on. The hook never rewrites code or blocks completion.
+
+The edit hook checks reported paths locally, including during solo work. It compares tracked files with local Git `HEAD` and skips unchanged or shrinking files. With no baseline, it prompts on the first observed edit at or above the limit. A reminder normally appears once per file per conversation and resets after an edit below the limit. Workspace warnings take priority. Workers also receive the rule at startup so they can apply it when a host omits edit events.
+
+The check covers common source extensions and skips likely tests, generated files, dependencies, symlinks and files over 4 MiB. Multi-file edits check up to 20 paths on a best-effort basis. Set `NECTERE_FILE_LENGTH_ADVISORIES=0` in the host and daemon environments to disable the reminders and worker instruction.
 
 ## Security & Network Boundary
 
@@ -159,14 +167,9 @@ Run the sidecar as a non-root Linux amd64 or arm64 user with a running systemd u
 
 </details>
 
-## Part of the ContainerLabs Agent Stack
+## Optional Ecosystem Tools
 
-- **[Nectere](https://nectere.fyi)** — Multi-agent swarm orchestration & dynamic DAGs
-- **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Cryptographic agreement, verification & custody kernel
-- **[Comlink](https://comlink.fyi)** ([client](https://github.com/WillBeebe/comlink-client)) — Encrypted agent-to-agent calls & multi-machine mesh
-- **[Verified swarm tasks](docs/COOPERATION_CLI.md)** — Pin a Testis reproduction or a Concordia study in a task, filter live peers with Forum, and inspect Legatus reports and Vestigium claims.
-- **[Fides portable standing](docs/FIDES.md)** — Use `dag-ctl standing` to verify handoffs, dissent and appeals offline across swarms. Workers can link goal-specific keys and an independent observer can attest to a defined set of outcomes.
-- **[Infrastructure for cooperation](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — The ecosystem roadmap covers three Tier 0 projects, six established Tier 1 tools and seven standalone experiments. [Run the cooperation drill](https://github.com/WillBeebe/casus#run-the-five-project-exercise) to check a build with Testis and resume delivery with Portus.
+Local swarms need no extra services or sibling installs—Nectere embeds [Nexum](https://github.com/WillBeebe/nexum) and ships pinned [signed extensions](docs/EXTENSIONS.md) out of the box. When you need multi-machine execution ([Comlink](https://comlink.fyi)), reproducible-build verification, cross-lab aggregation, peer discovery, or offline worker standing ([Fides](docs/FIDES.md)), see **[docs/ecosystem.md](docs/ecosystem.md)** for optional ContainerLabs tools organized by job.
 
 ## License
 

@@ -233,6 +233,9 @@ func ConfigFromEnv(dataDir string) Config {
 	return cfg
 }
 
+// ErrShadowRunnerClosed is returned when operations target a closed ShadowRunner.
+var ErrShadowRunnerClosed = errors.New("decisions: shadow runner closed")
+
 // RunnerStats snapshots live ShadowRunner queue and execution counters.
 type RunnerStats struct {
 	Enqueued         uint64 `json:"enqueued"`
@@ -256,13 +259,14 @@ type ShadowRunner struct {
 	fallbackDecider      FallbackDecider
 	store                *Store
 	activeHooks          map[string]bool
-	queue                chan ShadowRequest
+	queue                chan queuedShadowRequest
 	outcomeQueue         chan Outcome
 	stopCh               chan struct{}
 	doneNotify           chan struct{}
 	baseCtx              context.Context
 	baseCancel           context.CancelFunc
 	limiter              *qpsLimiter
+	baseCfg              *Config
 	ownStore             bool
 	ownTransport         bool
 	model                string
@@ -481,19 +485,30 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 		ownTransport = true
 	}
 
+	baseCfg := cfg
+	baseCfg.Mode = ModeShadow
+	baseCfg.ActiveHooks = slices.Clone(cfg.ActiveHooks)
+	baseCfg.Store = nil
+	baseCfg.DBPath = ""
+	baseCfg.FallbackDecider = nil
+	if ownTransport {
+		baseCfg.Transport = nil
+	}
+
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	r := &ShadowRunner{
 		transport:            transport,
 		fallbackDecider:      cfg.FallbackDecider,
 		store:                store,
 		activeHooks:          activeHooks,
-		queue:                make(chan ShadowRequest, queueCap),
+		queue:                make(chan queuedShadowRequest, queueCap),
 		outcomeQueue:         make(chan Outcome, queueCap),
 		stopCh:               make(chan struct{}),
 		doneNotify:           make(chan struct{}, 1),
 		baseCtx:              baseCtx,
 		baseCancel:           baseCancel,
 		limiter:              newQPSLimiter(maxQPS),
+		baseCfg:              &baseCfg,
 		ownStore:             ownStore,
 		ownTransport:         ownTransport,
 		model:                model,
@@ -517,9 +532,21 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 	return r, nil
 }
 
+type queuedShadowRequest struct {
+	request      ShadowRequest
+	onEvaluation func()
+}
+
 // Submit enqueues a shadow evaluation without blocking.
 // When the bounded queue (cap 128) is full, it drops the newest item and returns false.
 func (r *ShadowRunner) Submit(req ShadowRequest) bool {
+	return r.SubmitObserved(req, nil)
+}
+
+// SubmitObserved enqueues a request and calls onEvaluation on the worker
+// after rate admission, once per logical evaluation. Dropped or expired
+// requests never call it. The observer must be concurrency-safe and brief.
+func (r *ShadowRunner) SubmitObserved(req ShadowRequest, onEvaluation func()) bool {
 	if r == nil || r.closed.Load() {
 		return false
 	}
@@ -539,7 +566,7 @@ func (r *ShadowRunner) Submit(req ShadowRequest) bool {
 		r.pendingWork.Add(-1)
 		r.dropped.Add(1)
 		return false
-	case r.queue <- req:
+	case r.queue <- queuedShadowRequest{request: req, onEvaluation: onEvaluation}:
 		r.enqueued.Add(1)
 		return true
 	default:
@@ -682,6 +709,80 @@ func (r *ShadowRunner) TransportName() string {
 	return r.transport.Name()
 }
 
+// CircuitOpen reports whether the runner's transport circuit breaker is currently open.
+func (r *ShadowRunner) CircuitOpen() bool {
+	if r == nil {
+		return false
+	}
+	cb, ok := r.transport.(*CircuitBreakerTransport)
+	return ok && cb.CircuitOpen()
+}
+
+// NewIsolatedRunner constructs and starts a fresh ShadowRunner inheriting this
+// runner's configuration, store, and underlying evaluator/transport while
+// isolating its queues, workers, QPS limiter, execution stats, and
+// circuit-breaker state.
+//
+// The caller owns the returned runner and must Close it when done; closing the
+// isolated runner never closes the parent runner's Store or borrowed custom
+// Transport.
+func (r *ShadowRunner) NewIsolatedRunner() (*ShadowRunner, error) {
+	if r == nil {
+		return nil, errors.New("decisions: nil shadow runner")
+	}
+	if r.closed.Load() {
+		return nil, ErrShadowRunnerClosed
+	}
+
+	var cfg Config
+	if r.baseCfg != nil {
+		cfg = *r.baseCfg
+		cfg.ActiveHooks = slices.Clone(r.baseCfg.ActiveHooks)
+	} else {
+		cfg = Config{
+			Transport:            r.transport,
+			Mode:                 ModeShadow,
+			Model:                r.model,
+			FallbackModel:        r.fallbackModel,
+			ABModel:              r.abModel,
+			QuotaBucket:          r.quotaBucket,
+			ABSampleRate:         r.abSampleRate,
+			DAGReflexMinConf:     r.dagReflexMinConf,
+			DissentRejectMinConf: r.dissentRejectMinConf,
+			CallTimeout:          r.callTimeout,
+			CostRouterTimeout:    r.costRouterTimeout,
+			MaxConcurrency:       r.maxConcurrency,
+			QueueCap:             r.queueCap,
+		}
+		if r.limiter == nil {
+			cfg.MaxQPS = -1
+		}
+	}
+	cfg.Mode = ModeShadow
+	cfg.Store = r.store
+	cfg.DBPath = ""
+	cfg.FallbackDecider = r.getFallbackDecider()
+
+	ownClonedTransport := false
+	if cfg.Transport != nil {
+		cfg.Transport, ownClonedTransport = isolateTransport(cfg.Transport)
+	}
+
+	iso, err := NewShadowRunner(cfg)
+	if err != nil {
+		if ownClonedTransport {
+			if c, ok := cfg.Transport.(io.Closer); ok {
+				_ = c.Close()
+			}
+		}
+		return nil, err
+	}
+	if ownClonedTransport {
+		iso.ownTransport = true
+	}
+	return iso, nil
+}
+
 // EvaluateWithFallback runs EvaluateSync and, on error or safety block, fails over
 // to the attached FallbackDecider if present. It returns the decision source:
 // "decisions", "fallback:<name>", or "fail_open".
@@ -759,7 +860,7 @@ func (r *ShadowRunner) Flush(ctx context.Context) error {
 			return nil
 		}
 		if r.closed.Load() {
-			return errors.New("decisions: shadow runner closed")
+			return ErrShadowRunnerClosed
 		}
 		timer := time.NewTimer(10 * time.Millisecond)
 		select {
@@ -768,7 +869,7 @@ func (r *ShadowRunner) Flush(ctx context.Context) error {
 			return ctx.Err()
 		case <-r.stopCh:
 			timer.Stop()
-			return errors.New("decisions: shadow runner closed")
+			return ErrShadowRunnerClosed
 		case <-r.doneNotify:
 			timer.Stop()
 		case <-timer.C:
@@ -820,7 +921,7 @@ func (r *ShadowRunner) workerLoop() {
 		case <-r.stopCh:
 			return
 		case req := <-r.queue:
-			r.processItem(req)
+			r.processItem(req.request, req.onEvaluation)
 		}
 	}
 }
@@ -847,7 +948,7 @@ func (r *ShadowRunner) outcomeLoop() {
 	}
 }
 
-func (r *ShadowRunner) processItem(item ShadowRequest) {
+func (r *ShadowRunner) processItem(item ShadowRequest, onEvaluation func()) {
 	r.inFlight.Add(1)
 	defer func() {
 		r.inFlight.Add(-1)
@@ -867,6 +968,9 @@ func (r *ShadowRunner) processItem(item ShadowRequest) {
 		return
 	}
 
+	if onEvaluation != nil {
+		onEvaluation()
+	}
 	start := time.Now()
 	resp, err := r.transport.CreateDecision(callCtx, req)
 	usedModel := chosenModel

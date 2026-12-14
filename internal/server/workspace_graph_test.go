@@ -628,15 +628,21 @@ func TestWorkspaceGraph_EmbeddedContracts(t *testing.T) {
 		`id="workspace-graph-box"`,
 	)
 
-	// 2) 06_workspace_graph.js bundled cleanly into /app.js.
-	wsGraphBytes, err := fs.ReadFile(embeddedAssets, "assets/js/06_workspace_graph.js")
-	if err != nil {
-		t.Fatalf("read assets/js/06_workspace_graph.js: %v", err)
+	// 2) Workspace graph modules bundled cleanly into /app.js.
+	var wsGraphBuf strings.Builder
+	for _, mod := range appJSFamilyModules("workspace_graph") {
+		modBytes, err := fs.ReadFile(embeddedAssets, mod)
+		if err != nil {
+			t.Fatalf("read %s: %v", mod, err)
+		}
+		modJS := string(modBytes)
+		if !strings.Contains(appJS, modJS) {
+			t.Errorf("/app.js bundle does not contain exact %s module contents", mod)
+		}
+		wsGraphBuf.WriteString(modJS)
+		wsGraphBuf.WriteByte('\n')
 	}
-	wsGraphJS := string(wsGraphBytes)
-	if !strings.Contains(appJS, wsGraphJS) {
-		t.Errorf("/app.js bundle does not contain exact assets/js/06_workspace_graph.js module contents")
-	}
+	wsGraphJS := wsGraphBuf.String()
 	assertContainsAll(t, "/app.js", appJS,
 		"getWorkspaceGraph",
 		"N.wsGraph",
@@ -1570,14 +1576,7 @@ runPromise((async () => {
 	runJSHarness(
 		t,
 		"workspace_graph_store_runtime_test",
-		[]string{
-			"assets/js/00_store.js",
-			"assets/js/01_format.js",
-			"assets/js/02_api.js",
-			"assets/js/03_ui.js",
-			"assets/js/05_swarm.js",
-			"assets/js/06_workspace_graph.js",
-		},
+		appJSFamilyModules("store", "format", "api", "ui", "swarm", "workspace_graph"),
 		true,
 		prelude,
 		body,

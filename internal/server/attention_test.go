@@ -77,11 +77,16 @@ func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T)
 }
 
 func TestSwarmJS_RendersEscalationCardsWithoutPermissionButtons(t *testing.T) {
-	raw, err := fs.ReadFile(embeddedAssets, "assets/js/05_swarm.js")
-	if err != nil {
-		t.Fatalf("read embedded 05_swarm.js: %v", err)
+	var combined strings.Builder
+	for _, mod := range appJSFamilyModules("swarm") {
+		raw, err := fs.ReadFile(embeddedAssets, mod)
+		if err != nil {
+			t.Fatalf("read embedded %s: %v", mod, err)
+		}
+		combined.Write(raw)
+		combined.WriteByte('\n')
 	}
-	src := string(raw)
+	src := combined.String()
 	for _, want := range []string{
 		"function mountEscalationCard(",
 		"const isPerm = kind === 'pending_permission';",
@@ -92,7 +97,7 @@ func TestSwarmJS_RendersEscalationCardsWithoutPermissionButtons(t *testing.T) {
 		"isMemberApprovalAttention",
 	} {
 		if !strings.Contains(src, want) {
-			t.Fatalf("expected 05_swarm.js to contain %q", want)
+			t.Fatalf("expected swarm JS modules to contain %q", want)
 		}
 	}
 }

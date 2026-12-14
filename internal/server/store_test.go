@@ -7,17 +7,23 @@ import (
 )
 
 func TestStore_ExportsZeroDepsAndShallowEqual(t *testing.T) {
-	raw, err := fs.ReadFile(embeddedAssets, "assets/js/00_store.js")
-	if err != nil {
-		t.Fatalf("read embedded 00_store.js: %v", err)
+	storeMods := appJSFamilyModules("store")
+	if len(storeMods) == 0 {
+		t.Fatal("store family must not be empty")
 	}
-	src := string(raw)
-	if strings.TrimSpace(src) == "" {
-		t.Fatal("00_store.js must not be empty")
-	}
-	for _, forbidden := range []string{"require(", "module.exports", "import ", "export "} {
-		if strings.Contains(src, forbidden) {
-			t.Fatalf("00_store.js must have zero external module syntax %q", forbidden)
+	for _, mod := range storeMods {
+		raw, err := fs.ReadFile(embeddedAssets, mod)
+		if err != nil {
+			t.Fatalf("read embedded %s: %v", mod, err)
+		}
+		src := string(raw)
+		if strings.TrimSpace(src) == "" {
+			t.Fatalf("%s must not be empty", mod)
+		}
+		for _, forbidden := range []string{"require(", "module.exports", "import ", "export "} {
+			if strings.Contains(src, forbidden) {
+				t.Fatalf("%s must have zero external module syntax %q", mod, forbidden)
+			}
 		}
 	}
 
@@ -50,7 +56,7 @@ assert(shallowEqual(new Set(['a']), new Set(['b'])) === false, 'unequal Sets');
 assert(shallowEqual(new Map([['k', 1]]), new Map([['k', 1]])) === true, 'equal Maps');
 assert(shallowEqual(new Map([['k', 1]]), new Map([['k', 2]])) === false, 'unequal Maps');
 `
-	runJSHarness(t, "store_exports_and_shallow_equal", []string{"assets/js/00_store.js"}, false, "", body)
+	runJSHarness(t, "store_exports_and_shallow_equal", appJSFamilyModules("store"), false, "", body)
 }
 
 func TestStore_AllSliceReducersImmutableAndUsageBounded(t *testing.T) {
@@ -148,7 +154,7 @@ assert(sUsage.getState().usageBySwarm.order.length === 64, 'usageBySwarm stays c
 assert(Boolean(sUsage.getState().usageBySwarm.byId['u-17']), 'touched u-17 preserved');
 assert(!sUsage.getState().usageBySwarm.byId['u-18'], 'u-18 evicted after u-17 touch');
 `
-	runJSHarness(t, "store_immutable_reducers_and_usage_bound", []string{"assets/js/00_store.js"}, false, "", body)
+	runJSHarness(t, "store_immutable_reducers_and_usage_bound", appJSFamilyModules("store"), false, "", body)
 }
 
 func TestStore_SubscribeShallowEqualReentrantAndUnsubscribe(t *testing.T) {
@@ -280,7 +286,7 @@ assert(loopErr && /Infinite re-entrant/i.test(loopErr.message), 'infinite re-ent
 loopStore.dispatch(actions.uiUpdated({ overviewScope: 'recovered' }));
 assert(loopStore.getState().ui.overviewScope === 'recovered', 'store remains healthy after loop guard error');
 `
-	runJSHarness(t, "store_subscribe_reentrant_unsubscribe", []string{"assets/js/00_store.js"}, false, "", body)
+	runJSHarness(t, "store_subscribe_reentrant_unsubscribe", appJSFamilyModules("store"), false, "", body)
 }
 
 func TestStore_SelectSubtabCountsPriority(t *testing.T) {
@@ -381,7 +387,7 @@ s.dispatch(actions.swarmsLoaded([{
 }]));
 assert(selectSubtabCounts(s.getState()).blackboard === 5, 'list poll with 0 preserves terminal swarm blackboard_count');
 `
-	runJSHarness(t, "store_select_subtab_counts", []string{"assets/js/00_store.js"}, false, "", body)
+	runJSHarness(t, "store_select_subtab_counts", appJSFamilyModules("store"), false, "", body)
 }
 
 func TestStore_SwarmSwitchCachingAndZeroLeakage(t *testing.T) {
@@ -457,7 +463,7 @@ assert(legacy.boardEntries.length === 2 && legacy.bbEntries.length === 2 && lega
 const countsA = selectors.selectSubtabCounts(s.getState());
 assert(countsA.board === 2 && countsA.members === 2 && countsA.blackboard === 2, 'Swarm A counts restored');
 `
-	runJSHarness(t, "store_swarm_switch_caching", []string{"assets/js/00_store.js"}, false, "", body)
+	runJSHarness(t, "store_swarm_switch_caching", appJSFamilyModules("store"), false, "", body)
 }
 
 func TestStore_LegacyStateFacade(t *testing.T) {
@@ -548,5 +554,5 @@ assert(ns.state.consecutiveErrors === 2 && iso.getState().health.consecutiveErro
 assert(ns.state.federationMesh.count === 1 && ns.state.models.length === 1, 'hydrate mesh & models');
 assert(ns.state.swarmUsage.total.input_tokens === 999, 'hydrate swarmUsage');
 `
-	runJSHarness(t, "store_legacy_facade", []string{"assets/js/00_store.js"}, false, "", body)
+	runJSHarness(t, "store_legacy_facade", appJSFamilyModules("store"), false, "", body)
 }

@@ -334,8 +334,10 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	disp := m.getFederationDispatcher()
 	var liveModels []lsclient.ModelInfo
+	var catalog catalogObservation
 	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken && m.ls != nil {
 		var modelErr error
+		catalog = m.beginCatalogObservation()
 		liveModels, modelErr = m.ls.GetModels(ctx)
 		if modelErr != nil {
 			if driver, ok := m.ls.(harness.Driver); ok && driver.DriverMeta().Name == harness.HostCodex {
@@ -344,6 +346,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				}
 			}
 			liveModels = nil
+		} else {
+			liveModels = catalog.current(liveModels)
 		}
 	}
 	localHK := m.localHostKind(liveModels)
@@ -399,6 +403,10 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		modelFamily = requestedFamily
 	}
 	resolveLocal := func() error {
+		// Peer discovery may have overlapped another host refresh. Recheck
+		// before inferring a local tier and publishing quota information.
+		liveModels = catalog.apply(liveModels)
+		codexCatalog = IsCodexModelCatalog(liveModels)
 		localModelDeferred = false
 		requestedModel = rawReqModel
 		isAuto = isAutoReq
@@ -472,12 +480,6 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		}
 		if transportMode != TransportExec && requestedModel != "" && effectiveQC != QuotaClassZeroToken && m.ls != nil {
 			if len(liveModels) > 0 {
-				if m.bucketCtrl != nil {
-					m.bucketCtrl.UpdateFromModels(liveModels)
-				}
-				if m.quotaCtrl != nil {
-					m.quotaCtrl.UpdateFromModels(liveModels)
-				}
 				isFlashTrustWorker := !explicitPin && IsWorkerLikeRole(role) && !UsesVerifierReserve(effectiveQC, role) && isFlashTrustModelQuery(requestedModel, liveModels, m.bucketCtrl)
 				anthropicExhausted := !pinPolicy.ForceStrictNoSpill && !req.ExplicitModelPin && m.bucketCtrl != nil && inferModelFamily("", "", requestedModel) == "anthropic" && m.bucketCtrl.IsFamilyExhausted("anthropic")
 				allowSpill := resolveSpawnAllowSpillover(spawnCascadeSpillInput{

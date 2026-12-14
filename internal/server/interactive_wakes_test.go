@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/server/wakegen"
 )
 
 type bareWakeMockLS struct {
@@ -66,7 +68,8 @@ func (m *bareWakeMockLS) CancelCascadeInvocation(_ context.Context, id string, _
 
 type partialDriverTranscriptLS struct {
 	*bareWakeMockLS
-	closed atomic.Bool
+	closed     atomic.Bool
+	closeCount atomic.Int64
 }
 
 func (p *partialDriverTranscriptLS) DriverMeta() harness.Meta {
@@ -74,6 +77,7 @@ func (p *partialDriverTranscriptLS) DriverMeta() harness.Meta {
 }
 func (p *partialDriverTranscriptLS) Close() error {
 	p.closed.Store(true)
+	p.closeCount.Add(1)
 	return nil
 }
 func (p *partialDriverTranscriptLS) GetTranscript(context.Context, string) (*harness.Transcript, error) {
@@ -84,6 +88,8 @@ type fullCapWakeMockLS struct {
 	*partialDriverTranscriptLS
 	invalidated atomic.Bool
 	rateHookSet atomic.Bool
+	rlMu        sync.Mutex
+	onRateLimit func(string, int)
 }
 
 func (f *fullCapWakeMockLS) GetTranscriptTail(_ context.Context, cid string, limit int) (*harness.Transcript, error) {
@@ -100,8 +106,19 @@ func (f *fullCapWakeMockLS) GetAllCascadeTrajectoriesFresh(context.Context) (map
 }
 func (f *fullCapWakeMockLS) InvalidateModelsCache() { f.invalidated.Store(true) }
 func (f *fullCapWakeMockLS) SetOnRateLimit(fn func(string, int)) {
+	f.rlMu.Lock()
+	f.onRateLimit = fn
+	f.rlMu.Unlock()
 	if fn != nil {
 		f.rateHookSet.Store(true)
+	}
+}
+func (f *fullCapWakeMockLS) triggerRateLimit(path string, status int) {
+	f.rlMu.Lock()
+	fn := f.onRateLimit
+	f.rlMu.Unlock()
+	if fn != nil {
+		fn(path, status)
 	}
 }
 func (f *fullCapWakeMockLS) CachedModelStatus() (int, bool) { return 7, true }
@@ -676,5 +693,473 @@ func TestWrapLSWithInteractiveWakes_ExactArbitrarySubsets(t *testing.T) {
 				t.Fatalf("%s: expected idempotent wrap", tc.name)
 			}
 		})
+	}
+}
+
+func capBitMask(api lsclient.API) uint16 {
+	var mask uint16
+	if _, ok := api.(harness.Driver); ok {
+		mask |= 1 << 0
+	}
+	if _, ok := api.(harness.TranscriptProvider); ok {
+		mask |= 1 << 1
+	}
+	if _, ok := api.(harness.TailTranscriptProvider); ok {
+		mask |= 1 << 2
+	}
+	if _, ok := api.(lsclient.TokenUsageProvider); ok {
+		mask |= 1 << 3
+	}
+	if _, ok := api.(lsclient.SessionStateProvider); ok {
+		mask |= 1 << 4
+	}
+	if _, ok := api.(lsclient.FreshTrajectoriesProvider); ok {
+		mask |= 1 << 5
+	}
+	if _, ok := api.(lsclient.ModelsCacheInvalidator); ok {
+		mask |= 1 << 6
+	}
+	if _, ok := api.(lsclient.RateLimitHookSetter); ok {
+		mask |= 1 << 7
+	}
+	if _, ok := api.(lsclient.ModelStatusProvider); ok {
+		mask |= 1 << 8
+	}
+	return mask
+}
+
+func assertDelegationForMask(t *testing.T, label string, wrapped lsclient.API, mask uint16, full *fullCapWakeMockLS) {
+	t.Helper()
+	ctx := context.Background()
+	if mask&(1<<0) != 0 {
+		drv, ok := wrapped.(harness.Driver)
+		if !ok || drv.DriverMeta().Name != "mock" {
+			t.Fatalf("%s mask=%d: Driver delegation failed (ok=%v)", label, mask, ok)
+		}
+	}
+	if mask&(1<<1) != 0 {
+		tp, ok := wrapped.(harness.TranscriptProvider)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing TranscriptProvider", label, mask)
+		}
+		if tr, err := tp.GetTranscript(ctx, "cid"); err != nil || tr == nil || tr.ConversationID != "conv-1" {
+			t.Fatalf("%s mask=%d: GetTranscript got (%+v, %v)", label, mask, tr, err)
+		}
+	}
+	if mask&(1<<2) != 0 {
+		ttp, ok := wrapped.(harness.TailTranscriptProvider)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing TailTranscriptProvider", label, mask)
+		}
+		if tr, err := ttp.GetTranscriptTail(ctx, "cid-tail", 4); err != nil || tr == nil || len(tr.Items) != 4 {
+			t.Fatalf("%s mask=%d: GetTranscriptTail got (%+v, %v)", label, mask, tr, err)
+		}
+	}
+	if mask&(1<<3) != 0 {
+		tup, ok := wrapped.(lsclient.TokenUsageProvider)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing TokenUsageProvider", label, mask)
+		}
+		if tu, err := tup.GetCascadeTokenUsage(ctx, "cid"); err != nil || tu == nil || tu.InputTokens != 42 {
+			t.Fatalf("%s mask=%d: GetCascadeTokenUsage got (%+v, %v)", label, mask, tu, err)
+		}
+	}
+	if mask&(1<<4) != 0 {
+		ssp, ok := wrapped.(lsclient.SessionStateProvider)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing SessionStateProvider", label, mask)
+		}
+		if st, err := ssp.GetCascadeSessionState(ctx, "cid"); err != nil || st == nil || st.StepCount != 3 {
+			t.Fatalf("%s mask=%d: GetCascadeSessionState got (%+v, %v)", label, mask, st, err)
+		}
+	}
+	if mask&(1<<5) != 0 {
+		ftp, ok := wrapped.(lsclient.FreshTrajectoriesProvider)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing FreshTrajectoriesProvider", label, mask)
+		}
+		if trs, err := ftp.GetAllCascadeTrajectoriesFresh(ctx); err != nil || len(trs) != 1 {
+			t.Fatalf("%s mask=%d: GetAllCascadeTrajectoriesFresh got (%+v, %v)", label, mask, trs, err)
+		}
+	}
+	if mask&(1<<6) != 0 {
+		mci, ok := wrapped.(lsclient.ModelsCacheInvalidator)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing ModelsCacheInvalidator", label, mask)
+		}
+		full.invalidated.Store(false)
+		mci.InvalidateModelsCache()
+		if !full.invalidated.Load() {
+			t.Fatalf("%s mask=%d: InvalidateModelsCache did not delegate", label, mask)
+		}
+	}
+	if mask&(1<<7) != 0 {
+		rlh, ok := wrapped.(lsclient.RateLimitHookSetter)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing RateLimitHookSetter", label, mask)
+		}
+		var gotPath string
+		var gotStatus int
+		rlh.SetOnRateLimit(func(path string, status int) {
+			gotPath = path
+			gotStatus = status
+		})
+		full.triggerRateLimit("/v1/rate", http.StatusTooManyRequests)
+		if gotPath != "/v1/rate" || gotStatus != http.StatusTooManyRequests {
+			t.Fatalf("%s mask=%d: SetOnRateLimit callback got (%q, %d)", label, mask, gotPath, gotStatus)
+		}
+	}
+	if mask&(1<<8) != 0 {
+		msp, ok := wrapped.(lsclient.ModelStatusProvider)
+		if !ok {
+			t.Fatalf("%s mask=%d: missing ModelStatusProvider", label, mask)
+		}
+		if cnt, conn := msp.CachedModelStatus(); cnt != 7 || !conn {
+			t.Fatalf("%s mask=%d: CachedModelStatus got (%d, %v)", label, mask, cnt, conn)
+		}
+	}
+}
+
+func TestInteractiveWakesGen_UpToDate(t *testing.T) {
+	raw, err := os.ReadFile("interactive_wakes_gen.go")
+	if err != nil {
+		t.Fatalf("read interactive_wakes_gen.go: %v", err)
+	}
+	if err := wakegen.Check(raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWrapLSWithInteractiveWakes_All512SubsetsParity(t *testing.T) {
+	if len(wakeCapBuilders) != wakegen.SubsetCount() {
+		t.Fatalf("len(wakeCapBuilders)=%d, want %d", len(wakeCapBuilders), wakegen.SubsetCount())
+	}
+
+	full := &fullCapWakeMockLS{partialDriverTranscriptLS: &partialDriverTranscriptLS{bareWakeMockLS: &bareWakeMockLS{}}}
+	fullCaps := wakeCaps{
+		drv: full,
+		tp:  full,
+		ttp: full,
+		tup: full,
+		ssp: full,
+		ftp: full,
+		mci: full,
+		rlh: full,
+		msp: full,
+	}
+	hub1 := NewInteractiveWakeHub()
+	hub2 := NewInteractiveWakeHub()
+	defer hub1.Close()
+	defer hub2.Close()
+
+	for mask := uint16(0); mask < uint16(wakegen.SubsetCount()); mask++ {
+		built := wakeCapBuilders[mask](&interactiveWakeCore{hub: hub1, base: full}, fullCaps)
+		if got := capBitMask(built); got != mask {
+			t.Fatalf("wakeCapBuilders[%d]: capBitMask=%#03x, want %#03x", mask, got, mask)
+		}
+		assertDelegationForMask(t, "built", built, mask, full)
+
+		// Round-trip every subset through composeInteractiveWakeWrapper on a second hub.
+		rewrapped := hub2.WrapLS(built)
+		if got := capBitMask(rewrapped); got != mask {
+			t.Fatalf("hub2.WrapLS(mask=%d): capBitMask=%#03x, want %#03x", mask, got, mask)
+		}
+		if again := hub2.WrapLS(rewrapped); again != rewrapped {
+			t.Fatalf("hub2.WrapLS(mask=%d): expected idempotent same-hub wrap", mask)
+		}
+		assertDelegationForMask(t, "rewrapped", rewrapped, mask, full)
+	}
+}
+
+type singleDriverMock struct{ *bareWakeMockLS }
+
+func (singleDriverMock) DriverMeta() harness.Meta { return harness.Meta{Name: "single-drv"} }
+func (singleDriverMock) Close() error             { return nil }
+
+type singleTranscriptMock struct{ *bareWakeMockLS }
+
+func (singleTranscriptMock) GetTranscript(context.Context, string) (*harness.Transcript, error) {
+	return &harness.Transcript{ConversationID: "single-tp"}, nil
+}
+
+type singleTailTranscriptMock struct{ *bareWakeMockLS }
+
+func (singleTailTranscriptMock) GetTranscriptTail(context.Context, string, int) (*harness.Transcript, error) {
+	return &harness.Transcript{ConversationID: "single-ttp"}, nil
+}
+
+type singleTokenUsageMock struct{ *bareWakeMockLS }
+
+func (singleTokenUsageMock) GetCascadeTokenUsage(context.Context, string) (*lsclient.TokenUsage, error) {
+	return &lsclient.TokenUsage{InputTokens: 1}, nil
+}
+
+type singleSessionStateMock struct{ *bareWakeMockLS }
+
+func (singleSessionStateMock) GetCascadeSessionState(context.Context, string) (*lsclient.SessionState, error) {
+	return &lsclient.SessionState{StepCount: 1}, nil
+}
+
+type singleFreshTrajectoriesMock struct{ *bareWakeMockLS }
+
+func (singleFreshTrajectoriesMock) GetAllCascadeTrajectoriesFresh(context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	return map[string]lsclient.TrajectorySummary{}, nil
+}
+
+type singleModelsInvalidatorMock struct{ *bareWakeMockLS }
+
+func (singleModelsInvalidatorMock) InvalidateModelsCache() {}
+
+type singleRateLimitMock struct{ *bareWakeMockLS }
+
+func (singleRateLimitMock) SetOnRateLimit(func(string, int)) {}
+
+type singleModelStatusMock struct{ *bareWakeMockLS }
+
+func (singleModelStatusMock) CachedModelStatus() (int, bool) { return 1, true }
+
+func TestWrapLSWithInteractiveWakes_SingleCapabilityBases(t *testing.T) {
+	hub := NewInteractiveWakeHub()
+	defer hub.Close()
+
+	bare := &bareWakeMockLS{}
+	cases := []struct {
+		name string
+		bit  uint
+		base lsclient.API
+	}{
+		{"driver", 0, singleDriverMock{bare}},
+		{"transcript", 1, singleTranscriptMock{bare}},
+		{"tail_transcript", 2, singleTailTranscriptMock{bare}},
+		{"token_usage", 3, singleTokenUsageMock{bare}},
+		{"session_state", 4, singleSessionStateMock{bare}},
+		{"fresh_trajectories", 5, singleFreshTrajectoriesMock{bare}},
+		{"models_invalidator", 6, singleModelsInvalidatorMock{bare}},
+		{"rate_limit_hook", 7, singleRateLimitMock{bare}},
+		{"model_status", 8, singleModelStatusMock{bare}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := hub.WrapLS(tc.base)
+			wantMask := uint16(1 << tc.bit)
+			if got := capBitMask(wrapped); got != wantMask {
+				t.Fatalf("%s: capBitMask=%#03x, want %#03x", tc.name, got, wantMask)
+			}
+			assertWakeCapsExact(t, tc.name, tc.base, wrapped)
+		})
+	}
+}
+
+func TestInteractiveWakes_InjectedHubServerShutdownAndDoubleWrap(t *testing.T) {
+	hub := NewInteractiveWakeHub()
+	hub.pingInterval = 25 * time.Millisecond
+	hub.ackTimeout = 200 * time.Millisecond
+	hub.gracePeriod = 150 * time.Millisecond
+
+	base := &fullCapWakeMockLS{partialDriverTranscriptLS: &partialDriverTranscriptLS{bareWakeMockLS: &bareWakeMockLS{}}}
+	if hub.WrapLS(nil) != nil {
+		t.Fatal("hub.WrapLS(nil) must return nil")
+	}
+	if (*InteractiveWakeHub)(nil).WrapLS(base) != base {
+		t.Fatal("nil hub WrapLS must return base unchanged")
+	}
+
+	wrapped := hub.WrapLS(base)
+	srv := New(Config{
+		PluginRoot:       t.TempDir(),
+		DataDir:          t.TempDir(),
+		Token:            "tok-injected-hub",
+		LS:               wrapped,
+		InteractiveWakes: hub,
+	})
+	defer srv.Close()
+
+	if again := srv.WrapLSWithInteractiveWakes(wrapped); again != wrapped {
+		t.Fatal("server with injected hub must treat pre-wrapped client as idempotent")
+	}
+
+	// Rate-limit callback fires through the wake wrapper with exact arguments.
+	var rlPath string
+	var rlStatus int
+	wrapped.(lsclient.RateLimitHookSetter).SetOnRateLimit(func(path string, status int) {
+		rlPath = path
+		rlStatus = status
+	})
+	base.triggerRateLimit("/api/models", http.StatusTooManyRequests)
+	if rlPath != "/api/models" || rlStatus != http.StatusTooManyRequests {
+		t.Fatalf("rate-limit callback got (%q, %d), want (/api/models, 429)", rlPath, rlStatus)
+	}
+
+	// Missing TailTranscriptProvider stays absent so callers cleanly fall back to TranscriptProvider.
+	partial := &partialDriverTranscriptLS{bareWakeMockLS: &bareWakeMockLS{}}
+	wPartial := hub.WrapLS(partial)
+	if _, hasTail := wPartial.(harness.TailTranscriptProvider); hasTail {
+		t.Fatal("partial wrapper must not fabricate TailTranscriptProvider")
+	}
+	tp, hasTP := wPartial.(harness.TranscriptProvider)
+	if !hasTP {
+		t.Fatal("partial wrapper must retain TranscriptProvider for tail fallback")
+	}
+	if tr, err := tp.GetTranscript(context.Background(), "conv-tail-fallback"); err != nil || tr == nil || tr.ConversationID != "conv-1" {
+		t.Fatalf("tail fallback GetTranscript got (%+v, %v)", tr, err)
+	}
+
+	// Double-wrap across two distinct hubs preserves exact capabilities and intercepts in order.
+	outerHub := NewInteractiveWakeHub()
+	outerHub.ackTimeout = 150 * time.Millisecond
+	outerHub.gracePeriod = 50 * time.Millisecond
+	defer outerHub.Close()
+
+	doubleWrapped := outerHub.WrapLS(wrapped)
+	assertWakeCapsExact(t, "double_wrap", base, doubleWrapped)
+
+	// Subscriber attached on outerHub intercepts before reaching inner hub or base.
+	outerSub, _, ok := outerHub.subscribe("conv-outer-only", 0, false)
+	if !ok {
+		t.Fatal("outerHub.subscribe failed")
+	}
+	outerDone := make(chan error, 1)
+	go func() {
+		outerDone <- doubleWrapped.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+			CascadeID:       "conv-outer-only",
+			Prompt:          "outer wake",
+			ClientMessageID: "cmsg-outer-1",
+		})
+	}()
+	select {
+	case frame := <-outerSub.ch:
+		var ev interactiveWakeEvent
+		if err := json.Unmarshal(frame.data, &ev); err != nil {
+			t.Fatalf("unmarshal outer wake frame: %v", err)
+		}
+		if !outerHub.ack("conv-outer-only", ev.ID) {
+			t.Fatalf("outerHub.ack(%q) returned false", ev.ID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for outerHub wake frame")
+	}
+	if err := <-outerDone; err != nil {
+		t.Fatalf("outerHub intercepted wake failed: %v", err)
+	}
+	outerHub.unregister("conv-outer-only", outerSub.id)
+	base.mu.Lock()
+	sentAfterOuter := len(base.sent)
+	base.mu.Unlock()
+	if sentAfterOuter != 0 {
+		t.Fatalf("outerHub wake must not reach base; sent=%d", sentAfterOuter)
+	}
+
+	// No subscriber on either hub -> exactly one headless fallback delivery.
+	if err := doubleWrapped.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+		CascadeID: "conv-fallback-once",
+		Prompt:    "single fallback",
+	}); err != nil {
+		t.Fatalf("double-wrapped headless fallback: %v", err)
+	}
+	base.mu.Lock()
+	sentAfterFallback := len(base.sent)
+	base.mu.Unlock()
+	if sentAfterFallback != 1 {
+		t.Fatalf("expected exactly 1 headless fallback delivery, got %d", sentAfterFallback)
+	}
+
+	// Subscriber attached on inner server hub -> doubleWrapped falls through outerHub to inner hub,
+	// AND asserting harness.Driver on wrapped must still route through wake interception (never bypass to raw base).
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	convID := "conv-injected-live"
+	wakeURL := ts.URL + "/api/sessions/" + convID + "/wakes"
+	resp, reader := openWakeSSE(t, wakeURL, srv.cfg.Token, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE connect status=%d, want 200", resp.StatusCode)
+	}
+	_ = readWakeSSELine(t, reader, time.Second)
+
+	drvView, ok := doubleWrapped.(harness.Driver)
+	if !ok {
+		t.Fatal("doubleWrapped must implement harness.Driver")
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- drvView.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+			CascadeID:       convID,
+			Prompt:          "via driver view",
+			ClientMessageID: "cmsg-drv-view",
+		})
+	}()
+	_, evName, rawData := readNextWakeSSEEvent(t, reader, time.Second)
+	if evName != "wake" {
+		t.Fatalf("expected wake event through Driver view, got %q", evName)
+	}
+	var wakeEv interactiveWakeEvent
+	if err := json.Unmarshal([]byte(rawData), &wakeEv); err != nil {
+		t.Fatalf("unmarshal wake event: %v", err)
+	}
+	ackReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/"+convID+"/wakes/"+wakeEv.ID+"/ack", nil)
+	ackReq.Header.Set("X-Sidecar-Token", srv.cfg.Token)
+	ackResp, err := http.DefaultClient.Do(ackReq)
+	if err != nil {
+		t.Fatalf("POST ack: %v", err)
+	}
+	ackResp.Body.Close()
+	if ackResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST ack status=%d, want 200", ackResp.StatusCode)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("drvView.SendUserCascadeMessage after ack: %v", err)
+	}
+
+	if err := drvView.CancelCascadeInvocation(context.Background(), convID, true); err != nil {
+		t.Fatalf("drvView.CancelCascadeInvocation: %v", err)
+	}
+	_, cancelEv, _ := readNextWakeSSEEvent(t, reader, time.Second)
+	if cancelEv != "cancel" {
+		t.Fatalf("expected cancel event through Driver view, got %q", cancelEv)
+	}
+	base.mu.Lock()
+	sentNow, canceledNow := len(base.sent), len(base.canceled)
+	base.mu.Unlock()
+	if sentNow != 1 || canceledNow != 0 {
+		t.Fatalf("Driver assertion bypassed wake interception: sent=%d canceled=%d, want 1 and 0", sentNow, canceledNow)
+	}
+
+	// Server owns hub shutdown: closing srv cancels in-flight wakes with errInteractiveWakeClosed,
+	// rejects new SSE connections, and does not close the underlying driver.
+	inFlightCh := make(chan error, 1)
+	go func() {
+		inFlightCh <- wrapped.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+			CascadeID:       convID,
+			Prompt:          "in-flight during shutdown",
+			ClientMessageID: "cmsg-shutdown",
+		})
+	}()
+	_, shutdownEv, _ := readNextWakeSSEEvent(t, reader, time.Second)
+	if shutdownEv != "wake" {
+		t.Fatalf("expected wake frame before shutdown, got %q", shutdownEv)
+	}
+
+	srv.Close()
+	srv.Close() // idempotent
+
+	if err := <-inFlightCh; !errors.Is(err, errInteractiveWakeClosed) {
+		t.Fatalf("in-flight wake on srv.Close() got %v, want errInteractiveWakeClosed", err)
+	}
+	if got := base.closeCount.Load(); got != 0 {
+		t.Fatalf("srv.Close() must not close underlying driver; closeCount=%d", got)
+	}
+
+	postCloseResp, _ := openWakeSSE(t, wakeURL, srv.cfg.Token, nil)
+	postCloseResp.Body.Close()
+	if postCloseResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("SSE connect after srv.Close() status=%d, want 503", postCloseResp.StatusCode)
+	}
+
+	if err := drvView.Close(); err != nil {
+		t.Fatalf("drvView.Close(): %v", err)
+	}
+	if got := base.closeCount.Load(); got != 1 {
+		t.Fatalf("expected underlying driver closed once, got %d", got)
 	}
 }

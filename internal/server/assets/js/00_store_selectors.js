@@ -1,0 +1,824 @@
+(function (root) {
+  'use strict';
+
+  const N = (root.__nectere = root.__nectere || {});
+  const {
+    EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS, ZERO_SUBTAB_COUNTS,
+    hasOwn, normalizeGraphBgTexture, shallowEqual, createSelector, TYPES, actions, createStore,
+  } = N._storeInternals;
+
+  // --- Selectors ---
+
+  const selectSwarmsSlice = (state) => state.swarms;
+  const selectSwarmsList = (state) => state.swarms.list;
+  const selectSwarmsLoaded = (state) => state.swarms.loaded;
+  const selectSummaryById = (state) => state.swarms.summaryById;
+  const selectSwarmSummary = (state, swarmId) => (swarmId ? (state.swarms.summaryById?.[swarmId] || null) : null);
+
+  const selectSelection = (state) => state.selection;
+  const selectSelectedSwarmId = (state) => state.selection.selectedSwarmId;
+  const selectChatSwarmId = (state) => state.selection.chatSwarmId;
+  const selectAutoFollowConv = (state) => state.selection.autoFollowConv;
+  const selectSelectedItem = (state) => state.selection.selectedItem;
+  const selectActiveSwarmId = (state) => state.selection.selectedSwarmId || state.active.swarm?.swarm_id || null;
+  const selectIsDetached = (state) => Boolean(
+    state.selection.chatSwarmId && state.selection.selectedSwarmId && state.selection.selectedSwarmId !== state.selection.chatSwarmId
+  );
+
+  const selectActiveSlice = (state) => state.active;
+  const selectActiveSwarm = (state) => state.active.swarm;
+  const selectActiveSwarmReady = (state) => state.active.readyTasks;
+
+  const selectBoardForSwarm = (state, swarmId) => (swarmId && state.boardBySwarm?.[swarmId]) || EMPTY_BOARD;
+  const selectActiveBoard = createSelector(
+    [selectActiveSwarmId, (state) => state.boardBySwarm],
+    (sid, boardBySwarm) => (sid && boardBySwarm?.[sid]) || EMPTY_BOARD
+  );
+
+  const selectBlackboardForSwarm = (state, swarmId) => (swarmId && state.blackboardBySwarm?.[swarmId]) || EMPTY_BLACKBOARD;
+  const selectActiveBlackboard = createSelector(
+    [selectActiveSwarmId, (state) => state.blackboardBySwarm],
+    (sid, blackboardBySwarm) => (sid && blackboardBySwarm?.[sid]) || EMPTY_BLACKBOARD
+  );
+
+  const selectUsageEntry = (state, swarmId) => (swarmId && state.usageBySwarm?.byId?.[swarmId]) || null;
+  const selectUsageForSwarm = (state, swarmId) => (swarmId && state.usageBySwarm?.byId?.[swarmId]?.data) || null;
+  const selectActiveUsage = (state) => {
+    const sid = selectActiveSwarmId(state);
+    if (sid) return state.usageBySwarm?.byId?.[sid]?.data || null;
+    return state.usageBySwarm?.unscoped || null;
+  };
+
+  const selectProofsForSwarm = (state, swarmId) => (swarmId && state.proofsBySwarm?.[swarmId]) || EMPTY_PROOFS;
+  const selectActiveProofs = createSelector(
+    [selectActiveSwarmId, (state) => state.proofsBySwarm],
+    (sid, proofsBySwarm) => (sid && proofsBySwarm?.[sid]) || EMPTY_PROOFS
+  );
+
+  const selectRootSwarmId = (state, swarmId) => {
+    const sid = swarmId || selectActiveSwarmId(state);
+    if (!sid) return '';
+    const act = state.active?.swarm;
+    if (act && act.swarm_id === sid) {
+      return act.lineage?.root_swarm_id || sid;
+    }
+    const cached = state.active?.byId?.[sid];
+    if (cached) return cached.lineage?.root_swarm_id || sid;
+    const summaryById = state.swarms?.summaryById || {};
+    const seen = new Set();
+    let cur = sid;
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const sum = summaryById[cur];
+      if (!sum || !sum.parent_swarm_id) return cur;
+      cur = sum.parent_swarm_id;
+    }
+    return sid;
+  };
+
+  const selectTreeForRoot = (state, rootId) => (rootId && state.treeByRoot?.[rootId]) || null;
+  const selectActiveTree = (state) => {
+    const rootId = selectRootSwarmId(state);
+    return (rootId && state.treeByRoot?.[rootId]?.tree) || null;
+  };
+
+  const OMITTED_PROOF_TASK_STATUSES = new Set(['skipped', 'cancelled', 'superseded', 'bypassed']);
+
+  function computeProofsCount(sw, summary, proofState) {
+    const rep = proofState?.report;
+    if (rep && typeof rep === 'object') {
+      return Math.max(
+        0,
+        Number(rep.total_checked || 0),
+        Array.isArray(rep.items) ? rep.items.length : 0
+      );
+    }
+    if (sw && typeof sw === 'object') {
+      let count = 0;
+      const tasksMap = sw.tasks && typeof sw.tasks === 'object' ? sw.tasks : {};
+      const taskKeys = Array.isArray(sw.task_order) && sw.task_order.length ? sw.task_order : Object.keys(tasksMap);
+      for (const tn of taskKeys) {
+        const t = tasksMap[tn];
+        if (!t || typeof t !== 'object') continue;
+        if (t.result != null) count += 1;
+        const st = String(t.status || '').toLowerCase();
+        if (t.lifecycle_receipt != null || OMITTED_PROOF_TASK_STATUSES.has(st)) count += 1;
+        if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) count += 1;
+      }
+      const accordsMap = sw.accords && typeof sw.accords === 'object' ? sw.accords : {};
+      const accordKeys = Array.isArray(sw.accord_order) && sw.accord_order.length ? sw.accord_order : Object.keys(accordsMap);
+      for (const gid of accordKeys) {
+        const ac = accordsMap[gid];
+        if (ac && typeof ac === 'object' && ac.phase && String(ac.phase).toLowerCase() !== 'open') count += 1;
+      }
+      if (sw.nexum_goal_id && sw.nexum_plan_head) count += 1;
+      return count;
+    }
+    if (summary && summary.proof_count !== null && summary.proof_count !== undefined && Number.isFinite(Number(summary.proof_count))) {
+      return Math.max(0, Number(summary.proof_count));
+    }
+    return Math.max(0, Number(summary?.accepted_tasks || 0));
+  }
+
+  function computeSubtabCounts(sid, sw, summary, boardState, bbState, proofState) {
+    if (!sid) return ZERO_SUBTAB_COUNTS;
+    const board = Math.max(
+      Number(sw?.board_seq || 0),
+      Number(boardState?.headSeq || 0),
+      Array.isArray(boardState?.entries) ? boardState.entries.length : 0,
+      Number(summary?.board_seq || 0)
+    );
+    const members = (sw?.members && typeof sw.members === 'object')
+      ? Object.keys(sw.members).length
+      : Math.max(0, Number(summary?.member_count || 0));
+    const proofs = computeProofsCount(sw, summary, proofState);
+
+    let blackboard = 0;
+    if (bbState && (bbState.loaded === true || (Array.isArray(bbState.entries) && bbState.entries.length > 0))) {
+      blackboard = bbState.entries.length;
+    } else if (bbState && bbState.count !== null && bbState.count !== undefined && Number.isFinite(Number(bbState.count))) {
+      blackboard = Math.max(0, Number(bbState.count));
+    } else if (summary && summary.blackboard_count !== null && summary.blackboard_count !== undefined && Number.isFinite(Number(summary.blackboard_count))) {
+      blackboard = Math.max(0, Number(summary.blackboard_count));
+    }
+    return { board, members, proofs, blackboard };
+  }
+
+  const selectSubtabCountsMemo = createSelector(
+    [
+      selectActiveSwarmId,
+      selectActiveSwarm,
+      (state) => state.active?.byId,
+      selectSummaryById,
+      (state) => state.boardBySwarm,
+      (state) => state.blackboardBySwarm,
+      (state) => state.proofsBySwarm,
+    ],
+    (sid, activeSwarm, activeById, summaryById, boardBySwarm, blackboardBySwarm, proofsBySwarm) => {
+      if (!sid) return ZERO_SUBTAB_COUNTS;
+      const sw = (activeSwarm?.swarm_id === sid ? activeSwarm : activeById?.[sid]) || null;
+      return computeSubtabCounts(
+        sid,
+        sw,
+        summaryById?.[sid] || null,
+        boardBySwarm?.[sid] || null,
+        blackboardBySwarm?.[sid] || null,
+        proofsBySwarm?.[sid] || null
+      );
+    }
+  );
+
+  function selectSubtabCounts(state, swarmId) {
+    if (swarmId === undefined) return selectSubtabCountsMemo(state);
+    const sid = swarmId ? String(swarmId) : null;
+    if (!sid) return ZERO_SUBTAB_COUNTS;
+    const sw = (state.active?.swarm?.swarm_id === sid ? state.active.swarm : state.active?.byId?.[sid]) || null;
+    return computeSubtabCounts(
+      sid,
+      sw,
+      state.swarms?.summaryById?.[sid] || null,
+      state.boardBySwarm?.[sid] || null,
+      state.blackboardBySwarm?.[sid] || null,
+      state.proofsBySwarm?.[sid] || null
+    );
+  }
+
+  const selectWorkspace = (state) => state.workspace;
+  const selectWorkspaceUris = (state) => state.workspace.uris;
+  const selectWorkspaceGraph = (state) => state.workspace.graph;
+  const selectMesh = (state) => state.mesh;
+  const selectHealth = (state) => state.health;
+  const selectModels = (state) => state.health.models;
+  const selectPrefs = (state) => state.prefs;
+  const selectEffectiveMeshPlacementPolicy = (state) => state.prefs.meshPlacementPolicy || 'auto_resource';
+  const selectGraphBgTexture = (state) => normalizeGraphBgTexture(state?.prefs?.graphBgTexture);
+  const selectUI = (state) => state.ui;
+  const selectGraphScope = (state) => state.ui.graphScope || 'swarm';
+  const selectWsGraphLayout = (state) => state.ui.wsGraphLayout || 'portals';
+  const selectWsGraphFocus = (state) => state.ui.wsGraphFocus || '';
+
+  const selectPendingAttention = createSelector(
+    [selectActiveSwarm],
+    (sw) => (sw?.attention || []).filter((a) => Boolean(a && a.pending))
+  );
+
+  function collectTreeSwarmIds(node, out) {
+    if (!node || typeof node !== 'object') return;
+    if (node.summary?.swarm_id) out.add(String(node.summary.swarm_id));
+    for (const ch of (node.children || [])) collectTreeSwarmIds(ch, out);
+  }
+
+  const selectSseStreamFilterParams = createSelector(
+    [selectSelectedSwarmId, selectChatSwarmId, selectActiveSwarm, selectActiveTree, selectWorkspaceUris],
+    (selectedSwarmId, chatSwarmId, sw, tree, workspaceUris) => {
+      const idSet = new Set();
+      [
+        selectedSwarmId, chatSwarmId, sw?.swarm_id, sw?.lineage?.root_swarm_id, sw?.lineage?.parent_swarm_id,
+        ...(sw?.lineage?.child_swarm_ids || []),
+      ].forEach((v) => {
+        const s = String(v || '').trim();
+        if (s) idSet.add(s);
+      });
+      const rootId = sw?.lineage?.root_swarm_id || sw?.swarm_id || '';
+      if (tree && (!rootId || tree.summary?.swarm_id === rootId)) collectTreeSwarmIds(tree, idSet);
+      const swarmIds = Array.from(idSet).sort();
+      const rawWs = sw?.workspace_uris?.[0] || workspaceUris?.[0] || '';
+      return { swarmIds, rawWs, includeNew: true };
+    }
+  );
+
+  const selectors = {
+    createSelector,
+    selectSwarmsSlice,
+    selectSwarmsList,
+    selectSwarmsLoaded,
+    selectSummaryById,
+    selectSwarmSummary,
+    selectSelection,
+    selectSelectedSwarmId,
+    selectChatSwarmId,
+    selectAutoFollowConv,
+    selectSelectedItem,
+    selectActiveSwarmId,
+    selectIsDetached,
+    selectActiveSlice,
+    selectActiveSwarm,
+    selectActiveSwarmReady,
+    selectBoardForSwarm,
+    selectActiveBoard,
+    selectBlackboardForSwarm,
+    selectActiveBlackboard,
+    selectUsageEntry,
+    selectUsageForSwarm,
+    selectActiveUsage,
+    selectProofsForSwarm,
+    selectActiveProofs,
+    selectRootSwarmId,
+    selectTreeForRoot,
+    selectActiveTree,
+    selectSubtabCounts,
+    selectWorkspace,
+    selectWorkspaceUris,
+    selectWorkspaceGraph,
+    selectMesh,
+    selectHealth,
+    selectModels,
+    selectPrefs,
+    selectEffectiveMeshPlacementPolicy,
+    selectGraphBgTexture,
+    selectUI,
+    selectGraphScope,
+    selectWsGraphLayout,
+    selectWsGraphFocus,
+    selectPendingAttention,
+    selectSseStreamFilterParams,
+  };
+
+  // --- Legacy N.state Facade ---
+
+  class StoreBackedMap extends Map {
+    constructor(ops) {
+      super();
+      this._ops = ops;
+    }
+    get size() {
+      return Object.keys(this._ops.readObj() || {}).length;
+    }
+    has(k) {
+      const obj = this._ops.readObj();
+      return Boolean(obj && hasOwn(obj, String(k)));
+    }
+    get(k) {
+      const obj = this._ops.readObj();
+      const key = String(k);
+      return obj && hasOwn(obj, key) ? obj[key] : undefined;
+    }
+    set(k, v) {
+      this._ops.set(String(k), v);
+      return this;
+    }
+    delete(k) {
+      const key = String(k);
+      if (!this.has(key)) return false;
+      this._ops.del(key);
+      return true;
+    }
+    clear() {
+      this._ops.clear();
+    }
+    *keys() {
+      const order = this._ops.readOrder ? this._ops.readOrder() : null;
+      const obj = this._ops.readObj() || {};
+      if (Array.isArray(order)) {
+        for (const k of order) if (hasOwn(obj, k)) yield k;
+      } else {
+        for (const k of Object.keys(obj)) yield k;
+      }
+    }
+    *values() {
+      const obj = this._ops.readObj() || {};
+      for (const k of this.keys()) yield obj[k];
+    }
+    *entries() {
+      const obj = this._ops.readObj() || {};
+      for (const k of this.keys()) yield [k, obj[k]];
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+    forEach(cb, thisArg) {
+      for (const [k, v] of this.entries()) cb.call(thisArg, v, k, this);
+    }
+  }
+
+  class StoreBackedSet extends Set {
+    constructor(ops) {
+      super();
+      this._ops = ops;
+    }
+    get size() {
+      return (this._ops.readArr() || []).length;
+    }
+    has(v) {
+      return (this._ops.readArr() || []).includes(v);
+    }
+    add(v) {
+      const cur = this._ops.readArr() || [];
+      if (!cur.includes(v)) this._ops.writeArr([...cur, v]);
+      return this;
+    }
+    delete(v) {
+      const cur = this._ops.readArr() || [];
+      const idx = cur.indexOf(v);
+      if (idx < 0) return false;
+      const next = cur.slice();
+      next.splice(idx, 1);
+      this._ops.writeArr(next);
+      return true;
+    }
+    clear() {
+      if ((this._ops.readArr() || []).length > 0) this._ops.writeArr([]);
+    }
+    *values() {
+      for (const v of (this._ops.readArr() || [])) yield v;
+    }
+    keys() {
+      return this.values();
+    }
+    *entries() {
+      for (const v of (this._ops.readArr() || [])) yield [v, v];
+    }
+    [Symbol.iterator]() {
+      return this.values();
+    }
+    forEach(cb, thisArg) {
+      for (const v of (this._ops.readArr() || [])) cb.call(thisArg, v, v, this);
+    }
+  }
+
+  function isStoreLike(x) {
+    return Boolean(x && typeof x === 'object' && typeof x.getState === 'function' && typeof x.dispatch === 'function');
+  }
+
+  function createLegacyFacadeObject(storeInstance) {
+    const facade = {
+      lastSwarmRenderSig: '',
+      lastMembersRenderSig: '',
+      lastBoardRenderSig: '',
+      lastBoardChanSig: '',
+      lastBoardThreadSig: '',
+      lastBlackboardRenderSig: '',
+      lastProofsRenderSig: '',
+      lastBlockerSig: '',
+      boardRenderedKey: '',
+      boardRenderedSeq: 0,
+      boardDatalistSig: '',
+      wsPeersRenderSig: '',
+      wsPeersTargetSig: '',
+    };
+
+    const st = () => storeInstance.getState();
+    const activeSid = () => selectActiveSwarmId(st());
+    const boardSid = () => st().ui.boardTargetSwarmId || activeSid();
+    const bbSid = () => st().ui.bbTargetSwarmId || activeSid();
+    const proofSid = () => st().ui.proofTargetSwarmId || activeSid();
+
+    const usageCacheProxy = new StoreBackedMap({
+      readObj: () => st().usageBySwarm.byId,
+      readOrder: () => st().usageBySwarm.order,
+      set: (k, v) => storeInstance.dispatch(actions.usageCacheSet(k, v)),
+      del: (k) => storeInstance.dispatch(actions.usageCacheDelete(k)),
+      clear: () => storeInstance.dispatch(actions.usageCacheClear()),
+    });
+    const childSwarmCacheProxy = new StoreBackedMap({
+      readObj: () => st().swarms.childById,
+      set: (k, v) => storeInstance.dispatch(actions.childSwarmCached(k, v)),
+      del: (k) => storeInstance.dispatch(actions.childSwarmCached(k, null)),
+      clear: () => {
+        for (const k of Object.keys(st().swarms.childById)) {
+          storeInstance.dispatch(actions.childSwarmCached(k, null));
+        }
+      },
+    });
+    const subSwarmExpandedProxy = new StoreBackedMap({
+      readObj: () => st().ui.subSwarmExpanded,
+      set: (k, v) => storeInstance.dispatch(actions.subSwarmExpandedSet(k, Boolean(v))),
+      del: (k) => storeInstance.dispatch(actions.subSwarmExpandedSet(k, null)),
+      clear: () => {
+        for (const k of Object.keys(st().ui.subSwarmExpanded)) {
+          storeInstance.dispatch(actions.subSwarmExpandedSet(k, null));
+        }
+      },
+    });
+    const lastBranchExpandedProxy = new StoreBackedMap({
+      readObj: () => st().ui.lastBranchExpanded,
+      set: (k, v) => storeInstance.dispatch(actions.lastBranchExpandedSet(k, Boolean(v))),
+      del: (k) => storeInstance.dispatch(actions.lastBranchExpandedSet(k, null)),
+      clear: () => {
+        for (const k of Object.keys(st().ui.lastBranchExpanded)) {
+          storeInstance.dispatch(actions.lastBranchExpandedSet(k, null));
+        }
+      },
+    });
+
+    const expandedMembersProxy = new StoreBackedSet({
+      readArr: () => st().ui.expandedMembers,
+      writeArr: (arr) => storeInstance.dispatch(actions.memberExpandedSet(arr)),
+    });
+    const collapsedTreeNodesProxy = new StoreBackedSet({
+      readArr: () => st().ui.collapsedTreeNodes,
+      writeArr: (arr) => storeInstance.dispatch(actions.treeNodeCollapsedSet(arr)),
+    });
+    const foldedDoneExpandedProxy = new StoreBackedSet({
+      readArr: () => st().ui.foldedDoneExpanded,
+      writeArr: (arr) => storeInstance.dispatch(actions.foldedDoneSet(arr)),
+    });
+    const expandedProofsProxy = new StoreBackedSet({
+      readArr: () => {
+        const sid = proofSid();
+        return sid ? (st().proofsBySwarm[sid]?.expandedIndices || EMPTY_ARR) : EMPTY_ARR;
+      },
+      writeArr: (arr) => {
+        const sid = proofSid();
+        if (sid) storeInstance.dispatch(actions.proofExpandedSet(sid, arr));
+      },
+    });
+    const expandedBlackboardProxy = new StoreBackedSet({
+      readArr: () => {
+        const sid = bbSid();
+        return sid ? (st().blackboardBySwarm[sid]?.expandedIds || EMPTY_ARR) : EMPTY_ARR;
+      },
+      writeArr: (arr) => {
+        const sid = bbSid();
+        if (sid) storeInstance.dispatch(actions.blackboardExpandedSet(sid, arr));
+      },
+    });
+
+    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'graphBgTexture', 'plasmaBrightness', 'uiScale'];
+    const uiPrefsProxy = new Proxy({}, {
+      get(_, prop) {
+        if (typeof prop === 'symbol') return undefined;
+        return st().prefs[prop];
+      },
+      set(_, prop, val) {
+        if (typeof prop === 'string') {
+          storeInstance.dispatch(actions.prefsUpdated({ [prop]: val }, { fromServer: true }));
+        }
+        return true;
+      },
+      has(_, prop) {
+        return PREF_KEYS.includes(prop) || hasOwn(st().prefs, prop);
+      },
+      ownKeys() {
+        return PREF_KEYS.slice();
+      },
+      getOwnPropertyDescriptor(_, prop) {
+        if (!PREF_KEYS.includes(prop)) return undefined;
+        return { enumerable: true, configurable: true, value: st().prefs[prop] };
+      },
+    });
+
+    const attentionDraftsProxy = new Proxy({}, {
+      get(_, prop) {
+        if (typeof prop === 'symbol') return undefined;
+        return st().ui.attentionDrafts[prop];
+      },
+      set(_, prop, val) {
+        if (typeof prop === 'string') {
+          storeInstance.dispatch(actions.attentionDraftSet(prop, val));
+        }
+        return true;
+      },
+      deleteProperty(_, prop) {
+        if (typeof prop === 'string') {
+          storeInstance.dispatch(actions.attentionDraftDeleted(prop));
+        }
+        return true;
+      },
+      has(_, prop) {
+        return hasOwn(st().ui.attentionDrafts, prop);
+      },
+      ownKeys() {
+        return Object.keys(st().ui.attentionDrafts);
+      },
+      getOwnPropertyDescriptor(_, prop) {
+        const drafts = st().ui.attentionDrafts;
+        if (!hasOwn(drafts, prop)) return undefined;
+        return { enumerable: true, configurable: true, value: drafts[prop] };
+      },
+    });
+
+    const def = (name, get, set) => Object.defineProperty(facade, name, {
+      enumerable: true, configurable: true, get, ...(set ? { set } : {}),
+    });
+
+    // health
+    def('health', () => st().health.data, (v) => storeInstance.dispatch(actions.healthLoaded(v)));
+    def('models', () => st().health.models, (v) => storeInstance.dispatch(actions.modelsLoaded(v)));
+    def('streamMode', () => st().health.streamMode, (v) => storeInstance.dispatch(actions.streamModeSet(v)));
+    def('lastSyncAt', () => st().health.lastSyncAt, (v) => {
+      if (v) storeInstance.dispatch(actions.syncSucceeded(v));
+      else storeInstance.dispatch(actions.outageSet(''));
+    });
+    def('consecutiveErrors', () => st().health.consecutiveErrors, (v) => {
+      const n = Number(v || 0);
+      if (n === 0) storeInstance.dispatch(actions.syncSucceeded(st().health.lastSyncAt || 0));
+      else {
+        while (st().health.consecutiveErrors < n) storeInstance.dispatch(actions.syncFailed(''));
+      }
+    });
+
+    // mesh
+    def('federationMesh', () => st().mesh.snap, (v) => storeInstance.dispatch(actions.meshLoaded(v, st().mesh.error, st().mesh.updatedAt || Date.now())));
+    def('federationError', () => st().mesh.error, (v) => storeInstance.dispatch(actions.meshError(v, { updatedAt: st().mesh.updatedAt || Date.now() })));
+    def('federationUpdatedAt', () => st().mesh.updatedAt, (v) => storeInstance.dispatch(actions.meshLoaded(st().mesh.snap, st().mesh.error, Number(v || 0))));
+
+    // swarms & selection & active
+    def('swarmsLoaded', () => st().swarms.loaded, (v) => {
+      if (v && !st().swarms.loaded) storeInstance.dispatch(actions.swarmsLoaded(st().swarms.list));
+    });
+    def('swarms', () => st().swarms.list, (v) => storeInstance.dispatch(actions.swarmsLoaded(v)));
+    def('selectedSwarmId', () => st().selection.selectedSwarmId, (v) => storeInstance.dispatch(actions.swarmSelected(v || null, {
+      preserveAutoFollow: true, preserveSelectedItem: true,
+    })));
+    def('chatSwarmId', () => st().selection.chatSwarmId, (v) => storeInstance.dispatch(actions.chatSwarmResolved(v || null, { follow: false })));
+    def('autoFollowConv', () => st().selection.autoFollowConv, (v) => storeInstance.dispatch(actions.autoFollowConvSet(v)));
+    def('pendingDeepLinkTask', () => st().selection.pendingDeepLinkTask, (v) => storeInstance.dispatch(actions.deepLinkTaskSet(v)));
+    def('selectedSwarmItem', () => st().selection.selectedItem, (v) => storeInstance.dispatch(actions.itemSelected(v)));
+    def('activeSwarm', () => st().active.swarm, (v) => storeInstance.dispatch(actions.swarmDetailLoaded(v, st().active.readyTasks, { activate: true })));
+    def('activeSwarmReady', () => st().active.readyTasks, (v) => {
+      if (st().active.swarm) storeInstance.dispatch(actions.swarmDetailLoaded(st().active.swarm, v, { activate: true }));
+    });
+
+    // boardBySwarm
+    def('boardEntries',
+      () => { const s = boardSid(); return s ? (st().boardBySwarm[s]?.entries || EMPTY_ARR) : EMPTY_ARR; },
+      (v) => { const s = boardSid(); if (s) storeInstance.dispatch(actions.boardLoaded(s, Array.isArray(v) ? v : [], st().boardBySwarm[s]?.headSeq || 0)); }
+    );
+    def('boardHeadSeq',
+      () => { const s = boardSid(); return s ? (st().boardBySwarm[s]?.headSeq || 0) : 0; },
+      (v) => { const s = boardSid(); if (s) storeInstance.dispatch(actions.boardFilterChanged(s, { headSeq: Number(v || 0) })); }
+    );
+    def('boardSwarmId',
+      () => {
+        if (st().ui.boardTargetSwarmId) return st().ui.boardTargetSwarmId;
+        const s = activeSid();
+        return (s && st().boardBySwarm[s]?.loaded) ? s : null;
+      },
+      (v) => {
+        const next = v ? String(v) : null;
+        storeInstance.dispatch(actions.uiUpdated({ boardTargetSwarmId: next }));
+      }
+    );
+    def('boardChannel',
+      () => { const s = boardSid(); return s ? (st().boardBySwarm[s]?.channel || '') : ''; },
+      (v) => { const s = boardSid(); if (s) storeInstance.dispatch(actions.boardFilterChanged(s, { channel: String(v || '') })); }
+    );
+    def('boardThread',
+      () => { const s = boardSid(); return s ? (st().boardBySwarm[s]?.thread || '') : ''; },
+      (v) => { const s = boardSid(); if (s) storeInstance.dispatch(actions.boardFilterChanged(s, { thread: String(v || '') })); }
+    );
+    def('boardShowAll',
+      () => { const s = boardSid(); return s ? Boolean(st().boardBySwarm[s]?.showAll) : false; },
+      (v) => { const s = boardSid(); if (s) storeInstance.dispatch(actions.boardFilterChanged(s, { showAll: Boolean(v) })); }
+    );
+    def('boardAutoScroll',
+      () => { const s = boardSid(); return s ? (st().boardBySwarm[s]?.autoScroll ?? true) : true; },
+      (v) => { const s = boardSid(); if (s) storeInstance.dispatch(actions.boardFilterChanged(s, { autoScroll: Boolean(v) })); }
+    );
+    def('boardKind',
+      () => st().ui.boardKind,
+      (v) => {
+        const s = boardSid();
+        if (s) storeInstance.dispatch(actions.boardFilterChanged(s, { kind: String(v || 'all') }));
+        else storeInstance.dispatch(actions.uiUpdated({ boardKind: String(v || 'all') }));
+      }
+    );
+
+    // blackboardBySwarm
+    def('bbEntries',
+      () => { const s = bbSid(); return s ? (st().blackboardBySwarm[s]?.entries || EMPTY_ARR) : EMPTY_ARR; },
+      (v) => { const s = bbSid(); if (s) storeInstance.dispatch(actions.blackboardLoaded(s, Array.isArray(v) ? v : [])); }
+    );
+    def('bbSwarmId',
+      () => {
+        if (st().ui.bbTargetSwarmId) return st().ui.bbTargetSwarmId;
+        const s = activeSid();
+        return (s && st().blackboardBySwarm[s]?.loaded) ? s : null;
+      },
+      (v) => storeInstance.dispatch(actions.uiUpdated({ bbTargetSwarmId: v ? String(v) : null }))
+    );
+    def('bbLoading',
+      () => { const s = bbSid(); return s ? Boolean(st().blackboardBySwarm[s]?.loading) : false; },
+      (v) => { const s = bbSid(); if (s) storeInstance.dispatch(actions.blackboardLoadingSet(s, Boolean(v))); }
+    );
+    def('bbLoadingSwarmId',
+      () => {
+        const s = bbSid();
+        return (s && st().blackboardBySwarm[s]?.loading) ? s : '';
+      },
+      (v) => {
+        if (v) storeInstance.dispatch(actions.blackboardLoadingSet(String(v), true));
+        else { const s = bbSid(); if (s) storeInstance.dispatch(actions.blackboardLoadingSet(s, false)); }
+      }
+    );
+    def('bbFetchKey',
+      () => { const s = bbSid(); return s ? (st().blackboardBySwarm[s]?.fetchKey || '') : ''; },
+      (v) => { const s = bbSid(); if (s) storeInstance.dispatch(actions.blackboardFilterChanged(s, { fetchKey: String(v || '') })); }
+    );
+    def('bbFetchAt',
+      () => { const s = bbSid(); return s ? (st().blackboardBySwarm[s]?.fetchAt || 0) : 0; },
+      (v) => { const s = bbSid(); if (s) storeInstance.dispatch(actions.blackboardFilterChanged(s, { fetchAt: Number(v || 0) })); }
+    );
+    def('bbKind',
+      () => { const s = bbSid(); return s ? (st().blackboardBySwarm[s]?.kind || '') : ''; },
+      (v) => { const s = bbSid(); if (s) storeInstance.dispatch(actions.blackboardFilterChanged(s, { kind: String(v || '') })); }
+    );
+    def('bbIncludeAncestors',
+      () => { const s = bbSid(); return s ? (st().blackboardBySwarm[s]?.includeAncestors ?? null) : null; },
+      (v) => { const s = bbSid(); if (s) storeInstance.dispatch(actions.blackboardFilterChanged(s, { includeAncestors: v })); }
+    );
+    def('expandedBlackboard', () => expandedBlackboardProxy, () => {});
+
+    // usageBySwarm
+    def('swarmUsage',
+      () => selectActiveUsage(st()),
+      (v) => {
+        const s = activeSid();
+        if (s && v) storeInstance.dispatch(actions.usageLoaded(s, v));
+        else storeInstance.dispatch(actions.usageUnscopedSet(v || null));
+      }
+    );
+    def('swarmUsageSwarmId',
+      () => { const s = activeSid(); return (s && st().usageBySwarm.byId[s]?.data) ? s : ''; },
+      () => {}
+    );
+    def('swarmUsageCache', () => usageCacheProxy, (v) => {
+      if (v instanceof Map) {
+        storeInstance.dispatch(actions.usageCacheClear());
+        for (const [k, entry] of v.entries()) storeInstance.dispatch(actions.usageCacheSet(k, entry));
+      }
+    });
+
+    // proofsBySwarm
+    def('proofReport',
+      () => { const s = proofSid(); return s ? (st().proofsBySwarm[s]?.report || null) : null; },
+      (v) => { const s = proofSid(); if (s) storeInstance.dispatch(actions.proofsLoaded(s, v)); }
+    );
+    def('proofSwarmId',
+      () => {
+        if (st().ui.proofTargetSwarmId) return st().ui.proofTargetSwarmId;
+        const s = activeSid();
+        return (s && st().proofsBySwarm[s]?.report) ? s : null;
+      },
+      (v) => storeInstance.dispatch(actions.uiUpdated({ proofTargetSwarmId: v ? String(v) : null }))
+    );
+    def('proofHasRaw',
+      () => { const s = proofSid(); return s ? Boolean(st().proofsBySwarm[s]?.hasRaw) : false; },
+      (v) => { const s = proofSid(); if (s) storeInstance.dispatch(actions.proofsLoaded(s, st().proofsBySwarm[s]?.report ?? null, { hasRaw: Boolean(v) })); }
+    );
+    def('proofLoading',
+      () => { const s = proofSid(); return s ? Boolean(st().proofsBySwarm[s]?.loading) : false; },
+      (v) => { const s = proofSid(); if (s) storeInstance.dispatch(actions.proofsLoadingSet(s, Boolean(v))); }
+    );
+    def('expandedProofs', () => expandedProofsProxy, () => {});
+
+    // treeByRoot
+    def('swarmTree',
+      () => selectActiveTree(st()),
+      (v) => {
+        const rootId = v?.summary?.swarm_id || selectRootSwarmId(st());
+        if (v && rootId) storeInstance.dispatch(actions.treeLoaded(rootId, v));
+        else if (!v && rootId) storeInstance.dispatch(actions.treeCleared(rootId));
+      }
+    );
+    def('swarmTreeKey',
+      () => { const r = selectRootSwarmId(st()); return (r && st().treeByRoot[r]?.key) || ''; },
+      (v) => {
+        const r = selectRootSwarmId(st());
+        if (r) storeInstance.dispatch(actions.treeLoaded(r, st().treeByRoot[r]?.tree || null, { key: String(v || ''), fetchedAt: st().treeByRoot[r]?.fetchedAt || 0 }));
+      }
+    );
+    def('swarmTreeAt',
+      () => { const r = selectRootSwarmId(st()); return (r && st().treeByRoot[r]?.fetchedAt) || 0; },
+      (v) => {
+        const r = selectRootSwarmId(st());
+        if (r) storeInstance.dispatch(actions.treeLoaded(r, st().treeByRoot[r]?.tree || null, { key: st().treeByRoot[r]?.key || '', fetchedAt: Number(v || 0) }));
+      }
+    );
+    def('collapsedTreeNodes', () => collapsedTreeNodesProxy, () => {});
+    def('subSwarmExpanded', () => subSwarmExpandedProxy, () => {});
+    def('lastBranchExpanded', () => lastBranchExpandedProxy, () => {});
+    def('childSwarmCache', () => childSwarmCacheProxy, () => {});
+    def('foldedDoneExpanded', () => foldedDoneExpandedProxy, () => {});
+
+    // workspace
+    def('workspaceUris', () => st().workspace.uris, (v) => storeInstance.dispatch(actions.workspaceUrisSet(v)));
+    def('wsWorkspaces', () => st().workspace.workspaces, (v) => storeInstance.dispatch(actions.workspacesLoaded(v)));
+    def('wsActiveReport', () => st().workspace.activeReport, (v) => storeInstance.dispatch(actions.workspaceActiveReportSet(v)));
+    def('wsPeersOpen', () => st().workspace.peersOpen, (v) => storeInstance.dispatch(actions.workspacePeersOpenSet(v)));
+    def('wsPeersAt', () => st().workspace.peersAt, (v) => storeInstance.dispatch(actions.workspacesLoaded(st().workspace.workspaces, { peersAt: Number(v || 0) })));
+    def('wsEvents', () => st().workspace.events, (v) => {
+      const wsKey = st().workspace.eventsWsKey;
+      if (wsKey) storeInstance.dispatch(actions.workspaceEventsLoaded(wsKey, Array.isArray(v) ? v : [], st().workspace.eventsHeadSeq, { replace: true }));
+    });
+    def('wsEventsWsKey', () => st().workspace.eventsWsKey, (v) => storeInstance.dispatch(actions.workspaceEventsLoaded(String(v || ''), [], 0, { replace: true })));
+    def('wsEventsHeadSeq', () => st().workspace.eventsHeadSeq, (v) => {
+      const wsKey = st().workspace.eventsWsKey;
+      if (wsKey) storeInstance.dispatch(actions.workspaceEventsLoaded(wsKey, [], Number(v || 0)));
+    });
+    def('wsEventsLoaded', () => st().workspace.eventsLoaded, () => {});
+    def('wsGraph', () => st().workspace.graph, (v) => storeInstance.dispatch(actions.workspaceGraphLoaded(st().workspace.graphWsKey || v?.ws_key || '', v || null)));
+    def('wsGraphWsKey', () => st().workspace.graphWsKey, (v) => storeInstance.dispatch(actions.workspaceGraphLoaded(String(v || ''), st().workspace.graph, { graphAt: st().workspace.graphAt })));
+    def('wsGraphAt', () => st().workspace.graphAt, (v) => storeInstance.dispatch(actions.workspaceGraphLoaded(st().workspace.graphWsKey, st().workspace.graph, { graphAt: Number(v || 0) })));
+    def('wsGraphLoading', () => st().workspace.graphLoading, (v) => storeInstance.dispatch(actions.workspaceGraphLoading(st().workspace.graphWsKey, Boolean(v))));
+    def('wsGraphError', () => st().workspace.graphError, (v) => {
+      const msg = String(v || '');
+      if (msg) storeInstance.dispatch(actions.workspaceGraphFailed(msg));
+      else storeInstance.dispatch(actions.workspaceGraphLoading(st().workspace.graphWsKey, false));
+    });
+
+    // prefs & ui
+    def('uiPrefs', () => uiPrefsProxy, (v) => storeInstance.dispatch(actions.prefsUpdated(v || {}, { fromServer: true })));
+    def('swarmDetailsOpen', () => st().ui.swarmDetailsOpen, (v) => storeInstance.dispatch(actions.uiUpdated({ swarmDetailsOpen: Boolean(v) })));
+    def('goalExpanded', () => st().ui.goalExpanded, (v) => storeInstance.dispatch(actions.uiUpdated({ goalExpanded: Boolean(v) })));
+    def('overviewMode', () => st().ui.overviewMode, (v) => storeInstance.dispatch(actions.uiUpdated({ overviewMode: v })));
+    def('overviewScope', () => st().ui.overviewScope, (v) => storeInstance.dispatch(actions.uiUpdated({ overviewScope: v })));
+    def('memberStateFilter', () => st().ui.memberStateFilter, (v) => storeInstance.dispatch(actions.uiUpdated({ memberStateFilter: v })));
+    def('switcherFilter', () => st().ui.switcherFilter, (v) => storeInstance.dispatch(actions.uiUpdated({ switcherFilter: v })));
+    def('graphScope', () => st().ui.graphScope, (v) => storeInstance.dispatch(actions.graphScopeSet(v)));
+    def('wsGraphLayout', () => st().ui.wsGraphLayout, (v) => storeInstance.dispatch(actions.wsGraphLayoutSet(v)));
+    def('wsGraphFocus', () => st().ui.wsGraphFocus, (v) => storeInstance.dispatch(actions.wsGraphFocusSet(v)));
+    def('attentionDrafts', () => attentionDraftsProxy, (v) => storeInstance.dispatch(actions.attentionDraftsSet(v)));
+    def('expandedMembers', () => expandedMembersProxy, () => {});
+
+    return facade;
+  }
+
+  function bindLegacyStateFacade(arg0, arg1) {
+    let storeInstance = store;
+    let target = N;
+    if (isStoreLike(arg0)) {
+      storeInstance = arg0;
+      target = (arg1 && typeof arg1 === 'object') ? arg1 : null;
+    } else if (arg0 && typeof arg0 === 'object') {
+      target = arg0;
+      if (isStoreLike(arg1)) storeInstance = arg1;
+    }
+
+    const facade = createLegacyFacadeObject(storeInstance);
+
+    if (!target) {
+      return facade;
+    }
+    Object.defineProperty(target, 'state', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return facade;
+      },
+      set(raw) {
+        if (raw && typeof raw === 'object' && raw !== facade) {
+          storeInstance.dispatch({ type: TYPES.HYDRATE_LEGACY_STATE, raw });
+        }
+      },
+    });
+    return facade;
+  }
+
+  // --- Singleton Boot & Export ---
+
+  const store = createStore();
+  bindLegacyStateFacade(N, store);
+
+  Object.assign(N, {
+    store,
+    actions,
+    selectors,
+    createStore,
+    shallowEqual,
+    bindLegacyStateFacade,
+  });
+
+  delete N._storeInternals;
+})(typeof window !== 'undefined' ? window : globalThis);

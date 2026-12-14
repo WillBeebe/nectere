@@ -786,6 +786,7 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 }
 
 func TestJevLiveAdvisories_DAGReflexAndDissentTriage(t *testing.T) {
+	t.Setenv(decisions.EnvActiveHooks, "cost_router,dag_reflex,dissent_triage")
 	tr := &jevMockTransport{
 		fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 			if _, ok := req.Questions["triage_action"]; ok {

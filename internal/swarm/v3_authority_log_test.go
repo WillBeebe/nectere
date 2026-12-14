@@ -176,6 +176,11 @@ func TestV3AuthorityLog_AnchorStreamingProtocolV3AndThresholdAccord(t *testing.T
 	noErr(t, err, "AnchorProtocolV3Transcript")
 	noErr(t, logMgr.VerifyClusterAnchoredProtocolV3Transcript("swarm-bft-anchor", protoSpec, transcript, cpProto), "VerifyClusterAnchoredProtocolV3Transcript")
 
+	if testing.Short() {
+		t.Log("Live crypto suite covers threshold anchor and tamper checks")
+		return
+	}
+
 	openTestThresholdAccordShared(t, mgr, OpenAccordRequest{
 		SwarmID: sid, CallerConvID: coordConv, GateID: "g_bft_anchor", Purpose: "Anchor threshold Accord",
 		Privacy: BallotPrivacyThresholdPaillier, Threshold: 2, ThresholdBits: 3072, Voters: []string{"w1", "wit1", "wit2"},

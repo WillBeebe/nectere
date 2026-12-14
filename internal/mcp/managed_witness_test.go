@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/exttest"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -105,7 +106,7 @@ func (d *packagedDaemon) request(t *testing.T, method, path string, body, out an
 	}
 }
 
-func (d *packagedDaemon) call(t *testing.T, actor, tool string, args map[string]any) json.RawMessage {
+func (d *packagedDaemon) callRaw(t *testing.T, actor, tool string, args map[string]any) (json.RawMessage, string, bool) {
 	t.Helper()
 	args[mcp.CallerConvField], args[mcp.CallerStepField], args[mcp.CallerSigField] = actor, 1, mcp.SignCaller(d.rt.HMACKey, actor, 1, tool)
 	var res struct {
@@ -116,10 +117,22 @@ func (d *packagedDaemon) call(t *testing.T, actor, tool string, args map[string]
 		Structured json.RawMessage `json:"structuredContent"`
 	}
 	d.request(t, http.MethodPost, "/api/mcp/call", map[string]any{"name": tool, "arguments": args}, &res)
-	if res.IsError {
-		t.Fatalf("%s: %v", tool, res.Content)
+	var texts []string
+	for _, c := range res.Content {
+		if s := strings.TrimSpace(c.Text); s != "" {
+			texts = append(texts, s)
+		}
 	}
-	return res.Structured
+	return res.Structured, strings.Join(texts, "; "), res.IsError
+}
+
+func (d *packagedDaemon) call(t *testing.T, actor, tool string, args map[string]any) json.RawMessage {
+	t.Helper()
+	structured, text, isErr := d.callRaw(t, actor, tool, args)
+	if isErr {
+		t.Fatalf("%s: %s", tool, text)
+	}
+	return structured
 }
 
 // Exercise the binary and authenticated HTTP/MCP path for both verdicts.
@@ -311,43 +324,30 @@ func checkPackagedRollback(t *testing.T, root, dir, swarmID string) {
 // an installed plugin or the rollback binary supplied by an operator.
 func isolatedWitnessPlugin(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
 	source := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
-	for relative, command := range map[string]string{
-		"sidecars/dag_runner/executable-agents/zero-token-gate-witness/agent.json": "",
-		"sidecars/dag_runner/dag-runner":                                           "dag-runner",
-		"bin/nectere-gate-witness":                                                 "nectere-gate-witness",
+	if source == "" {
+		return exttest.Plugin(t, "dag-runner")
+	}
+	root := t.TempDir()
+	for _, tree := range []string{"extensions", "sidecars/dag_runner/executable-agents"} {
+		if err := os.CopyFS(filepath.Join(root, tree), os.DirFS(filepath.Join(source, tree))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, relative := range []string{
+		"extensions.lock.json",
+		"sidecars/dag_runner/dag-runner",
+		"bin/nectere-gate-witness",
 	} {
-		dest := filepath.Join(root, relative)
+		dest, from := filepath.Join(root, relative), filepath.Join(source, relative)
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if source == "" && command != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			cmd := exec.CommandContext(ctx, "go", "build", "-o", dest, "../../cmd/"+command)
-			output, err := cmd.CombinedOutput()
-			cancel()
-			if err != nil {
-				t.Fatalf("build %s: %v %s", command, err, output)
-			}
-			if err := os.Chmod(dest, 0755); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		from := filepath.Join(source, relative)
-		if source == "" {
-			from = filepath.Join("../..", "agents", "zero-token-gate-witness", "agent.json")
-		}
-		data, err := os.ReadFile(from)
+		info, err := os.Stat(from)
 		if err != nil {
 			t.Fatal(err)
 		}
-		mode := os.FileMode(0644)
-		if command != "" {
-			mode = 0755
-		}
-		if err := os.WriteFile(dest, data, mode); err != nil {
+		if err := os.WriteFile(dest, mustReadExt(t, from), info.Mode().Perm()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -480,6 +480,213 @@ waitReview:
 	}
 	if !verified {
 		t.Fatal("missing recovered task handoff")
+	}
+	stop()
+}
+
+func isolatedMulticallPlugin(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	copyFile := func(src, rel string, mode os.FileMode) {
+		t.Helper()
+		dest := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, mustReadExt(t, src), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if source := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT"); source != "" {
+		for _, rel := range []string{
+			"sidecars/dag_runner/dag-runner",
+			"bin/nectere-exec",
+			"sidecars/dag_runner/executable-agents/brokered-verify-worker/agent.json",
+		} {
+			from := filepath.Join(source, rel)
+			info, err := os.Stat(from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyFile(from, rel, info.Mode().Perm())
+		}
+		return root
+	}
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := func(rel, pkg string) {
+		t.Helper()
+		dest := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", "build", "-o", dest, pkg)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v %s", pkg, err, out)
+		}
+	}
+	build("sidecars/dag_runner/dag-runner", "./cmd/dag-runner")
+	build("bin/nectere-exec", "./cmd/nectere-exec")
+	copyFile(
+		filepath.Join(repo, "agents", "brokered-verify-worker", "agent.json"),
+		"sidecars/dag_runner/executable-agents/brokered-verify-worker/agent.json",
+		0644,
+	)
+	return root
+}
+
+// Exercise real packaged dag-runner + bin/nectere-exec launch, handshake,
+// restart, missing executable handling, and strict spec rejection for the
+// shipped brokered-verify-worker manifest without mutating repository files.
+func TestPackagedBrokeredVerifyWorkerLaunchAndRestart(t *testing.T) {
+	root, dir := isolatedMulticallPlugin(t), t.TempDir()
+	h, stop := startPackagedDaemon(t, root, dir)
+
+	const coord = "verify-worker-coordinator"
+	raw := h.call(t, coord, "nex_swarm_init", map[string]any{
+		"title":         "Managed brokered verify worker",
+		"goal_purpose":  "Verify real nectere-exec managed launch and restart",
+		"auto_dispatch": false,
+		"auto_settle":   false,
+	})
+	var created swarm.SwarmSnapshot
+	if err := json.Unmarshal(raw, &created); err != nil || created.SwarmID == "" {
+		t.Fatalf("missing swarm identity: %v", err)
+	}
+	sid := created.SwarmID
+	snapshot := func() *swarm.SwarmSnapshot {
+		t.Helper()
+		var res struct {
+			Swarm *swarm.SwarmSnapshot `json:"swarm"`
+		}
+		h.request(t, http.MethodGet, "/api/swarms/"+sid, nil, &res)
+		if res.Swarm == nil {
+			t.Fatal("swarm missing")
+		}
+		return res.Swarm
+	}
+
+	h.call(t, coord, "nex_worker_spawn", map[string]any{
+		"swarm_id":     sid,
+		"name":         "verify-1",
+		"role":         "worker",
+		"agent":        "brokered-verify-worker",
+		"brief":        "Execute allowlisted verification commands",
+		"start_parked": true,
+	})
+	first := snapshot().Members["verify-1"]
+	if first == nil || first.Agent != "brokered-verify-worker" || first.Role != swarm.RoleWorker ||
+		first.Transport != swarm.TransportExec || first.ExecTokenID == "" || first.ExecTokenExpiresAt == nil ||
+		first.ExecTokenGeneration != 0 {
+		t.Fatalf("unexpected verify-1 enrollment: %+v", first)
+	}
+
+	// Restart dag-runner and verify enrollment persists and fresh launches succeed.
+	stop()
+	h, stop = startPackagedDaemon(t, root, dir)
+	afterRestart := snapshot().Members["verify-1"]
+	if afterRestart == nil || afterRestart.PublicID != first.PublicID || !afterRestart.CreatedAt.Equal(first.CreatedAt) ||
+		afterRestart.Agent != first.Agent || afterRestart.Transport != swarm.TransportExec {
+		t.Fatalf("verify-1 enrollment changed across restart: before=%+v after=%+v", first, afterRestart)
+	}
+	h.call(t, coord, "nex_worker_spawn", map[string]any{
+		"swarm_id":     sid,
+		"name":         "verify-2",
+		"role":         "worker",
+		"agent":        "brokered-verify-worker",
+		"brief":        "Post-restart brokered verification worker",
+		"start_parked": true,
+	})
+	if second := snapshot().Members["verify-2"]; second == nil || second.Transport != swarm.TransportExec {
+		t.Fatalf("unexpected post-restart verify-2 enrollment: %+v", second)
+	}
+
+	// Missing bin/nectere-exec must fail launch cleanly without enrolling.
+	stop()
+	execBin := filepath.Join(root, "bin", "nectere-exec")
+	if err := os.Rename(execBin, execBin+".disabled"); err != nil {
+		t.Fatal(err)
+	}
+	h, stop = startPackagedDaemon(t, root, dir)
+	_, errText, isErr := h.callRaw(t, coord, "nex_worker_spawn", map[string]any{
+		"swarm_id":     sid,
+		"name":         "verify-missing",
+		"role":         "worker",
+		"agent":        "brokered-verify-worker",
+		"brief":        "Should fail when nectere-exec is missing",
+		"start_parked": true,
+	})
+	if !isErr {
+		t.Fatal("expected spawn with missing bin/nectere-exec to fail")
+	}
+	if snapshot().Members["verify-missing"] != nil {
+		t.Fatalf("failed spawn enrolled verify-missing (err=%q)", errText)
+	}
+	if err := os.Rename(execBin+".disabled", execBin); err != nil {
+		t.Fatal(err)
+	}
+	h.call(t, coord, "nex_worker_spawn", map[string]any{
+		"swarm_id":     sid,
+		"name":         "verify-restored",
+		"role":         "worker",
+		"agent":        "brokered-verify-worker",
+		"brief":        "Launch after restoring bin/nectere-exec",
+		"start_parked": true,
+	})
+	if restored := snapshot().Members["verify-restored"]; restored == nil || restored.Transport != swarm.TransportExec {
+		t.Fatalf("unexpected restored enrollment: %+v", restored)
+	}
+
+	// Tampered manifests in the disposable plugin copy must be rejected.
+	manifestPath := filepath.Join(root, "sidecars", "dag_runner", "executable-agents", "brokered-verify-worker", "agent.json")
+	var baseManifest map[string]any
+	if err := json.Unmarshal(mustReadExt(t, manifestPath), &baseManifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		protocol string
+		wantSub  string
+	}{
+		{"mismatched-role", []string{"--role", "bft-authority"}, "ndjson", "mismatched executable role"},
+		{"extra-argv", []string{"--role", "verify-worker", "--oneshot"}, "ndjson", "arguments"},
+		{"bad-protocol", []string{"--role", "verify-worker"}, "stdio", "protocol"},
+	} {
+		stop()
+		baseManifest["command_spec"] = map[string]any{
+			"command":  "bin/nectere-exec",
+			"args":     tc.args,
+			"protocol": tc.protocol,
+		}
+		rawTampered, err := json.Marshal(baseManifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifestPath, rawTampered, 0644); err != nil {
+			t.Fatal(err)
+		}
+		h, stop = startPackagedDaemon(t, root, dir)
+		memberName := "verify-" + tc.name
+		_, msg, isErr := h.callRaw(t, coord, "nex_worker_spawn", map[string]any{
+			"swarm_id":     sid,
+			"name":         memberName,
+			"role":         "worker",
+			"agent":        "brokered-verify-worker",
+			"brief":        "Must be rejected by strict launch validation",
+			"start_parked": true,
+		})
+		if !isErr || !strings.Contains(msg, tc.wantSub) {
+			t.Fatalf("%s: expected error containing %q, got isErr=%v msg=%q", tc.name, tc.wantSub, isErr, msg)
+		}
+		if snapshot().Members[memberName] != nil {
+			t.Fatalf("%s: rejected spawn enrolled %s", tc.name, memberName)
+		}
 	}
 	stop()
 }

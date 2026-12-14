@@ -1,6 +1,6 @@
 # Nectere v1.8.0 — OpenCode Plugin Guide
 
-You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent swarm orchestration plugin running on OpenCode CLI, Desktop, and Web.
+You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm orchestration plugin running on OpenCode CLI, Desktop, and Web.
 
 ## When to Use `/nectere` vs. Direct Execution
 
@@ -73,12 +73,12 @@ Executed deterministically by the daemon over `Authorization: Bearer nexexec1.*`
 | Agent | Default Role | Binary Command | Artifact |
 | --- | --- | --- | --- |
 | `bft-authority-node` | `operator` | `bin/nectere-exec --role bft-authority` | `agents/bft-authority-node/agent.json` |
-| `binding-actuation-executor` | `actuator` | `bin/nectere-actuator` | `agents/binding-actuation-executor/agent.json` |
+| `binding-actuation-executor` | `actuator` | `bin/nectere-exec --role actuator` | `agents/binding-actuation-executor/agent.json` |
 | `brokered-verify-worker` | `worker` | `bin/nectere-exec --role verify-worker` | `agents/brokered-verify-worker/agent.json` |
-| `comlink-event-sentinel` | `operator` | `bin/nectere-event-sentinel` | `agents/comlink-event-sentinel/agent.json` |
-| `comlink-mesh-broker` | `broker` | `bin/nectere-mesh-broker` | `agents/comlink-mesh-broker/agent.json` |
-| `crypto-proof-verifier` | `verifier` | `bin/nectere-proof-verifier` | `agents/crypto-proof-verifier/agent.json` |
+| `comlink-event-sentinel` | `operator` | `bin/nectere-exec --role event-sentinel` | `agents/comlink-event-sentinel/agent.json` |
+| `comlink-mesh-broker` | `broker` | `bin/nectere-exec --role mesh-broker` | `agents/comlink-mesh-broker/agent.json` |
+| `crypto-proof-verifier` | `verifier` | `bin/nectere-exec --role proof-verifier` | `agents/crypto-proof-verifier/agent.json` |
 | `threshold-decrypt-custodian` | `operator` | `bin/nectere-exec --role threshold-custodian` | `agents/threshold-decrypt-custodian/agent.json` |
 | `throughput-pacer-daemon` | `operator` | `bin/nectere-pacer` | `agents/throughput-pacer-daemon/agent.json` |
-| `tree-budget-treasurer` | `operator` | `bin/nectere-budget-treasurer` | `agents/tree-budget-treasurer/agent.json` |
+| `tree-budget-treasurer` | `operator` | `bin/nectere-exec --role budget-treasurer` | `agents/tree-budget-treasurer/agent.json` |
 | `zero-token-gate-witness` | `verifier` | `bin/nectere-gate-witness` | `agents/zero-token-gate-witness/agent.json` |

@@ -132,3 +132,122 @@ func TestSurgeryRollbackRejectsNewerCommitment(t *testing.T) {
 		t.Fatal("rejected rollback changed owner")
 	}
 }
+
+func TestSurgeryCheckpointRestoresMetadataAndSubscriptions(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	a := new(Aggregate)
+	a.RestoreMetadata(&model.SwarmSnapshot{
+		SwarmID:       "swm-cp",
+		NexumGoalID:   "goal-1",
+		NexumPlanHead: "head-0",
+		Height:        4,
+		UpdatedAt:     now,
+		Paused:        false,
+		Archived:      false,
+	})
+	a.RestoreMembers(map[string]*model.MemberRecord{
+		"worker1": {
+			Name:           "worker1",
+			Role:           model.RoleWorker,
+			State:          model.MemberStateWorking,
+			ConversationID: "conv-w1",
+			PublicID:       "pub-w1",
+			Subscriptions:  []string{"task:root"},
+			CreatedAt:      now,
+		},
+	})
+	root := &model.TaskRecord{
+		Name:               "root",
+		Purpose:            "root task",
+		AcceptanceCriteria: "criteria",
+		Status:             model.TaskStatusUnclaimed,
+		TaskID:             "spec-root",
+		PlanRegistered:     true,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	a.RestoreTasks(map[string]*model.TaskRecord{"root": root}, []string{"root"})
+
+	// 1. Dry-run / full rollback (no committed chunks) restores Height, NexumPlanHead,
+	// UpdatedAt, Paused, Archived, and member Subscriptions cleanly.
+	cpFull := a.BeginSurgery()
+	a.AdvanceCommitmentHeight(9)
+	a.InstallPlanHead("head-9")
+	a.SetPaused(true)
+	a.SetArchived(true)
+	a.Touch(now.Add(time.Minute))
+	obs := ObserveEnrollment(a.Member("worker1"))
+	if _, err := a.ReplaceMemberSubscriptions(obs, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.HoldSurgeryTask("root", VersionOf(root), "dry-run hold", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RollbackSurgery(cpFull, nil); err != nil {
+		t.Fatalf("full rollback failed: %v", err)
+	}
+	if a.Height() != 4 || a.NexumPlanHead() != "head-0" || a.Paused() || a.Archived() || !a.UpdatedAt().Equal(now) {
+		t.Fatalf("full rollback did not restore metadata: height=%d head=%q paused=%v archived=%v updated=%v",
+			a.Height(), a.NexumPlanHead(), a.Paused(), a.Archived(), a.UpdatedAt())
+	}
+	if got := a.Member("worker1").Subscriptions; !reflect.DeepEqual(got, []string{"task:root"}) {
+		t.Fatalf("full rollback lost member subscriptions: %v", got)
+	}
+	if a.Task("root").Status != model.TaskStatusUnclaimed {
+		t.Fatalf("full rollback did not restore root task status: %s", a.Task("root").Status)
+	}
+
+	// 2. Partial rollback with committed chunks preserves advanced Height and NexumPlanHead
+	// along with committed child tasks while still rolling back uncommitted tasks and metadata flags.
+	cpPartial := a.BeginSurgery()
+	if err := a.DeclareSplitTasks("root", VersionOf(root), []*model.TaskRecord{
+		{Name: "sub1", Status: model.TaskStatusWaitingDeps, SupersededFrom: "root"},
+		{Name: "sub2", Status: model.TaskStatusWaitingDeps, SupersededFrom: "root"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sub1 := a.Task("sub1")
+	if _, err := a.ReanchorSurgeryTask(TaskPlanRegistration{Name: "sub1", Expected: VersionOf(sub1), TaskID: "spec-sub1", Now: now.Add(2 * time.Minute)}, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	a.AdvanceCommitmentHeight(5)
+	a.InstallPlanHead("head-5")
+	a.SetPaused(true)
+	a.Touch(now.Add(2 * time.Minute))
+	if err := a.RollbackSurgery(cpPartial, []string{"sub1"}); err != nil {
+		t.Fatalf("partial rollback failed: %v", err)
+	}
+	if a.Height() != 5 || a.NexumPlanHead() != "head-5" {
+		t.Fatalf("partial rollback lost committed plan head/height: height=%d head=%q", a.Height(), a.NexumPlanHead())
+	}
+	if a.Paused() || !a.UpdatedAt().Equal(now) {
+		t.Fatalf("partial rollback failed to restore non-plan metadata: paused=%v updated=%v", a.Paused(), a.UpdatedAt())
+	}
+	if !a.HasTask("sub1") || a.HasTask("sub2") {
+		t.Fatalf("partial rollback expected sub1 kept and sub2 removed: hasSub1=%v hasSub2=%v", a.HasTask("sub1"), a.HasTask("sub2"))
+	}
+}
+
+func TestAllTasksTerminal(t *testing.T) {
+	a := new(Aggregate)
+	if a.AllTasksTerminal() {
+		t.Fatal("empty aggregate must not report AllTasksTerminal")
+	}
+	a.RestoreTasks(map[string]*model.TaskRecord{
+		"t1": {Name: "t1", Status: model.TaskStatusAccepted},
+		"t2": {Name: "t2", Status: model.TaskStatusUnclaimed},
+	}, []string{"t1", "t2"})
+	if a.AllTasksTerminal() {
+		t.Fatal("aggregate with unclaimed task must not report AllTasksTerminal")
+	}
+	a.RestoreTasks(map[string]*model.TaskRecord{
+		"t1": {Name: "t1", Status: model.TaskStatusAccepted},
+		"t2": {Name: "t2", Status: model.TaskStatusSkipped},
+		"t3": {Name: "t3", Status: model.TaskStatusBypassed},
+		"t4": {Name: "t4", Status: model.TaskStatusSuperseded},
+		"t5": {Name: "t5", Status: model.TaskStatusCancelled},
+	}, []string{"t1", "t2", "t3", "t4", "t5"})
+	if !a.AllTasksTerminal() {
+		t.Fatal("expected AllTasksTerminal true when every task is terminal")
+	}
+}

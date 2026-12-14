@@ -505,39 +505,64 @@ func BenchmarkBatchSpawn(b *testing.B) {
 }
 
 func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accords(t *testing.T) {
-	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2")
+	// In -short mode, keep g_keep public and run the excluded g_second as a single-voter,
+	// single-option 3072-bit TwoPhaseSealed V3 Accord so critical clean + tampered-sealed +
+	// invalid-threshold subset verification remains active without repeating two full 2x2
+	// sealed tallies across three exports. Non-short live-crypto runs both accords full 2x2 sealed.
+	voters := []string{"v1", "v2"}
+	options := []AccordOptionSpec{
+		{ID: "opt_a", Title: "Approve"},
+		{ID: "opt_b", Title: "Reject"},
+	}
+	keepPrivacy := BallotPrivacyTwoPhaseSealed
+	wantTwoPhaseSealed := 2
+	if testing.Short() {
+		voters = voters[:1]
+		options = options[:1]
+		keepPrivacy = nex.BallotPrivacyPublic
+		wantTwoPhaseSealed = 1
+	}
 
-	for _, gid := range []string{"g_keep", "g_second"} {
+	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, voters...)
+
+	for _, tc := range []struct {
+		gid     string
+		privacy nex.BallotPrivacy
+	}{
+		{gid: "g_keep", privacy: keepPrivacy},
+		{gid: "g_second", privacy: BallotPrivacyTwoPhaseSealed},
+	} {
+		paillierBits := 0
+		if tc.privacy == BallotPrivacyTwoPhaseSealed {
+			paillierBits = 3072
+		}
 		if _, err := mgr.OpenAccord(OpenAccordRequest{
 			SwarmID:          sid,
 			CallerConvID:     coordConv,
-			GateID:           gid,
+			GateID:           tc.gid,
 			Purpose:          "Verify subset ExportSwarmProofsWithV3 checks all exported V3 accords",
-			Privacy:          BallotPrivacyTwoPhaseSealed,
-			PaillierBits:     3072,
+			Privacy:          tc.privacy,
+			PaillierBits:     paillierBits,
 			MinApprovalCount: 1,
-			Voters:           []string{"v1", "v2"},
-			Options: []AccordOptionSpec{
-				{ID: "opt_a", Title: "Approve"},
-				{ID: "opt_b", Title: "Reject"},
-			},
+			Voters:           voters,
+			Options:          options,
 		}); err != nil {
-			t.Fatalf("OpenAccord(%s): %v", gid, err)
+			t.Fatalf("OpenAccord(%s): %v", tc.gid, err)
 		}
-		for _, voter := range []string{"v1", "v2"} {
+		for _, voter := range voters {
 			if _, err := mgr.CastAccordBallot(CastBallotRequest{
 				SwarmID:      sid,
 				CallerConvID: convs[voter],
-				GateID:       gid,
+				GateID:       tc.gid,
 				OptionID:     "opt_a",
-				Rationale:    "valid sealed rationale for " + gid + " by " + voter,
+				Rationale:    "valid rationale for " + tc.gid + " by " + voter,
 			}); err != nil {
-				t.Fatalf("CastAccordBallot(%s, %s): %v", gid, voter, err)
+				t.Fatalf("CastAccordBallot(%s, %s): %v", tc.gid, voter, err)
 			}
 		}
-		rec := mgr.GetSwarmOrNil(sid).Accords[gid]
+		rec := mgr.GetSwarmOrNil(sid).Accords[tc.gid]
 		if rec == nil || rec.Phase != nex.AccordPhaseDecided {
-			t.Fatalf("expected %s to auto-resolve to decided, got %+v", gid, rec)
+			t.Fatalf("expected %s to auto-resolve to decided, got %+v", tc.gid, rec)
 		}
 	}
 
@@ -555,8 +580,8 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 	if len(cleanRes.AccordBundles) != 1 || cleanRes.AccordBundles[0].GateID != "g_keep" || !cleanRes.AccordBundles[0].Verified {
 		t.Fatalf("expected verified single-item AccordBundles for g_keep, got %+v", cleanRes.AccordBundles)
 	}
-	if len(cleanRes.TwoPhaseSealedAccords) != 2 {
-		t.Fatalf("expected 2 TwoPhaseSealedAccords, got %d", len(cleanRes.TwoPhaseSealedAccords))
+	if len(cleanRes.TwoPhaseSealedAccords) != wantTwoPhaseSealed {
+		t.Fatalf("expected %d TwoPhaseSealedAccords, got %d", wantTwoPhaseSealed, len(cleanRes.TwoPhaseSealedAccords))
 	}
 	if !cleanRes.AllVerified {
 		t.Fatalf("expected AllVerified=true on valid subset export")

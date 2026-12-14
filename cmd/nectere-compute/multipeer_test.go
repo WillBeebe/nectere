@@ -47,7 +47,10 @@ func makeCLIPeerPins(t *testing.T, id string) exchange.Pins {
 
 func TestCLIMultiPeerRouting(t *testing.T) {
 	now := time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC)
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	stateDir := filepath.Join(root, "state")
 	wsDir := filepath.Join(root, "ws")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {

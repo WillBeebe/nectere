@@ -537,6 +537,6 @@ runPromise((async () => {
 })());
 `
 	runJSHarness(t, "standalone_browser_02_api",
-		[]string{"assets/preload.js", "assets/js/01_format.js", "assets/js/02_api.js"},
+		appJSFixtureAssets("assets/preload.js", "format", "api"),
 		true, prelude, body)
 }

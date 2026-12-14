@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -857,137 +855,6 @@ func TestWorkSpecDefect_RoutesOutOfBlindAutoSettle(t *testing.T) {
 		if ev.TaskName == "t_defect_dissent" && ev.Pending {
 			t.Fatalf("expected pending spec_defect attention cleared on task resolution, still pending: %+v", ev)
 		}
-	}
-}
-
-func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
-	// 1. Env parsing & clamping (default 8, clamp 1..8).
-	t.Setenv("NECTERE_PAILLIER_KEY_POOL_SIZE", "")
-	if got := PaillierKeyPoolSizeFromEnv(); got != 8 {
-		t.Fatalf("default PaillierKeyPoolSizeFromEnv = %d, want 8", got)
-	}
-	t.Setenv("NECTERE_PAILLIER_KEY_POOL_SIZE", "6")
-	if got := PaillierKeyPoolSizeFromEnv(); got != 6 {
-		t.Fatalf("PaillierKeyPoolSizeFromEnv(6) = %d, want 6", got)
-	}
-	t.Setenv("NECTERE_PAILLIER_KEY_POOL_SIZE", "0")
-	if got := PaillierKeyPoolSizeFromEnv(); got != 1 {
-		t.Fatalf("PaillierKeyPoolSizeFromEnv(0) = %d, want 1", got)
-	}
-	t.Setenv("NECTERE_PAILLIER_KEY_POOL_SIZE", "42")
-	if got := PaillierKeyPoolSizeFromEnv(); got != 8 {
-		t.Fatalf("PaillierKeyPoolSizeFromEnv(42) = %d, want 8", got)
-	}
-
-	// 2. Bounded concurrency semaphore verification under -race.
-	var activeKeygen atomic.Int32
-	var maxObserved atomic.Int32
-	var totalGenerated atomic.Int32
-	// Generate one real 3072-bit key once for fast deterministic semaphore concurrency test.
-	seedKey, err := nex.NewSealedTallyKey(3072)
-	if err != nil {
-		t.Fatalf("NewSealedTallyKey(3072): %v", err)
-	}
-	semPool := v3.NewPaillierKeyPoolForTesting(6, 2, func() (*nex.SealedTallyKey, error) {
-		cur := activeKeygen.Add(1)
-		for {
-			prev := maxObserved.Load()
-			if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
-				break
-			}
-		}
-		time.Sleep(15 * time.Millisecond)
-		activeKeygen.Add(-1)
-		totalGenerated.Add(1)
-		return seedKey, nil
-	})
-	semPool.Warm()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		st := semPool.Stats()
-		if st.Available == 6 && st.InFlight == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	st := semPool.Stats()
-	if st.Capacity != 6 || st.Available != 6 || st.MaxConcurrentKeygen != 2 {
-		t.Fatalf("expected 6/6 warmed keys with sem=2, got %+v", st)
-	}
-	if maxObserved.Load() > 2 {
-		t.Fatalf("concurrent keygen exceeded semaphore bound 2: maxObserved=%d", maxObserved.Load())
-	}
-
-	// A warm acquisition must complete even when replacement keys cannot
-	// be generated. Block refills after the four real keys are available.
-	var generated atomic.Int32
-	stopRefill := make(chan struct{})
-	defer close(stopRefill)
-	realPool := v3.NewPaillierKeyPoolForTesting(4, 2, func() (*nex.SealedTallyKey, error) {
-		if generated.Add(1) <= 4 {
-			return nex.NewSealedTallyKey(3072)
-		}
-		<-stopRefill
-		return nil, errors.New("test finished")
-	})
-	realPool.Warm()
-	deadline = time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) {
-		if realPool.Stats().Available == 4 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if got := realPool.Stats().Available; got != 4 {
-		t.Fatalf("expected 4 pre-warmed 3072-bit Paillier keys, got %d", got)
-	}
-
-	type acquisition struct {
-		key *nex.SealedTallyKey
-		err error
-	}
-	keys := make([]*nex.SealedTallyKey, 4)
-	results := make(chan acquisition, len(keys))
-	for range keys {
-		go func() {
-			key, err := realPool.Acquire()
-			results <- acquisition{key, err}
-		}()
-	}
-	// Guard against a deadlock without timing goroutine scheduling under -race.
-	timeout := time.After(5 * time.Second)
-	for i := range keys {
-		select {
-		case result := <-results:
-			if result.err != nil {
-				t.Fatalf("concurrent Acquire failed: %v", result.err)
-			}
-			keys[i] = result.key
-		case <-timeout:
-			t.Fatalf("only %d warm acquisitions completed while refills were blocked", i)
-		}
-	}
-	if got := realPool.Stats().Available; got != 0 {
-		t.Fatalf("expected all four warm keys to be consumed, got %d remaining", got)
-	}
-
-	// Verify all 4 acquired keys are distinct valid 3072-bit keys.
-	seenPub := make(map[string]bool, 4)
-	for i, k := range keys {
-		if k == nil {
-			t.Fatalf("key[%d] is nil", i)
-		}
-		pubHash := nex.Hash(k.PublicKey())
-		if seenPub[pubHash] {
-			t.Fatalf("duplicate Paillier key returned at index %d", i)
-		}
-		seenPub[pubHash] = true
-	}
-
-	// No background refill can account for the newly available key.
-	realPool.Release(keys[0])
-	if got := realPool.Stats().Available; got != 1 {
-		t.Fatalf("expected one released key, got %d available", got)
 	}
 }
 

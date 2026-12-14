@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere-extensions/helpers"
 	"github.com/WillBeebe/nectere/internal/accordaction"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
@@ -208,7 +209,7 @@ func TestExecAgents_NDJSONProtocolAndCLI(t *testing.T) {
 		engine                              Engine
 		withRefresh                         bool
 	}{
-		{"nectere-pacer", `{"ready_tasks":8,"active_workers":2,"now_utc":"2026-12-09T04:00:00Z"}`, "increase", `{"ready_tasks":5,"active_workers":1}`, NewPacerEngine(), true},
+		{"nectere-pacer", `{"ready_tasks":8,"active_workers":2,"now_utc":"2026-12-09T04:00:00Z"}`, "increase", `{"ready_tasks":5,"active_workers":1}`, helpers.NewPacerEngine(), true},
 		{"nectere-actuator", actPayload, "verified_dry_run", "", NewActuatorEngine(), false},
 		{"nectere-mesh-broker", `{"now_utc":"2026-12-09T15:00:00Z","peers":[{"peer_num":"peer-01","state":"online","proto_version":2,"hello_verified":true,"free_slots":4,"updated_at_utc":"2026-12-09T14:59:30Z"}]}`, "select_peer", "", NewMeshBrokerEngine(), false},
 		{"nectere-event-sentinel", `{"now_utc":"2026-12-09T15:00:00Z","health":{"status":"ok","ls_connected":true,"active_sse_subscribers":2}}`, "healthy", "", NewEventSentinelEngine(), false},
@@ -243,84 +244,17 @@ func TestExecAgents_NDJSONProtocolAndCLI(t *testing.T) {
 			}
 		})
 	}
-	for _, eng := range []Engine{NewGateWitnessEngine(), NewBudgetTreasurerEngine(), NewLivenessDetectorEngine(), NewProofVerifierEngine(), NewPacerEngine()} {
+	for _, eng := range []Engine{helpers.NewGateWitnessEngine(), NewBudgetTreasurerEngine(), NewLivenessDetectorEngine(), NewProofVerifierEngine(), helpers.NewPacerEngine()} {
 		check(t, eng.Name() != "" && len(eng.Capabilities()) > 0, "empty engine metadata: %s", eng.Name())
 	}
 	envJSON := string(mustJSON(t, activeconv.ExecAuthEnvelope{SidecarURL: "http://127.0.0.1:19999", ExecToken: tok, SwarmID: "swm-env", MemberName: "m", Role: "worker", PublicID: "p"}))
-	r := NewRunner(NewPacerEngine()).WithGetenv(func(k string) string { return map[string]string{activeconv.EnvExecAuthEnvelope: envJSON}[k] }).
+	r := NewRunner(helpers.NewPacerEngine()).WithGetenv(func(k string) string { return map[string]string{activeconv.EnvExecAuthEnvelope: envJSON}[k] }).
 		WithClientFactory(func(activeconv.ExecAuthEnvelope) (SidecarClient, error) { return &mockSidecarClient{}, nil })
 	resp := r.RunOnce(context.Background(), []byte(`{"ready_tasks":2}`))
 	check(t, resp.OK && resp.ZeroLLMTokens, "RunOnce env bootstrap: %+v", resp)
 	var stdioOut bytes.Buffer
-	check(t, ServeStdio(context.Background(), NewPacerEngine(), strings.NewReader("{\"type\":\"refresh_token\"}\n{\"type\":\"bogus\"}\n"), &stdioOut) == nil, "ServeStdio failed")
+	check(t, ServeStdio(context.Background(), helpers.NewPacerEngine(), strings.NewReader("{\"type\":\"refresh_token\"}\n{\"type\":\"bogus\"}\n"), &stdioOut) == nil, "ServeStdio failed")
 	check(t, strings.Contains(stdioOut.String(), "exec_token is required") && strings.Contains(stdioOut.String(), "unsupported message type"), "ServeStdio unexpected output: %s", stdioOut.String())
-}
-
-func TestGateWitnessEngine_ChecksReviewsAndPathContainment(t *testing.T) {
-	wsDir, content := t.TempDir(), `{"status":"ok","tests":12}`
-	check(t, os.WriteFile(filepath.Join(wsDir, "deliverable.json"), []byte(content), 0o600) == nil, "WriteFile")
-	sum := sha256.Sum256([]byte(content))
-	wantSHA := hex.EncodeToString(sum[:])
-
-	eng := NewGateWitnessEngine()
-	eng.CommandRunner = func(_ context.Context, argv []string, _ string, _ time.Duration) (int, string, error) {
-		if len(argv) > 0 && argv[0] == "failcmd" {
-			return 1, "FAIL: race detected", nil
-		}
-		return 0, "PASS: all 12 tests ok", nil
-	}
-	mockCli := &mockSidecarClient{
-		mcpHandler: func(tool string, _ map[string]any) (*MCPCallResult, error) {
-			if tool == "nex_artifact_read" {
-				return &MCPCallResult{Content: []MCPContentBlock{{Type: "text", Text: content}}, StructuredContent: map[string]any{"content": content}}, nil
-			}
-			return &MCPCallResult{Content: []MCPContentBlock{{Type: "text", Text: "recorded"}}}, nil
-		},
-	}
-	_, emptyErr := eng.HandleTurn(context.Background(), mockCli, activeconv.ExecAuthEnvelope{}, TurnRequest{SwarmID: "swm-gw", TaskName: "t1", Payload: json.RawMessage(`{"checks":[]}`)})
-	check(t, emptyErr != nil, "expected fail-closed error on empty checks")
-
-	outside := filepath.Join(t.TempDir(), "secret.txt")
-	check(t, os.WriteFile(outside, []byte("secret"), 0o600) == nil && os.Symlink(outside, filepath.Join(wsDir, "escape-link.txt")) == nil, "outside/symlink setup")
-	realEng, submitFalse := NewGateWitnessEngine(), false
-
-	for _, tc := range []struct {
-		runner    Engine
-		cli       SidecarClient
-		task, act string
-		checks    []GateCheckSpec
-		pass      bool
-		failed    int
-		park      bool
-		submitRev *bool
-		wantExit0 int
-		detailSub string
-	}{
-		{eng, mockCli, "t1", "approve", []GateCheckSpec{
-			{Name: "unit_tests", Kind: "command", Argv: []string{"go", "test"}, MustContain: []string{"PASS"}},
-			{Name: "file_sha", Kind: "file_exists", Path: "deliverable.json", ExpectedSHA256: wantSHA},
-			{Name: "artifact_json", Kind: "json_valid", RequiredKeys: []string{"status", "tests"}, MaxLines: 5},
-		}, true, 0, true, nil, 0, ""},
-		{eng, mockCli, "t2", "dissent", []GateCheckSpec{
-			{Name: "failing_tests", Kind: "command", Argv: []string{"failcmd"}},
-			{Name: "escape_attempt", Kind: "file_exists", Path: "../../etc/passwd"},
-		}, false, 2, false, nil, 0, "escapes workspace root"},
-		{realEng, nil, "t-exit3", "approve", []GateCheckSpec{{Name: "expect_exit_3", Kind: "command", Argv: []string{"sh", "-c", "echo expected-nonzero; exit 3"}, ExpectedExit: 3, MustContain: []string{"expected-nonzero"}}}, true, 0, false, &submitFalse, 3, ""},
-		{realEng, nil, "t-fail", "dissent", []GateCheckSpec{{Name: "expect_exit_0", Kind: "command", Argv: []string{"sh", "-c", "exit 3"}, ExpectedExit: 0}, {Name: "symlink_escape", Kind: "file_exists", Path: "escape-link.txt"}}, false, 2, false, &submitFalse, 3, "escapes workspace root"},
-	} {
-		resp := mustTurn(t, tc.runner, tc.cli, activeconv.ExecAuthEnvelope{SwarmID: "swm-gw", WorkspaceRoot: wsDir}, TurnRequest{
-			TaskName: tc.task, Park: tc.park,
-			Payload: mustJSON(t, GateWitnessPayload{SwarmID: "swm-gw", TaskName: tc.task, SubmitReview: tc.submitRev, Checks: tc.checks}),
-		})
-		res := resp.Data.(GateWitnessResult)
-		check(t, resp.Action == tc.act && res.Passed == tc.pass && res.Dissent != tc.pass && res.ChecksFailed == tc.failed, "%s: resp=%+v res=%+v", tc.task, resp, res)
-		if tc.cli != nil {
-			last := mockCli.mcpCalls[len(mockCli.mcpCalls)-1]
-			check(t, res.ReviewSubmitted && last.Tool == "nex_witness_review" && last.Args["dissent"] == !tc.pass && (!tc.park || last.Args["park"] == true), "%s review: res=%+v call=%+v", tc.task, res, last)
-		}
-		check(t, tc.wantExit0 == 0 || res.Results[0].ExitCode == tc.wantExit0, "%s exit=%d want %d", tc.task, res.Results[0].ExitCode, tc.wantExit0)
-		check(t, tc.detailSub == "" || strings.Contains(res.Results[len(res.Results)-1].Detail, tc.detailSub), "%s detail: %+v", tc.task, res.Results)
-	}
 }
 
 func TestProofVerifierEngine_OfflineNexumHandoffsAccordsRollupsAndRationales(t *testing.T) {
@@ -432,25 +366,6 @@ func TestProofVerifier_SwarmRollupAndRationaleSchemaParity(t *testing.T) {
 	}
 }
 
-func TestPacerEngine_AIMDCycleAndQuotaGuards(t *testing.T) {
-	eng, cli, auth := NewPacerEngine(), &mockSidecarClient{}, activeconv.ExecAuthEnvelope{SwarmID: "swm-pace"}
-	for idx, tc := range []struct {
-		in                                      PacerInput
-		wantAction                              string
-		wantPrev, wantRec, wantBatch            int
-		wantBackoff, wantAdv, wantRes, wantStop bool
-	}{
-		{PacerInput{NowUTC: "2026-12-09T04:00:00Z", ReadyTasks: 10, ActiveWorkers: 2, QuotaBuckets: []QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 80}}}, "increase", 4, 5, 3, false, false, false, false},
-		{PacerInput{NowUTC: "2026-12-09T04:00:10Z", ReadyTasks: 10, ActiveWorkers: 4, RateLimit429Count: 2, EmitAdvisory: true}, "decrease", 5, 2, 0, true, true, false, false},
-		{PacerInput{NowUTC: "2026-12-09T04:00:20Z", ReadyTasks: 10, ActiveWorkers: 1}, "hold", 2, 2, 1, false, false, false, false},
-		{PacerInput{NowUTC: "2026-12-09T04:01:00Z", ReadyTasks: 10, ActiveWorkers: 1, QuotaBuckets: []QuotaBucketSample{{BucketID: "opus-wtu", Unit: "WTU", RemainingPct: 30}}}, "hold", 2, 2, 1, false, false, true, false},
-		{PacerInput{NowUTC: "2026-12-09T04:01:10Z", ReadyTasks: 10, ActiveWorkers: 1, QuotaBuckets: []QuotaBucketSample{{BucketID: "opus-wtu", Unit: "WTU", RemainingPct: 3}}}, "pause", 2, 1, 0, true, false, true, true},
-	} {
-		d := mustTurn(t, eng, cli, auth, TurnRequest{SwarmID: "swm-pace", Payload: mustJSON(t, tc.in)}).Data.(PacerDecision)
-		check(t, d.Action == tc.wantAction && d.PreviousConcurrency == tc.wantPrev && d.RecommendedConcurrency == tc.wantRec && d.RecommendedDispatchBatch == tc.wantBatch && (d.BackoffMs > 0) == tc.wantBackoff && d.AdvisoryPosted == tc.wantAdv && d.ProtectVerifierReserve == tc.wantRes && d.PauseNonCritical == tc.wantStop, "tick[%d]: %+v", idx, d)
-	}
-}
-
 func TestBudgetTreasurerEngine_ThresholdsBurnRateChildCapsAndWTUParity(t *testing.T) {
 	eng, cli, auth := NewBudgetTreasurerEngine(), &mockSidecarClient{}, activeconv.ExecAuthEnvelope{SwarmID: "swm-bud"}
 	for idx, tc := range []struct {
@@ -514,7 +429,7 @@ func TestFetchFromSidecar_RealServerSchemaParity(t *testing.T) {
 	auth := activeconv.ExecAuthEnvelope{SidecarURL: srv.URL, ExecToken: tok, SwarmID: "swm-live-1", MemberName: "daemon-1", Role: "worker", PublicID: "pub-daemon-1"}
 	cli := must[*HTTPClient](t)(NewHTTPClient(auth))
 	req := TurnRequest{SwarmID: "swm-live-1", Payload: json.RawMessage(`{"fetch_from_sidecar":true,"now_utc":"2026-12-09T04:10:00Z"}`)}
-	p := mustTurn(t, NewPacerEngine(), cli, auth, req).Data.(PacerDecision)
+	p := mustTurn(t, helpers.NewPacerEngine(), cli, auth, req).Data.(helpers.PacerDecision)
 	check(t, p.Action == "increase" && p.RecommendedConcurrency == 5 && p.RecommendedDispatchBatch == 4, "pacer sidecar: %+v", p)
 	b := mustTurn(t, NewBudgetTreasurerEngine(), cli, auth, req).Data.(BudgetTreasurerReport)
 	check(t, b.Status == "warn_80" && b.EffectiveUsedTokens == 85000 && b.TokenUtilizationPct == 85.0, "budget sidecar: %+v", b)

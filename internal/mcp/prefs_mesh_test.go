@@ -306,9 +306,24 @@ elMap["mesh-policy-select"].dispatch("change", "mesh_only");
 assert(elMap["mesh-policy-pill"].textContent === "mesh_only", "policy pill updated to mesh_only");
 `)
 
-	uiBytes, uiErr := os.ReadFile(filepath.Join("..", "server", "assets", "js", "03_ui.js"))
-	fmtBytes, fmtErr := os.ReadFile(filepath.Join("..", "server", "assets", "js", "01_format.js"))
-	apiBytes, apiErr := os.ReadFile(filepath.Join("..", "server", "assets", "js", "02_api.js"))
+	jsDir := filepath.Join("..", "server", "assets", "js")
+	uiFiles, uiErr := filepath.Glob(filepath.Join(jsDir, "03_ui*.js"))
+	var uiBuf bytes.Buffer
+	if uiErr == nil && len(uiFiles) == 0 {
+		uiErr = os.ErrNotExist
+	}
+	for _, p := range uiFiles {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			uiErr = err
+			break
+		}
+		uiBuf.Write(b)
+		uiBuf.WriteByte('\n')
+	}
+	uiBytes := uiBuf.Bytes()
+	fmtBytes, fmtErr := os.ReadFile(filepath.Join(jsDir, "01_format.js"))
+	apiBytes, apiErr := os.ReadFile(filepath.Join(jsDir, "02_api.js"))
 	if uiErr != nil || fmtErr != nil || apiErr != nil {
 		t.Skipf("server assets unavailable from %s", filepath.Join("..", "server"))
 	}

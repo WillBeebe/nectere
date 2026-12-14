@@ -1,0 +1,1150 @@
+(function (root) {
+  const N = (root.__nectere = root.__nectere || {});
+  const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag } = N.fmt;
+  const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
+  const C = N._swarmInternals;
+  const { WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, syncGoalCaption } = C;
+  let wsGraphReqSeq = 0;
+  let wsGraphTimer = null;
+
+  function filteredSwarmItems(sw) {
+    const pendingSet = pendingMembersSet(sw);
+    const lineage = computeSwarmLineage(sw);
+    const tasks = (sw.task_order || []).map((n) => sw.tasks?.[n]).filter(Boolean);
+    const accords = (sw.accord_order || []).map((id) => sw.accords?.[id]).filter(Boolean);
+    return { tasks, accords, allTasks: tasks, allAccords: accords, pendingSet, lineage };
+  }
+
+  const BOARD_ACRONYMS = new Set([
+    'ui', 'sse', 'mcp', 'api', 'db', 'wal', 'pr', 'cl', 'v2', 'v3', 'dag', 'rtt', 'ls',
+    'bft', 'vfs', 'sod', 'rpc', 'cpu', 'gpu', 'io', 'html', 'css', 'js', 'sql', 'id', 'url', 'e2e', 'qa', 'cli',
+  ]);
+  function humanizeTaskTitle(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const stripped = s.replace(/^[a-z]\d+[a-z]?[_\-\s]+/i, '');
+    const base = stripped.length >= 3 ? stripped : s;
+    return base.split(/[_\-\s]+/).filter(Boolean).map((w) => {
+      const lo = w.toLowerCase();
+      if (lo === 'sod') return 'SoD';
+      if (lo === 'sqlite') return 'SQLite';
+      if (lo === 'lsclient') return 'LSClient';
+      if (BOARD_ACRONYMS.has(lo)) return lo.toUpperCase();
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    }).join(' ');
+  }
+
+  const RING_TONE_COLORS = {
+    ok: '#22c55e', info: '#4f8cff', warn: '#f59e0b', err: '#ef4444', muted: 'var(--ink-muted)',
+  };
+  function swarmProgressRingHtml(pct, size = 26, tone = 'ok', titleOverride = '') {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    const strokeColor = RING_TONE_COLORS[tone] || RING_TONE_COLORS.ok;
+    const c = size / 2, sw = size <= 20 ? 2.2 : 2.6, r = c - sw - 0.8, circ = 2 * Math.PI * r, off = circ * (1 - clamped / 100);
+    return `<span class="swarm-progress-ring" title="${esc(titleOverride || `${clamped}% accepted`)}"><svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">`
+      + `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="color-mix(in srgb, var(--ink-fg) 16%, transparent)" stroke-width="${sw}"></circle>`
+      + `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round"`
+      + ` stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 ${c} ${c})"></circle></svg></span>`;
+  }
+
+  function stripeClassForBucket(b, opts = {}) {
+    if (opts.sealed && (b === 'waiting' || b === 'ok' || b === 'running')) return 'stripe-sealed';
+    if (b === 'ok') return 'stripe-ok';
+    if (b === 'running' || b === 'waiting') return 'stripe-active';
+    if (b === 'blocked' || b === 'warn') return 'stripe-warn';
+    if (b === 'failed' || b === 'err') return 'stripe-err';
+    return 'stripe-muted';
+  }
+  const hMetricsHtml = (items) => {
+    const clean = (items || []).filter(Boolean);
+    return clean.length ? `<div class="h-metrics tnum">${clean.join('')}</div>` : '';
+  };
+  const shortHexEdge = (raw) => {
+    const s = String(raw || '').trim();
+    return s.length > 10 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+  };
+  function memberModelBadgeHtml(member) {
+    const badge = member ? resolveModelBadge(member, view().models) : null;
+    if (!badge || (!badge.fullLabel && !badge.text)) {
+      return '<span class="el-badge is-text" data-model-tone="3p" aria-hidden="true">?</span>';
+    }
+    const pack = badge.pack || 'elements';
+    const tone = badge.tone || '3p';
+    const tip = badge.fullLabel ? `Model: ${badge.fullLabel}` : String(badge.text || '');
+    if (pack === 'physics' && badge.kind !== 'pill' && badge.key) {
+      const gyroKey = (badge.key === 'flash-next' && tone === 'lite') ? 'flash-lite' : badge.key;
+      const seed = String(member?.name || member?.conversation_id || '').trim();
+      return `<span class="el-badge is-gyro" data-model-tone="${esc(tone)}" title="${esc(tip)}" aria-hidden="true">`
+        + `<canvas class="gyro-atom-canvas" data-gyro-el="${esc(gyroKey)}" data-gyro-size="24"${seed ? ` data-gyro-seed="${esc(seed)}"` : ''} width="48" height="48"></canvas></span>`;
+    }
+    const sym = (pack === 'text' || !badge.symbol)
+      ? trim(badge.text || shortModelLabel(badge.fullLabel) || '3P', 4)
+      : badge.symbol;
+    const cls = (pack === 'text' || sym.length > 2) ? 'el-badge is-text' : 'el-badge';
+    return `<span class="${cls}" data-model-tone="${esc(tone)}" title="${esc(tip)}" aria-hidden="true">${esc(sym)}</span>`;
+  }
+
+  function stepSegClassForBucket(b) {
+    if (b === 'ok') return 'is-ok';
+    if (b === 'running' || b === 'waiting') return 'is-work';
+    if (b === 'blocked') return 'is-issue';
+    if (b === 'failed') return 'is-failed';
+    if (b === 'skipped' || b === 'cancelled' || b === 'superseded' || b === 'bypassed') return 'is-skipped';
+    return 'is-wait';
+  }
+  function buildStepBarInnerHtml(stCls, style, idx) {
+    const d = ((idx % 4) * 0.28).toFixed(2);
+    if ((style === 'studio' || style === 'breakout') && stCls === 'is-work') {
+      return `<span class="ps-ball" style="animation-delay:${d}s;"></span>`;
+    }
+    if (style === 'pulse') {
+      if (stCls === 'is-work') return `<span class="ps-orb" style="animation-delay:${d}s;"></span>`;
+      if (stCls === 'is-issue' || stCls === 'is-failed') return '<span class="ps-pip"></span><span class="ps-pip"></span>';
+    } else if (style === 'equalizer') {
+      return `<span class="ps-eq-p3" style="animation-delay:${d}s;"></span><span class="ps-eq-p2" style="animation-delay:${d}s;"></span><span class="ps-eq-p1"></span>`;
+    } else if (style === 'charge' && stCls === 'is-work') {
+      return `<span class="ps-chg-1" style="animation-delay:${d}s;"></span><span class="ps-chg-2" style="animation-delay:${d}s;"></span><span class="ps-chg-3" style="animation-delay:${d}s;"></span>`;
+    }
+    return '';
+  }
+
+  function activeWorkspaceReport(v = view()) {
+    return v.wsActiveReport || C.resolveActiveWorkspaceReport(v.activeSwarm, v.wsWorkspaces) || (v.wsWorkspaces || [])[0] || null;
+  }
+
+  function activeWorkspaceKey(v = view()) {
+    const rep = activeWorkspaceReport(v);
+    if (rep?.ws_key) return rep.ws_key;
+    const raw = (v.activeSwarm?.workspace_uris || [])[0] || v.workspaceUris?.[0] || '';
+    return normalizeWsKey(raw) || v.wsGraphWsKey || '';
+  }
+
+  function activeWorkspaceSwarmCount(v = view()) {
+    const rep = activeWorkspaceReport(v);
+    const ids = new Set();
+    if (rep) {
+      for (const ps of (rep.swarms || [])) {
+        if (ps?.swarm_id && (!ps.status || ps.status === 'active')) ids.add(ps.swarm_id);
+      }
+    } else if (Array.isArray(v.wsGraph?.swarms) && v.wsGraph.swarms.length) {
+      for (const gs of v.wsGraph.swarms) {
+        if (gs?.swarm_id && (!gs.status || gs.status === 'active')) ids.add(gs.swarm_id);
+      }
+    } else {
+      for (const sw of (v.swarms || [])) {
+        if (sw?.swarm_id && sw.status === 'active' && !sw.archived) ids.add(sw.swarm_id);
+      }
+    }
+    if (v.activeSwarm?.swarm_id && v.activeSwarm.status === 'active') ids.add(v.activeSwarm.swarm_id);
+    return ids.size;
+  }
+
+  function buildFallbackWorkspaceGraph(v = view()) {
+    const rep = activeWorkspaceReport(v);
+    const wsKey = activeWorkspaceKey(v);
+    const byId = new Map();
+    const sumById = new Map((v.swarms || []).map((s) => [s?.swarm_id, s]));
+    const activeSw = v.activeSwarm;
+    const upsertSwarm = (raw) => {
+      if (!raw?.swarm_id) return;
+      const sum = sumById.get(raw.swarm_id) || {};
+      const det = activeSw?.swarm_id === raw.swarm_id ? activeSw : null;
+      const prog = det ? computeEffectiveProgress(det) : null;
+      const tasksObj = det?.tasks || {};
+      const taskOrder = det?.task_order?.length ? det.task_order : Object.keys(tasksObj);
+      const nodes = det ? taskOrder.map((name) => {
+        const t = tasksObj[name];
+        return {
+          name, label: humanizeTaskTitle(name), status: t?.status || 'pending',
+          assignee: t?.assignee || '', host: t?.host || '', wave: 0,
+          depends_on: taskUpstreamDeps(t, tasksObj), generation: t?.generation || 1,
+          owned_paths: Array.isArray(t?.owned_paths) ? t.owned_paths : [],
+        };
+      }) : [];
+      const edges = [];
+      for (const n of nodes) for (const dep of n.depends_on) edges.push({ from: dep, to: n.name });
+      const totalTasks = prog ? prog.effectiveTotal : Number(raw.total_tasks ?? sum.effective_task_count ?? sum.task_count ?? 0);
+      const doneTasks = prog ? prog.accepted : Number(raw.done_tasks ?? sum.accepted_tasks ?? 0);
+      const totalAgents = det ? Object.keys(det.members || {}).length : Number(raw.total_agents ?? sum.member_count ?? raw.active_members ?? 0);
+      const activeAgents = det
+        ? Object.values(det.members || {}).filter((m) => m && m.state !== 'killed').length
+        : Number(raw.active_agents ?? raw.active_members ?? sum.active_agent_count ?? 0);
+      byId.set(raw.swarm_id, {
+        swarm_id: raw.swarm_id,
+        parent_swarm_id: raw.parent_swarm_id || sum.parent_swarm_id || det?.lineage?.parent_swarm_id || '',
+        title: raw.title || sum.title || det?.title || raw.swarm_id,
+        goal: raw.goal || det?.goal_purpose || sum.goal_purpose || '',
+        status: raw.status || det?.status || sum.status || 'active',
+        branch: raw.branch || '',
+        isolated_worktree: Boolean(raw.isolated_worktree),
+        active_agents: activeAgents,
+        total_agents: totalAgents,
+        effective_pct: totalTasks > 0 ? Math.min(100, Math.round((doneTasks / totalTasks) * 100)) : ((raw.status || sum.status) === 'completed' ? 100 : 0),
+        done_tasks: doneTasks,
+        total_tasks: totalTasks,
+        total_tokens: Number(raw.total_tokens ?? sum.total_tokens ?? 0),
+        dominant_model: raw.dominant_model || sum.dominant_model || '',
+        element_key: raw.element_key || sum.element_key || '',
+        nodes,
+        edges,
+      });
+    };
+    for (const ps of (rep?.swarms || [])) upsertSwarm(ps);
+    if (!byId.size) for (const s of (v.swarms || [])) if (s?.status === 'active' && !s.archived) upsertSwarm(s);
+    if (activeSw?.swarm_id) upsertSwarm(activeSw);
+    const swarms = Array.from(byId.values());
+    const swarmSet = new Set(swarms.map((s) => s.swarm_id));
+    const links = swarms.filter((s) => s.parent_swarm_id && swarmSet.has(s.parent_swarm_id))
+      .map((s) => ({ from: s.parent_swarm_id, to: s.swarm_id, kind: 'lineage' }));
+    const overlaps = (Array.isArray(rep?.overlaps) ? rep.overlaps : [])
+      .map((o) => ({ path: o.path || '', owners: Array.isArray(o.owners) ? o.owners : [], seq: Number(o.seq || 0), body: o.body || '' }));
+    if (!overlaps.length) {
+      for (const ev of (v.wsEvents || [])) {
+        if ((ev?.kind === 'overlap' || ev?.kind === 'overlap_notice') && (ev.paths?.length || ev.body)) {
+          overlaps.push({ path: ev.paths?.[0] || '', owners: [ev.from_session, ev.to_session].filter(Boolean), seq: Number(ev.seq || 0), body: ev.body || '' });
+        }
+      }
+    }
+    return {
+      ws_key: wsKey,
+      repo_name: rep?.repo_name || (wsKey ? shortWorkspaceName(wsKey) : 'Workspace'),
+      branch: rep?.branch || '',
+      dirty_unmerged: Boolean(rep?.dirty_unmerged),
+      bus_seq: Number(rep?.bus_seq || 0),
+      swarms,
+      solos: Array.isArray(rep?.solos) ? rep.solos : [],
+      remotes: Array.isArray(rep?.remotes) ? rep.remotes : [],
+      links,
+      overlaps,
+    };
+  }
+
+  function setWsGraphFocus(focusId) {
+    ensureUiState();
+    const next = String(focusId || '').trim();
+    if (hasStore() && typeof N.actions?.wsGraphFocusSet === 'function') dispatch(N.actions.wsGraphFocusSet(next));
+    else C.S.wsGraphFocus = next;
+    if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+  }
+
+  function setWsGraphLayout(layout, opts = {}) {
+    ensureUiState();
+    const next = String(layout || '').toLowerCase() === 'metro' ? 'metro' : 'portals';
+    if (hasStore() && typeof N.actions?.wsGraphLayoutSet === 'function') dispatch(N.actions.wsGraphLayoutSet(next, opts));
+    else C.S.wsGraphLayout = next;
+    syncOverviewBoardControls();
+    if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+  }
+
+  function openWorkspacePeersFromGraph() {
+    ensureUiState();
+    const v = view();
+    if (!v.activeSwarm || v.activeSwarm.status !== 'active') return;
+    N.ui?.closeAllPopovers?.('swarm-peers-drawer');
+    if (hasStore()) dispatch(N.actions.workspacePeersOpenSet(true));
+    else C.S.wsPeersOpen = true;
+    C.renderWorkspacePeersChip();
+    C.renderWorkspacePeersDrawer(true);
+    C.refreshWorkspacePeers(true);
+  }
+
+  function diveIntoSwarmFromWorkspaceGraph(swarmId) {
+    if (!swarmId) return;
+    ensureUiState();
+    if (hasStore()) {
+      if (typeof N.actions?.graphScopeSet === 'function') dispatch(N.actions.graphScopeSet('swarm'));
+      if (view().wsGraphFocus && typeof N.actions?.wsGraphFocusSet === 'function') dispatch(N.actions.wsGraphFocusSet(''));
+    } else {
+      C.S.graphScope = 'swarm';
+      C.S.wsGraphFocus = '';
+    }
+    selectSwarm(swarmId);
+    if (!isStoreSubscribed()) renderSwarmOverview(true);
+  }
+
+  function renderWorkspaceGraphCanvas(v = view()) {
+    const box = qs('workspace-graph-box');
+    if (!box || typeof N.wsGraph?.render !== 'function') return null;
+    const data = (v.wsGraph && typeof v.wsGraph === 'object') ? v.wsGraph : buildFallbackWorkspaceGraph(v);
+    const layout = v.wsGraphLayout === 'metro' ? 'metro' : 'portals';
+    const focusId = v.wsGraphFocus || '';
+    const prevKey = box.dataset?.wsRenderedKey || '';
+    const nextKey = `${data.ws_key || ''}|${layout}|${v.wsGraphAt || 0}|${(data.swarms || []).length}`;
+    const preserveView = prevKey === nextKey && Boolean(v.wsGraphAt);
+    if (box.dataset) box.dataset.wsRenderedKey = nextKey;
+    return N.wsGraph.render(box, data, {
+      layout,
+      focusId,
+      preserveView,
+      onDiveSwarm: (swarmId) => diveIntoSwarmFromWorkspaceGraph(swarmId),
+      onFocusChange: (nextFocus) => setWsGraphFocus(nextFocus),
+      onSelectSolo: (solo) => {
+        if (solo?.conv_id) N.api?.openConversation?.(solo.conv_id);
+      },
+      onSelectRemote: () => openWorkspacePeersFromGraph(),
+    });
+  }
+
+  async function refreshWorkspaceGraph(force = false) {
+    ensureUiState();
+    clearTimeout(wsGraphTimer);
+    wsGraphTimer = null;
+    const v0 = view();
+    const wsKey = activeWorkspaceKey(v0);
+    if (!force && v0.wsGraphLoading) return v0.wsGraph || null;
+    if (!force && v0.wsGraph && v0.wsGraphWsKey === wsKey && v0.wsGraphAt && (Date.now() - v0.wsGraphAt) < 800) {
+      return v0.wsGraph;
+    }
+    const reqId = ++wsGraphReqSeq;
+    if (typeof N.api?.getWorkspaceGraph !== 'function') {
+      const fb = buildFallbackWorkspaceGraph(v0);
+      if (hasStore() && typeof N.actions?.workspaceGraphLoaded === 'function') {
+        dispatch(N.actions.workspaceGraphLoaded(wsKey || fb.ws_key, fb, { graphAt: Date.now() }));
+      } else {
+        Object.assign(C.S, { wsGraph: fb, wsGraphWsKey: wsKey || fb.ws_key, wsGraphAt: Date.now(), wsGraphLoading: false, wsGraphError: '' });
+      }
+      if (!isStoreSubscribed() && view().graphScope === 'workspace' && isSubTabVisible('subtab-overview')) renderWorkspaceGraphCanvas(view());
+      return fb;
+    }
+    if (hasStore() && typeof N.actions?.workspaceGraphLoading === 'function') {
+      dispatch(N.actions.workspaceGraphLoading(wsKey, true));
+    } else {
+      Object.assign(C.S, { wsGraphWsKey: wsKey, wsGraphLoading: true, wsGraphError: '' });
+    }
+    try {
+      const resp = await N.api.getWorkspaceGraph(wsKey);
+      if (reqId !== wsGraphReqSeq) return view().wsGraph || null;
+      const curView = view();
+      const graph = (resp && typeof resp === 'object') ? resp : buildFallbackWorkspaceGraph(curView);
+      const resolvedKey = graph.ws_key || wsKey || '';
+      if (hasStore() && typeof N.actions?.workspaceGraphLoaded === 'function') {
+        dispatch(N.actions.workspaceGraphLoaded(resolvedKey, graph, { graphAt: Date.now() }));
+      } else {
+        Object.assign(C.S, { wsGraph: graph, wsGraphWsKey: resolvedKey, wsGraphAt: Date.now(), wsGraphLoading: false, wsGraphError: '' });
+      }
+      if (!isStoreSubscribed() && view().graphScope === 'workspace' && isSubTabVisible('subtab-overview')) renderWorkspaceGraphCanvas(view());
+      return graph;
+    } catch (err) {
+      if (reqId !== wsGraphReqSeq) return view().wsGraph || null;
+      const msg = err?.message || 'Failed to load workspace graph';
+      if (hasStore() && typeof N.actions?.workspaceGraphFailed === 'function') {
+        dispatch(N.actions.workspaceGraphFailed(wsKey, msg));
+      } else {
+        Object.assign(C.S, { wsGraphLoading: false, wsGraphError: msg });
+      }
+      if (!isStoreSubscribed() && view().graphScope === 'workspace' && isSubTabVisible('subtab-overview')) renderWorkspaceGraphCanvas(view());
+      return view().wsGraph || null;
+    }
+  }
+
+  function scheduleWorkspaceGraphRefresh(force = false) {
+    if (force) return refreshWorkspaceGraph(true);
+    clearTimeout(wsGraphTimer);
+    wsGraphTimer = setTimeout(() => {
+      wsGraphTimer = null;
+      if (view().graphScope === 'workspace') refreshWorkspaceGraph(true);
+    }, WS_GRAPH_DEBOUNCE_MS);
+  }
+
+  function setGraphScope(scope) {
+    ensureUiState();
+    const nextScope = String(scope || '').toLowerCase() === 'workspace' ? 'workspace' : 'swarm';
+    const prevScope = view().graphScope;
+    if (hasStore() && typeof N.actions?.graphScopeSet === 'function') dispatch(N.actions.graphScopeSet(nextScope));
+    else C.S.graphScope = nextScope;
+    syncOverviewBoardControls();
+    if (nextScope === 'workspace') {
+      if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+      if (!view().wsGraphLoading && (prevScope !== 'workspace' || !view().wsGraph)) refreshWorkspaceGraph(prevScope !== 'workspace');
+    } else if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) {
+      renderSwarmOverview(true);
+    }
+  }
+
+  function openWorkspaceGraph(layout = 'portals') {
+    ensureUiState();
+    const normLayout = String(layout || '').toLowerCase() === 'metro' ? 'metro' : 'portals';
+    N.ui?.closeAllPopovers?.();
+    C.closeWorkspacePeersDrawer();
+    if (hasStore()) {
+      if (typeof N.actions?.wsGraphLayoutSet === 'function') dispatch(N.actions.wsGraphLayoutSet(normLayout));
+      if (view().overviewMode !== 'graph') dispatch(N.actions.uiUpdated({ overviewMode: 'graph' }));
+      if (typeof N.switchSubTab === 'function') {
+        if (view().subtab !== 'overview') N.switchSubTab('overview');
+      } else if (typeof N.actions?.uiSubtabSet === 'function') {
+        dispatch(N.actions.uiSubtabSet('overview'));
+      }
+      if (typeof N.actions?.graphScopeSet === 'function') dispatch(N.actions.graphScopeSet('workspace'));
+    } else {
+      Object.assign(C.S, { wsGraphLayout: normLayout, overviewMode: 'graph', graphScope: 'workspace' });
+      if (typeof N.switchSubTab === 'function' && C.S.subtab !== 'overview') N.switchSubTab('overview');
+    }
+    syncOverviewBoardControls();
+    if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
+    refreshWorkspaceGraph(true);
+  }
+
+  function syncOverviewBoardControls(vArg = null) {
+    const v = vArg || view();
+    const orient = (N.ui?.getGraphOrientation?.() || storeState()?.prefs?.graphOrientation || C.swarmGraph?.getOrientation?.() || 'TD').toUpperCase();
+    const setSeg = (b, on) => {
+      if (!b) return;
+      b.classList?.toggle('active', on);
+      b.setAttribute?.('aria-pressed', String(on));
+    };
+    const orientBtns = new Set([qs('btn-ov-orient-td'), qs('btn-ov-orient-lr'), ...(document.querySelectorAll?.('[data-ov-orient]') || [])].filter(Boolean));
+    orientBtns.forEach((b) => setSeg(b, (b.dataset?.ovOrient || b.getAttribute?.('data-ov-orient')) === orient));
+    const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
+    const layout = v.wsGraphLayout === 'metro' ? 'metro' : 'portals';
+    const scopeBtns = new Set([qs('btn-graph-scope-swarm'), qs('btn-graph-scope-workspace'), ...(document.querySelectorAll?.('[data-graph-scope]') || [])].filter(Boolean));
+    scopeBtns.forEach((b) => setSeg(b, (b.dataset?.graphScope || b.getAttribute?.('data-graph-scope')) === scope));
+    const layoutBtns = new Set([qs('btn-ws-layout-portals'), qs('btn-ws-layout-metro'), ...(document.querySelectorAll?.('[data-ws-layout]') || [])].filter(Boolean));
+    layoutBtns.forEach((b) => setSeg(b, (b.dataset?.wsLayout || b.getAttribute?.('data-ws-layout')) === layout));
+    const activeCount = activeWorkspaceSwarmCount(v);
+    const countEl = qs('ws-scope-count');
+    if (countEl) countEl.textContent = String(activeCount);
+    hide('sw-ov-scope-pill', !(activeCount >= 1 || Boolean(v.activeSwarm)));
+    hide('sw-ov-orient-pill', scope === 'workspace');
+    hide('sw-ov-ws-layout-pill', scope !== 'workspace');
+  }
+
+  function renderSwarmStepBar(allTasks, pendingSet, lineage, progArg = null) {
+    const bar = qs('sw-step-bar');
+    if (!bar) return;
+    const prog = progArg || (view().activeSwarm ? computeEffectiveProgress(view().activeSwarm) : null);
+    const effTasks = prog
+      ? prog.effectiveTasks
+      : (allTasks || []).filter((t) => {
+        const hasAttn = Boolean(t?.assignee && pendingSet?.has?.(t.assignee));
+        if (hasAttn) return true;
+        const b = effectiveTaskBucket(t, false, lineage);
+        return !isGhostStatus(t?.status) && !isGhostStatus(b);
+      });
+    const fallbackBuckets = (!effTasks.length && prog?.taskBuckets?.length) ? prog.taskBuckets : [];
+    const segCount = effTasks.length || fallbackBuckets.length;
+    if (!segCount) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      bar.setAttribute('aria-valuenow', String(prog ? prog.pct : 0));
+      return;
+    }
+    const selItem = view().selectedSwarmItem;
+    const done = prog ? prog.accepted : effTasks.filter((t) => t.status === 'accepted').length;
+    const denom = prog ? (prog.effectiveTotal || segCount) : effTasks.length;
+    const pct = prog ? prog.pct : Math.min(100, Math.round((done / denom) * 100));
+    const selName = selItem?.kind === 'task' ? selItem.id : '';
+    const style = N.ui?.getProgressStyle?.() || 'breakout';
+    bar.className = `board-step-bar style-${style}`;
+    bar.dataset.progressStyle = style;
+    bar.setAttribute('aria-valuenow', String(pct));
+    bar.style.gridTemplateColumns = `repeat(${segCount}, minmax(0, 1fr))`;
+    if (effTasks.length) {
+      bar.innerHTML = effTasks.map((t, idx) => {
+        const b = prog ? prog.bucketOf(t) : effectiveTaskBucket(t, Boolean(t.assignee && pendingSet?.has?.(t.assignee)), lineage);
+        const stCls = stepSegClassForBucket(b);
+        const sel = selName === t.name ? ' is-selected' : '';
+        const tip = `${humanizeTaskTitle(t.name)} (${t.name})${t.assignee ? ` — @${t.assignee}` : ''} · ${t.status || 'pending'}`;
+        return `<button type="button" class="board-step-seg ${stCls}${sel}" data-step-task="${esc(t.name)}" title="${esc(tip)}" aria-label="${esc(tip)}">${buildStepBarInnerHtml(stCls, style, idx)}</button>`;
+      }).join('');
+    } else {
+      bar.innerHTML = fallbackBuckets.map((b, idx) => {
+        const stCls = stepSegClassForBucket(b);
+        return `<span class="board-step-seg ${stCls}">${buildStepBarInnerHtml(stCls, style, idx)}</span>`;
+      }).join('');
+    }
+  }
+
+  function renderBoardHeaderBar(sw) {
+    if (!sw) return;
+    const prog = computeEffectiveProgress(sw);
+    const summarySegs = [
+      prog.effectiveTotal > 0
+        ? (prog.skipped > 0
+          ? `<span class="m-ok">${prog.accepted}/${prog.effectiveTotal} · ${prog.skipped} skipped</span>`
+          : `<span class="m-ok">${prog.accepted}/${prog.effectiveTotal} accepted</span>`)
+        : (prog.skipped > 0
+          ? `<span class="m-muted">0/0 · ${prog.skipped} skipped</span>`
+          : `<span class="m-active">${esc(formatStatusLabel(sw.status || 'active'))}</span>`),
+      prog.effectiveTotal > 0 ? `<span class="m-pct muted-text">${prog.pct}%</span>` : '',
+      prog.issueCount > 0
+        ? `<span class="m-warn">${prog.issueCount} issue${prog.issueCount === 1 ? '' : 's'}</span>`
+        : (prog.runningOnly > 0 ? `<span class="m-active">${prog.runningOnly} active</span>`
+          : (prog.inReview > 0 ? `<span class="m-active">${prog.inReview} in review</span>`
+            : (prog.active > 0 ? `<span class="m-active">${prog.active} active</span>` : ''))),
+      prog.held > 0 ? `<span class="m-muted">${prog.held} held</span>` : '',
+    ].filter(Boolean);
+    if (qs('sw-summary-text')) qs('sw-summary-text').innerHTML = summarySegs.join('<span class="v-sep" aria-hidden="true"></span>');
+    syncElapsed('sw-summary-elapsed', sw.created_at, sw.status === 'active' ? '' : (sw.updated_at || ''));
+    const memberList = Object.values(sw.members || {}).filter(Boolean);
+    const totalAgents = memberList.length;
+    const liveAgents = memberList.filter((m) => m.state !== 'killed').length;
+    const workingAgents = memberList.filter((m) => m.state === 'working').length;
+    const killedAgents = Math.max(0, totalAgents - liveAgents);
+    const parkedAgents = Math.max(0, liveAgents - workingAgents);
+    const agentsEl = qs('sw-summary-agents');
+    if (agentsEl) {
+      if (sw.status === 'active') {
+        agentsEl.textContent = `${workingAgents}/${liveAgents} running`;
+        agentsEl.title = `${workingAgents} running · ${parkedAgents} parked${killedAgents > 0 ? ` · ${killedAgents} killed` : ''} (${totalAgents} total roster)`;
+      } else {
+        agentsEl.textContent = `${totalAgents} agent${totalAgents === 1 ? '' : 's'}`;
+        agentsEl.title = killedAgents > 0 ? `${liveAgents} live · ${killedAgents} killed (${totalAgents} total)` : '';
+      }
+      agentsEl.classList.toggle('hidden', totalAgents === 0);
+    }
+    const v = view();
+    const rep = v.wsActiveReport || C.resolveActiveWorkspaceReport(sw, v.wsWorkspaces);
+    const { total: peerTotal } = C.partitionWorkspacePeers(sw, rep);
+    const peersEl = qs('sw-summary-peers');
+    if (peersEl) {
+      peersEl.textContent = `${peerTotal} peer${peerTotal === 1 ? '' : 's'}`;
+      peersEl.classList.toggle('hidden', peerTotal <= 0);
+    }
+    renderSwarmStepBar(prog.allTasks, prog.pendingSet, prog.lineage, prog);
+  }
+
+  function renderSwarmOverview(immediate = false) {
+    ensureUiState();
+    const v = view();
+    const sw = v.activeSwarm;
+    const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
+    if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) return;
+    if (sw) syncGoalCaption(sw);
+    const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = sw
+      ? filteredSwarmItems(sw)
+      : { tasks: [], accords: [], allTasks: [], allAccords: [], pendingSet: new Set(), lineage: { supersededBy: new Map(), bypassedBy: new Map() } };
+    const issueTs = allTasks.filter((t) => ['failed', 'blocked'].includes(
+      effectiveTaskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage)
+    ));
+    const issueAs = allAccords.filter((a) => accordBucket(a) === 'failed');
+    const pendingAttns = sw ? (sw.attention || []).filter((a) => a.pending) : [];
+    if (sw) renderBoardHeaderBar(sw);
+    syncOverviewBoardControls(v);
+    const isGraph = v.overviewMode === 'graph';
+    const isWsGraph = isGraph && scope === 'workspace';
+    const clearFocusBtn = qs('btn-ws-clear-focus');
+    const cta = qs('btn-sw-contextual');
+    let showClearFocus = false;
+    let showCta = false;
+    if (isWsGraph) {
+      showClearFocus = Boolean(v.wsGraphFocus);
+      if (clearFocusBtn) hide('btn-ws-clear-focus', !showClearFocus);
+      if (cta) {
+        cta.textContent = '';
+        cta.className = 'btn-secondary btn-sm hidden';
+        cta.onclick = null;
+      }
+    } else {
+      if (clearFocusBtn) hide('btn-ws-clear-focus', true);
+      if (cta) {
+        const setCta = (txt, cls, fn) => {
+          cta.textContent = txt;
+          cta.className = cls;
+          cta.onclick = fn;
+          showCta = Boolean(txt);
+        };
+        if (pendingAttns.length) {
+          setCta('Jump to blocker', 'btn-secondary btn-sm', () => {
+            const r = qs('swarm-blockers');
+            r?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            r?.querySelector('input, button')?.focus();
+          });
+        } else if (issueTs[0] || issueAs[0]) {
+          const target = issueTs[0] ? { kind: 'task', id: issueTs[0].name } : { kind: 'accord', id: issueAs[0].gate_id };
+          setCta('Inspect issue', 'btn-danger-soft btn-sm', () => {
+            if (hasStore()) {
+              dispatch(N.actions.itemSelected(target));
+            } else {
+              C.S.selectedSwarmItem = target;
+            }
+            const k = `${target.kind}:${target.id}`;
+            ensureGraph().focusNode(k);
+            ensureGraph().setSelectedKey(k);
+            if (!isStoreSubscribed()) {
+              C.renderSwarmDetailInspector();
+              renderSwarmList(sw);
+            }
+          });
+        } else setCta('', 'btn-secondary btn-sm hidden', null);
+      }
+    }
+    hide('sw-ov-right-pill', !(showClearFocus || showCta));
+    hide('sw-ov-graph-view', !isGraph);
+    hide('sw-ov-list-view', isGraph);
+    hide('swarm-graph-box', !isGraph || scope === 'workspace');
+    hide('workspace-graph-box', !isGraph || scope !== 'workspace');
+    if (isGraph) {
+      if (scope === 'workspace') {
+        renderWorkspaceGraphCanvas(v);
+      } else {
+        N.wsGraph?.clear?.(qs('workspace-graph-box'));
+        if (sw) renderSwarmGraph(sw, tasks, accords, pendingSet, immediate || sw.status !== 'active', lineage);
+      }
+    } else if (sw) {
+      renderSwarmList(sw);
+    }
+    C.renderSwarmDetailInspector();
+  }
+
+  function resolveChildSummary(parentSw, childId) {
+    if (!childId) return null;
+    const v = view();
+    if (v.swarmTree) {
+      const n = findTreeNode(v.swarmTree, childId);
+      if (n?.summary) return n.summary;
+    }
+    return v.swarms.find((s) => s.swarm_id === childId) || null;
+  }
+
+  function formatSubSwarmBadge(parentSw, childId, indexHint = 0) {
+    if (!childId) return '';
+    const sum = resolveChildSummary(parentSw, childId);
+    const pos = (parentSw?.lineage?.child_swarm_ids || []).indexOf(childId);
+    const prefix = pos >= 0 ? `S${pos + 1}` : (indexHint > 0 ? `S${indexHint}` : trim(childId, 6));
+    return (sum && typeof sum.task_count === 'number') ? `${prefix} ${sum.accepted_tasks || 0}/${sum.task_count}` : prefix;
+  }
+
+  const usageRowTotal = (r) => (r ? (r.input_tokens || 0) + (r.cache_read_tokens || 0) + (r.output_tokens || 0) : 0);
+
+  function buildUsageIndex(usage) {
+    const [byMember, bySwarmDirect, bySwarmMember] = [new Map(), new Map(), new Map()];
+    const bump = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
+    for (const row of (usage?.breakdown || [])) {
+      const [lbl, tot] = [String(row.label || '').trim(), usageRowTotal(row)];
+      if (!lbl || tot <= 0) continue;
+      if (lbl.startsWith('@')) {
+        bump(byMember, lbl.slice(1), tot);
+        continue;
+      }
+      const sep = lbl.indexOf(':');
+      if (sep <= 0) continue;
+      const [sid, rest] = [lbl.slice(0, sep), lbl.slice(sep + 1)];
+      bump(bySwarmDirect, sid, tot);
+      if (rest.startsWith('@')) bump(bySwarmMember, `${sid}:${rest.slice(1)}`, tot);
+    }
+    return { byMember, bySwarmDirect, bySwarmMember };
+  }
+
+  function subtreeTokenTotal(swarmId, treeNode, usageIdx, seen = new Set()) {
+    if (!swarmId || seen.has(swarmId) || !usageIdx) return 0;
+    seen.add(swarmId);
+    let tot = usageIdx.bySwarmDirect.get(swarmId) || 0;
+    const tRoot = view().swarmTree;
+    const node = treeNode || (tRoot ? findTreeNode(tRoot, swarmId) : null);
+    for (const ch of (node?.children || [])) if (ch?.summary?.swarm_id) tot += subtreeTokenTotal(ch.summary.swarm_id, ch, usageIdx, seen);
+    return tot;
+  }
+
+  function ensureChildSwarmLoaded(childId, isActive = false) {
+    if (!childId) return null;
+    ensureUiState();
+    const v = view();
+    const prev = getEntry(v.childSwarmCache, childId);
+    const now = Date.now();
+    if (childFetchInFlight.has(childId) || prev?.loading) {
+      return { swarm: prev?.swarm || null, ready: prev?.ready || [], fetchedAt: prev?.fetchedAt || 0, loading: true };
+    }
+    if (prev?.swarm && ((prev.swarm.status && prev.swarm.status !== 'active')
+      || (!isActive && (now - prev.fetchedAt) < 30_000) || (now - prev.fetchedAt) < 6_000)) return prev;
+    childFetchInFlight.add(childId);
+    const entry = { swarm: prev?.swarm || null, ready: prev?.ready || [], fetchedAt: prev?.fetchedAt || 0, loading: true };
+    if (!hasStore()) C.S.childSwarmCache.set(childId, entry);
+    N.api.fetch(`/api/swarms/${encodeURIComponent(childId)}`).then((d) => {
+      childFetchInFlight.delete(childId);
+      const nextEntry = { swarm: d?.swarm || null, ready: d?.ready_tasks || [], fetchedAt: Date.now(), loading: false };
+      if (hasStore()) {
+        dispatch(N.actions.childSwarmCached(childId, nextEntry));
+      } else {
+        C.S.childSwarmCache.set(childId, nextEntry);
+        if (C.S.activeSwarm && C.S.overviewMode === 'graph') renderSwarmOverview(true);
+      }
+    }).catch(() => {
+      childFetchInFlight.delete(childId);
+      const errEntry = { swarm: prev?.swarm || null, ready: prev?.ready || [], fetchedAt: Date.now(), loading: false };
+      if (hasStore()) dispatch(N.actions.childSwarmCached(childId, errEntry));
+      else C.S.childSwarmCache.set(childId, errEntry);
+    });
+    return entry;
+  }
+
+  function toggleSubSwarmDock(childId) {
+    if (!childId) return;
+    ensureUiState();
+    const cur = renderedBranchExpanded.has(childId)
+      ? renderedBranchExpanded.get(childId) === true
+      : getEntry(view().subSwarmExpanded, childId) === true;
+    const next = !cur;
+    renderedBranchExpanded.set(childId, next);
+    if (hasStore()) {
+      dispatch(N.actions.subSwarmExpandedSet(childId, next));
+      if (next) ensureChildSwarmLoaded(childId, true);
+      if (!isStoreSubscribed()) renderSwarmOverview(true);
+    } else {
+      C.S.subSwarmExpanded.set(childId, next);
+      if (next) ensureChildSwarmLoaded(childId, true);
+      renderSwarmOverview(true);
+    }
+  }
+
+  function toggleFoldedDoneDock(taskName) {
+    if (!taskName) return;
+    ensureUiState();
+    if (hasStore()) {
+      dispatch(N.actions.foldedDoneToggled(taskName));
+      if (!isStoreSubscribed()) renderSwarmOverview(true);
+    } else {
+      toggleSet(C.S.foldedDoneExpanded, taskName);
+      renderSwarmOverview(true);
+    }
+  }
+
+  function collectTaskChildSwarmIds(sw, task, parentTreeNode) {
+    const out = [];
+    const add = (id) => {
+      if (id && id !== sw?.swarm_id && !out.includes(id)) out.push(id);
+    };
+    if (task?.delegated_child_swarm_id) add(task.delegated_child_swarm_id);
+    for (const cid of (task?.child_swarm_ids || [])) add(cid);
+    for (const ch of (parentTreeNode?.children || [])) if (ch?.summary?.parent_task_name === task?.name) add(ch.summary.swarm_id);
+    return out;
+  }
+
+  function computeSubtreeStats(swarmId, treeNode, fallbackSummary, seen = new Set()) {
+    const v = view();
+    const node = treeNode || (v.swarmTree ? findTreeNode(v.swarmTree, swarmId) : null);
+    const sum = node?.summary || fallbackSummary || v.swarms.find((s) => s.swarm_id === swarmId) || null;
+    const baseDepth = sum?.depth || 1;
+    const base = {
+      sum, node, depth: baseDepth, maxDepth: baseDepth, descendantCount: 1,
+      taskCount: sum?.task_count || 0, acceptedTasks: sum?.accepted_tasks || 0,
+      subtreeTaskCount: sum?.task_count || 0, subtreeAcceptedTasks: sum?.accepted_tasks || 0,
+      isHot: false, hasIssue: false, bucket: 'ok',
+    };
+    if (seen.has(swarmId)) return base;
+    seen.add(swarmId);
+    const st = sum?.status || 'active';
+    const cached = getEntry(v.childSwarmCache, swarmId)?.swarm || null;
+    let [hasDissent, hasFailed] = [false, false];
+    if (cached?.tasks) {
+      const lin = computeSwarmLineage(cached);
+      for (const ct of Object.values(cached.tasks)) {
+        if (!ct) continue;
+        if (hasBlockingDissent(ct) && (ct.status === 'reported' || ct.status === 'reviewed')) hasDissent = true;
+        if (ct.status === 'incomplete' && !lin.supersededBy.has(ct.name)) hasFailed = true;
+      }
+    }
+    const ownAttn = (sum?.pending_attention || 0) > 0;
+    let [maxDepth, descCount, childHot, childIssue] = [baseDepth, 1, false, false];
+    let subTasks = sum?.task_count ?? (cached ? Object.keys(cached.tasks || {}).length : 0);
+    let subAcc = sum?.accepted_tasks ?? (cached ? Object.values(cached.tasks || {}).filter((x) => x?.status === 'accepted').length : 0);
+    for (const ch of (node?.children || [])) {
+      if (!ch?.summary?.swarm_id) continue;
+      const cs = computeSubtreeStats(ch.summary.swarm_id, ch, ch.summary, seen);
+      maxDepth = Math.max(maxDepth, cs.maxDepth);
+      descCount += cs.descendantCount;
+      subTasks += cs.subtreeTaskCount;
+      subAcc += cs.subtreeAcceptedTasks;
+      if (cs.isHot) childHot = true;
+      if (cs.hasIssue) childIssue = true;
+    }
+    const hasIssue = hasDissent || hasFailed || ownAttn || childIssue;
+    const isHot = st === 'active' || hasIssue || childHot;
+    const bucket = (hasDissent || hasFailed) ? 'failed'
+      : ownAttn ? 'blocked' : isHot ? 'running' : (st === 'cancelled' || st === 'pruned') ? 'cancelled' : 'ok';
+    return { ...base, maxDepth, descendantCount: descCount, subtreeTaskCount: subTasks, subtreeAcceptedTasks: subAcc, isHot, hasIssue, bucket };
+  }
+
+  function validTimestamp(ts) {
+    const s = String(ts || '').trim();
+    return (!s || s.startsWith('0001-01-01') || Number.isNaN(Date.parse(s))) ? '' : s;
+  }
+
+  function compactElapsed(startTs, endTs) {
+    const s = validTimestamp(startTs);
+    if (!s) return '';
+    const e = endTs ? validTimestamp(endTs) : '';
+    if (endTs && !e) return '';
+    const raw = elapsedBetween(s, e);
+    return raw ? raw.replace(/\s+/g, '') : '';
+  }
+
+  function resolveMemberModelDisplay(member) {
+    if (!member || typeof member !== 'object') return '';
+    const meta = resolveModelMeta(view().models, member.model_enum, member.model_label, member.bucket_id);
+    for (const c of [member.model_label, meta?.label, member.model_requested, member.model, member.resolved_model]) {
+      const [s, lo] = [String(c || '').trim(), String(c || '').trim().toLowerCase()];
+      if (s && !['default', 'default model', 'agent default', 'unknown'].includes(lo) && !lo.startsWith('model_')) return s;
+    }
+    const badge = resolveModelBadge(member, view().models);
+    if (badge?.fullLabel) return badge.fullLabel;
+    const re = String(member.model_enum || '').trim();
+    return (re && !re.toLowerCase().startsWith('model_')) ? re : '';
+  }
+
+  function compactHostTag(member) {
+    if (!member || member.transport !== 'comlink') return '';
+    const raw = String(member.comlink_peer || '').trim();
+    if (!raw) return 'comlink';
+    if (/^[a-z0-9]{48,}$/i.test(raw)) return `${raw.slice(0, 8)}…${raw.slice(-4)}`;
+    const hostPart = raw.replace(/:\d+$/, '');
+    const isIP = /^\d+(?:\.\d+){3}$/.test(hostPart) || hostPart.includes(':');
+    const clean = (!isIP && hostPart.includes('.')) ? (hostPart.split('.')[0] || raw) : raw;
+    return clean.length > 16 ? trim(clean, 16) : clean;
+  }
+
+  const isReviewDissent = (r) => (typeof r?.dissent === 'boolean' ? r.dissent : String(r?.verdict || '').toLowerCase() === 'dissent');
+
+  function buildWitnessPips(task) {
+    if (!task || typeof task !== 'object') return [];
+    const byName = new Map();
+    const addW = (w) => {
+      const n = String(typeof w === 'object' && w ? (w.name || w.witness || '') : w || '').trim().replace(/^@+/, '');
+      if (n && !byName.has(n)) byName.set(n, { state: 'pending', ts: NaN });
+    };
+    (task.required_witnesses || []).forEach(addW);
+    (task.witnesses || []).forEach(addW);
+    for (const r of (task.reviews || [])) {
+      if (!r || typeof r !== 'object') continue;
+      const n = String(r.witness || r.reviewer || r.name || '').trim().replace(/^@+/, '');
+      if (!n) continue;
+      const tsStr = validTimestamp(r.timestamp);
+      const curTs = tsStr ? Date.parse(tsStr) : NaN;
+      const prev = byName.get(n);
+      if (prev && Number.isFinite(prev.ts) && Number.isFinite(curTs) && curTs < prev.ts) continue;
+      byName.set(n, { state: isReviewDissent(r) ? 'dissent' : 'approve', ts: curTs });
+    }
+    return Array.from(byName.entries(), ([name, info]) => ({ name, state: info.state }));
+  }
+
+  function taskDurationLabel(task, swarmStatus) {
+    if (!task || typeof task !== 'object') return '';
+    const st = String(task.status || '').toLowerCase();
+    const claimedAt = validTimestamp(task.claimed_at);
+    if (['unclaimed', 'waiting_deps', 'waiting_gate', 'waiting_paths'].includes(st) && !claimedAt) return '';
+    const startTs = claimedAt || validTimestamp(task.created_at);
+    if (!startTs) return '';
+    let endTs = '';
+    if (['accepted', 'rejected', 'incomplete'].includes(st) || (swarmStatus && String(swarmStatus).toLowerCase() !== 'active')) {
+      endTs = validTimestamp(task.resolved_at) || validTimestamp(task.updated_at)
+        || validTimestamp(task.reported_at) || validTimestamp(task.phase_entered_at);
+      if (!endTs) return '';
+    }
+    return compactElapsed(startTs, endTs);
+  }
+
+  function taskTelemetry(t, swStatus, member) {
+    const models = view().models;
+    const genNum = t.generation || 1;
+    const modelDisplay = resolveMemberModelDisplay(member);
+    const modelBadge = member ? resolveModelBadge(member, models) : null;
+    const modelTag = modelBadge?.text || fmtCompactModelTag(modelDisplay || member, models);
+    return {
+      genNum, genLabel: `g${genNum}`, isRetry: genNum > 1,
+      modelDisplay, modelBadge, modelTag, hostTag: compactHostTag(member),
+      hostFull: member?.transport === 'comlink' ? (member.comlink_peer || 'comlink') : '',
+      witnessPips: buildWitnessPips(t), durationLabel: taskDurationLabel(t, swStatus),
+      convId: member?.conversation_id || '',
+    };
+  }
+
+  function summarizeChildWitnesses(childSnap) {
+    if (!childSnap?.tasks) return '';
+    let [approve, dissent, total] = [0, 0, 0];
+    for (const ct of Object.values(childSnap.tasks)) {
+      if (!ct) continue;
+      for (const p of buildWitnessPips(ct)) {
+        total++;
+        if (p.state === 'approve') approve++;
+        else if (p.state === 'dissent') dissent++;
+      }
+    }
+    return total ? `w:${approve}/${total}✓${dissent > 0 ? ` ${dissent}!` : ''}` : '';
+  }
+
+  function buildBranchDescriptor(childId, parentSw, parentTreeNode, usageIdx, depthBudget, autoExpandHot, seenIds) {
+    const v = view();
+    const childNode = (parentTreeNode?.children || []).find((c) => c?.summary?.swarm_id === childId)
+      || (v.swarmTree ? findTreeNode(v.swarmTree, childId) : null);
+    const stats = computeSubtreeStats(childId, childNode, resolveChildSummary(parentSw, childId));
+    const explicitVal = getEntry(v.subSwarmExpanded, childId);
+    const explicit = typeof explicitVal === 'boolean' ? explicitVal : null;
+    const expanded = explicit !== null ? explicit : Boolean(autoExpandHot && stats.isHot && depthBudget > 0);
+    renderedBranchExpanded.set(childId, expanded);
+    const [acc, tot] = [stats.subtreeAcceptedTasks, stats.subtreeTaskCount];
+    const mark = stats.bucket === 'ok' ? ' ✓' : stats.bucket === 'failed' ? ' !' : stats.bucket === 'running' ? ' ●' : '';
+    const statusWord = stats.sum?.status === 'pruned' ? 'Pruned' : formatStatusLabel(stats.sum?.status || 'active');
+    const statLabel = tot > 0 ? `${acc}/${tot}${mark}` : statusWord;
+    const tokNum = subtreeTokenTotal(childId, childNode, usageIdx);
+    const prevCached = getEntry(v.childSwarmCache, childId)?.swarm || null;
+    const brSt = stats.sum?.status || prevCached?.status || 'active';
+    const brEnd = brSt === 'active' ? '' : (stats.sum?.updated_at || prevCached?.updated_at || '');
+    const br = {
+      swarmId: childId, title: stats.sum?.title || trim(childId, 14), depth: stats.depth, maxDepth: stats.maxDepth,
+      depthLabel: stats.maxDepth > stats.depth ? `d=${stats.depth}..${stats.maxDepth}` : `d=${stats.depth}`,
+      descendantCount: stats.descendantCount, taskCount: stats.taskCount, acceptedTasks: stats.acceptedTasks,
+      subtreeTaskCount: tot, subtreeAcceptedTasks: acc, isHot: stats.isHot, bucket: stats.bucket, statLabel,
+      tokenTotal: tokNum, tokenLabel: tokNum > 0 ? formatTokens(tokNum) : '',
+      durationLabel: (brSt === 'active' || validTimestamp(brEnd))
+        ? compactElapsed(stats.sum?.created_at || prevCached?.created_at || '', brEnd) : '',
+      witnessSummary: summarizeChildWitnesses(prevCached), expanded, loading: false, tasks: [], orphanDock: null,
+    };
+    if (expanded && depthBudget > 0 && !seenIds.has(childId)) {
+      const nextSeen = new Set(seenIds).add(childId);
+      const ce = ensureChildSwarmLoaded(childId, stats.isHot);
+      const childSnap = ce?.swarm || null;
+      br.loading = Boolean(ce?.loading && !childSnap);
+      const claimedChildIds = new Set();
+      if (childSnap) {
+        if (!br.durationLabel && childSnap.created_at) {
+          const cs = childSnap.status || 'active';
+          const cEnd = cs === 'active' ? '' : (childSnap.updated_at || '');
+          if (cs === 'active' || validTimestamp(cEnd)) br.durationLabel = compactElapsed(childSnap.created_at, cEnd);
+        }
+        br.witnessSummary = summarizeChildWitnesses(childSnap);
+        const order = childSnap.task_order?.length ? childSnap.task_order : Object.keys(childSnap.tasks || {});
+        const pendingAttn = pendingMembersSet(childSnap);
+        const childLineage = computeSwarmLineage(childSnap);
+        for (const tName of order) {
+          const ct = childSnap.tasks?.[tName];
+          if (!ct) continue;
+          const { bucket: cb, sup, byp, stWord } = describeTaskLineage(
+            ct, Boolean(ct.assignee && pendingAttn.has(ct.assignee)), childLineage, { shortAttn: true }
+          );
+          const mTok = ct.assignee ? (usageIdx.bySwarmMember.get(`${childId}:${ct.assignee}`) || 0) : 0;
+          const tel = taskTelemetry(ct, childSnap.status, ct.assignee ? (childSnap.members?.[ct.assignee] || null) : null);
+          const gk = collectTaskChildSwarmIds(childSnap, ct, childNode);
+          gk.forEach((id) => claimedChildIds.add(id));
+          br.tasks.push({
+            name: ct.name, title: ct.name, bucket: cb,
+            subtitle: (sup || byp) ? stWord : (ct.assignee ? `@${ct.assignee} · ${stWord}` : stWord),
+            modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull,
+            witnessPips: tel.witnessPips, tokenLabel: mTok > 0 ? formatTokens(mTok) : '',
+            durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry,
+            dock: gk.length
+              ? buildDockFromChildIds(`${childId}:${ct.name}`, gk, childSnap, childNode, usageIdx, depthBudget - 1, nextSeen) : null,
+          });
+        }
+      }
+      const orphanIds = (childNode?.children || []).map((c) => c?.summary?.swarm_id).filter((cid) => cid && !claimedChildIds.has(cid));
+      if (orphanIds.length) {
+        br.orphanDock = buildDockFromChildIds(
+          `${childId}:__orphans`, orphanIds, childSnap || parentSw, childNode, usageIdx, depthBudget - 1, nextSeen
+        );
+      }
+    }
+    return br;
+  }
+
+  function buildDockSig(dock) {
+    if (!dock) return '';
+    const brSig = (b) => [
+      b.swarmId, b.expanded ? 1 : 0, b.loading ? 1 : 0, b.bucket, b.statLabel, b.tokenLabel,
+      b.durationLabel || '', b.witnessSummary || '',
+      (b.tasks || []).map((t) => [
+        t.name, t.bucket, t.modelBadge?.sig || t.modelTag || '', t.hostTag || '', t.tokenLabel || '',
+        t.durationLabel || '', t.genLabel || '', t.isRetry ? 1 : 0,
+        (t.witnessPips || []).map((p) => `${p.name}=${p.state}`).join(';'), buildDockSig(t.dock),
+      ].join(':')).join(','),
+      buildDockSig(b.orphanDock),
+    ].join('~');
+    const foldedSig = (dock.foldedDone || []).map((f) =>
+      `${f.swarmId}:${f.statLabel}:${f.tokenLabel}:${f.durationLabel || ''}:${f.witnessSummary || ''}`
+    ).join('+');
+    return [dock.bucket, dock.foldedExpanded ? 1 : 0, (dock.branches || []).map(brSig).join('+'), foldedSig].join('#');
+  }
+
+  function buildDockFromChildIds(dockKey, childIds, parentSw, parentTreeNode, usageIdx, depthBudget, seenIds = new Set()) {
+    if (!childIds?.length) return null;
+    const v = view();
+    const all = childIds.map((cid) => buildBranchDescriptor(cid, parentSw, parentTreeNode, usageIdx, depthBudget, true, seenIds));
+    const branches = childIds.length < 2 ? all : all.filter((b) => b.isHot || getEntry(v.subSwarmExpanded, b.swarmId) === true);
+    const foldedDone = childIds.length < 2 ? [] : all.filter((b) => !branches.includes(b));
+    const sum = (arr, k) => arr.reduce((s, b) => s + (b[k] || 0), 0);
+    const [fAcc, fTot, fTok] = [sum(foldedDone, 'subtreeAcceptedTasks'), sum(foldedDone, 'subtreeTaskCount'), sum(foldedDone, 'tokenTotal')];
+    const dockBucket = ['failed', 'blocked', 'running'].find((st) => all.some((b) => b.bucket === st)) || 'ok';
+    const dock = {
+      taskName: dockKey, bucket: dockBucket, branches, foldedDone, foldedExpanded: hasFlag(v.foldedDoneExpanded, dockKey),
+      foldedStatLabel: fTot > 0 ? `${fAcc}/${fTot} ✓` : `${foldedDone.length} done ✓`,
+      foldedTokenLabel: fTok > 0 ? formatTokens(fTok) : '',
+    };
+    dock.sig = buildDockSig(dock);
+    return dock;
+  }
+
+  function renderSwarmGraph(sw, tasks, accords, pendingSet, immediate, lineageArg) {
+    ensureUiState();
+    const v = view();
+    const [nodes, edges] = [[], []];
+    const pushEdge = (from, to, kind, label, isBranchCondition = false) =>
+      edges.push({ key: `${from}->${to}:${kind}`, from, to, kind, label, isBranchCondition });
+    const lineage = lineageArg || computeSwarmLineage(sw);
+    const taskById = new Map();
+    for (const t of Object.values(sw.tasks || {})) if (t?.task_id && t?.name) taskById.set(t.task_id, t.name);
+    const usageIdx = buildUsageIndex(v.swarmUsage);
+    const parentTreeNode = v.swarmTree ? findTreeNode(v.swarmTree, sw.swarm_id) : null;
+    const memberTaskCounts = new Map();
+    for (const t of tasks) if (t.assignee) memberTaskCounts.set(t.assignee, (memberTaskCounts.get(t.assignee) || 0) + 1);
+    let hasSubSwarmDock = false;
+    for (const t of tasks) {
+      const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, bypSup, isGhost, stWord } = describeTaskLineage(
+        t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { readyList: v.activeSwarmReady }
+      );
+      const tel = taskTelemetry(t, sw.status, t.assignee ? (sw.members?.[t.assignee] || null) : null);
+      const genTag = tel.isRetry ? `${tel.genLabel} · ` : '';
+      const childIds = collectTaskChildSwarmIds(sw, t, parentTreeNode);
+      const dock = childIds.length ? buildDockFromChildIds(t.name, childIds, sw, parentTreeNode, usageIdx, 4, new Set([sw.swarm_id])) : null;
+      if (dock) hasSubSwarmDock = true;
+      const childId = childIds[childIds.length - 1] || '';
+      const subSwarmBadge = (!dock && childId) ? formatSubSwarmBadge(sw, childId) : '';
+      const memberTok = t.assignee ? (usageIdx.byMember.get(t.assignee) || 0) : 0;
+      const childTokSum = childIds.reduce((s, cid) => s + subtreeTokenTotal(cid, null, usageIdx), 0);
+      const displayTok = memberTok + childTokSum;
+      const tokenLabel = displayTok > 0 ? formatTokens(displayTok) : '';
+      const sharedCount = t.assignee ? (memberTaskCounts.get(t.assignee) || 1) : 1;
+      const tokNotes = [
+        childTokSum > 0 ? `worker ${formatTokens(memberTok)} + sub-swarms ${formatTokens(childTokSum)}` : '',
+        sharedCount > 1 ? `shared across ${sharedCount} @${t.assignee} tasks` : '',
+      ].filter(Boolean);
+      const modMetaName = tel.modelDisplay || tel.modelBadge?.fullLabel || tel.modelTag;
+      const telParts = [
+        tel.hostTag ? `Host: ${tel.hostFull || tel.hostTag} (Comlink)` : '', modMetaName ? `Model: ${modMetaName}` : '',
+        tel.durationLabel ? `Duration: ${tel.durationLabel}` : '',
+        `Gen: ${tel.genLabel} (${tel.isRetry ? 'retry ' : ''}attempt ${tel.genNum})`,
+      ].filter(Boolean);
+      const subtitle = (sup || (bucket === 'superseded' && supTargets.length)) ? stWord
+        : (byp || bucket === 'bypassed') ? (bypGate ? `Bypassed · ${bypGate}` : bypTask ? `Bypassed · ${bypTask}` : 'Bypassed')
+        : isGhost ? stWord
+        : (t.assignee ? `@${t.assignee}` : stWord);
+      const lineageTip = sup
+        ? `\nRecovered by ${sup.name} (${formatStatusLabel(sup.status).toLowerCase()}); not blocking progress.`
+          + (t.assignee ? `\nOriginal assignee: @${t.assignee}` : '')
+        : (bucket === 'superseded' && supTargets.length)
+          ? `\nSuperseded by ${supTargets.join(', ')}; not blocking progress.`
+        : bypRec ? `\nReplaced by live recovery lane via ${bypRec}${bypSup ? ` (supersedes ${bypSup})` : ''}.`
+        : (bucket === 'bypassed' && (bypGate || bypTask))
+          ? `\nBypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}; not blocking progress.`
+        : '';
+      const tooltip = [
+        `${t.name} — ${t.assignee ? `@${t.assignee} · ` : ''}${genTag}${stWord}${lineageTip}`,
+        telParts.length ? `\n${telParts.join(' · ')}` : '',
+        tel.witnessPips.length ? `\nWitnesses: ${tel.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '',
+        displayTok > 0 ? `\nTokens: ${tokenLabel}${tokNotes.length ? ` (${tokNotes.join('; ')})` : ''}` : '',
+        childIds.length ? `\nChild swarms: ${childIds.length} (click dock below to expand inline)` : '',
+        t.purpose ? `\n${trim(t.purpose, 140)}` : '',
+        tel.convId ? '\nDouble-click to open chat' : '',
+      ].join('');
+      nodes.push({
+        key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: humanizeTaskTitle(t.name), subtitle, tooltip, bucket, status: t.status || '', isGhost,
+        convId: tel.convId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull,
+        witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry,
+        subSwarmId: dock ? '' : childId, subSwarmBadge, dock,
+      });
+    }
+    for (const a of accords) {
+      const [isSealed, win] = [isSealedAccordPrivacy(a.privacy), accordWinner(a)];
+      const sub = win ? `Winner: ${win}` : `${accordVoterCount(a)}/${(a.voters || []).length} voted`;
+      nodes.push({
+        key: `accord:${a.gate_id}`, kind: 'accord', id: a.gate_id, shape: 'hex', accordType: isSealed ? 'sealed' : 'public',
+        title: a.gate_id, subtitle: sub, bucket: accordBucket(a),
+        tooltip: `Accord ${a.gate_id} (${isSealed ? 'Sealed Paillier' : 'Public'}) — ${sub}`,
+      });
+    }
+    let [hasHandoff, hasEvidence, hasGate] = [false, false, false];
+    for (const a of accords) {
+      for (const evTask of (a.evidence_tasks || [])) {
+        hasEvidence = true;
+        pushEdge(`task:${evTask}`, `accord:${a.gate_id}`, 'evidence', 'evidence');
+      }
+    }
+    for (const t of tasks) {
+      for (const dep of taskUpstreamDeps(t, taskById)) {
+        hasHandoff = true;
+        const b = Boolean(dep.outcome && dep.outcome !== 'accepted');
+        pushEdge(`task:${dep.name}`, `task:${t.name}`, 'handoff', b ? dep.outcome : '', b);
+      }
+      for (const gd of (t.gate_deps || [])) {
+        hasGate = true;
+        const l = gd.option_id || '';
+        pushEdge(`accord:${gd.gate_id}`, `task:${t.name}`, 'gate', l || 'gate', Boolean(l));
+      }
+    }
+    const legend = [
+      hasHandoff && { swatch: '<span class="leg-line"></span>', label: 'Task handoff' },
+      hasEvidence && { swatch: '<span class="leg-line dot"></span>', label: 'Evidence attestation' },
+      (hasGate || accords.length) && { swatch: '<span class="leg-hex"></span>', label: 'Accord gate' },
+      hasSubSwarmDock && { swatch: '<span class="leg-line dot"></span>', label: 'Child swarm dock' },
+    ].filter(Boolean);
+    const selKey = v.selectedSwarmItem ? `${v.selectedSwarmItem.kind}:${v.selectedSwarmItem.id}` : null;
+    ensureGraph().update({
+      graphId: `swarm:${sw.swarm_id}`, nodes, edges, legend, selectedKey: selKey,
+      emptyText: 'No tasks or Accords declared yet.',
+    }, { immediate });
+  }
+
+  function renderSwarmList(sw) {
+    ensureUiState();
+    const v = view();
+    const box = qs('sw-ov-list-view');
+    if (!box || !sw) return;
+    const { tasks, accords, pendingSet, lineage } = filteredSwarmItems(sw);
+    if (!tasks.length && !accords.length) {
+      box.innerHTML = emptyHint('No tasks or Accords declared yet.');
+      return;
+    }
+    const listRow = (kind, id, glyph, titleHtml, sub, pillCls, pillTxt, extra = '', pillTitle = '') => {
+      const sel = v.selectedSwarmItem?.kind === kind && v.selectedSwarmItem.id === id;
+      return flatRow({
+        cls: `${sel ? 'selected' : ''}${extra}`.trim(),
+        attrs: `role="button" tabindex="0" aria-pressed="${sel}" data-pick-kind="${kind}" data-pick-id="${esc(id)}"`,
+        leadHtml: glyph, titleHtml, sub, right: tag('div', 'flat-row-right', pill(pillCls, pillTxt, pillTitle)),
+      });
+    };
+    const taskHtml = tasks.map((t) => {
+      const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, isGhost, stWord } = describeTaskLineage(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { trimSup: 22 });
+      const tHost = compactHostTag(t.assignee ? sw.members?.[t.assignee] : null);
+      const hostHtml = tHost ? ` ${pill('pill-host mono', tHost, 'Remote host (Comlink)')}` : '';
+      const pTip = sup ? `Superseded — recovered by ${sup.name} (${formatStatusLabel(sup.status).toLowerCase()})`
+        : (bucket === 'superseded' && supTargets.length) ? `Superseded by ${supTargets.join(', ')}`
+        : bypRec ? `Bypassed — replaced by live recovery lane via ${bypRec}`
+        : (bucket === 'bypassed' && (bypGate || bypTask)) ? `Bypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}` : '';
+      const revN = (t.reviews || []).length;
+      const sub = bypRec ? `Replaced via ${bypRec}`
+        : (bucket === 'superseded' && supTargets.length) ? `Superseded by ${supTargets.join(', ')}`
+        : (bucket === 'bypassed' && (bypGate || bypTask)) ? `Bypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}`
+        : `${t.assignee ? `@${t.assignee}` : 'Unclaimed'}${(t.generation || 1) > 1 ? ` · attempt ${t.generation}` : ''}`
+          + `${revN ? ` · ${revN} review${revN === 1 ? '' : 's'}` : ''}`;
+      const rowExtra = (byp || bucket === 'bypassed') ? ' is-bypassed' : isGhost ? ' is-ghost' : '';
+      return listRow(
+        'task', t.name, taskGlyphHtml(bucket, 13), `<span title="${esc(t.name)}">${esc(humanizeTaskTitle(t.name) || t.name)}</span>${hostHtml}`, sub,
+        taskPillClass(bucket), stWord, rowExtra, pTip
+      );
+    }).join('');
+    const accHtml = accords.map((a) => {
+      const [isS, b, win] = [isSealedAccordPrivacy(a.privacy), accordBucket(a), accordWinner(a)];
+      const sub = `${win ? `Winner: ${win}` : `${accordVoterCount(a)}/${(a.voters || []).length} voted`}`
+        + `${isS ? (win ? ' · Sealed' : ' · Sealed Paillier') : ''}`;
+      return listRow('accord', a.gate_id, glyphHtml(glyphIdForBucket(b, { sealed: isS }), toneForBucket(b, { sealed: isS, accord: true }), 13),
+        esc(a.gate_id), sub, pillClassForBucket(b, { sealed: isS, accord: true }), formatStatusLabel(a.phase || 'open'));
+    }).join('');
+    box.innerHTML = (tasks.length && accords.length)
+      ? `<div class="list-group-label">Tasks</div>${taskHtml}<div class="list-group-label">Accords</div>${accHtml}`
+      : taskHtml + accHtml;
+    bindActivatedRows(box, 'data-pick-kind', (row) => {
+      const nextSel = { kind: row.dataset.pickKind, id: row.dataset.pickId };
+      if (hasStore()) {
+        dispatch(N.actions.itemSelected(nextSel));
+      } else {
+        C.S.selectedSwarmItem = nextSel;
+      }
+      if (!isStoreSubscribed()) {
+        renderSwarmList(sw);
+        C.renderSwarmDetailInspector();
+      }
+    });
+  }
+
+
+  Object.assign(C, {
+    filteredSwarmItems, humanizeTaskTitle, swarmProgressRingHtml, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, stepSegClassForBucket, buildStepBarInnerHtml, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, toggleSubSwarmDock, toggleFoldedDoneDock, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList,
+  });
+})(window);
