@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d
-	github.com/WillBeebe/fabrica v0.0.0-20261214041938-d5edd4b23b9c
+	github.com/WillBeebe/fabrica v0.1.0
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
 	github.com/WillBeebe/nexum/v3 v3.4.0
 	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670

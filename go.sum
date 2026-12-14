@@ -1,7 +1,7 @@
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d h1:voQ0IUJhxHu8L02zgyj1fIltHAxPhK7zslOEeErpmZM=
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d/go.mod h1:shSv0a2NPv6U9QF0Paof9zXBInGIyVn2KpnLntYFA9w=
-github.com/WillBeebe/fabrica v0.0.0-20261214041938-d5edd4b23b9c h1:T/9jWL69lLMDvK7Lpa7hEbKZc/C/I6ExMNTCBbSElGo=
-github.com/WillBeebe/fabrica v0.0.0-20261214041938-d5edd4b23b9c/go.mod h1:JKr+G17zHJnKh/2QgMzLgXZzB5+HQron/HIQHDCv1lY=
+github.com/WillBeebe/fabrica v0.1.0 h1:tkw2b78PBCah1MgJ7D7Ozt7RKmVkDSSvU/dgSvhHawY=
+github.com/WillBeebe/fabrica v0.1.0/go.mod h1:JKr+G17zHJnKh/2QgMzLgXZzB5+HQron/HIQHDCv1lY=
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b h1:VtH4AwnlJt2JGytFgcefWlINwpRdfreAOOk0ACldYEI=
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b/go.mod h1:clRXgVVqr2Lj3qxqVHNawm1IVxPmW+lLBWF03X1IQU0=
 github.com/WillBeebe/nexum/v3 v3.4.0 h1:G/IM4EJPZuOJUu8W901qnRj1P/HsWLJ+OmrxDdWH9dQ=
