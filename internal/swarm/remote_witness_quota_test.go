@@ -71,8 +71,9 @@ func TestRemoteWitnessQuotaExhaustion_RecordsBucketAndCascades(t *testing.T) {
 		noErr(t, err, "SpawnMember", name)
 		return m
 	}
+	workers := make(map[string]string, 5)
 	for _, wn := range []string{"w-0", "w-1", "w-2", "w-3", "w-4"} {
-		spawnComlink(wn, RoleWorker, "flash-next")
+		workers[wn] = spawnComlink(wn, RoleWorker, "flash-next").ConversationID
 	}
 	v1 := spawnComlink("ver-1", RoleVerifier, "alpha-high")
 	v2 := spawnComlink("ver-2", RoleVerifier, "alpha-high")
@@ -83,7 +84,7 @@ func TestRemoteWitnessQuotaExhaustion_RecordsBucketAndCascades(t *testing.T) {
 		t.Helper()
 		f.task(task, "task "+task, func(r *CreateTaskRequest) { r.Witnesses = []string{witness} })
 		f.claim(task, worker)
-		f.report(worker, task, "output "+task)
+		f.report(workers[worker], task, "output "+task)
 	}
 	const quota429 = `fail-closed dissent: remote verifier execution failed: rpc /exa.language_server_pb.LanguageServerService/WaitForConversationFullyIdle status 500: {"code":"internal","message":"transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 1h3m17s."}`
 
@@ -152,15 +153,17 @@ func TestRemoteWitnessQuotaExhaustion_RecordsBucketAndCascades(t *testing.T) {
 		noErr(t, sErr, "SpawnMember", name)
 		return m
 	}
-	spawnStrict("ws-1", RoleWorker, "flash-next")
-	spawnStrict("ws-2", RoleWorker, "flash-next")
+	strictWorkers := map[string]string{
+		"ws-1": spawnStrict("ws-1", RoleWorker, "flash-next").ConversationID,
+		"ws-2": spawnStrict("ws-2", RoleWorker, "flash-next").ConversationID,
+	}
 	vAnth := spawnStrict("ver-anth", RoleVerifier, "opus-high")
 	wantEq(t, vAnth.BucketID, synthBucket3P, "vAnth initial bucket")
 	for i, tn := range []string{"ts-1", "ts-2"} {
 		wn := []string{"ws-1", "ws-2"}[i]
 		fs.task(tn, "strict "+tn, func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-anth"} })
 		fs.claim(tn, wn)
-		fs.report(wn, tn, "out "+tn)
+		fs.report(strictWorkers[wn], tn, "out "+tn)
 		_, sErr := h.mgr.SubmitRemoteWitnessReview(fs.id, "ver-anth", tn, true, quota429, &nex.ExecutionAttestation{ModelID: synthCodeOpusHigh})
 		noErr(t, sErr, "SubmitRemoteWitnessReview strict", tn)
 	}

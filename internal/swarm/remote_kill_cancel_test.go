@@ -271,8 +271,8 @@ func TestSwapStalledWitness_CancelsDisplacedRemoteWitness(t *testing.T) {
 		}
 		return m
 	}
-	spawnRole("w-1", RoleWorker)
-	spawnRole("w-2", RoleWorker)
+	w1 := spawnRole("w-1", RoleWorker)
+	w2 := spawnRole("w-2", RoleWorker)
 	vStalled := spawnRole("ver-stalled", RoleVerifier)
 	spawnRole("ver-rep", RoleVerifier)
 
@@ -280,8 +280,8 @@ func TestSwapStalledWitness_CancelsDisplacedRemoteWitness(t *testing.T) {
 	f.task("t-other", "unrelated review on same verifier", func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-stalled"} })
 	f.claim("t-k3", "w-1")
 	f.claim("t-other", "w-2")
-	f.report("w-1", "t-k3", "deliverable k3")
-	f.report("w-2", "t-other", "deliverable other")
+	f.report(w1.ConversationID, "t-k3", "deliverable k3")
+	f.report(w2.ConversationID, "t-other", "deliverable other")
 
 	h.advance(95 * time.Second)
 	res, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
