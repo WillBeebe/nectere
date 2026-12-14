@@ -2067,6 +2067,7 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 		statsBefore = ls.aggregate.EffectiveTaskStats()
 	}
 	tx := ls.beginSurgeryTxLocked()
+	parentPrior := clampIntRange(parent.GraphDifficultyPrior, defaultDDPMinPrior, defaultDDPMaxPrior)
 	created := make([]*TaskRecord, 0, len(prepared))
 	for i, pt := range prepared {
 		heavyCompute := false
@@ -2099,6 +2100,7 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 			DissentPolicy:         pt.dissentPolicy,
 			DissentPolicyExplicit: pt.dissentPolicyExplicit,
 			Artifacts:             make(map[string]nex.ArtifactRef),
+			GraphDifficultyPrior:  parentPrior,
 			CreatedAt:             now,
 			UpdatedAt:             now,
 		}
