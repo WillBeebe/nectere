@@ -500,6 +500,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					WorkerWidth:              width.workerWidth,
 					NoWidthDowngrade:         multiFileConc,
 					AllowSpillover:           allowSpill,
+					StrictPin:                pinPolicy.ForceStrictNoSpill,
 					RequireStrictCrossFamily: requireStrictCrossFamily,
 					IsAuto:                   codexCatalog && isAuto,
 					AvoidCheckpoints:         avoidCheckpoints,
@@ -543,7 +544,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					}
 				}
 			} else {
-				if IsLiteCascadeQuery(requestedModel) {
+				if IsLiteCascadeQuery(requestedModel) && !pinPolicy.ForceStrictNoSpill {
 					res, resolvedAlias, cNote, rErr := ResolveLiteWithCascade(ctx, m.ls, requestedModel)
 					if rErr != nil {
 						return fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
