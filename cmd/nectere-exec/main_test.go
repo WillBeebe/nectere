@@ -13,6 +13,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/internal/exttest"
 )
 
 var expected12Roles = []string{
@@ -30,7 +31,7 @@ var expected12Roles = []string{
 	"nectere-verify-worker",
 }
 
-func TestMulticall_Argv0DispatchAll12Roles(t *testing.T) {
+func TestMulticall_Argv0Dispatch(t *testing.T) {
 	t.Parallel()
 
 	gotRoles := canonicalRoleNames()
@@ -40,6 +41,10 @@ func TestMulticall_Argv0DispatchAll12Roles(t *testing.T) {
 
 	initReq := `{"id":"init-1","type":"init"}`
 	for _, role := range expected12Roles {
+		// External roles need the signed plugin fixture below.
+		if execRolesByBinary[role].newEngine == nil {
+			continue
+		}
 		t.Run(role, func(t *testing.T) {
 			t.Parallel()
 
@@ -76,6 +81,9 @@ func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 	t.Parallel()
 
 	for _, spec := range execRoleSpecs {
+		if spec.newEngine == nil {
+			continue
+		}
 		t.Run("all_variants_"+spec.shortName, func(t *testing.T) {
 			t.Parallel()
 			wantVer := spec.binaryName + " " + activeconv.BinaryVersion + "\n"
@@ -106,7 +114,6 @@ func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 		argv []string
 		id   string
 	}{
-		{name: "pacer", argv: []string{"nectere-exec", "--role", "pacer", "--oneshot"}, id: "p-1"},
 		{name: "verify_worker", argv: []string{"nectere-exec", "--role", "verify-worker", "--oneshot"}, id: "vw-1"},
 		{name: "threshold_custodian", argv: []string{"nectere-exec", "threshold-custodian", "--oneshot"}, id: "tc-1"},
 		{name: "bft_authority", argv: []string{"nectere-exec", "--role=bft-authority", "--oneshot"}, id: "bft-1"},
@@ -211,7 +218,7 @@ func TestMulticall_ParityWithCmdEntrypointsAndAgents(t *testing.T) {
 	}
 	var multicallOnly []string
 	for _, role := range wantRegistered {
-		if !slices.Contains(discovered, role) {
+		if !slices.Contains(discovered, role) && execRolesByBinary[role].newEngine != nil {
 			multicallOnly = append(multicallOnly, role)
 		}
 	}
@@ -277,15 +284,11 @@ func TestMulticall_ParityWithCmdEntrypointsAndAgents(t *testing.T) {
 func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
-		t.Skip("skipping live go build symlink test in -short; covered by in-process argv[0] dispatch tests")
+		t.Skip("skipping signed binary builds under -short")
 	}
-
+	root := exttest.Plugin(t, "nectere-exec")
 	tmpDir := t.TempDir()
-	binPath := filepath.Join(tmpDir, "nectere-exec")
-	build := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build nectere-exec: %v\n%s", err, out)
-	}
+	binPath := filepath.Join(root, "bin", "nectere-exec")
 
 	// Verify --list-roles, --role, and positional dispatch on the compiled multicall binary.
 	listOut, err := exec.Command(binPath, "--list-roles").CombinedOutput()
@@ -299,7 +302,7 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 
 	for _, role := range expected12Roles {
 		linkPath := filepath.Join(tmpDir, role)
-		if err := os.Symlink("nectere-exec", linkPath); err != nil {
+		if err := os.Symlink(binPath, linkPath); err != nil {
 			t.Fatalf("symlink %s: %v", role, err)
 		}
 		out, err := exec.Command(linkPath, "--version").CombinedOutput()
@@ -313,6 +316,21 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 
 		// Verify --role and positional dispatch for every role against compiled binary.
 		spec := execRolesByBinary[role]
+		if spec.newEngine == nil {
+			for _, argv := range [][]string{{linkPath, "--oneshot"}, {binPath, "--role", spec.shortName, "--oneshot"}, {binPath, spec.binaryName, "--oneshot"}} {
+				cmd := exec.Command(argv[0], argv[1:]...)
+				cmd.Stdin = strings.NewReader(`{"id":"1","type":"init"}`)
+				out, err := cmd.CombinedOutput()
+				var resp execagents.OutgoingMessage
+				if err != nil || json.Unmarshal(out, &resp) != nil || !resp.OK || !resp.ZeroLLMTokens || resp.ID != "1" || len(resp.Capabilities) == 0 {
+					t.Fatalf("delegated %v: %v %s", argv, err, out)
+				}
+			}
+			cmd := exec.Command(linkPath, "--unknown-argument")
+			if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 2 {
+				t.Fatalf("%s flag syntax exit code: %v", role, err)
+			}
+		}
 		for _, argv := range [][]string{{"--role", spec.shortName, "--version"}, {spec.shortName, "--version"}} {
 			out, err := exec.Command(binPath, argv...).CombinedOutput()
 			if err != nil {
@@ -322,5 +340,15 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 				t.Fatalf("nectere-exec %v = %q, want %q", argv, string(out), want)
 			}
 		}
+	}
+
+	// An unsigned sibling with the expected filename must never run, even
+	// for an informational request through the compatibility alias.
+	if err := os.WriteFile(filepath.Join(root, "bin", "nectere-pacer"), []byte("#!/bin/sh\necho tampered\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binPath, "--role", "pacer", "--version")
+	if out, err := cmd.Output(); err == nil || cmd.ProcessState.ExitCode() != 1 || len(out) > 0 {
+		t.Fatalf("modified helper accepted: %v %q", err, out)
 	}
 }

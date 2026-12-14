@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://registry.containerlabs.io/v1/nectere-extension.schema.json",
+  "title": "Signed Nectere extension manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "version", "revision", "nectere", "nexum", "capabilities", "entry", "files", "signature"],
+  "properties": {
+    "schema": {"const": 1},
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"},
+    "version": {"$ref": "#/$defs/version"},
+    "revision": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+    "nectere": {"$ref": "#/$defs/range"},
+    "nexum": {"$ref": "#/$defs/range"},
+    "capabilities": {
+      "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true,
+      "items": {"enum": ["agent", "zero-token-helper", "skill", "pipeline-component", "verifier/witness"]},
+      "contains": {"enum": ["agent", "zero-token-helper", "skill", "pipeline-component"]},
+      "minContains": 1, "maxContains": 1
+    },
+    "entry": {"type": "string", "minLength": 1},
+    "protocol": {"const": 1},
+    "files": {"type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": {"$ref": "#/$defs/file"}},
+    "signature": {"type": "string", "pattern": "^[a-f0-9]{128}$"}
+  },
+  "allOf": [
+    {"if": {"properties": {"capabilities": {"contains": {"const": "zero-token-helper"}}}}, "then": {"required": ["protocol"], "properties": {"files": {"contains": {"required": ["target"]}}}}, "else": {"not": {"required": ["protocol"]}, "properties": {"files": {"items": {"not": {"required": ["target"]}}}}}},
+    {"if": {"properties": {"capabilities": {"contains": {"const": "agent"}}}}, "then": {"properties": {"entry": {"pattern": "^agents/[a-z][a-z0-9-]{0,62}/agent\\.md$"}}}},
+    {"if": {"properties": {"capabilities": {"contains": {"const": "zero-token-helper"}}}}, "then": {"properties": {"entry": {"pattern": "^agents/[a-z][a-z0-9-]{0,62}/agent\\.json$"}}}},
+    {"if": {"properties": {"capabilities": {"contains": {"const": "skill"}}}}, "then": {"properties": {"entry": {"pattern": "^skills/[a-z][a-z0-9-]{0,62}/SKILL\\.md$"}}}},
+    {"if": {"properties": {"capabilities": {"contains": {"const": "pipeline-component"}}}}, "then": {"properties": {"entry": {"pattern": "^pipelines/components/[a-z][a-z0-9-]{0,62}\\.yaml$"}}}},
+    {"if": {"properties": {"capabilities": {"contains": {"const": "verifier/witness"}}}}, "then": {"properties": {"capabilities": {"contains": {"enum": ["agent", "zero-token-helper"]}}}}}
+  ],
+  "$defs": {
+    "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"},
+    "range": {"type": "object", "additionalProperties": false, "required": ["min", "max_exclusive"], "properties": {"min": {"$ref": "#/$defs/version"}, "max_exclusive": {"$ref": "#/$defs/version"}}},
+    "file": {"type": "object", "additionalProperties": false, "required": ["path", "sha256"], "properties": {"path": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000]+(?<!/)$"}, "target": {"type": "string", "pattern": "^(linux|darwin)/(amd64|arm64)$"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "allOf": [{"if": {"required": ["target"]}, "then": {"properties": {"path": {"pattern": "^bin/nectere-[a-z0-9-]+$"}}}}]}
+  }
+}

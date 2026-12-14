@@ -1,15 +1,18 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/internal/extension"
 )
 
 type execRoleSpec struct {
@@ -24,10 +27,10 @@ var execRoleSpecs = []execRoleSpec{
 	{binaryName: "nectere-budget-treasurer", shortName: "budget-treasurer", newEngine: func() execagents.Engine { return execagents.NewBudgetTreasurerEngine() }},
 	{binaryName: "nectere-custody-gate", shortName: "custody-gate", newEngine: func() execagents.Engine { return execagents.NewCustodyGateEngine() }},
 	{binaryName: "nectere-event-sentinel", shortName: "event-sentinel", newEngine: func() execagents.Engine { return execagents.NewEventSentinelEngine() }},
-	{binaryName: "nectere-gate-witness", shortName: "gate-witness", newEngine: func() execagents.Engine { return execagents.NewGateWitnessEngine() }},
+	{binaryName: "nectere-gate-witness", shortName: "gate-witness"},
 	{binaryName: "nectere-liveness-detector", shortName: "liveness-detector", newEngine: func() execagents.Engine { return execagents.NewLivenessDetectorEngine() }},
 	{binaryName: "nectere-mesh-broker", shortName: "mesh-broker", newEngine: func() execagents.Engine { return execagents.NewMeshBrokerEngine() }},
-	{binaryName: "nectere-pacer", shortName: "pacer", newEngine: func() execagents.Engine { return execagents.NewPacerEngine() }},
+	{binaryName: "nectere-pacer", shortName: "pacer"},
 	{binaryName: "nectere-proof-verifier", shortName: "proof-verifier", newEngine: func() execagents.Engine { return execagents.NewProofVerifierEngine() }},
 	{binaryName: "nectere-threshold-custodian", shortName: "threshold-custodian", newEngine: func() execagents.Engine { return execagents.NewThresholdCustodianEngine() }},
 	{binaryName: "nectere-verify-worker", shortName: "verify-worker", newEngine: func() execagents.Engine { return execagents.NewVerifyWorkerEngine() }},
@@ -65,7 +68,7 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Fast-path: busybox/multicall symlink dispatch via filepath.Base(os.Args[0]).
 	// Matches all 12 Style #3 exec role binaries with exact CLI/exit parity.
 	if spec, ok := matchArgv0Role(argv0); ok {
-		return execagents.RunCLI(spec.binaryName, spec.newEngine(), args, stdin, stdout, stderr)
+		return spec.run(args, stdin, stdout, stderr)
 	}
 
 	// Direct invocation (e.g., nectere-exec --role <name> ... or nectere-exec <role> ...).
@@ -100,7 +103,37 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "nectere-exec: unknown role %q (valid roles: %s)\n", roleArg, strings.Join(canonicalRoleNames(), ", "))
 		return 2
 	}
-	return execagents.RunCLI(spec.binaryName, spec.newEngine(), rest, stdin, stdout, stderr)
+	return spec.run(rest, stdin, stdout, stderr)
+}
+
+func (spec execRoleSpec) run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if spec.newEngine != nil {
+		return execagents.RunCLI(spec.binaryName, spec.newEngine(), args, stdin, stdout, stderr)
+	}
+	// Resolve aliases relative to the installed multicall binary. argv[0] may
+	// be a symlink elsewhere and the working directory is caller-controlled.
+	path, err := os.Executable()
+	if err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	root, command := filepath.Dir(filepath.Dir(path)), "bin/"+spec.binaryName
+	if err == nil {
+		err = extension.VerifyBinary(root, command)
+	}
+	if err == nil {
+		cmd := exec.Command(filepath.Join(root, command), args...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+		err = cmd.Run()
+		if err == nil {
+			return 0
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
+			return exit.ExitCode()
+		}
+	}
+	fmt.Fprintf(stderr, "nectere-exec: %s: %v\n", spec.binaryName, err)
+	return 1
 }
 
 func matchArgv0Role(argv0 string) (execRoleSpec, bool) {

@@ -23,10 +23,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere-extensions/helpers"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/execagents"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/extension"
+	"github.com/WillBeebe/nectere/internal/exttest"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
@@ -659,16 +662,16 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 		newEngine                   func() execagents.Engine
 		payload                     json.RawMessage
 	}{
-		{"nectere-gate-witness", "approve", gateWS, w2Eng(execagents.NewGateWitnessEngine), w2JSON(execagents.GateWitnessPayload{
+		{"nectere-gate-witness", "approve", gateWS, w2Eng(helpers.NewGateWitnessEngine), w2JSON(helpers.GateWitnessPayload{
 			SwarmID: rootID, TaskName: "t_soak_gate", SubmitReview: &submitFalse,
-			Checks: []execagents.GateCheckSpec{{Name: "file_sha", Kind: "file_exists", Path: "soak_result.json", ExpectedSHA256: hex.EncodeToString(gateSum[:])}, {Name: "json_schema", Kind: "json_valid", Path: "soak_result.json", RequiredKeys: []string{"soak_gate", "slos", "status"}, MaxLines: 5}, {Name: "cmd_ok", Kind: "command", Argv: []string{"sh", "-c", "echo PASS"}, MustContain: []string{"PASS"}}},
+			Checks: []helpers.GateCheckSpec{{Name: "file_sha", Kind: "file_exists", Path: "soak_result.json", ExpectedSHA256: hex.EncodeToString(gateSum[:])}, {Name: "json_schema", Kind: "json_valid", Path: "soak_result.json", RequiredKeys: []string{"soak_gate", "slos", "status"}, MaxLines: 5}, {Name: "cmd_ok", Kind: "command", Argv: []string{"sh", "-c", "echo PASS"}, MustContain: []string{"PASS"}}},
 		})},
 		{"nectere-proof-verifier", "verified", "", w2Eng(execagents.NewProofVerifierEngine), w2JSON(execagents.ProofVerifierPayload{
 			TaskHandoffs:       []execagents.TaskHandoffVerifyInput{{Name: sampleHO.TaskName, Handoff: sampleHO.Handoff, ExpectedTaskID: sampleHO.TaskID, ExpectedResultHash: sampleHO.ResultHash}},
 			AccordBundles:      []execagents.AccordBundleVerifyInput{{Name: pubB.GateID, Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head}},
 			ReleasedRationales: []execagents.ReleasedRationalesVerifyInput{{Name: "soak_rationale", RevealRationaleAuthors: true, ParticipatingCount: 2, CommittedHashes: []string{ratHash}, Rationales: []execagents.ReleasedRationaleRecord{{Author: "v-root-1", Text: ratText, RationaleHash: ratHash, Salt: saltHex, Verified: true}}}},
 		})},
-		{"nectere-pacer", "increase", "", w2Eng(execagents.NewPacerEngine), w2JSON(execagents.PacerInput{NowUTC: "2026-12-09T18:55:00Z", ReadyTasks: 18, ActiveWorkers: 6, QuotaBuckets: []execagents.QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 82}}})},
+		{"nectere-pacer", "increase", "", w2Eng(helpers.NewPacerEngine), w2JSON(helpers.PacerInput{NowUTC: "2026-12-09T18:55:00Z", ReadyTasks: 18, ActiveWorkers: 6, QuotaBuckets: []helpers.QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 82}}})},
 		{"nectere-budget-treasurer", "ok", "", w2Eng(execagents.NewBudgetTreasurerEngine), w2JSON(execagents.BudgetTreasurerInput{NowUTC: "2026-12-09T18:55:00Z", Budget: execagents.TreeBudgetSnapshot{MaxTokens: 1_000_000, UsedTokens: 420_000, MaxWeightedUnits: 1_000_000, UsedWeightedUnits: 420_000}, MemberUsages: []execagents.MemberUsageSample{{MemberName: "w1", Model: "Gemini Pro", CostTier: "standard", Tokens: 45_000}}})},
 		{"nectere-liveness-detector", "healthy", "", w2Eng(execagents.NewLivenessDetectorEngine), w2JSON(execagents.LivenessInput{NowUTC: "2026-12-09T18:55:00Z", StallThresholdSeconds: 300, Tasks: liveTasks, Members: []execagents.LivenessMemberNode{{Name: "w-live", Role: "worker", State: "working", LastActiveUTC: "2026-12-09T18:54:45Z"}}})},
 		{"nectere-actuator", "verified_dry_run", "", w2Eng(execagents.NewActuatorEngine), w2JSON(execagents.ActuatorPayload{SwarmID: rootID, NowUTC: "2026-12-09T18:55:00Z", Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head, ActionKind: "verify_only", DryRun: true})},
@@ -676,6 +679,15 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 		{"nectere-event-sentinel", "healthy", "", w2Eng(execagents.NewEventSentinelEngine), w2JSON(execagents.EventSentinelInput{SwarmID: rootID, ScopeKey: "soak-sentinel", NowUTC: "2026-12-09T18:55:00Z", Health: &execagents.SentinelHealthSnapshot{Status: "ok", LSConnected: &lsTrue, ActiveSSESubscribers: 2}})},
 	}
 	const iters = 20
+	// Stale pre-migration binaries on the developer's PATH or in an installed
+	// plugin must not stand in for the two signed companion helpers.
+	helperRoot := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
+	if helperRoot == "" {
+		helperRoot = exttest.Plugin(t, "nectere-exec")
+	} else {
+		_, err := extension.VerifyPlugin(helperRoot, extension.Target(), extension.Trust())
+		w2NoErr(t, err, "SLO4 verify packaged helpers")
+	}
 	parts, worstIn, worstBin, binsTested := make([]string, 0, len(cases)), time.Duration(0), time.Duration(0), 0
 	for _, sc := range cases {
 		eng, turnLats := sc.newEngine(), make([]time.Duration, iters)
@@ -704,7 +716,13 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 		}
 		worstIn = max(worstIn, p95)
 		short, binEntry := strings.TrimPrefix(sc.binName, "nectere-"), ""
-		if binPath := soakFindStyle3Binary(env.pluginRoot, sc.binName); binPath != "" {
+		var binPath string
+		if sc.binName == "nectere-gate-witness" || sc.binName == "nectere-pacer" {
+			binPath = filepath.Join(helperRoot, "bin", sc.binName)
+		} else {
+			binPath = soakFindStyle3Binary(env.pluginRoot, sc.binName)
+		}
+		if binPath != "" {
 			binP95 := soakRunStyle3Binary(t, env.ctx, binPath, rootID, sc.wsRoot, sc.binName, sc.wantAction, sc.payload, initLine, iters)
 			worstBin, binsTested, binEntry = max(worstBin, binP95), binsTested+1, fmt.Sprintf("/bin=%v", binP95.Round(time.Microsecond))
 		}

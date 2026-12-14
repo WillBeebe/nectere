@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere-extensions/helpers"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execagents"
 	"github.com/WillBeebe/nectere/internal/execauth"
@@ -261,16 +262,16 @@ func TestExecAuth_Style3GateWitnessSignedReviewSub500msZeroTokens(t *testing.T) 
 	h.setupReportedTask(t, sid, coordConv, w1.ConversationID, w1.Name, "gate-wit", "t_gate", "Deliver", "manifest.json ok", "Deliverable verified: manifest.json written with status=ok.", "Manifest ready")
 
 	client := tryExtV(execagents.NewHTTPClient(env))(t, "NewHTTPClient")
-	payloadRaw, _ := json.Marshal(execagents.GateWitnessPayload{
+	payloadRaw, _ := json.Marshal(helpers.GateWitnessPayload{
 		SwarmID: sid, TaskName: "t_gate", WorkDir: wsDir,
-		Checks: []execagents.GateCheckSpec{
+		Checks: []helpers.GateCheckSpec{
 			{Name: "manifest_exists", Kind: "file_exists", Path: "manifest.json", MustContain: []string{`"status":"ok"`}},
 			{Name: "manifest_json", Kind: "json_valid", Path: "manifest.json", RequiredKeys: []string{"status", "version"}},
 			{Name: "artifact_readback", Kind: "artifact_check", MustContain: []string{"Deliverable verified"}},
 		},
 	})
 	start := time.Now()
-	turnResp, err := execagents.NewGateWitnessEngine().HandleTurn(ctx, client, env, execagents.TurnRequest{
+	turnResp, err := helpers.NewGateWitnessEngine().HandleTurn(ctx, client, env, execagents.TurnRequest{
 		ID: "turn-1", Type: "turn", SwarmID: sid, TaskName: "t_gate", WorkspaceRoot: wsDir, Payload: payloadRaw,
 	})
 	elapsed := time.Since(start)
@@ -278,7 +279,7 @@ func TestExecAuth_Style3GateWitnessSignedReviewSub500msZeroTokens(t *testing.T) 
 	if err != nil || elapsed >= execReviewLatencyBudget || turnResp.Action != "approve" {
 		t.Fatalf("HandleTurn err=%v elapsed=%v budget=%v resp=%+v", err, elapsed, execReviewLatencyBudget, turnResp)
 	}
-	if gd, ok := turnResp.Data.(execagents.GateWitnessResult); !ok || !gd.ReviewSubmitted || !gd.Passed || gd.Dissent {
+	if gd, ok := turnResp.Data.(helpers.GateWitnessResult); !ok || !gd.ReviewSubmitted || !gd.Passed || gd.Dissent {
 		t.Fatalf("unexpected GateWitnessResult: %+v", turnResp.Data)
 	}
 	after, _ := h.Mgr.GetSwarm(sid)
