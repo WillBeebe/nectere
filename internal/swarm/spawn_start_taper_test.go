@@ -470,6 +470,10 @@ func TestSpawnStartTaper_PreEvaluateWaitingPathsRerouteReadOnlyAndRaceFree(t *te
 		}
 
 		h, _, _ := newTaperTestHarness(t, tr)
+		// Only the concurrent pre-evaluations should touch this fixture. The
+		// watchdog can drain t_wait and the claim wake can dirty w1.
+		h.mgr.watchdog.Stop()
+		h.mgr.waker.Stop()
 		f := h.initSwarm("conv-coord-reroute-"+name, "Reroute "+name, "Verify read-only reroute pre-eval under RLock", func(r *InitSwarmRequest) {
 			r.AutoDispatch = boolPtr(false)
 			r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
