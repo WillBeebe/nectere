@@ -24,7 +24,6 @@ import (
 
 const (
 	serviceArg = "--nectere-internal-lease-service"
-	maxTasks   = 64
 	maxRequest = 1 << 20
 	maxOutput  = 64 << 10
 )
@@ -47,8 +46,23 @@ func init() {
 	}
 }
 
-// Run starts a confined process tree on the local Linux user service manager.
+// Run starts a confined process tree on the local Linux user service manager
+// under a freshly generated transient unit name.
 func Run(ctx context.Context, spec Spec, workspace string, deadline time.Time) (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	unit := unitPrefix + hex.EncodeToString(nonce[:]) + unitSuffix
+	return RunUnit(ctx, unit, spec, workspace, deadline)
+}
+
+// RunUnit starts a confined process tree on the local Linux user service manager
+// using a pre-recorded canonical transient unit name.
+func RunUnit(ctx context.Context, unit string, spec Spec, workspace string, deadline time.Time) (string, error) {
+	if err := ValidateUnit(unit); err != nil {
+		return "", err
+	}
 	if err := spec.Validate(); err != nil {
 		return "", err
 	}
@@ -75,11 +89,6 @@ func Run(ctx context.Context, spec Spec, workspace string, deadline time.Time) (
 	if strings.ContainsAny(executable, "%$") {
 		return "", errors.New("launcher path contains a systemd expansion character")
 	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return "", err
-	}
-	unit := "nectere-lease-" + hex.EncodeToString(nonce[:]) + ".service"
 	req, err := json.Marshal(serviceRequest{spec, deadline, unit})
 	if err != nil || len(req) >= maxRequest {
 		return "", errors.New("invalid or oversized lease worker specification")
@@ -195,6 +204,9 @@ func serveWorker() error {
 	if err := json.Unmarshal(line, &req); err != nil {
 		return err
 	}
+	if err := ValidateUnit(req.Unit); err != nil {
+		return err
+	}
 	if err := req.Spec.Validate(); err != nil {
 		return err
 	}
@@ -223,33 +235,24 @@ func serveWorker() error {
 // The system manager can silently ignore unavailable controllers. Verify the
 // kernel's effective local limits inside the unit before allowing any work.
 func verifyCgroup(req serviceRequest) error {
+	var fs unix.Statfs_t
+	if err := unix.Statfs("/sys/fs/cgroup", &fs); err != nil {
+		return fmt.Errorf("stat cgroup v2 filesystem: %w", err)
+	}
+	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return errors.New("lease worker requires a mounted cgroup v2 filesystem at /sys/fs/cgroup")
+	}
 	data, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return err
 	}
-	path := strings.TrimPrefix(strings.TrimSpace(string(data)), "0::")
-	if !filepath.IsAbs(path) || filepath.Base(path) != req.Unit || !strings.HasPrefix(req.Unit, "nectere-lease-") {
+	trimmed := strings.TrimSpace(string(data))
+	cgPath, ok := strings.CutPrefix(trimmed, "0::")
+	if !ok || !filepath.IsAbs(cgPath) || strings.ContainsAny(cgPath, "\n\r") {
 		return errors.New("lease worker requires its own cgroup v2 systemd service")
 	}
-	dir := filepath.Join("/sys/fs/cgroup", path)
-	for name, limit := range map[string]int64{"memory.max": req.Spec.MemoryBytes, "memory.swap.max": 0, "pids.max": maxTasks} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return err
-		}
-		value, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-		if err != nil || value < 0 || value > limit {
-			return fmt.Errorf("unavailable or insufficient cgroup limit %s", name)
-		}
-	}
-	data, err = os.ReadFile(filepath.Join(dir, "cpu.max"))
-	if err != nil {
-		return err
-	}
-	var quota, period int64
-	if n, _ := fmt.Fscan(strings.NewReader(string(data)), &quota, &period); n != 2 ||
-		quota <= 0 || period <= 0 || quota*100 > int64(req.Spec.CPUPercent)*period {
-		return errors.New("unavailable or insufficient cgroup CPU quota")
-	}
-	return nil
+	dir := filepath.Join("/sys/fs/cgroup", cgPath)
+	return verifyCgroupValues(trimmed, req.Unit, req.Spec, func(name string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(dir, name))
+	})
 }

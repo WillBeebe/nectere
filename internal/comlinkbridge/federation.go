@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
@@ -144,7 +145,7 @@ func IsKnownFederationOp(op string) bool {
 		OpCustodyStatusReply:
 		return true
 	default:
-		return IsRemoteControlOp(op) || IsDecisionEvalOp(op) || IsPacketOp(op)
+		return IsRemoteControlOp(op) || IsDecisionEvalOp(op) || IsComputeOp(op) || IsPacketOp(op)
 	}
 }
 
@@ -299,6 +300,7 @@ type HostCapacity struct {
 	WarmRepoFingerprints      []string          `json:"warm_repo_fps,omitempty"`
 	GoCacheWarm               bool              `json:"gocache_warm,omitempty"`
 	AvailableTools            []string          `json:"available_tools,omitempty"`
+	ComputeQuote              *compute.Quote    `json:"compute_quote,omitempty"`
 }
 
 func cloneHostCapacity(c HostCapacity) HostCapacity {
@@ -335,6 +337,10 @@ func cloneHostCapacity(c HostCapacity) HostCapacity {
 		for k, v := range c.TokenUsage {
 			out.TokenUsage[k] = v
 		}
+	}
+	if c.ComputeQuote != nil {
+		q := *c.ComputeQuote
+		out.ComputeQuote = &q
 	}
 	return out
 }
@@ -385,59 +391,62 @@ type RemoteDispatchRecord struct {
 }
 
 type hostCircuit struct {
-	peerNumber            string
-	peerSpec              string
-	callID                string
-	bulkCallID            string // optional secondary lane dedicated to OpArtifactChunk / OpArtifactAck when DualLane is enabled
-	bulkInbound           bool   // true when bulkCallID was accepted from an inbound ring
-	bulkAnswered          bool   // true once bulkCallID has been answered (inbound Answer() or outbound "answer" event)
-	bulkConfirmed         bool   // true once bulk traffic (OpArtifactChunk / OpArtifactAck) arrived on bulkCallID
-	bulkDialing           bool
-	bulkDialDone          chan struct{}
-	bulkAnswerCh          chan struct{} // closed when outbound bulkCallID receives "answer" or is cleared
-	earlyBulkAnswerCallID string        // records early "answer" callID arriving before EnsureDualLaneBulkCall binds bulkCallID
-	bulkDropAt            time.Time     // cooldown marker after bulk lane drop/dial error so SendTransfer avoids immediate redial loops
-	dataLanes             []*dataLane
-	dataLaneByCall        map[string]*dataLane
-	pendingInboundLanes   map[string]time.Time
-	earlyDataAnswers      map[string]bool
-	dataDialing           bool
-	dataDropAt            time.Time
-	dialing               bool
-	dialDone              chan struct{}
-	peerHelloSeen         bool     // true once a signed v2/v3 OpHostHello was verified on this circuit
-	peerDualLane          bool     // peer advertised DualLane=true in its signed OpHostHello
-	peerAcceptsSelf       bool     // explicit bilateral allowlist bit advertised by peer in OpHostHello / heartbeat
-	peerAcceptsSelfKnown  bool     // true once peer explicitly reported AcceptsSelf in wire frame
-	hasCapacitySample     bool     // true once initial capacity sample seeded EMA smoothing
-	peerNexumVersion      string   // advertised peer Nexum version (e.g. v3.0.0)
-	peerAgreementProtocol string   // advertised peer agreement protocol (e.g. comlink-agreement-v3)
-	peerCapabilities      []string // advertised peer capability tags
-	state                 CircuitState
-	inbound               bool
-	answered              bool
-	protoVersion          int // 0 = handshaking, 1 = legacy v1 (max 1 stream), 2 = multiplexed v2
-	peerPub               *nex.Public
-	peerPubID             string
-	helloCallID           string
-	helloNonce            string
-	peerNonce             string
-	echoedPeer            bool
-	helloVerified         bool
-	helloSentAt           time.Time
-	helloTimer            *time.Timer
-	capacity              HostCapacity
-	streams               map[streamKey]*virtualStream
-	queuedOutbound        []queuedOutbound
-	transferSem           chan struct{}     // per-peer cap on concurrent outbound SendTransfer loops
-	seenArtifactAck       atomic.Bool       // true once peer has sent at least one OpArtifactAck (enables ACK-paced release)
-	protocols             map[string]string // comlink agreement_id -> taskName
-	lastActivity          time.Time
-	lastHeartbeat         time.Time
-	disconnectedAt        time.Time
-	lastDropReason        string
-	redialCancel          context.CancelFunc
-	redialing             bool
+	peerNumber                 string
+	peerSpec                   string
+	callID                     string
+	bulkCallID                 string // optional secondary lane dedicated to OpArtifactChunk / OpArtifactAck when DualLane is enabled
+	bulkInbound                bool   // true when bulkCallID was accepted from an inbound ring
+	bulkAnswered               bool   // true once bulkCallID has been answered (inbound Answer() or outbound "answer" event)
+	bulkConfirmed              bool   // true once bulk traffic (OpArtifactChunk / OpArtifactAck) arrived on bulkCallID
+	bulkDialing                bool
+	bulkDialDone               chan struct{}
+	bulkAnswerCh               chan struct{} // closed when outbound bulkCallID receives "answer" or is cleared
+	earlyBulkAnswerCallID      string        // records early "answer" callID arriving before EnsureDualLaneBulkCall binds bulkCallID
+	bulkDropAt                 time.Time     // cooldown marker after bulk lane drop/dial error so SendTransfer avoids immediate redial loops
+	dataLanes                  []*dataLane
+	dataLaneByCall             map[string]*dataLane
+	pendingInboundLanes        map[string]time.Time
+	earlyDataAnswers           map[string]bool
+	dataDialing                bool
+	dataDropAt                 time.Time
+	dialing                    bool
+	dialDone                   chan struct{}
+	peerHelloSeen              bool     // true once a signed v2/v3 OpHostHello was verified on this circuit
+	peerDualLane               bool     // peer advertised DualLane=true in its signed OpHostHello
+	peerAcceptsSelf            bool     // explicit bilateral allowlist bit advertised by peer in OpHostHello / heartbeat
+	peerAcceptsSelfKnown       bool     // true once peer explicitly reported AcceptsSelf in wire frame
+	hasCapacitySample          bool     // true once initial capacity sample seeded EMA smoothing
+	peerNexumVersion           string   // advertised peer Nexum version (e.g. v3.0.0)
+	peerAgreementProtocol      string   // advertised peer agreement protocol (e.g. comlink-agreement-v3)
+	peerCapabilities           []string // advertised peer capability tags
+	state                      CircuitState
+	inbound                    bool
+	answered                   bool
+	protoVersion               int // 0 = handshaking, 1 = legacy v1 (max 1 stream), 2 = multiplexed v2
+	peerPub                    *nex.Public
+	peerPubID                  string
+	helloCallID                string
+	helloNonce                 string
+	peerNonce                  string
+	echoedPeer                 bool
+	helloVerified              bool
+	helloSentAt                time.Time
+	helloTimer                 *time.Timer
+	capacity                   HostCapacity
+	computeQuoteUpdatedAt      time.Time
+	lastComputeCapAdvertisedAt time.Time
+	boundClient                *Client
+	streams                    map[streamKey]*virtualStream
+	queuedOutbound             []queuedOutbound
+	transferSem                chan struct{}     // per-peer cap on concurrent outbound SendTransfer loops
+	seenArtifactAck            atomic.Bool       // true once peer has sent at least one OpArtifactAck (enables ACK-paced release)
+	protocols                  map[string]string // comlink agreement_id -> taskName
+	lastActivity               time.Time
+	lastHeartbeat              time.Time
+	disconnectedAt             time.Time
+	lastDropReason             string
+	redialCancel               context.CancelFunc
+	redialing                  bool
 }
 
 // remoteOpMessage is the v2 Comlink JSON frame envelope.
@@ -1305,6 +1314,9 @@ func buildLocalCapacitySnapshot(capFn func() HostCapacity, hostLabel string, dua
 	if capInfo.UpdatedAt.IsZero() {
 		capInfo.UpdatedAt = time.Now().UTC()
 	}
+	// Generic LocalCapacityFn snapshots never carry compute quotes; per-peer
+	// quotes are attached exclusively after circuit verification via SetCompute.
+	capInfo.ComputeQuote = nil
 	return capInfo
 }
 
@@ -1606,6 +1618,10 @@ func resetHandshakeStateLocked(c *hostCircuit) {
 	c.peerPubID = ""
 	c.peerHelloSeen = false
 	c.peerDualLane = false
+	c.capacity.ComputeQuote = nil
+	c.computeQuoteUpdatedAt = time.Time{}
+	c.lastComputeCapAdvertisedAt = time.Time{}
+	c.boundClient = nil
 }
 
 func emitCircuitRedial(outcome, reason string, d time.Duration) {

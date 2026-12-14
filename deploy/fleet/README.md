@@ -2,6 +2,8 @@
 
 This directory contains public, parameterized templates and the end-to-end operational runbook for running Nectere fleets under `nectere-sup` (an Erlang/OTP-style two-tier supervisor for `dag-runner`) and distributing build-once, Ed25519-signed releases via `nectere-rel` over GCS, HTTPS, local `file://` mirrors, and Comlink `OpReleaseAnnounce`.
 
+For paired, signed reservations and the local compute CLI, see [Paired compute deployment](compute.md).
+
 ## Files in `deploy/fleet/`
 
 | File | Purpose | Target Install Path |

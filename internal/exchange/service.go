@@ -1,0 +1,249 @@
+package exchange
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/internal/compute"
+)
+
+func (e *endpoint) refresh(ctx context.Context, a compute.Allowance) error {
+	if !slices.ContainsFunc(e.config.Quotas, func(q compute.QuotaAuthority) bool {
+		return q.AllowGrant && q.Account == a.Account && q.Bucket == a.Bucket && q.Provider == e.config.Machine.ID
+	}) {
+		return compute.ErrQuotaNotAuthoritative
+	}
+	f, err := os.Open(e.config.TelemetryFile)
+	if err != nil {
+		return compute.ErrQuotaMissing
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 1<<20 {
+		return compute.ErrQuotaInvalid
+	}
+	b, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	var reports []compute.Telemetry
+	if err != nil || int64(len(b)) != st.Size() || decode(b, &reports) != nil {
+		return compute.ErrQuotaInvalid
+	}
+	// Each file is an atomic snapshot. Two entries for the same authority
+	// and window are ambiguous even if the first one appears current.
+	var match *compute.Telemetry
+	for i := range reports {
+		r := &reports[i]
+		if r.Provider == e.config.Machine.ID && r.Account == a.Account && r.Bucket == a.Bucket && r.Reset.Equal(a.Reset) {
+			if match != nil {
+				return compute.ErrQuotaConflict
+			}
+			match = r
+		}
+	}
+	if match == nil {
+		return compute.ErrQuotaMissing
+	}
+	return compute.RefreshQuota(ctx, e.ledger.DB(), *match, time.Now())
+}
+
+func Serve(ctx context.Context, b *comlinkbridge.Bridge, config string) error {
+	c, err := Load(config)
+	if err != nil {
+		return err
+	}
+	keys, err := loadKeys(c.Credential)
+	if err != nil {
+		return err
+	}
+	r, err := compute.NewProviderRunner(c.Profile.Spec, c.Profile.Isolation, c.Dir)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, b, c, keys, r)
+}
+
+func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, runner compute.Runner) error {
+	if err := c.validate(); err != nil {
+		return err
+	}
+	pub, err := k.public()
+	if err != nil || !pub.valid() || pub.Party.PartyID != c.Machine.ID || bytes.Equal(pub.Grant, c.Pins.Grant) || pub.Party.PublicKey == c.Pins.Party.PublicKey || pub.Builder.ID() == c.Pins.Builder.ID() {
+		return errors.New("invalid local compute key binding")
+	}
+	if c.Machine.Labels == nil {
+		c.Machine.Labels = map[string]string{}
+	}
+	c.Machine.Labels["isolation"] = c.Profile.Isolation
+	l, err := compute.OpenLedger(compute.LedgerConfig{Path: filepath.Join(c.Dir, "provider.sqlite"), Machine: c.Machine, Key: k.Grant})
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	for _, q := range c.Quotas {
+		if err := compute.ConfigureQuotaAuthority(ctx, l.DB(), q); err != nil {
+			return err
+		}
+	}
+	a, err := compute.NewAuthority(ctx, l, runner, pub.Grant, c.Profile, &k.Builder, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := a.Shutdown(stop); err != nil {
+			log.Printf("compute shutdown: %v", err)
+		}
+	}()
+	e := &endpoint{config: c, keys: k, bridge: b, ledger: l, authority: a}
+	// The ledger's process lock permits only one socket owner. Never remove
+	// another file type, even when it occupies the configured socket path.
+	sock := filepath.Join(c.Dir, "compute.sock")
+	if info, err := os.Lstat(sock); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return errors.New("unexpected compute socket path")
+		}
+		if err := os.Remove(sock); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err = os.Chmod(sock, 0600); err != nil {
+		return err
+	}
+	if err = b.SetCompute(c.Peer, e.quote, e.handle); err != nil {
+		return err
+	}
+	// Install the restricted dispatch policy before permitting the circuit.
+	// Existing harness peers continue using their own transport policies.
+	workers, err := comlinkbridge.ParseAllowedWorkers(os.Getenv(comlinkbridge.EnvAllowedWorkers))
+	if err != nil {
+		return err
+	}
+	if pin, ok := workers[c.Peer]; ok && pin != "" && pin != c.DaemonID {
+		return errors.New("conflicting daemon key")
+	}
+	workers[c.Peer] = c.DaemonID
+	var entries []string
+	for peer, pin := range workers {
+		if pin != "" {
+			peer += "=" + pin
+		}
+		entries = append(entries, peer)
+	}
+	if err := b.Federation.SetAllowedWorkers(strings.Join(entries, ",")); err != nil {
+		return err
+	}
+	b.Federation.TriggerRedialAll()
+	srv := &http.Server{Handler: http.HandlerFunc(e.local), ReadTimeout: 10 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 4096}
+	defer srv.Close()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(listener) }()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			probe, finish := context.WithTimeout(ctx, 5*time.Second)
+			err := e.probe(probe)
+			finish()
+			wait := 2 * time.Second
+			if err == nil {
+				wait = 10 * time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-serveErr:
+			return err
+		case <-tick.C:
+			limit, done := context.WithTimeout(ctx, 5*time.Second)
+			err := a.Reconcile(limit)
+			done()
+			if err != nil && ctx.Err() == nil {
+				log.Printf("compute reconciliation: %v", err)
+			}
+		}
+	}
+}
+
+func (e *endpoint) local(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.URL.Path != "/compute" {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	var cmd Command
+	if err != nil || decode(data, &cmd) != nil {
+		http.Error(w, "invalid compute command", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	resp, err := e.request(ctx, cmd)
+	if err != nil {
+		resp = Response{Error: err.Error()}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// Call connects a local harness to the same reservation authority as every
+// other harness on this host. It never opens the ledger or loads private keys.
+func Call(ctx context.Context, dir string, cmd Command) (Response, error) {
+	var out Response
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "compute.sock"))
+	}}
+	defer tr.CloseIdleConnections()
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		return out, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://localhost/compute", bytes.NewReader(raw))
+	if err != nil {
+		return out, err
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return out, fmt.Errorf("compute: %s", resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+		return out, err
+	}
+	if out.Error != "" {
+		return out, errors.New(out.Error)
+	}
+	return out, nil
+}

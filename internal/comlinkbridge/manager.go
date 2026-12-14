@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -395,6 +396,44 @@ func (b *Bridge) CallRemoteOperatorRead(ctx context.Context, peer string, req Op
 		b.initDefaultPacketMesh()
 	}
 	return b.Federation.CallRemoteOperatorRead(ctx, peer, req)
+}
+
+// SetCompute binds (or clears when quote and handle are both nil) the fresh
+// expiring compute.Quote provider and verified compute RPC handler for peer,
+// and gates non-compute inbound ops for that peer to host_hello, heartbeat/capacity,
+// and compute RPC frames.
+func (b *Bridge) SetCompute(peer string, quote func() compute.Quote, handle func(ctx context.Context, peer, call string, payload []byte) ([]byte, error)) error {
+	if b == nil || b.Federation == nil {
+		return errors.New("comlinkbridge: federation bridge unavailable")
+	}
+	return b.Federation.SetCompute(peer, quote, handle)
+}
+
+// ComputeRPC sends a bounded compute request payload over peer's verified answered
+// Comlink circuit and returns the correlated response from that exact peer and call.
+func (b *Bridge) ComputeRPC(ctx context.Context, peer string, payload []byte) ([]byte, error) {
+	if b == nil || b.Federation == nil {
+		return nil, errors.New("comlinkbridge: federation bridge unavailable")
+	}
+	return b.Federation.ComputeRPC(ctx, peer, payload)
+}
+
+// ComputeCall returns the current connected Comlink Client and answered callID
+// bound to peer's verified online circuit for use with Comlink agreement tools.
+func (b *Bridge) ComputeCall(peer string) (*Client, string, error) {
+	if b == nil || b.Federation == nil {
+		return nil, "", errors.New("comlinkbridge: federation bridge unavailable")
+	}
+	return b.Federation.ComputeCall(peer)
+}
+
+// ComputeQuote returns the latest fresh, non-expired compute.Quote advertised by
+// peer over HostCapacity, excluding offline, unverified, expired, or stale peers.
+func (b *Bridge) ComputeQuote(peer string) (compute.Quote, bool) {
+	if b == nil || b.Federation == nil {
+		return compute.Quote{}, false
+	}
+	return b.Federation.ComputeQuote(peer)
 }
 
 func (b *Bridge) initDefaultPacketMesh() {

@@ -8,6 +8,20 @@ import (
 	"time"
 )
 
+var errLinuxOnly = errors.New("lease workers require Linux with systemd, cgroup v2 and bubblewrap")
+
 func Run(context.Context, Spec, string, time.Time) (string, error) {
-	return "", errors.New("lease workers require Linux with systemd, cgroup v2 and bubblewrap")
+	return "", errLinuxOnly
+}
+
+func RunUnit(context.Context, string, Spec, string, time.Time) (string, error) {
+	return "", errLinuxOnly
+}
+
+func Probe(context.Context, Spec) error {
+	return errLinuxOnly
+}
+
+func StopUnit(context.Context, string) error {
+	return errLinuxOnly
 }

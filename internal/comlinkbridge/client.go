@@ -94,6 +94,8 @@ func normalizeNectereOp(raw string) string {
 	case OpHostHello,
 		OpHostHeartbeat,
 		OpHostCapacity,
+		OpComputeReq,
+		OpComputeResp,
 		OpRepoSyncProbe,
 		OpRepoSyncHeads,
 		OpLaneBind,
@@ -233,6 +235,7 @@ type Event struct {
 
 // Config configures the optional persistent Comlink handset bridge.
 type Config struct {
+	AgreementUnixHeight     bool
 	HandsetBinary           string
 	LocalConfig             string
 	StateDir                string
@@ -297,6 +300,7 @@ func ConfigFromEnv() (Config, bool) {
 	}
 	return Config{
 		HandsetBinary:           bin,
+		AgreementUnixHeight:     strings.TrimSpace(os.Getenv("NECTERE_COMPUTE_CONFIG")) != "",
 		LocalConfig:             strings.TrimSpace(os.Getenv("NECTERE_COMLINK_LOCAL_CONFIG")),
 		StateDir:                state,
 		DataDir:                 dataDir,
@@ -659,6 +663,12 @@ type whoisInFlight struct {
 	err  error
 }
 
+type writeReq struct {
+	ctx  context.Context
+	raw  []byte
+	done chan error
+}
+
 // Client is a concurrency-safe MCP stdio JSON-RPC 2.0 client speaking
 // comlink.fyi/events v1 to a local Comlink handset.
 type Client struct {
@@ -676,6 +686,7 @@ type Client struct {
 	bpCh           chan BackpressureSignal
 
 	writeMu   sync.Mutex
+	writeCh   chan writeReq
 	pendingMu sync.Mutex
 	pending   map[int64]chan rpcEnvelope
 	nextID    atomic.Int64
@@ -808,6 +819,9 @@ func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (
 		"--roots", filepath.Join(cfg.StateDir, "roots.json"),
 		"--endpoint", endpoint,
 	}
+	if cfg.AgreementUnixHeight {
+		args = append(args, "--agreement-unix-height")
+	}
 	if maxCalls > 1 {
 		args = append(args, "--max-calls", strconv.Itoa(maxCalls))
 	}
@@ -879,9 +893,11 @@ func connectPipes(ctx context.Context, cancel context.CancelFunc, r io.ReadClose
 		bpDebounce:     bpDebounce,
 		disableBPFrame: opts.DisableBPFrame,
 		bpCh:           make(chan BackpressureSignal, 64),
+		writeCh:        make(chan writeReq),
 		pending:        make(map[int64]chan rpcEnvelope),
 		done:           make(chan struct{}),
 	}
+	go c.writeLoop()
 	go c.readLoop()
 	go c.backpressureLoop()
 	if c.eventsChan != nil {
@@ -1164,19 +1180,81 @@ func (c *Client) readLoop() {
 	}
 }
 
+func (c *Client) writeLoop() {
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case req := <-c.writeCh:
+			if c.closed.Load() {
+				req.done <- errors.New("comlinkbridge: session closed")
+				continue
+			}
+			if err := req.ctx.Err(); err != nil {
+				req.done <- err
+				continue
+			}
+			_, err := c.writer.Write(req.raw)
+			req.done <- err
+		}
+	}
+}
+
 func (c *Client) sendJSON(v any) error {
+	return c.sendJSONContext(context.Background(), v)
+}
+
+func (c *Client) sendJSONContext(ctx context.Context, v any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.closed.Load() {
+		return errors.New("comlinkbridge: session closed")
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.closed.Load() {
+	if c.writeCh == nil {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if c.closed.Load() {
+			return errors.New("comlinkbridge: session closed")
+		}
+		_, err = c.writer.Write(raw)
+		return err
+	}
+	req := writeReq{
+		ctx:  ctx,
+		raw:  raw,
+		done: make(chan error, 1),
+	}
+	select {
+	case c.writeCh <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return errors.New("comlinkbridge: session disconnected")
+	case <-c.ctx.Done():
 		return errors.New("comlinkbridge: session closed")
 	}
-	_, err = c.writer.Write(raw)
-	return err
+	select {
+	case err := <-req.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return errors.New("comlinkbridge: session disconnected")
+	case <-c.ctx.Done():
+		return errors.New("comlinkbridge: session closed")
+	}
 }
 
 func (c *Client) sendNotification(method string, params any) error {
@@ -1184,6 +1262,12 @@ func (c *Client) sendNotification(method string, params any) error {
 }
 
 func (c *Client) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	id := c.nextID.Add(1)
 	ch := make(chan rpcEnvelope, 1)
 	c.pendingMu.Lock()
@@ -1194,7 +1278,7 @@ func (c *Client) callRPC(ctx context.Context, method string, params any) (json.R
 	c.pending[id] = ch
 	c.pendingMu.Unlock()
 
-	if err := c.sendJSON(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}); err != nil {
+	if err := c.sendJSONContext(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}); err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()

@@ -16,7 +16,30 @@ import (
 	"time"
 )
 
-const ProfilesEnv = "NECTERE_WORKER_PROFILES"
+const (
+	ProfilesEnv = "NECTERE_WORKER_PROFILES"
+	unitPrefix  = "nectere-lease-"
+	unitSuffix  = ".service"
+	unitHexLen  = 32
+)
+
+// ValidateUnit enforces the canonical transient service unit name format
+// "nectere-lease-<32 lowercase hex>.service".
+func ValidateUnit(unit string) error {
+	if len(unit) != len(unitPrefix)+unitHexLen+len(unitSuffix) ||
+		!strings.HasPrefix(unit, unitPrefix) ||
+		!strings.HasSuffix(unit, unitSuffix) {
+		return fmt.Errorf("invalid lease worker unit %q", unit)
+	}
+	hexPart := unit[len(unitPrefix) : len(unit)-len(unitSuffix)]
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return fmt.Errorf("invalid lease worker unit %q", unit)
+		}
+	}
+	return nil
+}
 
 // Spec comes from the operator's profile file. Command arguments are literal.
 type Spec struct {

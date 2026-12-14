@@ -1092,9 +1092,10 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 	hostLabel := f.hostLabel
 	dualLane := f.isDualLaneEnabledLocked()
 	type target struct {
-		peerNum     string
-		callID      string
-		acceptsSelf bool
+		peerNum      string
+		callID       string
+		protoVersion int
+		acceptsSelf  bool
 	}
 	var targets []target
 	var staleDialCalls []string
@@ -1102,9 +1103,14 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 	snapDirty := false
 	const defaultDialAnswerTimeout = 20 * time.Second
 	for peerNum, c := range f.circuits {
-		if c.state == CircuitOnline && c.protoVersion == ComlinkProtoV2 && c.callID != "" {
+		if c.state == CircuitOnline && (c.protoVersion == ComlinkProtoV2 || c.protoVersion == ComlinkProtoV3) && c.callID != "" {
 			_, acceptsSelf := f.allowedParents[peerNum]
-			targets = append(targets, target{peerNum: peerNum, callID: c.callID, acceptsSelf: acceptsSelf})
+			targets = append(targets, target{
+				peerNum:      peerNum,
+				callID:       c.callID,
+				protoVersion: c.protoVersion,
+				acceptsSelf:  acceptsSelf,
+			})
 			continue
 		}
 		if c.state == CircuitDialing && !c.dialing && !c.redialing && c.callID != "" &&
@@ -1140,10 +1146,31 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 	for _, t := range targets {
 		capCopy := cloneHostCapacity(baseCap)
 		capCopy.AcceptsSelf = t.acceptsSelf
+		_, _, usedGen, quoteAttached, _ := f.attachAuthorizedComputeQuoteOutsideLock(t.peerNum, t.callID, client, &capCopy)
+		if quoteAttached && f.computeBindingGenForPeer(t.peerNum) != usedGen {
+			capCopy.ComputeQuote = nil
+		}
+
+		f.mu.Lock()
+		curCircuit := f.circuits[t.peerNum]
+		callStillLive := !f.closed && f.client == client && isClientConnected(client) &&
+			curCircuit != nil && curCircuit.callID == t.callID && f.callToPeer[t.callID] == t.peerNum
+		if callStillLive && capCopy.ComputeQuote != nil {
+			if _, _, _, qErr := f.checkComputeCircuitLocked(t.peerNum, t.callID, client, false); qErr != nil {
+				capCopy.ComputeQuote = nil
+			}
+		}
+		f.mu.Unlock()
+		if !callStillLive {
+			continue
+		}
+		if capCopy.ComputeQuote != nil && f.computeBindingGenForPeer(t.peerNum) != usedGen {
+			capCopy.ComputeQuote = nil
+		}
 		accepts := t.acceptsSelf
 		msg := remoteOpMessage{
 			NectereOp:    OpHostHeartbeat,
-			ProtoVersion: ComlinkProtoV2,
+			ProtoVersion: t.protoVersion,
 			MsgID:        newMsgID(),
 			Capacity:     &capCopy,
 			SentAtUnixMs: nowMs,

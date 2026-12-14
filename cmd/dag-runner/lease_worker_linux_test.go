@@ -27,6 +27,9 @@ import (
 func TestOfflineSidecarLeaseWorker(t *testing.T) {
 	const childEnv = "NECTERE_TEST_OFFLINE_SIDECAR_CHILD"
 	if os.Getenv(childEnv) == "1" {
+		// The test binary selected this helper with -test.run. Keep testing
+		// flags out of the real sidecar argument parser.
+		os.Args = os.Args[:1]
 		main()
 		return
 	}

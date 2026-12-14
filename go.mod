@@ -3,7 +3,10 @@ module github.com/WillBeebe/nectere
 go 1.26.0
 
 require (
+	github.com/WillBeebe/fabrica v0.0.0-20261213220523-634aada07f80
 	github.com/WillBeebe/nexum/v3 v3.4.0
+	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670
+	github.com/WillBeebe/speculum v0.0.0-20261213220600-e4cc3eb2921b
 	github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd
 	golang.org/x/sys v0.49.0
 	gopkg.in/yaml.v3 v3.0.1

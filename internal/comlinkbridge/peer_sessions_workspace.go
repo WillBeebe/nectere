@@ -69,6 +69,7 @@ func (f *PeerSessions) SetWorkspacePeers(raw string) error {
 		}
 	}
 	f.workspacePeers = parsed
+	f.failRevokedComputeRPCsLocked()
 	f.publishPeerDirSnapshotLocked()
 	return nil
 }

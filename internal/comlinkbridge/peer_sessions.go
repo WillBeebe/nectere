@@ -52,6 +52,7 @@ type PeerSessions struct {
 	allowedParents     map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
 	allowedWorkers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (outbound compute workers)
 	workspacePeers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
+	computePeers       map[string]struct{}
 	hasAllowedParents  atomic.Bool
 	localCapacityFn    func() HostCapacity
 	hooks              FederationHooks
@@ -189,6 +190,7 @@ func (f *PeerSessions) SetAllowedParents(raw string) error {
 	}
 	f.allowedParents = parsed
 	f.hasAllowedParents.Store(len(parsed) > 0)
+	f.failRevokedComputeRPCsLocked()
 	f.publishPeerDirSnapshotLocked()
 	return nil
 }
@@ -212,6 +214,7 @@ func (f *PeerSessions) SetAllowedWorkers(raw string) error {
 		}
 	}
 	f.allowedWorkers = parsed
+	f.failRevokedComputeRPCsLocked()
 	f.publishPeerDirSnapshotLocked()
 	return nil
 }
@@ -270,9 +273,43 @@ func (f *PeerSessions) StatePath() string {
 	return f.persistence.statePath()
 }
 
-// SwapClient atomically replaces the underlying handset Client after reconnect.
+// SwapClient atomically replaces the underlying handset Client after reconnect,
+// invalidating any circuits, verified calls, quotes, and pending compute RPCs
+// bound to the previous client so ComputeCall/ComputeQuote/ComputeRPC never pair
+// the replacement client with an old client's call ID.
 func (f *PeerSessions) SwapClient(client *Client) {
 	f.mu.lockInternal()
+	if f.client != nil && f.client != client {
+		f.callToPeer = make(map[string]string)
+		now := time.Now().UTC()
+		for peerNum, c := range f.circuits {
+			if c.state == CircuitClosed {
+				continue
+			}
+			if c.helloTimer != nil {
+				c.helloTimer.Stop()
+				c.helloTimer = nil
+			}
+			if c.redialCancel != nil {
+				c.redialCancel()
+				c.redialCancel = nil
+			}
+			c.redialing = false
+			c.callID = ""
+			c.bulkCallID = ""
+			c.bulkInbound = false
+			c.bulkConfirmed = false
+			_ = f.clearAllDataLanesLocked(c)
+			resetHandshakeStateLocked(c)
+			f.invalidateSyncedCommitsForPeer(peerNum)
+			c.state = CircuitReconnecting
+			if c.disconnectedAt.IsZero() {
+				c.disconnectedAt = now
+			}
+			c.lastDropReason = disconnectReasonDisconnected
+		}
+		f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	}
 	f.client = client
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
@@ -358,6 +395,7 @@ func (f *PeerSessions) Close() {
 			c.dialDone = nil
 		}
 	}
+	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
 	f.closeTaskBatches()
@@ -879,6 +917,9 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 			}
 		}
 	}
+	if hangupCallID != "" {
+		f.failPendingComputeRPCsLocked(peerNum, hangupCallID, ErrComputeCircuitClosed)
+	}
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	f.persistSnapshot(snap, seq)
@@ -978,6 +1019,7 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 			c.state = CircuitClosed
 			delete(f.callToPeer, expectedCallID)
 			delete(f.circuits, peerNum)
+			f.failPendingComputeRPCsLocked(peerNum, expectedCallID, ErrComputeCircuitClosed)
 			snap, seq := f.buildPersistSnapshotLocked()
 			f.mu.Unlock()
 			if !allowed {
@@ -1100,6 +1142,7 @@ func (f *PeerSessions) buildSignedHelloLocked(peerNum, nonce, echoNonce string) 
 
 func (f *PeerSessions) buildSignedHelloWithCapLocked(peerNum, nonce, echoNonce string, baseCap HostCapacity) []byte {
 	capInfo := cloneHostCapacity(baseCap)
+	capInfo.ComputeQuote = nil
 	_, acceptsSelf := f.allowedParents[peerNum]
 	capInfo.AcceptsSelf = acceptsSelf
 	signPayload := signedHelloPayload{
@@ -1174,6 +1217,7 @@ func (f *PeerSessions) MarkAllReconnecting() {
 		}
 		c.lastDropReason = disconnectReasonDisconnected
 	}
+	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
 	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
@@ -1420,6 +1464,7 @@ func (f *PeerSessions) ClearAll() {
 	f.callToPeer = make(map[string]string)
 	f.memberToPeer = make(map[string]string)
 	f.authorizedStreams = make(map[string]map[streamKey]struct{})
+	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
 	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()
 	for _, ch := range dialDoneChans {

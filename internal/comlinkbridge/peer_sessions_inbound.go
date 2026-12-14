@@ -274,6 +274,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	c.callID = ev.Call
 	c.inbound = true
 	c.answered = true
+	c.boundClient = client
 	c.state = CircuitHandshaking
 	c.protoVersion = 0
 	c.helloCallID = ev.Call
@@ -283,11 +284,19 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	c.helloVerified = false
 	c.peerHelloSeen = false
 	c.peerDualLane = false
+	c.capacity.ComputeQuote = nil
+	c.computeQuoteUpdatedAt = time.Time{}
+	c.lastComputeCapAdvertisedAt = time.Time{}
+	c.boundClient = client
 	c.helloSentAt = now
 	c.lastActivity = now
 	f.callToPeer[ev.Call] = ev.From
 	helloRaw := f.buildSignedHelloWithCapLocked(ev.From, nonce, "", baseCap)
 	f.startHelloTimerLocked(c, ev.Call)
+	if replacedCallID != "" {
+		f.failPendingComputeRPCsLocked(ev.From, replacedCallID, ErrComputeCircuitClosed)
+	}
+	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	if oldDialDone != nil {
@@ -391,6 +400,7 @@ func (f *PeerSessions) handleAnswer(ctx context.Context, ev Event) bool {
 	now := time.Now().UTC()
 
 	c.answered = true
+	c.boundClient = client
 	c.state = CircuitHandshaking
 	c.protoVersion = 0
 	c.helloCallID = ev.Call
@@ -468,6 +478,12 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		return true
 	}
 	if op.NectereOp == "" {
+		return true
+	}
+
+	if f.isComputeScopedPeer(peerNum) && !isComputeScopedAllowedOp(op.NectereOp) {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		log.Printf("[comlinkbridge/federation] rejected non-compute inbound op %q from compute-scoped peer %.16s", op.NectereOp, peerNum)
 		return true
 	}
 
@@ -617,6 +633,21 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		f.dispatchInboundControlAsync(ctx, maxRemoteDecisionTimeout+2*time.Second, func(runCtx context.Context) {
 			if err := f.HandleDecisionEvalOp(runCtx, peerNum, callID, op); err != nil {
 				log.Printf("[comlinkbridge/federation] decision eval op (peer=%.16s): %v", peerNum, err)
+			}
+		})
+	case OpComputeResp:
+		if err := f.HandleComputeOp(ctx, peerNum, ev.Call, op); err != nil {
+			log.Printf("[comlinkbridge/federation] compute response (peer=%.16s): %v", peerNum, err)
+		}
+	case OpComputeReq:
+		callID := ev.Call
+		if err := f.authorizeInboundComputeSync(peerNum, callID); err != nil {
+			log.Printf("[comlinkbridge/federation] rejected inbound %s from peer %.16s call=%s: %v", op.NectereOp, peerNum, callID, err)
+			return true
+		}
+		f.dispatchInboundControlAsync(ctx, maxComputeRPCTimeout+5*time.Second, func(runCtx context.Context) {
+			if err := f.HandleComputeOp(runCtx, peerNum, callID, op); err != nil {
+				log.Printf("[comlinkbridge/federation] compute op (peer=%.16s): %v", peerNum, err)
 			}
 		})
 	}
@@ -875,7 +906,9 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	var onWSOnline func(context.Context, string, string)
 	var wsOnlinePubID string
 	var triggerProfileRefresh bool
+	var publishComputeCap bool
 	baseCap := f.snapshotLocalCapacityOutsideLock()
+	helloNow := f.computeNow()
 
 	f.mu.Lock()
 	c = f.circuits[peerNum]
@@ -946,6 +979,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		c.peerPub = &pubCopy
 		c.peerPubID = pubID
 		c.helloVerified = true
+		c.boundClient = client
 		c.protoVersion = ComlinkProtoV2
 		c.state = CircuitOnline
 		c.disconnectedAt = time.Time{}
@@ -973,6 +1007,9 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 				triggerProfileRefresh = true
 			}
 		}
+		if becameOnline && f.isComputePeerLocked(peerNum) {
+			publishComputeCap = true
+		}
 	}
 	if op.AcceptsSelf != nil {
 		c.peerAcceptsSelfKnown = true
@@ -984,6 +1021,21 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	if op.Capacity != nil {
 		prevCap := cloneHostCapacity(c.capacity)
 		incoming := cloneHostCapacity(*op.Capacity)
+		superseded := !incoming.UpdatedAt.IsZero() && !c.lastComputeCapAdvertisedAt.IsZero() && incoming.UpdatedAt.Before(c.lastComputeCapAdvertisedAt)
+		if superseded {
+			incoming.ComputeQuote = f.livePreservedComputeQuoteLocked(c, peerNum, callID, helloNow)
+		} else {
+			_, _, _, authErr := f.checkComputeCircuitLocked(peerNum, callID, nil, false)
+			if authErr != nil || !isFreshAdvertisedComputeQuote(&incoming, helloNow) {
+				incoming.ComputeQuote = nil
+				c.computeQuoteUpdatedAt = time.Time{}
+			} else {
+				c.computeQuoteUpdatedAt = clampedQuoteUpdatedAt(incoming.UpdatedAt, helloNow)
+			}
+			if !incoming.UpdatedAt.IsZero() {
+				c.lastComputeCapAdvertisedAt = incoming.UpdatedAt
+			}
+		}
 		if c.hasCapacitySample {
 			applyCapacityEMA(&incoming, prevCap)
 		}
@@ -993,7 +1045,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		if c.peerAcceptsSelfKnown {
 			incoming.AcceptsSelf = c.peerAcceptsSelf
 		}
-		incoming.UpdatedAt = time.Now().UTC()
+		incoming.UpdatedAt = helloNow
 		c.capacity = incoming
 		c.hasCapacitySample = true
 		capSnap = cloneHostCapacity(c.capacity)
@@ -1019,6 +1071,9 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		if len(flushQueue) > 0 {
 			f.flushQueuedItems(ctx, client, peerNum, callID, flushQueue)
 		}
+	}
+	if publishComputeCap && f.computeQuoteFuncForPeer(peerNum) != nil {
+		f.publishComputeCapacityAsync(peerNum, 0)
 	}
 	if onWSOnline != nil {
 		onWSOnline(ctx, peerNum, wsOnlinePubID)
@@ -1139,8 +1194,13 @@ func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum
 	resetHandshakeStateLocked(c)
 	f.invalidateSyncedCommitsForPeer(peerNum)
 	c.answered = true
+	c.boundClient = client
 	c.state = CircuitHandshaking
 	f.callToPeer[callID] = peerNum
+	if replacedCtrlCallID != "" {
+		f.failPendingComputeRPCsLocked(peerNum, replacedCtrlCallID, ErrComputeCircuitClosed)
+	}
+	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()
 
 	if notifyWSOffline != nil {
@@ -1170,6 +1230,7 @@ func (f *PeerSessions) rejectCircuitOnAuthError(ctx context.Context, peerNum, ca
 		delete(f.callToPeer, callID)
 		delete(f.circuits, peerNum)
 	}
+	f.failPendingComputeRPCsLocked(peerNum, callID, ErrComputeCircuitClosed)
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	telemetry.Default().Comlink.ObserveDisconnect(disconnectReasonAuthError)
@@ -1180,7 +1241,7 @@ func (f *PeerSessions) rejectCircuitOnAuthError(ctx context.Context, peerNum, ca
 }
 
 func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
-	now := time.Now().UTC()
+	now := f.computeNow()
 	var onCap func(context.Context, string, HostCapacity)
 	var capSnap HostCapacity
 	var client *Client
@@ -1208,6 +1269,21 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	if op.Capacity != nil {
 		prevCap := cloneHostCapacity(c.capacity)
 		incoming := cloneHostCapacity(*op.Capacity)
+		superseded := !incoming.UpdatedAt.IsZero() && !c.lastComputeCapAdvertisedAt.IsZero() && incoming.UpdatedAt.Before(c.lastComputeCapAdvertisedAt)
+		if superseded {
+			incoming.ComputeQuote = f.livePreservedComputeQuoteLocked(c, peerNum, callID, now)
+		} else {
+			_, _, _, authErr := f.checkComputeCircuitLocked(peerNum, callID, nil, false)
+			if authErr != nil || !isFreshAdvertisedComputeQuote(&incoming, now) {
+				incoming.ComputeQuote = nil
+				c.computeQuoteUpdatedAt = time.Time{}
+			} else {
+				c.computeQuoteUpdatedAt = clampedQuoteUpdatedAt(incoming.UpdatedAt, now)
+			}
+			if !incoming.UpdatedAt.IsZero() {
+				c.lastComputeCapAdvertisedAt = incoming.UpdatedAt
+			}
+		}
 		if c.hasCapacitySample {
 			applyCapacityEMA(&incoming, prevCap)
 		}
@@ -1265,6 +1341,26 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	if sendAck && client != nil {
 		localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
 		localCap.AcceptsSelf = acceptsPeer
+		_, _, usedGen, quoteAttached, _ := f.attachAuthorizedComputeQuoteOutsideLock(peerNum, callID, client, &localCap)
+		if quoteAttached && f.computeBindingGenForPeer(peerNum) != usedGen {
+			localCap.ComputeQuote = nil
+		}
+		f.mu.Lock()
+		curCircuit := f.circuits[peerNum]
+		callStillLive := !f.closed && f.client == client && isClientConnected(client) &&
+			curCircuit != nil && curCircuit.callID == callID && f.callToPeer[callID] == peerNum
+		if callStillLive && localCap.ComputeQuote != nil {
+			if _, _, _, qErr := f.checkComputeCircuitLocked(peerNum, callID, client, false); qErr != nil {
+				localCap.ComputeQuote = nil
+			}
+		}
+		f.mu.Unlock()
+		if !callStillLive {
+			return
+		}
+		if localCap.ComputeQuote != nil && f.computeBindingGenForPeer(peerNum) != usedGen {
+			localCap.ComputeQuote = nil
+		}
 		ackMsg := remoteOpMessage{
 			NectereOp:        OpHostHeartbeat,
 			ProtoVersion:     ComlinkProtoV2,
@@ -1539,6 +1635,15 @@ func (f *PeerSessions) resolveAuthorizedStreamLocked(peerNum string, op remoteOp
 }
 
 func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
+	// OpWorkReport never supplies or mutates compute exchange quotes (authenticated
+	// host_hello / host_capacity / host_heartbeat carry quotes). Strip ComputeQuote
+	// immediately so neither direct nor queued/replayed WorkReports can inject or
+	// overwrite a compute quote, while keeping ordinary non-compute stats compatible.
+	if op.Capacity != nil && op.Capacity.ComputeQuote != nil {
+		capNoQuote := cloneHostCapacity(*op.Capacity)
+		capNoQuote.ComputeQuote = nil
+		op.Capacity = &capNoQuote
+	}
 	f.mu.Lock()
 	swarmID, memberName, authorized := f.resolveAuthorizedStreamLocked(peerNum, op)
 	if !authorized {
@@ -1551,6 +1656,8 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		f.mu.Unlock()
 		return
 	}
+	initCircuit := f.circuits[peerNum]
+	initCallValid := callID != "" && initCircuit != nil && initCircuit.callID == callID && f.callToPeer[callID] == peerNum
 	content := op.Content
 	if op.ArtifactPacketRef != nil && content == "" {
 		pktRef := *op.ArtifactPacketRef
@@ -1645,8 +1752,11 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	var onCap func(context.Context, string, HostCapacity)
 	var onTokenUsage func(context.Context, InboundMessageContext, string, string, map[string]uint64)
 	var tokenUsage map[string]uint64
-	if op.Capacity != nil {
+	curCircuit := f.circuits[peerNum]
+	originCallValid := initCallValid && callID != "" && curCircuit != nil && curCircuit.callID == callID && f.callToPeer[callID] == peerNum
+	if op.Capacity != nil && originCallValid {
 		cp := cloneHostCapacity(*op.Capacity)
+		cp.ComputeQuote = nil
 		capSnap = &cp
 		onCap = f.hooks.OnHostCapacity
 		if len(cp.TokenUsage) > 0 {
@@ -1708,9 +1818,12 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 			}
 		}
 
-		if capSnap != nil || op.AcceptsSelf != nil {
+		var capApplied bool
+		if (capSnap != nil || op.AcceptsSelf != nil) && originCallValid {
+			wrNow := f.computeNow()
 			f.mu.Lock()
-			if c := f.circuits[peerNum]; c != nil {
+			c := f.circuits[peerNum]
+			if c != nil && c.callID == callID && f.callToPeer[callID] == peerNum {
 				if op.AcceptsSelf != nil {
 					c.peerAcceptsSelfKnown = true
 					c.peerAcceptsSelf = *op.AcceptsSelf
@@ -1721,6 +1834,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 				if capSnap != nil {
 					prevCap := cloneHostCapacity(c.capacity)
 					incoming := cloneHostCapacity(*capSnap)
+					// Preserve any existing live (non-expired, non-stale) compute quote;
+					// WorkReport only updates ordinary non-compute host capacity stats.
+					incoming.ComputeQuote = f.livePreservedComputeQuoteLocked(c, peerNum, callID, wrNow)
 					if c.hasCapacitySample {
 						applyCapacityEMA(&incoming, prevCap)
 					}
@@ -1730,18 +1846,24 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 					if c.peerAcceptsSelfKnown {
 						incoming.AcceptsSelf = c.peerAcceptsSelf
 					}
-					incoming.UpdatedAt = time.Now().UTC()
-					c.capacity = incoming
-					c.hasCapacitySample = true
-					cp := cloneHostCapacity(c.capacity)
-					capSnap = &cp
+					if !prevCap.UpdatedAt.IsZero() && !incoming.UpdatedAt.IsZero() && incoming.UpdatedAt.Before(prevCap.UpdatedAt) {
+						// Ignore older/delayed same-call capacity snapshot.
+					} else {
+						incoming.UpdatedAt = wrNow
+						c.capacity = incoming
+						c.hasCapacitySample = true
+						cp := cloneHostCapacity(c.capacity)
+						cp.ComputeQuote = nil
+						capSnap = &cp
+						capApplied = true
+					}
 				} else if c.peerAcceptsSelfKnown {
 					c.capacity.AcceptsSelf = c.peerAcceptsSelf
 				}
 			}
 			f.mu.Unlock()
 		}
-		if onCap != nil && capSnap != nil {
+		if capApplied && onCap != nil && capSnap != nil {
 			onCap(runCtx, peerNum, *capSnap)
 		}
 		if onTokenUsage != nil && len(tokenUsage) > 0 {
@@ -2168,19 +2290,24 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 		c.helloTimer.Stop()
 		c.helloTimer = nil
 	}
+	droppedCallID := c.callID
 	c.callID = ""
 	resetHandshakeStateLocked(c)
 	f.invalidateSyncedCommitsForPeer(peerNum)
+	f.failPendingComputeRPCsLocked(peerNum, droppedCallID, ErrComputeCircuitClosed)
 
 	isWSPeer := f.isWorkspacePeerLocked(peerNum)
+	isComputePeer := f.isComputePeerLocked(peerNum)
+	isAllowedWorker := f.hasAllowedWorkerLocked(peerNum)
 	var onWSOffline func(string)
 	if isWSPeer {
 		onWSOffline = f.hooks.OnWorkspacePeerOffline
 	}
 
-	hasActiveWork := len(c.streams) > 0 || len(c.queuedOutbound) > 0 || isWSPeer
+	hasActiveWork := len(c.streams) > 0 || len(c.queuedOutbound) > 0 || isWSPeer || isComputePeer || isAllowedWorker
 	if !hasActiveWork && c.inbound {
 		delete(f.circuits, peerNum)
+		f.publishPeerDirSnapshotLocked()
 		snap, seq := f.buildPersistSnapshotLocked()
 		f.mu.Unlock()
 		f.persistSnapshot(snap, seq)
@@ -2189,6 +2316,7 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 	if !hasActiveWork {
 		c.state = CircuitClosed
 		delete(f.circuits, peerNum)
+		f.publishPeerDirSnapshotLocked()
 		snap, seq := f.buildPersistSnapshotLocked()
 		f.mu.Unlock()
 		f.persistSnapshot(snap, seq)
@@ -2200,10 +2328,11 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 		c.disconnectedAt = time.Now().UTC()
 	}
 	c.lastDropReason = normalizeDisconnectReason(ev.Type)
-	shouldRedial := (!c.inbound || isWSPeer) && !f.closed && !c.redialing
+	shouldRedial := (!c.inbound || isWSPeer || isAllowedWorker) && !f.closed && !c.redialing
 	if shouldRedial {
 		f.startRedialLocked(c)
 	}
+	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	if onWSOffline != nil {

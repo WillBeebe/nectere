@@ -28,6 +28,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/engine"
+	"github.com/WillBeebe/nectere/internal/exchange"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/harness/antigravity"
@@ -711,6 +712,15 @@ func main() {
 	cbCfg, cbEnabled := comlinkbridge.ConfigFromEnv()
 	lc.startAsync(cbEnabled, cbCfg, swarmMgr, comlinkbridge.Start, func(cb *comlinkbridge.Bridge) {
 		wireComlinkBridgeHandlers(cb, swarmMgr, mcpExec, jevRunner)
+		if path := strings.TrimSpace(os.Getenv(exchange.ConfigEnv)); path != "" {
+			lc.computeDone = make(chan struct{})
+			go func() {
+				defer close(lc.computeDone)
+				if err := exchange.Serve(lc.ctx, cb, path); err != nil {
+					log.Printf("[dag-runner] compute provider unavailable: %v", err)
+				}
+			}()
+		}
 	})
 
 	httpSrv := &http.Server{
@@ -1398,16 +1408,17 @@ func loadUnseenNectereEnvFiles(pluginDataDir, dataDir string, seen map[string]st
 }
 
 type comlinkLifecycle struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	mu         sync.Mutex
-	bridge     *comlinkbridge.Bridge
-	started    bool
-	closed     bool
-	bootOnce   sync.Once
-	bootDone   chan struct{}
-	retryDelay time.Duration
-	maxRetries int
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	bridge      *comlinkbridge.Bridge
+	started     bool
+	closed      bool
+	bootOnce    sync.Once
+	bootDone    chan struct{}
+	computeDone chan struct{}
+	retryDelay  time.Duration
+	maxRetries  int
 }
 
 const (
@@ -1548,6 +1559,9 @@ func (l *comlinkLifecycle) localCapacity() (comlinkbridge.HostCapacity, bool) {
 func (l *comlinkLifecycle) closeBridge() {
 	l.cancel()
 	<-l.bootDone
+	if l.computeDone != nil {
+		<-l.computeDone
+	}
 	l.mu.Lock()
 	l.closed = true
 	cb := l.bridge
