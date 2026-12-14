@@ -714,7 +714,7 @@ func adaptSkillForCursorTarget(raw string, agents []canonicalAgent, serverName s
 	if sIdx := strings.Index(body, step24Start); sIdx >= 0 {
 		if eIdx := strings.Index(body[sIdx:], step25Start); eIdx >= 0 {
 			cursorStep24 := `### 4. Cursor Multi-Vendor Model & Cost-Tier Routing (` + "`model: \"auto\"`" + `)
-Pass ` + "`model: \"auto\"`" + ` on ` + "`nex_worker_spawn`" + ` (explicit model names stay fixed unless ` + "`allow_spillover: true`" + `). When running under Cursor (` + "`internal/swarm/host_models.go`" + ` with ` + "`ModelProfile: \"cursor\"`" + ` and ` + "`CrossFamilyNative: true`" + `), Nectere routes ` + "`DefaultCursorEscalationLadder`" + ` across Cursor's multi-vendor catalog:
+Coordinators spawn workers with ` + "`model`" + ` omitted, ` + "`model: \"auto\"`" + `, or ` + "`model: \"auto:<tier>\"`" + ` and reserve concrete ` + "`model`" + ` + ` + "`strict_model_pin: true`" + ` (or ` + "`allow_spillover: false`" + `; ` + "`strict_model_pin: true`" + ` + ` + "`allow_spillover: true`" + ` is rejected) for exact-model experiments; a bare concrete worker ` + "`model`" + ` is a soft starting hint (` + "`allow_spillover: true`" + ` implied), while concrete verifier models stay fixed. When running under Cursor (` + "`internal/swarm/host_models.go`" + ` with ` + "`ModelProfile: \"cursor\"`" + ` and ` + "`CrossFamilyNative: true`" + `), Nectere routes ` + "`DefaultCursorEscalationLadder`" + ` across Cursor's multi-vendor catalog:
 - **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`composer-2-fast`" + `, ` + "`model: fast`" + `, ` + "`readonly: true`" + `) for ` + "`<=3`" + `-file read-only shards.
 - **Stage 2 Standard Execution (` + "`standard`" + `):** ` + "`gemini-3-flash`" + ` (` + "`model: inherit`" + ` on Cursor subagent profiles).
 - **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`claude-4.6-sonnet`" + ` (` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step down child ranks cleanly at ` + "`depth >= 3`" + `).
@@ -760,7 +760,7 @@ func adaptSkillRefForCursorTarget(name, raw string, agents []canonicalAgent, ser
 func buildCursorRoutingReferenceTarget() string {
 	return `# Cursor Multi-Vendor Model & Cost-Tier Routing Reference
 
-Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Cursor (` + "`ModelProfile: \"cursor\"`" + `, ` + "`CrossFamilyNative: true`" + `). Pass ` + "`model: \"auto\"`" + ` on ` + "`nex_worker_spawn`" + ` to route ` + "`DefaultCursorEscalationLadder`" + ` automatically via ` + "`internal/swarm/host_models.go`" + `; explicit model pins remain pinned unless ` + "`allow_spillover: true`" + ` is set.
+Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Cursor (` + "`ModelProfile: \"cursor\"`" + `, ` + "`CrossFamilyNative: true`" + `). Default workers to omitted ` + "`model`" + `, ` + "`model: \"auto\"`" + `, or ` + "`model: \"auto:<tier>\"`" + ` on ` + "`nex_worker_spawn`" + ` to route ` + "`DefaultCursorEscalationLadder`" + ` automatically via ` + "`internal/swarm/host_models.go`" + `; a bare concrete worker ` + "`model`" + ` is a soft starting hint (` + "`allow_spillover: true`" + ` implied), so pass ` + "`strict_model_pin: true`" + ` (or ` + "`allow_spillover: false`" + `) to hard-pin exact-model runs while concrete verifier models stay fixed.
 
 ## Default Cursor Escalation Ladder (` + "`DefaultCursorEscalationLadder`" + `)
 

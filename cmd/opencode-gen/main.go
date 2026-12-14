@@ -525,7 +525,7 @@ func adaptSkillForOpenCode(raw string) string {
 	if sIdx := strings.Index(body, step24Start); sIdx >= 0 {
 		if eIdx := strings.Index(body[sIdx:], step25Start); eIdx >= 0 {
 			opencodeStep24 := `### 4. OpenCode Multi-Provider Routing (` + "`model: \"auto\"`" + `)
-Pass ` + "`model: \"auto\"`" + ` on ` + "`nex_worker_spawn`" + ` (explicit model names stay fixed unless ` + "`allow_spillover: true`" + `). When running under OpenCode (` + "`internal/swarm/host_models.go`" + ` with ` + "`ModelProfile: \"opencode\"`" + ` and ` + "`CrossFamilyNative: true`" + `), Nectere discovers live ` + "`provider/model`" + ` slugs via ` + "`opencode models`" + ` and routes ` + "`DefaultOpenCodeEscalationLadder`" + ` without host placeholder IDs:
+Coordinators spawn workers with ` + "`model`" + ` omitted, ` + "`model: \"auto\"`" + `, or ` + "`model: \"auto:<tier>\"`" + ` and reserve concrete ` + "`model`" + ` + ` + "`strict_model_pin: true`" + ` (or ` + "`allow_spillover: false`" + `; ` + "`strict_model_pin: true`" + ` + ` + "`allow_spillover: true`" + ` is rejected) for exact-model experiments; a bare concrete worker ` + "`model`" + ` is a soft starting hint (` + "`allow_spillover: true`" + ` implied), while concrete verifier models stay fixed. When running under OpenCode (` + "`internal/swarm/host_models.go`" + ` with ` + "`ModelProfile: \"opencode\"`" + ` and ` + "`CrossFamilyNative: true`" + `), Nectere discovers live ` + "`provider/model`" + ` slugs via ` + "`opencode models`" + ` and routes ` + "`DefaultOpenCodeEscalationLadder`" + ` without host placeholder IDs:
 - **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`anthropic/claude-haiku-5-5`" + `, ` + "`tools: {write: false, edit: false, bash: false}`" + `) for ` + "`<=3`" + `-file read-only shards.
 - **Stage 2 Standard Execution (` + "`standard`" + `):** ` + "`google/gemini-3-flash`" + `.
 - **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`anthropic/claude-sonnet-5-5`" + ` (` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step down child ranks cleanly at ` + "`depth >= 3`" + `).
@@ -591,7 +591,7 @@ func adaptSkillReferenceForOpenCode(name, raw string) string {
 func buildOpenCodeRoutingReference() string {
 	return strings.ReplaceAll(`# OpenCode Multi-Provider Model Routing & Comlink v3 Reference
 
-Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for OpenCode (~bt~ModelProfile: "opencode"~bt~, ~bt~CrossFamilyNative: true~bt~). Pass ~bt~model: "auto"~bt~ on ~bt~nex_worker_spawn~bt~ to route ~bt~DefaultOpenCodeEscalationLadder~bt~ automatically via ~bt~internal/swarm/host_models.go~bt~; explicit ~bt~provider/model~bt~ pins remain pinned unless ~bt~allow_spillover: true~bt~ is set.
+Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for OpenCode (~bt~ModelProfile: "opencode"~bt~, ~bt~CrossFamilyNative: true~bt~). Default workers to omitted ~bt~model~bt~, ~bt~model: "auto"~bt~, or ~bt~model: "auto:<tier>"~bt~ on ~bt~nex_worker_spawn~bt~ to route ~bt~DefaultOpenCodeEscalationLadder~bt~ automatically via ~bt~internal/swarm/host_models.go~bt~; a bare concrete worker ~bt~model~bt~ is a soft starting hint (~bt~allow_spillover: true~bt~ implied), so pass ~bt~strict_model_pin: true~bt~ (or ~bt~allow_spillover: false~bt~) to hard-pin exact-model runs while concrete verifier models stay fixed.
 
 ## Default OpenCode Escalation Ladder (~bt~DefaultOpenCodeEscalationLadder~bt~)
 

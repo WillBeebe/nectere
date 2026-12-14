@@ -14,7 +14,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.1.0** via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.1.0** via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):
 
 - **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
 - **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via `codex app-server` notifications (or host driver wake notifications across Comlink peers).
@@ -103,6 +103,7 @@ Use `nex_swarm_init(host_peer=...)` to create the swarm on Antigravity. Pass the
 
 1. **Batch-declare (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.
 2. **Spawn (`nex_worker_spawn`, up to `512` members):**
+   - Coordinators spawn workers with omitted `model`, `model: "auto"`, or `model: "auto:<tier>"` and reserve concrete `model` + `strict_model_pin: true` (or `allow_spillover: false`) for exact-model experiments; bare concrete worker models are soft starting hints (Codex explicit pins stay hard).
    - Prefer heterogeneous `members=[...]` or `pools=[...]` (verifiers enroll first with `start_parked: true`, optional `quota_class` / `permissions` / `transport` / `witness_pool` / `witness_strategy` / `witness_count` / `subscriptions`), pairing `micro-shard-scout` (`auto:trivial`) for `trivial` leaves and `auto:standard` pools for `standard` leaves.
    - Homogeneous pools: `name` + `n`, or `tasks=[...]`. Prefer `workspace: "inherit"` + `owned_paths` over `worktree`. Omit singular witness overrides on multi-witness tasks.
 3. **Claim (`nex_task_claim`):** Single `nex_task_claim(task_name=..., assignee=..., witnesses=[...])`, work-stealing `nex_task_claim(next_ready=true, task_prefix=...)`, or batch `nex_task_claim(claims=[...])`.

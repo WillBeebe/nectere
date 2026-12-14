@@ -64,8 +64,11 @@ their assigned goal is genuinely satisfied.
    `distinct-checkpoint or cross-family verifier` for `complex`, `opus` + `distinct-checkpoint or cross-family verifier` for
    `critical`) with automatic 3P-exhausted (`<= 2%` or Disabled) fallback to
    checkpoint-diverse Google models and auto-restore on `> 2%` recovery
-   (unless `require_strict_cross_family: true`; explicit pins stay pinned
-   unless `allow_spillover: true`), concise `<=200 lines` work reports,
+   (unless `require_strict_cross_family: true`; spawn workers with omitted
+   `model`/`auto`/`auto:<tier>`, bare concrete worker models are soft
+   starting hints, and concrete models stay fixed only with
+   `strict_model_pin: true` or `allow_spillover: false` — or for
+   verifiers), concise `<=200 lines` work reports,
    batch Nexum primitives
    (`nex_task_create(tasks=[...])`, `nex_worker_spawn(members=[...])`,
    `nex_task_resolve(tasks=[...])`), and zero-token `nex_wait` parking

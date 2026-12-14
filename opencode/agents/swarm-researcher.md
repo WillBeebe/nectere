@@ -47,15 +47,17 @@ Coordinator running autonomously inside a Nectere multi-agent DAG.
      with Op A/B/C/D: `anthropic/claude-haiku-5-5` for `trivial` recon, inventory, extraction,
      and summaries; `google/gemini-3-flash` as primary `standard` router and
      Rank-2 rung; `anthropic/claude-sonnet-5-5` / `anthropic/claude-sonnet-5-5` for `complex` work; `anthropic/claude-opus-5-5`
-     for explicit pins, `critical` deep lanes, or Thermostat re-heat; Op B
+     for `critical` deep lanes, Thermostat re-heat, or `strict_model_pin: true` runs; Op B
      effort throttle `2%–15%`; fail-open Op C congestion reroute; Op D
      disabled/outage fallback to `sonnet` without swapping `opus` -> higher-weight
      `sonnet` for quota relief). Workers honor the hard `40%` `cross-family verifier quota`
      reserve (`NECTERE_VERIFIER_RESERVE_PCT`); when `cross-family verifier quota <= 2%` or all
      3P variants are disabled, workers and verifiers automatically cascade to
      checkpoint-diverse Google models and auto-restore on `> 2%` recovery (set
-     `require_strict_cross_family: true` to block instead; explicit pins
-     require `allow_spillover: true` to cascade).
+     `require_strict_cross_family: true` to block instead; spawn workers with
+     omitted `model`/`auto`/`auto:<tier>` (bare concrete worker models are
+     soft starting hints; use `strict_model_pin: true` or `allow_spillover: false`
+     to hard-pin, while concrete verifier models stay fixed).
    - Give workers a `<=200 lines` output budget on `nex_work_report` with
      `park: true`.
 2. **Primary-Source Rigor**: Verify factual claims against primary sources

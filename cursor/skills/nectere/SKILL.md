@@ -14,7 +14,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.1.0** via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.1.0** via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):
 
 - **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
 - **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via Cursor CLI driver wake notifications (or Comlink v3 peer notifications).
@@ -61,7 +61,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by
 - Spawn verifiers with `model: "auto"` and `start_parked: true` (verifiers never anneal cross-family); rotate past `>10` reviews.
 
 ### 4. Cursor Multi-Vendor Model & Cost-Tier Routing (`model: "auto"`)
-Pass `model: "auto"` on `nex_worker_spawn` (explicit model names stay fixed unless `allow_spillover: true`). When running under Cursor (`internal/swarm/host_models.go` with `ModelProfile: "cursor"` and `CrossFamilyNative: true`), Nectere routes `DefaultCursorEscalationLadder` across Cursor's multi-vendor catalog:
+Coordinators spawn workers with `model` omitted, `model: "auto"`, or `model: "auto:<tier>"` and reserve concrete `model` + `strict_model_pin: true` (or `allow_spillover: false`; `strict_model_pin: true` + `allow_spillover: true` is rejected) for exact-model experiments; a bare concrete worker `model` is a soft starting hint (`allow_spillover: true` implied), while concrete verifier models stay fixed. When running under Cursor (`internal/swarm/host_models.go` with `ModelProfile: "cursor"` and `CrossFamilyNative: true`), Nectere routes `DefaultCursorEscalationLadder` across Cursor's multi-vendor catalog:
 - **Stage 1 Warm Recon (`trivial`):** `micro-shard-scout` (`composer-2-fast`, `model: fast`, `readonly: true`) for `<=3`-file read-only shards.
 - **Stage 2 Standard Execution (`standard`):** `gemini-3-flash` (`model: inherit` on Cursor subagent profiles).
 - **Stage 3 Complex Build & Synthesis (`complex`):** `claude-4.6-sonnet` (`annealing_mode: "balanced"` and `auto_depth_decay: true` step down child ranks cleanly at `depth >= 3`).
@@ -89,6 +89,7 @@ Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exe
 
 1. **Batch-declare (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.
 2. **Spawn (`nex_worker_spawn`, up to `512` members):**
+   - Coordinators spawn workers with omitted `model`, `model: "auto"`, or `model: "auto:<tier>"` and reserve concrete `model` + `strict_model_pin: true` (or `allow_spillover: false`) for exact-model experiments; bare concrete worker models are soft starting hints (Codex explicit pins stay hard).
    - Prefer heterogeneous `members=[...]` or `pools=[...]` (verifiers enroll first with `start_parked: true`, optional `quota_class` / `permissions` / `transport` / `witness_pool` / `witness_strategy` / `witness_count` / `subscriptions`), pairing `micro-shard-scout` (`composer-2-fast`) for `trivial` leaves and `gemini-3-flash` pools for `standard` leaves.
    - Homogeneous pools: `name` + `n`, or `tasks=[...]`. Prefer `workspace: "inherit"` + `owned_paths` over `worktree`. Omit singular witness overrides on multi-witness tasks.
 3. **Claim (`nex_task_claim`):** Single `nex_task_claim(task_name=..., assignee=..., witnesses=[...])`, work-stealing `nex_task_claim(next_ready=true, task_prefix=...)`, or batch `nex_task_claim(claims=[...])`.

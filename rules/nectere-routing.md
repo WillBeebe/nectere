@@ -24,6 +24,7 @@ Apply this decision ladder before spawning a Nectere Nexum Swarm (`nex_swarm_ini
 - **Cross-host Comlink execution:** Remote builds, tests, or `verifier_farm` offloading across verified Comlink v2 peers (`transport: "auto"`, `comlink_peer: "auto"`).
 - **Dirty multi-session repo contention:** Active sibling sessions or concurrent edits on the same checkout — coordinate through `nex_workspace` (`status`, `claim`, `note`, `message`, `read`) and never revert peer-owned dirty paths or run `git add -A`.
 - **Independent verifier-gated, Accord, or tournament work:** High-stakes changes requiring `workers ∩ witnesses = ∅`, `cross_family` blocking reviews (`block_fast`), Public or Paillier Sealed Accords (`nex_accord_open`), or competing hypothesis races (`prune`).
+- **Worker model default:** Coordinators spawn workers with omitted `model`, `model: "auto"`, or `model: "auto:<tier>"` and reserve concrete `model` + `strict_model_pin: true` (or `allow_spillover: false`) for exact-model experiments (bare concrete worker models are soft starting hints; concrete verifier models stay fixed).
 
 ## 3. Small-Swarm Archetype Cap
 - On swarms with **`<=6` tasks** (or `<8` members), **cap active archetypes at `<=4`** and omit standing daemons (`throughput-pacer-daemon`, `comlink-event-sentinel`, `tree-budget-treasurer`).

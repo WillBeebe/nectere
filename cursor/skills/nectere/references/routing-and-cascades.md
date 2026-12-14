@@ -1,6 +1,6 @@
 # Cursor Multi-Vendor Model & Cost-Tier Routing Reference
 
-Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Cursor (`ModelProfile: "cursor"`, `CrossFamilyNative: true`). Pass `model: "auto"` on `nex_worker_spawn` to route `DefaultCursorEscalationLadder` automatically via `internal/swarm/host_models.go`; explicit model pins remain pinned unless `allow_spillover: true` is set.
+Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Cursor (`ModelProfile: "cursor"`, `CrossFamilyNative: true`). Default workers to omitted `model`, `model: "auto"`, or `model: "auto:<tier>"` on `nex_worker_spawn` to route `DefaultCursorEscalationLadder` automatically via `internal/swarm/host_models.go`; a bare concrete worker `model` is a soft starting hint (`allow_spillover: true` implied), so pass `strict_model_pin: true` (or `allow_spillover: false`) to hard-pin exact-model runs while concrete verifier models stay fixed.
 
 ## Default Cursor Escalation Ladder (`DefaultCursorEscalationLadder`)
 

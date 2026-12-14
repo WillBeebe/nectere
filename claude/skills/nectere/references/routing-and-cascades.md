@@ -1,6 +1,6 @@
 # Claude Model Tiering & Comlink v3 Routing Reference
 
-Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Claude (`ModelProfile: "claude"`, `CrossFamilyNative: false`, `SupportsThreadFork: true`). Pass `model: "auto"` on `nex_worker_spawn` to route `DefaultClaudeEscalationLadder` automatically via `internal/swarm/host_models.go`; explicit pins remain pinned unless `allow_spillover: true` is set.
+Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Claude (`ModelProfile: "claude"`, `CrossFamilyNative: false`, `SupportsThreadFork: true`). Default workers to omitted `model`, `model: "auto"`, or `model: "auto:<tier>"` on `nex_worker_spawn` to route `DefaultClaudeEscalationLadder` automatically via `internal/swarm/host_models.go`; a bare concrete worker `model` is a soft starting hint (`allow_spillover: true` implied), so pass `strict_model_pin: true` (or `allow_spillover: false`) to hard-pin exact-model runs while concrete verifier models stay fixed.
 
 ## Default Claude Escalation Ladder (`DefaultClaudeEscalationLadder`)
 

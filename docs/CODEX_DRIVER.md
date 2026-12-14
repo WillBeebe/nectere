@@ -19,7 +19,7 @@ Keep the local coordination swarm and the attached Antigravity swarm separate. U
 1. From Codex, check `nex_swarm_join(action="list", peer=peer_number)`. An empty list is a successful reply.
 2. Call `nex_swarm_init(host_peer=peer_number, placement_policy="local_only", ...)`. Confirm the attachment and save the returned `swarm_id` as `remote_id`.
 3. Read `nex_worker_manage(action="models", swarm_id=remote_id)`. Use the current model identifier from Antigravity. These identifiers can change between host versions.
-4. Create the task with `nex_task_create(swarm_id=remote_id, ...)`. Spawn with `nex_worker_spawn(swarm_id=remote_id, transport="local", model=chosen_id, allow_spillover=false, ...)`. The worker runs locally **on Antigravity**. Codex remains the coordinator.
+4. Create the task with `nex_task_create(swarm_id=remote_id, ...)`. Spawn with `nex_worker_spawn(swarm_id=remote_id, transport="local", model=chosen_id, strict_model_pin=true, ...)`. The worker runs locally **on Antigravity**. Codex remains the coordinator.
 5. Use `remote_id` to check progress, read the results and resolve the task. Verify the work before finishing the remote swarm. Detach with `nex_swarm_join(action="leave", swarm_id=remote_id)` and finish any local swarm separately.
 
 ### Choosing a route
