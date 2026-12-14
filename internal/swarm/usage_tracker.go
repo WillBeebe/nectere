@@ -664,3 +664,33 @@ func computeUsageTopology(seedSet map[string]struct{}, convToLabel map[string]st
 	}
 	return directSeeds, transitiveSubagents, maxDepth, maxWidth, maxBranching
 }
+
+func AddUsageSeed(seeds map[string]string, convID, label string, skipComlink bool) {
+	if convID = strings.TrimSpace(convID); convID == "" || (skipComlink && strings.HasPrefix(convID, "comlink:")) {
+		return
+	}
+	if _, exists := seeds[convID]; !exists {
+		seeds[convID] = label
+	}
+}
+
+// CollectSwarmUsageSeeds maps deduplicated conversation IDs to labels.
+// Keep the dashboard and the optional swarm quota report on the same scope.
+func CollectSwarmUsageSeeds(seeds map[string]string, sw *SwarmSnapshot, prefix string, fixedLabel bool) {
+	if sw == nil {
+		return
+	}
+	lbl := func(suffix string) string {
+		if fixedLabel {
+			return prefix
+		}
+		return prefix + suffix
+	}
+	AddUsageSeed(seeds, sw.CoordinatorConvID, lbl("@coordinator"), !fixedLabel)
+	AddUsageSeed(seeds, sw.SupervisorConvID, lbl("Watchdog"), !fixedLabel)
+	for _, name := range slices.Sorted(maps.Keys(sw.Members)) {
+		if m := sw.Members[name]; m != nil {
+			AddUsageSeed(seeds, m.ConversationID, lbl("@"+m.Name), !fixedLabel)
+		}
+	}
+}

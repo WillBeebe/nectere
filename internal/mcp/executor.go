@@ -802,7 +802,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 			"ui_prefs":        uiPrefs,
 			"latest_card_gen": latestCardGen,
 		}
-		if totalTokens := e.swarmTotalTokens(snap); totalTokens > 0 {
+		totalTokens := e.swarmTotalTokens(snap)
+		if totalTokens > 0 {
 			out["total_tokens"] = totalTokens
 		}
 		if disc != nil {
@@ -818,6 +819,20 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 			}
 		}
 		txt := formatSwarmStatus(snap, ready, disc, effStats, orphanHints)
+		if boolArg(args, "include_quota") {
+			var catalog []lsclient.ModelInfo
+			if e.LS != nil {
+				if models, err := e.LS.GetModels(ctx); err == nil {
+					catalog = models
+				}
+			}
+			report := swarm.BuildQuotaReport(snap, e.effectiveHost(), catalog, totalTokens, time.Now())
+			seeds := make(map[string]string)
+			swarm.CollectSwarmUsageSeeds(seeds, snap, "", false)
+			report.IncludeUsage(e.Swarms.UsageTracker().AggregateCached(ctx, e.LS, "swarm:"+snap.SwarmID+":"+snap.Status, snap.Status != swarm.SwarmStatusActive, seeds))
+			out["quota"] = report
+			txt += "\n\n" + report.Summary()
+		}
 		if footer, peers := e.activeWorkspacePeersSummary(ctx, snap, callerConvID, callerRootConvID); footer != "" {
 			txt += footer
 			out["workspace_peers"] = peers

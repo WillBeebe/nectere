@@ -166,6 +166,7 @@ Commands:
   resume <run_id> [--wait]               Resume a failed/cancelled run from checkpoint
   swarm list [--json]                    List interactive Nexum Swarms
   swarm status <swarm_id> [--json]       Inspect members, Nexum tasks, Accords, and store stats
+  swarm quota <swarm_id> [--json]        Inspect shared model quotas and resets (--since earlier.json)
   swarm stats <swarm_id> [--json]        Inspect Nexum Store.Stats(), ShardedGoalStore, Consensus & DiscoverGoal telemetry
   swarm board <swarm_id> [--since N]     Read the unified Two-Plane Swarm Board
   swarm tree <swarm_id> [--json]         Inspect nested swarm hierarchy & budget
@@ -583,7 +584,7 @@ func printRunPretty(raw []byte) {
 
 func cmdSwarm(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review> ...")
+		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|quota|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review> ...")
 		os.Exit(1)
 	}
 	sub := args[0]
@@ -656,6 +657,10 @@ func cmdSwarm(args []string) {
 		printSwarmPretty(raw)
 		if statsRaw, err := apiRequest("GET", "/api/swarms/"+id+"/stats", nil); err == nil {
 			printSwarmStatsPretty(statsRaw)
+		}
+	case "quota":
+		if err := cmdSwarmQuota(rest, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fatalf("%v", err)
 		}
 	case "stats":
 		if len(rest) < 1 {
