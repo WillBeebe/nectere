@@ -337,7 +337,7 @@ func newTaperTestHarness(t *testing.T, tr decisions.Transport) (*testHarness, *t
 func findTaskForArm(prefix, swarmID, wantArm string, pct int) string {
 	for i := 0; i < 500; i++ {
 		name := prefix + string(rune('a'+i%26)) + string(rune('0'+(i/26)%10))
-		arm, _ := AssignExperimentArm(swarmID+":"+name, pct)
+		arm, _ := AssignExperimentArmForExperiment(DefaultTaperExperimentID, swarmID+":"+name, pct)
 		if arm == wantArm {
 			return name
 		}
