@@ -1999,9 +1999,14 @@ func buildSessionState(cascadeID string, resp *cascadeTrajectoryResp) *SessionSt
 		if idx >= recentStepStart {
 			recent = append(recent, cs.summary)
 		}
-		if idx == n-1 && cs.isActive && cs.summary.Mutating &&
+		// Any active mutating step (not only the tail step) keeps the gate
+		// engaged across parallel tool calls, while a subsequent completed
+		// planner turn clears stale active tool state from earlier turns.
+		if cs.isActive && cs.summary.Mutating &&
 			(cs.summary.Category == "edit" || cs.summary.Category == "command" || cs.summary.Category == "mcp") {
 			state.ActiveMutatingTool = true
+		} else if cs.summary.Category == "planner" && cs.isDone {
+			state.ActiveMutatingTool = false
 		}
 	}
 	if len(recent) > 0 {
@@ -2017,6 +2022,7 @@ type classifiedSessionStep struct {
 	isWaiting   bool
 	isErr       bool
 	isActive    bool
+	isDone      bool
 	reporting   bool
 	contractPut bool
 }
@@ -2034,6 +2040,7 @@ func classifySessionStep(idx int, step map[string]any) classifiedSessionStep {
 		},
 		isWaiting: isWaitingStepStatus(rawStatus),
 		isActive:  isActiveStepStatus(rawStatus),
+		isDone:    isDoneStepStatus(rawStatus),
 	}
 	isErrStatus := isErrorStepStatus(rawStatus)
 
@@ -2144,6 +2151,16 @@ func isErrorStepStatus(status string) bool {
 		s == "FAILED" ||
 		strings.HasSuffix(s, "_ERROR") ||
 		strings.HasSuffix(s, "_FAILED")
+}
+
+func isDoneStepStatus(status string) bool {
+	s := strings.ToUpper(strings.TrimSpace(status))
+	return s == "CORTEX_STEP_STATUS_DONE" ||
+		s == "CORTEX_STEP_STATUS_COMPLETED" ||
+		s == "DONE" ||
+		s == "COMPLETED" ||
+		strings.HasSuffix(s, "_DONE") ||
+		strings.HasSuffix(s, "_COMPLETED")
 }
 
 func isMCPStepType(shortType string, step map[string]any) bool {
