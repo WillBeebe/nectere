@@ -2847,8 +2847,11 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		reqRank = prof.inferCostRank(nonEmpty(reqLabel, requested), reqEnum, requested)
 	}
 
-	isConcreteLiteReq := !verifier && !isAuto && reqEnum != "" && reqRank == 1 && !strings.EqualFold(reqFam, "anthropic")
-	if IsLiteCascadeQuery(requested) || (!verifier && isAuto && effectiveTier == CostTierTrivial) || isConcreteLiteReq {
+	// A Lite alias can resolve to a catalog entry while still requesting the
+	// highest available generation. Only concrete requests prefer that entry.
+	liteAliasQuery := IsLiteCascadeQuery(requested)
+	isConcreteLiteReq := !verifier && !isAuto && !liteAliasQuery && reqEnum != "" && reqRank == 1 && !strings.EqualFold(reqFam, "anthropic")
+	if liteAliasQuery || (!verifier && isAuto && effectiveTier == CostTierTrivial) || isConcreteLiteReq {
 		floorPct := LiteQuotaFloorPct()
 		liteEnum, _, liteAlias := prof.defaultLiteSpec()
 		primEnum := liteEnum

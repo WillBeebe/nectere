@@ -2872,6 +2872,7 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 		CostTier:       costTier,
 		AllowSpillover: allowSpillover,
 		IsAuto:         passIsAuto,
+		StrictPin:      explicitStrict,
 		Buckets:        bc,
 		Congestion:     cong,
 	})

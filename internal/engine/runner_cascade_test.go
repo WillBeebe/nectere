@@ -274,6 +274,12 @@ func TestRunnerCascade_NextGenLiteAutoPromo_And_CriticalOffload(t *testing.T) {
 		engReq(t, err == nil && res.Enum == "MODEL_GEMINI_4_FLASH_LITE", "req=%q got %+v err=%v", req, res, err)
 	}
 
+	currentLite := resolveCanonicalTestModel("flash-lite", 95, false, future)
+	for _, req := range []string{"strict:flash-lite", "pin:flash-lite"} {
+		res, _, err := mgrNextLite.resolveModelWithCascade(context.Background(), req, swarm.RoleWorker, 0, "", "")
+		engReq(t, err == nil && res.Enum == currentLite.ModelEnum, "req=%q got %+v err=%v", req, res, err)
+	}
+
 	mgrOffload, _ := newTestEngineMgr(t, newMockLS(setCatalogBucketPct(fullRunnerTestCatalog(60, false), map[string]float64{proMax.BucketID: 8.0})...), false)
 	resCrit, noteCrit, err := mgrOffload.resolveModelWithCascade(context.Background(), "auto:critical", swarm.RoleWorker, 0, "", "")
 	engReq(t, err == nil && resCrit.Enum != "" && resCrit.Enum != proMax.ModelEnum, "crit=%+v note=%q err=%v", resCrit, noteCrit, err)
