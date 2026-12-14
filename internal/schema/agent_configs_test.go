@@ -1,7 +1,6 @@
 package schema_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/profiletext"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"gopkg.in/yaml.v3"
@@ -190,9 +188,6 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 				t.Fatalf("agent.md %s must not mount native swarm tool %s (Nectere-first)", name, forbidden)
 			}
 		}
-		if renderedMD := profiletext.ForHostRender(name, rawMD); !bytes.Equal(renderedMD, rawMD) {
-			assertIdenticalAgentRoleAndPermissions(t, "agents/"+name+"/agent.md", string(rawMD), string(renderedMD))
-		}
 	}
 	for _, core := range coreMainAgents {
 		if !discovered[core] {
@@ -315,53 +310,6 @@ func splitPromptFrontmatter(t *testing.T, label, raw string) (string, string) {
 	return parts[1], parts[2]
 }
 
-func assertIdenticalAgentRoleAndPermissions(t *testing.T, label, signedRaw, rendered string) {
-	t.Helper()
-	type frontmatterMeta struct {
-		Name                    string   `yaml:"name"`
-		Description             string   `yaml:"description"`
-		Tools                   []string `yaml:"tools"`
-		MainAgent               bool     `yaml:"mainAgent"`
-		Subagent                bool     `yaml:"subagent"`
-		Hidden                  bool     `yaml:"hidden"`
-		CommandExecutionPolicy  string   `yaml:"commandExecutionPolicy"`
-		InheritCustomizations   bool     `yaml:"inheritCustomizations"`
-		InheritMCP              bool     `yaml:"inheritMcp"`
-		DefaultRole             string   `yaml:"default_role"`
-		QuotaClass              string   `yaml:"quota_class"`
-		DefaultPermissionPolicy string   `yaml:"default_permission_policy"`
-		CapabilityTags          []string `yaml:"capability_tags"`
-		Model                   string   `yaml:"model"`
-	}
-	origFMText, _ := splitPromptFrontmatter(t, label+" (signed mirror)", signedRaw)
-	rendFMText, _ := splitPromptFrontmatter(t, label+" (rendered)", rendered)
-	var origFM, rendFM frontmatterMeta
-	if err := yaml.Unmarshal([]byte(origFMText), &origFM); err != nil {
-		t.Fatalf("parse %s signed frontmatter: %v", label, err)
-	}
-	if err := yaml.Unmarshal([]byte(rendFMText), &rendFM); err != nil {
-		t.Fatalf("parse %s rendered frontmatter: %v", label, err)
-	}
-	if strings.TrimSpace(rendFM.Description) == "" {
-		t.Errorf("%s rendered profile has empty description", label)
-	}
-	if origFM.Name != rendFM.Name ||
-		!slices.Equal(origFM.Tools, rendFM.Tools) ||
-		origFM.MainAgent != rendFM.MainAgent ||
-		origFM.Subagent != rendFM.Subagent ||
-		origFM.Hidden != rendFM.Hidden ||
-		origFM.CommandExecutionPolicy != rendFM.CommandExecutionPolicy ||
-		origFM.InheritCustomizations != rendFM.InheritCustomizations ||
-		origFM.InheritMCP != rendFM.InheritMCP ||
-		origFM.DefaultRole != rendFM.DefaultRole ||
-		origFM.QuotaClass != rendFM.QuotaClass ||
-		origFM.DefaultPermissionPolicy != rendFM.DefaultPermissionPolicy ||
-		!slices.Equal(origFM.CapabilityTags, rendFM.CapabilityTags) ||
-		origFM.Model != rendFM.Model {
-		t.Errorf("%s rendered profile changed tool/role/permission metadata:\n  signed:   %+v\n  rendered: %+v", label, origFM, rendFM)
-	}
-}
-
 func TestPromptAndSkillSchemaContracts(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -425,27 +373,13 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 		}
 	}
 
-	// Signed pilot extension agent mirrors remain byte-identical on disk and are
-	// verified independently by internal/extension (TestPilotMirrors). Validate
-	// the host-rendered profile text returned by profiletext.ForHostRender here
-	// while ensuring signed mirrors retain unchanged permissions and valid tools.
 	contents := make(map[string]string, len(promptFiles))
 	for _, rel := range promptFiles {
 		raw, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
-		effective := raw
-		if strings.HasPrefix(rel, "agents/") && strings.HasSuffix(rel, "/agent.md") {
-			slug := strings.TrimSuffix(strings.TrimPrefix(rel, "agents/"), "/agent.md")
-			effective = profiletext.ForHostRender(slug, raw)
-			if !bytes.Equal(effective, raw) {
-				checkForbidden(t, rel+" (signed mirror)", string(raw))
-				assertValidNexToolRefs(t, rel+" (signed mirror)", string(raw), validMCPTools)
-				assertIdenticalAgentRoleAndPermissions(t, rel, string(raw), string(effective))
-			}
-		}
-		text := string(effective)
+		text := string(raw)
 		contents[rel] = text
 		checkForbidden(t, rel, text)
 		assertValidNexToolRefs(t, rel, text, validMCPTools)

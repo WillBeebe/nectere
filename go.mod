@@ -6,7 +6,7 @@ require (
 	github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d
 	github.com/WillBeebe/fabrica v0.1.0
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
-	github.com/WillBeebe/nectere-extensions v0.0.0-20261214172032-27ebb9b19111
+	github.com/WillBeebe/nectere-extensions v1.0.1
 	github.com/WillBeebe/nexum/v3 v3.4.1-0.20261214060003-fcae66aee440
 	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670
 	github.com/WillBeebe/portus v0.0.0-20261214044438-2d7834092dca

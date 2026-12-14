@@ -1,22 +1,22 @@
 {
   "schema": 1,
-  "sequence": 1,
+  "sequence": 2,
   "packages": [
     {
       "name": "emergent-knowledge-crystallizer",
-      "version": "1.0.0",
-      "manifest_sha256": "f1885a8c88d02f0c83068a60327011cf1a80275c13365f873eb0df6ab0356065"
+      "version": "1.0.1",
+      "manifest_sha256": "6f1b9fc53245ffd7a138525e1b14065accd054acee1cb01958e912aca49f16d6"
     },
     {
       "name": "federated-verifier-guild",
-      "version": "1.0.0",
-      "manifest_sha256": "6dc67fa6486c7d7ec69b2f7ef2b566c420f0f866f5bb86968acbbba3bd636646",
+      "version": "1.0.1",
+      "manifest_sha256": "66d8733e2ee41e6c47972349d3c42ea8aae379f3e0a84066ee27ca70155743fd",
       "witness": true
     },
     {
       "name": "mobile-accord-concierge",
-      "version": "1.0.0",
-      "manifest_sha256": "c6f488250dd4f75a3f36b8de474d02d77b2a110a2ba1197526dec94daf56d763"
+      "version": "1.0.1",
+      "manifest_sha256": "5929c0e7a5301f98ff0614633edd8352391b10fb9f3173c0a982af45fbb9398e"
     },
     {
       "name": "throughput-pacer-daemon",
@@ -30,5 +30,5 @@
       "witness": true
     }
   ],
-  "signature": "ed1e8fc5d4cb6070ddd40600846a546a60967e06a061ef9a88c9fb04b5658b3ba14846ec735e29aa4405d930f1dcf28b77bb81299717330c734ef48363f03109"
+  "signature": "fcb921f99503fe55f0a1e57abbc3ee93b350c2f8c2c0e654fb8be80dd055a992f4e8830530e76a2b7b6e4d432ef0049051f28e02154b639efca94cc11960ef02"
 }

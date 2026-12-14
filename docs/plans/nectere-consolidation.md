@@ -57,9 +57,7 @@ The final root swarm run passed 623 top-level tests in 108.8 seconds with `-shor
 
 ### Signed prompt transition
 
-Three native profiles are signed mirrors. Editing the mirrors breaks registry verification. The four generated hosts and overlays use [reviewed profile text](../../internal/profiletext/proposed) only for the exact signed input digests. A changed input goes through unchanged and must pass the prompt checks. The native Antigravity copies retain the release wording and the old concierge limits until the companion packages are republished.
-
-The [companion patch](nectere-extensions-profiles.patch) applies to `nectere-extensions` at `27ebb9b` and contains the three reviewed source edits. Follow [the signed publishing process](../EXTENSIONS.md), refresh the lock and mirrors, then remove the temporary [render adapter](../../internal/profiletext/profiletext.go) and regenerate the four bundles. Verify the extension snapshots, registry, overlay and package checks together.
+Nectere v1.9.0 used a temporary render adapter while the native Antigravity copies retained the original signed text. The [companion v1.0.1 release](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.0.1) signs the three revised profiles. The current lockfile pins registry sequence 2, and Antigravity, the four generated hosts and overlays now use the same signed source profiles. The temporary render adapter has been removed.
 
 ### Release integration
 

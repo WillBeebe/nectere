@@ -15,7 +15,7 @@ Nectere depends on ten ContainerLabs sibling modules in the root Go module ([go.
 
 ## Pinned Sibling Modules (Root `go.mod`)
 
-At the current baseline (including the concurrent `nectere-extensions` migration), [go.mod](../go.mod) selects **ten sibling modules** under `github.com/WillBeebe/`: **one tagged release** (`fabrica v0.1.0`) and **nine pseudo-versions** (including `nexum/v3` at a post-`v3.4.0` revision and `nectere-extensions` as the tenth sibling / ninth pseudo-version).
+[go.mod](../go.mod) selects ten sibling modules under `github.com/WillBeebe/`. Two use tagged releases (`fabrica v0.1.0` and `nectere-extensions v1.0.1`), and eight use pseudo-versions.
 
 `scripts/check-dependencies.py` validates that every `github.com/WillBeebe/*` requirement in `go.mod` matches this table so schedule metadata cannot silently drift from the pinned build.
 
@@ -24,7 +24,7 @@ At the current baseline (including the concurrent `nectere-extensions` migration
 | `github.com/WillBeebe/concordia` | `v0.0.0-20261213220600-37f632836c2d` | `pseudo-version` | `37f632836c2d` | Quorum-checked sample-weighted numerical aggregation (`internal/aggregation`, `internal/swarm`) | `nexum/v3` | Release maintainer (cooperation) | `2026-12-21` |
 | `github.com/WillBeebe/fabrica` | `v0.1.0` | `tag` | `v0.1.0` | Compute inventory, admission control, and budget accounting (`cmd/nectere-compute`, `internal/compute`, `internal/engine`, `internal/exchange`, `internal/fabricaadmit`, `internal/comlinkbridge`) | `pactum`, `nexum/v3` | Release maintainer (compute) | `2026-12-21` |
 | `github.com/WillBeebe/forum` | `v0.0.0-20261213220523-8840e4b6371b` | `pseudo-version` | `8840e4b6371b` | Signed peer capability discovery and directory filtering (`internal/discovery`, `internal/mcp`) | None | Release maintainer (cooperation) | `2026-12-21` |
-| `github.com/WillBeebe/nectere-extensions` | `v0.0.0-20261214172032-27ebb9b19111` | `pseudo-version` | `27ebb9b19111` | Zero-token helper implementations (`helpers`) and signed pilot extension packages (`internal/execagents`, `internal/mcp`, `internal/swarm`, `extensions.lock.json`) | `nectere` `[1.8.0, 2.0.0)`, `nexum/v3` `[3.4.0, 4.0.0)` | Release maintainer (extensions) | `2026-12-21` |
+| `github.com/WillBeebe/nectere-extensions` | `v1.0.1` | `tag` | `v1.0.1` | Zero-token helper implementations (`helpers`) and signed extension packages (`internal/execagents`, `internal/mcp`, `internal/swarm`, `extensions.lock.json`) | `nectere` `[1.8.0, 2.0.0)`, `nexum/v3` `[3.4.0, 4.0.0)` | Release maintainer (extensions) | `2026-12-21` |
 | `github.com/WillBeebe/nexum/v3` | `v3.4.1-0.20261214060003-fcae66aee440` | `pseudo-version` | `fcae66aee440` | Cryptographic agreement, TaskLeases, Accords, charge ledger, circuit types, and `VerifyRequiredMethod` post-`v3.4.0` (`internal/swarm`, `fides`, `internal/comlinkbridge`, `internal/compute`, `internal/reproduction`, `internal/mcp`) | Kernel for `concordia`, `fabrica`, `nectere-extensions`, `pactum`, `speculum`, `testis`, `vestigium` | Release maintainer (protocol / swarm) | `2026-12-21` |
 | `github.com/WillBeebe/pactum` | `v0.0.0-20261213220523-05fb0e462670` | `pseudo-version` | `05fb0e462670` | Signed compute reservation contracts and approval keys (`cmd/nectere-compute`, `internal/compute`, `internal/exchange`) | `fabrica`, `nexum/v3` | Release maintainer (compute) | `2026-12-21` |
 | `github.com/WillBeebe/portus` | `v0.0.0-20261214044438-2d7834092dca` | `pseudo-version` | `2d7834092dca` | Resumable content-addressed artifact publication (`cmd/dag-ctl`, `internal/reproduction`, `internal/swarm`) | `testis`, `speculum` | Release maintainer (cooperation) | `2026-12-21` |
@@ -39,17 +39,17 @@ At the current baseline (including the concurrent `nectere-extensions` migration
 | Root (`go.mod`, Go `1.26.0`) | `golang.org/x/sys`, `gopkg.in/yaml.v3`, `modernc.org/sqlite` | Keep minimal; never pull TUI dependencies into the root module. |
 | Claude TUI (`claude/tui/go.mod`, Go `1.26.0`) | `github.com/charmbracelet/bubbles`, `github.com/charmbracelet/bubbletea`, `github.com/charmbracelet/lipgloss` | Keep isolated from root sibling modules (`github.com/WillBeebe/*` disallowed in `claude/tui/go.mod`). Always include `claude/tui` in clean-cache, offline, and release manifest checks. |
 
-## Concurrent `nectere-extensions` Compatibility Recheck
+## Signed extension compatibility
 
-The extension migration introduces `github.com/WillBeebe/nectere-extensions` as the tenth sibling module (ninth pseudo-version, `v0.0.0-20261214172032-27ebb9b19111`) alongside five signed pilot extension snapshots pinned in [extensions.lock.json](../extensions.lock.json) and [extensions/index.json](../extensions/index.json):
+Nectere pins the companion module at `v1.0.1` and five signed packages at registry sequence 2 in [extensions.lock.json](../extensions.lock.json) and [extensions/index.json](../extensions/index.json).
 
-- `emergent-knowledge-crystallizer` (`1.0.0`, `agent`)
-- `federated-verifier-guild` (`1.0.0`, `agent`, `verifier/witness`)
-- `mobile-accord-concierge` (`1.0.0`, `agent`)
+- `emergent-knowledge-crystallizer` (`1.0.1`, `agent`)
+- `federated-verifier-guild` (`1.0.1`, `agent`, `verifier/witness`)
+- `mobile-accord-concierge` (`1.0.1`, `agent`)
 - `throughput-pacer-daemon` (`1.0.0`, `zero-token-helper`)
 - `zero-token-gate-witness` (`1.0.0`, `zero-token-helper`, `verifier/witness`)
 
-Every pinned pilot manifest currently records revision `27ebb9b19111b767f601b6c62f7e812ccb163698` and declares compatibility ranges:
+The three profiles record revision `58301d90fc7c`. The two helpers retain their `v1.0.0` revision, `27ebb9b19111`. All five manifests declare the same compatibility ranges.
 
 - `nectere`: `min: 1.8.0`, `max_exclusive: 2.0.0` (checked against `.runtime_version` and `internal/activeconv.BinaryVersion`)
 - `nexum`: `min: 3.4.0`, `max_exclusive: 4.0.0` (checked against the selected `github.com/WillBeebe/nexum/v3` version)
@@ -59,7 +59,6 @@ Compatibility verification (`scripts/check-dependencies.py`) checks:
 1. `extensions.lock.json` `index_sha256` matches `extensions/index.json`, every locked package matches the signed index entry (version, `manifest_sha256`, and `witness` flag), and every manifest object exists under `extensions/objects/<sha256>` with a matching digest.
 2. Each manifest's `nectere` and `nexum` ranges accept the current Nectere version and pinned `nexum/v3` version, and when `nectere-extensions` is pinned to a pseudo-version, its 12-character commit suffix matches the manifest `revision` prefix.
 3. Consumer integration tests (`./internal/extension`, `./internal/extdata`, `./internal/extcheck`, `./cmd/nectere-ext`, `./exthelper`, `./internal/execagents`, and `./internal/mcp` helper auth tests) run with `GOWORK=off -mod=readonly` against the published pin and **no local replacement**.
-4. Before PR 3 (shared command builds), recheck the executable inventory and per-platform Go build counts after the extension migration.
 
 ## Testing Candidate Sibling Checkouts Locally
 

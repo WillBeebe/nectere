@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/profiletext"
 	"gopkg.in/yaml.v3"
 )
 
@@ -436,7 +435,6 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 		if mdErr != nil {
 			return agentSpec{}, fmt.Errorf("read agents/%s/agent.md: %w", slug, mdErr)
 		}
-		rawMD = profiletext.ForHostRender(slug, rawMD)
 		fmStr, body := splitYAMLFrontmatter(string(rawMD))
 		var fm rawAgentFrontmatter
 		if err := yaml.Unmarshal([]byte(fmStr), &fm); err != nil {
@@ -543,7 +541,6 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 			filepath.Join(repoRoot, "agents_portable", slug, "agent.md"),
 		} {
 			if rawMD, err := os.ReadFile(cand); err == nil {
-				rawMD = profiletext.ForHostRender(slug, rawMD)
 				_, body := splitYAMLFrontmatter(string(rawMD))
 				if body = strings.TrimSpace(body); body != "" {
 					spec.PromptSections = append(spec.PromptSections, promptSection{Content: body})

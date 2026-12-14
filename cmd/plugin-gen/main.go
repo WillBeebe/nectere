@@ -23,7 +23,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/profiletext"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"gopkg.in/yaml.v3"
 )
@@ -378,7 +377,6 @@ func loadCanonicalAgents(repoRoot string) ([]canonicalAgent, error) {
 func loadCanonicalAgent(repoRoot, slug string) (canonicalAgent, error) {
 	dir := filepath.Join(repoRoot, "agents", slug)
 	if rawMD, err := os.ReadFile(filepath.Join(dir, "agent.md")); err == nil {
-		rawMD = profiletext.ForHostRender(slug, rawMD)
 		fmStr, body := splitYAMLFrontmatter(string(rawMD))
 		var fm agentFrontmatter
 		if err := yaml.Unmarshal([]byte(fmStr), &fm); err != nil {

@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/profiletext"
 	"gopkg.in/yaml.v3"
 )
 
@@ -506,7 +505,6 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 		if mdErr != nil {
 			return agentSpec{}, fmt.Errorf("read agents/%s/agent.md: %w", slug, mdErr)
 		}
-		rawMD = profiletext.ForHostRender(slug, rawMD)
 		fm, body := splitYAMLFrontmatter(string(rawMD))
 		var pfm struct {
 			Name                    string   `yaml:"name"`
@@ -622,7 +620,6 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 	// sections (such as Peer Workspace Bus etiquette on nexum-worker).
 	portablePath := filepath.Join(repoRoot, "agents_portable", slug, "agent.md")
 	if rawMD, err := os.ReadFile(portablePath); err == nil {
-		rawMD = profiletext.ForHostRender(slug, rawMD)
 		fm, body := splitYAMLFrontmatter(string(rawMD))
 		if len(spec.Tools) == 0 {
 			var pfm rawPortableFrontmatter
