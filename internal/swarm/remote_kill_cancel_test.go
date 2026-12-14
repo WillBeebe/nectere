@@ -239,3 +239,81 @@ func TestResolveReportedTask_CancelsPendingRemoteWitnesses(t *testing.T) {
 		t.Fatalf("unexpected ver-pending cancel: %+v", *gotPending)
 	}
 }
+
+// TestSwapStalledWitness_CancelsDisplacedRemoteWitness guards K3: swapping a stalled remote
+// Comlink witness sends a generation-scoped task_cancel for (swarmID, taskName, oldGen) to
+// the displaced witness without cancelling unrelated reviews held by the same verifier.
+func TestSwapStalledWitness_CancelsDisplacedRemoteWitness(t *testing.T) {
+	t.Setenv(EnvMeshPlacementPolicy, "")
+	h := newTestHarness(t, withNoLS(), withClock(time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)))
+	fed := &remoteCancelRecordingFed{}
+	fed.selectFn = func(RemoteHostProfileRequest) (RemoteHostProfileSelection, error) {
+		return RemoteHostProfileSelection{Local: false, Peer: "peer-stalled"}, nil
+	}
+	h.mgr.SetFederationDispatcher(fed)
+
+	f := h.initSwarm("conv-coord-k3", "Swap Witness Cancel Swarm", "Swapping a stalled remote witness cancels its displaced review generation")
+	spawnRole := func(name, role string) *MemberRecord {
+		t.Helper()
+		m, err := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+			SwarmID:      f.id,
+			CallerConvID: f.coordConv,
+			Name:         name,
+			Role:         role,
+			Model:        "pro",
+			Transport:    TransportComlink,
+			ComlinkPeer:  "auto",
+			StartParked:  role == RoleVerifier,
+			Brief:        "member " + name,
+		})
+		if err != nil {
+			t.Fatalf("SpawnMember(%s): %v", name, err)
+		}
+		return m
+	}
+	spawnRole("w-1", RoleWorker)
+	spawnRole("w-2", RoleWorker)
+	vStalled := spawnRole("ver-stalled", RoleVerifier)
+	spawnRole("ver-rep", RoleVerifier)
+
+	f.task("t-k3", "primary task swapped", func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-stalled"} })
+	f.task("t-other", "unrelated review on same verifier", func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-stalled"} })
+	f.claim("t-k3", "w-1")
+	f.claim("t-other", "w-2")
+	f.report("w-1", "t-k3", "deliverable k3")
+	f.report("w-2", "t-other", "deliverable other")
+
+	h.advance(95 * time.Second)
+	res, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
+		SwarmID:            f.id,
+		CallerConvID:       f.coordConv,
+		TaskName:           "t-k3",
+		StalledWitness:     "ver-stalled",
+		ReplacementWitness: "ver-rep",
+		Reason:             "unresponsive after grace",
+	})
+	if err != nil {
+		t.Fatalf("SwapStalledWitness: %v", err)
+	}
+	if res.PriorGeneration != 1 || res.NewGeneration != 2 {
+		t.Fatalf("expected gen 1->2, got %d->%d", res.PriorGeneration, res.NewGeneration)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var cancels []RemoteTaskCancelRequest
+	for time.Now().Before(deadline) {
+		_, cancels = fed.snapshot()
+		if len(cancels) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(cancels) != 1 {
+		t.Fatalf("expected exactly 1 scoped task_cancel, got %d: %+v", len(cancels), cancels)
+	}
+	got := cancels[0]
+	if got.SwarmID != f.id || got.Peer != "peer-stalled" || got.MemberName != "ver-stalled" ||
+		got.TaskName != "t-k3" || got.Generation != 1 || got.ConvID != vStalled.ConversationID {
+		t.Fatalf("unexpected scoped cancel for displaced witness: %+v", got)
+	}
+}
