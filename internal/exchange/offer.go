@@ -1,0 +1,206 @@
+package exchange
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/WillBeebe/fabrica"
+	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+const offerProofDomain = "nectere/compute/offer/v1\x00"
+
+type offerProofFields struct {
+	Call       string `json:"call"`
+	Nonce      string `json:"nonce"`
+	JobDigest  string `json:"job_digest"`
+	Provider   string `json:"provider"`
+	Owner      string `json:"owner"`
+	Expiration string `json:"expiration"`
+}
+
+// NewJob builds a fresh public compute.Job from the provider's local profile
+// configuration. It discloses only the public job shape (never executable,
+// directory, or key material) and validates the job against the profile.
+func NewJob(c Config) (compute.Job, error) {
+	return newJobAt(c, time.Now())
+}
+
+func newJobAt(c Config, now time.Time) (compute.Job, error) {
+	s := c.Profile.Spec
+	const maxTimeout = (1<<63 - 1) / int64(time.Second)
+	if s.TimeoutSeconds <= 0 || int64(s.TimeoutSeconds) > maxTimeout {
+		return compute.Job{}, errors.New("invalid compute profile timeout")
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return compute.Job{}, err
+	}
+	id := hex.EncodeToString(nonce[:])
+	job := compute.Job{
+		Request: fabrica.ReserveRequest{
+			RequestID:       id,
+			Owner:           c.Pins.Party.PartyID,
+			AllowedMachines: []string{c.Machine.ID},
+			CPUMilli:        c.Machine.CPUMilli,
+			MemoryMiB:       c.Machine.MemoryMiB,
+			DurationSeconds: int64(s.TimeoutSeconds),
+			MaxBudget:       c.Profile.MaxCharge,
+		},
+		TaskID:        nex.Hash("compute/" + id),
+		Generation:    1,
+		Provider:      c.Machine.ID,
+		Profile:       c.Profile.Name,
+		Isolation:     c.Profile.Isolation,
+		ProfileDigest: s.Digest(s.Workspace),
+		Outputs:       slices.Clone(c.Profile.Outputs),
+		MaxCharge:     c.Profile.MaxCharge,
+		Deadline:      now.UTC().Truncate(time.Second).Add(time.Duration(s.TimeoutSeconds) * time.Second),
+	}
+	if err := compute.ValidateJob(job); err != nil {
+		return compute.Job{}, err
+	}
+	if err := c.Profile.Permits(job); err != nil {
+		return compute.Job{}, err
+	}
+	return job, nil
+}
+
+func (e *endpoint) now() time.Time {
+	if e.clock != nil {
+		return e.clock()
+	}
+	return time.Now()
+}
+
+func validOfferNonce(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func offerProofPayload(call, nonce string, job compute.Job) ([]byte, error) {
+	if call == "" || !validOfferNonce(nonce) {
+		return nil, errors.New("invalid offer proof binding")
+	}
+	digest := compute.JobDigest(job)
+	if digest == "" || job.Provider == "" || job.Request.Owner == "" || job.Deadline.IsZero() {
+		return nil, errors.New("invalid offer proof job")
+	}
+	raw, err := json.Marshal(offerProofFields{
+		Call:       call,
+		Nonce:      nonce,
+		JobDigest:  digest,
+		Provider:   job.Provider,
+		Owner:      job.Request.Owner,
+		Expiration: job.Deadline.UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(offerProofDomain)+len(raw))
+	out = append(out, offerProofDomain...)
+	out = append(out, raw...)
+	return out, nil
+}
+
+func (e *endpoint) provideOffer(call string, m message) (Response, error) {
+	if !e.config.Enabled {
+		return Response{}, errUnavailable
+	}
+	if m.Fence != 0 || m.Job != nil || m.Request != nil || len(m.Proof) != 0 {
+		return Response{}, errors.New("unexpected offer parameters")
+	}
+	if !validOfferNonce(m.ID) {
+		return Response{}, errors.New("invalid compute offer nonce")
+	}
+	if len(e.keys.Grant) != ed25519.PrivateKeySize {
+		return Response{}, errors.New("compute grant key unavailable")
+	}
+	now := e.now()
+	job, err := newJobAt(e.config, now)
+	if err != nil {
+		return Response{}, err
+	}
+	if job.Provider != e.config.Machine.ID || job.Request.Owner != e.config.Pins.Party.PartyID {
+		return Response{}, errors.New("unexpected compute parties")
+	}
+	if !job.Deadline.After(now.UTC()) {
+		return Response{}, errors.New("expired compute offer")
+	}
+	payload, err := offerProofPayload(call, m.ID, job)
+	if err != nil {
+		return Response{}, err
+	}
+	return Response{
+		Offer: &job,
+		Proof: ed25519.Sign(e.keys.Grant, payload),
+	}, nil
+}
+
+func (e *endpoint) requestOffer(ctx context.Context, call string, cmd Command) (Response, error) {
+	if !e.config.Enabled {
+		return Response{}, errUnavailable
+	}
+	if cmd.ID != "" || cmd.Fence != 0 || cmd.Job != nil {
+		return Response{}, errors.New("unexpected offer parameters")
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return Response{}, err
+	}
+	nonce := hex.EncodeToString(raw[:])
+	resp, err := e.rpc(ctx, message{Command: Command{Op: "offer", ID: nonce}})
+	if err != nil {
+		return Response{}, err
+	}
+	return e.checkOffer(call, nonce, resp)
+}
+
+func (e *endpoint) checkOffer(call, nonce string, resp Response) (Response, error) {
+	if resp.Offer == nil || len(resp.Proof) != ed25519.SignatureSize ||
+		resp.Available || resp.Quote != nil || resp.Decision != nil || resp.Approval != nil || resp.Error != "" {
+		return Response{}, errors.New("invalid compute offer response")
+	}
+	if len(e.config.Pins.Grant) != ed25519.PublicKeySize {
+		return Response{}, errors.New("invalid compute provider grant pin")
+	}
+	j := *resp.Offer
+	j.Outputs = slices.Clone(j.Outputs)
+	if j.Paid != nil {
+		paidCopy := *j.Paid
+		j.Paid = &paidCopy
+	}
+	if err := compute.ValidateJob(j); err != nil {
+		return Response{}, err
+	}
+	if j.Provider != e.config.Pins.Party.PartyID || j.Request.Owner != e.config.Machine.ID {
+		return Response{}, errors.New("unexpected offer parties")
+	}
+	if !j.Deadline.After(e.now().UTC()) {
+		return Response{}, errors.New("expired compute offer")
+	}
+	payload, err := offerProofPayload(call, nonce, j)
+	if err != nil {
+		return Response{}, err
+	}
+	if !ed25519.Verify(e.config.Pins.Grant, payload, resp.Proof) {
+		return Response{}, errors.New("invalid compute offer signature")
+	}
+	j.Deadline = j.Deadline.UTC()
+	return Response{Offer: &j}, nil
+}
