@@ -19,13 +19,12 @@ import (
 
 const (
 	testHandsetEnv      = "NECTERE_COMPUTE_TEST_HANDSET"
-	testHandsetModule   = "comlink"
-	testHandsetPkgPath  = "comlink/cmd/comlink"
+	testHandsetModule   = "github.com/WillBeebe/comlink"
 	testOfflineEndpoint = "invalid://no-network"
 	testMotherPrefix    = "mother00"
 )
 
-// handsetProfile mirrors comlink-client/internal/handset.Config JSON serialization
+// handsetProfile mirrors comlink/internal/handset.Config JSON serialization
 // expected by handset.PublicProfile for offline paired operation.
 type handsetProfile struct {
 	Audience   string             `json:"audience,omitempty"`
@@ -34,7 +33,7 @@ type handsetProfile struct {
 	Roots      map[string]string  `json:"roots"`
 }
 
-// localPairingConfig mirrors comlink-client/internal/handset.LocalConfig.
+// localPairingConfig mirrors comlink/internal/handset.LocalConfig.
 type localPairingConfig struct {
 	Dir   string   `json:"dir"`
 	Peers []string `json:"peers"`
@@ -74,6 +73,28 @@ func makePrivateDir(t *testing.T, path string) {
 	}
 }
 
+func handsetBuildPath(module, command string) bool {
+	return (module == testHandsetModule || module == "comlink") && command == module+"/cmd/comlink"
+}
+
+func TestHandsetBuildPath(t *testing.T) {
+	for _, tc := range []struct {
+		module, command string
+		want            bool
+	}{
+		{"github.com/WillBeebe/comlink", "github.com/WillBeebe/comlink/cmd/comlink", true},
+		{"comlink", "comlink/cmd/comlink", true},
+		{"comlink", "github.com/WillBeebe/comlink/cmd/comlink", false},
+		{"github.com/WillBeebe/comlink", "comlink/cmd/comlink", false},
+		{"github.com/WillBeebe/comlink", "github.com/WillBeebe/comlink/cmd/comlink-exchange", false},
+		{"other", "other/cmd/comlink", false},
+	} {
+		if got := handsetBuildPath(tc.module, tc.command); got != tc.want {
+			t.Errorf("handsetBuildPath(%q, %q) = %v, want %v", tc.module, tc.command, got, tc.want)
+		}
+	}
+}
+
 // resolveTestHandset validates the NECTERE_COMPUTE_TEST_HANDSET path and returns
 // either a usable absolute executable path or a non-empty skip reason when no
 // built handset binary is available.
@@ -97,8 +118,10 @@ func resolveTestHandset(raw string) (string, string) {
 	if err != nil {
 		return "", testHandsetEnv + " (" + absPath + ") is not a built Go comlink handset (" + err.Error() + "); skipping real two-handset integration test"
 	}
-	if bi.Path != testHandsetPkgPath || bi.Main.Path != testHandsetModule {
-		return "", testHandsetEnv + " (" + absPath + ") has build path " + bi.Path + " (module " + bi.Main.Path + "), want " + testHandsetPkgPath + "; skipping real two-handset integration test"
+	// The unified repository uses its public module path. Older local-only
+	// client builds used "comlink". Require a matching command in either case.
+	if !handsetBuildPath(bi.Main.Path, bi.Path) {
+		return "", testHandsetEnv + " (" + absPath + ") has build path " + bi.Path + " (module " + bi.Main.Path + "), want " + testHandsetModule + "/cmd/comlink or comlink/cmd/comlink; skipping real two-handset integration test"
 	}
 	return absPath, ""
 }
@@ -145,7 +168,7 @@ func pairedBridges(t *testing.T) (*comlinkbridge.Bridge, *comlinkbridge.Bridge) 
 	}
 
 	// Mint ephemeral offline circuit credentials from a fresh test root identity,
-	// matching comlink-client/internal/handset/local_test.go and enrollment.go.
+	// matching comlink/internal/handset/local_test.go and enrollment.go.
 	mother, err := circuit.NewIdentity()
 	if err != nil {
 		t.Fatalf("mint root circuit identity: %v", err)

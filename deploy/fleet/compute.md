@@ -8,8 +8,11 @@ workspace or arbitrary file transfer. This profile reserves one entire slot.
 
 ## Install
 
-Build the matching Comlink client with `go build -o "$bin/comlink" ./cmd/comlink`
-in the comlink-client checkout. From Nectere, build the matching daemon and CLI.
+Use [Comlink v1.2.0](https://github.com/WillBeebe/comlink/releases/tag/v1.2.0)
+or a compatible client with `policy-show`. Install the verified handset as
+`$bin/comlink` or build it with `go build -o "$bin/comlink" ./cmd/comlink`
+in the unified Comlink checkout after setting the paths below. From Nectere,
+build the matching daemon and CLI.
 
 ```sh
 umask 077
@@ -160,7 +163,7 @@ for reconciliation and audit.
 
 ```sh
 go test -race ./internal/compute ./internal/leaseworker ./internal/comlinkbridge
-NECTERE_TEST_LEASE_WORKER=1 NECTERE_COMPUTE_TEST_HANDSET="$bin/comlink" go test -race -v ./internal/exchange -run TestComputeExchange
+NECTERE_TEST_LEASE_WORKER=1 NECTERE_COMPUTE_TEST_HANDSET="$bin/comlink" go test -race -count=1 -v ./internal/exchange -run 'TestComputeExchange|TestNativeOfferOnHandsets'
 # Run under the Linux service account with clang installed.
 NECTERE_TEST_LEASE_WORKER=1 go test -v ./internal/compute ./internal/leaseworker -run 'TestIsolatedBuild|TestLinuxWorker'
 ```
