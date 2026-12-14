@@ -109,6 +109,11 @@ func ValidateJob(j Job) error {
 			return err
 		}
 	}
+	// Field validation alone cannot guarantee that a custom JSON encoder
+	// accepts every value. Never authorize a capability without its digest.
+	if JobDigest(j) == "" {
+		return errors.New("compute: job cannot be encoded for approval")
+	}
 	return nil
 }
 
@@ -822,6 +827,9 @@ func contractValidateDeadline(deadline time.Time, durationSeconds int64) error {
 }
 
 func contractValidateAllowance(a Allowance) error {
+	if !validQuotaKey(a.Account) || !validQuotaKey(a.Bucket) {
+		return errors.New("compute: paid account and bucket must be valid quota keys")
+	}
 	if err := contractValidIdentifier("paid.account", a.Account); err != nil {
 		return err
 	}

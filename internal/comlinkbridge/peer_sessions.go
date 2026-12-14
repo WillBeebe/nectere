@@ -477,7 +477,7 @@ func (f *PeerSessions) CircuitInfo(peerNumber string) (CircuitSnapshot, bool) {
 		NexumVersion:      nexVer,
 		AgreementProtocol: agreeProto,
 		Capabilities:      caps,
-		Capacity:          cloneHostCapacity(c.capacity),
+		Capacity:          f.sanitizedHostCapacityLocked(c, f.computeNow()),
 		ActiveStreams:     streams,
 	}, true
 }
@@ -736,7 +736,7 @@ func (f *PeerSessions) PeerCapacity(peerNumber string) (HostCapacity, bool) {
 	if c == nil {
 		return HostCapacity{}, false
 	}
-	return cloneHostCapacity(c.capacity), true
+	return f.sanitizedHostCapacityLocked(c, f.computeNow()), true
 }
 
 func (f *PeerSessions) lookupRemoteCancelPeerLocked(swarmID, normMem, taskName string, gen uint64) string {
@@ -1284,6 +1284,13 @@ func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
 	dropReason := normalizeRedialReason(c.lastDropReason)
 	baseDelay := f.redialBaseDelay
 	maxDelay := f.redialMaxDelay
+	// Both compute endpoints redial a lost circuit. Give the peer that
+	// wins the existing simultaneous-dial tie-break the first attempt.
+	// Otherwise both handsets can answer before either outbound call is
+	// recorded, leaving the peers on different control calls.
+	if f.isComputePeerLocked(peerNum) && f.selfNumber > peerNum && baseDelay <= maxDelay/2 {
+		baseDelay *= 2
+	}
 
 	f.redialWG.Add(1)
 	go func() {

@@ -110,6 +110,11 @@ func main() {
 		mustPrintJSON(apiRequest("GET", "/api/models", nil))
 	case "list":
 		cmdList(args)
+	case "discover", "aggregate", "reproduce":
+		if err := runCooperation(cmd, args, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "recheck":
 		cmdRecheck(args)
 	case "runs":
@@ -156,6 +161,10 @@ Commands:
       --workspace file:///path           Workspace URI (repeatable)
       --wait                             Block until run completes
       --json                             Print raw JSON
+  discover --input FILE                  Rank signed Forum listings under local policy
+  aggregate --input FILE                 Verify and combine signed Concordia summaries
+  reproduce --policy FILE [--dir DIR]    Stage a signed Testis request or check both builds
+      --evidence FILE --owner FILE --witness FILE
   recheck --graph FILE --bindings FILE   Run stale Vestigium claims in dependency order
       --plan                             Preview affected claims offline
       --watch [--interval 5s]            Watch for revisions and expiry until interrupted

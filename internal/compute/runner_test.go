@@ -1132,18 +1132,8 @@ func TestCooperativeRunnerStopPreservesHoldOnPersistFailureAndRecovers(t *testin
 		t.Fatal(err)
 	}
 
-	t.Run("mark_stopped_failure_preserves_hold_for_retry", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("chmod 0500 does not block root writes")
-		}
-		stateDir := t.TempDir()
-		r := testCoopRunner(t, spec, stateDir)
-		u := "nectere-lease-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.service"
-		holdPath := filepath.Join(stateDir, u+".hold")
-		recPath := filepath.Join(stateDir, u+".json")
-
-		// Spawn and immediately reap a short-lived process so we have a real,
-		// now-dead PID/PGID with ESRCH.
+	spawnReapedPID := func(t *testing.T) int {
+		t.Helper()
 		dead := exec.Command("/usr/bin/true")
 		dead.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := dead.Start(); err != nil {
@@ -1153,6 +1143,19 @@ func TestCooperativeRunnerStopPreservesHoldOnPersistFailureAndRecovers(t *testin
 		if err := dead.Wait(); err != nil {
 			t.Fatal(err)
 		}
+		return deadPID
+	}
+
+	t.Run("rename_failure_preserves_hold_on_writable_dir_and_recovers", func(t *testing.T) {
+		stateDir := t.TempDir()
+		r, err := newUnrestrictedCooperativeRunner(spec, stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := "nectere-lease-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.service"
+		holdPath := filepath.Join(stateDir, u+".hold")
+		recPath := filepath.Join(stateDir, u+".json")
+		deadPID := spawnReapedPID(t)
 
 		if err := os.WriteFile(holdPath, nil, 0600); err != nil {
 			t.Fatal(err)
@@ -1166,25 +1169,22 @@ func TestCooperativeRunnerStopPreservesHoldOnPersistFailureAndRecovers(t *testin
 			PGID:          deadPID,
 			StartRecorded: true,
 			StartSec:      1,
-			TempDir:       filepath.Join(os.TempDir(), coopTempPrefix+"persistfail"),
+			TempDir:       filepath.Join(os.TempDir(), coopTempPrefix+"renamefail"),
 		}
 		if err := writeRecordExclusive(recPath, rec); err != nil {
 			t.Fatal(err)
 		}
 
-		// Make stateDir read-only so markRecordStopped fails while reading/flocking
-		// existing 0600 files still succeeds.
-		if err := os.Chmod(stateDir, 0500); err != nil {
-			t.Fatal(err)
+		// stateDir remains fully writable (0700) so os.Remove(holdPath) WOULD
+		// succeed if Stop attempted unlink-first. Inject a rename failure only.
+		r.renameFn = func(oldpath, newpath string) error {
+			return errors.New("injected rename failure")
 		}
-		t.Cleanup(func() { _ = os.Chmod(stateDir, 0700) })
-
 		if err := r.Stop(context.Background(), u); err == nil {
-			t.Fatal("Stop returned nil despite markRecordStopped failure")
+			t.Fatal("Stop returned nil despite rename failure")
 		}
-		// .hold MUST still exist and .json MUST still be running (never wedged).
 		if _, err := os.Stat(holdPath); err != nil {
-			t.Fatalf(".hold was unlinked before markRecordStopped succeeded: %v", err)
+			t.Fatalf(".hold was unlinked before stopped record rename succeeded: %v", err)
 		}
 		raw, err := os.ReadFile(recPath)
 		if err != nil {
@@ -1192,15 +1192,22 @@ func TestCooperativeRunnerStopPreservesHoldOnPersistFailureAndRecovers(t *testin
 		}
 		var still unitRecord
 		if err := json.Unmarshal(raw, &still); err != nil || still.State != coopStateRunning {
-			t.Fatalf("expected record to remain running after persist failure, got %s", raw)
+			t.Fatalf("expected record to remain running after rename failure, got %s", raw)
 		}
 
-		// Restore write permissions and retry Stop (simulating restart reconciliation).
-		if err := os.Chmod(stateDir, 0700); err != nil {
-			t.Fatal(err)
+		// Clear fault and verify Stop persists stopped, syncs both rename and
+		// hold removal, and unlinks .hold cleanly.
+		r.renameFn = os.Rename
+		syncCalls := 0
+		r.syncDirFn = func(dir string) error {
+			syncCalls++
+			return syncDir(dir)
 		}
 		if err := r.Stop(context.Background(), u); err != nil {
-			t.Fatalf("retry Stop after persist failure failed (wedged): %v", err)
+			t.Fatalf("retry Stop after rename failure failed: %v", err)
+		}
+		if syncCalls < 2 {
+			t.Fatalf("expected >=2 syncDir calls (stopped rename + hold removal), got %d", syncCalls)
 		}
 		if _, err := os.Stat(holdPath); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected .hold to be removed after successful Stop, got %v", err)
@@ -1211,6 +1218,406 @@ func TestCooperativeRunnerStopPreservesHoldOnPersistFailureAndRecovers(t *testin
 		}
 		if err := json.Unmarshal(raw, &still); err != nil || still.State != coopStateStopped {
 			t.Fatalf("expected stopped state after retry Stop, got %s", raw)
+		}
+	})
+
+	t.Run("sync_dir_failure_after_rename_preserves_hold_and_retries_sync_before_unlink", func(t *testing.T) {
+		stateDir := t.TempDir()
+		r, err := newUnrestrictedCooperativeRunner(spec, stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := "nectere-lease-dddddddddddddddddddddddddddddddd.service"
+		holdPath := filepath.Join(stateDir, u+".hold")
+		recPath := filepath.Join(stateDir, u+".json")
+		deadPID := spawnReapedPID(t)
+
+		if err := os.WriteFile(holdPath, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		rec := unitRecord{
+			Version:       coopStateVersion,
+			Unit:          u,
+			State:         coopStateRunning,
+			BootID:        bootID,
+			PID:           deadPID,
+			PGID:          deadPID,
+			StartRecorded: true,
+			StartSec:      1,
+			TempDir:       filepath.Join(os.TempDir(), coopTempPrefix+"syncfail"),
+		}
+		if err := writeRecordExclusive(recPath, rec); err != nil {
+			t.Fatal(err)
+		}
+
+		// Fail syncDir AFTER rename of State="stopped".
+		r.syncDirFn = func(string) error {
+			return errors.New("injected post-rename syncDir failure")
+		}
+		if err := r.Stop(context.Background(), u); err == nil {
+			t.Fatal("Stop returned nil despite post-rename syncDir failure")
+		}
+		raw, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recAfter unitRecord
+		if err := json.Unmarshal(raw, &recAfter); err != nil || recAfter.State != coopStateStopped {
+			t.Fatalf("expected stopped record visible after rename, got %s", raw)
+		}
+		if _, err := os.Stat(holdPath); err != nil {
+			t.Fatalf(".hold was unlinked despite post-rename syncDir failure: %v", err)
+		}
+
+		// Subsequent Stop sees State="stopped" but MUST retry syncDir before
+		// unlinking .hold; while syncDir still fails, .hold MUST remain.
+		if err := r.Stop(context.Background(), u); err == nil {
+			t.Fatal("Stop on stopped record returned nil while syncDir still failed")
+		}
+		if _, err := os.Stat(holdPath); err != nil {
+			t.Fatalf("Stop unlinked leftover .hold without durable syncDir: %v", err)
+		}
+
+		// Allow pre-unlink syncDir to succeed, but fail post-unlink syncDir.
+		// Stop MUST NOT return nil until the removal itself is directory-synced.
+		calls := 0
+		r.syncDirFn = func(dir string) error {
+			calls++
+			if calls == 1 {
+				return syncDir(dir)
+			}
+			return errors.New("injected post-unlink syncDir failure")
+		}
+		if err := r.Stop(context.Background(), u); err == nil {
+			t.Fatal("Stop returned nil despite post-unlink syncDir failure")
+		}
+		if _, err := os.Stat(holdPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected .hold unlinked after pre-unlink syncDir succeeded, got %v", err)
+		}
+
+		// Once syncDir recovers, Stop on the already-stopped record MUST sync
+		// the directory before returning nil.
+		finalSyncs := 0
+		r.syncDirFn = func(dir string) error {
+			finalSyncs++
+			return syncDir(dir)
+		}
+		if err := r.Stop(context.Background(), u); err != nil {
+			t.Fatalf("final retry Stop failed after syncDir recovered: %v", err)
+		}
+		if finalSyncs == 0 {
+			t.Fatal("Stop on already-stopped record returned nil without calling syncDir")
+		}
+	})
+
+	t.Run("pending_record_sync_dir_failure_preserves_hold_and_recovers_durably", func(t *testing.T) {
+		for _, persistentFault := range []bool{true, false} {
+			name := "transient_sync_failure"
+			u := "nectere-lease-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.service"
+			if persistentFault {
+				name = "persistent_sync_failure"
+				u = "nectere-lease-ffffffffffffffffffffffffffffffff.service"
+			}
+			t.Run(name, func(t *testing.T) {
+				stateDir := t.TempDir()
+				marker := filepath.Join(t.TempDir(), "should_not_run")
+				runSpec := testSpec(t, []string{"/bin/sh", "-ec", "echo ran > " + marker})
+				r, err := newUnrestrictedCooperativeRunner(runSpec, stateDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				holdPath := filepath.Join(stateDir, u+".hold")
+				recPath := filepath.Join(stateDir, u+".json")
+
+				// Call 1 syncs the newly created .hold file; call 2 is the final
+				// syncDir inside writeRecordExclusive for the pending JSON record.
+				syncCall := 0
+				r.syncDirFn = func(dir string) error {
+					syncCall++
+					if syncCall == 1 {
+						return syncDir(dir)
+					}
+					if persistentFault || syncCall == 2 {
+						return errors.New("injected pending syncDir failure")
+					}
+					return syncDir(dir)
+				}
+
+				d := testDecision(runSpec, Cooperative, u, time.Now().Add(10*time.Second))
+				if _, err := r.Run(context.Background(), d); err == nil {
+					t.Fatal("Run succeeded despite pending record syncDir failure")
+				}
+				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("worker command executed despite pending record syncDir failure: %v", err)
+				}
+
+				raw, err := os.ReadFile(recPath)
+				if err != nil {
+					t.Fatalf("expected durable record after pre-launch failure: %v", err)
+				}
+				var rec unitRecord
+				if err := json.Unmarshal(raw, &rec); err != nil {
+					t.Fatalf("corrupt record after pre-launch failure: %v", err)
+				}
+				if rec.State != coopStateStopped {
+					t.Fatalf("expected known pre-launch failure to transition to stopped (not stranded pending), got %q", rec.State)
+				}
+
+				if persistentFault {
+					// Hold MUST be preserved while syncDir is still failing, and
+					// Stop MUST fail closed until syncDir succeeds.
+					if _, err := os.Stat(holdPath); err != nil {
+						t.Fatalf(".hold was unlinked while syncDir still failed: %v", err)
+					}
+					if err := r.Stop(context.Background(), u); err == nil {
+						t.Fatal("Stop succeeded while syncDir still failed")
+					}
+					if _, err := os.Stat(holdPath); err != nil {
+						t.Fatalf("Stop unlinked .hold while syncDir still failed: %v", err)
+					}
+					// Once syncDir recovers, Stop MUST durably sync, remove .hold, and return nil.
+					r.syncDirFn = syncDir
+					if err := r.Stop(context.Background(), u); err != nil {
+						t.Fatalf("Stop failed to recover pre-launch pending syncDir failure: %v", err)
+					}
+				} else {
+					// Transient fault: Run's finalizeStoppedRecord already transitioned
+					// durably to stopped and removed .hold; Stop MUST sync and return nil.
+					if _, err := os.Stat(holdPath); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("expected .hold removed after durable stopped recovery, got %v", err)
+					}
+					if err := r.Stop(context.Background(), u); err != nil {
+						t.Fatalf("Stop failed after transient pre-launch pending syncDir recovery: %v", err)
+					}
+				}
+				if _, err := os.Stat(holdPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("expected .hold removed after recovery Stop, got %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("first_sync_dir_failure_on_hold_recovers_without_weakening_missing_record", func(t *testing.T) {
+		for _, persistentFault := range []bool{false, true} {
+			name := "transient_first_sync"
+			u := "nectere-lease-10101010101010101010101010101010.service"
+			if persistentFault {
+				name = "persistent_first_sync"
+				u = "nectere-lease-20202020202020202020202020202020.service"
+			}
+			t.Run(name, func(t *testing.T) {
+				stateDir := t.TempDir()
+				marker := filepath.Join(t.TempDir(), "should_not_run")
+				runSpec := testSpec(t, []string{"/bin/sh", "-ec", "echo ran > " + marker})
+				r, err := newUnrestrictedCooperativeRunner(runSpec, stateDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				holdPath := filepath.Join(stateDir, u+".hold")
+				recPath := filepath.Join(stateDir, u+".json")
+
+				// Fail on the VERY FIRST syncDirFn call (right after .hold creation).
+				syncCall := 0
+				r.syncDirFn = func(dir string) error {
+					syncCall++
+					if persistentFault || syncCall == 1 {
+						return errors.New("injected first syncDir failure")
+					}
+					return syncDir(dir)
+				}
+
+				d := testDecision(runSpec, Cooperative, u, time.Now().Add(10*time.Second))
+				if _, err := r.Run(context.Background(), d); err == nil {
+					t.Fatal("Run succeeded despite first syncDir failure")
+				}
+				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("worker command executed despite first syncDir failure: %v", err)
+				}
+
+				raw, err := os.ReadFile(recPath)
+				if err != nil {
+					t.Fatalf("expected recoverable stopped record after first syncDir failure: %v", err)
+				}
+				var rec unitRecord
+				if err := json.Unmarshal(raw, &rec); err != nil || rec.State != coopStateStopped {
+					t.Fatalf("expected stopped record after first syncDir failure, got %s (%v)", raw, err)
+				}
+
+				if persistentFault {
+					if _, err := os.Stat(holdPath); err != nil {
+						t.Fatalf(".hold was unlinked while syncDir still failed: %v", err)
+					}
+					if err := r.Stop(context.Background(), u); err == nil {
+						t.Fatal("Stop succeeded while syncDir still failed")
+					}
+					if _, err := os.Stat(holdPath); err != nil {
+						t.Fatalf("Stop unlinked .hold while syncDir still failed: %v", err)
+					}
+					// After storage recovers, fresh runner Stop (restart reconciliation)
+					// MUST sync, unlink .hold, and return nil.
+					recovered, err := newUnrestrictedCooperativeRunner(runSpec, stateDir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := recovered.Stop(context.Background(), u); err != nil {
+						t.Fatalf("Stop failed to reconcile after first syncDir recovered: %v", err)
+					}
+				} else {
+					if _, err := os.Stat(holdPath); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("expected .hold removed after durable stopped record on transient first sync: %v", err)
+					}
+					if err := r.Stop(context.Background(), u); err != nil {
+						t.Fatalf("Stop failed after transient first syncDir failure: %v", err)
+					}
+				}
+				if _, err := os.Stat(holdPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("expected .hold removed after reconciliation Stop, got %v", err)
+				}
+
+				// Genuinely missing tracking record MUST still fail closed in Stop.
+				uMissing := "nectere-lease-30303030303030303030303030303030.service"
+				r.syncDirFn = syncDir
+				if err := r.Stop(context.Background(), uMissing); err == nil {
+					t.Fatal("Stop accepted genuinely missing tracking record")
+				}
+			})
+		}
+	})
+
+	t.Run("run_pending_to_running_persistent_rename_failure_retains_proof_and_recovers", func(t *testing.T) {
+		stateDir := t.TempDir()
+		marker := filepath.Join(t.TempDir(), "should_not_run")
+		runSpec := testSpec(t, []string{"/bin/sh", "-ec", "echo ran > " + marker})
+		r, err := newUnrestrictedCooperativeRunner(runSpec, stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := "nectere-lease-40404040404040404040404040404040.service"
+		holdPath := filepath.Join(stateDir, u+".hold")
+		recPath := filepath.Join(stateDir, u+".json")
+		abortPath := filepath.Join(stateDir, u+".aborted")
+
+		// Persistent rename failure defeats both pending->running AND the fallback
+		// atomic rename in finalizeStoppedRecord during Run.
+		r.renameFn = func(oldpath, newpath string) error {
+			return errors.New("injected persistent rename failure")
+		}
+
+		d := testDecision(runSpec, Cooperative, u, time.Now().Add(10*time.Second))
+		if _, err := r.Run(context.Background(), d); err == nil {
+			t.Fatal("Run succeeded despite persistent rename failure during pending->running")
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gated worker command executed despite pending->running rename failure: %v", err)
+		}
+
+		// Record remains pending, .hold is preserved, and checksummed .aborted
+		// proof retains verifiable evidence that the gate was never released.
+		raw, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec unitRecord
+		if err := json.Unmarshal(raw, &rec); err != nil || rec.State != coopStatePending {
+			t.Fatalf("expected pending record while rename failed, got %s (%v)", raw, err)
+		}
+		if _, err := os.Stat(holdPath); err != nil {
+			t.Fatalf("expected .hold preserved while pending record could not rename: %v", err)
+		}
+		if _, err := os.Stat(abortPath); err != nil {
+			t.Fatalf("expected durable pre-launch abort proof %s: %v", abortPath, err)
+		}
+
+		// While rename still fails, Stop MUST fail closed and keep both .hold and .aborted.
+		if err := r.Stop(context.Background(), u); err == nil {
+			t.Fatal("Stop succeeded while rename still failed")
+		}
+		if _, err := os.Stat(holdPath); err != nil {
+			t.Fatalf("Stop removed .hold while rename still failed: %v", err)
+		}
+		if _, err := os.Stat(abortPath); err != nil {
+			t.Fatalf("Stop removed .aborted while rename still failed: %v", err)
+		}
+
+		// Even with valid .aborted proof and rename restored, Stop MUST refuse to
+		// remove a live .hold held by another process.
+		readyFile := filepath.Join(t.TempDir(), "live.pid")
+		holder := exec.Command(os.Args[0], testHoldAndSleep, holdPath, readyFile)
+		holder.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := holder.Start(); err != nil {
+			t.Fatal(err)
+		}
+		holderDone := make(chan error, 1)
+		go func() {
+			holderDone <- holder.Wait()
+			close(holderDone)
+		}()
+		holderReaped := false
+		killHolder := func() {
+			if holderReaped {
+				return
+			}
+			_ = unix.Kill(-holder.Process.Pid, unix.SIGKILL)
+			<-holderDone
+			holderReaped = true
+		}
+		defer killHolder()
+		waitForFile(t, readyFile, holderDone, 5*time.Second)
+
+		// Fresh runner (simulating same-boot restart reconciliation with rename recovered).
+		recovered, err := newUnrestrictedCooperativeRunner(runSpec, stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := recovered.Stop(context.Background(), u); err == nil {
+			t.Fatal("Stop finalized pre-launch aborted unit while live process held .hold")
+		}
+		if _, err := os.Stat(holdPath); err != nil {
+			t.Fatalf("Stop removed live .hold during pre-launch abort recovery: %v", err)
+		}
+
+		// Tampered .aborted proof MUST NOT authorize recovery of a pending record.
+		killHolder()
+		origProof, err := os.ReadFile(abortPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var badProof unitRecord
+		if err := json.Unmarshal(origProof, &badProof); err != nil {
+			t.Fatal(err)
+		}
+		badProof.Digest = strings.Repeat("0", 64)
+		tampered, err := json.Marshal(badProof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abortPath, tampered, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := recovered.Stop(context.Background(), u); err == nil {
+			t.Fatal("Stop accepted tampered .aborted proof for pending record")
+		}
+		if err := os.WriteFile(abortPath, origProof, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		// With valid .aborted proof, unlocked .hold, and rename restored, same-boot
+		// Stop MUST promote pending -> stopped, unlink .hold, clean .aborted, and succeed.
+		if err := recovered.Stop(context.Background(), u); err != nil {
+			t.Fatalf("same-boot Stop failed to recover pre-launch aborted pending unit: %v", err)
+		}
+		if _, err := os.Stat(holdPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected .hold removed after recovery Stop, got %v", err)
+		}
+		if _, err := os.Stat(abortPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected .aborted cleaned after recovery Stop, got %v", err)
+		}
+		raw, err = os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &rec); err != nil || rec.State != coopStateStopped {
+			t.Fatalf("expected promoted stopped state after recovery Stop, got %s (%v)", raw, err)
 		}
 	})
 

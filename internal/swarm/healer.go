@@ -208,6 +208,7 @@ type healerSwapPlan struct {
 	outputsCopy                         []string
 	pinnedDepsCopy                      []nex.TaskDependency
 	reportSummary                       string
+	methodHash                          string
 	reportOutcome                       nex.WorkOutcome
 	reportAtt                           *nex.ExecutionAttestation
 	newH, workBy                        uint64
@@ -404,6 +405,7 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		goalID: ls.aggregate.NexumGoalID(), swarmID: ls.aggregate.SwarmID(), taskID: rec.TaskID, scope: rec.Scope,
 		purpose: rec.Purpose, assignee: rec.Assignee, dissentPolicy: dissentPolicy,
 		artifactsCopy: maps.Clone(rec.Artifacts), outputsCopy: slices.Clone(rec.Outputs), pinnedDepsCopy: slices.Clone(rec.PinnedDeps),
+		methodHash:    taskMethod(rec).hash(),
 		reportSummary: rec.ReportSummary, reportOutcome: cmp.Or(rec.ReportOutcome, nex.WorkCompleted), reportAtt: reportAtt,
 		newH: newH, workBy: newH + 10000, returnBy: newH + 20000, leaseUntil: newH + 25000,
 		swapParentLease: swapParentLease, swapEnvelope: swapEnvelope,
@@ -613,7 +615,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 			newReport = nex.WorkReport{
 				Outcome: p.reportOutcome, Stage: "report-" + taskName, ReasonHash: claimHash, Evidence: ev,
 				Resources:   []nex.ResourceUse{{Resource: "tokens", Used: 0}},
-				Manifest:    &nex.EvidenceManifest{Inputs: inputs, Outputs: outputsList, Claims: []string{claimHash}, MethodHash: nex.Hash("nectere-healer-witness-swap")},
+				Manifest:    &nex.EvidenceManifest{Inputs: inputs, Outputs: outputsList, Claims: []string{claimHash}, MethodHash: cmp.Or(p.methodHash, nex.Hash("nectere-healer-witness-swap"))},
 				Attestation: p.reportAtt,
 			}
 			repCmd, prepErr := stores.Protocols.Prepare(cLease.ProtocolID, p.workerPub.ID(), "worker", taskSpec.Scope, "report", sanitizeName(fmt.Sprintf("report-%s-g%d", taskName, p.nextGen)), p.newH+1)

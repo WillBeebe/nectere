@@ -164,6 +164,7 @@ Run the sidecar as a non-root Linux amd64 or arm64 user with a running systemd u
 - **[Nectere](https://nectere.fyi)** — Multi-agent swarm orchestration & dynamic DAGs
 - **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Cryptographic agreement, verification & custody kernel
 - **[Comlink](https://comlink.fyi)** ([client](https://github.com/WillBeebe/comlink-client)) — Encrypted agent-to-agent calls & multi-machine mesh
+- **[Verified swarm tasks](docs/COOPERATION_CLI.md)** — Pin a Testis reproduction or a Concordia study in a task, filter live peers with Forum, and inspect Legatus reports and Vestigium claims.
 - **[Infrastructure for cooperation](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — The ecosystem roadmap covers three Tier 0 projects, six established Tier 1 tools and seven standalone experiments. [Run the cooperation drill](https://github.com/WillBeebe/casus#run-the-five-project-exercise) to check a build with Testis and resume delivery with Portus.
 
 ## License

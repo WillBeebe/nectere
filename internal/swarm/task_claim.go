@@ -1471,6 +1471,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			actionPrompt += fmt.Sprintf(" | Rework notes: %s", truncateWakeTaskText(wakeReasonOverride, maxWakeTaskTextLen))
 		}
 		actionPrompt += fmt.Sprintf(" -> submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", ls.aggregate.SwarmID(), taskName)
+		actionPrompt += rec.VerificationInstructions()
 		wake = &wakeRequest{
 			swarmID:      ls.aggregate.SwarmID(),
 			memberName:   assignee,

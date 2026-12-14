@@ -32,6 +32,8 @@ const (
 	maxComputeWirePayloadBytes = 52 * 1024
 	maxComputeWireErrorBytes   = 2048
 	defaultComputeQuoteMaxAge  = 90 * time.Second
+	maxComputeQuoteFutureSkew  = 2 * time.Second
+	maxComputeQuoteExpiryAhead = 15 * time.Minute
 )
 
 var (
@@ -206,28 +208,109 @@ func (f *PeerSessions) nextMonotonicComputeTime() time.Time {
 	return now
 }
 
-// livePreservedComputeQuoteLocked returns a copy of c.capacity.ComputeQuote only
-// if the circuit is currently authorized and the prior quote is still non-expired
-// and within the sample staleness window; otherwise clears computeQuoteUpdatedAt
-// and returns nil so superseded samples never expose stale/expired quotes.
-func (f *PeerSessions) livePreservedComputeQuoteLocked(c *hostCircuit, peerNum, callID string, now time.Time) *compute.Quote {
+// liveComputeQuoteLocked returns a cloned copy of c.capacity.ComputeQuote iff
+// the circuit is currently compute-authorized, both sample freshness timestamps
+// are present and within defaultComputeQuoteMaxAge, and the quote is non-expired
+// and valid at now. Pure read-only check: never mutates c.
+func (f *PeerSessions) liveComputeQuoteLocked(c *hostCircuit, peerNum, callID string, now time.Time) *compute.Quote {
 	if c == nil || c.capacity.ComputeQuote == nil {
 		return nil
 	}
 	if _, _, _, err := f.checkComputeCircuitLocked(peerNum, callID, nil, false); err != nil {
-		c.computeQuoteUpdatedAt = time.Time{}
+		return nil
+	}
+	if c.capacity.UpdatedAt.IsZero() || now.Sub(c.capacity.UpdatedAt) > defaultComputeQuoteMaxAge {
 		return nil
 	}
 	if c.computeQuoteUpdatedAt.IsZero() || now.Sub(c.computeQuoteUpdatedAt) > defaultComputeQuoteMaxAge {
-		c.computeQuoteUpdatedAt = time.Time{}
 		return nil
 	}
 	q := *c.capacity.ComputeQuote
 	if !isFreshComputeQuote(q, now) {
-		c.computeQuoteUpdatedAt = time.Time{}
 		return nil
 	}
 	return &q
+}
+
+// applyIncomingComputeQuoteLocked is the single central helper that applies
+// incoming HostCapacity.ComputeQuote updates with monotonic sample ordering and
+// preserved freshness timestamps. Callers must invoke this ONLY when committing
+// incoming onto c.capacity (never before deciding whether to discard an update).
+func (f *PeerSessions) applyIncomingComputeQuoteLocked(c *hostCircuit, peerNum, callID string, incoming *HostCapacity, now time.Time, allowIncomingQuote bool) {
+	if c == nil || incoming == nil {
+		return
+	}
+	if !allowIncomingQuote {
+		live := f.liveComputeQuoteLocked(c, peerNum, callID, now)
+		incoming.ComputeQuote = live
+		if live == nil {
+			c.computeQuoteUpdatedAt = time.Time{}
+		}
+		return
+	}
+	// Reject excessive future clock skew without poisoning lastComputeCapAdvertisedAt.
+	if !incoming.UpdatedAt.IsZero() && incoming.UpdatedAt.After(now.Add(maxComputeQuoteFutureSkew)) {
+		incoming.ComputeQuote = nil
+		c.computeQuoteUpdatedAt = time.Time{}
+		return
+	}
+	// Strict monotonic sample ordering: equal or older UpdatedAt (including replays)
+	// never refresh receipt age or restore stale/expired quotes.
+	superseded := !incoming.UpdatedAt.IsZero() && !c.lastComputeCapAdvertisedAt.IsZero() && !incoming.UpdatedAt.After(c.lastComputeCapAdvertisedAt)
+	if superseded {
+		live := f.liveComputeQuoteLocked(c, peerNum, callID, now)
+		incoming.ComputeQuote = live
+		if live == nil {
+			c.computeQuoteUpdatedAt = time.Time{}
+		}
+		return
+	}
+	_, _, _, authErr := f.checkComputeCircuitLocked(peerNum, callID, nil, false)
+	if authErr != nil || !isFreshAdvertisedComputeQuote(incoming, now) {
+		incoming.ComputeQuote = nil
+		c.computeQuoteUpdatedAt = time.Time{}
+	} else {
+		c.computeQuoteUpdatedAt = clampedQuoteUpdatedAt(incoming.UpdatedAt, now)
+	}
+	if !incoming.UpdatedAt.IsZero() {
+		c.lastComputeCapAdvertisedAt = incoming.UpdatedAt
+	}
+}
+
+// sanitizedHostCapacityLocked clones c.capacity while filtering ComputeQuote at
+// read time for current authorization, expiry, and freshness while preserving all
+// ordinary non-compute HostCapacity fields.
+func (f *PeerSessions) sanitizedHostCapacityLocked(c *hostCircuit, now time.Time) HostCapacity {
+	if c == nil {
+		return HostCapacity{}
+	}
+	capInfo := cloneHostCapacity(c.capacity)
+	if capInfo.ComputeQuote != nil {
+		if now.IsZero() {
+			now = f.computeNow()
+		}
+		capInfo.ComputeQuote = f.liveComputeQuoteLocked(c, c.peerNumber, "", now)
+	}
+	return capInfo
+}
+
+func (f *PeerSessions) filterComputeQuoteLocked(peerNum string, capInfo *HostCapacity, now time.Time) {
+	if f == nil || capInfo == nil || capInfo.ComputeQuote == nil {
+		return
+	}
+	if now.IsZero() {
+		now = f.computeNow()
+	}
+	capInfo.ComputeQuote = f.liveComputeQuoteLocked(f.circuits[peerNum], peerNum, "", now)
+}
+
+func (f *PeerSessions) filterComputeQuote(peerNum string, capInfo *HostCapacity, now time.Time) {
+	if f == nil || capInfo == nil || capInfo.ComputeQuote == nil {
+		return
+	}
+	f.mu.Lock()
+	f.filterComputeQuoteLocked(peerNum, capInfo, now)
+	f.mu.Unlock()
 }
 
 func (f *PeerSessions) isComputePeerLocked(peerNum string) bool {
@@ -240,6 +323,9 @@ func (f *PeerSessions) isComputePeerLocked(peerNum string) bool {
 
 func isFreshComputeQuote(q compute.Quote, now time.Time) bool {
 	if q.Expires.IsZero() || !q.Expires.After(now) {
+		return false
+	}
+	if q.Expires.After(now.Add(maxComputeQuoteExpiryAhead)) {
 		return false
 	}
 	if q.FreeCPU < 0 || q.FreeMemory < 0 {
@@ -256,6 +342,9 @@ func isFreshAdvertisedComputeQuote(capInfo *HostCapacity, now time.Time) bool {
 		return false
 	}
 	if capInfo.UpdatedAt.IsZero() {
+		return false
+	}
+	if capInfo.UpdatedAt.After(now.Add(maxComputeQuoteFutureSkew)) {
 		return false
 	}
 	if now.Sub(capInfo.UpdatedAt) > defaultComputeQuoteMaxAge {
@@ -567,11 +656,14 @@ func (f *PeerSessions) computeBindingGenForPeer(peerNum string) uint64 {
 // binding, invokes the callback outside locks, evaluates quote expiry using the
 // post-callback clock, and rejects superseded or expired samples before
 // attaching ComputeQuote onto capInfo.
-func (f *PeerSessions) attachAuthorizedComputeQuoteOutsideLock(peerNum, callID string, expectedClient *Client, capInfo *HostCapacity) (protoVer int, liveClient *Client, bindingGen uint64, quoteAttached bool, stillAuthorized bool) {
+func (f *PeerSessions) attachAuthorizedComputeQuoteOutsideLock(peerNum, callID string, expectedClient *Client, expectedGen uint64, capInfo *HostCapacity) (protoVer int, liveClient *Client, bindingGen uint64, quoteAttached bool, stillAuthorized bool) {
 	if f == nil || capInfo == nil || peerNum == "" || callID == "" {
 		return 0, nil, 0, false, false
 	}
 	capInfo.ComputeQuote = nil
+	if expectedGen != 0 && f.computeBindingGenForPeer(peerNum) != expectedGen {
+		return 0, nil, 0, false, false
+	}
 
 	f.mu.Lock()
 	boundCallID, curProtoVer, curClient, err := f.checkComputeCircuitLocked(peerNum, callID, expectedClient, false)
@@ -585,8 +677,12 @@ func (f *PeerSessions) attachAuthorizedComputeQuoteOutsideLock(peerNum, callID s
 	if st.latestPublishedAt == nil {
 		st.latestPublishedAt = make(map[string]time.Time)
 	}
-	quoteFn := st.peers[peerNum].quote
 	startGen := st.peerGen[peerNum]
+	if expectedGen != 0 && startGen != expectedGen {
+		st.mu.Unlock()
+		return 0, nil, 0, false, false
+	}
+	quoteFn := st.peers[peerNum].quote
 	sampleAt := st.nextMonotonicComputeTimeLocked()
 	if quoteFn == nil {
 		if sampleAt.After(st.latestPublishedAt[peerNum]) {
@@ -603,7 +699,7 @@ func (f *PeerSessions) attachAuthorizedComputeQuoteOutsideLock(peerNum, callID s
 	fresh := isFreshComputeQuote(q, postNow) && postNow.Sub(sampleAt) <= defaultComputeQuoteMaxAge
 
 	st.mu.Lock()
-	superseded := st.peerGen[peerNum] != startGen || sampleAt.Before(st.latestPublishedAt[peerNum])
+	superseded := st.peerGen[peerNum] != startGen || (expectedGen != 0 && st.peerGen[peerNum] != expectedGen) || sampleAt.Before(st.latestPublishedAt[peerNum])
 	st.mu.Unlock()
 	if superseded {
 		capInfo.ComputeQuote = nil
@@ -619,7 +715,7 @@ func (f *PeerSessions) attachAuthorizedComputeQuoteOutsideLock(peerNum, callID s
 	}
 
 	st.mu.Lock()
-	if st.peerGen[peerNum] != startGen || sampleAt.Before(st.latestPublishedAt[peerNum]) {
+	if st.peerGen[peerNum] != startGen || (expectedGen != 0 && st.peerGen[peerNum] != expectedGen) || sampleAt.Before(st.latestPublishedAt[peerNum]) {
 		st.mu.Unlock()
 		capInfo.ComputeQuote = nil
 		return 0, nil, 0, false, false
@@ -660,7 +756,7 @@ func (f *PeerSessions) publishComputeCapacityAsync(peerNum string, expectedGen u
 		localCap := f.snapshotLocalCapacityOutsideLock()
 		localCap.AcceptsSelf = acceptsSelf
 
-		curProtoVer, curClient, usedGen, _, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(peerNum, callID, client, &localCap)
+		curProtoVer, curClient, usedGen, _, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(peerNum, callID, client, expectedGen, &localCap)
 		if !stillAuth || curClient == nil {
 			return
 		}
@@ -742,24 +838,11 @@ func (f *PeerSessions) ComputeQuote(peer string) (compute.Quote, bool) {
 	now := f.computeNow()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, _, _, err := f.authorizeComputeCircuitLocked(peerNum, ""); err != nil {
+	q := f.liveComputeQuoteLocked(f.circuits[peerNum], peerNum, "", now)
+	if q == nil {
 		return compute.Quote{}, false
 	}
-	c := f.circuits[peerNum]
-	if c == nil || c.capacity.ComputeQuote == nil {
-		return compute.Quote{}, false
-	}
-	if c.capacity.UpdatedAt.IsZero() || now.Sub(c.capacity.UpdatedAt) > defaultComputeQuoteMaxAge {
-		return compute.Quote{}, false
-	}
-	if !c.computeQuoteUpdatedAt.IsZero() && now.Sub(c.computeQuoteUpdatedAt) > defaultComputeQuoteMaxAge {
-		return compute.Quote{}, false
-	}
-	q := *c.capacity.ComputeQuote
-	if !isFreshComputeQuote(q, now) {
-		return compute.Quote{}, false
-	}
-	return q, true
+	return *q, true
 }
 
 // ComputeRPC sends a bounded compute request payload over peer's verified answered

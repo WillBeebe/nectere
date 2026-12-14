@@ -94,6 +94,31 @@ func TestComputeExchange(t *testing.T) {
 			}
 		}
 	}
+	// Drive the actual heartbeat transport, including expiry filtering on
+	// the receiving side. A paired circuit alone does not establish capacity.
+	a.Federation.SendHeartbeats(ctx)
+	b.Federation.SendHeartbeats(ctx)
+	for _, client := range []Config{ca, cb} {
+		wait, finish := context.WithTimeout(ctx, 20*time.Second)
+		for {
+			r, err := Call(wait, client.Dir, Command{Op: "availability"})
+			if err == nil && r.Available && r.Quote != nil {
+				q := r.Quote
+				if q.Provider != client.Pins.Party.PartyID || q.FreeCPU != 1000 || q.FreeMemory != 1024 ||
+					q.Isolation != isolation || !q.Expires.After(time.Now()) {
+					t.Fatalf("unexpected peer quote: %+v", q)
+				}
+				break
+			}
+			select {
+			case <-wait.Done():
+				finish()
+				t.Fatalf("%s missing peer capacity after pairing: %v", client.Machine.ID, err)
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		finish()
+	}
 	exercise := func(client, provider Config) {
 		req := fabrica.ReserveRequest{Owner: client.Machine.ID, AllowedMachines: []string{provider.Machine.ID}, RequestID: "test-" + client.Machine.ID, DurationSeconds: 60, CPUMilli: 1000, MemoryMiB: 1024}
 		j := compute.Job{Request: req, TaskID: nex.Hash(req.RequestID), Generation: 1, Provider: provider.Machine.ID, Profile: "example", ProfileDigest: provider.Profile.Spec.Digest(provider.Profile.Spec.Workspace), Deadline: time.Now().UTC().Truncate(time.Second).Add(time.Minute), Isolation: isolation, Outputs: []string{"out/test"}}

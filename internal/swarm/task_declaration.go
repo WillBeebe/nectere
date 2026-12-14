@@ -64,6 +64,8 @@ type CreateTaskRequest struct {
 	Name               string            `json:"name"`
 	Purpose            string            `json:"purpose"`
 	AcceptanceCriteria string            `json:"acceptance_criteria,omitempty"`
+	ReproductionSHA256 string            `json:"reproduction_sha256,omitempty"`
+	AggregationSHA256  string            `json:"aggregation_sha256,omitempty"`
 	Scope              string            `json:"scope,omitempty"`
 	CostTier           string            `json:"cost_tier,omitempty"`         // trivial | standard | complex | critical
 	HeavyCompute       *bool             `json:"heavy_compute,omitempty"`     // optional override; nil infers from name/purpose/tags
@@ -256,6 +258,13 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		if len(outputs) == 0 {
 			outputs = []string{"output"}
 		}
+		if req.ReproductionSHA256 != "" || req.AggregationSHA256 != "" {
+			var err error
+			outputs, err = req.methodOutputs(outputs, m.nowForLineage())
+			if err != nil {
+				return nil, fmt.Errorf("task %q: %w", name, err)
+			}
+		}
 		failOutputs := req.FailureOutputs
 		if len(failOutputs) == 0 {
 			failOutputs = []string{"partial"}
@@ -428,6 +437,8 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		rec := &TaskRecord{
 			Name:                  pt.name,
 			Purpose:               pt.req.Purpose,
+			ReproductionSHA256:    pt.req.ReproductionSHA256,
+			AggregationSHA256:     pt.req.AggregationSHA256,
 			AcceptanceCriteria:    nonEmpty(pt.req.AcceptanceCriteria, "Satisfy task purpose with verifiable primary-source evidence"),
 			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
 			CostTier:              pt.costTier,
@@ -699,7 +710,7 @@ func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord
 			Scope:               rec.Scope,
 			Authority:           coordPub,
 			SpecificationHash:   nex.Hash(rec.Purpose),
-			AcceptanceHash:      nex.Hash(rec.AcceptanceCriteria),
+			AcceptanceHash:      taskAcceptanceHash(rec),
 			FailurePolicyHash:   nex.Hash("Preserve partial evidence and close honestly as incomplete or rejected"),
 			Outputs:             rec.Outputs,
 			FailureOutputs:      rec.FailureOutputs,

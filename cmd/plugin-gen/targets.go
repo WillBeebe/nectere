@@ -530,6 +530,7 @@ func translatePromptForCursorTarget(agentName, text, serverName string) string {
 
 func rewriteForCursor(text, serverName string) string {
 	out := strings.NewReplacer(
+		"Nexum v2.4.0", "Nexum v3.1.0",
 		// MCP schema and server identifiers
 		"   - Do NOT waste a turn calling `read_file` on `~/.gemini/antigravity/mcp/nectere_nectere/*.json` schema files -- all exact tool signatures are listed below. Call `call_mcp_tool` directly in parallel with your work.",
 		"   - Invoke the `"+serverName+"` MCP tools (`nex_*`) directly; do NOT search for external MCP schema files.",
@@ -683,8 +684,8 @@ func adaptSkillForCursorTarget(raw string, agents []canonicalAgent, serverName s
 	catalogSummary := fmt.Sprintf("Full %d-agent catalog (`%d` LLM `.md` subagents + `%d` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · repo docs: `docs/WAVE0_SCALE_PROFILES.md` · `docs/WAVE1_SUMMARY.md` · `docs/WAVE2_SUMMARY.md`.", len(agents), llmCount, execCount)
 
 	body = strings.NewReplacer(
-		"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
-		"via the `"+serverName+"` MCP server (**`27` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):",
+		"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
+		"via the `"+serverName+"` MCP server (**`31` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):",
 		"via the `nectere_nectere` MCP server (**`29` `nex_*` MCP tools**):",
 		"via the `"+serverName+"` MCP server (**`31` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):",
 		"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",

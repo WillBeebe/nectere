@@ -152,6 +152,9 @@ func TestBuildAndVerifyEvidenceWithSmallFiles(t *testing.T) {
 		t.Fatalf("VerifyEvidence: %v", err)
 	}
 	rep := decodeLegatus(t, reportBytes)
+	if want := "nectere-compute-" + j.Provider; rep.Project != want {
+		t.Fatalf("project = %q, want %q", rep.Project, want)
+	}
 	if rep.Result["job_digest"] != wantJobDigest {
 		t.Fatalf("result.job_digest = %v, want JobDigest(j) %q", rep.Result["job_digest"], wantJobDigest)
 	}

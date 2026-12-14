@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1942,6 +1943,195 @@ func TestLedger_PaidQuotaReservationTamperAndDeletionBlocked(t *testing.T) {
 		}
 	})
 
+	t.Run("consecutive_refreshes_authenticate_baseline_without_intervening_ledger_call", func(t *testing.T) {
+		c := newTestClock(time.Date(2026, 12, 14, 18, 30, 0, 0, time.UTC))
+		rWin := c.Now().Add(time.Hour)
+		dlWin := c.Now().Add(5 * time.Minute)
+		dbPath := filepath.Join(t.TempDir(), "paid-consecutive-refresh.db")
+		l, err := OpenLedger(LedgerConfig{Path: dbPath, Machine: machine, Key: priv, Now: c.Now})
+		if err != nil {
+			t.Fatalf("OpenLedger: %v", err)
+		}
+		if err := l.Ready(ctx); err != nil {
+			t.Fatalf("Ready: %v", err)
+		}
+		if err := ConfigureQuotaAuthority(ctx, l.DB(), QuotaAuthority{
+			Account:    "acct-consec",
+			Bucket:     "pro",
+			Provider:   "elora",
+			AllowGrant: true,
+		}); err != nil {
+			t.Fatalf("ConfigureQuotaAuthority: %v", err)
+		}
+		t0 := c.Now()
+		if err := RefreshQuota(ctx, l.DB(), Telemetry{
+			Account:    "acct-consec",
+			Bucket:     "pro",
+			Reset:      rWin,
+			Provider:   "elora",
+			Harness:    "nectere",
+			Sequence:   1,
+			ObservedAt: t0,
+			ExpiresAt:  t0.Add(10 * time.Minute),
+			Limit:      100,
+			Used:       20,
+		}, t0); err != nil {
+			t.Fatalf("RefreshQuota seq 1: %v", err)
+		}
+
+		// Reserve 30 units at t0+10s -> created_at_ns = t0+10s, base_used = 20.
+		c.Advance(10 * time.Second)
+		req1 := testRequest("pd-c1", "alice", "t1", 1, "elora", Isolated, 1000, 1024, 60, 200, dlWin)
+		req1.Job.Paid = &Allowance{Account: "acct-consec", Bucket: "pro", Reset: rWin, Units: 30}
+		if d, err := l.Reserve(ctx, req1); err != nil || d.State != Granted {
+			t.Fatalf("Reserve pd-c1: dec=%+v err=%v", d, err)
+		}
+
+		// Perform RefreshQuota seq 2 (delayed observation raising base_used 20->40)
+		// and RefreshQuota seq 3 (reconciling pd-c1 with 30 units while aggregate Used=40)
+		// CONSECUTIVELY with ZERO intervening Ledger calls!
+		c.Advance(2 * time.Second)
+		if err := RefreshQuota(ctx, l.DB(), Telemetry{
+			Account:    "acct-consec",
+			Bucket:     "pro",
+			Reset:      rWin,
+			Provider:   "elora",
+			Harness:    "nectere",
+			Sequence:   2,
+			ObservedAt: t0.Add(5 * time.Second),
+			ExpiresAt:  t0.Add(10 * time.Minute),
+			Limit:      100,
+			Used:       40,
+		}, c.Now()); err != nil {
+			t.Fatalf("RefreshQuota seq 2: %v", err)
+		}
+
+		// Verify the raised baseline was authenticated inside RefreshQuota seq 2's
+		// own transaction without any intervening Ledger call.
+		var sealedFloor int64
+		if err := l.DB().QueryRow(`SELECT paid_base_used_floor FROM decisions WHERE request_id = ?`, "pd-c1").Scan(&sealedFloor); err != nil {
+			t.Fatalf("query paid_base_used_floor after seq 2: %v", err)
+		}
+		if sealedFloor != 40 {
+			t.Fatalf("expected RefreshQuota seq 2 to seal paid_base_used_floor=40 atomically, got %d", sealedFloor)
+		}
+
+		c.Advance(2 * time.Second)
+		if err := RefreshQuota(ctx, l.DB(), Telemetry{
+			Account:    "acct-consec",
+			Bucket:     "pro",
+			Reset:      rWin,
+			Provider:   "elora",
+			Harness:    "nectere",
+			Sequence:   3,
+			ObservedAt: t0.Add(11 * time.Second),
+			ExpiresAt:  t0.Add(10 * time.Minute),
+			Limit:      100,
+			Used:       40,
+			Usage:      []UsageReport{{ID: "pd-c1", Harness: "nectere", Units: 30}},
+		}, c.Now()); err != nil {
+			t.Fatalf("RefreshQuota seq 3: %v", err)
+		}
+
+		// Roll quota_reservations.base_used back from 40 to 20 (the initial admission value).
+		// Without atomic baseline sealing in seq 2, committed would compute max(40, 20+30)=50
+		// and wrongly allow 31 more units (101/100). With atomic sealing, every read/admission
+		// and reopen must fail closed with ErrCorruptLedger.
+		if _, err := l.DB().Exec(`UPDATE quota_reservations SET base_used = 20 WHERE reservation_id = ?`, "pd-c1"); err != nil {
+			t.Fatalf("rollback base_used to 20: %v", err)
+		}
+		reqOver := testRequest("pd-c-over", "bob", "t2", 1, "elora", Isolated, 1000, 1024, 60, 200, dlWin)
+		reqOver.Job.Paid = &Allowance{Account: "acct-consec", Bucket: "pro", Reset: rWin, Units: 31}
+		if _, err := l.Reserve(ctx, reqOver); !errors.Is(err, ErrCorruptLedger) {
+			t.Fatalf("Reserve after consecutive-refresh rollback: got %v, want ErrCorruptLedger", err)
+		}
+		if _, err := l.Quote(ctx); !errors.Is(err, ErrCorruptLedger) {
+			t.Fatalf("Quote after consecutive-refresh rollback: got %v, want ErrCorruptLedger", err)
+		}
+		if _, err := l.Status(ctx, "pd-c1"); !errors.Is(err, ErrCorruptLedger) {
+			t.Fatalf("Status after consecutive-refresh rollback: got %v, want ErrCorruptLedger", err)
+		}
+		_ = l.Close()
+		if _, err := OpenLedger(LedgerConfig{Path: dbPath, Machine: machine, Key: priv, Now: c.Now}); !errors.Is(err, ErrCorruptLedger) {
+			t.Fatalf("OpenLedger after consecutive-refresh rollback: got %v, want ErrCorruptLedger", err)
+		}
+	})
+
+	t.Run("refresh_ratchet_fails_closed_and_rolls_back_on_corrupt_ledger", func(t *testing.T) {
+		c := newTestClock(time.Date(2026, 12, 14, 18, 45, 0, 0, time.UTC))
+		rWin := c.Now().Add(time.Hour)
+		dlWin := c.Now().Add(5 * time.Minute)
+		dbPath := filepath.Join(t.TempDir(), "paid-refresh-corrupt.db")
+		l, err := OpenLedger(LedgerConfig{Path: dbPath, Machine: machine, Key: priv, Now: c.Now})
+		if err != nil {
+			t.Fatalf("OpenLedger: %v", err)
+		}
+		defer l.Close()
+		if err := l.Ready(ctx); err != nil {
+			t.Fatalf("Ready: %v", err)
+		}
+		if err := ConfigureQuotaAuthority(ctx, l.DB(), QuotaAuthority{
+			Account:    "acct-bad",
+			Bucket:     "pro",
+			Provider:   "elora",
+			AllowGrant: true,
+		}); err != nil {
+			t.Fatalf("ConfigureQuotaAuthority: %v", err)
+		}
+		t0 := c.Now()
+		if err := RefreshQuota(ctx, l.DB(), Telemetry{
+			Account:    "acct-bad",
+			Bucket:     "pro",
+			Reset:      rWin,
+			Provider:   "elora",
+			Harness:    "nectere",
+			Sequence:   1,
+			ObservedAt: t0,
+			ExpiresAt:  t0.Add(10 * time.Minute),
+			Limit:      100,
+			Used:       20,
+		}, t0); err != nil {
+			t.Fatalf("RefreshQuota seq 1: %v", err)
+		}
+		c.Advance(10 * time.Second)
+		req1 := testRequest("pd-bad-1", "alice", "t1", 1, "elora", Isolated, 1000, 1024, 60, 200, dlWin)
+		req1.Job.Paid = &Allowance{Account: "acct-bad", Bucket: "pro", Reset: rWin, Units: 30}
+		if d, err := l.Reserve(ctx, req1); err != nil || d.State != Granted {
+			t.Fatalf("Reserve pd-bad-1: dec=%+v err=%v", d, err)
+		}
+		// Inject an orphan quota_reservations row so ledger state is corrupt before RefreshQuota seq 2.
+		if _, err := l.DB().Exec(
+			`INSERT INTO quota_reservations (reservation_id, account, bucket, reset_ns, units, base_used, created_at_ns) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			"orphan-corrupt", "acct-bad", "pro", rWin.UnixNano(), 10, 0, c.Now().UnixNano(),
+		); err != nil {
+			t.Fatalf("insert orphan: %v", err)
+		}
+		c.Advance(2 * time.Second)
+		err = RefreshQuota(ctx, l.DB(), Telemetry{
+			Account:    "acct-bad",
+			Bucket:     "pro",
+			Reset:      rWin,
+			Provider:   "elora",
+			Harness:    "nectere",
+			Sequence:   2,
+			ObservedAt: t0.Add(5 * time.Second),
+			ExpiresAt:  t0.Add(10 * time.Minute),
+			Limit:      100,
+			Used:       40,
+		}, c.Now())
+		if !errors.Is(err, ErrCorruptLedger) {
+			t.Fatalf("RefreshQuota seq 2 on corrupt ledger: got %v, want ErrCorruptLedger", err)
+		}
+		// Verify the failed RefreshQuota rolled back base_used (still 20, not 40).
+		var baseUsed int64
+		if err := l.DB().QueryRow(`SELECT base_used FROM quota_reservations WHERE reservation_id = ?`, "pd-bad-1").Scan(&baseUsed); err != nil {
+			t.Fatalf("query base_used after rolled-back refresh: %v", err)
+		}
+		if baseUsed != 20 {
+			t.Fatalf("expected rolled-back RefreshQuota to leave base_used=20, got %d", baseUsed)
+		}
+	})
+
 	t.Run("non_canonical_blob_storage_class_and_duplicate_id_masking_blocked", func(t *testing.T) {
 		c := newTestClock(time.Date(2026, 12, 14, 19, 0, 0, 0, time.UTC))
 		rWin := c.Now().Add(time.Hour)
@@ -2550,4 +2740,416 @@ func TestLedger_UnsignedColumnTamperBypassBlocked(t *testing.T) {
 			t.Fatalf("Reserve after accelerator tamper: got %v, want ErrCorruptLedger", err)
 		}
 	})
+}
+
+func TestLedger_PaidAllowanceResetWindowEnforced(t *testing.T) {
+	ctx := context.Background()
+	pub, priv := testKeypair(t)
+	machine := testMachine("elora", Isolated, 4000, 8192)
+	clk := newTestClock(time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC))
+
+	dbPath := filepath.Join(t.TempDir(), "paid-reset-window.db")
+	l, err := OpenLedger(LedgerConfig{Path: dbPath, Machine: machine, Key: priv, Now: clk.Now})
+	if err != nil {
+		t.Fatalf("OpenLedger: %v", err)
+	}
+	defer l.Close()
+	if err := l.Ready(ctx); err != nil {
+		t.Fatalf("Ready: %v", err)
+	}
+	if err := ConfigureQuotaAuthority(ctx, l.DB(), QuotaAuthority{
+		Account:    "acct-reset",
+		Bucket:     "pro",
+		Provider:   "elora",
+		AllowGrant: true,
+	}); err != nil {
+		t.Fatalf("ConfigureQuotaAuthority: %v", err)
+	}
+
+	t0 := clk.Now()
+	reset := t0.Add(5 * time.Second)
+	if err := RefreshQuota(ctx, l.DB(), Telemetry{
+		Account:    "acct-reset",
+		Bucket:     "pro",
+		Reset:      reset,
+		Provider:   "elora",
+		Harness:    "nectere",
+		Sequence:   1,
+		ObservedAt: t0,
+		ExpiresAt:  t0.Add(10 * time.Minute),
+		Limit:      100,
+		Used:       0,
+	}, t0); err != nil {
+		t.Fatalf("RefreshQuota: %v", err)
+	}
+
+	// 1. A 60-second paid lease requested 5 seconds before Paid.Reset (with Deadline
+	// past reset) must be Denied and must NOT burn a fence or quota reservation.
+	reqPastReset := testRequest("paid-past-reset", "alice", "t-past", 1, "elora", Isolated, 1000, 1024, 60, 200, t0.Add(5*time.Minute))
+	reqPastReset.Job.Paid = &Allowance{Account: "acct-reset", Bucket: "pro", Reset: reset, Units: 10}
+	decPast, err := l.Reserve(ctx, reqPastReset)
+	if err != nil {
+		t.Fatalf("Reserve past reset: %v", err)
+	}
+	if decPast.State != Denied || decPast.Fence != 0 {
+		t.Fatalf("expected Denied with fence=0 for paid lease extending past reset, got %+v", decPast)
+	}
+	if err := VerifyDecision(decPast, pub); err != nil {
+		t.Fatalf("VerifyDecision denied past-reset: %v", err)
+	}
+	var resCount int
+	if err := l.DB().QueryRow(`SELECT COUNT(*) FROM quota_reservations WHERE reservation_id = ?`, "paid-past-reset").Scan(&resCount); err != nil {
+		t.Fatalf("count quota_reservations: %v", err)
+	}
+	if resCount != 0 {
+		t.Fatalf("expected 0 quota_reservations for denied past-reset request, got %d", resCount)
+	}
+
+	// 2. A paid lease whose Paid.Reset is already at or before now must be Denied.
+	reqExpiredWin := testRequest("paid-already-reset", "alice", "t-old", 1, "elora", Isolated, 1000, 1024, 5, 200, reset)
+	reqExpiredWin.Job.Paid = &Allowance{Account: "acct-reset", Bucket: "pro", Reset: t0, Units: 10}
+	decExpiredWin, err := l.Reserve(ctx, reqExpiredWin)
+	if err != nil {
+		t.Fatalf("Reserve already-reset: %v", err)
+	}
+	if decExpiredWin.State != Denied || decExpiredWin.Fence != 0 {
+		t.Fatalf("expected Denied with fence=0 for already-reset paid allowance, got %+v", decExpiredWin)
+	}
+
+	// 3. Paid leases whose effective expiry fits within Paid.Reset (either clamped
+	// by Job.Deadline == reset or by DurationSeconds == 5) are Granted with
+	// Expires <= Paid.Reset.
+	reqDeadlineBound := testRequest("paid-fits-deadline", "alice", "t-fit-1", 1, "elora", Isolated, 1000, 1024, 60, 200, reset)
+	reqDeadlineBound.Job.Paid = &Allowance{Account: "acct-reset", Bucket: "pro", Reset: reset, Units: 10}
+	decFit1, err := l.Reserve(ctx, reqDeadlineBound)
+	if err != nil || decFit1.State != Granted {
+		t.Fatalf("Reserve deadline-bounded paid job: dec=%+v err=%v", decFit1, err)
+	}
+	if decFit1.Expires.After(reset) {
+		t.Fatalf("expected Granted Expires <= reset (%s), got %s", reset, decFit1.Expires)
+	}
+
+	reqDurBound := testRequest("paid-fits-dur", "bob", "t-fit-2", 1, "elora", Isolated, 1000, 1024, 5, 200, t0.Add(5*time.Minute))
+	reqDurBound.Job.Paid = &Allowance{Account: "acct-reset", Bucket: "pro", Reset: reset, Units: 10}
+	decFit2, err := l.Reserve(ctx, reqDurBound)
+	if err != nil || decFit2.State != Granted {
+		t.Fatalf("Reserve duration-bounded paid job: dec=%+v err=%v", decFit2, err)
+	}
+	if decFit2.Expires.After(reset) {
+		t.Fatalf("expected Granted Expires <= reset (%s), got %s", reset, decFit2.Expires)
+	}
+
+	// 4. Before reset (t0+4s), Begin succeeds.
+	clk.Advance(4 * time.Second)
+	decRun1, err := l.Begin(ctx, "paid-fits-deadline", decFit1.Fence)
+	if err != nil || decRun1.State != Running {
+		t.Fatalf("Begin before reset boundary: dec=%+v err=%v", decRun1, err)
+	}
+
+	// 5. At exact reset boundary (t0+5s) and after reset (t0+10s), Begin MUST fail with ErrExpired.
+	clk.Advance(1 * time.Second)
+	if _, err := l.Begin(ctx, "paid-fits-dur", decFit2.Fence); !errors.Is(err, ErrExpired) {
+		t.Fatalf("Begin at Paid.Reset boundary: got %v, want ErrExpired", err)
+	}
+	clk.Advance(5 * time.Second)
+	if _, err := l.Begin(ctx, "paid-fits-dur", decFit2.Fence); !errors.Is(err, ErrExpired) {
+		t.Fatalf("Begin after Paid.Reset: got %v, want ErrExpired", err)
+	}
+
+	// 6. Both holds still Finish cleanly and idempotently after reset.
+	if fin1, err := l.Finish(ctx, "paid-fits-deadline", decFit1.Fence, []byte("ok"), ""); err != nil || fin1.State != Released {
+		t.Fatalf("Finish paid-fits-deadline: dec=%+v err=%v", fin1, err)
+	}
+	if fin2, err := l.Finish(ctx, "paid-fits-dur", decFit2.Fence, nil, "window reset before start"); err != nil || fin2.State != Released {
+		t.Fatalf("Finish paid-fits-dur: dec=%+v err=%v", fin2, err)
+	}
+
+	// 7. Reopening a pre-fix signed Granted paid hold whose Expires extends
+	// beyond Paid.Reset must preserve the hold across OpenLedger/Active/Ready
+	// while rejecting Begin even BEFORE reset (retaining capacity until Finish).
+	t.Run("reopened_prefix_signed_grant_extending_past_reset_rejected_on_begin", func(t *testing.T) {
+		c := newTestClock(time.Date(2026, 12, 14, 21, 0, 0, 0, time.UTC))
+		prePath := filepath.Join(t.TempDir(), "paid-prefix-grant.db")
+		preL, err := OpenLedger(LedgerConfig{Path: prePath, Machine: machine, Key: priv, Now: c.Now})
+		if err != nil {
+			t.Fatalf("OpenLedger pre-fix: %v", err)
+		}
+		if err := preL.Ready(ctx); err != nil {
+			t.Fatalf("Ready pre-fix: %v", err)
+		}
+		if err := ConfigureQuotaAuthority(ctx, preL.DB(), QuotaAuthority{
+			Account:    "acct-prefix",
+			Bucket:     "pro",
+			Provider:   "elora",
+			AllowGrant: true,
+		}); err != nil {
+			t.Fatalf("ConfigureQuotaAuthority: %v", err)
+		}
+		baseT0 := c.Now()
+		preReset := baseT0.Add(5 * time.Second)
+		if err := RefreshQuota(ctx, preL.DB(), Telemetry{
+			Account:    "acct-prefix",
+			Bucket:     "pro",
+			Reset:      preReset,
+			Provider:   "elora",
+			Harness:    "nectere",
+			Sequence:   1,
+			ObservedAt: baseT0,
+			ExpiresAt:  baseT0.Add(10 * time.Minute),
+			Limit:      100,
+			Used:       0,
+		}, baseT0); err != nil {
+			t.Fatalf("RefreshQuota: %v", err)
+		}
+
+		// Persist a genuinely signed pre-fix 60-second paid grant issued 5 seconds
+		// before Paid.Reset (so Expires = baseT0+60s > preReset = baseT0+5s),
+		// matching what pre-gen-11 Reserve produced.
+		preReq := testRequest("prefix-paid-1", "alice", "t-pre", 1, "elora", Isolated, 1000, 1024, 60, 200, baseT0.Add(5*time.Minute))
+		preReq.Job.Paid = &Allowance{Account: "acct-prefix", Bucket: "pro", Reset: preReset, Units: 20}
+		canonReq, reqBytes, reqDigest, err := canonicalizeRequest(preReq)
+		if err != nil {
+			t.Fatalf("canonicalizeRequest: %v", err)
+		}
+		tx, err := preL.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("BeginTx pre-fix seed: %v", err)
+		}
+		if err := reservePaid(ctx, tx, "prefix-paid-1", cloneAllowance(canonReq.Job.Paid), baseT0); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("reservePaid pre-fix seed: %v", err)
+		}
+		var baseUsed, createdAtNS int64
+		if err := tx.QueryRowContext(ctx, `SELECT base_used, created_at_ns FROM quota_reservations WHERE reservation_id = ?`, "prefix-paid-1").Scan(&baseUsed, &createdAtNS); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("read seeded quota_reservations: %v", err)
+		}
+		const preFence int64 = 1
+		preUnit := deterministicUnit(machine.ID, "prefix-paid-1", canonReq.Job.TaskID, canonReq.Job.Generation, preFence)
+		preExpires := baseT0.Add(60 * time.Second)
+		preGranted, err := preL.signDecision(Decision{
+			Request: canonReq,
+			State:   Granted,
+			Fence:   preFence,
+			Unit:    preUnit,
+			Expires: preExpires,
+			Cost:    60,
+		})
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("signDecision pre-fix: %v", err)
+		}
+		preSeal, err := preL.signRecordSeal("prefix-paid-1", 60, nil, baseUsed, createdAtNS, preGranted.Signature)
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("signRecordSeal pre-fix: %v", err)
+		}
+		if err := insertDecisionTx(ctx, tx, preGranted, reqBytes, reqDigest, 60, nil, baseUsed, createdAtNS, preSeal, baseT0); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insertDecisionTx pre-fix: %v", err)
+		}
+		preRecs := []verifiedRecord{{
+			dec:               preGranted,
+			reqBytes:          reqBytes,
+			reqDigest:         reqDigest,
+			effSec:            60,
+			paidBaseUsedFloor: baseUsed,
+			paidCreatedAtNS:   createdAtNS,
+			recordSeal:        preSeal,
+		}}
+		if err := preL.updateMetaStateTx(ctx, tx, preRecs, nil, 0, preFence); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("updateMetaStateTx pre-fix: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit pre-fix seed: %v", err)
+		}
+		if err := preL.Close(); err != nil {
+			t.Fatalf("Close pre-fix: %v", err)
+		}
+
+		// Reopen after restart at baseT0+4s (1 second BEFORE Paid.Reset, 56 seconds
+		// before dec.Expires). Reopen, Active, and Ready must succeed and retain
+		// the hold, while Begin MUST reject starting it.
+		c.Advance(4 * time.Second)
+		reopened, err := OpenLedger(LedgerConfig{Path: prePath, Machine: machine, Key: priv, Now: c.Now})
+		if err != nil {
+			t.Fatalf("reopen pre-fix ledger: %v", err)
+		}
+		defer reopened.Close()
+		active, err := reopened.Active(ctx)
+		if err != nil {
+			t.Fatalf("Active after reopen: %v", err)
+		}
+		if len(active) != 1 || active[0].Request.Job.Request.RequestID != "prefix-paid-1" || active[0].State != Granted {
+			t.Fatalf("expected 1 preserved Granted pre-fix hold, got %+v", active)
+		}
+		if err := reopened.Ready(ctx); err != nil {
+			t.Fatalf("Ready after reopen: %v", err)
+		}
+		qBeforeFinish, err := reopened.Quote(ctx)
+		if err != nil {
+			t.Fatalf("Quote before Finish: %v", err)
+		}
+		if qBeforeFinish.FreeCPU != 3000 {
+			t.Fatalf("expected pre-fix hold to occupy 1000m CPU (FreeCPU=3000), got %d", qBeforeFinish.FreeCPU)
+		}
+		if _, err := reopened.Begin(ctx, "prefix-paid-1", preFence); !errors.Is(err, ErrExpired) {
+			t.Fatalf("Begin pre-fix paid grant extending past reset (1s before reset): got %v, want ErrExpired", err)
+		}
+		// Hold must remain Granted and intact for Finish.
+		stAfterBegin, err := reopened.Status(ctx, "prefix-paid-1")
+		if err != nil || stAfterBegin.State != Granted {
+			t.Fatalf("Status after rejected Begin: dec=%+v err=%v", stAfterBegin, err)
+		}
+		fin, err := reopened.Finish(ctx, "prefix-paid-1", preFence, nil, "paid lease extends beyond reset")
+		if err != nil || fin.State != Released {
+			t.Fatalf("Finish pre-fix hold: dec=%+v err=%v", fin, err)
+		}
+		qAfterFinish, err := reopened.Quote(ctx)
+		if err != nil {
+			t.Fatalf("Quote after Finish: %v", err)
+		}
+		if qAfterFinish.FreeCPU != 4000 {
+			t.Fatalf("expected capacity released after Finish (FreeCPU=4000), got %d", qAfterFinish.FreeCPU)
+		}
+	})
+}
+
+func TestLedger_CloseDrainsAndSealsPendingRefresh(t *testing.T) {
+	ctx := context.Background()
+	_, priv := testKeypair(t)
+	machine := testMachine("elora", Isolated, 4000, 8192)
+	clk := newTestClock(time.Date(2026, 12, 14, 22, 0, 0, 0, time.UTC))
+	rWin := clk.Now().Add(time.Hour)
+	dlWin := clk.Now().Add(5 * time.Minute)
+
+	dbPath := filepath.Join(t.TempDir(), "close-drain-refresh.db")
+	l, err := OpenLedger(LedgerConfig{Path: dbPath, Machine: machine, Key: priv, Now: clk.Now})
+	if err != nil {
+		t.Fatalf("OpenLedger: %v", err)
+	}
+	if err := l.Ready(ctx); err != nil {
+		t.Fatalf("Ready: %v", err)
+	}
+	if err := ConfigureQuotaAuthority(ctx, l.DB(), QuotaAuthority{
+		Account:    "acct-close",
+		Bucket:     "pro",
+		Provider:   "elora",
+		AllowGrant: true,
+	}); err != nil {
+		t.Fatalf("ConfigureQuotaAuthority: %v", err)
+	}
+	t0 := clk.Now()
+	if err := RefreshQuota(ctx, l.DB(), Telemetry{
+		Account:    "acct-close",
+		Bucket:     "pro",
+		Reset:      rWin,
+		Provider:   "elora",
+		Harness:    "nectere",
+		Sequence:   1,
+		ObservedAt: t0,
+		ExpiresAt:  t0.Add(10 * time.Minute),
+		Limit:      100,
+		Used:       20,
+	}, t0); err != nil {
+		t.Fatalf("RefreshQuota seq 1: %v", err)
+	}
+
+	clk.Advance(10 * time.Second)
+	req1 := testRequest("pd-close-1", "alice", "t1", 1, "elora", Isolated, 1000, 1024, 60, 200, dlWin)
+	req1.Job.Paid = &Allowance{Account: "acct-close", Bucket: "pro", Reset: rWin, Units: 30}
+	if d, err := l.Reserve(ctx, req1); err != nil || d.State != Granted {
+		t.Fatalf("Reserve pd-close-1: dec=%+v err=%v", d, err)
+	}
+
+	// Open an in-flight write transaction on l.DB() matching RefreshQuota's
+	// delayed-observation baseline increase (20 -> 40), BEFORE calling Close().
+	tx, err := l.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx pending refresh: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE quota_reservations SET base_used = 40 WHERE reservation_id = ?`,
+		"pd-close-1",
+	); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("UPDATE base_used in pending tx: %v", err)
+	}
+
+	// Start Close() concurrently while the refresh transaction is still uncommitted.
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- l.Close()
+	}()
+
+	// Deterministically wait until Close() has entered the draining state.
+	deadline := time.Now().Add(5 * time.Second)
+	for !l.isDBClosing() {
+		if time.Now().After(deadline) {
+			_ = tx.Rollback()
+			t.Fatal("timed out waiting for Close() to enter dbClosing state")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Close() must still be blocked draining the pending transaction and must
+	// still hold sole-owner locks (blocking a concurrent OpenLedger).
+	select {
+	case err := <-closeDone:
+		_ = tx.Rollback()
+		t.Fatalf("Close() returned prematurely before pending refresh committed: %v", err)
+	default:
+	}
+	if _, err := OpenLedger(LedgerConfig{Path: dbPath, Machine: machine, Key: priv, Now: clk.Now}); !errors.Is(err, ErrLedgerLocked) {
+		_ = tx.Rollback()
+		t.Fatalf("OpenLedger while Close() draining pending refresh: got %v, want ErrLedgerLocked", err)
+	}
+
+	// Now commit the pending refresh transaction while Close() is draining.
+	// Atomic quota sealing MUST still be active and seal paid_base_used_floor=40!
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit pending refresh tx during Close(): %v", err)
+	}
+
+	// Close() must now complete cleanly.
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close() after pending refresh committed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Close() to finish after pending refresh committed")
+	}
+
+	// Verify both base_used=40 and sealed paid_base_used_floor=40 persisted,
+	// and that rolling base_used back to 20 before reopen fails closed!
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open rawDB: %v", err)
+	}
+	var gotBaseUsed, gotSealedFloor int64
+	if err := rawDB.QueryRow(`SELECT base_used FROM quota_reservations WHERE reservation_id = ?`, "pd-close-1").Scan(&gotBaseUsed); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("raw query base_used: %v", err)
+	}
+	if err := rawDB.QueryRow(`SELECT paid_base_used_floor FROM decisions WHERE request_id = ?`, "pd-close-1").Scan(&gotSealedFloor); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("raw query paid_base_used_floor: %v", err)
+	}
+	if gotBaseUsed != 40 || gotSealedFloor != 40 {
+		_ = rawDB.Close()
+		t.Fatalf("expected atomic seal during Close drain (base_used=40, paid_base_used_floor=40), got base_used=%d floor=%d", gotBaseUsed, gotSealedFloor)
+	}
+	if _, err := rawDB.Exec(`UPDATE quota_reservations SET base_used = 20 WHERE reservation_id = ?`, "pd-close-1"); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("rollback base_used before reopen: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close rawDB: %v", err)
+	}
+
+	if _, err := OpenLedger(LedgerConfig{Path: dbPath, Machine: machine, Key: priv, Now: clk.Now}); !errors.Is(err, ErrCorruptLedger) {
+		t.Fatalf("OpenLedger after rolling back baseline sealed during Close(): got %v, want ErrCorruptLedger", err)
+	}
 }

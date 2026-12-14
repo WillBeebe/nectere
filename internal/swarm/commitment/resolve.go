@@ -38,11 +38,13 @@ type TaskCompleter interface {
 // ResolveAdapter receives already leased stores and operation-scoped signing
 // capabilities. The facade owns reservations, locks and store release.
 type ResolveAdapter struct {
-	Protocols                     ResolveProtocols
-	Coordination                  ResolveCoordination
-	Artifacts                     ResolveArtifacts
-	Claims                        ClaimReader
-	Complete                      TaskCompleter
+	Protocols    ResolveProtocols
+	Coordination ResolveCoordination
+	Artifacts    ResolveArtifacts
+	Claims       ClaimReader
+	Complete     TaskCompleter
+	// Called after the signed settlement and handoff pin check.
+	Observe                       func(nex.TaskHandoff, string, string)
 	Coordinator, Worker, Resolver Signer
 }
 
@@ -202,6 +204,9 @@ func (a ResolveAdapter) CommitResolve(req lifecycle.ResolveCommit) (lifecycle.Re
 		}
 		if handoff.Task.ID() != req.TaskID || nex.Hash(handoff.Result) != nex.Hash(result) {
 			return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ExportHandoffRaw(%q) pin mismatch", req.TaskName)
+		}
+		if a.Observe != nil {
+			a.Observe(handoff, req.TaskID, nex.Hash(result))
 		}
 	}
 	receipt.Result = result

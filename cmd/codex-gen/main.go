@@ -1183,8 +1183,8 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 		new string
 	}{
 		{
-			"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+			"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
 		},
 		{
 			"via the `nectere` MCP server (**`29` `nex_*` MCP tools**):",

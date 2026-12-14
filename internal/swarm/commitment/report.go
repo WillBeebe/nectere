@@ -107,9 +107,13 @@ func (a ReportAdapter) PrepareReport(in lifecycle.ReportCommit) (nex.WorkReport,
 	if strings.TrimSpace(summary) == "" {
 		summary = in.Purpose
 	}
+	method := in.MethodHash
+	if method == "" {
+		method = nex.Hash("nectere-swarm-worker")
+	}
 	report := nex.WorkReport{
 		Outcome: in.Outcome, Stage: "report-" + in.TaskName, ReasonHash: nex.Hash(summary), Evidence: evidence,
-		Manifest: &nex.EvidenceManifest{Inputs: inputs, Outputs: outputs, Claims: slices.Clone(in.ManifestClaims), MethodHash: nex.Hash("nectere-swarm-worker")},
+		Manifest: &nex.EvidenceManifest{Inputs: inputs, Outputs: outputs, Claims: slices.Clone(in.ManifestClaims), MethodHash: method},
 	}
 	if in.Attestation != nil {
 		att := *in.Attestation

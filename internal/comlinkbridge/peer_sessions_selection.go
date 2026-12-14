@@ -46,7 +46,7 @@ func (f *PeerSessions) PickHostForTask(modelFamily string) (string, HostCapacity
 	}
 
 	fam := strings.ToLower(strings.TrimSpace(modelFamily))
-	now := time.Now().UTC()
+	now := f.computeNow()
 	var bestPeer string
 	var bestCap HostCapacity
 	bestScoreQuota := -1
@@ -92,7 +92,9 @@ func (f *PeerSessions) PickHostForTask(modelFamily string) (string, HostCapacity
 	if bestPeer == "" {
 		return "", HostCapacity{}, false
 	}
-	return bestPeer, cloneHostCapacity(bestCap), true
+	outCap := cloneHostCapacity(bestCap)
+	f.filterComputeQuote(bestPeer, &outCap, now)
+	return bestPeer, outCap, true
 }
 
 // virtualSlotRetiredByCapacity reports whether a remote capacity sample is fresh
@@ -134,13 +136,13 @@ func (f *PeerSessions) reserveVirtualSlotLocked(peerNum, slotKey string, now tim
 }
 
 func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) HostCapacity {
-	capInfo := cloneHostCapacity(c.capacity)
 	if f == nil || c == nil {
-		return capInfo
+		return HostCapacity{}
 	}
 	if now.IsZero() {
-		now = time.Now().UTC()
+		now = f.computeNow()
 	}
+	capInfo := f.sanitizedHostCapacityLocked(c, now)
 	m := f.slotReservations[c.peerNumber]
 	retained := f.persistence.retainedRemoteSlots(c.peerNumber)
 	if len(m) == 0 && len(retained) == 0 {
@@ -223,11 +225,7 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 	if f == nil {
 		return ScoreHost(HostCandidate{PeerID: "local", IsLocal: true}, nil, profile)
 	}
-	now := profile.Now
-	if now.IsZero() {
-		now = time.Now().UTC()
-		profile.Now = now
-	}
+	explicitNow := !profile.Now.IsZero()
 	policy := NormalizePlacementPolicy(profile.PlacementPolicy)
 
 	snap := f.loadPeerDirSnapshot()
@@ -252,6 +250,11 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 		if f.closed {
 			return ScoreHostResult{FailClosedError: "federation bridge closed"}
 		}
+		now := profile.Now
+		if !explicitNow {
+			now = f.computeNow()
+			profile.Now = now
+		}
 		curGen := f.mu.gen.Load()
 		curSnap := f.peerDirSnap.Load()
 		if curSnap == nil || curSnap.muGen != curGen {
@@ -259,12 +262,35 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 			f.peerDirSnap.Store(curSnap)
 		}
 		peers := collectRemoteCandidatesFromSnapshot(curSnap, nil, now)
+		for i := range peers {
+			f.filterComputeQuoteLocked(peers[i].PeerID, &peers[i].Capacity, now)
+		}
 		res := ScoreHost(localCand, peers, profile)
 		if res.Winner != nil && !res.Winner.IsLocal && res.Winner.PeerID != "" {
 			f.reserveVirtualSlotLocked(res.Winner.PeerID, strings.TrimSpace(profile.ReserveSlotKey), now)
 			f.publishPeerDirSnapshotLocked()
 		}
 		return res
+	}
+
+	// Invoke external local capacity callback BEFORE capturing post-callback time,
+	// snapshot, sticky state, and live compute quote authorization so a slow callback
+	// or mid-callback disconnect never exposes an expired or unauthorized quote.
+	localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
+	localCand := HostCandidate{
+		PeerID:   "local",
+		IsLocal:  true,
+		Capacity: localCap,
+		Online:   true,
+	}
+	now := profile.Now
+	if !explicitNow {
+		now = f.computeNow()
+		profile.Now = now
+	}
+	snap = f.loadPeerDirSnapshot()
+	if snap == nil || snap.closed {
+		return ScoreHostResult{FailClosedError: "federation bridge closed"}
 	}
 	peers := collectRemoteCandidatesFromSnapshot(snap, nil, now)
 
@@ -275,39 +301,33 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 		PreferredRole: strings.ToLower(strings.TrimSpace(profile.PreferredRole)),
 	}
 	var stickyRec *stickyHostRecord
-	if !profile.SpreadBatch {
-		f.mu.lockInternal()
-		if f.closed {
-			f.mu.unlockInternal()
-			return ScoreHostResult{FailClosedError: "federation bridge closed"}
-		}
-		if rec, ok := f.stickyHosts[key]; ok {
-			if now.Sub(rec.LastUsedAt) < ScoreHostStickyTTL {
-				copyRec := rec
-				stickyRec = &copyRec
-				if strings.TrimSpace(profile.StickyPeer) == "" {
-					profile.StickyPeer = rec.PeerID
-				}
-			} else {
-				delete(f.stickyHosts, key)
-			}
-		}
+	f.mu.lockInternal()
+	if f.closed {
 		f.mu.unlockInternal()
+		return ScoreHostResult{FailClosedError: "federation bridge closed"}
 	}
+	for i := range peers {
+		f.filterComputeQuoteLocked(peers[i].PeerID, &peers[i].Capacity, now)
+	}
+	if rec, ok := f.stickyHosts[key]; ok {
+		if now.Sub(rec.LastUsedAt) < ScoreHostStickyTTL {
+			copyRec := rec
+			stickyRec = &copyRec
+			if strings.TrimSpace(profile.StickyPeer) == "" {
+				profile.StickyPeer = rec.PeerID
+			}
+		} else {
+			delete(f.stickyHosts, key)
+		}
+	}
+	f.mu.unlockInternal()
 
-	localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
-	localCand := HostCandidate{
-		PeerID:   "local",
-		IsLocal:  true,
-		Capacity: localCap,
-		Online:   true,
-	}
 	res := ScoreHost(localCand, peers, profile)
 	if res.Winner == nil {
 		return res
 	}
 
-	if !profile.SpreadBatch && stickyRec != nil && res.Winner.PeerID != stickyRec.PeerID && now.Sub(stickyRec.SwitchedAt) < ScoreHostSwitchCooldown {
+	if stickyRec != nil && res.Winner.PeerID != stickyRec.PeerID && now.Sub(stickyRec.SwitchedAt) < ScoreHostSwitchCooldown {
 		for idx := range res.Ranked {
 			cand := res.Ranked[idx]
 			if cand.PeerID != stickyRec.PeerID {
@@ -325,26 +345,35 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 	}
 
 	f.mu.lockInternal()
-	if !f.closed && res.Winner != nil {
-		if profile.SpreadBatch {
-			if !res.Winner.IsLocal && res.Winner.PeerID != "" {
-				f.reserveVirtualSlotLocked(res.Winner.PeerID, strings.TrimSpace(profile.ReserveSlotKey), now)
-				f.publishPeerDirSnapshotLocked()
-			}
-		} else {
-			if f.stickyHosts == nil {
-				f.stickyHosts = make(map[stickyAffinityKey]stickyHostRecord)
-			}
-			prevRec, existed := f.stickyHosts[key]
-			switchedAt := now
-			if existed && prevRec.PeerID == res.Winner.PeerID {
-				switchedAt = prevRec.SwitchedAt
-			}
-			f.stickyHosts[key] = stickyHostRecord{
-				PeerID:     res.Winner.PeerID,
-				SwitchedAt: switchedAt,
-				LastUsedAt: now,
-			}
+	if f.closed {
+		f.mu.unlockInternal()
+		return ScoreHostResult{FailClosedError: "federation bridge closed"}
+	}
+	postNow := now
+	if !explicitNow {
+		postNow = f.computeNow()
+	}
+	if res.Winner != nil && !res.Winner.IsLocal {
+		f.filterComputeQuoteLocked(res.Winner.PeerID, &res.Winner.Capacity, postNow)
+	}
+	for i := range res.Ranked {
+		if !res.Ranked[i].IsLocal {
+			f.filterComputeQuoteLocked(res.Ranked[i].PeerID, &res.Ranked[i].Capacity, postNow)
+		}
+	}
+	if res.Winner != nil {
+		if f.stickyHosts == nil {
+			f.stickyHosts = make(map[stickyAffinityKey]stickyHostRecord)
+		}
+		prevRec, existed := f.stickyHosts[key]
+		switchedAt := postNow
+		if existed && prevRec.PeerID == res.Winner.PeerID {
+			switchedAt = prevRec.SwitchedAt
+		}
+		f.stickyHosts[key] = stickyHostRecord{
+			PeerID:     res.Winner.PeerID,
+			SwitchedAt: switchedAt,
+			LastUsedAt: postNow,
 		}
 	}
 	f.mu.unlockInternal()

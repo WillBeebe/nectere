@@ -1032,21 +1032,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	if op.Capacity != nil {
 		prevCap := cloneHostCapacity(c.capacity)
 		incoming := cloneHostCapacity(*op.Capacity)
-		superseded := !incoming.UpdatedAt.IsZero() && !c.lastComputeCapAdvertisedAt.IsZero() && incoming.UpdatedAt.Before(c.lastComputeCapAdvertisedAt)
-		if superseded {
-			incoming.ComputeQuote = f.livePreservedComputeQuoteLocked(c, peerNum, callID, helloNow)
-		} else {
-			_, _, _, authErr := f.checkComputeCircuitLocked(peerNum, callID, nil, false)
-			if authErr != nil || !isFreshAdvertisedComputeQuote(&incoming, helloNow) {
-				incoming.ComputeQuote = nil
-				c.computeQuoteUpdatedAt = time.Time{}
-			} else {
-				c.computeQuoteUpdatedAt = clampedQuoteUpdatedAt(incoming.UpdatedAt, helloNow)
-			}
-			if !incoming.UpdatedAt.IsZero() {
-				c.lastComputeCapAdvertisedAt = incoming.UpdatedAt
-			}
-		}
+		f.applyIncomingComputeQuoteLocked(c, peerNum, callID, &incoming, helloNow, true)
 		if c.hasCapacitySample {
 			applyCapacityEMA(&incoming, prevCap)
 		}
@@ -1280,21 +1266,7 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	if op.Capacity != nil {
 		prevCap := cloneHostCapacity(c.capacity)
 		incoming := cloneHostCapacity(*op.Capacity)
-		superseded := !incoming.UpdatedAt.IsZero() && !c.lastComputeCapAdvertisedAt.IsZero() && incoming.UpdatedAt.Before(c.lastComputeCapAdvertisedAt)
-		if superseded {
-			incoming.ComputeQuote = f.livePreservedComputeQuoteLocked(c, peerNum, callID, now)
-		} else {
-			_, _, _, authErr := f.checkComputeCircuitLocked(peerNum, callID, nil, false)
-			if authErr != nil || !isFreshAdvertisedComputeQuote(&incoming, now) {
-				incoming.ComputeQuote = nil
-				c.computeQuoteUpdatedAt = time.Time{}
-			} else {
-				c.computeQuoteUpdatedAt = clampedQuoteUpdatedAt(incoming.UpdatedAt, now)
-			}
-			if !incoming.UpdatedAt.IsZero() {
-				c.lastComputeCapAdvertisedAt = incoming.UpdatedAt
-			}
-		}
+		f.applyIncomingComputeQuoteLocked(c, peerNum, callID, &incoming, now, true)
 		if c.hasCapacitySample {
 			applyCapacityEMA(&incoming, prevCap)
 		}
@@ -1352,7 +1324,7 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	if sendAck && client != nil {
 		localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
 		localCap.AcceptsSelf = acceptsPeer
-		_, _, usedGen, quoteAttached, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(peerNum, callID, client, &localCap)
+		_, _, usedGen, quoteAttached, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(peerNum, callID, client, 0, &localCap)
 		if !stillAuth && f.computeQuoteFuncForPeer(peerNum) != nil {
 			return
 		}
@@ -1848,21 +1820,22 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 				if capSnap != nil {
 					prevCap := cloneHostCapacity(c.capacity)
 					incoming := cloneHostCapacity(*capSnap)
-					// Preserve any existing live (non-expired, non-stale) compute quote;
-					// WorkReport only updates ordinary non-compute host capacity stats.
-					incoming.ComputeQuote = f.livePreservedComputeQuoteLocked(c, peerNum, callID, wrNow)
-					if c.hasCapacitySample {
-						applyCapacityEMA(&incoming, prevCap)
-					}
-					if incoming.RTTMs == 0 {
-						incoming.RTTMs = prevCap.RTTMs
-					}
-					if c.peerAcceptsSelfKnown {
-						incoming.AcceptsSelf = c.peerAcceptsSelf
-					}
 					if !prevCap.UpdatedAt.IsZero() && !incoming.UpdatedAt.IsZero() && incoming.UpdatedAt.Before(prevCap.UpdatedAt) {
-						// Ignore older/delayed same-call capacity snapshot.
+						// Ignore older/delayed same-call capacity snapshot without
+						// mutating c.capacity or c.computeQuoteUpdatedAt.
 					} else {
+						// Preserve any existing live (non-expired, non-stale) compute quote;
+						// WorkReport only updates ordinary non-compute host capacity stats.
+						f.applyIncomingComputeQuoteLocked(c, peerNum, callID, &incoming, wrNow, false)
+						if c.hasCapacitySample {
+							applyCapacityEMA(&incoming, prevCap)
+						}
+						if incoming.RTTMs == 0 {
+							incoming.RTTMs = prevCap.RTTMs
+						}
+						if c.peerAcceptsSelfKnown {
+							incoming.AcceptsSelf = c.peerAcceptsSelf
+						}
 						incoming.UpdatedAt = wrNow
 						c.capacity = incoming
 						c.hasCapacitySample = true

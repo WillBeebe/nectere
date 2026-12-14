@@ -6,24 +6,28 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/fabrica"
 	"golang.org/x/sys/unix"
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
 
 const (
@@ -75,21 +79,25 @@ var (
 // with sole-process exclusion bound to one canonical singly-linked pathname
 // and reconstructible Fabrica capacity state.
 type Ledger struct {
-	mu            sync.Mutex
-	db            *sql.DB
-	primaryLock   *os.File
-	lockFile      *os.File
-	realPath      string
-	fileID        fileIdentity
-	hasID         bool
-	machine       fabrica.Machine
-	machineDigest string
-	key           ed25519.PrivateKey
-	pub           ed25519.PublicKey
-	now           func() time.Time
-	sched         *fabrica.Scheduler
-	ready         bool
-	closed        bool
+	mu             sync.Mutex
+	db             *sql.DB
+	primaryLock    *os.File
+	lockFile       *os.File
+	realPath       string
+	fileID         fileIdentity
+	hasID          bool
+	machine        fabrica.Machine
+	machineDigest  string
+	key            ed25519.PrivateKey
+	pub            ed25519.PublicKey
+	now            func() time.Time
+	sched          *fabrica.Scheduler
+	ready          bool
+	closed         bool
+	quotaSyncArmed atomic.Bool
+	dbMu           sync.Mutex
+	dbClosing      bool
+	activeOps      sync.WaitGroup
 }
 
 type signedDecisionPayload struct {
@@ -280,26 +288,50 @@ func OpenLedger(cfg LedgerConfig) (*Ledger, error) {
 		activeLedgerMu.Unlock()
 	}
 
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	l := &Ledger{
+		primaryLock:   primaryLock,
+		lockFile:      lockFile,
+		realPath:      realPath,
+		fileID:        fid,
+		hasID:         true,
+		machine:       machine,
+		machineDigest: machineDigest,
+		key:           slices.Clone(cfg.Key),
+		pub:           slices.Clone(pub),
+		now:           func() time.Time { return nowFn().UTC() },
+	}
+
 	// Open SQLite with locking_mode=EXCLUSIVE and initial busy_timeout=0 so
 	// SQLite itself acquires and holds an exclusive lock on the database file
 	// inode (preventing a second process from opening the DB even if the .lock
-	// sidecar is unlinked while the owner runs).
+	// sidecar is unlinked while the owner runs). Wrap the per-Ledger connector
+	// via sql.OpenDB so RefreshQuota transactions on l.DB() atomically
+	// authenticate any raised quota_reservations.base_used floor inside the
+	// same SQLite transaction without any global driver registration.
 	dsn := (&url.URL{
 		Scheme:   "file",
 		Path:     realPath,
 		RawQuery: "_txlock=immediate&_pragma=locking_mode(EXCLUSIVE)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(0)",
 	}).String()
-	db, err := sql.Open("sqlite", dsn)
+	baseConnector, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		cleanupLock()
-		return nil, fmt.Errorf("open sqlite ledger: %w", err)
+		return nil, fmt.Errorf("create sqlite ledger connector: %w", err)
 	}
+	db := sql.OpenDB(&ledgerConnector{base: baseConnector, ledger: l})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 	db.SetConnMaxIdleTime(0)
+	l.db = db
 
 	cleanupAll := func() {
+		l.quotaSyncArmed.Store(false)
 		_ = db.Close()
 		cleanupLock()
 	}
@@ -335,25 +367,6 @@ func OpenLedger(cfg LedgerConfig) (*Ledger, error) {
 			return nil, fmt.Errorf("%w: %s", ErrLedgerLocked, realPath)
 		}
 		return nil, fmt.Errorf("inspect ledger schema: %w", err)
-	}
-
-	nowFn := cfg.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-
-	l := &Ledger{
-		db:            db,
-		primaryLock:   primaryLock,
-		lockFile:      lockFile,
-		realPath:      realPath,
-		fileID:        fid,
-		hasID:         true,
-		machine:       machine,
-		machineDigest: machineDigest,
-		key:           slices.Clone(cfg.Key),
-		pub:           slices.Clone(pub),
-		now:           func() time.Time { return nowFn().UTC() },
 	}
 
 	if existingSchema {
@@ -417,6 +430,7 @@ func OpenLedger(cfg LedgerConfig) (*Ledger, error) {
 		return nil, err
 	}
 
+	l.quotaSyncArmed.Store(true)
 	return l, nil
 }
 
@@ -897,6 +911,10 @@ func computeLedgerStateDigest(records []verifiedRecord, charges []verifiedCharge
 }
 
 func (l *Ledger) updateMetaStateTx(ctx context.Context, tx *sql.Tx, records []verifiedRecord, charges []verifiedCharge, expectedPrevFence, nextFence int64) error {
+	return l.updateMetaStateOnTx(ctx, stdSQLTx{tx}, records, charges, expectedPrevFence, nextFence)
+}
+
+func (l *Ledger) updateMetaStateOnTx(ctx context.Context, tx sqlTxRunner, records []verifiedRecord, charges []verifiedCharge, expectedPrevFence, nextFence int64) error {
 	stateDigest, err := computeLedgerStateDigest(records, charges)
 	if err != nil {
 		return err
@@ -1089,6 +1107,15 @@ func (l *Ledger) Reserve(ctx context.Context, req Request) (Decision, error) {
 	effSec, err := ceilSeconds(expires.Sub(now))
 	if err != nil || effSec <= 0 {
 		return persistDenial("effective lease duration is non-positive")
+	}
+	if canonReq.Job.Paid != nil {
+		reset := canonReq.Job.Paid.Reset.UTC()
+		if reset.IsZero() || !reset.After(now) {
+			return persistDenial("paid allowance window already reset")
+		}
+		if expires.After(reset) {
+			return persistDenial("lease expiry exceeds paid allowance reset window")
+		}
 	}
 
 	// 5. Reconstruct Fabrica from all verified active holds (using persisted
@@ -1292,6 +1319,15 @@ func (l *Ledger) Begin(ctx context.Context, id string, fence int64) (Decision, e
 	now := l.now()
 	if dec.Expires.IsZero() || !now.Before(dec.Expires) {
 		return Decision{}, fmt.Errorf("%w: lease expired at %s", ErrExpired, dec.Expires.Format(time.RFC3339Nano))
+	}
+	if dec.Request.Job.Paid != nil {
+		reset := dec.Request.Job.Paid.Reset.UTC()
+		if reset.IsZero() || !now.Before(reset) {
+			return Decision{}, fmt.Errorf("%w: paid allowance window reset at %s", ErrExpired, reset.Format(time.RFC3339Nano))
+		}
+		if dec.Expires.After(reset) {
+			return Decision{}, fmt.Errorf("%w: paid lease expiry %s extends beyond allowance reset %s", ErrExpired, dec.Expires.Format(time.RFC3339Nano), reset.Format(time.RFC3339Nano))
+		}
 	}
 
 	if maxGen, hasGen := maxVerifiedGeneration(records, dec.Request.Job.Request.Owner, dec.Request.Job.TaskID); hasGen && maxGen > dec.Request.Job.Generation {
@@ -1638,7 +1674,9 @@ func (l *Ledger) Quote(ctx context.Context) (Quote, error) {
 	}, nil
 }
 
-// Close closes the SQLite database and releases the exclusive sole-process locks.
+// Close drains any in-flight DB operations (keeping atomic quota baseline
+// sealing active until they complete), closes the SQLite database, and then
+// releases the exclusive sole-process locks.
 func (l *Ledger) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1648,10 +1686,20 @@ func (l *Ledger) Close() error {
 	l.closed = true
 	l.ready = false
 
+	// Stop admitting new DB transactions/operations while keeping
+	// quotaSyncArmed enabled so any in-progress RefreshQuota transaction on
+	// DB() still atomically seals raised baselines on Commit before we close
+	// SQLite and release sole-owner locks.
+	l.dbMu.Lock()
+	l.dbClosing = true
+	l.dbMu.Unlock()
+	l.activeOps.Wait()
+
 	var dbErr, primaryUnlockErr, primaryCloseErr, unlockErr, closeErr error
 	if l.db != nil {
 		dbErr = l.db.Close()
 	}
+	l.quotaSyncArmed.Store(false)
 	if l.primaryLock != nil {
 		primaryUnlockErr = unix.Flock(int(l.primaryLock.Fd()), unix.LOCK_UN)
 		primaryCloseErr = l.primaryLock.Close()
@@ -1707,6 +1755,17 @@ func (l *Ledger) applyPaidBaselineRatchetsTx(
 	lastFence int64,
 	ratchets []paidBaselineRatchet,
 ) error {
+	return l.applyPaidBaselineRatchetsOnTx(ctx, stdSQLTx{tx}, records, charges, lastFence, ratchets)
+}
+
+func (l *Ledger) applyPaidBaselineRatchetsOnTx(
+	ctx context.Context,
+	tx sqlTxRunner,
+	records []verifiedRecord,
+	charges []verifiedCharge,
+	lastFence int64,
+	ratchets []paidBaselineRatchet,
+) error {
 	for _, r := range ratchets {
 		rec := &records[r.recordIdx]
 		if r.newFloor <= rec.paidBaseUsedFloor {
@@ -1740,10 +1799,14 @@ func (l *Ledger) applyPaidBaselineRatchetsTx(
 		rec.paidBaseUsedFloor = r.newFloor
 		rec.recordSeal = newSeal
 	}
-	return l.updateMetaStateTx(ctx, tx, records, charges, lastFence, lastFence)
+	return l.updateMetaStateOnTx(ctx, tx, records, charges, lastFence, lastFence)
 }
 
 func (l *Ledger) loadVerifiedStateTx(ctx context.Context, tx *sql.Tx, checkQuota bool) ([]verifiedRecord, []verifiedCharge, int64, []paidBaselineRatchet, error) {
+	return l.loadVerifiedStateOnTx(ctx, stdSQLTx{tx}, checkQuota)
+}
+
+func (l *Ledger) loadVerifiedStateOnTx(ctx context.Context, tx sqlTxRunner, checkQuota bool) ([]verifiedRecord, []verifiedCharge, int64, []paidBaselineRatchet, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, 0, nil, err
 	}
@@ -2126,6 +2189,511 @@ func maxVerifiedGeneration(records []verifiedRecord, owner, taskID string) (uint
 		}
 	}
 	return maxGen, found
+}
+
+type sqlRowIter interface {
+	rowScanner
+	Next() bool
+	Err() error
+	Close() error
+}
+
+type sqlTxRunner interface {
+	QueryContext(ctx context.Context, query string, args ...any) (sqlRowIter, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) rowScanner
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+type stdSQLTx struct {
+	tx *sql.Tx
+}
+
+func (t stdSQLTx) QueryContext(ctx context.Context, query string, args ...any) (sqlRowIter, error) {
+	return t.tx.QueryContext(ctx, query, args...)
+}
+
+func (t stdSQLTx) QueryRowContext(ctx context.Context, query string, args ...any) rowScanner {
+	return t.tx.QueryRowContext(ctx, query, args...)
+}
+
+func (t stdSQLTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return t.tx.ExecContext(ctx, query, args...)
+}
+
+type ledgerConnector struct {
+	base   driver.Connector
+	ledger *Ledger
+}
+
+func (lc *ledgerConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	c, err := lc.base.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &ledgerConn{base: c, ledger: lc.ledger}, nil
+}
+
+func (lc *ledgerConnector) Driver() driver.Driver {
+	return lc.base.Driver()
+}
+
+type ledgerConn struct {
+	base   driver.Conn
+	ledger *Ledger
+	openTx atomic.Pointer[ledgerTx]
+}
+
+func (l *Ledger) beginDBOp() error {
+	l.dbMu.Lock()
+	if l.dbClosing {
+		l.dbMu.Unlock()
+		return ErrLedgerClosed
+	}
+	l.activeOps.Add(1)
+	l.dbMu.Unlock()
+	return nil
+}
+
+func (l *Ledger) endDBOp() {
+	l.activeOps.Done()
+}
+
+var (
+	_ driver.Conn               = (*ledgerConn)(nil)
+	_ driver.ConnBeginTx        = (*ledgerConn)(nil)
+	_ driver.ConnPrepareContext = (*ledgerConn)(nil)
+	_ driver.ExecerContext      = (*ledgerConn)(nil)
+	_ driver.QueryerContext     = (*ledgerConn)(nil)
+	_ driver.Pinger             = (*ledgerConn)(nil)
+	_ driver.SessionResetter    = (*ledgerConn)(nil)
+	_ driver.Validator          = (*ledgerConn)(nil)
+	_ driver.NamedValueChecker  = (*ledgerConn)(nil)
+)
+
+func (c *ledgerConn) Unwrap() driver.Conn {
+	return c.base
+}
+
+func (l *Ledger) isDBClosing() bool {
+	l.dbMu.Lock()
+	closing := l.dbClosing
+	l.dbMu.Unlock()
+	return closing
+}
+
+func (c *ledgerConn) Prepare(query string) (driver.Stmt, error) {
+	if c.openTx.Load() == nil && c.ledger.isDBClosing() {
+		return nil, ErrLedgerClosed
+	}
+	return c.base.Prepare(query)
+}
+
+func (c *ledgerConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if c.openTx.Load() == nil && c.ledger.isDBClosing() {
+		return nil, ErrLedgerClosed
+	}
+	if p, ok := c.base.(driver.ConnPrepareContext); ok {
+		return p.PrepareContext(ctx, query)
+	}
+	return c.base.Prepare(query)
+}
+
+func (c *ledgerConn) Close() error {
+	if lt := c.openTx.Swap(nil); lt != nil {
+		lt.finish()
+	}
+	return c.base.Close()
+}
+
+func (c *ledgerConn) Begin() (driver.Tx, error) {
+	if err := c.ledger.beginDBOp(); err != nil {
+		return nil, err
+	}
+	tx, err := c.base.Begin()
+	if err != nil {
+		c.ledger.endDBOp()
+		return nil, err
+	}
+	lt := &ledgerTx{base: tx, conn: c, ctx: context.Background()}
+	c.openTx.Store(lt)
+	return lt, nil
+}
+
+func (c *ledgerConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if err := c.ledger.beginDBOp(); err != nil {
+		return nil, err
+	}
+	var (
+		tx  driver.Tx
+		err error
+	)
+	if bt, ok := c.base.(driver.ConnBeginTx); ok {
+		tx, err = bt.BeginTx(ctx, opts)
+	} else {
+		tx, err = c.base.Begin()
+	}
+	if err != nil {
+		c.ledger.endDBOp()
+		return nil, err
+	}
+	lt := &ledgerTx{base: tx, conn: c, ctx: ctx, readOnly: opts.ReadOnly}
+	c.openTx.Store(lt)
+	return lt, nil
+}
+
+func (c *ledgerConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	standalone := c.openTx.Load() == nil
+	if standalone {
+		if err := c.ledger.beginDBOp(); err != nil {
+			return nil, err
+		}
+		defer c.ledger.endDBOp()
+	}
+	if ec, ok := c.base.(driver.ExecerContext); ok {
+		return ec.ExecContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *ledgerConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if qc, ok := c.base.(driver.QueryerContext); ok {
+		return qc.QueryContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *ledgerConn) Ping(ctx context.Context) error {
+	if p, ok := c.base.(driver.Pinger); ok {
+		return p.Ping(ctx)
+	}
+	return nil
+}
+
+func (c *ledgerConn) ResetSession(ctx context.Context) error {
+	if r, ok := c.base.(driver.SessionResetter); ok {
+		return r.ResetSession(ctx)
+	}
+	return nil
+}
+
+func (c *ledgerConn) IsValid() bool {
+	if v, ok := c.base.(driver.Validator); ok {
+		return v.IsValid()
+	}
+	return true
+}
+
+func (c *ledgerConn) CheckNamedValue(nv *driver.NamedValue) error {
+	if nvc, ok := c.base.(driver.NamedValueChecker); ok {
+		return nvc.CheckNamedValue(nv)
+	}
+	return driver.ErrSkip
+}
+
+type ledgerTx struct {
+	base     driver.Tx
+	conn     *ledgerConn
+	ctx      context.Context
+	readOnly bool
+	doneOnce sync.Once
+}
+
+func (t *ledgerTx) finish() {
+	t.conn.openTx.CompareAndSwap(t, nil)
+	t.doneOnce.Do(t.conn.ledger.endDBOp)
+}
+
+func (t *ledgerTx) Commit() error {
+	defer t.finish()
+	if !t.readOnly && t.conn.ledger.quotaSyncArmed.Load() {
+		ctx := t.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := t.conn.ledger.sealPendingPaidBaselinesOnConn(ctx, t.conn.base); err != nil {
+			_ = t.base.Rollback()
+			return err
+		}
+	}
+	return t.base.Commit()
+}
+
+func (t *ledgerTx) Rollback() error {
+	defer t.finish()
+	return t.base.Rollback()
+}
+
+// sealPendingPaidBaselinesOnConn runs inside an open write transaction on the
+// Ledger's single SQLite connection immediately before COMMIT. When a
+// transaction (such as RefreshQuota updating delayed observations on l.DB())
+// raises any quota_reservations.base_used above the sealed
+// decisions.paid_base_used_floor, this verifies the full ledger state and
+// ratchets & re-seals decisions.record_seal + ledger_meta.state_digest +
+// meta_seal atomically in that same SQLite transaction. It reads only
+// immutable Ledger identity/key fields and never acquires l.mu.
+func (l *Ledger) sealPendingPaidBaselinesOnConn(ctx context.Context, conn driver.Conn) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dtx := driverSQLTx{conn: conn}
+	var hasPending int64
+	if err := dtx.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM quota_reservations qr
+			JOIN decisions d ON d.request_id = qr.reservation_id
+			WHERE typeof(qr.reservation_id) = 'text'
+			  AND typeof(qr.base_used) = 'integer'
+			  AND typeof(d.request_id) = 'text'
+			  AND typeof(d.paid_base_used_floor) = 'integer'
+			  AND qr.base_used > d.paid_base_used_floor
+		)
+	`).Scan(&hasPending); err != nil {
+		if cerr := contextErr(ctx, err); cerr != nil {
+			return cerr
+		}
+		return fmt.Errorf("check pending paid baseline ratchets: %w", err)
+	}
+	if hasPending == 0 {
+		return nil
+	}
+	records, charges, lastFence, ratchets, err := l.loadVerifiedStateOnTx(ctx, dtx, true)
+	if err != nil {
+		return err
+	}
+	if len(ratchets) == 0 {
+		return nil
+	}
+	return l.applyPaidBaselineRatchetsOnTx(ctx, dtx, records, charges, lastFence, ratchets)
+}
+
+type driverSQLTx struct {
+	conn driver.Conn
+}
+
+func toNamedValues(args []any) []driver.NamedValue {
+	if len(args) == 0 {
+		return nil
+	}
+	nvs := make([]driver.NamedValue, len(args))
+	for i, arg := range args {
+		nvs[i] = driver.NamedValue{Ordinal: i + 1, Value: arg}
+	}
+	return nvs
+}
+
+func (d driverSQLTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	nvs := toNamedValues(args)
+	if ec, ok := d.conn.(driver.ExecerContext); ok {
+		res, err := ec.ExecContext(ctx, query, nvs)
+		if !errors.Is(err, driver.ErrSkip) {
+			return res, err
+		}
+	}
+	var (
+		stmt driver.Stmt
+		err  error
+	)
+	if pc, ok := d.conn.(driver.ConnPrepareContext); ok {
+		stmt, err = pc.PrepareContext(ctx, query)
+	} else {
+		stmt, err = d.conn.Prepare(query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	if se, ok := stmt.(driver.StmtExecContext); ok {
+		return se.ExecContext(ctx, nvs)
+	}
+	vals := make([]driver.Value, len(args))
+	for i, arg := range args {
+		vals[i] = arg
+	}
+	return stmt.Exec(vals)
+}
+
+func (d driverSQLTx) QueryContext(ctx context.Context, query string, args ...any) (sqlRowIter, error) {
+	nvs := toNamedValues(args)
+	var (
+		rows driver.Rows
+		stmt driver.Stmt
+		err  error
+	)
+	if qc, ok := d.conn.(driver.QueryerContext); ok {
+		rows, err = qc.QueryContext(ctx, query, nvs)
+		if !errors.Is(err, driver.ErrSkip) {
+			if err != nil {
+				return nil, err
+			}
+			return &driverSQLRows{rows: rows, vals: make([]driver.Value, len(rows.Columns()))}, nil
+		}
+	}
+	if pc, ok := d.conn.(driver.ConnPrepareContext); ok {
+		stmt, err = pc.PrepareContext(ctx, query)
+	} else {
+		stmt, err = d.conn.Prepare(query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if sq, ok := stmt.(driver.StmtQueryContext); ok {
+		rows, err = sq.QueryContext(ctx, nvs)
+	} else {
+		vals := make([]driver.Value, len(args))
+		for i, arg := range args {
+			vals[i] = arg
+		}
+		rows, err = stmt.Query(vals)
+	}
+	if err != nil {
+		_ = stmt.Close()
+		return nil, err
+	}
+	return &driverSQLRows{rows: rows, stmt: stmt, vals: make([]driver.Value, len(rows.Columns()))}, nil
+}
+
+func (d driverSQLTx) QueryRowContext(ctx context.Context, query string, args ...any) rowScanner {
+	rows, err := d.QueryContext(ctx, query, args...)
+	return &driverSQLRow{rows: rows, err: err}
+}
+
+type driverSQLRow struct {
+	rows sqlRowIter
+	err  error
+}
+
+func (r *driverSQLRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	defer r.rows.Close()
+	if !r.rows.Next() {
+		if err := r.rows.Err(); err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	return r.rows.Scan(dest...)
+}
+
+type driverSQLRows struct {
+	rows   driver.Rows
+	stmt   driver.Stmt
+	vals   []driver.Value
+	err    error
+	closed bool
+}
+
+func (r *driverSQLRows) Next() bool {
+	if r.closed || r.err != nil {
+		return false
+	}
+	err := r.rows.Next(r.vals)
+	if err == io.EOF {
+		_ = r.Close()
+		return false
+	}
+	if err != nil {
+		r.err = err
+		_ = r.Close()
+		return false
+	}
+	return true
+}
+
+func (r *driverSQLRows) Scan(dest ...any) error {
+	if len(dest) != len(r.vals) {
+		return fmt.Errorf("sql: expected %d destination arguments in Scan, not %d", len(r.vals), len(dest))
+	}
+	for i := range dest {
+		if err := assignDriverValue(dest[i], r.vals[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *driverSQLRows) Err() error {
+	return r.err
+}
+
+func (r *driverSQLRows) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	var rErr, sErr error
+	if r.rows != nil {
+		rErr = r.rows.Close()
+	}
+	if r.stmt != nil {
+		sErr = r.stmt.Close()
+	}
+	return errors.Join(rErr, sErr)
+}
+
+func assignDriverValue(dest any, src driver.Value) error {
+	switch d := dest.(type) {
+	case *string:
+		switch v := src.(type) {
+		case string:
+			*d = v
+			return nil
+		case []byte:
+			*d = string(v)
+			return nil
+		case int64:
+			*d = strconv.FormatInt(v, 10)
+			return nil
+		case float64:
+			*d = strconv.FormatFloat(v, 'g', -1, 64)
+			return nil
+		case bool:
+			*d = strconv.FormatBool(v)
+			return nil
+		default:
+			return fmt.Errorf("cannot scan %T into *string", src)
+		}
+	case *int64:
+		switch v := src.(type) {
+		case int64:
+			*d = v
+			return nil
+		case string:
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return err
+			}
+			*d = n
+			return nil
+		case []byte:
+			n, err := strconv.ParseInt(string(v), 10, 64)
+			if err != nil {
+				return err
+			}
+			*d = n
+			return nil
+		default:
+			return fmt.Errorf("cannot scan %T into *int64", src)
+		}
+	case *[]byte:
+		switch v := src.(type) {
+		case nil:
+			*d = nil
+			return nil
+		case []byte:
+			*d = slices.Clone(v)
+			return nil
+		case string:
+			*d = []byte(v)
+			return nil
+		default:
+			return fmt.Errorf("cannot scan %T into *[]byte", src)
+		}
+	default:
+		return fmt.Errorf("unsupported scan destination %T", dest)
+	}
 }
 
 type rowScanner interface {

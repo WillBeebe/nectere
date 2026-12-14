@@ -262,11 +262,26 @@ type ReviewRecord struct {
 
 type WitnessReviewRecord = ReviewRecord
 
+// VerificationInstructions tells the assignee how to submit evidence for a
+// method-bound task. Plain tasks retain their existing prompts.
+func (t *TaskRecord) VerificationInstructions() string {
+	switch {
+	case t.ReproductionSHA256 != "":
+		return " Use exactly sha256:<owner digest> as content for Testis policy " + t.ReproductionSHA256 + ". Reporting publishes the verified binary and reproduction proof to this swarm."
+	case t.AggregationSHA256 != "":
+		return " Submit the complete approved Concordia input JSON as content for policy " + t.AggregationSHA256 + ". Reporting publishes the aggregate and signed summaries to this swarm."
+	default:
+		return ""
+	}
+}
+
 type TaskRecord struct {
 	// Pointer-containing fields first (strings, slices, maps, pointers, time.Time).
 	Name                  string                     `json:"name"`
 	Purpose               string                     `json:"purpose"`
 	AcceptanceCriteria    string                     `json:"acceptance_criteria"`
+	ReproductionSHA256    string                     `json:"reproduction_sha256,omitempty"`
+	AggregationSHA256     string                     `json:"aggregation_sha256,omitempty"`
 	Scope                 string                     `json:"scope"`
 	CostTier              string                     `json:"cost_tier,omitempty"`
 	RequiredAgent         string                     `json:"required_agent,omitempty"`

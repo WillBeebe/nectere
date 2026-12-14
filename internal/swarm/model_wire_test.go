@@ -26,6 +26,30 @@ func TestModelWireCompatibilityWithBaseline(t *testing.T) {
 	}
 }
 
+func TestRequiredMethodWireFormat(t *testing.T) {
+	for name, tag := range map[string]string{
+		"ReproductionSHA256": "reproduction_sha256",
+		"AggregationSHA256":  "aggregation_sha256",
+	} {
+		field, ok := reflect.TypeFor[TaskRecord]().FieldByName(name)
+		if !ok || field.Type != reflect.TypeFor[string]() || field.Tag.Get("json") != tag+",omitempty" {
+			t.Fatalf("unexpected %s field: %+v", name, field)
+		}
+		pin := nex.Hash(name)
+		var rec TaskRecord
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"%s":"%s"}`, tag, pin)), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if taskMethod(&rec).pin != pin {
+			t.Fatalf("lost %s on decode", name)
+		}
+		raw, err := json.Marshal(rec)
+		if err != nil || !bytes.Contains(raw, []byte(fmt.Sprintf(`"%s":"%s"`, tag, pin))) {
+			t.Fatalf("lost %s on encode: %s (%v)", name, raw, err)
+		}
+	}
+}
+
 type historicalWireField struct {
 	Name, Type, Tag string
 	Anonymous       bool
@@ -58,6 +82,12 @@ func historicalWireFixture(t *testing.T) []byte {
 					schema[name] = nil
 					for i := range typ.NumField() {
 						field := typ.Field(i)
+						// Only the two optional verification pins postdate the baseline.
+						// Check their exact tags and types below and keep comparing
+						// every historical field and sample byte against 2f8fe99.
+						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256") {
+							continue
+						}
 						if field.IsExported() {
 							schema[name] = append(schema[name], historicalWireField{field.Name, describe(field.Type), string(field.Tag), field.Anonymous})
 						}

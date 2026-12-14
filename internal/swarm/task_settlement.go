@@ -10,10 +10,15 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/provenance"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+func (ls *liveSwarm) projectHandoff(h nex.TaskHandoff, taskID, resultHash string) {
+	provenance.Project(ls.dir, h, taskID, resultHash, time.Now())
+}
 
 // ResolveTaskRequest finalizes a reported & reviewed task (accept | reject | breach)
 // or closes it honestly as incomplete, with optional atomic AutoReclaim/ReassignTo on reject,
@@ -236,6 +241,20 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		Outputs: outputsCopy, FailureOutputs: failOutputsCopy, SuccessorSpecs: slices.Clone(successorSpecsCopy), Artifacts: artifactsCopy,
 	}
 
+	// Keep the operation reservation, but release the aggregate lock for file
+	// verification. A failed check must never start a settlement journal.
+	if outcome == "accept" && taskMethod(rec).slot != "" {
+		snapshot := cloneTask(rec)
+		ls.mu.Unlock()
+		verifyErr := checkMethodAcceptance(ls, snapshot, m.nowForLineage())
+		ls.mu.Lock()
+		if verifyErr != nil {
+			return nil, nil, nil, nil, verifyErr
+		}
+		if !ls.aggregate.MatchesTaskVersion(taskName, resolveInput.Expected) {
+			return nil, nil, nil, nil, fmt.Errorf("task %q changed while verifying the required method", taskName)
+		}
+	}
 	var settlementJournal *taskJournal
 	var settlementIntent settlementCheckpoint
 	if m.operationJournal != nil {
@@ -273,6 +292,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		ioErr = fmt.Errorf("acquire swarm stores for resolve %q: %w", taskName, sErr)
 	} else {
 		adapter := commitment.ResolveAdapter{
+			Observe:   ls.projectHandoff,
 			Protocols: stores.Protocols, Coordination: stores.Coordination, Artifacts: artsStore, Claims: vault,
 			Coordinator: memberSigner{vault, RoleCoordinator}, Worker: memberSigner{vault, priorAssignee}, Resolver: memberSigner{vault, resolverName},
 		}

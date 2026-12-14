@@ -88,6 +88,16 @@ Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exe
 
 ---
 
+## Cooperation
+
+- Declare one primary output and one optional policy pin in `nex_task_create`. Confirm sharing approval. Nectere derives the deliverable and proof and rechecks both at acceptance.
+- In the daemon's `NECTERE_REPRODUCTION_DIR`, pin `reproduction_sha256` from `dag-ctl reproduce --policy FILE`. Repeat with `--evidence FILE --owner FILE --witness FILE`. Report `sha256:<owner digest>` as content.
+- Pin `aggregation_sha256` from `dag-ctl aggregate --input FILE` with approved study and keys. Report full JSON with signed summaries.
+- Use `nex_federation_peers(forum=true)` with `NECTERE_FORUM_INPUT` for discovery only.
+- Read `reports/` with Legatus. Preview `dag-ctl recheck --graph vestigium.json --bindings FILE --plan`.
+
+---
+
 ## Step 3 — Declare Tasks & Single-Call Spawn
 
 1. **Batch-declare (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/provenance"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -428,6 +429,7 @@ func (l *RunLedger) completeAttempt(ctx context.Context, attempt *ActiveAttempt,
 	l.mu.Lock()
 	l.finalized[attempt.NodeID] = fin
 	l.mu.Unlock()
+	provenance.Project(l.runDir, handoff, fin.TaskID, nex.Hash(result), time.Now())
 	return &fin, nil
 }
 

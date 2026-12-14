@@ -21,7 +21,12 @@ export NECTERE_COMPUTE_CONFIG="$base/provider.json"
 ```
 
 Keep one private, canonical state directory and a separate canonical workspace.
-Use the existing Comlink enrollment on each machine. Make a backup of the
+Reuse an existing Comlink enrollment only if this daemon is its sole owner.
+If a service such as Ada already owns the handset, run
+`comlink setup --state "$base/handset"` and register a dedicated handset
+using that state directory. Set `NECTERE_COMLINK_STATE` and `handset`
+to the dedicated path. Pin the new number at the other endpoint and leave
+the shared service's policy intact. Make a backup of the
 current server policy with `comlink policy-show --state "$handset"` before
 adding just the counterpart's number to its allowed list. Preserve blocked
 contacts, existing contacts, incoming settings and the unknown-caller policy.
@@ -40,14 +45,14 @@ data directory. Exchange the public JSON, daemon ID and enrolled handset number
 over an authenticated channel.
 
 Create a mode 0600 provider.json on each side. This example uses Linux.
-Replace the peer fields with the other host's number, ID and full public JSON.
+Replace `/srv/nectere-compute` with the absolute path of `$base` and the peer fields with the other host's number, ID and full public JSON.
 For the Mac use its own machine ID, the Keychain label and `cooperative`.
 Use an absolute canonical workspace with an existing writable `out` directory.
 
 ```json
 {
-  "dir": "/home/operator/.local/share/nectere-compute/state",
-  "credential": "/home/operator/.local/share/nectere-compute/credential",
+  "dir": "/srv/nectere-compute/state",
+  "credential": "/srv/nectere-compute/credential",
   "machine": {"id":"linux","cpu_milli":1000,"memory_mib":1024},
   "peer": "PEER_HANDSET_NUMBER",
   "daemon_id": "PEER_DAEMON_ID",
@@ -59,7 +64,7 @@ Use an absolute canonical workspace with an existing writable `out` directory.
     "max_charge": 0,
     "outputs": ["out/exchange.o"],
     "spec": {
-      "workspace": "/home/operator/.local/share/nectere-compute/workspace",
+      "workspace": "/srv/nectere-compute/workspace",
       "command": ["/bin/sh","-ec","echo 'int exchange(void) { return 42; }' | /usr/bin/clang -x c -c -o out/exchange.o -"],
       "write_dirs": ["out"],
       "cpu_percent": 100,
@@ -118,7 +123,8 @@ legatus render -out exchange.html report.json
 Poll status to completion before release unless canceling. The CLI verifies
 the provider's decision, both Pactum approvals and the Speculum evidence
 with its Vestigium dependencies. Report emits an agent-report/v1 for
-successful work. A failed or canceled job has a signed reason in status.
+successful work. Its project name includes the verified provider ID so a
+fleet report can show both hosts. A failed or canceled job has a signed reason in status.
 Status and release can still be used when new admissions are turned off.
 
 ## Accounting and recovery

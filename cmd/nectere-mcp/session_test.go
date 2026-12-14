@@ -11,7 +11,7 @@ import (
 )
 
 func TestResolveBridgeSessionID(t *testing.T) {
-	t.Setenv("HOME", "/home/user")
+	t.Setenv("HOME", t.TempDir())
 
 	t.Run("prefers host session id", func(t *testing.T) {
 		t.Setenv(envMCPSessionIdentity, "")

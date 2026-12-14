@@ -15,7 +15,7 @@ import (
 // sequence. Only a missing coordination finalization may be resumed, after the
 // entire terminal protocol prefix has been cryptographically verified. It never
 // signs or appends a protocol command, including a partially completed sequence.
-func RecoverResolveReceipt(protocols *nex.ProtocolStore, coordination *nex.CoordinationStore, artifacts interface{ GetByDigest(string) ([]byte, error) }, claims ClaimReader, in lifecycle.ResolveCommit) (lifecycle.ResolveReceipt, error) {
+func RecoverResolveReceipt(protocols *nex.ProtocolStore, coordination *nex.CoordinationStore, artifacts interface{ GetByDigest(string) ([]byte, error) }, claims ClaimReader, in lifecycle.ResolveCommit, observe func(nex.TaskHandoff, string, string)) (lifecycle.ResolveReceipt, error) {
 	if protocols == nil || coordination == nil || artifacts == nil || claims == nil {
 		return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery requires receipt stores")
 	}
@@ -44,7 +44,7 @@ func RecoverResolveReceipt(protocols *nex.ProtocolStore, coordination *nex.Coord
 		return lifecycle.ResolveReceipt{}, err
 	}
 	replay := &resolveReplay{bundle: bundle, index: index, view: view}
-	adapter := ResolveAdapter{Protocols: replay, Coordination: resolveResultReader{store: coordination, replay: replay}, Artifacts: resolveArtifactReader{artifacts}, Claims: claims,
+	adapter := ResolveAdapter{Observe: observe, Protocols: replay, Coordination: resolveResultReader{store: coordination, replay: replay}, Artifacts: resolveArtifactReader{artifacts}, Claims: claims,
 		Coordinator: resolveReplayBuilder{}, Worker: resolveReplayBuilder{}, Resolver: resolveReplayBuilder{}}
 	return adapter.CommitResolve(in)
 }

@@ -143,17 +143,20 @@ func (a *QuotaAuthority) UnmarshalJSON(data []byte) error {
 
 type allowanceWire Allowance
 
-// MarshalJSON validates Allowance symmetrically with UnmarshalJSON so no
-// caller (including Ledger.Reserve signing/persistence) can ever serialize an
-// Allowance that UnmarshalJSON would reject.
+// MarshalJSON validates Allowance symmetrically with UnmarshalJSON and
+// normalizes Reset to UTC so sub-minute zone offsets cannot shift the instant
+// during RFC 3339 serialization.
 func (a Allowance) MarshalJSON() ([]byte, error) {
 	if !validQuotaKey(a.Account) || !validQuotaKey(a.Bucket) {
 		return nil, fmt.Errorf("%w: invalid allowance account or bucket", ErrQuotaInvalid)
 	}
-	if _, err := parseStrictRFC3339(a.Reset.Format(time.RFC3339Nano)); err != nil {
+	resetUTC, err := normalizeStrictQuotaTime(a.Reset)
+	if err != nil {
 		return nil, fmt.Errorf("%w: invalid allowance reset: %v", ErrQuotaInvalid, err)
 	}
-	return json.Marshal(allowanceWire(a))
+	out := allowanceWire(a)
+	out.Reset = resetUTC
+	return json.Marshal(out)
 }
 
 // UnmarshalJSON strictly decodes an Allowance JSON object, requiring explicit
@@ -252,8 +255,9 @@ type Telemetry struct {
 
 type telemetryWire Telemetry
 
-// MarshalJSON validates Telemetry symmetrically with UnmarshalJSON so invalid
-// identifiers or timestamps fail closed before serialization.
+// MarshalJSON validates Telemetry symmetrically with UnmarshalJSON and
+// normalizes Reset, ObservedAt, and ExpiresAt to UTC so sub-minute zone offsets
+// cannot shift instants during RFC 3339 serialization.
 func (q Telemetry) MarshalJSON() ([]byte, error) {
 	if !validQuotaKey(q.Account) || !validQuotaKey(q.Bucket) || !validQuotaKey(q.Provider) {
 		return nil, fmt.Errorf("%w: invalid telemetry account, bucket, or provider identifier", ErrQuotaInvalid)
@@ -261,16 +265,23 @@ func (q Telemetry) MarshalJSON() ([]byte, error) {
 	if q.Harness != "" && !validQuotaKey(q.Harness) {
 		return nil, fmt.Errorf("%w: invalid telemetry harness identifier", ErrQuotaInvalid)
 	}
-	if _, err := parseStrictRFC3339(q.Reset.Format(time.RFC3339Nano)); err != nil {
+	resetUTC, err := normalizeStrictQuotaTime(q.Reset)
+	if err != nil {
 		return nil, fmt.Errorf("%w: invalid telemetry reset: %v", ErrQuotaInvalid, err)
 	}
-	if _, err := parseStrictRFC3339(q.ObservedAt.Format(time.RFC3339Nano)); err != nil {
+	obsUTC, err := normalizeStrictQuotaTime(q.ObservedAt)
+	if err != nil {
 		return nil, fmt.Errorf("%w: invalid telemetry observed_at: %v", ErrQuotaInvalid, err)
 	}
-	if _, err := parseStrictRFC3339(q.ExpiresAt.Format(time.RFC3339Nano)); err != nil {
+	expUTC, err := normalizeStrictQuotaTime(q.ExpiresAt)
+	if err != nil {
 		return nil, fmt.Errorf("%w: invalid telemetry expires_at: %v", ErrQuotaInvalid, err)
 	}
-	return json.Marshal(telemetryWire(q))
+	out := telemetryWire(q)
+	out.Reset = resetUTC
+	out.ObservedAt = obsUTC
+	out.ExpiresAt = expUTC
+	return json.Marshal(out)
 }
 
 // UnmarshalJSON strictly decodes a UsageReport JSON object, requiring explicit
@@ -537,7 +548,29 @@ func decodeStrictJSONTime(raw json.RawMessage) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, errors.New("expected non-null RFC3339 timestamp string")
 	}
-	return parseStrictRFC3339(s)
+	ts, err := parseStrictRFC3339(s)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return ts.UTC(), nil
+}
+
+// normalizeStrictQuotaTime converts t to UTC, validates it against strict RFC
+// 3339 formatting and UTC year bounds, and verifies parsed.Equal(t) so no
+// offset-second truncation can alter the instant during JSON round-trip.
+func normalizeStrictQuotaTime(t time.Time) (time.Time, error) {
+	if !validQuotaTime(t) {
+		return time.Time{}, errors.New("timestamp outside supported UTC year range")
+	}
+	u := t.UTC()
+	parsed, err := parseStrictRFC3339(u.Format(time.RFC3339Nano))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !parsed.Equal(t) {
+		return time.Time{}, errors.New("timestamp does not round-trip losslessly")
+	}
+	return u, nil
 }
 
 // validateJSONStringEscapes scans raw JSON bytes and rejects invalid UTF-8,
@@ -640,13 +673,14 @@ func parseASCIIDigits(s string) (int, bool) {
 
 // parseStrictRFC3339 enforces strict RFC 3339 timestamp syntax including
 // timezone hour 00..23 and timezone minute 00..59 (rejecting Go time.Parse's
-// lenient acceptance of minute 60 such as "-00:60").
+// lenient acceptance of minute 60 such as "-00:60") and enforces UTC year bounds
+// [1970, 2200] via validQuotaTime.
 func parseStrictRFC3339(s string) (time.Time, error) {
 	if len(s) < 20 {
 		return time.Time{}, errors.New("timestamp too short")
 	}
 	year, ok := parseASCIIDigits(s[0:4])
-	if !ok || year < quotaMinYear || year > quotaMaxYear {
+	if !ok {
 		return time.Time{}, errors.New("invalid year")
 	}
 	if s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {

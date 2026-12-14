@@ -1,0 +1,77 @@
+# Verified swarm tasks
+
+Use `nex_task_create` to require either a reproduced binary or a verified numerical aggregate. Set the digest on one task or on each applicable entry in `tasks`. Use a separate task for each method. Declare one primary output (default `output`). Nectere adds the evidence slot, binds the method and policy to the signed task, and generates both artifacts. The worker cannot fill the evidence slot. Unpinned tasks keep the existing acceptance hash.
+
+Before reporting, approve sharing the binary or the signed summaries with the swarm. Reviewers and downstream consumers can read both artifacts. Keep credentials, private keys, source data and machine paths out of task content. The operator controls the staging directory, trusted keys and the choice of policy.
+
+## Reproduce a build
+
+1. Choose the owner and witness, source digest and recipe digest independently. Create a signed request with Testis. The [policy](../internal/reproduction/reproduction.go) contains `pair` (the public Tessera pair), `inputs` (fields `source_sha256` and `recipe_sha256`), `request` (the signed Testis packet), and `owner_id` and `witness_id` (the trusted Nexum identity IDs).
+2. Set `NECTERE_REPRODUCTION_DIR` to the same private, absolute directory for the daemon and the CLI. Run `dag-ctl reproduce --policy policy.json`. The CLI also accepts `--dir DIR`. It writes the validated policy to `<dir>/<digest>/policy.json`. Copy `result.reproduction_sha256` into the task.
+
+```json
+{"name":"release","purpose":"Verify the release binary","reproduction_sha256":"<policy digest>"}
+```
+
+3. Have the two operators build independently and sign their Speculum replies to that request. Put the signed envelopes in the `owner` and `witness` fields of `evidence.json`. Supply both files locally.
+
+```sh
+dag-ctl reproduce --policy policy.json --evidence evidence.json --owner owner.bin --witness witness.bin
+```
+
+4. After verification, submit `nex_work_report` with `content` exactly `sha256:<owner digest>`, using the lowercase artifact digest in the signed owner reply. Portus publishes the approved binary into the swarm store. The `reproduction` slot holds the public policy, replies and verdict. Nectere checks request lifetime, replies, files, returned bytes and signed commitments again before acceptance. Keep staging intact through settlement.
+
+Portus resumes interrupted transfers and accepts identical retries. A different existing file blocks publication. With an absent witness, omit the witness envelope and `--witness`. The CLI reports an unavailable witness or a signed disagreement as `attention` and exits nonzero. Invalid evidence fails verification. Use a fresh request and task when the previous challenge expires. These commands perform local checks and delivery. Operators still run the builds and exchange the replies.
+
+## Combine measurements
+
+Prepare a [Concordia input](../internal/aggregation/aggregation.go) with `schema` set to `nectere.concordia-input/v1`, an approved `study`, a separately trusted public `keyring`, and `summaries` set to `[]`. Optional `min_labs` and `min_samples_per_lab` can raise the study thresholds.
+
+```sh
+dag-ctl aggregate --input study.json
+```
+
+Use `result.aggregation_sha256` as the task's `aggregation_sha256`. This digest covers the study, normalized trusted keys and effective thresholds. You can obtain it before any labs respond. Have the worker fill `summaries` with signed lab summaries and supply the complete JSON document as the `content` string of `nex_work_report`.
+
+Nectere checks the policy digest and each signature and calculates the sample-count-weighted result. The primary artifact is a Legatus report. The `aggregation` slot holds the exact submitted JSON. A missing lab is visible in the report even when quorum is met. Below quorum, the CLI returns an attention report without a mean and a completed swarm report fails. The verifier recomputes the result at acceptance. The signed summaries disclose counts and statistics. This workflow provides no differential privacy.
+
+## Find available peers
+
+`dag-ctl discover --input request.json` checks Forum listings against local trust, allowed peers and availability. To filter the live Comlink snapshot, set the daemon's `NECTERE_FORUM_INPUT` to the operator-controlled file and include a mapping to full 128-character lowercase base36 Comlink numbers. Replace the placeholders with the trusted key, signed listing objects and real numbers.
+
+```json
+{
+  "query": {"capabilities": ["build"]},
+  "allowed_peers": ["worker-a"],
+  "availability": {"worker-a": true},
+  "peer_numbers": {"worker-a": "<full Comlink number>"},
+  "trust": {"schema": "forum.trust/v1", "issuers": [{"issuer_id": "ops", "public_key": "<base64 public key>"}]},
+  "directory": {"schema": "forum.directory/v1", "listings": ["<signed listing object>"]}
+}
+```
+
+Call `nex_federation_peers` with `{"forum":true,"limit":10}`. Nectere ranks only online, eligible peers with a free slot. At the 256-peer snapshot cap it reports an incomplete snapshot. Discovery grants no work permission, starts no connection and cannot be combined with `refresh_profiles`. Retain Forum revision high-water marks in `watermarks` across runs to detect rollback.
+
+## Inspect results and recheck evidence
+
+For finalized handoffs, the swarm or DAG run directory receives a Legatus report under `reports/<result hash>.json`. Accepted handoffs also create Vestigium claims named `task-<task ID>` in `vestigium.json`, linked by signed dependency pins. The default expiry is 24 hours. Override it with a positive Go duration in `NECTERE_EVIDENCE_TTL`. Replaying a settlement never renews expired evidence. A missing upstream or a projection error leaves the signed settlement intact and raises attention when the report can be written.
+
+```sh
+legatus render -strict -dir reports -out overview.html
+dag-ctl recheck --graph vestigium.json --bindings bindings.json --plan
+```
+
+Use [trusted pipeline bindings](VESTIGIUM.md) to recheck stale claims. Inspect the plan before running or watching a graph. Discovery, a dashboard status and a fresh claim cannot grant permission to run a pipeline.
+
+## Test both repositories locally
+
+The default build uses the released Nexum module. To check both methods against a sibling checkout containing `nex.VerifyRequiredMethod`, run the following from Nectere. The temporary module file keeps local paths out of `go.mod`.
+
+```sh
+scratch=$(mktemp -d)
+cp go.mod go.sum "$scratch/"
+go mod edit -modfile="$scratch/go.mod" -replace="github.com/WillBeebe/nexum/v3=$PWD/../nexum"
+go test -modfile="$scratch/go.mod" -tags=nexum_integration ./internal/swarm -run '^TestNexumRequiredMethods$'
+```
+
+Each subtest settles a real signed task locally, exports its handoff and verifies it with Nexum. Both a one-byte proof change and a different policy digest must fail.

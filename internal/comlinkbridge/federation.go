@@ -2657,6 +2657,11 @@ func collectRemoteCandidatesFromSnapshot(snap *peerDirectorySnapshot, exclude ma
 			continue
 		}
 		capInfo := effectiveCapacityForEntry(ent, now)
+		if capInfo.ComputeQuote != nil {
+			if capInfo.UpdatedAt.IsZero() || now.Sub(capInfo.UpdatedAt) > defaultComputeQuoteMaxAge || !isFreshComputeQuote(*capInfo.ComputeQuote, now) {
+				capInfo.ComputeQuote = nil
+			}
+		}
 		peers = append(peers, HostCandidate{
 			PeerID:              ent.peerNumber,
 			IsLocal:             false,

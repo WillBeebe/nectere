@@ -1,0 +1,192 @@
+package swarm
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/aggregation"
+	"github.com/WillBeebe/nectere/internal/reproduction"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+const (
+	reproductionSlot = "reproduction"
+	aggregationSlot  = "aggregation"
+)
+
+// A task has at most one required method. Its primary output is derived by
+// the server, and the second slot carries the reviewed evidence.
+type requiredMethod struct {
+	slot, pin string
+}
+
+func taskMethod(t *TaskRecord) requiredMethod {
+	if t.ReproductionSHA256 != "" {
+		return requiredMethod{reproductionSlot, t.ReproductionSHA256}
+	}
+	if t.AggregationSHA256 != "" {
+		return requiredMethod{aggregationSlot, t.AggregationSHA256}
+	}
+	return requiredMethod{}
+}
+
+func (r CreateTaskRequest) methodOutputs(outputs []string, now time.Time) ([]string, error) {
+	if r.ReproductionSHA256 != "" && r.AggregationSHA256 != "" {
+		return nil, errors.New("reproduction and aggregation require separate tasks")
+	}
+	m := taskMethod(&TaskRecord{ReproductionSHA256: r.ReproductionSHA256, AggregationSHA256: r.AggregationSHA256})
+	if m.slot == "" {
+		return outputs, nil
+	}
+	if !isHex64(m.pin) {
+		return nil, fmt.Errorf("%s_sha256 requires a lowercase SHA-256 policy digest", m.slot)
+	}
+	if m.slot == reproductionSlot {
+		if err := reproduction.CheckPolicy(os.Getenv("NECTERE_REPRODUCTION_DIR"), m.pin, now); err != nil {
+			return nil, fmt.Errorf("cannot load reproduction policy: %w", err)
+		}
+	}
+	if len(outputs) != 1 || sanitizeName(outputs[0]) == m.slot {
+		return nil, fmt.Errorf("declare one primary artifact slot, %q is reserved for server-generated evidence", m.slot)
+	}
+	return append(slices.Clone(outputs), m.slot), nil
+}
+
+func (m requiredMethod) hash() string {
+	switch m.slot {
+	case reproductionSlot:
+		return nex.Hash([2]string{"nectere/testis-speculum/v1", m.pin})
+	case aggregationSlot:
+		return nex.Hash([2]string{"nectere/concordia/v1", m.pin})
+	default:
+		return ""
+	}
+}
+
+func taskAcceptanceHash(t *TaskRecord) string {
+	criteria := nex.Hash(t.AcceptanceCriteria)
+	m := taskMethod(t)
+	if m.slot == "" {
+		return criteria
+	}
+	return nex.Hash([4]string{"nex/required-method/v1", criteria, m.hash(), m.slot})
+}
+
+// Only operator-staged files or the signed summaries in the submission are
+// read. No worker may select a path or write a precomputed proof.
+func (m requiredMethod) report(arts *ArtifactStore, content string, now time.Time) (lifecycle.ReportArtifacts, error) {
+	var out lifecycle.ReportArtifacts
+	var proof []byte
+	var err error
+	switch m.slot {
+	case reproductionSlot:
+		dir := os.Getenv("NECTERE_REPRODUCTION_DIR")
+		proof, err = reproduction.Proof(dir, m.pin, now)
+		if err == nil {
+			out.Primary, err = reproduction.PublishOutput(context.Background(), dir, m.pin, arts.Directory(), proof, content)
+		}
+	case aggregationSlot:
+		proof = []byte(content)
+		var report []byte
+		report, err = aggregation.Verified(proof, m.pin)
+		if err == nil {
+			out.Primary, err = arts.Put(report, "application/json")
+		}
+	default:
+		return out, errors.New("unrecognized required method")
+	}
+	if err != nil {
+		return out, fmt.Errorf("verify %s: %w", m.slot, err)
+	}
+	ref, err := arts.Put(proof, "application/json")
+	if err != nil {
+		return out, err
+	}
+	out.StagedArtifacts = map[string]nex.ArtifactRef{m.slot: ref}
+	out.AdditionalArtifacts = out.StagedArtifacts
+	return out, nil
+}
+
+// Check the signed policy and the exact reviewed inputs and outputs again
+// before acceptance, including auto-settlement and witness replacement.
+func checkMethodAcceptance(ls *liveSwarm, task *TaskRecord, now time.Time) error {
+	m := taskMethod(task)
+	if len(task.Outputs) != 2 || task.Outputs[1] != m.slot {
+		return fmt.Errorf("missing required %s slots", m.slot)
+	}
+	ref := task.Artifacts[m.slot]
+	proof, err := ls.artifacts.GetVerified(ref)
+	if err != nil {
+		return fmt.Errorf("read %s evidence: %w", m.slot, err)
+	}
+	output := task.Artifacts[task.Outputs[0]]
+	switch m.slot {
+	case reproductionSlot:
+		rechecked, err := reproduction.Proof(os.Getenv("NECTERE_REPRODUCTION_DIR"), m.pin, now)
+		if err != nil {
+			return fmt.Errorf("revalidate reproduction: %w", err)
+		}
+		if !bytes.Equal(rechecked, proof) {
+			return errors.New("reproduction proof changed since review")
+		}
+		expected, err := reproduction.VerifiedOutput(rechecked)
+		if err != nil {
+			return err
+		}
+		if output.Digest != expected.SHA256 || output.Size != uint64(expected.Size) {
+			return errors.New("task output does not match reproduced artifact")
+		}
+		f, err := os.Open(filepath.Join(ls.artifacts.Directory(), output.Digest))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := output.Verify(f); err != nil {
+			return fmt.Errorf("verify reproduction output: %w", err)
+		}
+	case aggregationSlot:
+		expected, err := aggregation.Verified(proof, m.pin)
+		if err != nil {
+			return err
+		}
+		actual, err := ls.artifacts.GetVerified(output)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(actual, expected) {
+			return errors.New("task output does not match verified aggregate")
+		}
+	default:
+		return errors.New("unrecognized required method")
+	}
+	stores, _, release, err := ls.residency.Acquire()
+	if err != nil {
+		return err
+	}
+	defer release()
+	bundle, err := stores.Protocols.Export(task.ProtocolID)
+	if err != nil {
+		return err
+	}
+	if bundle.Spec.AcceptanceHash != taskAcceptanceHash(task) {
+		return errors.New("verification terms differ from the signed task")
+	}
+	view, err := nex.VerifyProtocolBundle(bundle, task.ProtocolID, task.ProtocolHead)
+	if err != nil {
+		return err
+	}
+	if view.Report == nil || view.Report.Outcome != nex.WorkCompleted ||
+		view.Report.Manifest == nil || view.Report.Manifest.MethodHash != m.hash() ||
+		!slices.Contains(view.Report.Manifest.Outputs, nex.NamedArtifact{Name: task.Outputs[0], Ref: output}) ||
+		!slices.Contains(view.Report.Manifest.Outputs, nex.NamedArtifact{Name: m.slot, Ref: ref}) {
+		return fmt.Errorf("missing signed %s method or reviewed output", m.slot)
+	}
+	return nil
+}

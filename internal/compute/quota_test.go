@@ -1391,14 +1391,14 @@ func TestQuotaAuthorityAndAllowanceStrictJSONDecoding(t *testing.T) {
 	}
 
 	// Symmetric MarshalJSON validation across Allowance, QuotaAuthority, UsageReport, and Telemetry.
-	hugeOffset := time.FixedZone("HUGE", 25*3600)
+	minusOne := time.FixedZone("UTC-1", -3600)
 	t.Run("symmetric marshal rejects invalid quota structs before serialization", func(t *testing.T) {
 		badAllows := []Allowance{
 			{Account: "acct+team", Bucket: "pro", Reset: reset, Units: 1},
 			{Account: "acct", Bucket: "bad bucket", Reset: reset, Units: 1},
 			{Account: "acct", Bucket: "pro", Reset: time.Time{}, Units: 1},
 			{Account: "acct", Bucket: "pro", Reset: time.Date(2201, 1, 1, 0, 0, 0, 0, time.UTC), Units: 1},
-			{Account: "acct", Bucket: "pro", Reset: time.Date(2026, 12, 14, 3, 0, 0, 0, hugeOffset), Units: 1},
+			{Account: "acct", Bucket: "pro", Reset: time.Date(2200, 12, 31, 23, 59, 59, 0, minusOne), Units: 1},
 		}
 		for i, a := range badAllows {
 			if _, err := json.Marshal(a); !errors.Is(err, ErrQuotaInvalid) {
@@ -1435,6 +1435,135 @@ func TestQuotaAuthorityAndAllowanceStrictJSONDecoding(t *testing.T) {
 		badTele = baseTelemetry(now, time.Date(2201, 1, 1, 0, 0, 0, 0, time.UTC))
 		if _, err := json.Marshal(badTele); !errors.Is(err, ErrQuotaInvalid) {
 			t.Fatalf("Marshal(badTelemetry reset) = %v, want ErrQuotaInvalid", err)
+		}
+	})
+
+	// Regression (#514): sub-minute zone offsets (e.g. FixedZone("odd", 30)) must normalize
+	// to exact UTC instants during JSON round-trip without shifting by offset seconds,
+	// preventing both expiry revival and reset-window splitting, including at max reset year 2200.
+	t.Run("sub-minute zone offset round-trips losslessly without expiry revival or reset split", func(t *testing.T) {
+		oddZone := time.FixedZone("odd", 30)
+		obs := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
+		exp := time.Date(2026, 12, 14, 3, 1, 0, 0, time.UTC)
+		afterExp := time.Date(2026, 12, 14, 3, 1, 15, 0, time.UTC)
+		winReset := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+		maxReset := time.Date(2200, 12, 31, 23, 59, 59, 999999999, time.UTC)
+
+		// Verify exact Equal round-trip on max reset, expiry, and observation in oddZone.
+		maxAllow := Allowance{Account: "shared", Bucket: "tokens", Reset: maxReset.In(oddZone), Units: 10}
+		rawMaxAllow, err := json.Marshal(maxAllow)
+		if err != nil {
+			t.Fatalf("Marshal(maxAllow oddZone): %v", err)
+		}
+		var decMaxAllow Allowance
+		if err := json.Unmarshal(rawMaxAllow, &decMaxAllow); err != nil {
+			t.Fatalf("Unmarshal(maxAllow oddZone): %v", err)
+		}
+		if !decMaxAllow.Reset.Equal(maxReset) {
+			t.Fatalf("decMaxAllow.Reset = %v, want %v", decMaxAllow.Reset, maxReset)
+		}
+
+		// 1. Expiry revival check: expired observation re-encoded in oddZone with incremented Sequence
+		// MUST preserve exact UTC timestamps and fail RefreshQuota at 03:01:15Z.
+		db := openQuotaTestDB(t)
+		if err := ConfigureQuotaAuthority(ctx, db, QuotaAuthority{
+			Account: "shared", Bucket: "tokens", Provider: "mac", AllowGrant: true,
+		}); err != nil {
+			t.Fatalf("ConfigureQuotaAuthority: %v", err)
+		}
+		q1 := Telemetry{
+			Account: "shared", Bucket: "tokens", Reset: winReset, Provider: "mac",
+			Sequence: 1, ObservedAt: obs, ExpiresAt: exp, Limit: 100, Used: 60,
+		}
+		if err := RefreshQuota(ctx, db, q1, obs); err != nil {
+			t.Fatalf("RefreshQuota(q1): %v", err)
+		}
+		qOdd := Telemetry{
+			Account: "shared", Bucket: "tokens", Reset: winReset.In(oddZone), Provider: "mac",
+			Sequence: 2, ObservedAt: obs.In(oddZone), ExpiresAt: exp.In(oddZone), Limit: 100, Used: 60,
+		}
+		rawOdd, err := json.Marshal(qOdd)
+		if err != nil {
+			t.Fatalf("Marshal(qOdd): %v", err)
+		}
+		var decOdd Telemetry
+		if err := json.Unmarshal(rawOdd, &decOdd); err != nil {
+			t.Fatalf("Unmarshal(qOdd): %v", err)
+		}
+		if !decOdd.ObservedAt.Equal(obs) || !decOdd.ExpiresAt.Equal(exp) || !decOdd.Reset.Equal(winReset) {
+			t.Fatalf("oddZone round-trip shifted timestamps: got obs=%v exp=%v reset=%v, want obs=%v exp=%v reset=%v",
+				decOdd.ObservedAt, decOdd.ExpiresAt, decOdd.Reset, obs, exp, winReset)
+		}
+		if err := RefreshQuota(ctx, db, decOdd, afterExp); !errors.Is(err, ErrQuotaStale) {
+			t.Fatalf("RefreshQuota(oddZone expired revival at 03:01:15Z) = %v, want ErrQuotaStale", err)
+		}
+		if err := reserveInTx(t, db, "revival-denied", &Allowance{
+			Account: "shared", Bucket: "tokens", Reset: winReset, Units: 10,
+		}, afterExp); !errors.Is(err, ErrQuotaStale) {
+			t.Fatalf("reserve after rejected oddZone revival = %v, want ErrQuotaStale", err)
+		}
+
+		// 2. Reset identity check: exhausting winReset and round-tripping Allowance + Telemetry
+		// with winReset.In(oddZone) MUST NOT split into a second grantable window.
+		db2 := openQuotaTestDB(t)
+		if err := ConfigureQuotaAuthority(ctx, db2, QuotaAuthority{
+			Account: "shared", Bucket: "tokens", Provider: "mac", AllowGrant: true,
+		}); err != nil {
+			t.Fatalf("ConfigureQuotaAuthority(db2): %v", err)
+		}
+		if err := RefreshQuota(ctx, db2, Telemetry{
+			Account: "shared", Bucket: "tokens", Reset: winReset, Provider: "mac",
+			Sequence: 1, ObservedAt: obs, ExpiresAt: obs.Add(5 * time.Minute), Limit: 100, Used: 100,
+		}, obs); err != nil {
+			t.Fatalf("RefreshQuota(exhausted db2): %v", err)
+		}
+		allowOdd := Allowance{Account: "shared", Bucket: "tokens", Reset: winReset.In(oddZone), Units: 10}
+		rawAllowOdd, err := json.Marshal(allowOdd)
+		if err != nil {
+			t.Fatalf("Marshal(allowOdd): %v", err)
+		}
+		var decAllowOdd Allowance
+		if err := json.Unmarshal(rawAllowOdd, &decAllowOdd); err != nil {
+			t.Fatalf("Unmarshal(allowOdd): %v", err)
+		}
+		if !decAllowOdd.Reset.Equal(winReset) {
+			t.Fatalf("decAllowOdd.Reset = %v, want %v", decAllowOdd.Reset, winReset)
+		}
+		if err := reserveInTx(t, db2, "no-split-window", &decAllowOdd, obs.Add(time.Minute)); !errors.Is(err, ErrQuotaExhausted) {
+			t.Fatalf("reserve with oddZone round-tripped reset on exhausted window = %v, want ErrQuotaExhausted", err)
+		}
+
+		// 3. UTC year boundary check (#521): local years 1969/2201 that convert to UTC 1970/2200
+		// MUST be accepted, while local years 1970/2200 that convert to UTC 1969/2201 MUST be rejected.
+		for _, tc := range []struct {
+			name     string
+			resetStr string
+			wantUTC  time.Time
+		}{
+			{"local_1969_utc_1970", "1969-12-31T20:00:00-05:00", time.Date(1970, 1, 1, 1, 0, 0, 0, time.UTC)},
+			{"local_2201_utc_2200", "2201-01-01T02:00:00+05:00", time.Date(2200, 12, 31, 21, 0, 0, 0, time.UTC)},
+		} {
+			var a Allowance
+			raw := []byte(fmt.Sprintf(`{"account":"shared","bucket":"tokens","reset":%q,"units":5}`, tc.resetStr))
+			if err := json.Unmarshal(raw, &a); err != nil {
+				t.Fatalf("Unmarshal(%s) = %v, want nil", tc.name, err)
+			}
+			if !a.Reset.Equal(tc.wantUTC) {
+				t.Fatalf("Unmarshal(%s).Reset = %v, want %v", tc.name, a.Reset, tc.wantUTC)
+			}
+		}
+		for _, tc := range []struct {
+			name     string
+			resetStr string
+		}{
+			{"local_1970_utc_1969", "1970-01-01T00:00:00+01:00"},
+			{"local_2200_utc_2201", "2200-12-31T23:59:59-01:00"},
+		} {
+			var a Allowance
+			raw := []byte(fmt.Sprintf(`{"account":"shared","bucket":"tokens","reset":%q,"units":5}`, tc.resetStr))
+			if err := json.Unmarshal(raw, &a); !errors.Is(err, ErrQuotaInvalid) {
+				t.Fatalf("Unmarshal(%s) = %v, want ErrQuotaInvalid", tc.name, err)
+			}
 		}
 	})
 }

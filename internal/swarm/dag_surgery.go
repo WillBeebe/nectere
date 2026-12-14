@@ -940,7 +940,7 @@ func (m *Manager) applySurgeryPlanRevisionsLocked(ls *liveSwarm, candidates []*T
 			Scope:               rec.Scope,
 			Authority:           coordPub,
 			SpecificationHash:   nex.Hash(rec.Purpose),
-			AcceptanceHash:      nex.Hash(rec.AcceptanceCriteria),
+			AcceptanceHash:      taskAcceptanceHash(rec),
 			FailurePolicyHash:   nex.Hash("Preserve partial evidence and close honestly as incomplete or rejected"),
 			Outputs:             slices.Clone(rec.Outputs),
 			FailureOutputs:      slices.Clone(rec.FailureOutputs),
@@ -1848,6 +1848,14 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 		if len(outputs) == 0 {
 			outputs = []string{"output"}
 		}
+		if sub.ReproductionSHA256 != "" || sub.AggregationSHA256 != "" {
+			var err error
+			outputs, err = sub.methodOutputs(outputs, m.nowForLineage())
+			if err != nil {
+				ls.mu.Unlock()
+				return nil, nil, fmt.Errorf("subtask %q: %w", name, err)
+			}
+		}
 		failOutputs := sub.FailureOutputs
 		if len(failOutputs) == 0 {
 			failOutputs = []string{"partial"}
@@ -1950,6 +1958,13 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 				rewireTargets = []string{subNames[len(subNames)-1]}
 			}
 		}
+	}
+
+	if taskMethod(parent).slot != "" && !slices.ContainsFunc(prepared, func(pt preparedSubtask) bool {
+		return pt.req.ReproductionSHA256 == parent.ReproductionSHA256 && pt.req.AggregationSHA256 == parent.AggregationSHA256 && (!rewireDownstream || slices.Contains(rewireTargets, pt.name))
+	}) {
+		ls.mu.Unlock()
+		return nil, nil, fmt.Errorf("split requires a replacement target with the original verification policy")
 	}
 
 	var rewiredDownstreamNames []string
@@ -2063,6 +2078,8 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 		rec := &TaskRecord{
 			Name:                  pt.name,
 			Purpose:               pt.req.Purpose,
+			ReproductionSHA256:    pt.req.ReproductionSHA256,
+			AggregationSHA256:     pt.req.AggregationSHA256,
 			AcceptanceCriteria:    nonEmpty(pt.req.AcceptanceCriteria, "Satisfy task purpose with verifiable primary-source evidence"),
 			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
 			CostTier:              NormalizeCostTier(pt.req.CostTier),

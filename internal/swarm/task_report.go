@@ -271,6 +271,18 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		preWorkOutcome = nex.WorkCompleted
 	}
 	preSlot := sanitizeName(req.Slot)
+	if mth := taskMethod(preRec); mth.slot != "" {
+		if preSlot == mth.slot {
+			ls.mu.RUnlock()
+			return nil, fmt.Errorf("the %s slot is server-generated", mth.slot)
+		}
+		for key := range req.AdditionalSlots {
+			if sanitizeName(key) == mth.slot {
+				ls.mu.RUnlock()
+				return nil, fmt.Errorf("the %s slot is server-generated", mth.slot)
+			}
+		}
+	}
 	isStagedSubSlot := preWorkOutcome == nex.WorkCompleted &&
 		len(preOutputs) > 1 &&
 		preSlot != "" &&
@@ -555,6 +567,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	scope := rec.Scope
 	gen := rec.Generation
 	purpose := rec.Purpose
+	method := taskMethod(rec)
 	arts := ls.artifacts
 	reportSigner := memberSigner{vault: ls.vault, member: caller}
 	snapGen := rec.Generation
@@ -595,9 +608,17 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	var head string
 	var ioErr error
 	reportAdapter := commitment.ReportAdapter{Artifacts: arts, Signer: reportSigner}
-	reportArtifacts, ioErr := reportAdapter.StoreArtifacts(lifecycle.ReportArtifactCommand{
-		Content: req.Content, MediaType: req.MediaType, AdditionalSlots: additionalSlotContent, StagedArtifacts: stagedArtifacts,
-	})
+	var reportArtifacts lifecycle.ReportArtifacts
+	if method.slot != "" && workOutcome == nex.WorkCompleted {
+		reportArtifacts, ioErr = method.report(arts, req.Content, m.nowForLineage())
+		if method.slot == aggregationSlot {
+			req.Summary = nonEmpty(req.Summary, "Verified signed Concordia summaries")
+		}
+	} else {
+		reportArtifacts, ioErr = reportAdapter.StoreArtifacts(lifecycle.ReportArtifactCommand{
+			Content: req.Content, MediaType: req.MediaType, AdditionalSlots: additionalSlotContent, StagedArtifacts: stagedArtifacts,
+		})
+	}
 	if ioErr == nil {
 		artRef = reportArtifacts.Primary
 		for name, ref := range reportArtifacts.AdditionalArtifacts {
@@ -618,7 +639,8 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 	if ioErr == nil {
 		commit := lifecycle.ReportCommit{
-			TaskName: taskName, ProtocolID: protoID, Scope: scope, Slot: slot, Purpose: purpose, Summary: req.Summary,
+			MethodHash: method.hash(),
+			TaskName:   taskName, ProtocolID: protoID, Scope: scope, Slot: slot, Purpose: purpose, Summary: req.Summary,
 			Expected: lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus},
 			Height:   h, Worker: workerPub, Outcome: workOutcome, Artifacts: reportArtifacts,
 			AllowedSlots: allowedSlotsCopy, PinnedDependencies: pinnedDeps, ExtraOutputs: extraOutputs,

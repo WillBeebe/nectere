@@ -206,20 +206,121 @@ func (r *coopRunner) removeHoldIfUnlocked(unit string) error {
 	if err := r.ensureHoldUnlocked(unit); err != nil {
 		return err
 	}
-	if err := os.Remove(r.holdPath(unit)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(r.holdPath(unit)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
-	return nil
+	return r.syncDirFn(r.stateDir)
 }
 
-// finalizeStoppedRecord durably persists State="stopped" BEFORE unlinking
-// <unit>.hold so a crash or write failure can never leave State="running"
-// with a missing .hold file that would wedge restart reconciliation.
+func (r *coopRunner) removeAbortProofIfPresent(unit string) error {
+	if err := os.Remove(r.abortPath(unit)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return r.syncDirFn(r.stateDir)
+}
+
+// finalizeStoppedRecord durably persists State="stopped" (including directory
+// sync) BEFORE unlinking <unit>.hold so a crash or persistence/sync failure can
+// never leave State="running" (or an unsynced stopped record) without its .hold
+// file. Any removal of .hold is also directory-synced before returning nil.
 func (r *coopRunner) finalizeStoppedRecord(recPath string, rec unitRecord) error {
-	if err := markRecordStopped(recPath, rec); err != nil {
+	if err := r.markRecordStopped(recPath, rec); err != nil {
 		return err
 	}
 	return r.removeHoldIfUnlocked(rec.Unit)
+}
+
+// recordPreLaunchStopped durably records a known pre-launch abort (before any
+// tracking record existed and before any child process was spawned) as
+// State="stopped" via O_CREATE|O_EXCL so it never overwrites a prior record.
+// It preserves .hold until the stopped record is directory-synced, and removes
+// only the newly created unused .hold if a prior record already existed.
+func (r *coopRunner) recordPreLaunchStopped(recPath string, rec unitRecord) {
+	rec.State = coopStateStopped
+	created, err := r.writeRecordExclusive(recPath, rec)
+	if err != nil {
+		if !created && errors.Is(err, os.ErrExist) {
+			_ = os.Remove(r.holdPath(rec.Unit))
+			_ = r.syncDirFn(r.stateDir)
+		}
+		return
+	}
+	_ = r.removeHoldIfUnlocked(rec.Unit)
+}
+
+// finalizePreLaunchAborted records a known pre-gate-release abort where no
+// operator work was ever started and any gated helper has been reaped with its
+// hold lock unlocked. If renaming State="stopped" into recPath fails (e.g. a
+// persistent rename failure), it writes a checksummed <unit>.aborted proof via
+// O_CREATE|O_EXCL (requiring no rename) while preserving <unit>.hold so a later
+// Stop can durably promote the pending record to stopped once rename recovers.
+func (r *coopRunner) finalizePreLaunchAborted(recPath string, rec unitRecord) error {
+	err := r.finalizeStoppedRecord(recPath, rec)
+	if err == nil {
+		return nil
+	}
+	if r.recordOnDiskIsStopped(recPath, rec.Unit) {
+		return err
+	}
+	proof := rec
+	proof.State = coopStateStopped
+	_, _ = r.writeRecordExclusive(r.abortPath(rec.Unit), proof)
+	return err
+}
+
+func (r *coopRunner) recordOnDiskIsStopped(recPath, unit string) bool {
+	data, err := os.ReadFile(recPath)
+	if err != nil {
+		return false
+	}
+	var rec unitRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return false
+	}
+	return rec.Version == coopStateVersion &&
+		rec.Unit == unit &&
+		rec.State == coopStateStopped &&
+		validateBootID(rec.BootID) == nil &&
+		rec.Digest != "" &&
+		rec.Digest == rec.computeDigest()
+}
+
+func (r *coopRunner) hasValidPreLaunchAbortProof(unit, expectedBootID string, expectedFence int64) bool {
+	data, err := os.ReadFile(r.abortPath(unit))
+	if err != nil {
+		return false
+	}
+	var proof unitRecord
+	if err := json.Unmarshal(data, &proof); err != nil {
+		return false
+	}
+	return proof.Version == coopStateVersion &&
+		proof.Unit == unit &&
+		proof.Fence == expectedFence &&
+		proof.State == coopStateStopped &&
+		validateBootID(proof.BootID) == nil &&
+		sameBootID(proof.BootID, expectedBootID) &&
+		proof.Digest != "" &&
+		proof.Digest == proof.computeDigest()
+}
+
+func (r *coopRunner) writeRecordExclusive(path string, rec unitRecord) (bool, error) {
+	return writeRecordExclusiveWithSync(path, rec, r.syncDirFn)
+}
+
+func (r *coopRunner) writeRecordAtomic(path string, rec unitRecord) error {
+	return writeRecordAtomicWithHooks(path, rec, r.renameFn, r.syncDirFn)
+}
+
+func (r *coopRunner) markRecordStopped(path string, rec unitRecord) error {
+	rec.State = coopStateStopped
+	return r.writeRecordAtomic(path, rec)
 }
 
 // validateBootID enforces canonical 36-byte UUID syntax (as emitted by macOS
@@ -267,6 +368,8 @@ type coopRunner struct {
 	listPgrp      func(int) ([]procInfo, error)
 	findTagged    func(string, procTime) ([]procInfo, error)
 	killFn        func(int, syscall.Signal) error
+	renameFn      func(string, string) error
+	syncDirFn     func(string) error
 
 	mu     sync.Mutex
 	active map[string]*activeCoopUnit
@@ -293,6 +396,8 @@ func newUnrestrictedCooperativeRunner(spec leaseworker.Spec, stateDir string) (*
 		listPgrp:   hostListProcessGroup,
 		findTagged: hostFindTaggedProcesses,
 		killFn:     unix.Kill,
+		renameFn:   os.Rename,
+		syncDirFn:  syncDir,
 		active:     make(map[string]*activeCoopUnit),
 	}, nil
 }
@@ -303,6 +408,10 @@ func (r *coopRunner) recordPath(unit string) string {
 
 func (r *coopRunner) holdPath(unit string) string {
 	return filepath.Join(r.stateDir, unit+".hold")
+}
+
+func (r *coopRunner) abortPath(unit string) string {
+	return filepath.Join(r.stateDir, unit+".aborted")
 }
 
 func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
@@ -390,20 +499,33 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("create unit hold lock file: %w", err)
 	}
-	if err := syncDir(r.stateDir); err != nil {
+	if err := r.syncDirFn(r.stateDir); err != nil {
 		_ = holdFile.Close()
-		_ = os.Remove(holdPath)
+		// We created .hold exclusively and have not spawned any child process.
+		// Record a recoverable pre-launch stopped record (preserving .hold if
+		// syncDir continues to fail) so Stop can reconcile once storage recovers,
+		// without weakening missing-record rejection or overwriting prior records.
+		r.recordPreLaunchStopped(recPath, rec)
 		return nil, fmt.Errorf("sync hold lock file: %w", err)
 	}
 
 	// Durably claim this unit record on disk BEFORE spawning any child process.
 	// O_CREATE|O_EXCL prevents duplicate runs of the same unit.
-	if err := writeRecordExclusive(recPath, rec); err != nil {
+	created, err := r.writeRecordExclusive(recPath, rec)
+	if err != nil {
 		_ = holdFile.Close()
-		_ = os.Remove(holdPath)
-		if errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("unit %s already launched or stopped", d.Unit)
+		if !created {
+			_ = os.Remove(holdPath)
+			_ = r.syncDirFn(r.stateDir)
+			if errors.Is(err, os.ErrExist) {
+				return nil, fmt.Errorf("unit %s already launched or stopped", d.Unit)
+			}
+			return nil, fmt.Errorf("persist pending unit record: %w", err)
 		}
+		// We created recPath exclusively and never started any child process.
+		// Preserve .hold and transition the known pre-launch failure durably to
+		// stopped rather than stranding a pending record or unlinking .hold early.
+		_ = r.finalizePreLaunchAborted(recPath, rec)
 		return nil, fmt.Errorf("persist pending unit record: %w", err)
 	}
 
@@ -411,7 +533,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 	gateR, gateW, err := os.Pipe()
 	if err != nil {
 		_ = holdFile.Close()
-		_ = r.finalizeStoppedRecord(recPath, rec)
+		_ = r.finalizePreLaunchAborted(recPath, rec)
 		return nil, err
 	}
 	errR, errW, err := os.Pipe()
@@ -419,7 +541,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		_ = gateR.Close()
 		_ = gateW.Close()
 		_ = holdFile.Close()
-		_ = r.finalizeStoppedRecord(recPath, rec)
+		_ = r.finalizePreLaunchAborted(recPath, rec)
 		return nil, err
 	}
 
@@ -430,7 +552,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		_ = errR.Close()
 		_ = errW.Close()
 		_ = holdFile.Close()
-		_ = r.finalizeStoppedRecord(recPath, rec)
+		_ = r.finalizePreLaunchAborted(recPath, rec)
 		return nil, err
 	}
 	stderrR, stderrW, err := os.Pipe()
@@ -442,7 +564,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		_ = errR.Close()
 		_ = errW.Close()
 		_ = holdFile.Close()
-		_ = r.finalizeStoppedRecord(recPath, rec)
+		_ = r.finalizePreLaunchAborted(recPath, rec)
 		return nil, err
 	}
 
@@ -465,7 +587,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		_ = errR.Close()
 		_ = errW.Close()
 		_ = holdFile.Close()
-		_ = r.finalizeStoppedRecord(recPath, rec)
+		_ = r.finalizePreLaunchAborted(recPath, rec)
 		return nil, fmt.Errorf("start cooperative worker helper: %w", err)
 	}
 	_ = stdoutW.Close()
@@ -520,7 +642,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		_ = r.killFn(-pgid, unix.SIGKILL)
 		_, _ = cmd.Process.Wait()
 		if r.reapProcessGroup(pgid, 3*time.Second) == nil && r.holdExistsAndUnlocked(d.Unit) {
-			_ = r.finalizeStoppedRecord(recPath, rec)
+			_ = r.finalizePreLaunchAborted(recPath, rec)
 		} else {
 			keepTemp = true
 		}
@@ -535,13 +657,13 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 	rec.StartSec = startTime.Sec
 	rec.StartUsec = startTime.Usec
 
-	if err := writeRecordAtomic(recPath, rec); err != nil {
+	if err := r.writeRecordAtomic(recPath, rec); err != nil {
 		_ = gateW.Close()
 		_ = errR.Close()
 		_ = r.killFn(-pgid, unix.SIGKILL)
 		_, _ = cmd.Process.Wait()
 		if r.reapProcessGroup(pgid, 3*time.Second) == nil && r.holdExistsAndUnlocked(d.Unit) {
-			_ = r.finalizeStoppedRecord(recPath, rec)
+			_ = r.finalizePreLaunchAborted(recPath, rec)
 		} else {
 			keepTemp = true
 		}
@@ -556,7 +678,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		_ = r.killFn(-pgid, unix.SIGKILL)
 		_, _ = cmd.Process.Wait()
 		if r.reapProcessGroup(pgid, 3*time.Second) == nil && r.holdExistsAndUnlocked(d.Unit) {
-			_ = r.finalizeStoppedRecord(recPath, rec)
+			_ = r.finalizePreLaunchAborted(recPath, rec)
 		} else {
 			keepTemp = true
 		}
@@ -589,7 +711,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		_ = r.killFn(-pgid, unix.SIGKILL)
 		_, _ = cmd.Process.Wait()
 		if r.reapProcessGroup(pgid, 3*time.Second) == nil && r.holdExistsAndUnlocked(d.Unit) {
-			_ = r.finalizeStoppedRecord(recPath, rec)
+			_ = r.finalizePreLaunchAborted(recPath, rec)
 		} else {
 			keepTemp = true
 		}
@@ -706,8 +828,17 @@ func (r *coopRunner) Stop(ctx context.Context, unit string) error {
 
 	switch rec.State {
 	case coopStateStopped:
+		// Ensure stateDir is durably synced before unlinking any leftover .hold
+		// or returning nil, covering retries after a post-rename or post-unlink
+		// directory sync failure.
+		if err := r.syncDirFn(r.stateDir); err != nil {
+			return fmt.Errorf("sync stopped unit record for %s: %w", unit, err)
+		}
 		if err := r.removeHoldIfUnlocked(unit); err != nil {
 			return fmt.Errorf("cannot verify stopped unit %s: %w", unit, err)
+		}
+		if err := r.removeAbortProofIfPresent(unit); err != nil {
+			return fmt.Errorf("clean abort proof for %s: %w", unit, err)
 		}
 		safeRemoveTempDir(rec.TempDir)
 		return nil
@@ -719,6 +850,22 @@ func (r *coopRunner) Stop(ctx context.Context, unit string) error {
 			}
 			if err := r.finalizeStoppedRecord(recPath, rec); err != nil {
 				return fmt.Errorf("finalize rebooted unit %s: %w", unit, err)
+			}
+			if err := r.removeAbortProofIfPresent(unit); err != nil {
+				return fmt.Errorf("clean abort proof for %s: %w", unit, err)
+			}
+			safeRemoveTempDir(rec.TempDir)
+			return nil
+		}
+		if r.hasValidPreLaunchAbortProof(unit, rec.BootID, rec.Fence) {
+			if !r.holdExistsAndUnlocked(unit) {
+				return fmt.Errorf("cannot finalize pre-launch aborted unit %s: hold lock missing or still held by live process", unit)
+			}
+			if err := r.finalizeStoppedRecord(recPath, rec); err != nil {
+				return fmt.Errorf("finalize pre-launch aborted unit %s: %w", unit, err)
+			}
+			if err := r.removeAbortProofIfPresent(unit); err != nil {
+				return fmt.Errorf("clean abort proof for %s: %w", unit, err)
 			}
 			safeRemoveTempDir(rec.TempDir)
 			return nil
@@ -944,33 +1091,38 @@ func sanitizedCoopEnv(tmpDir string) []string {
 }
 
 func writeRecordExclusive(path string, rec unitRecord) error {
+	_, err := writeRecordExclusiveWithSync(path, rec, syncDir)
+	return err
+}
+
+func writeRecordExclusiveWithSync(path string, rec unitRecord, syncFn func(string) error) (bool, error) {
 	rec.Digest = rec.computeDigest()
 	data, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return false, err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		_ = os.Remove(path)
-		return err
+		return true, err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		_ = os.Remove(path)
-		return err
+		return true, err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
-		return err
+		return true, err
 	}
-	return syncDir(filepath.Dir(path))
+	if err := syncFn(filepath.Dir(path)); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
-func writeRecordAtomic(path string, rec unitRecord) error {
+func writeRecordAtomicWithHooks(path string, rec unitRecord, renameFn func(string, string) error, syncFn func(string) error) error {
 	rec.Digest = rec.computeDigest()
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -1002,16 +1154,11 @@ func writeRecordAtomic(path string, rec unitRecord) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameFn(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return syncDir(dir)
-}
-
-func markRecordStopped(path string, rec unitRecord) error {
-	rec.State = coopStateStopped
-	return writeRecordAtomic(path, rec)
+	return syncFn(dir)
 }
 
 func syncDir(dir string) error {

@@ -1146,7 +1146,7 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 	for _, t := range targets {
 		capCopy := cloneHostCapacity(baseCap)
 		capCopy.AcceptsSelf = t.acceptsSelf
-		_, _, usedGen, quoteAttached, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(t.peerNum, t.callID, client, &capCopy)
+		_, _, usedGen, quoteAttached, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(t.peerNum, t.callID, client, 0, &capCopy)
 		if !stillAuth && f.computeQuoteFuncForPeer(t.peerNum) != nil {
 			continue
 		}

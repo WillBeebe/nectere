@@ -1221,3 +1221,23 @@ func TestConflictingAncestorDescendantOutputsRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovalRequiresEncodableJob(t *testing.T) {
+	owner, provider, pins := contractTestKeys(t)
+	valid := contractTestJob()
+	signed := contractTestSignedRequest(t, valid, owner, provider, pins)
+	for _, account := range []string{"acct+team", "team alpha", "acct-é", "\ufffd"} {
+		bad := contractTestJob()
+		bad.Paid.Account = account
+		if ValidateJob(bad) == nil {
+			t.Fatal("invalid paid account accepted")
+		}
+		if _, err := Approve(bad, owner); err == nil {
+			t.Fatal("invalid paid job approved")
+		}
+		signed.Job = bad
+		if err := VerifyRequest(signed, pins); err == nil {
+			t.Fatal("accepted changed paid job")
+		}
+	}
+}

@@ -546,8 +546,9 @@ func VerifyEvidence(j Job, evidence []byte, builder nex.Public) ([]byte, error) 
 	}
 
 	rep := legatusReport{
-		Schema:  speculum.AgentReportSchema,
-		Project: legatusProject,
+		Schema: speculum.AgentReportSchema,
+		// Legatus groups reports by project. Keep each provider visible in a fleet render.
+		Project: legatusProject + "-" + j.Provider,
 		Status:  speculum.StatusOK,
 		Summary: fmt.Sprintf("Verified compute evidence for task %q gen %d (%d output file(s), %d wire bytes) signed by %s.",
 			j.TaskID, j.Generation, len(fileSummaries), len(evidence), builder.ID()),

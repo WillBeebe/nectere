@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/discovery"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -2482,7 +2484,7 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			}
 			var parts []string
 			for _, rec := range combined.Claimed {
-				parts = append(parts, fmt.Sprintf("`%s`(gen=%d,@%s,witness=@%s)", rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@")))
+				parts = append(parts, fmt.Sprintf("`%s`(gen=%d,@%s,witness=@%s)", rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@"))+rec.VerificationInstructions())
 			}
 			txt := fmt.Sprintf("Batch claimed **%d** task(s): %s", len(combined.Claimed), strings.Join(parts, ", "))
 			if len(combined.Errors) > 0 {
@@ -2513,7 +2515,7 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 		if strings.TrimSpace(rec.AcceptanceCriteria) != "" {
 			txt += fmt.Sprintf("\n- **Acceptance Criteria:** %s", rec.AcceptanceCriteria)
 		}
-		return res, txt, nil
+		return res, txt + rec.VerificationInstructions(), nil
 	}
 
 	rec, err := e.Swarms.ClaimTask(req)
@@ -2522,7 +2524,7 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 	}
 	txt := fmt.Sprintf("Claimed Nexum TaskLease for `%s` (gen=%d, worker=@%s, witness=@%s, protocol=`%.12s`)",
 		rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@"), rec.ProtocolID)
-	return rec, txt, nil
+	return rec, txt + rec.VerificationInstructions(), nil
 }
 
 func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[string]any) (any, string, error) {
@@ -2584,7 +2586,7 @@ func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[str
 				claimedNextTask = true
 				nt := claimRes.Task
 				txt += fmt.Sprintf("\nClaimed next ready task `%s` (gen=%d, witness=@%s, remaining_ready=%d): %s",
-					nt.Name, nt.Generation, strings.Join(nt.RequiredWitnesses, ",@"), claimRes.RemainingReady, nt.Purpose)
+					nt.Name, nt.Generation, strings.Join(nt.RequiredWitnesses, ",@"), claimRes.RemainingReady, nt.Purpose) + nt.VerificationInstructions()
 			} else {
 				txt += "\nCompound claim_next_ready: queue_empty=true (no unclaimed ready tasks)."
 			}
@@ -5611,12 +5613,71 @@ func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]
 		RefreshProfiles:        boolArg(args, "refresh_profiles"),
 		Limit:                  intArg(args, "limit"),
 	}
+	forumEnabled := boolArg(args, "forum")
+	var forumInput []byte
+	requestedLimit := q.Limit
+	if forumEnabled {
+		if q.RefreshProfiles {
+			return nil, "", errors.New("forum filtering cannot refresh profiles")
+		}
+		configPath := strings.TrimSpace(os.Getenv("NECTERE_FORUM_INPUT"))
+		if configPath == "" {
+			return nil, "", errors.New("forum filtering requires NECTERE_FORUM_INPUT")
+		}
+		var readErr error
+		forumInput, readErr = os.ReadFile(configPath)
+		if readErr != nil {
+			return nil, "", fmt.Errorf("read NECTERE_FORUM_INPUT: %w", readErr)
+		}
+		q.RequireOnline = true
+		q.IncludeOffline = false
+		if q.MinFreeSlots < 1 {
+			q.MinFreeSlots = 1
+		}
+		q.RefreshProfiles = false
+		q.Limit = 256 // directory's maximum snapshot size; filter before caller limit
+	}
 	if staleSec := intArg(args, "max_staleness_sec"); staleSec > 0 {
 		q.MaxStaleness = time.Duration(staleSec) * time.Second
 	}
 	snap, err := e.Swarms.ListFederationPeers(ctx, q)
 	if err != nil {
 		return nil, "", err
+	}
+	if forumEnabled {
+		if len(snap.Peers) >= 256 {
+			return nil, "", errors.New("forum filtering: peer snapshot reached the 256-peer directory limit; complete ranking is unavailable")
+		}
+		live := make(map[string]bool, len(snap.Peers))
+		byNumber := make(map[string]swarm.FederationPeerInfo, len(snap.Peers))
+		for _, peer := range snap.Peers {
+			if peer.Eligible && peer.Online && peer.FreeSlots > 0 {
+				live[peer.PeerNumber] = true
+				byNumber[peer.PeerNumber] = peer
+			}
+		}
+		numbers, filterErr := discovery.LiveCandidates(forumInput, live, time.Now())
+		if filterErr != nil {
+			return nil, "", fmt.Errorf("forum filtering: %w", filterErr)
+		}
+		if requestedLimit <= 0 {
+			requestedLimit = 50
+		}
+		if requestedLimit > 256 {
+			requestedLimit = 256
+		}
+		filtered := make([]swarm.FederationPeerInfo, 0, len(numbers))
+		for _, number := range numbers {
+			if peer, ok := byNumber[number]; ok {
+				filtered = append(filtered, peer)
+				if len(filtered) == requestedLimit {
+					break
+				}
+			}
+		}
+		snap.Peers = filtered
+		snap.Count = len(filtered)
+		snap.EligibleCount = len(filtered)
 	}
 	if _, prefsErr := e.applyInlineUIPrefsPatch(args); prefsErr != nil {
 		return nil, "", prefsErr

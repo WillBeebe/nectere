@@ -132,7 +132,7 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	if op.record.Phase == state.OperationQuarantined {
 		return retain(errors.New("settlement remains quarantined"))
 	}
-	receipt, err := commitment.RecoverResolveReceipt(stores.Protocols, stores.Coordination, ls.artifacts, ls.vault, cp.Commit)
+	receipt, err := commitment.RecoverResolveReceipt(stores.Protocols, stores.Coordination, ls.artifacts, ls.vault, cp.Commit, ls.projectHandoff)
 	if err != nil {
 		return retain(err)
 	}

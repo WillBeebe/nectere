@@ -28,17 +28,22 @@ func seedVerifiedComputeCircuit(fed *FederationBridge, peerNum, callID, pubID st
 	if capInfo.UpdatedAt.IsZero() {
 		capInfo.UpdatedAt = time.Now().UTC()
 	}
+	var quoteUpdatedAt time.Time
+	if capInfo.ComputeQuote != nil {
+		quoteUpdatedAt = capInfo.UpdatedAt
+	}
 	fed.mu.Lock()
 	fed.circuits[peerNum] = &hostCircuit{
-		peerNumber:    peerNum,
-		callID:        callID,
-		state:         CircuitOnline,
-		inbound:       inbound,
-		answered:      true,
-		protoVersion:  protoVer,
-		helloVerified: true,
-		peerPubID:     pubID,
-		capacity:      cloneHostCapacity(capInfo),
+		peerNumber:            peerNum,
+		callID:                callID,
+		state:                 CircuitOnline,
+		inbound:               inbound,
+		answered:              true,
+		protoVersion:          protoVer,
+		helloVerified:         true,
+		peerPubID:             pubID,
+		capacity:              cloneHostCapacity(capInfo),
+		computeQuoteUpdatedAt: quoteUpdatedAt,
 	}
 	fed.callToPeer[callID] = peerNum
 	fed.publishPeerDirSnapshotLocked()
@@ -3187,4 +3192,824 @@ func TestComputeOps_SupersededSampleDoesNotExposeExpiredOrStaleQuoteToOnHostCapa
 	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(supStale)})
 	gotSupStale := <-capCh
 	check(t, gotSupStale.ComputeQuote == nil, "superseded sample must NOT expose >90s stale prior quote to OnHostCapacity, got %+v", gotSupStale.ComputeQuote)
+}
+
+func TestComputeOps_StaleQuoteNeverResurrectsAfterWorkReportOrMissingTimestamp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	selfNum := testPeerNum("res", "a")
+	peerNum := testPeerNum("res", "b")
+	selfID, _ := mustID(t)
+	_, peerPub := mustID(t)
+
+	client, _ := startFakeHandsetWithOpts(t, selfNum, nil, ClientOptions{})
+	mustReg(t, client, 32)
+
+	bridge := StartWithClientOptions(ctx, client, nil, "", nil, FederationOptions{
+		SelfNumber:        selfNum,
+		DaemonIdentity:    &selfID,
+		AllowedWorkersRaw: peerNum + "=" + peerPub.ID(),
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer bridge.Close()
+
+	baseNow := time.Date(2026, 12, 14, 21, 0, 0, 0, time.UTC)
+	var curNow atomic.Value
+	curNow.Store(baseNow)
+	st := bridge.Federation.getOrCreateComputeState()
+	st.mu.Lock()
+	st.nowFn = func() time.Time { return curNow.Load().(time.Time) }
+	st.mu.Unlock()
+
+	callID := testComputeCallID(0xf61)
+	seedVerifiedComputeCircuit(bridge.Federation, peerNum, callID, peerPub.ID(), ComlinkProtoV2, false, HostCapacity{
+		FreeSlots:       4,
+		MaxLocalWorkers: 8,
+		UpdatedAt:       baseNow.Add(-2 * time.Minute),
+	})
+	bridge.Federation.mu.Lock()
+	if bridge.Federation.authorizedStreams[peerNum] == nil {
+		bridge.Federation.authorizedStreams[peerNum] = make(map[streamKey]struct{})
+	}
+	bridge.Federation.authorizedStreams[peerNum][streamKey{SwarmID: "swm-res", MemberName: "worker-1"}] = struct{}{}
+	bridge.Federation.mu.Unlock()
+
+	// 1. Receive a quote that is already 60s old at receipt time (age=60s <= 90s, future expiry).
+	q60 := compute.Quote{
+		Provider:   "elora-60s",
+		FreeCPU:    4000,
+		FreeMemory: 8192,
+		Expires:    baseNow.Add(10 * time.Minute),
+		Isolation:  compute.Isolated,
+	}
+	capRaw, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-res-hb60",
+		Capacity: &HostCapacity{
+			FreeSlots:       4,
+			MaxLocalWorkers: 8,
+			UpdatedAt:       baseNow.Add(-60 * time.Second),
+			ComputeQuote:    &q60,
+		},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(capRaw)})
+
+	// Valid right after receipt (age = 60s <= 90s).
+	got, ok := bridge.ComputeQuote(peerNum)
+	check(t, ok && got.Provider == "elora-60s", "expected 60s-old quote accepted at receipt, got ok=%v %+v", ok, got)
+
+	// 2. Advance clock 35s (total sample age = 95s > 90s, while c.capacity.UpdatedAt is only 35s old!).
+	curNow.Store(baseNow.Add(35 * time.Second))
+	_, ok = bridge.ComputeQuote(peerNum)
+	check(t, !ok, "95s-old quote must be rejected BEFORE WorkReport")
+
+	// 3. Deliver an older authorized WorkReport (discarded because incoming.UpdatedAt < prevCap.UpdatedAt=baseNow).
+	//    Must NOT zero computeQuoteUpdatedAt or resurrect the stale quote.
+	oldWRDone := make(chan struct{}, 1)
+	bridge.Federation.SetInboundHooks(FederationHooks{
+		OnHostCapacity: func(_ context.Context, _ string, _ HostCapacity) {
+			select {
+			case oldWRDone <- struct{}{}:
+			default:
+			}
+		},
+	})
+	oldWR, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpWorkReport,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-res-wr-old",
+		SwarmID:      "swm-res",
+		MemberName:   "worker-1",
+		TaskName:     "t-old",
+		Generation:   1,
+		Content:      "ok",
+		Capacity: &HostCapacity{
+			FreeSlots:       5,
+			MaxLocalWorkers: 8,
+			UpdatedAt:       baseNow.Add(-10 * time.Second), // older than prevCap.UpdatedAt (baseNow)
+		},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(oldWR)})
+	time.Sleep(60 * time.Millisecond)
+
+	_, ok = bridge.ComputeQuote(peerNum)
+	check(t, !ok, "discarded older WorkReport must NOT resurrect >90s stale quote")
+	bridge.Federation.mu.Lock()
+	preservedTS := bridge.Federation.circuits[peerNum].computeQuoteUpdatedAt
+	bridge.Federation.mu.Unlock()
+	check(t, !preservedTS.IsZero(), "discarded WorkReport must preserve computeQuoteUpdatedAt instead of zeroing it")
+
+	// 4. Deliver a newer authorized WorkReport: must atomically clear stale ComputeQuote and computeQuoteUpdatedAt.
+	newWR, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpWorkReport,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-res-wr-new",
+		SwarmID:      "swm-res",
+		MemberName:   "worker-1",
+		TaskName:     "t-new",
+		Generation:   2,
+		Content:      "ok",
+		Capacity: &HostCapacity{
+			FreeSlots:       6,
+			MaxLocalWorkers: 8,
+			UpdatedAt:       baseNow.Add(35 * time.Second),
+		},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(newWR)})
+	select {
+	case <-oldWRDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for newer WorkReport capacity update")
+	}
+	_, ok = bridge.ComputeQuote(peerNum)
+	check(t, !ok, "newer WorkReport must NOT resurrect >90s stale quote")
+	bridge.Federation.mu.Lock()
+	clearedQuote := bridge.Federation.circuits[peerNum].capacity.ComputeQuote
+	bridge.Federation.mu.Unlock()
+	check(t, clearedQuote == nil, "newer WorkReport must atomically clear stale cached ComputeQuote")
+
+	// 5. Missing sample timestamp (computeQuoteUpdatedAt == zero) must always be rejected fail-closed.
+	bridge.Federation.mu.Lock()
+	qCopy := q60
+	bridge.Federation.circuits[peerNum].capacity.ComputeQuote = &qCopy
+	bridge.Federation.circuits[peerNum].capacity.UpdatedAt = curNow.Load().(time.Time)
+	bridge.Federation.circuits[peerNum].computeQuoteUpdatedAt = time.Time{}
+	bridge.Federation.mu.Unlock()
+	_, ok = bridge.ComputeQuote(peerNum)
+	check(t, !ok, "ComputeQuote must reject cached quote with missing computeQuoteUpdatedAt")
+	pc, hasPC := bridge.Federation.PeerCapacity(peerNum)
+	check(t, hasPC && pc.ComputeQuote == nil, "PeerCapacity must filter quote with missing computeQuoteUpdatedAt")
+}
+
+func TestComputeOps_HostCapacityGettersFilterExpiredStaleAndUnauthorizedQuotes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	selfNum := testPeerNum("get", "a")
+	peerNum := testPeerNum("get", "b")
+	selfID, _ := mustID(t)
+	_, peerPub := mustID(t)
+
+	client, _ := startFakeHandsetWithOpts(t, selfNum, nil, ClientOptions{})
+	mustReg(t, client, 32)
+
+	bridge := StartWithClientOptions(ctx, client, nil, "", nil, FederationOptions{
+		SelfNumber:        selfNum,
+		DaemonIdentity:    &selfID,
+		AllowedWorkersRaw: peerNum + "=" + peerPub.ID(),
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer bridge.Close()
+
+	baseNow := time.Date(2026, 12, 14, 21, 30, 0, 0, time.UTC)
+	var curNow atomic.Value
+	curNow.Store(baseNow)
+	st := bridge.Federation.getOrCreateComputeState()
+	st.mu.Lock()
+	st.nowFn = func() time.Time { return curNow.Load().(time.Time) }
+	st.mu.Unlock()
+
+	callID := testComputeCallID(0xf71)
+	seedVerifiedComputeCircuit(bridge.Federation, peerNum, callID, peerPub.ID(), ComlinkProtoV2, false, HostCapacity{
+		HostLabel:       "elora",
+		FreeSlots:       6,
+		MaxLocalWorkers: 8,
+		UpdatedAt:       baseNow,
+	})
+
+	// Deliver fresh 30s-TTL quote over heartbeat.
+	q30 := compute.Quote{
+		Provider:   "elora",
+		FreeCPU:    4000,
+		FreeMemory: 8192,
+		Expires:    baseNow.Add(30 * time.Second),
+		Isolation:  compute.Isolated,
+	}
+	hbFresh, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-get-hb1",
+		Capacity: &HostCapacity{
+			HostLabel:       "elora",
+			FreeSlots:       6,
+			MaxLocalWorkers: 8,
+			AcceptsSelf:     true,
+			UpdatedAt:       baseNow,
+			ComputeQuote:    &q30,
+		},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbFresh)})
+
+	// While fresh: all getters report both ComputeQuote and ordinary capacity fields.
+	pc, ok := bridge.Federation.PeerCapacity(peerNum)
+	check(t, ok && pc.ComputeQuote != nil && pc.ComputeQuote.FreeCPU == 4000 && pc.FreeSlots == 6 && pc.HostLabel == "elora", "PeerCapacity fresh mismatch: %+v", pc)
+	ci, ok := bridge.Federation.CircuitInfo(peerNum)
+	check(t, ok && ci.Capacity.ComputeQuote != nil && ci.Capacity.FreeSlots == 6, "CircuitInfo fresh mismatch: %+v", ci.Capacity)
+	pickedPeer, pickedCap, ok := bridge.Federation.PickHostForTask("")
+	check(t, ok && pickedPeer == peerNum && pickedCap.ComputeQuote != nil && pickedCap.FreeSlots == 6, "PickHostForTask fresh mismatch: peer=%s cap=%+v", pickedPeer, pickedCap)
+	sel := bridge.Federation.SelectHostForProfile(TaskProfile{PlacementPolicy: PlacementPolicyMeshOnly, Now: baseNow})
+	check(t, sel.Winner != nil && sel.Winner.PeerID == peerNum && sel.Winner.Capacity.ComputeQuote != nil && sel.Winner.Capacity.FreeSlots == 6, "SelectHostForProfile fresh mismatch: %+v", sel.Winner)
+
+	// 1. Advance clock past 30s TTL without any new frame: getters must strip expired ComputeQuote while preserving ordinary capacity fields.
+	curNow.Store(baseNow.Add(31 * time.Second))
+	pc, ok = bridge.Federation.PeerCapacity(peerNum)
+	check(t, ok && pc.ComputeQuote == nil && pc.FreeSlots == 6 && pc.MaxLocalWorkers == 8 && pc.HostLabel == "elora", "PeerCapacity must filter expired quote while preserving stats: %+v", pc)
+	ci, ok = bridge.Federation.CircuitInfo(peerNum)
+	check(t, ok && ci.Capacity.ComputeQuote == nil && ci.Capacity.FreeSlots == 6 && ci.Capacity.HostLabel == "elora", "CircuitInfo must filter expired quote while preserving stats: %+v", ci.Capacity)
+	pickedPeer, pickedCap, ok = bridge.Federation.PickHostForTask("")
+	check(t, ok && pickedPeer == peerNum && pickedCap.ComputeQuote == nil && pickedCap.FreeSlots == 6 && pickedCap.HostLabel == "elora", "PickHostForTask must filter expired quote while preserving stats: %+v", pickedCap)
+	sel = bridge.Federation.SelectHostForProfile(TaskProfile{PlacementPolicy: PlacementPolicyMeshOnly, Now: baseNow.Add(31 * time.Second)})
+	check(t, sel.Winner != nil && sel.Winner.PeerID == peerNum && sel.Winner.Capacity.ComputeQuote == nil && sel.Winner.Capacity.FreeSlots == 6, "SelectHostForProfile must filter expired quote: %+v", sel.Winner)
+
+	// 2. Stale (>90s) quote with future expiry must also be filtered by all getters.
+	t2 := baseNow.Add(40 * time.Second)
+	curNow.Store(t2)
+	qLong := compute.Quote{
+		Provider:   "elora-long",
+		FreeCPU:    3000,
+		FreeMemory: 8192,
+		Expires:    t2.Add(10 * time.Minute),
+		Isolation:  compute.Isolated,
+	}
+	hbLong, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-get-hb2",
+		Capacity: &HostCapacity{
+			HostLabel:       "elora",
+			FreeSlots:       6,
+			MaxLocalWorkers: 8,
+			AcceptsSelf:     true,
+			UpdatedAt:       t2,
+			ComputeQuote:    &qLong,
+		},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbLong)})
+	curNow.Store(t2.Add(95 * time.Second))
+	pc, ok = bridge.Federation.PeerCapacity(peerNum)
+	check(t, ok && pc.ComputeQuote == nil && pc.FreeSlots == 6, "PeerCapacity must filter >90s stale quote: %+v", pc)
+	ci, ok = bridge.Federation.CircuitInfo(peerNum)
+	check(t, ok && ci.Capacity.ComputeQuote == nil && ci.Capacity.FreeSlots == 6, "CircuitInfo must filter >90s stale quote: %+v", ci.Capacity)
+	pickedPeer, pickedCap, ok = bridge.Federation.PickHostForTask("")
+	check(t, ok && pickedPeer == peerNum && pickedCap.ComputeQuote == nil && pickedCap.FreeSlots == 6, "PickHostForTask must filter >90s stale quote: %+v", pickedCap)
+
+	// 3. Unauthorized (revoked) peer: PeerCapacity and CircuitInfo must strip ComputeQuote while preserving ordinary fields.
+	t3 := t2.Add(100 * time.Second)
+	curNow.Store(t3)
+	qRev := compute.Quote{
+		Provider:   "elora-rev",
+		FreeCPU:    2000,
+		FreeMemory: 4096,
+		Expires:    t3.Add(5 * time.Minute),
+		Isolation:  compute.Isolated,
+	}
+	hbRev, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-get-hb3",
+		Capacity: &HostCapacity{
+			HostLabel:       "elora",
+			FreeSlots:       6,
+			MaxLocalWorkers: 8,
+			AcceptsSelf:     true,
+			UpdatedAt:       t3,
+			ComputeQuote:    &qRev,
+		},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbRev)})
+	must(t, bridge.Federation.SetAllowedWorkers(""))
+	pc, ok = bridge.Federation.PeerCapacity(peerNum)
+	check(t, ok && pc.ComputeQuote == nil && pc.FreeSlots == 6, "PeerCapacity must filter unauthorized peer quote: %+v", pc)
+	ci, ok = bridge.Federation.CircuitInfo(peerNum)
+	check(t, ok && ci.Capacity.ComputeQuote == nil && ci.Capacity.FreeSlots == 6, "CircuitInfo must filter unauthorized peer quote: %+v", ci.Capacity)
+}
+
+func TestComputeOps_HeartbeatReplayAndExpiration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	selfNum := testPeerNum("hbr", "a")
+	peerNum := testPeerNum("hbr", "b")
+	selfID, _ := mustID(t)
+	_, peerPub := mustID(t)
+
+	client, _ := startFakeHandsetWithOpts(t, selfNum, nil, ClientOptions{})
+	mustReg(t, client, 32)
+
+	bridge := StartWithClientOptions(ctx, client, nil, "", nil, FederationOptions{
+		SelfNumber:        selfNum,
+		DaemonIdentity:    &selfID,
+		AllowedWorkersRaw: peerNum + "=" + peerPub.ID(),
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer bridge.Close()
+
+	baseNow := time.Date(2026, 12, 14, 22, 0, 0, 0, time.UTC)
+	var curNow atomic.Value
+	curNow.Store(baseNow)
+	st := bridge.Federation.getOrCreateComputeState()
+	st.mu.Lock()
+	st.nowFn = func() time.Time { return curNow.Load().(time.Time) }
+	st.mu.Unlock()
+
+	callID := testComputeCallID(0xf81)
+	seedVerifiedComputeCircuit(bridge.Federation, peerNum, callID, peerPub.ID(), ComlinkProtoV2, false, HostCapacity{
+		FreeSlots: 4,
+		UpdatedAt: baseNow,
+	})
+
+	capCh := make(chan HostCapacity, 8)
+	bridge.Federation.SetInboundHooks(FederationHooks{
+		OnHostCapacity: func(_ context.Context, _ string, c HostCapacity) {
+			capCh <- c
+		},
+	})
+
+	// 1. Fresh heartbeat T1 (FreeCPU=4000) followed by newer T2 (FreeCPU=1000).
+	t1 := baseNow
+	q1 := compute.Quote{Provider: "elora", FreeCPU: 4000, FreeMemory: 8192, Expires: t1.Add(30 * time.Second), Isolation: compute.Isolated}
+	hb1Raw, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-hbr-1",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: t1, ComputeQuote: &q1},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hb1Raw)})
+	got1 := <-capCh
+	check(t, got1.ComputeQuote != nil && got1.ComputeQuote.FreeCPU == 4000, "expected T1 quote")
+
+	t2 := baseNow.Add(5 * time.Second)
+	curNow.Store(t2)
+	q2 := compute.Quote{Provider: "elora", FreeCPU: 1000, FreeMemory: 4096, Expires: t2.Add(60 * time.Second), Isolation: compute.Isolated}
+	hb2Raw, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-hbr-2",
+		Capacity:     &HostCapacity{FreeSlots: 2, UpdatedAt: t2, ComputeQuote: &q2},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hb2Raw)})
+	got2 := <-capCh
+	check(t, got2.ComputeQuote != nil && got2.ComputeQuote.FreeCPU == 1000, "expected T2 quote")
+
+	// 2. Replay older heartbeat T1 (with new MsgID): must NOT overwrite T2 (FreeCPU=1000).
+	hb1Replay, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-hbr-1-replay",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: t1, ComputeQuote: &q1},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hb1Replay)})
+	gotReplay := <-capCh
+	check(t, gotReplay.ComputeQuote != nil && gotReplay.ComputeQuote.FreeCPU == 1000, "replayed T1 must preserve live T2 FreeCPU=1000, got %+v", gotReplay.ComputeQuote)
+	cq, ok := bridge.ComputeQuote(peerNum)
+	check(t, ok && cq.FreeCPU == 1000, "ComputeQuote must remain T2 after T1 replay")
+
+	// 3. Heartbeat T3 carrying an already-expired quote must clear cached quote.
+	t3 := t2.Add(5 * time.Second)
+	curNow.Store(t3)
+	qExp := compute.Quote{Provider: "elora", FreeCPU: 2000, FreeMemory: 4096, Expires: t3.Add(-1 * time.Second), Isolation: compute.Isolated}
+	hb3Raw, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-hbr-3-exp",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: t3, ComputeQuote: &qExp},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hb3Raw)})
+	got3 := <-capCh
+	check(t, got3.ComputeQuote == nil, "expired heartbeat quote must clear ComputeQuote, got %+v", got3.ComputeQuote)
+	_, ok = bridge.ComputeQuote(peerNum)
+	check(t, !ok, "ComputeQuote must be false after expired heartbeat")
+
+	// 4. Re-seed fresh quote at T4 (30s TTL), advance past expiry, and replay T4 heartbeat: must reject as expired.
+	t4 := t3.Add(5 * time.Second)
+	curNow.Store(t4)
+	q4 := compute.Quote{Provider: "elora", FreeCPU: 3000, FreeMemory: 8192, Expires: t4.Add(30 * time.Second), Isolation: compute.Isolated}
+	hb4Raw, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-hbr-4",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: t4, ComputeQuote: &q4},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hb4Raw)})
+	_ = <-capCh
+	cq, ok = bridge.ComputeQuote(peerNum)
+	check(t, ok && cq.FreeCPU == 3000, "expected fresh T4 quote")
+
+	curNow.Store(t4.Add(35 * time.Second))
+	hb4Replay, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-hbr-4-replay-expired",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: t4, ComputeQuote: &q4},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hb4Replay)})
+	got4Replay := <-capCh
+	check(t, got4Replay.ComputeQuote == nil, "expired T4 replay must clear ComputeQuote on OnHostCapacity, got %+v", got4Replay.ComputeQuote)
+	_, ok = bridge.ComputeQuote(peerNum)
+	check(t, !ok, "ComputeQuote must be false after expired T4 replay")
+	pc, hasPC := bridge.Federation.PeerCapacity(peerNum)
+	check(t, hasPC && pc.ComputeQuote == nil, "PeerCapacity must have nil ComputeQuote after expired T4 replay")
+}
+
+func TestComputeOps_SupersededPublicationCannotSuppressNewBinding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	numA := testPeerNum("spb", "a")
+	numB := testPeerNum("spb", "b")
+	idA, pubA := mustID(t)
+	idB, pubB := mustID(t)
+
+	clientA, srvA := startFakeHandsetWithOpts(t, numA, []Contact{{Name: "elora", Number: numB, CommunicationApproved: true}}, ClientOptions{})
+	clientB, srvB := startFakeHandsetWithOpts(t, numB, []Contact{{Name: "mac", Number: numA, CommunicationApproved: true}}, ClientOptions{})
+	mustReg(t, clientA, 32)
+	mustReg(t, clientB, 32)
+
+	bridgeA := StartWithClientOptions(ctx, clientA, nil, "", nil, FederationOptions{
+		SelfNumber:        numA,
+		DaemonIdentity:    &idA,
+		AllowedWorkersRaw: numB + "=" + pubB.ID(),
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer bridgeA.Close()
+
+	bridgeB := StartWithClientOptions(ctx, clientB, nil, "", nil, FederationOptions{
+		SelfNumber:        numB,
+		DaemonIdentity:    &idB,
+		AllowedWorkersRaw: numA + "=" + pubA.ID(),
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer bridgeB.Close()
+
+	callA := testComputeCallID(0xf91)
+	callB := testComputeCallID(0xf92)
+	seedVerifiedComputeCircuit(bridgeA.Federation, numB, callA, pubB.ID(), ComlinkProtoV2, false, HostCapacity{UpdatedAt: time.Now().UTC()})
+	seedVerifiedComputeCircuit(bridgeB.Federation, numA, callB, pubA.ID(), ComlinkProtoV2, true, HostCapacity{UpdatedAt: time.Now().UTC()})
+
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	defer stopRelay()
+	startBidirectionalComputeRelay(relayCtx, numA, numB, srvA, srvB, callA, callB)
+
+	// Block the first publishComputeCapacityAsync (gen=1) inside snapshotLocalCapacityOutsideLock.
+	var snapIdx atomic.Int32
+	gen1InSnap := make(chan struct{}, 1)
+	releaseGen1Snap := make(chan struct{})
+	bridgeB.Federation.SetLocalCapacityProvider(func() HostCapacity {
+		if snapIdx.Add(1) == 1 {
+			gen1InSnap <- struct{}{}
+			<-releaseGen1Snap
+		}
+		return HostCapacity{
+			MaxLocalWorkers: 8,
+			FreeSlots:       6,
+			UpdatedAt:       time.Now().UTC(),
+		}
+	})
+
+	// 1. Bind gen=1: goroutine pauses inside snapshotLocalCapacityOutsideLock.
+	var q1Calls atomic.Int32
+	must(t, bridgeB.SetCompute(numA, func() compute.Quote {
+		q1Calls.Add(1)
+		return compute.Quote{
+			Provider:   "gen1-old",
+			FreeCPU:    1000,
+			FreeMemory: 4096,
+			Expires:    time.Now().UTC().Add(5 * time.Minute),
+			Isolation:  compute.Isolated,
+		}
+	}, nil))
+	select {
+	case <-gen1InSnap:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for gen=1 publisher to enter snapshotLocalCapacityOutsideLock")
+	}
+
+	// 2. Rebind to gen=2 while gen=1 is paused; gen=2 enters quote2 and pauses briefly.
+	var q2Calls atomic.Int32
+	gen2InQuote := make(chan struct{}, 2)
+	releaseGen2Quote := make(chan struct{})
+	must(t, bridgeB.SetCompute(numA, func() compute.Quote {
+		n := q2Calls.Add(1)
+		if n == 1 {
+			gen2InQuote <- struct{}{}
+			<-releaseGen2Quote
+		}
+		return compute.Quote{
+			Provider:   "gen2-current",
+			FreeCPU:    7000,
+			FreeMemory: 16384,
+			Expires:    time.Now().UTC().Add(5 * time.Minute),
+			Isolation:  compute.Isolated,
+		}
+	}, nil))
+	select {
+	case <-gen2InQuote:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for gen=2 publisher to enter quote2 callback")
+	}
+
+	// 3. Unblock gen=1 from snapshotLocalCapacityOutsideLock while gen=2 is STILL inside quote2!
+	//    Gen=1 must see expectedGen != currentGen BEFORE invoking quote2 or advancing latestPublishedAt.
+	close(releaseGen1Snap)
+	time.Sleep(40 * time.Millisecond)
+	check(t, q2Calls.Load() == 1, "superseded gen=1 publisher must NOT invoke gen=2 quote callback, got %d calls", q2Calls.Load())
+	check(t, q1Calls.Load() == 0, "superseded gen=1 publisher must NOT invoke gen=1 quote callback after rebind, got %d calls", q1Calls.Load())
+
+	// 4. Release gen=2's quote callback: gen=2 MUST NOT be suppressed and MUST publish to bridgeA!
+	close(releaseGen2Quote)
+	waitForComputeCondition(t, 2*time.Second, "gen=2 current binding quote published to bridgeA", func() bool {
+		q, ok := bridgeA.ComputeQuote(numB)
+		return ok && q.Provider == "gen2-current" && q.FreeCPU == 7000
+	})
+}
+
+func TestComputeOps_FutureClockSkewAndEqualTimestampReplayBoundaries(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	selfNum := testPeerNum("skw", "a")
+	peerNum := testPeerNum("skw", "b")
+	selfID, _ := mustID(t)
+	_, peerPub := mustID(t)
+
+	client, _ := startFakeHandsetWithOpts(t, selfNum, nil, ClientOptions{})
+	mustReg(t, client, 32)
+
+	bridge := StartWithClientOptions(ctx, client, nil, "", nil, FederationOptions{
+		SelfNumber:        selfNum,
+		DaemonIdentity:    &selfID,
+		AllowedWorkersRaw: peerNum + "=" + peerPub.ID(),
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer bridge.Close()
+
+	baseNow := time.Date(2026, 12, 14, 22, 30, 0, 0, time.UTC)
+	var curNow atomic.Value
+	curNow.Store(baseNow)
+	st := bridge.Federation.getOrCreateComputeState()
+	st.mu.Lock()
+	st.nowFn = func() time.Time { return curNow.Load().(time.Time) }
+	st.mu.Unlock()
+
+	callID := testComputeCallID(0xfa1)
+	seedVerifiedComputeCircuit(bridge.Federation, peerNum, callID, peerPub.ID(), ComlinkProtoV2, false, HostCapacity{
+		FreeSlots: 4,
+		UpdatedAt: baseNow,
+	})
+
+	capCh := make(chan HostCapacity, 8)
+	bridge.Federation.SetInboundHooks(FederationHooks{
+		OnHostCapacity: func(_ context.Context, _ string, c HostCapacity) {
+			capCh <- c
+		},
+	})
+
+	// 1. Excessive positive clock skew (UpdatedAt = T + 120s > maxComputeQuoteFutureSkew) must be rejected
+	//    and must NOT poison lastComputeCapAdvertisedAt.
+	qFuture := compute.Quote{Provider: "elora-future", FreeCPU: 4000, FreeMemory: 8192, Expires: baseNow.Add(150 * time.Second), Isolation: compute.Isolated}
+	hbFuture, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-skw-future",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: baseNow.Add(120 * time.Second), ComputeQuote: &qFuture},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbFuture)})
+	gotFuture := <-capCh
+	check(t, gotFuture.ComputeQuote == nil, "excessive future UpdatedAt (+120s) must be rejected, got %+v", gotFuture.ComputeQuote)
+	_, ok := bridge.ComputeQuote(peerNum)
+	check(t, !ok, "ComputeQuote must reject excessive future UpdatedAt")
+
+	// 2. Unbounded expiry (> maxComputeQuoteExpiryAhead) must be rejected.
+	qTooFarExp := compute.Quote{Provider: "elora-far-exp", FreeCPU: 4000, FreeMemory: 8192, Expires: baseNow.Add(maxComputeQuoteExpiryAhead + time.Minute), Isolation: compute.Isolated}
+	hbFarExp, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-skw-far-exp",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: baseNow, ComputeQuote: &qTooFarExp},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbFarExp)})
+	gotFarExp := <-capCh
+	check(t, gotFarExp.ComputeQuote == nil, "unbounded future Expires must be rejected, got %+v", gotFarExp.ComputeQuote)
+
+	// 3. Small positive clock skew within boundary (UpdatedAt = T + 2s <= maxComputeQuoteFutureSkew) is accepted
+	//    and clamped to receipt time T. (Also proves #1 did not poison lastComputeCapAdvertisedAt.)
+	skewedTS := baseNow.Add(maxComputeQuoteFutureSkew)
+	qSkew := compute.Quote{Provider: "elora-skew2s", FreeCPU: 3000, FreeMemory: 8192, Expires: baseNow.Add(150 * time.Second), Isolation: compute.Isolated}
+	hbSkew, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-skw-ok2s",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: skewedTS, ComputeQuote: &qSkew},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbSkew)})
+	gotSkew := <-capCh
+	check(t, gotSkew.ComputeQuote != nil && gotSkew.ComputeQuote.Provider == "elora-skew2s", "<=2s positive clock skew must be accepted, got %+v", gotSkew.ComputeQuote)
+	cq, ok := bridge.ComputeQuote(peerNum)
+	check(t, ok && cq.Provider == "elora-skew2s", "ComputeQuote expected elora-skew2s")
+
+	// 4. Equal-timestamp replay at T + 50s (still live) must preserve original receipt age (T), NOT refresh it!
+	curNow.Store(baseNow.Add(50 * time.Second))
+	hbReplayMid, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-skw-replay-50s",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: skewedTS, ComputeQuote: &qSkew},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbReplayMid)})
+	gotReplayMid := <-capCh
+	check(t, gotReplayMid.ComputeQuote != nil && gotReplayMid.ComputeQuote.Provider == "elora-skew2s", "live equal-timestamp replay preserves quote")
+	bridge.Federation.mu.Lock()
+	tsAfterMidReplay := bridge.Federation.circuits[peerNum].computeQuoteUpdatedAt
+	bridge.Federation.mu.Unlock()
+	check(t, tsAfterMidReplay.Equal(baseNow), "equal-timestamp replay must preserve original receipt timestamp %v, got %v", baseNow, tsAfterMidReplay)
+
+	// 5. Equal-timestamp replay at T + 91s (now stale >90s despite Expires=T+150s still in future)
+	//    must NOT refresh timestamps or restore the stale quote!
+	curNow.Store(baseNow.Add(91 * time.Second))
+	hbReplayStale, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-skw-replay-91s",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: skewedTS, ComputeQuote: &qSkew},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbReplayStale)})
+	gotReplayStale := <-capCh
+	check(t, gotReplayStale.ComputeQuote == nil, "equal-timestamp replay at T+91s must NOT restore stale quote on OnHostCapacity, got %+v", gotReplayStale.ComputeQuote)
+	_, ok = bridge.ComputeQuote(peerNum)
+	check(t, !ok, "equal-timestamp replay at T+91s must NOT restore stale quote in ComputeQuote")
+	pc, hasPC := bridge.Federation.PeerCapacity(peerNum)
+	check(t, hasPC && pc.ComputeQuote == nil, "PeerCapacity must remain nil after stale equal-timestamp replay")
+
+	// 6. Strictly newer monotonic timestamp at T + 92s (> skewedTS) is accepted cleanly.
+	tNew := baseNow.Add(92 * time.Second)
+	curNow.Store(tNew)
+	qNew := compute.Quote{Provider: "elora-fresh-92s", FreeCPU: 5000, FreeMemory: 8192, Expires: tNew.Add(60 * time.Second), Isolation: compute.Isolated}
+	hbNew, err := json.Marshal(remoteOpMessage{
+		NectereOp:    OpHostHeartbeat,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        "m-skw-new-92s",
+		Capacity:     &HostCapacity{FreeSlots: 4, UpdatedAt: tNew, ComputeQuote: &qNew},
+	})
+	must(t, err)
+	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: callID, From: peerNum, Text: string(hbNew)})
+	gotNew := <-capCh
+	check(t, gotNew.ComputeQuote != nil && gotNew.ComputeQuote.Provider == "elora-fresh-92s", "strictly newer timestamp must be accepted, got %+v", gotNew.ComputeQuote)
+}
+
+func TestComputeOps_SelectHostForProfileRevalidatesAfterLocalCapacityCallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	for _, spreadBatch := range []bool{false, true} {
+		mode := "non_batch"
+		if spreadBatch {
+			mode = "spread_batch"
+		}
+		t.Run(mode+"_callback_delays_past_quote_expiry", func(t *testing.T) {
+			selfNum := testPeerNum("sde", "a")
+			peerNum := testPeerNum("sde", "b")
+			selfID, _ := mustID(t)
+			_, peerPub := mustID(t)
+
+			client, _ := startFakeHandsetWithOpts(t, selfNum, nil, ClientOptions{})
+			mustReg(t, client, 32)
+
+			bridge := StartWithClientOptions(ctx, client, nil, "", nil, FederationOptions{
+				SelfNumber:        selfNum,
+				DaemonIdentity:    &selfID,
+				AllowedWorkersRaw: peerNum + "=" + peerPub.ID(),
+				HeartbeatInterval: 30 * time.Second,
+			})
+			defer bridge.Close()
+
+			baseNow := time.Date(2026, 12, 14, 23, 0, 0, 0, time.UTC)
+			var curNow atomic.Value
+			curNow.Store(baseNow)
+			st := bridge.Federation.getOrCreateComputeState()
+			st.mu.Lock()
+			st.nowFn = func() time.Time { return curNow.Load().(time.Time) }
+			st.mu.Unlock()
+
+			callID := testComputeCallID(0xfb1)
+			seedVerifiedComputeCircuit(bridge.Federation, peerNum, callID, peerPub.ID(), ComlinkProtoV2, false, HostCapacity{
+				HostLabel:       "elora",
+				FreeSlots:       6,
+				MaxLocalWorkers: 8,
+				AcceptsSelf:     true,
+				UpdatedAt:       baseNow,
+				ComputeQuote: &compute.Quote{
+					Provider:   "elora-30s",
+					FreeCPU:    4000,
+					FreeMemory: 8192,
+					Expires:    baseNow.Add(30 * time.Second),
+					Isolation:  compute.Isolated,
+				},
+			})
+
+			// External local capacity callback delays past the 30s quote expiry!
+			bridge.Federation.SetLocalCapacityProvider(func() HostCapacity {
+				curNow.Store(baseNow.Add(35 * time.Second))
+				return HostCapacity{
+					HostLabel:       "mac",
+					FreeSlots:       2,
+					MaxLocalWorkers: 4,
+					UpdatedAt:       baseNow.Add(35 * time.Second),
+				}
+			})
+
+			res := bridge.Federation.SelectHostForProfile(TaskProfile{
+				PlacementPolicy: PlacementPolicyMeshOnly,
+				SpreadBatch:     spreadBatch,
+			})
+			check(t, res.Winner != nil && res.Winner.PeerID == peerNum, "expected remote winner %s, got %+v", peerNum, res.Winner)
+			check(t, res.Winner.Capacity.ComputeQuote == nil, "%s Winner must NOT expose expired quote after slow localCap callback, got %+v", mode, res.Winner.Capacity.ComputeQuote)
+			check(t, res.Winner.Capacity.FreeSlots == 6 && res.Winner.Capacity.HostLabel == "elora", "ordinary capacity fields must remain intact")
+			for _, cand := range res.Ranked {
+				check(t, cand.Capacity.ComputeQuote == nil, "%s Ranked candidate %s must NOT expose expired quote, got %+v", mode, cand.PeerID, cand.Capacity.ComputeQuote)
+			}
+		})
+
+		t.Run(mode+"_peer_disconnects_during_callback", func(t *testing.T) {
+			selfNum := testPeerNum("sdc", "a")
+			peerNum := testPeerNum("sdc", "b")
+			selfID, _ := mustID(t)
+			_, peerPub := mustID(t)
+
+			client, _ := startFakeHandsetWithOpts(t, selfNum, nil, ClientOptions{})
+			mustReg(t, client, 32)
+
+			bridge := StartWithClientOptions(ctx, client, nil, "", nil, FederationOptions{
+				SelfNumber:        selfNum,
+				DaemonIdentity:    &selfID,
+				AllowedWorkersRaw: peerNum + "=" + peerPub.ID(),
+				HeartbeatInterval: 30 * time.Second,
+			})
+			defer bridge.Close()
+
+			baseNow := time.Date(2026, 12, 14, 23, 10, 0, 0, time.UTC)
+			var curNow atomic.Value
+			curNow.Store(baseNow)
+			st := bridge.Federation.getOrCreateComputeState()
+			st.mu.Lock()
+			st.nowFn = func() time.Time { return curNow.Load().(time.Time) }
+			st.mu.Unlock()
+
+			callID := testComputeCallID(0xfb2)
+			seedVerifiedComputeCircuit(bridge.Federation, peerNum, callID, peerPub.ID(), ComlinkProtoV2, false, HostCapacity{
+				HostLabel:       "elora",
+				FreeSlots:       6,
+				MaxLocalWorkers: 8,
+				AcceptsSelf:     true,
+				UpdatedAt:       baseNow,
+				ComputeQuote: &compute.Quote{
+					Provider:   "elora-live",
+					FreeCPU:    4000,
+					FreeMemory: 8192,
+					Expires:    baseNow.Add(5 * time.Minute),
+					Isolation:  compute.Isolated,
+				},
+			})
+
+			// Peer hangs up / is revoked DURING the external local capacity callback!
+			bridge.Federation.SetLocalCapacityProvider(func() HostCapacity {
+				bridge.Federation.HandleEvent(ctx, Event{Type: "hangup", Call: callID, From: peerNum})
+				return HostCapacity{
+					HostLabel:       "mac",
+					FreeSlots:       4,
+					MaxLocalWorkers: 8,
+					UpdatedAt:       baseNow,
+				}
+			})
+
+			res := bridge.Federation.SelectHostForProfile(TaskProfile{
+				PlacementPolicy: PlacementPolicyPreferMesh,
+				SpreadBatch:     spreadBatch,
+			})
+			if res.Winner != nil {
+				check(t, res.Winner.Capacity.ComputeQuote == nil, "%s Winner must NOT expose quote after mid-callback disconnect, got %+v", mode, res.Winner.Capacity.ComputeQuote)
+			}
+			for _, cand := range res.Ranked {
+				check(t, cand.Capacity.ComputeQuote == nil, "%s Ranked candidate %s must NOT expose quote after mid-callback disconnect, got %+v", mode, cand.PeerID, cand.Capacity.ComputeQuote)
+			}
+		})
+	}
 }

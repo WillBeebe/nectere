@@ -70,4 +70,4 @@ The watcher reads its bindings once. After changing them, restart it. It polls V
 
 Each one-shot pass writes one `agent-report/v1` object for [Legatus](https://github.com/WillBeebe/legatus). An execution with unresolved work exits nonzero. Watch mode writes one JSON object per changed report. Keep each line in its own file for Legatus. Successful entries include the claim ID, run ID, task ID, result hash and evidence digest. Use the run ID to examine any disagreement in Nectere.
 
-Run `go test ./cmd/dag-ctl -run TestRecheckThroughSidecar` to exercise the real HTTP server, engine, Nexum ledger and graph with a deterministic model fixture.
+Run `go test ./cmd/dag-ctl/integration -run TestRecheckThroughSidecar` to build and invoke the real `dag-ctl` CLI against the HTTP sidecar, engine, Nexum ledger and graph with a deterministic model fixture. The integration package is separate so `go test ./cmd/dag-ctl` keeps its lightweight unit-test dependency set.

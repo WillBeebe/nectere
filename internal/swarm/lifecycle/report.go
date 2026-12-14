@@ -29,6 +29,7 @@ type ReportArtifacts struct {
 // ReportCommit captures the inputs selected under the task reservation. Scoped
 // signing and artifact/protocol handles belong exclusively to the adapter.
 type ReportCommit struct {
+	MethodHash                                          string `json:",omitempty"`
 	TaskName, ProtocolID, Scope, Slot, Purpose, Summary string
 	Expected                                            TaskVersion
 	Height                                              uint64
