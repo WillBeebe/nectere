@@ -614,7 +614,7 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 	requestedTrim := strings.TrimSpace(req.Requested)
 	isAuto := req.IsAuto || requestedTrim == "" || strings.EqualFold(requestedTrim, "auto") || strings.HasPrefix(strings.ToLower(requestedTrim), "auto:")
 
-	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
+	if !isAuto && (!IsLiteCascadeQuery(requestedTrim) || req.StrictPin) && !req.AllowSpillover {
 		if m, ok := matchCodexModelInCatalog(models, requestedTrim); ok {
 			return pinnedCodexDecision(eval, m, requestedTrim, "pinned")
 		}
@@ -1337,7 +1337,7 @@ func resolveClaudeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 	requestedTrim := strings.TrimSpace(req.Requested)
 	isAuto := req.IsAuto || requestedTrim == "" || strings.EqualFold(requestedTrim, "auto") || strings.HasPrefix(strings.ToLower(requestedTrim), "auto:")
 
-	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
+	if !isAuto && (!IsLiteCascadeQuery(requestedTrim) || req.StrictPin) && !req.AllowSpillover {
 		if m, ok := matchClaudeModelInCatalog(models, requestedTrim); ok {
 			return claudeDecisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
 		}
@@ -2026,7 +2026,7 @@ func resolveOpenCodeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Ca
 	requestedTrim := strings.TrimSpace(req.Requested)
 	isAuto := req.IsAuto || requestedTrim == "" || strings.EqualFold(requestedTrim, "auto") || strings.HasPrefix(strings.ToLower(requestedTrim), "auto:")
 
-	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
+	if !isAuto && (!IsLiteCascadeQuery(requestedTrim) || req.StrictPin) && !req.AllowSpillover {
 		if m, ok := matchOpenCodeModelInCatalog(models, requestedTrim); ok {
 			return openCodeDecisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
 		}
@@ -2723,7 +2723,7 @@ func resolveCursorCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 		concrete = append(concrete, m)
 	}
 
-	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
+	if !isAuto && (!IsLiteCascadeQuery(requestedTrim) || req.StrictPin) && !req.AllowSpillover {
 		if m, ok := matchCursorModelInCatalog(models, requestedTrim); ok {
 			return decisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
 		}

@@ -2424,6 +2424,7 @@ type CascadeRequest struct {
 	WorkerWidth              int
 	NoWidthDowngrade         bool
 	AllowSpillover           bool
+	StrictPin                bool // take the pinned fast-path even for logical lite aliases (when AllowSpillover is false)
 	AllowWTUForTrivial       bool
 	RequireStrictCrossFamily bool
 	IsAuto                   bool
@@ -3209,7 +3210,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	if !strings.EqualFold(effProfile, "cursor") && !strings.EqualFold(effProfile, "claude") && !strings.EqualFold(effProfile, "opencode") && isCodexModelCatalogWithProfile(models, prof) {
 		return resolveCodexCascade(models, req)
 	}
-	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
+	if !isAuto && (!IsLiteCascadeQuery(requestedTrim) || req.StrictPin) && !req.AllowSpillover {
 		if m, alias, ok := matchModelInCatalogWithProfile(models, requestedTrim, prof); ok {
 			warn := ""
 			if bv := eval.bucketOfModel(m); !UsesVerifierReserve(req.QuotaClass, req.Role) && bv != nil && bv.verifierReserveActive {

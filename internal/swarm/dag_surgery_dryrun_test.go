@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,12 +24,13 @@ import (
 )
 
 type dryRunSnapshotFingerprint struct {
-	stateJSON string
-	goalHead  string
-	boardSeq  uint64
-	dirtyJSON string
-	wakeCount int
-	filesDig  string
+	stateJSON      string
+	goalHead       string
+	boardSeq       uint64
+	dirtyJSON      string
+	wakeCount      int
+	scheduledWakes int64
+	filesDig       string
 }
 
 func captureDryRunDirDigest(t *testing.T, dir string) string {
@@ -55,7 +57,7 @@ func captureDryRunDirDigest(t *testing.T, dir string) string {
 	return fmt.Sprintf("%v", entries)
 }
 
-func captureDryRunFingerprint(t *testing.T, h *testHarness, swarmID string) dryRunSnapshotFingerprint {
+func captureDryRunFingerprint(t *testing.T, h *testHarness, swarmID string, scheduledWakes *atomic.Int64) dryRunSnapshotFingerprint {
 	t.Helper()
 	ls, err := h.mgr.getLive(swarmID)
 	noErr(t, err, "getLive")
@@ -78,28 +80,35 @@ func captureDryRunFingerprint(t *testing.T, h *testHarness, swarmID string) dryR
 	noErr(t, pErr, "Goals.View")
 
 	return dryRunSnapshotFingerprint{
-		stateJSON: string(rawState),
-		goalHead:  plan.Head,
-		boardSeq:  boardSeq,
-		dirtyJSON: string(rawDirty),
-		wakeCount: len(h.ls.sentAll()),
-		filesDig:  captureDryRunDirDigest(t, swarmDir),
+		stateJSON:      string(rawState),
+		goalHead:       plan.Head,
+		boardSeq:       boardSeq,
+		dirtyJSON:      string(rawDirty),
+		wakeCount:      len(h.ls.sentAll()),
+		scheduledWakes: scheduledWakes.Load(),
+		filesDig:       captureDryRunDirDigest(t, swarmDir),
 	}
 }
 
-func assertDryRunUnchanged(t *testing.T, label string, h *testHarness, swarmID string, before dryRunSnapshotFingerprint) {
+func assertDryRunUnchanged(t *testing.T, label string, h *testHarness, swarmID string, scheduledWakes *atomic.Int64, before dryRunSnapshotFingerprint) {
 	t.Helper()
-	after := captureDryRunFingerprint(t, h, swarmID)
+	after := captureDryRunFingerprint(t, h, swarmID, scheduledWakes)
 	wantEq(t, after.filesDig, before.filesDig, "%s: swarmDir files mutated on disk", label)
 	wantEq(t, after.boardSeq, before.boardSeq, "%s: board seq changed", label)
 	wantEq(t, after.goalHead, before.goalHead, "%s: GoalStore plan head mutated", label)
 	wantEq(t, after.dirtyJSON, before.dirtyJSON, "%s: dirtySet mutated", label)
 	wantEq(t, after.wakeCount, before.wakeCount, "%s: wake events emitted during dry_run", label)
+	wantEq(t, after.scheduledWakes, before.scheduledWakes, "%s: wake events scheduled during dry_run", label)
 	wantEq(t, after.stateJSON, before.stateJSON, "%s: in-memory SwarmSnapshot mutated", label)
 }
 
 func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
-	h := newTestHarness(t, withTiming(25*time.Millisecond, 10*time.Millisecond))
+	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	var scheduledWakes atomic.Int64
+	h.mgr.waker.SetExternalWakeCallback(func(wakeRequest) bool {
+		scheduledWakes.Add(1)
+		return true
+	})
 	f := h.initSwarm("conv-coord-dry", "DryRun DAG Surgery", "Verify dry_run across all surgery requests with 0 mutations", func(r *InitSwarmRequest) {
 		r.PermissionPolicy = schema.PermissionPolicyYOLO
 		r.AutoSettle = true
@@ -146,7 +155,8 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	f.task("t_old", "Task to supersede", func(r *CreateTaskRequest) { r.Witnesses = []string{"witness1"} })
 	f.task("t_rep", "Replacement task", func(r *CreateTaskRequest) { r.Witnesses = []string{"witness1"} })
 
-	baseline := captureDryRunFingerprint(t, h, f.id)
+	stopSurgeryFixtureBackground(t, h.mgr)
+	baseline := captureDryRunFingerprint(t, h, f.id, &scheduledWakes)
 
 	// 1. PreviewSkipTask (cascade=true) on t_hard_a -> predicts bypass of t_hard_b and t_hard_c.
 	skipPrev, err := h.mgr.PreviewSkipTask(SkipTaskRequest{
@@ -162,7 +172,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	wantTrue(t, slices.Equal(skipPrev.WouldAffect, []string{"t_hard_a", "t_hard_b", "t_hard_c"}), "WouldAffect=%v", skipPrev.WouldAffect)
 	wantEq(t, skipPrev.EffectiveStatsAfter.Skipped, skipPrev.EffectiveStatsBefore.Skipped+3, "EffectiveStatsAfter.Skipped")
 	wantEq(t, skipPrev.EffectiveStatsAfter.EffectiveTotal, skipPrev.EffectiveStatsBefore.EffectiveTotal-3, "EffectiveStatsAfter.EffectiveTotal")
-	assertDryRunUnchanged(t, "PreviewSkipTask(cascade)", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewSkipTask(cascade)", h, f.id, &scheduledWakes, baseline)
 
 	// Direct SkipTask(DryRun: true) also rolls back cleanly with zero mutations.
 	directSkipRec, err := h.mgr.SkipTask(SkipTaskRequest{
@@ -174,7 +184,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	})
 	noErr(t, err, "SkipTask(DryRun=true)")
 	wantEq(t, directSkipRec.Status, TaskStatusSkipped, "directSkipRec simulated status")
-	assertDryRunUnchanged(t, "SkipTask(DryRun=true)", h, f.id, baseline)
+	assertDryRunUnchanged(t, "SkipTask(DryRun=true)", h, f.id, &scheduledWakes, baseline)
 
 	// 2. PreviewSkipTask on soft-dep root -> predicts WouldUnlock=[t_soft_down] and Skipped +1 / Pending -1 (-1 t_soft_up, t_soft_down remains in Pending bucket transitioning waiting_deps -> unclaimed).
 	softPrev, err := h.mgr.PreviewSkipTask(SkipTaskRequest{
@@ -187,7 +197,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	wantEq(t, softPrev.EffectiveStatsAfter.Skipped, softPrev.EffectiveStatsBefore.Skipped+1, "soft-skip Skipped +1")
 	wantEq(t, softPrev.EffectiveStatsAfter.Pending, softPrev.EffectiveStatsBefore.Pending-1, "soft-skip Pending -1")
 	wantEq(t, softPrev.EffectiveStatsAfter.EffectiveTotal, softPrev.EffectiveStatsBefore.EffectiveTotal-1, "soft-skip EffectiveTotal -1")
-	assertDryRunUnchanged(t, "PreviewSkipTask(soft-dep)", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewSkipTask(soft-dep)", h, f.id, &scheduledWakes, baseline)
 
 	// 3. PreviewSupersedeTask -> Action="supersede".
 	supPrev, err := h.mgr.PreviewSupersedeTask(SkipTaskRequest{
@@ -199,7 +209,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	noErr(t, err, "PreviewSupersedeTask")
 	wantEq(t, supPrev.Action, "supersede", "supPrev.Action")
 	wantEq(t, supPrev.Task.Status, TaskStatusSuperseded, "supPrev simulated status")
-	assertDryRunUnchanged(t, "PreviewSupersedeTask", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewSupersedeTask", h, f.id, &scheduledWakes, baseline)
 
 	// 4. PreviewCancelTask on active task -> releases lease in preview while live lease remains intact.
 	cancelPrev, err := h.mgr.PreviewCancelTask(CancelTaskRequest{
@@ -213,7 +223,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	wantEq(t, cancelPrev.Task.Status, TaskStatusCancelled, "cancelPrev simulated status")
 	wantTrue(t, cancelPrev.Task.Lease == nil, "cancelPrev simulated Lease cleared")
 	wantEq(t, cancelPrev.EffectiveStatsAfter.Active, cancelPrev.EffectiveStatsBefore.Active-1, "Active decremented in preview")
-	assertDryRunUnchanged(t, "PreviewCancelTask", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewCancelTask", h, f.id, &scheduledWakes, baseline)
 
 	// 5. PreviewSplitTask -> predicts 2 subtasks + rewired downstream + EffectiveTotal +1, leaves Tasks map untouched.
 	splitPrev, err := h.mgr.PreviewSplitTask(SplitTaskRequest{
@@ -231,7 +241,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	wantTrue(t, slices.Equal(splitPrev.RewiredDownstream, []string{"t_split_child"}), "RewiredDownstream=%v", splitPrev.RewiredDownstream)
 	wantTrue(t, slices.Contains(splitPrev.WouldAffect, "t_sub_1") && slices.Contains(splitPrev.WouldAffect, "t_split_child"), "WouldAffect=%v", splitPrev.WouldAffect)
 	wantEq(t, splitPrev.EffectiveStatsAfter.EffectiveTotal, splitPrev.EffectiveStatsBefore.EffectiveTotal+1, "EffectiveTotal +1 after 1->2 split")
-	assertDryRunUnchanged(t, "PreviewSplitTask", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewSplitTask", h, f.id, &scheduledWakes, baseline)
 
 	// 6. PreviewRewireTask -> cycle check rejects cleanly, valid rewire previews transition without mutating state.
 	_, cycErr := h.mgr.PreviewRewireTask(RewireTaskRequest{
@@ -241,7 +251,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 		DependsOn:    []PendingTaskDep{{TaskName: "t_split_child"}},
 	})
 	wantErr(t, cycErr)
-	assertDryRunUnchanged(t, "PreviewRewireTask(cycle-error)", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewRewireTask(cycle-error)", h, f.id, &scheduledWakes, baseline)
 
 	rewPrev, err := h.mgr.PreviewRewireTask(RewireTaskRequest{
 		SwarmID:          f.id,
@@ -253,7 +263,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	noErr(t, err, "PreviewRewireTask(clear deps)")
 	wantEq(t, rewPrev.Task.Status, TaskStatusUnclaimed, "rewPrev unlocks t_split_child")
 	wantEq(t, len(rewPrev.Task.PendingDeps), 0, "rewPrev cleared PendingDeps")
-	assertDryRunUnchanged(t, "PreviewRewireTask(valid)", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewRewireTask(valid)", h, f.id, &scheduledWakes, baseline)
 
 	// 7. PreviewUpdateTask -> updates scope/paths/purpose cleanly in preview only.
 	updPrev, err := h.mgr.PreviewUpdateTask(UpdateTaskRequest{
@@ -266,7 +276,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	})
 	noErr(t, err, "PreviewUpdateTask")
 	wantTrue(t, slices.Equal(updPrev.Task.OwnedPaths, []string{"pkg/new_hold.go"}), "updPrev OwnedPaths=%v", updPrev.Task.OwnedPaths)
-	assertDryRunUnchanged(t, "PreviewUpdateTask", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewUpdateTask", h, f.id, &scheduledWakes, baseline)
 
 	// 8. PreviewHoldTask -> Held +1, Pending -1 with 0 state change.
 	holdPrev, err := h.mgr.PreviewHoldTask(HoldTaskRequest{
@@ -278,23 +288,24 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	noErr(t, err, "PreviewHoldTask")
 	wantEq(t, holdPrev.Task.Status, TaskStatusWaitingHold, "holdPrev status")
 	wantEq(t, holdPrev.EffectiveStatsAfter.Held, holdPrev.EffectiveStatsBefore.Held+1, "holdPrev Held+1")
-	assertDryRunUnchanged(t, "PreviewHoldTask", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewHoldTask", h, f.id, &scheduledWakes, baseline)
 
 	// 9. PreviewSetSwarmPaused -> Paused preview leaves swarm unpaused.
 	pausePrev, err := h.mgr.PreviewSetSwarmPaused(f.id, f.coordConv, true, "dry-run pause")
 	noErr(t, err, "PreviewSetSwarmPaused")
 	wantTrue(t, pausePrev.SwarmPausedAfter != nil && *pausePrev.SwarmPausedAfter, "SwarmPausedAfter=true")
-	assertDryRunUnchanged(t, "PreviewSetSwarmPaused", h, f.id, baseline)
+	assertDryRunUnchanged(t, "PreviewSetSwarmPaused", h, f.id, &scheduledWakes, baseline)
 
 	// 10. Real HoldTask then PreviewResumeTask -> simulates unblock back to unclaimed with zero state change.
 	_, err = h.mgr.HoldTask(HoldTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_hold", Reason: "pause for resume dry-run"})
 	noErr(t, err, "HoldTask(t_hold)")
-	heldBaseline := captureDryRunFingerprint(t, h, f.id)
+	stopSurgeryFixtureBackground(t, h.mgr)
+	heldBaseline := captureDryRunFingerprint(t, h, f.id, &scheduledWakes)
 	resPrev, err := h.mgr.PreviewResumeTask(HoldTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_hold"})
 	noErr(t, err, "PreviewResumeTask")
 	wantEq(t, resPrev.Task.Status, TaskStatusUnclaimed, "resPrev status")
 	wantEq(t, resPrev.EffectiveStatsAfter.Held, 0, "resPrev Held=0")
-	assertDryRunUnchanged(t, "PreviewResumeTask", h, f.id, heldBaseline)
+	assertDryRunUnchanged(t, "PreviewResumeTask", h, f.id, &scheduledWakes, heldBaseline)
 
 	// 11. Concurrent dry-run stress under -race -> zero data races and zero mutations.
 	var wg sync.WaitGroup
@@ -328,7 +339,7 @@ func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
 	for i, cErr := range errs {
 		noErr(t, cErr, fmt.Sprintf("concurrent preview %d", i))
 	}
-	assertDryRunUnchanged(t, "after_concurrent_previews", h, f.id, heldBaseline)
+	assertDryRunUnchanged(t, "after_concurrent_previews", h, f.id, &scheduledWakes, heldBaseline)
 }
 
 func TestSteeringPermitSteerLayerCapsAndAutoPauseClone(t *testing.T) {

@@ -223,8 +223,13 @@ func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing
 	mgr.SetTimingForTests(50*time.Millisecond, 10*time.Millisecond)
 	h := &testHarness{t: t, ctx: context.Background(), ls: rlLS.testFakeLS, mgr: mgr}
 	f := h.initSwarm("conv-coord-429", "429 AIMD", "429 plumbing and spillover", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
-	w := spawnParked(f, "w-429", RoleWorker, "alpha-high")
+	// Pin w-429 onto synthBucketAlpha at spawn; non-Codex >=2 429 recovery in
+	// tryCascadeMemberModelLocked still cascades off the rate-limited bucket.
+	w := spawnParked(f, "w-429", RoleWorker, "alpha-high", func(r *SpawnMemberRequest) { r.StrictModelPin = true })
+	wantTrue(t, w.ExplicitModelPin && !w.AllowSpillover, "expected hard pin on w-429: %+v", w)
 	wantEq(t, w.BucketID, synthBucketAlpha, "BucketID")
+	wSoft := spawnParked(f, "w-429-soft", RoleWorker, "alpha-high")
+	wantTrue(t, wSoft.AllowSpillover && wSoft.BucketID == synthBucketFlashNext, "expected bare concrete worker model to default to soft spillover: %+v", wSoft)
 	f.task("t_429", "429")
 	if cr, err := mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w.ConversationID}); err != nil || !cr.Claimed {
 		t.Fatalf("ClaimNextReady: cr=%+v err=%v", cr, err)

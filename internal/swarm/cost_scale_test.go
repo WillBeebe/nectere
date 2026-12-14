@@ -241,10 +241,14 @@ func TestResolveLiteWithCascade_SpilloverAndExplicitPins(t *testing.T) {
 	h := newCascadeHarness(t)
 	h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 0), mkInfo("Gemini Flash Next", synthCodeFlashNext, 80)})
 	f := h.initSwarm("c-pin", "Pin", "Pin")
-	pinned := spawnParked(f, "w-pin", RoleWorker, "gemini-3.5-flash-lite")
+	pinned := spawnParked(f, "w-pin", RoleWorker, "gemini-3.5-flash-lite", func(r *SpawnMemberRequest) { r.StrictModelPin = true })
+	soft := spawnParked(f, "w-soft", RoleWorker, "gemini-3.5-flash-lite")
 	cascaded := spawnParked(f, "w-casc", RoleWorker, "flash-lite")
-	wantTrue(t, pinned.ModelEnum == synthCodeLite && pinned.ModelRequested == "gemini-3.5-flash-lite" && cascaded.ModelEnum == synthCodeFlashNext && cascaded.ModelRequested == "flash-next", "unexpected pin/cascade: pinned=%+v casc=%+v", pinned, cascaded)
+	wantTrue(t, pinned.ModelEnum == synthCodeLite && pinned.ModelRequested == "gemini-3.5-flash-lite" && pinned.ExplicitModelPin && !pinned.AllowSpillover &&
+		cascaded.ModelEnum == synthCodeFlashNext && cascaded.ModelRequested == "flash-next", "unexpected pin/cascade: pinned=%+v casc=%+v", pinned, cascaded)
+	wantTrue(t, soft.ModelEnum == synthCodeFlashNext && soft.ModelRequested == "flash-next" && soft.ExplicitModelPin && soft.AllowSpillover, "expected bare concrete worker model to default to soft spillover: %+v", soft)
 	expectSysEntry(t, f, "model_cascaded", func(e BoardEntry) bool { return strings.Contains(e.Text, "@w-casc") }, "expected BoardKindSystem model_cascaded for @w-casc")
+	expectSysEntry(t, f, "model_cascaded", func(e BoardEntry) bool { return strings.Contains(e.Text, "@w-soft") }, "expected BoardKindSystem model_cascaded for @w-soft")
 }
 
 func TestSpilloverWorkerDissentJumpsToComplexTier(t *testing.T) {
