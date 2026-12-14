@@ -13,6 +13,7 @@
   <a href="https://nectere.fyi">Website</a> ·
   <a href="https://github.com/WillBeebe/nectere/releases">Releases</a> ·
   <a href="docs/first-swarm.md">First Swarm Walkthrough</a> ·
+  <a href="docs/EXTENSIONS.md">Signed Extensions</a> ·
   <a href="https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md">Ecosystem Roadmap</a>
 </p>
 

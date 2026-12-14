@@ -20,7 +20,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
-const usage = `nectere-ext check [--json] [--pub FILE] DIR | --plugin ROOT
+const usage = `nectere-ext check [--json] [--pub FILE] [DIR | --plugin ROOT]
 nectere-ext verify [--pub FILE] (--registry ROOT | --plugin ROOT [--target os/arch] | DIR)
 nectere-ext stage --root ROOT --out DIR [--offline] [--cache DIR] [--target os/arch]
 nectere-ext publish --registry DIR --key FILE --sequence N [--pin ROOT] DIR...`
@@ -33,6 +33,10 @@ type report struct {
 
 func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Println(usage)
+		return 0
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		fmt.Println("nectere-ext", activeconv.BinaryVersion)
 		return 0
@@ -70,7 +74,9 @@ func run(args []string) int {
 	default:
 		return invalid()
 	}
-	if err := f.Parse(args[1:]); err != nil {
+	if err := f.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
 		return 2
 	}
 	k := extension.Trust()
@@ -104,6 +110,7 @@ func run(args []string) int {
 		if out == "" || f.NArg() != 0 {
 			return invalid()
 		}
+		r.Checks = append(r.Checks, "stage "+platform)
 		return finish(extension.Stage(root, out, platform, cache, offline, k))
 	case "publish":
 		if registry == "" || key == "" || sequence == 0 || f.NArg() == 0 {
@@ -124,6 +131,18 @@ func run(args []string) int {
 		return finish(nil)
 	}
 	count := f.NArg()
+	dir := f.Arg(0)
+	if cmd == "check" && count == 0 && plugin == "" {
+		// An explicit package takes precedence over an enclosing checkout.
+		if _, err := os.Lstat(extension.ManifestName); os.IsNotExist(err) {
+			if _, err := os.Lstat("extensions.lock.json"); err == nil {
+				plugin = "."
+			}
+		}
+		if plugin == "" {
+			dir, count = ".", 1
+		}
+	}
 	if registry != "" {
 		count++
 	}
@@ -148,7 +167,7 @@ func run(args []string) int {
 			return finish(err)
 		}
 	} else {
-		m, err := extension.VerifyDirectory(f.Arg(0), k)
+		m, err := extension.VerifyDirectory(dir, k)
 		if err != nil {
 			return finish(err)
 		}
@@ -172,7 +191,7 @@ func run(args []string) int {
 	}
 	r.Checks = append(r.Checks, "leases, HMAC identity, witness separation and receipts")
 	for _, m := range ms {
-		if err := conform(ctx, plugin, f.Arg(0), m); err != nil {
+		if err := conform(ctx, plugin, dir, m); err != nil {
 			return finish(fmt.Errorf("%s: %w", m.Name, err))
 		}
 		r.Checks = append(r.Checks, m.Name)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -41,9 +42,19 @@ func helperPath(root string, m Manifest) (string, error) {
 }
 
 func VerifyDescriptor(root string, m Manifest) error {
-	path, err := helperPath(root, m)
-	if err != nil {
-		return err
+	path := m.Entry
+	if m.Has(Helper) {
+		var err error
+		path, err = helperPath(root, m)
+		if err != nil {
+			return err
+		}
+	}
+	// The host merges config.yaml, agent.md and agent.json. Do not allow
+	// an extra local input to override a signed descriptor.
+	entries, err := os.ReadDir(filepath.Join(root, filepath.Dir(path)))
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		return fmt.Errorf("expected only %s for %s", filepath.Base(path), m.Name)
 	}
 	for _, f := range m.Files {
 		if f.Path == m.Entry {
@@ -51,7 +62,7 @@ func VerifyDescriptor(root string, m Manifest) error {
 			return err
 		}
 	}
-	return errors.New("missing helper entry")
+	return errors.New("missing agent entry")
 }
 
 func VerifyPlugin(root, platform string, k ed25519.PublicKey) ([]Manifest, error) {
@@ -81,10 +92,8 @@ func VerifyPlugin(root, platform string, k ed25519.PublicKey) ([]Manifest, error
 		} else if m.Has(Agent) {
 			// Native host profiles are rendered from the signed portable source.
 			if _, err := os.Lstat(filepath.Join(root, m.Entry)); err == nil {
-				for _, f := range m.Files {
-					if _, err := checked(root, f.Path, f.SHA256); err != nil {
-						return nil, err
-					}
+				if err := VerifyDescriptor(root, m); err != nil {
+					return nil, err
 				}
 			} else {
 				present := false
@@ -132,7 +141,7 @@ func download(base, digest string) ([]byte, error) {
 	}
 	return b, nil
 }
-func binary(cache string, f File, offline bool) ([]byte, error) {
+func binary(cache string, f File, version string, offline bool) ([]byte, error) {
 	if cache == "" {
 		base, err := os.UserCacheDir()
 		if err != nil {
@@ -150,10 +159,12 @@ func binary(cache string, f File, offline bool) ([]byte, error) {
 	b, err = download("https://registry.containerlabs.io/v1/objects/", f.SHA256)
 	if err != nil {
 		// Both origins carry identical, digest-addressed release objects.
-		b, err = download("https://github.com/WillBeebe/nectere-extensions/releases/download/v1.0.0/", f.SHA256)
-	}
-	if err != nil {
-		return nil, err
+		mirror := "https://github.com/WillBeebe/nectere-extensions/releases/download/v" + version + "/"
+		var fallback error
+		b, fallback = download(mirror, f.SHA256)
+		if fallback != nil {
+			return nil, errors.Join(err, fallback)
+		}
 	}
 	return b, put(cache, f.SHA256, b, 0644)
 }
@@ -181,6 +192,9 @@ func Pin(registry, root string, lock Lock, k ed25519.PublicKey) error {
 	idx, err := VerifyRegistry(registry, k)
 	if err != nil {
 		return err
+	}
+	if !slices.Equal(lock.Packages, idx.Packages) {
+		return errors.New("cannot pin a lock that differs from the signed index")
 	}
 	data, err := checked(registry, "v1/index.json", lock.Index)
 	if err != nil {
@@ -282,7 +296,7 @@ func Stage(root, out, platform, cache string, offline bool, k ed25519.PublicKey)
 			if f.Path == "" {
 				return fmt.Errorf("missing %s for %s", platform, m.Name)
 			}
-			b, err := binary(cache, f, offline)
+			b, err := binary(cache, f, m.Version, offline)
 			if err != nil {
 				return err
 			}

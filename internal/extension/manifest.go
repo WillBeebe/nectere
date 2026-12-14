@@ -128,7 +128,7 @@ func sign(domain string, v any, k ed25519.PrivateKey) string {
 }
 func verify(domain string, v any, sig string, k ed25519.PublicKey) error {
 	b, err := hex.DecodeString(sig)
-	if err != nil || len(k) != ed25519.PublicKeySize || !ed25519.Verify(k, append([]byte(domain), canonical(v)...), b) {
+	if err != nil || sig != strings.ToLower(sig) || len(k) != ed25519.PublicKeySize || !ed25519.Verify(k, append([]byte(domain), canonical(v)...), b) {
 		return fmt.Errorf("invalid or missing %s signature", strings.TrimSuffix(domain, "\x00"))
 	}
 	return nil

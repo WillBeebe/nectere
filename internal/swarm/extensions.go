@@ -42,15 +42,24 @@ func bindInstalledExtensions(root string, next map[string]AgentDescriptor) error
 		return err
 	}
 	for _, m := range ms {
-		if !m.Has(extension.Helper) {
+		if m.Has(extension.Agent) {
+			// Native hosts render flat profiles and overlays have a separate
+			// generated config. Only bind portable profiles as signed inputs.
+			if _, err := os.Lstat(filepath.Join(root, m.Entry)); os.IsNotExist(err) {
+				if next[m.Name].CommandSpec != nil {
+					return fmt.Errorf("unexpected executable for agent %s", m.Name)
+				}
+				continue
+			}
+		} else if !m.Has(extension.Helper) {
 			continue
 		}
 		if err := extension.VerifyDescriptor(root, m); err != nil {
 			return err
 		}
 		d := next[m.Name]
-		if entries, err := os.ReadDir(d.Dir); err != nil || len(entries) != 1 || entries[0].Name() != "agent.json" {
-			return fmt.Errorf("unexpected files in helper %s", m.Name)
+		if filepath.Base(d.Dir) != m.Name {
+			return fmt.Errorf("descriptor directory differs from signed name %s", m.Name)
 		}
 		bound, err := BindExtension(m, d, extension.Target())
 		if err != nil {
