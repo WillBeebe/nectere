@@ -1330,14 +1330,25 @@ func loadUnseenNectereEnvFiles(pluginDataDir, dataDir string, seen map[string]st
 }
 
 type comlinkLifecycle struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	bridge   *comlinkbridge.Bridge
-	started  bool
-	closed   bool
-	bootOnce sync.Once
-	bootDone chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	bridge     *comlinkbridge.Bridge
+	started    bool
+	closed     bool
+	bootOnce   sync.Once
+	bootDone   chan struct{}
+	retryDelay time.Duration
+	maxRetries int
+}
+
+const (
+	defaultComlinkHandsetRetryDelay = 2 * time.Second
+	defaultComlinkHandsetMaxRetries = 15
+)
+
+func isLiveHandsetConflict(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "already has a live handset")
 }
 
 func newComlinkLifecycle() *comlinkLifecycle {
@@ -1390,7 +1401,37 @@ func (l *comlinkLifecycle) startAsync(
 
 	go func() {
 		defer l.finishBoot()
-		cb, cbErr := starter(l.ctx, cfg, swarmMgr)
+		retryDelay := l.retryDelay
+		if retryDelay <= 0 {
+			retryDelay = defaultComlinkHandsetRetryDelay
+		}
+		maxRetries := l.maxRetries
+		if maxRetries <= 0 {
+			maxRetries = defaultComlinkHandsetMaxRetries
+		}
+		var (
+			cb    *comlinkbridge.Bridge
+			cbErr error
+		)
+		for attempt := 0; ; attempt++ {
+			cb, cbErr = starter(l.ctx, cfg, swarmMgr)
+			if cbErr == nil || l.ctx.Err() != nil || !isLiveHandsetConflict(cbErr) || attempt >= maxRetries {
+				break
+			}
+			if attempt == 0 {
+				log.Printf("[dag-runner] comlink handset still held by exiting process (%v); retrying up to %d times every %s", cbErr, maxRetries, retryDelay)
+			}
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-l.ctx.Done():
+				timer.Stop()
+				cbErr = l.ctx.Err()
+			case <-timer.C:
+			}
+			if l.ctx.Err() != nil {
+				break
+			}
+		}
 		if cbErr != nil {
 			if l.ctx.Err() == nil {
 				log.Printf("[dag-runner] warning: comlink bridge unavailable (%v); continuing without Comlink federation/escalation", cbErr)

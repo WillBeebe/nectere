@@ -480,14 +480,26 @@ func (o *RemoteOperations) submitWitnessReview(swarmID, member string, op remote
 			}
 			streamID := deriveReviewOverflowStreamID(swarmID, op.TaskName, op.Generation, member, op.MsgID, fallbackSeq)
 			signKey, _, authorID := store.signingCredentials()
-			inlineSummary, packets, seal, encErr := EncodeOversizedReviewToCache(cache, streamID, authorID, signKey, op.Assessment, DefaultReviewInlineMaxBytes)
+			// The packet cache is in-memory with a bounded TTL, so archive the complete
+			// assessment in the swarm's ArtifactStore first and name that digest in the
+			// inline footer. Without it the truncated review points at a stream nothing
+			// can read back after expiry or a daemon restart.
+			artifactDigest := ""
+			if archiver, ok := o.swarms.(remoteReviewOverflowArchiver); ok {
+				if dig, aErr := archiver.ArchiveRemoteReviewOverflow(swarmID, op.Assessment); aErr != nil {
+					log.Printf("[comlinkbridge/federation] review overflow archive(%s/%s): %v", member, op.TaskName, aErr)
+				} else {
+					artifactDigest = dig
+				}
+			}
+			inlineSummary, packets, seal, encErr := EncodeOversizedReviewWithArtifact(cache, streamID, authorID, signKey, op.Assessment, DefaultReviewInlineMaxBytes, artifactDigest)
 			if encErr != nil {
 				log.Printf("[comlinkbridge/federation] review overflow encode(%s/%s stream=%s): %v", member, op.TaskName, streamID, encErr)
 				assessment = truncateValidUTF8ReviewFallback(assessment, DefaultReviewInlineMaxBytes)
 			} else {
 				store.putSeal(swarmID, streamID, seal)
-				log.Printf("[comlinkbridge/federation] review overflow cached swarm=%s task=%s gen=%d member=%s stream=%s root=%.12s packets=%d orig_bytes=%d inline_bytes=%d",
-					swarmID, op.TaskName, op.Generation, member, streamID, seal.MerkleRoot, len(packets), len(op.Assessment), len(inlineSummary))
+				log.Printf("[comlinkbridge/federation] review overflow cached swarm=%s task=%s gen=%d member=%s stream=%s root=%.12s packets=%d orig_bytes=%d inline_bytes=%d artifact=%.12s",
+					swarmID, op.TaskName, op.Generation, member, streamID, seal.MerkleRoot, len(packets), len(op.Assessment), len(inlineSummary), artifactDigest)
 				assessment = inlineSummary
 			}
 		}

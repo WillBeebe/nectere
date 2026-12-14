@@ -871,7 +871,9 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	var unlockOnce sync.Once
+	releaseLock := func() { unlockOnce.Do(unlock) }
+	defer releaseLock()
 
 	var headSHA string
 	cleanExcluded, exErr := sanitizeSyncExcludePaths(req.ExcludePaths)
@@ -965,7 +967,8 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 			return nil, ErrGitRefRemoteDisabled
 		}
 		commonBase, _ := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
-		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+		releaseLock()
+		return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
 	}
 
 	// Default mode: "git_bundle" (or explicit "packet_mesh" bundle transport)
@@ -974,7 +977,8 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	commonBase, baseErr := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
 	if baseErr != nil {
 		if !isPacketMesh && errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
-			return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, "", headSHA)
+			releaseLock()
+			return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, "", headSHA)
 		}
 		return nil, baseErr
 	}
@@ -998,20 +1002,23 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	if _, err := runHardenedGit(ctx, req.RepoDir, "update-ref", "--", tmpRef, headSHA); err != nil {
 		return nil, fmt.Errorf("materialize temp ref: %w", err)
 	}
-	defer func() {
+	deleteTmpRef := func() {
 		_, _ = runHardenedGit(ctx, req.RepoDir, "update-ref", "-d", "--", tmpRef)
-	}()
+	}
 
 	tmpDir, err := os.MkdirTemp("", "nectere-git-bundle-*")
 	if err != nil {
+		deleteTmpRef()
 		return nil, fmt.Errorf("create bundle temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 	bundlePath := filepath.Join(tmpDir, "delta.bundle")
 
 	revRange := fmt.Sprintf("%s..%s", commonBase, tmpRef)
-	if _, err := runHardenedGit(ctx, req.RepoDir, "bundle", "create", bundlePath, revRange, "--"); err != nil {
-		return nil, fmt.Errorf("git bundle create: %w", err)
+	_, bundleErr := runHardenedGit(ctx, req.RepoDir, "bundle", "create", bundlePath, revRange, "--")
+	deleteTmpRef()
+	if bundleErr != nil {
+		return nil, fmt.Errorf("git bundle create: %w", bundleErr)
 	}
 	info, err := os.Stat(bundlePath)
 	if err != nil {
@@ -1021,7 +1028,8 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	preferBundle := isInteractiveAuthGitRemote(ctx, req.RepoDir, localRemote)
 	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold)
 	if !isPacketMesh && !req.DisableGitRefFallback && canFallbackGitRef && promoteToGitRef {
-		pushed, pushErr := pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+		releaseLock()
+		pushed, pushErr := pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
 		if pushErr == nil {
 			return pushed, nil
 		}
@@ -1068,7 +1076,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	}, nil
 }
 
-func pushDisjointGitRefLocked(ctx context.Context, repoDir, localRemote, swarmID, taskName string, generation int, direction, fp, commonBase, headSHA string) (*PreparedCodeSync, error) {
+func pushDisjointGitRef(ctx context.Context, repoDir, localRemote, swarmID, taskName string, generation int, direction, fp, commonBase, headSHA string) (*PreparedCodeSync, error) {
 	if err := ValidateConfiguredGitRemote(ctx, repoDir, localRemote); err != nil {
 		return nil, err
 	}
@@ -1077,11 +1085,26 @@ func pushDisjointGitRefLocked(ctx context.Context, repoDir, localRemote, swarmID
 		return nil, err
 	}
 	tmpRef := "refs/nectere/tmp/" + generateRandomHex(8)
-	if _, err := runHardenedGit(ctx, repoDir, "update-ref", "--", tmpRef, headSHA); err != nil {
-		return nil, fmt.Errorf("materialize temp ref for push: %w", err)
+	unlockCreate, err := lockGitCommonDir(ctx, repoDir)
+	if err != nil {
+		return nil, err
+	}
+	_, createErr := runHardenedGit(ctx, repoDir, "update-ref", "--", tmpRef, headSHA)
+	unlockCreate()
+	if createErr != nil {
+		return nil, fmt.Errorf("materialize temp ref for push: %w", createErr)
 	}
 	defer func() {
-		_, _ = runHardenedGit(ctx, repoDir, "update-ref", "-d", "--", tmpRef)
+		cleanupBase := context.Background()
+		if ctx != nil {
+			cleanupBase = context.WithoutCancel(ctx)
+		}
+		cleanupCtx, cleanupCancel := context.WithTimeout(cleanupBase, 5*time.Second)
+		defer cleanupCancel()
+		if unlockDel, lErr := lockGitCommonDir(cleanupCtx, repoDir); lErr == nil {
+			_, _ = runHardenedGit(cleanupCtx, repoDir, "update-ref", "-d", "--", tmpRef)
+			unlockDel()
+		}
 	}()
 
 	refspec := fmt.Sprintf("+%s:%s", tmpRef, refName)
@@ -1166,6 +1189,66 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 		}
 	}
 
+	if mode == CodeSyncModeGitRef {
+		if err := ValidateGitRefName(req.Spec.RefName); err != nil {
+			return err
+		}
+		localRemote := strings.TrimSpace(req.LocalGitRemote)
+		if localRemote == "" {
+			localRemote = strings.TrimSpace(os.Getenv(EnvComlinkGitRemote))
+		}
+		if localRemote == "" {
+			return ErrGitRefRemoteDisabled
+		}
+		if err := ValidateConfiguredGitRemote(ctx, req.RepoDir, localRemote); err != nil {
+			return err
+		}
+		fetchRef := "refs/nectere/tmp/fetch-" + generateRandomHex(8)
+		fetchRefDeleted := false
+		defer func() {
+			if fetchRefDeleted {
+				return
+			}
+			cleanupBase := context.Background()
+			if ctx != nil {
+				cleanupBase = context.WithoutCancel(ctx)
+			}
+			cleanupCtx, cleanupCancel := context.WithTimeout(cleanupBase, 5*time.Second)
+			defer cleanupCancel()
+			if unlockDel, lErr := lockGitCommonDir(cleanupCtx, req.RepoDir); lErr == nil {
+				_, _ = runHardenedGit(cleanupCtx, req.RepoDir, "update-ref", "-d", "--", fetchRef)
+				unlockDel()
+			}
+		}()
+		refspec := fmt.Sprintf("+%s:%s", req.Spec.RefName, fetchRef)
+		if _, err := runHardenedGit(ctx, req.RepoDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", localRemote, refspec); err != nil {
+			return fmt.Errorf("git fetch remote ref %s: %w", req.Spec.RefName, err)
+		}
+		verifiedSHA, err := resolveCommitSHA(ctx, req.RepoDir, fetchRef)
+		if err != nil {
+			return fmt.Errorf("verify fetched ref %s: %w", fetchRef, err)
+		}
+		if verifiedSHA != req.Spec.CommitSHA {
+			return fmt.Errorf("%w: remote ref %s resolved to %s != expected %s", ErrInvalidGitSpec, req.Spec.RefName, verifiedSHA, req.Spec.CommitSHA)
+		}
+		unlockApply, err := lockGitCommonDir(ctx, req.RepoDir)
+		if err != nil {
+			return err
+		}
+		defer unlockApply()
+		if _, err := runHardenedGit(ctx, req.RepoDir, "update-ref", "--", isolatedRef, verifiedSHA); err != nil {
+			return fmt.Errorf("update isolated ref %s: %w", isolatedRef, err)
+		}
+		_, _ = runHardenedGit(ctx, req.RepoDir, "update-ref", "-d", "--", fetchRef)
+		fetchRefDeleted = true
+		if req.TargetBranch != "" {
+			if _, err := runHardenedGit(ctx, req.RepoDir, "checkout", "-B", req.TargetBranch, verifiedSHA, "--"); err != nil {
+				return fmt.Errorf("checkout %s: %w", req.TargetBranch, err)
+			}
+		}
+		return nil
+	}
+
 	unlock, err := lockGitCommonDir(ctx, req.RepoDir)
 	if err != nil {
 		return err
@@ -1185,39 +1268,6 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 			return verifyAndCheckoutCommitLocked(ctx, req.RepoDir, req.Spec.CommitSHA, req.TargetBranch)
 		}
 		return applyGitBundleBytesLocked(ctx, req.RepoDir, isolatedRef, req.Spec.CommitSHA, req.TargetBranch, packetMeshBundle, maxBytes)
-
-	case CodeSyncModeGitRef:
-		if err := ValidateGitRefName(req.Spec.RefName); err != nil {
-			return err
-		}
-		localRemote := strings.TrimSpace(req.LocalGitRemote)
-		if localRemote == "" {
-			localRemote = strings.TrimSpace(os.Getenv(EnvComlinkGitRemote))
-		}
-		if localRemote == "" {
-			return ErrGitRefRemoteDisabled
-		}
-		if err := ValidateConfiguredGitRemote(ctx, req.RepoDir, localRemote); err != nil {
-			return err
-		}
-		refspec := fmt.Sprintf("+%s:%s", req.Spec.RefName, isolatedRef)
-		if _, err := runHardenedGit(ctx, req.RepoDir, "fetch", "--no-tags", "--", localRemote, refspec); err != nil {
-			return fmt.Errorf("git fetch remote ref %s: %w", req.Spec.RefName, err)
-		}
-		verifiedSHA, err := resolveCommitSHA(ctx, req.RepoDir, isolatedRef)
-		if err != nil {
-			return fmt.Errorf("verify isolated ref %s: %w", isolatedRef, err)
-		}
-		if verifiedSHA != req.Spec.CommitSHA {
-			_, _ = runHardenedGit(ctx, req.RepoDir, "update-ref", "-d", "--", isolatedRef)
-			return fmt.Errorf("%w: remote ref %s resolved to %s != expected %s", ErrInvalidGitSpec, req.Spec.RefName, verifiedSHA, req.Spec.CommitSHA)
-		}
-		if req.TargetBranch != "" {
-			if _, err := runHardenedGit(ctx, req.RepoDir, "checkout", "-B", req.TargetBranch, isolatedRef, "--"); err != nil {
-				return fmt.Errorf("checkout %s: %w", req.TargetBranch, err)
-			}
-		}
-		return nil
 
 	default:
 		return fmt.Errorf("%w: unsupported code sync mode %q", ErrInvalidGitSpec, mode)

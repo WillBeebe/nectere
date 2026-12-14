@@ -973,6 +973,14 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 			}
 			return append([]string(nil), flight.tips...), nil
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && repoFingerprint != "" {
+				f.mu.Lock()
+				fallback := f.staleRepoProbeTipsLocked(peerNumber, repoFingerprint)
+				f.mu.Unlock()
+				if len(fallback) > 0 {
+					return fallback, nil
+				}
+			}
 			return nil, ctx.Err()
 		}
 	}
@@ -996,9 +1004,18 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 	f.mu.Unlock()
 
 	finishFlight := func(tips []string, err error) ([]string, error) {
+		var usedStale bool
 		f.mu.Lock()
 		delete(f.repoProbes, probeID)
-		if err == nil && len(tips) > 0 && repoFingerprint != "" && f.repoProbeCacheTTL > 0 {
+		if err != nil && errors.Is(err, context.DeadlineExceeded) && repoFingerprint != "" {
+			if fallback := f.staleRepoProbeTipsLocked(peerNumber, repoFingerprint); len(fallback) > 0 {
+				log.Printf("[comlinkbridge/federation] repo_sync_probe timed out for peer=%.16s; reusing %d cached tip(s)", peerNumber, len(fallback))
+				tips = fallback
+				err = nil
+				usedStale = true
+			}
+		}
+		if err == nil && !usedStale && len(tips) > 0 && repoFingerprint != "" && f.repoProbeCacheTTL > 0 {
 			if f.repoProbeCache == nil {
 				f.repoProbeCache = make(map[string]repoProbeCacheEntry)
 			}
@@ -1044,6 +1061,22 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 	case <-ctx.Done():
 		return finishFlight(nil, ctx.Err())
 	}
+}
+
+func (f *PeerSessions) staleRepoProbeTipsLocked(peerNumber, repoFingerprint string) []string {
+	fp := strings.TrimSpace(repoFingerprint)
+	if f.repoProbeCacheTTL <= 0 || fp == "" {
+		return nil
+	}
+	c := f.circuits[peerNumber]
+	if c == nil || !c.answered || c.callID == "" {
+		return nil
+	}
+	ent, ok := f.repoProbeCache[peerNumber+"\x00"+fp]
+	if !ok || len(ent.tips) == 0 || time.Since(ent.fetchedAt) >= defaultRepoProbeStaleFallbackTTL {
+		return nil
+	}
+	return append([]string(nil), ent.tips...)
 }
 
 // SendHeartbeats transmits host_heartbeat pings carrying HostCapacity (and NO repo tips)

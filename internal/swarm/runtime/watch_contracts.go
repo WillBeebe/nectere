@@ -33,8 +33,9 @@ type WatchSnapshot struct {
 	Peers                        []PeerObservation
 }
 type PeerObservation struct {
-	PeerNumber, State string
-	Online            bool
+	PeerNumber, State          string
+	Online                     bool
+	FreeSlots, MaxLocalWorkers int
 }
 type RemoteObservation struct {
 	Conversation, Peer  string

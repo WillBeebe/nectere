@@ -95,6 +95,14 @@ func (f *PeerSessions) PickHostForTask(modelFamily string) (string, HostCapacity
 	return bestPeer, cloneHostCapacity(bestCap), true
 }
 
+// virtualSlotRetiredByCapacity reports whether a remote capacity sample is fresh
+// enough to retire a virtual slot reservation. Keeping reservations for at least
+// VirtualSlotMinHold prevents a heartbeat arriving mid-burst (before dispatched
+// tasks register on the peer) from wiping out the batch's pending slot counts.
+func virtualSlotRetiredByCapacity(res virtualSlotReservation, capUpdatedAt time.Time) bool {
+	return !capUpdatedAt.IsZero() && capUpdatedAt.After(res.CreatedAt.Add(VirtualSlotMinHold))
+}
+
 func (f *PeerSessions) reserveVirtualSlotLocked(peerNum, slotKey string, now time.Time) {
 	if f == nil || peerNum == "" {
 		return
@@ -147,8 +155,8 @@ func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) Ho
 			delete(m, k)
 			continue
 		}
-		// Retire virtual reservation once a fresher remote capacity sample arrives.
-		if !capInfo.UpdatedAt.IsZero() && capInfo.UpdatedAt.After(res.CreatedAt) {
+		// Retire virtual reservation once a remote capacity sample arrives past the min hold window.
+		if virtualSlotRetiredByCapacity(res, capInfo.UpdatedAt) {
 			delete(m, k)
 			continue
 		}
@@ -229,6 +237,35 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 	localCapFn := snap.localCapFn
 	hostLabel := snap.hostLabel
 	dualLane := snap.dualLane
+	if profile.SpreadBatch {
+		// Compute local capacity before taking f.mu to avoid invoking external callbacks
+		// under the lock, then serialize candidate read, scoring, and slot reservation so
+		// concurrent batch/pool spawns do not all read the same snapshot and pick one peer.
+		localCand := HostCandidate{
+			PeerID:   "local",
+			IsLocal:  true,
+			Capacity: buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane),
+			Online:   true,
+		}
+		f.mu.lockInternal()
+		defer f.mu.unlockInternal()
+		if f.closed {
+			return ScoreHostResult{FailClosedError: "federation bridge closed"}
+		}
+		curGen := f.mu.gen.Load()
+		curSnap := f.peerDirSnap.Load()
+		if curSnap == nil || curSnap.muGen != curGen {
+			curSnap = f.buildPeerDirSnapshotLocked(curGen)
+			f.peerDirSnap.Store(curSnap)
+		}
+		peers := collectRemoteCandidatesFromSnapshot(curSnap, nil, now)
+		res := ScoreHost(localCand, peers, profile)
+		if res.Winner != nil && !res.Winner.IsLocal && res.Winner.PeerID != "" {
+			f.reserveVirtualSlotLocked(res.Winner.PeerID, strings.TrimSpace(profile.ReserveSlotKey), now)
+			f.publishPeerDirSnapshotLocked()
+		}
+		return res
+	}
 	peers := collectRemoteCandidatesFromSnapshot(snap, nil, now)
 
 	key := stickyAffinityKey{

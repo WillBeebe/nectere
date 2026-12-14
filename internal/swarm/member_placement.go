@@ -247,6 +247,18 @@ func (m *Manager) isLocalUnderPressure(modelFamily, bucketID, role string, track
 	return placement.LocalUnderPressure(facts)
 }
 
+// spawnSlotReservationKey names the virtual remote slot a spawning member holds between
+// host selection and the chosen peer's next capacity heartbeat. It is stable per
+// (swarm, member) so a retried spawn replaces its own reservation instead of adding one.
+func spawnSlotReservationKey(swarmID, memberName string) string {
+	swarmID = strings.TrimSpace(swarmID)
+	memberName = strings.ToLower(strings.TrimSpace(memberName))
+	if swarmID == "" || memberName == "" {
+		return ""
+	}
+	return swarmID + ":" + memberName
+}
+
 // selectSpawnHostForProfile delegates spawn placement to m.selectHostForTaskProfile,
 // except when an existing TaskRecord explicitly overrode InferHeavyCompute to false:
 // comlink_hooks.go:selectHostForTaskProfile re-runs InferHeavyCompute whenever

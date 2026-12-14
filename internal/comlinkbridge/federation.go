@@ -232,6 +232,15 @@ type SwarmFederationAPI interface {
 	SubmitRemoteWitnessReview(swarmID, memberName, taskName string, dissent bool, assessment string, att *nex.ExecutionAttestation) (*swarm.TaskRecord, error)
 }
 
+// remoteReviewOverflowArchiver is an optional capability interface satisfied by
+// *swarm.Manager. It stores the complete text of a remote witness assessment that
+// exceeds Nexum's 4096-byte review cap in the swarm's content-addressed ArtifactStore
+// and returns its SHA-256 hex digest, so the truncated inline review can reference a
+// durable copy (readable with nex_artifact_read digests=[...]).
+type remoteReviewOverflowArchiver interface {
+	ArchiveRemoteReviewOverflow(swarmID, fullAssessment string) (digest string, err error)
+}
+
 // swarmSnapshotGetter is an optional capability interface satisfied by *swarm.Manager
 // (and omitted safely by minimal mock SwarmFederationAPI implementations in tests)
 // to fetch parent swarm workspace URIs and default permission policy during dispatch.
@@ -1568,8 +1577,9 @@ func closeBulkAnswerChLocked(c *hostCircuit) {
 }
 
 const (
-	defaultRepoProbeCacheTTL    = 10 * time.Second
-	defaultRepoSyncProbeTimeout = 15 * time.Second
+	defaultRepoProbeCacheTTL         = 10 * time.Second
+	defaultRepoProbeStaleFallbackTTL = 10 * time.Minute
+	defaultRepoSyncProbeTimeout      = 15 * time.Second
 )
 
 type repoProbeCacheEntry struct {
@@ -2032,6 +2042,7 @@ const (
 	ScoreHostSwitchCooldown         = 45 * time.Second
 	ScoreHostStickyTTL              = 30 * time.Minute
 	VirtualSlotReservationTTL       = 30 * time.Second
+	VirtualSlotMinHold              = 8 * time.Second
 )
 
 // NormalizePlacementPolicy canonicalizes placement policy names, defaulting to auto_resource.
@@ -2394,11 +2405,9 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 			usedSlots = capInfo.MaxLocalWorkers - capInfo.FreeSlots
 		}
 		if usedSlots > 0 {
-			usedPen := int64(usedSlots) * 18
-			if usedPen > 600 {
-				usedPen = 600
-			}
-			score -= usedPen
+			// Keep the per-slot penalty uncapped for SpreadBatch so oversubscribed
+			// waves (usedSlots > MaxLocalWorkers) keep spreading evenly across hosts.
+			score -= int64(usedSlots) * 18
 		}
 	}
 	return score, degraded, ""
@@ -2441,6 +2450,37 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 	}
 	for i := range peers {
 		evalOne(&peers[i])
+	}
+
+	if len(ranked) == 0 && profile.SpreadBatch && profile.MinFreeSlots <= 1 && !cfg.isZeroTokenModeB {
+		hasFullRemote := false
+		for _, r := range rejected {
+			if !r.IsLocal && r.Reason == "insufficient_free_slots" {
+				hasFullRemote = true
+				break
+			}
+		}
+		if hasFullRemote {
+			// Remote InboundDaemonHandler bounds live execution via execSem and starts
+			// taskTimeout only after acquisition, so oversubscribed batch spawns can queue
+			// across otherwise-healthy full peers without relaxing any other safety gate.
+			queueCfg := cfg
+			queueCfg.minFree = 0
+			for i := range peers {
+				h := &peers[i]
+				sc, deg, rej := scoreSingleCandidate(h, &queueCfg, &profile)
+				if rej != "" {
+					continue
+				}
+				ranked = append(ranked, ScoredHostCandidate{
+					PeerID:   strings.TrimSpace(h.PeerID),
+					IsLocal:  false,
+					Score:    sc,
+					Degraded: deg,
+					Capacity: h.Capacity,
+				})
+			}
+		}
 	}
 
 	slices.SortFunc(ranked, func(a, b ScoredHostCandidate) int {

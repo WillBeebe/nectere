@@ -554,6 +554,29 @@ func (w *Watchdog) Tick() bool {
 	//    and escalate to @coordinator if killed or still unresponsive.
 	//    Compute peerOnlineByID once for both remote witnesses and remote active workers.
 	peerOnlineByID := w.snapshotComlinkPeerOnlineMap(snapshot.Peers, now)
+	peerSaturatedByID := make(map[string]bool, len(snapshot.Peers))
+	for _, p := range snapshot.Peers {
+		if pn := strings.TrimSpace(p.PeerNumber); pn != "" && p.MaxLocalWorkers > 0 && p.FreeSlots <= 0 {
+			peerSaturatedByID[pn] = true
+		}
+	}
+	type reviewHead struct {
+		reportedAt time.Time
+		taskName   string
+	}
+	earliestReviewByWitness := make(map[string]reviewHead, len(stalledReviews))
+	for _, sr := range stalledReviews {
+		for _, uw := range sr.UnreviewedWitnesses {
+			if !IsComlinkConvID(uw.ConvID) {
+				continue
+			}
+			wk := sr.SwarmID + ":" + uw.Name
+			prev, ok := earliestReviewByWitness[wk]
+			if !ok || sr.ReportedAt.Before(prev.reportedAt) || (sr.ReportedAt.Equal(prev.reportedAt) && sr.TaskName < prev.taskName) {
+				earliestReviewByWitness[wk] = reviewHead{reportedAt: sr.ReportedAt, taskName: sr.TaskName}
+			}
+		}
+	}
 	activeStallKeys := make(map[string]bool)
 	for _, sr := range stalledReviews {
 		for _, uw := range sr.UnreviewedWitnesses {
@@ -600,12 +623,19 @@ func (w *Watchdog) Tick() bool {
 
 			effectiveEscalateTimeout := escalateTimeout
 			var witnessPeer string
+			deferRemoteQueue := false
 			if isComlink {
 				_, witnessPeer, _, _, _ = lookupStalledComlinkTarget(snapshot.RemoteTargets, sr.SwarmID, uw.Name, sr.TaskName, uw.ConvID, now)
 				if escalateTimeout >= defaultWitnessEscalateTimeout && remoteWitnessEscalateTimeout > effectiveEscalateTimeout {
 					peerOnline, peerKnown := peerOnlineByID[witnessPeer]
 					if witnessPeer == "" || !peerKnown || peerOnline {
 						effectiveEscalateTimeout = remoteWitnessEscalateTimeout
+						head, hasHead := earliestReviewByWitness[sr.SwarmID+":"+uw.Name]
+						queuedBehindEarlier := hasHead && head.taskName != sr.TaskName
+						withinCap := remoteActiveTimeout <= 0 || sr.ReportedAt.IsZero() || now.Sub(sr.ReportedAt) < remoteActiveTimeout
+						if withinCap && (peerSaturatedByID[witnessPeer] || queuedBehindEarlier) {
+							deferRemoteQueue = true
+						}
 					}
 				}
 			}
@@ -613,6 +643,13 @@ func (w *Watchdog) Tick() bool {
 			w.mu.Lock()
 			rewokeAt, alreadyRewoken := w.witnessRewoken[key]
 			alreadyEscalated := w.witnessEscalated[key]
+			if deferRemoteQueue && !alreadyEscalated {
+				// Do not consume a remote witness's 10m execution grace while its peer is
+				// saturated or an earlier review occupies the same serialized witness lock.
+				w.witnessRewoken[key] = now
+				w.mu.Unlock()
+				continue
+			}
 			if !alreadyRewoken {
 				w.witnessRewoken[key] = now
 				w.mu.Unlock()

@@ -182,7 +182,13 @@ func (b watchdogBridge) Observe(ctx context.Context, req swarmruntime.WatchReque
 		snap, err := m.ListFederationPeers(pctx, FederationPeerQuery{IncludeOffline: true})
 		if err == nil {
 			for _, p := range snap.Peers {
-				out.Peers = append(out.Peers, swarmruntime.PeerObservation{PeerNumber: p.PeerNumber, State: p.State, Online: p.Online})
+				out.Peers = append(out.Peers, swarmruntime.PeerObservation{
+					PeerNumber:      p.PeerNumber,
+					State:           p.State,
+					Online:          p.Online,
+					FreeSlots:       p.FreeSlots,
+					MaxLocalWorkers: p.MaxLocalWorkers,
+				})
 			}
 		}
 	}
