@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -346,4 +347,220 @@ func TestSpawnStartTaper_WaitingPathsDrainAndPeriodicBackstopOffLock(t *testing.
 		}
 	}
 	wantTrue(t, foundTrial, "expected taper trial for t_backstop")
+}
+
+func TestSpawnStartTaper_SpawnReverifyOnConcurrentDeactivationDuringEval(t *testing.T) {
+	enteredEval := make(chan struct{}, 1)
+	releaseEval := make(chan struct{})
+	var gateOnce atomic.Bool
+
+	tr := &taperTestTransport{}
+	tr.handler = func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+		if hook == decisions.HookTaskStartRouter && gateOnce.CompareAndSwap(false, true) {
+			select {
+			case enteredEval <- struct{}{}:
+			default:
+			}
+			<-releaseEval
+		}
+		return makeStartRouterResp("fast_standard", 0.94, 1, 1.0)
+	}
+
+	h, tls, _ := newTaperTestHarness(t, tr)
+	f := h.initSwarm("conv-coord-deact", "Spawn Deact", "Verify status/hydration snapshot before unlock", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.StartRoutingEnabled = true
+		})
+	})
+	spawnParked(f, "v1", RoleVerifier, "opus-high")
+	f.task("t_deact", "Concurrent deactivation task", func(r *CreateTaskRequest) {
+		r.OwnedPaths = []string{"pkg/deact.go"}
+	})
+
+	type spawnRes struct {
+		mem *MemberRecord
+		err error
+	}
+	resCh := make(chan spawnRes, 1)
+	go func() {
+		mem, err := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+			SwarmID:      f.id,
+			CallerConvID: f.coordConv,
+			Name:         "w-deact",
+			Role:         RoleWorker,
+			Model:        "auto",
+			Brief:        "Deact spawn",
+			TaskName:     "t_deact",
+		})
+		resCh <- spawnRes{mem: mem, err: err}
+	}()
+
+	select {
+	case <-enteredEval:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for unlocked prepareClaimTask")
+	}
+
+	var deactConv string
+	waitFor(t, 2*time.Second, "w-deact visible before deactivation", func() bool {
+		if m := f.state().Members["w-deact"]; m != nil {
+			deactConv = m.ConversationID
+			return true
+		}
+		return false
+	})
+
+	ls := f.live()
+	ls.mu.Lock()
+	noErr(t, ls.aggregate.SetTerminalStatus(SwarmStatusCancelled, time.Now().UTC()), "SetTerminalStatus")
+	cancelledMeta := ls.aggregate.Metadata()
+	ls.active.Store(false)
+	ls.aggregate.RestoreMetadata(nil)
+	ls.mu.Unlock()
+
+	stopToggle := make(chan struct{})
+	toggleDone := make(chan struct{})
+	go func() {
+		defer close(toggleDone)
+		for i := 0; ; i++ {
+			select {
+			case <-stopToggle:
+				return
+			default:
+			}
+			ls.mu.Lock()
+			if i%2 == 0 {
+				ls.aggregate.RestoreMetadata(cancelledMeta)
+			} else {
+				ls.aggregate.RestoreMetadata(nil)
+			}
+			ls.mu.Unlock()
+		}
+	}()
+	defer func() {
+		close(stopToggle)
+		<-toggleDone
+		ls.mu.Lock()
+		ls.aggregate.RestoreMetadata(cancelledMeta)
+		ls.mu.Unlock()
+	}()
+
+	close(releaseEval)
+	got := <-resCh
+	wantTrue(t, got.err != nil, "SpawnMember must fail when swarm deactivates while unlocked")
+	wantContains(t, got.err.Error(), "is no longer active", "expected inactive swarm error")
+	wantEq(t, len(tls.sentFor(deactConv)), 0, "deactivated swarm member must not receive kickoff")
+}
+
+func TestSpawnStartTaper_PreEvaluateWaitingPathsRerouteReadOnlyAndRaceFree(t *testing.T) {
+	runConcurrent := func(t *testing.T, name string, useLazyPool bool) {
+		t.Helper()
+		tr := &taperTestTransport{}
+		var lsRef atomic.Pointer[liveSwarm]
+		tr.handler = func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+			if hook == decisions.HookTaskStartRouter {
+				if ls := lsRef.Load(); ls != nil {
+					ls.mu.Lock()
+					ls.mu.Unlock()
+				}
+				return makeStartRouterResp("fast_standard", 0.94, 1, 1.0)
+			}
+			return makeModelTaperResp("keep", 0.90, false, 1)
+		}
+
+		h, _, _ := newTaperTestHarness(t, tr)
+		f := h.initSwarm("conv-coord-reroute-"+name, "Reroute "+name, "Verify read-only reroute pre-eval under RLock", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+				p.StartRoutingEnabled = true
+			})
+		})
+		ls := f.live()
+		lsRef.Store(ls)
+
+		if !useLazyPool {
+			spawnParked(f, "v1", RoleVerifier, "opus-high")
+			spawnParked(f, "v2", RoleVerifier, "opus-high")
+		}
+		w1 := spawnParked(f, "w1", RoleWorker, "pro-next", func(r *SpawnMemberRequest) {
+			r.ExplicitModelPin = true
+		})
+		w2 := spawnTaperable(f, "w2", "pro-next")
+		f.tasks(
+			CreateTaskRequest{Name: "t_busy", Purpose: "Hold w1 active", OwnedPaths: []string{"pkg/busy.go"}},
+			CreateTaskRequest{Name: "t_wait", Purpose: "Waiting rework needing reroute", OwnedPaths: []string{"pkg/wait.go"}},
+		)
+		f.claim("t_busy", w1.Name)
+
+		var tracker *rootTreeTracker
+		ls.mu.Lock()
+		mutateTaskForTest(ls, "t_wait", func(rec *TaskRecord) {
+			rec.Status = TaskStatusWaitingPaths
+			rec.Generation = 1
+			rec.RequiredWitnesses = []string{"v-missing"}
+			rec.PendingReclaim = &PendingReclaimSpec{
+				Caller:   RoleCoordinator,
+				Assignee: w1.Name,
+				Reason:   "needs rework",
+			}
+		})
+		if useLazyPool {
+			tracker = newRootTreeTracker(f.id, RecursionPolicy{}, TreeBudget{MaxTokens: 100000}, time.Now().UTC())
+			tracker.UpsertPoolVerifier("pool-root", poolVerifierInfo{
+				Name:        "v-pool",
+				ConvID:      "conv-v-pool",
+				PublicID:    "pub-v-pool",
+				ModelFamily: "anthropic",
+				ModelEnum:   "opus-high",
+			})
+			ls.depth = 1
+			ls.treeTracker = tracker
+			ls.aggregate.InstallChildLineage(&SwarmLineage{
+				RootSwarmID:         f.id,
+				VerifierPoolSwarmID: "pool-root",
+				Depth:               1,
+			})
+		}
+		_ = ls.flushDirtyLocked()
+		preEff := ls.takePostUnlockEffectsLocked()
+		rrBefore := ls.witnessRR
+		ls.mu.Unlock()
+		h.mgr.runPostUnlockEffects(preEff)
+
+		const workers = 4
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				<-start
+				h.mgr.preEvaluateWaitingPaths(ls)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		ls.mu.Lock()
+		rrAfter := ls.witnessRR
+		dirtyEmpty := ls.dirtySet.Empty()
+		effectsEmpty := ls.pendingEffects.empty()
+		poolMember := ls.aggregate.Member("v-pool")
+		ls.mu.Unlock()
+
+		wantEq(t, rrAfter, rrBefore, "preEvaluateWaitingPaths must not mutate witnessRR")
+		wantTrue(t, dirtyEmpty, "preEvaluateWaitingPaths must not dirty swarm state")
+		wantTrue(t, effectsEmpty, "preEvaluateWaitingPaths must not queue post-unlock effects")
+		wantTrue(t, h.mgr.dynamicModel.hasPreparedStartLocked(f.id, "t_wait", w2.Name, 1), "expected prepared start for rerouted w2")
+		if useLazyPool {
+			wantTrue(t, poolMember == nil, "preEvaluateWaitingPaths must not enroll lazy pool verifier")
+			poolList := tracker.ListPoolVerifiers("pool-root")
+			wantEq(t, len(poolList), 1, "pool verifier list length")
+			wantEq(t, poolList[0].InFlight, 0, "preEvaluateWaitingPaths must not increment pool verifier InFlight")
+		}
+	}
+
+	t.Run("local_verifiers", func(t *testing.T) { runConcurrent(t, "local", false) })
+	t.Run("lazy_pool_verifier", func(t *testing.T) { runConcurrent(t, "pool", true) })
 }

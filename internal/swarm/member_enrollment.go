@@ -1164,17 +1164,21 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			ls.mu.Unlock()
 			m.dynamicModel.prepareClaimTask(ls, caller, claimReq)
 			ls.mu.Lock()
-			curMem := ls.aggregate.Member(name)
-			if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive ||
-				!enrolledObs.Matches(curMem) || curMem.State == MemberStateKilled {
+			swarmInactive := !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive
+			st := ""
+			var curMem *MemberRecord
+			if swarmInactive {
+				if ls.aggregate.Hydrated() {
+					st = ls.aggregate.Status()
+				}
+			} else {
+				curMem = ls.aggregate.Member(name)
+			}
+			if swarmInactive || !enrolledObs.Matches(curMem) || curMem.State == MemberStateKilled {
 				eff := ls.takePostUnlockEffectsLocked()
 				ls.mu.Unlock()
 				m.runPostUnlockEffects(eff)
-				if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
-					st := ""
-					if ls.aggregate.Hydrated() {
-						st = ls.aggregate.Status()
-					}
+				if swarmInactive {
 					return nil, fmt.Errorf("swarm %q is no longer active (status=%s)", ls.swarmID, st)
 				}
 				return nil, fmt.Errorf("member @%s enrollment changed before task claim", name)
