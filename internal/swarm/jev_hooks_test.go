@@ -622,10 +622,14 @@ func TestJev_StrictShadowInvariantHangingAndFailingTransport(t *testing.T) {
 }
 
 func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.T) {
-	// 1. Active cost_router routes untagged tasks via fast transport, preserves explicit tiers,
-	//    and clamps by MaxCostTierRank.
+	// 1. Active cost_router routes untagged tasks via fast transport on CreateTasksBatch
+	//    and preserves explicit tiers without mutating the caller's slice.
+	var calls atomic.Int32
 	tr := &jevMockTransport{
 		fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+			if _, ok := req.Questions["cost_tier"]; ok {
+				calls.Add(1)
+			}
 			txt := req.Input[0].Text.Text
 			choice := CostTierComplex
 			if strings.Contains(txt, "t_crit") {
@@ -644,40 +648,101 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 	}
 	runner := newTestJevRunner(t, tr)
 	defer func() { _ = runner.Close() }()
+	// Keep async Jev hook telemetry on a separate runner so background SubmitPrompt
+	// calls from jevOnCreateTasksBatch cannot race with synchronous calls counting.
+	jevRunner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
+	defer func() { _ = jevRunner.Close() }()
 
 	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
 	defer h.mgr.Close()
-	h.mgr.SetJevRunner(runner)
+	h.mgr.SetDecisionsRunner(runner)
+	h.mgr.SetJevRunner(jevRunner)
 	f := h.initSwarm("conv-coord-cr", "Active Cost Router", "Test active cost_router routing")
-	ls, _, err := h.mgr.resolveSwarmAndMember(f.id, f.coordConv)
-	noErr(t, err, "resolveSwarmAndMember")
+	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true when taper off")
 
 	reqs := []CreateTaskRequest{
 		{Name: "t_auto", Purpose: "Refactor distributed scheduler lock ordering"},
 		{Name: "t_explicit", Purpose: "Small doc typo", CostTier: CostTierCritical},
 		{Name: "t_crit", Purpose: "Redesign consensus proof invariants"},
 	}
-	routedReqs, meta := h.mgr.jevRouteCostTiers(context.Background(), ls, reqs)
-	wantEq(t, routedReqs[0].CostTier, CostTierComplex, "untagged task routed by Jev")
-	wantTrue(t, meta[0].routed && meta[0].source == "decisions" && meta[0].decisionID != "", "meta[0] populated")
-	wantEq(t, routedReqs[1].CostTier, CostTierCritical, "explicit tier preserved")
-	wantTrue(t, !meta[1].routed, "explicit tier skipped Jev sync call")
-	wantEq(t, routedReqs[2].CostTier, CostTierCritical, "critical task routed by Jev")
+	created, err := h.mgr.CreateTasksBatch(f.id, f.coordConv, reqs)
+	noErr(t, err, "CreateTasksBatch active cost_router")
+	wantEq(t, created[0].CostTier, CostTierComplex, "untagged task routed by decisions")
+	wantEq(t, created[1].CostTier, CostTierCritical, "explicit tier preserved")
+	wantEq(t, created[2].CostTier, CostTierCritical, "critical task routed by decisions")
+	wantEq(t, calls.Load(), int32(2), "explicit tier skipped sync cost_router call")
 	wantEq(t, reqs[0].CostTier, "", "caller slice not mutated in place")
 
-	// 2. Skip actuation when DynamicModelPolicy is active/ab with StartRoutingEnabled=true.
+	// 2. Skip actuation when DynamicModelPolicy is active/ab with StartRoutingEnabled=true,
+	//    and leave shadow or StartRoutingEnabled=false unaffected.
 	activePol := DefaultDynamicModelPolicy()
 	activePol.Mode = TaperModeActive
 	activePol.StartRoutingEnabled = true
 	h.mgr.SetDynamicModelPolicy(&activePol)
-	skippedReqs, skippedMeta := h.mgr.jevRouteCostTiers(context.Background(), ls, reqs[:1])
-	wantEq(t, skippedReqs[0].CostTier, "", "skipped when dynamic taper start routing active")
-	wantTrue(t, skippedMeta == nil, "nil metadata when skipped for taper")
-	h.mgr.SetDynamicModelPolicy(nil)
+	wantTrue(t, !h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier false when dynamic taper start routing active")
+	calls.Store(0)
+	skipped, err := h.mgr.CreateTasksBatch(f.id, f.coordConv, []CreateTaskRequest{
+		{Name: "t_taper_skip", Purpose: "Refactor distributed scheduler lock ordering"},
+	})
+	noErr(t, err, "CreateTasksBatch taper skipped")
+	wantEq(t, skipped[0].CostTier, "", "skipped when dynamic taper start routing active")
+	wantEq(t, calls.Load(), int32(0), "zero cost_router calls when dynamic taper start routing active")
 
-	// 3. Fail open to FallbackDecider when primary transport fails.
+	abPol := DefaultDynamicModelPolicy()
+	abPol.Mode = TaperModeAB
+	abPol.StartRoutingEnabled = true
+	h.mgr.SetDynamicModelPolicy(&abPol)
+	wantTrue(t, !h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier false when dynamic taper ab start routing active")
+
+	shadowPol := DefaultDynamicModelPolicy()
+	shadowPol.Mode = TaperModeShadow
+	shadowPol.StartRoutingEnabled = true
+	h.mgr.SetDynamicModelPolicy(&shadowPol)
+	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true when taper mode is shadow")
+
+	abNoStartPol := DefaultDynamicModelPolicy()
+	abNoStartPol.Mode = TaperModeAB
+	abNoStartPol.StartRoutingEnabled = false
+	h.mgr.SetDynamicModelPolicy(&abNoStartPol)
+	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true when StartRoutingEnabled=false")
+
+	h.mgr.SetDynamicModelPolicy(nil)
+	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true after policy cleared")
+
+	// 3. Slow transport (stubby without FallbackDecider) skips blocking sync calls.
+	slowRunner := newTestJevRunner(t, decisions.NewStubbyTransport(decisions.StubbyConfig{StubbyBin: "/nonexistent-stubby"}))
+	defer func() { _ = slowRunner.Close() }()
+	h.mgr.SetJevRunner(slowRunner)
+	wantTrue(t, !h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier false for slow transport without fallback")
+	slowRunner.SetFallbackDecider(decisions.FallbackDeciderFunc{
+		Label: "slow-fb",
+		Fn: func(ctx context.Context, spec decisions.PromptSpec, cause error) (decisions.CreateDecisionResponse, error) {
+			return decisions.CreateDecisionResponse{}, decisions.ErrDecisionsUnavailable
+		},
+	})
+	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true for slow transport with fallback")
+	slowRunner.SetFallbackDecider(nil)
+	h.mgr.SetJevRunner(jevRunner)
+
+	h.mgr.SetDecisionsRunner(slowRunner)
+	slowCreated, err := h.mgr.CreateTasksBatch(f.id, f.coordConv, []CreateTaskRequest{
+		{Name: "t_slow_skip", Purpose: "Refactor distributed scheduler lock ordering"},
+	})
+	noErr(t, err, "CreateTasksBatch slow transport")
+	wantEq(t, slowCreated[0].CostTier, "", "slow transport drops to shadow_only without sync override")
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer flushCancel()
+	noErr(t, slowRunner.Flush(flushCtx), "slowRunner.Flush")
+	wantTrue(t, slowRunner.Stats().Enqueued >= 1, "slow transport still submits async shadow prompt")
+
+	// 4. Fail open to FallbackDecider when primary transport fails.
+	var fallbackCalls atomic.Int32
 	cfgFB := decisions.DefaultConfig(t.TempDir())
 	cfgFB.Mode = decisions.ModeShadow
+	cfgFB.DBPath = filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+	cfgFB.ABSampleRate = 0
+	cfgFB.FallbackModel = cfgFB.Model
+	cfgFB.CallTimeout = 2 * time.Second
 	cfgFB.Transport = &jevMockTransport{
 		fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 			return decisions.CreateDecisionResponse{}, decisions.ErrDecisionsUnavailable
@@ -686,6 +751,7 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 	cfgFB.FallbackDecider = decisions.FallbackDeciderFunc{
 		Label: "llm-router",
 		Fn: func(ctx context.Context, spec decisions.PromptSpec, cause error) (decisions.CreateDecisionResponse, error) {
+			fallbackCalls.Add(1)
 			return decisions.CreateDecisionResponse{
 				Answers: map[string]decisions.Answer{
 					"cost_tier": {Confidence: 0.80, Choice: &decisions.ChoiceAnswer{Choice: CostTierStandard}},
@@ -697,17 +763,24 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 	fbRunner, err := decisions.NewShadowRunner(cfgFB)
 	noErr(t, err, "NewShadowRunner fallback")
 	defer func() { _ = fbRunner.Close() }()
-	h.mgr.SetJevRunner(fbRunner)
-	fbReqs, fbMeta := h.mgr.jevRouteCostTiers(context.Background(), ls, reqs[:1])
-	wantEq(t, fbReqs[0].CostTier, CostTierStandard, "fallback decider tier applied")
-	wantTrue(t, fbMeta[0].routed && fbMeta[0].source == "fallback:llm-router", "fallback source recorded")
+	h.mgr.SetDecisionsRunner(fbRunner)
+	fbCreated, err := h.mgr.CreateTasksBatch(f.id, f.coordConv, []CreateTaskRequest{
+		{Name: "t_fb", Purpose: "Refactor distributed scheduler lock ordering"},
+	})
+	noErr(t, err, "CreateTasksBatch fallback decider")
+	wantEq(t, fbCreated[0].CostTier, CostTierStandard, "fallback decider tier applied")
+	wantEq(t, fallbackCalls.Load(), int32(1), "fallback decider invoked once")
 
-	// 4. Fail open to SuggestAutoTaskCostTier when both primary and fallback are unavailable.
+	// 5. Fail open to heuristic baseline when both primary and fallback are unavailable.
 	fbRunner.SetFallbackDecider(nil)
-	scanReqs := []CreateTaskRequest{{Name: "scan_repo", Purpose: "List files in repo", ReadOnly: true}}
-	foReqs, foMeta := h.mgr.jevRouteCostTiers(context.Background(), ls, scanReqs)
-	wantEq(t, foReqs[0].CostTier, CostTierTrivial, "keyword fallback applied on fail-open")
-	wantTrue(t, !foMeta[0].routed, "fail-open leaves routed=false")
+	foCreated, err := h.mgr.CreateTasksBatch(f.id, f.coordConv, []CreateTaskRequest{
+		{Name: "scan_repo", Purpose: "List files in repo", ReadOnly: true},
+		{Name: "t_conc_fo", Purpose: "Fix race condition in scheduler", OwnedPaths: []string{"internal/swarm/**"}},
+	})
+	noErr(t, err, "CreateTasksBatch fail-open")
+	wantEq(t, foCreated[0].CostTier, "", "fail-open leaves readonly untagged task auto")
+	wantEq(t, SuggestAutoTaskCostTier(foCreated[0].Name, foCreated[0].Purpose, foCreated[0].ReadOnly), CostTierTrivial, "keyword heuristic remains trivial on fail-open")
+	wantEq(t, foCreated[1].CostTier, CostTierComplex, "concurrency heuristic applied on fail-open")
 }
 
 func TestJevLiveAdvisories_DAGReflexAndDissentTriage(t *testing.T) {

@@ -91,8 +91,29 @@ func (m *Manager) CreateTask(req CreateTaskRequest) (*TaskRecord, error) {
 	return recs[0], nil
 }
 
+// costRouterSuppressedByTaper reports whether synchronous cost_router evaluation
+// should be skipped for swarmID because dynamic start-routing tapering is actuating.
+func (m *Manager) costRouterSuppressedByTaper(swarmID string) bool {
+	if m == nil || m.dynamicModel == nil {
+		return false
+	}
+	m.mu.RLock()
+	ls := m.swarms[swarmID]
+	m.mu.RUnlock()
+	if ls == nil {
+		return false
+	}
+	ls.mu.Lock()
+	pol := m.dynamicModel.effectivePolicyLocked(ls)
+	ls.mu.Unlock()
+	return isTaperActuatingMode(pol.Mode) && pol.StartRoutingEnabled
+}
+
 func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest) []string {
 	if m == nil || len(reqs) == 0 {
+		return nil
+	}
+	if m.costRouterSuppressedByTaper(swarmID) {
 		return nil
 	}
 	runner, remote, _ := m.snapshotDecisions()

@@ -620,28 +620,12 @@ type jevTaskCreateItem struct {
 	requiredAgent     string
 	explicitCostTier  string
 	suggestedCostTier string
-	routedDecisionID  string
-	routedTier        string
-	routedBaseline    string
-	routedSource      string
 	ownedPaths        []string
 	depCount          int
 	gateDepCount      int
 	witnessCount      int
 	heavyCompute      bool
 	readOnly          bool
-}
-
-// jevRoutedCostTier captures a synchronous active cost_router result produced
-// before CreateTasksBatch acquires ls.mu so handleCreateTasks correlates outcomes
-// without submitting a duplicate Beyond request.
-// Pointer-containing fields precede the scalar tail.
-type jevRoutedCostTier struct {
-	decisionID   string
-	tier         string
-	baselineTier string
-	source       string // "decisions" | "fallback:<name>"
-	routed       bool
 }
 
 type jevBatchContext struct {
@@ -898,157 +882,15 @@ func (m *Manager) CanJevRouteCostTier(swarmID string) bool {
 		return false
 	}
 	ls.mu.Lock()
-	pol := m.dynamicModel.effectivePolicyLocked(ls)
-	skip := !ls.aggregate.Hydrated() || (isTaperActuatingMode(pol.Mode) && pol.StartRoutingEnabled)
+	hydrated := ls.aggregate.Hydrated()
 	ls.mu.Unlock()
-	return !skip
-}
-
-// jevRouteCostTiers synchronously evaluates cost_router via the fast Decisions API
-// (or optional FallbackDecider) for tasks whose CostTier is unset or "auto".
-// It runs strictly outside ls.mu, skips actuation when DynamicModelPolicy is actively
-// running start routing (to avoid double-calling Beyond or skewing A/B taper arms),
-// skips blocking calls on slow transports (e.g. stubby CLI) when no fallback decider
-// is attached, and fails open cleanly to SuggestAutoTaskCostTier.
-func (m *Manager) jevRouteCostTiers(ctx context.Context, ls *liveSwarm, reqs []CreateTaskRequest) ([]CreateTaskRequest, []jevRoutedCostTier) {
-	if m == nil || ls == nil || len(reqs) == 0 {
-		return reqs, nil
+	if !hydrated {
+		return false
 	}
-	runner := m.jevRunner.Load()
-	if runner == nil || !runner.IsHookActive(decisions.HookCostRouter) {
-		return reqs, nil
-	}
-	if !runner.IsFastTransport() && !runner.HasFallbackDecider() {
-		return reqs, nil
-	}
-	var untagged []int
-	for i := range reqs {
-		if NormalizeCostTier(reqs[i].CostTier) == "" && strings.TrimSpace(reqs[i].Purpose) != "" {
-			untagged = append(untagged, i)
-		}
-	}
-	if len(untagged) == 0 {
-		return reqs, nil
-	}
-
-	ls.mu.Lock()
-	if !ls.aggregate.Hydrated() {
-		ls.mu.Unlock()
-		return reqs, nil
-	}
-	pol := m.dynamicModel.effectivePolicyLocked(ls)
-	skipForTaper := isTaperActuatingMode(pol.Mode) && pol.StartRoutingEnabled
-	swarmID := ls.aggregate.SwarmID()
-	depth := ls.depth
-	annealingMode := ls.aggregate.AnnealingMode()
-	autoDepthDecay := ls.aggregate.AutoDepthDecay()
-	maxRank := ls.maxCostTierRankLocked()
-	ls.mu.Unlock()
-
-	if skipForTaper {
-		return reqs, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	outReqs := slices.Clone(reqs)
-	routed := make([]jevRoutedCostTier, len(reqs))
-	timeout := runner.CostRouterTimeout()
-	sem := make(chan struct{}, min(4, len(untagged)))
-	var wg sync.WaitGroup
-
-	for _, idx := range untagged {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-			req := outReqs[i]
-			name := sanitizeName(req.Name)
-			if name == "" {
-				name = req.Name
-			}
-			heavy := false
-			if req.HeavyCompute != nil {
-				heavy = *req.HeavyCompute
-			} else {
-				heavy = InferHeavyCompute(name, req.Purpose, req.CapabilityTags)
-			}
-			suggested := SuggestAutoTaskCostTier(name, req.Purpose, req.ReadOnly)
-			item := jevTaskCreateItem{
-				name:              name,
-				suggestedCostTier: suggested,
-				heavyCompute:      heavy,
-				readOnly:          req.ReadOnly,
-			}
-			baseTier, clamped := resolveJevBaselineCostTier(item, maxRank)
-			ctxSummary := fmt.Sprintf(
-				"swarm=%s depth=%d annealing=%s auto_depth_decay=%t max_cost_tier_rank=%d clamped=%t explicit_tier=none suggested_tier=%s heavy_compute=%t witnesses=%d",
-				swarmID, depth, nonEmpty(annealingMode, "off"), autoDepthDecay,
-				maxRank, clamped, nonEmpty(suggested, "none"), heavy, len(req.Witnesses),
-			)
-			spec := decisions.BuildCostRouterPrompt(decisions.CostRouterInput{
-				TaskName:           name,
-				Purpose:            req.Purpose,
-				AcceptanceCriteria: req.AcceptanceCriteria,
-				Agent:              req.RequiredAgent,
-				CurrentTier:        baseTier,
-				ContextSummary:     ctxSummary,
-				OwnedPaths:         req.OwnedPaths,
-				ReadOnly:           req.ReadOnly,
-			})
-			evalCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			res, source, evalErr := runner.EvaluateWithFallback(evalCtx, spec, decisions.ShadowMeta{
-				SwarmID:       swarmID,
-				TaskName:      name,
-				RunID:         swarmID,
-				NodeID:        name,
-				BaselineLabel: baseTier,
-			})
-			if evalErr != nil || res.Blocked {
-				// Fail open: preserve existing keyword default when unclassified.
-				if suggested != "" {
-					outReqs[i].CostTier = suggested
-				}
-				return
-			}
-			pred := NormalizeCostTier(res.Observation.PredictedLabel)
-			switch pred {
-			case CostTierTrivial, CostTierStandard, CostTierComplex, CostTierCritical:
-			default:
-				if suggested != "" {
-					outReqs[i].CostTier = suggested
-				}
-				return
-			}
-			if maxRank > 0 && CostTierRank(pred) > maxRank {
-				pred = CostTierFromRank(maxRank)
-			}
-			outReqs[i].CostTier = pred
-			routed[i] = jevRoutedCostTier{
-				decisionID:   res.DecisionID,
-				tier:         pred,
-				baselineTier: baseTier,
-				source:       source,
-				routed:       true,
-			}
-		}(idx)
-	}
-	wg.Wait()
-	return outReqs, routed
+	return !m.costRouterSuppressedByTaper(swarmID)
 }
 
 func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskRecord) {
-	m.jevOnCreateTasksBatchRouted(bctx, tasks, nil)
-}
-
-func (m *Manager) jevOnCreateTasksBatchRouted(bctx *jevBatchContext, tasks []*TaskRecord, routed []jevRoutedCostTier) {
 	if m == nil || bctx == nil || len(tasks) == 0 {
 		return
 	}
@@ -1057,7 +899,7 @@ func (m *Manager) jevOnCreateTasksBatchRouted(bctx *jevBatchContext, tasks []*Ta
 		return
 	}
 	items := make([]jevTaskCreateItem, 0, len(tasks))
-	for i, rec := range tasks {
+	for _, rec := range tasks {
 		if rec == nil {
 			continue
 		}
@@ -1074,12 +916,6 @@ func (m *Manager) jevOnCreateTasksBatchRouted(bctx *jevBatchContext, tasks []*Ta
 			witnessCount:      len(rec.RequiredWitnesses),
 			heavyCompute:      rec.HeavyCompute,
 			readOnly:          rec.ReadOnly,
-		}
-		if i < len(routed) && routed[i].routed {
-			item.routedDecisionID = routed[i].decisionID
-			item.routedTier = routed[i].tier
-			item.routedBaseline = routed[i].baselineTier
-			item.routedSource = routed[i].source
 		}
 		items = append(items, item)
 	}
@@ -1595,17 +1431,7 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload) {
 	})
 
 	// 2. cost_router for each created task, factoring SuggestAutoTaskCostTier & annealing boundaries.
-	// Tasks already routed synchronously by jevRouteCostTiers register directly for delayed outcome
-	// correlation without firing a duplicate Beyond request.
 	for _, t := range p.tasks {
-		if t.routedDecisionID != "" {
-			st.costRouters[jevTaskKey{swarmID: bctx.swarmID, taskName: t.name}] = &jevCostRouterEntry{
-				decisionID:   t.routedDecisionID,
-				baselineTier: t.routedBaseline,
-				initialRank:  CostTierRank(nonEmpty(t.routedTier, t.routedBaseline)),
-			}
-			continue
-		}
 		tier, clamped := resolveJevBaselineCostTier(t, bctx.maxCostTierRank)
 		costID := st.nextID(decisions.HookCostRouter, bctx.swarmID, t.name)
 		ctxSummary := fmt.Sprintf(
