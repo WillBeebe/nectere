@@ -31,6 +31,7 @@ build:
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-actuator ./cmd/nectere-actuator
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-compute ./cmd/nectere-compute
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-exec ./cmd/nectere-exec
 
 build-tui:
@@ -104,8 +105,9 @@ dist:
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
-	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-gate-witness $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-pacer $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec
+	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-gate-witness $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-pacer $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute
 	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DIST_STAGE)/
 	printf '%s\n' \
 		'import json, sys' \
@@ -149,7 +151,7 @@ dist:
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Antigravity plugin bundle: $(DIST_TARBALL)"
 
 clean:
-	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-relay bin/nectere-tui $(DIST_DIR)
+	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-compute bin/nectere-relay bin/nectere-tui $(DIST_DIR)
 
 CODEX_PLUGIN_LINK ?= $(if $(CODEX_HOME),$(CODEX_HOME)/plugins/codex-nectere,$(HOME)/.codex/plugins/codex-nectere)
 CODEX_DIST_STAGE := $(DIST_DIR)/staging/codex-nectere
@@ -175,6 +177,7 @@ dist-codex: codex-agents
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
 	chmod +x $(CODEX_DIST_STAGE)/bin/*
 	cp codex/plugin.json codex/.mcp.json codex/hooks.json codex/AGENTS.md .runtime_version README.md $(CODEX_DIST_STAGE)/
@@ -218,6 +221,7 @@ dist-cursor: cursor-agents
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
 	chmod +x $(CURSOR_DIST_STAGE)/bin/*
 	cp cursor/.mcp.json .runtime_version README.md $(CURSOR_DIST_STAGE)/
@@ -263,6 +267,7 @@ dist-claude: claude-agents
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
 	cd claude/tui && CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(abspath $(GOCACHE)) go build -trimpath -ldflags="-s -w -X main.Version=$$(tr -d '[:space:]' < ../../.runtime_version)" -o $(abspath $(CLAUDE_DIST_STAGE))/bin/nectere-tui ./cmd/nectere-tui
 	chmod +x $(CLAUDE_DIST_STAGE)/bin/*
@@ -289,6 +294,7 @@ dist-claude-mcpb: claude-agents
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-actuator$$ext ./cmd/nectere-actuator && \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-mesh-broker$$ext ./cmd/nectere-mesh-broker && \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-event-sentinel$$ext ./cmd/nectere-event-sentinel && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-compute$$ext ./cmd/nectere-compute && \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-exec$$ext ./cmd/nectere-exec && \
 	chmod +x $(CLAUDE_MCPB_STAGE)/bin/*
 	cp claude/mcpb/manifest.json $(CLAUDE_MCPB_STAGE)/manifest.json
@@ -397,6 +403,7 @@ dist-opencode: opencode-agents
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
 	chmod +x $(OPENCODE_DIST_STAGE)/bin/*
 	cp opencode/opencode.json opencode/AGENTS.md .runtime_version README.md $(OPENCODE_DIST_STAGE)/
@@ -460,7 +467,7 @@ smoke-package: validate
 	$(DIST_STAGE)/bin/dag-ctl --version
 	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackagedWitness(Review|PendingReviewResumesAfterRestart)$$'
 
-OVERLAY_BINS := dag-ctl nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec
+OVERLAY_BINS := dag-ctl nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute
 
 overlay-dev: build
 	@test -n "$(OVERLAY_DIR)" || { echo "ERROR: OVERLAY_DIR is required (e.g. make overlay-dev OVERLAY_DIR=/path/to/overlay)" >&2; exit 1; }

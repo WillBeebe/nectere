@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/exchange"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -29,6 +30,10 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, opts runOptions) error {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "-version" || args[0] == "version") {
+		_, err := fmt.Fprintln(stdout, "nectere-compute", activeconv.BinaryVersion)
+		return err
+	}
 	fs := flag.NewFlagSet("nectere-compute", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", os.Getenv(exchange.ConfigEnv), "private operator configuration")

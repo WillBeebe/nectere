@@ -1,5 +1,9 @@
 # Signed compute reservations
 
+Each [Nectere release](https://github.com/WillBeebe/nectere/releases)
+includes `bin/nectere-compute`. Run `nectere-compute --version` to check
+the installed version before pairing it with the matching daemon.
+
 After [pairing two providers](../../deploy/fleet/compute.md), each local
 harness talks to its own Nectere daemon. The two daemons exchange jobs on
 their answered Comlink call. Both need the native offer operation to use

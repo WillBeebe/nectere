@@ -21,7 +21,7 @@ COMMANDS = (
     "dag-ctl", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
     "nectere-proof-verifier", "nectere-pacer", "nectere-budget-treasurer",
     "nectere-liveness-detector", "nectere-actuator", "nectere-mesh-broker",
-    "nectere-event-sentinel", "nectere-exec",
+    "nectere-event-sentinel", "nectere-exec", "nectere-compute",
 )
 
 
