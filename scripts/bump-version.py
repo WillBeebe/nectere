@@ -298,6 +298,9 @@ def bump_version(repo_root: Path, version: str, overlay_dir: Path | None) -> lis
             overlay_manifest, version, has_plugins_array=False, require_banner=False
         ):
             changed.append(str(overlay_manifest))
+        overlay_sidecar = overlay_dir / SIDECAR_MANIFEST_FILE
+        if overlay_sidecar.is_file() and _update_sidecar_manifest(overlay_sidecar, version):
+            changed.append(str(overlay_sidecar))
 
     return changed
 
@@ -350,6 +353,11 @@ def check_versions(repo_root: Path, overlay_dir: Path | None) -> tuple[str, list
                 require_banner=False,
             )
         )
+        overlay_sidecar = overlay_dir / SIDECAR_MANIFEST_FILE
+        if overlay_sidecar.is_file():
+            errors.extend(
+                _check_sidecar_manifest(str(overlay_sidecar), overlay_sidecar, expected)
+            )
 
     return expected, errors
 

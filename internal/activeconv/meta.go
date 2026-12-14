@@ -145,8 +145,10 @@ func appendFallbackDataFilePaths(paths []string, filename string) []string {
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
 		for _, appDir := range knownAppDataDirs {
-			paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", filename))
-			paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", filename))
+			for _, pluginName := range []string{"nectere", AntigravityHostID + "-nectere"} {
+				paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "plugin_data", pluginName, filename))
+				paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "sidecar_data", pluginName, "dag_runner", "data", filename))
+			}
 		}
 		if codexDir := DefaultCodexDataDir(home); codexDir != "" {
 			paths = addCleanUniquePath(paths, filepath.Join(codexDir, filename))

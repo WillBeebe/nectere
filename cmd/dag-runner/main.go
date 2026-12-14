@@ -588,6 +588,9 @@ func main() {
 
 	lc := newComlinkLifecycle()
 	defer lc.cancel()
+	refSweepCtx, refSweepCancel := context.WithCancel(context.Background())
+	defer refSweepCancel()
+	startPeriodicGitRefSweep(refSweepCtx, swarmMgr, 6*time.Hour, 24*time.Hour)
 
 	broker, brokerErr := initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc))
 	if brokerErr != nil {
@@ -600,6 +603,7 @@ func main() {
 	shutdownSwarms := func(reason string) {
 		closeOnce.Do(func() {
 			t0 := time.Now()
+			refSweepCancel()
 			lc.markClosedBeforeStart()
 			lc.shutdownWith(func() {
 				if broker != nil {
@@ -1123,14 +1127,17 @@ func runDaemonBootHygiene(
 		}
 	}
 
+	activeSwarms := collectActiveSwarmIDs(swarmMgr)
 	var wtRes *worktree.PruneResult
 	if wtMgr != nil {
 		var wtErr error
-		wtRes, wtErr = wtMgr.PruneOrphanWorktrees(ctx, collectActiveSwarmIDs(swarmMgr), wtMaxAge)
+		wtRes, wtErr = wtMgr.PruneOrphanWorktrees(ctx, activeSwarms, wtMaxAge)
 		if wtErr != nil {
 			log.Printf("[dag-runner] warning: boot orphan worktree gc err=%v", wtErr)
 		}
 	}
+
+	sweptRefs := sweepOrphanGitRefsAcrossRoots(ctx, "", 24*time.Hour, activeSwarms)
 
 	wtPruned, wtMeta, wtEmpty := 0, 0, 0
 	if wtRes != nil {
@@ -1138,11 +1145,72 @@ func runDaemonBootHygiene(
 		wtMeta = len(wtRes.StaleMetaRemoved)
 		wtEmpty = len(wtRes.EmptyDirsRemoved)
 	}
-	if totalChunks > 0 || wtPruned > 0 || wtMeta > 0 || wtEmpty > 0 {
-		log.Printf("[dag-runner] boot_hygiene swept_chunk_dirs=%d pruned_worktrees=%d stale_meta=%d empty_swarm_dirs=%d",
-			totalChunks, wtPruned, wtMeta, wtEmpty)
+	if totalChunks > 0 || wtPruned > 0 || wtMeta > 0 || wtEmpty > 0 || sweptRefs > 0 {
+		log.Printf("[dag-runner] boot_hygiene swept_chunk_dirs=%d pruned_worktrees=%d stale_meta=%d empty_swarm_dirs=%d swept_git_refs=%d",
+			totalChunks, wtPruned, wtMeta, wtEmpty, sweptRefs)
 	}
 	return totalChunks, wtRes
+}
+
+func sweepOrphanGitRefsAcrossRoots(ctx context.Context, remoteName string, ttl time.Duration, activeSwarms map[string]bool) int {
+	const maxRepos = 64
+	scanned, total := 0, 0
+	for _, root := range comlinkbridge.RepoSearchRootsFromEnv() {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ctx.Err() != nil || scanned >= maxRepos {
+				return total
+			}
+			if !ent.IsDir() {
+				continue
+			}
+			repoDir := filepath.Join(root, ent.Name())
+			// Only sweep primary repos (skip linked worktrees where .git is a file).
+			gitInfo, statErr := os.Stat(filepath.Join(repoDir, ".git"))
+			if statErr != nil || !gitInfo.IsDir() {
+				continue
+			}
+			scanned++
+			deleted, sweepErr := comlinkbridge.SweepOrphanGitRefsWithActive(ctx, repoDir, remoteName, ttl, time.Time{}, activeSwarms)
+			if sweepErr != nil {
+				if !errors.Is(sweepErr, comlinkbridge.ErrInvalidGitSpec) && ctx.Err() == nil {
+					log.Printf("[dag-runner] warning: orphan git ref sweep repo=%q err=%v", repoDir, sweepErr)
+				}
+				continue
+			}
+			total += len(deleted)
+		}
+	}
+	return total
+}
+
+func startPeriodicGitRefSweep(ctx context.Context, swarmMgr *swarm.Manager, interval, ttl time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	go func() {
+		runOnce := func() {
+			remote := strings.TrimSpace(os.Getenv(comlinkbridge.EnvComlinkGitRemote))
+			sweepCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			defer cancel()
+			if n := sweepOrphanGitRefsAcrossRoots(sweepCtx, remote, ttl, collectActiveSwarmIDs(swarmMgr)); n > 0 {
+				log.Printf("[dag-runner] periodic_git_ref_sweep remote=%q swept=%d", remote, n)
+			}
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runOnce()
+			}
+		}
+	}()
 }
 
 func readPreviousRuntime(pluginDataDir, dataDir string) *mcp.RuntimeInfo {

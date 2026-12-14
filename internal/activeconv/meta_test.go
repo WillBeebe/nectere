@@ -27,9 +27,11 @@ func TestRuntimeAndActiveConvsPathsIncludeAntigravity(t *testing.T) {
 		{"ActiveConvsPaths", "active_convs.json", ActiveConvsPaths()},
 	} {
 		for _, appDir := range []string{"antigravity", AntigravityHostID, "antigravity-ide", "antigravity-cli"} {
-			for _, sub := range [][]string{{"plugin_data", "nectere", tc.file}, {"sidecar_data", "nectere", "dag_runner", "data", tc.file}} {
-				want := filepath.Join(append([]string{home, ".gemini", appDir}, sub...)...)
-				acReq(t, slices.Contains(tc.paths, want), "%s missing %q; got %v", tc.name, want, tc.paths)
+			for _, pluginName := range []string{"nectere", AntigravityHostID + "-nectere"} {
+				for _, sub := range [][]string{{"plugin_data", pluginName, tc.file}, {"sidecar_data", pluginName, "dag_runner", "data", tc.file}} {
+					want := filepath.Join(append([]string{home, ".gemini", appDir}, sub...)...)
+					acReq(t, slices.Contains(tc.paths, want), "%s missing %q; got %v", tc.name, want, tc.paths)
+				}
 			}
 		}
 	}

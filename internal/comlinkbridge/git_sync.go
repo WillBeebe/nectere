@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,8 +33,10 @@ const (
 	CodeSyncDirectionIn  = "in"
 	CodeSyncDirectionOut = "out"
 
-	EnvComlinkGitRemote         = "NECTERE_COMLINK_GIT_REMOTE"
-	EnvComlinkGitRefThresholdKB = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
+	EnvComlinkGitRemote               = "NECTERE_COMLINK_GIT_REMOTE"
+	EnvComlinkAllowPublicGitRefRemote = "NECTERE_COMLINK_ALLOW_PUBLIC_GIT_REF_REMOTE"
+	EnvComlinkInteractiveGitSchemes   = "NECTERE_COMLINK_INTERACTIVE_GIT_SCHEMES"
+	EnvComlinkGitRefThresholdKB       = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
 	DefaultGitRefThresholdKB    = 256
 	EnvComlinkMaxRepoTips       = "NECTERE_COMLINK_MAX_REPO_TIPS"
 	MaxRepoSyncTips             = 16
@@ -241,8 +244,9 @@ var (
 	gitRefNameRegex  = regexp.MustCompile(`^refs/nectere/[a-zA-Z0-9_-]{1,64}/[a-zA-Z0-9_-]{1,64}/g[0-9]{1,6}/(in|out)$`)
 	gitRemoteRegex   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 	gitSegmentRegex  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	gitBranchRegex   = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,128}$`)
-	gitBundleRefSafe = regexp.MustCompile(`^(HEAD|refs/(nectere/tmp/[a-zA-Z0-9._-]+|heads/[a-zA-Z0-9._/-]+))$`)
+	gitBranchRegex     = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,128}$`)
+	gitBundleRefSafe   = regexp.MustCompile(`^(HEAD|refs/(nectere/tmp/[a-zA-Z0-9._-]+|heads/[a-zA-Z0-9._/-]+))$`)
+	swarmIDTimestampRe = regexp.MustCompile(`^swm-(\d{8}-\d{6})-[0-9a-fA-F]+$`)
 
 	// hardenedGitFlags reuses worktree.UntrustedGitFlags and is prepended to EVERY
 	// git subprocess invocation to neutralize repository-controlled hooks, fsmonitor,
@@ -525,11 +529,71 @@ func ValidateConfiguredGitRemote(ctx context.Context, repoDir, remote string) er
 	return nil
 }
 
+func allowPublicGitRefRemoteFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvComlinkAllowPublicGitRefRemote))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPublicGitHostURL(rawURL string) bool {
+	s := strings.ToLower(strings.TrimSpace(rawURL))
+	if s == "" || strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") {
+		return false
+	}
+	var host string
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return false
+		}
+		host = u.Hostname()
+	} else if colon := strings.IndexByte(s, ':'); colon > 0 {
+		authority := s[:colon]
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			authority = authority[at+1:]
+		}
+		if strings.ContainsAny(authority, "/\\") {
+			return false
+		}
+		host = authority
+	}
+	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+	switch host {
+	case "github.com", "gitlab.com", "bitbucket.org", "codeberg.org":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateGitRefPushRemote verifies remote is safe for pushing pre-merge refs/nectere/*
+// snapshots. In addition to ValidateConfiguredGitRemote, it rejects known public Git
+// hosting domains unless NECTERE_COMLINK_ALLOW_PUBLIC_GIT_REF_REMOTE is explicitly enabled.
+func ValidateGitRefPushRemote(ctx context.Context, repoDir, remote string) error {
+	if err := ValidateConfiguredGitRemote(ctx, repoDir, remote); err != nil {
+		return err
+	}
+	if allowPublicGitRefRemoteFromEnv() {
+		return nil
+	}
+	remoteURL, err := runHardenedGit(ctx, repoDir, "remote", "get-url", "--", remote)
+	if err != nil {
+		return fmt.Errorf("%w: remote %q is not configured: %v", ErrInvalidGitSpec, remote, err)
+	}
+	if isPublicGitHostURL(remoteURL) {
+		return fmt.Errorf("%w: remote %q targets public git host; use a private staging remote or set %s=true", ErrInvalidGitSpec, remote, EnvComlinkAllowPublicGitRefRemote)
+	}
+	return nil
+}
+
 // isInteractiveAuthGitRemote reports whether remote uses an interactive auth
-// transport (corp-auth://) that commonly fails on headless remote worker hosts without
-// an active interactive auth session. For such remotes, PrepareCodeSync keeps transfers on
-// E2EE Comlink git_bundle up to maxBytes rather than promoting at the small
-// DefaultGitRefThresholdKB (256 KB) threshold.
+// transport (built-in corp-auth:// or any scheme listed in NECTERE_COMLINK_INTERACTIVE_GIT_SCHEMES)
+// that commonly fails on headless remote worker hosts without an active interactive auth session.
+// For such remotes, PrepareCodeSync keeps transfers on E2EE Comlink git_bundle up to maxBytes
+// rather than promoting at the small DefaultGitRefThresholdKB (256 KB) threshold.
 func isInteractiveAuthGitRemote(ctx context.Context, repoDir, remote string) bool {
 	if ValidateGitRemoteName(remote) != nil {
 		return false
@@ -538,7 +602,21 @@ func isInteractiveAuthGitRemote(ctx context.Context, repoDir, remote string) boo
 	if err != nil {
 		return false
 	}
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(remoteURL)), "corp-auth://")
+	lower := strings.ToLower(strings.TrimSpace(remoteURL))
+	if strings.HasPrefix(lower, "corp-auth://") {
+		return true
+	}
+	if extra := strings.TrimSpace(os.Getenv(EnvComlinkInteractiveGitSchemes)); extra != "" {
+		for _, tok := range strings.Split(extra, ",") {
+			scheme := strings.ToLower(strings.TrimSpace(tok))
+			scheme = strings.TrimSuffix(scheme, "://")
+			scheme = strings.TrimSuffix(scheme, ":")
+			if scheme != "" && strings.HasPrefix(lower, scheme+"://") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ComputeRepoFingerprint computes a stable SHA-256 fingerprint from the repository's
@@ -973,7 +1051,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 
 	// Default mode: "git_bundle" (or explicit "packet_mesh" bundle transport)
 	isPacketMesh := mode == CodeSyncModePacketMesh
-	canFallbackGitRef := !isPacketMesh && canUseGitRef && ValidateConfiguredGitRemote(ctx, req.RepoDir, localRemote) == nil
+	canFallbackGitRef := !isPacketMesh && canUseGitRef && ValidateGitRefPushRemote(ctx, req.RepoDir, localRemote) == nil
 	commonBase, baseErr := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
 	if baseErr != nil {
 		if !isPacketMesh && errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
@@ -1077,7 +1155,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 }
 
 func pushDisjointGitRef(ctx context.Context, repoDir, localRemote, swarmID, taskName string, generation int, direction, fp, commonBase, headSHA string) (*PreparedCodeSync, error) {
-	if err := ValidateConfiguredGitRemote(ctx, repoDir, localRemote); err != nil {
+	if err := ValidateGitRefPushRemote(ctx, repoDir, localRemote); err != nil {
 		return nil, err
 	}
 	refName, err := BuildDisjointRefName(swarmID, taskName, generation, direction)
@@ -1651,9 +1729,45 @@ func CleanupGitRef(ctx context.Context, repoDir, remoteName, refName string) err
 	return nil
 }
 
-// SweepOrphanGitRefs prunes stale refs/nectere/* refs whose commit timestamp is older than ttl
-// relative to now (local refs and optionally matching remote disjoint refs).
+func gitRefSwarmID(refName string) string {
+	parts := strings.Split(refName, "/")
+	if len(parts) < 3 || parts[0] != "refs" || parts[1] != "nectere" {
+		return ""
+	}
+	if parts[2] == "tmp" {
+		return ""
+	}
+	if parts[2] == "in" {
+		if len(parts) < 4 {
+			return ""
+		}
+		return parts[3]
+	}
+	return parts[2]
+}
+
+func swarmIDTimestamp(swarmID string) (time.Time, bool) {
+	m := swarmIDTimestampRe.FindStringSubmatch(swarmID)
+	if len(m) != 2 {
+		return time.Time{}, false
+	}
+	ts, err := time.Parse("20060102-150405", m[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	return ts.UTC(), true
+}
+
+// SweepOrphanGitRefs prunes stale refs/nectere/* refs older than ttl relative to now
+// (local refs and optionally matching or remote-only expired disjoint refs).
 func SweepOrphanGitRefs(ctx context.Context, repoDir, remoteName string, ttl time.Duration, now time.Time) ([]string, error) {
+	return SweepOrphanGitRefsWithActive(ctx, repoDir, remoteName, ttl, now, nil)
+}
+
+// SweepOrphanGitRefsWithActive prunes stale refs/nectere/* refs older than ttl relative to now
+// while preserving any ref whose swarm ID is present in activeSwarmIDs. When remoteName is set,
+// it also removes expired remote-only disjoint refs whose swarm ID encodes a UTC timestamp.
+func SweepOrphanGitRefsWithActive(ctx context.Context, repoDir, remoteName string, ttl time.Duration, now time.Time, activeSwarmIDs map[string]bool) ([]string, error) {
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
@@ -1679,6 +1793,8 @@ func SweepOrphanGitRefs(ctx context.Context, repoDir, remoteName string, ttl tim
 	}
 	cutoff := now.Add(-ttl).Unix()
 	var deleted []string
+	localDeleted := make(map[string]bool)
+	localCandidates := make(map[string]bool)
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) != 2 {
@@ -1689,15 +1805,59 @@ func SweepOrphanGitRefs(ctx context.Context, repoDir, remoteName string, ttl tim
 		if err != nil || ts > cutoff {
 			continue
 		}
-		// Only prune refs under refs/nectere/ matching our disjoint or isolated/tmp conventions.
 		if !strings.HasPrefix(refName, "refs/nectere/") {
+			continue
+		}
+		if sid := gitRefSwarmID(refName); sid != "" && activeSwarmIDs[sid] {
 			continue
 		}
 		if _, err := runHardenedGit(ctx, repoDir, "update-ref", "-d", "--", refName); err == nil {
 			deleted = append(deleted, refName)
+			localDeleted[refName] = true
 		}
 		if remoteName != "" && ValidateGitRefName(refName) == nil {
-			_, _ = runHardenedGit(ctx, repoDir, "push", "--", remoteName, ":"+refName)
+			localCandidates[refName] = true
+		}
+	}
+	if remoteName != "" {
+		var remoteDeleteSpecs []string
+		if lsOut, lsErr := runHardenedGit(ctx, repoDir, "ls-remote", "--", remoteName, "refs/nectere/*"); lsErr == nil {
+			for _, line := range strings.Split(lsOut, "\n") {
+				fields := strings.Fields(strings.TrimSpace(line))
+				if len(fields) != 2 {
+					continue
+				}
+				refName := fields[1]
+				if ValidateGitRefName(refName) != nil {
+					continue
+				}
+				if localCandidates[refName] {
+					remoteDeleteSpecs = append(remoteDeleteSpecs, ":"+refName)
+					continue
+				}
+				sid := gitRefSwarmID(refName)
+				if sid == "" || activeSwarmIDs[sid] {
+					continue
+				}
+				ts, ok := swarmIDTimestamp(sid)
+				if !ok || ts.Unix() > cutoff {
+					continue
+				}
+				remoteDeleteSpecs = append(remoteDeleteSpecs, ":"+refName)
+			}
+		}
+		const batchSize = 40
+		for i := 0; i < len(remoteDeleteSpecs); i += batchSize {
+			end := min(i+batchSize, len(remoteDeleteSpecs))
+			args := append([]string{"push", "--", remoteName}, remoteDeleteSpecs[i:end]...)
+			if _, pushErr := runHardenedGit(ctx, repoDir, args...); pushErr == nil {
+				for _, spec := range remoteDeleteSpecs[i:end] {
+					refName := strings.TrimPrefix(spec, ":")
+					if !localDeleted[refName] {
+						deleted = append(deleted, "remote:"+refName)
+					}
+				}
+			}
 		}
 	}
 	return deleted, nil

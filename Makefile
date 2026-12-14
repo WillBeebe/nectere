@@ -474,6 +474,7 @@ overlay-dev: build
 	cp .runtime_version "$(OVERLAY_DIR)/.runtime_version"
 	rm -rf "$(OVERLAY_DIR)/assets" "$(OVERLAY_DIR)/skills" "$(OVERLAY_DIR)/rules" "$(OVERLAY_DIR)/pipelines"
 	cp -R assets skills rules pipelines "$(OVERLAY_DIR)/"
+	python3 -c 'import json, pathlib, sys; d = pathlib.Path(sys.argv[1]); name = json.loads((d / "plugin.json").read_text()).get("name", ""); [p.write_text(p.read_text().replace("sidecar://nectere/dag_runner/", f"sidecar://{name}/dag_runner/").replace(".gemini/config/plugins/nectere/", f".gemini/config/plugins/{name}/")) for p in (d / "skills").rglob("*.md") if name and name != "nectere"]' "$(OVERLAY_DIR)"
 	@echo "Staged overlay agents, assets, and binaries into $(OVERLAY_DIR)"
 
 .PHONY: bump-version version-check
