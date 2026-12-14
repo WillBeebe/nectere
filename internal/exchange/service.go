@@ -79,8 +79,14 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 		return err
 	}
 	pub, err := k.public()
-	if err != nil || !pub.valid() || pub.Party.PartyID != c.Machine.ID || bytes.Equal(pub.Grant, c.Pins.Grant) || pub.Party.PublicKey == c.Pins.Party.PublicKey || pub.Builder.ID() == c.Pins.Builder.ID() {
+	if err != nil || !pub.valid() || pub.Party.PartyID != c.Machine.ID {
 		return errors.New("invalid local compute key binding")
+	}
+	peers := c.AllPeers()
+	for _, pc := range peers {
+		if bytes.Equal(pub.Grant, pc.Pins.Grant) || pub.Party.PublicKey == pc.Pins.Party.PublicKey || pub.Builder.ID() == pc.Pins.Builder.ID() {
+			return errors.New("invalid local compute key binding")
+		}
 	}
 	if c.Machine.Labels == nil {
 		c.Machine.Labels = map[string]string{}
@@ -129,19 +135,23 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 	if err = os.Chmod(sock, 0600); err != nil {
 		return err
 	}
-	if err = b.SetCompute(c.Peer, e.quote, e.handle); err != nil {
-		return err
-	}
-	// Install the restricted dispatch policy before permitting the circuit.
+	// Install the restricted dispatch policy before permitting any circuits.
 	// Existing harness peers continue using their own transport policies.
 	workers, err := comlinkbridge.ParseAllowedWorkers(os.Getenv(comlinkbridge.EnvAllowedWorkers))
 	if err != nil {
 		return err
 	}
-	if pin, ok := workers[c.Peer]; ok && pin != "" && pin != c.DaemonID {
-		return errors.New("conflicting daemon key")
+	for _, pc := range peers {
+		if pin, ok := workers[pc.Peer]; ok && pin != "" && pin != pc.DaemonID {
+			return errors.New("conflicting daemon key")
+		}
+		workers[pc.Peer] = pc.DaemonID
 	}
-	workers[c.Peer] = c.DaemonID
+	for _, pc := range peers {
+		if err = b.SetCompute(pc.Peer, e.quoteFor(pc.Peer), e.handle); err != nil {
+			return err
+		}
+	}
 	var entries []string
 	for peer, pin := range workers {
 		if pin != "" {
@@ -149,6 +159,7 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 		}
 		entries = append(entries, peer)
 	}
+	slices.Sort(entries)
 	if err := b.Federation.SetAllowedWorkers(strings.Join(entries, ",")); err != nil {
 		return err
 	}
@@ -159,22 +170,25 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 	go func() { serveErr <- srv.Serve(listener) }()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go func() {
-		for ctx.Err() == nil {
-			probe, finish := context.WithTimeout(ctx, 5*time.Second)
-			err := e.probe(probe)
-			finish()
-			wait := 2 * time.Second
-			if err == nil {
-				wait = 10 * time.Second
+	for _, pc := range peers {
+		pc := pc
+		go func() {
+			for ctx.Err() == nil {
+				probe, finish := context.WithTimeout(ctx, 5*time.Second)
+				err := e.probePeer(probe, pc)
+				finish()
+				wait := 2 * time.Second
+				if err == nil {
+					wait = 10 * time.Second
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-		}
-	}()
+		}()
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {

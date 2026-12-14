@@ -120,8 +120,26 @@ func callRPC(ctx context.Context, opts runOptions, dir string, cmd exchange.Comm
 	return opts.callFn()(rpcCtx, dir, cmd)
 }
 
+func commandPeer(c exchange.Config, pc exchange.PeerConfig, explicit string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return pc.Pins.Party.PartyID
+	}
+	if len(c.AllPeers()) > 1 {
+		return pc.Pins.Party.PartyID
+	}
+	return ""
+}
+
 func runOffer(ctx context.Context, c exchange.Config, opts runOptions, out io.Writer) error {
-	resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer"})
+	return runOfferForPeer(ctx, c, "", opts, out)
+}
+
+func runOfferForPeer(ctx context.Context, c exchange.Config, peer string, opts runOptions, out io.Writer) error {
+	pc, err := c.ResolvePeer(peer)
+	if err != nil {
+		return err
+	}
+	resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer", Peer: commandPeer(c, pc, peer)})
 	if err != nil {
 		return err
 	}
@@ -132,13 +150,17 @@ func runOffer(ctx context.Context, c exchange.Config, opts runOptions, out io.Wr
 		return errors.New("unexpected decision in offer response")
 	}
 	job := *resp.Offer
-	if err := validateOfferJob(c, job); err != nil {
+	if err := validateOfferJob(c, pc, job); err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(job)
 }
 
 func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opts runOptions, out io.Writer) error {
+	return runRecoverableForPeer(ctx, c, "", filePath, opts, out)
+}
+
+func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePath string, opts runOptions, out io.Writer) error {
 	parentFD, leaf, err := openCheckpointParent(filePath)
 	if err != nil {
 		return err
@@ -150,12 +172,25 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 	if err != nil {
 		return err
 	}
+	var pc exchange.PeerConfig
 	if exists {
-		if err := validateRunJob(c, job); err != nil {
+		target := strings.TrimSpace(peer)
+		if target == "" {
+			target = job.Provider
+		}
+		pc, err = c.ResolvePeer(target)
+		if err != nil {
+			return fmt.Errorf("checkpoint %q rejected: %w", filePath, err)
+		}
+		if err := validateRunJob(c, pc, job); err != nil {
 			return fmt.Errorf("checkpoint %q rejected: %w", filePath, err)
 		}
 	} else {
-		resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer"})
+		pc, err = c.ResolvePeer(peer)
+		if err != nil {
+			return err
+		}
+		resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer", Peer: commandPeer(c, pc, peer)})
 		if err != nil {
 			return fmt.Errorf("fetch offer: %w", err)
 		}
@@ -166,7 +201,7 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 			return errors.New("unexpected decision in offer response")
 		}
 		job = *resp.Offer
-		if err := validateRunJob(c, job); err != nil {
+		if err := validateRunJob(c, pc, job); err != nil {
 			return fmt.Errorf("provider offer rejected: %w", err)
 		}
 		if !now().Before(job.Deadline) {
@@ -177,6 +212,7 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 		}
 	}
 
+	cmdPeer := commandPeer(c, pc, peer)
 	jobDigest := compute.JobDigest(job)
 	reqID := job.Request.RequestID
 
@@ -184,11 +220,11 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 	// returns the current signed decision for retries without creating a
 	// second reservation or second side effect.
 	reserveJob := job
-	resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "reserve", Job: &reserveJob})
+	resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "reserve", Peer: cmdPeer, Job: &reserveJob})
 	if err != nil {
 		return fmt.Errorf("reserve %s failed: %w (checkpoint preserved; resume with: nectere-compute run %s)", reqID, err, filePath)
 	}
-	if err := verifyDecision(c, job, jobDigest, resp.Decision, 0); err != nil {
+	if err := verifyDecisionForPeer(c, pc, job, jobDigest, resp.Decision, 0); err != nil {
 		return fmt.Errorf("reserve %s returned invalid decision: %w (checkpoint preserved; resume with: nectere-compute run %s)", reqID, err, filePath)
 	}
 	d := *resp.Decision
@@ -197,7 +233,7 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 	case compute.Denied:
 		return fmt.Errorf("reservation %s denied: %s", reqID, reasonOrUnknown(d.Reason))
 	case compute.Released:
-		return emitVerifiedRelease(c, job, d, out)
+		return emitVerifiedRelease(pc, job, d, out)
 	case compute.Granted:
 		tNow := now()
 		if !tNow.Before(d.Expires) {
@@ -207,14 +243,14 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 			return fmt.Errorf("reservation %s job deadline passed at %s (fence %d)", reqID, job.Deadline.UTC().Format(time.RFC3339), d.Fence)
 		}
 		fence := d.Fence
-		startResp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "start", ID: reqID, Fence: fence})
+		startResp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "start", Peer: cmdPeer, ID: reqID, Fence: fence})
 		if err != nil {
 			// Never blindly retry an unknown start: the provider may have
 			// already launched the work. Resuming the same checkpoint file
 			// queries reserve to recover the signed ledger state safely.
 			return fmt.Errorf("start %s (fence %d) outcome unknown: %w; not retrying start — resume with the same checkpoint file: nectere-compute run %s", reqID, fence, err, filePath)
 		}
-		if err := verifyDecision(c, job, jobDigest, startResp.Decision, fence); err != nil {
+		if err := verifyDecisionForPeer(c, pc, job, jobDigest, startResp.Decision, fence); err != nil {
 			return fmt.Errorf("start %s (fence %d) returned invalid decision: %w; not retrying start — resume with the same checkpoint file: nectere-compute run %s", reqID, fence, err, filePath)
 		}
 		d = *startResp.Decision
@@ -222,7 +258,7 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 		case compute.Running:
 			// Proceed to bounded status polling below.
 		case compute.Released:
-			return emitVerifiedRelease(c, job, d, out)
+			return emitVerifiedRelease(pc, job, d, out)
 		case compute.Denied:
 			return fmt.Errorf("reservation %s denied on start: %s", reqID, reasonOrUnknown(d.Reason))
 		default:
@@ -234,10 +270,10 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 		return fmt.Errorf("reservation %s returned unexpected state %q", reqID, d.State)
 	}
 
-	return pollUntilReleased(ctx, c, job, jobDigest, d, filePath, opts, out)
+	return pollUntilReleased(ctx, c, pc, cmdPeer, job, jobDigest, d, filePath, opts, out)
 }
 
-func pollUntilReleased(ctx context.Context, c exchange.Config, job compute.Job, jobDigest string, current compute.Decision, filePath string, opts runOptions, out io.Writer) error {
+func pollUntilReleased(ctx context.Context, c exchange.Config, pc exchange.PeerConfig, cmdPeer string, job compute.Job, jobDigest string, current compute.Decision, filePath string, opts runOptions, out io.Writer) error {
 	now := opts.nowFn()
 	sleep := opts.sleepFn()
 	pollInterval := opts.pollInterval()
@@ -279,11 +315,11 @@ func pollUntilReleased(ctx context.Context, c exchange.Config, job compute.Job, 
 			return fmt.Errorf("waiting for %s canceled: %w (checkpoint preserved; resume with: nectere-compute run %s)", reqID, err, filePath)
 		}
 
-		resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "status", ID: reqID})
+		resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "status", Peer: cmdPeer, ID: reqID})
 		if err != nil {
 			return fmt.Errorf("status %s failed: %w (checkpoint preserved; resume with: nectere-compute run %s)", reqID, err, filePath)
 		}
-		if err := verifyDecision(c, job, jobDigest, resp.Decision, fence); err != nil {
+		if err := verifyDecisionForPeer(c, pc, job, jobDigest, resp.Decision, fence); err != nil {
 			return fmt.Errorf("status %s returned invalid decision: %w (checkpoint preserved; resume with: nectere-compute run %s)", reqID, err, filePath)
 		}
 		current = *resp.Decision
@@ -291,7 +327,7 @@ func pollUntilReleased(ctx context.Context, c exchange.Config, job compute.Job, 
 		case compute.Running:
 			continue
 		case compute.Released:
-			return emitVerifiedRelease(c, job, current, out)
+			return emitVerifiedRelease(pc, job, current, out)
 		case compute.Denied:
 			return fmt.Errorf("job %s denied: %s", reqID, reasonOrUnknown(current.Reason))
 		default:
@@ -300,26 +336,26 @@ func pollUntilReleased(ctx context.Context, c exchange.Config, job compute.Job, 
 	}
 }
 
-func emitVerifiedRelease(c exchange.Config, job compute.Job, d compute.Decision, out io.Writer) error {
+func emitVerifiedRelease(pc exchange.PeerConfig, job compute.Job, d compute.Decision, out io.Writer) error {
 	if d.State != compute.Released {
 		return fmt.Errorf("job %s is in state %q, want released", job.Request.RequestID, d.State)
 	}
 	if d.Reason != "" {
 		return fmt.Errorf("job %s failed or canceled (released: %s)", job.Request.RequestID, d.Reason)
 	}
-	report, err := compute.VerifyEvidence(job, d.Result, c.Pins.Builder)
+	report, err := compute.VerifyEvidence(job, d.Result, pc.Pins.Builder)
 	if err != nil {
 		return fmt.Errorf("verify evidence for %s: %w", job.Request.RequestID, err)
 	}
 	return json.NewEncoder(out).Encode(json.RawMessage(report))
 }
 
-func validateOfferJob(c exchange.Config, j compute.Job) error {
+func validateOfferJob(c exchange.Config, pc exchange.PeerConfig, j compute.Job) error {
 	if err := compute.ValidateJob(j); err != nil {
 		return err
 	}
-	if j.Provider != c.Pins.Party.PartyID || j.Request.Owner != c.Machine.ID {
-		return fmt.Errorf("job parties (owner=%q provider=%q) do not match local config (owner=%q provider=%q)", j.Request.Owner, j.Provider, c.Machine.ID, c.Pins.Party.PartyID)
+	if j.Provider != pc.Pins.Party.PartyID || j.Request.Owner != c.Machine.ID {
+		return fmt.Errorf("job parties (owner=%q provider=%q) do not match local config (owner=%q provider=%q)", j.Request.Owner, j.Provider, c.Machine.ID, pc.Pins.Party.PartyID)
 	}
 	if compute.JobDigest(j) == "" {
 		return errors.New("job digest unavailable")
@@ -327,8 +363,8 @@ func validateOfferJob(c exchange.Config, j compute.Job) error {
 	return nil
 }
 
-func validateRunJob(c exchange.Config, j compute.Job) error {
-	if err := validateOfferJob(c, j); err != nil {
+func validateRunJob(c exchange.Config, pc exchange.PeerConfig, j compute.Job) error {
+	if err := validateOfferJob(c, pc, j); err != nil {
 		return err
 	}
 	if j.MaxCharge != 0 {
@@ -344,10 +380,18 @@ func validateRunJob(c exchange.Config, j compute.Job) error {
 }
 
 func verifyDecision(c exchange.Config, job compute.Job, jobDigest string, d *compute.Decision, wantFence int64) error {
+	pc, err := c.ResolvePeer("")
+	if err != nil {
+		return err
+	}
+	return verifyDecisionForPeer(c, pc, job, jobDigest, d, wantFence)
+}
+
+func verifyDecisionForPeer(c exchange.Config, pc exchange.PeerConfig, job compute.Job, jobDigest string, d *compute.Decision, wantFence int64) error {
 	if d == nil {
 		return errors.New("missing provider decision")
 	}
-	if err := compute.VerifyDecision(*d, c.Pins.Grant); err != nil {
+	if err := compute.VerifyDecision(*d, pc.Pins.Grant); err != nil {
 		return fmt.Errorf("verify decision signature: %w", err)
 	}
 	if d.Request.Job.Request.RequestID != job.Request.RequestID {
@@ -356,7 +400,7 @@ func verifyDecision(c exchange.Config, job compute.Job, jobDigest string, d *com
 	if gotDigest := compute.JobDigest(d.Request.Job); gotDigest == "" || gotDigest != jobDigest {
 		return errors.New("decision job digest does not match checkpoint")
 	}
-	if d.Request.Job.Provider != c.Pins.Party.PartyID || d.Request.Job.Request.Owner != c.Machine.ID {
+	if d.Request.Job.Provider != pc.Pins.Party.PartyID || d.Request.Job.Request.Owner != c.Machine.ID {
 		return errors.New("decision parties do not match local config")
 	}
 	if d.Request.Job.MaxCharge != 0 || d.Request.Job.Request.MaxBudget != 0 || d.Request.Job.Paid != nil || d.Cost != 0 {

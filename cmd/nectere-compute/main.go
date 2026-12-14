@@ -37,6 +37,7 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	fs := flag.NewFlagSet("nectere-compute", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", os.Getenv(exchange.ConfigEnv), "private operator configuration")
+	peer := fs.String("peer", "", "target peer party ID or Comlink number")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -89,12 +90,12 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if err != nil {
 		return err
 	}
-	cmd := exchange.Command{Op: fs.Arg(0), ID: fs.Arg(1)}
+	cmd := exchange.Command{Op: fs.Arg(0), Peer: strings.TrimSpace(*peer), ID: fs.Arg(1)}
 	switch cmd.Op {
 	case "job":
 		// Run on the provider, then send the resulting public job description
 		// to the requesting harness. Nothing in this file can itself launch work.
-		job, err := exchange.NewJob(c)
+		job, err := exchange.NewJobForPeer(c, *peer)
 		if err != nil {
 			return err
 		}
@@ -106,12 +107,12 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		if fs.NArg() != 1 {
 			return errors.New("offer")
 		}
-		return runOffer(ctx, c, opts, stdout)
+		return runOfferForPeer(ctx, c, *peer, opts, stdout)
 	case "run":
 		if fs.NArg() != 2 || strings.TrimSpace(fs.Arg(1)) == "" {
 			return errors.New("run FILE")
 		}
-		return runRecoverable(ctx, c, fs.Arg(1), opts, stdout)
+		return runRecoverableForPeer(ctx, c, *peer, fs.Arg(1), opts, stdout)
 	case "reserve":
 		d := json.NewDecoder(stdin)
 		d.DisallowUnknownFields()
@@ -138,10 +139,18 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		if d == nil || d.State != compute.Released || d.Reason != "" {
 			return errors.New("no successful result")
 		}
-		if err := compute.VerifyDecision(*d, c.Pins.Grant); err != nil {
+		target := strings.TrimSpace(*peer)
+		if target == "" {
+			target = d.Request.Job.Provider
+		}
+		pc, err := c.ResolvePeer(target)
+		if err != nil {
 			return err
 		}
-		report, err := compute.VerifyEvidence(d.Request.Job, d.Result, c.Pins.Builder)
+		if err := compute.VerifyDecision(*d, pc.Pins.Grant); err != nil {
+			return err
+		}
+		report, err := compute.VerifyEvidence(d.Request.Job, d.Result, pc.Pins.Builder)
 		if err != nil {
 			return err
 		}

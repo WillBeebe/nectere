@@ -33,17 +33,73 @@ type Pins struct {
 	Builder nex.Public          `json:"builder"`
 }
 
+type PeerConfig struct {
+	Peer     string `json:"peer"`
+	DaemonID string `json:"daemon_id"`
+	Pins     Pins   `json:"pins"`
+}
+
 type Config struct {
 	Dir           string                   `json:"dir"`
 	Credential    string                   `json:"credential"`
 	Machine       fabrica.Machine          `json:"machine"`
 	Profile       compute.Profile          `json:"profile"`
-	Peer          string                   `json:"peer"`
-	DaemonID      string                   `json:"daemon_id"`
-	Pins          Pins                     `json:"pins"`
+	Peer          string                   `json:"peer,omitempty"`
+	DaemonID      string                   `json:"daemon_id,omitempty"`
+	Pins          Pins                     `json:"pins,omitzero"`
+	Peers         []PeerConfig             `json:"peers,omitempty"`
 	Enabled       bool                     `json:"enabled"`
 	TelemetryFile string                   `json:"telemetry_file,omitempty"`
 	Quotas        []compute.QuotaAuthority `json:"quotas,omitempty"`
+}
+
+// AllPeers returns the configured compute peers in declaration order.
+// Single-peer configs using top-level peer/daemon_id/pins return a one-element slice.
+func (c Config) AllPeers() []PeerConfig {
+	if len(c.Peers) > 0 {
+		return slices.Clone(c.Peers)
+	}
+	if c.Peer != "" || c.DaemonID != "" || c.Pins.Party.PartyID != "" || c.Pins.Party.PublicKey != "" || len(c.Pins.Grant) != 0 || len(c.Pins.Builder.Signing) != 0 {
+		return []PeerConfig{{Peer: c.Peer, DaemonID: c.DaemonID, Pins: c.Pins}}
+	}
+	return nil
+}
+
+// PeerByNumber looks up a configured peer by its 128-character Comlink number.
+func (c Config) PeerByNumber(num string) (PeerConfig, bool) {
+	for _, pc := range c.AllPeers() {
+		if pc.Peer == num {
+			return pc, true
+		}
+	}
+	return PeerConfig{}, false
+}
+
+// ResolvePeer selects a configured peer by party ID or Comlink number.
+// When target is empty, it succeeds only when exactly one peer is configured.
+func (c Config) ResolvePeer(target string) (PeerConfig, error) {
+	peers := c.AllPeers()
+	if len(peers) == 0 {
+		return PeerConfig{}, errors.New("no compute peers configured")
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		if len(peers) == 1 {
+			return peers[0], nil
+		}
+		names := make([]string, 0, len(peers))
+		for _, pc := range peers {
+			names = append(names, pc.Pins.Party.PartyID)
+		}
+		slices.Sort(names)
+		return PeerConfig{}, fmt.Errorf("multiple compute peers configured; specify --peer (%s)", strings.Join(names, ", "))
+	}
+	for _, pc := range peers {
+		if pc.Pins.Party.PartyID == target || pc.Peer == target {
+			return pc, nil
+		}
+	}
+	return PeerConfig{}, fmt.Errorf("unknown compute peer %q", target)
 }
 
 type secrets struct {
@@ -105,17 +161,15 @@ func Keygen(id, credential string) (Pins, error) {
 		if !filepath.IsAbs(credential) {
 			return Pins{}, errors.New("expected absolute credential path")
 		}
-		cmd := exec.Command("/usr/bin/systemd-creds", "--user", "--name=nectere.compute", "encrypt", "-", "-")
-		cmd.Stdin = bytes.NewReader(raw)
-		encrypted, err := cmd.Output()
+		data, err := sealLinuxCredential(credential, raw)
 		if err != nil {
-			return Pins{}, fmt.Errorf("encrypt systemd credential: %w", err)
+			return Pins{}, err
 		}
 		f, err := os.OpenFile(credential, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return Pins{}, err
 		}
-		_, err = f.Write(encrypted)
+		_, err = f.Write(data)
 		if err = errors.Join(err, f.Close()); err != nil {
 			return Pins{}, err
 		}
@@ -144,7 +198,7 @@ func loadKeys(name string) (secrets, error) {
 			raw, err = base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
 		}
 	case runtime.GOOS == "linux" && filepath.IsAbs(name):
-		raw, err = exec.Command("/usr/bin/systemd-creds", "--user", "--name=nectere.compute", "decrypt", name, "-").Output()
+		raw, err = loadLinuxCredential(name)
 	default:
 		return secrets{}, errors.New("invalid credential location")
 	}
@@ -153,6 +207,57 @@ func loadKeys(name string) (secrets, error) {
 		return secrets{}, errors.New("compute credential unavailable")
 	}
 	return k, nil
+}
+
+func checkPrivateParent(path string) error {
+	st, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+		return errors.New("compute credential parent directory must be private (0700)")
+	}
+	return nil
+}
+
+func systemdUserFlagUnsupported(stderr string) bool {
+	return strings.Contains(stderr, "unrecognized option '--user'") || strings.Contains(stderr, "unknown option")
+}
+
+func sealLinuxCredential(path string, raw []byte) ([]byte, error) {
+	cmd := exec.Command("/usr/bin/systemd-creds", "--user", "--name=nectere.compute", "encrypt", "-", "-")
+	cmd.Stdin = bytes.NewReader(raw)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	encrypted, err := cmd.Output()
+	if err == nil {
+		return encrypted, nil
+	}
+	if systemdUserFlagUnsupported(stderr.String()) {
+		if perr := checkPrivateParent(path); perr != nil {
+			return nil, perr
+		}
+		return raw, nil
+	}
+	return nil, fmt.Errorf("encrypt systemd credential: %w", err)
+}
+
+func loadLinuxCredential(path string) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("compute credential must be a private regular file")
+	}
+	cmd := exec.Command("/usr/bin/systemd-creds", "--user", "--name=nectere.compute", "decrypt", path, "-")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err == nil {
+		return raw, nil
+	}
+	if systemdUserFlagUnsupported(stderr.String()) {
+		if perr := checkPrivateParent(path); perr != nil {
+			return nil, perr
+		}
+		return os.ReadFile(path)
+	}
+	return nil, err
 }
 
 func decode(data []byte, v any) error {
@@ -271,8 +376,35 @@ func (c Config) validate() error {
 	if err := fabrica.ValidateInventory(fabrica.Inventory{Machines: []fabrica.Machine{c.Machine}}); err != nil {
 		return err
 	}
-	if _, err := hex.DecodeString(c.DaemonID); err != nil || len(c.DaemonID) != 64 || len(c.Peer) != 128 || !c.Pins.valid() || c.Pins.Party.PartyID == c.Machine.ID {
+	hasSingle := c.Peer != "" || c.DaemonID != "" || c.Pins.Party.PartyID != "" || c.Pins.Party.PublicKey != "" || len(c.Pins.Grant) != 0 || len(c.Pins.Builder.Signing) != 0
+	if len(c.Peers) > 0 && hasSingle {
+		return errors.New("configure either peer or peers, not both")
+	}
+	peers := c.AllPeers()
+	if len(peers) == 0 {
 		return errors.New("invalid compute peer pins")
+	}
+	seenPeer := make(map[string]bool, len(peers))
+	seenParty := make(map[string]bool, len(peers))
+	seenDaemon := make(map[string]bool, len(peers))
+	seenPartyKey := make(map[string]bool, len(peers))
+	seenGrant := make(map[string]bool, len(peers))
+	seenBuilder := make(map[string]bool, len(peers))
+	for _, pc := range peers {
+		if _, err := hex.DecodeString(pc.DaemonID); err != nil || len(pc.DaemonID) != 64 || len(pc.Peer) != 128 || !pc.Pins.valid() || pc.Pins.Party.PartyID == c.Machine.ID {
+			return errors.New("invalid compute peer pins")
+		}
+		grantKey := string(pc.Pins.Grant)
+		builderID := pc.Pins.Builder.ID()
+		if seenPeer[pc.Peer] || seenParty[pc.Pins.Party.PartyID] || seenDaemon[pc.DaemonID] || seenPartyKey[pc.Pins.Party.PublicKey] || seenGrant[grantKey] || seenBuilder[builderID] {
+			return errors.New("duplicate compute peer configuration")
+		}
+		seenPeer[pc.Peer] = true
+		seenParty[pc.Pins.Party.PartyID] = true
+		seenDaemon[pc.DaemonID] = true
+		seenPartyKey[pc.Pins.Party.PublicKey] = true
+		seenGrant[grantKey] = true
+		seenBuilder[builderID] = true
 	}
 	return nil
 }

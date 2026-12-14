@@ -30,10 +30,28 @@ type offerProofFields struct {
 // configuration. It discloses only the public job shape (never executable,
 // directory, or key material) and validates the job against the profile.
 func NewJob(c Config) (compute.Job, error) {
-	return newJobAt(c, time.Now())
+	return NewJobForPeer(c, "")
+}
+
+// NewJobForPeer builds a fresh public compute.Job addressed to a specific
+// configured peer (or the sole configured peer when peer is empty).
+func NewJobForPeer(c Config, peer string) (compute.Job, error) {
+	pc, err := c.ResolvePeer(peer)
+	if err != nil {
+		return compute.Job{}, err
+	}
+	return newJobForPeerAt(c, pc, time.Now())
 }
 
 func newJobAt(c Config, now time.Time) (compute.Job, error) {
+	pc, err := c.ResolvePeer("")
+	if err != nil {
+		return compute.Job{}, err
+	}
+	return newJobForPeerAt(c, pc, now)
+}
+
+func newJobForPeerAt(c Config, pc PeerConfig, now time.Time) (compute.Job, error) {
 	s := c.Profile.Spec
 	const maxTimeout = (1<<63 - 1) / int64(time.Second)
 	if s.TimeoutSeconds <= 0 || int64(s.TimeoutSeconds) > maxTimeout {
@@ -47,7 +65,7 @@ func newJobAt(c Config, now time.Time) (compute.Job, error) {
 	job := compute.Job{
 		Request: fabrica.ReserveRequest{
 			RequestID:       id,
-			Owner:           c.Pins.Party.PartyID,
+			Owner:           pc.Pins.Party.PartyID,
 			AllowedMachines: []string{c.Machine.ID},
 			CPUMilli:        c.Machine.CPUMilli,
 			MemoryMiB:       c.Machine.MemoryMiB,
@@ -119,10 +137,18 @@ func offerProofPayload(call, nonce string, job compute.Job) ([]byte, error) {
 }
 
 func (e *endpoint) provideOffer(call string, m message) (Response, error) {
+	pc, err := e.config.ResolvePeer("")
+	if err != nil {
+		return Response{}, err
+	}
+	return e.provideOfferForPeer(pc, call, m)
+}
+
+func (e *endpoint) provideOfferForPeer(pc PeerConfig, call string, m message) (Response, error) {
 	if !e.config.Enabled {
 		return Response{}, errUnavailable
 	}
-	if m.Fence != 0 || m.Job != nil || m.Request != nil || len(m.Proof) != 0 {
+	if m.Fence != 0 || m.Job != nil || m.Request != nil || len(m.Proof) != 0 || m.Peer != "" {
 		return Response{}, errors.New("unexpected offer parameters")
 	}
 	if !validOfferNonce(m.ID) {
@@ -132,11 +158,11 @@ func (e *endpoint) provideOffer(call string, m message) (Response, error) {
 		return Response{}, errors.New("compute grant key unavailable")
 	}
 	now := e.now()
-	job, err := newJobAt(e.config, now)
+	job, err := newJobForPeerAt(e.config, pc, now)
 	if err != nil {
 		return Response{}, err
 	}
-	if job.Provider != e.config.Machine.ID || job.Request.Owner != e.config.Pins.Party.PartyID {
+	if job.Provider != e.config.Machine.ID || job.Request.Owner != pc.Pins.Party.PartyID {
 		return Response{}, errors.New("unexpected compute parties")
 	}
 	if !job.Deadline.After(now.UTC()) {
@@ -152,7 +178,7 @@ func (e *endpoint) provideOffer(call string, m message) (Response, error) {
 	}, nil
 }
 
-func (e *endpoint) requestOffer(ctx context.Context, call string, cmd Command) (Response, error) {
+func (e *endpoint) requestOffer(ctx context.Context, pc PeerConfig, call string, cmd Command) (Response, error) {
 	if !e.config.Enabled {
 		return Response{}, errUnavailable
 	}
@@ -164,19 +190,19 @@ func (e *endpoint) requestOffer(ctx context.Context, call string, cmd Command) (
 		return Response{}, err
 	}
 	nonce := hex.EncodeToString(raw[:])
-	resp, err := e.rpc(ctx, message{Command: Command{Op: "offer", ID: nonce}})
+	resp, err := e.rpc(ctx, pc, message{Command: Command{Op: "offer", ID: nonce}})
 	if err != nil {
 		return Response{}, err
 	}
-	return e.checkOffer(call, nonce, resp)
+	return e.checkOffer(pc, call, nonce, resp)
 }
 
-func (e *endpoint) checkOffer(call, nonce string, resp Response) (Response, error) {
+func (e *endpoint) checkOffer(pc PeerConfig, call, nonce string, resp Response) (Response, error) {
 	if resp.Offer == nil || len(resp.Proof) != ed25519.SignatureSize ||
-		resp.Available || resp.Quote != nil || resp.Decision != nil || resp.Approval != nil || resp.Error != "" {
+		resp.Available || resp.Quote != nil || resp.Decision != nil || resp.Approval != nil || resp.Error != "" || len(resp.Peers) != 0 {
 		return Response{}, errors.New("invalid compute offer response")
 	}
-	if len(e.config.Pins.Grant) != ed25519.PublicKeySize {
+	if len(pc.Pins.Grant) != ed25519.PublicKeySize {
 		return Response{}, errors.New("invalid compute provider grant pin")
 	}
 	j := *resp.Offer
@@ -188,7 +214,7 @@ func (e *endpoint) checkOffer(call, nonce string, resp Response) (Response, erro
 	if err := compute.ValidateJob(j); err != nil {
 		return Response{}, err
 	}
-	if j.Provider != e.config.Pins.Party.PartyID || j.Request.Owner != e.config.Machine.ID {
+	if j.Provider != pc.Pins.Party.PartyID || j.Request.Owner != e.config.Machine.ID {
 		return Response{}, errors.New("unexpected offer parties")
 	}
 	if !j.Deadline.After(e.now().UTC()) {
@@ -198,7 +224,7 @@ func (e *endpoint) checkOffer(call, nonce string, resp Response) (Response, erro
 	if err != nil {
 		return Response{}, err
 	}
-	if !ed25519.Verify(e.config.Pins.Grant, payload, resp.Proof) {
+	if !ed25519.Verify(pc.Pins.Grant, payload, resp.Proof) {
 		return Response{}, errors.New("invalid compute offer signature")
 	}
 	j.Deadline = j.Deadline.UTC()
