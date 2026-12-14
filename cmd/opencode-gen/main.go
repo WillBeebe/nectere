@@ -468,8 +468,8 @@ func adaptSkillForOpenCode(raw string) string {
 		new string
 	}{
 		{
-			"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`29` `nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):",
+			"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):",
 		},
 		{
 			"via the `nectere_nectere` MCP server (**`29` `nex_*` MCP tools**):",
@@ -489,7 +489,7 @@ func adaptSkillForOpenCode(raw string) string {
 		},
 		{
 			"> Extended references: [routing-and-cascades.md](references/routing-and-cascades.md) · [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md) · [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"> Extended references: [routing-and-cascades.md](references/routing-and-cascades.md) · [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md) · [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · repo docs: `docs/OPENCODE_DRIVER.md` · `opencode/AGENTS.md` · `docs/WAVE0_SCALE_PROFILES.md` · `docs/WAVE1_SUMMARY.md` · `docs/WAVE2_SUMMARY.md` · `docs/NEXUM_V3_SUMMARY.md`.",
+			"> Extended references: [routing-and-cascades.md](references/routing-and-cascades.md) · [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md) · [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · repo docs: `docs/OPENCODE_DRIVER.md` · `opencode/AGENTS.md`.",
 		},
 		{
 			"   - `PreToolUse` automatically signs caller identity and attaches active `workspace_uris`.",
@@ -509,11 +509,11 @@ func adaptSkillForOpenCode(raw string) string {
 		},
 		{
 			"Full 38-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md` · repo docs: `docs/WAVE0_SCALE_PROFILES.md` · `docs/WAVE1_SUMMARY.md` · `docs/WAVE2_SUMMARY.md`.",
+			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
 		},
 		{
 			"Full 42-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md` · repo docs: `docs/WAVE0_SCALE_PROFILES.md` · `docs/WAVE1_SUMMARY.md` · `docs/WAVE2_SUMMARY.md`.",
+			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
 		},
 	}
 	for _, r := range replacements {

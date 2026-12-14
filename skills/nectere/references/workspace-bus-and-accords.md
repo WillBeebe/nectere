@@ -42,7 +42,7 @@ Coordinates concurrent sessions in the same repository (sibling `/nectere` swarm
   - Draws 3072-bit Paillier keypairs from the pre-warmed key pool (`NECTERE_PAILLIER_KEY_POOL_SIZE`, default `4`, clamped `1..8`, max `2` concurrent keygens), issues binary `NXOR\x01` CDS94 validity proofs (`3.78x` smaller than legacy JSON), persists incremental Accord snapshots for O(1)-prefix reload, stores 32-byte salted `RationaleHash` records post-`Transact`, keeps plaintext `veto_reason` strictly separate from sealed `rationale`, and releases anonymous CSPRNG-shuffled rationales post-tally when `ParticipatingCount >= 2` (`reveal_rationale_authors: false` default).
 - **Two-stage promotion (`nex_accord_promote`):** Promotes a decided Stage-1 public brainstorm Accord into a fixed-option Stage-2 Accord (default `privacy: "sealed_paillier"`), committing Stage-1 lineage into Stage-2 `PolicyHash` (`source_gate_id`, `target_gate_id`, `top_k`, `option_ids`, `derive_from_tasks`, `carry_guards=true`, `privacy="sealed_paillier"`).
 
-## Wave-2 MCP Tools (`5` New -> `27` Total)
+## Wave-2 MCP Tools (`5` New -> `31` Total)
 
 | Tool | Role & Access Gate | Purpose & Key Parameters |
 | --- | --- | --- |

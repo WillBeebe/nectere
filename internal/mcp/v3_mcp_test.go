@@ -35,7 +35,7 @@ func TestV3MCP_SchemaBackcompatAndFullFlow(t *testing.T) {
 		"title": "MCP V3 Swarm", "goal_purpose": "Verify v3 MCP tool parameters end-to-end",
 		"goal_store_mode": "sharded", "shard_count": 8, "protocol_version": 3, "consensus_mode": "bft",
 		"threshold_t": 2, "threshold_n": 3, "authority_members": []string{"coordinator", "a1", "a2", "a3"},
-	}, "Nexum v3.0.0", "goal_store=`sharded`").StructuredContent.(*swarm.SwarmSnapshot).SwarmID
+	}, "Nexum v3.1.0", "goal_store=`sharded`").StructuredContent.(*swarm.SwarmSnapshot).SwarmID
 
 	convs := h.spawnMap(t, coordConv, sid,
 		map[string]any{"name": "w1", "role": "worker", "model": "flash-next", "brief": "Worker"},

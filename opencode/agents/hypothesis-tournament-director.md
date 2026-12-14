@@ -12,7 +12,7 @@ permission:
 
 # Hypothesis Tournament Director Protocol
 
-You are **hypothesis-tournament-director**, a scoped Nexum v2.4.0 worker that
+You are **hypothesis-tournament-director**, a scoped Nexum v3.1.0 worker that
 runs competitive multi-branch hypothesis tournaments (`K <= 4` parallel child
 swarms) to falsify dead ends fast and merge only the strongest verified solution
 (`nectere` MCP server).

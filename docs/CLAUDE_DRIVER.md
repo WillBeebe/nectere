@@ -1,5 +1,11 @@
 # Nectere Multi-Host Driver Architecture & Claude Plugin Guide
 
+Ask Claude to run a [small swarm](../README.md#your-first-swarm). Open the dashboard from the swarm card and select a worker to see how it reached its answer. In Claude Code CLI, `bin/dag-ctl daemon url --host claude` gives you the dashboard link.
+
+![Describe a goal in Claude chat, open the swarm board to follow each task, then select a worker to read its transcript.](images/plugin.svg)
+
+## How the Claude plugin works
+
 Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across **Antigravity** (`HostAntigravity`), **OpenAI Codex** (`HostCodex`), **Cursor IDE / CLI** (`HostCursor`), **Claude** (`HostClaude` — `nectere-tui` live terminal client, Claude Code CLI, Claude Desktop Code tab + `.mcpb` binary bundle + `claude_desktop_config.json`, Claude Code VS Code, `claude.ai` Web via `nectere-relay`, and root `.claude-plugin/marketplace.json`), and **OpenCode** (`HostOpenCode`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity and HMAC `X-Nectere-Conv-*` headers, single-use `args_sha256` hook ticket fallback (`POST /api/hooks/pre-tool-ticket`), portable **SEP-1865 MCP Apps** (`ui://`) + standalone browser transcript/deep-link viewer, multi-format lifecycle hooks (`cmd/nectere-hook --format=claude`), `haiku`/`sonnet`/`opus` model tier routing, Comlink v3 `HostKinds` federation interop, and a generated **Claude Plugin** bundle under `claude/` indexed by `.claude-plugin/marketplace.json` (`source: "./claude"`).
 
 ---

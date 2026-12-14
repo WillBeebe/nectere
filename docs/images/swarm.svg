@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="260" viewBox="0 0 800 260"
+     role="img" aria-labelledby="title desc">
+  <title id="title">One brief, three parallel assignments</title>
+  <desc id="desc">A coordinator splits a project guide review into three questions. Each worker answers one question. An independent reviewer checks all three answers against the guides.</desc>
+  <style>
+    text { font: 18px system-ui, sans-serif; fill: #263442 }
+    .role { font-size: 20px; font-weight: 600; text-anchor: middle }
+    .note { fill: #506070; text-anchor: middle }
+    .canvas { fill: #f6f8fa }
+    .paper { fill: #fff; stroke: #748597 }
+    .edge { fill: #e1e8ef; stroke: #748597 }
+    .rule { fill: none; stroke: #aab7c4 }
+    .ink { fill: none; stroke: #506070; stroke-width: 1.5 }
+    .tint { fill: #deedff }
+    .accent { fill: none; stroke: #1474d4; stroke-width: 2.4 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f0f6fc }
+      .note { fill: #c0ccda }
+      .canvas { fill: #151b23 }
+      .paper { fill: #212b37; stroke: #99aec3 }
+      .edge { fill: #354354; stroke: #99aec3 }
+      .rule { stroke: #778da1 }
+      .ink { stroke: #c0ccda }
+      .tint { fill: #233f60 }
+      .accent { stroke: #6cb6ff }
+    }
+  </style>
+  <defs>
+    <g id="report">
+      <path class="edge" d="M0 52h54l2 3H2z M54 0l2 3v52l-2-3z"/>
+      <rect class="paper" width="54" height="52"/>
+      <path class="ink" d="M7 9h28"/>
+      <path class="rule" d="M7 16h40M7 21h35"/>
+    </g>
+  </defs>
+  <rect class="canvas" width="800" height="260" rx="12"/>
+  <text class="role" x="117" y="36">Coordinator</text>
+  <text class="role" x="400" y="36">Three workers</text>
+  <text class="role" x="672" y="36">Independent reviewer</text>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g class="ink">
+      <path d="M204 149h28M232 79v140"/>
+      <path d="M232 79h32m-8-5 8 5-8 5 M232 149h32m-8-5 8 5-8 5 M232 219h32m-8-5 8 5-8 5"/>
+      <path d="M504 79h51v140h-51M504 149h51"/>
+      <path d="M555 149h46m-8-5 8 5-8 5"/>
+    </g>
+    <!-- The coordinator's brief. -->
+    <g transform="matrix(1.1 .275 -.605 .748 82 101)">
+      <path class="edge" d="M0 86h110l2 3.6H2z M110 0l2 3.6v86l-2-3.6z"/>
+      <rect class="paper" width="110" height="86" rx="2"/>
+      <path class="rule" d="M0 14h110"/>
+      <path class="ink" stroke-dasharray=".1 7" d="M9 7h16" style="stroke-width:3"/>
+      <path class="ink" d="M10 25h64M10 31h46"/>
+      <rect class="tint" x="9" y="40" width="92" height="37" rx="3"/>
+      <path class="accent" d="M17 49h7m-7 9h7m-7 9h7"/>
+      <path class="rule" d="M31 49h57M31 58h41M31 67h50"/>
+    </g>
+    <g transform="matrix(1 .25 -.55 .68 301 55)">
+      <use href="#report"/>
+      <rect class="tint" x="7" y="28" width="40" height="17"/>
+      <path class="accent" d="M12 33h28M12 39h14"/>
+    </g>
+    <g transform="matrix(1 .25 -.55 .68 301 125)">
+      <use href="#report"/>
+      <path class="rule" d="M7 28h40v17H7z M7 36h40M23 28v17M35 28v17"/>
+      <path class="accent" d="M7 28h40"/>
+    </g>
+    <g transform="matrix(1 .25 -.55 .68 301 195)">
+      <use href="#report"/>
+      <path class="accent" d="M7 29h5m-5 8h5m-5 8h5"/>
+      <path class="rule" d="M17 29h27M17 37h15M17 45h30"/>
+    </g>
+    <!-- A separate reviewer checks each report. -->
+    <g transform="matrix(1.09 .2725 -.6 .741 658 95)">
+      <path class="edge" d="M0 112h88l2 3.6H2z M88 0l2 3.6v112l-2-3.6z"/>
+      <rect class="edge" width="88" height="112" rx="4"/>
+      <rect class="paper" x="6" y="7" width="76" height="98"/>
+      <path class="edge" d="M26 0h11q7-12 14 0h11v13H26z"/>
+      <path class="ink" d="M15 23h47"/>
+      <path class="tint" d="M14 33h15v15H14z M14 56h15v15H14z M14 79h15v15H14z"/>
+      <path class="accent" d="M17 40l4 4 7-10M17 63l4 4 7-10M17 86l4 4 7-10"/>
+      <path class="rule" d="M36 37h37M36 43h29M36 60h37M36 66h19M36 83h37M36 89h25"/>
+    </g>
+  </g>
+  <text class="note" x="117" y="230">Project guides</text>
+  <text x="370" y="85">What it does</text>
+  <text x="370" y="155">How to start</text>
+  <text x="370" y="225">How to verify</text>
+  <text class="note" x="672" y="230">Checks the sources</text>
+</svg>

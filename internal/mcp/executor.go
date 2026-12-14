@@ -486,6 +486,16 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			callerRootConvID = id.RootConversationID
 			verified = true
 			maybeAttachTicketWorkspaceURIs(name, args, id.WorkspacePaths)
+		} else if sess := bridgeSessionFromContext(ctx); sess != "" && !hasExecTokField {
+			// Hook-less host fallback (e.g. Grok Build loads plugin MCP servers but
+			// never runs PreToolUse hooks): the stdio bridge — which already holds
+			// the sidecar token — supplies a stable session identity via
+			// X-Nectere-Bridge-Session. Lowest precedence: stamps, exec tokens, and
+			// tickets always win. Spawned workers keep exec tokens, so worker vs.
+			// verifier separation of duties is unaffected.
+			callerConvID = sess
+			callerRootConvID = ""
+			verified = true
 		}
 	}
 	if !verified && !hasExecTokField {
@@ -743,7 +753,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		}
 		if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 			(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
-			txt += fmt.Sprintf("\n- **Nexum v3.0.0:** protocol=`v%d`, goal_store=`%s`, consensus=`%s`",
+			txt += fmt.Sprintf("\n- **Nexum v3.1.0:** protocol=`v%d`, goal_store=`%s`, consensus=`%s`",
 				max(snap.ProtocolVersion, 2), nonEmpty(snap.GoalStoreMode, swarm.GoalStoreDefault), nonEmpty(snap.ConsensusMode, swarm.ConsensusModeSingle))
 			if snap.ThresholdT > 0 {
 				txt += fmt.Sprintf(", threshold=(%d,%d)", snap.ThresholdT, snap.ThresholdN)
@@ -3164,7 +3174,7 @@ func (e *Executor) dispatchProofExport(swarmID string, args map[string]any) (any
 	if _, prefsErr := e.applyInlineUIPrefsPatch(args); prefsErr != nil {
 		return nil, "", prefsErr
 	}
-	txt := fmt.Sprintf("Exported Nexum v3.0.0 offline-verifiable proofs for `%s` (all_verified=%t, task_handoffs=%d, accord_bundles=%d, streaming=%d, causal_sod_verified=%t, epoch_chain_verified=%t, epoch_height=%d).",
+	txt := fmt.Sprintf("Exported Nexum v3.1.0 offline-verifiable proofs for `%s` (all_verified=%t, task_handoffs=%d, accord_bundles=%d, streaming=%d, causal_sod_verified=%t, epoch_chain_verified=%t, epoch_height=%d).",
 		v3Bundle.SwarmID, v3Bundle.AllVerified, len(v3Bundle.TaskHandoffs), len(v3Bundle.AccordBundles),
 		len(v3Bundle.StreamingWorkReports), v3Bundle.CausalSoDVerified, v3Bundle.EpochChainVerified, v3Bundle.EpochHeight)
 	return v3Bundle, txt, nil

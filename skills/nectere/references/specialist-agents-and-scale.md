@@ -1,6 +1,6 @@
 # Wave-2 Specialist Agents (`38 / 38` Shipped), Protocol Discipline & Kernel Enforcement
 
-Authoritative specialist catalog and operational reference supporting [SKILL.md](../SKILL.md), [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md), [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md), and [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md). Reflects full **Wave 2 graduation** of the ratified Nectere 100X Agent Architecture (`6` core agents + `20` Wave-0 drop-ins + `6` Wave-1 agents + `6` Wave-2 agents = **`38 / 38` shipped agents** across **`12` compiled binaries**; `NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `27` MCP tools, and all P0 safety/liveness fixes live).
+Authoritative specialist catalog and operational reference supporting [SKILL.md](../SKILL.md). Reflects full **Wave 2 graduation** of the ratified Nectere 100X Agent Architecture (`6` core agents + `26` specialist LLM agents + `10` zero-token exec agents = **`42` shipped agents** across **`12` compiled binaries**; `NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `31` MCP tools, and all P0 safety/liveness fixes live).
 
 > **Baseline Context:** Across 144 historical local swarms (`838` tasks, `1,050` members), `99.23%` (`899/906`) of non-coordinators spawned as generic `nexum-worker` or `nexum-verifier`, resulting in `77.0%` member idle time, `51.28x` storage amplification, `268` MCP schema errors, and `0/838` `specification_defect_reported` / `0/51` `interface_reservation` / `0/51` `promote_to_parent` usage.
 

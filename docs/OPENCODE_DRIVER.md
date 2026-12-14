@@ -1,5 +1,11 @@
 # Nectere Multi-Host Driver Architecture & OpenCode Plugin Guide
 
+Ask OpenCode to run a [small swarm](../README.md#your-first-swarm). Open the dashboard from the swarm card or use the link in the CLI response. You can also get the link with `bin/dag-ctl daemon url --host opencode`.
+
+![Describe a goal in OpenCode chat, open the swarm board to follow each task, then select a worker to read its transcript.](images/plugin.svg)
+
+## How the OpenCode plugin works
+
 Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across **Antigravity** (`HostAntigravity`), **OpenAI Codex** (`HostCodex`), **Cursor IDE / CLI** (`HostCursor`), **Claude** (`HostClaude`), and **OpenCode CLI / Desktop / Web** (`HostOpenCode`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, single-use `args_sha256` hook ticket fallback (`POST /api/hooks/pre-tool-ticket`), portable **SEP-1865 MCP Apps** (`ui://`) + standalone browser transcript/deep-link viewer, zero-dependency TypeScript lifecycle hooks (`opencode/plugins/nectere.ts` + `cmd/nectere-hook --format=opencode`), multi-provider `<provider>/<model>` routing with native cross-family verification, Comlink v3 `HostKinds` federation interop, and a generated **OpenCode Plugin** bundle under `opencode/`.
 
 ---

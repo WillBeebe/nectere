@@ -127,6 +127,10 @@ type mcpBridge struct {
 	runtimeStale bool
 	probeMu      sync.RWMutex
 	lastProbe    *ComlinkProbeStatus
+
+	// sessionID is the hook-less caller identity forwarded as
+	// mcp.HeaderBridgeSession (see resolveBridgeSessionID). Empty disables it.
+	sessionID string
 }
 
 func newMCPBridge() *mcpBridge {
@@ -179,6 +183,7 @@ func newMCPBridge() *mcpBridge {
 		comlinkConfigFn: comlinkbridge.ConfigFromEnv,
 		retryBase:       400 * time.Millisecond,
 		probeTimeout:    defaultComlinkProbeTTL,
+		sessionID:       resolveBridgeSessionID(),
 	}
 }
 
@@ -860,6 +865,9 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("X-Sidecar-Token", rt.Token)
+		if b.sessionID != "" {
+			httpReq.Header.Set(mcp.HeaderBridgeSession, b.sessionID)
+		}
 		var gotConn atomic.Bool
 		httpReq = httpReq.WithContext(httptrace.WithClientTrace(httpReq.Context(), &httptrace.ClientTrace{
 			GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },

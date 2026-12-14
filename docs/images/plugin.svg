@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="226" viewBox="0 0 800 226"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Following a swarm in the plugin</title>
+  <desc id="desc">Describe a goal in chat, open the swarm board to see task progress, then select a worker to read its transcript.</desc>
+  <style>
+    text { font: 18px system-ui, sans-serif; fill: #506070; text-anchor: middle }
+    .role { font-size: 20px; font-weight: 600; fill: #263442 }
+    .canvas { fill: #f6f8fa }
+    .paper { fill: #fff; stroke: #748597 }
+    .edge { fill: #e1e8ef; stroke: #748597 }
+    .rule { fill: none; stroke: #aab7c4 }
+    .ink { fill: none; stroke: #506070; stroke-width: 1.5 }
+    .tint { fill: #deedff }
+    .accent { fill: none; stroke: #1474d4; stroke-width: 2.4 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #c0ccda }
+      .role { fill: #f0f6fc }
+      .canvas { fill: #151b23 }
+      .paper { fill: #212b37; stroke: #99aec3 }
+      .edge { fill: #354354; stroke: #99aec3 }
+      .rule { stroke: #778da1 }
+      .ink { stroke: #c0ccda }
+      .tint { fill: #233f60 }
+      .accent { stroke: #6cb6ff }
+    }
+  </style>
+  <defs>
+    <g id="window">
+      <path class="edge" d="M0 108h152l2 3.6H2z M152 0l2 3.6v108l-2-3.6z"/>
+      <rect class="paper" width="152" height="108" rx="3"/>
+      <path class="rule" d="M0 15h152"/>
+      <path class="ink" stroke-dasharray=".1 7" d="M9 7h16" style="stroke-width:3"/>
+      <path class="rule" d="M60 7h32"/>
+    </g>
+  </defs>
+  <rect class="canvas" width="800" height="226" rx="12"/>
+  <text class="role" x="130" y="34">Start in chat</text>
+  <text class="role" x="400" y="34">Open the board</text>
+  <text class="role" x="670" y="34">Select a worker</text>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path class="ink" d="M230 112h70m-8-5 8 5-8 5 M500 112h70m-8-5 8 5-8 5"/>
+    <g transform="matrix(1 .25 -.55 .68 84 56)">
+      <use href="#window"/>
+      <rect class="tint" x="44" y="24" width="96" height="22" rx="5"/>
+      <path class="ink" d="M54 32h76M54 39h42"/>
+      <path class="rule" d="M13 56h96M13 63h104M13 70h67"/>
+      <rect class="paper" x="12" y="81" width="128" height="17" rx="6"/>
+      <path class="rule" d="M21 86v7"/>
+      <path class="accent" d="M129 94v-9m-4 4 4-4 4 4"/>
+    </g>
+    <g transform="matrix(1 .25 -.55 .68 354 56)">
+      <use href="#window"/>
+      <path class="rule" d="M93 16v92M31 62h16V34h11M47 62h11M47 62v28h11"/>
+      <rect class="edge" x="9" y="54" width="22" height="16" rx="3"/>
+      <rect class="paper" x="58" y="26" width="24" height="16" rx="3"/>
+      <rect class="tint" x="58" y="54" width="24" height="16" rx="3"/>
+      <rect class="paper" x="58" y="82" width="24" height="16" rx="3"/>
+      <path class="accent" d="M65 62l4 4 7-9"/>
+      <path class="ink" d="M102 29h34"/>
+      <rect class="tint" x="99" y="56" width="47" height="17" rx="3"/>
+      <path class="rule" d="M104 45h36M104 85h34"/>
+      <path class="accent" d="M104 64h5m6 0h20"/>
+    </g>
+    <g transform="matrix(1 .25 -.55 .68 624 56)">
+      <use href="#window"/>
+      <path class="ink" d="M14 27h55"/>
+      <path class="rule" d="M18 40v49M33 41h96M33 48h70M33 83h103M33 90h83"/>
+      <circle class="edge" cx="18" cy="41" r="4"/>
+      <circle class="edge" cx="18" cy="83" r="4"/>
+      <circle class="tint" cx="18" cy="62" r="6"/>
+      <path class="accent" d="M15 62l2 2 4-5"/>
+      <rect class="tint" x="28" y="55" width="111" height="20" rx="3"/>
+      <path class="ink" d="M36 62h80M36 68h49"/>
+    </g>
+  </g>
+  <text x="130" y="202">Describe the goal</text>
+  <text x="400" y="202">Follow each task</text>
+  <text x="670" y="202">Read the transcript</text>
+</svg>

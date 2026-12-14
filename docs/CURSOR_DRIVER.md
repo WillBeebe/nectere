@@ -1,6 +1,12 @@
 # Nectere Multi-Host Driver Architecture & Cursor Plugin Guide
 
-Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across **Antigravity** (`HostAntigravity`), **OpenAI Codex CLI / Desktop** (`HostCodex`), and **Cursor IDE / CLI** (`HostCursor`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, single-use `args_sha256` hook ticket fallback (`POST /api/hooks/cursor-pre-tool`), portable **SEP-1865 MCP Apps** (`ui://`) + standalone browser transcript/deep-link viewer, tri-format lifecycle hooks (`cmd/nectere-hook`), multi-vendor model/tier routing, Comlink v3 `HostKinds` federation interop, and a generated **Cursor Plugin** bundle under `cursor/`.
+Ask Cursor to run a [small swarm](../README.md#your-first-swarm). Open the board from the swarm card to follow each task. If the card is unavailable, run `bin/dag-ctl daemon url --host cursor` and open the link in a browser.
+
+![Describe a goal in Cursor chat, open the swarm board to follow each task, then select a worker to read its transcript.](images/plugin.svg)
+
+## How the Cursor plugin works
+
+Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across **Antigravity** (`HostAntigravity`), **OpenAI Codex CLI / Desktop** (`HostCodex`), **Cursor IDE / CLI** (`HostCursor`), **Claude** (`HostClaude`), and **OpenCode** (`HostOpenCode`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, single-use `args_sha256` hook ticket fallback (`POST /api/hooks/cursor-pre-tool`), portable **SEP-1865 MCP Apps** (`ui://`) + standalone browser transcript/deep-link viewer, lifecycle hooks (`cmd/nectere-hook --format=auto|antigravity|codex|cursor|claude|opencode`), multi-vendor model/tier routing, Comlink v3 `HostKinds` federation interop, and a generated **Cursor Plugin** bundle under `cursor/`.
 
 ---
 

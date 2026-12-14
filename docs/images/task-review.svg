@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="268" viewBox="0 0 800 268"
+     role="img" aria-labelledby="title desc">
+  <title id="title">From submission to acceptance</title>
+  <desc id="desc">A worker submits the release text. A witness compares its SHA-256 digest with the expected digest. The coordinator can accept a match or send a mismatch back for another attempt.</desc>
+  <style>
+    text { font: 18px system-ui, sans-serif; fill: #506070; text-anchor: middle }
+    .role { font-size: 20px; font-weight: 600; fill: #263442 }
+    .canvas { fill: #f6f8fa }
+    .paper { fill: #fff; stroke: #748597 }
+    .edge { fill: #e1e8ef; stroke: #748597 }
+    .rule { fill: none; stroke: #aab7c4 }
+    .ink { fill: none; stroke: #506070; stroke-width: 1.5 }
+    .tint { fill: #deedff }
+    .accent { fill: none; stroke: #1474d4; stroke-width: 2.4 }
+    .retry { fill: none; stroke: #b5541a; stroke-width: 1.5 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #c0ccda }
+      .role { fill: #f0f6fc }
+      .canvas { fill: #151b23 }
+      .paper { fill: #212b37; stroke: #99aec3 }
+      .edge { fill: #354354; stroke: #99aec3 }
+      .rule { stroke: #778da1 }
+      .ink { stroke: #c0ccda }
+      .tint { fill: #233f60 }
+      .accent { stroke: #6cb6ff }
+      .retry { stroke: #ffa86e }
+    }
+  </style>
+  <defs>
+    <g id="digest">
+      <rect class="tint" width="75" height="21" rx="3"/>
+      <path class="accent" stroke-linecap="butt" d="M7 5v10M12 5v10M21 5v10M25 5v10M35 5v10M43 5v10M48 5v10M53 5v10M64 5v10M68 5v10"/>
+      <path class="ink" stroke-linecap="butt" d="M16 5v10M30 5v10M39 5v10M59 5v10"/>
+    </g>
+    <g id="page">
+      <path class="edge" d="M0 106h100l2 3.5H2z M100 0l2 3.5v106l-2-3.5z"/>
+      <rect class="paper" width="100" height="106" rx="1"/>
+      <path class="ink" d="M12 14h42"/>
+    </g>
+  </defs>
+  <rect class="canvas" width="800" height="268" rx="12"/>
+  <text class="role" x="125" y="33">Worker</text>
+  <text class="role" x="400" y="33">Witness</text>
+  <text class="role" x="675" y="33">Coordinator</text>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path class="ink" d="M200 104h120m-8-5 8 5-8 5 M480 104h120m-8-5 8 5-8 5"/>
+    <!-- The same fingerprint travels with the submitted text and its review. -->
+    <g transform="matrix(1 .25 -.55 .68 104 54)">
+      <use href="#page"/>
+      <path class="rule" d="M12 26h75M12 34h69M12 42h51M12 54h75M12 62h62"/>
+      <use href="#digest" x="12" y="74"/>
+    </g>
+    <g transform="matrix(1 .25 -.55 .68 373 54)">
+      <use href="#page"/>
+      <path class="rule" d="M12 25h46M12 63h36"/>
+      <use href="#digest" x="12" y="31"/>
+      <use href="#digest" x="12" y="69"/>
+      <path class="accent" d="M93 41h15v39H93M114 56h13M114 64h13"/>
+    </g>
+    <g transform="matrix(1 .25 -.55 .68 654 54)">
+      <use href="#page"/>
+      <path class="rule" d="M12 26h75M12 34h64M12 42h75M12 50h50M12 88h44"/>
+      <path class="ink" d="M12 79q16-27 17-14t-12 10q8-3 17-4l-4 8q7-10 10-5t15-3"/>
+      <circle class="tint" cx="76" cy="76" r="16"/>
+      <path class="accent" d="M68 76l6 6 11-14"/>
+    </g>
+    <path class="retry" d="M400 198v24q0 12-12 12h-17 M158 234h-21q-12 0-12-12v-24m-5 8 5-8 5 8"/>
+  </g>
+  <text x="125" y="182">Submits the text</text>
+  <text x="400" y="182">Checks the digest</text>
+  <text x="675" y="182">Accepts the result</text>
+  <text x="264" y="240">Retry on mismatch</text>
+</svg>

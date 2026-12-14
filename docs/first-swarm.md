@@ -1,5 +1,13 @@
 # Run a task with an independent witness
 
+In this example, the worker submits a line of release text. The witness checks its digital fingerprint (a SHA-256 digest) against the one you specified. Even a missing final newline changes the fingerprint.
+
+![The worker submits the text, the witness checks its digest, and the coordinator accepts a match. A mismatch sends the task back for another attempt.](images/task-review.svg)
+
+The witness checks the exact text. It cannot tell you whether the release is ready to ship.
+
+## Try the review in Antigravity
+
 Use the native plugin bundle and an Antigravity workspace with Nectere enabled. Start a coordinator conversation. The host supplies each caller's identity. Keep the swarm ID from the first call. The example uses one text artifact and requires no model choice for the verifier.
 
 1. Call `nex_swarm_init` with a title, a `goal_purpose`, and both `auto_dispatch` and `auto_settle` set to false.

@@ -1,5 +1,11 @@
 # Nectere Multi-Host Driver Architecture & OpenAI Codex Plugin Guide
 
+Ask Codex to run a [small swarm](../README.md#your-first-swarm). Select **Open** on the Nectere card to see the board, then select a worker to read its transcript. In the CLI, `bin/dag-ctl daemon url --host codex` gives you the board link.
+
+![Describe a goal in Codex chat, open the swarm board to follow each task, then select a worker to read its transcript.](images/plugin.svg)
+
+## How the Codex plugin works
+
 Nectere supports running interactive **Nexum v3.3.0** multi-agent swarms across both **Antigravity** (`HostAntigravity`) and **OpenAI Codex CLI / Desktop** (`HostCodex`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, a standalone browser dashboard and transcript viewer, dual-format lifecycle hooks (`cmd/nectere-hook`), host-aware model/tier routing, cross-family / Comlink federation interop, and an **Agent Plugins 1.0.0** bundle under `codex/`.
 
 ---

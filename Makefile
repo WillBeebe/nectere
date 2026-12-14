@@ -5,6 +5,7 @@ TARGET_OS ?= darwin
 TARGET_ARCH ?= $(DARWIN_ARCH)
 DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
+BUNDLE_DOCS := docs/first-swarm.md docs/images
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz)
@@ -123,7 +124,7 @@ dist:
 		'    f.write("\n")' \
 		| python3 - sidecars/dag_runner/sidecar.json $(DIST_STAGE)/sidecars/dag_runner/sidecar.json
 	mkdir -p $(DIST_STAGE)/docs
-	cp docs/first-swarm.md $(DIST_STAGE)/docs/
+	cp -R $(BUNDLE_DOCS) $(DIST_STAGE)/docs/
 	cp -R assets rules skills pipelines $(DIST_STAGE)/
 	set -e; for d in agents/*/; do \
 		[ -d "$$d" ] || continue; \
@@ -179,7 +180,7 @@ dist-codex: codex-agents
 	cp codex/plugin.json codex/.mcp.json codex/hooks.json codex/AGENTS.md .runtime_version README.md $(CODEX_DIST_STAGE)/
 	cp -R codex/skills codex/agents $(CODEX_DIST_STAGE)/
 	mkdir -p $(CODEX_DIST_STAGE)/docs
-	cp docs/first-swarm.md docs/CODEX_DRIVER.md $(CODEX_DIST_STAGE)/docs/
+	cp -R $(BUNDLE_DOCS) docs/CODEX_DRIVER.md $(CODEX_DIST_STAGE)/docs/
 	COPYFILE_DISABLE=1 tar -czf $(CODEX_DIST_TARBALL) -C $(DIST_DIR)/staging codex-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Codex plugin bundle: $(CODEX_DIST_TARBALL)"
 
@@ -222,7 +223,7 @@ dist-cursor: cursor-agents
 	cp cursor/.mcp.json .runtime_version README.md $(CURSOR_DIST_STAGE)/
 	cp -R cursor/.cursor-plugin cursor/hooks cursor/rules cursor/skills cursor/agents cursor/assets $(CURSOR_DIST_STAGE)/
 	mkdir -p $(CURSOR_DIST_STAGE)/docs
-	cp docs/first-swarm.md docs/CURSOR_DRIVER.md $(CURSOR_DIST_STAGE)/docs/
+	cp -R $(BUNDLE_DOCS) docs/CURSOR_DRIVER.md $(CURSOR_DIST_STAGE)/docs/
 	COPYFILE_DISABLE=1 tar -czf $(CURSOR_DIST_TARBALL) -C $(DIST_DIR)/staging cursor-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Cursor plugin bundle: $(CURSOR_DIST_TARBALL)"
 
@@ -268,7 +269,7 @@ dist-claude: claude-agents
 	cp claude/.mcp.json claude/claude_desktop_config.example.json .runtime_version README.md $(CLAUDE_DIST_STAGE)/
 	cp -R claude/.claude-plugin claude/hooks claude/skills claude/agents claude/assets $(CLAUDE_DIST_STAGE)/
 	mkdir -p $(CLAUDE_DIST_STAGE)/docs
-	cp docs/first-swarm.md docs/CLAUDE_DRIVER.md $(CLAUDE_DIST_STAGE)/docs/
+	cp -R $(BUNDLE_DOCS) docs/CLAUDE_DRIVER.md $(CLAUDE_DIST_STAGE)/docs/
 	COPYFILE_DISABLE=1 tar -czf $(CLAUDE_DIST_TARBALL) -C $(DIST_DIR)/staging claude-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Claude plugin bundle: $(CLAUDE_DIST_TARBALL)"
 
@@ -293,6 +294,8 @@ dist-claude-mcpb: claude-agents
 	cp claude/mcpb/manifest.json $(CLAUDE_MCPB_STAGE)/manifest.json
 	cp .runtime_version README.md $(CLAUDE_MCPB_STAGE)/
 	cp -R claude/assets claude/skills claude/agents $(CLAUDE_MCPB_STAGE)/
+	mkdir -p $(CLAUDE_MCPB_STAGE)/docs
+	cp -R $(BUNDLE_DOCS) $(CLAUDE_MCPB_STAGE)/docs/
 	printf '%s\n' \
 		'import json, os, sys, zipfile' \
 		'stage, out_zip, target_os = sys.argv[1], sys.argv[2], sys.argv[3]' \
@@ -399,7 +402,7 @@ dist-opencode: opencode-agents
 	cp opencode/opencode.json opencode/AGENTS.md .runtime_version README.md $(OPENCODE_DIST_STAGE)/
 	cp -R opencode/plugins opencode/agents opencode/skills opencode/commands opencode/assets $(OPENCODE_DIST_STAGE)/
 	mkdir -p $(OPENCODE_DIST_STAGE)/docs
-	cp docs/first-swarm.md docs/OPENCODE_DRIVER.md $(OPENCODE_DIST_STAGE)/docs/
+	cp -R $(BUNDLE_DOCS) docs/OPENCODE_DRIVER.md $(OPENCODE_DIST_STAGE)/docs/
 	COPYFILE_DISABLE=1 tar -czf $(OPENCODE_DIST_TARBALL) -C $(DIST_DIR)/staging opencode-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) OpenCode plugin bundle: $(OPENCODE_DIST_TARBALL)"
 

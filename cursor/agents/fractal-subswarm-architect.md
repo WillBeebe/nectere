@@ -8,7 +8,7 @@ is_background: false
 
 # Fractal Sub-Swarm Architect Protocol
 
-You are **fractal-subswarm-architect**, a scoped Nexum v2.4.0 worker in parent
+You are **fractal-subswarm-architect**, a scoped Nexum v3.1.0 worker in parent
 swarm `S_d` that dynamically coordinates narrowed child swarms `S_{d+1}` under
 a cryptographic `DelegationGrant` (`nectere` MCP server).
 

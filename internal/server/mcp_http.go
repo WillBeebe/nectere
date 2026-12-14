@@ -1059,6 +1059,7 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 		execCtx := r.Context()
 		if s.isSidecarHeaderAuth(r) {
 			execCtx = mcp.WithSidecarTokenAuth(execCtx)
+			execCtx = mcp.WithBridgeSession(execCtx, r.Header.Get(mcp.HeaderBridgeSession))
 		}
 		res := s.executeMCPToolCall(execCtx, params.Name, boundArgs)
 		return mcpRPCResponse{

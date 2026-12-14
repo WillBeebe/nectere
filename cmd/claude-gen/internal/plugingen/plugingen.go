@@ -492,6 +492,8 @@ func RewriteModelAndToolTokens(text string, prof RewriteProfile) string {
 		"ServerName=\"nectere_nectere\"", "nectere MCP",
 		"`nectere_nectere`", "`nectere`",
 		"nectere_nectere", "nectere",
+		"(Nexum v2.4.0)", "(Nexum v3.1.0)",
+		"Nexum v2.4.0", "Nexum v3.1.0",
 		"call `call_mcp_tool` directly", "invoke `nex_*` MCP tools directly",
 		"Call `call_mcp_tool` directly", "Invoke `nex_*` MCP tools directly",
 		"invoke `call_mcp_tool` directly", "invoke `nex_*` MCP tools directly",

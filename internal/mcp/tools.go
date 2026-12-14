@@ -978,7 +978,7 @@ func buildToolDefinitions() []ToolDef {
 				"task_names":                strArr("Optional subset of finalized task names to export verified TaskHandoffs for (omitted = all finalized tasks)"),
 				"accord_gate_ids":           strArr("Optional subset of Accord gate IDs to export verified AccordBundles and EvidenceProtocolBundles for (omitted = all Accords)"),
 				"include_children":          boolP("Also export verified ChildSwarmProofRollups and nested descendant proof bundles (default false)"),
-				"include_v3_proofs":         boolP("Include all Nexum v3.0.0 offline proofs (StreamingWorkReports, CausalSoDProofBundle, TwoPhaseSealed/Threshold Accords, ProtocolV3Transcripts, EpochCommits)"),
+				"include_v3_proofs":         boolP("Include all Nexum v3.1.0 offline proofs (StreamingWorkReports, CausalSoDProofBundle, TwoPhaseSealed/Threshold Accords, ProtocolV3Transcripts, EpochCommits)"),
 				"verify_causal_sod":         boolP("Build, verify, and include Nexum v3 CausalSoDProofBundle"),
 				"verify_epoch_chain":        boolP("Verify and include Raft/HotStuff BFT EpochCommits and CertifiedCheckpoints"),
 				"include_streaming_reports": boolP("Include verified sealed StreamingWorkReports"),

@@ -826,6 +826,8 @@ func rewriteModelAndToolTokens(text string) string {
 		"ServerName=\"nectere_nectere\"", "nectere MCP",
 		"`nectere_nectere`", "`nectere`",
 		"nectere_nectere", "nectere",
+		"(Nexum v2.4.0)", "(Nexum v3.1.0)",
+		"Nexum v2.4.0", "Nexum v3.1.0",
 		"`call_mcp_tool`", "the `nectere` MCP tools (`nex_*`)",
 		"call_mcp_tool", "nectere MCP tools",
 		"solo Antigravity chats", "solo sessions",
@@ -1181,7 +1183,7 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 		new string
 	}{
 		{
-			"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
+			"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
 			"via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
 		},
 		{
@@ -1243,6 +1245,14 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 		{
 			"details: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)).",
 			"details in `skills/nectere/references/workspace-bus-and-accords.md`).",
+		},
+		{
+			"> Extended references: [routing-and-cascades.md](references/routing-and-cascades.md) · [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md) · [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",
+			"> Repo references: `docs/CODEX_DRIVER.md` · `codex/AGENTS.md` · `skills/nectere/references/{routing-and-cascades,workspace-bus-and-accords,specialist-agents-and-scale}.md`.",
+		},
+		{
+			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",
+			catalogSummary,
 		},
 	}
 

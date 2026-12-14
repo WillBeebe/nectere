@@ -51,7 +51,7 @@ toolbar.
   content-addressed `WorkReport`s, signed `WitnessReview`s, public /
   3072-bit sealed / `(t,n)`-threshold Paillier Accords, and offline
   `nex_proof_export` / `nectere-proof-verifier`.
-- **Native Antigravity Surfaces:** 29 MCP tools (4 eager `alwaysLoad`),
+- **Native Antigravity Surfaces:** 31 MCP tools (4 eager `alwaysLoad`),
   zero-token Style #3 executable binaries, SEP-1865 inline chat cards
   (`ui://nectere/*`), and the live AuxPane Graph Inspector.
 

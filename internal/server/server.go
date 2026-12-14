@@ -1926,6 +1926,7 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	execCtx := r.Context()
 	if s.isSidecarHeaderAuth(r) {
 		execCtx = mcp.WithSidecarTokenAuth(execCtx)
+		execCtx = mcp.WithBridgeSession(execCtx, r.Header.Get(mcp.HeaderBridgeSession))
 	}
 	res := s.cfg.MCP.Execute(execCtx, req.Name, boundArgs)
 	dur := time.Since(start)

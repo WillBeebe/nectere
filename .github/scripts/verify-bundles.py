@@ -1,4 +1,4 @@
-"""Check the executables shipped to each host without running cross-built code."""
+"""Check bundled docs and executables without running cross-built code."""
 
 import gzip
 import json
@@ -11,6 +11,11 @@ import tarfile
 import tempfile
 import zipfile
 
+
+BUNDLE_DOCS = (
+    "README.md", "docs/first-swarm.md",
+    "docs/images/swarm.svg", "docs/images/task-review.svg", "docs/images/plugin.svg",
+)
 
 COMMANDS = (
     "dag-ctl", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
@@ -39,7 +44,7 @@ def verify_archive(dist_dir, host, target_os, arch, revision):
     if revision:
         settings.update({"vcs.revision": revision, "vcs.modified": "false"})
     binaries = {f"bin/{command}": command for command in COMMANDS}
-    required = {".runtime_version", "docs/first-swarm.md"}
+    required = {".runtime_version", *BUNDLE_DOCS}
     if host == "nectere":
         binaries["sidecars/dag_runner/dag-runner"] = "dag-runner"
         required.update({"plugin.json", "hooks.json", "mcp_config.json", "sidecars/dag_runner/sidecar.json"})
@@ -54,7 +59,7 @@ def verify_archive(dist_dir, host, target_os, arch, revision):
         required.update({"opencode.json", "AGENTS.md", "plugins/nectere.ts", "commands/nectere.md", "docs/OPENCODE_DRIVER.md"})
     else:
         binaries["bin/dag-runner"] = "dag-runner"
-        required.update({"plugin.json", "hooks.json", ".mcp.json", "AGENTS.md"})
+        required.update({"plugin.json", "hooks.json", ".mcp.json", "AGENTS.md", "docs/CODEX_DRIVER.md"})
 
     required.update(binaries)
     seen = set()
@@ -86,7 +91,7 @@ def verify_mcpb(dist_dir, target_os, arch, revision):
         settings.update({"vcs.revision": revision, "vcs.modified": "false"})
     binaries = {"bin/dag-runner": "dag-runner"}
     binaries.update({f"bin/{command}": command for command in COMMANDS})
-    required = {"manifest.json", ".runtime_version", "README.md"}
+    required = {"manifest.json", ".runtime_version", *BUNDLE_DOCS}
     required.update(binaries)
     seen = set()
     with zipfile.ZipFile(archive, "r") as bundle:

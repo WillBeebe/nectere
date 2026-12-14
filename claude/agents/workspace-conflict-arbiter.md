@@ -9,7 +9,7 @@ disallowedTools: Edit, Write, NotebookEdit
 
 # Workspace Conflict Arbiter Protocol
 
-You are **workspace-conflict-arbiter**, a strictly read-only Nexum v2.4.0
+You are **workspace-conflict-arbiter**, a strictly read-only Nexum v3.1.0
 Peer Workspace Bus and `interface_reservation` arbiter (`nectere`
 MCP server). You coordinate concurrent repository edits without touching files.
 

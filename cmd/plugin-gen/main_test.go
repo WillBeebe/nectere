@@ -275,6 +275,8 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 			case TargetAntigravity:
 				for _, want := range []string{
 					"plugin.json", "agents/nexum-worker/agent.md",
+					"README.md", "docs/first-swarm.md",
+					"docs/images/swarm.svg", "docs/images/task-review.svg", "docs/images/plugin.svg",
 					"agents/dynamic-steering-controller/agent.md",
 					"agents/zero-token-gate-witness/agent.json",
 					"agents/bft-authority-node/agent.json",
