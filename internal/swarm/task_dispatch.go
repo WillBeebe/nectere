@@ -910,6 +910,73 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 	return wakes
 }
 
+// preEvaluateWaitingPaths pre-evaluates pending TaskStatusWaitingPaths reclaims
+// strictly off-lock via prepareClaimTask before drainWaitingPathsLocked acquires ls.mu.
+func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
+	if m == nil || m.dynamicModel == nil || m.JevRunner() == nil || ls == nil || m.closing.Load() {
+		return
+	}
+	type waitPair struct {
+		taskName string
+		assignee string
+	}
+	ls.mu.RLock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() || !ls.hasWaitingPathTasksLocked() {
+		ls.mu.RUnlock()
+		return
+	}
+	pol := m.dynamicModel.effectivePolicyLocked(ls)
+	if !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled {
+		ls.mu.RUnlock()
+		return
+	}
+	swarmID := ls.aggregate.SwarmID()
+	var pairs []waitPair
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil || t.Status != TaskStatusWaitingPaths || t.PendingReclaim == nil {
+			continue
+		}
+		if ls.aggregate.TaskOperationToken(tn) != 0 {
+			continue
+		}
+		pr := *t.PendingReclaim
+		assignee := normalizeMemberName(pr.Assignee)
+		if ls.memberHasActiveTaskLeaseLocked(assignee, tn) {
+			idle := m.findIdleReworkWorkerLocked(ls, t, assignee)
+			if idle == nil {
+				continue
+			}
+			assignee = idle.Name
+		}
+		am := ls.aggregate.Member(assignee)
+		if am == nil || am.State == MemberStateKilled {
+			continue
+		}
+		if !memberBypassesLocalPathIndex(am) && m.pathIndex != nil && (len(t.OwnedPaths) > 0 || len(t.ReadPaths) > 0) {
+			if conflict, pErr := m.pathIndex.CheckConflict(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(t, assignee)); pErr != nil || conflict != nil {
+				continue
+			}
+		}
+		if m.dynamicModel.needsStartEvalLocked(ls, t, am) &&
+			!m.dynamicModel.hasPreparedStartLocked(swarmID, t.Name, assignee, t.Generation) {
+			pairs = append(pairs, waitPair{taskName: t.Name, assignee: assignee})
+		}
+	}
+	ls.mu.RUnlock()
+
+	for _, p := range pairs {
+		if m.closing.Load() {
+			return
+		}
+		m.dynamicModel.prepareClaimTask(ls, RoleCoordinator, ClaimTaskRequest{
+			SwarmID:  swarmID,
+			TaskName: p.taskName,
+			Assignee: p.assignee,
+		})
+	}
+}
+
 // DrainWaitingPathsForSwarms drains TaskStatusWaitingPaths reclaims (first) and
 // AutoDispatch tasks across swarmIDs without holding any parent/child lock nesting.
 // Exported for t6b's PruneChildSwarm and deterministic tests.
@@ -943,6 +1010,7 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 			return
 		}
 		if m.dynamicModel != nil {
+			m.preEvaluateWaitingPaths(ls)
 			m.dynamicModel.preEvaluateReadyTasks(ls)
 		}
 		ls.dispatchMu.Lock()
