@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/WillBeebe/nexum/v3 v3.4.0
+	github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd
 	golang.org/x/sys v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0

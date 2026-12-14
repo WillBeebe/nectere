@@ -110,6 +110,8 @@ func main() {
 		mustPrintJSON(apiRequest("GET", "/api/models", nil))
 	case "list":
 		cmdList(args)
+	case "recheck":
+		cmdRecheck(args)
 	case "runs":
 		mustPrintJSON(apiRequest("GET", "/api/runs", nil))
 	case "run":
@@ -154,6 +156,10 @@ Commands:
       --workspace file:///path           Workspace URI (repeatable)
       --wait                             Block until run completes
       --json                             Print raw JSON
+  recheck --graph FILE --bindings FILE   Run stale Vestigium claims in dependency order
+      --plan                             Preview affected claims offline
+      --watch [--interval 5s]            Watch for revisions and expiry until interrupted
+      --timeout DURATION                 Optional deadline per pipeline
   runs                                   List past and active DAG runs
   status <run_id> [--json]               Inspect a run's live node statuses & outputs
   cancel <run_id>                        Cancel a running DAG
@@ -1085,6 +1091,10 @@ func apiRequest(method, path string, body any) ([]byte, error) {
 }
 
 func apiRequestWithRuntime(rt *mcp.RuntimeInfo, method, path string, body any) ([]byte, error) {
+	return sidecarRequest(context.Background(), dagHTTPClient, rt, method, path, body)
+}
+
+func sidecarRequest(ctx context.Context, client *http.Client, rt *mcp.RuntimeInfo, method, path string, body any) ([]byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -1093,18 +1103,24 @@ func apiRequestWithRuntime(rt *mcp.RuntimeInfo, method, path string, body any) (
 		}
 		rdr = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", rt.Port, path), rdr)
+	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d%s", rt.Port, path), rdr)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Sidecar-Token", rt.Token)
-	resp, err := dagHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	out, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	out, err := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > 16<<20 {
+		return nil, errors.New("sidecar response exceeds 16 MiB")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
 	}
