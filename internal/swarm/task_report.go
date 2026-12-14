@@ -816,13 +816,17 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	var wakes []wakeRequest
 	var execReviews []*MemberRecord
 	var remoteReviews []*MemberRecord
+	cascadedRemote := false
 	for _, wn := range mentions {
 		if wn == caller {
 			continue
 		}
 		if wm := ls.aggregate.Member(wn); wm != nil && wm.State != MemberStateKilled {
 			if wm.Transport == TransportComlink {
-				remoteReviews = append(remoteReviews, wm)
+				if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
+					cascadedRemote = true
+				}
+				remoteReviews = append(remoteReviews, cloneMember(wm))
 				continue
 			}
 			if wm.Transport == TransportExec || activeconv.IsExecConvID(wm.ConversationID) {
@@ -857,6 +861,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				commitment:   true,
 			})
 		}
+	}
+	if cascadedRemote {
+		m.scheduleDirtyFlushLocked(ls)
 	}
 	jevSig := m.snapshotJevReportSignalLocked(ls, rec, caller, workOutcome, req.Content)
 	if m.dynamicModel != nil {

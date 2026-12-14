@@ -357,6 +357,37 @@ func isInfraRemoteExecutionText(low string, isFailedSafely bool) bool {
 	return false
 }
 
+// IsQuotaExhaustedReview reports whether a witness dissent came from an
+// infrastructure/remote execution failure caused by quota exhaustion or HTTP 429
+// (including HTTP 500 RPC wrappers carrying ResourceExhausted / HTTP 429).
+// Requires an infra remote-execution or timeout cue so ordinary code-review prose
+// mentioning "HTTP 429" or "quota" does not trigger quota spillover.
+func IsQuotaExhaustedReview(assessment string) bool {
+	low := strings.ToLower(strings.TrimSpace(assessment))
+	if low == "" {
+		return false
+	}
+	if !isInfraRemoteExecutionText(low, false) && !isInfraTimeoutText(low, false) {
+		return false
+	}
+	for _, needle := range []string{
+		"resourceexhausted",
+		"resource_exhausted",
+		"http 429",
+		"status 429",
+		"too many requests",
+		"individual quota reached",
+		"quota exceeded",
+		"quota exhausted",
+		"rate limit exceeded",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func DecideSettlement(task *model.TaskRecord, decision Decision, automatic bool, maxRework int, infraBudget ...int) Settlement {
 	if !automatic {
 		return Manual

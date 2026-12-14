@@ -1157,6 +1157,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	*mem = *next
 	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkMember(mem.Name)
+	m.syncPoolVerifierLocked(ls, mem)
 	note := nonEmpty(dec.Note, fmt.Sprintf("horizontal cascade (%s)", nonEmpty(dec.Operator, "spillover")))
 	meta := map[string]string{
 		"from_model": prevLabel,
@@ -1335,4 +1336,89 @@ func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expe
 		}
 	}
 	ls.mu.Unlock()
+}
+
+func (m *Manager) syncPoolVerifierLocked(ls *liveSwarm, mem *MemberRecord) {
+	if ls == nil || mem == nil || mem.Role != RoleVerifier || mem.Inherited || ls.treeTracker == nil {
+		return
+	}
+	ls.treeTracker.UpsertPoolVerifier(ls.swarmID, poolVerifierInfo{
+		Name:             mem.Name,
+		ConvID:           mem.ConversationID,
+		PublicID:         mem.PublicID,
+		ModelEnum:        mem.ModelEnum,
+		ModelLabel:       mem.ModelLabel,
+		ModelRequested:   mem.ModelRequested,
+		ModelFamily:      mem.ModelFamily,
+		CostTier:         mem.CostTier,
+		Transport:        mem.Transport,
+		ComlinkPeer:      mem.ComlinkPeer,
+		ComlinkCallID:    mem.ComlinkCallID,
+		ReviewsCompleted: mem.ReviewsCompleted,
+	})
+}
+
+func (m *Manager) memberBucketID(mem *MemberRecord) string {
+	if m == nil || m.bucketCtrl == nil || mem == nil {
+		return ""
+	}
+	if bid := strings.TrimSpace(mem.BucketID); bid != "" {
+		return bid
+	}
+	return strings.TrimSpace(m.bucketCtrl.BucketForModel(nonEmpty(mem.ModelEnum, mem.ModelRequested), mem.ModelLabel))
+}
+
+// handleRemoteWitnessQuotaExhaustedLocked records a bucket-scoped HTTP 429 / ResourceExhausted
+// signal for a remote Comlink verifier fail-closed dissent (without touching local quotaCtrl
+// family freeze state) and cascades the verifier off the exhausted bucket once Recent429Count >= 2,
+// even when AutoEscalate is disabled. Caller MUST hold ls.mu.
+func (m *Manager) handleRemoteWitnessQuotaExhaustedLocked(ls *liveSwarm, memberName, taskName, attestedModelID string) {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return
+	}
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role != RoleVerifier {
+		return
+	}
+	curBid := m.memberBucketID(mem)
+	failBid := curBid
+	staleModel := false
+	if attModel := strings.TrimSpace(attestedModelID); attModel != "" {
+		attMatchesCur := strings.EqualFold(attModel, strings.TrimSpace(mem.ModelEnum)) ||
+			strings.EqualFold(attModel, strings.TrimSpace(mem.ModelLabel)) ||
+			strings.EqualFold(attModel, strings.TrimSpace(mem.ModelRequested))
+		if !attMatchesCur {
+			attBid := strings.TrimSpace(m.bucketCtrl.BucketForModel(attModel, attModel))
+			if attBid == "" {
+				failBid = ""
+				staleModel = true
+			} else if curBid == "" || !strings.EqualFold(attBid, curBid) {
+				failBid = attBid
+				staleModel = true
+			}
+		}
+	}
+	if failBid == "" {
+		return
+	}
+	if m.bucketCtrl.RecordBucket429(failBid) >= 2 && !staleModel {
+		m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
+	}
+}
+
+// maybeCascadeRemoteVerifierForDispatchLocked spills a remote Comlink verifier off a bucket
+// with >=2 recent 429s before dispatching a new review, reusing cached models under ls.mu.
+func (m *Manager) maybeCascadeRemoteVerifierForDispatchLocked(ls *liveSwarm, mem *MemberRecord, taskName string) bool {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role != RoleVerifier {
+		return false
+	}
+	bid := m.memberBucketID(mem)
+	if bid == "" || m.bucketCtrl.Recent429Count(bid) < 2 {
+		return false
+	}
+	switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
+	return switched
 }

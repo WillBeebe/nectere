@@ -3785,7 +3785,95 @@ type reviewVerdictEnvelope struct {
 	Assessment string `json:"assessment"`
 }
 
-func evaluateReviewJSONObject(cand string) (isObj bool, hasBool bool, dissent bool, assessment string) {
+var (
+	reviewDissentFirstRe      = regexp.MustCompile(`(?s)^\{\s*"dissent"\s*:\s*(true|false)\s*,\s*"assessment"\s*:\s*"(.*)"\s*\}$`)
+	reviewAssessmentFirstRe   = regexp.MustCompile(`(?s)^\{\s*"assessment"\s*:\s*"(.*)"\s*,\s*"dissent"\s*:\s*(true|false)\s*\}$`)
+	reviewNestedObjectCloseRe = regexp.MustCompile(`"\s*\}`)
+	reviewDissentKeyRe        = regexp.MustCompile(`(?i)"dissent"\s*:`)
+)
+
+func hasOddTrailingBackslashes(s string) bool {
+	n := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
+}
+
+func isHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+// escapeMalformedJSONStringBody preserves valid JSON escapes, doubles stray backslashes,
+// escapes unescaped double quotes, and escapes raw ASCII control characters.
+func escapeMalformedJSONStringBody(inner string) string {
+	var b strings.Builder
+	b.Grow(len(inner) + 16)
+	for i := 0; i < len(inner); i++ {
+		ch := inner[i]
+		switch ch {
+		case '\\':
+			if i+1 < len(inner) {
+				next := inner[i+1]
+				switch next {
+				case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+					b.WriteByte('\\')
+					b.WriteByte(next)
+					i++
+					continue
+				case 'u':
+					if i+5 < len(inner) && isHexByte(inner[i+2]) && isHexByte(inner[i+3]) && isHexByte(inner[i+4]) && isHexByte(inner[i+5]) {
+						b.WriteString(inner[i : i+6])
+						i += 5
+						continue
+					}
+				}
+			}
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if ch < 0x20 {
+				fmt.Fprintf(&b, `\u%04x`, ch)
+			} else {
+				b.WriteByte(ch)
+			}
+		}
+	}
+	return b.String()
+}
+
+// repairReviewJSONObject performs strictly fail-closed recovery for a single complete
+// two-key {"dissent": bool, "assessment": "..."} object whose assessment contains
+// unescaped double quotes, stray backslashes, or raw control chars. Rejects escaped
+// closing quotes, code fences, nested "}", or embedded "dissent": keys so it can never
+// bridge across two verdict objects or mask a dissenting verdict.
+func repairReviewJSONObject(cand string) (string, bool) {
+	trimmed := strings.TrimSpace(cand)
+	var dissentLit, inner string
+	if m := reviewDissentFirstRe.FindStringSubmatch(trimmed); len(m) == 3 {
+		dissentLit, inner = m[1], m[2]
+	} else if m := reviewAssessmentFirstRe.FindStringSubmatch(trimmed); len(m) == 3 {
+		inner, dissentLit = m[1], m[2]
+	} else {
+		return "", false
+	}
+	if hasOddTrailingBackslashes(inner) ||
+		strings.Contains(inner, "```") ||
+		reviewNestedObjectCloseRe.MatchString(inner) ||
+		reviewDissentKeyRe.MatchString(inner) {
+		return "", false
+	}
+	return `{"dissent": ` + dissentLit + `, "assessment": "` + escapeMalformedJSONStringBody(inner) + `"}`, true
+}
+
+func unmarshalReviewJSONObject(cand string) (isObj bool, hasBool bool, dissent bool, assessment string) {
 	var rawObj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(cand), &rawObj); err != nil || rawObj == nil {
 		return false, false, true, ""
@@ -3795,6 +3883,21 @@ func evaluateReviewJSONObject(cand string) (isObj bool, hasBool bool, dissent bo
 		return true, false, true, ""
 	}
 	return true, true, *env.Dissent, strings.TrimSpace(env.Assessment)
+}
+
+func evaluateReviewJSONObject(cand string) (isObj bool, hasBool bool, dissent bool, assessment string) {
+	if isObj, hasBool, dissent, assessment = unmarshalReviewJSONObject(cand); isObj {
+		return isObj, hasBool, dissent, assessment
+	}
+	if fixed := escapeControlCharsInJSONStrings(cand); fixed != cand {
+		if isObj, hasBool, dissent, assessment = unmarshalReviewJSONObject(fixed); isObj {
+			return isObj, hasBool, dissent, assessment
+		}
+	}
+	if repaired, ok := repairReviewJSONObject(cand); ok {
+		return unmarshalReviewJSONObject(repaired)
+	}
+	return false, false, true, ""
 }
 
 func extractInlineJSONObjects(s string) []string {
@@ -3879,8 +3982,7 @@ func parseReviewVerdictReply(lastReply string) (dissent bool, assessment string)
 		lang := strings.TrimSpace(trimmed[loc[2]:loc[3]])
 		body := strings.TrimSpace(trimmed[loc[4]:loc[5]])
 		if strings.EqualFold(lang, "json") || (lang == "" && strings.HasPrefix(body, "{")) {
-			var probe map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(body), &probe); err != nil || probe == nil {
+			if isObj, _, _, _ := evaluateReviewJSONObject(body); !isObj {
 				hasMalformedJSONFence = true
 			} else {
 				addCandidate(body)

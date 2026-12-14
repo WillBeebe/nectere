@@ -516,6 +516,17 @@ func TestInboundRunnerFailClosedReviewParsing(t *testing.T) {
 		{"approve_fence_plus_missing_dissent_object", "```json\n{\"dissent\": false, \"assessment\": \"ok\"}\n```\n{\"assessment\": \"extra\"}", "", true},
 		{"valid_standalone_approve_json", `{"dissent": false, "assessment": "All 9 criteria verified."}`, "All 9 criteria verified.", false},
 		{"valid_fenced_approve_json", "Here is my verdict:\n```json\n{\"dissent\": false, \"assessment\": \"Clean verification.\"}\n```", "Clean verification.", false},
+		{"raw_newline_and_tab_in_assessment", "{\"dissent\": false, \"assessment\": \"VERIFY-RECEIPT name=r5_c220k_009\tobserved_bytes=225280\nAll checks passed.\"}", "VERIFY-RECEIPT name=r5_c220k_009\tobserved_bytes=225280", false},
+		{"unescaped_quotes_and_stray_backslash_in_assessment", `{"dissent": false, "assessment": "VERIFY-RECEIPT matched "row_1" under dir\_a\shard and \u0041 plus \"escaped\"."}`, `matched "row_1" under dir\_a\shard and A plus "escaped".`, false},
+		{"assessment_first_with_unescaped_quotes", `{"assessment": "Checked "alpha" ok.", "dissent": false}`, `Checked "alpha" ok.`, false},
+		{"fenced_json_with_unescaped_quotes_and_raw_newline", "Verdict:\n```json\n{\"dissent\": false, \"assessment\": \"Quoted \"ok\" and \"raw\" line1\nline2\"}\n```", "line2", false},
+		{"dissent_true_with_unescaped_quotes_preserves_assessment", `{"dissent": true, "assessment": "Mismatch on "field_x" in output."}`, `Mismatch on "field_x" in output.`, true},
+		{"escaped_closing_quote_fails_closed", `{"dissent": false, "assessment": "trailing escape \"}`, "unparseable verifier response", true},
+		{"two_objects_cannot_bridge_across_extra_object", `{"dissent": false, "assessment": "ok"} garbage {"other": "x"}`, "", true},
+		{"embedded_dissent_key_in_malformed_assessment_fails_closed", `{"dissent": false, "assessment": "saw "dissent": true in raw text"}`, "unparseable verifier response", true},
+		{"string_dissent_with_unescaped_quotes_fails_closed", `{"dissent": "false", "assessment": "has "quote""}`, "unparseable verifier response", true},
+		{"truncated_with_unescaped_quotes_fails_closed", `{"dissent": false, "assessment": "has "quote"`, "unparseable verifier response", true},
+		{"missing_dissent_with_unescaped_quotes_fails_closed", `{"assessment": "has "quote""}`, "unparseable verifier response", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dissent, assessment := parseReviewVerdictReply(tc.reply)

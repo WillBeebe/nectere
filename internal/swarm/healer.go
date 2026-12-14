@@ -631,31 +631,50 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		}()
 	}
 
-	commit := func() (*TaskRecord, []wakeRequest, []*MemberRecord, string, []byte, error) {
+	commit := func() (*TaskRecord, []wakeRequest, []*MemberRecord, *RemoteTaskCancelRequest, string, []byte, error) {
 		ls.mu.Lock()
 		defer func() { ls.releaseTaskOpLocked(taskName, p.opTok, p.opOwned); ls.mu.Unlock() }()
+		snapshotStalledCancel := func() *RemoteTaskCancelRequest {
+			sm := ls.aggregate.Member(stalledWitness)
+			if sm == nil || sm.Transport != TransportComlink || strings.TrimSpace(sm.ComlinkPeer) == "" {
+				return nil
+			}
+			return &RemoteTaskCancelRequest{
+				SwarmID:    p.swarmID,
+				Peer:       strings.TrimSpace(sm.ComlinkPeer),
+				MemberName: sm.Name,
+				TaskName:   taskName,
+				Generation: p.oldGen,
+				ConvID:     sm.ConversationID,
+				Reason:     fmt.Sprintf("witness_swapped_for:@%s: %s", p.replacementName, reason),
+			}
+		}
 		if ioErr != nil {
+			var cancelStalled *RemoteTaskCancelRequest
 			if claimedNewGen || closedOldGen {
+				if closedOldGen {
+					cancelStalled = snapshotStalledCancel()
+				}
 				command := swapWitnessTransition(p, lifecycle.WitnessSwapPriorClosed, nil, oldIncHead, 0)
 				command.Reason = fmt.Sprintf("partial witness swap failure after closing gen %d: %v", p.oldGen, ioErr)
 				if claimedNewGen {
 					command = swapWitnessTransition(p, lifecycle.WitnessSwapLeaseCommitted, &newLease, commitHead, p.newH+1)
 				}
 				if _, err := ls.aggregate.ApplyWitnessSwap(taskName, p.opTok, command); err != nil {
-					return nil, nil, nil, "", nil, errors.Join(ioErr, err)
+					return nil, nil, nil, cancelStalled, "", nil, errors.Join(ioErr, err)
 				}
 				ls.aggregate.Touch(p.now)
 				ls.dirtySet.MarkMeta()
 				ls.dirtySet.MarkTask(taskName)
 				_ = ls.flushDirtyLocked()
 			}
-			return nil, nil, nil, "", nil, ioErr
+			return nil, nil, nil, cancelStalled, "", nil, ioErr
 		}
 		command := swapWitnessTransition(p, lifecycle.WitnessSwapReported, &newLease, reportHead, p.newH+2)
 		command.ReportHash = nex.Hash(newReport)
 		rec, err := ls.aggregate.ApplyWitnessSwap(taskName, p.opTok, command)
 		if err != nil {
-			return nil, nil, nil, "", nil, err
+			return nil, nil, nil, nil, "", nil, err
 		}
 		ls.aggregate.Touch(p.now)
 		if cm := ls.aggregate.Member(caller); cm != nil {
@@ -680,6 +699,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 
 		var wakes []wakeRequest
 		var remoteReviews []*MemberRecord
+		cascadedRemote := false
 		primaryDigest, _, _ := primaryTaskArtifact(rec)
 		for _, wn := range p.newWitnessList {
 			wm := ls.aggregate.Member(wn)
@@ -687,6 +707,9 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				continue
 			}
 			if wm.Transport == TransportComlink {
+				if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
+					cascadedRemote = true
+				}
 				remoteReviews = append(remoteReviews, cloneMember(wm))
 				continue
 			}
@@ -707,9 +730,19 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				artBytes = data
 			}
 		}
-		return cloneTask(rec), wakes, remoteReviews, primaryDigest, artBytes, nil
+		if cascadedRemote {
+			m.scheduleDirtyFlushLocked(ls)
+		}
+		return cloneTask(rec), wakes, remoteReviews, snapshotStalledCancel(), primaryDigest, artBytes, nil
 	}
-	cp, wakes, remoteReviews, primaryDigest, artBytes, err := commit()
+	cp, wakes, remoteReviews, cancelStalled, primaryDigest, artBytes, err := commit()
+	if cancelStalled != nil {
+		go func(cr RemoteTaskCancelRequest) {
+			cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cCancel()
+			_ = m.cancelRemoteTask(cCtx, cr)
+		}(*cancelStalled)
+	}
 	if err != nil {
 		return nil, err
 	}
