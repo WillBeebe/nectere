@@ -214,9 +214,11 @@ class ScheduleAndRepoIntegrationTests(unittest.TestCase):
         )
         sched = cd.check_schedule_alignment(root_gomod, sched_rows, today=date(2026, 12, 14))
         self.assertTrue(sched["ok"], msg=f"schedule errors: {sched['errors']}")
-        self.assertEqual(sched["sibling_count"], 10)
-        self.assertEqual(sched["tag_count"], 1)
-        self.assertEqual(sched["pseudo_version_count"], 9)
+        self.assertEqual(sched["sibling_count"], len(sched_rows))
+        self.assertEqual(sched["tag_count"], sum(row["kind"] == "tag" for row in sched_rows))
+        self.assertEqual(
+            sched["pseudo_version_count"], sum(row["kind"] == "pseudo-version" for row in sched_rows)
+        )
 
     def test_extension_compatibility_and_artifact_writing_fixture(self) -> None:
         with tempfile.TemporaryDirectory(prefix="nectere-deps-fixture-") as tmp:
