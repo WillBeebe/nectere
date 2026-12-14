@@ -1,0 +1,285 @@
+{
+  "schema_version": "t09_topology.v1",
+  "option": "Option C",
+  "title": "Option C Experiment Spec: Manifest Styles, Local KV/Cost Scaling, Topology Matrix T1-T4, and Closed-Loop E-t04-1",
+  "red_team_guards": {
+    "G-TRANSPORT": {
+      "name": "local_only_kv_cost_guard",
+      "requires_local_tokens_enforced": true,
+      "reject_condition": "requires_local_tokens == true and (transport == 'comlink' or (cache_read_tokens == 0 and input_tokens > 0))",
+      "rationale": "Remote/Comlink rows with CacheReadTokens==0 report aggregate tokens into InputTokens without a cache-read breakdown, inflating uncached cost estimates up to 10x and corrupting KV cache-hit metrics."
+    },
+    "G-QUOTA": {
+      "name": "quota_ledger_and_verifier_reserve_guard",
+      "max_ledger_pool_delta_gap_ratio": 0.20,
+      "verifier_remaining_pct_halt_lte": 30.0,
+      "halt_on_verifier_remaining_null": true,
+      "reject_condition": "|own_tokens - pool_delta| / pool_delta > 0.20 or verifier_remaining_pct <= 30 or verifier_remaining_pct is null"
+    },
+    "G-POWER": {
+      "name": "rule_of_three_descriptive_relabeling",
+      "rule_of_three_numerator": 3.0,
+      "min_pilot_n": 3,
+      "min_confirmatory_n": 30,
+      "max_rule_of_three_upper_bound_for_confirmatory": 0.10,
+      "undersized_label": "descriptive",
+      "policy": "Never claim confirmatory on undersized N (N < min_confirmatory_n or 3/N > 0.10); relabel claims as descriptive."
+    },
+    "G-ISOLATION": {
+      "name": "thinking_effort_vs_model_tier_isolation",
+      "allowed_categories": [
+        "thinking_effort",
+        "model_tier"
+      ],
+      "refuse_pooled_rows": true,
+      "refuse_cross_checkpoint_thinking_effort": true,
+      "thinking_checkpoints": [
+        "alpha",
+        "beta",
+        "peer2",
+        "pro",
+        "opus"
+      ],
+      "model_tier_groups": [
+        "next-tier",
+        "pro-next",
+        "flash-next",
+        "flash-lite",
+        "lite"
+      ],
+      "policy": "Strictly isolate thinking_effort and model_tier cohorts; refuse pooled rows or cross-category comparisons."
+    }
+  },
+  "experiments": {
+    "sub_exp_a": {
+      "experiment_id": "sub_exp_a",
+      "title": "Sub-Exp A: S2-Full vs S2-Stripped vs Style #3 across Pinned + Unpinned Arms Isolating ReadOnly=true 4x Tier Caps",
+      "requires_local_tokens": true,
+      "strict_category_isolation": true,
+      "min_confirmatory_n": 30,
+      "variants": {
+        "S2-Full": {
+          "style": "S2-Full",
+          "manifest_kind": "subagent_full_mixin",
+          "stripped_mixin": false,
+          "transport": "local",
+          "zero_token": false,
+          "description": "Style #2 subagent retaining full unstripped mixin_config and full Turn-1 system/tool prefill."
+        },
+        "S2-Stripped": {
+          "style": "S2-Stripped",
+          "manifest_kind": "subagent_stripped_mixin",
+          "stripped_mixin": true,
+          "transport": "local",
+          "zero_token": false,
+          "expected_turn1_prefill_reduction_pct": [65, 85],
+          "description": "Style #2 subagent with stripped mixin_config (~65-85% lighter Turn-1 prefill) and strict built-in tool allowlist."
+        },
+        "Style #3": {
+          "style": "Style #3",
+          "manifest_kind": "executable_zero_token",
+          "stripped_mixin": true,
+          "transport": "exec",
+          "quota_class": "zero_token",
+          "zero_token": true,
+          "llm_tokens": 0,
+          "description": "Deterministic executable agent.json declaring command_spec over member-scoped execauth at 0 LLM tokens."
+        }
+      },
+      "pinning_arms": {
+        "pinned": {
+          "arm": "pinned",
+          "strict_model_pin": true,
+          "allow_spillover": false,
+          "model_mode": "concrete_pin",
+          "description": "Hard-pinned concrete model arm measuring manifest prefill without dynamic tier routing or ReadOnly tier caps."
+        },
+        "unpinned": {
+          "arm": "unpinned",
+          "strict_model_pin": false,
+          "allow_spillover": true,
+          "model_mode": "auto",
+          "description": "Auto/spillover-eligible arm isolating ReadOnly=true 4x tier caps and dynamic tapering from pinned baseline."
+        }
+      },
+      "readonly_isolation": {
+        "read_only_arms": [
+          true,
+          false
+        ],
+        "tier_cap_multiplier": 4,
+        "cost_tier_weights": {
+          "trivial": 1,
+          "standard": 2,
+          "complex": 4,
+          "critical": 8
+        },
+        "readonly_max_cost_rank": 2,
+        "readonly_default_tier": "trivial",
+        "readonly_anneal_step_threshold": 6,
+        "note": "ReadOnly=true caps auto-routed/tapered workers to trivial(1x)/standard(2x) rather than writable complex(4x)/critical(8x), isolated cleanly via pinned vs unpinned arms."
+      }
+    },
+    "sub_exp_b": {
+      "experiment_id": "sub_exp_b",
+      "title": "Sub-Exp B: Turn-Cap x VerifierRotation Local-Only KV/Cost Scaling",
+      "requires_local_tokens": true,
+      "remote_comlink_rejection_note": "Remote/Comlink rows with CacheReadTokens==0 (or transport=='comlink') are strictly rejected for KV and cost evaluation. Remote Comlink telemetry writes aggregate totals into InputTokens with CacheReadTokens==0, losing KV cache-read breakdown and inflating uncached cost.",
+      "min_confirmatory_n": 30,
+      "axes": {
+        "turn_cap": [
+          8,
+          16,
+          32,
+          64
+        ],
+        "verifier_rotation": [
+          5,
+          10,
+          20
+        ]
+      },
+      "default_verifier_rotation": 10,
+      "wtu_thresholds": [
+        48000,
+        64000,
+        80000
+      ],
+      "wtu_threshold_descriptions": {
+        "48000": "AggressiveWTUOffloadCtxTokens threshold (aggressive annealing offload)",
+        "64000": "WTU context penalty inflection in scoreCascadeCandidate",
+        "80000": "DefaultWTUOffloadCtxTokens threshold (balanced annealing offload)"
+      },
+      "cells": [
+        {"cell_id": "T8_VR5", "turn_cap": 8, "verifier_rotation": 5},
+        {"cell_id": "T8_VR10", "turn_cap": 8, "verifier_rotation": 10},
+        {"cell_id": "T8_VR20", "turn_cap": 8, "verifier_rotation": 20},
+        {"cell_id": "T16_VR5", "turn_cap": 16, "verifier_rotation": 5},
+        {"cell_id": "T16_VR10", "turn_cap": 16, "verifier_rotation": 10},
+        {"cell_id": "T16_VR20", "turn_cap": 16, "verifier_rotation": 20},
+        {"cell_id": "T32_VR5", "turn_cap": 32, "verifier_rotation": 5},
+        {"cell_id": "T32_VR10", "turn_cap": 32, "verifier_rotation": 10},
+        {"cell_id": "T32_VR20", "turn_cap": 32, "verifier_rotation": 20},
+        {"cell_id": "T64_VR5", "turn_cap": 64, "verifier_rotation": 5},
+        {"cell_id": "T64_VR10", "turn_cap": 64, "verifier_rotation": 10},
+        {"cell_id": "T64_VR20", "turn_cap": 64, "verifier_rotation": 20}
+      ],
+      "quadratic_growth": {
+        "baseline_turn_cap": 8,
+        "superlinear_exponent_threshold": 1.25,
+        "quadratic_exponent_threshold": 1.75,
+        "description": "Compares observed token/cost growth across turn_cap [8, 16, 32, 64] against quadratic (T2/T1)^2 and linear (T2/T1) scaling."
+      }
+    },
+    "topology_matrix": {
+      "experiment_id": "topology_matrix",
+      "title": "Topology Matrix: T1-T4 Structural Archetypes",
+      "requires_local_tokens": false,
+      "min_confirmatory_n": 30,
+      "topologies": {
+        "T1": {
+          "id": "T1",
+          "name": "Flat Wide",
+          "sidecar_shard_required": true,
+          "worst_case_concurrency": 18,
+          "sidecar_concurrency_cap": 6,
+          "rationale": "sidecar_shard_required=true since 18 > 6 worst-case concurrent active load exceeds single-sidecar cap.",
+          "description": "Single-tier wide fan-out topology requiring sidecar sharding when worst-case concurrency (18) exceeds the 6-slot sidecar cap."
+        },
+        "T2": {
+          "id": "T2",
+          "name": "2-Level Fractal",
+          "sidecar_shard_required": false,
+          "max_depth": 2,
+          "auto_depth_decay": true,
+          "coordinator_agent": "fractal-subswarm-architect",
+          "description": "Two-level hierarchical child sub-swarm delegation with spatial depth decay."
+        },
+        "T3": {
+          "id": "T3",
+          "name": "Compactor-Reducer Fan-In",
+          "sidecar_shard_required": false,
+          "reducer_agent": "context-compactor-reducer",
+          "promote_to_parent": true,
+          "bounded_artifact_read_bytes": 16384,
+          "description": "Wide worker shards compacted via context-compactor-reducer with bounded artifact reads before synthesis and verification."
+        },
+        "T4": {
+          "id": "T4",
+          "name": "Generic Monolith",
+          "sidecar_shard_required": false,
+          "is_baseline": true,
+          "default_worker_agent": "nexum-worker",
+          "default_verifier_agent": "nexum-verifier",
+          "description": "Unstructured baseline topology using generic nexum-worker and nexum-verifier pools."
+        }
+      }
+    },
+    "e_t04_1": {
+      "experiment_id": "e_t04_1",
+      "title": "E-t04-1: Closed-Loop DDP + DAG Surgery & dag_reflex >= 0.70",
+      "requires_local_tokens": false,
+      "min_confirmatory_n": 30,
+      "arms": {
+        "A0": {
+          "arm": "A0",
+          "label": "control",
+          "ddp_enabled": false,
+          "dag_reflex_enabled": false,
+          "dag_reflex_min_conf": null,
+          "description": "Control arm without DDP or live dag_reflex."
+        },
+        "A1": {
+          "arm": "A1",
+          "label": "ddp",
+          "ddp_enabled": true,
+          "dag_reflex_enabled": false,
+          "dag_reflex_min_conf": null,
+          "description": "Closed-loop DDP (GraphPropagationEnabled=true) without dag_reflex actuation."
+        },
+        "A2": {
+          "arm": "A2",
+          "label": "ddp_dag_reflex",
+          "ddp_enabled": true,
+          "dag_reflex_enabled": true,
+          "dag_reflex_min_conf": 0.70,
+          "description": "Closed-loop DDP combined with dag_reflex gated at confidence >= 0.70."
+        }
+      },
+      "kill_gates": {
+        "swarm_churn": {
+          "coordinator_mid_run_actions_gt_multiplier": 2,
+          "total_surgery_actions_gt_multiplier": 1,
+          "min_violating_swarms": 2,
+          "rule": "CoordinatorMidRunActions > 2 * InitialNodes or TotalSurgeryActions > InitialNodes on >= 2 swarms"
+        },
+        "p95_duration": {
+          "max_relative_increase": 0.25,
+          "rule": "P95Duration > +25% vs A0 control"
+        },
+        "dag_reflex": {
+          "min_confidence": 0.70,
+          "max_error_rate": 0.25,
+          "max_p95_seconds": 5.0,
+          "max_p95_ms": 5000.0,
+          "rule": "dag_reflex ErrorRate > 0.25 or P95 > 5s"
+        },
+        "ddp_non_zero_prior": {
+          "min_non_zero_prior_rate": 0.15,
+          "applies_to_arms": [
+            "A1",
+            "A2"
+          ],
+          "rule": "< 15% non-zero GraphDifficultyPrior in DDP arms"
+        }
+      },
+      "promotion_gates": {
+        "min_operational_swarms_per_arm": 3,
+        "max_accept_drop_pp_for_keep": 2.0,
+        "max_accept_drop_pp_for_toss": 10.0,
+        "max_gen1_drop_pp_for_keep": 2.0,
+        "max_gen1_drop_pp_for_toss": 10.0
+      }
+    }
+  }
+}
