@@ -63,10 +63,10 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 		hostKindPeerStub: hostKindPeerStub{
 			status: swarm.FederationStatusSnapshot{Configured: true, SelfNumber: "self-0001"},
 			peers: []swarm.FederationPeerInfo{
-				{PeerNumber: "peer-j-1", PeerShortID: "pj1", HostLabel: "j1", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"jetski"}},
-				{PeerNumber: "peer-j-2", PeerShortID: "pj2", HostLabel: "j2", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"jetski"}},
-				{PeerNumber: "peer-j-3", PeerShortID: "pj3", HostLabel: "j3", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"jetski"}},
-				{PeerNumber: "peer-j-4", PeerShortID: "pj4", HostLabel: "j4", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"jetski"}},
+				{PeerNumber: "peer-j-1", PeerShortID: "pj1", HostLabel: "j1", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"claude"}},
+				{PeerNumber: "peer-j-2", PeerShortID: "pj2", HostLabel: "j2", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"claude"}},
+				{PeerNumber: "peer-j-3", PeerShortID: "pj3", HostLabel: "j3", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"claude"}},
+				{PeerNumber: "peer-j-4", PeerShortID: "pj4", HostLabel: "j4", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"claude"}},
 				{PeerNumber: "peer-other", PeerShortID: "po", HostLabel: "other", State: "online", Online: true, Eligible: true, FreeSlots: 64, HostKinds: []string{"cursor"}},
 			},
 		},
@@ -96,7 +96,7 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 				"brief":              "spread me",
 				"transport":          "comlink",
 				"comlink_peer":       "auto",
-				"required_host_kind": "jetski",
+				"required_host_kind": "claude",
 				"placement_policy":   "mesh_only",
 				"start_parked":       true,
 			},
@@ -132,7 +132,7 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 		t.Fatalf("expected 8 profile selections, got %d", len(reqs))
 	}
 	for i, r := range reqs {
-		if !r.SpreadBatch || r.RequiredHostKind != "jetski" || r.ReserveSlotKey == "" {
+		if !r.SpreadBatch || r.RequiredHostKind != "claude" || r.ReserveSlotKey == "" {
 			t.Fatalf("selection %d missing spread/host_kind/key: %+v", i, r)
 		}
 	}
@@ -166,7 +166,7 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 		"brief":               "batch spread",
 		"transport":           "comlink",
 		"comlink_peer":        "auto",
-		"preferred_host_kind": "jetski",
+		"preferred_host_kind": "claude",
 		"placement_policy":    "mesh_only",
 		"start_parked":        true,
 	})
@@ -186,7 +186,7 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 	// SAT5: saturated peers (FreeSlots=0, IneligibleReason=insufficient_free_slots) still
 	// defer auto to the profile selector so oversubscribed pools can queue instead of failing early.
 	for i := range stub.peers {
-		if slices.Contains(stub.peers[i].HostKinds, "jetski") {
+		if slices.Contains(stub.peers[i].HostKinds, "claude") {
 			stub.peers[i].FreeSlots = 0
 			stub.peers[i].Eligible = false
 			stub.peers[i].IneligibleReason = "insufficient_free_slots"
@@ -202,7 +202,7 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 				"brief":              "queue on full peers",
 				"transport":          "comlink",
 				"comlink_peer":       "auto",
-				"required_host_kind": "jetski",
+				"required_host_kind": "claude",
 				"placement_policy":   "mesh_only",
 				"start_parked":       true,
 			},
