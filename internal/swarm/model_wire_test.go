@@ -90,6 +90,9 @@ func historicalWireFixture(t *testing.T) []byte {
 						if typ == reflect.TypeFor[MemberRecord]() && (field.Name == "ActualTransport" || field.Name == "TransportFallback") {
 							continue
 						}
+						if typ == reflect.TypeFor[DynamicModelPolicy]() && field.Name == "ParentMidTaskComlinkEnabled" {
+							continue
+						}
 						if field.IsExported() {
 							schema[name] = append(schema[name], historicalWireField{field.Name, describe(field.Type), string(field.Tag), field.Anonymous})
 						}

@@ -324,6 +324,8 @@ func TestDecisionsBridge_TriggerDissentTriageAsync_GatingAndBoardAdvisory(t *tes
 			}), nil
 		},
 	}, func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookDissentTriage}
 		c.DissentRejectMinConf = 0.50
 	})
 	f.mgr.SetDecisionsRunner(r)
