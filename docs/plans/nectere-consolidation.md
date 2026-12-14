@@ -61,9 +61,15 @@ Three native profiles are signed mirrors. Editing the mirrors breaks registry ve
 
 The [companion patch](nectere-extensions-profiles.patch) applies to `nectere-extensions` at `27ebb9b` and contains the three reviewed source edits. Follow [the signed publishing process](../EXTENSIONS.md), refresh the lock and mirrors, then remove the temporary [render adapter](../../internal/profiletext/profiletext.go) and regenerate the four bundles. Verify the extension snapshots, registry, overlay and package checks together.
 
+### Release integration
+
+The v1.9.0 merge includes upstream changes through `468ffdb`. The measurements above describe the consolidation checkpoint before that merge. The release keeps the signed extension migration from `ceb9de2` and the subsequent Comlink routing, cost accounting and DAG changes. Parent coordinators can adjust models during remote tasks. The safe-step and minimum-rank checks still apply.
+
+Upstream reduced the Decisions surface to seven hooks. It removed `ask_question`, `goal_gate`, `wake_router` and `perm_triage` from Decisions evaluation. The corresponding user-facing question, goal, wake and permission operations remain available.
+
 ### Decisions and test modes
 
-Dissent triage defaults to shadow evaluation. Explicit active-hook settings take precedence. Set `NECTERE_JEV_DISSENT_SHADOW_TRIAL=0` to end the trial while keeping routine rework suppression. Monitor evaluations and notices per eligible dissent with `Manager.DecisionsTelemetry()`. Only explicitly identified synthetic traffic should be isolated. HTTP replay has an independent runner and does not consume the live queue.
+Dissent triage defaults to shadow evaluation. To opt into active notices, include `dissent_triage` in the active hook list, for example `NECTERE_JEV_ACTIVE_HOOKS=cost_router,dag_reflex,dissent_triage`. Changing the trial flag alone cannot enable a hook excluded by the local runner. Monitor evaluations and notices per eligible dissent with `Manager.DecisionsTelemetry()`. Only explicitly identified synthetic traffic should be isolated. HTTP replay has an independent runner and does not consume the live queue.
 
 The [timing helper](../../scripts/swarm-timing.py) captures repeated uncached samples. Short tests keep the 3,072-bit floor, real small ballot fixtures, public and negative paths, cache rehydration, pool isolation and restart checks. The [live suite](../../.github/workflows/crypto.yml) covers full ballot sets, threshold generation and subsets, proofs and recovery. Scale soak runs separately. No median speedup is assumed.
 

@@ -631,6 +631,7 @@ func main() {
 				if swarmMgr != nil {
 					swarmMgr.SetRemoteControlBridge(nil)
 					swarmMgr.SetRemoteDecisionEvaluator(nil)
+					swarmMgr.SetRemoteMidTaskTaperFunc(nil)
 					swarmMgr.FlushDirty()
 					swarmMgr.Close()
 				}

@@ -64,6 +64,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, def.MinConfModel, 0.75, "MinConfModel")
 	wantEq(t, def.MinConfEscalate, 0.75, "MinConfEscalate")
 	wantEq(t, def.AllowLiteTail, false, "AllowLiteTail")
+	wantEq(t, def.ParentMidTaskComlinkEnabled, true, "ParentMidTaskComlinkEnabled")
 
 	// 3. Verify NormalizeDynamicModelPolicy & NormalizeDynamicModelPolicyPtr.
 	normZero := NormalizeDynamicModelPolicy(DynamicModelPolicy{Mode: " ACTIVE ", TreatmentPct: 0})
@@ -80,6 +81,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, normZero.MinConfModel, 0.75, "zero MinConfModel -> default")
 	wantEq(t, normZero.MinConfEscalate, 0.75, "zero MinConfEscalate -> default")
 	wantEq(t, normZero.SafeStepGate, false, "explicit false bool preserved")
+	wantEq(t, normZero.ParentMidTaskComlinkEnabled, false, "explicit false ParentMidTaskComlinkEnabled preserved")
 
 	normClamped := NormalizeDynamicModelPolicy(DynamicModelPolicy{
 		Mode:                     "bogus-mode",
@@ -138,6 +140,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 		EnvTaperCheckIntervalCalls, EnvTaperCheckIntervalSteps, EnvTaperSwitchCooldownSec,
 		EnvTaperMaxSwitchesPerGen, EnvTaperSyncDecisionTimeoutMs, EnvTaperTreatmentPct,
 		EnvTaperMinConfThinking, EnvTaperMinConfModel, EnvTaperMinConfEscalate, EnvTaperAllowLiteTail,
+		EnvTaperParentMidTaskComlink,
 	} {
 		t.Setenv(k, "")
 	}
@@ -148,6 +151,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	t.Setenv(EnvTaperStartRoutingEnabled, "0")
 	t.Setenv(EnvTaperGraphPropagationEnabled, "no")
 	t.Setenv(EnvTaperAllowLiteTail, "true")
+	t.Setenv(EnvTaperParentMidTaskComlink, "false")
 	t.Setenv(EnvTaperMinModelCalls, "4")
 	t.Setenv(EnvTaperMinSteps, "10")
 	t.Setenv(EnvTaperCheckIntervalCalls, "3")
@@ -172,6 +176,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, envPol.StartRoutingEnabled, false, "env StartRoutingEnabled")
 	wantEq(t, envPol.GraphPropagationEnabled, false, "env GraphPropagationEnabled")
 	wantEq(t, envPol.AllowLiteTail, true, "env AllowLiteTail")
+	wantEq(t, envPol.ParentMidTaskComlinkEnabled, false, "env ParentMidTaskComlinkEnabled")
 	wantEq(t, envPol.MinModelCallsBeforeTaper, 4, "env MinModelCalls")
 	wantEq(t, envPol.MinStepsBeforeTaper, 10, "env MinSteps")
 	wantEq(t, envPol.CheckIntervalCalls, 3, "env CheckIntervalCalls")
@@ -187,6 +192,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	// Invalid / out-of-range env values fall back or clamp safely.
 	t.Setenv(EnvTaperMode, "bogus")
 	t.Setenv(EnvTaperSafeStepGate, "maybe")
+	t.Setenv(EnvTaperParentMidTaskComlink, "maybe")
 	t.Setenv(EnvTaperMinModelCalls, "-5")
 	t.Setenv(EnvTaperTreatmentPct, "180")
 	t.Setenv(EnvTaperMinConfThinking, "NaN")
@@ -195,6 +201,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	badPol := DynamicModelPolicyFromEnv()
 	wantEq(t, badPol.Mode, TaperModeShadow, "bogus env Mode falls back to shadow")
 	wantEq(t, badPol.SafeStepGate, true, "bogus env SafeStepGate falls back to true")
+	wantEq(t, badPol.ParentMidTaskComlinkEnabled, true, "bogus env ParentMidTaskComlinkEnabled falls back to true")
 	wantEq(t, badPol.MinModelCallsBeforeTaper, 2, "negative env calls falls back to 2")
 	wantEq(t, badPol.TreatmentPct, 100, "180 TreatmentPct clamps to 100")
 	wantEq(t, badPol.MinConfThinking, 0.68, "NaN env MinConfThinking falls back to 0.68")

@@ -198,14 +198,19 @@ func TestOutcomeStatusAndNonWorkTerminal(t *testing.T) {
 
 func TestUsageDeltaAndSegmentCost(t *testing.T) {
 	// Rank pricing and per-call floor fallback.
-	if got := routing.EstimateSegmentCostUSD(4, 1_000_000, 0, 0, 0, 1); math.Abs(got-10.0) > 1e-9 {
+	if got := routing.EstimateSegmentCostUSD(4, 1_000_000, 0, 0, 0, 0, 1); math.Abs(got-10.0) > 1e-9 {
 		t.Fatalf("rank 4 input cost = %v, want 10.0", got)
 	}
-	if got := routing.EstimateSegmentCostUSD(3, 0, 0, 0, 0, 2); math.Abs(got-0.002) > 1e-9 {
+	if got := routing.EstimateSegmentCostUSD(3, 0, 0, 0, 0, 0, 2); math.Abs(got-0.002) > 1e-9 {
 		t.Fatalf("rank 3 per-call floor = %v, want 0.002", got)
 	}
-	if got := routing.EstimateSegmentCostUSD(1, 1_000_000, 1_000_000, 1_000_000, 0, 1); math.Abs(got-0.51) > 1e-9 {
+	if got := routing.EstimateSegmentCostUSD(1, 1_000_000, 1_000_000, 0, 1_000_000, 0, 1); math.Abs(got-0.51) > 1e-9 {
 		t.Fatalf("rank 1 cost = %v, want 0.51", got)
+	}
+
+	cacheOnly := routing.ComputeUsageDelta(routing.TokenUsage{}, routing.TokenUsage{CacheWriteTokens: 1_000_000}, 3, true)
+	if cacheOnly.AggregateOnlyRemote || math.Abs(cacheOnly.CostUSD-3.75) > 1e-9 {
+		t.Fatalf("rank 3 cache-write cost = %+v, want 3.75", cacheOnly)
 	}
 
 	// Local split tokens produce positive cost and heavy/light call attribution.

@@ -2,13 +2,11 @@ package swarm
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/coordinator"
 	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -33,7 +31,7 @@ func (st *jevHookState) handleInitSwarm(p *jevInitSwarmPayload, trafficSrc strin
 			)
 		}
 	}
-	if st.runner == nil {
+	if st.runner == nil || p.nodeCount == 0 {
 		return
 	}
 	if st.mgr != nil {
@@ -42,33 +40,119 @@ func (st *jevHookState) handleInitSwarm(p *jevInitSwarmPayload, trafficSrc strin
 			st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookPlanLint, 1)
 		}
 	}
+	var warnNotes []string
+	if strings.TrimSpace(p.goalPurpose) == "" {
+		warnNotes = append(warnNotes, "missing swarm goal")
+	}
+	hasStructuralWarning := len(warnNotes) > 0
+	baseSound := !hasStructuralWarning
 	decID := st.nextID(decisions.HookPlanLint, p.swarmID, "init")
 	spec := decisions.BuildPlanLintPrompt(decisions.PlanLintInput{
 		PipelineName:       nonEmpty(p.title, p.swarmID),
 		Description:        p.goalPurpose,
 		PermissionPolicy:   p.permissionPolicy,
+		Warnings:           strings.Join(warnNotes, "; "),
 		Summary:            fmt.Sprintf("init_swarm id=%s depth=%d parent=%s auto_settle=%t annealing=%s auto_depth_decay=%t", p.swarmID, p.depth, p.parentSwarmID, p.autoSettle, p.annealingMode, p.autoDepthDecay),
 		CoordinatorEnabled: true,
 		NodeCount:          p.nodeCount,
 		GateCount:          p.gateCount,
 	})
-	baseSound := strings.TrimSpace(p.goalPurpose) != ""
-	baseLbl := "true"
-	if !baseSound {
-		baseLbl = "false"
-	}
 	st.submitShadowPrompt(trafficSrc, spec, decisions.ShadowMeta{
 		DecisionID:    decID,
 		SwarmID:       p.swarmID,
 		RunID:         p.swarmID,
-		BaselineLabel: baseLbl,
+		BaselineLabel: strconv.FormatBool(baseSound),
 		BaselineBool:  jevBoolPtr(baseSound),
 	})
 	st.swarmPlans[p.swarmID] = append(st.swarmPlans[p.swarmID], &jevPlanLintEntry{
-		decisionID: decID,
-		swarmID:    p.swarmID,
-		source:     trafficSrc,
+		decisionID:    decID,
+		swarmID:       p.swarmID,
+		baselineSound: baseSound,
+		source:        trafficSrc,
 	})
+}
+
+func jevIsTerminalTaskStatus(status string) bool {
+	switch status {
+	case TaskStatusAccepted, TaskStatusRejected, TaskStatusIncomplete,
+		TaskStatusSkipped, TaskStatusCancelled, TaskStatusSuperseded, TaskStatusBypassed:
+		return true
+	default:
+		return false
+	}
+}
+
+func jevTaskDepsReachable(allDeps map[string][]string, from, target string) bool {
+	if from == "" || target == "" || from == target {
+		return false
+	}
+	visited := make(map[string]bool)
+	stack := append([]string(nil), allDeps[from]...)
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == target {
+			return true
+		}
+		if visited[cur] {
+			continue
+		}
+		visited[cur] = true
+		stack = append(stack, allDeps[cur]...)
+	}
+	return false
+}
+
+func jevTasksOrderedByDeps(allDeps map[string][]string, a, b string) bool {
+	return jevTaskDepsReachable(allDeps, a, b) || jevTaskDepsReachable(allDeps, b, a)
+}
+
+func evaluatePlanLintBatchWarnings(bctx jevBatchContext, tasks []jevTaskCreateItem) []string {
+	var warnNotes []string
+	if strings.TrimSpace(bctx.goalPurpose) == "" {
+		warnNotes = append(warnNotes, "missing swarm goal")
+	}
+	for _, t := range tasks {
+		if strings.TrimSpace(t.acceptance) == "" {
+			warnNotes = append(warnNotes, fmt.Sprintf("task %s missing acceptance_criteria", t.name))
+		}
+		if !t.readOnly && len(t.ownedPaths) > 0 && strings.EqualFold(t.dissentPolicy, "record") {
+			warnNotes = append(warnNotes, fmt.Sprintf("task %s mutates paths with non-blocking dissent_policy=record", t.name))
+		}
+	}
+	// Warn only on genuine concurrent owned_paths overlaps between non-read-only tasks
+	// that are not serialized by dependency edges. Disjoint paths, read-only tasks, and
+	// dependency-ordered mutations never trigger false-alarm overlap warnings.
+	for i := range tasks {
+		a := tasks[i]
+		if a.readOnly || len(a.ownedPaths) == 0 {
+			continue
+		}
+		for j := i + 1; j < len(tasks); j++ {
+			b := tasks[j]
+			if b.readOnly || len(b.ownedPaths) == 0 {
+				continue
+			}
+			if jevTasksOrderedByDeps(bctx.allDeps, a.name, b.name) {
+				continue
+			}
+			if healerPathsOverlapAny(a.ownedPaths, b.ownedPaths) {
+				warnNotes = append(warnNotes, fmt.Sprintf("concurrent owned_paths overlap between %s and %s", a.name, b.name))
+			}
+		}
+		for _, ex := range bctx.existingActive {
+			if ex.name == a.name || len(ex.ownedPaths) == 0 {
+				continue
+			}
+			if jevTasksOrderedByDeps(bctx.allDeps, a.name, ex.name) {
+				continue
+			}
+			if healerPathsOverlapAny(a.ownedPaths, ex.ownedPaths) {
+				warnNotes = append(warnNotes, fmt.Sprintf("concurrent owned_paths overlap between %s and %s", a.name, ex.name))
+			}
+		}
+	}
+	return warnNotes
 }
 
 func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc string) {
@@ -77,29 +161,18 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 	}
 	bctx := p.ctx
 
-	// If tasks are being added mid-flight to an already-active swarm, correlate earlier open plan_lint
-	// and dag_reflex entries (organic follow-up task appended after prior work reports/hazards).
+	// Benign additive mid-flight task creation correlates open dag_reflex entries as add_followup
+	// without conflating organic follow-up additions with plan_lint failures.
 	if bctx.midFlight {
 		note := fmt.Sprintf("mid_flight_task_creation(+%d tasks)", len(p.tasks))
-		st.markSwarmPlanMutated(bctx.swarmID, note)
 		st.correlateOpenDAGReflexSwarm(bctx.swarmID, "add_followup", true, note)
 	}
 
 	// 1. plan_lint for the newly declared task batch.
 	var summaryLines []string
 	pendingSet := make(map[string]bool, len(p.tasks))
-	var warnNotes []string
-	if bctx.midFlight {
-		warnNotes = append(warnNotes, "mid_flight_task_creation")
-	}
-	if bctx.permissionPolicy == schema.PermissionPolicyYOLO {
-		warnNotes = append(warnNotes, "permission_policy=yolo")
-	}
 	for _, t := range p.tasks {
 		pendingSet[t.name] = true
-		if len(t.ownedPaths) > 0 && t.witnessCount == 0 {
-			warnNotes = append(warnNotes, fmt.Sprintf("task %s mutates %d paths with default witnesses", t.name, len(t.ownedPaths)))
-		}
 		summaryLines = append(summaryLines, fmt.Sprintf("- %s (agent=%s ro=%t tier=%s deps=%d): %s",
 			t.name, t.requiredAgent, t.readOnly, nonEmpty(t.explicitCostTier, nonEmpty(t.suggestedCostTier, "auto")), t.depCount, truncateText(t.purpose, 140)))
 	}
@@ -109,6 +182,10 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 			st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookPlanLint, 1)
 		}
 	}
+	warnNotes := evaluatePlanLintBatchWarnings(bctx, p.tasks)
+	hasStructuralWarning := len(warnNotes) > 0
+	baseSound := !hasStructuralWarning
+
 	lintID := st.nextID(decisions.HookPlanLint, bctx.swarmID, "tasks")
 	lintSpec := decisions.BuildPlanLintPrompt(decisions.PlanLintInput{
 		PipelineName:       nonEmpty(bctx.title, bctx.swarmID),
@@ -126,14 +203,15 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 		SwarmID:       bctx.swarmID,
 		TaskName:      firstTask,
 		RunID:         bctx.swarmID,
-		BaselineLabel: "true",
-		BaselineBool:  jevBoolPtr(true),
+		BaselineLabel: strconv.FormatBool(baseSound),
+		BaselineBool:  jevBoolPtr(baseSound),
 	})
 	st.batchPlans[bctx.swarmID] = append(st.batchPlans[bctx.swarmID], &jevBatchPlanEntry{
-		decisionID: lintID,
-		swarmID:    bctx.swarmID,
-		source:     trafficSrc,
-		pending:    pendingSet,
+		decisionID:    lintID,
+		swarmID:       bctx.swarmID,
+		pending:       pendingSet,
+		baselineSound: baseSound,
+		source:        trafficSrc,
 	})
 
 	// 2. cost_router for each created task, factoring SuggestAutoTaskCostTier & annealing boundaries.
@@ -245,25 +323,27 @@ func (st *jevHookState) handleReportWork(sig *jevReportSignal, trafficSrc string
 		detail := fmt.Sprintf("work_outcome=%s: %s", sig.workOutcome, nonEmpty(sig.summary, sig.contentExcerpt))
 		reflexID := st.nextID(decisions.HookDAGReflex, sig.swarmID, sig.taskName)
 		reflexSpec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
-			RunID:              sig.swarmID,
-			TriggerEvent:       trigger,
-			SwarmGoal:          sig.swarmGoal,
-			NodeID:             sig.taskName,
-			NodeName:           sig.taskName,
-			Agent:              sig.caller,
-			Model:              sig.memberModel,
-			OnFailure:          fmt.Sprintf("auto_settle=%t", sig.autoSettle),
-			TaskSummary:        sig.taskPurpose,
-			SiblingSummary:     sig.siblingSummary,
-			ErrorMessage:       detail,
-			PartialOutput:      sig.contentExcerpt,
-			BudgetRemainingPct: budgetRemPct,
-			Attempt:            int(max(1, sig.generation)),
-			MaxRetries:         2,
-			DownstreamCount:    sig.downstreamCount,
-			ActiveNodes:        sig.activeNodes,
-			TotalNodes:         sig.tasksTotal,
-			DAGDepth:           sig.depth,
+			RunID:                sig.swarmID,
+			TriggerEvent:         trigger,
+			SwarmGoal:            sig.swarmGoal,
+			NodeID:               sig.taskName,
+			NodeName:             sig.taskName,
+			Agent:                sig.caller,
+			Model:                sig.memberModel,
+			OnFailure:            fmt.Sprintf("auto_settle=%t", sig.autoSettle),
+			TaskSummary:          sig.taskPurpose,
+			SiblingSummary:       sig.siblingSummary,
+			ErrorMessage:         detail,
+			PartialOutput:        sig.contentExcerpt,
+			BudgetRemainingPct:   budgetRemPct,
+			Attempt:              int(max(1, sig.generation)),
+			MaxRetries:           2,
+			DownstreamCount:      sig.downstreamCount,
+			ActiveNodes:          sig.activeNodes,
+			TotalNodes:           sig.tasksTotal,
+			DAGDepth:             sig.depth,
+			KahnDepth:            sig.kahnDepth,
+			GraphDifficultyPrior: sig.graphDifficultyPrior,
 		})
 		swarmID, taskName, gen := sig.swarmID, sig.taskName, sig.generation
 		st.submitWithAdvisory(trafficSrc, reflexSpec, decisions.ShadowMeta{
@@ -387,6 +467,10 @@ func (st *jevHookState) handleWitnessReview(sig *jevWitnessSignal, trafficSrc st
 	}
 	tk := jevTaskKey{swarmID: sig.swarmID, taskName: sig.taskName}
 
+	if sig.reworkExhausted {
+		st.markTaskPlanUnsound(sig.swarmID, sig.taskName, fmt.Sprintf("rework_exhausted(%s gen=%d)", sig.taskName, sig.generation))
+	}
+
 	// 1. dissent_triage on blocking dissent BEFORE AutoRework/escalate.
 	if sig.effectiveDissent && sig.isBlockPolicy {
 		if st.mgr != nil {
@@ -483,54 +567,7 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry, trafficSrc strin
 	}
 	low := strings.ToLower(e.Title + " " + e.Body)
 
-	// 1. wake_router for hazard / contract / interface_reservation.
-	if st.mgr != nil {
-		st.mgr.recordDecisionEligible(trafficSrc, decisions.HookWakeRouter, 1)
-		if isNonLiveDecisionSource(trafficSrc) {
-			st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookWakeRouter, 1)
-		}
-	}
-	wakeBaseline := "normal"
-	switch e.Kind {
-	case BlackboardKindHazard:
-		wakeBaseline = "urgent"
-	case BlackboardKindContract:
-		if containsAny(low, "urgent", "breaking", "blocker", "critical") {
-			wakeBaseline = "urgent"
-		}
-	case BlackboardKindInterfaceReservation:
-		wakeBaseline = "normal"
-	}
-	siblingBurst := len(st.wakeRouters[e.SwarmID])
-	wakeID := st.nextID(decisions.HookWakeRouter, e.SwarmID, e.Kind)
-	wakeSpec := decisions.BuildWakeRouterPrompt(decisions.WakeRouterInput{
-		SwarmID:       e.SwarmID,
-		MemberName:    e.Author,
-		Reason:        fmt.Sprintf("blackboard %s (domain=%s): %s", e.Kind, e.Domain, e.Title),
-		ActionPrompt:  e.Body,
-		Context:       fmt.Sprintf("id=%s domain=%s status=%s files=%s ref=%s", e.ID, e.Domain, e.Status, strings.Join(e.Files, ","), e.EvidenceRef),
-		PendingSeq:    e.Seq,
-		SiblingCount:  siblingBurst,
-		HasCommitment: true,
-	})
-	st.submitShadowPrompt(trafficSrc, wakeSpec, decisions.ShadowMeta{
-		DecisionID:    wakeID,
-		SwarmID:       e.SwarmID,
-		RunID:         e.SwarmID,
-		NodeID:        e.ID,
-		BaselineLabel: wakeBaseline,
-	})
-	st.wakeRouters[e.SwarmID] = append(st.wakeRouters[e.SwarmID], &jevWakeEntry{
-		id:         e.ID,
-		decisionID: wakeID,
-		kind:       e.Kind,
-		domain:     e.Domain,
-		author:     e.Author,
-		baseline:   wakeBaseline,
-		source:     trafficSrc,
-	})
-
-	// 2. dag_reflex for blackboard hazard / contract topology edits.
+	// dag_reflex (shadow-only) for blackboard hazard / contract topology edits.
 	if e.Kind == BlackboardKindHazard || e.Kind == BlackboardKindContract {
 		if st.mgr != nil {
 			st.mgr.recordDecisionEligible(trafficSrc, decisions.HookDAGReflex, 1)
@@ -562,19 +599,26 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry, trafficSrc strin
 			reflexBase = "rewire"
 		}
 		linkedTask := st.memberTasks[e.SwarmID+"|"+e.Author]
+		resolvedTask, kahnDepth, ddpPrior, activeNodes, totalNodes, lineageDepth, swarmGoal := st.mgr.snapshotBlackboardDAGReflexContext(e.SwarmID, linkedTask, e.Author)
 		reflexID := st.nextID(decisions.HookDAGReflex, e.SwarmID, e.ID)
 		reflexSpec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
-			RunID:         e.SwarmID,
-			TriggerEvent:  "blackboard_" + e.Kind,
-			NodeID:        e.ID,
-			NodeName:      nonEmpty(linkedTask, nonEmpty(e.Domain, e.Title)),
-			Agent:         e.Author,
-			OnFailure:     "blackboard_" + e.Kind,
-			ErrorMessage:  fmt.Sprintf("[%s] %s: %s", e.Kind, e.Title, e.Body),
-			PartialOutput: e.EvidenceRef,
-			Attempt:       1,
+			RunID:                e.SwarmID,
+			TriggerEvent:         "blackboard_" + e.Kind,
+			SwarmGoal:            swarmGoal,
+			NodeID:               e.ID,
+			NodeName:             nonEmpty(resolvedTask, nonEmpty(e.Domain, e.Title)),
+			Agent:                e.Author,
+			OnFailure:            "blackboard_" + e.Kind,
+			ErrorMessage:         fmt.Sprintf("[%s] %s: %s", e.Kind, e.Title, e.Body),
+			PartialOutput:        e.EvidenceRef,
+			Attempt:              1,
+			ActiveNodes:          activeNodes,
+			TotalNodes:           totalNodes,
+			DAGDepth:             lineageDepth,
+			KahnDepth:            kahnDepth,
+			GraphDifficultyPrior: ddpPrior,
 		})
-		swarmID, taskName := e.SwarmID, linkedTask
+		swarmID, taskName := e.SwarmID, resolvedTask
 		st.submitWithAdvisory(trafficSrc, reflexSpec, decisions.ShadowMeta{
 			DecisionID:    reflexID,
 			SwarmID:       swarmID,
@@ -595,165 +639,9 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry, trafficSrc strin
 		if e.Kind == BlackboardKindHazard {
 			st.bbHazards[e.SwarmID] = append(st.bbHazards[e.SwarmID], entry)
 		}
-		if linkedTask != "" {
-			tk := jevTaskKey{swarmID: e.SwarmID, taskName: linkedTask}
+		if resolvedTask != "" {
+			tk := jevTaskKey{swarmID: e.SwarmID, taskName: resolvedTask}
 			st.dagReflexes[tk] = append(st.dagReflexes[tk], entry)
 		}
 	}
-}
-
-func (st *jevHookState) handleAskQuestion(p *jevAskQuestionPayload, trafficSrc string) {
-	if st.runner == nil {
-		return
-	}
-	for idx, q := range p.questions {
-		if st.mgr != nil {
-			st.mgr.recordDecisionEligible(trafficSrc, decisions.HookAskQuestion, 1)
-			if isNonLiveDecisionSource(trafficSrc) {
-				st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookAskQuestion, 1)
-			}
-		}
-		opts := make([]decisions.AskQuestionOption, 0, len(q.Options))
-		rawCriteria := make(map[string]string, len(q.Options))
-		rawOrder := make([]string, 0, len(q.Options))
-		for _, o := range q.Options {
-			opts = append(opts, decisions.AskQuestionOption{
-				ID:    o.ID,
-				Label: o.Text,
-			})
-			id := strings.TrimSpace(o.ID)
-			if id == "" {
-				id = strings.TrimSpace(o.Text)
-			}
-			if id != "" {
-				if _, ok := rawCriteria[id]; !ok {
-					rawCriteria[id] = nonEmpty(strings.TrimSpace(o.Text), id)
-					rawOrder = append(rawOrder, id)
-				}
-			}
-		}
-
-		taskName := nonEmpty(p.taskName, st.memberTasks[p.swarmID+"|"+p.memberName])
-		baseline := resolveAskQuestionBaseline(q, rawCriteria, rawOrder, p.source)
-		itemTag := fmt.Sprintf("%s-q%d", p.memberName, idx)
-		decID := st.nextID(decisions.HookAskQuestion, p.swarmID, itemTag)
-		spec := decisions.BuildAskQuestionPrompt(decisions.AskQuestionInput{
-			PipelineName:       p.pipelineName,
-			PipelineGoal:       p.pipelineGoal,
-			NodeID:             nonEmpty(taskName, p.memberName),
-			NodeName:           nonEmpty(taskName, p.memberName),
-			NodeGoal:           nonEmpty(p.taskGoal, p.pipelineGoal),
-			AcceptanceCriteria: p.acceptanceCriteria,
-			QuestionPrompt:     q.Question,
-			Options:            opts,
-		})
-		st.submitShadowPrompt(trafficSrc, spec, decisions.ShadowMeta{
-			DecisionID:    decID,
-			SwarmID:       p.swarmID,
-			TaskName:      taskName,
-			RunID:         p.conversationID,
-			NodeID:        p.memberName,
-			BaselineLabel: baseline,
-		})
-		// Immediate live ground-truth correlation from watchdog resolution.
-		st.recordOutcome(trafficSrc, decisions.Outcome{
-			DecisionID:     decID,
-			Hook:           decisions.HookAskQuestion,
-			BaselineLabel:  baseline,
-			ActualLabel:    baseline,
-			OutcomeSuccess: jevBoolPtr(p.source != "deterministic_fallback"),
-			Notes:          fmt.Sprintf("live source=%s member=%s", p.source, p.memberName),
-		})
-	}
-}
-
-func resolveAskQuestionBaseline(q lsclient.AskQuestionEntry, rawCriteria map[string]string, rawOrder []string, source string) string {
-	if len(rawCriteria) >= 2 {
-		_, _, rev := decisions.SanitizeChoiceCriteria(rawCriteria, rawOrder)
-		origToSan := make(map[string]string, len(rev))
-		for san, orig := range rev {
-			origToSan[orig] = san
-		}
-		for _, sel := range q.SelectedOptionIDs {
-			sel = strings.TrimSpace(sel)
-			if san, ok := origToSan[sel]; ok {
-				return san
-			}
-			if sel != "" {
-				return decisions.SanitizeOptionID(sel)
-			}
-		}
-		if strings.TrimSpace(q.WriteInResponse) != "" {
-			return "none_of_the_above"
-		}
-		return decisions.SanitizeOptionID(rawOrder[0])
-	}
-	low := strings.ToLower(strings.TrimSpace(q.WriteInResponse))
-	switch {
-	case containsAny(low, "escalate_human", "ask human", "requires human", "manual approval"):
-		return "escalate_human"
-	case source == "supervisor_coord_retry" || containsAny(low, "conservative", "safe", "reversible"):
-		return "use_conservative_safe"
-	case containsAny(low, "clarif", "acceptance criteria", "constraint"):
-		return "clarify_with_goal_context"
-	default:
-		return "proceed_default"
-	}
-}
-
-func (st *jevHookState) handlePermEval(p *jevPermEvalPayload, trafficSrc string) {
-	if st.runner == nil {
-		return
-	}
-	if st.mgr != nil {
-		st.mgr.recordDecisionEligible(trafficSrc, decisions.HookPermTriage, 1)
-		if isNonLiveDecisionSource(trafficSrc) {
-			st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookPermTriage, 1)
-		}
-	}
-	baseline := permDecisionLabel(p.decision)
-	decID := st.nextID(decisions.HookPermTriage, p.swarmID, p.memberName)
-	spec := decisions.BuildPermTriagePrompt(decisions.PermTriageInput{
-		Policy:                p.policy,
-		NodeID:                p.memberName,
-		ConversationID:        p.conversationID,
-		ToolName:              p.toolName,
-		Command:               p.command,
-		ActionSummary:         p.actionSummary,
-		PermissionSpecSummary: p.specSummary,
-	})
-	st.submitShadowPrompt(trafficSrc, spec, decisions.ShadowMeta{
-		DecisionID:    decID,
-		SwarmID:       p.swarmID,
-		TaskName:      st.memberTasks[p.swarmID+"|"+p.memberName],
-		RunID:         p.conversationID,
-		NodeID:        p.memberName,
-		BaselineLabel: baseline,
-	})
-	if p.pendingManual {
-		st.pendingPerms[p.swarmID+"|"+p.stepKey] = &jevPermEntry{
-			decisionID: decID,
-			baseline:   baseline,
-			source:     trafficSrc,
-		}
-		return
-	}
-	st.recordOutcome(trafficSrc, decisions.Outcome{
-		DecisionID:     decID,
-		Hook:           decisions.HookPermTriage,
-		BaselineLabel:  baseline,
-		ActualLabel:    baseline,
-		OutcomeSuccess: jevBoolPtr(p.handledOK),
-		Notes:          fmt.Sprintf("policy=%s reason=%s", p.policy, truncateText(p.decision.Reason, 160)),
-	})
-}
-
-func permDecisionLabel(dec coordinator.PermissionDecision) string {
-	if !dec.Allow {
-		return "deny"
-	}
-	if strings.Contains(strings.ToUpper(dec.Scope), "CONVERSATION") {
-		return "allow_conversation"
-	}
-	return "allow_once"
 }

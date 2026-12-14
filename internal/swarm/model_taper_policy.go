@@ -30,21 +30,22 @@ const (
 	TaperArmTreatment = "treatment"
 
 	// Default DynamicModelPolicy values.
-	DefaultTaperMode                    = TaperModeShadow
-	DefaultTaperSafeStepGate            = true
-	DefaultTaperStartRoutingEnabled     = true
-	DefaultTaperGraphPropagationEnabled = true
-	DefaultTaperMinModelCalls           = 2
-	DefaultTaperMinSteps                = 6
-	DefaultTaperCheckIntervalCalls      = 2
-	DefaultTaperCheckIntervalSteps      = 6
-	DefaultTaperSwitchCooldownSec       = 30
-	DefaultTaperMaxSwitchesPerGen       = 2
-	DefaultTaperSyncDecisionTimeoutMs   = 2500
-	DefaultTaperTreatmentPct            = 50
-	DefaultTaperMinConfThinking         = 0.68
-	DefaultTaperMinConfModel            = 0.75
-	DefaultTaperMinConfEscalate         = 0.75
+	DefaultTaperMode                        = TaperModeShadow
+	DefaultTaperSafeStepGate                = true
+	DefaultTaperStartRoutingEnabled         = true
+	DefaultTaperGraphPropagationEnabled     = true
+	DefaultTaperParentMidTaskComlinkEnabled = true
+	DefaultTaperMinModelCalls               = 2
+	DefaultTaperMinSteps                    = 6
+	DefaultTaperCheckIntervalCalls          = 2
+	DefaultTaperCheckIntervalSteps          = 6
+	DefaultTaperSwitchCooldownSec           = 30
+	DefaultTaperMaxSwitchesPerGen           = 2
+	DefaultTaperSyncDecisionTimeoutMs       = 2500
+	DefaultTaperTreatmentPct                = 50
+	DefaultTaperMinConfThinking             = 0.68
+	DefaultTaperMinConfModel                = 0.75
+	DefaultTaperMinConfEscalate             = 0.75
 
 	// Environment variable keys for DynamicModelPolicyFromEnv.
 	EnvTaperMode                    = "NECTERE_TAPER_MODE"
@@ -63,29 +64,32 @@ const (
 	EnvTaperMinConfModel            = "NECTERE_TAPER_MIN_CONF_MODEL"
 	EnvTaperMinConfEscalate         = "NECTERE_TAPER_MIN_CONF_ESCALATE"
 	EnvTaperAllowLiteTail           = "NECTERE_TAPER_ALLOW_LITE_TAIL"
+	EnvTaperParentMidTaskComlink    = "NECTERE_TAPER_PARENT_MIDTASK_COMLINK"
 
-	taperArmDomainPrefix = "nectere.taper.arm.v1\x00"
+	taperArmDomainPrefix       = "nectere.taper.arm.v1\x00"
+	taperArmSaltedDomainPrefix = "nectere.taper.arm.v2\x00"
 )
 
 // DefaultDynamicModelPolicy returns the safe default shadow-mode taper policy.
 func DefaultDynamicModelPolicy() DynamicModelPolicy {
 	return DynamicModelPolicy{
-		Mode:                     DefaultTaperMode,
-		MinConfThinking:          DefaultTaperMinConfThinking,
-		MinConfModel:             DefaultTaperMinConfModel,
-		MinConfEscalate:          DefaultTaperMinConfEscalate,
-		MinModelCallsBeforeTaper: DefaultTaperMinModelCalls,
-		MinStepsBeforeTaper:      DefaultTaperMinSteps,
-		CheckIntervalCalls:       DefaultTaperCheckIntervalCalls,
-		CheckIntervalSteps:       DefaultTaperCheckIntervalSteps,
-		SwitchCooldownSec:        DefaultTaperSwitchCooldownSec,
-		MaxSwitchesPerGen:        DefaultTaperMaxSwitchesPerGen,
-		SyncDecisionTimeoutMs:    DefaultTaperSyncDecisionTimeoutMs,
-		TreatmentPct:             DefaultTaperTreatmentPct,
-		SafeStepGate:             DefaultTaperSafeStepGate,
-		StartRoutingEnabled:      DefaultTaperStartRoutingEnabled,
-		GraphPropagationEnabled:  DefaultTaperGraphPropagationEnabled,
-		AllowLiteTail:            false,
+		Mode:                        DefaultTaperMode,
+		MinConfThinking:             DefaultTaperMinConfThinking,
+		MinConfModel:                DefaultTaperMinConfModel,
+		MinConfEscalate:             DefaultTaperMinConfEscalate,
+		MinModelCallsBeforeTaper:    DefaultTaperMinModelCalls,
+		MinStepsBeforeTaper:         DefaultTaperMinSteps,
+		CheckIntervalCalls:          DefaultTaperCheckIntervalCalls,
+		CheckIntervalSteps:          DefaultTaperCheckIntervalSteps,
+		SwitchCooldownSec:           DefaultTaperSwitchCooldownSec,
+		MaxSwitchesPerGen:           DefaultTaperMaxSwitchesPerGen,
+		SyncDecisionTimeoutMs:       DefaultTaperSyncDecisionTimeoutMs,
+		TreatmentPct:                DefaultTaperTreatmentPct,
+		SafeStepGate:                DefaultTaperSafeStepGate,
+		StartRoutingEnabled:         DefaultTaperStartRoutingEnabled,
+		GraphPropagationEnabled:     DefaultTaperGraphPropagationEnabled,
+		AllowLiteTail:               false,
+		ParentMidTaskComlinkEnabled: DefaultTaperParentMidTaskComlinkEnabled,
 	}
 }
 
@@ -236,6 +240,7 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	p.StartRoutingEnabled = parseTaperEnvBool(p.StartRoutingEnabled, EnvTaperStartRoutingEnabled, "NECTERE_TAPER_START_ROUTING")
 	p.GraphPropagationEnabled = parseTaperEnvBool(p.GraphPropagationEnabled, EnvTaperGraphPropagationEnabled, "NECTERE_TAPER_GRAPH_PROPAGATION")
 	p.AllowLiteTail = parseTaperEnvBool(p.AllowLiteTail, EnvTaperAllowLiteTail)
+	p.ParentMidTaskComlinkEnabled = parseTaperEnvBool(p.ParentMidTaskComlinkEnabled, EnvTaperParentMidTaskComlink)
 	p.MinModelCallsBeforeTaper = parseTaperEnvPositiveInt(p.MinModelCallsBeforeTaper, EnvTaperMinModelCalls, "NECTERE_TAPER_MIN_CALLS")
 	p.MinStepsBeforeTaper = parseTaperEnvPositiveInt(p.MinStepsBeforeTaper, EnvTaperMinSteps, "NECTERE_TAPER_MIN_STEPS")
 	p.CheckIntervalCalls = parseTaperEnvPositiveInt(p.CheckIntervalCalls, EnvTaperCheckIntervalCalls)
@@ -250,17 +255,35 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	return NormalizeDynamicModelPolicy(p)
 }
 
-// AssignExperimentArm deterministically maps unitKey to a SHA-256 bucket in
-// [0, 100) and returns TaperArmTreatment when bucket < clamped(treatmentPct),
-// otherwise TaperArmControl.
-func AssignExperimentArm(unitKey string, treatmentPct int) (arm string, bucket int) {
-	sum := sha256.Sum256([]byte(taperArmDomainPrefix + strings.TrimSpace(unitKey)))
+// AssignExperimentArmForExperiment deterministically maps (experimentID, unitKey)
+// to a SHA-256 bucket in [0, 100) and returns TaperArmTreatment when
+// bucket < clamped(treatmentPct), otherwise TaperArmControl.
+// Salting with experimentID gives distinct experiments independent arm buckets
+// for the same unitKey; an empty experimentID hashes the legacy v1 domain
+// prefix so AssignExperimentArm stays bit-for-bit identical.
+func AssignExperimentArmForExperiment(experimentID, unitKey string, treatmentPct int) (arm string, bucket int) {
+	exp := strings.TrimSpace(experimentID)
+	uk := strings.TrimSpace(unitKey)
+	var payload string
+	if exp == "" {
+		payload = taperArmDomainPrefix + uk
+	} else {
+		payload = taperArmSaltedDomainPrefix + strconv.Itoa(len(exp)) + ":" + exp + "\x00" + uk
+	}
+	sum := sha256.Sum256([]byte(payload))
 	bucket = int(binary.BigEndian.Uint64(sum[:8]) % 100)
 	pct := clampIntRange(treatmentPct, 0, 100)
 	if bucket < pct {
 		return TaperArmTreatment, bucket
 	}
 	return TaperArmControl, bucket
+}
+
+// AssignExperimentArm deterministically maps unitKey to a SHA-256 bucket in
+// [0, 100) and returns TaperArmTreatment when bucket < clamped(treatmentPct),
+// otherwise TaperArmControl.
+func AssignExperimentArm(unitKey string, treatmentPct int) (arm string, bucket int) {
+	return AssignExperimentArmForExperiment("", unitKey, treatmentPct)
 }
 
 // ============================================================================

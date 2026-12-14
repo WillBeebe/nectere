@@ -23,6 +23,7 @@ func clearSwarmAndEngineRunners(swarmMgr *swarm.Manager, engineMgr *engine.Manag
 	if swarmMgr != nil {
 		swarmMgr.SetRemoteControlBridge(nil)
 		swarmMgr.SetRemoteDecisionEvaluator(nil)
+		swarmMgr.SetRemoteMidTaskTaperFunc(nil)
 		swarmMgr.SetDecisionsRunner(nil)
 		swarmMgr.SetJevRunner(nil)
 	}

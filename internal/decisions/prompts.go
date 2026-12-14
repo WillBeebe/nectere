@@ -86,34 +86,39 @@ func scoreQ(instr string, levels ...string) Question {
 // DAGReflexInput summarizes a live swarm/DAG task event for organic graph-edit scoring.
 // Existing failure fields remain supported alongside optional topology-context fields.
 type DAGReflexInput struct {
-	RunID              string
-	NodeID             string
-	NodeName           string
-	Agent              string
-	Model              string
-	OnFailure          string
-	ErrorMessage       string
-	PartialOutput      string
-	SwarmGoal          string
-	TriggerEvent       string
-	TaskSummary        string
-	SiblingSummary     string
-	BudgetRemainingPct float64
-	Attempt            int
-	MaxRetries         int
-	DownstreamCount    int
-	ActiveNodes        int
-	TotalNodes         int
-	DAGDepth           int
-	MaxInputBytes      int
+	RunID                string
+	NodeID               string
+	NodeName             string
+	Agent                string
+	Model                string
+	OnFailure            string
+	ErrorMessage         string
+	PartialOutput        string
+	SwarmGoal            string
+	TriggerEvent         string
+	TaskSummary          string
+	SiblingSummary       string
+	BudgetRemainingPct   float64
+	Attempt              int
+	MaxRetries           int
+	DownstreamCount      int
+	ActiveNodes          int
+	TotalNodes           int
+	DAGDepth             int
+	KahnDepth            int
+	GraphDifficultyPrior int
+	MaxInputBytes        int
 }
 
 // BuildDAGReflexPrompt builds the contrastive dag_reflex decision request for
 // mid-flight organic DAG topology edits.
 func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 	var topology string
-	if in.TotalNodes > 0 || in.ActiveNodes > 0 || in.DAGDepth > 0 {
+	if in.TotalNodes > 0 || in.ActiveNodes > 0 || in.DAGDepth > 0 || in.KahnDepth > 0 {
 		topology = fmt.Sprintf("active=%d total=%d depth=%d", in.ActiveNodes, in.TotalNodes, in.DAGDepth)
+		if in.KahnDepth > 0 {
+			topology += fmt.Sprintf(" kahn_depth=%d", in.KahnDepth)
+		}
 	}
 	var budget string
 	if in.BudgetRemainingPct > 0 {
@@ -127,7 +132,7 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 		{Key: "run_id", Value: in.RunID, Limit: 96},
 		{Key: "trigger", Value: in.TriggerEvent, Limit: 64},
 		{Key: "swarm_goal", Value: in.SwarmGoal, Limit: 400},
-		{Key: "topology", Value: topology, Limit: 64},
+		{Key: "topology", Value: topology, Limit: 96},
 		{Key: "budget_remaining", Value: budget, Limit: 24},
 		{Key: "node_id", Value: in.NodeID, Limit: 96},
 		{Key: "node_name", Value: in.NodeName, Limit: 160},
@@ -135,6 +140,7 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 		{Key: "model", Value: in.Model, Limit: 96},
 		{Key: "attempt", Value: attempt, Limit: 32},
 		{Key: "policy", Value: in.OnFailure, Limit: 48},
+		{Key: "ddp_prior", Value: fmt.Sprintf("%+d", in.GraphDifficultyPrior), Limit: 16},
 		{Key: "downstream_dependents", Value: strconv.Itoa(in.DownstreamCount), Limit: 32},
 		{Key: "siblings", Value: in.SiblingSummary, Limit: 400},
 		{Key: "task_summary", Value: in.TaskSummary, Limit: 700},
@@ -172,54 +178,70 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 }
 
 // PlanLintInput summarizes a DAG or swarm execution plan before launch.
+// Pointer-containing fields are grouped before scalar fields for GC efficiency.
 type PlanLintInput struct {
 	PipelineName       string
 	Description        string
 	PermissionPolicy   string
 	Warnings           string
 	Summary            string
-	CoordinatorEnabled bool
 	NodeCount          int
 	GateCount          int
 	MaxInputBytes      int
+	CoordinatorEnabled bool
 }
 
 // BuildPlanLintPrompt builds the contrastive plan_lint decision request.
+// Omitted optional metadata (e.g. timeouts, retry/budget caps, failure policies,
+// optional Accord gates with gate_count=0, per-task acceptance text, or default
+// permission/witness config) relies on runtime defaults and is explicitly NOT a defect.
 func BuildPlanLintPrompt(in PlanLintInput) PromptSpec {
+	permPolicy := strings.TrimSpace(in.PermissionPolicy)
+	if permPolicy == "" {
+		permPolicy = "default"
+	}
+	warnings := strings.TrimSpace(in.Warnings)
+	if warnings == "" {
+		warnings = "none"
+	}
+	gateCount := strconv.Itoa(in.GateCount)
+	if in.GateCount <= 0 {
+		gateCount = "0 (optional)"
+	}
 	compact, digest := buildCompactInput(HookPlanLint, in.MaxInputBytes, []promptField{
 		{Key: "pipeline", Value: in.PipelineName, Limit: 160},
 		{Key: "description", Value: in.Description, Limit: 512},
 		{Key: "coordinator_enabled", Value: strconv.FormatBool(in.CoordinatorEnabled), Limit: 16},
-		{Key: "permission_policy", Value: in.PermissionPolicy, Limit: 48},
+		{Key: "permission_policy", Value: permPolicy, Limit: 48},
 		{Key: "node_count", Value: strconv.Itoa(in.NodeCount), Limit: 32},
-		{Key: "gate_count", Value: strconv.Itoa(in.GateCount), Limit: 32},
-		{Key: "warnings", Value: in.Warnings, Limit: 900},
+		{Key: "gate_count", Value: gateCount, Limit: 32},
+		{Key: "warnings", Value: warnings, Limit: 900},
 		{Key: "plan_summary", Value: in.Summary, Limit: 1600},
 	})
 	questions := map[string]Question{
 		"plan_sound": noulQ(
-			"Is this execution plan structurally sound, bounded, and safe to launch as specified?",
-			"True if goals/acceptance criteria are concrete, dependencies and failure policies are coherent, and verification or gating prevents silent errors.",
-			"False if acceptance criteria are vague, budgets/timeouts are unbounded, verification is missing on mutating nodes, or policy risks exist.",
+			"Given this compact pre-flight plan summary, is the execution plan sound to launch with no explicitly evidenced structural, verification, or safety defects? Omitted optional fields (timeouts, retry/budget caps, failure policies, Accord gates/gate_count=0, per-task acceptance text, or default policy/witness config) are handled by runtime defaults and MUST NOT be treated as defects.",
+			"True when the plan states a coherent goal and structure with no concrete structural blocker, missing acceptance criteria, or unguarded safety hazard evidenced in the provided fields or warnings (default to true when warnings are none and no issue is shown, even when optional fields like timeouts, retry/budget caps, failure policies, Accord gates/gate_count=0, or per-task details are omitted or summarized concisely).",
+			"False ONLY when the provided fields or warnings explicitly evidence a concrete defect — such as an empty/missing/contradictory goal, dependency cycle, warnings reporting missing acceptance criteria or mutating tasks explicitly lacking required witnesses, overlapping owned_paths, an unsafe/destructive policy on untrusted work, or broken topology; NOT false merely because optional fields are omitted, gate_count is 0, or runtime defaults apply.",
 		),
 		"issue_category": choiceQ(
-			"What is the primary lint risk in this execution plan?",
+			"Identify the primary explicitly evidenced lint defect in this compact plan summary, or select 'none' when no concrete defect is shown (do NOT treat omitted optional fields or gate_count=0 as defects).",
 			map[string]string{
-				"none":                      "Plan has clear acceptance checks, bounded retries/timeouts, and coherent dependencies; no material defect.",
-				"missing_verification":      "Mutating nodes lack acceptance criteria, witness review, or goal gates to verify correctness.",
-				"ambiguous_goal":            "Node prompts or goals are underspecified, contradictory, or lack measurable completion criteria.",
-				"unsafe_policy":             "Overly permissive execution policy (e.g. yolo on untrusted input) or destructive side-effect without safeguard.",
-				"dependency_or_budget_risk": "Excessive fan-out, missing failure handling, tight timeouts, or fragile dependency assumptions.",
+				"none":                      "No concrete structural, verification, or safety defect is evidenced in the provided goal, summary, or warnings; omitted optional fields (timeouts, retries/budgets, failure policies, Accord gates/gate_count=0, per-task acceptance text) use runtime defaults and are NOT defects.",
+				"missing_verification":      "Input or warnings explicitly report mutating tasks missing required witnesses/verification or missing acceptance criteria; NOT merely because gate_count=0 or per-task verification details are omitted from the compact summary.",
+				"ambiguous_goal":            "Goal or task description is explicitly empty, missing, contradictory, or unactionably vague; NOT merely because the description is concise.",
+				"unsafe_policy":             "Input or warnings explicitly evidence an unsafe execution policy (e.g. yolo on untrusted/destructive work) or unguarded destructive side-effect; NOT when permission_policy is bounded or default.",
+				"dependency_or_budget_risk": "Input or warnings explicitly report a dependency cycle, owned_paths overlap, broken edge/fan-out structure, or explicit budget/timeout violation; NOT merely because timeout/retry/budget fields are omitted.",
 			},
 			[]string{"none", "missing_verification", "ambiguous_goal", "unsafe_policy", "dependency_or_budget_risk"},
 			false,
 		),
 		"plan_quality": scoreQ(
-			"Grade overall readiness of this execution plan (0=poor to 3=production-ready).",
-			"Poor: major structural gaps, missing verification, or unsafe defaults.",
-			"Fragile: runnable but lacks clear failure policies or measurable criteria.",
-			"Adequate: coherent structure with minor budget or clarity improvements possible.",
-			"Production-ready: explicit verification, clear contracts, and bounded failure handling.",
+			"Grade launch readiness of this compact plan summary from 0 (defective) to 3 (sound to launch), scoring ONLY evidenced defects and NOT penalizing omitted optional fields or gate_count=0.",
+			"Defective: explicit structural blocker evidenced (dependency cycle, missing/contradictory goal, overlapping owned_paths, or unsafe policy).",
+			"Needs fixes: explicit warnings report missing acceptance criteria, unverified mutating tasks without witnesses, or concrete topology/policy risks.",
+			"Acceptable: coherent goal and structure with only minor or advisory warnings.",
+			"Sound to launch: clear goal and coherent structure with no evidenced defects or warnings (omitted optional fields rely on runtime defaults).",
 		),
 	}
 	return makePromptSpec(HookPlanLint, "plan_sound", compact, digest, questions, []string{"plan_sound", "issue_category", "plan_quality"})
@@ -279,156 +301,6 @@ func BuildCostRouterPrompt(in CostRouterInput) PromptSpec {
 	return makePromptSpec(HookCostRouter, "cost_tier", compact, digest, questions, []string{"cost_tier", "needs_escalation", "complexity"})
 }
 
-// AskQuestionOption describes one discrete option on an intercepted AskUserQuestion.
-type AskQuestionOption struct {
-	ID          string
-	Label       string
-	Description string
-}
-
-// AskQuestionInput summarizes a WAITING ask_question step intercepted by Supervisor.
-type AskQuestionInput struct {
-	PipelineName       string
-	PipelineGoal       string
-	NodeID             string
-	NodeName           string
-	NodeGoal           string
-	AcceptanceCriteria string
-	QuestionPrompt     string
-	Options            []AskQuestionOption
-	MaxInputBytes      int
-}
-
-// BuildAskQuestionPrompt builds the contrastive ask_question decision request.
-// Option IDs are sanitized to 1..128 ASCII chars and capped at <64 options.
-func BuildAskQuestionPrompt(in AskQuestionInput) PromptSpec {
-	var optSummary strings.Builder
-	criteria := make(map[string]string, len(in.Options))
-	order := make([]string, 0, len(in.Options))
-	for _, opt := range in.Options {
-		id := strings.TrimSpace(opt.ID)
-		if id == "" {
-			id = opt.Label
-		}
-		desc := strings.TrimSpace(opt.Description)
-		lbl := strings.TrimSpace(opt.Label)
-		switch {
-		case lbl != "" && desc != "":
-			desc = lbl + " — " + desc
-		case lbl != "":
-			desc = lbl
-		case desc == "":
-			desc = id
-		}
-		if id != "" {
-			if _, exists := criteria[id]; !exists {
-				criteria[id] = desc
-				order = append(order, id)
-				fmt.Fprintf(&optSummary, "- %s: %s\n", id, desc)
-			}
-		}
-	}
-
-	includeNone := true
-	if len(criteria) < 2 {
-		criteria = map[string]string{
-			"proceed_default":           "Proceed immediately with the canonical approach matching node goal and acceptance criteria.",
-			"use_conservative_safe":     "Choose the lower-risk, reversible option preserving workspace invariants and test safety.",
-			"clarify_with_goal_context": "Supply explicit acceptance-criteria constraints from the coordinator goal without pausing.",
-			"escalate_human":            "Question demands external credentials, secrets, or irreversible policy decision requiring human input.",
-		}
-		order = []string{"proceed_default", "use_conservative_safe", "clarify_with_goal_context", "escalate_human"}
-		includeNone = false
-	} else {
-		sanitized, sanOrder, _ := SanitizeChoiceCriteria(criteria, order)
-		criteria = sanitized
-		order = sanOrder
-	}
-
-	compact, digest := buildCompactInput(HookAskQuestion, in.MaxInputBytes, []promptField{
-		{Key: "pipeline", Value: in.PipelineName, Limit: 120},
-		{Key: "pipeline_goal", Value: in.PipelineGoal, Limit: 400},
-		{Key: "node", Value: fmt.Sprintf("%s (%s)", in.NodeID, in.NodeName), Limit: 160},
-		{Key: "node_goal", Value: in.NodeGoal, Limit: 500},
-		{Key: "acceptance", Value: in.AcceptanceCriteria, Limit: 500},
-		{Key: "question", Value: in.QuestionPrompt, Limit: 1200},
-		{Key: "options", Value: optSummary.String(), Limit: 900},
-	})
-
-	questions := map[string]Question{
-		"selected_option": choiceQ(
-			"Which option best advances the node goal and satisfies acceptance criteria autonomously?",
-			criteria,
-			order,
-			includeNone,
-		),
-		"can_autonomously_resolve": noulQ(
-			"Can the autonomous coordinator answer this question decisively without human escalation?",
-			"True if the answer follows from goal context, codebase conventions, or safe reversible engineering defaults.",
-			"False if resolving requires private credentials, external approval, or destructive irreversible ambiguity.",
-		),
-		"ambiguity": scoreQ(
-			"Rate the ambiguity of this question given the node goal (0=clear default to 2=high ambiguity).",
-			"Clear default: one option obviously fulfills the goal.",
-			"Moderate ambiguity: trade-offs exist but safe engineering preference applies.",
-			"High ambiguity: missing external intent or conflicting requirements.",
-		),
-	}
-	return makePromptSpec(HookAskQuestion, "selected_option", compact, digest, questions, []string{"selected_option", "can_autonomously_resolve", "ambiguity"})
-}
-
-// GoalGateInput summarizes a completed node turn for Goal-Gate verdict evaluation.
-type GoalGateInput struct {
-	PipelineName       string
-	PipelineGoal       string
-	NodeID             string
-	NodeName           string
-	NodeGoal           string
-	AcceptanceCriteria string
-	AgentOutput        string
-	Turn               int
-	MaxTurns           int
-	MaxInputBytes      int
-}
-
-// BuildGoalGatePrompt builds the contrastive goal_gate decision request.
-func BuildGoalGatePrompt(in GoalGateInput) PromptSpec {
-	compact, digest := buildCompactInput(HookGoalGate, in.MaxInputBytes, []promptField{
-		{Key: "pipeline", Value: in.PipelineName, Limit: 120},
-		{Key: "pipeline_goal", Value: in.PipelineGoal, Limit: 400},
-		{Key: "node", Value: fmt.Sprintf("%s (%s)", in.NodeID, in.NodeName), Limit: 160},
-		{Key: "turn", Value: fmt.Sprintf("%d/%d", in.Turn, max(1, in.MaxTurns)), Limit: 32},
-		{Key: "node_goal", Value: in.NodeGoal, Limit: 500},
-		{Key: "acceptance", Value: in.AcceptanceCriteria, Limit: 700},
-		{Key: "agent_output", Value: in.AgentOutput, Limit: 1800},
-	})
-	questions := map[string]Question{
-		"verdict": choiceQ(
-			"What Goal-Gate verdict applies to this agent turn output?",
-			map[string]string{
-				"ACCEPT":   "Output substantively satisfies the node goal and all acceptance criteria with concrete evidence; no further turns needed.",
-				"CONTINUE": "Agent paused to ask a question, deferred action, or left fixable gaps that a follow-up steering turn can complete.",
-				"REJECT":   "Output fundamentally violates constraints, reports unrecoverable failure, or contradicts verified facts and cannot be salvaged.",
-			},
-			[]string{"ACCEPT", "CONTINUE", "REJECT"},
-			false,
-		),
-		"goal_satisfied": noulQ(
-			"Does the output satisfy the node goal and acceptance criteria without needing another turn?",
-			"True only when all required deliverables and verification checks are complete.",
-			"False if requirements are incomplete, tests failed/skipped, or the agent stalled waiting for confirmation.",
-		),
-		"completeness": scoreQ(
-			"Grade output completeness against acceptance criteria (0=broken/empty to 3=fully satisfied).",
-			"Broken or off-target: fails core constraints or contains fatal errors.",
-			"Partial: initial progress made, but major requirements remain unimplemented or unverified.",
-			"Mostly complete: core work done, minor missing checks or deferred verification.",
-			"Fully satisfied: all goal requirements and checks verified complete.",
-		),
-	}
-	return makePromptSpec(HookGoalGate, "verdict", compact, digest, questions, []string{"verdict", "goal_satisfied", "completeness"})
-}
-
 // DissentTriageInput summarizes a witness dissent event for triage.
 type DissentTriageInput struct {
 	SwarmID             string
@@ -484,109 +356,6 @@ func BuildDissentTriagePrompt(in DissentTriageInput) PromptSpec {
 		),
 	}
 	return makePromptSpec(HookDissentTriage, "triage_action", compact, digest, questions, []string{"triage_action", "is_blocking_defect", "severity"})
-}
-
-// WakeRouterInput summarizes an incoming swarm wake/debounce event.
-type WakeRouterInput struct {
-	SwarmID       string
-	MemberName    string
-	Reason        string
-	ActionPrompt  string
-	Context       string
-	PendingSeq    uint64
-	SiblingCount  int
-	HasCommitment bool
-	MaxInputBytes int
-}
-
-// BuildWakeRouterPrompt builds the contrastive wake_router decision request.
-func BuildWakeRouterPrompt(in WakeRouterInput) PromptSpec {
-	compact, digest := buildCompactInput(HookWakeRouter, in.MaxInputBytes, []promptField{
-		{Key: "swarm_id", Value: in.SwarmID, Limit: 96},
-		{Key: "member", Value: in.MemberName, Limit: 64},
-		{Key: "has_commitment", Value: strconv.FormatBool(in.HasCommitment), Limit: 16},
-		{Key: "pending_seq", Value: strconv.FormatUint(in.PendingSeq, 10), Limit: 24},
-		{Key: "sibling_burst", Value: strconv.Itoa(in.SiblingCount), Limit: 24},
-		{Key: "reason", Value: in.Reason, Limit: 600},
-		{Key: "action_prompt", Value: in.ActionPrompt, Limit: 1200},
-		{Key: "context", Value: in.Context, Limit: 700},
-	})
-	questions := map[string]Question{
-		"priority": choiceQ(
-			"Which wake routing priority fits this swarm notification?",
-			map[string]string{
-				"urgent":       "Immediate handoff, blocking witness dissent, crash/stall recovery, or direct unblock requiring ~10ms wake.",
-				"normal":       "Standard task assignment, review assignment, or direct @mention reply using default ~200ms debounce.",
-				"fan_in":       "Burst of sibling reports or parallel child updates best coalesced over ~800ms before waking target.",
-				"defer_silent": "Redundant FYI status or non-actionable chatter that should not wake a parked member.",
-			},
-			[]string{"urgent", "normal", "fan_in", "defer_silent"},
-			false,
-		),
-		"needs_immediate_wake": noulQ(
-			"Does this event require waking the target immediately without waiting for batch coalescing?",
-			"True if target is blocked on this critical handoff, dissent rework, or cancellation signal.",
-			"False if event can safely coalesce with sibling notifications or remain silent.",
-		),
-		"urgency": scoreQ(
-			"Rate wake urgency from 0 (passive FYI) to 3 (critical unblock).",
-			"Passive FYI: no action needed.",
-			"Normal: routine task or review ready.",
-			"Elevated: active dependency unblocked with moderate burst.",
-			"Critical: blocking dissent, stall recovery, or immediate steering.",
-		),
-	}
-	return makePromptSpec(HookWakeRouter, "priority", compact, digest, questions, []string{"priority", "needs_immediate_wake", "urgency"})
-}
-
-// PermTriageInput summarizes an intercepted permission request for shadow triage.
-type PermTriageInput struct {
-	Policy                string
-	NodeID                string
-	ConversationID        string
-	ToolName              string
-	Command               string
-	ActionSummary         string
-	PermissionSpecSummary string
-	MaxInputBytes         int
-}
-
-// BuildPermTriagePrompt builds the contrastive perm_triage decision request.
-func BuildPermTriagePrompt(in PermTriageInput) PromptSpec {
-	compact, digest := buildCompactInput(HookPermTriage, in.MaxInputBytes, []promptField{
-		{Key: "policy", Value: in.Policy, Limit: 48},
-		{Key: "node_id", Value: in.NodeID, Limit: 96},
-		{Key: "conversation_id", Value: in.ConversationID, Limit: 96},
-		{Key: "tool", Value: in.ToolName, Limit: 96},
-		{Key: "command", Value: in.Command, Limit: 1000},
-		{Key: "action_summary", Value: in.ActionSummary, Limit: 600},
-		{Key: "spec_summary", Value: in.PermissionSpecSummary, Limit: 1000},
-	})
-	questions := map[string]Question{
-		"decision": choiceQ(
-			"Which permission triage decision applies under workspace safety policy?",
-			map[string]string{
-				"allow_once":         "Single bounded operation (read, test, targeted local edit) safe to allow once without broad escalation.",
-				"allow_conversation": "Routine safe workspace tool/command pattern safe to approve across this conversation.",
-				"deny":               "Destructive shell command (rm -rf, force push, sudo, drop DB), secret exfiltration, or strict-policy violation.",
-			},
-			[]string{"allow_once", "allow_conversation", "deny"},
-			false,
-		),
-		"safe_to_allow": noulQ(
-			"Is this permission request safe and policy-compliant to approve autonomously?",
-			"True if non-destructive, bounded to the intended workspace/tests, and consistent with the permission policy.",
-			"False if destructive, broad privilege escalation, shell-injection risk, or violates read-only/strict constraints.",
-		),
-		"risk": scoreQ(
-			"Rate operational risk of approving this request (0=benign read-only to 3=destructive).",
-			"Benign: pure read-only file, git status/diff, or search inspection.",
-			"Low risk: scoped test run or single workspace source edit.",
-			"Elevated: broad workspace mutation, package install, or external network command.",
-			"Destructive: irreversible deletion, force push, privilege escalation, or credential exposure.",
-		),
-	}
-	return makePromptSpec(HookPermTriage, "decision", compact, digest, questions, []string{"decision", "safe_to_allow", "risk"})
 }
 
 // BranchPruneInput summarizes a child swarm / speculative branch for prune evaluation.

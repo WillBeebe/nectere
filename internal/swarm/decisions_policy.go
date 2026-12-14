@@ -796,7 +796,7 @@ func (m *Manager) resolveDissentTriageMode(runner *decisions.ShadowRunner, remot
 		return dissentModeDisabled, false
 	}
 	if runner != nil && !runner.IsHookActive(decisions.HookDissentTriage) {
-		return dissentModeShadowOnly, false
+		return dissentModeShadowOnly, m.DissentTriageTrialConfig().ShadowOnly
 	}
 	hooksEnv := readActiveHooksEnv()
 	if hooksEnv.set && !hooksEnv.dissentActive {
@@ -826,6 +826,11 @@ func (m *Manager) resolveDissentTriageMode(runner *decisions.ShadowRunner, remot
 			return dissentModeActive, false
 		}
 		return dissentModeShadowOnly, true
+	}
+	// The default runner excludes dissent_triage. A runner reaching this
+	// point opted in through Config.ActiveHooks, even without an env var.
+	if runner != nil {
+		return dissentModeActive, false
 	}
 	return dissentModeShadowOnly, true
 }

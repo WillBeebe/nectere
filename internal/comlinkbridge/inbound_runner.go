@@ -34,6 +34,15 @@ const (
 
 	defaultInboundTaskTimeout           = 35 * time.Minute
 	defaultInboundWaitPollInterval      = 500 * time.Millisecond
+	defaultTaskProgressInterval         = 2 * time.Second
+	defaultMidTaskSafeStepTimeout       = 5 * time.Second
+	defaultMidTaskSafeStepPoll          = 150 * time.Millisecond
+	defaultMidTaskWaitIdleTimeout       = 4 * time.Second
+	defaultMidTaskActionTimeout         = 3 * time.Second
+	maxProgressRecentSteps              = 8
+	maxProgressReplyExcerpt             = 240
+	maxProgressErrorExcerpt             = 512
+	maxProgressStepDetail               = 160
 	defaultInboundShutdownCancelTimeout = 5 * time.Second
 	defaultInboundReportSendTimeout     = 30 * time.Second
 	defaultInboundCodeSyncSendTimeout   = 2 * time.Minute
@@ -211,6 +220,9 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	defer cancel()
 
 	resolved := resolveInboundModel(runCtx, h.opts.LS, op, false)
+	if handle != nil {
+		handle.setCurrentModel(resolved.Enum, resolved.Label)
+	}
 	att := buildInboundAttestation(op, resolved)
 	effectivePolicy := clampInboundPermissionPolicy(op.PermissionPolicy, h.opts.PermissionPolicy, op.ReadOnly, false)
 	fallbackDir := h.resolveRepoDir(op.SwarmID, op.TaskName, "", "", op.CodeSync)
@@ -219,7 +231,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	agentName := nonEmptyString(op.Agent, defaultWorkerAgentName)
 	memberNorm := normalizeMember(op.MemberName)
 
-	sendFailure := func(reason string, tokenUsage map[string]uint64) {
+	sendFailure := func(reason string, tokenUsage map[string]uint64, usageDetail *lsclient.TokenUsage) {
 		if h.isClosing() || h.fed == nil {
 			return
 		}
@@ -236,6 +248,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			Outcome:     nex.WorkFailedSafely,
 			Attestation: att,
 			TokenUsage:  tokenUsage,
+			UsageDetail: usageDetail,
 		}); err != nil {
 			log.Printf("[comlinkbridge/inbound_runner] SendWorkReport(failed_safely swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, err)
@@ -253,7 +266,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			}
 			log.Printf("[comlinkbridge/inbound_runner] packet_mesh task artifact verification failed (swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, err)
-			sendFailure(fmt.Sprintf("remote worker packet_mesh artifact verification failed: %v", err), nil)
+			sendFailure(fmt.Sprintf("remote worker packet_mesh artifact verification failed: %v", err), nil, nil)
 			return true
 		}
 		op.ArtifactPreview = string(verified.Payload)
@@ -269,7 +282,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			}
 			log.Printf("[comlinkbridge/inbound_runner] isolated worktree setup failed (swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, wtErr)
-			sendFailure(fmt.Sprintf("remote worker isolated git worktree setup failed: %v", wtErr), nil)
+			sendFailure(fmt.Sprintf("remote worker isolated git worktree setup failed: %v", wtErr), nil, nil)
 			return true
 		}
 		if wt != nil {
@@ -303,7 +316,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		}
 		log.Printf("[comlinkbridge/inbound_runner] worker StartCascade failed (swarm=%s member=%s task=%s): %v",
 			op.SwarmID, memberNorm, op.TaskName, err)
-		sendFailure(fmt.Sprintf("remote worker StartCascade failed: %v", err), nil)
+		sendFailure(fmt.Sprintf("remote worker StartCascade failed: %v", err), nil, nil)
 		return true
 	}
 
@@ -328,11 +341,12 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		}
 		log.Printf("[comlinkbridge/inbound_runner] worker SendUserCascadeMessage failed (swarm=%s member=%s task=%s cascade=%s): %v",
 			op.SwarmID, memberNorm, op.TaskName, cascadeID, err)
-		sendFailure(fmt.Sprintf("remote worker SendUserCascadeMessage failed: %v", err), collectCascadeTokenUsage(h.execCtx, h.opts.LS, cascadeID))
+		usageDetail := collectCascadeTokenUsageDetail(h.execCtx, h.opts.LS, cascadeID)
+		sendFailure(fmt.Sprintf("remote worker SendUserCascadeMessage failed: %v", err), tokenUsageDetailToMap(usageDetail), usageDetail)
 		return true
 	}
 
-	snap, waitErr := h.driveInboundCascade(runCtx, cascadeID, effectivePolicy)
+	snap, waitErr := h.driveInboundCascade(runCtx, handle, cascadeID, effectivePolicy)
 	if waitErr != nil {
 		if h.isClosing() || h.isRunCanceled(handle) {
 			h.ensureRunCascadeCanceled(handle, cascadeID)
@@ -341,10 +355,10 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		if errors.Is(waitErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			cancelCascadeBounded(h.opts.LS, cascadeID)
 		}
-		tokenUsage := collectCascadeTokenUsage(h.execCtx, h.opts.LS, cascadeID)
+		usageDetail := collectCascadeTokenUsageDetail(h.execCtx, h.opts.LS, cascadeID)
 		log.Printf("[comlinkbridge/inbound_runner] worker execution failed (swarm=%s member=%s task=%s cascade=%s): %v",
 			op.SwarmID, memberNorm, op.TaskName, cascadeID, waitErr)
-		sendFailure(fmt.Sprintf("remote worker execution failed: %v", waitErr), tokenUsage)
+		sendFailure(fmt.Sprintf("remote worker execution failed: %v", waitErr), tokenUsageDetailToMap(usageDetail), usageDetail)
 		return true
 	}
 
@@ -352,7 +366,16 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		return false
 	}
 
-	tokenUsage := collectCascadeTokenUsage(h.execCtx, h.opts.LS, cascadeID)
+	if handle != nil && handle.switchEpoch.Load() > 0 {
+		if curEnum, curLabel := handle.currentModel(); curEnum != "" {
+			if updated := buildInboundAttestation(op, lsclient.ResolvedModel{Enum: curEnum, Label: curLabel}); updated != nil {
+				att = updated
+			}
+		}
+	}
+
+	usageDetail := collectCascadeTokenUsageDetail(h.execCtx, h.opts.LS, cascadeID)
+	tokenUsage := tokenUsageDetailToMap(usageDetail)
 	lastReply := ""
 	lastError := ""
 	if snap != nil {
@@ -364,7 +387,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		if lastError != "" {
 			reason = fmt.Sprintf("remote worker executor error: %s", lastError)
 		}
-		sendFailure(reason, tokenUsage)
+		sendFailure(reason, tokenUsage, usageDetail)
 		return true
 	}
 
@@ -385,7 +408,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			}
 			log.Printf("[comlinkbridge/inbound_runner] reverse code_sync failed (swarm=%s member=%s task=%s): %v",
 				op.SwarmID, memberNorm, op.TaskName, syncErr)
-			sendFailure(fmt.Sprintf("remote worker reverse code_sync failed: %v", syncErr), tokenUsage)
+			sendFailure(fmt.Sprintf("remote worker reverse code_sync failed: %v", syncErr), tokenUsage, usageDetail)
 			return true
 		}
 		if cs != nil && cs.Spec.Mode != "" && cs.Spec.Mode != CodeSyncModeNone {
@@ -417,6 +440,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			Outcome:     outcome,
 			Attestation: att,
 			TokenUsage:  tokenUsage,
+			UsageDetail: usageDetail,
 			CodeSync:    preparedCS,
 		}
 		var lastSendErr error
@@ -610,7 +634,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return true
 	}
 
-	snap, waitErr := h.driveInboundCascade(runCtx, cascadeID, effectivePolicy)
+	snap, waitErr := h.driveInboundCascade(runCtx, handle, cascadeID, effectivePolicy)
 	if waitErr != nil {
 		if h.isClosing() || h.isRunCanceled(handle) {
 			h.ensureRunCascadeCanceled(handle, cascadeID)
@@ -647,15 +671,21 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 
 // driveInboundCascade drives cascadeID to completion while running a concurrent
 // WaitingSteps watcher so permission/question steps NEVER deadlock behind a
-// blocking WaitForConversationFullyIdle RPC.
+// blocking WaitForConversationFullyIdle RPC, emitting periodic best-effort
+// OpTaskProgress telemetry and looping cleanly across mid-task model switches.
 func (h *InboundDaemonHandler) driveInboundCascade(
 	runCtx context.Context,
+	handle *inboundRunHandle,
 	cascadeID string,
 	effectivePolicy string,
 ) (*lsclient.TrajectorySnapshot, error) {
 	pollInterval := h.waitPollInterval
 	if pollInterval <= 0 {
 		pollInterval = defaultInboundWaitPollInterval
+	}
+	progressInterval := h.taskProgressInterval
+	if progressInterval <= 0 {
+		progressInterval = defaultTaskProgressInterval
 	}
 
 	var handledMu sync.Mutex
@@ -698,6 +728,15 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		}
 	}
 
+	emitProgressEnabled := handle != nil && handle.key.opKind == OpTaskDispatch && handle.key.peerNumber != "" && h.fed != nil
+	if handle != nil && handle.key.opKind == OpTaskDispatch {
+		handle.openForTaper()
+		defer handle.closeForTaper()
+	}
+	driveStartedAt := h.clock().UTC()
+	var lastProgressSentAt time.Time
+	lastProgressStep := -1
+
 	var pollTick uint64
 	const childSweepEveryNTicks = 10
 	pollOnce := func(watchCtx context.Context) int {
@@ -718,6 +757,28 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 				}
 				if handleStep(watchCtx, ws) {
 					handled++
+				}
+			}
+			if emitProgressEnabled && !h.isRunCanceled(handle) && !handle.midTaskSwitching.Load() {
+				now := h.clock().UTC()
+				curStep := int(snap.StepCount)
+				shouldEmit := false
+				if curStep > 0 && curStep != lastProgressStep {
+					shouldEmit = true
+				} else if lastProgressSentAt.IsZero() {
+					if now.Sub(driveStartedAt) >= progressInterval {
+						shouldEmit = true
+					}
+				} else if now.Sub(lastProgressSentAt) >= progressInterval {
+					shouldEmit = true
+				}
+				if shouldEmit {
+					prog := h.buildRemoteTaskProgress(watchCtx, handle, cascadeID, snap, now)
+					lastProgressSentAt = now
+					lastProgressStep = prog.StepCount
+					sendCtx, sendCancel := context.WithTimeout(watchCtx, time.Second)
+					_ = h.fed.SendTaskProgress(sendCtx, handle.key.peerNumber, prog)
+					sendCancel()
 				}
 			}
 		}
@@ -754,6 +815,17 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		if runCtx.Err() != nil {
 			return nil, runCtx.Err()
 		}
+		var epochBefore uint64
+		if handle != nil {
+			if err := handle.waitIfMidTaskSwitching(runCtx); err != nil {
+				return nil, err
+			}
+			if swErr := handle.switchFailure(); swErr != nil {
+				return nil, swErr
+			}
+			epochBefore = handle.switchEpoch.Load()
+		}
+
 		watchCtx, stopWatch := context.WithCancel(runCtx)
 		watchDone := make(chan struct{})
 		go func() {
@@ -774,6 +846,29 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		timedOut, waitErr := h.opts.LS.WaitForConversationFullyIdle(runCtx, cascadeID, true)
 		stopWatch()
 		<-watchDone
+
+		if handle != nil {
+			if h.isClosing() || h.isRunCanceled(handle) || runCtx.Err() != nil {
+				if waitErr != nil {
+					return nil, waitErr
+				}
+				if runCtx.Err() != nil {
+					return nil, runCtx.Err()
+				}
+				return nil, context.Canceled
+			}
+			if handle.midTaskSwitching.Load() {
+				if err := handle.waitIfMidTaskSwitching(runCtx); err != nil {
+					return nil, err
+				}
+			}
+			if swErr := handle.switchFailure(); swErr != nil {
+				return nil, swErr
+			}
+			if handle.switchEpoch.Load() != epochBefore {
+				continue
+			}
+		}
 
 		if waitErr != nil {
 			return nil, waitErr
@@ -803,6 +898,26 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 			}
 		}
 
+		if handle != nil {
+			if handle.midTaskSwitching.Load() {
+				if err := handle.waitIfMidTaskSwitching(runCtx); err != nil {
+					return nil, err
+				}
+			}
+			if swErr := handle.switchFailure(); swErr != nil {
+				return nil, swErr
+			}
+			if handle.switchEpoch.Load() != epochBefore {
+				if h.isClosing() || h.isRunCanceled(handle) || runCtx.Err() != nil {
+					if runCtx.Err() != nil {
+						return nil, runCtx.Err()
+					}
+					return nil, context.Canceled
+				}
+				continue
+			}
+		}
+
 		if timedOut && snap != nil && isRunningCascadeStatus(snap.Status) && runCtx.Err() == nil {
 			timer := time.NewTimer(pollInterval)
 			select {
@@ -812,6 +927,16 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 				return nil, runCtx.Err()
 			}
 			continue
+		}
+
+		if handle != nil && handle.key.opKind == OpTaskDispatch {
+			closed, swErr := handle.tryCloseForTaper(epochBefore)
+			if swErr != nil {
+				return nil, swErr
+			}
+			if !closed {
+				continue
+			}
 		}
 		return snap, nil
 	}

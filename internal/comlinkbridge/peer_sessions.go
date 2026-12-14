@@ -45,6 +45,7 @@ type PeerSessions struct {
 
 	mu                 trackingMutex
 	peerDirSnap        atomic.Pointer[peerDirectorySnapshot]
+	authBreaker        atomic.Pointer[PeerAuthBreaker]
 	stickyCount        atomic.Int64
 	client             *Client
 	selfNumber         string
@@ -90,9 +91,11 @@ type PeerSessions struct {
 	redialWG           sync.WaitGroup
 	closed             bool
 
-	wsSendMu    sync.Mutex
-	operations  *RemoteOperations
-	persistence *federationPersistence
+	wsSendMu       sync.Mutex
+	midTaskMu      sync.Mutex
+	midTaskPending map[string]pendingMidTaskTaper
+	operations     *RemoteOperations
+	persistence    *federationPersistence
 }
 
 // DaemonPublic returns this daemon's Ed25519/X25519 Nexum public identity used in host_hello.
@@ -309,6 +312,7 @@ func (f *PeerSessions) SwapClient(client *Client) {
 			c.lastDropReason = disconnectReasonDisconnected
 		}
 		f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+		f.failPendingMidTaskTapers("", "circuit_closed")
 	}
 	f.client = client
 	f.publishPeerDirSnapshotLocked()
@@ -396,6 +400,7 @@ func (f *PeerSessions) Close() {
 		}
 	}
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
 	f.closeTaskBatches()
@@ -1016,6 +1021,7 @@ func (f *PeerSessions) ClearAll() {
 	f.memberToPeer = make(map[string]string)
 	f.authorizedStreams = make(map[string]map[streamKey]struct{})
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()
 	for _, ch := range dialDoneChans {

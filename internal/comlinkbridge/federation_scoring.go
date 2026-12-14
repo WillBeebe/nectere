@@ -203,6 +203,7 @@ type HostCandidate struct {
 	Allowed             bool
 	AcceptsSelfKnown    bool
 	SupportsAgreementV3 bool
+	AuthQuarantined     bool
 }
 
 // ScoredHostCandidate is one eligible candidate evaluated by ScoreHost.
@@ -376,6 +377,12 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		}
 		if !capInfo.UpdatedAt.IsZero() && cfg.now.Sub(capInfo.UpdatedAt) > cfg.maxStale {
 			return 0, false, "stale_capacity"
+		}
+		if h.AuthQuarantined {
+			return 0, false, "auth_breaker_quarantined"
+		}
+		if ok, reason := isPeerAuthHealthy(capInfo, cfg.now); !ok {
+			return 0, false, reason
 		}
 		if capInfo.FreeSlots < cfg.minFree {
 			return 0, false, "insufficient_free_slots"

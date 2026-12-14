@@ -67,8 +67,8 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 			ap.MaxFailedTasks, ap.MaxIssueRatio, ap.PauseOnTamperedRationale)
 	}
 	if dmp := snap.DynamicModelPolicy; dmp != nil {
-		txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`",
-			dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail)
+		txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`, parent_mid_task_comlink=`%t`",
+			dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail, dmp.ParentMidTaskComlinkEnabled)
 	}
 	if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 		(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
@@ -831,19 +831,45 @@ func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID s
 	if placementPolicy != "" {
 		work["placement_policy"] = placementPolicy
 	}
-	var dynamicModelPolicy *swarm.DynamicModelPolicy
+	var (
+		dynamicModelPolicy   *swarm.DynamicModelPolicy
+		hasExplicitNestedPMT bool
+		parentMidTaskComlink *bool
+	)
 	if rawDMP, hasDMP := work["dynamic_model_policy"]; hasDMP {
+		if m, ok := rawDMP.(map[string]any); ok {
+			_, hasExplicitNestedPMT = m["parent_mid_task_comlink_enabled"]
+		}
 		dynamicModelPolicy, err = parseDynamicModelPolicyArg(rawDMP)
 		if err != nil {
 			return swarm.InitSwarmRequest{}, err
 		}
 		delete(work, "dynamic_model_policy")
 	}
+	if rawPMT, hasPMT := work["parent_mid_task_comlink_enabled"]; hasPMT {
+		delete(work, "parent_mid_task_comlink_enabled")
+		if rawPMT != nil {
+			b, ok := rawPMT.(bool)
+			if !ok {
+				return swarm.InitSwarmRequest{}, fmt.Errorf("parent_mid_task_comlink_enabled must be a boolean (got %T)", rawPMT)
+			}
+			if hasExplicitNestedPMT && dynamicModelPolicy != nil && dynamicModelPolicy.ParentMidTaskComlinkEnabled != b {
+				return swarm.InitSwarmRequest{}, fmt.Errorf("conflicting parent_mid_task_comlink_enabled (%t) and dynamic_model_policy.parent_mid_task_comlink_enabled (%t)",
+					b, dynamicModelPolicy.ParentMidTaskComlinkEnabled)
+			}
+			if dynamicModelPolicy != nil {
+				dynamicModelPolicy.ParentMidTaskComlinkEnabled = b
+			} else {
+				parentMidTaskComlink = &b
+			}
+		}
+	}
 	var req swarm.InitSwarmRequest
 	if err := remarshal(work, &req); err != nil {
 		return swarm.InitSwarmRequest{}, err
 	}
 	req.DynamicModelPolicy = dynamicModelPolicy
+	req.ParentMidTaskComlinkEnabled = parentMidTaskComlink
 	if req.AutoPausePolicy != nil {
 		if req.AutoPausePolicy.MaxFailedTasks < 0 {
 			return swarm.InitSwarmRequest{}, fmt.Errorf("auto_pause_policy.max_failed_tasks must be >= 0 (got %d)", req.AutoPausePolicy.MaxFailedTasks)
@@ -956,7 +982,7 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 				return nil, fmt.Errorf("dynamic_model_policy.treatment_pct must be in [0, 100] (got %d)", n)
 			}
 			pol.TreatmentPct = n
-		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail":
+		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail", "parent_mid_task_comlink_enabled":
 			b, ok := v.(bool)
 			if !ok {
 				return nil, fmt.Errorf("dynamic_model_policy.%s must be a boolean (got %T)", k, v)
@@ -970,6 +996,8 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 				pol.GraphPropagationEnabled = b
 			case "allow_lite_tail":
 				pol.AllowLiteTail = b
+			case "parent_mid_task_comlink_enabled":
+				pol.ParentMidTaskComlinkEnabled = b
 			}
 		default:
 			return nil, fmt.Errorf("dynamic_model_policy contains unknown field %q", k)

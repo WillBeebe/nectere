@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -264,13 +266,173 @@ func (h *InboundDaemonHandler) ensureInboundCommitReady(
 	return nil
 }
 
+// inboundTaskRun aliases inboundRunHandle for active inbound worker/verifier task runs.
+type inboundTaskRun = inboundRunHandle
+
+type inboundTaperState uint32
+
+const (
+	taperStatePending inboundTaperState = iota
+	taperStateActive
+	taperStateClosed
+)
+
 type inboundRunHandle struct {
-	key             inboundExecKey
-	ctx             context.Context
-	cancel          context.CancelFunc
-	cascadeID       string
-	canceled        bool
-	cascadeCanceled bool
+	key               inboundExecKey
+	ctx               context.Context
+	cancel            context.CancelFunc
+	cascadeID         string
+	canceled          bool
+	cascadeCanceled   bool
+	midTaskSwitching  atomic.Bool
+	taperBusy         atomic.Bool
+	taperState        atomic.Uint32
+	switchEpoch       atomic.Uint64
+	switchMu          sync.Mutex
+	switchDone        chan struct{}
+	switchErr         error
+	currentModelEnum  string
+	currentModelLabel string
+}
+
+func (r *inboundRunHandle) setCurrentModel(enum, label string) {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	r.currentModelEnum = strings.TrimSpace(enum)
+	r.currentModelLabel = strings.TrimSpace(label)
+	r.switchMu.Unlock()
+}
+
+func (r *inboundRunHandle) currentModel() (enum, label string) {
+	if r == nil {
+		return "", ""
+	}
+	r.switchMu.Lock()
+	enum = r.currentModelEnum
+	label = r.currentModelLabel
+	r.switchMu.Unlock()
+	return enum, label
+}
+
+func (r *inboundRunHandle) openForTaper() {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	if inboundTaperState(r.taperState.Load()) == taperStatePending {
+		r.taperState.Store(uint32(taperStateActive))
+	}
+	r.switchMu.Unlock()
+}
+
+func (r *inboundRunHandle) closeForTaper() {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	r.taperState.Store(uint32(taperStateClosed))
+	r.switchMu.Unlock()
+}
+
+func (r *inboundRunHandle) isTaperActive() bool {
+	return r != nil && inboundTaperState(r.taperState.Load()) == taperStateActive
+}
+
+func (r *inboundRunHandle) switchFailure() error {
+	if r == nil {
+		return nil
+	}
+	r.switchMu.Lock()
+	err := r.switchErr
+	r.switchMu.Unlock()
+	return err
+}
+
+// tryCloseForTaper atomically transitions an active run to taperStateClosed
+// iff no mid-task switch is in progress, no new switch epoch occurred since
+// epochBefore, and no unrecovered switch error was recorded.
+func (r *inboundRunHandle) tryCloseForTaper(epochBefore uint64) (closed bool, switchErr error) {
+	if r == nil {
+		return true, nil
+	}
+	r.switchMu.Lock()
+	defer r.switchMu.Unlock()
+	if r.switchErr != nil {
+		r.taperState.Store(uint32(taperStateClosed))
+		return false, r.switchErr
+	}
+	if r.midTaskSwitching.Load() || r.switchEpoch.Load() != epochBefore {
+		return false, nil
+	}
+	r.taperState.Store(uint32(taperStateClosed))
+	return true, nil
+}
+
+func (r *inboundRunHandle) beginMidTaskSwitch() (func(didResume bool, switchErr error), bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.switchMu.Lock()
+	if inboundTaperState(r.taperState.Load()) != taperStateActive || r.switchErr != nil {
+		r.switchMu.Unlock()
+		return nil, false
+	}
+	ch := make(chan struct{})
+	r.switchDone = ch
+	r.midTaskSwitching.Store(true)
+	r.switchMu.Unlock()
+
+	var once sync.Once
+	return func(didResume bool, switchErr error) {
+		once.Do(func() {
+			r.switchMu.Lock()
+			if switchErr != nil && r.switchErr == nil {
+				r.switchErr = switchErr
+				r.taperState.Store(uint32(taperStateClosed))
+			}
+			if didResume {
+				r.switchEpoch.Add(1)
+			}
+			r.midTaskSwitching.Store(false)
+			if r.switchDone == ch {
+				close(ch)
+				r.switchDone = nil
+			}
+			r.switchMu.Unlock()
+		})
+	}, true
+}
+
+func (r *inboundRunHandle) waitIfMidTaskSwitching(ctx context.Context) error {
+	if r == nil || !r.midTaskSwitching.Load() {
+		return nil
+	}
+	r.switchMu.Lock()
+	if !r.midTaskSwitching.Load() || r.switchDone == nil {
+		r.switchMu.Unlock()
+		return nil
+	}
+	ch := r.switchDone
+	r.switchMu.Unlock()
+	if ctx == nil {
+		<-ch
+		return nil
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func inboundTaskProgressInterval(explicit time.Duration) time.Duration {
+	if explicit > 0 {
+		return explicit
+	}
+	return defaultTaskProgressInterval
 }
 
 func inboundTaskTimeoutFromEnv(explicit time.Duration) time.Duration {

@@ -180,8 +180,9 @@ func ClampMonotonicTokenUsage(cur, prev TokenUsage) TokenUsage {
 	}
 }
 
-// EstimateSegmentCostUSD estimates USD cost for a single usage delta at cost rank 1..4.
-func EstimateSegmentCostUSD(rank int, dIn, dCache, dOut, dThink int64, dCalls int) float64 {
+// EstimateSegmentCostUSD uses approximate per-rank prices. Cache writes cost
+// 1.25 times the input rate.
+func EstimateSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int) float64 {
 	var inPerM, cachePerM, outPerM, perCallFloor float64
 	switch rank {
 	case 4:
@@ -193,7 +194,7 @@ func EstimateSegmentCostUSD(rank int, dIn, dCache, dOut, dThink int64, dCalls in
 	default: // rank 2
 		inPerM, cachePerM, outPerM, perCallFloor = 0.50, 0.05, 2.50, 0.0003
 	}
-	tokCost := (float64(dIn)*inPerM + float64(dCache)*cachePerM + float64(dOut+dThink)*outPerM) / 1_000_000.0
+	tokCost := (float64(dIn)*inPerM + float64(dCache)*cachePerM + float64(dCacheWrite)*1.25*inPerM + float64(dOut+dThink)*outPerM) / 1_000_000.0
 	if tokCost <= 0 && dCalls > 0 {
 		return float64(dCalls) * perCallFloor
 	}
@@ -235,7 +236,7 @@ func ComputeUsageDelta(prev, cur TokenUsage, rank int, isRemote bool) UsageDelta
 	}
 	out.AggregateOnlyRemote = isRemote && dIn > 0 && dCache == 0 && dCacheWrite == 0 && dOut == 0 && dThink == 0
 	if !out.AggregateOnlyRemote {
-		out.CostUSD = EstimateSegmentCostUSD(rank, dIn, dCache, dOut, dThink, dCalls)
+		out.CostUSD = EstimateSegmentCostUSD(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls)
 	}
 	return out
 }

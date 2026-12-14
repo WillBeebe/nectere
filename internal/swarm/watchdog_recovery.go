@@ -153,14 +153,19 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 			var wmActiveTask, wmPolMode string
 			var wmMinSteps, wmIntervalSteps int
 			var wmTaperEligible bool
-			if activeTaskByMember != nil && !mem.WaitingExplicit && !isMemberProtectedFromTaper(mem) &&
-				!isComlinkConvID(mem.ConversationID) && !activeconv.IsExecConvID(mem.ConversationID) {
-				if at := activeTaskByMember[mem.Name]; at != "" {
-					wmTaperEligible = true
-					wmActiveTask = at
-					wmPolMode = taperPol.Mode
-					wmMinSteps = taperPol.MinStepsBeforeTaper
-					wmIntervalSteps = taperPol.CheckIntervalSteps
+			if activeTaskByMember != nil && !mem.WaitingExplicit && !isMemberProtectedFromTaper(mem, taperPol) &&
+				!activeconv.IsExecConvID(mem.ConversationID) {
+				comlinkOK := !isComlinkMember(mem) ||
+					(taperPol.ParentMidTaskComlinkEnabled && m.dynamicModel != nil &&
+						m.dynamicModel.hasFreshRemoteProgress(ls.aggregate.SwarmID(), mem.Name))
+				if comlinkOK {
+					if at := activeTaskByMember[mem.Name]; at != "" {
+						wmTaperEligible = true
+						wmActiveTask = at
+						wmPolMode = taperPol.Mode
+						wmMinSteps = taperPol.MinStepsBeforeTaper
+						wmIntervalSteps = taperPol.CheckIntervalSteps
+					}
 				}
 			}
 			watched = append(watched, watchedMember{

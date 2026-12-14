@@ -216,14 +216,14 @@ func TestOfflineJevReportCLI_StoreAndFilters(t *testing.T) {
 	drReq(t, st.RecordObservation(ctx, decisions.Observation{
 		DecisionID:     "replay-dec-1",
 		Hook:           decisions.HookCostRouter,
-		QuestionID:     "tier",
+		QuestionID:     "cost_tier",
 		QuestionType:   string(decisions.QuestionTypeChoice),
 		Model:          decisions.FallbackModel,
 		ABGroup:        "v4xs",
 		SwarmID:        "swm-2",
 		TaskName:       "t2",
 		RunID:          "replay:test",
-		PredictedLabel: "flash",
+		PredictedLabel: "standard",
 		Confidence:     0.85,
 		Applicability:  1.0,
 		LatencyMs:      55,
@@ -232,7 +232,8 @@ func TestOfflineJevReportCLI_StoreAndFilters(t *testing.T) {
 	drReq(t, st.RecordOutcome(ctx, decisions.Outcome{
 		DecisionID:    "replay-dec-1",
 		Hook:          decisions.HookCostRouter,
-		BaselineLabel: "pro",
+		BaselineLabel: "standard",
+		ActualLabel:   "complex",
 		Notes:         "source=replay",
 		CreatedAt:     now.Add(time.Second),
 	}) == nil, "RecordOutcome replay")
@@ -271,8 +272,14 @@ func TestOfflineJevReplayCLI_EmptyAndDryRunPopulated(t *testing.T) {
 	drReq(t, runOfflineJevCLI(context.Background(), optsEmpty, "", &emptyOut) == nil, "runOfflineJevCLI empty replay")
 	var emptyRes server.ReplayResult
 	drReq(t, json.Unmarshal(emptyOut.Bytes(), &emptyRes) == nil, "unmarshal empty replay")
-	drReq(t, emptyRes.DryRun && emptyRes.SwarmsScanned == 0 && len(emptyRes.Experiments) == len(server.DefaultReplayHooks),
+	drReq(t, emptyRes.DryRun && emptyRes.SwarmsScanned == 0 && len(emptyRes.Experiments) == len(server.DefaultReplayHooks) && len(server.DefaultReplayHooks) == 4,
 		"unexpected emptyRes: %+v", emptyRes)
+	for _, pruned := range []string{"wake_router", "ask_question", "goal_gate", "perm_triage"} {
+		optsPruned, _, err := parseRunnerFlags([]string{"--jev-replay", "--experiments", pruned, "--dry-run", "--data-dir", dataDir})
+		drReq(t, err == nil, "parseRunnerFlags pruned %s: %v", pruned, err)
+		var prunedOut bytes.Buffer
+		drReq(t, runOfflineJevCLI(context.Background(), optsPruned, "", &prunedOut) != nil, "expected error for pruned replay experiment %s", pruned)
+	}
 
 	// Populated swarms/ runs dry-run replay over historical swarm records.
 	swarmsDir := filepath.Join(dataDir, "swarms")

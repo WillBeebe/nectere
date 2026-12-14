@@ -8,7 +8,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/coordinator"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/internal/swarm/views"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -75,15 +75,33 @@ func (m *Manager) snapshotJevBatchContextLocked(ls *liveSwarm, caller string, ad
 		totalBefore = 0
 	}
 	midFlight := false
-	for i := 0; i < totalBefore && i < len(taskOrder); i++ {
-		if t := ls.aggregate.Task(taskOrder[i]); t != nil {
-			if t.Status != TaskStatusUnclaimed && t.Status != TaskStatusWaitingDeps && t.Status != TaskStatusWaitingGate {
-				midFlight = true
-				break
+	allDeps := make(map[string][]string, len(taskOrder))
+	var existingActive []jevPlanTaskScope
+	for i, tn := range taskOrder {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		if len(t.PendingDeps) > 0 {
+			deps := make([]string, 0, len(t.PendingDeps))
+			for _, d := range t.PendingDeps {
+				if d.TaskName != "" {
+					deps = append(deps, d.TaskName)
+				}
 			}
-			if t.ClaimedAt != nil || t.Generation > 1 {
+			if len(deps) > 0 {
+				allDeps[t.Name] = deps
+			}
+		}
+		if i < totalBefore {
+			if !midFlight && ((t.Status != TaskStatusUnclaimed && t.Status != TaskStatusWaitingDeps && t.Status != TaskStatusWaitingGate) || t.ClaimedAt != nil || t.Generation > 1) {
 				midFlight = true
-				break
+			}
+			if !jevIsTerminalTaskStatus(t.Status) && !t.ReadOnly && len(t.OwnedPaths) > 0 {
+				existingActive = append(existingActive, jevPlanTaskScope{
+					name:       t.Name,
+					ownedPaths: slices.Clone(t.OwnedPaths),
+				})
 			}
 		}
 	}
@@ -96,6 +114,8 @@ func (m *Manager) snapshotJevBatchContextLocked(ls *liveSwarm, caller string, ad
 		annealingMode:    ls.aggregate.AnnealingMode(),
 		caller:           caller,
 		trafficSource:    src,
+		existingActive:   existingActive,
+		allDeps:          allDeps,
 		depth:            ls.depth,
 		maxCostTierRank:  ls.maxCostTierRankLocked(),
 		totalTasksBefore: totalBefore,
@@ -181,6 +201,7 @@ func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskReco
 			purpose:           rec.Purpose,
 			acceptance:        rec.AcceptanceCriteria,
 			requiredAgent:     rec.RequiredAgent,
+			dissentPolicy:     rec.DissentPolicy,
 			explicitCostTier:  NormalizeCostTier(rec.CostTier),
 			suggestedCostTier: SuggestAutoTaskCostTier(rec.Name, rec.Purpose, rec.ReadOnly),
 			ownedPaths:        slices.Clone(rec.OwnedPaths),
@@ -270,6 +291,8 @@ func (m *Manager) snapshotJevReportSignalLocked(ls *liveSwarm, rec *TaskRecord, 
 		tokensSpent = bud.UsedTokens
 		budgetLimit = bud.MaxTokens
 	}
+	snap := ls.snapshotLocked()
+	kahnDepth := ComputeDAGTopology(snap, nil).DAGDepth
 	return &jevReportSignal{
 		swarmID:               ls.aggregate.SwarmID(),
 		taskName:              rec.Name,
@@ -295,6 +318,8 @@ func (m *Manager) snapshotJevReportSignalLocked(ls *liveSwarm, rec *TaskRecord, 
 		downstreamCount:       downstreamCount,
 		streamingChunks:       rec.StreamingChunks,
 		depth:                 ls.depth,
+		kahnDepth:             kahnDepth,
+		graphDifficultyPrior:  rec.GraphDifficultyPrior,
 		activeNodes:           activeNodes,
 		tasksDone:             tasksDone,
 		tasksTotal:            tasksTotal,
@@ -335,14 +360,14 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 	caller string,
 	req WitnessReviewRequest,
 	revRec ReviewRecord,
-	effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady bool,
+	effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady, reworkExhausted bool,
 ) {
 	if ls == nil || m == nil || !m.hasAnyJevHookState() || !ls.aggregate.Hydrated() || rec == nil {
 		return
 	}
 	wantDissent := effectiveDissent && isBlockPolicy && m.jevState.Load() != nil
 	wantAutoAccept := ls.aggregate.AutoSettle() && (allReviewed || fastRejectReady) && !anyBlockingDissent && rec.ReportOutcome != nex.WorkSpecDefect
-	if !wantDissent && !wantAutoAccept {
+	if !wantDissent && !wantAutoAccept && !reworkExhausted {
 		return
 	}
 	target, src := m.resolveJevTargetStateLocked(ls)
@@ -378,6 +403,7 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 		autoSettle:          ls.aggregate.AutoSettle(),
 		autoEscalate:        ls.aggregate.AutoEscalate(),
 		isSpecDefect:        rec.ReportOutcome == nex.WorkSpecDefect,
+		reworkExhausted:     reworkExhausted,
 	}
 	target.enqueue(jevAsyncEvent{
 		kind:          jevEvWitnessReview,
@@ -386,11 +412,37 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 	})
 }
 
+func (m *Manager) snapshotBlackboardDAGReflexContext(swarmID, hintTask, author string) (resolvedTask string, kahnDepth, ddpPrior, activeNodes, totalNodes, lineageDepth int, swarmGoal string) {
+	resolvedTask = hintTask
+	if m == nil || swarmID == "" || m.closing.Load() {
+		return resolvedTask, 0, 0, 0, 0, 0, ""
+	}
+	ls, err := m.getLiveRaw(swarmID)
+	if err != nil || ls == nil {
+		return resolvedTask, 0, 0, 0, 0, 0, ""
+	}
+	ls.mu.RLock()
+	if !ls.aggregate.Hydrated() {
+		ls.mu.RUnlock()
+		return resolvedTask, 0, 0, 0, 0, 0, ""
+	}
+	snap := ls.snapshotLocked()
+	lineageDepth = ls.depth
+	ls.mu.RUnlock()
+	if snap == nil {
+		return resolvedTask, 0, 0, 0, 0, lineageDepth, ""
+	}
+	swarmGoal = snap.GoalPurpose
+	resolvedTask, ddpPrior, activeNodes, totalNodes = views.ActiveTaskContext(snap, author, hintTask)
+	kahnDepth = ComputeDAGTopology(snap, nil).DAGDepth
+	return resolvedTask, kahnDepth, ddpPrior, activeNodes, totalNodes, lineageDepth, swarmGoal
+}
+
 func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
 	if m == nil {
 		return
 	}
-	if entry.Kind != BlackboardKindHazard && entry.Kind != BlackboardKindContract && entry.Kind != BlackboardKindInterfaceReservation {
+	if entry.Kind != BlackboardKindHazard && entry.Kind != BlackboardKindContract {
 		return
 	}
 	if !m.hasAnyJevHookState() {
@@ -399,12 +451,8 @@ func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
 	target, src := m.resolveJevTargetState(DecisionTrafficContext{SwarmID: entry.SwarmID})
 	if target == nil {
 		if isNonLiveDecisionSource(src) && m.jevState.Load() != nil {
-			m.recordDecisionEligible(src, decisions.HookWakeRouter, 1)
-			m.recordDecisionIsolated(src, decisions.HookWakeRouter, 1)
-			if entry.Kind == BlackboardKindHazard || entry.Kind == BlackboardKindContract {
-				m.recordDecisionEligible(src, decisions.HookDAGReflex, 1)
-				m.recordDecisionIsolated(src, decisions.HookDAGReflex, 1)
-			}
+			m.recordDecisionEligible(src, decisions.HookDAGReflex, 1)
+			m.recordDecisionIsolated(src, decisions.HookDAGReflex, 1)
 		}
 		return
 	}
@@ -417,90 +465,16 @@ func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
 	})
 }
 
-func (m *Manager) jevOnAskQuestion(target watchedMember, ws lsclient.WaitingStep, answers []lsclient.AskQuestionEntry, source string) {
-	if m == nil || len(answers) == 0 || !m.hasAnyJevHookState() {
-		return
-	}
-	jevTarget, src := m.resolveJevTargetState(DecisionTrafficContext{
-		SwarmID:     target.swarmID,
-		GoalPurpose: target.swarmGoal,
-		RunID:       ws.ConversationID,
-	})
-	if jevTarget == nil {
-		if isNonLiveDecisionSource(src) && m.jevState.Load() != nil {
-			m.recordDecisionEligible(src, decisions.HookAskQuestion, uint64(len(answers)))
-			m.recordDecisionIsolated(src, decisions.HookAskQuestion, uint64(len(answers)))
-		}
-		return
-	}
-	qs := make([]lsclient.AskQuestionEntry, len(answers))
-	for i, a := range answers {
-		qs[i] = lsclient.AskQuestionEntry{
-			Question:          a.Question,
-			Options:           slices.Clone(a.Options),
-			IsMultiSelect:     a.IsMultiSelect,
-			SelectedOptionIDs: slices.Clone(a.SelectedOptionIDs),
-			WriteInResponse:   a.WriteInResponse,
-			Skipped:           a.Skipped,
-		}
-	}
-	jevTarget.enqueue(jevAsyncEvent{
-		kind:          jevEvAskQuestion,
-		trafficSource: src,
-		askQ: &jevAskQuestionPayload{
-			swarmID:        target.swarmID,
-			pipelineName:   target.swarmID,
-			pipelineGoal:   target.swarmGoal,
-			memberName:     target.memberName,
-			conversationID: ws.ConversationID,
-			source:         source,
-			questions:      qs,
-		},
-	})
+// jevOnAskQuestion is a no-op retained for watchdog bridge compatibility; ask_question shadow hook was pruned.
+func (m *Manager) jevOnAskQuestion(watchedMember, lsclient.WaitingStep, []lsclient.AskQuestionEntry, string) {
 }
 
-func (m *Manager) jevOnPermissionEval(target watchedMember, ws lsclient.WaitingStep, dec coordinator.PermissionDecision, stepKey string, pendingManual, handledOK bool) {
-	if m == nil || !m.hasAnyJevHookState() {
-		return
-	}
-	if target.permissionPolicy != schema.PermissionPolicyStrict && target.permissionPolicy != schema.PermissionPolicyBoundedResearch {
-		return
-	}
-	jevTarget, src := m.resolveJevTargetState(DecisionTrafficContext{
-		SwarmID:     target.swarmID,
-		GoalPurpose: target.swarmGoal,
-		RunID:       ws.ConversationID,
-	})
-	if jevTarget == nil {
-		if isNonLiveDecisionSource(src) && m.jevState.Load() != nil {
-			m.recordDecisionEligible(src, decisions.HookPermTriage, 1)
-			m.recordDecisionIsolated(src, decisions.HookPermTriage, 1)
-		}
-		return
-	}
-	toolName, cmd, summary, rawSpec := extractPermSpecDetails(ws.PermissionSpec)
-	jevTarget.enqueue(jevAsyncEvent{
-		kind:          jevEvPermEval,
-		trafficSource: src,
-		perm: &jevPermEvalPayload{
-			swarmID:        target.swarmID,
-			memberName:     target.memberName,
-			conversationID: ws.ConversationID,
-			stepKey:        stepKey,
-			policy:         target.permissionPolicy,
-			toolName:       toolName,
-			command:        cmd,
-			actionSummary:  summary,
-			specSummary:    rawSpec,
-			decision:       dec,
-			pendingManual:  pendingManual,
-			handledOK:      handledOK,
-		},
-	})
+// jevOnPermissionEval is a no-op retained for watchdog bridge compatibility; perm_triage shadow hook was pruned.
+func (m *Manager) jevOnPermissionEval(watchedMember, lsclient.WaitingStep, coordinator.PermissionDecision, string, bool, bool) {
 }
 
-func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string, allow, hasGuidance bool) {
-	if m == nil || swarmID == "" || eventID == "" || !m.hasAnyJevHookState() {
+func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string, _, hasGuidance bool) {
+	if m == nil || swarmID == "" || eventID == "" || kind != "rework_exhausted" || taskName == "" || !m.hasAnyJevHookState() {
 		return
 	}
 	target, src := m.resolveJevTargetState(DecisionTrafficContext{SwarmID: swarmID, TaskName: taskName})
@@ -512,10 +486,8 @@ func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string
 		trafficSource: src,
 		attnResolved: &jevAttentionResolvedPayload{
 			swarmID:     swarmID,
-			eventID:     eventID,
 			kind:        kind,
 			taskName:    taskName,
-			allow:       allow,
 			hasGuidance: hasGuidance,
 		},
 	})

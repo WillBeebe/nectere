@@ -30,6 +30,7 @@ a cryptographic `DelegationGrant` (`nectere` MCP server).
   at `depth <= 2` and Rank 2 (`auto:standard`) at
   `depth >= 3` (or Rank 1 `auto:trivial` when `read_only` or all tasks trivial).
 - **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Route atomic `<=3`-file / single-check read-only `trivial` recon/check leaves (`required_agent: "micro-shard-scout"`) to `micro-shard-scout` (`auto:trivial`), `standard` leaves to `auto:standard` pools, and reserve `complex`/`critical` (`auto:complex`/`auto:critical`) for coupled multi-file joins.
+- **Parent-Driven Mid-Task Tapering & Decisions Surface:** Rely on parent-driven mid-task tapering by default (`parent_mid_task_comlink_enabled=true`) for sprouted child swarms across both local and Comlink workers—safe-step gated and floored at `annealMinRank`—instead of hard-pinning concrete models or manually micromanaging mid-run switches. Align child orchestration with the tightened 7-hook Decisions surface (`task_start_router` + `model_taper`, `cost_router` held, `dag_reflex` advisory-only, `dissent_triage` / `plan_lint` / `branch_prune` shadow; `wake_router`, user prompts, `goal_gate`, and `perm_triage` pruned).
 
 ## 2. Tier-0 Guardrails & Separation-of-Duties (SoD)
 - **Permission policy:** Always use `permission_policy="bounded_research"` on
@@ -49,7 +50,7 @@ a cryptographic `DelegationGrant` (`nectere` MCP server).
   `nex_artifact_read(swarm_id=..., task_name=..., task_names=[...], digests=[...], slot=..., max_bytes=16384, offset=...)`
   `nex_blackboard_query(swarm_id=..., kind=..., domain=..., status=..., include_ancestors=true)`
 - Sprout & populate narrowed child swarm:
-  `nex_swarm_init(parent_swarm_id=..., parent_task_name=..., title=..., goal_purpose=..., constraints=..., permission_policy="bounded_research", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, inherit_verifiers=true, path_envelope=[...], budget_share=..., ttl_seconds=..., idle_ttl_seconds=...)`
+  `nex_swarm_init(parent_swarm_id=..., parent_task_name=..., title=..., goal_purpose=..., constraints=..., permission_policy="bounded_research", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, parent_mid_task_comlink_enabled=true, inherit_verifiers=true, path_envelope=[...], budget_share=..., ttl_seconds=..., idle_ttl_seconds=...)`
   `nex_task_create(swarm_id=..., tasks=[{name, purpose, acceptance_criteria, cost_tier, owned_paths, read_paths, read_only, outputs, depends_on, context_refs, dissent_policy}])`
   `nex_worker_spawn(swarm_id=..., members=[...])` (or `pools=[...]` / `name=..., role="worker", agent=..., brief=..., task_name=..., task_prefix=...`)
   `nex_task_claim(swarm_id=..., task_name=..., next_ready=true, task_prefix=..., claims=[...])`

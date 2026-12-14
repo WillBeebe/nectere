@@ -181,6 +181,7 @@ func wireComlinkBridgeHandlers(cb *comlinkbridge.Bridge, swarmMgr *swarm.Manager
 	if swarmMgr != nil && cb.Federation != nil {
 		swarmMgr.SetRemoteControlBridge(cb.Federation)
 		swarmMgr.SetRemoteDecisionEvaluator(cb.Federation)
+		swarmMgr.SetRemoteMidTaskTaperFunc(comlinkbridge.NewRemoteMidTaskTaperFunc(cb.Federation))
 	}
 	if mcpExec != nil {
 		cb.SetSwarmRPCHandler(newComlinkSwarmRPCHandler(swarmMgr, mcpExec))

@@ -400,7 +400,13 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		mCancel()
 	}
 
-	arm, _ := AssignExperimentArm(swarmID+":"+canonicalTaskName, pol.TreatmentPct)
+	expID := DefaultTaperExperimentID
+	c.mu.Lock()
+	if existing := c.trials[taperTaskKey{swarmID: swarmID, taskName: canonicalTaskName}]; existing != nil && !existing.Finalized && strings.TrimSpace(existing.ExperimentID) != "" {
+		expID = existing.ExperimentID
+	}
+	c.mu.Unlock()
+	arm, _ := AssignExperimentArmForExperiment(expID, swarmID+":"+canonicalTaskName, pol.TreatmentPct)
 	baseProfile := baselineStartProfileForModel(cat, cpGroup, curEnum, curLabel, curRequested)
 
 	if ctx == nil {
@@ -456,8 +462,11 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		if dec, ok := selectStartProfileRung(tReq, cat, cpGroup, chosenProfile, isRework, floorRank, curRank); ok &&
 			!strings.EqualFold(dec.Enum, curEnum) {
 			if routing.PassesRankFloor(curRank, dec.CostRank, floorRank) {
-				target = dec
-				shouldSwitch = true
+				isStepUp := isStartTaperStepUp(cat, cpGroup, curEnum, curLabel, curRequested, dec)
+				if chosenConf >= minConfForStartSwitch(pol, cat, isStepUp) {
+					target = dec
+					shouldSwitch = true
+				}
 			}
 		}
 	}
@@ -466,7 +475,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		SwarmID:           swarmID,
 		TaskName:          canonicalTaskName,
 		MemberName:        normMem,
-		ExperimentID:      DefaultTaperExperimentID,
+		ExperimentID:      expID,
 		Category:          cat,
 		CheckpointGroup:   cpGroup,
 		Arm:               arm,
@@ -607,7 +616,14 @@ func (c *dynamicModelController) shouldSuppressLegacyAnnealLocked(ls *liveSwarm,
 		return false
 	}
 	if canonTask != "" {
-		arm, _ := AssignExperimentArm(ls.aggregate.SwarmID()+":"+canonTask, pol.TreatmentPct)
+		swarmID := ls.aggregate.SwarmID()
+		expID := DefaultTaperExperimentID
+		c.mu.Lock()
+		if st := c.trials[taperTaskKey{swarmID: swarmID, taskName: canonTask}]; st != nil && !st.Finalized && strings.TrimSpace(st.ExperimentID) != "" {
+			expID = st.ExperimentID
+		}
+		c.mu.Unlock()
+		arm, _ := AssignExperimentArmForExperiment(expID, swarmID+":"+canonTask, pol.TreatmentPct)
 		return arm == TaperArmTreatment
 	}
 	return pol.TreatmentPct >= 100
@@ -622,6 +638,38 @@ func (c *dynamicModelController) preparedStartQuotaTargetLocked(ls *liveSwarm, c
 	return prep.Target.BucketID, fam, true
 }
 
+func minConfForStartSwitch(pol DynamicModelPolicy, cat string, isStepUp bool) float64 {
+	if isStepUp {
+		return pol.MinConfEscalate
+	}
+	if cat == ModelExpCategoryThinkingEffort {
+		return pol.MinConfThinking
+	}
+	return pol.MinConfModel
+}
+
+func isStartTaperStepUp(cat, cpGroup, curEnum, curLabel, curRequested string, target TaperRungDecision) bool {
+	prof := currentCompiledProfile()
+	if cat == ModelExpCategoryThinkingEffort {
+		rungs := prof.thinkingEffortLadders[cpGroup]
+		ce, _, _ := resolveTaperModelIdentityWithProfile(prof, curLabel, curEnum, curRequested)
+		if ce == "" {
+			ce = strings.ToUpper(strings.TrimSpace(curEnum))
+		}
+		curIdx := slices.IndexFunc(rungs, func(e string) bool { return strings.EqualFold(e, ce) })
+		tgtIdx := slices.IndexFunc(rungs, func(e string) bool { return strings.EqualFold(e, target.Enum) })
+		if curIdx >= 0 && tgtIdx >= 0 {
+			return tgtIdx < curIdx
+		}
+	}
+	curRank := InferModelCostRank(curLabel, curEnum, curRequested)
+	tgtRank := target.CostRank
+	if tgtRank <= 0 {
+		tgtRank = InferModelCostRank(target.Label, target.Enum, target.Alias)
+	}
+	return tgtRank > curRank
+}
+
 func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, caller string, req ClaimTaskRequest) {
 	prep, mem, _, newRank, ok := c.resolveApplicablePreparedStartLocked(ls, caller, req.TaskName, req.Assignee)
 	if !ok || prep == nil || mem == nil {
@@ -630,6 +678,7 @@ func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, cal
 	now := c.nowUTC()
 	prevEnum := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
 	prevModel := nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, mem.ModelLabel))
+	stepUp := isStartTaperStepUp(prep.Category, prep.CheckpointGroup, mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, prep.Target)
 	if _, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 		Expected:      lifecycle.ObserveMemberModel(mem),
 		Kind:          lifecycle.ModelTaperStart,
@@ -640,6 +689,7 @@ func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, cal
 		CostTier:      CostTierFromRank(newRank),
 		BucketID:      prep.Target.BucketID,
 		UpdateBucket:  true,
+		StepUp:        stepUp,
 		PreviousModel: prevModel,
 		Now:           now,
 	}); err != nil {

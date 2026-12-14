@@ -65,7 +65,13 @@ func (f *PeerSessions) PickHostForTask(modelFamily string) (string, HostCapacity
 		if ent.acceptsSelfKnown && !ent.acceptsSelf {
 			continue
 		}
+		if f.peerAuthQuarantinedAt(ent.peerNumber, time.Time{}) {
+			continue
+		}
 		effCap := effectiveCapacityForEntry(ent, now)
+		if ok, _ := isPeerAuthHealthy(&effCap, now); !ok {
+			continue
+		}
 		if effCap.FreeSlots <= 0 {
 			continue
 		}
@@ -213,6 +219,7 @@ func (f *PeerSessions) collectRemoteCandidatesLocked(exclude map[string]bool, no
 			Allowed:             f.isPeerAllowedForOutboundLocked(peerNum, c),
 			AcceptsSelfKnown:    c.peerAcceptsSelfKnown,
 			SupportsAgreementV3: c.capacity.AgreementProtocol == ComlinkAgreementV3 || c.peerAgreementProtocol == ComlinkAgreementV3,
+			AuthQuarantined:     f.peerAuthQuarantinedAt(peerNum, now),
 		})
 	}
 	return peers
@@ -261,9 +268,14 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 			curSnap = f.buildPeerDirSnapshotLocked(curGen)
 			f.peerDirSnap.Store(curSnap)
 		}
+		breakerNow := time.Time{}
+		if explicitNow {
+			breakerNow = now
+		}
 		peers := collectRemoteCandidatesFromSnapshot(curSnap, nil, now)
 		for i := range peers {
 			f.filterComputeQuoteLocked(peers[i].PeerID, &peers[i].Capacity, now)
+			peers[i].AuthQuarantined = f.peerAuthQuarantinedAt(peers[i].PeerID, breakerNow)
 		}
 		res := ScoreHost(localCand, peers, profile)
 		if res.Winner != nil && !res.Winner.IsLocal && res.Winner.PeerID != "" {
@@ -292,7 +304,14 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 	if snap == nil || snap.closed {
 		return ScoreHostResult{FailClosedError: "federation bridge closed"}
 	}
+	breakerNow := time.Time{}
+	if explicitNow {
+		breakerNow = now
+	}
 	peers := collectRemoteCandidatesFromSnapshot(snap, nil, now)
+	for i := range peers {
+		peers[i].AuthQuarantined = f.peerAuthQuarantinedAt(peers[i].PeerID, breakerNow)
+	}
 
 	key := stickyAffinityKey{
 		SwarmID:       strings.TrimSpace(profile.SwarmID),
@@ -461,9 +480,14 @@ func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, b
 	if f == nil {
 		return "", false
 	}
+	explicitNow := !req.Now.IsZero()
 	now := req.Now
-	if now.IsZero() {
+	if !explicitNow {
 		now = time.Now().UTC()
+	}
+	breakerNow := time.Time{}
+	if explicitNow {
+		breakerNow = now
 	}
 
 	snap := f.loadPeerDirSnapshot()
@@ -503,6 +527,9 @@ func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, b
 	for i := range snap.entries {
 		ent := &snap.entries[i]
 		if !ent.hasCircuit || req.ExcludePeers[ent.peerNumber] {
+			continue
+		}
+		if f.peerAuthQuarantinedAt(ent.peerNumber, breakerNow) {
 			continue
 		}
 		cand := HostCandidate{

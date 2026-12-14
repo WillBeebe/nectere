@@ -467,7 +467,11 @@ func filterLocalWorkspaceURIs(uris []string, fallbackDir string) []string {
 	return nil
 }
 
-func collectCascadeTokenUsage(ctx context.Context, ls lsclient.API, cascadeID string) map[string]uint64 {
+func hasNonZeroTokenUsage(u *lsclient.TokenUsage) bool {
+	return u != nil && (u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 || u.ThinkingTokens > 0 || u.ModelCalls > 0)
+}
+
+func collectCascadeTokenUsageDetail(ctx context.Context, ls lsclient.API, cascadeID string) *lsclient.TokenUsage {
 	if isNilLS(ls) || strings.TrimSpace(cascadeID) == "" {
 		return nil
 	}
@@ -481,27 +485,12 @@ func collectCascadeTokenUsage(ctx context.Context, ls lsclient.API, cascadeID st
 	uCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	u, err := prov.GetCascadeTokenUsage(uCtx, cascadeID)
-	if err != nil || u == nil {
+	if err != nil || !hasNonZeroTokenUsage(u) {
 		return nil
 	}
-	var total uint64
-	if u.InputTokens > 0 {
-		total += uint64(u.InputTokens)
-	}
-	if u.OutputTokens > 0 {
-		total += uint64(u.OutputTokens)
-	}
-	if u.CacheReadTokens > 0 {
-		total += uint64(u.CacheReadTokens)
-	}
-	if u.CacheWriteTokens > 0 {
-		total += uint64(u.CacheWriteTokens)
-	}
-	if u.ThinkingTokens > 0 {
-		total += uint64(u.ThinkingTokens)
-	}
-	if total == 0 {
-		return nil
-	}
-	return map[string]uint64{"total": total}
+	return cloneTokenUsage(u)
+}
+
+func collectCascadeTokenUsage(ctx context.Context, ls lsclient.API, cascadeID string) map[string]uint64 {
+	return tokenUsageDetailToMap(collectCascadeTokenUsageDetail(ctx, ls, cascadeID))
 }

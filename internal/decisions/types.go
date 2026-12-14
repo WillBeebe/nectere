@@ -36,11 +36,11 @@ const (
 	DefaultLocalProxyProbeCooldown = 30 * time.Second
 	// DefaultCostRouterTimeout bounds synchronous active cost_router evaluation before fail-open.
 	DefaultCostRouterTimeout = 1500 * time.Millisecond
-	// DefaultAdvisoryTimeout bounds asynchronous live dag_reflex and dissent_triage evaluations.
+	// DefaultAdvisoryTimeout bounds asynchronous live dag_reflex and opt-in dissent_triage evaluations.
 	DefaultAdvisoryTimeout = 3 * time.Second
 	// DefaultDAGReflexMinConf gates live dag_reflex coordinator graph-edit advisories.
 	DefaultDAGReflexMinConf = 0.70
-	// DefaultDissentRejectMinConf gates live dissent_triage reject_or_abort escalation advisories.
+	// DefaultDissentRejectMinConf gates opt-in live dissent_triage reject_or_abort escalation advisories.
 	DefaultDissentRejectMinConf = 0.50
 	// DefaultCircuitBreakerFailures is the consecutive transport error threshold that opens the breaker.
 	DefaultCircuitBreakerFailures = 3
@@ -51,8 +51,8 @@ const (
 	DefaultMaxQPS = 2.0
 	// DefaultMaxConcurrency caps concurrent shadow workers at 4.
 	DefaultMaxConcurrency = 4
-	// DefaultQueueCap caps buffered async shadow requests at 128 (drop-newest).
-	DefaultQueueCap = 128
+	// DefaultQueueCap caps buffered async shadow requests at 15 (drop-newest; ~56s < 60s breaker window).
+	DefaultQueueCap = 15
 	// DefaultCallTimeout bounds each transport invocation.
 	DefaultCallTimeout = 15 * time.Second
 
@@ -83,7 +83,7 @@ const (
 	TransportHTTP = "http"
 
 	// EnvActiveHooks selects comma-separated hooks allowed to actuate or emit live advisories
-	// (default: "cost_router,dag_reflex,dissent_triage"). Set to "none" or "shadow" to keep
+	// (default: "cost_router,dag_reflex"). Set to "none" or "shadow" to keep
 	// every hook strictly in shadow mode.
 	EnvActiveHooks = "NECTERE_JEV_ACTIVE_HOOKS"
 	// EnvDAGReflexMinConf overrides DefaultDAGReflexMinConf in (0, 1].
@@ -91,15 +91,11 @@ const (
 	// EnvDissentRejectMinConf overrides DefaultDissentRejectMinConf in (0, 1].
 	EnvDissentRejectMinConf = "NECTERE_JEV_DISSENT_REJECT_MIN_CONF"
 
-	// Canonical hook names for all 11 prompt builders.
+	// Canonical hook names for all 7 prompt builders.
 	HookDAGReflex       = "dag_reflex"
 	HookPlanLint        = "plan_lint"
 	HookCostRouter      = "cost_router"
-	HookAskQuestion     = "ask_question"
-	HookGoalGate        = "goal_gate"
 	HookDissentTriage   = "dissent_triage"
-	HookWakeRouter      = "wake_router"
-	HookPermTriage      = "perm_triage"
 	HookBranchPrune     = "branch_prune"
 	HookTaskStartRouter = "task_start_router"
 	HookModelTaper      = "model_taper"
@@ -119,16 +115,12 @@ const (
 	ShadowDBFileName = "jev_shadow.db"
 )
 
-// AllHooks lists all 11 supported Jev shadow decision hooks in canonical order.
+// AllHooks lists all 7 supported Jev shadow decision hooks in canonical order.
 var AllHooks = []string{
 	HookDAGReflex,
 	HookPlanLint,
 	HookCostRouter,
-	HookAskQuestion,
-	HookGoalGate,
 	HookDissentTriage,
-	HookWakeRouter,
-	HookPermTriage,
 	HookBranchPrune,
 	HookTaskStartRouter,
 	HookModelTaper,
@@ -455,12 +447,15 @@ type Scorecard struct {
 }
 
 // ScorecardFilter scopes queries in Store and ComputeScorecard.
+// Pointer-containing fields are grouped before scalar fields for GC efficiency.
 type ScorecardFilter struct {
-	Since             time.Time
-	Hook              string
-	Model             string
-	HiConfThreshold   float64
-	DisagreementLimit int
+	ExcludeRunIDs           []string
+	Since                   time.Time
+	Hook                    string
+	Model                   string
+	HiConfThreshold         float64
+	DisagreementLimit       int
+	IncludeBaselineFallback bool
 }
 
 // ScorecardThresholds configures KEEP / TUNE / TOSS / INSUFFICIENT_DATA decisions.

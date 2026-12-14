@@ -164,6 +164,7 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 		// Drop v2-only ops and frames targeting evicted streams on v1 circuits.
 		switch q.Op {
 		case OpChildSwarmDispatch, OpChildSwarmPrune, OpChildRollupReturn, OpBlackboardPromote,
+			OpTaskProgress, OpMidTaskTaper, OpMidTaskTaperAck,
 			OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard,
 			OpWorkspaceDigest, OpWorkspaceDigestReq:
 			continue
@@ -291,6 +292,7 @@ func (f *PeerSessions) MarkAllReconnecting() {
 		c.lastDropReason = disconnectReasonDisconnected
 	}
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()

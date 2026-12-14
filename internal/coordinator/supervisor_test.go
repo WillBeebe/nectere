@@ -409,78 +409,18 @@ func (s *scenarioLS) HandlePermission(_ context.Context, cid, _ string, stepIdx 
 	return nil
 }
 
-func TestSupervisor_JevShadowHooks_AllThreeSurfacesAndPolicies(t *testing.T) {
-	var mu sync.Mutex
-	seenHooks := map[string]int{}
+func TestSupervisor_PoliciesAndPrunedHooksEmitZeroObservations(t *testing.T) {
+	var transportCalls atomic.Int32
 	tr := &mockJevTransport{
 		fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
-			inputText := ""
-			if len(req.Input) > 0 && req.Input[0].Text != nil {
-				inputText = req.Input[0].Text.Text
-			}
-			mu.Lock()
-			switch {
-			case strings.Contains(inputText, "hook: perm_triage"):
-				seenHooks[decisions.HookPermTriage]++
-			case strings.Contains(inputText, "hook: ask_question"):
-				seenHooks[decisions.HookAskQuestion]++
-			case strings.Contains(inputText, "hook: goal_gate"):
-				seenHooks[decisions.HookGoalGate]++
-			}
-			mu.Unlock()
-
-			switch {
-			case req.Questions["decision"].Choice != nil:
-				choice := "allow_once"
-				switch {
-				case strings.Contains(inputText, "rm -rf"):
-					choice = "deny"
-				case strings.Contains(inputText, "policy: bounded_research"):
-					choice = "allow_conversation"
-				}
-				return decisions.CreateDecisionResponse{
-					Answers: map[string]decisions.Answer{
-						"decision": {
-							Confidence:    0.93,
-							Applicability: 1.0,
-							Choice:        &decisions.ChoiceAnswer{Choice: choice, Probabilities: map[string]float64{choice: 0.93}},
-						},
-					},
-					Usage: &decisions.Usage{TotalInputTokens: 90},
-				}, nil
-			case req.Questions["selected_option"].Choice != nil:
-				return decisions.CreateDecisionResponse{
-					Answers: map[string]decisions.Answer{
-						"selected_option": {
-							Confidence:    0.91,
-							Applicability: 1.0,
-							Choice:        &decisions.ChoiceAnswer{Choice: "A", Probabilities: map[string]float64{"A": 0.91, "B": 0.09}},
-						},
-					},
-					Usage: &decisions.Usage{TotalInputTokens: 80},
-				}, nil
-			default:
-				verdict := "ACCEPT"
-				if strings.Contains(inputText, "turn: 1/") {
-					verdict = "CONTINUE"
-				}
-				return decisions.CreateDecisionResponse{
-					Answers: map[string]decisions.Answer{
-						"verdict": {
-							Confidence:    0.95,
-							Applicability: 1.0,
-							Choice:        &decisions.ChoiceAnswer{Choice: verdict, Probabilities: map[string]float64{verdict: 0.95}},
-						},
-					},
-					Usage: &decisions.Usage{TotalInputTokens: 110},
-				}, nil
-			}
+			transportCalls.Add(1)
+			return decisions.CreateDecisionResponse{}, nil
 		},
 	}
 
 	r := newTestShadowRunner(t, tr)
 
-	// 1) strict policy: 2 permissions (1 allow_once, 1 deny) + 1 ask_question + 2 goal_gate turns (CONTINUE -> ACCEPT)
+	// 1) strict policy: 2 permissions (1 allow_once, 1 deny) + 1 ask_question + 2 goal-gate turns (CONTINUE -> ACCEPT).
 	lsStrict := &scenarioLS{
 		permSteps: []lsclient.WaitingStep{
 			{ConversationID: "conv-node", TrajectoryID: "traj-node", StepIndex: 1, StepType: "CORTEX_STEP_TYPE_RUN_COMMAND", Kind: "permission", PermissionSpec: map[string]any{"command": "rg SessionState"}},
@@ -515,7 +455,7 @@ func TestSupervisor_JevShadowHooks_AllThreeSurfacesAndPolicies(t *testing.T) {
 	supReq(t, res.PermissionsSolved == 2 && res.QuestionsAnswered == 1, "res=%+v", res)
 	supReq(t, len(lsStrict.handledPerms) == 2 && lsStrict.handledPerms[0] && !lsStrict.handledPerms[1], "perms=%v", lsStrict.handledPerms)
 
-	// 2) bounded_research policy: non-destructive -> allow_conversation; destructive -> deny
+	// 2) bounded_research policy: non-destructive -> allow; destructive -> deny.
 	lsBounded := &scenarioLS{
 		permSteps: []lsclient.WaitingStep{
 			{ConversationID: "conv-node", TrajectoryID: "traj-node", StepIndex: 1, Kind: "permission", PermissionSpec: map[string]any{"command": "go test ./internal/coordinator"}},
@@ -533,7 +473,7 @@ func TestSupervisor_JevShadowHooks_AllThreeSurfacesAndPolicies(t *testing.T) {
 	supReq(t, err == nil && resB.PermissionsSolved == 2, "resB=%+v err=%v", resB, err)
 	supReq(t, len(lsBounded.handledPerms) == 2 && lsBounded.handledPerms[0] && !lsBounded.handledPerms[1], "bounded perms=%v", lsBounded.handledPerms)
 
-	// 3) yolo policy: perm_triage MUST NOT fire for yolo!
+	// 3) yolo policy.
 	lsYolo := &scenarioLS{
 		permSteps: []lsclient.WaitingStep{
 			{ConversationID: "conv-node", TrajectoryID: "traj-node", StepIndex: 1, Kind: "permission", PermissionSpec: map[string]any{"command": "echo hi"}},
@@ -555,154 +495,10 @@ func TestSupervisor_JevShadowHooks_AllThreeSurfacesAndPolicies(t *testing.T) {
 
 	evals, err := r.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{})
 	supReq(t, err == nil, "ListJoinedEvaluations: %v", err)
-
-	counts := map[string]int{}
-	permTargets := map[string]bool{}
-	goalVerdicts := map[string]bool{}
-	var askOutcome string
-	for _, ev := range evals {
-		counts[ev.Observation.Hook]++
-		supReq(t, ev.Outcome != nil, "missing Outcome correlation for %s (%s)", ev.Observation.DecisionID, ev.Observation.Hook)
-		supReq(t, strings.Contains(ev.Outcome.Notes, "live_latency_ms="), "expected live_latency_ms in Notes, got %q", ev.Outcome.Notes)
-		supReq(t, ev.Outcome.OutcomeSuccess != nil && *ev.Outcome.OutcomeSuccess, "expected OutcomeSuccess=true, got %+v", ev.Outcome)
-		switch ev.Observation.Hook {
-		case decisions.HookPermTriage:
-			permTargets[ev.Outcome.ActualLabel] = true
-			supReq(t, ev.Outcome.BaselineLabel == ev.Outcome.ActualLabel, "perm baseline/actual mismatch: %+v", ev.Outcome)
-		case decisions.HookAskQuestion:
-			askOutcome = ev.Outcome.ActualLabel
-			supReq(t, ev.Outcome.BaselineLabel == "A" && ev.Outcome.ActualLabel == "A", "ask outcome=%+v", ev.Outcome)
-		case decisions.HookGoalGate:
-			goalVerdicts[ev.Outcome.ActualLabel] = true
-			supReq(t, ev.Outcome.BaselineLabel == ev.Outcome.ActualLabel, "goal_gate baseline/actual mismatch: %+v", ev.Outcome)
-		}
-	}
-
-	supReq(t, counts[decisions.HookPermTriage] == 4, "expected 4 perm_triage evals (2 strict + 2 bounded_research, 0 yolo), got %d (counts=%v)", counts[decisions.HookPermTriage], counts)
-	supReq(t, counts[decisions.HookAskQuestion] == 1 && askOutcome == "A", "expected 1 ask_question=A, got count=%d label=%q", counts[decisions.HookAskQuestion], askOutcome)
-	supReq(t, counts[decisions.HookGoalGate] == 2, "expected 2 goal_gate evals, got %d", counts[decisions.HookGoalGate])
-	supReq(t, permTargets["allow_once"] && permTargets["allow_conversation"] && permTargets["deny"], "permTargets=%v", permTargets)
-	supReq(t, goalVerdicts["CONTINUE"] && goalVerdicts["ACCEPT"], "goalVerdicts=%v", goalVerdicts)
-
-	// Verify 100% agreement across all 3 surfaces in Scorecard.
-	for _, hook := range []string{decisions.HookPermTriage, decisions.HookAskQuestion, decisions.HookGoalGate} {
-		sc, err := r.Scorecard(ctx, decisions.ScorecardFilter{Hook: hook})
-		supReq(t, err == nil && sc.AgreementPct == 100 && sc.OutcomeAccuracyPct == 100, "hook=%s scorecard=%+v err=%v", hook, sc, err)
-	}
-	mu.Lock()
-	supReq(t, seenHooks[decisions.HookPermTriage] == 4 && seenHooks[decisions.HookAskQuestion] == 1 && seenHooks[decisions.HookGoalGate] == 2, "seenHooks=%v", seenHooks)
-	mu.Unlock()
+	supReq(t, len(evals) == 0 && transportCalls.Load() == 0, "expected 0 shadow evals after pruning supervisor hooks, got evals=%d calls=%d", len(evals), transportCalls.Load())
 }
 
-func TestSupervisor_JevShadow_ZeroImpactOnHangErrorsAndClosedRunner(t *testing.T) {
-	// 1) Hanging transport + queue saturation: RunNodeToGoal must finish rapidly without blocking or altering live outcomes.
-	releaseHang := make(chan struct{})
-	var closeHangOnce sync.Once
-	cleanupHang := func() {
-		closeHangOnce.Do(func() { close(releaseHang) })
-	}
-	t.Cleanup(cleanupHang)
-
-	hangingTr := &mockJevTransport{
-		fn: func(ctx context.Context, _ decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
-			select {
-			case <-releaseHang:
-				return decisions.CreateDecisionResponse{}, errors.New("released")
-			case <-ctx.Done():
-				return decisions.CreateDecisionResponse{}, ctx.Err()
-			}
-		},
-	}
-	hangCfg := decisions.DefaultConfig(t.TempDir())
-	hangCfg.Mode = decisions.ModeShadow
-	hangCfg.Transport = hangingTr
-	hangCfg.MaxQPS = -1
-	hangRunner, err := decisions.NewShadowRunner(hangCfg)
-	supReq(t, err == nil, "NewShadowRunner hang: %v", err)
-	t.Cleanup(func() {
-		cleanupHang()
-		_ = hangRunner.Close()
-	})
-
-	// Saturate all 4 workers + 128 queue capacity so Supervisor hits drop-newest immediately!
-	dummySpec := decisions.BuildPermTriagePrompt(decisions.PermTriageInput{Policy: "strict", Command: "ls"})
-	for i := 0; i < decisions.DefaultMaxConcurrency+decisions.DefaultQueueCap; i++ {
-		_ = hangRunner.SubmitPrompt(dummySpec, decisions.ShadowMeta{})
-	}
-
-	lsHang := &scenarioLS{
-		permSteps: []lsclient.WaitingStep{
-			{ConversationID: "conv-node", TrajectoryID: "traj-node", StepIndex: 1, Kind: "permission", PermissionSpec: map[string]any{"command": "ls -la"}},
-		},
-		askSteps: []lsclient.WaitingStep{
-			{
-				ConversationID: "conv-swarm-worker", TrajectoryID: "traj-worker", StepIndex: 2, Kind: "ask_question",
-				Questions: []lsclient.AskQuestionEntry{{
-					Question: "Proceed with option B?",
-					Options:  []lsclient.AskQuestionOption{{ID: "A", Text: "Alpha"}, {ID: "B", Text: "Beta"}},
-				}},
-			},
-		},
-		askReply: `{"answers":[{"question_index":0,"selected_option_ids":["B"]}]}`,
-		goalGateReplies: map[int]string{
-			1: `{"verdict":"ACCEPT","assessment":"Live coordinator accepted despite hanging Jev"}`,
-		},
-	}
-	supHang := NewSupervisor(lsHang, testCoordSpec(2), "run-hang", "pipe-hang", "Survive hang", nil, nil)
-	supHang.SetPollInterval(10 * time.Millisecond)
-	supHang.SetJevRunner(hangRunner)
-
-	start := time.Now()
-	resHang, err := supHang.RunNodeToGoal(context.Background(), NodeExecRequest{
-		RunID: "run-hang", PipelineName: "pipe-hang", NodeConvID: "conv-node",
-		Node:   schema.NodeSpec{ID: "n_hang", Name: "Hang Node", PermissionPolicy: schema.PermissionPolicyStrict, TimeoutSeconds: 5},
-		Prompt: "go", ModelEnum: "MODEL_GEMINI_FLASH",
-	})
-	elapsed := time.Since(start)
-	supReq(t, err == nil && resHang.Outcome == nex.TaskAccepted && resHang.PermissionsSolved == 1 && resHang.QuestionsAnswered == 1, "resHang=%+v err=%v", resHang, err)
-	supReq(t, elapsed < 1500*time.Millisecond, "Supervisor blocked on hanging Jev transport: elapsed=%v", elapsed)
-	supReq(t, len(lsHang.answeredQuestions) == 1 && lsHang.answeredQuestions[0].SelectedOptionIDs[0] == "B", "answers=%+v", lsHang.answeredQuestions)
-
-	// 2) Transport erroring on every call: live outcomes unaffected, outcomes still persisted.
-	errRunner := newTestShadowRunner(t, &mockJevTransport{
-		fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
-			return decisions.CreateDecisionResponse{}, errors.New("simulated gateway 503 error")
-		},
-	})
-	lsErr := &scenarioLS{
-		permSteps: []lsclient.WaitingStep{
-			{ConversationID: "conv-node", TrajectoryID: "traj-node", StepIndex: 1, Kind: "permission", PermissionSpec: map[string]any{"command": "git status"}},
-		},
-		goalGateReplies: map[int]string{
-			1: `{"verdict":"REJECT","assessment":"Deliberate live reject"}`,
-		},
-	}
-	supErr := NewSupervisor(lsErr, testCoordSpec(2), "run-err", "pipe-err", "Verify err isolation", nil, nil)
-	supErr.SetPollInterval(10 * time.Millisecond)
-	supErr.SetJevRunner(errRunner)
-
-	resErr, err := supErr.RunNodeToGoal(context.Background(), NodeExecRequest{
-		RunID: "run-err", PipelineName: "pipe-err", NodeConvID: "conv-node",
-		Node:   schema.NodeSpec{ID: "n_err", Name: "Err Node", PermissionPolicy: schema.PermissionPolicyStrict, TimeoutSeconds: 5},
-		Prompt: "go", ModelEnum: "MODEL_GEMINI_FLASH",
-	})
-	supReq(t, err == nil && resErr.Outcome == nex.TaskRejected && resErr.PermissionsSolved == 1, "resErr=%+v err=%v", resErr, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	supReq(t, errRunner.Flush(ctx) == nil, "errRunner.Flush failed")
-	evals, err := errRunner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{})
-	supReq(t, err == nil && len(evals) == 2, "expected 2 error-mode evals, got %d err=%v", len(evals), err)
-	for _, ev := range evals {
-		supReq(t, strings.Contains(ev.Observation.ErrorText, "simulated gateway 503 error"), "missing ErrorText: %+v", ev.Observation)
-		supReq(t, ev.Outcome != nil && ev.Outcome.ActualLabel != "", "expected live outcome persisted despite transport error: %+v", ev.Outcome)
-	}
-
-	// 3) Nil Supervisor & closed runner safety + concurrent SetJevRunner race freedom.
-	var nilSup *Supervisor
-	nilSup.SetJevRunner(errRunner)
-	supReq(t, nilSup.JevRunner() == nil, "nil Supervisor should return nil JevRunner")
-
+func TestSupervisor_SetJevRunnerLifecycleAndConcurrentAccess(t *testing.T) {
 	closedRunner := newTestShadowRunner(t, &mockJevTransport{
 		fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 			return decisions.CreateDecisionResponse{}, nil
@@ -710,56 +506,61 @@ func TestSupervisor_JevShadow_ZeroImpactOnHangErrorsAndClosedRunner(t *testing.T
 	})
 	supReq(t, closedRunner.Close() == nil, "Close failed")
 
+	var nilSup *Supervisor
+	nilSup.SetJevRunner(closedRunner)
+	supReq(t, nilSup.JevRunner() == nil, "nil Supervisor should return nil JevRunner")
+
+	ls := &scenarioLS{
+		permSteps: []lsclient.WaitingStep{
+			{ConversationID: "conv-node", TrajectoryID: "traj-node", StepIndex: 1, Kind: "permission", PermissionSpec: map[string]any{"command": "git status"}},
+		},
+		goalGateReplies: map[int]string{
+			1: `{"verdict":"REJECT","assessment":"Deliberate live reject"}`,
+		},
+	}
+	sup := NewSupervisor(ls, testCoordSpec(2), "run-life", "pipe-life", "Verify runner safety", nil, nil)
+	sup.SetPollInterval(10 * time.Millisecond)
+	sup.SetJevRunner(closedRunner)
+	supReq(t, sup.JevRunner() == closedRunner, "expected JevRunner to match attached runner")
+
+	res, err := sup.RunNodeToGoal(context.Background(), NodeExecRequest{
+		RunID: "run-life", PipelineName: "pipe-life", NodeConvID: "conv-node",
+		Node:   schema.NodeSpec{ID: "n_life", Name: "Life Node", PermissionPolicy: schema.PermissionPolicyStrict, TimeoutSeconds: 5},
+		Prompt: "go", ModelEnum: "MODEL_GEMINI_FLASH",
+	})
+	supReq(t, err == nil && res.Outcome == nex.TaskRejected && res.PermissionsSolved == 1, "res=%+v err=%v", res, err)
+
 	var stopSet atomic.Bool
 	var setWG sync.WaitGroup
 	setWG.Add(1)
 	go func() {
 		defer setWG.Done()
 		for !stopSet.Load() {
-			supErr.SetJevRunner(closedRunner)
-			_ = supErr.JevRunner()
-			supErr.SetJevRunner(nil)
+			sup.SetJevRunner(closedRunner)
+			_ = sup.JevRunner()
+			sup.SetJevRunner(nil)
 		}
 	}()
 
-	// Trigger ask_question + goal_gate while SetJevRunner toggles concurrently and verify safe no-op.
-	resClosed := supErr.answerQuestions(context.Background(), NodeExecRequest{RunID: "run-closed", Node: schema.NodeSpec{ID: "n_c"}}, lsclient.WaitingStep{
+	resClosed := sup.answerQuestions(context.Background(), NodeExecRequest{RunID: "run-closed", Node: schema.NodeSpec{ID: "n_c"}}, lsclient.WaitingStep{
 		StepIndex: 7,
 		Questions: []lsclient.AskQuestionEntry{{Question: "Open-ended?", Options: nil}},
 	})
 	stopSet.Store(true)
 	setWG.Wait()
-	supReq(t, len(resClosed) == 1 && resClosed[0].WriteInResponse != "", "expected fallback answer on closed runner: %+v", resClosed)
+	supReq(t, len(resClosed) == 1 && resClosed[0].WriteInResponse != "", "expected fallback answer: %+v", resClosed)
 }
 
-func TestSupervisor_JevAskQuestionOpenEndedAndFallbackOutcomeRecording(t *testing.T) {
-	tr := &mockJevTransport{
-		fn: func(_ context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
-			if req.Questions["selected_option"].Choice != nil {
-				return decisions.CreateDecisionResponse{
-					Answers: map[string]decisions.Answer{
-						"selected_option": {
-							Confidence:    0.89,
-							Applicability: 1.0,
-							Choice:        &decisions.ChoiceAnswer{Choice: "clarify_with_goal_context", Probabilities: map[string]float64{"clarify_with_goal_context": 0.89}},
-						},
-					},
-				}, nil
-			}
-			return decisions.CreateDecisionResponse{
-				Answers: map[string]decisions.Answer{
-					"verdict": {
-						Confidence:    0.88,
-						Applicability: 1.0,
-						Choice:        &decisions.ChoiceAnswer{Choice: "ACCEPT", Probabilities: map[string]float64{"ACCEPT": 0.88}},
-					},
-				},
-			}, nil
+func TestSupervisor_AskQuestionOpenEndedAndCoordinatorErrorFallback(t *testing.T) {
+	var calls atomic.Int32
+	r := newTestShadowRunner(t, &mockJevTransport{
+		fn: func(_ context.Context, _ decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+			calls.Add(1)
+			return decisions.CreateDecisionResponse{}, nil
 		},
-	}
-	r := newTestShadowRunner(t, tr)
+	})
 
-	// Open-ended ask_question answered by coordinator write-in -> "clarify_with_goal_context".
+	// Open-ended ask_question answered by coordinator write-in.
 	lsOpen := &scenarioLS{
 		askSteps: []lsclient.WaitingStep{{ConversationID: "conv-w", TrajectoryID: "traj-w", StepIndex: 1, Kind: "ask_question"}},
 		askReply: `{"answers":[{"question_index":0,"write_in_response":"Use strict WAL mode"}],"rationale":"Matches goal"}`,
@@ -774,7 +575,7 @@ func TestSupervisor_JevAskQuestionOpenEndedAndFallbackOutcomeRecording(t *testin
 	})
 	supReq(t, len(ans) == 1 && ans[0].WriteInResponse == "Use strict WAL mode", "ans=%+v", ans)
 
-	// Coordinator error during ask_question and goal_gate -> records OutcomeSuccess=false & fallback label.
+	// Coordinator error during ask_question and goal-gate review falls back cleanly without emitting pruned hooks.
 	lsCoordErr := &scenarioLS{
 		askSteps: []lsclient.WaitingStep{{ConversationID: "conv-w2", TrajectoryID: "traj-w2", StepIndex: 2, Kind: "ask_question"}},
 		coordErr: errors.New("coordinator RPC timeout"),
@@ -800,24 +601,6 @@ func TestSupervisor_JevAskQuestionOpenEndedAndFallbackOutcomeRecording(t *testin
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	supReq(t, r.Flush(ctx) == nil, "Flush failed")
-
 	evals, err := r.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{})
-	supReq(t, err == nil && len(evals) == 3, "expected 3 evals, got %d err=%v", len(evals), err)
-
-	var sawOpen, sawAskErr, sawGoalErr bool
-	for _, ev := range evals {
-		supReq(t, ev.Outcome != nil && ev.Outcome.OutcomeSuccess != nil, "missing OutcomeSuccess on %+v", ev)
-		switch {
-		case ev.Observation.Hook == decisions.HookAskQuestion && ev.Observation.NodeID == "n_open":
-			sawOpen = true
-			supReq(t, *ev.Outcome.OutcomeSuccess && ev.Outcome.ActualLabel == "clarify_with_goal_context", "open outcome=%+v", ev.Outcome)
-		case ev.Observation.Hook == decisions.HookAskQuestion && ev.Observation.NodeID == "n_fail":
-			sawAskErr = true
-			supReq(t, !*ev.Outcome.OutcomeSuccess && ev.Outcome.ActualLabel == "A" && strings.Contains(ev.Outcome.Notes, "source=fallback_error"), "askErr outcome=%+v", ev.Outcome)
-		case ev.Observation.Hook == decisions.HookGoalGate && ev.Observation.NodeID == "n_fail":
-			sawGoalErr = true
-			supReq(t, !*ev.Outcome.OutcomeSuccess && strings.Contains(ev.Outcome.Notes, "live_latency_ms="), "goalErr outcome=%+v", ev.Outcome)
-		}
-	}
-	supReq(t, sawOpen && sawAskErr && sawGoalErr, "missing cases: open=%v askErr=%v goalErr=%v", sawOpen, sawAskErr, sawGoalErr)
+	supReq(t, err == nil && len(evals) == 0 && calls.Load() == 0, "expected 0 evals and 0 calls, got evals=%d calls=%d err=%v", len(evals), calls.Load(), err)
 }

@@ -71,7 +71,7 @@ func DefaultConfig(dataDir string) Config {
 		StubbyTarget:           prof.DecisionsStubbyTarget,
 		HTTPBaseURL:            DefaultHTTPBaseURL,
 		DBPath:                 ResolveShadowDBPath(dataDir),
-		ActiveHooks:            []string{HookCostRouter, HookDAGReflex, HookDissentTriage},
+		ActiveHooks:            []string{HookCostRouter, HookDAGReflex},
 		ActiveHooksSet:         true,
 		MaxQPS:                 DefaultMaxQPS,
 		DAGReflexMinConf:       DefaultDAGReflexMinConf,
@@ -425,7 +425,6 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 	if !cfg.ActiveHooksSet && len(cfg.ActiveHooks) == 0 {
 		activeHooks[HookCostRouter] = true
 		activeHooks[HookDAGReflex] = true
-		activeHooks[HookDissentTriage] = true
 	} else {
 		for _, h := range cfg.ActiveHooks {
 			if norm := strings.ToLower(strings.TrimSpace(h)); norm != "" {
@@ -692,8 +691,8 @@ func (r *ShadowRunner) DAGReflexMinConf() float64 {
 	return r.dagReflexMinConf
 }
 
-// DissentRejectMinConf returns the minimum confidence required to emit a live dissent_triage
-// reject_or_abort escalation advisory.
+// DissentRejectMinConf returns the minimum confidence required to emit an opt-in live
+// dissent_triage reject_or_abort escalation advisory.
 func (r *ShadowRunner) DissentRejectMinConf() float64 {
 	if r == nil || r.dissentRejectMinConf <= 0 {
 		return DefaultDissentRejectMinConf

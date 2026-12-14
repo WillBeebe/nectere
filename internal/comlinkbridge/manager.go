@@ -177,6 +177,7 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
 		swarms.SetRemoteControlBridge(b.Federation)
 		swarms.SetRemoteDecisionEvaluator(b.Federation)
+		swarms.SetRemoteMidTaskTaperFunc(NewRemoteMidTaskTaperFunc(b.Federation))
 		if decRunner := swarms.DecisionsRunner(); decRunner != nil && b.Federation != nil && b.Federation.DecisionsRunner() == nil {
 			b.Federation.SetDecisionsRunner(decRunner)
 		}
@@ -278,6 +279,7 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
 		swarms.SetRemoteControlBridge(b.Federation)
 		swarms.SetRemoteDecisionEvaluator(b.Federation)
+		swarms.SetRemoteMidTaskTaperFunc(NewRemoteMidTaskTaperFunc(b.Federation))
 		if decRunner := swarms.DecisionsRunner(); decRunner != nil && b.Federation != nil && b.Federation.DecisionsRunner() == nil {
 			b.Federation.SetDecisionsRunner(decRunner)
 		}

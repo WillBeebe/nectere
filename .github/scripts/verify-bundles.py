@@ -15,6 +15,7 @@ import zipfile
 
 BUNDLE_DOCS = (
     "README.md", "docs/first-swarm.md", "docs/FIDES.md", "docs/EXTENSIONS.md",
+    "docs/agent-catalog.md", "docs/ecosystem.md",
     "docs/nectere-extension.schema.json", "extensions.lock.json",
     "fides/testdata/handoff.json", "fides/testdata/pins.json", "fides/testdata/standing.json",
     "fides/testdata/portable/proofs.json", "fides/testdata/portable/pins.json",

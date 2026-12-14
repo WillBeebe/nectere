@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
@@ -158,7 +159,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	var capSnap *HostCapacity
 	var onCap func(context.Context, string, HostCapacity)
 	var onTokenUsage func(context.Context, InboundMessageContext, string, string, map[string]uint64)
+	var onTokenUsageDetail func(context.Context, InboundMessageContext, string, string, string, uint64, lsclient.TokenUsage)
 	var tokenUsage map[string]uint64
+	var usageDetail *lsclient.TokenUsage
 	curCircuit := f.circuits[peerNum]
 	originCallValid := initCallValid && callID != "" && curCircuit != nil && curCircuit.callID == callID && f.callToPeer[callID] == peerNum
 	if op.Capacity != nil && originCallValid {
@@ -181,6 +184,15 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 			}
 		}
 		tokenUsage = merged
+	}
+	if op.UsageDetail != nil {
+		usageDetail = cloneTokenUsage(op.UsageDetail)
+		onTokenUsageDetail = f.hooks.OnRemoteTokenUsageDetail
+		if len(tokenUsage) == 0 {
+			if fallbackMap := tokenUsageDetailToMap(usageDetail); len(fallbackMap) > 0 {
+				tokenUsage = fallbackMap
+			}
+		}
 	}
 	if len(tokenUsage) > 0 {
 		onTokenUsage = f.hooks.OnRemoteTokenUsage
@@ -276,6 +288,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		}
 		if onTokenUsage != nil && len(tokenUsage) > 0 {
 			onTokenUsage(runCtx, meta, swarmID, memberName, tokenUsage)
+		}
+		if onTokenUsageDetail != nil && usageDetail != nil {
+			onTokenUsageDetail(runCtx, meta, swarmID, memberName, targetTask, expectedGen, *usageDetail)
 		}
 		submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
 		if submitted {

@@ -152,6 +152,7 @@ type MemberRecord struct {
 	InitialModel       string         `json:"initial_model,omitempty"`
 	AnnealedFrom       string         `json:"annealed_from,omitempty"`
 	Transport          string         `json:"transport,omitempty"`
+	ActualTransport    string         `json:"actual_transport,omitempty"`
 	HostKind           string         `json:"host_kind,omitempty"`
 	PreferredHostKind  string         `json:"preferred_host_kind,omitempty"`
 	ComlinkPeer        string         `json:"comlink_peer,omitempty"`
@@ -188,6 +189,7 @@ type MemberRecord struct {
 	QuestionsAnswered   int    `json:"questions_answered,omitempty"`
 	PermissionsSolved   int    `json:"permissions_solved,omitempty"`
 	FallbackFrom3P      bool   `json:"fallback_from_3p,omitempty"`
+	TransportFallback   bool   `json:"transport_fallback,omitempty"`
 	AllowSpillover      bool   `json:"allow_spillover,omitempty"`
 	ContractPosted      bool   `json:"contract_posted,omitempty"`
 	StepAnnealEligible  bool   `json:"step_anneal_eligible,omitempty"`
@@ -660,21 +662,22 @@ type DynamicModelPolicy struct {
 	Mode string `json:"mode,omitempty"`
 
 	// Pointer-free scalar tail (float64/int first, 1-byte bools last; zero GC scan overhead).
-	MinConfThinking          float64 `json:"min_conf_thinking,omitempty"`
-	MinConfModel             float64 `json:"min_conf_model,omitempty"`
-	MinConfEscalate          float64 `json:"min_conf_escalate,omitempty"`
-	MinModelCallsBeforeTaper int     `json:"min_model_calls_before_taper,omitempty"`
-	MinStepsBeforeTaper      int     `json:"min_steps_before_taper,omitempty"`
-	CheckIntervalCalls       int     `json:"check_interval_calls,omitempty"`
-	CheckIntervalSteps       int     `json:"check_interval_steps,omitempty"`
-	SwitchCooldownSec        int     `json:"switch_cooldown_sec,omitempty"`
-	MaxSwitchesPerGen        int     `json:"max_switches_per_gen,omitempty"`
-	SyncDecisionTimeoutMs    int     `json:"sync_decision_timeout_ms,omitempty"`
-	TreatmentPct             int     `json:"treatment_pct,omitempty"`
-	SafeStepGate             bool    `json:"safe_step_gate,omitempty"`
-	StartRoutingEnabled      bool    `json:"start_routing_enabled,omitempty"`
-	GraphPropagationEnabled  bool    `json:"graph_propagation_enabled,omitempty"`
-	AllowLiteTail            bool    `json:"allow_lite_tail,omitempty"`
+	MinConfThinking             float64 `json:"min_conf_thinking,omitempty"`
+	MinConfModel                float64 `json:"min_conf_model,omitempty"`
+	MinConfEscalate             float64 `json:"min_conf_escalate,omitempty"`
+	MinModelCallsBeforeTaper    int     `json:"min_model_calls_before_taper,omitempty"`
+	MinStepsBeforeTaper         int     `json:"min_steps_before_taper,omitempty"`
+	CheckIntervalCalls          int     `json:"check_interval_calls,omitempty"`
+	CheckIntervalSteps          int     `json:"check_interval_steps,omitempty"`
+	SwitchCooldownSec           int     `json:"switch_cooldown_sec,omitempty"`
+	MaxSwitchesPerGen           int     `json:"max_switches_per_gen,omitempty"`
+	SyncDecisionTimeoutMs       int     `json:"sync_decision_timeout_ms,omitempty"`
+	TreatmentPct                int     `json:"treatment_pct,omitempty"`
+	SafeStepGate                bool    `json:"safe_step_gate,omitempty"`
+	StartRoutingEnabled         bool    `json:"start_routing_enabled,omitempty"`
+	GraphPropagationEnabled     bool    `json:"graph_propagation_enabled,omitempty"`
+	AllowLiteTail               bool    `json:"allow_lite_tail,omitempty"`
+	ParentMidTaskComlinkEnabled bool    `json:"parent_mid_task_comlink_enabled,omitempty"`
 }
 
 type ProofVerificationItem struct {

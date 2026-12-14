@@ -63,6 +63,10 @@ func (f *FederationBridge) SetInboundHooks(h FederationHooks) {
 	f.sessionOwner().SetInboundHooks(h)
 }
 
+func (f *FederationBridge) SetOnTaskProgress(fn func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)) {
+	f.sessionOwner().SetOnTaskProgress(fn)
+}
+
 func (f *FederationBridge) SetLocalCapacityProvider(fn func() HostCapacity) {
 	f.sessionOwner().SetLocalCapacityProvider(fn)
 }
@@ -141,6 +145,18 @@ func (f *FederationBridge) SendWitnessReview(ctx context.Context, peer string, r
 
 func (f *FederationBridge) CancelRemoteTask(ctx context.Context, req swarm.RemoteTaskCancelRequest) error {
 	return f.sessionOwner().CancelRemoteTask(ctx, req)
+}
+
+func (f *FederationBridge) SendTaskProgress(ctx context.Context, peer string, progress RemoteTaskProgress) error {
+	return f.sessionOwner().SendTaskProgress(ctx, peer, progress)
+}
+
+func (f *FederationBridge) SendMidTaskTaper(ctx context.Context, peerNum string, req MidTaskTaperRequest) (MidTaskTaperAck, error) {
+	return f.sessionOwner().SendMidTaskTaper(ctx, peerNum, req)
+}
+
+func (f *FederationBridge) SendMidTaskTaperAck(ctx context.Context, peer string, ack MidTaskTaperAck) error {
+	return f.sessionOwner().SendMidTaskTaperAck(ctx, peer, ack)
 }
 
 func (f *FederationBridge) SendTransfer(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {

@@ -288,6 +288,11 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		AvailableTools:            metricsSnap.AvailableTools,
 		UpdatedAt:                 time.Now().UTC(),
 	}
+	if checked, authOK, authExp, authCheckedAt := h.runLocalAuthProbe(); checked {
+		capInfo.AuthOK = authOK
+		capInfo.AuthCheckedAt = authCheckedAt
+		capInfo.AuthExpiresAt = authExp
+	}
 	if h != nil && h.fed != nil && h.fed.PacketMeshFetcher() != nil && !capabilitySliceContains(capInfo.Capabilities, ComlinkCapPacketMesh) {
 		capInfo.Capabilities = append(capInfo.Capabilities, ComlinkCapPacketMesh)
 	}

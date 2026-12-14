@@ -207,6 +207,29 @@ func orderedNamedTasksFromSnapshot(snap *SwarmSnapshot) []orderedNamedTask {
 	return out
 }
 
+// ActiveTaskContext reports the first active task assigned to author in graph
+// order. With no active assignment the hint still supplies the difficulty prior.
+func ActiveTaskContext(snap *SwarmSnapshot, author, hint string) (name string, difficulty, active, total int) {
+	tasks := orderedNamedTasksFromSnapshot(snap)
+	var first *TaskRecord
+	for _, t := range tasks {
+		if t.rec.Status != model.TaskStatusActive {
+			continue
+		}
+		active++
+		if first == nil && author != "" && t.rec.Assignee == author {
+			first = t.rec
+		}
+	}
+	if first != nil {
+		return first.Name, first.GraphDifficultyPrior, active, len(tasks)
+	}
+	if snap != nil && hint != "" && snap.Tasks[hint] != nil {
+		difficulty = snap.Tasks[hint].GraphDifficultyPrior
+	}
+	return hint, difficulty, active, len(tasks)
+}
+
 // ComputeDAGTopology computes exact Kahn topological layers, edge counts (from
 // pending_deps + pinned_deps, gate_deps, and context_refs), and mid-flight DAG
 // mutation metrics from snap and board.

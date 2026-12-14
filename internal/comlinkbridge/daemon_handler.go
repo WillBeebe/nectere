@@ -73,6 +73,9 @@ type InboundDaemonOptions struct {
 	// WaitPollInterval controls WaitingSteps polling cadence during inbound execution
 	// (default 500ms; lower values allow fast deterministic tests).
 	WaitPollInterval time.Duration
+	// TaskProgressInterval controls periodic OpTaskProgress emission cadence during
+	// inbound worker execution (default 2s; lower values allow fast deterministic tests).
+	TaskProgressInterval time.Duration
 
 	// AllowedRootAuthorityPubs optionally maps a verified 128-char peer number to
 	// the expected 64-hex Ed25519 root swarm authority public ID (distinct from
@@ -92,6 +95,9 @@ type InboundDaemonOptions struct {
 	OnInboundTaskDispatch      func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
 	OnInboundReviewRequest     func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
 	OnInboundTaskCancel        func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnInboundMidTaskTaper      func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnTaskProgress             func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)
+	OnRemoteTokenUsageDetail   func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)
 	OnInboundAccordVoteRequest func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
 	OnInboundBoardDelta        func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
 	OnRemoteArtifactReceived   func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
@@ -100,6 +106,15 @@ type InboundDaemonOptions struct {
 	// Optional Track 2 remote control / OpSwarmRPC / OpMemberWake callback seams.
 	RemoteControlHandler *RemoteControlHandler
 	SwarmRPCHandler      SwarmRPCHandler
+
+	// AuthProbeFunc optionally performs a local-only authentication health probe
+	// during LocalCapacity() to populate HostCapacity.AuthOK, AuthCheckedAt, and
+	// AuthExpiresAt. When nil and NECTERE_COMLINK_AUTH_PROBE_CMD is unset, auth
+	// fields remain zero for backwards compatibility with older peers.
+	AuthProbeFunc AuthProbeFunc
+	// AuthProbeTimeout optionally overrides DefaultAuthProbeTimeout (2s) when
+	// executing NECTERE_COMLINK_AUTH_PROBE_CMD.
+	AuthProbeTimeout time.Duration
 }
 
 // SwarmRPCHandler handles verified inbound OpSwarmRPC invocations routed
@@ -143,25 +158,30 @@ type RemoteChildDispatchPayload struct {
 // blackboard seed/promote, RemoteChildProofArchive streaming, hybrid code sync,
 // and HostCapacity.TokenUsage budget forwarding onto a FederationBridge.
 type InboundDaemonHandler struct {
-	swarms           *swarm.Manager
-	fed              *FederationBridge
-	opts             InboundDaemonOptions
-	maxTransferBytes int64
-	gitRemote        string
-	clock            func() time.Time
-	taskTimeout      time.Duration
-	waitPollInterval time.Duration
-	execSem          chan struct{}
-	hostMetrics      *HostMetricsCollector
+	swarms               *swarm.Manager
+	fed                  *FederationBridge
+	opts                 InboundDaemonOptions
+	maxTransferBytes     int64
+	gitRemote            string
+	clock                func() time.Time
+	taskTimeout          time.Duration
+	waitPollInterval     time.Duration
+	taskProgressInterval time.Duration
+	execSem              chan struct{}
+	hostMetrics          *HostMetricsCollector
+	authProbeFunc        AuthProbeFunc
+	authProbeTimeout     time.Duration
 
 	execCtx    context.Context
 	execCancel context.CancelFunc
 	execWG     sync.WaitGroup
 
-	rcMu                 sync.RWMutex
-	remoteControlHandler *RemoteControlHandler
-	swarmRPCHandler      SwarmRPCHandler
-	operatorReadHandler  OperatorReadHandler
+	rcMu                     sync.RWMutex
+	remoteControlHandler     *RemoteControlHandler
+	swarmRPCHandler          SwarmRPCHandler
+	operatorReadHandler      OperatorReadHandler
+	onTaskProgress           func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)
+	onRemoteTokenUsageDetail func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)
 
 	mu                sync.Mutex
 	seenLocalNonces   map[string]time.Time
@@ -268,30 +288,39 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		PermissionPolicy: strings.TrimSpace(opts.PermissionPolicy),
 		NowFn:            clock,
 	})
+	authProbeTimeout := opts.AuthProbeTimeout
+	if authProbeTimeout <= 0 {
+		authProbeTimeout = DefaultAuthProbeTimeout
+	}
 	h := &InboundDaemonHandler{
-		swarms:               swarms,
-		fed:                  fed,
-		opts:                 opts,
-		maxTransferBytes:     maxXfer,
-		gitRemote:            gitRemote,
-		clock:                clock,
-		taskTimeout:          inboundTaskTimeoutFromEnv(opts.TaskTimeout),
-		waitPollInterval:     inboundWaitPollInterval(opts.WaitPollInterval),
-		execSem:              make(chan struct{}, maxActive),
-		hostMetrics:          metrics,
-		execCtx:              execCtx,
-		execCancel:           execCancel,
-		remoteControlHandler: cloneRemoteControlHandler(opts.RemoteControlHandler),
-		swarmRPCHandler:      opts.SwarmRPCHandler,
-		seenLocalNonces:      make(map[string]time.Time),
-		localChildren:        make(map[string]*RemoteChildRecord),
-		returning:            make(map[string]bool),
-		inFlightExecs:        make(map[inboundExecKey]bool),
-		activeRuns:           make(map[inboundExecKey]*inboundRunHandle),
-		completedExecs:       make(map[inboundExecKey]time.Time),
-		activeCascades:       make(map[string]struct{}),
-		activeWorktrees:      make(map[string]activeRemoteWorktree),
-		watchNotify:          make(chan struct{}, 1),
+		swarms:                   swarms,
+		fed:                      fed,
+		opts:                     opts,
+		maxTransferBytes:         maxXfer,
+		gitRemote:                gitRemote,
+		clock:                    clock,
+		taskTimeout:              inboundTaskTimeoutFromEnv(opts.TaskTimeout),
+		waitPollInterval:         inboundWaitPollInterval(opts.WaitPollInterval),
+		taskProgressInterval:     inboundTaskProgressInterval(opts.TaskProgressInterval),
+		execSem:                  make(chan struct{}, maxActive),
+		hostMetrics:              metrics,
+		authProbeFunc:            opts.AuthProbeFunc,
+		authProbeTimeout:         authProbeTimeout,
+		execCtx:                  execCtx,
+		execCancel:               execCancel,
+		remoteControlHandler:     cloneRemoteControlHandler(opts.RemoteControlHandler),
+		swarmRPCHandler:          opts.SwarmRPCHandler,
+		onTaskProgress:           opts.OnTaskProgress,
+		onRemoteTokenUsageDetail: opts.OnRemoteTokenUsageDetail,
+		seenLocalNonces:          make(map[string]time.Time),
+		localChildren:            make(map[string]*RemoteChildRecord),
+		returning:                make(map[string]bool),
+		inFlightExecs:            make(map[inboundExecKey]bool),
+		activeRuns:               make(map[inboundExecKey]*inboundRunHandle),
+		completedExecs:           make(map[inboundExecKey]time.Time),
+		activeCascades:           make(map[string]struct{}),
+		activeWorktrees:          make(map[string]activeRemoteWorktree),
+		watchNotify:              make(chan struct{}, 1),
 	}
 	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.StatePath() == "" {
 		if err := fed.SetStateDir(opts.DataDir); err != nil {
@@ -336,6 +365,7 @@ func AttachInboundDaemonHandler(b *Bridge, swarms *swarm.Manager, opts InboundDa
 	swarms.SetWorkspaceMeshDispatcher(b.Federation)
 	swarms.SetRemoteControlBridge(b.Federation)
 	swarms.SetRemoteDecisionEvaluator(b.Federation)
+	swarms.SetRemoteMidTaskTaperFunc(NewRemoteMidTaskTaperFunc(b.Federation))
 	if r := swarms.DecisionsRunner(); r != nil && b.Federation.DecisionsRunner() == nil {
 		b.Federation.SetDecisionsRunner(r)
 	}
@@ -520,29 +550,32 @@ func (h *InboundDaemonHandler) Close() {
 // FederationHooks returns the complete FederationHooks struct wired to h.
 func (h *InboundDaemonHandler) FederationHooks() FederationHooks {
 	return FederationHooks{
-		OnTaskDispatch:          h.HandleTaskDispatch,
-		OnReviewRequest:         h.HandleReviewRequest,
-		OnTaskCancel:            h.HandleTaskCancel,
-		OnWorkReportCodeSync:    h.HandleWorkReportCodeSync,
-		OnChildSwarmDispatch:    h.HandleChildSwarmDispatch,
-		OnChildSwarmPrune:       h.HandleChildSwarmPrune,
-		OnChildRollupReturn:     h.HandleChildRollupReturn,
-		OnBlackboardPromote:     h.HandleBlackboardPromote,
-		OnAccordVoteRequest:     h.HandleAccordVoteRequest,
-		OnAccordVoteSubmit:      h.HandleAccordVoteSubmit,
-		OnBoardDelta:            h.HandleBoardDelta,
-		OnHostCapacity:          h.HandleHostCapacity,
-		OnRemoteTokenUsage:      h.HandleRemoteTokenUsage,
-		OnRepoSyncProbe:         h.HandleRepoSyncProbe,
-		OnRepoSyncProbeWithURIs: h.HandleRepoSyncProbeWithURIs,
-		OnTransferComplete:      h.opts.OnRemoteArtifactReceived,
-		OnWorkspaceAnnounce:     h.HandleWorkspaceAnnounce,
-		OnWorkspaceLeaseDelta:   h.HandleWorkspaceLeaseDelta,
-		OnWorkspaceMessage:      h.HandleWorkspaceMessage,
-		OnWorkspaceBlackboard:   h.HandleWorkspaceBlackboard,
-		OnWorkspacePeerOnline:   h.HandleWorkspacePeerOnline,
-		OnWorkspacePeerOffline:  h.HandleWorkspacePeerOffline,
-		OnPeerProfile:           h.HandlePeerProfile,
+		OnTaskDispatch:           h.HandleTaskDispatch,
+		OnReviewRequest:          h.HandleReviewRequest,
+		OnTaskCancel:             h.HandleTaskCancel,
+		OnTaskProgress:           h.HandleTaskProgress,
+		OnMidTaskTaper:           h.HandleMidTaskTaper,
+		OnWorkReportCodeSync:     h.HandleWorkReportCodeSync,
+		OnChildSwarmDispatch:     h.HandleChildSwarmDispatch,
+		OnChildSwarmPrune:        h.HandleChildSwarmPrune,
+		OnChildRollupReturn:      h.HandleChildRollupReturn,
+		OnBlackboardPromote:      h.HandleBlackboardPromote,
+		OnAccordVoteRequest:      h.HandleAccordVoteRequest,
+		OnAccordVoteSubmit:       h.HandleAccordVoteSubmit,
+		OnBoardDelta:             h.HandleBoardDelta,
+		OnHostCapacity:           h.HandleHostCapacity,
+		OnRemoteTokenUsage:       h.HandleRemoteTokenUsage,
+		OnRemoteTokenUsageDetail: h.HandleRemoteTokenUsageDetail,
+		OnRepoSyncProbe:          h.HandleRepoSyncProbe,
+		OnRepoSyncProbeWithURIs:  h.HandleRepoSyncProbeWithURIs,
+		OnTransferComplete:       h.opts.OnRemoteArtifactReceived,
+		OnWorkspaceAnnounce:      h.HandleWorkspaceAnnounce,
+		OnWorkspaceLeaseDelta:    h.HandleWorkspaceLeaseDelta,
+		OnWorkspaceMessage:       h.HandleWorkspaceMessage,
+		OnWorkspaceBlackboard:    h.HandleWorkspaceBlackboard,
+		OnWorkspacePeerOnline:    h.HandleWorkspacePeerOnline,
+		OnWorkspacePeerOffline:   h.HandleWorkspacePeerOffline,
+		OnPeerProfile:            h.HandlePeerProfile,
 	}
 }
 
@@ -682,6 +715,55 @@ func (h *InboundDaemonHandler) SetRemoteControlWakeHandler(fn RemoteControlWakeH
 	if h.fed != nil {
 		h.fed.SetRemoteControlWakeHandler(h.HandleMemberWake)
 	}
+}
+
+// SetAuthProbeFunc installs or clears the local-only auth probe callback used by LocalCapacity.
+func (h *InboundDaemonHandler) SetAuthProbeFunc(fn AuthProbeFunc) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.authProbeFunc = fn
+	h.mu.Unlock()
+}
+
+func (h *InboundDaemonHandler) runLocalAuthProbe() (checked bool, authOK bool, expiresAt time.Time, checkedAt time.Time) {
+	var (
+		probeFn   AuthProbeFunc
+		parentCtx context.Context
+		timeout   time.Duration
+		clock     func() time.Time
+	)
+	if h != nil {
+		h.mu.Lock()
+		probeFn = h.authProbeFunc
+		parentCtx = h.execCtx
+		timeout = h.authProbeTimeout
+		clock = h.clock
+		h.mu.Unlock()
+	}
+	now := func() time.Time {
+		if clock != nil {
+			return clock().UTC()
+		}
+		return time.Now().UTC()
+	}
+	if probeFn != nil {
+		ok, exp := probeFn()
+		if !exp.IsZero() {
+			exp = exp.UTC()
+		}
+		return true, ok, exp, now()
+	}
+	rawCmd := strings.TrimSpace(os.Getenv(EnvComlinkAuthProbeCmd))
+	if rawCmd == "" {
+		return false, false, time.Time{}, time.Time{}
+	}
+	ok, exp := runAuthProbeCommand(parentCtx, rawCmd, timeout, clock)
+	if !exp.IsZero() {
+		exp = exp.UTC()
+	}
+	return true, ok, exp, now()
 }
 
 // HandleSwarmRPC routes verified OpSwarmRPC requests to the registered

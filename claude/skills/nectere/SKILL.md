@@ -18,12 +18,10 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 
 ## Quick Start — First Local Task (`docs/first-swarm.md`)
 
-Run a local verified task with one worker and one independent witness—no full catalog selection or sibling installs required:
-
-1. **Init & board:** Call `nex_swarm_init` (`title`, `goal_purpose`, `auto_dispatch`/`auto_settle` `false` to step manually or `true` for autonomous runs), then share the live board link (Step 1 below).
-2. **Spawn worker + witness:** Call `nex_worker_spawn` with `worker` (`role: "worker"`) and disjoint `witness` (`role: "verifier"`, e.g., `agent: "zero-token-gate-witness"` for digest checks or a read-only LLM verifier on `model: "auto"`), both `start_parked: true`.
-3. **Create, report, review & settle:** Declare via `nex_task_create` (`acceptance_criteria`, `witnesses: ["witness"]`), claim via `nex_task_claim`, submit via `nex_work_report`, and inspect `nex_swarm_status` as the witness signs `WitnessReview` (`dissent: false` to accept via `nex_task_resolve`, or `reject` + `auto_reclaim: true` for rework).
-4. **Verify:** Inspect deliverables and signed handoffs on the board, or run `dag-ctl swarm verify <swarm_id> --pretty`. Step-by-step walk-through & recovery: `docs/first-swarm.md`.
+1. Call `nex_swarm_init` with a title and goal. Share the board link.
+2. Use `nex_worker_spawn` to start a worker and an independent verifier, both with `start_parked: true`. Choose `zero-token-gate-witness` for digest checks or a read-only verifier for judgment.
+3. Declare the task, acceptance criteria and witnesses with `nex_task_create`. The worker claims it with `nex_task_claim` and submits evidence with `nex_work_report`.
+4. Check the signed review in `nex_swarm_status`. Resolve manually with `nex_task_resolve` or enable automatic settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
 
 ### Core Architecture & References
 
@@ -40,7 +38,7 @@ Run a local verified task with one worker and one independent witness—no full 
 
 1. Call `nex_swarm_init`:
    - `title` (3–6 words), `goal_purpose`, optional `constraints`, optional `permission_policy` (default `"yolo"`).
-   - **`auto_settle: true` (recommended):** Autonomous Nexum settlement (<5ms) on unanimous witness approval, `gen+1` rework on blocking dissent (`max_auto_rework`, default `3`), `auto_dispatch: true` for unlocked ready tasks, and **Top-Down Reversible Annealing** (`annealing_mode: "balanced"`, `auto_depth_decay: true`, `wtu_offload_ctx_tokens: 80000`; `"aggressive"` for `48k` WTU offload, or `"off"`).
+   - **`auto_settle: true` (recommended):** Autonomous Nexum settlement (<5ms) on unanimous witness approval, `gen+1` rework on blocking dissent (`max_auto_rework`, default `3`), `auto_dispatch: true` for unlocked ready tasks, and **Top-Down Reversible Annealing** (`annealing_mode: "balanced"`, `auto_depth_decay: true`, `parent_mid_task_comlink_enabled: true` for default parent-driven mid-task tapering across local and Comlink workers, `wtu_offload_ctx_tokens: 80000`; `"aggressive"` for `48k` WTU offload, or `"off"`).
    - **`default_witness_strategy: "cross_family"`, `default_witness_count: 2` (recommended):** Assigns distinct Claude checkpoints locally or cross-family Comlink v3 `verifier_farm` peers (`antigravity`, `opencode`, `cursor`, `codex`) when connected (`require_strict_cross_family: true` to require remote cross-family peers).
    - **Nested, path-lease & Wave-2 options:** `path_lease_mode` (`"downgrade_to_read_on_report"` default | `"hold_through_review"` | `"release_on_report"`), `parent_swarm_id`, `parent_task_name`, `budget_share`, `inherit_verifiers` (default `true` for children), `idle_ttl_seconds` (`900`), `ttl_seconds`, `path_envelope` (NX-5 attenuated `SubLease`), `recursion_policy`, `tree_budget` (NX-4 `chargeledger`), `allow_prefix_steal_after_sec` (`0` = disabled), and `constitutional_l0` (immutable Layer-0 root locked by `ErrConstitutionalLock`).
    - **Storage/caches & scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
@@ -85,10 +83,10 @@ Coordinators spawn workers with `model` omitted, `model: "auto"`, or `model: "au
 ### 5. Output-Size Budget (`<=200 lines`)
 Keep `nex_work_report.content` concise and evidence-cited (`<=200 lines` default unless a long-form spec/doc is explicitly requested).
 
-### 6. Specialist Catalog (`42` Agents, `12` Binaries), `31` MCP Tools & Kernel Enforcement
+### 6. Specialist Catalog (`42` Agents), `31` MCP Tools & Kernel Enforcement
 Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).
-- **42 Shipped Agents (`6` Core + `26` Specialist LLM + `10` Zero-Token Exec) & `12` Binaries:** Resolved via `AgentRegistry` (`GET /api/agents`) with `quota_class` routing and 5 attenuated sub-roles (`broker`, `healer`, `operator`, `accord_compiler`, `actuator`). Prefer specialist `agent` slugs (`micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `accord-stage-architect`, `sealed-veto-councilor`, `split-verdict-mediator`, `fractal-subswarm-architect`, `workspace-conflict-arbiter`, `constitutional-invariant-guardian`, `capability-auction-dispatcher`, `external-ci-incident-responder`) over generic `nexum-worker`.
-- **Zero-Token Exec Agents (`10` Style #3, `12` Binaries):** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`, `brokered-verify-worker`, `threshold-decrypt-custodian`, and `bft-authority-node` run via `transport: "exec"` (`nexexec1.*` HMAC, `0` LLM tokens). Hybrid `liveness-deadlock-healer` pairs `bin/nectere-liveness-detector` with `swap_stalled_witness` and `break_review_pin_livelock`.
+- **42 Shipped Agents (`6` Core + `26` Specialist LLM + `10` Zero-Token Exec):** Resolved via `AgentRegistry` (`GET /api/agents`) with `quota_class` routing and 5 attenuated sub-roles (`broker`, `healer`, `operator`, `accord_compiler`, `actuator`). Prefer specialist `agent` slugs (`micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `accord-stage-architect`, `sealed-veto-councilor`, `split-verdict-mediator`, `fractal-subswarm-architect`, `workspace-conflict-arbiter`, `constitutional-invariant-guardian`, `capability-auction-dispatcher`, `external-ci-incident-responder`) over generic `nexum-worker`.
+- **Zero-Token Exec Agents (`10` Style #3):** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`, `brokered-verify-worker`, `threshold-decrypt-custodian`, and `bft-authority-node` run via `transport: "exec"` (`nexexec1.*` HMAC, `0` LLM tokens). Hybrid `liveness-deadlock-healer` pairs `bin/nectere-exec --role liveness-detector` with `swap_stalled_witness` and `break_review_pin_livelock`.
 - **Wave-2 Highlights (`NX-1..NX-6`, `CL-1..CL-4`, `31` MCP Tools):**
   - `NX-1`/`NX-2`: `auto_actuate_binding`, `evidence_protocols`, `allow_successors`/`successor_specs`, `EffectAdapter`, AEAD Outbox, and capability-gated **`nex_external_effect`**.
   - `NX-3`: Binary CDS94 OR-proofs (`3.78x` smaller), incremental Accord snapshots, pre-warmed Paillier key pool (`NECTERE_PAILLIER_KEY_POOL_SIZE`), raised scale caps (`256` participants / `4096` events / `2048` tasks / `128` gates), and read-only **`nex_proof_export`**.

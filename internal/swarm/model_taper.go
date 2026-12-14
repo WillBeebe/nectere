@@ -28,6 +28,8 @@ const (
 	defaultSafeStepPollInterval       = 150 * time.Millisecond
 	defaultTaperWaitIdleTimeout       = 4 * time.Second
 	defaultTaperActionRPCTimeout      = 3 * time.Second
+	defaultRemoteProgressFreshTTL     = 45 * time.Second
+	defaultRemoteTaperRPCTimeout      = 10 * time.Second
 	defaultDDPMinPrior                = routing.DefaultDDPMinPrior
 	defaultDDPMaxPrior                = routing.DefaultDDPMaxPrior
 	defaultGraphSplitMinOwnedPaths    = routing.DefaultGraphSplitMinOwnedPaths
@@ -185,16 +187,18 @@ type taperTrialFlushPayload struct {
 // autonomous kernel DDP, and jev_taper_trials / jev_outcomes correlation.
 // Pointer-containing fields precede the scalar/sync tail to satisfy pointer-grouping invariants.
 type dynamicModelController struct {
-	mgr            *Manager
-	policyPtr      atomic.Pointer[DynamicModelPolicy]
-	trials         map[taperTaskKey]*taperTrialState
-	preparedStarts map[taperStartKey]*startRouterPrepared
-	evalInFlight   map[string]struct{}
-	taperInFlight  map[string]time.Time
-	lastEvalStep   map[string]uint32
-	taskContracts  map[taperTaskKey]bool
-	ddpSeen        map[string]bool
-	splitHinted    map[string]bool
+	mgr                  *Manager
+	policyPtr            atomic.Pointer[DynamicModelPolicy]
+	trials               map[taperTaskKey]*taperTrialState
+	preparedStarts       map[taperStartKey]*startRouterPrepared
+	evalInFlight         map[string]struct{}
+	taperInFlight        map[string]time.Time
+	lastEvalStep         map[string]uint32
+	taskContracts        map[taperTaskKey]bool
+	ddpSeen              map[string]bool
+	splitHinted          map[string]bool
+	remoteProgress       map[remoteMemberKey]*remoteProgressState
+	remoteMidTaskTaperFn RemoteMidTaskTaperFunc
 
 	// Pointer-free scalar / synchronization tail.
 	mu                   sync.Mutex
@@ -203,6 +207,7 @@ type dynamicModelController struct {
 	safeStepPollInterval time.Duration
 	waitIdleTimeout      time.Duration
 	actionRPCTimeout     time.Duration
+	remoteProgressTTL    time.Duration
 	closed               atomic.Bool
 }
 
@@ -217,10 +222,12 @@ func newDynamicModelController(mgr *Manager) *dynamicModelController {
 		taskContracts:        make(map[taperTaskKey]bool),
 		ddpSeen:              make(map[string]bool),
 		splitHinted:          make(map[string]bool),
+		remoteProgress:       make(map[remoteMemberKey]*remoteProgressState),
 		safeStepGraceTimeout: defaultSafeStepGraceTimeout,
 		safeStepPollInterval: defaultSafeStepPollInterval,
 		waitIdleTimeout:      defaultTaperWaitIdleTimeout,
 		actionRPCTimeout:     defaultTaperActionRPCTimeout,
+		remoteProgressTTL:    defaultRemoteProgressFreshTTL,
 	}
 	pol := normalizeControllerPolicy(DynamicModelPolicyFromEnv())
 	c.policyPtr.Store(&pol)
@@ -320,22 +327,27 @@ func (m *Manager) TaperExperimentReport(ctx context.Context, filter decisions.Ta
 	return runner.TaperExperimentReport(ctx, filter)
 }
 
-func (m *Manager) applyNestedDynamicModelPolicy(childSwarmID, parentSwarmID string, override *DynamicModelPolicy) *SwarmSnapshot {
+func (m *Manager) applyNestedDynamicModelPolicy(childSwarmID, parentSwarmID string, override *DynamicModelPolicy, parentMidTaskComlink *bool) *SwarmSnapshot {
 	if m == nil || childSwarmID == "" {
 		return nil
 	}
 	var eff *DynamicModelPolicy
 	if override != nil {
-		eff = normalizeControllerPolicyPtr(override)
-	} else if parentSwarmID != "" {
-		if pls, err := m.getLiveShallow(parentSwarmID); err == nil && pls != nil {
-			pls.mu.RLock()
-			if pls.aggregate.Hydrated() {
-				if pol := pls.aggregate.DynamicModelPolicy(); pol != nil {
-					eff = pol
+		eff = resolveInitDynamicModelPolicy(override, parentMidTaskComlink)
+	} else {
+		if parentSwarmID != "" {
+			if pls, err := m.getLiveShallow(parentSwarmID); err == nil && pls != nil {
+				pls.mu.RLock()
+				if pls.aggregate.Hydrated() {
+					if pol := pls.aggregate.DynamicModelPolicy(); pol != nil {
+						eff = pol
+					}
 				}
+				pls.mu.RUnlock()
 			}
-			pls.mu.RUnlock()
+		}
+		if parentMidTaskComlink != nil {
+			eff = resolveInitDynamicModelPolicy(eff, parentMidTaskComlink)
 		}
 	}
 	cls, err := m.getLiveShallow(childSwarmID)
@@ -351,6 +363,23 @@ func (m *Manager) applyNestedDynamicModelPolicy(childSwarmID, parentSwarmID stri
 	snap := cls.snapshotLocked()
 	cls.mu.Unlock()
 	return snap
+}
+
+func resolveInitDynamicModelPolicy(override *DynamicModelPolicy, parentMidTaskComlink *bool) *DynamicModelPolicy {
+	if override == nil && parentMidTaskComlink == nil {
+		return nil
+	}
+	var base DynamicModelPolicy
+	if override != nil {
+		base = *override
+	} else {
+		base = DefaultDynamicModelPolicy()
+	}
+	if parentMidTaskComlink != nil {
+		base.ParentMidTaskComlinkEnabled = *parentMidTaskComlink
+	}
+	norm := normalizeControllerPolicy(base)
+	return &norm
 }
 
 func (c *dynamicModelController) close() {
@@ -458,20 +487,33 @@ func isMemberProtectedFromStartTaper(mem *MemberRecord) bool {
 	return false
 }
 
-// isMemberProtectedFromTaper additionally excludes remote Comlink workers from
-// mid-task tapering, which requires local LS SessionState inspection and interruption.
-func isMemberProtectedFromTaper(mem *MemberRecord) bool {
+// isMemberProtectedFromTaper excludes coordinators, verifiers, and zero-token/exec
+// members from mid-task tapering, and excludes remote Comlink workers whenever
+// pol.ParentMidTaskComlinkEnabled is false.
+func isMemberProtectedFromTaper(mem *MemberRecord, pol DynamicModelPolicy) bool {
 	if isMemberProtectedFromStartTaper(mem) {
 		return true
 	}
-	return mem.Transport == TransportComlink || isComlinkConvID(mem.ConversationID)
+	if isComlinkMember(mem) {
+		return !pol.ParentMidTaskComlinkEnabled
+	}
+	return false
 }
 
 func (c *dynamicModelController) currentMemberTokenUsage(ls *liveSwarm, mem *MemberRecord) (usage lsclient.TokenUsage, ok bool, isRemote bool) {
+	return c.currentMemberTokenUsageForTask(ls, mem, "", 0)
+}
+
+func (c *dynamicModelController) currentMemberTokenUsageForTask(ls *liveSwarm, mem *MemberRecord, taskName string, gen uint64) (usage lsclient.TokenUsage, ok bool, isRemote bool) {
 	if c == nil || c.mgr == nil || mem == nil || mem.ConversationID == "" {
 		return lsclient.TokenUsage{}, false, false
 	}
-	if mem.Transport == TransportComlink || isComlinkConvID(mem.ConversationID) {
+	if isComlinkMember(mem) {
+		if ls != nil {
+			if ru, hasSplit := c.latestRemoteUsage(ls.aggregate.SwarmID(), mem.Name, mem.ConversationID, taskName, gen); hasSplit {
+				return ru, true, true
+			}
+		}
 		if ls == nil || ls.treeTracker == nil {
 			return lsclient.TokenUsage{}, false, true
 		}
@@ -620,8 +662,20 @@ func (c *dynamicModelController) targetPassesCommitGuardsLocked(ls *liveSwarm, r
 	if isTrivialReadOnlyScoutMemberOrTask(mem, rec) && (maxRank <= 0 || maxRank > 2) {
 		maxRank = 2
 	}
-	if maxRank > 0 && target.CostRank > maxRank {
+	tgtRank := target.CostRank
+	if tgtRank <= 0 {
+		tgtRank = InferModelCostRank(target.Label, target.Enum, target.Alias)
+	}
+	if maxRank > 0 && tgtRank > maxRank {
 		return false
+	}
+	if rec != nil && mem != nil {
+		if floorRank := annealMinRank(rec.CostTier); floorRank > 0 {
+			curRank := InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
+			if tgtRank < floorRank && tgtRank < curRank {
+				return false
+			}
+		}
 	}
 	if c.mgr != nil && c.mgr.bucketCtrl != nil && target.BucketID != "" {
 		if c.mgr.bucketCtrl.IsBucketFrozen(target.BucketID) ||

@@ -479,3 +479,237 @@ func TestModelTaper_Fixes_StartRouterClampsToFloorRank(t *testing.T) {
 		}
 	}
 }
+
+func TestModelTaper_Fixes_P0MidTaskAnnealMinRankFloorAndCommitGuard(t *testing.T) {
+	tr := &taperTestTransport{
+		handler: func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+			if hook == decisions.HookTaskStartRouter {
+				return makeStartRouterResp("frontier_heavy", 0.92, 3, 3.0)
+			}
+			return makeModelTaperResp("taper_model", 0.96, false, 1)
+		},
+	}
+	h, tls, _ := newTaperTestHarness(t, tr)
+	tls.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{
+		synthBucketLite:      85,
+		synthBucketFlashNext: 85,
+		synthBucketProNext:   85,
+		synthBucketAlpha:     85,
+		synthBucket3P:        85,
+	}))
+	f := h.initSwarm("conv-coord-mid-floor", "Mid-Task Floor Guard", "Enforce annealMinRank(rec.CostTier) in mid-task taper and commit guards", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.Mode = TaperModeActive
+			p.TreatmentPct = 100
+			p.StartRoutingEnabled = false
+			p.AllowLiteTail = true
+			p.MinStepsBeforeTaper = 3
+			p.MinModelCallsBeforeTaper = 1
+			p.CheckIntervalSteps = 20
+			p.CheckIntervalCalls = 1
+			p.MaxSwitchesPerGen = 2
+			p.SafeStepGate = true
+		})
+	})
+	spawnParked(f, "v1", RoleVerifier, "opus-high")
+
+	// 1. CostTierCritical (floor=4): pro-next MUST NOT taper down to flash-next mid-task.
+	wCrit := spawnTaperable(f, "w-crit", "pro-next")
+	f.task("t_mid_crit", "Critical mid-task floor", func(r *CreateTaskRequest) {
+		r.CostTier = CostTierCritical
+		r.OwnedPaths = []string{"floor/crit.go"}
+	})
+	claimAndWake(f, "t_mid_crit", wCrit.Name)
+	seedWatchdogTaperBaseline(t, h, tls, f.id, wCrit.Name, f.conv(wCrit.Name), 3)
+	tls.setSessionState(f.conv(wCrit.Name), lsclient.SessionState{
+		Status:    "CASCADE_RUN_STATUS_RUNNING",
+		StepCount: 6,
+		Usage:     &lsclient.TokenUsage{ModelCalls: 3, InputTokens: 2000, OutputTokens: 400},
+	})
+	swCrit, actCrit, err := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_mid_crit", wCrit.Name)
+	noErr(t, err, "mid-task critical floor")
+	wantTrue(t, !swCrit && actCrit == "keep", "CostTierCritical must block mid-task taper_model (got sw=%v act=%q)", swCrit, actCrit)
+	wantEq(t, f.state().Members[wCrit.Name].ModelEnum, synthCodeProNext, "CostTierCritical keeps pro-next")
+
+	// 2. CostTierStandard (floor=2) with AllowLiteTail=true: flash-next MUST NOT taper down to flash-lite.
+	wStd := spawnTaperable(f, "w-std", "flash-next")
+	f.task("t_mid_std", "Standard mid-task floor", func(r *CreateTaskRequest) {
+		r.CostTier = CostTierStandard
+		r.OwnedPaths = []string{"floor/std.go"}
+	})
+	claimAndWake(f, "t_mid_std", wStd.Name)
+	seedWatchdogTaperBaseline(t, h, tls, f.id, wStd.Name, f.conv(wStd.Name), 3)
+	tls.setSessionState(f.conv(wStd.Name), lsclient.SessionState{
+		Status:    "CASCADE_RUN_STATUS_RUNNING",
+		StepCount: 6,
+		Usage:     &lsclient.TokenUsage{ModelCalls: 3, InputTokens: 2000, OutputTokens: 400},
+	})
+	swStd, actStd, err := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_mid_std", wStd.Name)
+	noErr(t, err, "mid-task standard floor")
+	wantTrue(t, !swStd && actStd == "keep", "CostTierStandard must block flash-next -> flash-lite (got sw=%v act=%q)", swStd, actStd)
+	wantEq(t, f.state().Members[wStd.Name].ModelEnum, synthCodeFlashNext, "CostTierStandard keeps flash-next")
+
+	// 3. CostTierComplex (annealMinRank=2): pro-next MAY taper to flash-next, then flash-next MUST NOT drop to flash-lite.
+	wCplx := spawnTaperable(f, "w-cplx", "pro-next")
+	f.task("t_mid_cplx", "Complex mid-task floor", func(r *CreateTaskRequest) {
+		r.CostTier = CostTierComplex
+		r.OwnedPaths = []string{"floor/cplx.go"}
+	})
+	claimAndWake(f, "t_mid_cplx", wCplx.Name)
+	seedWatchdogTaperBaseline(t, h, tls, f.id, wCplx.Name, f.conv(wCplx.Name), 3)
+	tls.setSessionState(f.conv(wCplx.Name), lsclient.SessionState{
+		Status:    "CASCADE_RUN_STATUS_RUNNING",
+		StepCount: 6,
+		Usage:     &lsclient.TokenUsage{ModelCalls: 3, InputTokens: 2000, OutputTokens: 400},
+	})
+	swCplx, actCplx, err := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_mid_cplx", wCplx.Name)
+	noErr(t, err, "mid-task complex step-down to rank 2")
+	wantTrue(t, swCplx && actCplx == "taper_model", "CostTierComplex permits pro-next -> flash-next (got sw=%v act=%q)", swCplx, actCplx)
+	wantEq(t, f.state().Members[wCplx.Name].ModelEnum, synthCodeFlashNext, "CostTierComplex tapered to flash-next")
+
+	// Direct commit-guard check: targetPassesCommitGuardsLocked MUST reject below-floor downward target while allowing upward escalation.
+	ls := f.live()
+	ls.mu.RLock()
+	critRec := ls.aggregate.Task("t_mid_crit")
+	critMem := ls.aggregate.Member(wCrit.Name)
+	stdRec := ls.aggregate.Task("t_mid_std")
+	stdMem := ls.aggregate.Member(wStd.Name)
+	downCritOK := h.mgr.dynamicModel.targetPassesCommitGuardsLocked(ls, critRec, critMem, TaperRungDecision{
+		Alias: "flash-next", Enum: synthCodeFlashNext, Label: "Gemini Flash Next", BucketID: synthBucketFlashNext, CostRank: 2,
+	})
+	downStdLiteOK := h.mgr.dynamicModel.targetPassesCommitGuardsLocked(ls, stdRec, stdMem, TaperRungDecision{
+		Alias: "flash-lite", Enum: synthCodeLite, Label: "Gemini 3.5 Flash Lite", BucketID: synthBucketLite, CostRank: 1,
+	})
+	upStdProOK := h.mgr.dynamicModel.targetPassesCommitGuardsLocked(ls, stdRec, stdMem, TaperRungDecision{
+		Alias: "pro-next", Enum: synthCodeProNext, Label: "Gemini Pro Next", BucketID: synthBucketProNext, CostRank: 4,
+	})
+	ls.mu.RUnlock()
+	wantTrue(t, !downCritOK, "commit guard must reject pro-next -> flash-next on CostTierCritical")
+	wantTrue(t, !downStdLiteOK, "commit guard must reject flash-next -> flash-lite on CostTierStandard")
+	wantTrue(t, upStdProOK, "commit guard must allow upward escalation flash-next -> pro-next")
+}
+
+func TestModelTaper_Fixes_P0StartTaperPopulatesAnnealStepAndReheats(t *testing.T) {
+	profile := "fast_standard"
+	tr := &taperTestTransport{
+		handler: func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+			if hook == decisions.HookTaskStartRouter {
+				return makeStartRouterResp(profile, 0.94, 1, 1.0)
+			}
+			return makeModelTaperResp("keep", 0.90, false, 1)
+		},
+	}
+	h, _, _ := newTaperTestHarness(t, tr)
+	f := h.initSwarm("conv-coord-start-anneal", "Start Taper AnnealStep", "ModelTaperStart populates AnnealStep/AnnealedFrom for symmetric reheat", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoEscalate = boolPtr(true)
+		r.AutoDispatch = boolPtr(false)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.Mode = TaperModeActive
+			p.TreatmentPct = 100
+			p.StartRoutingEnabled = true
+		})
+	})
+	spawnParked(f, "v1", RoleVerifier, "opus-high")
+
+	// 1. Step-down at start (pro-next -> flash-next): AnnealStep=1, AnnealedFrom populated, blocking dissent symmetrically reheats back to pro-next.
+	wDown := spawnTaperable(f, "w-down", "pro-next")
+	f.task("t_start_down", "Start step-down task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"anneal/down.go"} })
+	f.claim("t_start_down", wDown.Name)
+	memDown := f.state().Members[wDown.Name]
+	wantEq(t, memDown.ModelEnum, synthCodeFlashNext, "start-tapered down to flash-next")
+	wantEq(t, memDown.AnnealStep, 1, "ModelTaperStart step-down must increment AnnealStep")
+	wantTrue(t, memDown.AnnealedFrom != "", "ModelTaperStart step-down must populate AnnealedFrom")
+	wantEq(t, memDown.InitialModel, wDown.ModelRequested, "ModelTaperStart preserves InitialModel")
+
+	f.report(wDown.Name, "t_start_down", "gen1 output")
+	f.review("v1", "t_start_down", true, "missing edge case -> triggers symmetric reheat")
+	waitFor(t, 2*time.Second, "blocking dissent symmetrically reheats start-tapered worker to pro-next", func() bool {
+		st := f.state()
+		m := st.Members[wDown.Name]
+		tk := st.Tasks["t_start_down"]
+		return m != nil && m.ModelEnum == synthCodeProNext && m.AnnealStep == 0 && m.AnnealedFrom == "" && tk != nil && tk.Generation == 2
+	})
+
+	// 2. Step-up at start (flash-next -> pro-next): MUST NOT mark AnnealStep > 0 or AnnealedFrom = flash-next.
+	profile = "frontier_heavy"
+	wUp := spawnTaperable(f, "w-up", "flash-next")
+	f.task("t_start_up", "Start step-up task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"anneal/up.go"} })
+	f.claim("t_start_up", wUp.Name)
+	memUp := f.state().Members[wUp.Name]
+	wantEq(t, memUp.ModelEnum, synthCodeProNext, "start-routed up to pro-next")
+	wantEq(t, memUp.AnnealStep, 0, "ModelTaperStart step-up must keep AnnealStep == 0")
+	wantEq(t, memUp.AnnealedFrom, "", "ModelTaperStart step-up must keep AnnealedFrom empty")
+}
+
+func TestModelTaper_Fixes_P0StartRouterConfidenceGating(t *testing.T) {
+	var curProfile string
+	var curConf float64
+	tr := &taperTestTransport{
+		handler: func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+			if hook == decisions.HookTaskStartRouter {
+				return makeStartRouterResp(curProfile, curConf, 1, 1.0)
+			}
+			return makeModelTaperResp("keep", 0.90, false, 1)
+		},
+	}
+	h, tls, _ := newTaperTestHarness(t, tr)
+	f := h.initSwarm("conv-coord-start-conf", "Start Confidence Gate", "Enforce MinConfThinking/MinConfModel/MinConfEscalate in evaluateTaskStartInternal", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.Mode = TaperModeActive
+			p.TreatmentPct = 100
+			p.StartRoutingEnabled = true
+			p.MinConfThinking = 0.68
+			p.MinConfModel = 0.75
+			p.MinConfEscalate = 0.80
+		})
+	})
+
+	// 1. model_tier step-down: conf 0.70 < MinConfModel (0.75) blocked; conf 0.75 allowed.
+	wModel := spawnTaperable(f, "w-conf-model", "pro-next")
+	f.task("t_conf_m_low", "Model tier low conf", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"conf/m1.go"} })
+	curProfile, curConf = "fast_standard", 0.70
+	prepLow, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_conf_m_low", wModel.Name)
+	noErr(t, err, "EvaluateTaskStart model low conf")
+	wantTrue(t, prepLow != nil && !prepLow.ShouldSwitch, "conf 0.70 < MinConfModel 0.75 must block start switch")
+
+	f.task("t_conf_m_ok", "Model tier ok conf", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"conf/m2.go"} })
+	curProfile, curConf = "fast_standard", 0.75
+	prepOK, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_conf_m_ok", wModel.Name)
+	noErr(t, err, "EvaluateTaskStart model ok conf")
+	wantTrue(t, prepOK != nil && prepOK.ShouldSwitch && prepOK.Target.Enum == synthCodeFlashNext, "conf 0.75 >= MinConfModel 0.75 must allow start switch")
+
+	// 2. thinking_effort step-down: conf 0.65 < MinConfThinking (0.68) blocked; conf 0.70 allowed (even though < MinConfModel 0.75).
+	setThinkingCatalog(tls)
+	wThink := spawnTaperable(f, "w-conf-think", "alpha-xhigh")
+	setStandardCatalog(tls)
+	f.task("t_conf_t_low", "Thinking low conf", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"conf/t1.go"} })
+	curProfile, curConf = "reasoning_high", 0.65
+	prepTLow, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_conf_t_low", wThink.Name)
+	noErr(t, err, "EvaluateTaskStart thinking low conf")
+	wantTrue(t, prepTLow != nil && !prepTLow.ShouldSwitch, "conf 0.65 < MinConfThinking 0.68 must block thinking start switch")
+
+	f.task("t_conf_t_ok", "Thinking ok conf", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"conf/t2.go"} })
+	curProfile, curConf = "reasoning_high", 0.70
+	prepTOK, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_conf_t_ok", wThink.Name)
+	noErr(t, err, "EvaluateTaskStart thinking ok conf")
+	wantTrue(t, prepTOK != nil && prepTOK.ShouldSwitch && prepTOK.Target.Enum == synthCodeAlphaHigh, "conf 0.70 >= MinConfThinking 0.68 must allow thinking start switch")
+
+	// 3. step-up escalation at start (flash-next -> pro-next): conf 0.78 < MinConfEscalate (0.80) blocked; conf 0.82 allowed.
+	wEsc := spawnTaperable(f, "w-conf-esc", "flash-next")
+	f.task("t_conf_e_low", "Escalate low conf", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"conf/e1.go"} })
+	curProfile, curConf = "frontier_heavy", 0.78
+	prepELow, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_conf_e_low", wEsc.Name)
+	noErr(t, err, "EvaluateTaskStart escalate low conf")
+	wantTrue(t, prepELow != nil && !prepELow.ShouldSwitch, "conf 0.78 < MinConfEscalate 0.80 must block start step-up")
+
+	f.task("t_conf_e_ok", "Escalate ok conf", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"conf/e2.go"} })
+	curProfile, curConf = "frontier_heavy", 0.82
+	prepEOK, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_conf_e_ok", wEsc.Name)
+	noErr(t, err, "EvaluateTaskStart escalate ok conf")
+	wantTrue(t, prepEOK != nil && prepEOK.ShouldSwitch && prepEOK.Target.Enum == synthCodeProNext, "conf 0.82 >= MinConfEscalate 0.80 must allow start step-up")
+}

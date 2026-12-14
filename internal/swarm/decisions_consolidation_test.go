@@ -390,6 +390,13 @@ func TestDecisionsIsolation_DedicatedIsolatedRunnerAndOutcomeTrackingBySource(t 
 	wantTrue(t, h.mgr.IsolatedDecisionsRunner() == nil, "expected nil after clearing isolated runner")
 }
 
+// The runner must opt in before the manager can allow a live triage notice.
+// DefaultConfig leaves dissent in shadow mode.
+func enableDissentForTrial(cfg *decisions.Config) {
+	cfg.ActiveHooks = append(cfg.ActiveHooks, decisions.HookDissentTriage)
+	cfg.ActiveHooksSet = true
+}
+
 func TestDecisionsDissent_ConsistentRoutineReworkSuppressionAcrossBothPaths(t *testing.T) {
 	clearDecisionsPolicyEnv(t)
 
@@ -415,7 +422,7 @@ func TestDecisionsDissent_ConsistentRoutineReworkSuppressionAcrossBothPaths(t *t
 						}
 						return choiceResp("action", "none", 0.90, nil), nil
 					},
-				}, nil)
+				}, enableDissentForTrial)
 				h.mgr.SetJevRunner(r)
 				h.mgr.SetDecisionsRunner(r)
 			} else {
@@ -550,7 +557,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 				}
 				return choiceResp("action", "none", 0.90, nil), nil
 			},
-		}, nil)
+		}, enableDissentForTrial)
 
 		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
 		defer h.mgr.Close()
@@ -598,7 +605,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 				}
 				return choiceResp("action", "none", 0.90, nil), nil
 			},
-		}, nil)
+		}, enableDissentForTrial)
 
 		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
 		defer h.mgr.Close()

@@ -87,10 +87,9 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 
 	swarmID := ls.aggregate.SwarmID()
 	key := taperTaskKey{swarmID: swarmID, taskName: rec.Name}
-	arm, _ := AssignExperimentArm(swarmID+":"+rec.Name, pol.TreatmentPct)
 	now := c.nowUTC()
 
-	curUsage, _, isRemote := c.currentMemberTokenUsage(ls, mem)
+	curUsage, _, isRemote := c.currentMemberTokenUsageForTask(ls, mem, rec.Name, rec.Generation)
 
 	c.mu.Lock()
 	startKey := taperStartKey{swarmID: swarmID, taskName: rec.Name, memberName: mem.Name}
@@ -101,6 +100,13 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 		}
 	}
 	existing := c.trials[key]
+	expID := DefaultTaperExperimentID
+	if existing != nil && !existing.Finalized && strings.TrimSpace(existing.ExperimentID) != "" {
+		expID = existing.ExperimentID
+	} else if prep != nil && strings.TrimSpace(prep.ExperimentID) != "" {
+		expID = prep.ExperimentID
+	}
+	arm, _ := AssignExperimentArmForExperiment(expID, swarmID+":"+rec.Name, pol.TreatmentPct)
 	if existing == nil || existing.Finalized {
 		initEnum := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
 		existing = &taperTrialState{
@@ -108,7 +114,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 			TaskName:             rec.Name,
 			MemberName:           mem.Name,
 			ConvID:               mem.ConversationID,
-			ExperimentID:         DefaultTaperExperimentID,
+			ExperimentID:         expID,
 			Category:             cat,
 			CheckpointGroup:      cpGroup,
 			Arm:                  arm,
@@ -199,7 +205,7 @@ func (c *dynamicModelController) onTaskReportedLocked(ls *liveSwarm, rec *TaskRe
 		return
 	}
 	key := taperTaskKey{swarmID: ls.aggregate.SwarmID(), taskName: rec.Name}
-	curUsage, hasUsage, isRemote := c.currentMemberTokenUsage(ls, mem)
+	curUsage, hasUsage, isRemote := c.currentMemberTokenUsageForTask(ls, mem, rec.Name, rec.Generation)
 
 	c.mu.Lock()
 	st := c.trials[key]
@@ -223,7 +229,7 @@ func (c *dynamicModelController) onTaskReportedLocked(ls *liveSwarm, rec *TaskRe
 		}
 		if hasUsage {
 			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
-			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 {
+			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && st.TaskUsage.CacheWriteTokens == 0 && st.TaskUsage.ThinkingTokens == 0 {
 				appendUniqueTrialNote(st, "remote_total_tokens_only")
 			}
 		}
@@ -400,7 +406,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		return
 	}
 
-	curUsage, hasUsage, isRemote := c.currentMemberTokenUsage(ls, mem)
+	curUsage, hasUsage, isRemote := c.currentMemberTokenUsageForTask(ls, mem, rec.Name, rec.Generation)
 
 	now := c.nowUTC()
 	var payload *taperTrialFlushPayload
@@ -425,7 +431,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		}
 		if hasUsage {
 			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
-			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 {
+			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && st.TaskUsage.CacheWriteTokens == 0 && st.TaskUsage.ThinkingTokens == 0 {
 				appendUniqueTrialNote(st, "remote_total_tokens_only")
 			}
 		}
@@ -645,6 +651,7 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 						if st := c.trials[taperTaskKey{swarmID: trial.SwarmID, taskName: trial.TaskName}]; st != nil {
 							accountUsageDeltaLocked(st, *u, payload.CurEnum, payload.CurLabel, payload.CurReq, st.IsRemote || payload.IsRemote)
 							trial.CostEstimateUSD = st.CostEstimateUSD
+							trial.Notes = st.Notes
 							trial.InputTokens = st.TaskUsage.InputTokens
 							trial.OutputTokens = st.TaskUsage.OutputTokens
 							trial.ThinkingTokens = st.TaskUsage.ThinkingTokens
@@ -719,10 +726,13 @@ func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum,
 	st.TaskUsage.OutputTokens += delta.Delta.OutputTokens
 	st.TaskUsage.ThinkingTokens += delta.Delta.ThinkingTokens
 	st.TaskUsage.ModelCalls += delta.Delta.ModelCalls
+	if delta.AggregateOnlyRemote {
+		appendUniqueTrialNote(st, "remote_aggregate_only")
+	}
 	st.CostEstimateUSD += delta.CostUSD
 	st.LastAccountedUsage = fromRoutingTokenUsage(delta.NextLastAccounted)
 }
 
-func estimateTaperSegmentCostUSD(rank int, dIn, dCache, dOut, dThink int64, dCalls int) float64 {
-	return routing.EstimateSegmentCostUSD(rank, dIn, dCache, dOut, dThink, dCalls)
+func estimateTaperSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int) float64 {
+	return routing.EstimateSegmentCostUSD(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls)
 }

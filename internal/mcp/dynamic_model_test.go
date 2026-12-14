@@ -44,32 +44,39 @@ func TestNexSwarmInitSchema_DynamicModelPolicy(t *testing.T) {
 	if !strings.Contains(desc, "thinking_effort") || !strings.Contains(desc, "model_tier") {
 		t.Fatalf("dynamic_model_policy description should note thinking_effort vs model_tier isolation, got %q", desc)
 	}
+	if !strings.Contains(strings.ToLower(desc), "parent-driven mid-task tapering") {
+		t.Fatalf("dynamic_model_policy description should encourage parent-driven mid-task tapering by default, got %q", desc)
+	}
+	if !strings.Contains(strings.ToLower(initDef.Description), "parent-driven mid-task tapering") {
+		t.Fatalf("nex_swarm_init description should mention parent-driven mid-task tapering, got %q", initDef.Description)
+	}
 
 	wantProps := map[string]string{
-		"mode":                         "string",
-		"min_conf_thinking":            "number",
-		"min_conf_model":               "number",
-		"min_conf_escalate":            "number",
-		"min_model_calls_before_taper": "integer",
-		"min_steps_before_taper":       "integer",
-		"check_interval_calls":         "integer",
-		"check_interval_steps":         "integer",
-		"switch_cooldown_sec":          "integer",
-		"max_switches_per_gen":         "integer",
-		"sync_decision_timeout_ms":     "integer",
-		"treatment_pct":                "integer",
-		"safe_step_gate":               "boolean",
-		"start_routing_enabled":        "boolean",
-		"graph_propagation_enabled":    "boolean",
-		"allow_lite_tail":              "boolean",
+		"mode":                            "string",
+		"min_conf_thinking":               "number",
+		"min_conf_model":                  "number",
+		"min_conf_escalate":               "number",
+		"min_model_calls_before_taper":    "integer",
+		"min_steps_before_taper":          "integer",
+		"check_interval_calls":            "integer",
+		"check_interval_steps":            "integer",
+		"switch_cooldown_sec":             "integer",
+		"max_switches_per_gen":            "integer",
+		"sync_decision_timeout_ms":        "integer",
+		"treatment_pct":                   "integer",
+		"safe_step_gate":                  "boolean",
+		"start_routing_enabled":           "boolean",
+		"graph_propagation_enabled":       "boolean",
+		"allow_lite_tail":                 "boolean",
+		"parent_mid_task_comlink_enabled": "boolean",
 	}
 
 	policyProps, ok := rawPolicy["properties"].(map[string]any)
 	if !ok {
 		t.Fatal("dynamic_model_policy missing properties map")
 	}
-	if len(policyProps) != 16 {
-		t.Fatalf("dynamic_model_policy property count = %d, want 16", len(policyProps))
+	if len(policyProps) != 17 {
+		t.Fatalf("dynamic_model_policy property count = %d, want 17", len(policyProps))
 	}
 	// Verify schema properties match exact JSON tags of swarm.DynamicModelPolicy.
 	rt := reflect.TypeOf(swarm.DynamicModelPolicy{})
@@ -161,9 +168,9 @@ func TestNexSwarmInit_DynamicModelPolicy_PartialPreservesDefaultsAndABMode(t *te
 	if dmp.TreatmentPct != 50 {
 		t.Fatalf("TreatmentPct = %d, want 50", dmp.TreatmentPct)
 	}
-	if !dmp.SafeStepGate || !dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled {
-		t.Fatalf("expected default-true bools preserved, got safe_step_gate=%t start_routing=%t graph_propagation=%t",
-			dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled)
+	if !dmp.SafeStepGate || !dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled || !dmp.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected default-true bools preserved, got safe_step_gate=%t start_routing=%t graph_propagation=%t parent_mid_task_comlink=%t",
+			dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.ParentMidTaskComlinkEnabled)
 	}
 	if dmp.AllowLiteTail {
 		t.Fatalf("expected allow_lite_tail=false by default, got true")
@@ -185,7 +192,8 @@ func TestNexSwarmInit_DynamicModelPolicy_PartialPreservesDefaultsAndABMode(t *te
 	if !strings.Contains(text, "- **Dynamic Model Policy:**") ||
 		!strings.Contains(text, "mode=`ab`") ||
 		!strings.Contains(text, "treatment_pct=50") ||
-		!strings.Contains(text, "safe_step_gate=`true`") {
+		!strings.Contains(text, "safe_step_gate=`true`") ||
+		!strings.Contains(text, "parent_mid_task_comlink=`true`") {
 		t.Fatalf("expected Dynamic Model Policy summary line in response, got:\n%s", text)
 	}
 }
@@ -201,22 +209,23 @@ func TestNexSwarmInit_DynamicModelPolicy_ExplicitBoolFalseAndBoundaryValues(t *t
 			"title":        "Explicit False & 0%",
 			"goal_purpose": "Verify explicit false overrides and treatment_pct=0",
 			"dynamic_model_policy": map[string]any{
-				"mode":                         "active",
-				"min_conf_thinking":            0.55,
-				"min_conf_model":               0.8,
-				"min_conf_escalate":            1.0,
-				"min_model_calls_before_taper": 1,
-				"min_steps_before_taper":       3,
-				"check_interval_calls":         1,
-				"check_interval_steps":         4,
-				"switch_cooldown_sec":          15,
-				"max_switches_per_gen":         3,
-				"sync_decision_timeout_ms":     1200,
-				"treatment_pct":                0,
-				"safe_step_gate":               false,
-				"start_routing_enabled":        false,
-				"graph_propagation_enabled":    false,
-				"allow_lite_tail":              true,
+				"mode":                            "active",
+				"min_conf_thinking":               0.55,
+				"min_conf_model":                  0.8,
+				"min_conf_escalate":               1.0,
+				"min_model_calls_before_taper":    1,
+				"min_steps_before_taper":          3,
+				"check_interval_calls":            1,
+				"check_interval_steps":            4,
+				"switch_cooldown_sec":             15,
+				"max_switches_per_gen":            3,
+				"sync_decision_timeout_ms":        1200,
+				"treatment_pct":                   0,
+				"safe_step_gate":                  false,
+				"start_routing_enabled":           false,
+				"graph_propagation_enabled":       false,
+				"allow_lite_tail":                 true,
+				"parent_mid_task_comlink_enabled": false,
 			},
 		})
 		sid, _ := h.Mgr.SwarmIDForConversation(coordConv)
@@ -226,14 +235,14 @@ func TestNexSwarmInit_DynamicModelPolicy_ExplicitBoolFalseAndBoundaryValues(t *t
 			t.Fatal("expected non-nil DynamicModelPolicy")
 		}
 		if dmp.Mode != swarm.TaperModeActive || dmp.TreatmentPct != 0 ||
-			dmp.SafeStepGate || dmp.StartRoutingEnabled || dmp.GraphPropagationEnabled || !dmp.AllowLiteTail ||
+			dmp.SafeStepGate || dmp.StartRoutingEnabled || dmp.GraphPropagationEnabled || !dmp.AllowLiteTail || dmp.ParentMidTaskComlinkEnabled ||
 			dmp.MinConfThinking != 0.55 || dmp.MinConfModel != 0.8 || dmp.MinConfEscalate != 1.0 ||
 			dmp.MinModelCallsBeforeTaper != 1 || dmp.MinStepsBeforeTaper != 3 ||
 			dmp.CheckIntervalCalls != 1 || dmp.CheckIntervalSteps != 4 ||
 			dmp.SwitchCooldownSec != 15 || dmp.MaxSwitchesPerGen != 3 || dmp.SyncDecisionTimeoutMs != 1200 {
 			t.Fatalf("unexpected policy values: %+v", *dmp)
 		}
-		if !strings.Contains(res.Content[0].Text, "treatment_pct=0") || !strings.Contains(res.Content[0].Text, "safe_step_gate=`false`") {
+		if !strings.Contains(res.Content[0].Text, "treatment_pct=0") || !strings.Contains(res.Content[0].Text, "safe_step_gate=`false`") || !strings.Contains(res.Content[0].Text, "parent_mid_task_comlink=`false`") {
 			t.Fatalf("summary line missing overridden values:\n%s", res.Content[0].Text)
 		}
 	})
@@ -339,6 +348,7 @@ func TestNexSwarmInit_DynamicModelPolicy_Rejections(t *testing.T) {
 		{"bool_field_wrong_type_int", map[string]any{"start_routing_enabled": 2}},
 		{"bool_field_wrong_type_obj", map[string]any{"graph_propagation_enabled": map[string]any{}}},
 		{"allow_lite_tail_wrong_type", map[string]any{"allow_lite_tail": "nope"}},
+		{"parent_mid_task_comlink_wrong_type", map[string]any{"parent_mid_task_comlink_enabled": "maybe"}},
 	}
 
 	h := newMCPTestHarness(t)
@@ -391,6 +401,7 @@ func TestParseDynamicModelPolicyArg_StrictDirectValidation(t *testing.T) {
 		{"inf_int_field", map[string]any{"switch_cooldown_sec": math.Inf(1)}},
 		{"non_int_json_number", map[string]any{"treatment_pct": json.Number("12.5")}},
 		{"string_for_bool", map[string]any{"safe_step_gate": "true"}},
+		{"string_for_parent_mid_task_comlink", map[string]any{"parent_mid_task_comlink_enabled": "false"}},
 		{"int_for_bool", map[string]any{"start_routing_enabled": 1}},
 		{"string_for_int", map[string]any{"treatment_pct": "50"}},
 		{"int_for_mode", map[string]any{"mode": 1}},
@@ -403,5 +414,97 @@ func TestParseDynamicModelPolicyArg_StrictDirectValidation(t *testing.T) {
 				t.Fatalf("%s: expected error, got %+v", tc.name, got)
 			}
 		})
+	}
+}
+
+func TestNexSwarmInit_TopLevelParentMidTaskComlinkShorthand(t *testing.T) {
+	t.Parallel()
+	h := newMCPTestHarness(t)
+
+	// 1. Root swarm with top-level shorthand alone initializes default policy with override.
+	rootFalseConv := "conv-pmt-top-false"
+	h.mustCall(t, rootFalseConv, "nex_swarm_init", map[string]any{
+		"title":                           "TopLevel PMT False",
+		"goal_purpose":                    "Verify top-level parent_mid_task_comlink_enabled=false",
+		"parent_mid_task_comlink_enabled": false,
+	})
+	sidFalse, _ := h.Mgr.SwarmIDForConversation(rootFalseConv)
+	snapFalse, _ := h.Mgr.GetSwarm(sidFalse)
+	if snapFalse.DynamicModelPolicy == nil || snapFalse.DynamicModelPolicy.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected ParentMidTaskComlinkEnabled=false, got %+v", snapFalse.DynamicModelPolicy)
+	}
+	if snapFalse.DynamicModelPolicy.Mode != swarm.DefaultTaperMode {
+		t.Fatalf("expected default mode %q, got %q", swarm.DefaultTaperMode, snapFalse.DynamicModelPolicy.Mode)
+	}
+
+	// 2. Top-level shorthand merges into dynamic_model_policy when nested field is omitted.
+	mergeConv := "conv-pmt-merge"
+	h.mustCall(t, mergeConv, "nex_swarm_init", map[string]any{
+		"title":                           "TopLevel PMT Merge",
+		"goal_purpose":                    "Merge top-level shorthand with dynamic_model_policy",
+		"parent_mid_task_comlink_enabled": false,
+		"dynamic_model_policy": map[string]any{
+			"mode": "active",
+		},
+	})
+	sidMerge, _ := h.Mgr.SwarmIDForConversation(mergeConv)
+	snapMerge, _ := h.Mgr.GetSwarm(sidMerge)
+	if snapMerge.DynamicModelPolicy == nil || snapMerge.DynamicModelPolicy.Mode != swarm.TaperModeActive || snapMerge.DynamicModelPolicy.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected merged active policy with ParentMidTaskComlinkEnabled=false, got %+v", snapMerge.DynamicModelPolicy)
+	}
+
+	// 3. Conflicting top-level and nested values reject cleanly.
+	conflictRes := h.call("conv-pmt-conflict", "nex_swarm_init", map[string]any{
+		"title":                           "Conflict",
+		"goal_purpose":                    "Reject conflicting parent_mid_task_comlink_enabled",
+		"parent_mid_task_comlink_enabled": false,
+		"dynamic_model_policy": map[string]any{
+			"parent_mid_task_comlink_enabled": true,
+		},
+	})
+	if !conflictRes.IsError || !strings.Contains(conflictRes.Content[0].Text, "conflicting") {
+		t.Fatalf("expected conflict error, got %+v", conflictRes)
+	}
+
+	// 4. Nested child passing top-level parent_mid_task_comlink_enabled=true preserves parent mode=active.
+	parentConv := "conv-pmt-parent"
+	h.mustCall(t, parentConv, "nex_swarm_init", map[string]any{
+		"title":        "Parent Active",
+		"goal_purpose": "Verify child preserves inherited dynamic_model_policy mode",
+		"dynamic_model_policy": map[string]any{
+			"mode":                            "active",
+			"parent_mid_task_comlink_enabled": false,
+		},
+	})
+	parentSID, _ := h.Mgr.SwarmIDForConversation(parentConv)
+	h.mustCall(t, parentConv, "nex_worker_spawn", map[string]any{
+		"swarm_id": parentSID,
+		"name":     "w1",
+		"role":     "worker",
+		"brief":    "sprout child",
+	})
+	h.mustCall(t, parentConv, "nex_task_create", map[string]any{
+		"swarm_id": parentSID,
+		"tasks": []any{
+			map[string]any{"name": "parent_t1", "purpose": "sprout", "owned_paths": []any{"pkg/**"}},
+		},
+	})
+	parentSnap, _ := h.Mgr.GetSwarm(parentSID)
+	wConv := parentSnap.Members["w1"].ConversationID
+	h.mustCall(t, wConv, "nex_task_claim", map[string]any{"swarm_id": parentSID, "task_name": "parent_t1"})
+
+	childRes := h.mustCall(t, wConv, "nex_swarm_init", map[string]any{
+		"parent_swarm_id":                 parentSID,
+		"parent_task_name":                "parent_t1",
+		"title":                           "Child Inherit",
+		"goal_purpose":                    "Inherit parent active mode while enabling comlink taper",
+		"parent_mid_task_comlink_enabled": true,
+	})
+	childSnap, ok := childRes.StructuredContent.(*swarm.SwarmSnapshot)
+	if !ok || childSnap == nil || childSnap.DynamicModelPolicy == nil {
+		t.Fatalf("expected child swarm with DynamicModelPolicy, got ok=%v snap=%+v", ok, childSnap)
+	}
+	if childSnap.DynamicModelPolicy.Mode != swarm.TaperModeActive || !childSnap.DynamicModelPolicy.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected child to inherit mode=active and apply parent_mid_task_comlink_enabled=true, got %+v", childSnap.DynamicModelPolicy)
 	}
 }

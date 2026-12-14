@@ -272,15 +272,15 @@ func TestStubbyTransport_QuotaBucketExtensionAndCall(t *testing.T) {
 			}
 			return `
 answers {
-  key: "verdict"
+  key: "triage_action"
   value {
     confidence: 0.95
     applicability: 1.0
     choice {
-      choice: "ACCEPT"
-      probabilities { key: "ACCEPT" value: 0.95 }
-      probabilities { key: "CONTINUE" value: 0.04 }
-      probabilities { key: "REJECT" value: 0.01 }
+      choice: "rework"
+      probabilities { key: "rework" value: 0.95 }
+      probabilities { key: "override_accept" value: 0.04 }
+      probabilities { key: "reject_or_abort" value: 0.01 }
     }
   }
 }
@@ -290,14 +290,15 @@ usage { total_input_tokens: 210 total_output_tokens: 0 total_tokens: 210 }
 	})
 	defer func() { _ = tr.Close() }()
 
-	spec := BuildGoalGatePrompt(GoalGateInput{
-		PipelineName:       "build-and-verify",
-		NodeID:             "n1",
-		NodeGoal:           "Ship feature",
-		AcceptanceCriteria: "go test passes",
-		AgentOutput:        "All tests passed",
-		Turn:               1,
-		MaxTurns:           5,
+	spec := BuildDissentTriagePrompt(DissentTriageInput{
+		SwarmID:       "swm-1",
+		TaskName:      "t1_feature",
+		DissentPolicy: "block_fast",
+		Witness:       "v1",
+		Worker:        "w1",
+		Assessment:    "Missing unit test for edge case",
+		ReportSummary: "Implemented feature",
+		Generation:    1,
 	})
 	resp, err := tr.CreateDecision(context.Background(), spec.Request)
 	if err != nil {
@@ -319,8 +320,8 @@ usage { total_input_tokens: 210 total_output_tokens: 0 total_tokens: 210 }
 	if resp.Usage == nil || resp.Usage.TotalInputTokens != 210 {
 		t.Fatalf("unexpected usage: %+v", resp.Usage)
 	}
-	if resp.Answers["verdict"].Choice == nil || resp.Answers["verdict"].Choice.Choice != "ACCEPT" {
-		t.Fatalf("unexpected answer: %+v", resp.Answers["verdict"])
+	if resp.Answers["triage_action"].Choice == nil || resp.Answers["triage_action"].Choice.Choice != "rework" {
+		t.Fatalf("unexpected answer: %+v", resp.Answers["triage_action"])
 	}
 }
 
@@ -343,20 +344,20 @@ func TestHTTPTransport_KeepAliveReuseAndFlattenedJSON(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"answers": {
-				"safe_to_allow": {
+				"should_prune": {
 					"type": "noul",
 					"confidence": 0.92,
 					"applicability": 1.0,
 					"value": true,
 					"noul": 0.92
 				},
-				"decision": {
+				"disposition": {
 					"type": "choice",
 					"confidence": 0.87,
-					"choice": "allow_once",
-					"probabilities": {"allow_once": 0.87, "deny": 0.13}
+					"choice": "keep",
+					"probabilities": {"keep": 0.87, "prune_lost": 0.13}
 				},
-				"risk": {
+				"viability": {
 					"type": "score",
 					"confidence": 0.85,
 					"applicability": 1.0,
@@ -386,24 +387,27 @@ func TestHTTPTransport_KeepAliveReuseAndFlattenedJSON(t *testing.T) {
 	})
 	defer func() { _ = ht.Close() }()
 
-	spec := BuildPermTriagePrompt(PermTriageInput{
-		Policy:   "bounded_research",
-		ToolName: "read_file",
-		Command:  "go test ./internal/decisions",
+	spec := BuildBranchPrunePrompt(BranchPruneInput{
+		ParentSwarmID: "swm-parent",
+		ChildSwarmID:  "swm-child",
+		Hypothesis:    "verify go test ./internal/decisions branch",
+		LatestSummary: "Making steady progress",
+		TasksDone:     2,
+		TasksTotal:    3,
 	})
 	for i := 0; i < 3; i++ {
 		resp, err := ht.CreateDecision(context.Background(), spec.Request)
 		if err != nil {
 			t.Fatalf("HTTPTransport call %d: %v", i, err)
 		}
-		if resp.Answers["decision"].Choice == nil || resp.Answers["decision"].Choice.Choice != "allow_once" {
-			t.Fatalf("unexpected choice response: %+v", resp.Answers["decision"])
+		if resp.Answers["disposition"].Choice == nil || resp.Answers["disposition"].Choice.Choice != "keep" {
+			t.Fatalf("unexpected choice response: %+v", resp.Answers["disposition"])
 		}
-		if resp.Answers["safe_to_allow"].Noul == nil || !resp.Answers["safe_to_allow"].Noul.Value {
-			t.Fatalf("unexpected noul response: %+v", resp.Answers["safe_to_allow"])
+		if resp.Answers["should_prune"].Noul == nil || !resp.Answers["should_prune"].Noul.Value {
+			t.Fatalf("unexpected noul response: %+v", resp.Answers["should_prune"])
 		}
-		if resp.Answers["risk"].Score == nil || resp.Answers["risk"].Score.MostLikelyLevel != 1 {
-			t.Fatalf("unexpected score response: %+v", resp.Answers["risk"])
+		if resp.Answers["viability"].Score == nil || resp.Answers["viability"].Score.MostLikelyLevel != 1 {
+			t.Fatalf("unexpected score response: %+v", resp.Answers["viability"])
 		}
 	}
 
@@ -469,22 +473,22 @@ func TestHTTPTransport_KeepAliveReuseAndFlattenedJSON(t *testing.T) {
 		return qObj
 	}
 
-	noulQ := assertFlattenedQ("safe_to_allow", "noul")
+	noulQ := assertFlattenedQ("should_prune", "noul")
 	noulCrit, ok := noulQ["criteria"].(map[string]any)
 	if !ok || noulCrit["true_description"] == "" || noulCrit["false_description"] == "" {
 		t.Fatalf("unexpected noul criteria: %v", noulQ["criteria"])
 	}
 
-	choiceQ := assertFlattenedQ("decision", "choice")
+	choiceQ := assertFlattenedQ("disposition", "choice")
 	choiceCrit, ok := choiceQ["criteria"].(map[string]any)
-	if !ok || len(choiceCrit) != 3 {
+	if !ok || len(choiceCrit) != 4 {
 		t.Fatalf("unexpected choice criteria: %v", choiceQ["criteria"])
 	}
 	if _, hasNone := choiceQ["include_none_of_above"]; hasNone {
 		t.Fatalf("expected include_none_of_above omitted when false, got %v", choiceQ["include_none_of_above"])
 	}
 
-	scoreQ := assertFlattenedQ("risk", "score")
+	scoreQ := assertFlattenedQ("viability", "score")
 	scoreCrit, ok := scoreQ["criteria"].([]any)
 	if !ok || len(scoreCrit) != 4 {
 		t.Fatalf("unexpected score criteria: %v", scoreQ["criteria"])

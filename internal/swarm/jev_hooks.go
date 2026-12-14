@@ -8,9 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/coordinator"
 	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -122,8 +120,6 @@ const (
 	jevEvReportWork
 	jevEvWitnessReview
 	jevEvBlackboardPut
-	jevEvAskQuestion
-	jevEvPermEval
 	jevEvAttentionResolved
 	jevEvTaskFinalized
 	jevEvTaskBypassed
@@ -136,21 +132,28 @@ type jevTaskKey struct {
 }
 
 type jevPlanLintEntry struct {
-	decisionID string
-	swarmID    string
-	source     string
-	mutated    bool
-	finalized  bool
+	decisionID    string
+	swarmID       string
+	baselineSound bool
+	source        string
+	mutated       bool
+	finalized     bool
 }
 
 type jevBatchPlanEntry struct {
-	decisionID string
-	swarmID    string
-	source     string
-	pending    map[string]bool
-	failed     bool
-	mutated    bool
-	finalized  bool
+	decisionID    string
+	swarmID       string
+	pending       map[string]bool
+	baselineSound bool
+	source        string
+	failed        bool
+	mutated       bool
+	finalized     bool
+}
+
+type jevPlanTaskScope struct {
+	name       string
+	ownedPaths []string
 }
 
 type jevCostRouterEntry struct {
@@ -179,24 +182,6 @@ type jevDissentEntry struct {
 	source     string
 	generation uint64
 	escalated  bool
-	finalized  bool
-}
-
-type jevWakeEntry struct {
-	id         string
-	decisionID string
-	kind       string
-	domain     string
-	author     string
-	baseline   string
-	source     string
-	finalized  bool
-}
-
-type jevPermEntry struct {
-	decisionID string
-	baseline   string
-	source     string
 	finalized  bool
 }
 
@@ -237,8 +222,6 @@ type jevHookState struct {
 	dagReflexes    map[jevTaskKey][]*jevDAGReflexEntry
 	bbHazards      map[string][]*jevDAGReflexEntry
 	dissentTriages map[jevTaskKey]*jevDissentEntry
-	wakeRouters    map[string][]*jevWakeEntry
-	pendingPerms   map[string]*jevPermEntry
 	branchByTask   map[jevTaskKey]*jevBranchEntry
 	branchByChild  map[string]*jevBranchEntry
 	childInfo      map[string]*jevChildMeta
@@ -278,8 +261,6 @@ func newJevHookStateWithIsolation(mgr *Manager, runner *decisions.ShadowRunner, 
 		dagReflexes:    make(map[jevTaskKey][]*jevDAGReflexEntry),
 		bbHazards:      make(map[string][]*jevDAGReflexEntry),
 		dissentTriages: make(map[jevTaskKey]*jevDissentEntry),
-		wakeRouters:    make(map[string][]*jevWakeEntry),
-		pendingPerms:   make(map[string]*jevPermEntry),
 		branchByTask:   make(map[jevTaskKey]*jevBranchEntry),
 		branchByChild:  make(map[string]*jevBranchEntry),
 		childInfo:      make(map[string]*jevChildMeta),
@@ -410,6 +391,12 @@ func (st *jevHookState) submitWithAdvisory(
 func (st *jevHookState) handleDAGReflexAdvisory(swarmID, taskName, trafficSrc string, gen uint64, res decisions.SyncDecisionResult, source string) {
 	action := strings.ToLower(strings.TrimSpace(res.Observation.PredictedLabel))
 	conf := res.Observation.Confidence
+	if mutate, _, _, present := res.NoulAnswer("should_mutate"); present && !mutate {
+		if st.mgr != nil {
+			st.mgr.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDAGReflex, dissentAdvisorySuppressNonActionable, false)
+		}
+		return
+	}
 	if conf < st.runner.DAGReflexMinConf() {
 		if st.mgr != nil {
 			st.mgr.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDAGReflex, dissentAdvisorySuppressLowConf, false)
@@ -644,14 +631,6 @@ func (st *jevHookState) dispatch(ev jevAsyncEvent) {
 		if ev.blackboard != nil {
 			st.handleBlackboardPut(ev.blackboard, src)
 		}
-	case jevEvAskQuestion:
-		if ev.askQ != nil {
-			st.handleAskQuestion(ev.askQ, src)
-		}
-	case jevEvPermEval:
-		if ev.perm != nil {
-			st.handlePermEval(ev.perm, src)
-		}
 	case jevEvAttentionResolved:
 		if ev.attnResolved != nil {
 			st.handleAttentionResolved(ev.attnResolved)
@@ -678,8 +657,6 @@ type jevAsyncEvent struct {
 	report        *jevReportSignal
 	witnesses     []jevWitnessSignal
 	blackboard    *BlackboardEntry
-	askQ          *jevAskQuestionPayload
-	perm          *jevPermEvalPayload
 	attnResolved  *jevAttentionResolvedPayload
 	taskFinal     *jevTaskFinalizedPayload
 	bypass        *jevTasksBypassedPayload
@@ -708,6 +685,7 @@ type jevTaskCreateItem struct {
 	purpose           string
 	acceptance        string
 	requiredAgent     string
+	dissentPolicy     string
 	explicitCostTier  string
 	suggestedCostTier string
 	ownedPaths        []string
@@ -726,6 +704,8 @@ type jevBatchContext struct {
 	annealingMode    string
 	caller           string
 	trafficSource    string
+	existingActive   []jevPlanTaskScope
+	allDeps          map[string][]string
 	depth            int
 	maxCostTierRank  int
 	totalTasksBefore int
@@ -766,6 +746,8 @@ type jevReportSignal struct {
 	downstreamCount       int
 	streamingChunks       int
 	depth                 int
+	kahnDepth             int
+	graphDifficultyPrior  int
 	activeNodes           int
 	tasksDone             int
 	tasksTotal            int
@@ -795,42 +777,13 @@ type jevWitnessSignal struct {
 	autoSettle          bool
 	autoEscalate        bool
 	isSpecDefect        bool
-}
-
-type jevAskQuestionPayload struct {
-	swarmID            string
-	pipelineName       string
-	pipelineGoal       string
-	memberName         string
-	taskName           string
-	taskGoal           string
-	acceptanceCriteria string
-	conversationID     string
-	source             string
-	questions          []lsclient.AskQuestionEntry
-}
-
-type jevPermEvalPayload struct {
-	swarmID        string
-	memberName     string
-	conversationID string
-	stepKey        string
-	policy         string
-	toolName       string
-	command        string
-	actionSummary  string
-	specSummary    string
-	decision       coordinator.PermissionDecision
-	pendingManual  bool
-	handledOK      bool
+	reworkExhausted     bool
 }
 
 type jevAttentionResolvedPayload struct {
 	swarmID     string
-	eventID     string
 	kind        string
 	taskName    string
-	allow       bool
 	hasGuidance bool
 }
 

@@ -82,10 +82,15 @@ func historicalWireFixture(t *testing.T) []byte {
 					schema[name] = nil
 					for i := range typ.NumField() {
 						field := typ.Field(i)
-						// Only the two optional verification pins postdate the baseline.
-						// Check their exact tags and types below and keep comparing
-						// every historical field and sample byte against 2f8fe99.
+						// Optional post-baseline fields (verified explicitly in dedicated tests);
+						// keep comparing every historical field and sample byte against 2f8fe99.
 						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256") {
+							continue
+						}
+						if typ == reflect.TypeFor[MemberRecord]() && (field.Name == "ActualTransport" || field.Name == "TransportFallback") {
+							continue
+						}
+						if typ == reflect.TypeFor[DynamicModelPolicy]() && field.Name == "ParentMidTaskComlinkEnabled" {
 							continue
 						}
 						if field.IsExported() {

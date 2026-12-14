@@ -421,31 +421,35 @@ func (w *Watchdog) Tick() bool {
 		activeSwarmConvKeys[scKey] = true
 		byConv[t.ConvID] = append(byConv[t.ConvID], t)
 		activeWatchedConvs[t.ConvID] = true
-		if sum, ok := summaries[t.ConvID]; ok && !sum.Killed {
-			w.mu.Lock()
-			prev, seen := w.lastStepCount[scKey]
-			if !seen {
-				w.lastStepCount[scKey] = sum.StepCount
-				w.mu.Unlock()
-			} else if sum.StepCount > prev {
-				w.lastStepCount[scKey] = sum.StepCount
-				w.mu.Unlock()
-				w.commands.Apply(w.stopCtx, WatchCommand{Kind: TouchSubtree, SwarmID: t.SwarmID, Now: now})
-				w.commands.Apply(w.stopCtx, WatchCommand{Kind: TouchMember, SwarmID: t.SwarmID, Member: t.MemberName, Conversation: t.ConvID, Now: now})
-			} else {
-				w.mu.Unlock()
+		if sum, ok := summaries[t.ConvID]; ok {
+			if !sum.Killed {
+				w.mu.Lock()
+				prev, seen := w.lastStepCount[scKey]
+				if !seen {
+					w.lastStepCount[scKey] = sum.StepCount
+					w.mu.Unlock()
+				} else if sum.StepCount > prev {
+					w.lastStepCount[scKey] = sum.StepCount
+					w.mu.Unlock()
+					w.commands.Apply(w.stopCtx, WatchCommand{Kind: TouchSubtree, SwarmID: t.SwarmID, Now: now})
+					w.commands.Apply(w.stopCtx, WatchCommand{Kind: TouchMember, SwarmID: t.SwarmID, Member: t.MemberName, Conversation: t.ConvID, Now: now})
+				} else {
+					w.mu.Unlock()
+				}
+				stepThresh := t.AnnealStepThreshold
+				if stepThresh == 0 {
+					stepThresh = w.annealThreshold
+				}
+				if t.StepAnnealCandidate && sum.StepCount >= stepThresh {
+					w.commands.Apply(w.stopCtx, WatchCommand{Kind: MarkAnneal, SwarmID: t.SwarmID, Member: t.MemberName, Conversation: t.ConvID, StepCount: sum.StepCount})
+				}
+				if t.TaperEligible && (IsComlinkConvID(t.ConvID) || (len(sum.WaitingSteps) == 0 &&
+					strings.Contains(strings.ToUpper(sum.Status), "RUNNING"))) {
+					w.commands.Apply(w.stopCtx, WatchCommand{Kind: TriggerWatchdogTaper, Watched: t, Trajectory: sum})
+				}
 			}
-			stepThresh := t.AnnealStepThreshold
-			if stepThresh == 0 {
-				stepThresh = w.annealThreshold
-			}
-			if t.StepAnnealCandidate && sum.StepCount >= stepThresh {
-				w.commands.Apply(w.stopCtx, WatchCommand{Kind: MarkAnneal, SwarmID: t.SwarmID, Member: t.MemberName, Conversation: t.ConvID, StepCount: sum.StepCount})
-			}
-			if t.TaperEligible && !IsComlinkConvID(t.ConvID) && len(sum.WaitingSteps) == 0 &&
-				strings.Contains(strings.ToUpper(sum.Status), "RUNNING") {
-				w.commands.Apply(w.stopCtx, WatchCommand{Kind: TriggerWatchdogTaper, Watched: t, Trajectory: sum})
-			}
+		} else if t.TaperEligible && IsComlinkConvID(t.ConvID) {
+			w.commands.Apply(w.stopCtx, WatchCommand{Kind: TriggerWatchdogTaper, Watched: t})
 		}
 	}
 

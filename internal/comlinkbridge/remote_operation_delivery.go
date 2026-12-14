@@ -912,6 +912,7 @@ func (f *RemoteOperations) SendWorkReport(ctx context.Context, peer string, req 
 		Outcome:        req.Outcome,
 		Attestation:    req.Attestation,
 		TokenUsage:     tokenUsage,
+		UsageDetail:    cloneTokenUsage(req.UsageDetail),
 		Capacity:       capPtr,
 		AcceptsSelf:    acceptsPtr,
 		CodeSync:       codeSyncSpec,

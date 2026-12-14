@@ -45,7 +45,16 @@ their assigned goal is genuinely satisfied.
    dynamic model tiering per task across the configured `ModelProfile` and
    `BucketQuotaController` cascade (`haiku`, `sonnet`,
    `opus`, `cross-family verifier quota` + auto-enrollment) with
-   `annealing_mode: "balanced"`, `auto_depth_decay: true`, and Op A/B/C/D:
+   `annealing_mode: "balanced"`, `auto_depth_decay: true`,
+   `parent_mid_task_comlink_enabled=true`, and Op A/B/C/D:
+   encourage parent coordinators and nested parent sub-swarms to rely on
+   parent-driven mid-task tapering by default across both local and Comlink
+   workers (safe-step gated and `annealMinRank`-floored) rather than hard
+   model pins or manual mid-run switches; align with the tightened 7-hook
+   Decisions surface (`task_start_router` + `model_taper`, `cost_router`
+   held, `dag_reflex` advisory-only, `dissent_triage` / `plan_lint` /
+   `branch_prune` shadow; `wake_router`, user clarification, `goal_gate`, and
+   `perm_triage` pruned);
    steer atomic read-only `<=3`-file / single-check `trivial` leaf work
    (`cost_tier: "trivial"`, `read_only: true`, `scout_*`/`sum_*` exploratory,
    extraction, inventory, summary, and mechanical shards) to

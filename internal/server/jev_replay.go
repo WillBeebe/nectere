@@ -30,13 +30,12 @@ const (
 	maxReplayCasesPerHookPerSwarm = 6
 )
 
-// DefaultReplayHooks lists the 5 decision surfaces evaluated during historical swarm replay.
+// DefaultReplayHooks lists the 4 decision surfaces evaluated during historical swarm replay.
 var DefaultReplayHooks = []string{
 	decisions.HookCostRouter,
 	decisions.HookDissentTriage,
 	decisions.HookDAGReflex,
 	decisions.HookPlanLint,
-	decisions.HookWakeRouter,
 }
 
 var replayStrataOrder = []string{
@@ -101,11 +100,13 @@ type replayCase struct {
 }
 
 type boardDissentEvent struct {
-	TaskName   string
-	Witness    string
-	Severity   string
-	Assessment string
-	Seq        uint64
+	TaskName     string
+	Witness      string
+	Severity     string
+	Assessment   string
+	Seq          uint64
+	FromReviews  bool
+	IsSpecDefect bool
 }
 
 func normalizeReplayExperiments(raw []string) ([]string, error) {
@@ -144,7 +145,7 @@ func hasPersistedSwarmMarker(dir string) bool {
 
 // ReplayHistoricalSwarms scans persisted swarms in swarmsDir using swarm.LoadPersistedSwarmDir,
 // performs stratified sampling across real engineering, surgery/mutation, dissent-heavy, and
-// stress-test strata, evaluates cost_router, dissent_triage, dag_reflex, plan_lint, and wake_router
+// stress-test strata, evaluates cost_router, dissent_triage, dag_reflex, and plan_lint
 // against historical ground truth, persists source='replay' observations and outcomes in
 // jev_shadow.db (unless DryRun is true), and returns the Scorecard report.
 func ReplayHistoricalSwarms(

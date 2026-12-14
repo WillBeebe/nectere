@@ -113,23 +113,27 @@ func (m *Manager) snapshotReviewDecisionEventLocked(
 			}
 		}
 	}
+	snap := ls.snapshotLocked()
+	kahnDepth := ComputeDAGTopology(snap, nil).DAGDepth
 	maxRework, _ := effectiveReworkBudgetsLocked(ls)
 	ev.dagReflex = &decisions.DAGReflexInput{
-		RunID:           sid,
-		NodeID:          rec.Name,
-		NodeName:        rec.Name,
-		Agent:           caller,
-		SwarmGoal:       ls.aggregate.GoalPurpose(),
-		TriggerEvent:    trigger,
-		TaskSummary:     rec.Purpose,
-		ErrorMessage:    req.Assessment,
-		PartialOutput:   rec.ReportSummary,
-		Attempt:         int(max(1, rec.Generation)),
-		MaxRetries:      maxRework,
-		DownstreamCount: downstream,
-		ActiveNodes:     activeNodes,
-		TotalNodes:      ls.aggregate.TaskCount(),
-		DAGDepth:        ls.depth,
+		RunID:                sid,
+		NodeID:               rec.Name,
+		NodeName:             rec.Name,
+		Agent:                caller,
+		SwarmGoal:            ls.aggregate.GoalPurpose(),
+		TriggerEvent:         trigger,
+		TaskSummary:          rec.Purpose,
+		ErrorMessage:         req.Assessment,
+		PartialOutput:        rec.ReportSummary,
+		Attempt:              int(max(1, rec.Generation)),
+		MaxRetries:           maxRework,
+		DownstreamCount:      downstream,
+		ActiveNodes:          activeNodes,
+		TotalNodes:           ls.aggregate.TaskCount(),
+		DAGDepth:             ls.depth,
+		KahnDepth:            kahnDepth,
+		GraphDifficultyPrior: rec.GraphDifficultyPrior,
 	}
 	return ev
 }
@@ -143,11 +147,11 @@ func (m *Manager) dispatchReviewDecisionEvents(events []reviewDecisionEvent) {
 		if ev.swarmID == "" {
 			continue
 		}
-		// jev_hooks.handleWitnessReview already emits correlated dissent_triage when JevRunner is attached.
+		// jev_hooks already emits correlated dissent_triage and dag_reflex advisories when JevRunner is attached.
 		if ev.dissentTriage != nil && !hasJev {
 			m.TriggerDissentTriageAsync(ev.swarmID, *ev.dissentTriage)
 		}
-		if ev.dagReflex != nil {
+		if ev.dagReflex != nil && !hasJev {
 			m.TriggerDAGReflexAsync(ev.swarmID, *ev.dagReflex)
 		}
 	}
@@ -572,7 +576,8 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		}
 	}
 
-	m.jevEnqueueWitnessSignalLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady)
+	reworkExhausted := ls.aggregate.AutoSettle() && reviewResult.Settlement == reviewpolicy.Exhausted
+	m.jevEnqueueWitnessSignalLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady, reworkExhausted)
 	decEv := m.snapshotReviewDecisionEventLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, reviewResult.Settlement)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onWitnessReviewLocked(ls, rec, caller, effectiveDissent, isBlockPolicy, allReviewed)

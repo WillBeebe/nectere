@@ -587,6 +587,12 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		}
 	case OpWorkReport:
 		f.handleWorkReport(ctx, peerNum, ev.Call, op)
+	case OpTaskProgress:
+		f.handleTaskProgress(ctx, peerNum, ev.Call, op)
+	case OpMidTaskTaper:
+		f.handleMidTaskTaper(ctx, peerNum, ev.Call, op)
+	case OpMidTaskTaperAck:
+		f.handleMidTaskTaperAck(peerNum, op)
 	case OpWitnessReview:
 		f.handleWitnessReview(ctx, peerNum, ev.Call, op)
 	case OpAccordVoteSubmit:
@@ -854,6 +860,7 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 	resetHandshakeStateLocked(c)
 	f.invalidateSyncedCommitsForPeer(peerNum)
 	f.failPendingComputeRPCsLocked(peerNum, droppedCallID, ErrComputeCircuitClosed)
+	f.failPendingMidTaskTapers(peerNum, "circuit_dropped")
 
 	isWSPeer := f.isWorkspacePeerLocked(peerNum)
 	isComputePeer := f.isComputePeerLocked(peerNum)
