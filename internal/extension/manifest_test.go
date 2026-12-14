@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere"
 )
 
 func testManifest() Manifest {
@@ -69,7 +71,7 @@ func TestManifestValidation(t *testing.T) {
 		{"backslash path", func(m *Manifest) { m.Files[1].Path = `bin\nectere-example` }},
 	}
 	if err := testManifest().Validate(); err != nil {
-		t.Fatalf("baseline manifest: %v (Nexum %q)", err, NexumVersion())
+		t.Fatalf("baseline manifest: %v (Nexum %q)", err, nectere.NexumVersion())
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

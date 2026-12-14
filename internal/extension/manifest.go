@@ -12,13 +12,13 @@ import (
 	"io/fs"
 	"regexp"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/release"
-	// Include the linked module version even in standalone package tests.
+	// Include the module version in standalone verification builds.
 	_ "github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -148,20 +148,6 @@ func (r Range) check(v string) error {
 	}
 	return nil
 }
-func NexumVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if ok {
-		for _, d := range info.Deps {
-			if d.Path == "github.com/WillBeebe/nexum/v3" {
-				if d.Replace != nil {
-					d = d.Replace
-				}
-				return strings.TrimPrefix(d.Version, "v")
-			}
-		}
-	}
-	return ""
-}
 func (m Manifest) Validate() error {
 	if m.Schema != 1 || !slug.MatchString(m.Name) || !version.MatchString(m.Version) || release.ValidateVersion(m.Version) != nil || !revision.MatchString(m.Revision) {
 		return errors.New("invalid extension schema, name, version or revision")
@@ -169,7 +155,7 @@ func (m Manifest) Validate() error {
 	if err := m.Nectere.check(activeconv.BinaryVersion); err != nil {
 		return fmt.Errorf("Nectere: %w", err)
 	}
-	if err := m.Nexum.check(NexumVersion()); err != nil {
+	if err := m.Nexum.check(nectere.NexumVersion()); err != nil {
 		return fmt.Errorf("Nexum: %w", err)
 	}
 	var primary string
