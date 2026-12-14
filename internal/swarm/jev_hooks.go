@@ -651,6 +651,8 @@ type jevReportSignal struct {
 	downstreamCount       int
 	streamingChunks       int
 	depth                 int
+	kahnDepth             int
+	graphDifficultyPrior  int
 	activeNodes           int
 	tasksDone             int
 	tasksTotal            int
@@ -950,6 +952,8 @@ func (m *Manager) snapshotJevReportSignalLocked(ls *liveSwarm, rec *TaskRecord, 
 		tokensSpent = bud.UsedTokens
 		budgetLimit = bud.MaxTokens
 	}
+	snap := ls.snapshotLocked()
+	kahnDepth := ComputeDAGTopology(snap, nil).DAGDepth
 	return &jevReportSignal{
 		swarmID:               ls.aggregate.SwarmID(),
 		taskName:              rec.Name,
@@ -974,6 +978,8 @@ func (m *Manager) snapshotJevReportSignalLocked(ls *liveSwarm, rec *TaskRecord, 
 		downstreamCount:       downstreamCount,
 		streamingChunks:       rec.StreamingChunks,
 		depth:                 ls.depth,
+		kahnDepth:             kahnDepth,
+		graphDifficultyPrior:  rec.GraphDifficultyPrior,
 		activeNodes:           activeNodes,
 		tasksDone:             tasksDone,
 		tasksTotal:            tasksTotal,
@@ -1051,6 +1057,50 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 		kind:      jevEvWitnessReview,
 		witnesses: []jevWitnessSignal{sig},
 	})
+}
+
+func (m *Manager) snapshotBlackboardDAGReflexContext(swarmID, hintTask, author string) (resolvedTask string, kahnDepth, ddpPrior, activeNodes, totalNodes, lineageDepth int, swarmGoal string) {
+	resolvedTask = hintTask
+	if m == nil || swarmID == "" || m.closing.Load() {
+		return resolvedTask, 0, 0, 0, 0, 0, ""
+	}
+	ls, err := m.getLiveRaw(swarmID)
+	if err != nil || ls == nil {
+		return resolvedTask, 0, 0, 0, 0, 0, ""
+	}
+	ls.mu.RLock()
+	if !ls.aggregate.Hydrated() {
+		ls.mu.RUnlock()
+		return resolvedTask, 0, 0, 0, 0, 0, ""
+	}
+	snap := ls.snapshotLocked()
+	lineageDepth = ls.depth
+	ls.mu.RUnlock()
+	if snap == nil {
+		return resolvedTask, 0, 0, 0, 0, lineageDepth, ""
+	}
+	swarmGoal = snap.GoalPurpose
+	ordered := orderedNamedTasksFromSnapshot(snap)
+	totalNodes = len(ordered)
+	var activeForAuthor *TaskRecord
+	for _, nt := range ordered {
+		if nt.rec.Status == TaskStatusActive {
+			activeNodes++
+			if author != "" && nt.rec.Assignee == author && activeForAuthor == nil {
+				activeForAuthor = nt.rec
+			}
+		}
+	}
+	if activeForAuthor != nil {
+		resolvedTask = activeForAuthor.Name
+		ddpPrior = activeForAuthor.GraphDifficultyPrior
+	} else if resolvedTask != "" {
+		if rec := snap.Tasks[resolvedTask]; rec != nil {
+			ddpPrior = rec.GraphDifficultyPrior
+		}
+	}
+	kahnDepth = ComputeDAGTopology(snap, nil).DAGDepth
+	return resolvedTask, kahnDepth, ddpPrior, activeNodes, totalNodes, lineageDepth, swarmGoal
 }
 
 func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
@@ -1518,25 +1568,27 @@ func (st *jevHookState) handleReportWork(sig *jevReportSignal) {
 		detail := fmt.Sprintf("work_outcome=%s: %s", sig.workOutcome, nonEmpty(sig.summary, sig.contentExcerpt))
 		reflexID := st.nextID(decisions.HookDAGReflex, sig.swarmID, sig.taskName)
 		reflexSpec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
-			RunID:              sig.swarmID,
-			TriggerEvent:       trigger,
-			SwarmGoal:          sig.swarmGoal,
-			NodeID:             sig.taskName,
-			NodeName:           sig.taskName,
-			Agent:              sig.caller,
-			Model:              sig.memberModel,
-			OnFailure:          fmt.Sprintf("auto_settle=%t", sig.autoSettle),
-			TaskSummary:        sig.taskPurpose,
-			SiblingSummary:     sig.siblingSummary,
-			ErrorMessage:       detail,
-			PartialOutput:      sig.contentExcerpt,
-			BudgetRemainingPct: budgetRemPct,
-			Attempt:            int(max(1, sig.generation)),
-			MaxRetries:         2,
-			DownstreamCount:    sig.downstreamCount,
-			ActiveNodes:        sig.activeNodes,
-			TotalNodes:         sig.tasksTotal,
-			DAGDepth:           sig.depth,
+			RunID:                sig.swarmID,
+			TriggerEvent:         trigger,
+			SwarmGoal:            sig.swarmGoal,
+			NodeID:               sig.taskName,
+			NodeName:             sig.taskName,
+			Agent:                sig.caller,
+			Model:                sig.memberModel,
+			OnFailure:            fmt.Sprintf("auto_settle=%t", sig.autoSettle),
+			TaskSummary:          sig.taskPurpose,
+			SiblingSummary:       sig.siblingSummary,
+			ErrorMessage:         detail,
+			PartialOutput:        sig.contentExcerpt,
+			BudgetRemainingPct:   budgetRemPct,
+			Attempt:              int(max(1, sig.generation)),
+			MaxRetries:           2,
+			DownstreamCount:      sig.downstreamCount,
+			ActiveNodes:          sig.activeNodes,
+			TotalNodes:           sig.tasksTotal,
+			DAGDepth:             sig.depth,
+			KahnDepth:            sig.kahnDepth,
+			GraphDifficultyPrior: sig.graphDifficultyPrior,
 		})
 		swarmID, taskName, gen := sig.swarmID, sig.taskName, sig.generation
 		st.submitWithAdvisory(reflexSpec, decisions.ShadowMeta{
@@ -1756,19 +1808,26 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry) {
 			reflexBase = "rewire"
 		}
 		linkedTask := st.memberTasks[e.SwarmID+"|"+e.Author]
+		resolvedTask, kahnDepth, ddpPrior, activeNodes, totalNodes, lineageDepth, swarmGoal := st.mgr.snapshotBlackboardDAGReflexContext(e.SwarmID, linkedTask, e.Author)
 		reflexID := st.nextID(decisions.HookDAGReflex, e.SwarmID, e.ID)
 		reflexSpec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
-			RunID:         e.SwarmID,
-			TriggerEvent:  "blackboard_" + e.Kind,
-			NodeID:        e.ID,
-			NodeName:      nonEmpty(linkedTask, nonEmpty(e.Domain, e.Title)),
-			Agent:         e.Author,
-			OnFailure:     "blackboard_" + e.Kind,
-			ErrorMessage:  fmt.Sprintf("[%s] %s: %s", e.Kind, e.Title, e.Body),
-			PartialOutput: e.EvidenceRef,
-			Attempt:       1,
+			RunID:                e.SwarmID,
+			TriggerEvent:         "blackboard_" + e.Kind,
+			SwarmGoal:            swarmGoal,
+			NodeID:               e.ID,
+			NodeName:             nonEmpty(resolvedTask, nonEmpty(e.Domain, e.Title)),
+			Agent:                e.Author,
+			OnFailure:            "blackboard_" + e.Kind,
+			ErrorMessage:         fmt.Sprintf("[%s] %s: %s", e.Kind, e.Title, e.Body),
+			PartialOutput:        e.EvidenceRef,
+			Attempt:              1,
+			ActiveNodes:          activeNodes,
+			TotalNodes:           totalNodes,
+			DAGDepth:             lineageDepth,
+			KahnDepth:            kahnDepth,
+			GraphDifficultyPrior: ddpPrior,
 		})
-		swarmID, taskName := e.SwarmID, linkedTask
+		swarmID, taskName := e.SwarmID, resolvedTask
 		st.submitWithAdvisory(reflexSpec, decisions.ShadowMeta{
 			DecisionID:    reflexID,
 			SwarmID:       swarmID,
@@ -1788,8 +1847,8 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry) {
 		if e.Kind == BlackboardKindHazard {
 			st.bbHazards[e.SwarmID] = append(st.bbHazards[e.SwarmID], entry)
 		}
-		if linkedTask != "" {
-			tk := jevTaskKey{swarmID: e.SwarmID, taskName: linkedTask}
+		if resolvedTask != "" {
+			tk := jevTaskKey{swarmID: e.SwarmID, taskName: resolvedTask}
 			st.dagReflexes[tk] = append(st.dagReflexes[tk], entry)
 		}
 	}

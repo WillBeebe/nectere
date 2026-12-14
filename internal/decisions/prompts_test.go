@@ -21,17 +21,22 @@ func TestAll7PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
 
 	specs := []PromptSpec{
 		BuildDAGReflexPrompt(DAGReflexInput{
-			RunID:           "run-1",
-			NodeID:          "n1",
-			NodeName:        "Build",
-			Agent:           "nexum-worker",
-			Model:           "flash-next",
-			Attempt:         1,
-			MaxRetries:      2,
-			OnFailure:       "continue",
-			DownstreamCount: 2,
-			ErrorMessage:    "context deadline exceeded " + secretBlob,
-			PartialOutput:   strings.Repeat("log line ", 300),
+			RunID:                "run-1",
+			NodeID:               "n1",
+			NodeName:             "Build",
+			Agent:                "nexum-worker",
+			Model:                "flash-next",
+			Attempt:              1,
+			MaxRetries:           2,
+			OnFailure:            "continue",
+			DownstreamCount:      2,
+			ActiveNodes:          1,
+			TotalNodes:           4,
+			DAGDepth:             0,
+			KahnDepth:            3,
+			GraphDifficultyPrior: 1,
+			ErrorMessage:         "context deadline exceeded " + secretBlob,
+			PartialOutput:        strings.Repeat("log line ", 300),
 		}),
 		BuildPlanLintPrompt(PlanLintInput{
 			PipelineName:       "deploy-check",
@@ -272,5 +277,55 @@ func TestBuildPlanLintPrompt_OmittedOptionalFieldsAndContrastiveCriteria(t *test
 	warnText := withWarnings.Request.Input[0].Text.Text
 	if !strings.Contains(warnText, "gate_count: 1\n") || !strings.Contains(warnText, "warnings: cycle detected") {
 		t.Fatalf("explicit gate_count and warnings should be preserved verbatim:\n%s", warnText)
+	}
+}
+
+func TestBuildDAGReflexPrompt_KahnDepthAndGraphDifficultyPrior(t *testing.T) {
+	spec := BuildDAGReflexPrompt(DAGReflexInput{
+		RunID:                "swm-kahn",
+		NodeID:               "t2",
+		NodeName:             "t2",
+		TriggerEvent:         "witness_dissent",
+		ActiveNodes:          1,
+		TotalNodes:           4,
+		DAGDepth:             0,
+		KahnDepth:            4,
+		GraphDifficultyPrior: 2,
+	})
+	txt := spec.Request.Input[0].Text.Text
+	if !strings.Contains(txt, "topology: active=1 total=4 depth=0 kahn_depth=4") {
+		t.Fatalf("expected kahn_depth=4 in topology line, got:\n%s", txt)
+	}
+	if !strings.Contains(txt, "ddp_prior: +2") {
+		t.Fatalf("expected ddp_prior: +2 in prompt, got:\n%s", txt)
+	}
+	if _, err := MarshalCreateDecisionTextproto(spec.Request); err != nil {
+		t.Fatalf("MarshalCreateDecisionTextproto failed: %v", err)
+	}
+
+	negSpec := BuildDAGReflexPrompt(DAGReflexInput{
+		RunID:                "swm-neg",
+		NodeID:               "t1",
+		ActiveNodes:          1,
+		TotalNodes:           2,
+		DAGDepth:             1,
+		KahnDepth:            0,
+		GraphDifficultyPrior: -1,
+	})
+	negTxt := negSpec.Request.Input[0].Text.Text
+	if strings.Contains(negTxt, "kahn_depth=") {
+		t.Fatalf("expected zero KahnDepth omitted from topology line, got:\n%s", negTxt)
+	}
+	if !strings.Contains(negTxt, "ddp_prior: -1") {
+		t.Fatalf("expected ddp_prior: -1 in prompt, got:\n%s", negTxt)
+	}
+
+	zeroSpec := BuildDAGReflexPrompt(DAGReflexInput{RunID: "swm-zero", NodeID: "t0", KahnDepth: 2})
+	zeroTxt := zeroSpec.Request.Input[0].Text.Text
+	if !strings.Contains(zeroTxt, "topology: active=0 total=0 depth=0 kahn_depth=2") {
+		t.Fatalf("expected topology line when only KahnDepth>0, got:\n%s", zeroTxt)
+	}
+	if !strings.Contains(zeroTxt, "ddp_prior: +0") {
+		t.Fatalf("expected ddp_prior: +0 in prompt, got:\n%s", zeroTxt)
 	}
 }
