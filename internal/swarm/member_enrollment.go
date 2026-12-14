@@ -48,9 +48,10 @@ type SpawnMemberRequest struct {
 	WitnessCount        int      `json:"witness_count,omitempty"`
 	StartParked         bool     `json:"start_parked,omitempty"`        // skip cold kickoff LLM turn; defaults true for verifiers when no task is reported yet
 	StartImmediate      bool     `json:"start_immediate,omitempty"`     // explicitly force immediate kickoff even for verifiers
-	AllowSpillover      bool     `json:"allow_spillover,omitempty"`     // allow automatic cross-bucket/cross-model quota & congestion spillover even for explicit model pins
+	AllowSpillover      bool     `json:"allow_spillover,omitempty"`     // allow automatic cross-bucket/cross-model quota & congestion spillover (implied and persisted true for soft concrete worker-like non-verifier-reserve pins on non-Codex hosts; mutually exclusive with strict_model_pin)
 	AnnealingMode       string   `json:"annealing_mode,omitempty"`      // off | balanced | aggressive (defaults to swarm annealing_mode)
-	ExplicitModelPin    bool     `json:"explicit_model_pin,omitempty"`  // explicitly pin model (skip annealing unless allow_spillover=true)
+	ExplicitModelPin    bool     `json:"explicit_model_pin,omitempty"`  // marks the model as explicitly requested; persisted true when set or when a concrete non-auto model is supplied, and stays a hard pin for legacy Go callers when allow_spillover=false
+	StrictModelPin      bool     `json:"strict_model_pin,omitempty"`    // force a hard pin for a concrete non-auto model (disables spawn-time spillover including anthropic-exhausted auto-enable and persists allow_spillover=false); no effect on empty/auto models unless explicit_model_pin is also set; mutually exclusive with allow_spillover
 	Subscriptions       []string `json:"subscriptions,omitempty"`       // optional scoped channel subscriptions (auto-merged with contracts, hazards)
 	ScopedPaths         []string `json:"scoped_paths,omitempty"`        // optional relative paths for scoped dirty snapshot / disjoint worktree creation
 	IncludeDirtyPaths   bool     `json:"include_dirty_paths,omitempty"` // include matching dirty files in ScopedPaths via temporary GIT_INDEX_FILE snapshot
@@ -110,6 +111,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	reqAnnealMode := NormalizeAnnealingMode(req.AnnealingMode)
 	if strings.TrimSpace(req.AnnealingMode) != "" && reqAnnealMode == "" {
 		return nil, fmt.Errorf("invalid annealing_mode %q (want off, balanced, or aggressive)", req.AnnealingMode)
+	}
+	if err := validateMemberModelPinFlags(req.StrictModelPin, req.AllowSpillover); err != nil {
+		return nil, err
 	}
 	name := normalizeMemberName(req.Name)
 	if name == "" || name == RoleCoordinator || name == "all" {
@@ -298,9 +302,20 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	var modelEnum, modelLabel, cascadeNote, cascadeWarn, bucketID, originalModel string
 	var fallbackFrom3P bool
 	rawReqModel := strings.TrimSpace(req.Model)
-	wasEmptyModelReq := rawReqModel == ""
-	isAutoReq := strings.EqualFold(rawReqModel, "auto") || strings.HasPrefix(strings.ToLower(rawReqModel), "auto:")
-	explicitPin := req.ExplicitModelPin || (rawReqModel != "" && !isAutoReq)
+	pinPolicy, err := resolveMemberPinPolicy(memberPinPolicyInput{
+		RawModel:         rawReqModel,
+		Role:             role,
+		EffectiveQC:      effectiveQC,
+		ExplicitModelPin: req.ExplicitModelPin,
+		AllowSpillover:   req.AllowSpillover,
+		StrictModelPin:   req.StrictModelPin,
+	})
+	if err != nil {
+		return nil, err
+	}
+	wasEmptyModelReq := pinPolicy.WasEmptyModelReq
+	isAutoReq := pinPolicy.IsAutoReq
+	explicitPin := pinPolicy.ExplicitPin
 	requestedModel := rawReqModel
 	isAuto := isAutoReq
 	inferredTier := inferredTierPre
@@ -464,11 +479,19 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					m.quotaCtrl.UpdateFromModels(liveModels)
 				}
 				isFlashTrustWorker := !explicitPin && IsWorkerLikeRole(role) && !UsesVerifierReserve(effectiveQC, role) && isFlashTrustModelQuery(requestedModel, liveModels, m.bucketCtrl)
-				allowSpill := req.AllowSpillover || isAuto || (wasEmptyModelReq && !req.ExplicitModelPin) || (IsLiteCascadeQuery(requestedModel) && !req.ExplicitModelPin) || UsesVerifierReserve(effectiveQC, role) || isFlashTrustWorker
-				if !allowSpill && !req.ExplicitModelPin && inferModelFamily("", "", requestedModel) == "anthropic" &&
-					m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic") && !requireStrictCrossFamily {
-					allowSpill = true
-				}
+				anthropicExhausted := !pinPolicy.ForceStrictNoSpill && !req.ExplicitModelPin && m.bucketCtrl != nil && inferModelFamily("", "", requestedModel) == "anthropic" && m.bucketCtrl.IsFamilyExhausted("anthropic")
+				allowSpill := resolveSpawnAllowSpillover(spawnCascadeSpillInput{
+					RequestedModel:           requestedModel,
+					Role:                     role,
+					EffectiveQC:              effectiveQC,
+					Policy:                   pinPolicy,
+					ReqExplicitModelPin:      req.ExplicitModelPin,
+					IsAuto:                   isAuto,
+					IsFlashTrustWorker:       isFlashTrustWorker,
+					AnthropicFamilyExhausted: anthropicExhausted,
+					RequireStrictCrossFamily: requireStrictCrossFamily,
+					CodexCatalog:             codexCatalog,
+				})
 				dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
 					Requested:                requestedModel,
 					Role:                     role,
@@ -913,6 +936,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken {
 		initialModel = nonEmpty(requestedModel, nonEmpty(modelEnum, modelLabel))
 	}
+	codexMember := memberHostKind == harness.HostCodex || (memberHostKind == "" && codexCatalog)
 	rec := &MemberRecord{
 		Name:              name,
 		Role:              role,
@@ -933,7 +957,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		BucketID:          bucketID,
 		OriginalModel:     originalModel,
 		FallbackFrom3P:    fallbackFrom3P,
-		AllowSpillover:    req.AllowSpillover,
+		AllowSpillover:    pinPolicy.persistedAllowSpillover(codexMember),
 		AnnealingMode:     effectiveMemberAnnealMode,
 		InitialModel:      initialModel,
 		ExplicitModelPin:  explicitPin,

@@ -40,9 +40,10 @@ type SpawnMemberBatchRequest struct {
 	WitnessCount      int      `json:"witness_count,omitempty"`
 	StartParked       bool     `json:"start_parked,omitempty"`
 	StartImmediate    bool     `json:"start_immediate,omitempty"`
-	AllowSpillover    bool     `json:"allow_spillover,omitempty"`
+	AllowSpillover    bool     `json:"allow_spillover,omitempty"` // forwarded to SpawnMemberRequest; allow automatic spillover (implied and persisted true for soft concrete worker-like non-verifier-reserve pins on non-Codex hosts; mutually exclusive with strict_model_pin)
 	AnnealingMode     string   `json:"annealing_mode,omitempty"`
-	ExplicitModelPin  bool     `json:"explicit_model_pin,omitempty"`
+	ExplicitModelPin  bool     `json:"explicit_model_pin,omitempty"` // forwarded to SpawnMemberRequest; stays a hard pin for legacy Go callers when allow_spillover=false
+	StrictModelPin    bool     `json:"strict_model_pin,omitempty"`   // forwarded to SpawnMemberRequest; force a hard pin for a concrete non-auto model (no effect on empty/auto models unless explicit_model_pin is also set; mutually exclusive with allow_spillover)
 	Subscriptions     []string `json:"subscriptions,omitempty"`
 }
 
@@ -91,6 +92,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			AllowSpillover:    req.AllowSpillover,
 			AnnealingMode:     req.AnnealingMode,
 			ExplicitModelPin:  req.ExplicitModelPin,
+			StrictModelPin:    req.StrictModelPin,
 			Subscriptions:     req.Subscriptions,
 		})
 		if err != nil {
@@ -107,6 +109,9 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 	}
 	if len(base) > 22 {
 		base = strings.TrimRight(base[:22], "-_")
+	}
+	if err := validateMemberModelPinFlags(req.StrictModelPin, req.AllowSpillover); err != nil {
+		return nil, err
 	}
 
 	// Authorize caller BEFORE minting identities in encrypted KeyVault.
@@ -241,6 +246,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				AllowSpillover:    req.AllowSpillover,
 				AnnealingMode:     req.AnnealingMode,
 				ExplicitModelPin:  req.ExplicitModelPin,
+				StrictModelPin:    req.StrictModelPin,
 				Subscriptions:     req.Subscriptions,
 			}, true, hoistedFork, &routing, nil, spawnModelHints{
 				workerWidth:      batchWidth,
