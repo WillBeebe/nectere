@@ -4,10 +4,11 @@ Fides is an experimental offline tool for checking what a particular worker has 
 
 ## Try a signed example
 
-From a source checkout, run these commands with Go 1.26 or later. The example uses synthetic identities. The witness dissented, and the agreement allowed acceptance with recorded dissent.
+Every Nectere v1.8.0 bundle includes `bin/fides` and both examples. Run the commands from the extracted bundle directory. If working from a source checkout, build the tool first with `go build -o bin/fides ./cmd/fides` using Go 1.26 or later.
+
+The first example uses synthetic identities. The witness dissented, and the agreement allowed acceptance with recorded dissent.
 
 ```sh
-go build -o bin/fides ./cmd/fides
 example=fides/testdata
 bin/fides compute --pins "$example/pins.json" --proofs "$example/handoff.json"
 bin/fides verify --pins "$example/pins.json" --proofs "$example/handoff.json" \

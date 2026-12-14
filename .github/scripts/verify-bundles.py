@@ -14,11 +14,15 @@ import zipfile
 
 BUNDLE_DOCS = (
     "README.md", "docs/first-swarm.md", "docs/FIDES.md",
+    "fides/testdata/handoff.json", "fides/testdata/pins.json", "fides/testdata/standing.json",
+    "fides/testdata/portable/proofs.json", "fides/testdata/portable/pins.json",
+    "fides/testdata/portable/binding-a.json", "fides/testdata/portable/binding-b.json",
+    "fides/testdata/portable/attestation.json", "fides/testdata/portable/standing.json",
     "docs/images/swarm.svg", "docs/images/task-review.svg", "docs/images/plugin.svg",
 )
 
 COMMANDS = (
-    "dag-ctl", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
+    "dag-ctl", "fides", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
     "nectere-proof-verifier", "nectere-pacer", "nectere-budget-treasurer",
     "nectere-liveness-detector", "nectere-actuator", "nectere-mesh-broker",
     "nectere-event-sentinel", "nectere-exec", "nectere-compute",

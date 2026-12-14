@@ -96,6 +96,7 @@ dist:
 	mkdir -p $(DIST_STAGE)/sidecars/dag_runner $(DIST_STAGE)/bin $(DIST_STAGE)/agents
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/sidecars/dag_runner/dag-runner ./cmd/dag-runner
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/fides ./cmd/fides
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
@@ -108,7 +109,7 @@ dist:
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
-	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-gate-witness $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-pacer $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute
+	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-gate-witness $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-pacer $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute
 	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DIST_STAGE)/
 	printf '%s\n' \
 		'import json, sys' \
@@ -128,6 +129,7 @@ dist:
 		| python3 - sidecars/dag_runner/sidecar.json $(DIST_STAGE)/sidecars/dag_runner/sidecar.json
 	mkdir -p $(DIST_STAGE)/docs
 	cp -R $(BUNDLE_DOCS) $(DIST_STAGE)/docs/
+	mkdir -p $(DIST_STAGE)/fides && cp -R fides/testdata $(DIST_STAGE)/fides/
 	cp -R assets rules skills pipelines $(DIST_STAGE)/
 	set -e; for d in agents/*/; do \
 		[ -d "$$d" ] || continue; \
@@ -169,6 +171,7 @@ dist-codex: codex-agents
 	mkdir -p $(CODEX_DIST_STAGE)/bin
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/fides ./cmd/fides
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
@@ -186,6 +189,7 @@ dist-codex: codex-agents
 	cp -R codex/skills codex/agents $(CODEX_DIST_STAGE)/
 	mkdir -p $(CODEX_DIST_STAGE)/docs
 	cp -R $(BUNDLE_DOCS) docs/CODEX_DRIVER.md $(CODEX_DIST_STAGE)/docs/
+	mkdir -p $(CODEX_DIST_STAGE)/fides && cp -R fides/testdata $(CODEX_DIST_STAGE)/fides/
 	COPYFILE_DISABLE=1 tar -czf $(CODEX_DIST_TARBALL) -C $(DIST_DIR)/staging codex-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Codex plugin bundle: $(CODEX_DIST_TARBALL)"
 
@@ -213,6 +217,7 @@ dist-cursor: cursor-agents
 	mkdir -p $(CURSOR_DIST_STAGE)/bin
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/fides ./cmd/fides
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
@@ -230,6 +235,7 @@ dist-cursor: cursor-agents
 	cp -R cursor/.cursor-plugin cursor/hooks cursor/rules cursor/skills cursor/agents cursor/assets $(CURSOR_DIST_STAGE)/
 	mkdir -p $(CURSOR_DIST_STAGE)/docs
 	cp -R $(BUNDLE_DOCS) docs/CURSOR_DRIVER.md $(CURSOR_DIST_STAGE)/docs/
+	mkdir -p $(CURSOR_DIST_STAGE)/fides && cp -R fides/testdata $(CURSOR_DIST_STAGE)/fides/
 	COPYFILE_DISABLE=1 tar -czf $(CURSOR_DIST_TARBALL) -C $(DIST_DIR)/staging cursor-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Cursor plugin bundle: $(CURSOR_DIST_TARBALL)"
 
@@ -259,6 +265,7 @@ dist-claude: claude-agents
 	mkdir -p $(CLAUDE_DIST_STAGE)/bin
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/fides ./cmd/fides
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
@@ -277,6 +284,7 @@ dist-claude: claude-agents
 	cp -R claude/.claude-plugin claude/hooks claude/skills claude/agents claude/assets $(CLAUDE_DIST_STAGE)/
 	mkdir -p $(CLAUDE_DIST_STAGE)/docs
 	cp -R $(BUNDLE_DOCS) docs/CLAUDE_DRIVER.md $(CLAUDE_DIST_STAGE)/docs/
+	mkdir -p $(CLAUDE_DIST_STAGE)/fides && cp -R fides/testdata $(CLAUDE_DIST_STAGE)/fides/
 	COPYFILE_DISABLE=1 tar -czf $(CLAUDE_DIST_TARBALL) -C $(DIST_DIR)/staging claude-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Claude plugin bundle: $(CLAUDE_DIST_TARBALL)"
 
@@ -286,6 +294,7 @@ dist-claude-mcpb: claude-agents
 	ext=""; [ "$(TARGET_OS)" = "windows" ] && ext=".exe"; \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/dag-runner$$ext ./cmd/dag-runner && \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/dag-ctl$$ext ./cmd/dag-ctl && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/fides$$ext ./cmd/fides && \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-mcp$$ext ./cmd/nectere-mcp && \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-hook$$ext ./cmd/nectere-hook && \
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-gate-witness$$ext ./cmd/nectere-gate-witness && \
@@ -304,6 +313,7 @@ dist-claude-mcpb: claude-agents
 	cp -R claude/assets claude/skills claude/agents $(CLAUDE_MCPB_STAGE)/
 	mkdir -p $(CLAUDE_MCPB_STAGE)/docs
 	cp -R $(BUNDLE_DOCS) $(CLAUDE_MCPB_STAGE)/docs/
+	mkdir -p $(CLAUDE_MCPB_STAGE)/fides && cp -R fides/testdata $(CLAUDE_MCPB_STAGE)/fides/
 	printf '%s\n' \
 		'import json, os, sys, zipfile' \
 		'stage, out_zip, target_os = sys.argv[1], sys.argv[2], sys.argv[3]' \
@@ -395,6 +405,7 @@ dist-opencode: opencode-agents
 	mkdir -p $(OPENCODE_DIST_STAGE)/bin
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/fides ./cmd/fides
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
@@ -412,6 +423,7 @@ dist-opencode: opencode-agents
 	cp -R opencode/plugins opencode/agents opencode/skills opencode/commands opencode/assets $(OPENCODE_DIST_STAGE)/
 	mkdir -p $(OPENCODE_DIST_STAGE)/docs
 	cp -R $(BUNDLE_DOCS) docs/OPENCODE_DRIVER.md $(OPENCODE_DIST_STAGE)/docs/
+	mkdir -p $(OPENCODE_DIST_STAGE)/fides && cp -R fides/testdata $(OPENCODE_DIST_STAGE)/fides/
 	COPYFILE_DISABLE=1 tar -czf $(OPENCODE_DIST_TARBALL) -C $(DIST_DIR)/staging opencode-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) OpenCode plugin bundle: $(OPENCODE_DIST_TARBALL)"
 
@@ -467,9 +479,10 @@ validate: dist
 smoke-package: validate
 	$(DIST_STAGE)/sidecars/dag_runner/dag-runner --version
 	$(DIST_STAGE)/bin/dag-ctl --version
+	$(DIST_STAGE)/bin/fides --version
 	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackagedWitness(Review|PendingReviewResumesAfterRestart)$$'
 
-OVERLAY_BINS := dag-ctl nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute
+OVERLAY_BINS := dag-ctl fides nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute
 
 overlay-dev: build
 	@test -n "$(OVERLAY_DIR)" || { echo "ERROR: OVERLAY_DIR is required (e.g. make overlay-dev OVERLAY_DIR=/path/to/overlay)" >&2; exit 1; }

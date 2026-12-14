@@ -67,6 +67,12 @@ jobs:
           "$RUNNER_TEMP/codex-nectere/bin/dag-runner" --version
           "$RUNNER_TEMP/codex-nectere/bin/dag-ctl" --version
           "$RUNNER_TEMP/codex-nectere/bin/nectere-compute" --version
+          "$RUNNER_TEMP/codex-nectere/bin/fides" --version
+          example="$RUNNER_TEMP/codex-nectere/fides/testdata/portable"
+          "$RUNNER_TEMP/codex-nectere/bin/fides" verify \
+            --pins "$example/pins.json" --proofs "$example/proofs.json" \
+            --binding "$example/binding-a.json" --binding "$example/binding-b.json" \
+            --attestation "$example/attestation.json" --standing "$example/standing.json"
           "$RUNNER_TEMP/claude-nectere/bin/dag-runner" --version
           "$RUNNER_TEMP/claude-nectere/bin/dag-ctl" --version
           "$RUNNER_TEMP/opencode-nectere/bin/dag-runner" --version
