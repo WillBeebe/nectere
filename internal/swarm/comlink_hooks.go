@@ -293,6 +293,22 @@ func (m *Manager) SetFederationDispatcher(d FederationDispatcher) {
 	}
 }
 
+// HasProfileHostSelector reports whether the attached federation dispatcher
+// supports profile-based host selection (SpreadBatch and virtual slot
+// reservations), allowing callers to keep comlink_peer="auto" instead of
+// pinning every member of a batch to one peer ahead of enrollment.
+func (m *Manager) HasProfileHostSelector() bool {
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		return false
+	}
+	if _, ok := disp.(RemoteHostProfileSelector); ok {
+		return true
+	}
+	_, ok := disp.(RemoteHostTaskProfileSelector)
+	return ok
+}
+
 // SetWorkspaceMeshDispatcher attaches an optional Comlink v2 Peer Workspace Bus mesh dispatcher.
 func (m *Manager) SetWorkspaceMeshDispatcher(d WorkspaceMeshDispatcher) {
 	if m == nil {
@@ -580,6 +596,30 @@ func (m *Manager) cancelRemoteTask(ctx context.Context, req RemoteTaskCancelRequ
 		ctx = context.Background()
 	}
 	return canceler.CancelRemoteTask(ctx, req)
+}
+
+// cancelRemoteMemberRuns tells a Comlink member's host to stop every in-flight task and
+// review run for that member. Call it before CloseRemoteMember: closing only detaches
+// the local stream, so without an explicit task_cancel the peer keeps running the
+// member's LLM turns to completion and its late work_report / witness_review frames
+// are then rejected as unauthorized. An empty TaskName with Generation 0 matches all
+// of the member's runs on the receiving side. Best effort: an offline peer or a
+// dispatcher without cancel support is a no-op.
+func (m *Manager) cancelRemoteMemberRuns(ctx context.Context, swarmID string, mem *MemberRecord, reason string) {
+	if m == nil || mem == nil || mem.Transport != TransportComlink {
+		return
+	}
+	swarmID = strings.TrimSpace(swarmID)
+	name := strings.TrimSpace(mem.Name)
+	if swarmID == "" || name == "" {
+		return
+	}
+	_ = m.cancelRemoteTask(ctx, RemoteTaskCancelRequest{
+		SwarmID:    swarmID,
+		Peer:       strings.TrimSpace(mem.ComlinkPeer),
+		MemberName: name,
+		Reason:     reason,
+	})
 }
 
 func normalizeComlinkV1Error(err error) error {

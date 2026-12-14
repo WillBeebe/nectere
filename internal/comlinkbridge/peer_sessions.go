@@ -43,46 +43,51 @@ type PeerSessions struct {
 	outboundTransfers *outboundTransferCache
 	msgDedup          *msgIDCache
 
-	mu                trackingMutex
-	peerDirSnap       atomic.Pointer[peerDirectorySnapshot]
-	stickyCount       atomic.Int64
-	client            *Client
-	selfNumber        string
-	maxCalls          int
-	allowedParents    map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
-	allowedWorkers    map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (outbound compute workers)
-	workspacePeers    map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
-	hasAllowedParents atomic.Bool
-	localCapacityFn   func() HostCapacity
-	hooks             FederationHooks
-	circuits          map[string]*hostCircuit           // peerNumber -> hostCircuit
-	peerProfiles      map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
-	callToPeer        map[string]string                 // callID -> peerNumber
-	memberToPeer      map[string]string                 // memberKey(swarmID, memberName) -> peerNumber
-	authorizedStreams map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
-	completedXfers    map[string]*completedTransferEntry
-	pendingXferOps    map[string][]pendingTransferOp
-	repoProbes        map[string]chan []string         // probeID -> tips channel
-	repoProbeCache    map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
-	repoProbeFlight   map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
-	repoProbeCacheTTL time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)
-	syncCommitMu      sync.Mutex
-	syncedCommits     map[syncedCommitKey]syncedCommitEntry
-	syncCommitFlight  map[syncedCommitKey]*syncedCommitFlight
-	syncedCommitTTL   time.Duration
-	bundleCreateMu    sync.Mutex
-	bundleCache       map[bundleCreateKey]bundleCacheEntry
-	bundleFlight      map[bundleCreateKey]*bundleCreateFlight
-	lastSentWSDigest  map[string]map[string]string                 // peerNumber -> repoFP -> sha256
-	lastPeerWSDigest  map[string]map[string]string                 // peerNumber -> repoFP -> sha256
-	localWSAnnounces  map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
-	stickyHosts       map[stickyAffinityKey]stickyHostRecord       // (swarmID, repoFP, heavyCompute, preferredRole) -> hysteresis state
-	slotReservations  map[string]map[string]virtualSlotReservation // peerNumber -> reservationKey -> 30s expiry
-	slotResSeq        uint64
-	bgCancel          context.CancelFunc
-	bgDone            chan struct{}
-	redialWG          sync.WaitGroup
-	closed            bool
+	mu                 trackingMutex
+	peerDirSnap        atomic.Pointer[peerDirectorySnapshot]
+	stickyCount        atomic.Int64
+	client             *Client
+	selfNumber         string
+	maxCalls           int
+	allowedParents     map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
+	allowedWorkers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (outbound compute workers)
+	workspacePeers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
+	hasAllowedParents  atomic.Bool
+	localCapacityFn    func() HostCapacity
+	hooks              FederationHooks
+	circuits           map[string]*hostCircuit           // peerNumber -> hostCircuit
+	peerProfiles       map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
+	callToPeer         map[string]string                 // callID -> peerNumber
+	memberToPeer       map[string]string                 // memberKey(swarmID, memberName) -> peerNumber
+	authorizedStreams  map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
+	completedXfers     map[string]*completedTransferEntry
+	pendingXferOps     map[string][]pendingTransferOp
+	repoProbes         map[string]chan []string         // probeID -> tips channel
+	repoProbeCache     map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
+	repoProbeFlight    map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
+	repoProbeCacheTTL  time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)
+	syncCommitMu       sync.Mutex
+	syncedCommits      map[syncedCommitKey]syncedCommitEntry
+	syncCommitFlight   map[syncedCommitKey]*syncedCommitFlight
+	syncedCommitTTL    time.Duration
+	bundleCreateMu     sync.Mutex
+	bundleCache        map[bundleCreateKey]bundleCacheEntry
+	bundleFlight       map[bundleCreateKey]*bundleCreateFlight
+	lastSentWSDigest   map[string]map[string]string                 // peerNumber -> repoFP -> sha256
+	lastPeerWSDigest   map[string]map[string]string                 // peerNumber -> repoFP -> sha256
+	localWSAnnounces   map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
+	stickyHosts        map[stickyAffinityKey]stickyHostRecord       // (swarmID, repoFP, heavyCompute, preferredRole) -> hysteresis state
+	slotReservations   map[string]map[string]virtualSlotReservation // peerNumber -> reservationKey -> 30s expiry
+	slotResSeq         uint64
+	bgCancel           context.CancelFunc
+	bgDone             chan struct{}
+	asyncInboundSem    chan struct{}
+	asyncReviewSem     chan struct{}
+	asyncProbeSem      chan struct{}
+	asyncInboundCtx    context.Context
+	asyncInboundCancel context.CancelFunc
+	redialWG           sync.WaitGroup
+	closed             bool
 
 	wsSendMu    sync.Mutex
 	operations  *RemoteOperations
@@ -333,6 +338,8 @@ func (f *PeerSessions) Close() {
 	done := f.bgDone
 	f.bgCancel = nil
 	f.bgDone = nil
+	asyncCancel := f.asyncInboundCancel
+	f.asyncInboundCancel = nil
 	var dialDoneChans []chan struct{}
 	for _, c := range f.circuits {
 		f.clearAllDataLanesLocked(c)
@@ -359,6 +366,9 @@ func (f *PeerSessions) Close() {
 	}
 	if cancel != nil {
 		cancel()
+	}
+	if asyncCancel != nil {
+		asyncCancel()
 	}
 	if done != nil {
 		<-done

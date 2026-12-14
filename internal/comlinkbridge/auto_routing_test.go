@@ -1202,8 +1202,10 @@ func TestSelectHostForTask_AndFederationPeerDirectory(t *testing.T) {
 		NectereOp: OpWorkReport, MsgID: newMsgID(), SwarmID: "swm-wr", MemberName: "w1", TaskName: "t1",
 		Capacity: &HostCapacity{HostLabel: "big-worker-64", FreeSlots: 63, CPUCores: 64, CPUIdlePct: 55, MemTotalBytes: 128 << 30, MemAvailBytes: 96 << 30, DiskFreeBytes: 500 << 30, AvailableTools: []string{"go1.26", "gate_witness", "cmd_exec"}},
 	})
-	snap, ok := bridge.Federation.CircuitInfo(workerNum)
-	check(t, ok && snap.Capacity.AcceptsSelf && snap.Capacity.CPUIdlePct == 83, "handleWorkReport EMA/AcceptsSelf failed: %+v", snap.Capacity)
+	waitUntil(t, 2*time.Second, "handleWorkReport EMA/AcceptsSelf updated", func() bool {
+		snap, ok := bridge.Federation.CircuitInfo(workerNum)
+		return ok && snap.Capacity.AcceptsSelf && snap.Capacity.CPUIdlePct == 83
+	})
 
 	lightRes := bridge.SelectHostForProfile(TaskProfile{SwarmID: "swm-sel", TaskKind: TaskKindLLMWorker, PlacementPolicy: PlacementPolicyAutoResource, Now: now})
 	heavyRes := bridge.SelectHostForProfile(TaskProfile{SwarmID: "swm-sel", TaskKind: TaskKindBuildTest, HeavyCompute: true, PlacementPolicy: PlacementPolicyAutoResource, Now: now})

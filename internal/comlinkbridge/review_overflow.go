@@ -44,6 +44,27 @@ func EncodeOversizedReviewToCache(
 	fullAssessment string,
 	maxInlineBytes int,
 ) (inlineSummary string, packets []SignedPacket, seal PacketStreamSeal, err error) {
+	return EncodeOversizedReviewWithArtifact(cache, streamID, authorID, signKey, fullAssessment, maxInlineBytes, "")
+}
+
+// EncodeOversizedReviewWithArtifact behaves like EncodeOversizedReviewToCache and, when
+// artifactDigest is a SHA-256 hex digest, names it in the inline footer as
+// `artifact=sha256:<digest>`. The packet cache is in-memory and short-lived, so the
+// footer's stream reference alone cannot be resolved after a restart or cache expiry;
+// the artifact digest points at a durable copy of the full assessment in the swarm's
+// content-addressed ArtifactStore.
+func EncodeOversizedReviewWithArtifact(
+	cache *PacketCache,
+	streamID, authorID string,
+	signKey ed25519.PrivateKey,
+	fullAssessment string,
+	maxInlineBytes int,
+	artifactDigest string,
+) (inlineSummary string, packets []SignedPacket, seal PacketStreamSeal, err error) {
+	artifactDigest = strings.ToLower(strings.TrimSpace(artifactDigest))
+	if artifactDigest != "" && !isValidSHA256Hex(artifactDigest) {
+		return "", nil, PacketStreamSeal{}, fmt.Errorf("%w: invalid review artifact digest %q", ErrInvalidPacket, artifactDigest)
+	}
 	if maxInlineBytes <= 0 {
 		maxInlineBytes = DefaultReviewInlineMaxBytes
 	}
@@ -70,7 +91,7 @@ func EncodeOversizedReviewToCache(
 	}
 
 	inlineCap := min(maxInlineBytes, DefaultReviewInlineMaxBytes)
-	footer := formatReviewStreamFooter(streamID, seal.MerkleRoot, len(packets), len(fullAssessment))
+	footer := formatReviewStreamFooter(streamID, seal.MerkleRoot, len(packets), len(fullAssessment), artifactDigest)
 	if len(footer) > inlineCap {
 		return "", nil, PacketStreamSeal{}, fmt.Errorf("%w: inline byte limit %d cannot fit stream footer (%d bytes)",
 			ErrInvalidPacket, inlineCap, len(footer))
@@ -270,7 +291,11 @@ func collectOrderedReviewPacketsFromCache(
 	return ordered, nil
 }
 
-func formatReviewStreamFooter(streamID, merkleRoot string, packetCount, totalBytes int) string {
+func formatReviewStreamFooter(streamID, merkleRoot string, packetCount, totalBytes int, artifactDigest string) string {
+	if artifactDigest != "" {
+		return fmt.Sprintf("\n\n[full review streamed: stream=%s root=%s packets=%d bytes=%d artifact=sha256:%s]",
+			streamID, merkleRoot, packetCount, totalBytes, artifactDigest)
+	}
 	return fmt.Sprintf("\n\n[full review streamed: stream=%s root=%s packets=%d bytes=%d]",
 		streamID, merkleRoot, packetCount, totalBytes)
 }

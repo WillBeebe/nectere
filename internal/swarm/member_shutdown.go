@@ -386,6 +386,7 @@ func (m *Manager) killMemberEnrollment(ctx context.Context, swarmID, callerConvI
 		if transport == TransportComlink {
 			if disp := m.getFederationDispatcher(); disp != nil {
 				cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				m.cancelRemoteMemberRuns(cCtx, sid, memCopy, "member_killed")
 				_ = disp.CloseRemoteMember(cCtx, sid, memCopy)
 				cancel()
 			}
@@ -636,6 +637,7 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 			if t.member != nil && t.member.Transport == TransportComlink {
 				if disp := m.getFederationDispatcher(); disp != nil {
 					cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					m.cancelRemoteMemberRuns(cCtx, sid, t.member, "member_killed")
 					_ = disp.CloseRemoteMember(cCtx, sid, t.member)
 					cancel()
 				}

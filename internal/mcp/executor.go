@@ -1652,7 +1652,13 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	topWitnesses := strSliceArg(args, "witnesses")
 	hasScopedOpts := len(topScopedPaths) > 0 || topIncludeDirty || topAllowDisjoint
 	if batchReq.N > 1 || len(batchReq.Tasks) > 1 || (len(batchReq.Tasks) == 1 && len(topWitnesses) == 0 && !hasScopedOpts) {
-		resolvedBatchTransport, resolvedBatchPeer, hkErr := e.resolveWorkerHostKind(ctx, nonEmpty(batchReq.Transport, topTransport), nonEmpty(batchReq.ComlinkPeer, topComlinkPeer), topRequiredHostKind, topPreferredHostKind)
+		resolvedBatchTransport, resolvedBatchPeer, hkErr := e.resolveWorkerHostKind(
+			ctx,
+			nonEmpty(batchReq.Transport, topTransport),
+			nonEmpty(batchReq.ComlinkPeer, topComlinkPeer),
+			nonEmpty(normalizeHostKindArg(batchReq.HostKind), topRequiredHostKind),
+			nonEmpty(normalizeHostKindArg(batchReq.PreferredHostKind), topPreferredHostKind),
+		)
 		if hkErr != nil {
 			return nil, "", hkErr
 		}
@@ -1889,19 +1895,31 @@ func (e *Executor) resolveWorkerHostKind(ctx context.Context, transport, comlink
 		if e == nil || e.Swarms == nil {
 			return "", "", fmt.Errorf("required_host_kind %q failed: swarm manager unavailable", reqHK)
 		}
+		deferAuto := e.Swarms.HasProfileHostSelector() && (peer == "" || strings.EqualFold(peer, "auto"))
+		minFree := 1
+		if deferAuto {
+			minFree = 0
+		}
 		snap, err := e.Swarms.ListFederationPeers(ctx, swarm.FederationPeerQuery{
 			RequiredHostKind:  reqHK,
 			PreferredHostKind: prefHK,
 			RequireOnline:     true,
-			MinFreeSlots:      1,
+			MinFreeSlots:      minFree,
 		})
 		if err != nil {
 			return "", "", fmt.Errorf("required_host_kind %q peer lookup failed: %w", reqHK, err)
 		}
 		if peer == "" || strings.EqualFold(peer, "auto") {
 			for _, p := range snap.Peers {
-				if p.Eligible && peerIsOnlineForHostKind(p) && peerHasHostKind(p, reqHK) {
+				canDeferFull := deferAuto && p.IneligibleReason == "insufficient_free_slots"
+				if (p.Eligible || canDeferFull) && peerIsOnlineForHostKind(p) && peerHasHostKind(p, reqHK) {
 					if chosen := nonEmpty(strings.TrimSpace(p.PeerNumber), strings.TrimSpace(p.PeerShortID)); chosen != "" {
+						// Defer concrete peer choice to per-member profile scoring when available so
+						// batch/pool spawns spread across all matching peers (including oversubscribed
+						// queueing when all matching peers are full) instead of hard-pinning snap.Peers[0].
+						if e.Swarms.HasProfileHostSelector() {
+							return nonEmpty(transport, swarm.TransportComlink), "auto", nil
+						}
 						return transport, chosen, nil
 					}
 				}
@@ -1922,6 +1940,9 @@ func (e *Executor) resolveWorkerHostKind(ctx context.Context, transport, comlink
 		return transport, comlinkPeer, nil
 	}
 	if e == nil || e.Swarms == nil {
+		return transport, comlinkPeer, nil
+	}
+	if e.Swarms.HasProfileHostSelector() {
 		return transport, comlinkPeer, nil
 	}
 	snap, err := e.Swarms.ListFederationPeers(ctx, swarm.FederationPeerQuery{

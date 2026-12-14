@@ -617,9 +617,12 @@ func (b *Bridge) SetRestartFunc(fn RestartClientFunc, baseDelay, maxDelay time.D
 }
 
 func (b *Bridge) startWorkerPool() {
+	if b.Federation != nil {
+		b.Federation.EnableAsyncInbound()
+	}
 	b.shardChans = make([]chan Event, DefaultDispatchWorkers)
 	for i := 0; i < DefaultDispatchWorkers; i++ {
-		ch := make(chan Event, 128)
+		ch := make(chan Event, 512)
 		b.shardChans[i] = ch
 		b.workersWG.Add(1)
 		go func(shard chan Event) {
@@ -847,6 +850,9 @@ func (b *Bridge) Close() {
 			cl.Close()
 		}
 		<-b.done
+		if b.Federation != nil {
+			b.Federation.cancelAsyncInbound()
+		}
 		if dh != nil {
 			dh.Close()
 		}

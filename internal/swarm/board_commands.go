@@ -1121,3 +1121,30 @@ func (m *Manager) GetArtifactResolved(swarmID, digestOrPrefix string) (string, [
 	}
 	return arts.GetByDigestResolved(digestOrPrefix)
 }
+
+// ArchiveRemoteReviewOverflow stores the complete text of an oversized remote witness
+// assessment in the swarm's content-addressed ArtifactStore and returns its SHA-256
+// hex digest. Nexum caps a review assessment at 4096 bytes, so the federation layer
+// keeps only a truncated prefix in the review record; this gives that prefix a durable
+// copy to reference, readable with nex_artifact_read(digests=[...]).
+func (m *Manager) ArchiveRemoteReviewOverflow(swarmID, fullAssessment string) (string, error) {
+	if m == nil {
+		return "", errors.New("swarm manager unavailable")
+	}
+	if strings.TrimSpace(fullAssessment) == "" {
+		return "", errors.New("empty review assessment")
+	}
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return "", err
+	}
+	arts, err := m.ensureArtifacts(ls)
+	if err != nil {
+		return "", err
+	}
+	ref, err := arts.Put([]byte(fullAssessment), "text/markdown")
+	if err != nil {
+		return "", fmt.Errorf("archive oversized review: %w", err)
+	}
+	return ref.Digest, nil
+}
