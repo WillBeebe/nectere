@@ -622,6 +622,8 @@ func TestJev_StrictShadowInvariantHangingAndFailingTransport(t *testing.T) {
 }
 
 func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.T) {
+	t.Setenv(EnvTaperMode, "")
+	t.Setenv(EnvTaperStartRoutingEnabled, "")
 	// 1. Active cost_router routes untagged tasks via fast transport on CreateTasksBatch
 	//    and preserves explicit tiers without mutating the caller's slice.
 	var calls atomic.Int32

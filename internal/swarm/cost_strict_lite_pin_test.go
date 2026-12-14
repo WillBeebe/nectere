@@ -251,3 +251,21 @@ func TestHostCascadeResolvers_StrictLitePin(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveModelWithCascade_ConcreteLiteSoftHintStaysOnHealthyLite(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	models := []lsclient.ModelInfo{
+		{Label: "Gemini Pro", ModelEnum: "MODEL_GEMINI_PRO", QuotaKnown: true, QuotaPct: 90, IsDefault: true},
+		{Label: "Gemini Flash Lite", ModelEnum: "MODEL_GEMINI_FLASH_LITE", QuotaKnown: true, QuotaPct: 95},
+	}
+	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
+		Requested:      "MODEL_GEMINI_FLASH_LITE",
+		Role:           RoleWorker,
+		AllowSpillover: true,
+		Now:            now,
+	})
+	noErr(t, err, "concrete healthy lite with AllowSpillover")
+	if dec.Resolved.Enum != "MODEL_GEMINI_FLASH_LITE" || dec.Cascaded {
+		t.Fatalf("healthy concrete lite unexpectedly cascaded/upgraded: %+v", dec)
+	}
+}

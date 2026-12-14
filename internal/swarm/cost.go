@@ -2838,11 +2838,26 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		}
 	}
 
-	if IsLiteCascadeQuery(requested) || (!verifier && isAuto && effectiveTier == CostTierTrivial) {
+	reqEntry, reqKnown := prof.entryByUpperEnum[strings.ToUpper(strings.TrimSpace(reqEnum))]
+	reqRank := 0
+	if reqKnown {
+		reqRank = reqEntry.rank
+	} else if reqEnum != "" {
+		reqRank = prof.inferCostRank(requested, reqEnum, requested)
+	}
+
+	isConcreteLiteReq := !verifier && !isAuto && reqEnum != "" && reqRank == 1 && !strings.EqualFold(reqFam, "anthropic")
+	if IsLiteCascadeQuery(requested) || (!verifier && isAuto && effectiveTier == CostTierTrivial) || isConcreteLiteReq {
 		floorPct := LiteQuotaFloorPct()
 		liteEnum, _, liteAlias := prof.defaultLiteSpec()
 		primEnum := liteEnum
-		if best, ok := SelectHighestLiteModel(eval.models, floorPct); ok {
+		primAlias := liteAlias
+		if isConcreteLiteReq {
+			primEnum = reqEnum
+			if alias := prof.canonicalAliasForEnum(reqEnum); alias != "" {
+				primAlias = alias
+			}
+		} else if best, ok := SelectHighestLiteModel(eval.models, floorPct); ok {
 			primEnum = strings.TrimSpace(best.ModelEnum)
 		}
 		var baseOpA, baseOpC []cascadeRung
@@ -2876,15 +2891,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 			opA = append(opA, extra...)
 			opC = append(slices.Clone(opC), extra...)
 		}
-		return cascadeProfile{name: "trivial", primaryEnum: primEnum, primaryAlias: liteAlias, hardFloorPct: floorPct, opARungs: opA, opCRungs: opC, isTrivial: true}
-	}
-
-	reqEntry, reqKnown := prof.entryByUpperEnum[strings.ToUpper(strings.TrimSpace(reqEnum))]
-	reqRank := 0
-	if reqKnown {
-		reqRank = reqEntry.rank
-	} else if reqEnum != "" {
-		reqRank = prof.inferCostRank(requested, reqEnum, requested)
+		return cascadeProfile{name: "trivial", primaryEnum: primEnum, primaryAlias: primAlias, hardFloorPct: floorPct, opARungs: opA, opCRungs: opC, isTrivial: true}
 	}
 
 	profileName := "complex-deep"
