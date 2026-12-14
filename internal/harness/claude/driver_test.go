@@ -620,7 +620,7 @@ func TestMCPScopeSymlinkGuardsAndCleanup(t *testing.T) {
 	defer func() { _ = symDrv.Close() }()
 	realTarget := t.TempDir()
 	if err := os.Symlink(realTarget, filepath.Join(symData, "claude-workers")); err == nil {
-		if _, err := symDrv.prepareWorkerConfigDir("c-sym", "tok"); err == nil {
+		if _, err := symDrv.prepareWorkerConfigDir("c-sym", "tok", symDrv.cfg.MCPURL); err == nil {
 			t.Fatal("expected symlink claude-workers root rejection")
 		}
 	}
@@ -635,7 +635,7 @@ func TestMCPScopeSymlinkGuardsAndCleanup(t *testing.T) {
 	decoy := filepath.Join(t.TempDir(), "decoy.json")
 	_ = os.WriteFile(decoy, []byte("{}"), 0o600)
 	if err := os.Symlink(decoy, filepath.Join(wDir, "mcp.json")); err == nil {
-		if _, err := fileSymDrv.prepareWorkerConfigDir("c-filesym", "tok"); err == nil {
+		if _, err := fileSymDrv.prepareWorkerConfigDir("c-filesym", "tok", fileSymDrv.cfg.MCPURL); err == nil {
 			t.Fatal("expected symlink mcp.json rejection")
 		}
 	}
@@ -1442,4 +1442,70 @@ func runHelperClaude() {
 			"output_tokens":               20,
 		},
 	})
+}
+
+func TestRemoteOnlyClaudeScope(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const endpoint = "http://127.0.0.1:44199/mcp"
+	var requests []TurnRequest
+	var resolutions atomic.Int32
+	tr := &mockTransport{}
+	tr.turnHandler = func(req TurnRequest) (TurnStream, error) {
+		requests = append(requests, req)
+		return newMockTurnStream(TurnEvent{Type: "result", Text: "ok"}), nil
+	}
+	drv := New(tr, WithConfig(harness.Config{
+		DataDir: t.TempDir(), MCPURL: endpoint, ApprovalPolicy: "strict",
+		ExecTokenResolver: func(string) string { resolutions.Add(1); return "test-token" },
+	}))
+	defer drv.Close()
+	run := func(id string, remote bool) {
+		t.Helper()
+		before := resolutions.Load()
+		if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: id, Prompt: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := drv.WaitForConversationFullyIdle(ctx, id, true); err != nil {
+			t.Fatal(err)
+		}
+		req := requests[len(requests)-1]
+		data, err := os.ReadFile(req.MCPConfigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			Servers map[string]json.RawMessage `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(data, &config); err != nil || config.Servers == nil {
+			t.Fatalf("invalid MCP config: %v", err)
+		}
+		args := BuildCLIArgs(req, nil)
+		if !slices.Contains(args, "--strict-mcp-config") || !slices.Contains(args, "plan") || !slices.Contains(args, "--settings") {
+			t.Fatalf("lost isolation: %v", args)
+		}
+		if remote {
+			url, overridden := req.ExtraEnv["NECTERE_MCP_URL"]
+			if !overridden || url != "" || req.MCPURL != "" || req.ExecToken != "" || resolutions.Load() != before || len(config.Servers) != 0 {
+				t.Error("remote-only turn retained a local MCP binding")
+			}
+		} else if req.MCPURL != endpoint || req.ExecToken != "test-token" || config.Servers["nectere"] == nil || resolutions.Load() != before+1 {
+			t.Error("bridged turn lost its local MCP binding")
+		}
+	}
+	start := func(parent string, tags ...string) string {
+		t.Helper()
+		id, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{ForkFromID: parent, Tags: tags})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	bridged := start("", "comlink-remote-worker")
+	run(bridged, false)
+	direct := start("", "comlink-remote-worker", "nectere-remote-only")
+	run(direct, true)
+	run(direct, true)
+	run(start(bridged, "comlink-remote-verifier", " Nectere-Remote-Only "), true)
+	run(bridged, false)
 }

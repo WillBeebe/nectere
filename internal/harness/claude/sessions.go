@@ -26,6 +26,7 @@ type sessionState struct {
 	model            string
 	workDir          string
 	readOnly         bool
+	remoteOnly       bool
 	instructions     string
 	instructionsSent bool
 	workerConfigDir  string
@@ -173,6 +174,12 @@ func (st *sessionState) toSummary() lsclient.TrajectorySummary {
 	}
 }
 
+func hasRemoteOnlyTag(tags []string) bool {
+	return slices.ContainsFunc(tags, func(tag string) bool {
+		return strings.EqualFold(strings.TrimSpace(tag), "nectere-remote-only")
+	})
+}
+
 // StartCascade creates a new local UUIDv4 Claude session, or forks an existing
 // session via ForkCascade when params.ForkFromID is set.
 func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeParams) (string, error) {
@@ -205,6 +212,7 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
 	st.readOnly = readOnly
+	st.remoteOnly = hasRemoteOnlyTag(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -265,6 +273,7 @@ func (d *Driver) ForkCascade(ctx context.Context, parentID string, params lsclie
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
 	st.readOnly = readOnly
+	st.remoteOnly = hasRemoteOnlyTag(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -296,6 +305,7 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		promptText = "/swarm " + trimmed
 	}
 
+	var remoteOnly bool
 	// Per-session turn serialization: wait until any active turn on convID finishes.
 	for {
 		d.mu.Lock()
@@ -306,6 +316,7 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		st := d.getOrCreateSessionLocked(convID)
 		if !st.turnBusy {
 			st.turnBusy = true
+			remoteOnly = st.remoteOnly
 			d.mu.Unlock()
 			break
 		}
@@ -331,10 +342,17 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	}
 
 	var execToken string
-	if d.cfg.ExecTokenResolver != nil {
+	var extraEnv map[string]string
+	mcpURL := d.cfg.MCPURL
+	if remoteOnly {
+		// The peer submits the reply itself. There is no RPC bridge for
+		// this turn. Keep strict MCP isolation with an empty server list.
+		mcpURL = ""
+		extraEnv = map[string]string{"NECTERE_MCP_URL": ""}
+	} else if d.cfg.ExecTokenResolver != nil {
 		execToken = strings.TrimSpace(d.cfg.ExecTokenResolver(convID))
 	}
-	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken)
+	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken, mcpURL)
 	if scopeErr != nil {
 		releaseBusyOnErr()
 		return scopeErr
@@ -425,7 +443,8 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		WorkDir:        workDir,
 		ReadOnly:       readOnly,
 		ApprovalPolicy: d.cfg.ApprovalPolicy,
-		MCPURL:         d.cfg.MCPURL,
+		MCPURL:         mcpURL,
+		ExtraEnv:       extraEnv,
 		ExecToken:      execToken,
 		ConfigDir:      workerConfigDir,
 		MCPConfigPath:  filepath.Join(workerConfigDir, "mcp.json"),

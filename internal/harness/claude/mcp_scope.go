@@ -61,7 +61,7 @@ func safeWorkerDirSlug(convID string) string {
 // at MCPURL with type="http" and Authorization="Bearer ${NECTERE_EXEC_TOKEN}",
 // never persisting raw tokens on disk) and 0600 settings.json ({"disableAllHooks":true}).
 // ~/.claude is left completely untouched.
-func (d *Driver) prepareWorkerConfigDir(convID, execToken string) (string, error) {
+func (d *Driver) prepareWorkerConfigDir(convID, execToken, mcpURL string) (string, error) {
 	root := d.workerConfigRoot()
 	if err := ensurePrivateDir(root); err != nil {
 		return "", fmt.Errorf("claude: prepare workers root: %w", err)
@@ -72,7 +72,7 @@ func (d *Driver) prepareWorkerConfigDir(convID, execToken string) (string, error
 	}
 
 	mcpServers := map[string]any{}
-	if mcpURL := strings.TrimSpace(d.cfg.MCPURL); mcpURL != "" {
+	if mcpURL := strings.TrimSpace(mcpURL); mcpURL != "" {
 		srv := map[string]any{
 			"type": "http",
 			"url":  mcpURL,
