@@ -1,7 +1,7 @@
 {
   "name": "nectere",
   "displayName": "Nectere",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "category": "agents",
   "description": "Run coordinated multi-agent swarms directly inside Antigravity. Launch parallel agents on dynamic graphs that rewrite mid-flight, collaborate in one shared codebase with surgical worktree fallback on file collisions, verify work with independent cross-family reviewers, and optionally stretch swarms across multiple machines over Comlink.",
   "author": {
