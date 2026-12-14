@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/exttest"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -311,43 +312,30 @@ func checkPackagedRollback(t *testing.T, root, dir, swarmID string) {
 // an installed plugin or the rollback binary supplied by an operator.
 func isolatedWitnessPlugin(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
 	source := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
-	for relative, command := range map[string]string{
-		"sidecars/dag_runner/executable-agents/zero-token-gate-witness/agent.json": "",
-		"sidecars/dag_runner/dag-runner":                                           "dag-runner",
-		"bin/nectere-gate-witness":                                                 "nectere-gate-witness",
+	if source == "" {
+		return exttest.Plugin(t, "dag-runner")
+	}
+	root := t.TempDir()
+	for _, tree := range []string{"extensions", "sidecars/dag_runner/executable-agents"} {
+		if err := os.CopyFS(filepath.Join(root, tree), os.DirFS(filepath.Join(source, tree))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, relative := range []string{
+		"extensions.lock.json",
+		"sidecars/dag_runner/dag-runner",
+		"bin/nectere-gate-witness",
 	} {
-		dest := filepath.Join(root, relative)
+		dest, from := filepath.Join(root, relative), filepath.Join(source, relative)
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if source == "" && command != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			cmd := exec.CommandContext(ctx, "go", "build", "-o", dest, "../../cmd/"+command)
-			output, err := cmd.CombinedOutput()
-			cancel()
-			if err != nil {
-				t.Fatalf("build %s: %v %s", command, err, output)
-			}
-			if err := os.Chmod(dest, 0755); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		from := filepath.Join(source, relative)
-		if source == "" {
-			from = filepath.Join("../..", "agents", "zero-token-gate-witness", "agent.json")
-		}
-		data, err := os.ReadFile(from)
+		info, err := os.Stat(from)
 		if err != nil {
 			t.Fatal(err)
 		}
-		mode := os.FileMode(0644)
-		if command != "" {
-			mode = 0755
-		}
-		if err := os.WriteFile(dest, data, mode); err != nil {
+		if err := os.WriteFile(dest, mustReadExt(t, from), info.Mode().Perm()); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -4,10 +4,12 @@ package execruntime
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -57,6 +59,11 @@ type Process struct {
 
 // Start accepts only a binary in the installed plugin's bin directory.
 func (p *Pool) Start(key, command, dir string) (*Process, error) {
+	return p.StartVerified(key, command, dir, "")
+}
+
+// StartVerified rechecks a pinned executable at each launch, including recovery.
+func (p *Pool) StartVerified(key, command, dir, digest string) (*Process, error) {
 	if filepath.Dir(command) != "bin" || !filepath.IsLocal(command) {
 		return nil, errors.New("executable must be packaged under bin")
 	}
@@ -66,6 +73,21 @@ func (p *Pool) Start(key, command, dir string) (*Process, error) {
 	}
 	if filepath.Dir(target) != filepath.Join(p.root, "bin") {
 		return nil, errors.New("executable resolves outside plugin bin")
+	}
+	if digest != "" {
+		if target != filepath.Join(p.root, command) {
+			return nil, errors.New("extension binary must be a regular file")
+		}
+		f, err := os.Open(target)
+		if err != nil {
+			return nil, err
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil || fmt.Sprintf("%x", h.Sum(nil)) != digest {
+			return nil, errors.New("extension binary digest mismatch")
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -76,7 +76,7 @@ func (m *Manager) resumeExecutableReviews(ctx context.Context) error {
 		if task != nil && task.Status == TaskStatusReported && task.Generation == r.ExpectedGeneration {
 			for _, name := range task.RequiredWitnesses {
 				mem := ls.aggregate.Member(name)
-				if mem == nil || mem.Transport != TransportExec || mem.State == MemberStateKilled || mem.Agent != "zero-token-gate-witness" {
+				if mem == nil || mem.Transport != TransportExec || mem.State == MemberStateKilled || !m.executableWitness(mem) {
 					continue
 				}
 				reviewed := false
@@ -119,6 +119,14 @@ func (m *Manager) stopExecutable(sid string, mem *MemberRecord) {
 		pool.Stop(execEnrollment(sid, mem))
 	}
 }
+func (m *Manager) executableWitness(mem *MemberRecord) bool {
+	if mem == nil || mem.Role != RoleVerifier || mem.Transport != TransportExec {
+		return false
+	}
+	d, ok := m.AgentRegistry().Get(mem.Agent)
+	return ok && d.ExtensionHelper && d.ExtensionWitness && d.ExtensionSHA256 != ""
+}
+
 func (m *Manager) prepareExecutable(ctx context.Context, sid string, mem *MemberRecord, desc *AgentDescriptor, dir string) (*execruntime.Process, error) {
 	pool := m.execProcesses.Load()
 	if pool == nil || mem.Transport != TransportExec {
@@ -131,7 +139,14 @@ func (m *Manager) prepareExecutable(ctx context.Context, sid string, mem *Member
 	if len(spec.Args) != 0 || len(spec.Env) != 0 || spec.WorkDir != "" || spec.TimeoutSeconds != 0 || spec.Protocol != "" {
 		return nil, errors.New("unsupported executable command configuration")
 	}
-	proc, err := pool.Start(execEnrollment(sid, mem), spec.EffectiveCommand(), strings.TrimPrefix(dir, "file://"))
+	if desc.ExtensionHelper {
+		if desc.ExtensionWitness != (mem.Role == RoleVerifier) || desc.ExtensionSHA256 == "" {
+			return nil, errors.New("extension role is not approved")
+		}
+	} else if mem.Agent == "zero-token-gate-witness" || mem.Agent == "throughput-pacer-daemon" {
+		return nil, errors.New("missing signed extension approval")
+	}
+	proc, err := pool.StartVerified(execEnrollment(sid, mem), spec.EffectiveCommand(), strings.TrimPrefix(dir, "file://"), desc.ExtensionSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +217,7 @@ func (m *Manager) deliverExecutableReview(ctx context.Context, sid string, mem *
 	if pool == nil {
 		return nil
 	}
-	if mem.Agent != "zero-token-gate-witness" {
+	if !m.executableWitness(mem) {
 		return fmt.Errorf("executable %s does not support task review", mem.Agent)
 	}
 
@@ -231,7 +246,10 @@ func (m *Manager) deliverExecutableReview(ctx context.Context, sid string, mem *
 		return err
 	}
 	_, err = proc.Exchange(ctx, execagents.IncomingMessage{ID: "review-" + task.ReportHash, Type: "wake", ExecToken: env.ExecToken, Payload: data, TaskName: task.Name, SwarmID: sid}, "turn_result")
-	if errors.Is(err, execruntime.ErrOutcomeUnknown) {
+	if err == nil || errors.Is(err, execruntime.ErrOutcomeUnknown) {
+		if err == nil {
+			err = errors.New("witness acknowledged without a committed review")
+		}
 		ls, lookupErr := m.getLive(sid)
 		if lookupErr != nil {
 			return errors.Join(err, lookupErr)

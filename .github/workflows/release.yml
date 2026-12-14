@@ -64,6 +64,7 @@ jobs:
           tar -xzf dist/codex-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           tar -xzf dist/claude-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           tar -xzf dist/opencode-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/nectere/bin/nectere-ext" check --plugin "$RUNNER_TEMP/nectere" --json
           "$RUNNER_TEMP/codex-nectere/bin/dag-runner" --version
           "$RUNNER_TEMP/codex-nectere/bin/dag-ctl" --version
           "$RUNNER_TEMP/codex-nectere/bin/nectere-compute" --version

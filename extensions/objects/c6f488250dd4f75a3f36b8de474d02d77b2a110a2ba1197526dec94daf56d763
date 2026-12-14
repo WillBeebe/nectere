@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "mobile-accord-concierge",
+  "version": "1.0.0",
+  "revision": "27ebb9b19111b767f601b6c62f7e812ccb163698",
+  "nectere": {
+    "min": "1.8.0",
+    "max_exclusive": "2.0.0"
+  },
+  "nexum": {
+    "min": "3.4.0",
+    "max_exclusive": "4.0.0"
+  },
+  "capabilities": [
+    "agent"
+  ],
+  "entry": "agents/mobile-accord-concierge/agent.md",
+  "files": [
+    {
+      "path": "agents/mobile-accord-concierge/agent.md",
+      "sha256": "ca5e26246b20b15a3b5251a2d92f124d2fee085c694ccfa8e9e0a0a1f2e51e3e"
+    }
+  ],
+  "signature": "2a3b503070f0b7694bc42719b335cce98e598924bfb23999f96652e64138854f427fdf55f62934fd4a74a37fbf63d9b4e9ea988aa87b8ff2521c3b51c2080e01"
+}

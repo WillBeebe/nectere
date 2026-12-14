@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "sequence": 1,
+  "packages": [
+    {
+      "name": "emergent-knowledge-crystallizer",
+      "version": "1.0.0",
+      "manifest_sha256": "f1885a8c88d02f0c83068a60327011cf1a80275c13365f873eb0df6ab0356065"
+    },
+    {
+      "name": "federated-verifier-guild",
+      "version": "1.0.0",
+      "manifest_sha256": "6dc67fa6486c7d7ec69b2f7ef2b566c420f0f866f5bb86968acbbba3bd636646",
+      "witness": true
+    },
+    {
+      "name": "mobile-accord-concierge",
+      "version": "1.0.0",
+      "manifest_sha256": "c6f488250dd4f75a3f36b8de474d02d77b2a110a2ba1197526dec94daf56d763"
+    },
+    {
+      "name": "throughput-pacer-daemon",
+      "version": "1.0.0",
+      "manifest_sha256": "cf739422c446c54b6bf134c15f66968b4f1d462f90b56c0971df926465b5b669"
+    },
+    {
+      "name": "zero-token-gate-witness",
+      "version": "1.0.0",
+      "manifest_sha256": "b86191430ae7b42aa8a989704579254d6dbbf319987885efa2a8fee6a4342f09",
+      "witness": true
+    }
+  ],
+  "signature": "ed1e8fc5d4cb6070ddd40600846a546a60967e06a061ef9a88c9fb04b5658b3ba14846ec735e29aa4405d930f1dcf28b77bb81299717330c734ef48363f03109"
+}
