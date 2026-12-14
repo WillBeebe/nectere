@@ -73,3 +73,34 @@ For comparison, **stress-only** (6 full/saturation stress swarms, 2,863 observat
 4. **Separate `cost_router` clean-accept label bias and log applied status (P2):** [jev_hooks.go](../../internal/swarm/jev_hooks.go#L2230-L2247) assigns `actualTier` on clean accepts from the executed assignee model rank (or `baselineTier`), not the cheapest tier that would have succeeded, penalizing downward predictions (`trivial` on a `standard` task) whenever the lower tier is never tried. Also, `jev_observations` has no `applied` or `source` column to distinguish live `EvaluateCostTier` tier overrides from shadow-only observations.
 5. **Isolate synthetic stress bursts from Decisions metrics and quotas (P2):** 420x stress swarms saturated the default 2 QPS / 4-concurrency runner limits, generating context-deadline errors and circuit-breaker trips (52.0% errors on `dag_reflex`, 85.9% on `dissent_triage`) and dominating 81.7% of `jev_observations` (`2,863 / 3,505`). Add a way to opt stress/benchmark swarms out of Decisions telemetry or tag them in `jev_observations` so production metrics and circuit breakers stay clean.
 6. **Collect eligible taper A/B runs (P3):** Restart the host daemon with `NECTERE_TAPER_MODE=ab` once ready (no rebuild needed on `a3788b6`) and run non-critical swarms with workers spawned as `auto` or `allow_spillover=true` so `task_start_router` and `jev_taper_trials` receive real traffic.
+
+## Update (2026-12-14T04:20Z)
+
+| Field | Value |
+| --- | --- |
+| Snapshot time | `2026-12-14T04:20Z` (read-only shadow audit update) |
+| Sample totals | 3,558 observations (+53 vs 03:00Z), 3,448 outcomes (+49, 3,213 joined), 11 taper trials (+10 Comlink trials: 7 `shadow` before restart, 3 live `ab` after restart — 1 treatment, 2 control, all 3 gen-1 accepted, 0 switches across all 10) |
+| New observations | 53/53 new observations succeeded with 0 errors, including 6 `task_start_router` observations (+6) |
+| Worker explicit pin status | 12/12 workers across the 3 new swarms spawned with `explicit_model_pin=false` (up from 0/35 in the 10 prior non-stress swarms) |
+| Headline call | No additional hook is ready to promote. |
+
+### Updated Live Non-Stress Metrics
+
+| Hook | Live obs | Labeled | Model acc vs base | Recent slice `>= 21:10Z` (n, acc vs base) | New-window `> 03:00Z` p50 / p95 |
+| --- | --- | --- | --- | --- | --- |
+| `cost_router` | 151 (+14) | 87 (+11) | 36.8% vs 46.0% | n=37, 51.4% vs 70.3% | 157 / 251 ms |
+| `dag_reflex` | 185 (+17) | 107 (+11) | 65.4% vs 71.0% | n=49, 69.4% vs 71.4% | 175 / 933 ms |
+| `dissent_triage` | 88 (+8) | 43 (+4) | 41.9% vs 46.5% | n=11, 18.2% vs 18.2% | 147 / 580 ms |
+| `plan_lint` | 117 (+8) | 104 (+3) | 64.4% vs 38.5% | n=42, 54.8% vs 52.4% | 150 / 272 ms |
+| `task_start_router` | 6 (+6) | 2 (+2) | 100.0% (inflated by unacted self-credit bug) vs 50.0% | n=2 | 153 / 173 ms |
+| `wake_router` | 3 (+0) | 3 | 100.0% vs 100.0% | n=0 | — |
+
+### Newly Discovered Telemetry and Routing Gaps (`feat/taper-ab-telemetry-fixes`)
+
+Five new telemetry and routing findings are tracked on branch `feat/taper-ab-telemetry-fixes` (no additional hook is ready to promote):
+
+1. **Spawn-time, sweep, and waiting-path claim bypasses (P1):** Direct `claimTaskLocked` calls that bypass `prepareClaimTask` — spawn-time claims in [member_enrollment.go](../../internal/swarm/member_enrollment.go#L1149-L1159), plus the periodic sweep in [lineage.go](../../internal/swarm/lineage.go#L5069-L5081) and waiting-path reclaim in [task_dispatch.go](../../internal/swarm/task_dispatch.go#L897-L902) — caused 8/10 new trials (including 3/3 live `ab` trials) to record an empty `start_decision_id`.
+2. **`correlateStartDecisionOutcome` self-credit bug (P1):** [correlateStartDecisionOutcome](../../internal/swarm/model_taper.go#L1942-L1968) self-credits unacted predictions when `switchCount == 0`, artificially inflating `task_start_router` accuracy to `100.0%`.
+3. **Remote aggregate-only token billing inflation (P2):** Remote Comlink usage reports aggregate-only tokens into `InputTokens` ([currentMemberTokenUsage](../../internal/swarm/model_taper.go#L445-L451)) without a cache-read breakdown, causing [estimateTaperSegmentCostUSD](../../internal/swarm/model_taper.go#L2121-L2138) to bill all remote aggregate tokens at `$10/M` uncached input vs `$1/M` cache-read on rank 4 and inflating `cost_estimate_usd` up to 10x (e.g., ~$64.52 for 6.45M tokens and ~$65.88 for 6.59M tokens).
+4. **Duplicate `dissent_triage` RPCs (P2):** Dual dispatch from [jev_hooks.go](../../internal/swarm/jev_hooks.go#L1837-L1884) and [decisions_bridge.go](../../internal/swarm/decisions_bridge.go#L391-L476) emitted duplicate `dissent_triage` RPCs (~500 ms apart) on all 4 dissents since `03:00Z`.
+5. **Orphaned evaluations and zero-token incomplete remote trials (P3):** Recorded 3 orphaned `task_start_router` evaluations ~48s after incomplete finalization plus 2 zero-token incomplete remote trials (which had empty notes at snapshot time; tagged `remote_tokens_unavailable` on this branch).

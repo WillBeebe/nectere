@@ -101,6 +101,8 @@ type taperTrialState struct {
 	ContractPosted       bool
 	Reported             bool
 	Finalized            bool
+	StartSwitched        bool
+	IsRemote             bool
 }
 
 type taperStartDecisionRecord struct {
@@ -109,7 +111,8 @@ type taperStartDecisionRecord struct {
 	BaselineProfile string
 
 	// Pointer-free scalar tail.
-	Generation uint64
+	Generation    uint64
+	StartSwitched bool
 }
 
 type taperDecisionRecord struct {
@@ -172,6 +175,7 @@ type taperTrialFlushPayload struct {
 
 	// Pointer-free scalar tail.
 	HasTrial bool
+	IsRemote bool
 }
 
 // dynamicModelController orchestrates task_start_router evaluation, safe-step
@@ -786,6 +790,15 @@ func computeTaskStartDAGMetricsLocked(st *SwarmSnapshot, targetTask string) (dep
 	return depth, maxDepth, critRemain, onCritPath, fanOut, transFanOut
 }
 
+func isStartEvalClaimableStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case TaskStatusUnclaimed, TaskStatusWaitingPaths:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *dynamicModelController) needsStartEvalLocked(ls *liveSwarm, rec *TaskRecord, mem *MemberRecord) bool {
 	if c == nil || c.mgr == nil || c.closed.Load() || ls == nil || !ls.aggregate.Hydrated() || rec == nil || mem == nil {
 		return false
@@ -798,6 +811,9 @@ func (c *dynamicModelController) needsStartEvalLocked(ls *liveSwarm, rec *TaskRe
 		return false
 	}
 	if isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
+		return false
+	}
+	if !isStartEvalClaimableStatus(rec.Status) {
 		return false
 	}
 	cat, _ := classifyTaperCategoryAndGroup(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested, rec.ReadOnly, pol.AllowLiteTail)
@@ -847,7 +863,7 @@ func (c *dynamicModelController) prepareClaimTask(ls *liveSwarm, caller string, 
 			rec = ls.aggregate.Task(req.TaskName)
 		}
 	}
-	if rec == nil || !c.needsStartEvalLocked(ls, rec, mem) {
+	if rec == nil || !isStartEvalClaimableStatus(rec.Status) || !c.needsStartEvalLocked(ls, rec, mem) {
 		ls.mu.RUnlock()
 		c.syncUsageTrackerBaselineOffLock(context.Background(), convID)
 		return
@@ -1030,6 +1046,10 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	normMem := normalizeMemberName(memberName)
 	mem := ls.aggregate.Member(normMem)
 	if rec == nil || mem == nil || isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
+		ls.mu.RUnlock()
+		return nil, nil
+	}
+	if !isStartEvalClaimableStatus(rec.Status) {
 		ls.mu.RUnlock()
 		return nil, nil
 	}
@@ -1511,7 +1531,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 	arm, _ := AssignExperimentArm(swarmID+":"+rec.Name, pol.TreatmentPct)
 	now := c.nowUTC()
 
-	curUsage, _, _ := c.currentMemberTokenUsage(ls, mem)
+	curUsage, _, isRemote := c.currentMemberTokenUsage(ls, mem)
 
 	c.mu.Lock()
 	startKey := taperStartKey{swarmID: swarmID, taskName: rec.Name, memberName: mem.Name}
@@ -1547,6 +1567,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 			GraphDifficultyPrior: rec.GraphDifficultyPrior,
 			ReadOnly:             rec.ReadOnly,
 			ContractPosted:       c.taskContracts[key] || mem.ContractPosted,
+			IsRemote:             isRemote,
 		}
 		if prep != nil && prep.Category == cat && prep.CheckpointGroup == cpGroup {
 			existing.StartProfile = prep.StartProfile
@@ -1554,6 +1575,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 			existing.StartDecisionID = prep.StartDecisionID
 			existing.InitialDifficulty = prep.InitialDifficulty
 			existing.Notes = prep.Notes
+			existing.StartSwitched = prep.Applied
 		} else {
 			existing.StartProfile = baselineStartProfileForModel(cat, cpGroup, mem.ModelEnum, mem.ModelLabel, mem.ModelRequested)
 			existing.BaselineProfile = existing.StartProfile
@@ -1564,12 +1586,16 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 		if existing.Generation != rec.Generation {
 			existing.SwitchesThisGen = 0
 		}
+		if isRemote {
+			existing.IsRemote = true
+		}
 		if prep != nil && prep.Category == cat && prep.CheckpointGroup == cpGroup && prep.StartDecisionID != "" {
 			if existing.StartDecisionID == "" {
 				existing.StartProfile = prep.StartProfile
 				existing.BaselineProfile = prep.BaselineProfile
 				existing.StartDecisionID = prep.StartDecisionID
 				existing.InitialDifficulty = prep.InitialDifficulty
+				existing.StartSwitched = prep.Applied
 				if existing.Notes == "" {
 					existing.Notes = prep.Notes
 				}
@@ -1582,6 +1608,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 					StartProfile:    prep.StartProfile,
 					BaselineProfile: prep.BaselineProfile,
 					Generation:      rec.Generation,
+					StartSwitched:   prep.Applied,
 				})
 			}
 		}
@@ -1621,14 +1648,14 @@ func (c *dynamicModelController) onTaskReportedLocked(ls *liveSwarm, rec *TaskRe
 		if c.taskContracts[key] {
 			st.ContractPosted = true
 		}
+		effectiveRemote := isRemote || st.IsRemote || isComlinkConvID(st.ConvID)
+		if effectiveRemote {
+			st.IsRemote = true
+		}
 		if hasUsage {
-			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested)
-			if isRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && !strings.Contains(st.Notes, "remote_total_tokens_only") {
-				if st.Notes == "" {
-					st.Notes = "remote_total_tokens_only"
-				} else {
-					st.Notes += "; remote_total_tokens_only"
-				}
+			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
+			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 {
+				appendUniqueTrialNote(st, "remote_total_tokens_only")
 			}
 		}
 	}
@@ -1823,15 +1850,18 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		if st.FinalModel == "" {
 			st.FinalModel = st.InitialModel
 		}
+		effectiveRemote := isRemote || st.IsRemote || isComlinkConvID(st.ConvID)
+		if effectiveRemote {
+			st.IsRemote = true
+		}
 		if hasUsage {
-			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested)
-			if isRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && !strings.Contains(st.Notes, "remote_total_tokens_only") {
-				if st.Notes == "" {
-					st.Notes = "remote_total_tokens_only"
-				} else {
-					st.Notes += "; remote_total_tokens_only"
-				}
+			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
+			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 {
+				appendUniqueTrialNote(st, "remote_total_tokens_only")
 			}
+		}
+		if effectiveRemote && st.TaskUsage.InputTokens == 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 {
+			appendUniqueTrialNote(st, "remote_tokens_unavailable")
 		}
 
 		accepted := outcome == "accept"
@@ -1896,7 +1926,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		var outcomes []taperDecisionOutcome
 		if st.StartDecisionID != "" {
 			outcomes = append(outcomes, correlateStartDecisionOutcome(
-				st.StartDecisionID, st.StartProfile, st.BaselineProfile,
+				st.StartDecisionID, st.StartProfile, st.BaselineProfile, st.StartSwitched,
 				outcome, accepted, gen1Accepted, isNonWorkTerminal,
 				st.EscalationCount, len(st.Switches), rec.Generation,
 			))
@@ -1906,7 +1936,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 				continue
 			}
 			outcomes = append(outcomes, correlateStartDecisionOutcome(
-				sd.DecisionID, sd.StartProfile, sd.BaselineProfile,
+				sd.DecisionID, sd.StartProfile, sd.BaselineProfile, sd.StartSwitched,
 				outcome, accepted, gen1Accepted, isNonWorkTerminal,
 				st.EscalationCount, len(st.Switches), rec.Generation,
 			))
@@ -1930,6 +1960,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 			Trial:    trial,
 			Outcomes: outcomes,
 			HasTrial: true,
+			IsRemote: effectiveRemote,
 		}
 	}
 	c.mu.Unlock()
@@ -1940,12 +1971,17 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 }
 
 func correlateStartDecisionOutcome(
-	decisionID, startProfile, baselineProfile, outcome string,
+	decisionID, startProfile, baselineProfile string, startSwitched bool,
+	outcome string,
 	accepted, gen1Accepted, isNonWorkTerminal bool,
 	escalationCount, switchCount int,
 	gen uint64,
 ) taperDecisionOutcome {
-	actualProfile := startProfile
+	baseProfile := nonEmpty(baselineProfile, "reasoning_high")
+	actualProfile := baseProfile
+	if startSwitched {
+		actualProfile = nonEmpty(startProfile, baseProfile)
+	}
 	startSuccess := accepted
 	switch {
 	case isNonWorkTerminal:
@@ -1960,10 +1996,10 @@ func correlateStartDecisionOutcome(
 	return taperDecisionOutcome{
 		DecisionID:    decisionID,
 		Hook:          decisions.HookTaskStartRouter,
-		BaselineLabel: nonEmpty(baselineProfile, "reasoning_high"),
+		BaselineLabel: baseProfile,
 		ActualLabel:   actualProfile,
 		Success:       startSuccess,
-		Notes:         fmt.Sprintf("outcome=%s gen=%d switches=%d", outcome, gen, switchCount),
+		Notes:         fmt.Sprintf("outcome=%s gen=%d switches=%d start_switched=%t", outcome, gen, switchCount, startSwitched),
 	}
 }
 
@@ -2050,8 +2086,9 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 
 		if payload.HasTrial {
 			trial := payload.Trial
-			// Refresh live usage once off-lock if LS implements TokenUsageProvider.
-			if c.mgr != nil && c.mgr.ls != nil && payload.ConvID != "" {
+			// Refresh live usage once off-lock for local conversations if LS implements TokenUsageProvider.
+			if !payload.IsRemote && !isComlinkConvID(payload.ConvID) && !activeconv.IsExecConvID(payload.ConvID) &&
+				c.mgr != nil && c.mgr.ls != nil && payload.ConvID != "" {
 				if up, ok := c.mgr.ls.(lsclient.TokenUsageProvider); ok {
 					uCtx, uCancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 					if u, uErr := up.GetCascadeTokenUsage(uCtx, payload.ConvID); uErr == nil && u != nil {
@@ -2061,7 +2098,7 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 						}
 						c.mu.Lock()
 						if st := c.trials[taperTaskKey{swarmID: trial.SwarmID, taskName: trial.TaskName}]; st != nil {
-							accountUsageDeltaLocked(st, *u, payload.CurEnum, payload.CurLabel, payload.CurReq)
+							accountUsageDeltaLocked(st, *u, payload.CurEnum, payload.CurLabel, payload.CurReq, st.IsRemote || payload.IsRemote)
 							trial.CostEstimateUSD = st.CostEstimateUSD
 							trial.InputTokens = st.TaskUsage.InputTokens
 							trial.OutputTokens = st.TaskUsage.OutputTokens
@@ -2086,7 +2123,18 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 	}()
 }
 
-func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum, label, requested string) {
+func appendUniqueTrialNote(st *taperTrialState, note string) {
+	if st == nil || note == "" || strings.Contains(st.Notes, note) {
+		return
+	}
+	if st.Notes == "" {
+		st.Notes = note
+	} else {
+		st.Notes += "; " + note
+	}
+}
+
+func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum, label, requested string, isRemote bool) {
 	if st == nil {
 		return
 	}
@@ -2114,7 +2162,10 @@ func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum,
 	st.TaskUsage.OutputTokens += dOut
 	st.TaskUsage.ThinkingTokens += dThink
 	st.TaskUsage.ModelCalls += dCalls
-	st.CostEstimateUSD += estimateTaperSegmentCostUSD(rank, dIn, dCache, dOut, dThink, dCalls)
+	aggregateOnlyRemote := isRemote && dIn > 0 && dCache == 0 && dCacheWrite == 0 && dOut == 0 && dThink == 0
+	if !aggregateOnlyRemote {
+		st.CostEstimateUSD += estimateTaperSegmentCostUSD(rank, dIn, dCache, dOut, dThink, dCalls)
+	}
 	st.LastAccountedUsage = clampMonotonicTokenUsage(cur, prev)
 }
 
@@ -2450,7 +2501,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		st.SwitchesThisGen = 0
 	}
 	if ss.Usage != nil {
-		accountUsageDeltaLocked(st, *ss.Usage, curEnum, curLabel, curRequested)
+		accountUsageDeltaLocked(st, *ss.Usage, curEnum, curLabel, curRequested, st.IsRemote)
 	}
 	modelCalls = max(st.TaskUsage.ModelCalls, st.TotalModelCalls)
 	thinkingTok = st.TaskUsage.ThinkingTokens

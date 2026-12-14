@@ -910,6 +910,248 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 	return wakes
 }
 
+// hasIndependentReworkWitnessRLocked reports whether selectIndependentReworkWitnessesLocked
+// can pick at least one disjoint witness for assignee without mutating ls.witnessRR,
+// attaching lazy pool verifiers, or queuing post-unlock effects (safe under ls.mu.RLock).
+func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRecord, assignee string) bool {
+	if ls == nil || !ls.aggregate.Hydrated() || assignee == "" {
+		return false
+	}
+	am := ls.aggregate.Member(assignee)
+	if am == nil || am.State == MemberStateKilled {
+		return false
+	}
+	if rec != nil {
+		for _, wn := range rec.RequiredWitnesses {
+			if wn == assignee || (ls.depth > 0 && wn == RoleCoordinator) {
+				continue
+			}
+			wm := ls.aggregate.Member(wn)
+			if wm == nil || wm.State == MemberStateKilled || wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role) {
+				continue
+			}
+			if ls.isCrossTreeWitnessDisjointLocked(wn, wm.PublicID, wm.ConversationID, am) {
+				return true
+			}
+		}
+	}
+	var verifiers []*MemberRecord
+	for _, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.Role != RoleVerifier || mem.State == MemberStateKilled || mem.Name == assignee {
+			continue
+		}
+		if ls.isCrossTreeWitnessDisjointLocked(mem.Name, mem.PublicID, mem.ConversationID, am) {
+			verifiers = append(verifiers, mem)
+		}
+	}
+	strategy := strings.ToLower(strings.TrimSpace(ls.aggregate.DefaultWitnessStrategy()))
+	normFamily := func(fam, label, enum, req string) string {
+		if fam == "" {
+			fam = inferModelFamily(label, enum, req)
+		}
+		fam = strings.ToLower(strings.TrimSpace(fam))
+		if fam == "" {
+			return "other"
+		}
+		return fam
+	}
+	if len(verifiers) == 0 {
+		if lin := ls.aggregate.Lineage(); lin != nil && ls.treeTracker != nil && lin.VerifierPoolSwarmID != "" {
+			for _, pv := range ls.treeTracker.ListPoolVerifiers(lin.VerifierPoolSwarmID) {
+				if pv.Name == "" || ls.aggregate.EnrollmentReserved(pv.Name) {
+					continue
+				}
+				if strings.TrimSpace(pv.ForkRootConvID) != "" || strings.TrimSpace(pv.ForkSourceConvID) != "" {
+					continue
+				}
+				if !ls.isCrossTreeWitnessDisjointLocked(pv.Name, pv.PublicID, pv.ConvID, am) {
+					continue
+				}
+				if strategy == "cross_family" && normFamily(pv.ModelFamily, pv.ModelLabel, pv.ModelEnum, pv.ModelRequested) == "auto" {
+					continue
+				}
+				return true
+			}
+		}
+		if ls.depth == 0 && assignee != RoleCoordinator {
+			cm := ls.aggregate.Member(RoleCoordinator)
+			return cm != nil && cm.State != MemberStateKilled && cm.Role != RolePlanner &&
+				!IsAttenuatedSubRole(cm.Role) && ls.isCrossTreeWitnessDisjointLocked(RoleCoordinator, cm.PublicID, cm.ConversationID, am)
+		}
+		return false
+	}
+	if strategy != "cross_family" {
+		return true
+	}
+	hasNonAuto := false
+	hasHealthyNonFallbackAnth := false
+	for _, vm := range verifiers {
+		fam := normFamily(vm.ModelFamily, vm.ModelLabel, vm.ModelEnum, vm.ModelRequested)
+		if fam == "auto" {
+			continue
+		}
+		hasNonAuto = true
+		if fam == "anthropic" && !vm.FallbackFrom3P {
+			hasHealthyNonFallbackAnth = true
+		}
+	}
+	if !hasNonAuto {
+		return false
+	}
+	if ls.aggregate.RequireStrictCrossFamily() {
+		anthExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic")
+		if anthExhausted || !hasHealthyNonFallbackAnth {
+			return false
+		}
+	}
+	return true
+}
+
+// peekIdleReworkWorkerRLocked mirrors findIdleReworkWorkerLocked strictly read-only
+// under ls.mu.RLock so speculative pre-evaluation never mutates witness or pool state.
+func (m *Manager) peekIdleReworkWorkerRLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string) *MemberRecord {
+	if m == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil {
+		return nil
+	}
+	members := ls.aggregate.Members()
+	hasDedicatedPool := false
+	maxQualRank := 0
+	reqRank := CostTierRank(rec.CostTier)
+	for _, mem := range members {
+		if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
+			continue
+		}
+		if mem.TaskPrefix != "" && strings.HasPrefix(rec.Name, mem.TaskPrefix) {
+			hasDedicatedPool = true
+		}
+		if memberMatchesTaskRequirements(mem, rec) {
+			if r := memberCostRank(mem); r > maxQualRank {
+				maxQualRank = r
+			}
+		}
+	}
+	var cands []*MemberRecord
+	for _, mem := range members {
+		if mem == nil || mem.Name == excludeMember || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
+			continue
+		}
+		if ls.memberHasActiveTaskLeaseLocked(mem.Name, rec.Name) {
+			continue
+		}
+		if !memberMatchesTaskRequirements(mem, rec) {
+			continue
+		}
+		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, rec) {
+			continue
+		}
+		if mem.TaskPrefix != "" {
+			if !strings.HasPrefix(rec.Name, mem.TaskPrefix) {
+				continue
+			}
+		} else if hasDedicatedPool {
+			continue
+		}
+		if reqRank > 0 && maxQualRank >= reqRank && memberCostRank(mem) < reqRank {
+			continue
+		}
+		if m.findOwnedPathConflictForMemberLocked(ls, rec, mem, mem.WorkspaceMode) != nil {
+			continue
+		}
+		if _, hasKey, err := ls.vault.PublicKey(mem.Name); err != nil || !hasKey {
+			continue
+		}
+		if !m.hasIndependentReworkWitnessRLocked(ls, rec, mem.Name) {
+			continue
+		}
+		cands = append(cands, mem)
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		wi, wj := cands[i].State == MemberStateWaiting, cands[j].State == MemberStateWaiting
+		if wi != wj {
+			return wi
+		}
+		ri, rj := memberCostRank(cands[i]), memberCostRank(cands[j])
+		if ri != rj {
+			return ri < rj
+		}
+		if cands[i].KickoffDelivered != cands[j].KickoffDelivered {
+			return cands[i].KickoffDelivered
+		}
+		return cands[i].Name < cands[j].Name
+	})
+	return cands[0]
+}
+
+// preEvaluateWaitingPaths pre-evaluates pending TaskStatusWaitingPaths reclaims
+// strictly off-lock via prepareClaimTask before drainWaitingPathsLocked acquires ls.mu.
+func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
+	if m == nil || m.dynamicModel == nil || m.JevRunner() == nil || ls == nil || m.closing.Load() {
+		return
+	}
+	type waitPair struct {
+		taskName string
+		assignee string
+	}
+	ls.mu.RLock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() || !ls.hasWaitingPathTasksLocked() {
+		ls.mu.RUnlock()
+		return
+	}
+	pol := m.dynamicModel.effectivePolicyLocked(ls)
+	if !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled {
+		ls.mu.RUnlock()
+		return
+	}
+	swarmID := ls.aggregate.SwarmID()
+	var pairs []waitPair
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil || t.Status != TaskStatusWaitingPaths || t.PendingReclaim == nil {
+			continue
+		}
+		if ls.aggregate.TaskOperationToken(tn) != 0 {
+			continue
+		}
+		pr := *t.PendingReclaim
+		assignee := normalizeMemberName(pr.Assignee)
+		if ls.memberHasActiveTaskLeaseLocked(assignee, tn) {
+			idle := m.peekIdleReworkWorkerRLocked(ls, t, assignee)
+			if idle == nil {
+				continue
+			}
+			assignee = idle.Name
+		}
+		am := ls.aggregate.Member(assignee)
+		if am == nil || am.State == MemberStateKilled {
+			continue
+		}
+		if !memberBypassesLocalPathIndex(am) && m.pathIndex != nil && (len(t.OwnedPaths) > 0 || len(t.ReadPaths) > 0) {
+			if conflict, pErr := m.pathIndex.CheckConflict(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(t, assignee)); pErr != nil || conflict != nil {
+				continue
+			}
+		}
+		if m.dynamicModel.needsStartEvalLocked(ls, t, am) &&
+			!m.dynamicModel.hasPreparedStartLocked(swarmID, t.Name, assignee, t.Generation) {
+			pairs = append(pairs, waitPair{taskName: t.Name, assignee: assignee})
+		}
+	}
+	ls.mu.RUnlock()
+
+	for _, p := range pairs {
+		if m.closing.Load() {
+			return
+		}
+		m.dynamicModel.prepareClaimTask(ls, RoleCoordinator, ClaimTaskRequest{
+			SwarmID:  swarmID,
+			TaskName: p.taskName,
+			Assignee: p.assignee,
+		})
+	}
+}
+
 // DrainWaitingPathsForSwarms drains TaskStatusWaitingPaths reclaims (first) and
 // AutoDispatch tasks across swarmIDs without holding any parent/child lock nesting.
 // Exported for t6b's PruneChildSwarm and deterministic tests.
@@ -943,6 +1185,7 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 			return
 		}
 		if m.dynamicModel != nil {
+			m.preEvaluateWaitingPaths(ls)
 			m.dynamicModel.preEvaluateReadyTasks(ls)
 		}
 		ls.dispatchMu.Lock()

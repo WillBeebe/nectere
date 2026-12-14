@@ -138,11 +138,13 @@ func (m *Manager) dispatchReviewDecisionEvents(events []reviewDecisionEvent) {
 	if m == nil || len(events) == 0 {
 		return
 	}
+	hasJev := m.JevRunner() != nil
 	for _, ev := range events {
 		if ev.swarmID == "" {
 			continue
 		}
-		if ev.dissentTriage != nil {
+		// jev_hooks.handleWitnessReview already emits correlated dissent_triage when JevRunner is attached.
+		if ev.dissentTriage != nil && !hasJev {
 			m.TriggerDissentTriageAsync(ev.swarmID, *ev.dissentTriage)
 		}
 		if ev.dagReflex != nil {

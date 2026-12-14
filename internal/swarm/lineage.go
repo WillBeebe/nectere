@@ -4982,7 +4982,14 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 	}
 	anyDispatched := false
 	for _, item := range active {
+		if m.closing.Load() {
+			break
+		}
 		ls := item.ls
+		if m.dynamicModel != nil {
+			m.preEvaluateWaitingPaths(ls)
+			m.dynamicModel.preEvaluateReadyTasks(ls)
+		}
 		ls.dispatchMu.Lock()
 		ls.mu.Lock()
 		if ls.aggregate.Status() == SwarmStatusActive {

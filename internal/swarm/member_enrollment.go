@@ -1171,7 +1171,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	ls.dirtySet.MarkMember(name)
 
 	if strings.TrimSpace(req.TaskName) != "" {
-		taskRec, wk, claimErr := m.claimTaskLocked(ls, caller, ClaimTaskRequest{
+		claimReq := ClaimTaskRequest{
 			SwarmID:         swarmID,
 			CallerConvID:    req.CallerConvID,
 			TaskName:        req.TaskName,
@@ -1181,7 +1181,35 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			WitnessStrategy: req.WitnessStrategy,
 			WitnessCount:    req.WitnessCount,
 			SuppressWake:    true,
-		}, true, "", 0, false)
+		}
+		if m.dynamicModel != nil && m.JevRunner() != nil &&
+			isTaperEnabledMode(m.dynamicModel.effectivePolicyLocked(ls).Mode) &&
+			!isMemberProtectedFromStartTaper(rec) && !isMemberHardPinnedFromTaper(rec) {
+			enrolledObs := lifecycle.ObserveEnrollment(rec)
+			ls.mu.Unlock()
+			m.dynamicModel.prepareClaimTask(ls, caller, claimReq)
+			ls.mu.Lock()
+			swarmInactive := !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive
+			st := ""
+			var curMem *MemberRecord
+			if swarmInactive {
+				if ls.aggregate.Hydrated() {
+					st = ls.aggregate.Status()
+				}
+			} else {
+				curMem = ls.aggregate.Member(name)
+			}
+			if swarmInactive || !enrolledObs.Matches(curMem) || curMem.State == MemberStateKilled {
+				eff := ls.takePostUnlockEffectsLocked()
+				ls.mu.Unlock()
+				m.runPostUnlockEffects(eff)
+				if swarmInactive {
+					return nil, fmt.Errorf("swarm %q is no longer active (status=%s)", ls.swarmID, st)
+				}
+				return nil, fmt.Errorf("member @%s enrollment changed before task claim", name)
+			}
+		}
+		taskRec, wk, claimErr := m.claimTaskLocked(ls, caller, claimReq, true, "", 0, false)
 		if wk != nil {
 			claimWakes = append(claimWakes, *wk)
 		}
@@ -1274,13 +1302,17 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			kickoffTpl = agentDesc.KickoffTemplate
 		}
 		kickoff := formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, entry.Seq, caller, req.Brief, kickoffTpl)
+		kickoffModelEnum := modelEnum
+		if cp != nil && cp.ModelEnum != "" {
+			kickoffModelEnum = cp.ModelEnum
+		}
 		if sendErr := m.executionHost().Continue(ctx, lsclient.SendMessageParams{
 			CascadeID:       convID,
 			Prompt:          kickoff,
-			PlanModel:       modelEnum,
+			PlanModel:       kickoffModelEnum,
 			ClientMessageID: fmt.Sprintf("nectere-brief-%s-%s", swarmID, name),
 		}); sendErr != nil && lsclient.IsRateLimitErr(sendErr) {
-			m.handleMemberRateLimit(swarmID, name, modelEnum)
+			m.handleMemberRateLimit(swarmID, name, kickoffModelEnum)
 		}
 	}
 
