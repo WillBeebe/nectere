@@ -41,7 +41,7 @@
     <g class="ink">
       <path d="M204 149h28M232 79v140"/>
       <path d="M232 79h32m-8-5 8 5-8 5 M232 149h32m-8-5 8 5-8 5 M232 219h32m-8-5 8 5-8 5"/>
-      <path d="M504 79h51v140h-51M504 149h51"/>
+      <path d="M 504 79h51v140h-51M 504 149h51"/>
       <path d="M555 149h46m-8-5 8 5-8 5"/>
     </g>
     <!-- The coordinator's brief. -->

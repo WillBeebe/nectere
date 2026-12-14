@@ -38,7 +38,7 @@
   <text class="role" x="400" y="34">Open the board</text>
   <text class="role" x="670" y="34">Select a worker</text>
   <g stroke-linecap="round" stroke-linejoin="round">
-    <path class="ink" d="M230 112h70m-8-5 8 5-8 5 M500 112h70m-8-5 8 5-8 5"/>
+    <path class="ink" d="M230 112h70m-8-5 8 5-8 5 M 500 112h70m-8-5 8 5-8 5"/>
     <g transform="matrix(1 .25 -.55 .68 84 56)">
       <use href="#window"/>
       <rect class="tint" x="44" y="24" width="96" height="22" rx="5"/>
