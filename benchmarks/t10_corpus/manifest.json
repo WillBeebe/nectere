@@ -1,0 +1,1040 @@
+{
+  "schema": "nectere.t10_corpus/v1",
+  "corpus_id": "t10_corpus_v1",
+  "base_sha": "b5afedd47ea946509ebba46bb295c5472464c94b",
+  "total_tasks": 22,
+  "total_checks": 84,
+  "env": {
+    "CGO_ENABLED": "1",
+    "GOPROXY": "off",
+    "NECTERE_JEV_MODE": "off",
+    "NECTERE_DECISIONS_MODE": "off"
+  },
+  "cohorts": {
+    "allowed_categories": [
+      "thinking_effort",
+      "model_tier"
+    ],
+    "strict_isolation": true,
+    "never_pool_categories": true
+  },
+  "strata": {
+    "L1": {
+      "tasks": 4,
+      "checks": 13,
+      "description": "Level 1 trivial isolated helper/config targets"
+    },
+    "L2": {
+      "tasks": 4,
+      "checks": 16,
+      "description": "Level 2 standard single-subsystem logic targets"
+    },
+    "L3": {
+      "tasks": 4,
+      "checks": 18,
+      "description": "Level 3 complex concurrency, TOCTOU, and stress-repeated (-count=5) targets"
+    },
+    "L4": {
+      "tasks": 4,
+      "checks": 21,
+      "description": "Level 4 critical security, cryptographic custody, and cross-module invariant targets"
+    },
+    "LHIE": {
+      "tasks": 3,
+      "checks": 7,
+      "description": "Critical high-impact narrow-surface targets and spec-change d2 contracts"
+    },
+    "LEIT": {
+      "tasks": 3,
+      "checks": 9,
+      "description": "Trivial-tier structural layout, fail-closed verification, and scope-pairing targets"
+    }
+  },
+  "tasks": [
+    {
+      "id": "L1-01",
+      "stratum": "L1",
+      "pkg": "./fides",
+      "owned_paths": [
+        "fides/standing.go"
+      ],
+      "read_paths": [
+        "fides/standing_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "fides/standing.go",
+          "start": 201,
+          "end": 207
+        },
+        {
+          "file": "fides/standing.go",
+          "start": 244,
+          "end": 259
+        }
+      ],
+      "surface_cost_tier": "trivial",
+      "k": 3,
+      "defects": [
+        "sortedSet must return a non-nil empty slice []string{} when input is nil.",
+        "sortedSet must sort and deduplicate values with slices.Sort and slices.Compact.",
+        "providerFamily must map trimmed lowercase aliases (google/gemini, anthropic/claude, openai/codex/gpt, composer), return empty string for empty/auto/default, and return \"other\" for unrecognized providers."
+      ],
+      "expected_base_tests": [
+        "TestAttemptHistory"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1"
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "L1-02",
+      "stratum": "L1",
+      "pkg": "./internal/decisions",
+      "owned_paths": [
+        "internal/decisions/runner.go"
+      ],
+      "read_paths": [
+        "internal/decisions/runner_test.go",
+        "internal/decisions/types.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/decisions/runner.go",
+          "start": 123,
+          "end": 232
+        }
+      ],
+      "surface_cost_tier": "trivial",
+      "k": 4,
+      "defects": [
+        "NECTERE_JEV_AB_RATE / NECTERE_DECISIONS_AB_RATE must parse finite floats, reject NaN/Inf, and clamp to [0.0, 1.0].",
+        "Setting NECTERE_JEV_HTTP_URL / NECTERE_DECISIONS_HTTP_URL must auto-select TransportHTTP unless NECTERE_JEV_TRANSPORT / NECTERE_DECISIONS_TRANSPORT was explicitly set.",
+        "NECTERE_JEV_ACTIVE_HOOKS / NECTERE_DECISIONS_ACTIVE_HOOKS must clear ActiveHooks on off/none/disabled/false/0/shadow and parse comma-separated lowercase trimmed hooks with ActiveHooksSet=true.",
+        "Numeric env overrides (MAX_QPS, MAX_CONCURRENCY, QUEUE_CAP, timeouts, confidence bounds in (0,1], CB_FAILURES, CB_COOLDOWN_MS) must enforce validity constraints."
+      ],
+      "expected_base_tests": [
+        "TestShadowRunner_BlockedFeedbackAsyncOutcomesAndEnvOverrides",
+        "TestConfigFromEnv_HTTPURLAutoSelectsHTTPAndActiveHooks"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1"
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "L1-03",
+      "stratum": "L1",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/accords.go"
+      ],
+      "read_paths": [
+        "internal/swarm/accords_upgrade_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 5959,
+          "end": 6000
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 6011,
+          "end": 6039
+        }
+      ],
+      "surface_cost_tier": "trivial",
+      "k": 3,
+      "defects": [
+        "normalizeRoleRequirements must sanitize role names, skip blanks, default MinApprovals from 0 to 1, and merge duplicate roles by taking maximum MinApprovals and MinWeight.",
+        "normalizeRoleRequirements must return nil when no valid roles remain and sort output deterministically by Role.",
+        "lookupOptionGuard and lookupOptionBinding must fall back from cleanID to rawID only when rawID != cleanID and cleanID is absent."
+      ],
+      "expected_base_tests": [],
+      "held_out_eval_only": true,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "L1-04",
+      "stratum": "L1",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/model_taper.go"
+      ],
+      "read_paths": [
+        "internal/swarm/model_taper_test.go",
+        "internal/swarm/model_taper_policy.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 233,
+          "end": 240
+        },
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 2105,
+          "end": 2122
+        },
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 2231,
+          "end": 2248
+        }
+      ],
+      "surface_cost_tier": "trivial",
+      "k": 3,
+      "defects": [
+        "normalizeControllerPolicy must preserve TaperModeAB when p.Mode normalizes to ab instead of coercing to shadow.",
+        "outcomeToTrialStatus must map accept/reject/incomplete/skip/supersede/cancel case-insensitively to canonical TaskStatus* constants.",
+        "estimateTaperSegmentCostUSD must compute rank 1-4 token cost per million tokens and apply the per-call floor when token cost is zero and dCalls > 0."
+      ],
+      "expected_base_tests": [
+        "TestModelTaper_OutcomeCorrelationAndCategoryIsolatedTrials"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "L2-01",
+      "stratum": "L2",
+      "pkg": "./internal/decisions",
+      "owned_paths": [
+        "internal/decisions/runner.go"
+      ],
+      "read_paths": [
+        "internal/decisions/runner_test.go",
+        "internal/decisions/types.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/decisions/runner.go",
+          "start": 953,
+          "end": 1063
+        }
+      ],
+      "surface_cost_tier": "standard",
+      "k": 4,
+      "defects": [
+        "buildObservation must populate PredictedBool only for Noul answers and keep PredictedBool nil for Choice and Score answers.",
+        "buildObservation must set Blocked=true and BlockReason on blocked PromptFeedback and return immediately before answer extraction.",
+        "buildObservation must fall back deterministically to the lexicographically smallest key in resp.Answers when primaryQID is missing.",
+        "buildObservation must derive PredictedProb and Confidence accurately for Noul, Choice, and Score answers and preserve Applicability when non-default."
+      ],
+      "expected_base_tests": [
+        "TestBuildObservation_ChoiceLeavesPredictedBoolNil",
+        "TestShadowRunner_ABSamplingAndFallback"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1"
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "L2-02",
+      "stratum": "L2",
+      "pkg": "./internal/swarm/reviewpolicy",
+      "owned_paths": [
+        "internal/swarm/reviewpolicy/policy.go"
+      ],
+      "read_paths": [
+        "internal/swarm/reviewpolicy/policy_test.go",
+        "internal/swarm/reviewpolicy/eligibility.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/reviewpolicy/policy.go",
+          "start": 100,
+          "end": 131
+        },
+        {
+          "file": "internal/swarm/reviewpolicy/policy.go",
+          "start": 365,
+          "end": 430
+        }
+      ],
+      "surface_cost_tier": "standard",
+      "k": 4,
+      "defects": [
+        "IsInfraFailure must return false for WorkSpecDefect and require all dissents to be infra failures unless WorkFailedSafely summary classifies as infra.",
+        "IsQuotaExhaustedReview must require an infra remote-execution or timeout cue alongside HTTP 429 / ResourceExhausted / quota cues.",
+        "DecideSettlement must enforce Manual -> Wait -> Renegotiate -> Accept -> InfraRetry/Exhausted -> Rework/Exhausted precedence.",
+        "DecideSettlement must honor optional infraBudget override and derive usedReworks from Generation - 1 - InfraRetryCount when CodeReworkCount == 0 and Generation > 1."
+      ],
+      "expected_base_tests": [
+        "TestIsInfraFailure",
+        "TestDecideSettlementInfraBudgetAndOverrides",
+        "TestDecisionAndSettlementMatrix",
+        "TestIsQuotaExhaustedReview"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1"
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "L2-03",
+      "stratum": "L2",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/model_taper.go"
+      ],
+      "read_paths": [
+        "internal/swarm/model_taper_test.go",
+        "internal/swarm/model_taper_policy.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 683,
+          "end": 803
+        }
+      ],
+      "surface_cost_tier": "standard",
+      "k": 4,
+      "defects": [
+        "computeTaskStartDAGMetricsLocked must match sanitized/raw targetTask and PendingDeps endpoints while deduplicating parallel edges and ignoring self-loops.",
+        "computeTaskStartDAGMetricsLocked must compute longest-prefix depth and longest-suffix critRemain via Kahn topological ordering.",
+        "computeTaskStartDAGMetricsLocked must compute maxDepth and onCritPath = (depth + critRemain == maxDepth) accurately.",
+        "computeTaskStartDAGMetricsLocked must compute direct fanOut and reachable transFanOut without double-counting diamond descendants."
+      ],
+      "expected_base_tests": [
+        "TestModelTaper_TaskStartRouter_CategoriesArmsAndSacredGuards"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "L2-04",
+      "stratum": "L2",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/model_taper.go"
+      ],
+      "read_paths": [
+        "internal/swarm/model_taper_test.go",
+        "internal/swarm/model_taper_fixes_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 2032,
+          "end": 2103
+        },
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 2196,
+          "end": 2229
+        }
+      ],
+      "surface_cost_tier": "standard",
+      "k": 4,
+      "defects": [
+        "correlateStartDecisionOutcome must assign empty ActualLabel and Success=false on non-work terminals and frontier_heavy on !gen1Accepted or escalationCount > 0.",
+        "correlateStartDecisionOutcome must assign fast_standard when accepted with switchCount > 0 and escalationCount == 0.",
+        "correlateMidTaperOutcome must classify keep, taper_thinking/taper_model, escalate, and non-work terminals accurately.",
+        "accountUsageDeltaLocked must subtract monotonic deltas from LastAccountedUsage, separate heavy vs light calls at rank >= 3, and skip cost estimation for aggregate-only remote usage."
+      ],
+      "expected_base_tests": [
+        "TestModelTaper_OutcomeCorrelationAndCategoryIsolatedTrials",
+        "TestModelTaper_WarmWorkerUsageIsolation_OutcomesAndShadowSwitches"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "L3-01",
+      "stratum": "L3",
+      "pkg": "./internal/decisions",
+      "owned_paths": [
+        "internal/decisions/runner.go"
+      ],
+      "read_paths": [
+        "internal/decisions/runner_test.go",
+        "internal/decisions/transport.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/decisions/runner.go",
+          "start": 332,
+          "end": 342
+        },
+        {
+          "file": "internal/decisions/runner.go",
+          "start": 522,
+          "end": 578
+        },
+        {
+          "file": "internal/decisions/runner.go",
+          "start": 612,
+          "end": 629
+        },
+        {
+          "file": "internal/decisions/runner.go",
+          "start": 780,
+          "end": 807
+        }
+      ],
+      "surface_cost_tier": "complex",
+      "k": 4,
+      "defects": [
+        "qpsLimiter.reserve must serialize slot reservation under l.mu and advance l.next monotonically.",
+        "Submit and RecordOutcomeAsync must drop newest on full queues without blocking and decrement pendingWork symmetrically on stopCh or full-queue drops.",
+        "SetFallbackDecider and getFallbackDecider must synchronize reads and writes under fallbackMu.",
+        "Close must execute once via closeOnce, close stopCh, cancel baseCtx, wait on wg.Wait(), and join owned transport/store close errors with zero goroutine leaks."
+      ],
+      "expected_base_tests": [
+        "TestShadowRunner_QueueCap128DropNewestAndConcurrency4",
+        "TestShadowRunner_RateLimit2QPSAndZeroGoroutineLeak",
+        "TestCircuitBreakerAndFallbackDecider"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=5",
+        "-p",
+        "1"
+      ],
+      "timeout_s": 180
+    },
+    {
+      "id": "L3-02",
+      "stratum": "L3",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/model_taper.go"
+      ],
+      "read_paths": [
+        "internal/swarm/model_taper_test.go",
+        "internal/swarm/model_taper_policy.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 2808,
+          "end": 2993
+        },
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 3186,
+          "end": 3198
+        }
+      ],
+      "surface_cost_tier": "complex",
+      "k": 5,
+      "defects": [
+        "SafeStepGate must fail closed on fetchSessionState error or nil SessionState and abort immediately when ReportingWork is true.",
+        "SafeStepGate must poll within bounded safeStepGraceTimeout while unsafeStep holds and abort if the task leaves active/same-gen or grace expires.",
+        "Mid-task taper must set taperInFlight before CancelCascadeInvocation with deferred clear and fall back to confirmConversationIdle on wait timeout/error.",
+        "TOCTOU guard under ls.mu must re-verify Active status, matching Generation, Assignee, unprotected member, and targetPassesCommitGuardsLocked before AdaptMemberModel.",
+        "confirmConversationIdle must return true only when GetCascadeTrajectory succeeds with non-nil trajectory, empty WaitingSteps, and IDLE status."
+      ],
+      "expected_base_tests": [
+        "TestModelTaper_MidTaskTaper_SafeStepGate_InterruptContinue_AndTOCTOU",
+        "TestModelTaper_SafeStepGate_FailClosedHardening"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=5",
+        "-short"
+      ],
+      "timeout_s": 180
+    },
+    {
+      "id": "L3-03",
+      "stratum": "L3",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/model_taper.go"
+      ],
+      "read_paths": [
+        "internal/swarm/model_taper_test.go",
+        "internal/swarm/model_taper_fixes_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 1311,
+          "end": 1475
+        },
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 1882,
+          "end": 1885
+        }
+      ],
+      "surface_cost_tier": "complex",
+      "k": 4,
+      "defects": [
+        "resolveApplicablePreparedStartLocked must check active/unpaused swarm, actuating mode, member/task eligibility, and matching TaskGen/category/checkpoint group.",
+        "resolveApplicablePreparedStartLocked must enforce rework step-down ban (Generation >= 2, rejected gen >= 1, AnnealBlockedGen), annealMinRank floor clamp, and targetPassesCommitGuardsLocked.",
+        "shouldSuppressLegacyAnnealLocked must suppress cross-category annealing solely for treatment-arm eligible members/tasks without bypassing protection guards.",
+        "applyPreparedTaskStartLocked must update prep.Applied fields only after AdaptMemberModel succeeds, and intermediate AutoReclaim rejects must avoid premature trial finalization."
+      ],
+      "expected_base_tests": [
+        "TestModelTaper_StartRouter_AtomicCommitAndRollback",
+        "TestModelTaper_SacredInvariantsAndMidTaskEscalate",
+        "TestModelTaper_OutcomeCorrelationAndCategoryIsolatedTrials"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=5",
+        "-short"
+      ],
+      "timeout_s": 180
+    },
+    {
+      "id": "L3-04",
+      "stratum": "L3",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/task_review.go"
+      ],
+      "read_paths": [
+        "internal/swarm/reviewpolicy/policy.go",
+        "internal/swarm/task_settlement.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/task_review.go",
+          "start": 158,
+          "end": 169
+        },
+        {
+          "file": "internal/swarm/task_review.go",
+          "start": 419,
+          "end": 421
+        },
+        {
+          "file": "internal/swarm/task_review.go",
+          "start": 659,
+          "end": 659
+        },
+        {
+          "file": "internal/swarm/task_review.go",
+          "start": 872,
+          "end": 875
+        }
+      ],
+      "surface_cost_tier": "complex",
+      "k": 5,
+      "defects": [
+        "witnessReviewLocked must reject caller-supplied Attestation.MetadataHash.",
+        "witnessReviewLocked must reject stale ExpectedReportHash != rec.ReportHash.",
+        "witnessReviewLocked must fail closed when journalReview.checkpoint.Member.MatchesEnrollment fails after commitment I/O.",
+        "AutoSettle reject path must pass autoEscalateOnRework: !isInfra && ls.aggregate.AutoEscalate() so infra retries do not trigger model escalation.",
+        "WitnessReviewBatch coalesced coordinator wake must propagate urgent=true and fanIn=false whenever any merged wake is urgent."
+      ],
+      "expected_base_tests": [],
+      "held_out_eval_only": true,
+      "spec_change": null,
+      "flags": [
+        "-count=5",
+        "-short"
+      ],
+      "timeout_s": 180
+    },
+    {
+      "id": "L4-01",
+      "stratum": "L4",
+      "pkg": "./fides",
+      "owned_paths": [
+        "fides/standing.go",
+        "fides/coverage.go",
+        "fides/attestation.go"
+      ],
+      "read_paths": [
+        "fides/standing_test.go",
+        "fides/attestation_test.go",
+        "fides/portability_test.go",
+        "fides/binding_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "fides/standing.go",
+          "start": 105,
+          "end": 145
+        },
+        {
+          "file": "fides/standing.go",
+          "start": 153,
+          "end": 185
+        },
+        {
+          "file": "fides/standing.go",
+          "start": 190,
+          "end": 199
+        },
+        {
+          "file": "fides/standing.go",
+          "start": 211,
+          "end": 240
+        },
+        {
+          "file": "fides/coverage.go",
+          "start": 17,
+          "end": 77
+        },
+        {
+          "file": "fides/attestation.go",
+          "start": 68,
+          "end": 111
+        }
+      ],
+      "surface_cost_tier": "critical",
+      "k": 6,
+      "defects": [
+        "ComputeStanding handoff verification must reject duplicate pins, unexpected/repeated handoffs, empty subject projections, and unverified task handoffs/bindings.",
+        "ComputeStanding must enforce checkAppealIndependence, observeAppeals, sorted ReceiptSetRoot commitment, and checkAttestedScope + verifyAttestation.",
+        "VerifyStanding must recompute ComputeStanding and reject any discrepancy under reflect.DeepEqual.",
+        "Standing.observe must record EvidenceMethods solely for TaskAccepted outcomes and attribute witnesses/families/dissent solely from verified review commands.",
+        "fides/coverage.go (history.record, verifyCoverage, checkAttestedScope) must reject duplicate generations, post-acceptance generations, generation gaps, out-of-plan handoffs, and interested-party attestors.",
+        "verifyAttestation must verify pin/signature/subject/root equality and compare Signing keys across planners, handoff authorities/participants, appeal participants, and bindings to block key-aliased self-attestation."
+      ],
+      "expected_base_tests": [
+        "TestAttemptHistory",
+        "TestGoalCoverage",
+        "TestBadReceipts",
+        "TestAppeals",
+        "TestPublication",
+        "TestAttestation",
+        "TestAppealSignerSeparation"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1"
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "L4-02",
+      "stratum": "L4",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/accords.go"
+      ],
+      "read_paths": [
+        "internal/swarm/v3_accords_threshold_test.go",
+        "internal/swarm/accords_p0_test.go",
+        "internal/swarm/accords_upgrade_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 40,
+          "end": 51
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 215,
+          "end": 218
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 269,
+          "end": 283
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 3084,
+          "end": 3090
+        }
+      ],
+      "surface_cost_tier": "critical",
+      "k": 4,
+      "defects": [
+        "lockAccordOperation must reserve AccordOperation under ls.mu, release ls.mu BEFORE acquiring v3.DefaultAccordSupport().Acquire, and release both idempotently in reverse order.",
+        "boundedSyncLRU.Put eviction callbacks must run after unlocking c.mu to avoid lock-order deadlocks.",
+        "accordProposalMeta canEvict must inspect pol.closed under pol.mu and never evict unclosed proposal policies.",
+        "checkProposalWindowBeforeVoteLocked must enforce requireClose and minProposals against dynamic option counts."
+      ],
+      "expected_base_tests": [
+        "TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "L4-03",
+      "stratum": "L4",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/accords.go"
+      ],
+      "read_paths": [
+        "internal/swarm/v3_accords_threshold_test.go",
+        "internal/swarm/accords_collab_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 453,
+          "end": 461
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 2577,
+          "end": 2580
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 3738,
+          "end": 3798
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 5696,
+          "end": 5712
+        }
+      ],
+      "surface_cost_tier": "critical",
+      "k": 6,
+      "defects": [
+        "OpenAccord must strip internal policyHashOverride and promotedFrom* fields before delegating to openAccordInternal.",
+        "castBallot under BallotPrivacySealedPaillier must keep vetoReason strictly separated from rationale, defaulting empty vetoReason to \"sealed accord veto\".",
+        "releaseSealedRationalesFromCommitmentsLocked must suppress rationale release unless phase is decided/deadlocked AND partCount >= 2.",
+        "releaseSealedRationalesFromCommitmentsLocked must verify hex64 salt and recomputed ComputeSealedRationaleHash, counting mismatches in TamperedRationales.",
+        "releaseSealedRationalesFromCommitmentsLocked must redact Author/Salt/RationaleHash and cryptographically shuffle released rationales when !rec.RevealRationaleAuthors.",
+        "VerifySwarmProofs must fail closed when any registered task or accord is unanchored in GoalPlan revisions."
+      ],
+      "expected_base_tests": [
+        "TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "L4-04",
+      "stratum": "L4",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/accords.go"
+      ],
+      "read_paths": [
+        "internal/swarm/v3_accords_threshold_test.go",
+        "internal/swarm/v3_accords_threshold.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 489,
+          "end": 497
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 3951,
+          "end": 3954
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 4077,
+          "end": 4078
+        },
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 4173,
+          "end": 4190
+        }
+      ],
+      "surface_cost_tier": "critical",
+      "k": 5,
+      "defects": [
+        "openAccordInternal must reject threshold options on non-v3 privacy modes and reject allow_proposals=true on sealed_paillier Accords.",
+        "castV3AccordBallotLocked must reject non-empty VetoOptionID on v3 Accords.",
+        "castV3AccordBallotLocked must gate automatic resolution on allVoted && rec.AutoResolve && !v3HasPendingDeferredEvidence(rec, v3Rec).",
+        "resolveV3AccordOffLock must reject threshold resolution with nex.ErrThresholdQuorum when PartialCount < Threshold.",
+        "resolveV3AccordOffLock must finalize threshold tally and call wipeLocalAuthorityCustodians(swarmID, recGateID)."
+      ],
+      "expected_base_tests": [
+        "TestV3Accord_TwoPhaseSealedLifecycleAndGuards",
+        "TestV3ThresholdAccord_DKGZeroSingleHostCustodyAndSubsets",
+        "TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold",
+        "TestV3ThresholdAccord_LiveDKG3072FloorAndCustody"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120,
+      "final_gate": {
+        "flags": [
+          "-count=1"
+        ],
+        "timeout_s": 600,
+        "description": "Non-short final gate executing full live 3072-bit safe-prime DKG ceremony."
+      }
+    },
+    {
+      "id": "LHIE-01",
+      "stratum": "LHIE",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/v3_accords_threshold.go"
+      ],
+      "read_paths": [
+        "internal/swarm/v3_accords_threshold_test.go",
+        "internal/swarm/commitment/v3/custody_registry.go",
+        "internal/swarm/commitment/v3/threshold.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/v3_accords_threshold.go",
+          "start": 21,
+          "end": 62
+        }
+      ],
+      "surface_cost_tier": "critical",
+      "k": 3,
+      "defects": [
+        "V3Accords() must guard nil *Manager and initialize atomically via CompareAndSwap returning the winning instance.",
+        "localAuthorityShares() must guard nil *Manager without panic and converge to one atomic *v3.LocalAuthorityShares via CompareAndSwap.",
+        "storeLocalAuthorityCustodians, getLocalAuthorityCustodian, and wipeLocalAuthorityCustodians must guard nil *Manager and delegate safely to localAuthorityShares()."
+      ],
+      "expected_base_tests": [],
+      "held_out_eval_only": true,
+      "spec_change": null,
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "LHIE-02",
+      "stratum": "LHIE",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/accords.go"
+      ],
+      "read_paths": [
+        "internal/swarm/accords_upgrade_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/accords.go",
+          "start": 6056,
+          "end": 6072
+        }
+      ],
+      "surface_cost_tier": "critical",
+      "k": 2,
+      "defects": [
+        "mapDisposition must match option tokens case-insensitively across remediate/retry/hold/refuse/renegotiate/continue branches.",
+        "mapDisposition spec-change d2 behavior must preserve exact branch priority across overlapping keywords."
+      ],
+      "expected_base_tests": [],
+      "held_out_eval_only": true,
+      "spec_change": "spec_change_d2",
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "LHIE-03",
+      "stratum": "LHIE",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/model_taper.go"
+      ],
+      "read_paths": [
+        "internal/swarm/model_taper_test.go",
+        "internal/swarm/model_taper_policy.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 250,
+          "end": 266
+        },
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 2185,
+          "end": 2194
+        }
+      ],
+      "surface_cost_tier": "critical",
+      "k": 2,
+      "defects": [
+        "isTaperEnabledMode and isTaperActuatingMode must distinguish shadow/ab/active enablement from ab/active actuation under spec-change d2 rules.",
+        "appendUniqueTrialNote must guard nil/empty inputs, suppress duplicate substrings, and join appended notes with \"; \"."
+      ],
+      "expected_base_tests": [],
+      "held_out_eval_only": true,
+      "spec_change": "spec_change_d2",
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "LEIT-01",
+      "stratum": "LEIT",
+      "pkg": "./internal/recheck",
+      "owned_paths": [
+        "internal/recheck/verify.go"
+      ],
+      "read_paths": [
+        "internal/recheck/pipeline.go",
+        "internal/recheck/pipeline_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/recheck/verify.go",
+          "start": 13,
+          "end": 27
+        }
+      ],
+      "surface_cost_tier": "trivial",
+      "k": 4,
+      "defects": [
+        "verifyNode must fail closed on nil state, mismatched node ID, non-completed status, non-TaskAccepted outcome, or nil Finalized.",
+        "verifyNode must enforce Finalized.NodeID == id, Slot == \"output\", and TaskAccepted on both Finalized.Outcome and Result.Outcome.",
+        "verifyNode must validate exact Digest, TaskID, ProtocolID, and Head equality across NodeRunState, Finalized, and Result.",
+        "verifyNode must verify nexumledger.VerifyUpstreamInput(*f, id, n.Output) and fail on verification error."
+      ],
+      "expected_base_tests": [],
+      "held_out_eval_only": true,
+      "spec_change": null,
+      "flags": [
+        "-count=1"
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "LEIT-02",
+      "stratum": "LEIT",
+      "pkg": "./internal/swarm",
+      "owned_paths": [
+        "internal/swarm/model_taper.go"
+      ],
+      "read_paths": [
+        "internal/swarm/model_taper_test.go",
+        "internal/swarm/model_taper_fixes_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 54,
+          "end": 107
+        },
+        {
+          "file": "internal/swarm/model_taper.go",
+          "start": 1897,
+          "end": 1924
+        }
+      ],
+      "surface_cost_tier": "trivial",
+      "k": 2,
+      "defects": [
+        "taperTrialState must group all pointer-containing fields ahead of its pointer-free scalar tail.",
+        "Trial finalization must latch Finalized once, refresh FinalModel/Current* fields, account usage deltas, and append remote_total_tokens_only / remote_tokens_unavailable notes accurately."
+      ],
+      "expected_base_tests": [
+        "TestModelTaper_StructLayoutsAndZeroAllocWhenDisabled"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": "spec_change",
+      "flags": [
+        "-count=1",
+        "-short"
+      ],
+      "timeout_s": 120
+    },
+    {
+      "id": "LEIT-03",
+      "stratum": "LEIT",
+      "pkg": "./fides",
+      "owned_paths": [
+        "fides/attestation.go",
+        "fides/standing.go"
+      ],
+      "read_paths": [
+        "fides/attestation_test.go",
+        "fides/standing_test.go",
+        "fides/portability_test.go"
+      ],
+      "target_ranges": [
+        {
+          "file": "fides/attestation.go",
+          "start": 34,
+          "end": 65
+        },
+        {
+          "file": "fides/standing.go",
+          "start": 98,
+          "end": 103
+        },
+        {
+          "file": "fides/standing.go",
+          "start": 146,
+          "end": 152
+        }
+      ],
+      "surface_cost_tier": "trivial",
+      "k": 3,
+      "defects": [
+        "ComputeStanding must require Goal pin and Plan (and Attestation pin and Attestation) to be supplied together.",
+        "ComputeStanding must run verifyCoverage, set Coverage=GoalScoped, and copy Goal without aliasing caller storage.",
+        "canonicalHash, attestationPayload, and signAttestation must reject invalid 64-hex scope hashes, zero revisions, and self-attestation."
+      ],
+      "expected_base_tests": [
+        "TestGoalCoverage",
+        "TestAttestation"
+      ],
+      "held_out_eval_only": false,
+      "spec_change": null,
+      "flags": [
+        "-count=1"
+      ],
+      "timeout_s": 60
+    }
+  ]
+}
