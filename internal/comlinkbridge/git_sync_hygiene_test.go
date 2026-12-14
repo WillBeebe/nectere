@@ -144,7 +144,7 @@ func TestSweepOrphanGitRefsWithActive_PreservesActiveAndPrunesRemoteOnly(t *test
 		t.Fatalf("expected active local ref %s to be preserved", refLocalActive)
 	}
 
-	remoteRefs := hygieneRunGit(t, bare, "for-each-ref", "--format=%(refname)", "refs/nectere/")
+	remoteRefs := hygieneRunGit(t, repo, "--git-dir="+bare, "for-each-ref", "--format=%(refname)", "refs/nectere/")
 	if strings.Contains(remoteRefs, refRemoteOld) {
 		t.Fatalf("expected expired remote-only ref %s to be deleted", refRemoteOld)
 	}

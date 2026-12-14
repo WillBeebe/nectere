@@ -37,14 +37,14 @@ const (
 	EnvComlinkAllowPublicGitRefRemote = "NECTERE_COMLINK_ALLOW_PUBLIC_GIT_REF_REMOTE"
 	EnvComlinkInteractiveGitSchemes   = "NECTERE_COMLINK_INTERACTIVE_GIT_SCHEMES"
 	EnvComlinkGitRefThresholdKB       = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
-	DefaultGitRefThresholdKB    = 256
-	EnvComlinkMaxRepoTips       = "NECTERE_COMLINK_MAX_REPO_TIPS"
-	MaxRepoSyncTips             = 16
-	EnvComlinkDefaultGitDir     = "NECTERE_COMLINK_DEFAULT_GIT_DIR"
-	EnvComlinkRepoRoots         = "NECTERE_COMLINK_REPO_ROOTS"
-	maxProbeWorkspaceURIs       = 8
-	maxRepoSearchRoots          = 16
-	maxRepoSearchEntries        = 64
+	DefaultGitRefThresholdKB          = 256
+	EnvComlinkMaxRepoTips             = "NECTERE_COMLINK_MAX_REPO_TIPS"
+	MaxRepoSyncTips                   = 16
+	EnvComlinkDefaultGitDir           = "NECTERE_COMLINK_DEFAULT_GIT_DIR"
+	EnvComlinkRepoRoots               = "NECTERE_COMLINK_REPO_ROOTS"
+	maxProbeWorkspaceURIs             = 8
+	maxRepoSearchRoots                = 16
+	maxRepoSearchEntries              = 64
 
 	// maxPriorOutSeedScan bounds how many prior generations ResolvePriorCleanOutRef
 	// probes (newest first) so a pathological generation counter never fans out into
@@ -240,10 +240,10 @@ var (
 	// explicit NECTERE_COMLINK_GIT_REMOTE opt-in on both peers.
 	ErrGitRefRemoteDisabled = errors.New("comlinkbridge: git_ref requires NECTERE_COMLINK_GIT_REMOTE on both peers")
 
-	gitSHARegex      = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
-	gitRefNameRegex  = regexp.MustCompile(`^refs/nectere/[a-zA-Z0-9_-]{1,64}/[a-zA-Z0-9_-]{1,64}/g[0-9]{1,6}/(in|out)$`)
-	gitRemoteRegex   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-	gitSegmentRegex  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	gitSHARegex        = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	gitRefNameRegex    = regexp.MustCompile(`^refs/nectere/[a-zA-Z0-9_-]{1,64}/[a-zA-Z0-9_-]{1,64}/g[0-9]{1,6}/(in|out)$`)
+	gitRemoteRegex     = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	gitSegmentRegex    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 	gitBranchRegex     = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,128}$`)
 	gitBundleRefSafe   = regexp.MustCompile(`^(HEAD|refs/(nectere/tmp/[a-zA-Z0-9._-]+|heads/[a-zA-Z0-9._/-]+))$`)
 	swarmIDTimestampRe = regexp.MustCompile(`^swm-(\d{8}-\d{6})-[0-9a-fA-F]+$`)
