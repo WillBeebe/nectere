@@ -180,8 +180,8 @@ func TestGeneratedCursorManifestsAndSchemas(t *testing.T) {
 	if pm.Name != "cursor-nectere" || pm.Version != wantVer || strings.TrimSpace(pm.Author.Name) == "" {
 		t.Fatalf("unexpected cursor plugin manifest: %+v want version %q", pm, wantVer)
 	}
-	if !strings.Contains(pm.Description, "32 LLM subagent profiles + 10 zero-token Style #3 exec manifests = 42 shipped agents") {
-		t.Fatalf("cursor/.cursor-plugin/plugin.json description missing 42-agent summary: %q", pm.Description)
+	if strings.TrimSpace(pm.Description) == "" || !strings.Contains(pm.Description, "Cursor") {
+		t.Fatalf("cursor/.cursor-plugin/plugin.json description unexpected: %q", pm.Description)
 	}
 	for label, rel := range map[string]string{
 		"logo":       pm.Logo,

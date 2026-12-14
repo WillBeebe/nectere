@@ -1,10 +1,10 @@
 ---
 name: nectere
 description: >-
-  Run an interactive Nexum v3.0.0 multi-agent Swarm over the Two-Plane Board with
-  cryptographically separated workers and verifiers, CausalSoDGraph, sharded &
-  streaming checkpoints, (t,n)-threshold Paillier Accords, HotStuff BFT epochs,
-  Comlink v3 federation, and SEP-1865 MCP Apps, standalone browser dashboard & transcript visualization. Use when the user invokes
+  Run a coordinated multi-agent swarm on dynamic graphs inside one shared
+  codebase with independent cross-family verification, optional sealed or
+  threshold Accords, Comlink multi-machine routing, and
+  SEP-1865 MCP Apps, standalone browser dashboard & transcript visualization (embedded Nexum v3.1.0). Use when the user invokes
   /nectere or for 3+ parallel tracks, cross-host Comlink execution, dirty
   multi-session repo contention via nex_workspace, or independent verifier-gated,
   Accord, or tournament work. Do NOT use for 1-2 file edits or single subagents.
@@ -14,7 +14,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.0.0** via the `nectere` MCP server (**`29` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.1.0** via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):
 
 - **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
 - **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle spawned `claude -p --resume <session_id>` workers via driver resume turns (note: interactive Claude Code REPL sessions cannot be push-woken while idle — pass `auto_settle: true, auto_dispatch: true` on Claude-anchored swarms, or anchor on an `antigravity` peer over Comlink v3).

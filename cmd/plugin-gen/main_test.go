@@ -345,8 +345,8 @@ func TestGenerateCursor_FullBundleAndProfileSeam(t *testing.T) {
 	if pm.Name != "cursor-nectere" || pm.Author.Name == "" || pm.Hooks != "./hooks/hooks.json" || pm.MCPServers != "./.mcp.json" {
 		t.Fatalf("unexpected cursor plugin manifest: %+v", pm)
 	}
-	if !strings.Contains(pm.Description, "32 LLM subagent profiles + 10 zero-token Style #3 exec manifests = 42 shipped agents") {
-		t.Fatalf("cursor plugin manifest description missing 42-agent summary: %q", pm.Description)
+	if strings.TrimSpace(pm.Description) == "" || !strings.Contains(pm.Description, "Cursor") {
+		t.Fatalf("cursor plugin manifest description unexpected: %q", pm.Description)
 	}
 
 	var mcpCfg hostMCPConfig

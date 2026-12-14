@@ -230,8 +230,10 @@ def _check_binary_version_go(label: str, path: Path, expected: str) -> list[str]
 def _update_sidecar_manifest(path: Path, version: str) -> bool:
     data = _read_json_object(path)
     desc = data.get("description")
-    if not isinstance(desc, str) or not NECTERE_BANNER_RE.search(desc):
-        raise ValueError(f"{path}: description missing 'Nectere v...' banner")
+    if not isinstance(desc, str):
+        raise ValueError(f"{path}: missing string 'description' field")
+    if not NECTERE_BANNER_RE.search(desc):
+        return False
     data["description"] = _replace_nectere_banners(desc, version)
     return _write_json_object(path, data)
 
@@ -247,7 +249,7 @@ def _check_sidecar_manifest(label: str, path: Path, expected: str) -> list[str]:
     if not isinstance(desc, str):
         return [f"{label}: missing string 'description' field"]
     return _check_nectere_banners(
-        f"{label}.description", desc, expected, require_present=True
+        f"{label}.description", desc, expected, require_present=False
     )
 
 
@@ -277,7 +279,7 @@ def bump_version(repo_root: Path, version: str, overlay_dir: Path | None) -> lis
         if not path.is_file():
             raise FileNotFoundError(f"tracked manifest missing: {path}")
         if _update_json_manifest(
-            path, version, has_plugins_array=has_plugins, require_banner=True
+            path, version, has_plugins_array=has_plugins, require_banner=False
         ):
             changed.append(rel)
 
@@ -330,7 +332,7 @@ def check_versions(repo_root: Path, overlay_dir: Path | None) -> tuple[str, list
                 repo_root / rel,
                 expected,
                 has_plugins_array=has_plugins,
-                require_banner=True,
+                require_banner=False,
             )
         )
 

@@ -151,8 +151,8 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if pm.Name != "codex-nectere" || pm.Version != wantVer {
 		t.Fatalf("unexpected plugin name/version: %+v want version %q", pm, wantVer)
 	}
-	if !strings.Contains(pm.Description, "32 LLM subagent TOMLs + 10 zero-token Style #3 exec manifests = 42 shipped agents") {
-		t.Fatalf("codex/plugin.json description missing 42-agent summary: %q", pm.Description)
+	if strings.TrimSpace(pm.Description) == "" || !strings.Contains(pm.Description, "OpenAI Codex") {
+		t.Fatalf("codex/plugin.json description unexpected: %q", pm.Description)
 	}
 	for label, rel := range map[string]string{
 		"skills":       pm.Skills,

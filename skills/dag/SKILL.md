@@ -1,10 +1,9 @@
 ---
 name: dag
 description: >-
-  Runs, monitors, validates, and composes autonomous Zero-HITL multi-agent DAG
-  pipelines backed by Nectere (nectere), first-class scoped agents,
-  Nectere Nexum Swarms (default for swarm: true), cost-optimal model routing up
-  to pro-next, mid-session model switching, and Nexum v2.3.1 verifiable handoffs.
+  Run, monitor, validate, and compose multi-agent DAG workflows backed by
+  Nectere, parallel specialist agents, embedded Nexum v3.1.0 verifiable handoffs,
+  and live-catalog model routing.
 ---
 
 # Nectere: Composable Multi-Agent DAG Runner (`/dag`)
@@ -18,7 +17,7 @@ cost-optimal model tiering (`flash-lite` -> `flash` / `flash-next` -> `pro` /
 `BucketQuotaController` load-spreading, WTU soft-offload, tier-matched verifiers,
 Reversible Annealing, multi-bucket Op A/B/C/D cascades, and automatic 3P-exhausted
 Google fallback), per-step model switching (`continue_session` / `fork_session` /
-`new_session`), and encrypted Nexum v2.3.1 `TaskHandoff` / `AccordGate` ledgers.
+`new_session`), and encrypted Nexum v3.1.0 `TaskHandoff` / `AccordGate` ledgers.
 
 ## Opening Nectere UI
 

@@ -119,7 +119,6 @@ func generateCodex(repoRoot, version string, meta rootPluginMeta, agents []canon
 
 	files := make(map[string][]byte, 5+len(agents))
 
-	llmCount, execCount := countAgentKinds(agents)
 	pm := codexPluginManifest{
 		Name:         "codex-nectere",
 		DisplayName:  "Nectere",
@@ -128,7 +127,7 @@ func generateCodex(repoRoot, version string, meta rootPluginMeta, agents []canon
 		Author:       meta.Author,
 		Homepage:     meta.Homepage,
 		Repository:   meta.Repository,
-		Description:  fmt.Sprintf("Nectere v%s for OpenAI Codex — interactive Nexum v3.1.0 multi-agent Swarm orchestration (%d LLM subagent TOMLs + %d zero-token Style #3 exec manifests = %d shipped agents).", version, llmCount, execCount, len(agents)),
+		Description:  "Run coordinated multi-agent swarms and dynamic workflows in OpenAI Codex. Fan out parallel specialist agents on one shared codebase, share single-flight builds and tests, gate merges on independent reviewers, connect locally to sibling hosts, and inspect live graphs in your browser.",
 		Keywords:     []string{"codex", "swarm", "multi-agent", "nexum", "dag", "accords", "verification", "orchestration", "mcp"},
 		Skills:       "./skills/",
 		MCPServers:   "./.mcp.json",
@@ -145,8 +144,8 @@ func generateCodex(repoRoot, version string, meta rootPluginMeta, agents []canon
 				Agents:       "./agents/",
 				Instructions: "./AGENTS.md",
 				DefaultPrompt: []string{
-					"/nectere — launch an interactive Nexum v3.1.0 Swarm with separated workers and independent verifiers",
-					"Inspect active Nexum Swarms, Two-Plane Board deltas, and browser transcript/proof dashboards",
+					"/nectere — spin up a coordinated multi-agent swarm with parallel workers and independent review",
+					"Inspect live Nectere swarm graphs, board updates, and verified handoffs",
 				},
 			},
 		},
@@ -249,7 +248,6 @@ type cursorAgentFrontmatter struct {
 func generateCursor(repoRoot, version string, meta rootPluginMeta, agents []canonicalAgent, profile modelprofile.Profile) (map[string][]byte, error) {
 	files := make(map[string][]byte, 12+len(agents))
 
-	llmCount, execCount := countAgentKinds(agents)
 	author := cursorAuthorInfo{
 		Name:  firstNonEmpty(meta.Author, "Will Beebe"),
 		Email: strings.TrimSpace(meta.AuthorEmail),
@@ -270,7 +268,7 @@ func generateCursor(repoRoot, version string, meta rootPluginMeta, agents []cano
 		Name:        "cursor-nectere",
 		DisplayName: "Nectere",
 		Version:     version,
-		Description: fmt.Sprintf("Nectere v%s for Cursor — interactive Nexum v3.1.0 multi-agent Swarm orchestration (%d LLM subagent profiles + %d zero-token Style #3 exec manifests = %d shipped agents, Streamable HTTP /mcp & stdio MCP, self-managed daemon lifecycle, flat v1 Cursor hooks with single-use args_sha256 ticket fallback, multi-vendor model/tier routing, SEP-1865 MCP Apps, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).", version, llmCount, execCount, len(agents)),
+		Description: "Run coordinated multi-agent swarms directly inside Cursor. Launch parallel specialist agents in one shared codebase without worktree sprawl, share single-flight builds and tests, adapt graphs mid-flight, and verify deliverables with independent cross-family reviewers.",
 		Author:      author,
 		Homepage:    meta.Homepage,
 		Repository:  meta.Repository,
@@ -688,7 +686,9 @@ func adaptSkillForCursorTarget(raw string, agents []canonicalAgent, serverName s
 		"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
 		"via the `"+serverName+"` MCP server (**`27` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):",
 		"via the `nectere_nectere` MCP server (**`29` `nex_*` MCP tools**):",
-		"via the `"+serverName+"` MCP server (**`29` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):",
+		"via the `"+serverName+"` MCP server (**`31` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):",
+		"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
+		"via the `"+serverName+"` MCP server (**`31` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):",
 		"waking idle members via debounced Language Server notifications.",
 		"waking idle members via Cursor CLI driver wake notifications (or Comlink v3 peer notifications).",
 		"> **Do NOT invoke Antigravity's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.",

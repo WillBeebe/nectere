@@ -3,11 +3,11 @@
   "name": "claude-nectere",
   "display_name": "Nectere",
   "version": "1.5.1",
-  "description": "Nectere v1.5.1 for Claude Desktop — interactive Nexum v3.1.0 multi-agent Swarm orchestration with 29 MCP tools, SEP-1865 inline ui:// cards, self-managed local daemon, Comlink v3 federation, and verifiable Accords.",
+  "description": "Run coordinated multi-agent swarms in Claude Desktop with inline swarm cards, shared-codebase coordination, independent verification, and opt-in multi-machine routing.",
   "author": {
     "name": "Will Beebe"
   },
-  "homepage": "https://github.com/WillBeebe/nectere",
+  "homepage": "https://nectere.fyi",
   "repository": {
     "type": "git",
     "url": "https://github.com/WillBeebe/nectere"

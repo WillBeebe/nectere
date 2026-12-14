@@ -3,12 +3,12 @@
   "displayName": "Nectere",
   "version": "1.5.1",
   "category": "agents",
-  "description": "Nectere v1.5.1 — interactive Nexum v3.1.0 Swarm & composable multi-agent DAG plugin for Antigravity: 42 specialist agents, 29 MCP tools, 12 binaries, Mode A Mesh-First Comlink v3 routing, Phase 0B single-flight Build & Test Broker with signed ExecutionReceipts, Phase 0C kernel triage & orphan worktree GC, mid-flight DAG Surgery (skip/cancel/supersede/hold/resume/bypass with signed TaskLifecycleReceipts), Native Antigravity Tiers 1-4 (SEP-1865 MCP Apps ui:// inline cards, @nectere context provider, model-decision routing, AuxPane hooks & Element Icons UI), ShardedGoalStore / SQLite WAL / PostgreSQL, Two-Plane Swarm Board with scoped channels & typed blackboard, signed TaskLeases, hash-chained StreamingWorkReports, CausalSoDGraph blocking WitnessReviews, Public, 3072-bit Paillier Sealed, TwoPhaseSealed & (t,n)-Threshold Paillier Accords, Raft/HotStuff BFT EpochCommits, multi-bucket quota/congestion cascades, disjoint dirty git worktree merges, and Zero-HITL Coordinator supervision.",
+  "description": "Run coordinated multi-agent swarms directly inside Antigravity. Launch parallel agents on dynamic graphs that rewrite mid-flight, collaborate in one shared codebase with surgical worktree fallback on file collisions, verify work with independent cross-family reviewers, and optionally stretch swarms across multiple machines over Comlink.",
   "author": {
     "name": "Will Beebe",
     "url": "https://github.com/WillBeebe"
   },
-  "homepage": "https://github.com/WillBeebe/nectere",
+  "homepage": "https://nectere.fyi",
   "repository": {
     "type": "git",
     "url": "https://github.com/WillBeebe/nectere"
@@ -29,9 +29,8 @@
   ],
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "/nectere — launch an interactive Nexum v3.0.2 Swarm with separated workers, read-only verifiers, and verifiable Accords",
-    "/dag list — inspect available composable DAG pipelines including Nexum Swarm & specialist templates",
-    "Open Nectere to watch live Nexum v3.0.2 Swarms, Comlink v3 mesh health, cryptographic proofs, and autonomous DAG runs"
+    "/nectere — spin up a coordinated multi-agent swarm with parallel workers and independent code review",
+    "Open Nectere in the side pane to watch live swarm graphs, workspace locks, and multi-machine routing"
   ],
   "extensions": {
     "com.google.antigravity": {

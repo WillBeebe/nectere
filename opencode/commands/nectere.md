@@ -1,5 +1,5 @@
 ---
-description: Launch or manage an interactive Nectere Nexum v3.1.0 multi-agent swarm over the Two-Plane Board
+description: Spin up or steer a coordinated multi-agent swarm in your shared codebase with independent cross-family verification
 ---
 
 # /nectere — Launch Nectere Nexum Swarm

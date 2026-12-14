@@ -1013,15 +1013,11 @@ func formatTOMLMultilineBasicString(s string) string {
 	return b.String()
 }
 
-func buildPluginManifest(version string, meta rootPluginMeta, agents []agentSpec) codexPluginManifest {
-	llmCount, execCount := countAgentKinds(agents)
-	desc := fmt.Sprintf(
-		"Nectere v%s for OpenAI Codex — interactive Nexum v3.1.0 multi-agent Swarm orchestration (%d LLM subagent TOMLs + %d zero-token Style #3 exec manifests = %d shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, dual-format Codex/Antigravity hooks, host model/tier routing, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
-		version, llmCount, execCount, len(agents),
-	)
+func buildPluginManifest(version string, meta rootPluginMeta, _ []agentSpec) codexPluginManifest {
+	desc := "Run coordinated multi-agent swarms and dynamic workflows in OpenAI Codex. Fan out parallel specialist agents on one shared codebase, share single-flight builds and tests, gate merges on independent reviewers, connect locally to sibling hosts, and inspect live graphs in your browser."
 	prompts := []string{
-		"/nectere — launch an interactive Nexum v3.1.0 Swarm with separated workers and independent verifiers",
-		"Inspect active Nexum Swarms, Two-Plane Board deltas, and browser transcript/proof dashboards",
+		"/nectere — spin up a coordinated multi-agent swarm with parallel workers and independent review",
+		"Inspect live Nectere swarm graphs, board updates, and verified handoffs",
 	}
 	return codexPluginManifest{
 		Name:         "codex-nectere",
@@ -1190,7 +1186,15 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 		},
 		{
 			"via the `nectere` MCP server (**`29` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`29` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+		},
+		{
+			"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+		},
+		{
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools**):",
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
 		},
 		{
 			"waking idle members via debounced Language Server notifications.",

@@ -556,19 +556,8 @@ func renderClaudeAgentMD(spec plugingen.AgentSpec) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func buildPluginDescription(version string, agents []plugingen.AgentSpec) string {
-	llmCount, execCount := 0, 0
-	for _, a := range agents {
-		if a.IsExecutable {
-			execCount++
-		} else {
-			llmCount++
-		}
-	}
-	return fmt.Sprintf(
-		"Nectere v%s for Claude (Code CLI, Desktop, VS Code) — interactive Nexum v3.1.0 multi-agent Swarm orchestration (%d LLM subagent profiles + %d zero-token Style #3 exec manifests = %d shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, nested Claude hooks with single-use args_sha256 ticket fallback, haiku/sonnet/opus tier routing, SEP-1865 MCP Apps, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
-		version, llmCount, execCount, len(agents),
-	)
+func buildPluginDescription(_ string, _ []plugingen.AgentSpec) string {
+	return "Run coordinated multi-agent swarms directly from Claude Code, Claude Desktop, or VS Code. Fan out parallel specialist agents in one shared codebase with exclusive file locks, share single-flight builds and tests, watch live progress in inline cards or the interactive terminal TUI, and gate work on independent reviewers."
 }
 
 func claudeKeywords() []string {
@@ -626,7 +615,7 @@ func buildMarketplaceManifest(version string, meta plugingen.RootPluginMeta, age
 	return claudeMarketplaceManifest{
 		Name:        "nectere",
 		Version:     version,
-		Description: fmt.Sprintf("Nectere v%s multi-agent Nexum v3.1.0 Swarm plugin marketplace for Claude Code.", version),
+		Description: "Nectere — multi-agent swarm orchestration and independent code verification plugin for Claude Code, Claude Desktop, and VS Code.",
 		Owner:       author,
 		Plugins: []claudeMarketplaceEntry{{
 			Name:        "claude-nectere",
@@ -681,7 +670,7 @@ func buildMCPBManifest(version string, meta plugingen.RootPluginMeta) claudeMCPB
 		Name:            "claude-nectere",
 		DisplayName:     "Nectere",
 		Version:         version,
-		Description:     fmt.Sprintf("Nectere v%s for Claude Desktop — interactive Nexum v3.1.0 multi-agent Swarm orchestration with 29 MCP tools, SEP-1865 inline ui:// cards, self-managed local daemon, Comlink v3 federation, and verifiable Accords.", version),
+		Description:     "Run coordinated multi-agent swarms in Claude Desktop with inline swarm cards, shared-codebase coordination, independent verification, and opt-in multi-machine routing.",
 		Author:          plugingen.ParseAuthor(meta.Author),
 		Homepage:        meta.Homepage,
 		Repository: claudeMCPBRepository{
@@ -786,7 +775,11 @@ func adaptSkillForClaude(raw string) string {
 		},
 		{
 			"via the `nectere_nectere` MCP server (**`29` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`29` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):",
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):",
+		},
+		{
+			"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
+			"via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):",
 		},
 		{
 			"waking idle members via debounced Language Server notifications.",

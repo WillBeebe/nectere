@@ -4,9 +4,9 @@
   "version": "1.5.1",
   "category": "agents",
   "author": "Will Beebe",
-  "homepage": "https://github.com/WillBeebe/nectere",
+  "homepage": "https://nectere.fyi",
   "repository": "https://github.com/WillBeebe/nectere",
-  "description": "Nectere v1.5.1 for OpenAI Codex — interactive Nexum v3.1.0 multi-agent Swarm orchestration (32 LLM subagent TOMLs + 10 zero-token Style #3 exec manifests = 42 shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, dual-format Codex/Antigravity hooks, host model/tier routing, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
+  "description": "Run coordinated multi-agent swarms and dynamic workflows in OpenAI Codex. Fan out parallel specialist agents on one shared codebase, share single-flight builds and tests, gate merges on independent reviewers, connect locally to sibling hosts, and inspect live graphs in your browser.",
   "keywords": [
     "codex",
     "swarm",
@@ -33,8 +33,8 @@
       "agents": "./agents/",
       "instructions": "./AGENTS.md",
       "defaultPrompt": [
-        "/nectere — launch an interactive Nexum v3.1.0 Swarm with separated workers and independent verifiers",
-        "Inspect active Nexum Swarms, Two-Plane Board deltas, and browser transcript/proof dashboards"
+        "/nectere — spin up a coordinated multi-agent swarm with parallel workers and independent review",
+        "Inspect live Nectere swarm graphs, board updates, and verified handoffs"
       ]
     }
   }

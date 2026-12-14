@@ -1,11 +1,11 @@
 {
   "name": "claude-nectere",
   "version": "1.5.1",
-  "description": "Nectere v1.5.1 for Claude (Code CLI, Desktop, VS Code) — interactive Nexum v3.1.0 multi-agent Swarm orchestration (32 LLM subagent profiles + 10 zero-token Style #3 exec manifests = 42 shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, nested Claude hooks with single-use args_sha256 ticket fallback, haiku/sonnet/opus tier routing, SEP-1865 MCP Apps, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
+  "description": "Run coordinated multi-agent swarms directly from Claude Code, Claude Desktop, or VS Code. Fan out parallel specialist agents in one shared codebase with exclusive file locks, share single-flight builds and tests, watch live progress in inline cards or the interactive terminal TUI, and gate work on independent reviewers.",
   "author": {
     "name": "Will Beebe"
   },
-  "homepage": "https://github.com/WillBeebe/nectere",
+  "homepage": "https://nectere.fyi",
   "repository": "https://github.com/WillBeebe/nectere",
   "keywords": [
     "claude",

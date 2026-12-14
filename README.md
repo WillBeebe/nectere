@@ -1,79 +1,52 @@
-# Nectere
+<p align="center">
+  <img src="assets/logo.svg" width="72" height="72" alt="Nectere" />
+</p>
 
-Nectere is an Antigravity plugin for running multi-agent swarms and declarative DAGs. A coordinator assigns work, a worker reports an artifact, and an independent witness signs a review. The sidecar embeds [Nexum](https://github.com/WillBeebe/nexum) to verify the resulting handoff.
+<h1 align="center">Nectere</h1>
 
-For collaboration across hosts, [Comlink](https://github.com/WillBeebe/comlink-client) connects approved peers over encrypted calls. The [ecosystem roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md) describes the shared plan and runnable examples.
+<p align="center">
+  <strong>Coordinate dozens of AI agents in one shared codebase.</strong><br />
+  Dynamic graphs · Shared working tree · Cross-family review · Multi-machine mesh
+</p>
 
-## Your first swarm
+<p align="center">
+  <a href="https://nectere.fyi">Website</a> ·
+  <a href="https://github.com/WillBeebe/nectere/releases">Releases</a> ·
+  <a href="docs/first-swarm.md">First Swarm Walkthrough</a> ·
+  <a href="https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md">Ecosystem Roadmap</a>
+</p>
 
-Have one worker report a small text artifact and a separate executable witness check its SHA-256 digest. You will see a signed review, then an accepted handoff. The walkthrough also covers an incorrect artifact, a pending review, and a sidecar restart. [Run your first swarm](docs/first-swarm.md)
+<p align="center">
+  Works natively in <strong>Antigravity</strong>, <strong>Claude Code / Desktop</strong>, <strong>Cursor</strong>, <strong>OpenAI Codex</strong>, and <strong>OpenCode</strong>.
+</p>
 
-From a native source checkout, run the same packaged review with `make smoke-package TARGET_OS="$(go env GOOS)" TARGET_ARCH="$(go env GOARCH)"`.
+---
 
-## Core Architecture: The Two-Plane Board
+Type `/nectere` in chat with a real engineering task:
 
-1. **Commitment Plane (Embedded Nexum v3.1.0):**
-   - Persistent per-member Ed25519 identities stored inside an AES-256-GCM encrypted swarm vault (`vault.enc`).
-   - Dynamic `GoalPlan` + optional **`ShardedGoalStore`** (`goal_store_mode: "sharded"` / `NECTERE_GOAL_STORE=sharded`) + `CoordinationStore` + generation-fenced `ProtocolV2` / **`ProtocolSpecV3`** `TaskLease` claims + SQLite WAL / optional PostgreSQL persistence (`NECTERE_POSTGRES_DSN`).
-   - Content-addressed SHA-256 `ArtifactStore` work reports (`nex_work_report` / `nex_artifact_read`) plus signed hash-chained **`StreamingWorkReport`** checkpoints (`WorkCheckpoint` + `SealSigned`).
-   - Cryptographically enforced witness separation (`workers ∩ (reviewers ∪ deciders) = ∅`) backed by **`CausalSoDGraph`** multi-hop `SubLease` fork-taint closure, Anti-Dissent-to-Seize causal replay, and graded **`WitnessReview`** severity (`advisory|minor|major|critical|blocking`).
-   - Verifiable multi-agent **Accords**:
-     - **Public Accords (`privacy: "public"`):** dynamic proposals (`allow_proposals: true`), weighted tallies, bounded vetoes, and evidence-guarded options.
-     - **3072-bit Paillier Sealed & Two-Phase Sealed Accords (`privacy: "sealed_paillier"` | `"two_phase_sealed"`):** 3072-bit Paillier keypair persisted across restarts (`ExportPrivateState`/`RestoreSealedTallyKey`), binary `NXOR\x01` CDS94 zero-knowledge ballot validity proofs, two-phase proposal freeze (`freeze_proposals=true`), non-equivocating veto openings, and verifiable GMR homomorphic tallies.
-     - **Non-Custodial `(t,n)-Threshold Paillier` Accords (`privacy: "threshold_paillier"`):** `(t,n)` threshold DKG (`threshold_public_bundle` / `threshold_authorities`) with isolated Chaum-Pedersen partial decryptions (`prepare_threshold_snapshot`, `contribute_partial`, `threshold_partial`).
-   - **Raft & HotStuff BFT `EpochCommit` Anchoring:** Authority clusters (`consensus_mode: "majority"` | `"bft"`) anchor streaming reports, `ProtocolSpecV3` transcripts, and threshold Accords via authority-held Ed25519 signers.
-   - Full offline proof verification (`nex_proof_export`, `POST /api/swarms/{id}/verify`, `dag-ctl swarm verify --pretty`, and zero-token `bin/nectere-proof-verifier`).
-2. **Discussion Plane (`board.jsonl` + Debounced Wake Router):**
-   - Append-only `@mention` collaboration feed with scoped channels, `thread_id`/`ttl_hops`, and typed blackboard (`nex_blackboard_put`/`query`), interleaved with signed Nexum Commitment Cards.
-   - Zero-token parking (`nex_wait`) with automatic 200ms burst-coalesced wakeups via Language Server RPCs.
-3. **Zero-Spoofing Security, `27` MCP Tools, `12` Binaries & Lifecycle Hooks:**
-   - `bin/nectere-mcp` exposes **27 `nex_*` MCP tools** over JSON-RPC 2.0 stdio to `dag-runner` (with `4` eager `antigravity/alwaysLoad` tools: `nex_swarm_status`, `nex_wait`, `nex_work_report`, `nex_board_read`).
-   - `bin/nectere-hook` (`hooks.json`, `--format=auto|antigravity|codex|cursor|claude|opencode`) stamps HMAC-SHA256 caller identities on `PreToolUse` (plus single-use `args_sha256` ticket registration on Cursor, Claude, and OpenCode), injects live board deltas & AuxPane status on `SessionStart`/`PreInvocation` with a `<5ms` non-swarm fast path, and guards open leases/ballots on `Stop`.
-   - **8 zero-token Style #3 executable binaries + multicall `bin/nectere-exec` (`11` roles)** (`nectere-gate-witness`, `nectere-proof-verifier`, `nectere-pacer`, `nectere-budget-treasurer`, `nectere-liveness-detector`, `nectere-actuator`, `nectere-mesh-broker`, `nectere-event-sentinel`, plus `nectere-exec --role verify-worker|threshold-custodian|bft-authority`) run deterministic verification, pacing, budget accounting, Tarjan SCC deadlock detection, fenced Accord actuation, Comlink peer placement, Phase 0B brokered verification, `(t,n)` threshold partial decryption, and Raft/HotStuff BFT authority consensus using member-scoped NC-2 execauth tokens.
-4. **Native Antigravity Integration (Tiers 1–4) & UI:**
-   - **Tier 1 (`@nectere` Context Provider & Portable Agents):** Persistent `bin/dag-ctl context-serve` provider matching `nectere://` & `sidecar://nectere/dag_runner` URIs plus 32 portable `agents/*/agent.md` + 10 Style #3 `agents/*/agent.json` manifests (42 agents total).
-   - **Tier 2 (SEP-1865 MCP Apps `ui://` Inline Cards):** Self-contained `< 100 KB` interactive HTML cards (`ui://nectere/swarm-card.html` defaulting to `Graph TD`, `ui://nectere/mesh-card.html`, and `ui://nectere/proof-card.html` with Nexum v3 sections).
-   - **Tier 3 (Model-Decision Routing Rule):** `rules/nectere-routing.md` (`trigger: model_decision`) + compact `skills/nectere/SKILL.md`.
-   - **Tier 4 (AuxPane Inspector, Element Icons UI & Active-Member Hooks):** Role-scoped AuxPane attention banners, Element Icons & Nerd Physics model badges with persisted preferences, superseded-incomplete / bypassed downstream lineage visualization, live Nexum v3 proof/consensus badges (`Sharded`, `BFT`, `Threshold`, `CausalSoD`, `Streaming`), Blackboard & Lineage tabs, and Comlink v3 mesh federation (`comlink-agreement-v3`).
-5. **Workspace Isolation & Zero-HITL Supervision:**
-   - Shared-filesystem `owned_paths` exclusive path leases (`workspace: "inherit"`) or isolated `git worktree` branches (`workspace: "worktree"`) with dirty/unmerged kill protection (`ErrUnmergedChanges`) and disjoint dirty merges (`merge_child`).
-   - Full Zero-HITL default (`permission_policy: "yolo"` + read-only `dag-coordinator` auto-answering worker `ask_question` prompts), with live AuxPane Attention logging and manual override for `strict` mode.
+```text
+/nectere Refactor the auth middleware, add rate-limit tests, and run a security review across the API.
+```
 
-## First-Class & Specialist Agents (`agents/`)
+Nectere plans the graph, fans out parallel workers **inside your live working tree**, shares one compiled build and test pass across agents, adapts the graph mid-flight when scope changes, and requires an **independent second model family** to sign off before work settles—streaming everything inside an inline chat card, side-pane graph inspector, or interactive TUI.
 
-- **6 Core Main Agents:** `nexum-worker`, `nexum-verifier`, `dag-coordinator`, `swarm-researcher`, `red-team-auditor`, `synthesizer`.
-- **26 Specialist LLM Subagents:** Read-only scouts (`micro-shard-scout`), batch witnesses (`batch-fast-witness`), reducers (`context-compactor-reducer`), Accord councilors & mediators (`sealed-veto-councilor`, `split-verdict-mediator`, `accord-stage-architect`), workspace/worktree specialists (`workspace-conflict-arbiter`, `worktree-merge-train`, `cross-repo-conductor`), liveness healer (`liveness-deadlock-healer`), CI incident responder (`external-ci-incident-responder`), L3–L5 steering controller (`dynamic-steering-controller`), and more.
-- **10 Zero-Token Style #3 Executable Agents:** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`, `brokered-verify-worker`, `threshold-decrypt-custodian`, `bft-authority-node`.
+## Why Nectere
 
-## Dynamic Live-Catalog Model Routing & Escalation Ladder
-
-Nectere queries the active Language Server model catalog dynamically at runtime (`nex_worker_manage(action="models")` / `dag-ctl models`) and supports `model: "auto"` width-aware tiering plus reversible intelligence annealing (`annealing_mode: "balanced"|"aggressive"|"off"`):
-
-- **Configurable escalation ladder:** `['flash-lite', 'flash', 'pro', 'pro-max']` (declaratively configured via `ModelProfile` / `NECTERE_MODEL_PROFILE_FILE`, with `flash-next` and `pro-next` supported whenever present in the live catalog).
-- **Horizontal quota-exhaustion fallback:** `flash-lite` spills to `flash` -> `pro` -> `pro-max` when Flash Lite remaining quota drops to or below `NECTERE_LITE_QUOTA_FLOOR_PCT` (default `5%`).
-- **Dual-family adversarial verifiers:** `opus-high` (Anthropic) + `pro` / `pro-next` (Google) via `default_witness_strategy: "cross_family"`.
-
-## Starter Pipelines (`pipelines/`)
-
-- **`nexum_swarm_sealed_accord.yaml`**: Interactive Nectere Nexum Swarm (`swarm_mode: nexum`) with dual-family witnesses, 3072-bit Paillier Sealed Accord, and `synthesizer` executive brief.
-- **`specialist_tier0_swarm.yaml`**: Wave-0 specialist swarm showcasing `micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `sealed-veto-councilor`, and Stage-1 -> Stage-2 Accord promotion.
-- **`swarm_then_continue.yaml`**: `swarm-researcher` Nexum Swarm -> `continue_session` (`executive_synthesis`) on `Gemini Pro Max`.
-- **`research_audit_synthesize.yaml`**: `swarm-researcher` Nexum Swarm -> composable `uses: ./components/audit_and_synthesize.yaml` sub-DAG (`red-team-auditor` -> `synthesizer`) with `incomplete` recovery branch.
-- **`swarm_fork_accord.yaml`**: Nectere Nexum Swarm -> parallel `fork_session` audits (`Gemini Pro` & `Claude Opus (High)`) -> Nexum `AccordGate` consensus vote -> synthesis or targeted remediation.
+- **One shared codebase, not a dozen stale worktrees.** Parallel swarms and solo sessions collaborate directly in the same checkout using exclusive file-path locks (`owned_paths`) and a single-flight Build & Test Broker (`nex_verify_run`). Scoped `git worktree`s (or instant Linux `fuse-overlayfs` overlays) spin up automatically only when two writers genuinely collide on the same files.
+- **Dynamic graphs that rewrite mid-flight.** Real engineering breaks upfront plans. Split overloaded tasks, rewire dependencies, hold or cancel branches, and race competing approaches in child swarms atomically without restarting the run.
+- **Independent verification built in.** Workers never grade their own work. Every deliverable is content-addressed (SHA-256) and audited by an independent read-only witness from another model family before changes settle, with dissent-driven retries and optional sealed/threshold quorum votes (Accords).
+- **Stretch across machines when you opt in.** Zero outbound network egress by default. Flip on **Mode A Mesh** over [Comlink](https://comlink.fyi) to offload heavy builds, race tests, and extra workers to your desktop, Linux build box, or paired local hosts (e.g., Codex ↔ Antigravity).
+- **One engine across five coding harnesses.** Ships native plugins, hooks, subagent profiles, and inline MCP App cards for **Antigravity**, **Claude Code / Desktop / VS Code** (plus interactive `nectere-tui`), **Cursor**, **OpenAI Codex**, and **OpenCode**.
 
 ## Quick Start
 
-### Option A: Prebuilt Release Bundle (macOS / Linux)
+### Install in Antigravity (Prebuilt Release — macOS / Linux)
 
-Download the `nectere-<os>-<arch>.tar.gz` archive for your platform and `SHA256SUMS`. Tagged releases include binaries for macOS and Linux on arm64 and amd64. [GitHub Releases](https://github.com/WillBeebe/nectere/releases)
-
-For a specific commit on `main` or a pull request, download `release-<os>-<arch>` and `release-checksums` from the same workflow run and unzip both into one directory. Each platform artifact contains the Antigravity and Codex archives. [Release & Test runs](https://github.com/WillBeebe/nectere/actions/workflows/release.yml)
-
-Verify the checksum and install the Antigravity archive.
+Download `nectere-<os>-<arch>.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/WillBeebe/nectere/releases), verify the checksum, and extract:
 
 ```bash
 set -e -o pipefail
-archive=nectere-darwin-arm64.tar.gz  # set this to your downloaded archive
+archive=nectere-darwin-arm64.tar.gz  # or nectere-linux-amd64.tar.gz
 if command -v sha256sum >/dev/null; then
   verify=(sha256sum -c)
 else
@@ -84,61 +57,72 @@ mkdir -p ~/.gemini/config/plugins
 tar -xzf "$archive" -C ~/.gemini/config/plugins
 ```
 
-### Option B: Build from Source
+For a specific commit on `main` or a pull request, download `release-<os>-<arch>` and `release-checksums` from the same [Release & Test workflow run](https://github.com/WillBeebe/nectere/actions/workflows/release.yml) and unzip both into one directory.
+
+Enable **Nectere** (`nectere`) in Antigravity under **Customizations → Installed → Plugins**, then type `/nectere` in chat or open **Nectere** in the Sidebar / AuxPane toolbar.
+
+### Build & Install from Source (All 5 Harnesses)
 
 ```bash
 git clone https://github.com/WillBeebe/nectere.git
 cd nectere
+
+# Antigravity (builds binaries & symlinks ~/.gemini/config/plugins/nectere)
 make test-race
-make install    # builds the binaries & symlinks ~/.gemini/config/plugins/nectere
-make validate   # validates the public distribution with the Antigravity CLI
+make install
+make validate
+
+# Claude Code / Desktop / VS Code (plus interactive TUI & .mcpb bundle)
+make install-claude        # see docs/CLAUDE_DRIVER.md
+
+# Cursor IDE / CLI
+make install-cursor        # see docs/CURSOR_DRIVER.md
+
+# OpenAI Codex CLI / Desktop
+make install-codex         # see docs/CODEX_DRIVER.md
+
+# OpenCode CLI / Desktop / Web
+make install-opencode      # see docs/OPENCODE_DRIVER.md
 ```
 
-Enable **Nectere** (`nectere`) in Antigravity under **Customizations -> Installed -> Plugins**, then type `/nectere` or `/dag list` in chat (or open **Nectere** in the Sidebar / AuxPane toolbar).
+Each install target builds zero-CGo Go binaries without clobbering existing host configuration. Verify any local daemon with `bin/dag-ctl daemon status --host <host> --json`, or package host-specific release archives with `make dist-cursor`, `make dist-claude`, `make dist-claude-mcpb`, `make dist-codex`, and `make dist-opencode`.
 
-## Multi-Host Drivers & Plugins (Cursor, Codex, Claude & OpenCode)
+## Try Your First Swarm
 
-Beyond Antigravity (`HostAntigravity`), Nectere runs natively across **Cursor IDE / CLI** (`HostCursor`), **OpenAI Codex CLI / Desktop** (`HostCodex`), **Claude Code / Desktop / VS Code** (`HostClaude`), and **OpenCode CLI / Desktop / Web** (`HostOpenCode`) over a unified `internal/harness` driver interface, self-managed flock-guarded daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer auth, portable **SEP-1865 MCP Apps** (`ui://` cards with `io.modelcontextprotocol/ui` and zero-egress CSP), and standalone browser transcript/deep-link viewer:
-
-- **Cursor Driver & Plugin (`cursor/`, [`docs/CURSOR_DRIVER.md`](docs/CURSOR_DRIVER.md)):**
-  - `internal/harness/cursor` runs headless Cursor CLI (`agent` / `cursor-agent` `create-chat`, `--list-models`, `-p --output-format stream-json`) or opt-in ACP (`NECTERE_CURSOR_TRANSPORT=acp`) with `Setpgid: true` process-group teardown, `0700` per-worker `CURSOR_CONFIG_DIR/mcp.json` isolation (`Bearer ${env:NECTERE_EXEC_TOKEN}`), and `~/.cursor/projects/*/agent-transcripts` JSONL tail fallback.
-  - `cmd/cursor-gen` deterministically builds the `cursor/` plugin bundle (`32` `.md` subagents + `10` Style #3 `agent.json` manifests, `.cursor-plugin/plugin.json`, `.mcp.json`, flat `hooks/hooks.json`, `rules/nectere-routing.mdc`, `skills/nectere/`).
-- **Codex Driver & Plugin (`codex/`, [`docs/CODEX_DRIVER.md`](docs/CODEX_DRIVER.md)):**
-  - `internal/harness/codex` drives `codex app-server` JSON-RPC 2.0 with `cmd/codex-gen` generating the Agent Plugins 1.0.0 bundle under `codex/`.
-- **Claude Driver, Plugin & Desktop `.mcpb` (`claude/`, `.claude-plugin/marketplace.json`, [`docs/CLAUDE_DRIVER.md`](docs/CLAUDE_DRIVER.md)):**
-  - `internal/harness/claude` drives headless `claude -p` workers with `--strict-mcp-config`, `0700` per-worker `mcp.json` (`Bearer ${NECTERE_EXEC_TOKEN}`) + `settings.json` (`{"disableAllHooks":true}`), `--permission-mode bypassPermissions` / `plan --disallowedTools Edit,Write,NotebookEdit` verifiers, and `claude -p --resume <id> --fork-session` thread forking.
-  - `cmd/nectere-hook --format=claude` supports all `6` nested Claude hook events (`SessionStart`, `UserPromptSubmit`, single `PreToolUse` entry, `PostToolUse`, `PostToolUseFailure`, `Stop`) with `NECTERE_WORKER_BEARER=1` bypass, `mcp__plugin_claude-nectere_nectere__nex_*` normalization, and single-use `POST /api/hooks/pre-tool-ticket` fallback.
-  - `DefaultClaudeEscalationLadder` (`haiku`, `sonnet`, `opus`) provides Claude tier routing; `cmd/claude-gen` builds the `claude/` bundle (`32` `.md` subagents + `10` Style #3 `agent.json` manifests, `.mcp.json`, `claude_desktop_config.example.json`, `mcpb/manifest.json`) plus `.claude-plugin/marketplace.json` (`source: "./claude"`).
-- **OpenCode Driver & Plugin (`opencode/`, [`docs/OPENCODE_DRIVER.md`](docs/OPENCODE_DRIVER.md)):**
-  - `internal/harness/opencode` drives headless `opencode run --format json` (and opt-in `opencode acp` via `NECTERE_OPENCODE_TRANSPORT=acp`) with `0700` per-worker `OPENCODE_CONFIG` isolation (`type: "remote"`, `oauth: false`, `Bearer {env:NECTERE_EXEC_TOKEN}`) and `NECTERE_WORKER_BEARER=1` bypass.
-  - OpenCode V2 `opencode/plugins/nectere.ts` (`Plugin.define`, type-only `@opencode/plugin`) pipes `ctx.mcp.transform`, `ctx.tool.hook("execute.before"|"execute.after")`, `ctx.session.hook("context")`, and `ctx.event.subscribe` (`session.idle`) to `cmd/nectere-hook --format=opencode` (`POST /api/hooks/pre-tool-ticket`).
-  - `DefaultOpenCodeEscalationLadder` (`anthropic/claude-haiku-5-5`, `google/gemini-3-flash`, `anthropic/claude-sonnet-5-5`, `anthropic/claude-opus-5-5`) enables native multi-provider cross-family verification (`CrossFamilyNative: true`); `cmd/opencode-gen` builds the `opencode/` bundle (`opencode.json`, `AGENTS.md`, `plugins/nectere.ts`, `commands/nectere.md`, `skills/nectere/`, `32` `.md` subagents + `10` Style #3 `agent.json`).
-
-### Cursor, Claude & OpenCode Plugin Build, Verify & Install
+Walk through a live worker report, executable SHA-256 witness review, bad-artifact refusal, pending review, and sidecar restart recovery in [docs/first-swarm.md](docs/first-swarm.md)—or run the packaged end-to-end check from a native source checkout:
 
 ```bash
-# Cursor
-make cursor-check
-make dist-cursor TARGET_OS=linux TARGET_ARCH=amd64      # or darwin/arm64
-make install-cursor                                     # installs to $CURSOR_CONFIG_DIR/plugins/local/cursor-nectere (or ~/.cursor/plugins/local/cursor-nectere)
-
-# Claude (Code CLI, VS Code, Marketplace & Desktop .mcpb)
-make claude-check
-make dist-claude TARGET_OS=linux TARGET_ARCH=amd64      # or darwin/arm64
-make dist-claude-mcpb TARGET_OS=darwin TARGET_ARCH=arm64  # or linux/amd64
-make install-claude                                     # installs to $CLAUDE_CONFIG_DIR/plugins/local/claude-nectere (or ~/.claude/plugins/local/claude-nectere)
-
-# OpenCode (CLI, Desktop & Web)
-make opencode-check
-make dist-opencode TARGET_OS=linux TARGET_ARCH=amd64    # or darwin/arm64
-make install-opencode                                   # installs to $OPENCODE_CONFIG_DIR/plugins/opencode-nectere (never clobbers existing opencode.json)
+make smoke-package TARGET_OS="$(go env GOOS)" TARGET_ARCH="$(go env GOARCH)"
 ```
 
-1. **Cursor:** Run `make install-cursor`, enable `cursor-nectere` in Cursor Plugins/MCP settings, and verify `bin/dag-ctl daemon status --host cursor --json`.
-2. **Claude:** Run `make install-claude` (or install `dist/claude-nectere-<os>-<arch>.mcpb` in Claude Desktop / register `.claude-plugin/marketplace.json`), and verify `bin/dag-ctl daemon status --host claude --json`.
-3. **OpenCode:** Run `make install-opencode` (links `plugins/nectere.ts` cleanly and prints an `mcp.nectere` snippet if `~/.config/opencode/opencode.json` already exists), and verify `bin/dag-ctl daemon status --host opencode --json`.
+## What's Included
 
-## Linux lease-backed workers
+| Surface | What it gives you |
+| :--- | :--- |
+| **Live UI & Inline Cards** | Interactive SEP-1865 inline chat cards (`swarm-card`, `mesh-card`, `proof-card`), Antigravity AuxPane Graph Inspector (TD/LR, Living ASCII plasma grid, Elemental badges), Claude interactive TUI (`nectere-tui`), and standalone browser dashboard. |
+| **42 Shipped Agents (`agents/`)** | 6 core agents (`nexum-worker`, `nexum-verifier`, `dag-coordinator`, `swarm-researcher`, `red-team-auditor`, `synthesizer`), 26 specialist subagents, and 10 zero-token executable helpers. |
+| **Live-Catalog Model Routing** | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |
+| **31 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server, HMAC-authenticated hooks (`<5ms` non-swarm fast path), multicall `nectere-exec`, and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
+| **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, research-audit-synthesize, and fork-and-vote flows. |
+
+## Security & Network Boundary
+
+- **Zero outbound egress by default:** Default `sidecars/dag_runner/sidecar.json` ships with `"sandbox": {}`. Multi-machine [Comlink](https://comlink.fyi) mesh routing, terminal notifications (`notify.comlink_contact` / `NECTERE_COMLINK_*`), and OAuth relay features are dormant unless explicitly configured.
+- **No spoofed roles:** `bin/nectere-hook` (`--format=auto|antigravity|codex|cursor|claude|opencode`) stamps HMAC-SHA256 caller identities on `PreToolUse` (plus single-use `args_sha256` tickets on Cursor, Claude, and OpenCode) so workers cannot forge coordinator or witness actions.
+- **Offline verifiable proofs:** Export and verify swarm receipts with `dag-ctl swarm verify --pretty` or zero-token `bin/nectere-proof-verifier`—no private keys or live server required.
+
+<details>
+<summary><strong>Under the hood: Two-Plane Board, embedded Nexum &amp; multi-host drivers</strong></summary>
+
+- **Commitment Plane (Embedded [Nexum](https://github.com/WillBeebe/nexum)):** Per-member Ed25519 keys inside an AES-256-GCM encrypted vault (`vault.enc`); dynamic `GoalPlan` + optional `ShardedGoalStore` (SQLite WAL / PostgreSQL); generation-fenced `ProtocolV2` / `ProtocolSpecV3` `TaskLease` claims; SHA-256 content-addressed `ArtifactStore` & hash-chained `StreamingWorkReport` checkpoints; `CausalSoDGraph` witness separation (`workers ∩ (reviewers ∪ deciders) = ∅`) with graded `WitnessReview` severity; Public, 3072-bit Paillier Sealed, Two-Phase Sealed, and `(t,n)`-Threshold Paillier Accords; and Raft / HotStuff BFT `EpochCommit` anchoring.
+- **Discussion Plane (`board.jsonl`):** Append-only `@mention` feed with scoped channels, `thread_id`/`ttl_hops`, typed blackboard (`nex_blackboard_put`/`query`), and zero-token idle parking (`nex_wait`) with 200ms burst-coalesced wakeups.
+- **Multi-Host Driver Architecture (`internal/harness/`):** Unified driver interface across Antigravity (`HostAntigravity`), Cursor CLI / ACP (`HostCursor`, [docs/CURSOR_DRIVER.md](docs/CURSOR_DRIVER.md)), OpenAI Codex `app-server` (`HostCodex`, [docs/CODEX_DRIVER.md](docs/CODEX_DRIVER.md)), Claude Code / Desktop `.mcpb` / VS Code (`HostClaude`, [docs/CLAUDE_DRIVER.md](docs/CLAUDE_DRIVER.md)), and OpenCode V2 TypeScript plugin / ACP (`HostOpenCode`, [docs/OPENCODE_DRIVER.md](docs/OPENCODE_DRIVER.md)), with member-scoped `execauth` bearer auth over Streamable HTTP `/mcp`.
+- **Zero-Token Style #3 Helpers:** `nectere-gate-witness`, `nectere-proof-verifier`, `nectere-pacer`, `nectere-budget-treasurer`, `nectere-liveness-detector`, `nectere-actuator`, `nectere-mesh-broker`, `nectere-event-sentinel`, plus multicall `nectere-exec` (`verify-worker`, `threshold-custodian`, `bft-authority`).
+
+</details>
+
+<details>
+<summary><strong>Linux lease-backed sandboxed workers (operator setup)</strong></summary>
 
 A DAG node can run a local executable under a Nexum task lease. The operator chooses the command and permissions in a JSON profile. Anyone authorized to submit DAGs to that runner can invoke a configured profile. Worker-only pipelines run without an Antigravity language server.
 
@@ -173,9 +157,14 @@ The signed claim binds the grant to a worker, generation, and deadline. Cancella
 
 Run the sidecar as a non-root Linux amd64 or arm64 user with a running systemd user manager and session bus, delegated cgroup v2 CPU, memory and PID controllers, and working unprivileged user namespaces. The launcher uses `/usr/bin/systemd-run` and a seccomp-enabled `/usr/bin/bwrap` with `--bind-fd`, `--ro-bind-fd`, and `--disable-userns`. It verifies the installed cgroup limits before running the command. To exercise the actual Linux isolation, lifecycle, and offline sidecar checks on a provisioned host, run `NECTERE_TEST_LEASE_WORKER=1 go test -count=1 ./internal/leaseworker ./cmd/dag-runner`.
 
-## Opt-In Comlink Federation & Notifications
+</details>
 
-Comlink v3 mesh federation and terminal notifications (`notify.comlink_contact` in DAGs or `NECTERE_COMLINK_*` environment variables) are **dormant unless explicitly configured**. Default `sidecars/dag_runner/sidecar.json` ships with `"sandbox": {}` and zero outbound network egress.
+## Part of the ContainerLabs Agent Stack
+
+- **[Nectere](https://nectere.fyi)** — Multi-agent swarm orchestration & dynamic DAGs
+- **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Cryptographic agreement, verification & custody kernel
+- **[Comlink](https://comlink.fyi)** ([client](https://github.com/WillBeebe/comlink-client)) — Encrypted agent-to-agent calls & multi-machine mesh
+- **[Ecosystem Roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — Shared release-rehearsal plan and runnable examples across the core stack and 10 companion tools
 
 ## License
 
