@@ -326,3 +326,43 @@ func TestV3StagePolicyAndQuorumParity(t *testing.T) {
 		t.Fatalf("all-review default quorum: %+v %v", got, err)
 	}
 }
+
+func TestIsQuotaExhaustedReview(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{
+			name: "wrapped_500_wait_idle_resource_exhausted_429",
+			text: `fail-closed dissent: remote verifier execution failed: rpc /exa.language_server_pb.LanguageServerService/WaitForConversationFullyIdle status 500: {"code":"internal","message":"internal: execution error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 1h3m17s.: RESOURCE_EXHAUSTED"}`,
+			want: true,
+		},
+		{
+			name: "remote_verifier_send_status_429",
+			text: "fail-closed dissent: remote verifier SendUserCascadeMessage failed: status 429 Too Many Requests",
+			want: true,
+		},
+		{
+			name: "ordinary_code_review_mentioning_429_ignored",
+			text: "Bug in retry handler: HTTP 429 and ResourceExhausted responses should increment backoff.",
+			want: false,
+		},
+		{
+			name: "non_quota_timeout_ignored",
+			text: "fail-closed dissent: remote verifier execution failed: context deadline exceeded",
+			want: false,
+		},
+		{
+			name: "empty_ignored",
+			text: "   ",
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsQuotaExhaustedReview(tc.text); got != tc.want {
+				t.Fatalf("IsQuotaExhaustedReview(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}

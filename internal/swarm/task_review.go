@@ -571,6 +571,14 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		m.dynamicModel.onWitnessReviewLocked(ls, rec, caller, effectiveDissent, isBlockPolicy, allReviewed)
 	}
 
+	if effectiveDissent && reviewpolicy.IsQuotaExhaustedReview(req.Assessment) {
+		attestedModel := ""
+		if req.Attestation != nil {
+			attestedModel = req.Attestation.ModelID
+		}
+		m.handleRemoteWitnessQuotaExhaustedLocked(ls, caller, taskName, attestedModel)
+	}
+
 	// Autonomous Nexum settlement (AutoSettle=true): settle reviewed tasks directly
 	// using @coordinator's Ed25519 key in vault, inheriting opTok seamlessly.
 	var autoSettleErr error
