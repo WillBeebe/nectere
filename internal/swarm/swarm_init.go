@@ -18,49 +18,50 @@ import (
 // InitSwarmRequest configures creation of a new Nexum Swarm anchored on CoordinatorConvID
 // (or a nested child swarm when sprouted by an active parent worker).
 type InitSwarmRequest struct {
-	ChildRequestID           string              `json:"child_request_id,omitempty"`
-	Title                    string              `json:"title"`
-	GoalPurpose              string              `json:"goal_purpose"`
-	Constraints              string              `json:"constraints,omitempty"`
-	PermissionPolicy         string              `json:"permission_policy,omitempty"`
-	AutoSettle               bool                `json:"auto_settle,omitempty"`
-	AutoDispatch             *bool               `json:"auto_dispatch,omitempty"`
-	AutoEscalate             *bool               `json:"auto_escalate,omitempty"`
-	EscalationLadder         []string            `json:"escalation_ladder,omitempty"`
-	MaxAutoRework            int                 `json:"max_auto_rework,omitempty"`
-	InfraRetryBudget         int                 `json:"infra_retry_budget,omitempty"`
-	AnnealingMode            string              `json:"annealing_mode,omitempty"`
-	AutoDepthDecay           *bool               `json:"auto_depth_decay,omitempty"`
-	WTUOffloadCtxTokens      int                 `json:"wtu_offload_ctx_tokens,omitempty"`
-	ReadOnly                 bool                `json:"read_only,omitempty"`
-	DefaultWitnessStrategy   string              `json:"default_witness_strategy,omitempty"`
-	DefaultWitnessCount      int                 `json:"default_witness_count,omitempty"`
-	RequireStrictCrossFamily bool                `json:"require_strict_cross_family,omitempty"`
-	AllowPrefixStealAfterSec int                 `json:"allow_prefix_steal_after_sec,omitempty"`
-	AutoPausePolicy          *AutoPausePolicy    `json:"auto_pause_policy,omitempty"`
-	DynamicModelPolicy       *DynamicModelPolicy `json:"dynamic_model_policy,omitempty"`
-	ConstitutionalL0         string              `json:"constitutional_l0,omitempty"`
-	PathLeaseMode            string              `json:"path_lease_mode,omitempty"`
-	PlacementPolicy          string              `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
-	WorkspaceURIs            []string            `json:"workspace_uris,omitempty"`
-	CoordinatorConvID        string              `json:"coordinator_conversation_id"`
-	CoordinatorModel         string              `json:"coordinator_model,omitempty"`
-	ParentSwarmID            string              `json:"parent_swarm_id,omitempty"`
-	ParentTaskName           string              `json:"parent_task_name,omitempty"`
-	BudgetShare              uint16              `json:"budget_share,omitempty"`
-	InheritVerifiers         *bool               `json:"inherit_verifiers,omitempty"`
-	IdleTTLSeconds           int                 `json:"idle_ttl_seconds,omitempty"`
-	TTLSeconds               int                 `json:"ttl_seconds,omitempty"`
-	PathEnvelope             []string            `json:"path_envelope,omitempty"`
-	Recursion                *RecursionPolicy    `json:"recursion,omitempty"`
-	Budget                   *TreeBudget         `json:"budget,omitempty"`
-	GoalStoreMode            string              `json:"goal_store_mode,omitempty"` // default | sharded
-	ShardCount               int                 `json:"shard_count,omitempty"`
-	ProtocolVersion          int                 `json:"protocol_version,omitempty"` // 2 | 3
-	ConsensusMode            string              `json:"consensus_mode,omitempty"`   // single | majority | bft
-	ThresholdT               int                 `json:"threshold_t,omitempty"`
-	ThresholdN               int                 `json:"threshold_n,omitempty"`
-	AuthorityMembers         []string            `json:"authority_members,omitempty"`
+	ChildRequestID              string              `json:"child_request_id,omitempty"`
+	Title                       string              `json:"title"`
+	GoalPurpose                 string              `json:"goal_purpose"`
+	Constraints                 string              `json:"constraints,omitempty"`
+	PermissionPolicy            string              `json:"permission_policy,omitempty"`
+	AutoSettle                  bool                `json:"auto_settle,omitempty"`
+	AutoDispatch                *bool               `json:"auto_dispatch,omitempty"`
+	AutoEscalate                *bool               `json:"auto_escalate,omitempty"`
+	EscalationLadder            []string            `json:"escalation_ladder,omitempty"`
+	MaxAutoRework               int                 `json:"max_auto_rework,omitempty"`
+	InfraRetryBudget            int                 `json:"infra_retry_budget,omitempty"`
+	AnnealingMode               string              `json:"annealing_mode,omitempty"`
+	AutoDepthDecay              *bool               `json:"auto_depth_decay,omitempty"`
+	ParentMidTaskComlinkEnabled *bool               `json:"parent_mid_task_comlink_enabled,omitempty"`
+	WTUOffloadCtxTokens         int                 `json:"wtu_offload_ctx_tokens,omitempty"`
+	ReadOnly                    bool                `json:"read_only,omitempty"`
+	DefaultWitnessStrategy      string              `json:"default_witness_strategy,omitempty"`
+	DefaultWitnessCount         int                 `json:"default_witness_count,omitempty"`
+	RequireStrictCrossFamily    bool                `json:"require_strict_cross_family,omitempty"`
+	AllowPrefixStealAfterSec    int                 `json:"allow_prefix_steal_after_sec,omitempty"`
+	AutoPausePolicy             *AutoPausePolicy    `json:"auto_pause_policy,omitempty"`
+	DynamicModelPolicy          *DynamicModelPolicy `json:"dynamic_model_policy,omitempty"`
+	ConstitutionalL0            string              `json:"constitutional_l0,omitempty"`
+	PathLeaseMode               string              `json:"path_lease_mode,omitempty"`
+	PlacementPolicy             string              `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	WorkspaceURIs               []string            `json:"workspace_uris,omitempty"`
+	CoordinatorConvID           string              `json:"coordinator_conversation_id"`
+	CoordinatorModel            string              `json:"coordinator_model,omitempty"`
+	ParentSwarmID               string              `json:"parent_swarm_id,omitempty"`
+	ParentTaskName              string              `json:"parent_task_name,omitempty"`
+	BudgetShare                 uint16              `json:"budget_share,omitempty"`
+	InheritVerifiers            *bool               `json:"inherit_verifiers,omitempty"`
+	IdleTTLSeconds              int                 `json:"idle_ttl_seconds,omitempty"`
+	TTLSeconds                  int                 `json:"ttl_seconds,omitempty"`
+	PathEnvelope                []string            `json:"path_envelope,omitempty"`
+	Recursion                   *RecursionPolicy    `json:"recursion,omitempty"`
+	Budget                      *TreeBudget         `json:"budget,omitempty"`
+	GoalStoreMode               string              `json:"goal_store_mode,omitempty"` // default | sharded
+	ShardCount                  int                 `json:"shard_count,omitempty"`
+	ProtocolVersion             int                 `json:"protocol_version,omitempty"` // 2 | 3
+	ConsensusMode               string              `json:"consensus_mode,omitempty"`   // single | majority | bft
+	ThresholdT                  int                 `json:"threshold_t,omitempty"`
+	ThresholdN                  int                 `json:"threshold_n,omitempty"`
+	AuthorityMembers            []string            `json:"authority_members,omitempty"`
 }
 
 // InitSwarm creates a fresh encrypted Nexum GoalSpec and enrolls the caller conversation as @coordinator
@@ -99,7 +100,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		snap, nErr := m.initNestedChildSwarm(ctx, req, parentID, pathLeaseMode, policy)
 		if nErr == nil {
 			if m.dynamicModel != nil && snap != nil {
-				snap = m.applyNestedDynamicModelPolicy(snap.SwarmID, parentID, req.DynamicModelPolicy)
+				snap = m.applyNestedDynamicModelPolicy(snap.SwarmID, parentID, req.DynamicModelPolicy, req.ParentMidTaskComlinkEnabled)
 			}
 			m.jevOnInitSwarm(snap)
 		}
@@ -263,7 +264,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		RequireStrictCrossFamily: req.RequireStrictCrossFamily,
 		AllowPrefixStealAfterSec: allowPrefixStealAfterSec,
 		AutoPausePolicy:          autoPausePolicy,
-		DynamicModelPolicy:       normalizeControllerPolicyPtr(req.DynamicModelPolicy),
+		DynamicModelPolicy:       resolveInitDynamicModelPolicy(req.DynamicModelPolicy, req.ParentMidTaskComlinkEnabled),
 		PathLeaseMode:            pathLeaseMode,
 		ConstitutionalL0:         rootL0,
 		ConstitutionalL0Hash:     rootL0Hash,

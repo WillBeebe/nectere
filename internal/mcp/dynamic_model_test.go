@@ -416,3 +416,95 @@ func TestParseDynamicModelPolicyArg_StrictDirectValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestNexSwarmInit_TopLevelParentMidTaskComlinkShorthand(t *testing.T) {
+	t.Parallel()
+	h := newMCPTestHarness(t)
+
+	// 1. Root swarm with top-level shorthand alone initializes default policy with override.
+	rootFalseConv := "conv-pmt-top-false"
+	h.mustCall(t, rootFalseConv, "nex_swarm_init", map[string]any{
+		"title":                           "TopLevel PMT False",
+		"goal_purpose":                    "Verify top-level parent_mid_task_comlink_enabled=false",
+		"parent_mid_task_comlink_enabled": false,
+	})
+	sidFalse, _ := h.Mgr.SwarmIDForConversation(rootFalseConv)
+	snapFalse, _ := h.Mgr.GetSwarm(sidFalse)
+	if snapFalse.DynamicModelPolicy == nil || snapFalse.DynamicModelPolicy.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected ParentMidTaskComlinkEnabled=false, got %+v", snapFalse.DynamicModelPolicy)
+	}
+	if snapFalse.DynamicModelPolicy.Mode != swarm.DefaultTaperMode {
+		t.Fatalf("expected default mode %q, got %q", swarm.DefaultTaperMode, snapFalse.DynamicModelPolicy.Mode)
+	}
+
+	// 2. Top-level shorthand merges into dynamic_model_policy when nested field is omitted.
+	mergeConv := "conv-pmt-merge"
+	h.mustCall(t, mergeConv, "nex_swarm_init", map[string]any{
+		"title":                           "TopLevel PMT Merge",
+		"goal_purpose":                    "Merge top-level shorthand with dynamic_model_policy",
+		"parent_mid_task_comlink_enabled": false,
+		"dynamic_model_policy": map[string]any{
+			"mode": "active",
+		},
+	})
+	sidMerge, _ := h.Mgr.SwarmIDForConversation(mergeConv)
+	snapMerge, _ := h.Mgr.GetSwarm(sidMerge)
+	if snapMerge.DynamicModelPolicy == nil || snapMerge.DynamicModelPolicy.Mode != swarm.TaperModeActive || snapMerge.DynamicModelPolicy.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected merged active policy with ParentMidTaskComlinkEnabled=false, got %+v", snapMerge.DynamicModelPolicy)
+	}
+
+	// 3. Conflicting top-level and nested values reject cleanly.
+	conflictRes := h.call("conv-pmt-conflict", "nex_swarm_init", map[string]any{
+		"title":                           "Conflict",
+		"goal_purpose":                    "Reject conflicting parent_mid_task_comlink_enabled",
+		"parent_mid_task_comlink_enabled": false,
+		"dynamic_model_policy": map[string]any{
+			"parent_mid_task_comlink_enabled": true,
+		},
+	})
+	if !conflictRes.IsError || !strings.Contains(conflictRes.Content[0].Text, "conflicting") {
+		t.Fatalf("expected conflict error, got %+v", conflictRes)
+	}
+
+	// 4. Nested child passing top-level parent_mid_task_comlink_enabled=true preserves parent mode=active.
+	parentConv := "conv-pmt-parent"
+	h.mustCall(t, parentConv, "nex_swarm_init", map[string]any{
+		"title":        "Parent Active",
+		"goal_purpose": "Verify child preserves inherited dynamic_model_policy mode",
+		"dynamic_model_policy": map[string]any{
+			"mode":                            "active",
+			"parent_mid_task_comlink_enabled": false,
+		},
+	})
+	parentSID, _ := h.Mgr.SwarmIDForConversation(parentConv)
+	h.mustCall(t, parentConv, "nex_worker_spawn", map[string]any{
+		"swarm_id": parentSID,
+		"name":     "w1",
+		"role":     "worker",
+		"brief":    "sprout child",
+	})
+	h.mustCall(t, parentConv, "nex_task_create", map[string]any{
+		"swarm_id": parentSID,
+		"tasks": []any{
+			map[string]any{"name": "parent_t1", "purpose": "sprout", "owned_paths": []any{"pkg/**"}},
+		},
+	})
+	parentSnap, _ := h.Mgr.GetSwarm(parentSID)
+	wConv := parentSnap.Members["w1"].ConversationID
+	h.mustCall(t, wConv, "nex_task_claim", map[string]any{"swarm_id": parentSID, "task_name": "parent_t1"})
+
+	childRes := h.mustCall(t, wConv, "nex_swarm_init", map[string]any{
+		"parent_swarm_id":                 parentSID,
+		"parent_task_name":                "parent_t1",
+		"title":                           "Child Inherit",
+		"goal_purpose":                    "Inherit parent active mode while enabling comlink taper",
+		"parent_mid_task_comlink_enabled": true,
+	})
+	childSnap, ok := childRes.StructuredContent.(*swarm.SwarmSnapshot)
+	if !ok || childSnap == nil || childSnap.DynamicModelPolicy == nil {
+		t.Fatalf("expected child swarm with DynamicModelPolicy, got ok=%v snap=%+v", ok, childSnap)
+	}
+	if childSnap.DynamicModelPolicy.Mode != swarm.TaperModeActive || !childSnap.DynamicModelPolicy.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected child to inherit mode=active and apply parent_mid_task_comlink_enabled=true, got %+v", childSnap.DynamicModelPolicy)
+	}
+}

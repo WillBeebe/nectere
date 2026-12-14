@@ -1016,7 +1016,7 @@ func TestPlanLint_BenignMidFlightAdditionNotConflatedWithFailure(t *testing.T) {
 		}
 		txt := req.Input[0].Text.Text
 		wantTrue(t, !strings.Contains(txt, "mid_flight_task_creation"), "benign mid-flight batch must not emit mid_flight_task_creation warning: %s", txt)
-		wantTrue(t, !strings.Contains(txt, "\nwarnings:"), "clean disjoint batches must emit zero warnings: %s", txt)
+		wantTrue(t, strings.Contains(txt, "\nwarnings: none\n"), "clean disjoint batches must emit zero warnings: %s", txt)
 	}
 	mu.Unlock()
 }
@@ -1208,7 +1208,7 @@ func TestPlanLint_StructuralHeuristicBaselineAndNoFalseAlarmWarnings(t *testing.
 	for _, prompt := range planLintPrompts {
 		switch {
 		case strings.Contains(prompt, "ReadOnly Swarm") || strings.Contains(prompt, "Disjoint Swarm"):
-			wantTrue(t, !strings.Contains(prompt, "\nwarnings:"), "disjoint/read-only prompt must have no warnings: %s", prompt)
+			wantTrue(t, strings.Contains(prompt, "\nwarnings: none\n"), "disjoint/read-only prompt must have no warnings: %s", prompt)
 			wantTrue(t, !strings.Contains(prompt, "default witnesses"), "must not emit default witnesses false alarm: %s", prompt)
 			wantTrue(t, !strings.Contains(prompt, "permission_policy=yolo"), "must not emit yolo false alarm: %s", prompt)
 		case strings.Contains(prompt, "Overlap Swarm"):

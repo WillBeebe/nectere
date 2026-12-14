@@ -5195,19 +5195,45 @@ func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID s
 	if placementPolicy != "" {
 		work["placement_policy"] = placementPolicy
 	}
-	var dynamicModelPolicy *swarm.DynamicModelPolicy
+	var (
+		dynamicModelPolicy   *swarm.DynamicModelPolicy
+		hasExplicitNestedPMT bool
+		parentMidTaskComlink *bool
+	)
 	if rawDMP, hasDMP := work["dynamic_model_policy"]; hasDMP {
+		if m, ok := rawDMP.(map[string]any); ok {
+			_, hasExplicitNestedPMT = m["parent_mid_task_comlink_enabled"]
+		}
 		dynamicModelPolicy, err = parseDynamicModelPolicyArg(rawDMP)
 		if err != nil {
 			return swarm.InitSwarmRequest{}, err
 		}
 		delete(work, "dynamic_model_policy")
 	}
+	if rawPMT, hasPMT := work["parent_mid_task_comlink_enabled"]; hasPMT {
+		delete(work, "parent_mid_task_comlink_enabled")
+		if rawPMT != nil {
+			b, ok := rawPMT.(bool)
+			if !ok {
+				return swarm.InitSwarmRequest{}, fmt.Errorf("parent_mid_task_comlink_enabled must be a boolean (got %T)", rawPMT)
+			}
+			if hasExplicitNestedPMT && dynamicModelPolicy != nil && dynamicModelPolicy.ParentMidTaskComlinkEnabled != b {
+				return swarm.InitSwarmRequest{}, fmt.Errorf("conflicting parent_mid_task_comlink_enabled (%t) and dynamic_model_policy.parent_mid_task_comlink_enabled (%t)",
+					b, dynamicModelPolicy.ParentMidTaskComlinkEnabled)
+			}
+			if dynamicModelPolicy != nil {
+				dynamicModelPolicy.ParentMidTaskComlinkEnabled = b
+			} else {
+				parentMidTaskComlink = &b
+			}
+		}
+	}
 	var req swarm.InitSwarmRequest
 	if err := remarshal(work, &req); err != nil {
 		return swarm.InitSwarmRequest{}, err
 	}
 	req.DynamicModelPolicy = dynamicModelPolicy
+	req.ParentMidTaskComlinkEnabled = parentMidTaskComlink
 	if req.AutoPausePolicy != nil {
 		if req.AutoPausePolicy.MaxFailedTasks < 0 {
 			return swarm.InitSwarmRequest{}, fmt.Errorf("auto_pause_policy.max_failed_tasks must be >= 0 (got %d)", req.AutoPausePolicy.MaxFailedTasks)

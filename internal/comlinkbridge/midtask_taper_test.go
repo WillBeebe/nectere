@@ -1431,8 +1431,8 @@ func TestMidTaskTaperParentSwarmGlueEndToEnd(t *testing.T) {
 	})
 
 	waitUntil(t, 5*time.Second, "parent tree tokens updated from OpTaskProgress glue", func() bool {
-		st, err := rig.parentMgr.Snapshot(swarmID)
-		return err == nil && st.Budget != nil && st.Budget.UsedTokens >= 6000
+		tree, err := rig.parentMgr.BuildSwarmTreeSummary(swarmID)
+		return err == nil && tree != nil && tree.Budget != nil && tree.Budget.UsedTokens >= 6000
 	})
 
 	// Exercise the decoupled swarm.RemoteMidTaskTaperFunc glue against the live worker peer.
@@ -1488,11 +1488,15 @@ func TestMidTaskTaperParentSwarmGlueEndToEnd(t *testing.T) {
 	rig.workerLS.finishCascade(cid, `{"summary":"Glue verified","outcome":"completed","content":"ok"}`)
 
 	waitUntil(t, 5*time.Second, "parent task completes with final split tokens", func() bool {
-		st, err := rig.parentMgr.Snapshot(swarmID)
-		if err != nil {
+		st, found := rig.parentMgr.GetSwarm(swarmID)
+		if !found {
 			return false
 		}
 		tr := st.Tasks["glue_e2e_task"]
-		return tr != nil && tr.ReportOutcome == nex.WorkCompleted && st.Budget != nil && st.Budget.UsedTokens >= 13000
+		if tr == nil || tr.ReportOutcome != nex.WorkCompleted {
+			return false
+		}
+		tree, err := rig.parentMgr.BuildSwarmTreeSummary(swarmID)
+		return err == nil && tree != nil && tree.Budget != nil && tree.Budget.UsedTokens >= 13000
 	})
 }

@@ -3899,22 +3899,44 @@ func (c *dynamicModelController) confirmConversationIdle(ctx context.Context, co
 	return st != "" && strings.Contains(st, "IDLE")
 }
 
-func (m *Manager) applyNestedDynamicModelPolicy(childSwarmID, parentSwarmID string, override *DynamicModelPolicy) *SwarmSnapshot {
+func resolveInitDynamicModelPolicy(override *DynamicModelPolicy, parentMidTaskComlink *bool) *DynamicModelPolicy {
+	if override == nil && parentMidTaskComlink == nil {
+		return nil
+	}
+	var base DynamicModelPolicy
+	if override != nil {
+		base = *override
+	} else {
+		base = DefaultDynamicModelPolicy()
+	}
+	if parentMidTaskComlink != nil {
+		base.ParentMidTaskComlinkEnabled = *parentMidTaskComlink
+	}
+	norm := normalizeControllerPolicy(base)
+	return &norm
+}
+
+func (m *Manager) applyNestedDynamicModelPolicy(childSwarmID, parentSwarmID string, override *DynamicModelPolicy, parentMidTaskComlink *bool) *SwarmSnapshot {
 	if m == nil || childSwarmID == "" {
 		return nil
 	}
 	var eff *DynamicModelPolicy
 	if override != nil {
-		eff = normalizeControllerPolicyPtr(override)
-	} else if parentSwarmID != "" {
-		if pls, err := m.getLiveShallow(parentSwarmID); err == nil && pls != nil {
-			pls.mu.RLock()
-			if pls.aggregate.Hydrated() {
-				if pol := pls.aggregate.DynamicModelPolicy(); pol != nil {
-					eff = pol
+		eff = resolveInitDynamicModelPolicy(override, parentMidTaskComlink)
+	} else {
+		if parentSwarmID != "" {
+			if pls, err := m.getLiveShallow(parentSwarmID); err == nil && pls != nil {
+				pls.mu.RLock()
+				if pls.aggregate.Hydrated() {
+					if pol := pls.aggregate.DynamicModelPolicy(); pol != nil {
+						eff = pol
+					}
 				}
+				pls.mu.RUnlock()
 			}
-			pls.mu.RUnlock()
+		}
+		if parentMidTaskComlink != nil {
+			eff = resolveInitDynamicModelPolicy(eff, parentMidTaskComlink)
 		}
 	}
 	cls, err := m.getLiveShallow(childSwarmID)
