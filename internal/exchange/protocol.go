@@ -33,6 +33,7 @@ type message struct {
 type Response struct {
 	Available bool              `json:"available"`
 	Quote     *compute.Quote    `json:"quote,omitempty"`
+	Offer     *compute.Job      `json:"offer,omitempty"`
 	Decision  *compute.Decision `json:"decision,omitempty"`
 	Approval  *pactum.Approval  `json:"approval,omitempty"`
 	Proof     []byte            `json:"proof,omitempty"`
@@ -48,6 +49,9 @@ type endpoint struct {
 	mu                 sync.Mutex
 	incoming, outgoing string
 	lastProof          time.Time
+	clock              func() time.Time
+	circuitFn          func() (*comlinkbridge.Client, string, error)
+	rpcFn              func(context.Context, string, []byte) ([]byte, error)
 }
 
 var errUnavailable = errors.New("compute peer unavailable or bidirectional verification pending")
@@ -58,6 +62,12 @@ func (e *endpoint) pins() map[string]string {
 }
 
 func (e *endpoint) circuit() (*comlinkbridge.Client, string, error) {
+	if e.circuitFn != nil {
+		return e.circuitFn()
+	}
+	if e.bridge == nil {
+		return nil, "", errUnavailable
+	}
 	peer := e.config.Peer
 	c, call, err := e.bridge.ComputeCall(peer)
 	if err != nil {
@@ -133,7 +143,12 @@ func (e *endpoint) rpc(ctx context.Context, m message) (Response, error) {
 	if err != nil {
 		return out, err
 	}
-	b, err := e.bridge.ComputeRPC(ctx, e.config.Peer, payload)
+	var b []byte
+	if e.rpcFn != nil {
+		b, err = e.rpcFn(ctx, e.config.Peer, payload)
+	} else {
+		b, err = e.bridge.ComputeRPC(ctx, e.config.Peer, payload)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -182,6 +197,8 @@ func (e *endpoint) provide(ctx context.Context, c *comlinkbridge.Client, call st
 	var d compute.Decision
 	var err error
 	switch m.Op {
+	case "offer":
+		return e.provideOffer(call, m)
 	case "approve", "reserve":
 		if !e.config.Enabled || m.Job == nil {
 			return out, errUnavailable
@@ -303,6 +320,8 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 	}
 	m := message{Command: cmd}
 	switch cmd.Op {
+	case "offer":
+		return e.requestOffer(ctx, call, cmd)
 	case "reserve":
 		if !e.config.Enabled || cmd.Job == nil {
 			return Response{}, errUnavailable
