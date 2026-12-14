@@ -13,7 +13,7 @@ import zipfile
 
 
 BUNDLE_DOCS = (
-    "README.md", "docs/first-swarm.md",
+    "README.md", "docs/first-swarm.md", "docs/FIDES.md",
     "docs/images/swarm.svg", "docs/images/task-review.svg", "docs/images/plugin.svg",
 )
 

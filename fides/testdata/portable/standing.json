@@ -1,0 +1,40 @@
+{
+  "schema": "fides.standing/v1",
+  "subject_id": "3ebec7c3ae02e903b2495c6eaeb481c941831d8ce33dd4ff3679e84d19e31c54",
+  "receipt_set_root": "c7885a43a7b2afbace2496163ff39c8c466a7a034c5bf7835593179ee7c14590",
+  "coverage": "attested",
+  "binding_hashes": [
+    "4dae6c26405e626da78f37c6d5324141c6314a9365833b14da023e9de3182bc5",
+    "af45e811ead43824ffe55297097b08a763a01a849a14d13564d3bcb40a97f7e2"
+  ],
+  "attestation": {
+    "attestor_id": "402e83cb39d19cfad2dc6f94784fc985b71684cb2dc2512657ca88428d8cf754",
+    "scope_hash": "44f3a04634ba0cca9468556fec192304bd782385421dc3683b66def043ed0c99",
+    "revision": 1,
+    "digest": "858ce91188290fa201e30def38dd0761414bc8ffe62d45f4859e2b72c6a9a217"
+  },
+  "accepted": 1,
+  "rejected": 0,
+  "incomplete": 1,
+  "with_dissent": 1,
+  "disputed": 0,
+  "appeals_upheld": 0,
+  "appeals_rejected": 0,
+  "appeals_remanded": 0,
+  "appeals_deadlocked": 0,
+  "appeals_expired": 0,
+  "appeals_with_dissent": 0,
+  "witness_ids": [
+    "50a0f2a11adc8334b6b05c74db069b73d754bed54ec92b8f2f475c867b3dac3f"
+  ],
+  "witness_families": [
+    "google"
+  ],
+  "authority_ids": [
+    "6d151c8811262a52a64a0eaa7baf98d6936632f07dc2d02a7a63c3cc17f0cf57",
+    "6f9c61560692172285090d7fdfbb1dec04ad314cf2410e6d3d9ef2fc5066701d"
+  ],
+  "evidence_methods": [
+    "12f3c6c9d85294863df47508b4e53c504d212504bc2e2438a836feb18101e404"
+  ]
+}

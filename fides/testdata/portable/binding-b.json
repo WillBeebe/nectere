@@ -1,0 +1,13 @@
+{
+  "principal": {
+    "signing_key": "drsKXOrZUB8cK78HcPv30AihZEqCzOqGJgi6/bDj9cA=",
+    "encryption_key": "H7rj/rKRXdGI6a74/MZ40MO/PBm+KNexBg91EqmWI1I="
+  },
+  "worker": {
+    "signing_key": "92JND+TOczru/KwAALpZkl4Ad7EDL+Tv8Ak614esf2A=",
+    "encryption_key": "hsze7yU/aVwV5ulguFD3apdaI39MD1oR1Gfv253gJCw="
+  },
+  "goal_id": "e3f6dad1db0ae134b444d36b5d74ef13f6f785c2f47208063406f7b685f31613",
+  "principal_signature": "42Xa76LXPqVSKQ1Yn+NYyitN6OBeoMTksk6Vrgc4hOYxVVAY8B5TA8vZOZi5R+71uiVQsd3EIB1DP7q/oOugCg==",
+  "worker_signature": "UK9IW2e886eHa/PzPDx42x9a/7rh7Rw1ZB6demheChs8BIGjYBt35xwe39NmZxAqsDNjWDQEHWKjs6Z6bHQwDw=="
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "fides.standing/v1",
+  "subject_id": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
+  "receipt_set_root": "af2dbb4d08a45d31bd4d549c1ae896d89c7d5138c7616835d542da4ee5ab3a0e",
+  "coverage": "selected",
+  "accepted": 1,
+  "rejected": 0,
+  "incomplete": 0,
+  "with_dissent": 1,
+  "disputed": 0,
+  "appeals_upheld": 0,
+  "appeals_rejected": 0,
+  "appeals_remanded": 0,
+  "appeals_deadlocked": 0,
+  "appeals_expired": 0,
+  "appeals_with_dissent": 0,
+  "witness_ids": [
+    "c3fcb6a5a84a4a274c6f68472d71721c48942128248598ae6b87fac89d3aa97b"
+  ],
+  "witness_families": [
+    "google"
+  ],
+  "authority_ids": [
+    "1c1d5463881fddb66dcb26d25cb4004fdf76fa95e3a63506a8ab89f2984104ee"
+  ],
+  "evidence_methods": [
+    "12f3c6c9d85294863df47508b4e53c504d212504bc2e2438a836feb18101e404"
+  ]
+}

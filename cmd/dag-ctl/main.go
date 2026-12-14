@@ -24,6 +24,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/daemon"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/fidescli"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
@@ -110,6 +111,10 @@ func main() {
 		mustPrintJSON(apiRequest("GET", "/api/models", nil))
 	case "list":
 		cmdList(args)
+	case "standing":
+		if err := fidescli.RunWithSigner(args, os.Stdout, acceptSwarmBinding); err != nil {
+			fatalf("%v", err)
+		}
 	case "discover", "aggregate", "reproduce":
 		if err := runCooperation(cmd, args, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -162,6 +167,14 @@ Commands:
       --wait                             Block until run completes
       --json                             Print raw JSON
   discover --input FILE                  Rank signed Forum listings under local policy
+  standing keygen|propose|accept|attest  Create Fides credentials and checkpoints
+      accept --swarm ID --member NAME    Countersign with a local worker vault
+  standing compute|verify --pins FILE --proofs FILE
+                                         Summarize or verify disclosed Fides outcomes offline
+      --standing FILE | --publication FILE
+                                         Verify an unsigned standing or signed publication
+      --appeal FILE --plan FILE          Optional appeal proof and signed goal plan
+      --binding FILE --attestation FILE  Link worker identities or check an inventory
   aggregate --input FILE                 Verify and combine signed Concordia summaries
   reproduce --policy FILE [--dir DIR]    Stage a signed Testis request or check both builds
       --evidence FILE --owner FILE --witness FILE

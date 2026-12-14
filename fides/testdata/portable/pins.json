@@ -1,0 +1,23 @@
+{
+  "subject_id": "3ebec7c3ae02e903b2495c6eaeb481c941831d8ce33dd4ff3679e84d19e31c54",
+  "handoffs": [
+    {
+      "task_id": "c819223cb9695b9b3dc5db088b3ac1941ca130d67e778d6cd794a952b9f121ca",
+      "result_hash": "9f6434bf9c4a330744cc6b1c217225f36bbd2545fda817e7cabec9bbe535ae5f"
+    },
+    {
+      "task_id": "eccf4d603d6bfaf82fdc6ef3ba9a68d7cd339cfad7e9776f972a7c1c096f9b21",
+      "result_hash": "8d1c6c02758e70dcbd7aaaf0212c4a18ed367f47364163f70d8182d21034138f"
+    }
+  ],
+  "binding_hashes": [
+    "4dae6c26405e626da78f37c6d5324141c6314a9365833b14da023e9de3182bc5",
+    "af45e811ead43824ffe55297097b08a763a01a849a14d13564d3bcb40a97f7e2"
+  ],
+  "attestation": {
+    "attestor_id": "402e83cb39d19cfad2dc6f94784fc985b71684cb2dc2512657ca88428d8cf754",
+    "scope_hash": "44f3a04634ba0cca9468556fec192304bd782385421dc3683b66def043ed0c99",
+    "revision": 1,
+    "digest": "858ce91188290fa201e30def38dd0761414bc8ffe62d45f4859e2b72c6a9a217"
+  }
+}

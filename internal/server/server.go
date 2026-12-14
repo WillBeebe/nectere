@@ -531,6 +531,7 @@ func (s *Server) routes() {
 		{"POST /api/swarms/{id}/verify", swarmPostHandler(s, false, false, "", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req struct{ Raw, Recursive bool }) (any, error) {
 			return m.VerifySwarmWithV3(r.PathValue("id"), req.Raw, req.Recursive)
 		})},
+		{"POST /api/swarms/{id}/fides/bind", s.handleFidesBinding},
 		{"GET /api/swarms/{id}/authority/status", s.handleAuthorityStatus},
 		{"POST /api/swarms/{id}/authority/proposal", s.handleAuthorityProposal},
 		{"POST /api/swarms/{id}/authority/vote", s.handleAuthorityVote},

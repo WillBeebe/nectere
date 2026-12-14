@@ -52,6 +52,15 @@ Nectere checks the policy digest and each signature and calculates the sample-co
 
 Call `nex_federation_peers` with `{"forum":true,"limit":10}`. Nectere ranks only online, eligible peers with a free slot. At the 256-peer snapshot cap it reports an incomplete snapshot. Discovery grants no work permission, starts no connection and cannot be combined with `refresh_profiles`. Retain Forum revision high-water marks in `watermarks` across runs to detect rollback.
 
+## Check prior handoffs with Fides
+
+Use [Fides](FIDES.md) to check a worker's disclosed history before offering work. Supply independently retained task IDs and result hashes alongside a raw proof export. For cross-swarm history, use `standing propose` and `standing accept` to link each worker key to one principal and goal. Pass one `--binding` per link. Selected exports can omit prior attempts. To check completeness within a scope, supply `--attestation` with a checkpoint obtained independently from the observer.
+
+```sh
+dag-ctl standing compute --pins pins.json --proofs proofs.json > standing.json
+dag-ctl standing verify --pins pins.json --proofs proofs.json --standing standing.json
+```
+
 ## Inspect results and recheck evidence
 
 For finalized handoffs, the swarm or DAG run directory receives a Legatus report under `reports/<result hash>.json`. Accepted handoffs also create Vestigium claims named `task-<task ID>` in `vestigium.json`, linked by signed dependency pins. The default expiry is 24 hours. Override it with a positive Go duration in `NECTERE_EVIDENCE_TTL`. Replaying a settlement never renews expired evidence. A missing upstream or a projection error leaves the signed settlement intact and raises attention when the report can be written.

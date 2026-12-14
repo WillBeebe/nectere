@@ -1,0 +1,346 @@
+{
+  "Task": {
+    "GoalID": "16083515805128fbc7977b498c0648433c55d79fb8f535bc1a6326283ed49371",
+    "Nonce": "task",
+    "Purpose": "Review the sample build",
+    "Scope": "sample",
+    "SpecificationHash": "e95791019eb0c8482a3fc96ca6682f1852b74a76dabeca8b6930e60e8712058c",
+    "AcceptanceHash": "0486413070e1ab60ba805c977e1d7b9cf5c15e23d917176aa8f915407fa6db02",
+    "FailurePolicyHash": "3045b5c998d76c75f480b2e91388b6adef07205004129c0b8dffee745b4aa77e",
+    "Authority": {
+      "signing_key": "vqpXkTfGdR6ktYQTN0TJDN5Ixh8xtbzMbVm+wLc+B6E=",
+      "encryption_key": "aly8U5om73lV7ihKpONwHUnsYsRonDC8xAmzC3RmlRA="
+    },
+    "Outputs": [
+      "build"
+    ],
+    "FailureOutputs": [
+      "partial"
+    ],
+    "Dependencies": null
+  },
+  "Claim": {
+    "GoalID": "16083515805128fbc7977b498c0648433c55d79fb8f535bc1a6326283ed49371",
+    "TaskID": "cceb940d3e11a7aed4a44b8499e66500505ea98c59d54a0fd9ee1ff535801e0b",
+    "WorkerID": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
+    "RequestID": "claim-1",
+    "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+    "ExpectedGeneration": 0,
+    "LeaseUntilHeight": 41
+  },
+  "ClaimSignature": "YpZzheoKlsJBeAZUPJyHlwAkqWCnL95+OUMUMlo4useufCsuVxvCC6s15k5HQYfFipo3VER0ja048AspUvNvDg==",
+  "Protocol": {
+    "Spec": {
+      "Version": 2,
+      "Nonce": "attempt",
+      "Purpose": "Review the sample build",
+      "IntendedOutcome": "Build",
+      "Scope": "sample",
+      "SpecificationHash": "e95791019eb0c8482a3fc96ca6682f1852b74a76dabeca8b6930e60e8712058c",
+      "AcceptanceHash": "0486413070e1ab60ba805c977e1d7b9cf5c15e23d917176aa8f915407fa6db02",
+      "FailurePolicyHash": "3045b5c998d76c75f480b2e91388b6adef07205004129c0b8dffee745b4aa77e",
+      "Initiator": "1c1d5463881fddb66dcb26d25cb4004fdf76fa95e3a63506a8ab89f2984104ee",
+      "Participants": [
+        {
+          "signing_key": "vqpXkTfGdR6ktYQTN0TJDN5Ixh8xtbzMbVm+wLc+B6E=",
+          "encryption_key": "aly8U5om73lV7ihKpONwHUnsYsRonDC8xAmzC3RmlRA="
+        },
+        {
+          "signing_key": "+d23mwteUvunrcsTkdDVvp/NVLeDhmWtzlesYhMADIs=",
+          "encryption_key": "YDbJDN/GKoihkKLDIjQf3R35KmwQdeGscWVmbZKLkAU="
+        },
+        {
+          "signing_key": "zedogf7f8e+82CtZrrvQEJ+8R6UvqLJ75Bu+pfIf4N8=",
+          "encryption_key": "0N9c2qSjBgFulTWEGxSR29IV1318lvlhoAkscFau8Cs="
+        }
+      ],
+      "Roles": [
+        {
+          "ID": "owner",
+          "Actor": "1c1d5463881fddb66dcb26d25cb4004fdf76fa95e3a63506a8ab89f2984104ee",
+          "Label": "owner",
+          "Scope": "sample",
+          "Permissions": [
+            "commit",
+            "decide",
+            "return"
+          ],
+          "ExpiresAtHeight": 40,
+          "LimitsHash": "622f06cbcd2e7e61637e17212e714e6c721d2dd5a9f7bc1aec911b65b34edcf5",
+          "EvidenceObligation": "edecec53ab11f560816e75a17681eb83886beace01d7fb927d99707d3d031aac"
+        },
+        {
+          "ID": "worker",
+          "Actor": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
+          "Label": "worker",
+          "Scope": "sample",
+          "Permissions": [
+            "work",
+            "return"
+          ],
+          "ExpiresAtHeight": 40,
+          "LimitsHash": "1636f9ecc7b580a7651279d7807d92dda808ba58d51abae7d1332ebe1d623ce7",
+          "EvidenceObligation": "edecec53ab11f560816e75a17681eb83886beace01d7fb927d99707d3d031aac"
+        },
+        {
+          "ID": "witness",
+          "Actor": "c3fcb6a5a84a4a274c6f68472d71721c48942128248598ae6b87fac89d3aa97b",
+          "Label": "witness",
+          "Scope": "sample",
+          "Permissions": [
+            "review"
+          ],
+          "ExpiresAtHeight": 40,
+          "LimitsHash": "0597015a7a61479bd227b89d3d5e21380756b78325f4837434c8b2ce8126338b",
+          "EvidenceObligation": "edecec53ab11f560816e75a17681eb83886beace01d7fb927d99707d3d031aac"
+        }
+      ],
+      "Resources": null,
+      "WorkByHeight": 20,
+      "ReturnByHeight": 40,
+      "RequiredWitnesses": [
+        "c3fcb6a5a84a4a274c6f68472d71721c48942128248598ae6b87fac89d3aa97b"
+      ],
+      "DissentPolicy": "record",
+      "Return": {
+        "SuccessArtifacts": [
+          "build"
+        ],
+        "FailureArtifacts": [
+          "partial"
+        ],
+        "AllowedDisposition": [
+          "continue",
+          "retry"
+        ],
+        "AllowSuccessors": false
+      },
+      "MaxEvents": 16,
+      "TaskID": "cceb940d3e11a7aed4a44b8499e66500505ea98c59d54a0fd9ee1ff535801e0b",
+      "Generation": 1
+    },
+    "Events": [
+      {
+        "Command": {
+          "RequestID": "admit-0",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Actor": "1c1d5463881fddb66dcb26d25cb4004fdf76fa95e3a63506a8ab89f2984104ee",
+          "GrantID": "",
+          "Scope": "",
+          "Action": "admit",
+          "Height": 1,
+          "Report": null,
+          "Review": null,
+          "Resolution": null,
+          "Return": null
+        },
+        "Signature": "tCfhBD87aakjnx3dg04ZgGSiG3YFG4benNPFEGzgzri58bw0LHE+vXfQy2wOW/JjNls5P/iTRcdi09BNZb7xDA==",
+        "ReceiptHash": "6fc8fd509445eff576363c95842987677f796508e800c6be51a8aaec87396ef4"
+      },
+      {
+        "Command": {
+          "RequestID": "admit-1",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "6fc8fd509445eff576363c95842987677f796508e800c6be51a8aaec87396ef4",
+          "Actor": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
+          "GrantID": "",
+          "Scope": "",
+          "Action": "admit",
+          "Height": 2,
+          "Report": null,
+          "Review": null,
+          "Resolution": null,
+          "Return": null
+        },
+        "Signature": "OpjTZsy+pS0kN/yZPEqqPZyZ3Hvm52iUzzIB7nwdgdC6yAunenq9Kmg43NMUBo+avbNBfB4kjPWY7JDMUplpBw==",
+        "ReceiptHash": "fdc56b8202e479c127e5d29a3908dc8b53108e973e0a73cec0fe81ddaa8a9de8"
+      },
+      {
+        "Command": {
+          "RequestID": "admit-2",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "fdc56b8202e479c127e5d29a3908dc8b53108e973e0a73cec0fe81ddaa8a9de8",
+          "Actor": "c3fcb6a5a84a4a274c6f68472d71721c48942128248598ae6b87fac89d3aa97b",
+          "GrantID": "",
+          "Scope": "",
+          "Action": "admit",
+          "Height": 3,
+          "Report": null,
+          "Review": null,
+          "Resolution": null,
+          "Return": null
+        },
+        "Signature": "P7uikFdNbwYniAXcBrgRYr+Z9OdqWuLOK1Po7hXdeq7QmcEZPNq4MFCQ9eP/fnLGW8W0VroX0pR8ldjuQdFGBQ==",
+        "ReceiptHash": "35d16724baff671f337752a71b802e9347cf1bd6514161d2b715a51f32641882"
+      },
+      {
+        "Command": {
+          "RequestID": "commit",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "35d16724baff671f337752a71b802e9347cf1bd6514161d2b715a51f32641882",
+          "Actor": "1c1d5463881fddb66dcb26d25cb4004fdf76fa95e3a63506a8ab89f2984104ee",
+          "GrantID": "owner",
+          "Scope": "sample",
+          "Action": "commit",
+          "Height": 4,
+          "Report": null,
+          "Review": null,
+          "Resolution": null,
+          "Return": null
+        },
+        "Signature": "Fi0rYEGDpCSRpXcU64onhSuZcWynz3nFYy2AQfHFiFDE/wFweHzxZzldaY0rsGN20ya+j78I2NoV2EqLHNFmAg==",
+        "ReceiptHash": "2b99ce2945d3ae1fa815692cf42e6e7fb74a22c81df282f1ff6c2d82c2962df6"
+      },
+      {
+        "Command": {
+          "RequestID": "report",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "2b99ce2945d3ae1fa815692cf42e6e7fb74a22c81df282f1ff6c2d82c2962df6",
+          "Actor": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
+          "GrantID": "worker",
+          "Scope": "sample",
+          "Action": "report",
+          "Height": 5,
+          "Report": {
+            "Outcome": "completed",
+            "Stage": "work",
+            "ReasonHash": "58bf5b5478e5d1fb7441daeff9fd1ed60a4ad5fbfabc64715cd8608f3f59f6da",
+            "Evidence": [
+              "519b3ed503c6a825347f28dfd269c0a422e3b923858410e3abbab2d2a99837f2"
+            ],
+            "Resources": null,
+            "BreachClaims": null,
+            "Manifest": {
+              "Inputs": null,
+              "Outputs": [
+                {
+                  "Name": "build",
+                  "Ref": {
+                    "Digest": "519b3ed503c6a825347f28dfd269c0a422e3b923858410e3abbab2d2a99837f2",
+                    "Size": 6,
+                    "MediaType": "text/plain"
+                  }
+                }
+              ],
+              "MethodHash": "12f3c6c9d85294863df47508b4e53c504d212504bc2e2438a836feb18101e404",
+              "Claims": null
+            },
+            "attestation": {
+              "provider_family": "anthropic"
+            }
+          },
+          "Review": null,
+          "Resolution": null,
+          "Return": null
+        },
+        "Signature": "j2PlhI8mvsvCpw7gwJVD+iZlhGtMBrd/bpVA7xnqMm8y3EuZLabszPd5+uXGAGyNgdK16qJPBfjS4szGHs6PCw==",
+        "ReceiptHash": "8833c6def881788659d2f725b5de71c062cb843b6d40eb5dc20e044d8e657526"
+      },
+      {
+        "Command": {
+          "RequestID": "review",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "8833c6def881788659d2f725b5de71c062cb843b6d40eb5dc20e044d8e657526",
+          "Actor": "c3fcb6a5a84a4a274c6f68472d71721c48942128248598ae6b87fac89d3aa97b",
+          "GrantID": "witness",
+          "Scope": "sample",
+          "Action": "review",
+          "Height": 6,
+          "Report": null,
+          "Review": {
+            "ReportHash": "abe21902e53d95628946290febac0291aa9ddda5c3e43c1d811ef8b253d4f10a",
+            "AssessmentHash": "901ef6c7ddce2d51616dc1cba499c49aa3ddb2379363cdc2a12dbfea854950f1",
+            "Dissent": true,
+            "attestation": {
+              "provider_family": "google"
+            }
+          },
+          "Resolution": null,
+          "Return": null
+        },
+        "Signature": "3P8ZlYzeI1iPTSvWma5NB+oyhhntuTq+8ocZKjusPE4CgmHcTcGGZ0BbMNgVLClVdnPbbwQ8eZhOWF+k0Sf5Dg==",
+        "ReceiptHash": "9cf9e10c6a603b4027b8df066eeafc3c08fc41dcb9dca5961affb4fd0d7d2a99"
+      },
+      {
+        "Command": {
+          "RequestID": "resolve",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "9cf9e10c6a603b4027b8df066eeafc3c08fc41dcb9dca5961affb4fd0d7d2a99",
+          "Actor": "1c1d5463881fddb66dcb26d25cb4004fdf76fa95e3a63506a8ab89f2984104ee",
+          "GrantID": "owner",
+          "Scope": "sample",
+          "Action": "resolve",
+          "Height": 7,
+          "Report": null,
+          "Review": null,
+          "Resolution": {
+            "ReportHash": "abe21902e53d95628946290febac0291aa9ddda5c3e43c1d811ef8b253d4f10a",
+            "Outcome": "accept",
+            "ReasonHash": "2faed1418d56b08b21a2d29fdac2030e7e87272342c23a144a4d52554c23a182"
+          },
+          "Return": null
+        },
+        "Signature": "44IH3FbGWPlHk0tXrIdTjGJzTEPjerkXY5lbsNW+umZcceAXFKapbgQ9M7HiBXRZ0lAA8S4vecNZzDn17N8wAQ==",
+        "ReceiptHash": "0ced7dd1fd2bcefa443ab95daa8dc5237addc745b7fe9edf22a4248a20cb19ab"
+      },
+      {
+        "Command": {
+          "RequestID": "return",
+          "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+          "Head": "0ced7dd1fd2bcefa443ab95daa8dc5237addc745b7fe9edf22a4248a20cb19ab",
+          "Actor": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
+          "GrantID": "worker",
+          "Scope": "sample",
+          "Action": "return",
+          "Height": 8,
+          "Report": null,
+          "Review": null,
+          "Resolution": null,
+          "Return": {
+            "ResolutionHash": "1ccb54523475baaf82bc73f840cfea69b531e19350019794eb6d17e3df3fd705",
+            "ReviewsHash": "f511eeb33331a8903d04b05b8e5d79af8fbe9f97e4530caa33ba7c0cb7af2724",
+            "Evidence": [
+              "519b3ed503c6a825347f28dfd269c0a422e3b923858410e3abbab2d2a99837f2"
+            ],
+            "Resources": null,
+            "Uncertainty": "Sample only",
+            "SafeAssumptions": [
+              "For testing"
+            ],
+            "Artifacts": [
+              {
+                "ID": "build",
+                "Commitment": "519b3ed503c6a825347f28dfd269c0a422e3b923858410e3abbab2d2a99837f2",
+                "ReuseRestrictions": "Local only"
+              }
+            ],
+            "Disposition": "continue",
+            "SuccessorSpecs": null
+          }
+        },
+        "Signature": "uzDSw+qaj2BiF2+kOYuqPGJyBsLWpAypzsnQ+hQkfmUbnof7KMw24GZKtnOmuizq/GwV44rdtGe7JtKYKi/2Dg==",
+        "ReceiptHash": "446f854c37e7538be23f3ac4ca65952756694ac7c8df79d4222939350a92637b"
+      }
+    ]
+  },
+  "Result": {
+    "Lease": {
+      "GoalID": "16083515805128fbc7977b498c0648433c55d79fb8f535bc1a6326283ed49371",
+      "TaskID": "cceb940d3e11a7aed4a44b8499e66500505ea98c59d54a0fd9ee1ff535801e0b",
+      "ProtocolID": "2bc44ce4218edbf92c0e493e01fc50449d1fa362e55688a25b331184665f1f22",
+      "WorkerID": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
+      "RequestID": "claim-1",
+      "Generation": 1,
+      "LeaseUntilHeight": 41
+    },
+    "Head": "446f854c37e7538be23f3ac4ca65952756694ac7c8df79d4222939350a92637b",
+    "Outcome": "accepted",
+    "Artifacts": [
+      {
+        "Slot": "build",
+        "Digest": "519b3ed503c6a825347f28dfd269c0a422e3b923858410e3abbab2d2a99837f2"
+      }
+    ]
+  }
+}
