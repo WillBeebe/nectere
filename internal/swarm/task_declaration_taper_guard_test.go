@@ -11,11 +11,11 @@ import (
 
 func TestCreateTasksBatch_CostRouterTaperGuard(t *testing.T) {
 	cases := []struct {
-		name         string
-		mode         string
-		startRouting bool
-		wantCalls    int32
-		wantTier     string
+		name          string
+		mode          string
+		startRouting  bool
+		wantCalls     int32
+		wantTier      string
 		wantHeuristic string
 	}{
 		{
