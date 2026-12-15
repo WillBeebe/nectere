@@ -35,7 +35,7 @@ func (c *Client) RegisterWithProfile(ctx context.Context, maxCalls int, profile 
 	}
 	raw, err := c.CallTool(ctx, "register", args)
 	if err != nil {
-		return "", 0, err
+		return "", 0, ParseHandsetError(raw, err)
 	}
 	var out struct {
 		Number   string `json:"number"`

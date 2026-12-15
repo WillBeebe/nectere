@@ -176,6 +176,13 @@
     const snap = meshSlice.snap;
     const errText = String(meshSlice.error || '').trim();
     const configured = Boolean(snap && snap.configured);
+    const bridgeState = configured ? String(snap?.bridge_state || '').trim().toLowerCase() : '';
+    const reconnectAttempt = configured ? Number(snap?.reconnect_attempt || 0) : 0;
+    const lastError = configured ? String(snap?.last_error || '').trim() : '';
+    const nextRetryAt = configured ? String(snap?.next_retry_at || '').trim() : '';
+    const isBridgeConnecting = bridgeState === 'connecting';
+    const isBridgeReconnecting = bridgeState === 'reconnecting';
+    const isBridgeUnavailable = bridgeState === 'unavailable';
     const peers = Array.isArray(snap?.peers) ? snap.peers : [];
     const totalCount = Math.max(Number(snap?.count || 0), peers.length);
     const onlineCount = peers.length
@@ -183,17 +190,22 @@
       : Number(snap?.eligible_count || 0);
     const eligibleCount = Number(snap?.eligible_count ?? peers.filter((p) => p && p.eligible).length);
     const degradedPeers = peers.filter(isPeerDegraded);
-    const hasAuthError = isCredentialErrorText(errText) || peers.some(isPeerAuthError);
+    const hasAuthError = isCredentialErrorText(errText) || isCredentialErrorText(lastError) || peers.some(isPeerAuthError);
     const hasIneligibleOnline = configured && onlineCount > 0 && eligibleCount < onlineCount;
     const hasOfflineOrDegraded = configured && ((totalCount > 0 && onlineCount < totalCount) || degradedPeers.length > 0 || hasIneligibleOnline);
     const dualLaneEnabled = Boolean(snap?.dual_lane_enabled);
     const outcomesNegotiated = Boolean(snap?.outcomes_negotiated);
     const gitRefPeers = peers.filter((p) => Boolean(p && (p.supports_git_ref_remote || p.git_ref))).length;
     const gitRefSupported = Boolean(snap?.git_ref_enabled || gitRefPeers > 0);
-    const degraded = configured && (hasAuthError || hasOfflineOrDegraded || Boolean(errText));
+    const degraded = configured && (hasAuthError || hasOfflineOrDegraded || Boolean(errText) || isBridgeReconnecting || isBridgeUnavailable);
     const needsCredRefresh = authExpired || (configured && hasAuthError) || (!configured && isCredentialErrorText(errText));
     return {
       configured,
+      bridgeState,
+      reconnectAttempt,
+      lastError,
+      nextRetryAt,
+      isBridgeConnecting,
       snap,
       peers,
       totalCount,
@@ -213,8 +225,13 @@
     };
   }
 
+  function isBridgeLifecycleState(state) {
+    return state === 'connecting' || state === 'reconnecting' || state === 'unavailable';
+  }
+
   function describeMeshDegradation(mesh) {
     if (mesh.errText) return redactPaths(mesh.errText);
+    if (mesh.lastError) return redactPaths(mesh.lastError);
     const details = mesh.degradedPeers.slice(0, 2).map((p) => {
       const name = formatPeerDisplayName(p).primary;
       const reason = String(p.ineligible_reason || p.state || 'offline').replace(/_/g, ' ').trim();
@@ -224,6 +241,22 @@
       details.push(`+${mesh.degradedPeers.length - 2} more`);
     }
     return details.join(', ');
+  }
+
+  function formatBridgeStatusText(mesh, detail, hint) {
+    if (mesh.bridgeState === 'connecting') return 'Comlink bridge is connecting…';
+    if (mesh.bridgeState === 'reconnecting') {
+      const parts = [
+        mesh.reconnectAttempt > 0 ? `attempt ${mesh.reconnectAttempt}` : '',
+        detail || '',
+        mesh.nextRetryAt ? `next retry ${mesh.nextRetryAt}` : '',
+      ].filter(Boolean);
+      return `Comlink bridge reconnecting${parts.length ? ` (${parts.join(', ')})` : ''}.`;
+    }
+    if (mesh.bridgeState === 'unavailable') {
+      return `Comlink bridge unavailable${detail ? ` (${detail})` : ''}.${hint ? ` ${hint}` : ''}`;
+    }
+    return '';
   }
 
   function syncConnectionBanner() {
@@ -254,12 +287,15 @@
     }
     if (mesh.degraded || (!mesh.configured && isCredentialErrorText(mesh.errText))) {
       const detail = describeMeshDegradation(mesh);
-      const isErr = mesh.hasAuthError || (mesh.totalCount > 0 && mesh.onlineCount === 0);
+      const isErr = mesh.hasAuthError || mesh.bridgeState === 'unavailable' || (mesh.totalCount > 0 && mesh.onlineCount === 0);
       banner.className = isErr ? 'inline-banner err' : 'inline-banner warn';
       if (mesh.hasAuthError) {
         text.textContent = detail
           ? `Comlink mesh credential or circuit auth error (${detail}). Refresh credentials to restore remote peers.`
           : 'Comlink mesh credential or circuit auth error. Refresh credentials to restore remote peers.';
+      } else if (mesh.bridgeState === 'reconnecting' || mesh.bridgeState === 'unavailable') {
+        const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
+        text.textContent = formatBridgeStatusText(mesh, detail, hint);
       } else {
         const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
         text.textContent = detail
@@ -334,14 +370,33 @@
 
     ensureMeshPrefsLoaded();
 
-    const isErr = mesh.hasAuthError || (mesh.totalCount > 0 && mesh.onlineCount === 0);
-    const badgeTone = isErr ? 'is-err' : (mesh.degraded ? 'is-warn' : 'is-ok');
+    const hasBridgeState = isBridgeLifecycleState(mesh.bridgeState);
+    const isErr = mesh.hasAuthError || mesh.bridgeState === 'unavailable' || (mesh.totalCount > 0 && mesh.onlineCount === 0);
+    const isWarn = mesh.degraded || mesh.isBridgeConnecting;
+    const badgeTone = isErr ? 'is-err' : (isWarn ? 'is-warn' : 'is-ok');
     if (badge) {
-      badge.textContent = mesh.totalCount > 0
-        ? `Mesh ${mesh.eligibleCount}/${mesh.totalCount}`
-        : (mesh.hasAuthError ? 'Mesh auth' : 'Mesh 0/0');
+      if (mesh.bridgeState === 'connecting') {
+        badge.textContent = 'Mesh connecting…';
+      } else if (mesh.bridgeState === 'reconnecting') {
+        badge.textContent = mesh.reconnectAttempt > 0 ? `Mesh reconnecting #${mesh.reconnectAttempt}` : 'Mesh reconnecting';
+      } else if (mesh.bridgeState === 'unavailable') {
+        badge.textContent = 'Mesh unavailable';
+      } else {
+        badge.textContent = mesh.totalCount > 0
+          ? `Mesh ${mesh.eligibleCount}/${mesh.totalCount}`
+          : (mesh.hasAuthError ? 'Mesh auth' : 'Mesh 0/0');
+      }
       badge.className = `mesh-badge tnum ${badgeTone}`;
-      badge.title = `Comlink v2 mesh: ${mesh.eligibleCount}/${mesh.totalCount} eligible (${mesh.onlineCount} online)${mesh.dualLaneEnabled ? ' · dual_lane' : ''}${mesh.gitRefSupported ? ' · git_ref' : ''} · policy=${meshPolicy}`;
+      if (hasBridgeState) {
+        const detail = [
+          mesh.reconnectAttempt > 0 ? `attempt=${mesh.reconnectAttempt}` : '',
+          mesh.lastError ? redactPaths(mesh.lastError) : '',
+          mesh.nextRetryAt ? `next_retry_at=${mesh.nextRetryAt}` : '',
+        ].filter(Boolean).join(' · ');
+        badge.title = `Comlink v2 bridge ${mesh.bridgeState}${detail ? ` (${detail})` : ''} · policy=${meshPolicy}`;
+      } else {
+        badge.title = `Comlink v2 mesh: ${mesh.eligibleCount}/${mesh.totalCount} eligible (${mesh.onlineCount} online)${mesh.dualLaneEnabled ? ' · dual_lane' : ''}${mesh.gitRefSupported ? ' · git_ref' : ''} · policy=${meshPolicy}`;
+      }
     }
 
     if (section) section.classList.remove('hidden');
@@ -350,7 +405,7 @@
     if (summaryEl) {
       const selfHost = String(mesh.snap?.host_label || '').trim()
         || (mesh.snap?.self_number ? compactPeerId(mesh.snap.self_number) : '');
-      const dotTone = isErr ? 'err' : (mesh.degraded ? 'warn' : 'ok');
+      const dotTone = isErr ? 'err' : (isWarn ? 'warn' : 'ok');
       const gitRefLabel = mesh.totalCount > 0
         ? (mesh.gitRefPeers === mesh.totalCount ? 'on' : (mesh.gitRefPeers > 0 ? `${mesh.gitRefPeers}/${mesh.totalCount}` : 'off'))
         : (mesh.gitRefSupported ? 'on' : 'off');
@@ -386,11 +441,14 @@
         const active = meshPolicy === val;
         return `<button type="button" class="mesh-pol-btn${active ? ' active' : ''}" data-pref-mesh-policy="${val}" aria-pressed="${active ? 'true' : 'false'}" title="Placement policy: ${val}">${lbl}</button>`;
       }).join('');
+      const summaryTitleHtml = hasBridgeState
+        ? `Mesh <strong class="tnum">${esc(mesh.bridgeState)}${mesh.bridgeState === 'connecting' ? '…' : ''}</strong>${mesh.totalCount > 0 ? ` <span class="muted-text">(${esc(mesh.eligibleCount)}/${esc(mesh.totalCount)} eligible)</span>` : ''}`
+        : `Mesh <strong class="tnum">${esc(mesh.eligibleCount)}/${esc(mesh.totalCount)}</strong> <span class="muted-text">(${esc(mesh.onlineCount)} online)</span>`;
       const nextSummaryHtml = `
         <div class="mesh-summary-head">
           <span class="mesh-summary-title">
             <span class="status-dot ${dotTone}" aria-hidden="true"></span>
-            <span>Mesh <strong class="tnum">${esc(mesh.eligibleCount)}/${esc(mesh.totalCount)}</strong> <span class="muted-text">(${esc(mesh.onlineCount)} online)</span></span>
+            <span>${summaryTitleHtml}</span>
           </span>
           ${selfHost ? `<span class="mesh-self-tag mono" title="${esc(mesh.snap?.self_number || selfHost)}">self: ${esc(selfHost)}</span>` : ''}
         </div>
@@ -404,13 +462,15 @@
 
     if (alertEl) {
       const { authExpired } = getHealthSlice();
-      if (!authExpired && (mesh.errText || mesh.degraded)) {
+      if (!authExpired && (mesh.errText || mesh.degraded || mesh.isBridgeConnecting)) {
         const detail = describeMeshDegradation(mesh);
         const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
         alertEl.className = `mesh-alert ${isErr ? 'err' : 'warn'}`;
         alertEl.textContent = mesh.hasAuthError
           ? (detail ? `Auth/credential issue (${detail}) — refresh credentials.` : 'Auth/credential issue on Comlink mesh — refresh credentials.')
-          : (detail ? `Degraded peers (${detail}) — ${hint}` : `Comlink peers degraded or offline — ${hint}`);
+          : (hasBridgeState
+            ? formatBridgeStatusText(mesh, detail, hint)
+            : (detail ? `Degraded peers (${detail}) — ${hint}` : `Comlink peers degraded or offline — ${hint}`));
       } else {
         alertEl.className = 'mesh-alert hidden';
         alertEl.textContent = '';
@@ -429,7 +489,7 @@
         return (Number(a?.rtt_ms || 0) || 9999) - (Number(b?.rtt_ms || 0) || 9999);
       });
       const nextPeersHtml = !sortedPeers.length
-        ? '<div class="muted-text">No federation peers configured in directory yet.</div>'
+        ? `<div class="muted-text">${esc(hasBridgeState ? formatBridgeStatusText(mesh, '', '') : 'No federation peers configured in directory yet.')}</div>`
         : sortedPeers.map((p) => {
           const online = isPeerOnline(p);
           const peerAuthErr = isPeerAuthError(p);
@@ -537,7 +597,11 @@
 
     const health = getHealthSlice();
     const mesh = computeFederationSummary();
-    const meshSuffix = mesh.configured ? ` · Mesh ${mesh.eligibleCount}/${mesh.totalCount} eligible (${mesh.onlineCount} online)` : '';
+    const meshSuffix = mesh.configured
+      ? (isBridgeLifecycleState(mesh.bridgeState)
+        ? ` · Mesh ${mesh.bridgeState}`
+        : ` · Mesh ${mesh.eligibleCount}/${mesh.totalCount} eligible (${mesh.onlineCount} online)`)
+      : '';
 
     if (health.authExpired) {
       btn.className = 'freshness-btn is-err';
@@ -568,9 +632,9 @@
       return;
     }
     if (health.lastSyncAt) {
-      btn.className = mesh.hasAuthError
+      btn.className = (mesh.hasAuthError || mesh.bridgeState === 'unavailable')
         ? 'freshness-btn is-err'
-        : (mesh.degraded ? 'freshness-btn is-warn' : 'freshness-btn is-ok');
+        : ((mesh.degraded || mesh.isBridgeConnecting) ? 'freshness-btn is-warn' : 'freshness-btn is-ok');
       dot.className = 'status-dot ok';
       lbl.textContent = health.streamMode === 'sse' ? 'Live' : N.fmt.formatRelativeAge(health.lastSyncAt);
       btn.title = (health.streamMode === 'sse'

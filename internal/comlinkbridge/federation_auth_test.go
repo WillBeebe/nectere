@@ -404,8 +404,8 @@ func TestPeerAuthBreakerTripBackoffHalfOpenAndReset(t *testing.T) {
 	for _, wantDelay := range []time.Duration{
 		120 * time.Second,
 		240 * time.Second,
-		300 * time.Second, // capped at DefaultRedialMaxDelay (5m)
-		300 * time.Second, // stays capped at 5m
+		DefaultAuthBreakerMaxDelay, // capped at DefaultAuthBreakerMaxDelay (5m)
+		300 * time.Second,          // stays capped at 5m
 	} {
 		advance(wantDelay - time.Second)
 		if !fed.PeerAuthQuarantined(peerA) || fed.AllowPeerAuth(peerA) {
@@ -425,7 +425,7 @@ func TestPeerAuthBreakerTripBackoffHalfOpenAndReset(t *testing.T) {
 	}
 
 	// After the 5m cooldown elapses, probe succeeds -> complete reset.
-	advance(DefaultRedialMaxDelay)
+	advance(DefaultAuthBreakerMaxDelay)
 	if !fed.AllowPeerAuth(peerA) {
 		t.Fatalf("expected half-open probe after final 5m cooldown")
 	}

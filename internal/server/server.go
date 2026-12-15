@@ -48,6 +48,8 @@ type Config struct {
 	BuildBroker                                        *buildbroker.Broker
 	Worktrees                                          *worktree.Manager
 	Jev                                                *decisions.ShadowRunner
+	ComlinkReconnect                                   func() swarm.FederationLifecycleStatus
+	ComlinkStatus                                      func() swarm.FederationLifecycleStatus
 }
 
 // PipelineSummary is returned by GET /api/pipelines.
@@ -422,6 +424,8 @@ func (s *Server) routes() {
 		{"POST /_sidecar/new-conversation", s.handleSidecarNewConversation},
 		{"POST /_sidecar/get-conversation-metadata", s.handleSidecarConvMetadata},
 		{"GET /api/health", s.handleHealth},
+		{"POST /api/comlink/reconnect", s.handleComlinkReconnect},
+		{"GET /api/comlink/reconnect", s.handleComlinkReconnect}, // override catch-all "GET /" so non-POST returns 405 instead of 404
 		{"GET /api/prefs", s.handleGetPrefs},
 		{"POST /api/prefs", s.handleSavePrefs},
 		{"GET /api/telemetry", s.handleTelemetry},
@@ -868,7 +872,30 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if hint := modelprofile.Active().MeshDegradedHint; hint != "" {
 		payload["mesh_degraded_hint"] = hint
 	}
+	if s.cfg.ComlinkStatus != nil {
+		st := s.cfg.ComlinkStatus()
+		payload["federation_configured"] = st.Configured
+		payload["comlink_bridge_state"] = st.State
+	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleComlinkReconnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.cfg.ComlinkReconnect == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"triggered": false, "state": "unconfigured"})
+		return
+	}
+	st := s.cfg.ComlinkReconnect()
+	if !st.Configured {
+		writeJSON(w, http.StatusOK, map[string]any{"triggered": false, "state": "unconfigured"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"triggered": true, "status": st})
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {

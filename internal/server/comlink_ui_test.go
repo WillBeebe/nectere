@@ -223,6 +223,43 @@ N.ui.renderFederationMesh();
 N.ui.syncConnectionBanner();
 assert(domIds['connection-banner-text'].textContent.includes('Check custom VPN session.'), 'overlay banner hint');
 assert(domIds['freshness-mesh-alert'].textContent.includes('Check custom VPN session.'), 'overlay popover hint');
+
+// Bridge lifecycle states: connecting, reconnecting, unavailable, and credential error in last_error.
+N.state.health = { ls_connected: true };
+const summary = () => (N.ui.computeFederationSummary || N._uiInternals.computeFederationSummary)();
+
+nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: true, bridge_state: 'connecting', count: 0, eligible_count: 0, peers: [] } });
+await N.refreshFederationPeers(true);
+assertShown('connecting', 'freshness-mesh-badge', 'freshness-mesh-section');
+assert(domIds['freshness-mesh-badge'].textContent.toLowerCase().includes('connecting') && domIds['freshness-mesh-badge'].classList.contains('is-warn'), 'connecting badge: ' + domIds['freshness-mesh-badge'].textContent);
+assert(!domIds['freshness-mesh-peers'].innerHTML.toLowerCase().includes('unconfigured') && !domIds['freshness-mesh-peers'].innerHTML.includes('No federation peers configured'), 'connecting does not say unconfigured: ' + domIds['freshness-mesh-peers'].innerHTML);
+assert(summary().needsCredRefresh === false, 'connecting without error does not request cred refresh');
+assertHidden('connecting hides cred refresh and banner', 'btn-popover-refresh-creds', 'connection-banner');
+
+nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: true, bridge_state: 'reconnecting', reconnect_attempt: 3, last_error: 'dial timeout', next_retry_at: '2026-12-15T04:20:00Z', count: 0, eligible_count: 0, peers: [] } });
+await N.refreshFederationPeers(true);
+assertShown('reconnecting', 'freshness-mesh-badge', 'freshness-mesh-section', 'connection-banner');
+assert(domIds['freshness-mesh-badge'].textContent.includes('reconnecting') && domIds['freshness-mesh-badge'].classList.contains('is-warn'), 'reconnecting badge');
+assert(domIds['connection-banner'].classList.contains('warn') && domIds['connection-banner-text'].textContent.includes('attempt 3') && domIds['connection-banner-text'].textContent.includes('dial timeout'), 'reconnecting banner: ' + domIds['connection-banner-text'].textContent);
+assert(summary().needsCredRefresh === false, 'non-auth reconnecting does not request cred refresh');
+assertHidden('reconnecting non-auth hides cred refresh', 'btn-popover-refresh-creds', 'btn-refresh-creds');
+
+nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: true, bridge_state: 'unavailable', last_error: 'connection refused', count: 0, eligible_count: 0, peers: [] } });
+await N.refreshFederationPeers(true);
+assertShown('unavailable', 'freshness-mesh-badge', 'freshness-mesh-section', 'connection-banner');
+assert(domIds['freshness-mesh-badge'].textContent.includes('unavailable') && domIds['freshness-mesh-badge'].classList.contains('is-err'), 'unavailable badge');
+assert(domIds['connection-banner'].classList.contains('err') && domIds['connection-banner-text'].textContent.includes('connection refused'), 'unavailable banner: ' + domIds['connection-banner-text'].textContent);
+assert(summary().needsCredRefresh === false, 'non-auth unavailable does not request cred refresh');
+
+nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: true, bridge_state: 'unavailable', last_error: 'auth_err: cert expired at file:///projects/example/key.pem', count: 0, eligible_count: 0, peers: [] } });
+await N.refreshFederationPeers(true);
+assert(summary().needsCredRefresh === true, 'credential error in last_error sets needsCredRefresh');
+assertShown('auth last_error shows cred refresh', 'btn-popover-refresh-creds', 'btn-refresh-creds', 'connection-banner');
+assert(!domIds['connection-banner-text'].textContent.includes('file:///projects/example'), 'last_error paths redacted in banner');
+
+nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: false, count: 0, eligible_count: 0, peers: [] } });
+await N.refreshFederationPeers(true);
+assertHidden('unconfigured after lifecycle', 'freshness-mesh-badge', 'freshness-mesh-section', 'connection-banner');
 })());
 `
 	runJSHarness(t, "comlink_ui_runtime_test",

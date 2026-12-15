@@ -230,6 +230,15 @@ type FederationStatusSnapshot struct {
 	MaxCalls           int    `json:"max_calls,omitempty"`
 }
 
+// FederationLifecycleStatus summarizes the Comlink federation bridge lifecycle state.
+type FederationLifecycleStatus struct {
+	Configured  bool   `json:"configured"`
+	State       string `json:"state,omitempty"`
+	Attempt     int    `json:"attempt,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	NextRetryAt string `json:"next_retry_at,omitempty"`
+}
+
 // FederationPeersSnapshot is the structured result returned by Manager.ListFederationPeers.
 type FederationPeersSnapshot struct {
 	Configured         bool                 `json:"configured"`
@@ -244,6 +253,10 @@ type FederationPeersSnapshot struct {
 	Count              int                  `json:"count"`
 	EligibleCount      int                  `json:"eligible_count"`
 	Peers              []FederationPeerInfo `json:"peers"`
+	BridgeState        string               `json:"bridge_state,omitempty"`
+	ReconnectAttempt   int                  `json:"reconnect_attempt,omitempty"`
+	LastError          string               `json:"last_error,omitempty"`
+	NextRetryAt        string               `json:"next_retry_at,omitempty"`
 }
 
 // FederationPeerDirectory serves ranked live peers for nex_federation_peers.
@@ -293,6 +306,17 @@ func (m *Manager) SetFederationDispatcher(d FederationDispatcher) {
 		}
 		m.ensureExternalWakeHook()
 	}
+}
+
+// SetFederationLifecycleStatusProvider attaches an optional lifecycle status provider
+// for the Comlink federation bridge (guarded by the same lock as SetFederationDispatcher).
+func (m *Manager) SetFederationLifecycleStatusProvider(fn func() FederationLifecycleStatus) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.federationLifecycleStatus = fn
+	m.mu.Unlock()
 }
 
 // HasProfileHostSelector reports whether the attached federation dispatcher
@@ -901,15 +925,40 @@ func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQue
 	if localFree < 0 {
 		localFree = 0
 	}
-	disp := m.getFederationDispatcher()
+	m.mu.RLock()
+	disp := m.federationDispatcher
+	lifecycleFn := m.federationLifecycleStatus
+	m.mu.RUnlock()
 	if disp == nil {
-		return FederationPeersSnapshot{
+		snap := FederationPeersSnapshot{
 			Configured:         false,
 			LocalActiveWorkers: localActive,
 			LocalMaxWorkers:    localMax,
 			LocalFreeSlots:     localFree,
 			Peers:              []FederationPeerInfo{},
-		}, nil
+		}
+		if lifecycleFn != nil {
+			if st := lifecycleFn(); st.Configured {
+				snap.Configured = true
+				snap.BridgeState = st.State
+				snap.ReconnectAttempt = st.Attempt
+				snap.LastError = st.LastError
+				snap.NextRetryAt = st.NextRetryAt
+			}
+		}
+		return snap, nil
+	}
+	applyLifecycleOverlay := func(dst *FederationPeersSnapshot) {
+		if lifecycleFn == nil {
+			return
+		}
+		st := lifecycleFn()
+		if st.State == "reconnecting" || st.State == "unavailable" {
+			dst.BridgeState = st.State
+			dst.ReconnectAttempt = st.Attempt
+			dst.LastError = st.LastError
+			dst.NextRetryAt = st.NextRetryAt
+		}
 	}
 	snap := FederationPeersSnapshot{
 		Configured:         true,
@@ -925,6 +974,7 @@ func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQue
 	}
 	dir, ok := disp.(FederationPeerDirectory)
 	if !ok {
+		applyLifecycleOverlay(&snap)
 		return snap, nil
 	}
 	if ctx == nil {
@@ -932,6 +982,7 @@ func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQue
 	}
 	peers, err := dir.ListFederationPeersForSwarm(ctx, req)
 	if err != nil {
+		applyLifecycleOverlay(&snap)
 		return snap, err
 	}
 	if peers == nil {
@@ -943,6 +994,7 @@ func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQue
 		}
 	}
 	snap.Count, snap.Peers = len(peers), peers
+	applyLifecycleOverlay(&snap)
 	return snap, nil
 }
 

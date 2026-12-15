@@ -55,7 +55,7 @@ const (
 	DefaultMsgIDCacheMax             = 65536
 	DefaultMsgIDCacheTTL             = 15 * time.Minute
 	DefaultRedialBaseDelay           = 1 * time.Second
-	DefaultRedialMaxDelay            = 5 * time.Minute
+	DefaultRedialMaxDelay            = 45 * time.Second
 	MaxQueuedOutboundPerCircuit      = 512
 	MaxQueuedChunksPerCircuit        = 1024
 
@@ -466,6 +466,7 @@ type hostCircuit struct {
 	disconnectedAt             time.Time
 	lastDropReason             string
 	redialCancel               context.CancelFunc
+	redialWake                 chan struct{} // per-attempt cap-1 wake signal (never closed)
 	redialing                  bool
 }
 
@@ -661,7 +662,7 @@ type FederationOptions struct {
 	MsgIDCacheMax             int           // default 65536
 	MsgIDCacheTTL             time.Duration // default 15m
 	RedialBaseDelay           time.Duration // default 1s
-	RedialMaxDelay            time.Duration // default 30s
+	RedialMaxDelay            time.Duration // default 45s
 	MaxTransferBytes          int64         // default NECTERE_COMLINK_MAX_TRANSFER_MB (32 MiB)
 	ChunkTempDir              string
 	StoreBackend              string        // "sqlite" (default) or "json" (defaults to NECTERE_FEDERATION_STORE)
@@ -1358,6 +1359,16 @@ func jitterDuration(d time.Duration) time.Duration {
 		return time.Millisecond
 	}
 	return jittered
+}
+
+// JitterDurationCapped returns jitterDuration(d) capped at maxDelay when
+// maxDelay > 0.
+func JitterDurationCapped(d, maxDelay time.Duration) time.Duration {
+	j := jitterDuration(d)
+	if maxDelay > 0 && j > maxDelay {
+		return maxDelay
+	}
+	return j
 }
 
 // circuitPointStore and dispatchPointStore are optional point-persistence extensions

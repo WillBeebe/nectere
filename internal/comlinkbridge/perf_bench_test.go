@@ -665,8 +665,8 @@ func TestT5a_LocalCapacity_SwarmsAndMetrics(t *testing.T) {
 }
 
 func TestT5a_WorkspaceShortCircuitAndDefaults(t *testing.T) {
-	if DefaultRedialMaxDelay != 5*time.Minute {
-		t.Fatalf("expected DefaultRedialMaxDelay=5m, got %v", DefaultRedialMaxDelay)
+	if DefaultRedialMaxDelay != 45*time.Second {
+		t.Fatalf("expected DefaultRedialMaxDelay=45s, got %v", DefaultRedialMaxDelay)
 	}
 	fed, _ := perfT5aSeedBridge(t, 2)
 	if fed.HasOnlineWorkspacePeers() {

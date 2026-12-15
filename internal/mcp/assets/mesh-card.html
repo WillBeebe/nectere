@@ -290,12 +290,20 @@
     }
 
     const peers = Array.isArray(sc.peers) ? sc.peers : [], configured = Boolean(sc.configured);
+    const bridgeState = configured ? String(sc.bridge_state || "").trim().toLowerCase() : "";
+    const reconnectAttempt = configured ? Number(sc.reconnect_attempt || 0) : 0;
+    const lastError = configured ? String(sc.last_error || "").trim() : "";
+    const nextRetryAt = configured ? String(sc.next_retry_at || "").trim() : "";
+    const isBridgeConnecting = bridgeState === "connecting";
+    const isBridgeReconnecting = bridgeState === "reconnecting";
+    const isBridgeUnavailable = bridgeState === "unavailable";
     const totalCount = Number(sc.count != null ? sc.count : peers.length);
     const onlineCount = peers.length ? peers.filter(isPeerOnline).length : Number(sc.eligible_count || 0);
     const eligibleCount = Number(sc.eligible_count != null ? sc.eligible_count : peers.filter((p) => p && p.eligible).length);
-    const isDegraded = configured && ((totalCount > 0 && (onlineCount < totalCount || eligibleCount === 0)) || peers.some(isPeerDegraded) || (onlineCount > 0 && eligibleCount < onlineCount));
+    const isDegraded = configured && ((totalCount > 0 && (onlineCount < totalCount || eligibleCount === 0)) || peers.some(isPeerDegraded) || (onlineCount > 0 && eligibleCount < onlineCount) || isBridgeReconnecting || isBridgeUnavailable);
     const dualLane = Boolean(sc.dual_lane_enabled), outcomesV1 = Boolean(sc.outcomes_negotiated);
-    syncAutoRefresh(configured);
+    const liveActive = configured && bridgeState !== "unavailable";
+    syncAutoRefresh(configured && bridgeState !== "unavailable");
 
     let totalFree = 0, totalMax = 0, bestRTT = 0, gitRefCount = 0, freshCount = 0, staleCount = 0;
     const nowMs = Date.now();
@@ -315,12 +323,39 @@
       const nm = p.host_label || p.profile_name || p.peer_short_id || shortMiddle(p.peer_number, 8, 4) || "peer";
       peerSegs.push({ cls, title: nm + " (" + (p.eligible ? "eligible" : (p.ineligible_reason || p.state || "offline")) + ")" });
     }
-    if (peerSegs.length === 0) peerSegs.push({ cls: configured ? "is-running" : "" });
+    if (peerSegs.length === 0) {
+      peerSegs.push({ cls: isBridgeUnavailable ? "is-failed" : (isBridgeReconnecting ? "is-blocked" : (configured ? "is-running" : "")) });
+    }
 
-    const healthPct = !configured ? 0 : (totalCount > 0 ? Math.round((eligibleCount / totalCount) * 100) : 100);
-    const ringColor = !configured ? "#64748b" : (eligibleCount === 0 && totalCount > 0 ? "#ef4444" : (isDegraded ? "#f59e0b" : "#22c55e"));
-    const summaryTone = !configured ? "" : (isDegraded || eligibleCount === 0 ? "pill-warn" : "pill-ok");
-    const summaryTxt = configured ? (eligibleCount + "/" + totalCount + " eligible (" + onlineCount + " online)") : "unconfigured";
+    let healthPct = !configured ? 0 : (totalCount > 0 ? Math.round((eligibleCount / totalCount) * 100) : 100);
+    let ringColor = !configured ? "#64748b" : (eligibleCount === 0 && totalCount > 0 ? "#ef4444" : (isDegraded ? "#f59e0b" : "#22c55e"));
+    let summaryTone = !configured ? "" : (isDegraded || eligibleCount === 0 ? "pill-warn" : "pill-ok");
+    let summaryTxt = configured ? (eligibleCount + "/" + totalCount + " eligible (" + onlineCount + " online)") : "unconfigured";
+    let bridgeMsg = "";
+    if (isBridgeConnecting) {
+      healthPct = totalCount > 0 ? Math.round((eligibleCount / totalCount) * 100) : 0;
+      ringColor = "#4f8cff";
+      summaryTone = "pill-info";
+      summaryTxt = "connecting…";
+      bridgeMsg = "Comlink federation bridge is connecting…";
+    } else if (isBridgeReconnecting) {
+      healthPct = totalCount > 0 ? Math.round((eligibleCount / totalCount) * 100) : 0;
+      ringColor = "#f59e0b";
+      summaryTone = "pill-warn";
+      summaryTxt = reconnectAttempt > 0 ? ("reconnecting (attempt " + reconnectAttempt + ")") : "reconnecting";
+      const bParts = [
+        reconnectAttempt > 0 ? "attempt " + reconnectAttempt : "",
+        lastError ? "last error: " + lastError : "",
+        nextRetryAt ? "next retry: " + nextRetryAt : ""
+      ].filter(Boolean);
+      bridgeMsg = "Comlink federation bridge is reconnecting" + (bParts.length ? " (" + bParts.join(", ") + ")" : "") + ".";
+    } else if (isBridgeUnavailable) {
+      healthPct = 0;
+      ringColor = "#ef4444";
+      summaryTone = "pill-err";
+      summaryTxt = "unavailable";
+      bridgeMsg = "Comlink federation bridge is unavailable" + (lastError ? " (last error: " + lastError + ")" : "") + ".";
+    }
 
     const totalBusy = Math.max(0, totalMax - totalFree);
     const localMax = Number(sc.local_max_workers || 0);
@@ -362,14 +397,19 @@
         '<select id="mesh-policy-select" class="policy-select" data-pref-mesh-policy aria-label="Mesh placement policy">' +
         POLICIES.map((opt) => '<option value="' + opt + '"' + (selectedPolicy === opt ? " selected" : "") + ">" + esc(POLICY_LABELS[opt] || opt) + "</option>").join("") +
         "</select>" + pillHTML(selectedPolicy, "mono", 'id="mesh-policy-pill"') + "</div>" +
-        '<button type="button" id="mesh-live-refresh" class="live-btn" data-act="live-refresh" data-active="' + configured + '" title="Auto-refreshing · Click to refresh now">' +
-        '<span class="live-dot ' + (isSyncing ? "is-syncing" : (configured ? "is-live" : "")) + '"></span><span>' + (isSyncing ? "Syncing…" : (configured ? "Live" : "Offline")) + "</span></button></div>";
+        '<button type="button" id="mesh-live-refresh" class="live-btn" data-act="live-refresh" data-active="' + liveActive + '" title="' + (liveActive ? "Auto-refreshing · Click to refresh now" : "Click to refresh now") + '">' +
+        '<span class="live-dot ' + (isSyncing ? "is-syncing" : (liveActive ? "is-live" : "")) + '"></span><span>' + (isSyncing ? "Syncing…" : (liveActive ? "Live" : "Offline")) + "</span></button></div>";
 
       if (!configured || peers.length === 0) {
-        html += '<div class="stripe-card stripe-muted"><div class="h-metrics"><span>' +
-          (configured ? "No remote peers matched the current filter." : "Comlink federation is not configured on this daemon (0 peers).") +
-          "</span></div></div>";
+        const emptyStripe = (!configured || !bridgeMsg) ? "stripe-muted" : (isBridgeUnavailable ? "stripe-err" : (isBridgeReconnecting ? "stripe-warn" : "stripe-active"));
+        const emptyText = !configured
+          ? "Comlink federation is not configured on this daemon (0 peers)."
+          : (bridgeMsg || "No remote peers matched the current filter.");
+        html += '<div class="stripe-card ' + emptyStripe + '"><div class="h-metrics"><span>' + esc(emptyText) + "</span></div></div>";
       } else {
+        if (bridgeMsg) {
+          html += '<div class="alert-box' + (isBridgeUnavailable ? " err" : "") + '"><div>' + esc(bridgeMsg) + "</div></div>";
+        }
         html += '<div class="peer-list">' + peers.filter(Boolean).map((p) => renderPeerRow(p, outcomesV1, nowMs)).join("") + "</div>";
       }
       html += '<div id="action-note" class="status-note"></div></div>';

@@ -187,43 +187,44 @@ type Manager struct {
 	histLRU   []*liveSwarm
 	archiveCh chan archiveTranscriptJob
 
-	writtenActiveConv       map[string]uint64                               // convID -> FNV-1a 64-bit hash of normalized activeconv.Meta
-	swarmConvEntries        map[string]map[string]activeconv.SwarmMetaEntry // swarmID -> convID -> entry (protected by syncIdxMu)
-	swarms                  map[string]*liveSwarm
-	byConv                  map[string][]ConvMembership // conversationID -> memberships sorted by (Depth asc, SwarmID asc)
-	treeTrackers            map[string]*rootTreeTracker // rootSwarmID -> leaf-locked tree tracker (active trees only)
-	localActive             *localActiveIndex           // per-host NECTERE_MAX_LOCAL_ACTIVE tracker
-	quotaCtrl               *FamilyQuotaController
-	bucketCtrl              *BucketQuotaController
-	congestion              atomic.Pointer[CongestionLoader]
-	agentRegistry           atomic.Pointer[AgentRegistry]
-	routing                 *routingLedger
-	latencyTracker          *LatencyTracker
-	lineageClockNow         func() time.Time
-	lineageClockAtomic      atomic.Pointer[func() time.Time]
-	taskResources           *resources.TaskReservations
-	remoteTaskSlots         map[string]string // "swarmID:taskName" -> remote comlink peer
-	escalationNotifier      EscalationNotifier
-	federationDispatcher    FederationDispatcher
-	wsMeshDispatcher        atomic.Pointer[WorkspaceMeshDispatcher]
-	placementPolicyProvider atomic.Pointer[func() string]
-	wsDebounceTimers        map[string]*time.Timer
-	onChange                atomic.Pointer[func(swarmID string, boardSeq uint64)]
-	execProcesses           atomic.Pointer[execruntime.Pool]
-	execAuth                *execauth.Issuer
-	sidecarURL              string
-	execEnvelopes           map[string]activeconv.ExecAuthEnvelope
-	execEnvelopesByConv     map[string]activeconv.ExecAuthEnvelope
-	effects                 *effectManagerState
-	memberActivityNano      sync.Map // interned "conv:<cid>" | "mem:<sid>|<name>" -> *atomic.Int64
-	mcpSuccessSeq           sync.Map // convID -> *atomic.Uint64
-	convActKeyBox           map[string]any
-	memActKeyBox            map[memberActKeyPair]any
-	stopGuard               map[string]*stopGuardState
-	summaries               summariesCacheOwner
-	jevRunner               atomic.Pointer[decisions.ShadowRunner]
-	jevState                atomic.Pointer[jevHookState]
-	dynamicModel            *dynamicModelController
+	writtenActiveConv         map[string]uint64                               // convID -> FNV-1a 64-bit hash of normalized activeconv.Meta
+	swarmConvEntries          map[string]map[string]activeconv.SwarmMetaEntry // swarmID -> convID -> entry (protected by syncIdxMu)
+	swarms                    map[string]*liveSwarm
+	byConv                    map[string][]ConvMembership // conversationID -> memberships sorted by (Depth asc, SwarmID asc)
+	treeTrackers              map[string]*rootTreeTracker // rootSwarmID -> leaf-locked tree tracker (active trees only)
+	localActive               *localActiveIndex           // per-host NECTERE_MAX_LOCAL_ACTIVE tracker
+	quotaCtrl                 *FamilyQuotaController
+	bucketCtrl                *BucketQuotaController
+	congestion                atomic.Pointer[CongestionLoader]
+	agentRegistry             atomic.Pointer[AgentRegistry]
+	routing                   *routingLedger
+	latencyTracker            *LatencyTracker
+	lineageClockNow           func() time.Time
+	lineageClockAtomic        atomic.Pointer[func() time.Time]
+	taskResources             *resources.TaskReservations
+	remoteTaskSlots           map[string]string // "swarmID:taskName" -> remote comlink peer
+	escalationNotifier        EscalationNotifier
+	federationDispatcher      FederationDispatcher
+	federationLifecycleStatus func() FederationLifecycleStatus
+	wsMeshDispatcher          atomic.Pointer[WorkspaceMeshDispatcher]
+	placementPolicyProvider   atomic.Pointer[func() string]
+	wsDebounceTimers          map[string]*time.Timer
+	onChange                  atomic.Pointer[func(swarmID string, boardSeq uint64)]
+	execProcesses             atomic.Pointer[execruntime.Pool]
+	execAuth                  *execauth.Issuer
+	sidecarURL                string
+	execEnvelopes             map[string]activeconv.ExecAuthEnvelope
+	execEnvelopesByConv       map[string]activeconv.ExecAuthEnvelope
+	effects                   *effectManagerState
+	memberActivityNano        sync.Map // interned "conv:<cid>" | "mem:<sid>|<name>" -> *atomic.Int64
+	mcpSuccessSeq             sync.Map // convID -> *atomic.Uint64
+	convActKeyBox             map[string]any
+	memActKeyBox              map[memberActKeyPair]any
+	stopGuard                 map[string]*stopGuardState
+	summaries                 summariesCacheOwner
+	jevRunner                 atomic.Pointer[decisions.ShadowRunner]
+	jevState                  atomic.Pointer[jevHookState]
+	dynamicModel              *dynamicModelController
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex

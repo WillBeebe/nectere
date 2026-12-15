@@ -293,11 +293,7 @@ func (f *PeerSessions) SwapClient(client *Client) {
 				c.helloTimer.Stop()
 				c.helloTimer = nil
 			}
-			if c.redialCancel != nil {
-				c.redialCancel()
-				c.redialCancel = nil
-			}
-			c.redialing = false
+			stopRedialLocked(c)
 			c.callID = ""
 			c.bulkCallID = ""
 			c.bulkInbound = false
@@ -388,11 +384,7 @@ func (f *PeerSessions) Close() {
 			c.helloTimer.Stop()
 			c.helloTimer = nil
 		}
-		if c.redialCancel != nil {
-			c.redialCancel()
-			c.redialCancel = nil
-		}
-		c.redialing = false
+		stopRedialLocked(c)
 		c.dialing = false
 		if c.dialDone != nil {
 			dialDoneChans = append(dialDoneChans, c.dialDone)
@@ -899,11 +891,7 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 					c.helloTimer.Stop()
 					c.helloTimer = nil
 				}
-				if c.redialCancel != nil {
-					c.redialCancel()
-					c.redialCancel = nil
-				}
-				c.redialing = false
+				stopRedialLocked(c)
 				hangupCallID = c.callID
 				if c.callID != "" {
 					delete(f.callToPeer, c.callID)
@@ -1005,11 +993,7 @@ func (f *PeerSessions) ClearAll() {
 			c.helloTimer.Stop()
 			c.helloTimer = nil
 		}
-		if c.redialCancel != nil {
-			c.redialCancel()
-			c.redialCancel = nil
-		}
-		c.redialing = false
+		stopRedialLocked(c)
 		c.dialing = false
 		if c.dialDone != nil {
 			dialDoneChans = append(dialDoneChans, c.dialDone)

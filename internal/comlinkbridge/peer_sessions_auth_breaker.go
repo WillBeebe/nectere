@@ -19,8 +19,9 @@ const (
 	// DefaultAuthBreakerBaseDelay is the initial quarantine duration once a peer's
 	// auth circuit breaker trips open.
 	DefaultAuthBreakerBaseDelay = 60 * time.Second
-	// DefaultAuthBreakerMaxDelay caps exponential quarantine backoff (5m).
-	DefaultAuthBreakerMaxDelay = DefaultRedialMaxDelay
+	// DefaultAuthBreakerMaxDelay caps exponential quarantine backoff (5m),
+	// decoupled from DefaultRedialMaxDelay.
+	DefaultAuthBreakerMaxDelay = 5 * time.Minute
 
 	// DefaultAuthExpiryMargin is the minimum remaining credential lifetime required
 	// before a peer advertising AuthCheckedAt and AuthExpiresAt is excluded.
@@ -52,7 +53,7 @@ type peerAuthEntry struct {
 // PeerAuthBreaker implements a thread-safe per-peer authentication circuit breaker.
 // After threshold (default 3) consecutive auth failures, the peer enters open
 // quarantine starting at baseDelay (default 60s) and doubling on subsequent failed
-// probes up to maxDelay (default DefaultRedialMaxDelay = 5m). Once cooldown elapses,
+// probes up to maxDelay (default DefaultAuthBreakerMaxDelay = 5m). Once cooldown elapses,
 // exactly one half-open probe is admitted; recording success resets the peer state.
 type PeerAuthBreaker struct {
 	mu          sync.Mutex
@@ -136,7 +137,7 @@ func nextAuthBreakerBackoff(cur, base, maxDelay time.Duration) time.Duration {
 
 // RecordFailure records an authentication failure for peer. Three consecutive failures
 // open quarantine for baseDelay (60s); failed half-open probes double the quarantine
-// duration up to maxDelay (DefaultRedialMaxDelay = 5m).
+// duration up to maxDelay (DefaultAuthBreakerMaxDelay = 5m).
 func (b *PeerAuthBreaker) RecordFailure(peer string) {
 	if b == nil {
 		return

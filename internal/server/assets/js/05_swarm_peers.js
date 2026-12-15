@@ -46,7 +46,12 @@
   function meshSectionSig() {
     const m = readMeshSlice();
     const snap = m.snap || null;
-    return [Boolean(snap?.configured), Number(snap?.count || 0), Number(snap?.eligible_count || 0), String(m.error || ''), Number(m.updatedAt || 0)];
+    return [
+      Boolean(snap?.configured), Number(snap?.count || 0), Number(snap?.eligible_count || 0),
+      String(snap?.bridge_state || ''), Number(snap?.reconnect_attempt || 0),
+      String(snap?.last_error || ''), String(snap?.next_retry_at || ''),
+      String(m.error || ''), Number(m.updatedAt || 0),
+    ];
   }
 
   function ensureMeshStoreSubscription() {
@@ -56,7 +61,7 @@
       (st) => {
         const m = st?.mesh || {};
         const snap = m.snap || null;
-        return `${Boolean(snap?.configured)}|${Number(snap?.count || 0)}|${Number(snap?.eligible_count || 0)}|${String(m.error || '')}|${Number(m.updatedAt || 0)}`;
+        return `${Boolean(snap?.configured)}|${Number(snap?.count || 0)}|${Number(snap?.eligible_count || 0)}|${String(snap?.bridge_state || '')}|${Number(snap?.reconnect_attempt || 0)}|${String(snap?.last_error || '')}|${String(snap?.next_retry_at || '')}|${String(m.error || '')}|${Number(m.updatedAt || 0)}`;
       },
       () => {
         if (view().wsPeersOpen) renderWorkspacePeersDrawer(false);
@@ -85,9 +90,34 @@
     } else if (snap?.configured) {
       const total = Math.max(Number(snap.count || 0), Array.isArray(snap.peers) ? snap.peers.length : 0);
       const eligible = Number(snap.eligible_count || 0);
-      tone = (total > 0 && eligible < total) ? 'is-warn' : 'is-ok';
-      text = `Comlink mesh: ${eligible}/${total} eligible${when ? ` · checked ${when}` : ''}`;
-      action = btn('Refresh mesh', 'Re-query Comlink federation peers');
+      const bridgeState = String(snap.bridge_state || '').trim().toLowerCase();
+      const attempt = Number(snap.reconnect_attempt || 0);
+      const lastErr = String(snap.last_error || '').trim();
+      const nextRetryAt = String(snap.next_retry_at || '').trim();
+      const peerSuffix = total > 0 ? ` · ${eligible}/${total} eligible` : '';
+      const whenSuffix = when ? ` · checked ${when}` : '';
+      if (bridgeState === 'connecting') {
+        tone = 'is-warn';
+        text = `Comlink bridge connecting…${peerSuffix}${whenSuffix}`;
+        action = btn('Refresh mesh', 'Re-query Comlink federation peers');
+      } else if (bridgeState === 'reconnecting') {
+        const parts = [
+          attempt > 0 ? `attempt ${attempt}` : '',
+          lastErr ? redactPaths(lastErr) : '',
+          nextRetryAt ? `next retry ${nextRetryAt}` : '',
+        ].filter(Boolean);
+        tone = 'is-warn';
+        text = `Comlink bridge reconnecting${parts.length ? ` (${parts.join(', ')})` : ''}${peerSuffix}${whenSuffix}`;
+        action = btn('Retry', 'Re-query Comlink federation peers');
+      } else if (bridgeState === 'unavailable') {
+        tone = 'is-err';
+        text = `Comlink bridge unavailable${lastErr ? `: ${redactPaths(lastErr)}` : ''}${peerSuffix}${whenSuffix}`;
+        action = btn('Retry', 'Re-query Comlink federation peers');
+      } else {
+        tone = (total > 0 && eligible < total) ? 'is-warn' : 'is-ok';
+        text = `Comlink mesh: ${eligible}/${total} eligible${whenSuffix}`;
+        action = btn('Refresh mesh', 'Re-query Comlink federation peers');
+      }
     } else if (checkedAt > 0 || snap) {
       text = 'Comlink federation is not configured on this daemon.';
       action = btn('Check again', 'Re-query Comlink federation peers');

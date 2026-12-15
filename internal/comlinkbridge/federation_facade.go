@@ -235,6 +235,10 @@ func (f *FederationBridge) TriggerRedialAll() {
 	f.sessionOwner().TriggerRedialAll()
 }
 
+func (f *FederationBridge) WakeRedialAll() {
+	f.sessionOwner().WakeRedialAll()
+}
+
 func (f *FederationBridge) ReapExpiredRemoteLeases(now time.Time) []RemoteDispatchRecord {
 	return f.sessionOwner().ReapExpiredRemoteLeases(now)
 }

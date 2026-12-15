@@ -273,11 +273,7 @@ func (f *PeerSessions) MarkAllReconnecting() {
 			c.helloTimer.Stop()
 			c.helloTimer = nil
 		}
-		if c.redialCancel != nil {
-			c.redialCancel()
-			c.redialCancel = nil
-		}
-		c.redialing = false
+		stopRedialLocked(c)
 		c.callID = ""
 		c.bulkCallID = ""
 		c.bulkInbound = false
@@ -308,18 +304,35 @@ func (f *PeerSessions) MarkAllReconnecting() {
 	f.persistSnapshot(snap, seq)
 }
 
-// TriggerRedialAll launches exponential-backoff redial loops for every outbound
-// circuit currently in CircuitReconnecting state (e.g. after daemon restart or client swap)
-// and auto-dials all configured NECTERE_COMLINK_WORKSPACE_PEERS.
-func (f *PeerSessions) TriggerRedialAll() {
-	if f == nil {
-		return
+func stopRedialLocked(c *hostCircuit) {
+	if c.redialCancel != nil {
+		c.redialCancel()
+		c.redialCancel = nil
 	}
+	c.redialWake = nil
+	c.redialing = false
+}
+
+func stopAndDrainTimer(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+}
+
+func (f *PeerSessions) clearRedialIfOwner(peerNum string, wakeCh chan struct{}) {
 	f.mu.Lock()
-	if f.closed || f.client == nil {
-		f.mu.Unlock()
-		return
+	if cur := f.circuits[peerNum]; cur != nil && cur.redialWake == wakeCh {
+		cur.redialing = false
+		cur.redialCancel = nil
+		cur.redialWake = nil
 	}
+	f.mu.Unlock()
+}
+
+func (f *PeerSessions) ensureConfiguredRedialCircuitsLocked() {
 	now := time.Now().UTC()
 	for _, peerMap := range []map[string]string{f.workspacePeers, f.allowedWorkers} {
 		for peerNum := range peerMap {
@@ -340,21 +353,77 @@ func (f *PeerSessions) TriggerRedialAll() {
 			}
 		}
 	}
+}
+
+// TriggerRedialAll launches exponential-backoff redial loops for every outbound
+// circuit currently in CircuitReconnecting state (e.g. after daemon restart or client swap)
+// and auto-dials all configured NECTERE_COMLINK_WORKSPACE_PEERS.
+func (f *PeerSessions) TriggerRedialAll() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	if f.closed || f.client == nil {
+		f.mu.Unlock()
+		return
+	}
+	f.ensureConfiguredRedialCircuitsLocked()
 	for peerNum, c := range f.circuits {
-		if c.state == CircuitReconnecting && (!c.inbound || f.isWorkspacePeerLocked(peerNum) || f.hasAllowedWorkerLocked(peerNum)) && !c.redialing {
+		if c != nil && c.state == CircuitReconnecting && (!c.inbound || f.isWorkspacePeerLocked(peerNum) || f.hasAllowedWorkerLocked(peerNum)) && !c.redialing {
 			f.startRedialLocked(c)
 		}
 	}
 	f.mu.Unlock()
 }
 
-func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
+// WakeRedialAll immediately wakes every eligible reconnecting circuit without
+// canceling or respawning an active redial goroutine. Already-redialing circuits
+// receive a non-blocking wake signal that resets backoff to baseDelay; idle
+// reconnecting circuits start with the initial backoff sleep skipped once.
+func (f *PeerSessions) WakeRedialAll() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	if f.closed || f.client == nil {
+		f.mu.Unlock()
+		return
+	}
+	f.ensureConfiguredRedialCircuitsLocked()
+	for peerNum, c := range f.circuits {
+		if c == nil || c.state != CircuitReconnecting || (c.inbound && !f.isWorkspacePeerLocked(peerNum) && !f.hasAllowedWorkerLocked(peerNum)) {
+			continue
+		}
+		if c.redialing {
+			if c.redialWake != nil {
+				select {
+				case c.redialWake <- struct{}{}:
+				default:
+				}
+			}
+			continue
+		}
+		f.startRedialLocked(c, true)
+	}
+	f.mu.Unlock()
+}
+
+// startRedialLocked starts a redial loop for c while f.mu is held. Optional
+// skipInitial=true skips the initial sleep once (variadic to preserve existing
+// single-argument callers).
+func (f *PeerSessions) startRedialLocked(c *hostCircuit, skipInitial ...bool) {
+	if f.closed {
+		return
+	}
 	if c.redialCancel != nil {
 		c.redialCancel()
 	}
 	rCtx, cancel := context.WithCancel(context.Background())
+	wakeCh := make(chan struct{}, 1) // never closed; uniquely identifies this attempt
 	c.redialCancel = cancel
+	c.redialWake = wakeCh
 	c.redialing = true
+	skipOnce := len(skipInitial) > 0 && skipInitial[0]
 	peerNum := c.peerNumber
 	dropReason := normalizeRedialReason(c.lastDropReason)
 	baseDelay := f.redialBaseDelay
@@ -370,30 +439,46 @@ func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
 	f.redialWG.Add(1)
 	go func() {
 		defer f.redialWG.Done()
+		defer cancel()
 		delay := baseDelay
 		for {
-			wait := jitterDuration(delay)
-			timer := time.NewTimer(wait)
-			select {
-			case <-rCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+			if skipOnce {
+				skipOnce = false
+				if rCtx.Err() != nil {
+					f.clearRedialIfOwner(peerNum, wakeCh)
+					return
+				}
+			} else {
+				wait := JitterDurationCapped(delay, maxDelay)
+				timer := time.NewTimer(wait)
+				select {
+				case <-rCtx.Done():
+					stopAndDrainTimer(timer)
+					f.clearRedialIfOwner(peerNum, wakeCh)
+					return
+				case <-wakeCh:
+					stopAndDrainTimer(timer)
+					delay = baseDelay
+				case <-timer.C:
+				}
 			}
 
 			f.mu.Lock()
-			if f.closed {
-				f.mu.Unlock()
-				return
-			}
 			cur := f.circuits[peerNum]
 			client := f.client
-			if cur == nil || cur.state != CircuitReconnecting {
-				if cur != nil {
+			if f.closed || cur == nil || cur.state != CircuitReconnecting || cur.redialWake != wakeCh || rCtx.Err() != nil {
+				if cur != nil && cur.redialWake == wakeCh {
 					cur.redialing = false
+					cur.redialCancel = nil
+					cur.redialWake = nil
 				}
 				f.mu.Unlock()
 				return
+			}
+			select {
+			case <-wakeCh:
+				delay = baseDelay
+			default:
 			}
 			f.mu.Unlock()
 
@@ -407,7 +492,7 @@ func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
 					dCancel()
 					if dErr == nil && newCallID != "" {
 						f.mu.Lock()
-						if cur := f.circuits[peerNum]; cur != nil && cur.state == CircuitReconnecting {
+						if cur := f.circuits[peerNum]; cur != nil && !f.closed && cur.redialWake == wakeCh && cur.state == CircuitReconnecting && rCtx.Err() == nil {
 							resetHandshakeStateLocked(cur)
 							cur.inbound = false
 							cur.callID = newCallID
@@ -416,6 +501,7 @@ func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
 							cur.lastDropReason = ""
 							cur.redialing = false
 							cur.redialCancel = nil
+							cur.redialWake = nil
 							f.callToPeer[newCallID] = peerNum
 							snap, seq := f.buildPersistSnapshotLocked()
 							f.mu.Unlock()
@@ -425,14 +511,18 @@ func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
 						} else if cur != nil && !f.closed && cur.state != CircuitClosed && cur.callID == newCallID {
 							// Early "answer" notification already adopted newCallID while Dial was in flight.
 							cur.lastDropReason = ""
-							cur.redialing = false
-							cur.redialCancel = nil
+							if cur.redialWake == wakeCh {
+								cur.redialing = false
+								cur.redialCancel = nil
+								cur.redialWake = nil
+							}
 							f.mu.Unlock()
 							emitCircuitRedial("ok", dropReason, time.Since(attemptStart))
 							return
-						} else if cur != nil {
+						} else if cur != nil && cur.redialWake == wakeCh {
 							cur.redialing = false
 							cur.redialCancel = nil
+							cur.redialWake = nil
 						}
 						f.mu.Unlock()
 						huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -461,8 +551,12 @@ func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
 				emitCircuitRedial("no_client", dropReason, time.Since(attemptStart))
 			}
 
+			if rCtx.Err() != nil {
+				f.clearRedialIfOwner(peerNum, wakeCh)
+				return
+			}
 			delay *= 2
-			if delay > maxDelay {
+			if maxDelay > 0 && delay > maxDelay {
 				delay = maxDelay
 			}
 		}

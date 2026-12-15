@@ -315,10 +315,25 @@ store.dispatch(N.actions.meshLoaded({ configured: true, count: 2, eligible_count
 html = domIds['peers-drawer-body'].innerHTML;
 assert(html.includes('Comlink mesh: 2/2 eligible') && html.includes('is-ok'), 'healthy configured summary rendered reactively with ok tone: ' + html);
 
-// Unconfigured daemon is stated plainly.
-store.dispatch(N.actions.meshLoaded({ configured: false, count: 0, eligible_count: 0, peers: [] }, '', Date.now() + 2));
+// Bridge lifecycle states render clearly and reactively (including same-timestamp transitions).
+const sameTs = Date.now() + 10;
+store.dispatch(N.actions.meshLoaded({ configured: true, bridge_state: 'connecting', count: 0, eligible_count: 0, peers: [] }, '', sameTs));
 html = domIds['peers-drawer-body'].innerHTML;
-assert(html.includes('not configured on this daemon'), 'unconfigured stated reactively: ' + html);
+assert(html.includes('connecting') && html.includes('is-warn') && !html.includes('not configured'), 'connecting state rendered in peers drawer: ' + html);
+
+store.dispatch(N.actions.meshLoaded({ configured: true, bridge_state: 'reconnecting', reconnect_attempt: 2, last_error: 'dial failed file:///projects/example/secret', next_retry_at: '2026-12-15T04:15:00Z', count: 0, eligible_count: 0, peers: [] }, '', sameTs));
+html = domIds['peers-drawer-body'].innerHTML;
+assert(html.includes('reconnecting') && html.includes('attempt 2') && html.includes('2026-12-15T04:15:00Z') && html.includes('is-warn'), 'reconnecting state rendered reactively: ' + html);
+assert(!html.includes('file:///projects/example/secret'), 'reconnecting last_error redacts local paths: ' + html);
+
+store.dispatch(N.actions.meshLoaded({ configured: true, bridge_state: 'unavailable', last_error: 'relay refused', count: 0, eligible_count: 0, peers: [] }, '', sameTs));
+html = domIds['peers-drawer-body'].innerHTML;
+assert(html.includes('unavailable') && html.includes('relay refused') && html.includes('is-err') && !html.includes('not configured'), 'unavailable state rendered reactively: ' + html);
+
+// Unconfigured daemon is stated plainly.
+store.dispatch(N.actions.meshLoaded({ configured: false, count: 0, eligible_count: 0, peers: [] }, '', sameTs + 1));
+html = domIds['peers-drawer-body'].innerHTML;
+assert(html.includes('Comlink federation is not configured on this daemon.'), 'unconfigured stated reactively: ' + html);
 
 // Remote Comlink sessions on an explicit refresh affect existing remote work.
 remotes = [{ session_id: 'mesh-probe', host_label: 'peer-hub', branch: 'main', kind: 'peer' }];
@@ -495,5 +510,41 @@ assert(!html.includes('>verified<'), "no ambiguous bare verified pill: " + html)
 assert(html.includes("data-fresh-summary") && html.includes("5 fresh") && html.includes("1 stale"), "header fresh vs stale summary: " + html);
 assert(html.includes("1/7 eligible (6 online)"), "existing eligibility summary preserved");
 assert(html.includes("Reason: not_allowlisted") && html.includes("Reason: stale_capacity") && html.includes("Reason: unallowlisted_worker"), "existing reasons preserved");
+`)
+}
+
+func TestMeshDisclosure_MeshCardBridgeLifecycleStates(t *testing.T) {
+	runMeshCardJS(t, `
+let nextTimerId = 1;
+const activeTimers = new Set();
+globalThis.setInterval = () => { const id = nextTimerId++; activeTimers.add(id); return id; };
+globalThis.clearInterval = (id) => { activeTimers.delete(id); };
+const send = (sc) => {
+  msgHandler({ source: window.parent, data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: sc } } });
+  return elMap.content.innerHTML;
+};
+
+let html = send({ configured: false, count: 0, eligible_count: 0, peers: [] });
+assert(html.includes("unconfigured") && html.includes("Comlink federation is not configured on this daemon (0 peers)."), "unconfigured copy preserved: " + html);
+assert(activeTimers.size === 0, "unconfigured does not auto-refresh");
+
+html = send({ configured: true, bridge_state: "connecting", count: 0, eligible_count: 0, peers: [] });
+assert(html.includes("connecting") && html.includes("pill-info") && !html.includes("unconfigured"), "connecting state rendered: " + html);
+assert(activeTimers.size === 1, "connecting enables auto-refresh");
+
+html = send({ configured: true, bridge_state: "reconnecting", reconnect_attempt: 3, last_error: "eof", next_retry_at: "2026-12-15T04:15:00Z", count: 0, eligible_count: 0, peers: [] });
+assert(html.includes("reconnecting") && html.includes("attempt 3") && html.includes("eof") && html.includes("2026-12-15T04:15:00Z") && html.includes("pill-warn") && !html.includes("unconfigured"), "reconnecting state rendered: " + html);
+assert(activeTimers.size === 1, "reconnecting keeps auto-refresh");
+
+html = send({ configured: true, bridge_state: "unavailable", last_error: "tls handshake failed", count: 0, eligible_count: 0, peers: [] });
+assert(html.includes("unavailable") && html.includes("tls handshake failed") && html.includes("pill-err") && !html.includes("unconfigured"), "unavailable state rendered: " + html);
+assert(html.includes('data-active="false"'), "unavailable marks live button inactive: " + html);
+assert(activeTimers.size === 0, "unavailable stops auto-refresh");
+
+html = send({ configured: true, bridge_state: "reconnecting", reconnect_attempt: 4, last_error: "reset", count: 1, eligible_count: 1, peers: [
+  { peer_number: "peer0000aaaa000000000001", host_label: "linux-build", online: true, state: "online", eligible: true, hello_verified: true, free_slots: 2, max_local_workers: 4 }
+] });
+assert(html.includes("alert-box") && html.includes("attempt 4") && html.includes("linux-build"), "reconnecting with peers renders alert and peer list: " + html);
+assert(activeTimers.size === 1, "reconnecting with peers enables auto-refresh");
 `)
 }

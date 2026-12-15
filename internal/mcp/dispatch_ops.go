@@ -315,6 +315,42 @@ func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]
 		}
 		return snap, b.String(), nil
 	}
+	switch snap.BridgeState {
+	case "connecting", "reconnecting", "unavailable":
+		switch snap.BridgeState {
+		case "connecting":
+			b.WriteString("Comlink federation bridge is connecting.")
+		case "reconnecting":
+			b.WriteString("Comlink federation bridge is reconnecting")
+			var parts []string
+			if snap.ReconnectAttempt > 0 {
+				parts = append(parts, fmt.Sprintf("attempt %d", snap.ReconnectAttempt))
+			}
+			if lastErr := strings.TrimSpace(snap.LastError); lastErr != "" {
+				parts = append(parts, "last error: "+lastErr)
+			}
+			if nextRetry := strings.TrimSpace(snap.NextRetryAt); nextRetry != "" {
+				parts = append(parts, "next_retry_at="+nextRetry)
+			}
+			if len(parts) > 0 {
+				fmt.Fprintf(&b, " (%s)", strings.Join(parts, ", "))
+			}
+			b.WriteString(".")
+		case "unavailable":
+			b.WriteString("Comlink federation bridge is unavailable")
+			if lastErr := strings.TrimSpace(snap.LastError); lastErr != "" {
+				fmt.Fprintf(&b, " (last error: %s)", lastErr)
+			}
+			b.WriteString(".")
+		}
+		if effPolicy != "" {
+			fmt.Fprintf(&b, " mesh_placement_policy=%s", effPolicy)
+		}
+		if len(snap.Peers) == 0 {
+			return snap, b.String(), nil
+		}
+		b.WriteString("\n")
+	}
 	remoteFree, remoteMax := 0, 0
 	for _, p := range snap.Peers {
 		remoteFree += p.FreeSlots
