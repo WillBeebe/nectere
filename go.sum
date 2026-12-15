@@ -6,8 +6,8 @@ github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b h1:VtH4AwnlJt2JGyt
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b/go.mod h1:clRXgVVqr2Lj3qxqVHNawm1IVxPmW+lLBWF03X1IQU0=
 github.com/WillBeebe/nectere-extensions v1.0.1 h1:WKDg7tiS5CjKqYprkzvEm6TDdaX4qgVnePbxqitDD4c=
 github.com/WillBeebe/nectere-extensions v1.0.1/go.mod h1:6KzD3lqUuXzYYvxAfzWcYU8g1TLALhmdyVmi2AVDyjA=
-github.com/WillBeebe/nexum/v3 v3.4.1-0.20261214060003-fcae66aee440 h1:+srzMSGLM4LhwEvTvEUIPTxpZWMVr1a3PLbt+Oq+2A8=
-github.com/WillBeebe/nexum/v3 v3.4.1-0.20261214060003-fcae66aee440/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
+github.com/WillBeebe/nexum/v3 v3.4.1-0.20261215044037-26c1217aab15 h1:yZAASdlplT5plo3OIhgHd5UJQt7zCq0BBc8o6tEUxc4=
+github.com/WillBeebe/nexum/v3 v3.4.1-0.20261215044037-26c1217aab15/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
 github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670 h1:mI2BpSu8p5AA68nhiQZbreimkTe3qX+DBo/g6CqA2dg=
 github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670/go.mod h1:BbiDMfQqFkze5Fw6WEQUXL2qXjb6q797Bfw8S0uuYWc=
 github.com/WillBeebe/portus v0.0.0-20261214044438-2d7834092dca h1:55893UQ8YMKsvxZSn98KJT2kYqboDMz04VgvPcVDuGc=
