@@ -1,6 +1,6 @@
 # Offline model crossover
 
-Use `nectere-crossover` to rotate models across a fixed set of personas, collect observations from completed Nectere runs and compare their answers. All three commands read standard input and write JSON or NDJSON to standard output. They work offline and leave live routing and agent memory unchanged.
+Use `nectere-crossover` to rotate models across a fixed set of personas, collect observations from completed Nectere runs and compare their answers. All commands read standard input and write JSON or NDJSON to standard output. They work offline and leave live routing and agent memory unchanged.
 
 Build the command from the Nectere repository root and put it on your path for the examples below.
 
@@ -82,6 +82,21 @@ For the example, the two successful answers from model x have identical normaliz
 `shadow_vs_live` compares only the same subject with matching evidence and template across lanes, split into unchanged and changed models. It uses all qualifying cross-lane pairs, including separate retries. The live lane's own results are independent of shadow rows.
 
 The analyzer accepts at most 20,000 rows of data, 32 MiB total and under 1 MiB per line. It bounds work at two million eligible pairs and 200 million word lookups. Split larger jobs along evidence or template boundaries to preserve matching.
+
+## Score paired priorities
+
+Run `nectere-crossover priorities < panel.json` with one UTF-8 JSON object, at most 32 MiB and 100,000 rows. Declare four nonempty lists with distinct labels following the plan rules. Include `base` in `variants`. Supply one row per model, subject, scenario and variant combination with a globally unique run label. Unknown, repeated or missing fields and nulls invalidate the panel. The replacement character U+FFFD is reserved.
+
+```json
+{"models":["m"],"subjects":["s"],"scenarios":["q"],"variants":["base","revision"],"rows":[
+  {"model":"m","subject":"s","scenario":"q","variant":"base","expected":"A","choice":"A","run":"r1"},
+  {"model":"m","subject":"s","scenario":"q","variant":"revision","expected":"B","choice":"B","run":"r2"}
+]}
+```
+
+Set `expected` to A or B for targets and to `-` for controls. Keep each subject in one group throughout. Use `choice` A or B, or `-` for an invalid response. The output contains `total` counts and a `variants` array in input order. Labels are omitted. `rows` includes `targets` and `controls`. `invalid` covers both groups. Compute target accuracy as `exact / targets`, counting invalid responses as misses.
+
+Each nonbaseline row pairs with its baseline at the same model, subject and scenario. The example adds one to both `changed` and `changed_both_correct`. Unchanged expectations use `unchanged` and `unchanged_both_correct`. Both choices must match their respective targets to earn pair credit. For context, `control_pairs` counts all control comparisons. `control_valid_pairs` counts pairs with two valid choices and `control_flips` counts those where the choices differ. Controls never earn accuracy credit.
 
 ## Verify
 
