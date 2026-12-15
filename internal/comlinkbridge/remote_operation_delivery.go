@@ -178,6 +178,17 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			priorSeedChecked = true
 		}
 		if task.ReadOnly || (!needsScopedSnapshot && !f.autoCheckpointWorkspace && (gen <= 1 || (priorSeedErr == nil && priorCand == nil))) {
+			if !task.ReadOnly {
+				dirty, dErr := IsWorktreeDirty(ctx, repo.dir)
+				if dErr != nil {
+					abortReleases(dErr)
+					return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch check dirty worktree for repo %s (%s): %w", repo.dir, repo.fp, dErr)
+				}
+				if dirty {
+					abortReleases(ErrDirtyWorktree)
+					return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, ErrDirtyWorktree)
+				}
+			}
 			headSHA, hErr := resolveCommitSHA(ctx, repo.dir, "HEAD")
 			if hErr != nil {
 				abortReleases(hErr)
