@@ -251,6 +251,9 @@ func (h *InboundDaemonHandler) HandleWorkReportCodeSync(
 	}
 	repoDir := h.resolveRepoDirForSwarm(ctx, swarmID, taskName, "", "", codeSync)
 	if repoDir == "" {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("comlinkbridge: resolve parent git repo for reverse code_sync (%s/%s g%d): %w", swarmID, taskName, gen, err)
+		}
 		return fmt.Errorf("comlinkbridge: cannot resolve parent git repo for reverse code_sync (%s/%s g%d)", swarmID, taskName, gen)
 	}
 	if fp := strings.TrimSpace(codeSync.RepoFingerprint); fp != "" {

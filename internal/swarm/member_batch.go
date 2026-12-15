@@ -125,18 +125,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may spawn members (caller=%q)", caller)
 	}
-	existingWorkers := 0
-	existingVerifiers := 0
-	for _, mem := range ls.aggregate.Members() {
-		if mem == nil || mem.State == MemberStateKilled {
-			continue
-		}
-		if mem.Role == RoleVerifier {
-			existingVerifiers++
-		} else if IsWorkerLikeRole(mem.Role) {
-			existingWorkers++
-		}
-	}
+	existingWorkers, existingVerifiers := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
 	slotMultiFileConc := make([]bool, count)
 	for i := 0; i < count; i++ {
 		tn := ""
@@ -191,8 +180,25 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			if err := ctx.Err(); err != nil {
+				errs[idx] = err
+				return
+			}
+			if !ls.active.Load() {
+				errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+				return
+			}
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				errs[idx] = ctx.Err()
+				return
+			}
+			if !ls.active.Load() {
+				errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+				return
+			}
 
 			memberName := names[idx]
 			taskName := ""
@@ -378,18 +384,7 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	}
 
 	ls.mu.Lock()
-	existingWorkers := 0
-	existingVerifiers := 0
-	for _, mem := range ls.aggregate.Members() {
-		if mem == nil || mem.State == MemberStateKilled {
-			continue
-		}
-		if mem.Role == RoleVerifier {
-			existingVerifiers++
-		} else if IsWorkerLikeRole(mem.Role) {
-			existingWorkers++
-		}
-	}
+	existingWorkers, existingVerifiers := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
 	memberMultiFileConc := make([]bool, len(req.Members))
 	for i, mr := range req.Members {
 		_, _, memberMultiFileConc[i] = ls.inferSpawnTaskRoutingLocked(mr.TaskName, mr.TaskPrefix, mr.Name, mr.Brief, mr.CapabilityTags, mr.ScopedPaths)
@@ -404,8 +399,25 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	explicitDone := make(chan struct{})
 
 	runMemberSlot := func(p, idx int, applyPool bool, gate <-chan struct{}, phaseSem chan struct{}) {
-		phaseSem <- struct{}{}
-		defer func() { <-phaseSem }()
+		if err := ctx.Err(); err != nil {
+			errs[idx] = err
+			return
+		}
+		if !ls.active.Load() {
+			errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+			return
+		}
+		select {
+		case phaseSem <- struct{}{}:
+			defer func() { <-phaseSem }()
+		case <-ctx.Done():
+			errs[idx] = ctx.Err()
+			return
+		}
+		if !ls.active.Load() {
+			errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+			return
+		}
 		sub := req.Members[idx]
 		sub.SwarmID = req.SwarmID
 		sub.CallerConvID = req.CallerConvID

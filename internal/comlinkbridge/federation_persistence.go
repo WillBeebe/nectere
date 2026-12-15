@@ -46,7 +46,7 @@ type federationPersistence struct {
 	closed                                                    atomic.Bool
 	revision                                                  atomic.Uint64
 	lastPersistedSeq, lastFullSnapshotSeq, maxPointPersistSeq uint64
-	childPersistSeq, noncePersistSeq                          map[string]uint64
+	circuitPersistSeq, childPersistSeq, noncePersistSeq       map[string]uint64
 }
 
 func (p *federationPersistence) initializationError() error {
@@ -237,7 +237,7 @@ func (f *federationPersistence) persistCircuitPointOrSnapshot(pc persistedCircui
 		return
 	}
 	f.mu.Lock()
-	if seq <= f.lastFullSnapshotSeq {
+	if seq <= f.lastFullSnapshotSeq || seq <= f.circuitPersistSeq[pc.PeerNumber] {
 		f.mu.Unlock()
 		return
 	}
@@ -249,6 +249,10 @@ func (f *federationPersistence) persistCircuitPointOrSnapshot(pc persistedCircui
 			err = cps.UpsertCircuit(pc)
 		}
 		if err == nil {
+			if f.circuitPersistSeq == nil {
+				f.circuitPersistSeq = make(map[string]uint64, 8)
+			}
+			f.circuitPersistSeq[pc.PeerNumber] = seq
 			if seq > f.maxPointPersistSeq {
 				f.maxPointPersistSeq = seq
 			}
@@ -261,6 +265,9 @@ func (f *federationPersistence) persistCircuitPointOrSnapshot(pc persistedCircui
 		log.Printf("[comlinkbridge/federation] persist sqlite circuit point op %q failed (%v); falling back to snapshot", pc.PeerNumber, err)
 	}
 	f.mu.Unlock()
+	if snap.Version == 0 && f.source != nil {
+		snap, seq = f.source.federationSnapshot()
+	}
 	f.persistSnapshot(snap, seq)
 }
 
@@ -302,6 +309,11 @@ func (f *federationPersistence) recordFullSnapshotLocked(seq uint64) {
 	}
 	if seq > f.lastPersistedSeq {
 		f.lastPersistedSeq = seq
+	}
+	for k, v := range f.circuitPersistSeq {
+		if v <= f.lastFullSnapshotSeq {
+			delete(f.circuitPersistSeq, k)
+		}
 	}
 	for k, v := range f.childPersistSeq {
 		if v <= f.lastFullSnapshotSeq {

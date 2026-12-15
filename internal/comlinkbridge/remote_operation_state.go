@@ -108,14 +108,17 @@ func (o *RemoteOperations) dispatchPeer(swarmID, member, task string, generation
 	}
 	return ""
 }
-func (o *RemoteOperations) removeMemberDispatches(swarmID, member string) {
+func (o *RemoteOperations) removeMemberDispatches(swarmID, member string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	removed := 0
 	for key, r := range o.activeDispatches {
 		if r.SwarmID == swarmID && r.MemberName == member {
 			delete(o.activeDispatches, key)
+			removed++
 		}
 	}
+	return removed
 }
 func (o *RemoteOperations) removeStreamDispatches(peer string, streams map[streamKey]struct{}) []RemoteDispatchRecord {
 	o.mu.Lock()

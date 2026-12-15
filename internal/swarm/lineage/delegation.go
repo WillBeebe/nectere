@@ -316,16 +316,19 @@ func AreConversationsForkTainted(members map[string]*model.MemberRecord, convA, 
 	if len(members) == 0 {
 		return false
 	}
-	adj := make(map[string][]string, len(members)*3)
+	var adj map[string][]string
 	link := func(x, y string) {
 		if x == "" || y == "" || x == y {
 			return
+		}
+		if adj == nil {
+			adj = make(map[string][]string, 16)
 		}
 		adj[x] = append(adj[x], y)
 		adj[y] = append(adj[y], x)
 	}
 	for _, mem := range members {
-		if mem == nil {
+		if mem == nil || (mem.ForkSourceConvID == "" && mem.ForkRootConvID == "") {
 			continue
 		}
 		c := strings.TrimSpace(mem.ConversationID)

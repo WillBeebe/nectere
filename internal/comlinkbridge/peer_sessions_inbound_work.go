@@ -154,8 +154,14 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	if artXferKey != "" {
 		f.dropCompletedTransferIfOwnedLocked(artXferKey, memberName)
 	}
-	if csXferKey != "" && onCodeSync == nil {
-		f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+	var pinnedCSKey string
+	if csXferKey != "" {
+		if onCodeSync == nil {
+			f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+		} else if ent := f.completedXfers[csXferKey]; ent != nil {
+			ent.pinned++
+			pinnedCSKey = csXferKey
+		}
 	}
 	var capSnap *HostCapacity
 	var onCap func(context.Context, string, HostCapacity)
@@ -201,7 +207,10 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
 	f.mu.Unlock()
 
-	f.runAsyncInbound(ctx, asyncInboundWorkReport, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+	if !f.runAsyncInbound(ctx, asyncInboundWorkReport, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+		if pinnedCSKey != "" {
+			defer f.releasePinnedCompletedTransfer(pinnedCSKey, memberName)
+		}
 		targetTask := op.TaskName
 		expectedGen := op.Generation
 		if csSpec != nil && onCodeSync != nil {
@@ -335,7 +344,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 				f.persistSnapshot(snap, seq)
 			}
 		}
-	})
+	}) && pinnedCSKey != "" {
+		f.releasePinnedCompletedTransfer(pinnedCSKey, memberName)
+	}
 }
 
 func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ string, op remoteOpMessage) {
