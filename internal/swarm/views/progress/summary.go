@@ -1,11 +1,31 @@
 package progress
 
 import (
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"fmt"
 	"slices"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+// List rows are also built under the aggregate lock. Only use the counts
+// already available here, never report bodies, effect lookups or proof checks.
+func compactOutcome(stats model.EffectiveTaskStats, pending, open int) string {
+	switch {
+	case pending > 0:
+		return fmt.Sprintf("Pending attention · %d", pending)
+	case stats.IssueCount > 0:
+		return fmt.Sprintf("Blocked or failed · %d", stats.IssueCount)
+	case open > 0:
+		return fmt.Sprintf("Open decisions · %d", open)
+	case stats.EffectiveTotal == 0 && stats.Skipped > 0:
+		return fmt.Sprintf("Excluded tasks · %d", stats.Skipped)
+	case stats.EffectiveTotal == 0:
+		return "No tasks"
+	default:
+		return fmt.Sprintf("Tasks accepted · %d/%d", stats.Accepted, stats.EffectiveTotal)
+	}
+}
 
 func BuildSwarmSummaryWithStats(st *model.SwarmSnapshot, depth int, eff model.EffectiveTaskStats, pendingAtt int) model.SwarmSummary {
 	if st == nil {
@@ -36,6 +56,7 @@ func BuildSwarmSummaryWithStats(st *model.SwarmSnapshot, depth int, eff model.Ef
 		parentTaskName = st.Lineage.ParentTaskName
 	}
 	return model.SwarmSummary{
+		Outcome:            compactOutcome(eff, pendingAtt, openAccords),
 		SwarmID:            st.SwarmID,
 		Title:              st.Title,
 		GoalPurpose:        st.GoalPurpose,

@@ -1,9 +1,13 @@
 package server
 
 import (
+	"context"
+	"fmt"
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -47,10 +51,10 @@ func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T)
 	if !ok {
 		t.Fatal("swarm not found")
 	}
-	var deadlockEvID string
+	var deadlockEvID, revision string
 	for _, ev := range cur.Attention {
 		if ev.Pending && ev.Kind == "accord_deadlocked" {
-			deadlockEvID = ev.ID
+			deadlockEvID, revision = ev.ID, ev.Revision
 			if ev.GateID != "slate_s1_public" {
 				t.Fatalf("expected GateID=slate_s1_public, got %q", ev.GateID)
 			}
@@ -66,8 +70,24 @@ func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T)
 		Resolved bool                 `json:"resolved"`
 		Swarm    *swarm.SwarmSnapshot `json:"swarm"`
 	}
-	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/swarms/"+snap.SwarmID+"/attention/"+deadlockEvID, `{"allow":true,"answer":""}`, &parsed); code != http.StatusOK || !parsed.Resolved || parsed.Swarm == nil {
-		t.Fatalf("expected 200 resolving accord_deadlocked: code=%d parsed=%+v", code, parsed)
+	path := "/api/swarms/" + snap.SwarmID + "/attention/" + deadlockEvID
+	if revision == "" {
+		t.Fatal("missing revision")
+	}
+	for _, invalid := range []string{`{"allow":true}`, `{"allow":true,"expected_revision":"stale","request_id":"a"}`} {
+		if code := h.liveJSON(t, ts.URL, http.MethodPost, path, invalid, &parsed); code != http.StatusConflict || parsed.Swarm == nil || parsed.Resolved {
+			t.Fatalf("stale decision: code=%d response=%+v", code, parsed)
+		}
+	}
+	body := fmt.Sprintf(`{"allow":true,"answer":"","expected_revision":%q,"request_id":"a"}`, revision)
+	for i := 0; i < 2; i++ {
+		parsed.Swarm = nil // Pending=false is omitted on resolved records.
+		if code := h.liveJSON(t, ts.URL, http.MethodPost, path, body, &parsed); code != http.StatusOK || !parsed.Resolved || parsed.Swarm == nil {
+			t.Fatalf("expected 200 resolving accord_deadlocked: code=%d parsed=%+v", code, parsed)
+		}
+	}
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, path, strings.Replace(body, "true", "false", 1), &parsed); code != http.StatusConflict {
+		t.Fatalf("request ID reuse got %d", code)
 	}
 	for _, ev := range parsed.Swarm.Attention {
 		if ev.ID == deadlockEvID && ev.Pending {
@@ -99,5 +119,55 @@ func TestSwarmJS_RendersEscalationCardsWithoutPermissionButtons(t *testing.T) {
 		if !strings.Contains(src, want) {
 			t.Fatalf("expected swarm JS modules to contain %q", want)
 		}
+	}
+}
+
+type decisionHost struct {
+	attentionStubLS
+	denials atomic.Int32
+}
+
+func (*decisionHost) GetAllCascadeTrajectoriesFresh(context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	return map[string]lsclient.TrajectorySummary{"conv-perm": {WaitingSteps: []lsclient.WaitingStep{{
+		ConversationID: "conv-perm", TrajectoryID: "trajectory", StepIndex: 3, Kind: "permission",
+		PermissionSpec: map[string]any{"action": "publish"},
+	}}}}, nil
+}
+
+func (host *decisionHost) HandlePermission(_ context.Context, cid, trajectory string, step uint32, allow bool, scope, reason string) error {
+	if cid != "conv-perm" || trajectory != "trajectory" || step != 3 || allow || scope != "PERMISSION_SCOPE_ONCE" || reason != "do not publish" {
+		return fmt.Errorf("wrong permission binding")
+	}
+	host.denials.Add(1)
+	return nil
+}
+
+func TestHandleResolveAttentionDenialAndRevision(t *testing.T) {
+	host := &decisionHost{}
+	h := newServerTestHarness(t, true, func(c *Config) { c.LS = host })
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: "Permission", GoalPurpose: "manual denial", CoordinatorConvID: "conv-perm", PermissionPolicy: "strict"})
+	ev := swarm.AttentionEvent{ID: "permit", Kind: "pending_permission", ConversationID: "conv-perm", MemberName: swarm.RoleCoordinator, TrajectoryID: "trajectory", StepIndex: 3, Summary: "Publish?", Detail: `{"action":"publish"}`}
+	if err := h.Swarms.EmitEscalation(snap.SwarmID, ev); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := h.Swarms.GetSwarm(snap.SwarmID)
+	path := "/api/swarms/" + snap.SwarmID + "/attention/" + ev.ID
+	payload := map[string]any{"expected_revision": cur.Attention[0].Revision, "request_id": "one", "answer": "do not publish"}
+	if rec := h.doRec(http.MethodPost, path, payload); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing allow returned %d", rec.Code)
+	}
+	payload["allow"] = false
+	for i := 0; i < 2; i++ {
+		rec := h.doRec(http.MethodPost, path, payload)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"resolved":true`) {
+			t.Fatalf("denial returned %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	payload["allow"] = true
+	if rec := h.doRec(http.MethodPost, path, payload); rec.Code != http.StatusConflict {
+		t.Fatalf("changed decision returned %d", rec.Code)
+	}
+	if host.denials.Load() != 1 {
+		t.Fatalf("sent %d denials", host.denials.Load())
 	}
 }

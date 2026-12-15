@@ -63,3 +63,36 @@ Implement the Go `exthelper.Engine` interface or speak newline-delimited JSON on
 A binding executable witness requires both signed capabilities, a pinned binary digest, a separate verifier enrollment and assignment to the task. The host sends the report hash, artifact slot and expected SHA-256. Read the artifact through authenticated MCP and submit `nex_witness_review` with `expected_report_hash`. The host checks the committed receipt against that enrollment and generation. An acknowledgment alone cannot settle work.
 
 The checker also probes `--version` (binary name and version, exit 0), unknown flags (exit 2) and `--oneshot` (one JSON line in, one reply out, exit 0 on success or 1 on a malformed frame).
+
+## Contribution policy: extensions first
+
+New optional behavior starts outside the core. Ship it as a signed profile (`agent`), helper (`zero-token-helper`), `skill` or `pipeline-component` under the contract above. Core changes are reserved for guarantees that an extension cannot enforce.
+
+A proposed extension must declare the following before it is pinned.
+
+| Requirement | What to provide |
+| --- | --- |
+| Owner | A named person or team who answers issues, approves releases and retires the package. |
+| Narrow capabilities | Exactly one primary capability, plus `verifier/witness` only when the package must sign reviews. List the tools, paths and peers it needs and nothing broader. A profile description grants no permissions. Only the trusted loader and runtime grant execution, witness or remote access. |
+| Negative cases | Fixtures where it must abstain or fail closed, such as a near-miss task, an ineligible reviewer, a missing input, a stale report and an altered binary. |
+| Pinned version | A semantic `version`, a 40-character `revision`, file digests and `nectere` and `nexum` ranges, selected in `extensions.lock.json` at a registry sequence. |
+| Cost data | Measured tokens, wall time and executable runtime on representative tasks, compared with the ordinary worker and verifier path. |
+| Offline behavior | What happens with no network and with `NECTERE_EXT_OFFLINE=1`. The installed runtime never fetches extensions, so the package must work from staged objects or report that it is unavailable. |
+| Rollback | How to restore the previous selection by signing it at a higher sequence, and which objects must stay available for outstanding pins. |
+| Stop condition | The observable result that retires or disables it, such as no measurable benefit, a policy mismatch, a duplicate side effect or an incorrect approval. |
+
+Users can still discover and name every installed profile directly. A coordinator may suggest an extension when a task matches it, but a suggestion never satisfies or overrides a hard requirement. A missing required profile, witness or pinned helper blocks the assignment instead of substituting another member.
+
+### Promoting a primitive to core
+
+Promote a shared primitive only when all of the following are true.
+
+- Multiple independent extensions need the same guarantee.
+- No extension can enforce it, for example because it requires authority over leases, signatures or settlement.
+- The decision is written down with the expected maintenance cost and the alternatives considered.
+
+If extracting existing core code would add more coupling than it removes, keep a small adapter in core. Concordia aggregation is the current extraction candidate. The built-in method stays fully operational, and any provider must match its proof bytes and verdicts on saved fixtures before new tasks move.
+
+### What stays in core
+
+Assignment authority, signing, permission checks, leases, replay protection, settlement and evidence validation remain in the core. Extensions can propose, observe and produce artifacts. They cannot approve their own work, widen their own permissions or bypass these checks.

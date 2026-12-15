@@ -107,6 +107,7 @@ type verifySwarmResp struct {
 }
 
 type verifyRunHTTPReq struct {
+	TaskName       string            `json:"task_name,omitempty"`
 	WorkspaceDir   string            `json:"workspace_dir"`
 	WorkspaceKey   string            `json:"workspace_key,omitempty"`
 	BaseCommitSHA  string            `json:"base_commit_sha,omitempty"`
@@ -181,6 +182,7 @@ func (e *VerifyWorkerEngine) HandleTurn(ctx context.Context, client SidecarClien
 	}
 
 	runReq := verifyRunHTTPReq{
+		TaskName:       taskName,
 		WorkspaceDir:   spec.WorkspaceDir,
 		WorkspaceKey:   firstNonEmpty(spec.WorkspaceKey, in.WorkspaceKey),
 		BaseCommitSHA:  firstNonEmpty(spec.BaseCommitSHA, in.BaseCommitSHA),

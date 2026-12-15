@@ -2,11 +2,13 @@
 
 For a [first local task](first-swarm.md), use `nexum-worker` to make the change and `nexum-verifier` to review it. The coordinator manages assignments. Use the tables below when a task needs a specialist.
 
+The operator endpoint `GET /api/agents/inventory` lists each profile, its expected host file, whether that file is present, and whether its source and executable checks passed. Availability does not grant permission to run, review or delegate. `GET /api/agents` continues to return runtime descriptors and can omit flat Markdown or TOML prompts.
+
 ## Roles and support status
 
 - **Default role** describes the actions a profile can take. A worker cannot review or settle its own work.
 - **Status** helps you decide when to use the profile.
-  - `core` — Default general-purpose profiles (`main_agent: true`). Start here.
+  - `core` — General-purpose profiles (`main_agent: true`). Worker and Verifier are the two starting roles.
   - `specialist` — Optional task-focused LLM subagent ready for local swarms.
   - `experimental` — Optional LLM subagent with MVP status, external-peer requirements, or narrow activation limits. Check **Limits & fallback** before relying on it.
   - `executable` — Zero-token local helper binary managed by the sidecar (`0` LLM tokens).
@@ -17,7 +19,7 @@ Each entry pairs a plain-language label (for example, **Check project rules**) w
 
 ## Core profiles (6)
 
-Start with these six profiles. They cover normal coding, independent review, research, adversarial audits, synthesis, and automated pipeline supervision.
+Use one worker and one independently enrolled verifier for ordinary local tasks when policy permits. Keep explicit witness lists and any stronger review requirements. The other four core profiles support research, adversarial audits, synthesis and automated pipeline supervision.
 
 | Plain-language label | Identifier | Default role | Status | When to use | Limits & fallback |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -104,3 +106,14 @@ Executable helpers (`command_spec` manifests, `quota_class: zero_token`) run loc
 | Run allowlisted build and test checks | `brokered-verify-worker` | `worker` | `executable` | Runs allowlisted commands through the single-flight BuildBroker (`bin/nectere-exec --role verify-worker`) and reports signed receipts. | The sidecar accepts only the declared verify-worker role and NDJSON protocol. Fallback: call `nex_verify_run` from `nexum-worker`. |
 | Hold a threshold decryption share | `threshold-decrypt-custodian` | `operator` | `executable` | Isolates one `(t,n)`-threshold Paillier secret share (`bin/nectere-exec --role threshold-custodian`) and submits Chaum-Pedersen partial decryptions. | Requires external multi-custodian launch and threshold Accord setup. Fallback: standard `sealed_paillier` or public Accord. |
 | Participate in BFT consensus | `bft-authority-node` | `operator` | `executable` | Isolated Raft/HotStuff BFT authority signer (`bin/nectere-exec --role bft-authority`) verifying proposals and `EpochCommit` checkpoints. | Requires multi-authority cluster setup. Fallback: default single-authority mode (`consensus_mode: "single"`). |
+
+
+## Refresh the inventory
+
+When changing a profile or its catalog row, regenerate each host package before refreshing the embedded inventory. A new profile needs matching signals or a manual selection reason. The generated file records the expected hashes of canonical and rendered profiles.
+
+```sh
+make codex-agents cursor-agents claude-agents opencode-agents
+go generate ./internal/swarm
+go test -short ./internal/swarm -run '^TestAgent(Inventory|Guidance|Recommendation|Catalog)'
+```

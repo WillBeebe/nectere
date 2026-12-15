@@ -373,6 +373,7 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 		claimReq, claimSig, ok := vault.Claim(t.ProtocolID)
 		if !ok {
 			item.Error = "missing claim signature in vault"
+			failedOutcomeHandoff(snap.SwarmID, item.TaskID, item.ResultHash)
 			out.AllVerified = false
 			out.TaskHandoffs = append(out.TaskHandoffs, item)
 			continue
@@ -380,6 +381,7 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 		ho, expErr := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
 		if expErr != nil {
 			item.Error = expErr.Error()
+			failedOutcomeHandoff(snap.SwarmID, item.TaskID, item.ResultHash)
 			out.AllVerified = false
 			out.TaskHandoffs = append(out.TaskHandoffs, item)
 			continue
@@ -432,6 +434,7 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			item := &out.TaskHandoffs[job.itemIdx]
 			if verErrs[j] != nil {
 				item.Error = verErrs[j].Error()
+				failedOutcomeHandoff(snap.SwarmID, item.TaskID, item.ResultHash)
 				out.AllVerified = false
 				continue
 			}
@@ -445,6 +448,11 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 				}
 			}
 			item.Verified = artOK
+			if artOK {
+				indexOutcomeHandoff(snap.SwarmID, job.handoff, job.resultHash, true)
+			} else {
+				failedOutcomeHandoff(snap.SwarmID, item.TaskID, item.ResultHash)
+			}
 		}
 	}
 

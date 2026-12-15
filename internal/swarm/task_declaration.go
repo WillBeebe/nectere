@@ -568,6 +568,11 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	m.syncActiveConvsIndex()
 	m.RecordMCPActivity(callerConvID)
 	m.jevOnCreateTasksBatch(jevBatchCtx, out)
+	if m.routing != nil && m.AgentRegistry() != nil {
+		if snap, ok := m.GetSwarmReadOnly(swarmID); ok {
+			m.observeRouting(snap, out)
+		}
+	}
 	return out, nil
 }
 

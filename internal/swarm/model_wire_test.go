@@ -60,7 +60,51 @@ type historicalWireSample struct {
 	Hash string          `json:"hash"`
 }
 
+// Optional presentation and interaction metadata was added after 2f8fe99.
+// Keep the historical sample bytes intact and lock each new tag separately.
+func optionalOutcomeFields() map[reflect.Type]map[string]string {
+	return map[reflect.Type]map[string]string{
+		reflect.TypeFor[AttentionEvent](): {
+			"Revision": "revision", "RequestDigest": "request_digest", "DecisionDigest": "decision_digest", "DecisionState": "decision_state",
+		},
+		reflect.TypeFor[SwarmSnapshot](): {"DeliveryTargets": "delivery_targets"},
+		reflect.TypeFor[SwarmSummary]():  {"Outcome": "outcome"},
+	}
+}
+
+func TestOutcomeMetadataWireCompatibility(t *testing.T) {
+	for typ, fields := range optionalOutcomeFields() {
+		raw, err := json.Marshal(reflect.Zero(typ).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var empty map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &empty); err != nil {
+			t.Fatal(err)
+		}
+		for name, tag := range fields {
+			f, ok := typ.FieldByName(name)
+			if !ok || f.Tag.Get("json") != tag+",omitempty" || empty[tag] != nil {
+				t.Fatalf("expected optional %v.%s as %q, got %+v", typ, name, tag, f)
+			}
+			value := `"sample"`
+			if name == "DeliveryTargets" {
+				value = `[{"namespace":"release","target_sha256":"example","required":true}]`
+			}
+			decoded := reflect.New(typ)
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"%s":%s}`, tag, value)), decoded.Interface()); err != nil {
+				t.Fatal(err)
+			}
+			enc, err := json.Marshal(decoded.Interface())
+			if err != nil || !bytes.Contains(enc, []byte(fmt.Sprintf(`"%s":%s`, tag, value))) {
+				t.Fatalf("lost %s on round trip: %v", tag, err)
+			}
+		}
+	}
+}
+
 func historicalWireFixture(t *testing.T) []byte {
+	optional := optionalOutcomeFields()
 	t.Helper()
 	// Named Go types intentionally moved packages. Reflection PkgPath is not
 	// a preserved API; normalize only those known ownership moves when checking
@@ -82,6 +126,9 @@ func historicalWireFixture(t *testing.T) []byte {
 					schema[name] = nil
 					for i := range typ.NumField() {
 						field := typ.Field(i)
+						if _, ok := optional[typ][field.Name]; ok {
+							continue
+						}
 						// Optional post-baseline fields (verified explicitly in dedicated tests);
 						// keep comparing every historical field and sample byte against 2f8fe99.
 						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256") {

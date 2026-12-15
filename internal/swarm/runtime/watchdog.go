@@ -75,7 +75,7 @@ type Watchdog struct {
 	tickMu                sync.Mutex
 	closed                bool
 	mu                    sync.Mutex
-	handledSteps          map[string]bool
+	handledSteps          map[string][32]byte
 	lastStepCount         map[string]uint32 // key: swarmID + ":" + convID
 	witnessRewoken        map[string]time.Time
 	witnessEscalated      map[string]bool
@@ -122,7 +122,7 @@ func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision
 		readyStarvationTimeout:       defaultReadyStarvationTimeout,
 		ghostWorkingTimeout:          defaultGhostWorkingTimeout,
 		periodicInterval:             defaultWatchdogPeriodicTick,
-		handledSteps:                 make(map[string]bool),
+		handledSteps:                 make(map[string][32]byte),
 		lastStepCount:                make(map[string]uint32),
 		witnessRewoken:               make(map[string]time.Time),
 		witnessEscalated:             make(map[string]bool),
@@ -415,6 +415,7 @@ func (w *Watchdog) Tick() bool {
 	//    plus LS StepCount progress tracking bumping atomic subtree activity.
 	byConv := make(map[string][]WatchedMember, len(targets))
 	activeWatchedConvs := make(map[string]bool, len(targets))
+	waitingStrict := make(map[string]bool)
 	activeSwarmConvKeys := make(map[string]bool, len(targets))
 	for _, t := range targets {
 		scKey := t.SwarmID + ":" + t.ConvID
@@ -476,12 +477,16 @@ func (w *Watchdog) Tick() bool {
 		for _, ws := range sum.WaitingSteps {
 			activeWatchedConvs[ws.ConversationID] = true
 			stepKey := fmt.Sprintf("%s:%d", ws.ConversationID, ws.StepIndex)
+			binding := strictStepBinding(target, ws)
+			if binding != ([32]byte{}) {
+				waitingStrict[stepKey] = true
+			}
 			w.mu.Lock()
-			if w.handledSteps[stepKey] {
+			if seen, ok := w.handledSteps[stepKey]; ok && seen == binding {
 				w.mu.Unlock()
 				continue
 			}
-			w.handledSteps[stepKey] = true
+			w.handledSteps[stepKey] = binding
 			w.mu.Unlock()
 
 			switch ws.Kind {
@@ -498,6 +503,7 @@ func (w *Watchdog) Tick() bool {
 					rawSpec, _ := json.Marshal(ws.PermissionSpec)
 					w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecordAttention, SwarmID: target.SwarmID, Member: target.MemberName, Conversation: target.ConvID, Attention: model.AttentionEvent{
 						ID:             stepKey,
+						TaskName:       target.ActiveTaskName,
 						MemberName:     target.MemberName,
 						ConversationID: ws.ConversationID,
 						TrajectoryID:   ws.TrajectoryID,
@@ -526,6 +532,7 @@ func (w *Watchdog) Tick() bool {
 					}
 					w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecordAttention, SwarmID: target.SwarmID, Member: target.MemberName, Conversation: target.ConvID, Attention: model.AttentionEvent{
 						ID:             stepKey,
+						TaskName:       target.ActiveTaskName,
 						MemberName:     target.MemberName,
 						ConversationID: ws.ConversationID,
 						TrajectoryID:   ws.TrajectoryID,
@@ -864,12 +871,12 @@ func (w *Watchdog) Tick() bool {
 			delete(w.lastStepCount, scKey)
 		}
 	}
-	for stepKey := range w.handledSteps {
+	for stepKey, binding := range w.handledSteps {
 		cid := stepKey
 		if idx := strings.LastIndexByte(stepKey, ':'); idx > 0 {
 			cid = stepKey[:idx]
 		}
-		if !activeWatchedConvs[cid] {
+		if !activeWatchedConvs[cid] || (binding != ([32]byte{}) && !waitingStrict[stepKey]) {
 			delete(w.handledSteps, stepKey)
 		}
 	}

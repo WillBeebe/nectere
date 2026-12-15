@@ -376,6 +376,18 @@ func parseCreateChatOutput(raw []byte) string {
 	return ""
 }
 
+func splitCursorCLIModelAndEffort(raw string) (model, reasoningEffort string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ""
+	}
+	base, effort := splitColonOrAtEffort(trimmed)
+	if supportsCursorReasoningEffort(base, effort) {
+		return strings.ToLower(strings.TrimSpace(base)), effort
+	}
+	return trimmed, ""
+}
+
 // BuildCLIArgs constructs the argument vector for `agent -p`.
 func BuildCLIArgs(req TurnRequest, extraArgs []string) []string {
 	args := []string{
@@ -388,8 +400,11 @@ func BuildCLIArgs(req TurnRequest, extraArgs []string) []string {
 	if sid := strings.TrimSpace(req.SessionID); sid != "" {
 		args = append(args, "--resume", sid)
 	}
-	if model := strings.TrimSpace(req.Model); model != "" {
+	if model, reasoningEffort := splitCursorCLIModelAndEffort(req.Model); model != "" {
 		args = append(args, "--model", model)
+		if reasoningEffort != "" {
+			args = append(args, "--reasoning-effort", reasoningEffort)
+		}
 	}
 	if wd := strings.TrimSpace(req.WorkDir); wd != "" {
 		args = append(args, "--workspace", wd)

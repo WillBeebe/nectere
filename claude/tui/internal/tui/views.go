@@ -326,6 +326,10 @@ func (m *Model) renderSwarmTab() string {
 		var b strings.Builder
 		b.WriteString(s.PaneHeader.Render("Known Swarms") + "\n")
 		for _, sw := range m.swarms {
+			if sw.Outcome != "" {
+				fmt.Fprintf(&b, "- %s (%s) %s\n", sw.SwarmID, sw.Status, sw.Outcome)
+				continue
+			}
 			fmt.Fprintf(&b, "- %s (%s) %d/%d tasks\n", sw.SwarmID, sw.Status, sw.AcceptedTasks, max(sw.EffectiveTaskCount, sw.TaskCount))
 		}
 		return b.String()
@@ -333,9 +337,17 @@ func (m *Model) renderSwarmTab() string {
 
 	sw := m.swarmDetail.Swarm
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s  %s\n", s.PaneHeader.Render(firstNonEmptyStr(sw.Title, sw.SwarmID)), m.statusBadge(sw.Status))
+	fmt.Fprintf(&b, "%s  %s\n", s.PaneHeader.Render(firstNonEmptyStr(sw.Title, sw.SwarmID)), s.BadgeInfo.Render(sw.Status))
+	wrapWidth := max(m.inspectorVP.Width-2, 20)
+	outcome := m.swarmDetail.Outcome
+	current := outcome != nil && outcome.Version == 1 && outcome.ViewRevision == sw.BoardSeq && outcome.Text != ""
+	if current {
+		b.WriteString(wrapText(outcome.Text, wrapWidth) + "\n")
+	} else {
+		b.WriteString(s.Muted.Render(wrapText("No current outcome available. Verification and delivery are unknown.", wrapWidth)) + "\n")
+	}
 	fmt.Fprintf(&b, "%s\n", s.Muted.Render(sw.SwarmID+" · policy="+firstNonEmptyStr(sw.PermissionPolicy, "yolo")))
-	if sw.GoalPurpose != "" {
+	if !current && sw.GoalPurpose != "" {
 		fmt.Fprintf(&b, "%s\n", wrapText(sw.GoalPurpose, max(m.inspectorVP.Width-2, 20)))
 	}
 	if es := m.swarmDetail.EffectiveStats; es != nil {
@@ -354,6 +366,9 @@ func (m *Model) renderSwarmTab() string {
 		if a.Pending {
 			pendingAttn++
 		}
+	}
+	if current {
+		pendingAttn = outcome.AttentionCount
 	}
 	if pendingAttn > 0 {
 		b.WriteString(s.StatusWarn.Render(fmt.Sprintf(" %d pending attention (press 'a') ", pendingAttn)) + "\n")

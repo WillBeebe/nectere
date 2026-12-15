@@ -19,14 +19,14 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 ## Quick Start — First Local Task (`docs/first-swarm.md`)
 
 1. Call `nex_swarm_init` with a title and goal. Share the board link.
-2. Use `nex_worker_spawn` to start a worker and an independent verifier, both with `start_parked: true`. Choose `zero-token-gate-witness` for digest checks or a read-only verifier for judgment.
-3. Declare the task, acceptance criteria and witnesses with `nex_task_create`. The worker claims it with `nex_task_claim` and submits evidence with `nex_work_report`.
-4. Check the signed review in `nex_swarm_status`. Resolve manually with `nex_task_resolve` or enable automatic settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
+2. Enroll a worker and an independent verifier via `nex_worker_spawn` (`start_parked: true`). Set roles and leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned artifact digest with execution consent.
+3. Pin the verifier in `witnesses` with `nex_task_create` and state acceptance criteria. The worker calls `nex_task_claim`, then `nex_work_report`.
+4. Check signed reviews in `nex_swarm_status`. Report missing reviewers and keep the task open. `NECTERE_GUIDED_REVIEW=1` blocks quorum reductions and implicit coordinator fallback. Settle via `nex_task_resolve` or auto-settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
 
 ### Core Architecture & References
 
 - **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
-- **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via debounced Language Server notifications.
+- **Discussion Plane (`board.jsonl`):** `@mention` chat and Commitment Cards wake idle members via debounced Language Server notifications.
 - **Zero-HITL default:** `permission_policy: "yolo"` with `ask_question` routed via a read-only `dag-coordinator` watchdog (or opt into `"bounded_research"` / `"strict"`).
 
 > **Do NOT invoke Antigravity's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.
@@ -39,7 +39,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 1. Call `nex_swarm_init`:
    - `title` (3–6 words), `goal_purpose`, optional `constraints`, optional `permission_policy` (default `"yolo"`).
    - **`auto_settle: true` (recommended):** Autonomous Nexum settlement (<5ms) on unanimous witness approval, `gen+1` rework on blocking dissent (`max_auto_rework`, default `3`), `auto_dispatch: true` for unlocked ready tasks, and **Top-Down Reversible Annealing** (`annealing_mode: "balanced"`, `auto_depth_decay: true`, `parent_mid_task_comlink_enabled: true` for default parent-driven mid-task tapering across local and Comlink workers, `wtu_offload_ctx_tokens: 80000`; `"aggressive"` for `48k` WTU offload, or `"off"`).
-   - **`default_witness_strategy: "cross_family"`, `default_witness_count: 2` (recommended):** Assigns >=1 Anthropic + >=1 Google least-loaded verifier; cascades to checkpoint-diverse Google models when `anthropic-3p <= 15%` (`NECTERE_3P_VERIFIER_FLOOR_PCT`, default `15%`; `require_strict_cross_family: true` to block instead).
+   - **`default_witness_strategy: "cross_family"`, `default_witness_count: 2` (recommended at scale):** Assigns >=1 Anthropic + >=1 Google least-loaded verifier; cascades to checkpoint-diverse Google models when `anthropic-3p <= 15%` (`NECTERE_3P_VERIFIER_FLOOR_PCT`, default `15%`; `require_strict_cross_family: true` to block instead).
    - **Nested, path-lease & Wave-2 options:** `path_lease_mode` (`"downgrade_to_read_on_report"` default | `"hold_through_review"` | `"release_on_report"`), `parent_swarm_id`, `parent_task_name`, `budget_share`, `inherit_verifiers` (default `true` for children), `idle_ttl_seconds` (`900`), `ttl_seconds`, `path_envelope` (NX-5 attenuated `SubLease`), `recursion_policy`, `tree_budget` (NX-4 `chargeledger`), `allow_prefix_steal_after_sec` (`0` = disabled), and `constitutional_l0` (immutable Layer-0 root locked by `ErrConstitutionalLock`).
    - **Storage/caches & scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
    - `PreToolUse` automatically signs caller identity and attaches active `workspace_uris`.
@@ -64,9 +64,11 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
   - *Do directly:* `<=2` files, `<3` coupled steps, `depth >= max_depth`, or `<25%` budget left.
   - *Sprout* via `nex_swarm_init(parent_task_name=..., auto_settle=true, auto_dispatch=true, inherit_verifiers=true)` for `>=3` disjoint sub-modules under narrowed `path_envelope`, `>=2` competing hypotheses (call `nex_worker_manage(action="prune", child_swarm_id=..., reason=..., keep_partial=true)` on losers), or isolated worktree/Accord sub-scopes. Finish/prune children (`auto_finish_children=true` or `nex_worker_manage(action="finish", cascade=true)`) before reporting the parent task.
 
-### 3. Dual-Family Verifier Pools (`1:2–4` Ratio, Tier-Matched)
+### 3. Scaling beyond one independent verifier
+- Preserve explicit `witnesses`, `default_witness_count` and `require_strict_cross_family: true`.
 - Nexum enforces `workers ∩ (reviewers ∪ deciders) = ∅` tree-wide (inherited pool verifiers attach lazily).
-- Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: "cross_family"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`). Multi-witness tasks default to `dissent_policy: "block_fast"` with `witness:<task>` calibration and optional `challenge_assessment`.
+- Expand the pool when policy or workload requires it.
+  - Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: "cross_family"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`). Multi-witness tasks default to `dissent_policy: "block_fast"` with `witness:<task>` calibration and optional `challenge_assessment`.
 - Spawn verifiers with `model: "auto"` and `start_parked: true` (verifiers never anneal cross-family); rotate past `>10` reviews.
 
 ### 4. Multi-Bucket Cascade, Next-First Pacing & Reversible Annealing (`model: "auto"`)
@@ -83,11 +85,11 @@ Coordinators spawn workers with `model` omitted, `model: "auto"`, or `model: "au
 - **Read-only CLI verifier / mid-session switch:** Use `agent: "synthesizer"` + `permission_policy: "bounded_research"` + `role: "verifier"`; switch via `nex_worker_manage(action="switch_model", name=..., model=...)`.
 
 ### 5. Output-Size Budget (`<=200 lines`)
-Keep `nex_work_report.content` concise and evidence-cited (`<=200 lines` default unless a long-form spec/doc is explicitly requested).
+Cite evidence in `nex_work_report.content`. Exceed 200 lines only for explicitly requested long-form documents.
 
 ### 6. Specialist Catalog (`42` Agents), `31` MCP Tools & Kernel Enforcement
 Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).
-- **42 Shipped Agents (`6` Core + `26` Specialist LLM + `10` Zero-Token Exec):** Resolved via `AgentRegistry` (`GET /api/agents`) with `quota_class` routing and 5 attenuated sub-roles (`broker`, `healer`, `operator`, `accord_compiler`, `actuator`). Prefer specialist `agent` slugs (`micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `accord-stage-architect`, `sealed-veto-councilor`, `split-verdict-mediator`, `fractal-subswarm-architect`, `workspace-conflict-arbiter`, `constitutional-invariant-guardian`, `capability-auction-dispatcher`, `external-ci-incident-responder`) over generic `nexum-worker`.
+- Of 6 core profiles, start with `nexum-worker` and `nexum-verifier`. For the 26 specialists and 10 helpers, explain the match before naming an `agent` (`docs/agent-catalog.md`). Reserve `micro-shard-scout` for small read-only checks. `GET /api/agents/inventory` lists availability including flat prompts. `GET /api/agents` lists runtime descriptors. Neither grants authority. Block unmet `required_agent`, `capability_tags`, `witnesses` or `strict_model_pin`.
 - **Zero-Token Exec Agents (`10` Style #3):** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`, `brokered-verify-worker`, `threshold-decrypt-custodian`, and `bft-authority-node` run via `transport: "exec"` (`nexexec1.*` HMAC, `0` LLM tokens). Hybrid `liveness-deadlock-healer` pairs `bin/nectere-exec --role liveness-detector` with `swap_stalled_witness` and `break_review_pin_livelock`.
 - **Wave-2 Highlights (`NX-1..NX-6`, `CL-1..CL-4`, `31` MCP Tools):**
   - `NX-1`/`NX-2`: `auto_actuate_binding`, `evidence_protocols`, `allow_successors`/`successor_specs`, `EffectAdapter`, AEAD Outbox, and capability-gated **`nex_external_effect`**.
@@ -113,8 +115,8 @@ Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exe
 
 1. **Batch-declare (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.
 2. **Spawn (`nex_worker_spawn`, up to `512` members):**
-   - Coordinators spawn workers with omitted `model`, `model: "auto"`, or `model: "auto:<tier>"` and reserve concrete `model` + `strict_model_pin: true` (or `allow_spillover: false`) for exact-model experiments; bare concrete worker models are soft starting hints (Codex explicit pins stay hard).
-   - Prefer heterogeneous `members=[...]` or `pools=[...]` (verifiers enroll first with `start_parked: true`, optional `quota_class` / `permissions` / `transport` / `witness_pool` / `witness_strategy` / `witness_count` / `subscriptions`), pairing `micro-shard-scout` (`flash-lite`) for `trivial` leaves and `flash-next` pools for `standard` leaves.
+   - Use automatic model routing unless testing an exact model (`strict_model_pin: true` or `allow_spillover: false`). Codex explicit pins stay hard.
+   - At scale, use `members=[...]` or `pools=[...]`. Enroll verifiers first with `start_parked: true`. Optional fields include `quota_class`, `permissions`, `transport`, `witness_pool`, `witness_strategy`, `witness_count` and `subscriptions`.
    - Homogeneous pools: `name` + `n`, or `tasks=[...]`. Prefer `workspace: "inherit"` + `owned_paths` over `worktree`. Omit singular witness overrides on multi-witness tasks.
 3. **Claim (`nex_task_claim`):** Single `nex_task_claim(task_name=..., assignee=..., witnesses=[...])`, work-stealing `nex_task_claim(next_ready=true, task_prefix=...)`, or batch `nex_task_claim(claims=[...])`.
 

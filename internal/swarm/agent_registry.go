@@ -83,6 +83,7 @@ type AgentRegistry struct {
 	agentsDir string
 	byName    map[string]AgentDescriptor
 	ordered   []AgentDescriptor
+	inventory []AgentProfile
 }
 
 // NewAgentRegistry constructs an empty AgentRegistry bound to agentsDir.
@@ -100,6 +101,7 @@ func NewAgentRegistryFromDescriptors(descs []AgentDescriptor) *AgentRegistry {
 		}
 	}
 	r.rebuildOrderedLocked()
+	r.inventory = buildAgentInventory("", r.byName, nil, nil)
 	return r
 }
 
@@ -131,6 +133,7 @@ func (r *AgentRegistry) Reload() error {
 		return nil
 	}
 	next := make(map[string]AgentDescriptor)
+	flat := make(map[string]string)
 	roots := []string{dir}
 	if filepath.Base(dir) == "agents" {
 		roots = append(roots, filepath.Join(filepath.Dir(dir), "sidecars", "dag_runner", "executable-agents"))
@@ -144,7 +147,18 @@ func (r *AgentRegistry) Reload() error {
 			return fmt.Errorf("read agents dir %q: %w", root, err)
 		}
 		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			if !e.IsDir() {
+				ext := filepath.Ext(e.Name())
+				if root == dir && (ext == ".toml" || ext == ".md") {
+					key := normalizeAgentArchetype(strings.TrimSuffix(e.Name(), ext))
+					if flat[key] != "" || next[key].Name != "" {
+						return fmt.Errorf("duplicate agent profile %q", key)
+					}
+					flat[key] = e.Name()
+				}
 				continue
 			}
 			desc, found, err := ParseAgentDir(filepath.Join(root, e.Name()))
@@ -159,16 +173,22 @@ func (r *AgentRegistry) Reload() error {
 				if root != dir && (desc.CommandSpec == nil || next[key].Name != "") {
 					return fmt.Errorf("invalid or duplicate executable descriptor %q", key)
 				}
+				if next[key].Name != "" || flat[key] != "" {
+					return fmt.Errorf("duplicate agent profile %q", key)
+				}
 				next[key] = desc
 			}
 		}
 	}
+	pins := make(map[string]agentSourcePin)
 	if filepath.Base(dir) == "agents" {
-		if err := bindInstalledExtensions(filepath.Dir(dir), next); err != nil {
+		if err := bindInstalledExtensions(filepath.Dir(dir), next, pins); err != nil {
 			return fmt.Errorf("verify extension metadata: %w", err)
 		}
 	}
+	inventory := buildAgentInventory(dir, next, flat, pins)
 	r.mu.Lock()
+	r.inventory = inventory
 	r.byName = next
 	r.rebuildOrderedLocked()
 	r.mu.Unlock()

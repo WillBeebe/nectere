@@ -203,17 +203,18 @@ func (m *MCPMetrics) Snapshot() MCPSnapshot {
 }
 
 type WakeSnapshot struct {
-	CoalescedTotal   uint64               `json:"coalesced_total"`
-	RetriesTotal     uint64               `json:"retries_total"`
-	DeferralsTotal   uint64               `json:"deferrals_total"`
-	WakeToStep       DurationHistSnapshot `json:"wake_to_step"`
-	RetryReasons     map[string]uint64    `json:"retry_reasons"`
-	DeferralReasons  map[string]uint64    `json:"deferral_reasons"`
-	DispatchOutcomes map[string]uint64    `json:"dispatch_outcomes"`
+	CoalescedTotal     uint64               `json:"coalesced_total"`
+	RetriesTotal       uint64               `json:"retries_total"`
+	DeferralsTotal     uint64               `json:"deferrals_total"`
+	WakeToStep         DurationHistSnapshot `json:"wake_to_step"`
+	RetryReasons       map[string]uint64    `json:"retry_reasons"`
+	DeferralReasons    map[string]uint64    `json:"deferral_reasons"`
+	WorkspaceDecisions map[string]uint64    `json:"workspace_decisions,omitempty"`
+	DispatchOutcomes   map[string]uint64    `json:"dispatch_outcomes"`
 }
 type WakeMetrics struct {
 	counters   [3]atomic.Uint64             // 0=coalesced 1=retries 2=deferrals
-	maps       [4]cappedMap[*atomic.Uint64] // 1=retry 2=deferral 3=dispatch
+	maps       [5]cappedMap[*atomic.Uint64] // 1=retry 2=deferral 3=dispatch 4=workspace decision
 	wakeToStep DurationHist
 }
 
@@ -230,9 +231,10 @@ func (w *WakeMetrics) incReason(idx int, reason string) {
 		addCounter(&w.maps[idx], reason, maxReasonEntries, 1)
 	}
 }
-func (w *WakeMetrics) ObserveRetry(reason string)     { w.incReason(1, reason) }
-func (w *WakeMetrics) ObserveDeferral(reason string)  { w.incReason(2, reason) }
-func (w *WakeMetrics) ObserveDispatch(outcome string) { w.incReason(3, outcome) }
+func (w *WakeMetrics) ObserveWorkspaceDecision(decision string) { w.incReason(4, decision) }
+func (w *WakeMetrics) ObserveRetry(reason string)               { w.incReason(1, reason) }
+func (w *WakeMetrics) ObserveDeferral(reason string)            { w.incReason(2, reason) }
+func (w *WakeMetrics) ObserveDispatch(outcome string)           { w.incReason(3, outcome) }
 func (w *WakeMetrics) ObserveWakeToStep(d time.Duration) {
 	if active(w) {
 		w.wakeToStep.Observe(d)
@@ -242,7 +244,7 @@ func (w *WakeMetrics) Snapshot() WakeSnapshot {
 	if w == nil {
 		return WakeSnapshot{}
 	}
-	return WakeSnapshot{w.counters[0].Load(), w.counters[1].Load(), w.counters[2].Load(), w.wakeToStep.Snapshot(), snapshotCounters(&w.maps[1]), snapshotCounters(&w.maps[2]), snapshotCounters(&w.maps[3])}
+	return WakeSnapshot{w.counters[0].Load(), w.counters[1].Load(), w.counters[2].Load(), w.wakeToStep.Snapshot(), snapshotCounters(&w.maps[1]), snapshotCounters(&w.maps[2]), snapshotCounters(&w.maps[4]), snapshotCounters(&w.maps[3])}
 }
 
 type WatchdogSnapshot struct {

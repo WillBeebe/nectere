@@ -28,15 +28,16 @@ import (
 )
 
 const (
-	ComlinkProtoV1         = 1
-	ComlinkProtoV2         = 2
-	ComlinkProtoV3         = 3
-	NexumProtocolVersion   = "v3.0.0"
-	ComlinkAgreementV2     = "comlink-agreement-v2"
-	ComlinkAgreementV3     = "comlink-agreement-v3"
-	ComlinkCapROCommitSync = "comlink/ro-commit-sync-v1"
-	ComlinkCapPacketMesh   = "packet_mesh"
-	ComlinkCapMidTaskTaper = "comlink/mid-task-taper-v1"
+	ComlinkProtoV1          = 1
+	ComlinkProtoV2          = 2
+	ComlinkProtoV3          = 3
+	NexumProtocolVersion    = "v3.0.0"
+	ComlinkAgreementV2      = "comlink-agreement-v2"
+	ComlinkAgreementV3      = "comlink-agreement-v3"
+	ComlinkCapROCommitSync  = "comlink/ro-commit-sync-v1"
+	ComlinkCapPacketMesh    = "packet_mesh"
+	ComlinkCapWorkspaceWake = "comlink/workspace-wake-v1"
+	ComlinkCapMidTaskTaper  = "comlink/mid-task-taper-v1"
 
 	defaultSyncedCommitTTL = 15 * time.Minute
 	defaultBundleCacheTTL  = 2 * time.Minute
@@ -182,6 +183,7 @@ func DefaultFederationCapabilities() []string {
 		ComlinkCapDataLanes,
 		ComlinkCapTaskBatch,
 		ComlinkCapMidTaskTaper,
+		ComlinkCapWorkspaceWake,
 	}
 }
 

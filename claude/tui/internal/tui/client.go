@@ -712,12 +712,18 @@ func (c *DaemonClient) KillMember(ctx context.Context, swarmID, memberName strin
 
 // FinishSwarm calls POST /api/swarms/{id}/finish.
 func (c *DaemonClient) FinishSwarm(ctx context.Context, swarmID, status string, killMembers, force bool) (*SwarmSnapshot, error) {
+	detail, err := c.finishSwarmDetail(ctx, swarmID, status, killMembers, force)
+	if err != nil {
+		return nil, err
+	}
+	return detail.Swarm, nil
+}
+
+func (c *DaemonClient) finishSwarmDetail(ctx context.Context, swarmID, status string, killMembers, force bool) (*SwarmDetailResponse, error) {
 	if status == "" {
 		status = "completed"
 	}
-	var out struct {
-		Swarm *SwarmSnapshot `json:"swarm"`
-	}
+	var out SwarmDetailResponse
 	path := "/api/swarms/" + url.PathEscape(swarmID) + "/finish"
 	err := c.doJSON(ctx, http.MethodPost, path, map[string]any{
 		"status":       status,
@@ -727,7 +733,7 @@ func (c *DaemonClient) FinishSwarm(ctx context.Context, swarmID, status string, 
 	if err != nil {
 		return nil, err
 	}
-	return out.Swarm, nil
+	return &out, nil
 }
 
 // ResolveAttention calls POST /api/swarms/{id}/attention/{eventId}.

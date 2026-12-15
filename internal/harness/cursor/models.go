@@ -202,7 +202,7 @@ func resolveCursorModelFromCatalog(query string, models []lsclient.ModelInfo) (l
 	baseQuery, effort := splitColonOrAtEffort(query)
 	baseLow := strings.ToLower(strings.TrimSpace(baseQuery))
 
-	pick := func(m lsclient.ModelInfo, warn string) lsclient.ResolvedModel {
+	pick := func(m lsclient.ModelInfo, warn string, preserveEffort bool) lsclient.ResolvedModel {
 		if m.Disabled {
 			if warn == "" {
 				warn = fmt.Sprintf("model %q (%s) is currently disabled in catalog", m.Label, m.ModelEnum)
@@ -210,22 +210,35 @@ func resolveCursorModelFromCatalog(query string, models []lsclient.ModelInfo) (l
 				warn += fmt.Sprintf("; model %q is disabled", m.Label)
 			}
 		}
+		enumOut := m.ModelEnum
+		labelOut := firstNonEmpty(m.Label, m.ModelEnum)
+		if preserveEffort && supportsCursorReasoningEffort(m.ModelEnum, effort) {
+			enumOut = formatModelWithEffort(m.ModelEnum, effort)
+			labelOut = fmt.Sprintf("%s (%s)", labelOut, effort)
+		}
 		return lsclient.ResolvedModel{
-			Enum:    m.ModelEnum,
-			Label:   firstNonEmpty(m.Label, m.ModelEnum),
+			Enum:    enumOut,
+			Label:   labelOut,
 			Warning: warn,
 		}
 	}
 
 	// 1. Exact ID or Label match (including dashed effort variant like claude-4.6-sonnet-high).
-	candidates := []string{query}
+	type matchCandidate struct {
+		value          string
+		preserveEffort bool
+	}
+	candidates := []matchCandidate{{value: query, preserveEffort: false}}
 	if effort != "" {
-		candidates = append(candidates, baseQuery+"-"+effort, baseQuery)
+		candidates = append(candidates,
+			matchCandidate{value: baseQuery + "-" + effort, preserveEffort: false},
+			matchCandidate{value: baseQuery, preserveEffort: true},
+		)
 	}
 	for _, cand := range candidates {
 		for _, m := range models {
-			if strings.EqualFold(m.ModelEnum, cand) || strings.EqualFold(m.Label, cand) {
-				return pick(m, ""), nil
+			if strings.EqualFold(m.ModelEnum, cand.value) || strings.EqualFold(m.Label, cand.value) {
+				return pick(m, "", cand.preserveEffort), nil
 			}
 		}
 	}
@@ -234,23 +247,23 @@ func resolveCursorModelFromCatalog(query string, models []lsclient.ModelInfo) (l
 	switch baseLow {
 	case "fast", "trivial", "flash-lite", "lite", "composer-fast":
 		if m, ok := findCatalogModel(models, "composer-2-fast", "fast"); ok {
-			return pick(m, ""), nil
+			return pick(m, "", false), nil
 		}
 	case "standard", "flash-next", "flash", "inherit", "default":
 		if m, ok := findCatalogModel(models, "gemini-3-flash", "flash"); ok {
-			return pick(m, ""), nil
+			return pick(m, "", false), nil
 		}
 	case "complex", "sonnet", "pro", "pro-high":
 		if m, ok := findCatalogModel(models, "claude-4.6-sonnet", "sonnet"); ok {
-			return pick(m, ""), nil
+			return pick(m, "", false), nil
 		}
 	case "critical", "opus", "opus-max", "pro-next", "pro-max", "pro-orchestrator":
 		if m, ok := findCatalogModel(models, "claude-4.6-opus-max", "opus"); ok {
-			return pick(m, ""), nil
+			return pick(m, "", false), nil
 		}
 	case "codex", "openai-codex":
 		if m, ok := findCatalogModel(models, "gpt-5.3-codex", "codex"); ok {
-			return pick(m, ""), nil
+			return pick(m, "", false), nil
 		}
 	}
 
@@ -258,14 +271,17 @@ func resolveCursorModelFromCatalog(query string, models []lsclient.ModelInfo) (l
 	tokens := strings.Fields(strings.NewReplacer("(", " ", ")", " ", "-", " ", "_", " ", ".", " ").Replace(baseLow))
 	for _, m := range models {
 		for _, hint := range m.AliasHints {
-			if strings.EqualFold(hint, baseQuery) || strings.EqualFold(hint, query) {
-				return pick(m, ""), nil
+			if strings.EqualFold(hint, query) {
+				return pick(m, "", false), nil
+			}
+			if strings.EqualFold(hint, baseQuery) {
+				return pick(m, "", true), nil
 			}
 		}
 		if !m.Disabled && len(tokens) > 0 {
 			norm := strings.ToLower(strings.NewReplacer("(", " ", ")", " ", "-", " ", "_", " ", ".", " ").Replace(m.Label + " " + m.ModelEnum))
 			if !slices.ContainsFunc(tokens, func(tok string) bool { return !strings.Contains(norm, tok) }) {
-				return pick(m, ""), nil
+				return pick(m, "", true), nil
 			}
 		}
 	}
@@ -273,8 +289,12 @@ func resolveCursorModelFromCatalog(query string, models []lsclient.ModelInfo) (l
 	// 4. Pass through well-formed Cursor multi-vendor model slugs.
 	for _, prefix := range []string{"composer-", "claude-", "gemini-", "gpt-", "o1", "o3", "o4", "grok-", "deepseek-", "codex-"} {
 		if strings.HasPrefix(baseLow, prefix) {
+			enumOut := query
+			if supportsCursorReasoningEffort(baseQuery, effort) {
+				enumOut = formatModelWithEffort(baseLow, effort)
+			}
 			return lsclient.ResolvedModel{
-				Enum:    query,
+				Enum:    enumOut,
 				Label:   query,
 				Warning: "model not present in live Cursor model catalog",
 			}, nil
@@ -360,6 +380,25 @@ func splitColonOrAtEffort(raw string) (string, string) {
 		}
 	}
 	return q, ""
+}
+
+func supportsCursorReasoningEffort(modelID, effort string) bool {
+	if !strings.EqualFold(strings.TrimSpace(modelID), "grok-4.7") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "medium", "max":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatModelWithEffort(modelID, effort string) string {
+	if effort == "" {
+		return modelID
+	}
+	return modelID + ":" + effort
 }
 
 func parseListModelsOutput(raw []byte) []lsclient.ModelInfo {

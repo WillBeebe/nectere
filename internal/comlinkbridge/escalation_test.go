@@ -35,3 +35,59 @@ func TestEscalationBridge_AccordDeadlockedAndReworkExhausted(t *testing.T) {
 	check(t, len(r) == 2 && r[0].EventID == "accord-deadlock-slate_s1-9" && r[0].Answer == "" && r[0].Allow &&
 		r[1].EventID == "rework-exhausted-t1-g3-12" && strings.Contains(r[1].Answer, "Accept partial deliverable") && r[1].Allow, "unexpected resolved: %+v", r)
 }
+
+func TestEscalationBridgeDeliveryDedupRetryAndReopen(t *testing.T) {
+	self, owner := testPeerNum("mother00", "u"), testPeerNum("mother00", "v")
+	client, srv := startCL2FakeHandset(t, self, true, peerContacts("owner", owner))
+	mustReg(t, client, 32)
+	esc := NewEscalationBridge(client, &mockAttentionSwarms{doneCh: make(chan struct{}, 4)}, "owner")
+	startEscalationLoop(t, client, esc)
+	ev := swarm.EscalationEvent{SwarmID: "sw-one", EventID: "question", Revision: "v1", Kind: swarm.EscalationKindPendingQuestion, Summary: "which branch?"}
+	esc.NotifyEscalation(ev)
+	esc.NotifyEscalation(ev)
+	call := waitForDialCall(t, srv, owner)
+	srv.mu.Lock()
+	srv.sayOutcome, srv.sayIsError = &DeliveryEnvelope{Outcome: OutcomeNotSubmitted, Call: call, Reason: "offline"}, true
+	srv.mu.Unlock()
+	srv.emitEvent(Event{Type: "answer", Call: call, From: owner})
+	first := mustRecv(t, srv.sayCh, 2*time.Second, "first attempt")
+	srv.mu.Lock()
+	srv.sayOutcome, srv.sayIsError = nil, false
+	srv.mu.Unlock()
+	retry := mustRecv(t, srv.sayCh, 3*time.Second, "retry")
+	if first.Text != retry.Text {
+		t.Fatal("retry replaced action identity")
+	}
+	esc.NotifyEscalation(ev)
+	assertNoRecv(t, srv.sayCh, 80*time.Millisecond, "unchanged observation")
+	ev.Revision = "v2"
+	esc.NotifyEscalation(ev)
+	reopened := mustRecv(t, srv.sayCh, 2*time.Second, "reopened")
+	if reopened.Text == retry.Text {
+		t.Fatal("reopened action reused old card")
+	}
+	ev.SwarmID = "sw-two"
+	esc.NotifyEscalation(ev)
+	_ = mustRecv(t, srv.sayCh, 2*time.Second, "other swarm")
+	if _, ok := esc.PendingActionCard(ev.EventID); ok {
+		t.Fatal("unscoped lookup returned ambiguous action")
+	}
+	if _, _, _, _, ok := esc.lookupPending("sw-one", ev.EventID); !ok {
+		t.Fatal("second swarm overwrote first pending prompt")
+	}
+}
+
+func TestRevisionPermissionActionCardRequiresFullInput(t *testing.T) {
+	ev := swarm.EscalationEvent{SwarmID: "one", EventID: "permission", Revision: "v2", Kind: swarm.EscalationKindPendingPermission, Summary: "Publish?", Detail: `{"target":"preview"}`}
+	card, err := BuildEscalationActionCard(ev, "nonce", time.Time{})
+	must(t, err)
+	if len(card.Actions) != 2 || card.Actions[0].ID != "approve" || card.Actions[1].ID != "deny" {
+		t.Fatalf("permission choices: %+v", card.Actions)
+	}
+	ev.Detail = strings.Repeat("payload ", 500)
+	card, err = BuildEscalationActionCard(ev, "nonce", time.Time{})
+	must(t, err)
+	if len(card.Actions) != 1 || card.Actions[0].ID != "deny" || !strings.Contains(card.Summary, "dashboard") {
+		t.Fatalf("truncated approval: %+v", card)
+	}
+}

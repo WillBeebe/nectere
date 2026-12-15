@@ -72,8 +72,16 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		env = direct.Env
 	}
 
+	var attempt *swarm.SwarmSnapshot
+	var member string
 	if ec, ok := execContextFromRequest(r); ok && s.cfg.Swarms != nil && ec.Claims.ConversationID != "" {
 		s.cfg.Swarms.RecordMCPActivity(ec.Claims.ConversationID)
+		// Capture the authenticated lease before starting work. A newer
+		// generation has a different key, even when it uses the same name.
+		if req.TaskName != "" {
+			attempt, _ = s.cfg.Swarms.GetSwarm(ec.Claims.SwarmID)
+			member = ec.Claims.MemberName
+		}
 	}
 
 	runReq := buildbroker.RunRequest{
@@ -91,6 +99,9 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, statusForBuildBrokerErr(err), err.Error())
 		return
+	}
+	if attempt != nil {
+		swarm.ObserveBrokerExecution(attempt, member, req.TaskName, broker, runReq, res)
 	}
 	writeJSON(w, http.StatusOK, res)
 }

@@ -99,7 +99,11 @@ func (a *Aggregate) ApplyAttention(cmd AttentionCommand) (model.AttentionEvent, 
 	if ev.Timestamp.IsZero() {
 		return model.AttentionEvent{}, false
 	}
-	a.AppendAttention(ev)
+	var changed bool
+	ev, changed = a.appendAttention(ev, true)
+	if !changed {
+		return ev, false
+	}
 	a.meta.UpdatedAt = ev.Timestamp
 	return model.CloneAttentionEvent(ev), true
 }

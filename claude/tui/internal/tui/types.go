@@ -67,6 +67,7 @@ type DriverMeta struct {
 
 // SwarmSummary mirrors GET /api/swarms items.
 type SwarmSummary struct {
+	Outcome            string    `json:"outcome,omitempty"`
 	SwarmID            string    `json:"swarm_id"`
 	Title              string    `json:"title"`
 	GoalPurpose        string    `json:"goal_purpose"`
@@ -237,6 +238,8 @@ type AttentionQuestionAnswer struct {
 
 // AttentionEvent mirrors swarm.AttentionEvent.
 type AttentionEvent struct {
+	Revision       string              `json:"revision,omitempty"`
+	DecisionState  string              `json:"decision_state,omitempty"`
 	ID             string              `json:"id"`
 	Timestamp      time.Time           `json:"timestamp"`
 	MemberName     string              `json:"member_name"`
@@ -290,10 +293,19 @@ type SwarmSnapshot struct {
 	UpdatedAt         time.Time                `json:"updated_at"`
 }
 
+// SwarmOutcome uses the same bounded plain text as MCP and dag-ctl.
+type SwarmOutcome struct {
+	Version        int    `json:"version"`
+	ViewRevision   uint64 `json:"view_revision"`
+	Text           string `json:"text"`
+	AttentionCount int    `json:"attention_count"`
+}
+
 // SwarmDetailResponse mirrors GET /api/swarms/{id} and GET /api/conversations/{convId}/swarm.
 type SwarmDetailResponse struct {
+	Outcome         *SwarmOutcome       `json:"outcome,omitempty"`
 	Swarm           *SwarmSnapshot      `json:"swarm"`
-	Member          *MemberRecord       `json:"member,omitempty"`
+	Member          json.RawMessage     `json:"member,omitempty"` // member name or legacy object
 	ReadyTasks      []string            `json:"ready_tasks"`
 	EffectiveStats  *EffectiveTaskStats `json:"effective_stats,omitempty"`
 	OrphanHints     []OrphanTaskHint    `json:"orphan_hints,omitempty"`
@@ -505,6 +517,7 @@ type SwarmProofReport struct {
 
 // TaskSurgeryResponse mirrors server.finishTaskSurgeryResponse.
 type TaskSurgeryResponse struct {
+	Outcome        *SwarmOutcome       `json:"outcome,omitempty"`
 	Task           *TaskRecord         `json:"task,omitempty"`
 	Swarm          *SwarmSnapshot      `json:"swarm,omitempty"`
 	ReadyTasks     []string            `json:"ready_tasks,omitempty"`
@@ -514,15 +527,19 @@ type TaskSurgeryResponse struct {
 
 // ResolveAttentionRequest mirrors server.resolveAttnReq.
 type ResolveAttentionRequest struct {
-	Allow   bool                      `json:"allow"`
-	Answer  string                    `json:"answer,omitempty"`
-	Answers []AttentionQuestionAnswer `json:"answers,omitempty"`
+	ExpectedRevision string                    `json:"expected_revision"`
+	RequestID        string                    `json:"request_id"`
+	Allow            bool                      `json:"allow"`
+	Answer           string                    `json:"answer,omitempty"`
+	Answers          []AttentionQuestionAnswer `json:"answers,omitempty"`
 }
 
 // ResolveAttentionResponse mirrors POST /api/swarms/{id}/attention/{eventId}.
 type ResolveAttentionResponse struct {
-	Resolved bool           `json:"resolved"`
-	Swarm    *SwarmSnapshot `json:"swarm,omitempty"`
+	Outcome        *SwarmOutcome       `json:"outcome,omitempty"`
+	EffectiveStats *EffectiveTaskStats `json:"effective_stats,omitempty"`
+	Resolved       bool                `json:"resolved"`
+	Swarm          *SwarmSnapshot      `json:"swarm,omitempty"`
 }
 
 // HookToolCall mirrors server.hookPostToolReq.ToolCall.

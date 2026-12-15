@@ -28,6 +28,23 @@ type Aggregate struct {
 // The aggregate detaches the input and owns all subsequent changes.
 func (a *Aggregate) RestoreAttention(events []model.AttentionEvent) {
 	a.attention = cloneAttention(events)
+	// Upgrade old snapshots on hydration. Repeated historical IDs can only
+	// address their most recent pending occurrence.
+	seen := make(map[string]bool)
+	for i := len(a.attention) - 1; i >= 0; i-- {
+		ev := &a.attention[i]
+		if !ev.Pending || ev.ID == "" {
+			continue
+		}
+		if seen[ev.ID] {
+			ev.Pending = false
+			continue
+		}
+		seen[ev.ID] = true
+		if ev.Revision == "" && a.meta != nil {
+			ev.Revision = a.newAttentionRevision(*ev)
+		}
+	}
 }
 
 func cloneAttention(events []model.AttentionEvent) []model.AttentionEvent {
@@ -44,23 +61,11 @@ func cloneAttention(events []model.AttentionEvent) []model.AttentionEvent {
 func (a *Aggregate) Attention() []model.AttentionEvent { return cloneAttention(a.attention) }
 
 func (a *Aggregate) AppendAttention(event model.AttentionEvent) {
-	ev := model.CloneAttentionEvent(event)
-	if len(a.attention) < MaxAttentionEvents {
-		a.attention = append(a.attention, ev)
-		return
-	}
-	// Compact in-place and clear tail to avoid slice-head backing-array pinning.
-	keep := MaxAttentionEvents - 1
-	copy(a.attention[:keep], a.attention[len(a.attention)-keep:])
-	a.attention[keep] = ev
-	clear(a.attention[MaxAttentionEvents:])
-	a.attention = a.attention[:MaxAttentionEvents]
+	a.appendAttention(event, true)
 }
 
-// AppendBudgetAttention preserves the existing once-per-root budget warning
-// append behavior; ordinary attention commands continue to cap the log.
 func (a *Aggregate) AppendBudgetAttention(event model.AttentionEvent) {
-	a.attention = append(a.attention, model.CloneAttentionEvent(event))
+	a.appendAttention(event, false)
 }
 
 func (a *Aggregate) PendingAttention(id string) (model.AttentionEvent, bool) {
@@ -89,6 +94,9 @@ func (a *Aggregate) ResolveAttention(expected model.AttentionEvent, suffix strin
 		return model.AttentionEvent{}, fmt.Errorf("pending attention event %q changed or not found", expected.ID)
 	}
 	a.attention[i].Pending = false
+	if expected.DecisionState == "submitting" {
+		a.attention[i].DecisionState = "applied"
+	}
 	a.attention[i].Summary += suffix
 	return model.CloneAttentionEvent(a.attention[i]), nil
 }
@@ -104,6 +112,9 @@ func (a *Aggregate) AnswerAttention(expected model.AttentionEvent, questions []m
 	}
 	event := model.CloneAttentionEvent(a.attention[i])
 	event.Pending = false
+	if expected.DecisionState == "submitting" {
+		event.DecisionState = "applied"
+	}
 	event.Questions = model.CloneAttentionEvent(model.AttentionEvent{Questions: questions}).Questions
 	event.Summary = fmt.Sprintf("Answered %d %s [RESOLVED BY USER]", len(questions), noun)
 	a.attention[i] = event

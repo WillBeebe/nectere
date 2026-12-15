@@ -1,0 +1,87 @@
+package swarm
+
+import (
+	"fmt"
+	"path/filepath"
+	"testing"
+)
+
+func TestOutcomeCatalogProbe(t *testing.T) {
+	root, _ := filepath.Abs("../..")
+	for _, folder := range []string{"agents", "codex/agents", "claude/agents", "cursor/agents", "opencode/agents"} {
+		reg, err := LoadAgentRegistry(filepath.Join(root, folder))
+		noErr(t, err, "load")
+		count := map[string]int{}
+		for _, d := range reg.List() {
+			count[d.Style]++
+			_, ok := reg.Get(d.Name)
+			if !ok {
+				t.Errorf("missing %s", d.Name)
+			}
+			if d.Hidden {
+				count["hidden"]++
+			}
+			if d.MainAgent {
+				count["mainAgent"]++
+			}
+			if len(d.CapabilityTags) > 0 {
+				count["tagged"]++
+			}
+		}
+		t.Logf("%s: total=%d %+v", folder, reg.Len(), count)
+	}
+	reg, err := LoadAgentRegistry(filepath.Join(root, "agents"))
+	noErr(t, err, "load agents")
+	tried, named, explicit, exact := 0, 0, 0, 0
+	selected := map[string]int{}
+	for _, d := range reg.List() {
+		if !d.Hidden {
+			continue
+		}
+		if !IsSpawnableMemberRole(d.DefaultRole) {
+			t.Fatalf("unexpected role %s %s", d.Name, d.DefaultRole)
+		}
+		t.Run(d.Name, func(t *testing.T) {
+			f := newTestHarness(t, withNoLS()).initSwarm("probe-"+d.Name, "Isolated role default", "Test role selection.")
+			f.mgr.SetAgentRegistry(reg)
+			m := f.spawn("implicit", d.DefaultRole, "", func(r *SpawnMemberRequest) { r.Brief = d.Name + " " + d.Description; r.StartParked = true })
+			tried++
+			selected[m.Agent]++
+			if m.Agent == d.Name {
+				named++
+				t.Logf("role %s picked %s", d.DefaultRole, d.Name)
+			}
+			if d.Style != "executable" {
+				user := f.spawn("asked", d.DefaultRole, "", func(r *SpawnMemberRequest) { r.Agent = d.Name; r.StartParked = true })
+				explicit++
+				if user.Agent == d.Name {
+					exact++
+				}
+				wantEq(t, user.Agent, d.Name, "explicit profile")
+			}
+		})
+	}
+	t.Logf("hidden profiles tested=%d matched without agent=%d choices=%v explicit LLM tests=%d matched=%d", tried, named, selected, explicit, exact)
+	wantEq(t, tried, 36, "hidden")
+	wantEq(t, explicit, 26, "LLM")
+	for i, tc := range []struct{ role, agent, want string }{{RoleWorker, "", "nexum-worker"}, {RoleVerifier, "", "nexum-verifier"}, {RoleHealer, "", "liveness-deadlock-healer"}, {RoleWorker, "external-ci-incident-responder", "external-ci-incident-responder"}, {RoleVerifier, "constitutional-invariant-guardian", "constitutional-invariant-guardian"}} {
+		f := newTestHarness(t, withNoLS()).initSwarm(fmt.Sprintf("probe-%d", i), "Route check", "Resolve a failed external CI job, review Layer-0 invariants and resolve a file lease conflict.")
+		f.mgr.SetAgentRegistry(reg)
+		m := f.spawn("candidate", tc.role, "", func(r *SpawnMemberRequest) {
+			r.Agent = tc.agent
+			r.Brief = "Investigate a failed external CI job, audit Layer-0 invariants and resolve file lease conflicts."
+			r.StartParked = true
+		})
+		t.Logf("role=%s profile=%q => %s", tc.role, tc.agent, m.Agent)
+		wantEq(t, m.Agent, tc.want, "agent")
+	}
+	f := newTestHarness(t, withNoLS()).initSwarm("probe-explicit", "Incident", "Fix external CI", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
+	f.mgr.SetAgentRegistry(reg)
+	f.spawn("v", RoleVerifier, "", func(r *SpawnMemberRequest) { r.StartParked = true })
+	gen := f.spawn("general", RoleWorker, "")
+	f.task("fix", "Fix the failing external CI job", func(r *CreateTaskRequest) { r.RequiredAgent = "external-ci-incident-responder" })
+	wantErr(t, drop(f.mgr.ClaimTask(ClaimTaskRequest{SwarmID: f.id, CallerConvID: gen.ConversationID, TaskName: "fix"})), "requires agent")
+	spec := f.spawn("incident", RoleWorker, "", func(r *SpawnMemberRequest) { r.Agent = "external-ci-incident-responder" })
+	noErr(t, drop(f.mgr.ClaimTask(ClaimTaskRequest{SwarmID: f.id, CallerConvID: spec.ConversationID, TaskName: "fix"})), "explicit match")
+	t.Log("required_agent => rejected generic, accepted explicit worker")
+}

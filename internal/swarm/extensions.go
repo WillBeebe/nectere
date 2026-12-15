@@ -30,7 +30,7 @@ func BindExtension(m extension.Manifest, d AgentDescriptor, platform string) (Ag
 	return d, nil
 }
 
-func bindInstalledExtensions(root string, next map[string]AgentDescriptor) error {
+func bindInstalledExtensions(root string, next map[string]AgentDescriptor, pins map[string]agentSourcePin) error {
 	if _, err := os.Lstat(filepath.Join(root, "extensions.lock.json")); os.IsNotExist(err) {
 		if _, err := os.Lstat(filepath.Join(root, "extensions", "index.json")); err == nil {
 			return errors.New("missing extension lock")
@@ -42,6 +42,12 @@ func bindInstalledExtensions(root string, next map[string]AgentDescriptor) error
 		return err
 	}
 	for _, m := range ms {
+		for _, file := range m.Files {
+			if file.Path == m.Entry {
+				pins[m.Name] = agentSourcePin{version: m.Version, digest: file.SHA256}
+				break
+			}
+		}
 		if m.Has(extension.Agent) {
 			// Native hosts render flat profiles and overlays have a separate
 			// generated config. Only bind portable profiles as signed inputs.

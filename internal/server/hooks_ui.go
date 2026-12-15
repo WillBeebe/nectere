@@ -132,7 +132,8 @@ func (s *Server) buildPreInvocationUISteps(convID string) []hookInjectedStep {
 				break
 			}
 			eid := snap.SwarmID + ":" + firstNonEmpty(ev.ID, fmt.Sprintf("%s:%s:%s", strings.TrimSpace(ev.Kind), strings.TrimSpace(ev.MemberName), strings.TrimSpace(ev.Summary)))
-			if ev.Pending && swarm.IsEscalatableAttentionKind(ev.Kind) && cache.markOnce(hookNoticeKey{convID: convID, kind: hookNoticeAttention, entityID: eid}) {
+			eid += ":" + ev.Revision
+			if ev.Pending && ev.DecisionState == "" && swarm.IsEscalatableAttentionKind(ev.Kind) && cache.markOnce(hookNoticeKey{convID: convID, kind: hookNoticeAttention, entityID: eid}) {
 				steps = append(steps, mdStep(formatAttentionBanner(snap.SwarmID, ev, nativeBoard)))
 				attentionEmitted++
 			}

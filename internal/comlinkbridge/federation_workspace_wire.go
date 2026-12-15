@@ -26,6 +26,7 @@ type signedWorkspaceEventPayload struct {
 	ToMember        string                      `json:"to_member,omitempty"`
 	ThreadID        string                      `json:"thread_id,omitempty"`
 	TTLHops         int                         `json:"ttl_hops,omitempty"`
+	Wake            *bool                       `json:"wake,omitempty"` // nil means the sender did not declare wake intent.
 	Silent          bool                        `json:"silent,omitempty"`
 	Paths           []string                    `json:"paths,omitempty"`
 	Body            string                      `json:"body"`
@@ -65,6 +66,7 @@ func canonicalWorkspaceEventPayload(ev swarm.WorkspaceEvent) signedWorkspaceEven
 		ToMember:        ev.ToMember,
 		ThreadID:        ev.ThreadID,
 		TTLHops:         ev.TTLHops,
+		Wake:            ev.Wake,
 		Silent:          ev.Silent,
 		Paths:           paths,
 		Body:            ev.Body,

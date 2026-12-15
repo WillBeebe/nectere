@@ -447,7 +447,21 @@ func BuildEscalationActionCard(ev swarm.EscalationEvent, nonce string, expiresAt
 		card.ExpiresAt = expiresAt.UTC()
 	}
 
+	if ev.Revision != "" {
+		cmdLine = "Use this signed card or open the current dashboard."
+	}
 	trySummary := func(sum, det string) bool {
+		if ev.Revision != "" && kind == swarm.EscalationKindPendingPermission {
+			// A note is never consent. Do not offer approval when a small
+			// screen had to omit or shorten the actual permission input.
+			if det == "" || det != strings.TrimSpace(ev.Detail) {
+				card.Actions = []ActionOption{{ID: "deny", Label: "Deny", Style: "destructive"}}
+				cmdLine = "Open the dashboard to review the full request before approving."
+			} else {
+				card.Actions = []ActionOption{{ID: "approve", Label: "Allow once", Style: "primary"}, {ID: "deny", Label: "Deny", Style: "destructive"}}
+				cmdLine = "Use this signed card or open the current dashboard."
+			}
+		}
 		parts := make([]string, 0, 4)
 		for _, p := range []struct{ label, val string }{{"", sum}, {"", memberLine}, {"Detail: ", det}, {"", cmdLine}} {
 			if p.val != "" {

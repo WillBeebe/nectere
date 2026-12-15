@@ -363,6 +363,11 @@ func (m *Coordinator) WorkspaceMessage(req WorkspaceMessageRequest) (*WorkspaceE
 	if err != nil {
 		return nil, err
 	}
+	// A defaulted intent is not evidence that an older caller sent an FYI.
+	var wake *bool
+	if req.Wake || strings.TrimSpace(req.Intent) != "" {
+		wake = &req.Wake
+	}
 	evKind := WorkspaceEventMessage
 	if intent == "lease_request" {
 		evKind = WorkspaceEventLeaseRequest
@@ -373,7 +378,7 @@ func (m *Coordinator) WorkspaceMessage(req WorkspaceMessageRequest) (*WorkspaceE
 	_, wsKey, stored, err := m.prepareAndAppendWorkspaceEvent(req.WSKey, req.WorkspaceURIs, req.CallerConvID, req.SwarmID, req.FromLabel, req.Paths, func(r *workspaceRoom, fromSession, fromLabel string, cleanPaths []string, now time.Time) WorkspaceEvent {
 		effTTL, effSilent := m.wsBus.resolveThreadTTLLocked(r, threadID, req.TTLHops, req.Silent)
 		return WorkspaceEvent{
-			Timestamp: now, RepoFingerprint: r.repoFingerprint, Kind: evKind, Intent: intent,
+			Timestamp: now, RepoFingerprint: r.repoFingerprint, Kind: evKind, Intent: intent, Wake: wake,
 			FromSession: fromSession, FromHost: "local", FromLabel: fromLabel, ToSession: to, ToMember: normalizeMemberName(req.ToMember),
 			ThreadID: threadID, TTLHops: effTTL, Silent: effSilent, Paths: cleanPaths, Body: text,
 			Branch: cmp.Or(strings.TrimSpace(req.Branch), r.branch), CommitSHA: cmp.Or(strings.TrimSpace(req.CommitSHA), r.headSHA),
@@ -383,12 +388,13 @@ func (m *Coordinator) WorkspaceMessage(req WorkspaceMessageRequest) (*WorkspaceE
 	if err != nil {
 		return nil, err
 	}
-	m.deliverWorkspaceEventLocalDedup(wsKey, stored, req.CallerConvID, req.RootConvID, req.Wake, make(map[string]struct{}), make(map[string]struct{}))
+	m.deliverWorkspaceEventLocalDedup(wsKey, stored, req.CallerConvID, req.RootConvID, make(map[string]struct{}), make(map[string]struct{}))
 	m.deliverWorkspaceEventRemote(stored)
-	return &stored, nil
+	out := cloneWorkspaceEvent(stored)
+	return &out, nil
 }
 
-func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev WorkspaceEvent, senderConvID, senderRootConvID string, explicitWake bool, seenSwarm, seenSolo map[string]struct{}) {
+func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev WorkspaceEvent, senderConvID, senderRootConvID string, seenSwarm, seenSolo map[string]struct{}) {
 	to := cmp.Or(strings.TrimSpace(ev.ToSession), "all")
 	if m == nil || m.wsBus == nil || strings.HasPrefix(to, "peer:") {
 		return
@@ -468,6 +474,7 @@ func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev Workspace
 		}
 	}
 
+	explicitWake := ev.Wake != nil && *ev.Wake
 	if !ev.Silent && (ev.Intent == "request_reply" || ev.Intent == "lease_request" || explicitWake) && m.delivery != nil && m.delivery.WakeEnabled() && len(targetSolos) > 0 {
 		capCount, window := m.wakeLimits()
 		for _, solo := range targetSolos {
@@ -580,7 +587,7 @@ func (m *Coordinator) WorkspaceRead(req WorkspaceReadRequest) (*WorkspaceReadRes
 				continue
 			}
 		}
-		out = append(out, ev)
+		out = append(out, cloneWorkspaceEvent(ev))
 		if len(out) >= limit {
 			break
 		}

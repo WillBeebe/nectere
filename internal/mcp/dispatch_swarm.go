@@ -23,6 +23,9 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	}
 	placementPolicy := req.PlacementPolicy
 	if hostPeer := strArg(args, "host_peer"); hostPeer != "" {
+		if len(req.DeliveryTargets) > 0 {
+			return nil, "", errors.New("delivery_targets require a local root coordinator")
+		}
 		return e.dispatchRemoteSwarmInit(ctx, hostPeer, callerConvID, req)
 	}
 	snap, err := e.Swarms.InitSwarm(ctx, req)
@@ -110,6 +113,7 @@ func (e *Executor) dispatchSwarmStatus(ctx context.Context, swarmID, callerConvI
 	}
 	ready, _ := e.Swarms.ReadyTasks(snap.SwarmID)
 	effStats := swarm.ComputeEffectiveTaskStats(snap)
+	outcome := e.Swarms.OutcomeForCaller(snap, effStats, callerConvID)
 	orphanHints := swarm.DetectOrphanTaskHints(snap)
 	if orphanHints == nil {
 		orphanHints = []swarm.OrphanTaskHint{}
@@ -128,6 +132,7 @@ func (e *Executor) dispatchSwarmStatus(ctx context.Context, swarmID, callerConvI
 		"swarm":           snap,
 		"ready_tasks":     ready,
 		"effective_stats": effStats,
+		"outcome":         outcome,
 		"orphan_hints":    orphanHints,
 		"ui_prefs":        uiPrefs,
 		"latest_card_gen": latestCardGen,
@@ -148,7 +153,15 @@ func (e *Executor) dispatchSwarmStatus(ctx context.Context, swarmID, callerConvI
 			out["gates_mismatch"] = disc.GatesMismatch
 		}
 	}
-	txt := formatSwarmStatus(snap, ready, disc, effStats, orphanHints)
+	txt := formatSwarmStatus(snap, ready, disc, effStats, orphanHints, outcome)
+	if callerConvID != "" && callerConvID == snap.CoordinatorConvID {
+		if routing := swarm.RoutingSummary(e.Swarms, snap); routing != nil {
+			out["routing"] = routing
+			if advice := swarm.RoutingAdvice(e.Swarms, snap); advice != "" {
+				txt += "\n\n" + advice
+			}
+		}
+	}
 	if boolArg(args, "include_quota") {
 		var catalog []lsclient.ModelInfo
 		if e.LS != nil {
@@ -266,8 +279,11 @@ func formatWaitText(res *swarm.WaitResult) string {
 		res.Name, res.WakeMode, res.LastReadSeq)
 }
 
-func formatSwarmStatus(snap *swarm.SwarmSnapshot, ready []string, disc *swarm.SwarmGoalDiscovery, effStats swarm.EffectiveTaskStats, orphanHints []swarm.OrphanTaskHint) string {
+func formatSwarmStatus(snap *swarm.SwarmSnapshot, ready []string, disc *swarm.SwarmGoalDiscovery, effStats swarm.EffectiveTaskStats, orphanHints []swarm.OrphanTaskHint, outcome swarm.Outcome) string {
 	var b strings.Builder
+	// Indent as literal text so a worker-supplied excerpt can't create a
+	// Markdown link, heading or other control in the status answer.
+	fmt.Fprintf(&b, "    %s\n\n", strings.ReplaceAll(outcome.Text, "\n", "\n    "))
 	fmt.Fprintf(&b, "## Nexum Swarm: %s (`%s`)\n", snap.Title, snap.SwarmID)
 	statusSuffix := ""
 	if snap.Paused {

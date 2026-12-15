@@ -1,12 +1,41 @@
 # Run a task with an independent witness
 
+Start an ordinary local task with two roles when policy allows. A **worker** makes the change. A separately enrolled **verifier** reviews it and cannot be the worker. Your coordinator conversation assigns the task, names the verifier as its witness, and settles the result.
+
+Specialists are optional. All shipped profiles are listed in the [agent catalog](agent-catalog.md), and you can name any of them explicitly with `agent`. Add one when a task fact matches its row, such as a digest to check or several repositories to sequence. A requirement you pin, such as `required_agent`, explicit `witnesses` or a strict cross-family rule, never falls back to a generic member. If it cannot be met, the task waits and status shows what is missing.
+
+## Guided first task: consolidate a date formatter
+
+This walkthrough follows the request from the README. The worker finds a midnight regression during review, corrects it, and the verifier accepts the second attempt.
+
+```text
+/nectere Find a repeated date formatter, consolidate it and add tests for the current output.
+```
+
+1. **Start the two roles.** The coordinator calls `nex_swarm_init`, then `nex_worker_spawn` with one `worker` (`nexum-worker`) and one `verifier` (`nexum-verifier`, read-only, `start_parked: true`). Leave `agent` omitted to use the role defaults. Enroll the verifier independently. Follow any stronger witness count and cross-family requirements.
+2. **Pin the review.** The coordinator calls `nex_task_create` for a task named `format`. The acceptance criteria say that invoice and export use one formatter, existing printed output stays the same (including times at midnight), and tests capture the current output first. `witnesses` is set to `["verifier"]`. This pins the reviewer. For stricter projects, name the full required set. The optional `NECTERE_GUIDED_REVIEW=1` guard blocks implicit coordinator fallback and silent quorum reductions.
+3. **Capture, then change.** The worker claims `format`. It adds tests for the output that exists today, consolidates the two formatters, and calls `nex_work_report` with the patch summary and the test output.
+4. **Review finds a regression.** The verifier reads the report with `nex_artifact_read`. A timestamp at local midnight now prints the previous day, because the shared formatter converts to UTC. The verifier submits `nex_witness_review` with `dissent: true` and an assessment naming the case.
+5. **Correct on a new generation.** With `auto_settle` the dissent opens generation 2 automatically. Otherwise the coordinator calls `nex_task_resolve` with `outcome: "reject"`, a reason and `auto_reclaim: true`. The worker restores the original time zone, adds a midnight test, and reports again.
+6. **Accept the current report.** The verifier reviews generation 2 and approves. The coordinator accepts it, or automatic settlement does. `nex_swarm_status` shows `format` accepted at generation 2. The earlier dissent stays in the history.
+
+**What the review covers.** The approval applies to the generation 2 report. Test output in a report is the worker's claim unless an executable check, such as `nex_verify_run`, ran it. If the code changes later, request a new report and review. An earlier approval does not cover later edits.
+
+| What you observe | What to do |
+| --- | --- |
+| No review arrives, or the only candidate is the worker | Enroll an independent verifier and name it in `witnesses`. A worker cannot review its own task. |
+| Status reports a missing reviewer or quorum | Keep the task waiting. Add an eligible reviewer, or change the policy deliberately. Do not accept around the gap. |
+| The task requires a specialist (`required_agent` or `capability_tags`) that no member provides | The task stays unclaimed and `nexum-worker` cannot take it. Enroll a member with that profile, or change the requirement deliberately. |
+
+## Advanced: check an exact digest
+
 In this example, the worker submits a line of release text. The witness checks its digital fingerprint (a SHA-256 digest) against the one you specified. Even a missing final newline changes the fingerprint.
 
 ![The worker submits the text, the witness checks its digest, and the coordinator accepts a match. A mismatch sends the task back for another attempt.](images/task-review.svg)
 
 The witness checks the exact text. It cannot tell you whether the release is ready to ship.
 
-## Try the review in Antigravity
+### Try the review in Antigravity
 
 Use the native plugin bundle and an Antigravity workspace with Nectere enabled. Start a coordinator conversation. The host supplies each caller's identity. Keep the swarm ID from the first call. The example uses one text artifact and requires no model choice for the verifier.
 

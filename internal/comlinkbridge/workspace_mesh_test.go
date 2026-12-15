@@ -495,3 +495,30 @@ func TestWorkspaceMeshGlareTOCTOUAndPickHostForTask(t *testing.T) {
 		check(t, isAdopted(), "adopted circuit corrupted")
 	})
 }
+
+func TestWorkspaceWakeMetadataSignedAndOptional(t *testing.T) {
+	id, pub := mustID(t)
+	ev := swarm.WorkspaceEvent{OriginMsgID: "event", Kind: swarm.WorkspaceEventMessage, Intent: "fyi", Body: "progress"}
+	legacy := canonicalWorkspaceEventPayload(ev)
+	wire, err := json.Marshal(legacy)
+	must(t, err)
+	if strings.Contains(string(wire), `"wake"`) {
+		t.Fatal("legacy signature payload changed")
+	}
+	wake := false
+	ev.Wake = &wake
+	payload := canonicalWorkspaceEventPayload(ev)
+	sig := nex.Sign(id, workspaceMsgSignDomain, payload)
+	wire, err = json.Marshal(payload)
+	must(t, err)
+	if !strings.Contains(string(wire), `"wake":false`) {
+		t.Fatal("omitted declared no-wake intent")
+	}
+	if nex.Verify(pub, workspaceMsgSignDomain, legacy, sig) == nil {
+		t.Fatal("removed explicit intent without changing signed payload")
+	}
+	wake = true
+	if nex.Verify(pub, workspaceMsgSignDomain, canonicalWorkspaceEventPayload(ev), sig) == nil {
+		t.Fatal("changed explicit intent without changing signed payload")
+	}
+}

@@ -102,9 +102,9 @@ func (m *mockBidiClient) SetPermissionMode(_ context.Context, mode string) error
 }
 
 func (m *mockBidiClient) Events() <-chan claudebidi.TurnEvent { return m.eventsCh }
-func (m *mockBidiClient) Done() <-chan struct{}                { return m.doneCh }
-func (m *mockBidiClient) Err() error                           { m.mu.Lock(); defer m.mu.Unlock(); return m.err }
-func (m *mockBidiClient) StderrTail() string                   { m.mu.Lock(); defer m.mu.Unlock(); return m.stderr }
+func (m *mockBidiClient) Done() <-chan struct{}               { return m.doneCh }
+func (m *mockBidiClient) Err() error                          { m.mu.Lock(); defer m.mu.Unlock(); return m.err }
+func (m *mockBidiClient) StderrTail() string                  { m.mu.Lock(); defer m.mu.Unlock(); return m.stderr }
 
 func (m *mockBidiClient) Close() error {
 	m.mu.Lock()
@@ -944,8 +944,8 @@ func TestModelStreamingChatToolsAndPostToolUse(t *testing.T) {
 
 	// Simulate streaming assistant text + Edit (forwarded) + Read (not forwarded).
 	h.send(TurnEventMsg{Event: claudebidi.TurnEvent{
-		Type:      "system",
-		Model:     "claude-sonnet",
+		Type:       "system",
+		Model:      "claude-sonnet",
 		MCPServers: []claudebidi.MCPServerStatus{{Name: "nectere", Status: "connected"}},
 	}})
 	h.send(TurnEventMsg{Event: claudebidi.TurnEvent{
@@ -1185,7 +1185,7 @@ func TestModelModalsCanUseToolAttentionStopGuardAndCtrlC(t *testing.T) {
 	// 2. Attention modal with structured questions.
 	det := sampleSwarmDetail()
 	det.Swarm.Attention = []AttentionEvent{{
-		ID:      "att-q",
+		ID: "att-q", Revision: "revision-q",
 		Kind:    "question",
 		Summary: "Approve strategy?",
 		Pending: true,
@@ -1204,12 +1204,12 @@ func TestModelModalsCanUseToolAttentionStopGuardAndCtrlC(t *testing.T) {
 	h.sendKey("1")
 	h.sendKey("enter")
 	h.waitUntil("attention resolved", func(mm *Model) bool {
-		return mm.activeModal == ModalNone && mm.handledAttnIDs["att-q"]
+		return mm.activeModal == ModalNone && mm.handledAttnIDs["att-q.revision-q"]
 	})
 	mu.Lock()
 	gotAttn := resolvedReq
 	mu.Unlock()
-	if !gotAttn.Allow || len(gotAttn.Answers) != 1 || len(gotAttn.Answers[0].SelectedOptionIDs) != 1 || gotAttn.Answers[0].SelectedOptionIDs[0] != "opt-fast" {
+	if gotAttn.ExpectedRevision != "revision-q" || gotAttn.RequestID == "" || !gotAttn.Allow || len(gotAttn.Answers) != 1 || len(gotAttn.Answers[0].SelectedOptionIDs) != 1 || gotAttn.Answers[0].SelectedOptionIDs[0] != "opt-fast" {
 		t.Fatalf("unexpected resolved attention payload: %+v", gotAttn)
 	}
 

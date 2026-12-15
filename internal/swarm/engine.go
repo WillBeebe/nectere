@@ -197,6 +197,7 @@ type Manager struct {
 	bucketCtrl              *BucketQuotaController
 	congestion              atomic.Pointer[CongestionLoader]
 	agentRegistry           atomic.Pointer[AgentRegistry]
+	routing                 *routingLedger
 	latencyTracker          *LatencyTracker
 	lineageClockNow         func() time.Time
 	lineageClockAtomic      atomic.Pointer[func() time.Time]
@@ -546,6 +547,13 @@ func (m *Manager) notifyChange(swarmID string, boardSeq uint64) {
 	if m == nil || swarmID == "" {
 		return
 	}
+	if m.routing != nil && m.AgentRegistry() != nil && !m.closing.Load() {
+		select {
+		case m.routing.jobs <- swarmID:
+		default:
+			m.routing.dropped.Add(1)
+		}
+	}
 	if fn := m.onChange.Load(); fn != nil && *fn != nil {
 		(*fn)(swarmID, boardSeq)
 	}
@@ -614,6 +622,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		wt:                worktree.NewManager(filepath.Join(pluginDataDir, "worktrees")),
 		pathIndex:         newPathLeaseIndex(),
 		usageTracker:      NewUsageTracker(),
+		routing:           newRoutingLedger(pluginDataDir),
 		storeRegistry:     statebackend.NewRegistry(backend, statebackend.RegistryOptions{PerSwarmCacheBytes: nexumCacheBudgetBytesFromEnv(), TotalCacheBytes: nexumTotalCacheBudgetBytesFromEnv()}),
 		flushInterval:     defaultDirtyFlushInterval,
 		flushStop:         make(chan struct{}),
@@ -685,6 +694,9 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	m.reconcilePendingEffectsOnStartup()
 	m.reconcileActiveConvsOnStartup()
 	m.startDirtyFlusher()
+	if m.routing != nil {
+		go m.runRoutingObserver()
+	}
 	m.watchdog.Start()
 	journalStarted = true
 	m.resumeJournaledReworkOnStartup()
@@ -813,6 +825,9 @@ func (m *Manager) Close() {
 	}
 	m.flushCloseMu.Unlock()
 	<-m.flushDone
+	if m.routing != nil {
+		<-m.routing.done
+	}
 	m.asyncWG.Wait()
 	m.dynamicModel.close()
 	m.stopJevHooks()

@@ -127,11 +127,6 @@ type (
 		KillMembers bool   `json:"kill_members"`
 		Force       bool   `json:"force"`
 	}
-	resolveAttnReq struct {
-		Allow   bool                            `json:"allow"`
-		Answer  string                          `json:"answer"`
-		Answers []swarm.AttentionQuestionAnswer `json:"answers,omitempty"`
-	}
 	startRunReq struct {
 		PipelineID    string            `json:"pipeline_id"`
 		PipelinePath  string            `json:"pipeline_path"`
@@ -140,6 +135,7 @@ type (
 		WorkspaceURIs []string          `json:"workspace_uris"`
 	}
 	verifyRunReq struct {
+		TaskName       string            `json:"task_name,omitempty"`
 		WorkspaceDir   string            `json:"workspace_dir"`
 		WorkspaceKey   string            `json:"workspace_key"`
 		BaseCommitSHA  string            `json:"base_commit_sha"`
@@ -436,6 +432,9 @@ func (s *Server) routes() {
 		{"GET /api/debug/memory", s.handleDebugMemory},
 		{"GET /api/models", s.handleModels},
 		{"GET /api/agents", s.handleAgents},
+		{"GET /api/agents/inventory", s.handleAgentInventory},
+		{"GET /api/swarms/{id}/routing", s.handleRouting},
+		{"POST /api/swarms/{id}/routing/decline", s.handleRouting},
 		{"GET /api/pipelines", jsonOK("pipelines", func() any { return s.listPipelineSummariesReadOnly() })},
 		{"POST /api/pipelines/validate", s.handleValidatePipeline},
 		{"POST /api/pipelines/save", s.handleSavePipeline},
@@ -460,16 +459,15 @@ func (s *Server) routes() {
 			return st, http.StatusBadRequest, err
 		})},
 		{"GET /api/swarms", s.handleListSwarms},
+		{"GET /api/swarms/{id}/outcome/patch", s.handleOutcomePatch},
 		{"GET /api/conversations/{convId}/swarm", s.handleSwarmByConversation},
-		{"GET /api/swarms/{id}", swarmGetHandler(s, true, "", http.StatusNotFound, func(m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request) (any, error) {
+		{"GET /api/swarms/{id}", swarmGetHandler(s, true, "", http.StatusNotFound, func(m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 			ready, _ := m.ReadyTasks(snap.SwarmID)
-			return map[string]any{
-				"swarm":            snap,
-				"ready_tasks":      ready,
-				"effective_stats":  swarm.ComputeEffectiveTaskStats(snap),
-				"orphan_hints":     nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
-				"blackboard_count": s.swarmBlackboardCount(m, snap.SwarmID),
-			}, nil
+			response := swarmOutcomeResponse(m, snap, r)
+			response["ready_tasks"] = ready
+			response["orphan_hints"] = nonNilSlice(swarm.DetectOrphanTaskHints(snap))
+			response["blackboard_count"] = s.swarmBlackboardCount(m, snap.SwarmID)
+			return response, nil
 		})},
 		{"GET /api/swarms/{id}/tree", swarmGetHandler(s, false, "swarm_tree", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 			return m.BuildSwarmTreeSummary(r.PathValue("id"))
@@ -498,12 +496,15 @@ func (s *Server) routes() {
 		{"POST /api/swarms/{id}/authority/vote", s.handleAuthorityVote},
 		{"POST /api/swarms/{id}/authority/view-change", s.handleAuthorityViewChange},
 		{"POST /api/swarms/{id}/authority/checkpoint", s.handleAuthorityCheckpoint},
-		{"POST /api/swarms/{id}/prune", swarmPostHandler(s, true, true, "prune_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req pruneSwarmReq) (any, error) {
+		{"POST /api/swarms/{id}/prune", swarmPostHandler(s, true, true, "prune_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req pruneSwarmReq) (any, error) {
 			out, err := m.PruneChildSwarm(ctx, firstNonEmpty(req.CallerConvID, snap.CoordinatorConvID), snap.SwarmID, req.Reason, req.KeepPartial == nil || *req.KeepPartial)
 			if err == nil && s.authorityState != nil {
 				s.authorityState.removeSwarm(snap.SwarmID)
 			}
-			return wrapField("swarm", out, err)
+			if err != nil {
+				return nil, err
+			}
+			return swarmOutcomeResponse(m, out, r), nil
 		})},
 		{"POST /api/swarms/{id}/members/{name}/kill", swarmPostHandler(s, true, false, "", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req struct{ Force bool }) (any, error) {
 			return m.KillMember(ctx, snap.SwarmID, snap.CoordinatorConvID, r.PathValue("name"), req.Force)
@@ -512,12 +513,15 @@ func (s *Server) routes() {
 			mem, err := m.SwitchModel(ctx, snap.SwarmID, snap.CoordinatorConvID, r.PathValue("name"), req.Model)
 			return wrapField("member", mem, err)
 		})},
-		{"POST /api/swarms/{id}/finish", swarmPostHandler(s, true, false, "finish_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req finishSwarmReq) (any, error) {
+		{"POST /api/swarms/{id}/finish", swarmPostHandler(s, true, false, "finish_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req finishSwarmReq) (any, error) {
 			out, err := m.FinishSwarmWithForce(ctx, snap.SwarmID, snap.CoordinatorConvID, req.Status, req.KillMembers, true, req.Force)
 			if err == nil && s.authorityState != nil {
 				s.authorityState.removeSwarm(snap.SwarmID)
 			}
-			return wrapField("swarm", out, err)
+			if err != nil {
+				return nil, err
+			}
+			return swarmOutcomeResponse(m, out, r), nil
 		})},
 		{"POST /api/swarms/{id}/tasks/{name}/skip", swarmPostHandler(s, true, true, "skip_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req skipTaskReq) (any, error) {
 			task, err := m.SkipTask(swarm.SkipTaskRequest{
@@ -531,7 +535,7 @@ func (s *Server) routes() {
 			if task.Status == swarm.TaskStatusSuperseded {
 				action = "task_superseded"
 			}
-			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, action), nil
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, action, r), nil
 		})},
 		{"POST /api/swarms/{id}/tasks/{name}/cancel", swarmPostHandler(s, true, true, "cancel_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req cancelTaskReq) (any, error) {
 			task, err := m.CancelTask(swarm.CancelTaskRequest{
@@ -541,7 +545,7 @@ func (s *Server) routes() {
 			if err != nil {
 				return nil, err
 			}
-			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_cancelled"), nil
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_cancelled", r), nil
 		})},
 		{"POST /api/swarms/{id}/tasks/{name}/hold", swarmPostHandler(s, true, true, "hold_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req holdTaskReq) (any, error) {
 			task, err := m.HoldTask(swarm.HoldTaskRequest{
@@ -551,7 +555,7 @@ func (s *Server) routes() {
 			if err != nil {
 				return nil, err
 			}
-			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_held"), nil
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_held", r), nil
 		})},
 		{"POST /api/swarms/{id}/tasks/{name}/resume", swarmPostHandler(s, true, true, "resume_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req holdTaskReq) (any, error) {
 			task, err := m.ResumeTask(swarm.HoldTaskRequest{
@@ -561,9 +565,9 @@ func (s *Server) routes() {
 			if err != nil {
 				return nil, err
 			}
-			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_resumed"), nil
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_resumed", r), nil
 		})},
-		{"POST /api/swarms/{id}/archive", swarmPostHandler(s, true, true, "archive_swarm", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req archiveSwarmReq) (any, error) {
+		{"POST /api/swarms/{id}/archive", swarmPostHandler(s, true, true, "archive_swarm", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req archiveSwarmReq) (any, error) {
 			archived := req.Archived == nil || *req.Archived
 			sum, err := m.SetSwarmArchived(snap.SwarmID, archived)
 			if err != nil {
@@ -571,29 +575,14 @@ func (s *Server) routes() {
 			}
 			updated, _ := m.GetSwarm(snap.SwarmID)
 			s.broadcastSwarmImmediate(snap.SwarmID, updated, "swarm_archived")
-			return map[string]any{
-				"summary":         sum,
-				"archived":        sum.Archived,
-				"swarm":           updated,
-				"effective_stats": swarm.ComputeEffectiveTaskStats(updated),
-			}, nil
+			response := swarmOutcomeResponse(m, updated, r)
+			response["summary"], response["archived"] = sum, sum.Archived
+			return response, nil
 		})},
 		{"POST /api/verify/run", s.handleVerifyRun},
 		{"GET /api/worktrees", s.handleListWorktrees},
 		{"POST /api/worktrees/prune", s.handlePruneWorktrees},
-		{"POST /api/swarms/{id}/attention/{eventId}", swarmPostHandler(s, false, true, "", func(ctx context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req resolveAttnReq) (any, error) {
-			id, eventID, err := r.PathValue("id"), r.PathValue("eventId"), error(nil)
-			if req.Answers != nil {
-				err = m.ResolvePendingAttentionAnswers(ctx, id, eventID, req.Answers)
-			} else {
-				err = m.ResolvePendingAttention(ctx, id, eventID, req.Allow, req.Answer)
-			}
-			if err != nil {
-				return nil, err
-			}
-			snap, _ := m.GetSwarm(id)
-			return map[string]any{"resolved": true, "swarm": snap}, nil
-		})},
+		{"POST /api/swarms/{id}/attention/{eventId}", s.handleAttention},
 		{"GET /api/workspaces", s.handleListWorkspaces},
 		{"GET /api/workspaces/graph", s.handleWorkspaceGraph},
 		{"GET /api/workspaces/events", s.handleWorkspaceEvents},
