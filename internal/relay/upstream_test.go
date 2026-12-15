@@ -253,6 +253,31 @@ func TestComlinkUpstreamPeerEnforcement(t *testing.T) {
 	}
 }
 
+func TestComlinkUpstreamRejectsGuidedReviewBeforeRemoteInit(t *testing.T) {
+	op := &fakeRemoteControlOperator{}
+	u := NewComlinkUpstream(op, openRelayTestStore(t), []string{"alpha"}, nil)
+	for _, tc := range []struct {
+		peer, env string
+		requested bool
+	}{
+		{"alpha", "", true}, // explicit route, no host_peer
+		{"", "", true},      // sole allowed peer
+		{"", "1", false},    // daemon policy cannot be weakened by the request
+	} {
+		t.Setenv(swarm.EnvGuidedReview, tc.env)
+		call := CallContext{UserID: "alice", SessionID: "s1", Peer: tc.peer}
+		res, err := u.CallTool(context.Background(), call, "nex_swarm_init", map[string]any{
+			"goal_purpose": "verify locally", "guided_review": tc.requested,
+		})
+		if err != nil || !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "guided_review") {
+			t.Fatalf("expected guided review refusal for %+v, got %+v, %v", tc, res, err)
+		}
+	}
+	if calls := op.recorded(); len(calls) != 0 {
+		t.Fatalf("unexpected remote calls: %+v", calls)
+	}
+}
+
 func TestComlinkUpstreamRoutingAndAttachments(t *testing.T) {
 	ctx := context.Background()
 	store := openRelayTestStore(t)

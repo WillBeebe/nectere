@@ -56,6 +56,31 @@ func makeRCPacketNode(t *testing.T, mesh *InMemoryPacketMesh, nodeID string, sig
 	return sw
 }
 
+func TestRemoteControlGuidedReviewStopsBeforeDial(t *testing.T) {
+	t.Setenv(swarm.EnvGuidedReview, "")
+	ctx := context.Background()
+	// No transport is configured. Both paths must stop before peer resolution.
+	sessions := &PeerSessions{}
+	_, err := sessions.InitRemoteSwarm(ctx, "peer", swarm.RemoteSwarmInitRequest{
+		InitRequest: swarm.InitSwarmRequest{GuidedReview: true},
+	})
+	if err == nil || !strings.Contains(err.Error(), "guided_review") {
+		t.Fatalf("remote swarm initialization: %v", err)
+	}
+
+	_, mgr := newDaemonMgr(t, "guided-parent")
+	parent, err := mgr.InitSwarm(ctx, swarm.InitSwarmRequest{
+		GoalPurpose: "local review", GuidedReview: true, CoordinatorConvID: "parent",
+	})
+	must(t, err)
+	handler := &InboundDaemonHandler{swarms: mgr, fed: &FederationBridge{}}
+	payload := RemoteChildDispatchPayload{Grant: &swarm.DelegationGrant{ChildSwarmID: "child"}}
+	err = handler.DispatchRemoteChildSwarm(ctx, "peer", parent.SwarmID, "", "child", payload, nil)
+	if err == nil || !strings.Contains(err.Error(), "guided_review") {
+		t.Fatalf("daemon delegated a guided child: %v", err)
+	}
+}
+
 func TestRemoteControl_AllowlistFailClosedAndInheritParents(t *testing.T) {
 	isolateComlinkEnv(t)
 	t.Setenv(EnvAllowedOperators, "")

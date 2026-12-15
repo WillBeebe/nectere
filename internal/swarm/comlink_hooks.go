@@ -738,13 +738,43 @@ func lookupComlinkTaskLocked(ls *liveSwarm, name string) *TaskRecord {
 	return ls.aggregate.Task(strings.TrimSpace(name))
 }
 
+// ValidateRemoteGuidedReview checks outbound creation requests. Peers do not
+// yet negotiate guided review, and older peers can ignore an unknown field.
+func ValidateRemoteGuidedReview(requested bool) error {
+	if requested || guidedReviewEnabled() {
+		return errors.New("guided_review requires a local swarm because remote hosts (host_peer) and delegated child swarms cannot confirm enforcement")
+	}
+	return nil
+}
+
+// ValidateRemoteChildReview also covers dispatches with no parent task name,
+// which do not go through RegisterRemoteDelegatedChild.
+func (m *Manager) ValidateRemoteChildReview(parentSwarmID string) error {
+	parent, err := m.getLiveRaw(parentSwarmID)
+	if err != nil {
+		return err
+	}
+	if err := m.rlockHydrated(parent); err != nil {
+		return err
+	}
+	defer parent.mu.RUnlock()
+	return ValidateRemoteGuidedReview(parent.aggregate.GuidedReview())
+}
+
 func (m *Manager) setComlinkDelegatedChild(parentSwarmID, parentTaskName, childID string, attach bool) error {
 	ls, err := m.getLive(parentSwarmID)
 	if err != nil {
 		return err
 	}
-	ls.mu.Lock()
+	if err := m.lockHydrated(ls); err != nil {
+		return err
+	}
 	defer ls.mu.Unlock()
+	if attach {
+		if err := ValidateRemoteGuidedReview(ls.aggregate.GuidedReview()); err != nil {
+			return err
+		}
+	}
 	t := lookupComlinkTaskLocked(ls, parentTaskName)
 	if t == nil {
 		return fmt.Errorf("parent task %q not found in %s", parentTaskName, parentSwarmID)
@@ -786,6 +816,9 @@ func (m *Manager) unregisterRemoteDelegatedChild(parentSwarmID, parentTaskName, 
 
 // DispatchRemoteChildSwarm dispatches a signed DelegationGrant and parent blackboard seed to a v2 peer.
 func (m *Manager) DispatchRemoteChildSwarm(ctx context.Context, peer, parentSwarmID, parentTaskName, childSwarmID string, grant DelegationGrant, seed []BlackboardEntry) error {
+	if err := m.ValidateRemoteChildReview(parentSwarmID); err != nil {
+		return err
+	}
 	_, err := dispatchComlinkRaw[DelegationGrant, struct{}](m, ctx, "delegation grant", &grant, true, func(c context.Context, rd FederationRawHookDispatcher, grantRaw json.RawMessage) (struct{}, error) {
 		var seedRaw json.RawMessage
 		if len(seed) > 0 {

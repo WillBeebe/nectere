@@ -601,8 +601,9 @@ func (h *InboundDaemonHandler) HandleWorkspaceBlackboard(_ context.Context, meta
 
 // HandleWorkspacePeerOnline exports local workspace announcements and transmits them
 // to peerNumber (or broadcasts to all online workspace peers when peerNumber=="").
-// When mode=="digest" (periodic announce tick), changed workspaces transmit compact
-// workspace_digest frames instead of full workspace_announce payloads.
+// When mode=="digest" (periodic announce tick), current unmodified repositories are
+// batched per approved peer into bounded map-valued workspace_digest frames while
+// fresh or changed repositories stay intact as full workspace_announce frames.
 func (h *InboundDaemonHandler) HandleWorkspacePeerOnline(ctx context.Context, peerNumber, mode string) {
 	if h == nil || h.swarms == nil || h.fed == nil {
 		return
@@ -611,11 +612,13 @@ func (h *InboundDaemonHandler) HandleWorkspacePeerOnline(ctx context.Context, pe
 		return
 	}
 	announces := h.swarms.ExportLocalWorkspaceAnnounces()
+	if peerNumber == "" && mode == "digest" {
+		_ = h.fed.BroadcastWorkspaceDigestsIfChanged(ctx, announces)
+		return
+	}
 	for _, ann := range announces {
 		if peerNumber != "" {
 			_ = h.fed.SendWorkspaceAnnounceToPeer(ctx, peerNumber, ann)
-		} else if mode == "digest" {
-			_ = h.fed.BroadcastWorkspaceDigestIfChanged(ctx, ann)
 		} else {
 			_ = h.fed.BroadcastWorkspaceAnnounce(ctx, ann)
 		}

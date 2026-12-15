@@ -230,14 +230,20 @@ func ComputeWorkspaceDigest(ann swarm.RemoteWorkspaceAnnounce) map[string]string
 }
 
 func (f *PeerSessions) recordSentWorkspaceAnnounceLocked(peerNum string, ann swarm.RemoteWorkspaceAnnounce) {
+	f.recordSentWorkspaceAnnounceWithCacheLocked(peerNum, ann, true)
+}
+
+func (f *PeerSessions) recordSentWorkspaceAnnounceWithCacheLocked(peerNum string, ann swarm.RemoteWorkspaceAnnounce, updateLocalCache bool) {
 	fp := strings.TrimSpace(ann.RepoFingerprint)
 	if fp == "" {
 		return
 	}
-	if f.localWSAnnounces == nil {
-		f.localWSAnnounces = make(map[string]swarm.RemoteWorkspaceAnnounce)
+	if updateLocalCache {
+		if f.localWSAnnounces == nil {
+			f.localWSAnnounces = make(map[string]swarm.RemoteWorkspaceAnnounce)
+		}
+		f.localWSAnnounces[fp] = cloneWorkspaceAnnounce(ann)
 	}
-	f.localWSAnnounces[fp] = cloneWorkspaceAnnounce(ann)
 	if f.lastSentWSDigest == nil {
 		f.lastSentWSDigest = make(map[string]map[string]string)
 	}
@@ -251,39 +257,7 @@ func (f *PeerSessions) SendWorkspaceDigestIfChanged(ctx context.Context, peerNum
 	if f == nil {
 		return false, false, nil
 	}
-	prepared := FilterWorkspaceAnnounceByPrefixes(announce, WorkspacePrefixesFromEnv())
-	if len(prepared.Sessions) > 16 {
-		prepared = SummarizeWorkspaceAnnounce(prepared, defaultMaxPrefixesPerRootTree)
-	}
-	digests := ComputeWorkspaceDigest(prepared)
-	fp := strings.TrimSpace(prepared.RepoFingerprint)
-
-	f.mu.Lock()
-	if !f.isWorkspacePeerLocked(peerNum) {
-		f.mu.Unlock()
-		return false, false, fmt.Errorf("%w: peer %.16s", ErrWorkspacePeerNotAllowed, peerNum)
-	}
-	c := f.circuits[peerNum]
-	if f.closed || f.client == nil || c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
-		f.mu.Unlock()
-		return false, false, nil
-	}
-	client, callID, hostLabel, explicitHost, prev := f.client, c.callID, f.hostLabel, f.explicitHostLabel, f.lastSentWSDigest[peerNum][fp]
-	f.mu.Unlock()
-
-	prepared = applyHostLabelToAnnounce(prepared, hostLabel, explicitHost)
-	if fp != "" && prev != "" && prev == digests[fp] {
-		raw, mErr := json.Marshal(remoteOpMessage{NectereOp: OpWorkspaceDigest, ProtoVersion: ComlinkProtoV2, MsgID: newMsgID(), WorkspaceDigests: digests})
-		if mErr != nil {
-			return false, false, mErr
-		}
-		if sErr := f.sendWorkspaceOrderedFrame(ctx, client, callID, string(raw)); sErr != nil {
-			return false, false, sErr
-		}
-		return false, true, nil
-	}
-	if sErr := f.SendWorkspaceAnnounceToPeer(ctx, peerNum, prepared); sErr != nil {
-		return false, false, sErr
-	}
-	return true, false, nil
+	item := prepareWorkspaceDigestItem(announce, WorkspacePrefixesFromEnv())
+	sentAnnounces, sentDigestFrames, err := f.sendPreparedWorkspaceDigestsToPeer(ctx, peerNum, []preparedWorkspaceDigestItem{item})
+	return sentAnnounces > 0, sentDigestFrames > 0, err
 }
