@@ -890,7 +890,7 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 	var hangupCallID string
 	var hangupBulkCallID string
 	var hangupDataCalls []string
-	var removedDispatches int
+	removedDispatches := f.operations.removeMemberDispatches(swarmID, normMem)
 	if peerNum != "" {
 		if authSet := f.authorizedStreams[peerNum]; authSet != nil {
 			delete(authSet, sk)
@@ -898,7 +898,6 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 				delete(f.authorizedStreams, peerNum)
 			}
 		}
-		removedDispatches = f.operations.removeMemberDispatches(swarmID, normMem)
 		if c := f.circuits[peerNum]; c != nil {
 			delete(c.streams, sk)
 			if len(c.streams) == 0 && !c.inbound && !f.isWorkspacePeerLocked(peerNum) {
@@ -928,6 +927,10 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 	}
 	if hangupCallID != "" {
 		f.failPendingComputeRPCsLocked(peerNum, hangupCallID, ErrComputeCircuitClosed)
+	}
+	if peerNum == "" && removedDispatches == 0 {
+		f.mu.Unlock()
+		return nil
 	}
 	if peerNum != "" && removedDispatches == 0 && f.persistence.config.Load().hasSQL {
 		var pc persistedCircuit

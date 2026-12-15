@@ -24,6 +24,13 @@ type SwarmViews interface {
 	SwarmIDForConversation(string) (string, bool)
 	Blackboard(string, []string) []model.BlackboardEntry
 }
+
+// FilteredSwarmViews is an optional narrowing interface avoiding cold historical
+// snapshot hydration and deep cloning on hot workspace-bus and hook paths.
+type FilteredSwarmViews interface {
+	ActiveTreeSwarms(treeIDs, rootIDs map[string]bool) []*SwarmView
+	SwarmsForSettledTouches(cutoff time.Time, wsKey string) []*SwarmView
+}
 type ActivityRecorder interface {
 	TouchMember(swarmID, memberName, expectedConversationID, expectedPublicID string, now time.Time) bool
 }
@@ -129,6 +136,24 @@ func (c *Coordinator) readSwarm(id string) (*SwarmView, error) {
 func (c *Coordinator) readSwarms() []*SwarmView {
 	if c == nil || c.views == nil {
 		return nil
+	}
+	return c.views.Swarms()
+}
+func (c *Coordinator) readActiveTreeSwarms(treeIDs, rootIDs map[string]bool) []*SwarmView {
+	if c == nil || c.views == nil {
+		return nil
+	}
+	if fv, ok := c.views.(FilteredSwarmViews); ok {
+		return fv.ActiveTreeSwarms(treeIDs, rootIDs)
+	}
+	return c.views.Swarms()
+}
+func (c *Coordinator) readSwarmsForSettledTouches(cutoff time.Time, wsKey string) []*SwarmView {
+	if c == nil || c.views == nil {
+		return nil
+	}
+	if fv, ok := c.views.(FilteredSwarmViews); ok {
+		return fv.SwarmsForSettledTouches(cutoff, wsKey)
 	}
 	return c.views.Swarms()
 }

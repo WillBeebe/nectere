@@ -36,6 +36,19 @@ func (a *Aggregate) Tasks() map[string]*model.TaskRecord { return cloneTasks(a.t
 func (a *Aggregate) TaskOrder() []string                 { return slices.Clone(a.taskOrder) }
 func (a *Aggregate) TaskCount() int                      { return len(a.tasks) }
 
+// HasWritableOwnedPaths reports without cloning whether any non-read-only task declares owned_paths.
+func (a *Aggregate) HasWritableOwnedPaths() bool {
+	if a == nil {
+		return false
+	}
+	for _, task := range a.tasks {
+		if task != nil && !task.ReadOnly && len(task.OwnedPaths) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // MatchesTaskVersion checks an off-lock observation without copying the record.
 func (a *Aggregate) MatchesTaskVersion(name string, expected TaskVersion) bool {
 	return expected.Matches(a.tasks[name])

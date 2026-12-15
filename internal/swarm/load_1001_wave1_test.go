@@ -270,3 +270,73 @@ func TestCheckStopGuard_TruncatesActiveWorkerList(t *testing.T) {
 		t.Fatalf("expected truncated worker list with (+5 more), got %q", reason)
 	}
 }
+
+func TestInterleaveByComlinkPeer_RoundRobinsExplicitPeers(t *testing.T) {
+	members := []SpawnMemberRequest{
+		{Name: "a1", ComlinkPeer: "peer-a"},
+		{Name: "a2", ComlinkPeer: "peer-a"},
+		{Name: "a3", ComlinkPeer: "peer-a"},
+		{Name: "b1", ComlinkPeer: "peer-b"},
+		{Name: "b2", ComlinkPeer: "peer-b"},
+		{Name: "c1", ComlinkPeer: "peer-c"},
+	}
+	got := interleaveByComlinkPeer([]int{0, 1, 2, 3, 4, 5}, members)
+	want := []int{0, 3, 5, 1, 4, 2}
+	if !slices.Equal(got, want) {
+		t.Fatalf("interleaveByComlinkPeer = %v, want %v", got, want)
+	}
+	// Single-peer and auto batches stay untouched.
+	same := []int{0, 1, 2}
+	if g := interleaveByComlinkPeer(same, members); !slices.Equal(g, same) {
+		t.Fatalf("single peer altered: %v", g)
+	}
+}
+
+func TestWorkspaceBridge_FilteredSwarmsSkipColdAndUnrelated(t *testing.T) {
+	h := newFastHarness(t)
+	now := time.Now().UTC()
+	fOld := h.initSwarm("conv-old", "Old", "Old terminal", func(r *InitSwarmRequest) {
+		r.WorkspaceURIs = []string{"file:///tmp/ws-a"}
+	})
+	fRecentNoOwned := h.initSwarm("conv-recent", "RecentNoOwned", "No owned paths", func(r *InitSwarmRequest) {
+		r.WorkspaceURIs = []string{"file:///tmp/ws-a"}
+	})
+	fActive := h.initSwarm("conv-act", "Active", "Active swarm", func(r *InitSwarmRequest) {
+		r.WorkspaceURIs = []string{"file:///tmp/ws-a"}
+	})
+	fOther := h.initSwarm("conv-other", "Other", "Other tree", func(r *InitSwarmRequest) {
+		r.WorkspaceURIs = []string{"file:///tmp/ws-b"}
+	})
+	_, _ = fOld.mgr.FinishSwarmWithOptions(context.Background(), fOld.id, fOld.coordConv, SwarmStatusCompleted, false)
+	_, _ = fRecentNoOwned.mgr.FinishSwarmWithOptions(context.Background(), fRecentNoOwned.id, fRecentNoOwned.coordConv, SwarmStatusCompleted, false)
+
+	// Mark fOld lightView stale (>2h) and evict both terminal projections.
+	oldLS, _ := h.mgr.getLiveRaw(fOld.id)
+	oldLS.mu.Lock()
+	oldLV := *oldLS.lightView.Load()
+	oldLV.Summary.UpdatedAt = now.Add(-3 * time.Hour)
+	oldLS.lightView.Store(&oldLV)
+	oldLS.evictHistoricalProjectionLocked()
+	oldLS.mu.Unlock()
+
+	recLS, _ := h.mgr.getLiveRaw(fRecentNoOwned.id)
+	recLS.mu.Lock()
+	recLS.evictHistoricalProjectionLocked()
+	recLS.mu.Unlock()
+
+	br := workspaceBridge{manager: h.mgr}
+	// ActiveTreeSwarms for fActive skips fOther and does not hydrate fOld/fRecentNoOwned.
+	tree := br.ActiveTreeSwarms(map[string]bool{fActive.id: true}, map[string]bool{fActive.id: true})
+	if len(tree) != 1 || tree[0].ID != fActive.id {
+		t.Fatalf("ActiveTreeSwarms = %d, want only %s", len(tree), fActive.id)
+	}
+	// SwarmsForSettledTouches for ws-a skips fOld (stale), fOther (ws-b), and fRecentNoOwned (HasOwnedPaths=false).
+	touches := br.SwarmsForSettledTouches(now.Add(-2*time.Hour), "/tmp/ws-a")
+	if len(touches) != 0 {
+		t.Fatalf("SwarmsForSettledTouches = %d (want 0, no owned paths), ids=%v", len(touches), touches[0].ID)
+	}
+	if oldLS.aggregate.Hydrated() || recLS.aggregate.Hydrated() {
+		t.Fatalf("expected cold terminal swarms to stay unhydrated: old=%v recent=%v", oldLS.aggregate.Hydrated(), recLS.aggregate.Hydrated())
+	}
+	_ = fOther
+}

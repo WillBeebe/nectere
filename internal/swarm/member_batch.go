@@ -297,6 +297,46 @@ type SpawnMembersMixedRequest struct {
 	WitnessPool  []string             `json:"witness_pool,omitempty"`
 }
 
+// interleaveByComlinkPeer round-robins indices across distinct explicit remote
+// ComlinkPeer targets so bounded-semaphore spawns saturate all pinned peers in
+// parallel instead of draining one peer's pool before starting the next.
+func interleaveByComlinkPeer(idxs []int, members []SpawnMemberRequest) []int {
+	if len(idxs) <= 1 {
+		return idxs
+	}
+	var order []string
+	buckets := make(map[string][]int)
+	explicitPeers := 0
+	for _, idx := range idxs {
+		peer := strings.TrimSpace(members[idx].ComlinkPeer)
+		if strings.EqualFold(peer, "auto") {
+			peer = ""
+		}
+		if _, seen := buckets[peer]; !seen {
+			order = append(order, peer)
+			if peer != "" {
+				explicitPeers++
+			}
+		}
+		buckets[peer] = append(buckets[peer], idx)
+	}
+	if explicitPeers < 2 {
+		return idxs
+	}
+	out := make([]int, 0, len(idxs))
+	for len(out) < len(idxs) {
+		for _, peer := range order {
+			b := buckets[peer]
+			if len(b) == 0 {
+				continue
+			}
+			out = append(out, b[0])
+			buckets[peer] = b[1:]
+		}
+	}
+	return out
+}
+
 // SpawnMembersMixed enrolls all verifiers in req.Members first, then concurrently boots all
 // workers/planners (bounded sem=64, coalesced state write), returning members in original request order (preserving partial results on error).
 func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRequest) ([]*MemberRecord, error) {
@@ -382,6 +422,10 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 			poolWorkerIdxs = append(poolWorkerIdxs, i)
 		}
 	}
+
+	verifierIdxs = interleaveByComlinkPeer(verifierIdxs, req.Members)
+	explicitWorkerIdxs = interleaveByComlinkPeer(explicitWorkerIdxs, req.Members)
+	poolWorkerIdxs = interleaveByComlinkPeer(poolWorkerIdxs, req.Members)
 
 	ls.mu.Lock()
 	existingWorkers, existingVerifiers := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)

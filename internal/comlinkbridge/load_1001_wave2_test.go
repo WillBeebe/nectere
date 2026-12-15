@@ -382,3 +382,62 @@ func TestRecordDispatchAndReserve_RejectsClosedMemberAndOrdersPersistence(t *tes
 		t.Fatalf("stale upsert resurrected deleted dispatch: %+v", loaded.ActiveDispatches)
 	}
 }
+
+func TestInboundHelloTimeoutAndAuthError_PreserveActiveStreamsAndCloseCleansDispatches(t *testing.T) {
+	dir := t.TempDir()
+	peer := syntheticPeerNumber(41)
+	fed := newTestFedBridge(t, nil, nil, FederationOptions{
+		SelfNumber:        syntheticPeerNumber(40),
+		DataDir:           dir,
+		WorkspacePeersRaw: peer,
+	})
+	defer fed.Close()
+	sk := streamKey{SwarmID: "swm-l25", MemberName: "w-1"}
+	mk := memberKey("swm-l25", "w-1")
+	fed.mu.Lock()
+	fed.circuits[peer] = &hostCircuit{
+		peerNumber: peer,
+		callID:     "call-1",
+		inbound:    true,
+		answered:   true,
+		state:      CircuitHandshaking,
+		streams:    map[streamKey]*virtualStream{sk: {SwarmID: "swm-l25", MemberName: "w-1", Role: swarm.RoleWorker}},
+	}
+	fed.callToPeer["call-1"] = peer
+	fed.memberToPeer[mk] = peer
+	fed.authorizedStreams[peer] = map[streamKey]struct{}{sk: {}}
+	fed.operations.recordDispatch(RemoteDispatchRecord{SwarmID: "swm-l25", MemberName: "w-1", TaskName: "s001", Generation: 1, PeerNumber: peer, DispatchedAt: time.Now().UTC()})
+	fed.mu.Unlock()
+
+	fed.onHelloTimeout(peer, "call-1")
+	info, ok := fed.CircuitInfo(peer)
+	if !ok || info.State != CircuitReconnecting || info.StreamCount != 1 {
+		t.Fatalf("after onHelloTimeout: ok=%v info=%+v, want reconnecting with 1 stream", ok, info)
+	}
+
+	// Simulate a second inbound call that fails auth; stream must still survive.
+	fed.mu.Lock()
+	fed.circuits[peer].callID = "call-2"
+	fed.circuits[peer].state = CircuitHandshaking
+	fed.callToPeer["call-2"] = peer
+	fed.mu.Unlock()
+	fed.rejectCircuitOnAuthError(context.Background(), peer, "call-2")
+	info2, ok2 := fed.CircuitInfo(peer)
+	if !ok2 || info2.State != CircuitReconnecting || info2.StreamCount != 1 {
+		t.Fatalf("after rejectCircuitOnAuthError: ok=%v info=%+v, want reconnecting with 1 stream", ok2, info2)
+	}
+
+	// Even if memberToPeer was lost, CloseRemoteMember must still remove active dispatches.
+	fed.mu.Lock()
+	delete(fed.memberToPeer, mk)
+	fed.mu.Unlock()
+	if err := fed.CloseRemoteMember(context.Background(), "swm-l25", &swarm.MemberRecord{Name: "w-1"}); err != nil {
+		t.Fatalf("CloseRemoteMember: %v", err)
+	}
+	fed.mu.lockInternal()
+	rem := len(fed.operations.activeDispatches)
+	fed.mu.unlockInternal()
+	if rem != 0 {
+		t.Fatalf("expected 0 remaining dispatches after CloseRemoteMember, got %d", rem)
+	}
+}
