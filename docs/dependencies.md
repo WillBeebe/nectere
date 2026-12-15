@@ -17,7 +17,7 @@ The optional [Linux decision view](decisions.md#optional-linux-view) uses its ow
 
 ## Pinned Sibling Modules (Root `go.mod`)
 
-[go.mod](../go.mod) selects eleven sibling modules under `github.com/WillBeebe/`. Five use tagged releases (`comlink v1.4.0`, `fabrica v0.1.0`, `instantia v0.1.0`, `nectere-extensions v1.0.1` and `nexum/v3 v3.5.0`), and six use pseudo-versions.
+[go.mod](../go.mod) selects twelve sibling modules under `github.com/WillBeebe/`. Five use tagged releases (`comlink v1.4.0`, `fabrica v0.1.0`, `instantia v0.1.0`, `nectere-extensions v1.0.1` and `nexum/v3 v3.5.0`), and seven use pseudo-versions.
 
 `scripts/check-dependencies.py` validates that every `github.com/WillBeebe/*` requirement in `go.mod` matches this table so schedule metadata cannot silently drift from the pinned build.
 
