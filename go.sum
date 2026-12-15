@@ -1,5 +1,5 @@
-github.com/WillBeebe/comlink v1.3.1-0.20261215165507-3154979ad5c2 h1:m4gszpcCgeF0wyeutmLZUm8rGNf1F1yNq1WUOIxWR7k=
-github.com/WillBeebe/comlink v1.3.1-0.20261215165507-3154979ad5c2/go.mod h1:H9Brksv5VZtLWUNLU0rqjKUzSO/ofSl3VjlygqjnmZ4=
+github.com/WillBeebe/comlink v1.4.0 h1:XTCUOV5b4H/E9sR8DmxhMl5nKE0GWUkWACmCSKldtaY=
+github.com/WillBeebe/comlink v1.4.0/go.mod h1:JaZKIGoJ8jjR+hhAdY3UEyK2dQycNrhqRmv9N+QiKTU=
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d h1:voQ0IUJhxHu8L02zgyj1fIltHAxPhK7zslOEeErpmZM=
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d/go.mod h1:shSv0a2NPv6U9QF0Paof9zXBInGIyVn2KpnLntYFA9w=
 github.com/WillBeebe/fabrica v0.1.0 h1:tkw2b78PBCah1MgJ7D7Ozt7RKmVkDSSvU/dgSvhHawY=
@@ -10,8 +10,8 @@ github.com/WillBeebe/instantia v0.1.0 h1:yBl+IAfYJFRf4NBKWPtxroackDu5p+OjkVtrNFy
 github.com/WillBeebe/instantia v0.1.0/go.mod h1:geupxO6FvgfJi03bG2VprdwUBv3qZ3LNVY+S+qyZago=
 github.com/WillBeebe/nectere-extensions v1.0.1 h1:WKDg7tiS5CjKqYprkzvEm6TDdaX4qgVnePbxqitDD4c=
 github.com/WillBeebe/nectere-extensions v1.0.1/go.mod h1:6KzD3lqUuXzYYvxAfzWcYU8g1TLALhmdyVmi2AVDyjA=
-github.com/WillBeebe/nexum/v3 v3.4.1-0.20261215150449-7a99ac6a7ac7 h1:DoLVEoYixYbSl7n5wdGI07zIx6KNMfE1P330XYt+Lws=
-github.com/WillBeebe/nexum/v3 v3.4.1-0.20261215150449-7a99ac6a7ac7/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
+github.com/WillBeebe/nexum/v3 v3.5.0 h1:KOV/cI88m/I7yQv2PeNXAkOeFDQat89AOuKkmAz8jWc=
+github.com/WillBeebe/nexum/v3 v3.5.0/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
 github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670 h1:mI2BpSu8p5AA68nhiQZbreimkTe3qX+DBo/g6CqA2dg=
 github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670/go.mod h1:BbiDMfQqFkze5Fw6WEQUXL2qXjb6q797Bfw8S0uuYWc=
 github.com/WillBeebe/portus v0.0.0-20261214044438-2d7834092dca h1:55893UQ8YMKsvxZSn98KJT2kYqboDMz04VgvPcVDuGc=
