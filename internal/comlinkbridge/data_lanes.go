@@ -166,7 +166,7 @@ func (f *PeerSessions) effectiveTaskBatchWindow() time.Duration {
 }
 
 func (f *PeerSessions) canAcceptInboundPendingLaneLocked(c *hostCircuit, inboundCallID string) bool {
-	if c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified {
+	if c == nil || c.dataChannelV2 || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified {
 		return false
 	}
 	if c.callID == "" || c.callID == inboundCallID {
@@ -331,7 +331,7 @@ func (f *PeerSessions) acquireDataLaneCall(peerNum, fallbackCallID string) (stri
 	}
 	f.mu.lockInternal()
 	c := f.circuits[peerNum]
-	if c == nil || len(c.dataLanes) == 0 {
+	if c == nil || c.dataChannelV2 || len(c.dataLanes) == 0 {
 		f.mu.unlockInternal()
 		return fallbackCallID, nil
 	}
@@ -380,7 +380,7 @@ func (f *PeerSessions) ensureDataLanesAsync(peerNum string) {
 		return
 	}
 	c := f.circuits[peerNum]
-	if c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
+	if c == nil || c.dataChannelV2 || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
 		f.mu.Unlock()
 		return
 	}

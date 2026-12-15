@@ -287,10 +287,6 @@ func DefaultHostLabel() string {
 	return ""
 }
 
-func defaultHostLabel() string {
-	return DefaultHostLabel()
-}
-
 func comlinkInProcessFromEnv() bool {
 	if mode := strings.ToLower(strings.TrimSpace(os.Getenv(EnvComlinkMode))); mode != "" {
 		switch mode {
@@ -741,6 +737,27 @@ func (c *Client) SupportsOutcomes() bool {
 	}
 	return c.outcomesNegotiated.Load()
 }
+
+// SupportsBinaryDataChannel returns false on MCP-subprocess clients, which do not
+// expose binary data-channel v2 framing over stdio JSON-RPC.
+func (c *Client) SupportsBinaryDataChannel() bool { return false }
+
+// EnableBinaryDataChannel is a no-op on MCP-subprocess clients.
+func (c *Client) EnableBinaryDataChannel(string, bool) {}
+
+// BinaryDataChannelEnabled always returns false on MCP-subprocess clients.
+func (c *Client) BinaryDataChannelEnabled(string) bool { return false }
+
+// SendData is unsupported on MCP-subprocess clients; legacy OpArtifactChunk framing is used instead.
+func (c *Client) SendData(context.Context, string, []byte) error {
+	return errors.New("comlinkbridge: SendData requires an in-process handset carrier")
+}
+
+// HandleData is a no-op on MCP-subprocess clients.
+func (c *Client) HandleData(string, DataChannelHandler) {}
+
+// DroppedDataCount always returns 0 on MCP-subprocess clients.
+func (c *Client) DroppedDataCount() uint64 { return 0 }
 
 // Ring returns the Client's internal 2-tier mutex-guarded event ring.
 func (c *Client) Ring() *EventRing { return c.ring }

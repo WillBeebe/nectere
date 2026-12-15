@@ -57,6 +57,7 @@ type InProcCarrier struct {
 	hcfg         handset.Config
 	sess         *session.Session
 	releaseLease func()
+	dataHandlers map[string]*inprocHandlerSlot
 
 	eventMu  sync.Mutex
 	eventSeq uint64
@@ -65,6 +66,17 @@ type InProcCarrier struct {
 	closeOnce  sync.Once
 	done       chan struct{}
 	selfNumber atomic.Value // string populated by Register()
+}
+
+type inprocHandlerSlot struct {
+	fn atomic.Pointer[DataChannelHandler]
+}
+
+func (s *inprocHandlerSlot) handle(call string, sender nex.Public, payload []byte) (string, error) {
+	if h := s.fn.Load(); h != nil && *h != nil {
+		return (*h)(call, sender, payload)
+	}
+	return "", nil
 }
 
 var (
@@ -322,11 +334,29 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 		}
 	}
 
+	maxMsgBytes := MaxTransferBytesFromEnv()
+	if c.cfg.MaxTransferMB > 0 {
+		maxMsgBytes = int64(c.cfg.MaxTransferMB) << 20
+	}
+	if maxMsgBytes < int64(handset.DefaultDataChannelMaxMessageBytes) {
+		maxMsgBytes = int64(handset.DefaultDataChannelMaxMessageBytes)
+	}
+	// Reserve headroom for the "nectere-xfer-v2\n<json>\n" frame header on max-size transfers.
+	maxMsgInt := int(min(maxMsgBytes+8192, 256<<20))
+	maxInFlightInt := max(maxMsgInt*4, handset.DefaultDataChannelMaxInFlightBytes)
+	if maxInFlightInt > 512<<20 {
+		maxInFlightInt = 512 << 20
+	}
+
 	remoteEnded := false
 	connectOpts := handset.ConnectOptions{
 		MaxCalls:       reqMaxCalls,
 		TokenExpiresAt: expiresAt,
 		TransportAuth:  c.auth,
+		DataChannel: handset.DataChannelOptions{
+			MaxMessageBytes:  maxMsgInt,
+			MaxInFlightBytes: maxInFlightInt,
+		},
 	}
 	if c.local == nil || !c.local.Only {
 		snapCfg := hcfg
@@ -362,7 +392,20 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 	c.phone = newPhone
 	c.hcfg = hcfg
 	c.sess = sess
+	var extraHandlers []struct {
+		prefix string
+		slot   *inprocHandlerSlot
+	}
+	for prefix, slot := range c.dataHandlers {
+		extraHandlers = append(extraHandlers, struct {
+			prefix string
+			slot   *inprocHandlerSlot
+		}{prefix: prefix, slot: slot})
+	}
 	c.mu.Unlock()
+	for _, h := range extraHandlers {
+		newPhone.HandleData(h.prefix, h.slot.handle)
+	}
 
 	c.selfNumber.Store(hcfg.Credential.Number)
 	return hcfg.Credential.Number, newPhone.MaxCalls(), nil
@@ -498,6 +541,86 @@ func (c *InProcCarrier) Closed() bool { return c == nil || c.closed.Load() }
 func (c *InProcCarrier) Done() <-chan struct{} { return c.done }
 
 func (c *InProcCarrier) SupportsOutcomes() bool { return c != nil && !c.closed.Load() }
+
+// SupportsBinaryDataChannel reports whether this in-process carrier supports
+// capability-gated binary data-channel v2 framing and flow control.
+func (c *InProcCarrier) SupportsBinaryDataChannel() bool {
+	return c != nil && !c.closed.Load()
+}
+
+// EnableBinaryDataChannel enables or disables binary data-channel v2 framing
+// on call after mutual OpHostHello capability negotiation.
+func (c *InProcCarrier) EnableBinaryDataChannel(call string, enabled bool) {
+	if c == nil || c.closed.Load() {
+		return
+	}
+	if p, err := c.activePhone(); err == nil {
+		p.EnableBinaryDataChannel(call, enabled)
+	}
+}
+
+// BinaryDataChannelEnabled reports whether binary data-channel v2 framing is
+// active on call.
+func (c *InProcCarrier) BinaryDataChannelEnabled(call string) bool {
+	if c == nil || c.closed.Load() {
+		return false
+	}
+	if p, err := c.activePhone(); err == nil {
+		return p.BinaryDataChannelEnabled(call)
+	}
+	return false
+}
+
+// SendData transmits payload over the in-process phone's data channel on call.
+func (c *InProcCarrier) SendData(ctx context.Context, call string, payload []byte) error {
+	p, err := c.activePhone()
+	if err != nil {
+		env := delivery.Local(OutcomeNotSubmitted, call, 0, err)
+		return &DeliveryError{Envelope: env, Err: err}
+	}
+	env, sendErr := p.SendData(ctx, call, payload)
+	_, werr := wrapInProcOutcome(env, sendErr, call)
+	return werr
+}
+
+// HandleData registers or replaces a prefix handler for inbound SendData payloads.
+func (c *InProcCarrier) HandleData(prefix string, handler DataChannelHandler) {
+	if c == nil || prefix == "" || handler == nil || c.closed.Load() {
+		return
+	}
+	h := handler
+	c.mu.Lock()
+	if c.closed.Load() {
+		c.mu.Unlock()
+		return
+	}
+	if c.dataHandlers == nil {
+		c.dataHandlers = make(map[string]*inprocHandlerSlot)
+	}
+	slot, existed := c.dataHandlers[prefix]
+	if !existed {
+		slot = &inprocHandlerSlot{}
+		c.dataHandlers[prefix] = slot
+	}
+	slot.fn.Store(&h)
+	p := c.phone
+	c.mu.Unlock()
+	if !existed && p != nil {
+		p.HandleData(prefix, slot.handle)
+	}
+}
+
+// DroppedDataCount returns the number of inbound binary data-channel v2 frames
+// dropped because v2 was disabled or malformed on a call.
+func (c *InProcCarrier) DroppedDataCount() uint64 {
+	if c == nil || c.closed.Load() {
+		return 0
+	}
+	if p, err := c.activePhone(); err == nil {
+		return p.DroppedDataCount()
+	}
+	return 0
+}
 
 func (c *InProcCarrier) NextEvent(ctx context.Context) (Event, bool) {
 	if c == nil || c.ring == nil {

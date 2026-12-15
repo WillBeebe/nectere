@@ -38,6 +38,7 @@ const (
 	ComlinkCapPacketMesh    = "packet_mesh"
 	ComlinkCapWorkspaceWake = "comlink/workspace-wake-v1"
 	ComlinkCapMidTaskTaper  = "comlink/mid-task-taper-v1"
+	ComlinkCapDataChannelV2 = "comlink/data-channel-v2"
 
 	defaultSyncedCommitTTL = 15 * time.Minute
 	defaultBundleCacheTTL  = 2 * time.Minute
@@ -432,6 +433,7 @@ type hostCircuit struct {
 	dialDone                   chan struct{}
 	peerHelloSeen              bool     // true once a signed v2/v3 OpHostHello was verified on this circuit
 	peerDualLane               bool     // peer advertised DualLane=true in its signed OpHostHello
+	dataChannelV2              bool     // true once mutual ComlinkCapDataChannelV2 negotiated and enabled on callID
 	peerAcceptsSelf            bool     // explicit bilateral allowlist bit advertised by peer in OpHostHello / heartbeat
 	peerAcceptsSelfKnown       bool     // true once peer explicitly reported AcceptsSelf in wire frame
 	hasCapacitySample          bool     // true once initial capacity sample seeded EMA smoothing
@@ -1153,6 +1155,8 @@ func NewFederationBridgeWithOptions(client Carrier, swarms SwarmFederationAPI, o
 		persistence: persistence,
 	}
 	f.authBreaker.Store(NewPeerAuthBreaker(nil))
+	f.clientSupportsDataChannelV2.Store(client != nil && client.SupportsBinaryDataChannel())
+	f.registerDataChannelHandlers(client)
 	f.operations.delivery = f
 	f.operations.maxTransferBytes = f.maxTransferBytes
 	f.operations.autoCheckpointWorkspace = autoCheckpointWS
@@ -1204,6 +1208,7 @@ type CircuitSnapshot struct {
 	CallID            string
 	BulkCallID        string
 	DataLaneCount     int
+	DataChannelV2     bool
 	State             CircuitState
 	ProtoVersion      int
 	PeerPubID         string
@@ -1325,6 +1330,7 @@ func resetHandshakeStateLocked(c *hostCircuit) {
 	c.peerPubID = ""
 	c.peerHelloSeen = false
 	c.peerDualLane = false
+	c.dataChannelV2 = false
 	c.capacity.ComputeQuote = nil
 	c.computeQuoteUpdatedAt = time.Time{}
 	c.lastComputeCapAdvertisedAt = time.Time{}

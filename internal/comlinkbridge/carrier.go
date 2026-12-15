@@ -14,11 +14,9 @@ import (
 // and SwapClient transitions by Carrier identity. Callers should pass untyped
 // nil when absent.
 //
-// *Client is the default MCP-subprocess implementation. Phase 5b adds an
-// in-process implementation backed directly by github.com/WillBeebe/comlink.
-// Binary data-channel methods (e.g. SupportsBinaryDataChannel, SendData,
-// HandleData) are deferred to Phase 5b/6 so signatures align with
-// comlink/handset directly.
+// *Client is the default MCP-subprocess implementation. InProcCarrier provides
+// an in-process implementation backed directly by github.com/WillBeebe/comlink
+// (isolated behind //go:build !google3).
 type Carrier interface {
 	// Lifecycle and prioritized event delivery.
 	Close()
@@ -26,6 +24,14 @@ type Carrier interface {
 	Done() <-chan struct{}
 	NextEvent(ctx context.Context) (Event, bool)
 	SupportsOutcomes() bool
+
+	// Binary data-channel v2 framing and flow-controlled transfer transport (Phase 6).
+	SupportsBinaryDataChannel() bool
+	EnableBinaryDataChannel(call string, enabled bool)
+	BinaryDataChannelEnabled(call string) bool
+	SendData(ctx context.Context, call string, payload []byte) error
+	HandleData(prefix string, handler DataChannelHandler)
+	DroppedDataCount() uint64
 
 	// Identity, contacts, presence, and signed introduction profile.
 	Register(ctx context.Context, maxCalls int) (string, int, error)
@@ -48,6 +54,11 @@ type Carrier interface {
 	AgreementView(ctx context.Context, protocolID string) (json.RawMessage, error)
 	AgreementViewOnCall(ctx context.Context, protocolID, call string) (json.RawMessage, error)
 }
+
+// DataChannelHandler handles decrypted binary data-channel v2 (or SendData) payloads
+// matching a registered prefix. Returning a non-empty eventType enqueues that event type;
+// returning "" suppresses event emission when the payload is handled inline.
+type DataChannelHandler func(call string, sender nex.Public, payload []byte) (eventType string, err error)
 
 // DirectAgreementCarrier is an optional extension implemented by carriers backed
 // directly by a local nexum/v3/session.Session (such as InProcCarrier), letting

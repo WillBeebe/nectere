@@ -118,6 +118,10 @@ func (f *PeerSessions) sendTransfer(ctx context.Context, peerNumber, swarmID, me
 	}
 	defer releaseSlot()
 
+	if xferID, shaHex, handled, v2Err := f.trySendTransferV2(ctx, peerNumber, swarmID, memberName, taskName, kind, payload); handled {
+		return xferID, shaHex, v2Err
+	}
+
 	transferID := "xfer-" + generateRandomHex(12)
 	sum := sha256.Sum256(payload)
 	totalSHA := hex.EncodeToString(sum[:])
@@ -615,7 +619,7 @@ func (f *PeerSessions) EnsureDualLaneBulkCall(ctx context.Context, peerNumber st
 			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s is not verified", peerNumber)
 		}
 		ctrlCallID := c.callID
-		if c.protoVersion == ComlinkProtoV1 || !f.isDualLaneEnabledLocked() {
+		if c.protoVersion == ComlinkProtoV1 || c.dataChannelV2 || !f.isDualLaneEnabledLocked() {
 			f.mu.Unlock()
 			return ctrlCallID, nil
 		}
@@ -814,7 +818,7 @@ func (f *PeerSessions) ensureDualLaneForTransfer(ctx context.Context, peerNumber
 	f.mu.Lock()
 	c := f.circuits[peerNumber]
 	needBulkEnsure := c != nil && c.answered && c.state == CircuitOnline &&
-		c.protoVersion == ComlinkProtoV2 && c.helloVerified &&
+		c.protoVersion == ComlinkProtoV2 && c.helloVerified && !c.dataChannelV2 &&
 		f.isDualLaneEnabledLocked() && c.bulkCallID == "" &&
 		!(c.peerHelloSeen && !c.peerDualLane) &&
 		(c.bulkDropAt.IsZero() || time.Since(c.bulkDropAt) >= bulkAutoCooldown)
@@ -849,16 +853,20 @@ func (f *PeerSessions) flushQueuedItems(ctx context.Context, client Carrier, pee
 	if client == nil || callID == "" || len(items) == 0 {
 		return
 	}
+	var needEnsure bool
 	for _, q := range items {
 		if q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck {
-			f.ensureDualLaneForTransfer(ctx, peerNum)
+			needEnsure = true
 			break
 		}
+	}
+	if needEnsure {
+		f.ensureDualLaneForTransfer(ctx, peerNum)
 	}
 	bulkCallID := ""
 	f.mu.Lock()
 	if f.isDualLaneEnabledLocked() {
-		if c := f.circuits[peerNum]; c != nil && c.bulkAnswered {
+		if c := f.circuits[peerNum]; c != nil && c.bulkAnswered && !c.dataChannelV2 {
 			bulkCallID = c.bulkCallID
 		}
 	}
@@ -1113,6 +1121,7 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 	}
 
 	baseCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
+	baseCap.Capabilities = f.carrierCapabilities(baseCap.Capabilities)
 	nowMs := time.Now().UnixMilli()
 	for _, t := range targets {
 		capCopy := cloneHostCapacity(baseCap)

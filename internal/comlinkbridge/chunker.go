@@ -281,17 +281,33 @@ func SendChunksPipelined(ctx context.Context, frames []ChunkFrame, concurrency i
 	return ctx.Err()
 }
 
-// SendTransferPipelined splits and transmits a chunked transfer over Comlink using up to
-// ChunkSendConcurrencyFromEnv() (default K=16) concurrent SayFrame RPCs while preserving
-// identical framing, dual-lane routing, offline queueing, and outbound retransmit tracking.
+// SendTransferPipelined prefers binary data-channel v2 when negotiated on peerNumber,
+// falling back to 40 KiB chunked streaming with up to ChunkSendConcurrencyFromEnv()
+// (default K=16) concurrent SayFrame RPCs on subprocess carriers and legacy v1 peers.
 func (f *PeerSessions) SendTransferPipelined(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
+	if !isValidChunkKind(kind) {
+		err := fmt.Errorf("%w: unsupported kind %q", ErrInvalidChunk, kind)
+		observeChunkSentinel(err)
+		return "", "", err
+	}
+	maxBytes := f.effectiveMaxTransferBytes()
+	if int64(len(payload)) > maxBytes {
+		err := fmt.Errorf("%w: %d > %d", ErrTransferTooLarge, len(payload), maxBytes)
+		observeChunkSentinel(err)
+		return "", "", err
+	}
+
 	releaseSlot, slotCircuit, slotErr := f.acquirePeerTransferSlot(ctx, peerNumber)
 	if slotErr != nil {
 		return "", "", slotErr
 	}
 	defer releaseSlot()
 
-	frames, totalSHA, err := SplitIntoChunks("", kind, payload, f.maxTransferBytes)
+	if xferID, shaHex, handled, v2Err := f.trySendTransferV2(ctx, peerNumber, swarmID, memberName, taskName, kind, payload); handled {
+		return xferID, shaHex, v2Err
+	}
+
+	frames, totalSHA, err := SplitIntoChunks("", kind, payload, maxBytes)
 	if err != nil {
 		return "", "", err
 	}

@@ -6,23 +6,35 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type stubCarrier struct {
-	selfNum  string
-	outcomes bool
-	closed   atomic.Bool
-	close1   sync.Once
-	done     chan struct{}
-	events   chan Event
+	selfNum       string
+	outcomes      bool
+	dataChannelV2 bool
+	closed        atomic.Bool
+	close1        sync.Once
+	done          chan struct{}
+	events        chan Event
 
 	mu            sync.Mutex
 	agreementView []struct{ protocolID, call string }
 	viewResp      json.RawMessage
+	dcEnabled     map[string]bool
+	dataHandlers  map[string]DataChannelHandler
+	sentData      []struct {
+		call    string
+		payload []byte
+	}
+	droppedData atomic.Uint64
 }
 
 func newStubCarrier(selfNum string) *stubCarrier {
@@ -39,10 +51,47 @@ func (s *stubCarrier) Close() {
 		close(s.done)
 	})
 }
-func (s *stubCarrier) Closed() bool           { return s.closed.Load() }
-func (s *stubCarrier) Done() <-chan struct{}  { return s.done }
-func (s *stubCarrier) SupportsOutcomes() bool { return s.outcomes }
-func (s *stubCarrier) SelfNumber() string     { return s.selfNum }
+func (s *stubCarrier) Closed() bool                    { return s.closed.Load() }
+func (s *stubCarrier) Done() <-chan struct{}           { return s.done }
+func (s *stubCarrier) SupportsOutcomes() bool          { return s.outcomes }
+func (s *stubCarrier) SupportsBinaryDataChannel() bool { return s.dataChannelV2 }
+func (s *stubCarrier) EnableBinaryDataChannel(call string, enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dcEnabled == nil {
+		s.dcEnabled = make(map[string]bool)
+	}
+	if enabled {
+		s.dcEnabled[call] = true
+	} else {
+		delete(s.dcEnabled, call)
+	}
+}
+func (s *stubCarrier) BinaryDataChannelEnabled(call string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dcEnabled[call]
+}
+func (s *stubCarrier) SendData(_ context.Context, call string, payload []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := append([]byte(nil), payload...)
+	s.sentData = append(s.sentData, struct {
+		call    string
+		payload []byte
+	}{call: call, payload: cp})
+	return nil
+}
+func (s *stubCarrier) HandleData(prefix string, handler DataChannelHandler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dataHandlers == nil {
+		s.dataHandlers = make(map[string]DataChannelHandler)
+	}
+	s.dataHandlers[prefix] = handler
+}
+func (s *stubCarrier) DroppedDataCount() uint64 { return s.droppedData.Load() }
+func (s *stubCarrier) SelfNumber() string       { return s.selfNum }
 func (s *stubCarrier) NextEvent(ctx context.Context) (Event, bool) {
 	select {
 	case ev := <-s.events:
@@ -240,5 +289,170 @@ func TestCarrierTypedNilAndCustomReconnect(t *testing.T) {
 	})
 	if !b.Federation.FederationStatus().OutcomesNegotiated {
 		t.Fatal("expected OutcomesNegotiated == true from swapped stub Carrier")
+	}
+}
+
+func TestCarrierBinaryDataChannelNegotiationAndSubprocessOmission(t *testing.T) {
+	if slices.Contains(DefaultFederationCapabilities(), ComlinkCapDataChannelV2) {
+		t.Fatalf("DefaultFederationCapabilities() unexpectedly includes %s", ComlinkCapDataChannelV2)
+	}
+
+	selfNum := testPeerNum("subp0001", "a")
+	peerNum := testPeerNum("subp0002", "b")
+
+	// Subprocess *Client must never advertise ComlinkCapDataChannelV2.
+	subCli, _, _ := startFakeHandset(t, selfNum, nil)
+	defer subCli.Close()
+	if subCli.SupportsBinaryDataChannel() {
+		t.Fatal("expected subprocess *Client.SupportsBinaryDataChannel() == false")
+	}
+	subCli.EnableBinaryDataChannel("call-ignored", true)
+	if subCli.BinaryDataChannelEnabled("call-ignored") {
+		t.Fatal("expected subprocess *Client.BinaryDataChannelEnabled() == false")
+	}
+	if subCli.DroppedDataCount() != 0 {
+		t.Fatalf("expected subprocess *Client.DroppedDataCount() == 0, got %d", subCli.DroppedDataCount())
+	}
+	if err := subCli.SendData(context.Background(), "call-ignored", []byte("hi")); err == nil {
+		t.Fatal("expected subprocess *Client.SendData to return error")
+	}
+
+	subBr := NewFederationBridgeWithOptions(subCli, nil, FederationOptions{
+		SelfNumber:        selfNum,
+		AllowedParentsRaw: peerNum,
+		AllowedWorkersRaw: peerNum,
+	})
+	defer subBr.Close()
+	if subBr.SupportsBinaryDataChannel() {
+		t.Fatal("expected FederationBridge over subprocess *Client not to support data-channel-v2")
+	}
+	subBr.mu.Lock()
+	rawSubHello := subBr.buildSignedHelloLocked(peerNum, "nonce-sub-12345678", "")
+	subBr.mu.Unlock()
+	var subHello remoteOpMessage
+	if err := json.Unmarshal(rawSubHello, &subHello); err != nil {
+		t.Fatalf("unmarshal subprocess hello: %v", err)
+	}
+	if capabilitySliceContains(subHello.Capabilities, ComlinkCapDataChannelV2) ||
+		(subHello.Capacity != nil && capabilitySliceContains(subHello.Capacity.Capabilities, ComlinkCapDataChannelV2)) {
+		t.Fatalf("subprocess hello unexpectedly advertised %s: %+v", ComlinkCapDataChannelV2, subHello)
+	}
+	dhSub := &InboundDaemonHandler{fed: subBr, execSem: make(chan struct{}, 2)}
+	if capabilitySliceContains(dhSub.LocalCapacity().Capabilities, ComlinkCapDataChannelV2) {
+		t.Fatalf("subprocess LocalCapacity unexpectedly advertised %s", ComlinkCapDataChannelV2)
+	}
+
+	// Capable carrier (stubCarrier{dataChannelV2: true}) advertises ComlinkCapDataChannelV2,
+	// stays v1-fallback when remote lacks it, and enables v2 only on mutual advertisement.
+	stub := newStubCarrier(selfNum)
+	stub.dataChannelV2 = true
+	br := NewFederationBridgeWithOptions(stub, nil, FederationOptions{
+		SelfNumber:        selfNum,
+		AllowedParentsRaw: peerNum,
+		AllowedWorkersRaw: peerNum,
+	})
+	defer br.Close()
+	if !br.SupportsBinaryDataChannel() {
+		t.Fatal("expected FederationBridge over v2-capable Carrier to report SupportsBinaryDataChannel() == true")
+	}
+	dhV2 := &InboundDaemonHandler{fed: br, execSem: make(chan struct{}, 2)}
+	if !capabilitySliceContains(dhV2.LocalCapacity().Capabilities, ComlinkCapDataChannelV2) {
+		t.Fatalf("v2-capable LocalCapacity missing %s", ComlinkCapDataChannelV2)
+	}
+
+	peerID, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerPub, err := peerID.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setupInboundHello := func(callID string, caps []string) {
+		if !br.HandleEvent(context.Background(), Event{Type: "ring", Call: callID, From: peerNum}) {
+			t.Fatalf("HandleEvent ring(%s) returned false", callID)
+		}
+		br.mu.Lock()
+		c := br.circuits[peerNum]
+		nonce := ""
+		if c != nil {
+			nonce = c.helloNonce
+		}
+		br.mu.Unlock()
+		pNonce := "peernonce-12345678"
+		sig := nex.Sign(peerID, helloSignDomain, signedHelloPayload{
+			SenderNumber: peerNum,
+			PeerNumber:   selfNum,
+			Nonce:        pNonce,
+			EchoNonce:    nonce,
+			ProtoVersion: ComlinkProtoV2,
+		})
+		raw, err := json.Marshal(remoteOpMessage{
+			NectereOp:    OpHostHello,
+			ProtoVersion: ComlinkProtoV2,
+			MsgID:        newMsgID(),
+			DaemonPub:    &peerPub,
+			HelloNonce:   pNonce,
+			EchoNonce:    nonce,
+			HelloSig:     sig,
+			TargetNumber: selfNum,
+			Capabilities: caps,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !br.HandleEvent(context.Background(), Event{Type: "say", Call: callID, From: peerNum, Text: string(raw)}) {
+			t.Fatalf("HandleEvent say(%s) returned false", callID)
+		}
+	}
+
+	// 1. Remote peer WITHOUT ComlinkCapDataChannelV2: v2 must NOT enable.
+	callV1 := strings.Repeat("a", 64)
+	setupInboundHello(callV1, DefaultFederationCapabilities())
+	if stub.BinaryDataChannelEnabled(callV1) {
+		t.Fatalf("expected BinaryDataChannelEnabled(%s) == false for v1-only peer", callV1)
+	}
+	if info, ok := br.CircuitInfo(peerNum); !ok || info.DataChannelV2 {
+		t.Fatalf("expected CircuitInfo.DataChannelV2 == false, got ok=%v info=%+v", ok, info)
+	}
+
+	// 2. Reconnect with remote peer ADVERTISING ComlinkCapDataChannelV2: v2 MUST enable.
+	if !br.HandleEvent(context.Background(), Event{Type: "hangup", Call: callV1, From: peerNum}) {
+		t.Fatalf("HandleEvent hangup(%s) returned false", callV1)
+	}
+	callV2 := strings.Repeat("b", 64)
+	setupInboundHello(callV2, append(DefaultFederationCapabilities(), ComlinkCapDataChannelV2))
+	if !stub.BinaryDataChannelEnabled(callV2) {
+		t.Fatalf("expected BinaryDataChannelEnabled(%s) == true on mutual %s", callV2, ComlinkCapDataChannelV2)
+	}
+	if info, ok := br.CircuitInfo(peerNum); !ok || !info.DataChannelV2 {
+		t.Fatalf("expected CircuitInfo.DataChannelV2 == true, got ok=%v info=%+v", ok, info)
+	}
+	if _, _, err := br.SendTransfer(context.Background(), peerNum, "swm-s", "w1", "t1", ChunkKindArtifact, []byte("hello-stub-v2")); err != nil {
+		t.Fatalf("SendTransfer over stub v2: %v", err)
+	}
+	stub.mu.Lock()
+	sentCnt := len(stub.sentData)
+	stub.mu.Unlock()
+	if sentCnt != 1 {
+		t.Fatalf("expected 1 SendData frame on stub v2, got %d", sentCnt)
+	}
+
+	// 2b. A follow-up OpHostHello on the same call dropping ComlinkCapDataChannelV2 must disable v2 cleanly.
+	setupInboundHello(callV2, DefaultFederationCapabilities())
+	if stub.BinaryDataChannelEnabled(callV2) {
+		t.Fatalf("expected BinaryDataChannelEnabled(%s) == false after capability downgrade hello", callV2)
+	}
+	if info, ok := br.CircuitInfo(peerNum); !ok || info.DataChannelV2 {
+		t.Fatalf("expected CircuitInfo.DataChannelV2 == false after downgrade, got ok=%v info=%+v", ok, info)
+	}
+
+	// 3. SwapClient back to subprocess *Client resets capability & DataChannelV2.
+	br.SwapClient(subCli)
+	if br.SupportsBinaryDataChannel() {
+		t.Fatal("expected SupportsBinaryDataChannel() == false after SwapClient(subprocess)")
+	}
+	if info, ok := br.CircuitInfo(peerNum); !ok || info.DataChannelV2 {
+		t.Fatalf("expected CircuitInfo.DataChannelV2 == false after SwapClient, got ok=%v info=%+v", ok, info)
 	}
 }

@@ -299,6 +299,9 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	if h != nil && h.fed != nil && h.fed.PacketMeshFetcher() != nil && !capabilitySliceContains(capInfo.Capabilities, ComlinkCapPacketMesh) {
 		capInfo.Capabilities = append(capInfo.Capabilities, ComlinkCapPacketMesh)
 	}
+	if h != nil && h.fed != nil && h.fed.SupportsBinaryDataChannel() && !capabilitySliceContains(capInfo.Capabilities, ComlinkCapDataChannelV2) {
+		capInfo.Capabilities = append(capInfo.Capabilities, ComlinkCapDataChannelV2)
+	}
 	var decRunner *decisions.ShadowRunner
 	if h != nil {
 		if h.fed != nil {

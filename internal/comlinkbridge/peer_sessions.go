@@ -43,54 +43,55 @@ type PeerSessions struct {
 	outboundTransfers *outboundTransferCache
 	msgDedup          *msgIDCache
 
-	mu                 trackingMutex
-	peerDirSnap        atomic.Pointer[peerDirectorySnapshot]
-	authBreaker        atomic.Pointer[PeerAuthBreaker]
-	stickyCount        atomic.Int64
-	client             Carrier
-	selfNumber         string
-	maxCalls           int
-	allowedParents     map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
-	allowedWorkers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (outbound compute workers)
-	workspacePeers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
-	computePeers       map[string]struct{}
-	hasAllowedParents  atomic.Bool
-	localCapacityFn    func() HostCapacity
-	peerCapacityFn     func(string, HostCapacity) HostCapacity
-	hooks              FederationHooks
-	circuits           map[string]*hostCircuit           // peerNumber -> hostCircuit
-	peerProfiles       map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
-	callToPeer         map[string]string                 // callID -> peerNumber
-	memberToPeer       map[string]string                 // memberKey(swarmID, memberName) -> peerNumber
-	authorizedStreams  map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
-	completedXfers     map[string]*completedTransferEntry
-	pendingXferOps     map[string][]pendingTransferOp
-	repoProbes         map[string]chan []string         // probeID -> tips channel
-	repoProbeCache     map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
-	repoProbeFlight    map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
-	repoProbeCacheTTL  time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)
-	syncCommitMu       sync.Mutex
-	syncedCommits      map[syncedCommitKey]syncedCommitEntry
-	syncCommitFlight   map[syncedCommitKey]*syncedCommitFlight
-	syncedCommitTTL    time.Duration
-	bundleCreateMu     sync.Mutex
-	bundleCache        map[bundleCreateKey]bundleCacheEntry
-	bundleFlight       map[bundleCreateKey]*bundleCreateFlight
-	lastSentWSDigest   map[string]map[string]string                 // peerNumber -> repoFP -> sha256
-	lastPeerWSDigest   map[string]map[string]string                 // peerNumber -> repoFP -> sha256
-	localWSAnnounces   map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
-	stickyHosts        map[stickyAffinityKey]stickyHostRecord       // (swarmID, repoFP, heavyCompute, preferredRole) -> hysteresis state
-	slotReservations   map[string]map[string]virtualSlotReservation // peerNumber -> reservationKey -> 30s expiry
-	slotResSeq         uint64
-	bgCancel           context.CancelFunc
-	bgDone             chan struct{}
-	asyncInboundSem    chan struct{}
-	asyncReviewSem     chan struct{}
-	asyncProbeSem      chan struct{}
-	asyncInboundCtx    context.Context
-	asyncInboundCancel context.CancelFunc
-	redialWG           sync.WaitGroup
-	closed             bool
+	mu                          trackingMutex
+	peerDirSnap                 atomic.Pointer[peerDirectorySnapshot]
+	authBreaker                 atomic.Pointer[PeerAuthBreaker]
+	stickyCount                 atomic.Int64
+	client                      Carrier
+	clientSupportsDataChannelV2 atomic.Bool
+	selfNumber                  string
+	maxCalls                    int
+	allowedParents              map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
+	allowedWorkers              map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (outbound compute workers)
+	workspacePeers              map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
+	computePeers                map[string]struct{}
+	hasAllowedParents           atomic.Bool
+	localCapacityFn             func() HostCapacity
+	peerCapacityFn              func(string, HostCapacity) HostCapacity
+	hooks                       FederationHooks
+	circuits                    map[string]*hostCircuit           // peerNumber -> hostCircuit
+	peerProfiles                map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
+	callToPeer                  map[string]string                 // callID -> peerNumber
+	memberToPeer                map[string]string                 // memberKey(swarmID, memberName) -> peerNumber
+	authorizedStreams           map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
+	completedXfers              map[string]*completedTransferEntry
+	pendingXferOps              map[string][]pendingTransferOp
+	repoProbes                  map[string]chan []string         // probeID -> tips channel
+	repoProbeCache              map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
+	repoProbeFlight             map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
+	repoProbeCacheTTL           time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)
+	syncCommitMu                sync.Mutex
+	syncedCommits               map[syncedCommitKey]syncedCommitEntry
+	syncCommitFlight            map[syncedCommitKey]*syncedCommitFlight
+	syncedCommitTTL             time.Duration
+	bundleCreateMu              sync.Mutex
+	bundleCache                 map[bundleCreateKey]bundleCacheEntry
+	bundleFlight                map[bundleCreateKey]*bundleCreateFlight
+	lastSentWSDigest            map[string]map[string]string                 // peerNumber -> repoFP -> sha256
+	lastPeerWSDigest            map[string]map[string]string                 // peerNumber -> repoFP -> sha256
+	localWSAnnounces            map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
+	stickyHosts                 map[stickyAffinityKey]stickyHostRecord       // (swarmID, repoFP, heavyCompute, preferredRole) -> hysteresis state
+	slotReservations            map[string]map[string]virtualSlotReservation // peerNumber -> reservationKey -> 30s expiry
+	slotResSeq                  uint64
+	bgCancel                    context.CancelFunc
+	bgDone                      chan struct{}
+	asyncInboundSem             chan struct{}
+	asyncReviewSem              chan struct{}
+	asyncProbeSem               chan struct{}
+	asyncInboundCtx             context.Context
+	asyncInboundCancel          context.CancelFunc
+	redialWG                    sync.WaitGroup
+	closed                      bool
 
 	wsSendMu       sync.Mutex
 	midTaskMu      sync.Mutex
@@ -346,8 +347,10 @@ func (f *PeerSessions) SwapClient(client Carrier) {
 		f.failPendingMidTaskTapers("", "circuit_closed")
 	}
 	f.client = client
+	f.clientSupportsDataChannelV2.Store(client != nil && client.SupportsBinaryDataChannel())
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
+	f.registerDataChannelHandlers(client)
 }
 
 // StartBackground launches the periodic 15s host_heartbeat, remoteLeaseTimeout reaper,
@@ -451,7 +454,22 @@ func (f *PeerSessions) Close() {
 }
 
 func (f *PeerSessions) localCapacityLocked() HostCapacity {
-	return buildLocalCapacitySnapshot(f.localCapacityFn, f.hostLabel, f.isDualLaneEnabledLocked())
+	capInfo := buildLocalCapacitySnapshot(f.localCapacityFn, f.hostLabel, f.isDualLaneEnabledLocked())
+	capInfo.Capabilities = f.carrierCapabilities(capInfo.Capabilities)
+	return capInfo
+}
+
+// SupportsBinaryDataChannel reports whether the active Carrier supports
+// capability-gated binary data-channel v2 framing and flow control.
+func (f *PeerSessions) SupportsBinaryDataChannel() bool {
+	return f != nil && f.clientSupportsDataChannelV2.Load()
+}
+
+func (f *PeerSessions) carrierCapabilities(caps []string) []string {
+	if f == nil || !f.clientSupportsDataChannelV2.Load() {
+		return caps
+	}
+	return mergeCapabilities(caps, []string{ComlinkCapDataChannelV2})
 }
 
 // PeerSupportsAgreementV3 reports whether peerNumber is online and advertised comlink-agreement-v3 / v3.0.0.
@@ -499,6 +517,7 @@ func (f *PeerSessions) CircuitInfo(peerNumber string) (CircuitSnapshot, bool) {
 		CallID:            c.callID,
 		BulkCallID:        c.bulkCallID,
 		DataLaneCount:     dataLaneCnt,
+		DataChannelV2:     c.dataChannelV2,
 		State:             c.state,
 		ProtoVersion:      c.protoVersion,
 		PeerPubID:         c.peerPubID,
