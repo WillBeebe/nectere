@@ -9,6 +9,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration/boardpolicy"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type blockingRegisterFed struct {
@@ -141,5 +142,96 @@ func TestAdvanceRelevantBoardSeq_MatchesEntryRelevant(t *testing.T) {
 		if !slices.Equal(want, got) {
 			t.Fatalf("seq=%d AdvanceRelevantBoardSeq = %v, want %v", e.Seq, got, want)
 		}
+	}
+}
+
+func TestEscalateMember_RespectsStrictModelPin(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	h := newCascadeHarness(t)
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{
+		synthBucketFlashNext: 80,
+		synthBucketAlpha:     80,
+		synthBucketBetaWTU:   80,
+		synthBucketProNext:   80,
+	}))
+	f := h.initSwarm("conv-strict-esc", "Strict Pin Escalation", "Strict pin blocks auto-escalation", func(r *InitSwarmRequest) {
+		r.AutoEscalate = boolPtr(true)
+	})
+	wStrict := spawnParked(f, "w-strict", RoleWorker, "flash-lite", func(r *SpawnMemberRequest) {
+		r.StrictModelPin = true
+	})
+	wSoft := spawnParked(f, "w-soft", RoleWorker, "flash-lite")
+
+	live := f.live()
+	live.mu.Lock()
+	if lbl, ok := f.mgr.escalateMemberLocked(live, wStrict.Name, "blocking dissent", nil); ok {
+		live.mu.Unlock()
+		t.Fatalf("strictly pinned worker escalated unexpectedly to %q", lbl)
+	}
+	if _, ok := f.mgr.escalateMemberLocked(live, wSoft.Name, "blocking dissent", nil); !ok {
+		live.mu.Unlock()
+		t.Fatal("soft-pinned worker failed to escalate")
+	}
+	live.mu.Unlock()
+}
+
+func TestIndexLockFailedSafely_UsesInfraRetryBudget(t *testing.T) {
+	h := newFastHarness(t)
+	f := h.initSwarm("conv-infra-lock", "Index Lock Infra Retry", "index.lock failed_safely auto-retries under infra budget without escalating", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoEscalate = boolPtr(true)
+		r.AutoDispatch = boolPtr(false)
+	})
+	w := spawnParked(f, "w1", RoleWorker, "flash-lite")
+	v := spawnParked(f, "v1", RoleVerifier, "pro-next")
+	f.task("t_lock", "Commit", func(r *CreateTaskRequest) { r.Witnesses = []string{v.Name} })
+	f.claim("t_lock", w.Name, func(r *ClaimTaskRequest) { r.Witnesses = []string{v.Name} })
+	f.report(w.Name, "t_lock", "failed due to index.lock", func(r *ReportWorkRequest) {
+		r.Outcome = nex.WorkFailedSafely
+		r.Summary = "git add failed due to existing index.lock in worktree upper24"
+	})
+	entries, _, err := f.mgr.ReadBoard(f.id, f.coordConv, 0, "", "t_lock", "", 20)
+	noErr(t, err, "ReadBoard t_lock")
+	var rep *BoardEntry
+	for i := range entries {
+		if entries[i].Action == "work_reported" {
+			rep = &entries[i]
+		}
+	}
+	if rep == nil || !slices.Contains(rep.Mentions, v.Name) {
+		t.Fatalf("AutoSettle with remaining infra_retry_budget must still mention required witness @%s: %+v", v.Name, rep)
+	}
+	f.review(v.Name, "t_lock", true, "blocking dissent: payload not committed due to worker failed_safely")
+	st := f.state()
+	rec := st.Tasks["t_lock"]
+	if rec.InfraRetryCount != 1 || rec.CodeReworkCount != 0 || rec.Generation != 2 || rec.Status != TaskStatusActive {
+		t.Fatalf("unexpected task after infra retry: infra=%d rework=%d gen=%d status=%s", rec.InfraRetryCount, rec.CodeReworkCount, rec.Generation, rec.Status)
+	}
+	if st.Members[w.Name].EscalationRung != 0 {
+		t.Fatalf("index.lock infra retry must not escalate worker: %+v", st.Members[w.Name])
+	}
+}
+
+func TestVerifySwarmProofs_InFlightGen2UsesResultProtocolID(t *testing.T) {
+	h := newFastHarness(t)
+	f := h.initSwarm("conv-verify-g2", "Verify Gen2", "VerifySwarmProofs uses t.Result.Lease.ProtocolID during in-flight gen+1", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
+	})
+	w := spawnParked(f, "w1", RoleWorker, "flash-lite")
+	v := spawnParked(f, "v1", RoleVerifier, "pro-next")
+	f.task("t_g2", "Work", func(r *CreateTaskRequest) { r.Witnesses = []string{v.Name} })
+	f.claim("t_g2", w.Name, func(r *ClaimTaskRequest) { r.Witnesses = []string{v.Name} })
+	f.report(w.Name, "t_g2", "attempt 1")
+	f.review(v.Name, "t_g2", true, "needs rework")
+
+	rec := f.state().Tasks["t_g2"]
+	if rec.Generation != 2 || rec.Status != TaskStatusActive {
+		t.Fatalf("expected active gen=2 task, got gen=%d status=%s", rec.Generation, rec.Status)
+	}
+	report, err := f.mgr.VerifySwarmProofs(f.id, false)
+	noErr(t, err, "VerifySwarmProofs")
+	if !report.AllVerified {
+		t.Fatalf("expected AllVerified=true with in-flight gen=2, got items=%+v", report.Items)
 	}
 }

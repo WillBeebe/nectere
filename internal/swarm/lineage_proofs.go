@@ -309,7 +309,7 @@ func (m *Manager) ExportRemoteChildProofBundle(childSwarmID string) (rollupJSON 
 		if t == nil || t.Result == nil {
 			continue
 		}
-		claimReq, claimSig, ok := vault.Claim(t.ProtocolID)
+		claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
 		if !ok {
 			return nil, nil, "", fmt.Errorf("missing claim signature for child task %q", tn)
 		}
@@ -737,7 +737,7 @@ func (m *Manager) verifyLocalSwarmTreeNode(
 			})
 			continue
 		}
-		claimReq, claimSig, ok := vault.Claim(t.ProtocolID)
+		claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
 		if !ok {
 			report.AllVerified = false
 			continue

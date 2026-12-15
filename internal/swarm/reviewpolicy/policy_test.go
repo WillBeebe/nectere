@@ -128,6 +128,30 @@ func TestIsInfraFailure(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "failed_safely git index.lock contention is infra failure",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "git add failed due to existing index.lock in worktree upper24",
+			},
+			want: true,
+		},
+		{
+			name: "dissent quoting git index.lock File exists is infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "fatal: Unable to create '/repo/.git/worktrees/upper20/index.lock': File exists."},
+			},
+			want: true,
+		},
+		{
+			name: "code review mentioning index.lock symbol on completed task is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "cleanup helper should guard against stale index.lock files"},
+			},
+			want: false,
+		},
 	}
 
 	for _, tc := range tests {

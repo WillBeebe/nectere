@@ -1257,6 +1257,7 @@ type WitnessReviewRequest struct {
 	SwarmID     string
 	MemberName  string
 	TaskName    string
+	Generation  uint64
 	Dissent     bool
 	Assessment  string
 	Attestation *nex.ExecutionAttestation

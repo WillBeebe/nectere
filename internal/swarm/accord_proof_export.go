@@ -370,7 +370,7 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			ResultHash: nex.Hash(*t.Result),
 			Outcome:    t.Result.Outcome,
 		}
-		claimReq, claimSig, ok := vault.Claim(t.ProtocolID)
+		claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
 		if !ok {
 			item.Error = "missing claim signature in vault"
 			failedOutcomeHandoff(snap.SwarmID, item.TaskID, item.ResultHash)

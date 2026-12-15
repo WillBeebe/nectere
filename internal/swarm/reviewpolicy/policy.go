@@ -137,7 +137,7 @@ func isInfraFailureText(raw string, isFailedSafely bool) bool {
 	}
 	return isInfraCredentialText(low) ||
 		isInfraTimeoutText(low, isFailedSafely) ||
-		isInfraCodeSyncOrWorktreeText(low) ||
+		isInfraCodeSyncOrWorktreeText(low, isFailedSafely) ||
 		isInfraRemoteExecutionText(low, isFailedSafely)
 }
 
@@ -213,7 +213,12 @@ func isInfraTimeoutText(low string, isFailedSafely bool) bool {
 	return false
 }
 
-func isInfraCodeSyncOrWorktreeText(low string) bool {
+func isInfraCodeSyncOrWorktreeText(low string, isFailedSafely bool) bool {
+	if strings.Contains(low, "index.lock") && (isFailedSafely ||
+		strings.Contains(low, "index.lock': file exists") ||
+		strings.Contains(low, "index.lock: file exists")) {
+		return true
+	}
 	for _, needle := range []string{
 		"commit not materialized",
 		"commit-not-materialized",

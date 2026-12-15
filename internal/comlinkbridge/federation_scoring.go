@@ -151,7 +151,7 @@ const (
 	ScoreHostSwitchCooldown          = 45 * time.Second
 	ScoreHostStickyTTL               = 30 * time.Minute
 	VirtualSlotReservationTTL        = 30 * time.Second
-	VirtualSlotMinHold               = 8 * time.Second
+	VirtualSlotMinHold               = 15 * time.Second
 )
 
 // NormalizePlacementPolicy canonicalizes placement policy names, defaulting to auto_resource.
@@ -274,6 +274,7 @@ type scoreHostConfig struct {
 	coreCap          int
 	ramCapGiB        int
 	slotCap          int
+	maxSpreadCores   int
 }
 
 func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
@@ -523,8 +524,14 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		}
 		if usedSlots > 0 {
 			// Keep the per-slot penalty uncapped for SpreadBatch so oversubscribed
-			// waves (usedSlots > MaxLocalWorkers) keep spreading evenly across hosts.
-			score -= int64(usedSlots) * ScoreHostSpreadSlotPenalty
+			// waves (usedSlots > MaxLocalWorkers) keep spreading across hosts, scaled
+			// inversely by CPUCores relative to the largest eligible candidate so
+			// smaller hosts do not absorb the same queue depth as 64-core peers.
+			pen := int64(usedSlots) * ScoreHostSpreadSlotPenalty
+			if cfg.maxSpreadCores > 0 && capInfo.CPUCores > 0 && capInfo.CPUCores < cfg.maxSpreadCores {
+				pen = (pen * int64(cfg.maxSpreadCores)) / int64(capInfo.CPUCores)
+			}
+			score -= pen
 		}
 	}
 	if len(profile.AvoidPeerCounts) > 0 {
@@ -543,6 +550,27 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 
 func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCandidate, profile TaskProfile) ScoreHostResult {
 	cfg := prepareScoreHostConfig(&profile)
+	if profile.SpreadBatch {
+		reqHK := strings.TrimSpace(profile.RequiredHostKind)
+		considerCores := func(h *HostCandidate) {
+			if !h.Online || h.AuthQuarantined || h.Capacity.CPUCores <= 0 {
+				return
+			}
+			if reqHK != "" && !sliceContainsFold(h.Capacity.HostKinds, reqHK) {
+				return
+			}
+			c := minInt(h.Capacity.CPUCores, 256)
+			if c > cfg.maxSpreadCores {
+				cfg.maxSpreadCores = c
+			}
+		}
+		if includeLocal {
+			considerCores(&local)
+		}
+		for i := range peers {
+			considerCores(&peers[i])
+		}
+	}
 
 	totalCands := len(peers)
 	if includeLocal {

@@ -168,7 +168,16 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 
 	for _, repo := range repos {
 		needsScopedSnapshot := len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths))
-		if task.ReadOnly || (gen <= 1 && !needsScopedSnapshot && !f.autoCheckpointWorkspace) {
+		var (
+			priorCand        *PriorOutSeed
+			priorSeedErr     error
+			priorSeedChecked bool
+		)
+		if !task.ReadOnly && gen > 1 && !needsScopedSnapshot && !f.autoCheckpointWorkspace {
+			priorCand, priorSeedErr = ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			priorSeedChecked = true
+		}
+		if task.ReadOnly || (!needsScopedSnapshot && !f.autoCheckpointWorkspace && (gen <= 1 || (priorSeedErr == nil && priorCand == nil))) {
 			headSHA, hErr := resolveCommitSHA(ctx, repo.dir, "HEAD")
 			if hErr != nil {
 				abortReleases(hErr)
@@ -225,7 +234,10 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		var prepErr error
 		var seed *PriorOutSeed
 		if gen > 1 {
-			cand, seedErr := ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			cand, seedErr := priorCand, priorSeedErr
+			if !priorSeedChecked {
+				cand, seedErr = ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			}
 			if seedErr != nil {
 				log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed lookup failed (swarm=%s task=%s gen=%d repo=%s): %v; using base HEAD",
 					swarmID, task.Name, gen, repo.fp, seedErr)
@@ -968,6 +980,7 @@ func (f *RemoteOperations) SendWitnessReview(ctx context.Context, peer string, r
 		SwarmID:      req.SwarmID,
 		MemberName:   normMem,
 		TaskName:     req.TaskName,
+		Generation:   req.Generation,
 		Dissent:      req.Dissent,
 		Assessment:   req.Assessment,
 		Attestation:  req.Attestation,
