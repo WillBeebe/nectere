@@ -108,6 +108,7 @@ func TestClientSubprocessMCPArgsConditionalFlags(t *testing.T) {
 		cfg := base
 		cfg.CACert = "/etc/ssl/proxy-ca.pem"
 		cfg.AuthHeaderFile = "/var/run/secrets/proxy-headers.txt"
+		cfg.Audience = "https://relay.example/mcp"
 		args, err := mcpArgs(cfg)
 		if err != nil {
 			t.Fatalf("mcpArgs failed: %v", err)
@@ -139,6 +140,7 @@ func TestClientSubprocessMCPArgsConditionalFlags(t *testing.T) {
 		cfg.ClientKey = " /etc/ssl/client.key "
 		cfg.AuthHeaderCmd = " auth-token-helper --audience proxy "
 		cfg.AuthHeaderFile = " /var/run/secrets/proxy-headers.txt "
+		cfg.Audience = " https://relay.example/mcp "
 
 		args, err := mcpArgs(cfg)
 		if err != nil {
