@@ -205,11 +205,16 @@ func cmdSwarm(args []string) {
 		if err != nil {
 			fatalf("%v", err)
 		}
+		verified := swarmVerifyPassed(raw)
 		if *pretty {
 			printSwarmVerifyPretty(raw)
-			return
+		} else {
+			mustPrintJSON(raw, nil)
 		}
-		mustPrintJSON(raw, nil)
+		if !verified {
+			// Scripts and CI gate on the exit status, not the printed verdict.
+			os.Exit(1)
+		}
 	case "prune":
 		id, flagArgs := splitSwarmArgs(rest, map[string]bool{"reason": true})
 		if id == "" {
@@ -339,6 +344,14 @@ func printSwarmStatsPretty(raw []byte) {
 	} else if resp.DiscoveryError != "" {
 		fmt.Printf("Discovery: unavailable (%s)\n", resp.DiscoveryError)
 	}
+}
+
+// swarmVerifyPassed reports whether a /verify response has all_verified=true.
+func swarmVerifyPassed(raw []byte) bool {
+	var rep struct {
+		AllVerified bool `json:"all_verified"`
+	}
+	return json.Unmarshal(raw, &rep) == nil && rep.AllVerified
 }
 
 func printSwarmVerifyPretty(raw []byte) {
