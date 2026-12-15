@@ -186,10 +186,13 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 		}
 
 		// Collect reported tasks exceeding witness stallTimeout for 90s witness liveness fallback.
-		if stallTimeout > 0 {
+		// Paused swarms (swarm-wide hold) must stay silent: no witness re-wakes, escalations,
+		// or remote cancels. Reports whose witnesses were intentionally never woken
+		// (WitnessWakeSkipped) are awaiting a coordinator decision, not a stalled witness.
+		if stallTimeout > 0 && !ls.aggregate.Paused() {
 			for _, tn := range ls.aggregate.TaskOrder() {
 				t := ls.aggregate.Task(tn)
-				if t == nil || t.Status != TaskStatusReported || len(t.RequiredWitnesses) == 0 {
+				if t == nil || t.Status != TaskStatusReported || len(t.RequiredWitnesses) == 0 || t.WitnessWakeSkipped {
 					continue
 				}
 				repAt := t.UpdatedAt
@@ -245,6 +248,9 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 					continue
 				}
 				allActiveLeaseKeys[watchdogActiveTaskKey(ls.aggregate.SwarmID(), t.Name, t.Generation, t.Assignee)] = true
+				if ls.aggregate.Paused() {
+					continue
+				}
 				am := ls.aggregate.Member(t.Assignee)
 				if am != nil && (am.WaitingExplicit || am.State == MemberStateMCPDetached) {
 					continue
@@ -616,8 +622,14 @@ func (m *Manager) rewakeStalledWitness(sr stalledReviewTask, uw stalledWitnessIn
 }
 
 func (m *Manager) escalateStalledWitness(sr stalledReviewTask, witnessName, cause string) {
+	evID := fmt.Sprintf("witness-stall-%s-%d-%s", sr.taskName, sr.generation, witnessName)
+	// The watchdog's in-memory dedup resets on restart; the persisted attention log does
+	// not, so never re-wake @coordinator for a (task, gen, witness) already escalated.
+	if m.hasAttentionEvent(sr.swarmID, evID) {
+		return
+	}
 	m.recordAttention(sr.swarmID, AttentionEvent{
-		ID:         fmt.Sprintf("witness-stall-%s-%d-%s", sr.taskName, sr.generation, witnessName),
+		ID:         evID,
 		MemberName: witnessName,
 		Kind:       "system",
 		Summary:    fmt.Sprintf("Witness @%s stalled on task %q (%s)", witnessName, sr.taskName, cause),
@@ -662,4 +674,14 @@ func (m *Manager) onWakeDeferredForConversation(swarmID, memberName, expectedCon
 		m.markDirtyLocked(ls)
 	}
 	ls.mu.Unlock()
+}
+
+func (m *Manager) hasAttentionEvent(swarmID, eventID string) bool {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return false
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	return ls.aggregate.Hydrated() && ls.aggregate.HasAttentionID(eventID)
 }

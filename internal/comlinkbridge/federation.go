@@ -859,6 +859,9 @@ type persistedCircuit struct {
 	Streams        []virtualStream  `json:"streams,omitempty"`
 	QueuedOutbound []queuedOutbound `json:"queued_outbound,omitempty"`
 	UpdatedAt      time.Time        `json:"updated_at"`
+	// Per-peer git_ref fetch-failure cooldown, restored on restart.
+	GitRefFailures      int       `json:"git_ref_failures,omitempty"`
+	GitRefCooldownUntil time.Time `json:"git_ref_cooldown_until,omitzero"`
 }
 
 // RemoteChildRecord tracks an active or completed federated child swarm in
@@ -1421,6 +1424,7 @@ func persistedCircuitLocked(c *hostCircuit) persistedCircuit {
 		QueuedOutbound: persistedQueue,
 		UpdatedAt:      c.lastActivity,
 	}
+	pc.GitRefFailures, pc.GitRefCooldownUntil = peerGitRefCooldownState(c.peerNumber)
 	for _, st := range c.streams {
 		pc.Streams = append(pc.Streams, *st)
 	}

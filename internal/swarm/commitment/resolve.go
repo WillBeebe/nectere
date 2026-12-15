@@ -53,7 +53,7 @@ func (a ResolveAdapter) CommitResolve(req lifecycle.ResolveCommit) (lifecycle.Re
 	if a.Protocols == nil || a.Coordination == nil || a.Claims == nil {
 		return receipt, fmt.Errorf("resolve adapter requires protocol, coordination and claim stores")
 	}
-	if req.Outcome == "incomplete" {
+	if req.Outcome == "incomplete" || req.CloseIncomplete {
 		if a.Coordinator == nil {
 			return receipt, fmt.Errorf("coordinator incomplete signer missing")
 		}

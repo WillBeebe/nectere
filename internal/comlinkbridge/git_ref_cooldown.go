@@ -15,6 +15,9 @@ const (
 	defaultPeerGitRefFailureCooldown = 15 * time.Minute
 	maxPeerGitRefFailureCooldown     = 30 * time.Minute
 	maxPeerGitRefCooldownEntries     = 256
+	// peerGitRefProbeTimeout bounds how long one half-open probe may hold the
+	// only git_ref route to a peer before another member may probe.
+	peerGitRefProbeTimeout = 10 * time.Minute
 )
 
 type gitRefCooldownEntry struct {
@@ -27,6 +30,9 @@ type gitRefCooldownEntry struct {
 type peerGitRefCooldownEntry struct {
 	failures int
 	until    time.Time
+	// Half-open probe after until: one (swarm, member) route may use git_ref.
+	probeKey string
+	probeAt  time.Time
 }
 
 var (
@@ -221,7 +227,25 @@ func recordPeerGitRefFetchFailure(peerNum string, now time.Time) (bool, time.Dur
 	return true, dur
 }
 
+// isPeerGitRefHealthyAt is the read-only check used for scoring, advertising, and cache
+// reuse. A peer with any recorded failure stays unhealthy until a half-open probe
+// (acquirePeerGitRefProbe) succeeds and clears the entry, so a cooldown expiry (or a
+// restart that restored it) never releases a whole batch onto a still-broken git_ref.
 func isPeerGitRefHealthyAt(peerNum string, now time.Time) bool {
+	key := strings.TrimSpace(peerNum)
+	if key == "" {
+		return false
+	}
+	gitRefCooldownMu.Lock()
+	_, ok := peerGitRefCooldownEntries[key]
+	gitRefCooldownMu.Unlock()
+	return !ok
+}
+
+// acquirePeerGitRefProbe decides whether a dispatch route for probeKey (swarm+member) may
+// use git_ref to peerNum: always when the peer has no failures, never inside an active
+// cooldown, and for exactly one probeKey at a time once the cooldown has expired.
+func acquirePeerGitRefProbe(peerNum, probeKey string, now time.Time) bool {
 	key := strings.TrimSpace(peerNum)
 	if key == "" {
 		return false
@@ -230,9 +254,63 @@ func isPeerGitRefHealthyAt(peerNum string, now time.Time) bool {
 		now = time.Now()
 	}
 	gitRefCooldownMu.Lock()
+	defer gitRefCooldownMu.Unlock()
 	ent, ok := peerGitRefCooldownEntries[key]
-	gitRefCooldownMu.Unlock()
-	return !ok || !now.Before(ent.until)
+	if !ok {
+		return true
+	}
+	if now.Before(ent.until) || probeKey == "" {
+		return false
+	}
+	if ent.probeKey != "" && ent.probeKey != probeKey && now.Sub(ent.probeAt) < peerGitRefProbeTimeout {
+		return false
+	}
+	ent.probeKey, ent.probeAt = probeKey, now
+	peerGitRefCooldownEntries[key] = ent
+	return true
+}
+
+// notePeerGitRefProbeSuccess clears peerNum's cooldown when the half-open probe holder
+// reports without a git_ref fetch failure. Reports from other members are ignored.
+func notePeerGitRefProbeSuccess(peerNum, probeKey string) bool {
+	key := strings.TrimSpace(peerNum)
+	if key == "" || probeKey == "" {
+		return false
+	}
+	gitRefCooldownMu.Lock()
+	defer gitRefCooldownMu.Unlock()
+	ent, ok := peerGitRefCooldownEntries[key]
+	if !ok || ent.probeKey != probeKey {
+		return false
+	}
+	delete(peerGitRefCooldownEntries, key)
+	return true
+}
+
+// peerGitRefCooldownState returns the persisted portion of peerNum's cooldown.
+func peerGitRefCooldownState(peerNum string) (int, time.Time) {
+	gitRefCooldownMu.Lock()
+	defer gitRefCooldownMu.Unlock()
+	ent := peerGitRefCooldownEntries[strings.TrimSpace(peerNum)]
+	return ent.failures, ent.until
+}
+
+// restorePeerGitRefCooldown reinstalls a persisted cooldown after restart (half-open
+// probe state is intentionally not restored).
+func restorePeerGitRefCooldown(peerNum string, failures int, until time.Time) {
+	key := strings.TrimSpace(peerNum)
+	if key == "" || failures <= 0 {
+		return
+	}
+	gitRefCooldownMu.Lock()
+	defer gitRefCooldownMu.Unlock()
+	if cur, ok := peerGitRefCooldownEntries[key]; ok && cur.failures >= failures && !cur.until.Before(until) {
+		return
+	}
+	if _, ok := peerGitRefCooldownEntries[key]; !ok && len(peerGitRefCooldownEntries) >= maxPeerGitRefCooldownEntries {
+		return
+	}
+	peerGitRefCooldownEntries[key] = peerGitRefCooldownEntry{failures: failures, until: until}
 }
 
 func clearPeerGitRefFailure(peerNum string) {

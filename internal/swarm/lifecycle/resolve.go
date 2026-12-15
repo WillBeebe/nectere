@@ -21,6 +21,11 @@ type ResolveCommit struct {
 	AttemptHeight, ReturnByHeight                      uint64
 	Outputs, FailureOutputs, SuccessorSpecs            []string
 	Artifacts                                          map[string]nex.ArtifactRef
+	// CloseIncomplete closes the Nexum attempt with an IncompleteReturn while the
+	// swarm-level Outcome stays "reject". It is used to retry deterministic
+	// infrastructure failures whose witnesses were intentionally never woken:
+	// a Nexum "resolve" requires every required witness review, "incomplete" does not.
+	CloseIncomplete bool
 }
 
 // ResolveReceipt is only returned after protocol commitment, finalization and
@@ -107,6 +112,12 @@ func projectResolve(rec *model.TaskRecord, in ResolveTransition) ResolveResult {
 	case nex.TaskRejected:
 		SetTaskStatus(rec, model.TaskStatusRejected, in.Now)
 	default:
+		if in.Outcome == "reject" {
+			// ResolveCommit.CloseIncomplete: the Nexum attempt closed incomplete, but the
+			// coordinator's decision is a retry, so the task stays reclaimable.
+			SetTaskStatus(rec, model.TaskStatusRejected, in.Now)
+			break
+		}
 		SetTaskStatus(rec, model.TaskStatusIncomplete, in.Now)
 	}
 	rec.UpdatedAt = in.Now

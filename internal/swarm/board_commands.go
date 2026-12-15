@@ -737,6 +737,9 @@ func (ls *liveSwarm) describePendingActionsLocked(mem *MemberRecord) []string {
 // collectPendingWorkLocked inspects all pending actionable work for mem under ls.mu.Lock().
 func (ls *liveSwarm) collectPendingWorkLocked(mem *MemberRecord) (*PendingWork, uint64) {
 	pw := &PendingWork{}
+	// A swarm-wide hold (paused) defers reviews and resolutions, so they must not block
+	// members (including @coordinator) from parking via nex_wait.
+	paused := ls.aggregate.Paused()
 	for _, tn := range ls.aggregate.TaskOrder() {
 		t := ls.aggregate.Task(tn)
 		if t == nil {
@@ -744,6 +747,9 @@ func (ls *liveSwarm) collectPendingWorkLocked(mem *MemberRecord) (*PendingWork, 
 		}
 		if t.Status == TaskStatusActive && t.Assignee == mem.Name {
 			pw.ActiveTasks = append(pw.ActiveTasks, t.Name)
+		}
+		if paused {
+			continue
 		}
 		if (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) && slices.Contains(t.RequiredWitnesses, mem.Name) {
 			if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {

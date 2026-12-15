@@ -248,12 +248,52 @@ func TestPeerGitRefCooldown_BackoffMatcherAndRouteSuppression(t *testing.T) {
 	if !isPeerGitRefHealthyAt(peerGood, now.Add(time.Minute)) {
 		t.Fatal("unrelated peer must stay healthy")
 	}
-	if !isPeerGitRefHealthyAt(peerBad, now.Add(15*time.Minute)) {
-		t.Fatal("peer should expire cooldown at 15m")
+	// L31: expiry is half-open. Read-only checks stay unhealthy, exactly one route probes.
+	if isPeerGitRefHealthyAt(peerBad, now.Add(15*time.Minute)) {
+		t.Fatal("expired cooldown must stay half-open (unhealthy) until a probe succeeds")
 	}
-	entered3, dur3 := recordPeerGitRefFetchFailure(peerBad, now.Add(15*time.Minute))
+	if acquirePeerGitRefProbe(peerBad, "swm\x00w-a", now.Add(14*time.Minute)) {
+		t.Fatal("no probe may be granted inside the active window")
+	}
+	if !acquirePeerGitRefProbe(peerBad, "swm\x00w-a", now.Add(15*time.Minute)) {
+		t.Fatal("first route after expiry must be granted the probe")
+	}
+	if !acquirePeerGitRefProbe(peerBad, "swm\x00w-a", now.Add(16*time.Minute)) {
+		t.Fatal("probe holder may re-route while its probe is active")
+	}
+	for i := 0; i < 40; i++ {
+		if acquirePeerGitRefProbe(peerBad, fmt.Sprintf("swm\x00w-%d", i), now.Add(16*time.Minute)) {
+			t.Fatalf("concurrent route %d must not get git_ref while a probe is in flight", i)
+		}
+	}
+	// The holder's re-route at 16m refreshed probeAt, so hand-off is due at 16m+timeout.
+	if acquirePeerGitRefProbe(peerBad, "swm\x00w-b", now.Add(15*time.Minute+peerGitRefProbeTimeout)) {
+		t.Fatal("probe refreshed by its holder must not be handed off early")
+	}
+	if !acquirePeerGitRefProbe(peerBad, "swm\x00w-b", now.Add(16*time.Minute+peerGitRefProbeTimeout)) {
+		t.Fatal("stale probe must be handed to another route after peerGitRefProbeTimeout")
+	}
+	if notePeerGitRefProbeSuccess(peerBad, "swm\x00w-a") {
+		t.Fatal("success from a non-holder must not clear the cooldown")
+	}
+	entered3, dur3 := recordPeerGitRefFetchFailure(peerBad, now.Add(26*time.Minute))
 	if !entered3 || dur3 != 30*time.Minute {
 		t.Fatalf("second window = (%v, %v), want (true, 30m)", entered3, dur3)
+	}
+	if !acquirePeerGitRefProbe(peerBad, "swm\x00w-c", now.Add(56*time.Minute)) || !notePeerGitRefProbeSuccess(peerBad, "swm\x00w-c") {
+		t.Fatal("probe after second window should be granted and its success should clear the cooldown")
+	}
+	if !isPeerGitRefHealthyAt(peerBad, now.Add(56*time.Minute)) {
+		t.Fatal("peer must be healthy after a successful probe")
+	}
+
+	// L31: persisted cooldown survives restart via persistedCircuit fields.
+	recordPeerGitRefFetchFailure(peerBad, now)
+	failures, until := peerGitRefCooldownState(peerBad)
+	resetGitRefRemoteCooldownForTest()
+	restorePeerGitRefCooldown(peerBad, failures, until)
+	if isPeerGitRefHealthyAt(peerBad, now.Add(time.Minute)) || acquirePeerGitRefProbe(peerBad, "swm\x00w-a", now.Add(time.Minute)) {
+		t.Fatal("restored cooldown must keep suppressing git_ref after restart")
 	}
 	clearPeerGitRefFailure(peerBad)
 
@@ -439,5 +479,38 @@ func TestInboundHelloTimeoutAndAuthError_PreserveActiveStreamsAndCloseCleansDisp
 	fed.mu.unlockInternal()
 	if rem != 0 {
 		t.Fatalf("expected 0 remaining dispatches after CloseRemoteMember, got %d", rem)
+	}
+}
+
+// L31: the per-peer git_ref cooldown round-trips through the SQLite circuit record.
+func TestPeerGitRefCooldown_PersistsThroughCircuitRecord(t *testing.T) {
+	resetGitRefRemoteCooldownForTest()
+	t.Cleanup(resetGitRefRemoteCooldownForTest)
+	dir := t.TempDir()
+	st, err := newSQLFederationStore(filepath.Join(dir, "fed.db"), "")
+	if err != nil {
+		t.Fatalf("newSQLFederationStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	peer := syntheticPeerNumber(31)
+	now := time.Now().UTC()
+	recordPeerGitRefFetchFailure(peer, now)
+	pc := persistedCircuitLocked(&hostCircuit{peerNumber: peer, state: CircuitOnline, streams: map[streamKey]*virtualStream{}, lastActivity: now})
+	if pc.GitRefFailures != 1 || !pc.GitRefCooldownUntil.After(now) {
+		t.Fatalf("persisted circuit missing cooldown: %+v", pc)
+	}
+	fp := &federationPersistence{store: st}
+	fp.persistCircuitPointOrSnapshot(pc, false, persistedFederationState{}, 1)
+
+	resetGitRefRemoteCooldownForTest()
+	snap, err := st.LoadAll()
+	if err != nil || len(snap.Circuits) != 1 {
+		t.Fatalf("LoadAll = %+v, %v", snap.Circuits, err)
+	}
+	got := snap.Circuits[0]
+	restorePeerGitRefCooldown(got.PeerNumber, got.GitRefFailures, got.GitRefCooldownUntil)
+	if isPeerGitRefHealthyAt(peer, now.Add(time.Minute)) || acquirePeerGitRefProbe(peer, "swm\x00w", now.Add(time.Minute)) {
+		t.Fatal("cooldown must survive a persist/load round-trip")
 	}
 }

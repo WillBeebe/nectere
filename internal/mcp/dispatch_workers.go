@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -855,6 +856,30 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		return map[string]any{"models": models}, b.String(), nil
 
 	case "switch_model", "model":
+		if names := strSliceArg(args, "names"); len(names) > 0 {
+			if single := strArg(args, "name"); single != "" && !slices.Contains(names, single) {
+				names = append(names, single)
+			}
+			model := strArg(args, "model")
+			var switched []*swarm.MemberRecord
+			var errs []string
+			for _, n := range names {
+				mem, err := e.Swarms.SwitchModel(ctx, swarmID, callerConvID, n, model)
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("%s: %v", n, err))
+					continue
+				}
+				switched = append(switched, mem)
+			}
+			if len(switched) == 0 && len(errs) > 0 {
+				return nil, "", fmt.Errorf("batch switch_model failed for all %d member(s): %s", len(names), strings.Join(errs, "; "))
+			}
+			txt := fmt.Sprintf("Batch switch_model: switched %d/%d member(s) to %s", len(switched), len(names), model)
+			if len(errs) > 0 {
+				txt += fmt.Sprintf("; %d error(s): %s", len(errs), strings.Join(errs, "; "))
+			}
+			return map[string]any{"switched": switched, "errors": errs}, txt, nil
+		}
 		mem, err := e.Swarms.SwitchModel(ctx, swarmID, callerConvID, strArg(args, "name"), strArg(args, "model"))
 		if err != nil {
 			return nil, "", err
@@ -1012,6 +1037,40 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 	case "swap_stalled_witness":
 		if strings.TrimSpace(callerConvID) == "" {
 			return nil, "", errors.New("only healer or @coordinator may invoke swap_stalled_witness")
+		}
+		if rawSwaps, ok := args["swaps"].([]any); ok && len(rawSwaps) > 0 {
+			var results []*swarm.SwapStalledWitnessResult
+			var errs, lines []string
+			for i, raw := range rawSwaps {
+				item, _ := raw.(map[string]any)
+				taskName, stalled := strArg(item, "task_name"), strArg(item, "stalled_witness")
+				if taskName == "" || stalled == "" {
+					errs = append(errs, fmt.Sprintf("swaps[%d]: task_name and stalled_witness are required", i))
+					continue
+				}
+				res, err := e.Swarms.SwapStalledWitness(ctx, swarm.SwapStalledWitnessRequest{
+					SwarmID:            swarmID,
+					CallerConvID:       callerConvID,
+					TaskName:           taskName,
+					StalledWitness:     stalled,
+					ReplacementWitness: strArg(item, "replacement_witness"),
+					Reason:             strArg(args, "reason"),
+				})
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("%s: %v", taskName, err))
+					continue
+				}
+				results = append(results, res)
+				lines = append(lines, fmt.Sprintf("%s: @%s -> @%s (gen %d -> %d)", res.Task.Name, res.StalledWitness, res.ReplacementWitness, res.PriorGeneration, res.NewGeneration))
+			}
+			if len(results) == 0 && len(errs) > 0 {
+				return nil, "", fmt.Errorf("batch swap_stalled_witness failed for all %d swap(s): %s", len(rawSwaps), strings.Join(errs, "; "))
+			}
+			txt := fmt.Sprintf("Batch swap_stalled_witness: swapped %d/%d: %s", len(results), len(rawSwaps), strings.Join(lines, ", "))
+			if len(errs) > 0 {
+				txt += fmt.Sprintf("; %d error(s): %s", len(errs), strings.Join(errs, "; "))
+			}
+			return map[string]any{"swapped": results, "errors": errs}, txt, nil
 		}
 		res, err := e.Swarms.SwapStalledWitness(ctx, swarm.SwapStalledWitnessRequest{
 			SwarmID:            swarmID,

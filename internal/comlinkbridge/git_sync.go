@@ -460,7 +460,9 @@ func runHardenedGitWithStdin(ctx context.Context, repoDir, stdinData string, arg
 
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Dir = repoDir
-	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), []string{"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"})
+	// GIT_OPTIONAL_LOCKS=0: read-only probes (status) must never take a worktree's
+	// index.lock for an opportunistic index refresh while an agent commits there.
+	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), []string{"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0"})
 	if stdinData != "" {
 		cmd.Stdin = strings.NewReader(stdinData)
 	}

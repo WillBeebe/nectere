@@ -54,11 +54,44 @@ func (f *PeerSessions) notePeerGitRefFetchFailure(peerNum, swarmID, memberName, 
 	if !entered {
 		return
 	}
+	f.persistPeerGitRefCooldown(peerNum)
 	log.Printf("[comlinkbridge/federation] peer %.16s reported git_ref fetch failure via %s (swarm=%s member=%s task=%s); suppressing git_ref for peer for %s and falling back to git_bundle",
 		peerNum, source, swarmID, memberName, taskName, cd.Round(time.Second))
 	f.mu.Lock()
 	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()
+}
+
+func peerGitRefProbeKey(swarmID, memberName string) string {
+	return swarmID + "\x00" + normalizeMember(memberName)
+}
+
+// notePeerGitRefReportOK clears a half-open git_ref cooldown when the probe holder
+// reports without a git_ref fetch failure.
+func (f *PeerSessions) notePeerGitRefReportOK(peerNum, swarmID, memberName string) {
+	if f == nil || !notePeerGitRefProbeSuccess(peerNum, peerGitRefProbeKey(swarmID, memberName)) {
+		return
+	}
+	log.Printf("[comlinkbridge/federation] peer %.16s git_ref probe succeeded (swarm=%s member=%s); re-enabling git_ref", peerNum, swarmID, memberName)
+	f.persistPeerGitRefCooldown(peerNum)
+	f.mu.Lock()
+	f.publishPeerDirSnapshotLocked()
+	f.mu.Unlock()
+}
+
+// persistPeerGitRefCooldown point-persists peerNum's circuit so the git_ref cooldown
+// survives restarts.
+func (f *PeerSessions) persistPeerGitRefCooldown(peerNum string) {
+	f.mu.lockInternal()
+	c := f.circuits[peerNum]
+	if c == nil || c.state == CircuitClosed || !f.persistence.enabled() {
+		f.mu.unlockInternal()
+		return
+	}
+	pc := persistedCircuitLocked(c)
+	seq := f.persistence.nextRevision()
+	f.mu.unlockInternal()
+	f.persistCircuitPointOrSnapshot(pc, false, persistedFederationState{}, seq)
 }
 
 func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
@@ -392,6 +425,8 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		}
 		if op.Outcome == nex.WorkFailedSafely && (isPeerGitRefFetchFailureText(op.Summary) || isPeerGitRefFetchFailureText(content)) {
 			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, targetTask, "work_report")
+		} else {
+			f.notePeerGitRefReportOK(peerNum, swarmID, memberName)
 		}
 		submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
 		if submitted {
@@ -438,6 +473,8 @@ func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ strin
 		}
 		if op.Dissent && isPeerGitRefFetchFailureText(op.Assessment) {
 			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, op.TaskName, "witness_review")
+		} else {
+			f.notePeerGitRefReportOK(peerNum, swarmID, memberName)
 		}
 		f.operations.submitWitnessReview(swarmID, memberName, op)
 	})

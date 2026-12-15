@@ -367,6 +367,7 @@ type TaskRecord struct {
 	DissentPolicyExplicit bool   `json:"dissent_policy_explicit,omitempty"`
 	PlanRegistered        bool   `json:"plan_registered"`
 	SpeculativeWinner     bool   `json:"speculative_winner,omitempty"`
+	WitnessWakeSkipped    bool   `json:"witness_wake_skipped,omitempty"` // current infra failed_safely report did not wake witnesses (cleared on claim)
 }
 
 // TaskLifecycleReceipt is a coordinator-signed Ed25519 audit record emitted on
