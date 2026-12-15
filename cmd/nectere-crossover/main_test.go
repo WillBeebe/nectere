@@ -1,0 +1,33 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestCommands(t *testing.T) {
+	for _, tc := range []struct{ command, input, key string }{
+		{"plan", `{"seed":"s","subjects":["a"],"models":["m"],"rounds":1}`, "rounds"},
+		{"report", `{"subject":"a","model":"m","lane":"shadow","evidence":"v1","template":"t","run":"r","status":"ok","text":"private","elapsed_ms":5}`, "lanes"},
+	} {
+		var out bytes.Buffer
+		if err := run([]string{tc.command}, strings.NewReader(tc.input), &out); err != nil {
+			t.Fatal(err)
+		}
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(out.Bytes(), &obj) != nil || obj[tc.key] == nil || strings.Contains(out.String(), "private") {
+			t.Fatal("invalid report")
+		}
+	}
+}
+
+func TestRejectWithoutPartialOutput(t *testing.T) {
+	for _, args := range [][]string{nil, {"send"}, {"plan", "--run"}, {"plan"}, {"report"}} {
+		var out bytes.Buffer
+		if err := run(args, strings.NewReader("private"), &out); err == nil || out.Len() != 0 || strings.Contains(err.Error(), "private") {
+			t.Fatal("expected private failure")
+		}
+	}
+}

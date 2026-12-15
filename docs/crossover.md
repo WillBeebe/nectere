@@ -1,0 +1,92 @@
+# Offline model crossover
+
+Use `nectere-crossover` to rotate models across a fixed set of personas, collect observations from completed Nectere runs and compare their answers. All three commands read standard input and write JSON or NDJSON to standard output. They work offline and leave live routing and agent memory unchanged.
+
+Build the command from the Nectere repository root and put it on your path for the examples below.
+
+```sh
+go build -o bin/nectere-crossover ./cmd/nectere-crossover
+export PATH="$PWD/bin:$PATH"
+```
+
+## Plan a rotation
+
+From the Nectere repository root, run
+
+```sh
+go run ./cmd/nectere-crossover plan <<'JSON'
+{"seed":"winter-1","subjects":["a","b","c","d"],"models":["x","y","z"],"rounds":6}
+JSON
+```
+
+The output has one key, `rounds`, containing an ordered array of `{subject:model}` objects. Save the seed, input and schedule with the experiment. Input order does not affect assignments. Extending the number of rounds preserves the earlier assignments.
+
+The planner sorts both lists, shuffles subjects with a seeded generator and divides them into groups the size of the model list. Each group uses its own randomly permuted Latin square. With 23 subjects and five models, each model receives four or five subjects per round. Every subject sees each model exactly once in each five-round cycle. The next cycle reshuffles the columns and avoids an immediate repeat when there are multiple models. The randomized unit is a group, so assignments within a round are dependent.
+
+Provide 1–10,000 subjects, 1–1,000 models and 1–10,000 rounds, with at most one million assignments. Labels are case-sensitive. Use unique labels within each list. The seed and labels must be nonempty, at most 256 bytes each, free of control characters and without surrounding whitespace. The plan document limit is 4 MiB.
+
+## Collect isolated observations
+
+For a Nectere DAG with one subject per node, pipe a terminal run directly into the analyzer. Use the node ID as the stable subject key across trials. Choose the two IDs below from the fixed stimulus and prompt template, independently of the changing subject context.
+
+```sh
+dag-ctl status "$RUN_ID" --json |
+  nectere-crossover observe shadow "$EVIDENCE_ID" "$TEMPLATE_ID" |
+  nectere-crossover report
+```
+
+The intermediate stream contains private final answers. Keep it off public logs. Combine multiple such streams before `report` for matched analysis. The adapter selects the resolved model label or enum. It rejects missing routes, incomplete nodes and inconsistent timestamps before emitting any records. Each node contributes one outcome, so elapsed time includes queueing and any internal retries. A separate retry DAG has its own run ID. The adapter projects data and leaves handoff verification to the source workflow.
+
+Route experiments through a separate harness with a frozen persona snapshot, evidence and prompt template. Keep shadow answers, retries and tools out of the live task, routing and memory paths. A `lane` value is a reporting label. Isolation of the actual calls is the harness’s responsibility.
+
+Emit one JSON object per line. The following four attempts produce one successful same-person comparison and one successful same-model comparison.
+
+```sh
+go run ./cmd/nectere-crossover report <<'NDJSON'
+{"subject":"a","model":"x","run":"r1","lane":"shadow","evidence":"e1","template":"t1","status":"ok","elapsed_ms":70,"text":"Hold one note."}
+{"subject":"b","model":"x","run":"r1","lane":"shadow","evidence":"e1","template":"t1","status":"ok","elapsed_ms":80,"text":"Hold one note!"}
+{"subject":"a","model":"y","run":"r2","lane":"shadow","evidence":"e1","template":"t1","status":"ok","elapsed_ms":91,"text":"Leave space."}
+{"subject":"b","model":"y","run":"r2","lane":"shadow","evidence":"e1","template":"t1","status":"timeout","elapsed_ms":3000}
+NDJSON
+```
+
+| Field | Meaning |
+| --- | --- |
+| `subject`, `model` | Nonprivate labels. Both appear in output. Prefer the resolved model ID if routing can change it. |
+| `run` | Unique attempt ID within a lane, subject and model. Give retries separate IDs. Duplicate attempts invalidate the report. |
+| `lane` | `shadow` or `live`. Existing live observations are optional. |
+| `evidence`, `template` | Opaque labels for immutable evidence and prompt template versions. Change these whenever the comparable inputs change. |
+| `status` | `ok`, `error`, `timeout` or `skipped`. Use explicit skipped rows to represent planned gaps. |
+| `elapsed_ms` | Integer from zero through 604,800,000. Use zero for skipped attempts. |
+| `text` | Answer text, required for `ok`. Supply the substantive answer after removing fixed wrappers or repeated JSON keys. Other statuses are never scored. |
+
+Protect the source NDJSON as private data. The report retains subject and model labels and numeric aggregates. It omits answers, answer fingerprints, run IDs, evidence IDs and template IDs. Errors identify the line or constraint without echoing its contents. Unknown fields are rejected.
+
+## Read a report
+
+Within each lane, only attempts with identical evidence **and** template IDs can pair. The report counts each eligible unordered pair once, including failures. Only two successful answers form a scored pair. The same categories are also calculated per subject. A pair involving two subjects contributes to each subject’s own report, so summing those counts would double-count it.
+
+| Field under `lanes.shadow.pairs` | What is held constant |
+| --- | --- |
+| `same_subject_other_model` | Same persona, changing model |
+| `same_model_other_subject` | Same model, changing persona |
+| `same_subject_same_model` | Repeat observations of the same combination |
+| `other_subject_other_model` | A baseline with both changed |
+
+Each category gives `eligible`, `scored`, `normalized_matches`, `match_rate` and `mean_jaccard`. Normalize to lowercase runs of Unicode letters and numbers. A normalized match preserves word order and repetition. Jaccard counts the distinct words shared by the two answers divided by all their distinct words. A successful answer must have at least one word. When no pair is scored, both rates are null.
+
+For the example, the two successful answers from model x have identical normalized words. Persona a uses disjoint vocabularies across models. A high same-model match rate across people can flag repeated model phrasing. Compare it with same-person matches across models, repeat consistency and the baseline. Shared words alone cannot establish identity, intent or semantic equivalence. Repeated attempts create more pairs and weight those cells more heavily. Pairs that share an answer are statistically dependent.
+
+`outcomes` counts successes, errors, timeouts and skipped tasks. Total, mean and nearest-rank p95 durations include timed-out and failed calls and exclude skipped tasks. `models` breaks down outcomes by model. `coverage` lists evidence/template strata and distinct observed and successful subject/model cells across all strata. `grid_cells` uses all observed subject and model labels in the lane. An entirely absent subject or model cannot be inferred. For an individual subject the denominator is the number of models observed in the lane.
+
+`shadow_vs_live` compares only the same subject with matching evidence and template across lanes, split into unchanged and changed models. It uses all qualifying cross-lane pairs, including separate retries. The live lane's own results are independent of shadow rows.
+
+The analyzer accepts at most 20,000 rows of data, 32 MiB total and under 1 MiB per line. It bounds work at two million eligible pairs and 200 million word lookups. Split larger jobs along evidence or template boundaries to preserve matching.
+
+## Verify
+
+```sh
+go test ./internal/crossover ./cmd/nectere-crossover
+```
+
+Tests include 230 synthetic observations over two cycles with deliberately identical answers by model. They also exercise partial cycles, failures, privacy, missing cells and separation between live and shadow outcomes.
