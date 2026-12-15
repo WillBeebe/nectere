@@ -131,6 +131,7 @@ globalThis.document = {
     style: { setProperty: () => {} },
     setAttribute: (k, v) => { docAttrs[k] = String(v); },
     getAttribute: (k) => docAttrs[k] ?? null,
+    removeAttribute: (k) => { delete docAttrs[k]; },
   },
   body: getOrMake('body'),
   getElementById: (id) => getOrMake(id),
@@ -150,6 +151,10 @@ N.swarm = { onPrefsChanged: () => { prefsChangedCalls += 1; } };
 N.ui.bindStoreSubscriptions();
 N.ui.bindPrefsControls();
 N.ui.syncUIScaleButtons(N.ui.getUIScale());
+N.ui.applyPlasmaBrightnessDOM(125);
+assert(docAttrs['data-plasma-boost'] === '1', 'custom brightness sets the boost flag');
+N.ui.applyPlasmaBrightnessDOM(null);
+assert(!('data-plasma-boost' in docAttrs), 'resetting brightness removes the boost flag');
 
 assert(docAttrs['data-ui-scale'] === 'auto', 'initial data-ui-scale must be auto, got ' + docAttrs['data-ui-scale']);
 assert(scaleButtons[0].classList.contains('active') && scaleButtons[0].getAttribute('aria-pressed') === 'true', 'Auto button active initially');
@@ -297,6 +302,7 @@ globalThis.document = {
     style: { setProperty: () => {} },
     setAttribute: (k, v) => { docAttrs[k] = String(v); },
     getAttribute: (k) => docAttrs[k] ?? null,
+    removeAttribute: (k) => { delete docAttrs[k]; },
   },
   body: makeSvgNode('body'),
   head: makeSvgNode('head'),
