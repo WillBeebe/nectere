@@ -665,7 +665,11 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 		if UsesVerifierReserve(req.QuotaClass, req.Role) && req.RequireStrictCrossFamily {
 			return CascadeDecision{}, false, ErrStrictCrossFamilyExhausted
 		}
-		if dec, ok := fb3P("3P exhausted/disabled -> automatic equivalent-rank Google fallback"); ok {
+		note := "3P exhausted/disabled -> automatic equivalent-rank Google fallback"
+		if primBV != nil && primBV.recent429s >= 2 && !eval.is3PExhausted() && !primBV.frozen && !primBV.disabledAll {
+			note = fmt.Sprintf("3P rate-limited (recent_429s=%d) -> automatic equivalent-rank Google fallback", primBV.recent429s)
+		}
+		if dec, ok := fb3P(note); ok {
 			return dec, true, nil
 		}
 		return CascadeDecision{}, false, fmt.Errorf("3P quota exhausted and no healthy Google fallback model available")

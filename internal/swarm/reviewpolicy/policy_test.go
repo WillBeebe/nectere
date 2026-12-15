@@ -394,6 +394,21 @@ func TestIsQuotaExhaustedReview(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "llm_review_quoting_worker_resource_exhausted_ignored",
+			text: `VERIFY-RECEIPT name=s247 observed_bytes=0 receipt_ok=no Blocking dissent: worker never executed and reported "remote worker execution failed: rpc /exa.language_server_pb.LanguageServerService/WaitForConversationFullyIdle status 500: transport error (ResourceExhausted, HTTP 429): Individual quota reached."`,
+			want: false,
+		},
+		{
+			name: "code_sync_fail_closed_mentioning_429_ignored",
+			text: "fail-closed dissent: remote verifier code_sync worktree unpack failed: HTTP 429 from mirror",
+			want: false,
+		},
+		{
+			name: "malformed_json_fail_closed_quoting_429_ignored",
+			text: "fail-closed dissent: unparseable verifier response (raw: WaitForConversationFullyIdle RPC ResourceExhausted HTTP 429)",
+			want: false,
+		},
+		{
 			name: "empty_ignored",
 			text: "   ",
 			want: false,
@@ -402,6 +417,31 @@ func TestIsQuotaExhaustedReview(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := IsQuotaExhaustedReview(tc.text); got != tc.want {
 				t.Fatalf("IsQuotaExhaustedReview(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsQuotaExhaustedWorkReport(t *testing.T) {
+	const wrapped429 = `remote worker execution failed: rpc /exa.language_server_pb.LanguageServerService/WaitForConversationFullyIdle status 500: {"code":"internal","message":"transport error (ResourceExhausted, HTTP 429): Individual quota reached."}`
+	for _, tc := range []struct {
+		name    string
+		summary string
+		content string
+		want    bool
+	}{
+		{name: "summary_wrapped_429", summary: wrapped429, want: true},
+		{name: "content_wrapped_429", summary: "short summary", content: wrapped429, want: true},
+		{name: "startcascade_429", summary: "remote worker StartCascade failed: status 429 Too Many Requests", want: true},
+		{name: "prose_mentioning_429", summary: "Failed safely while auditing HTTP 429 handler: ResourceExhausted", want: false},
+		{name: "index_lock_ignored", summary: "Failed safely due to existing index.lock", want: false},
+		{name: "code_sync_429_ignored", summary: "remote worker reverse code_sync failed: HTTP 429", want: false},
+		{name: "worktree_429_ignored", summary: "remote worker isolated git worktree setup failed: quota exceeded", want: false},
+		{name: "non_quota_timeout_ignored", summary: "remote worker execution failed: context deadline exceeded", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsQuotaExhaustedWorkReport(tc.summary, tc.content); got != tc.want {
+				t.Fatalf("IsQuotaExhaustedWorkReport(%q, %q) = %v, want %v", tc.summary, tc.content, got, tc.want)
 			}
 		})
 	}

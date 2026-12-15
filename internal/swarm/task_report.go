@@ -783,6 +783,13 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		!slices.Contains(rec.RequiredWitnesses, RoleCoordinator) &&
 		rec.InfraRetryCount < infraBudget
 	isInfraFailedSafely := workOutcome == nex.WorkFailedSafely && reviewpolicy.IsInfraFailure(rec, nil)
+	if workOutcome == nex.WorkFailedSafely && reviewpolicy.IsQuotaExhaustedWorkReport(rec.ReportSummary, req.Content) {
+		attestedModel := ""
+		if req.Attestation != nil {
+			attestedModel = req.Attestation.ModelID
+		}
+		m.handleRemoteWorkerQuotaExhaustedLocked(ls, caller, taskName, attestedModel)
+	}
 	skipWitnessWakeOnInfraFailure := isInfraFailedSafely && !needsWitnessForAutoInfraRetry
 	mentions := slices.Clone(rec.RequiredWitnesses)
 	if skipWitnessWakeOnInfraFailure {

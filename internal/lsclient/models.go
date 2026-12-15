@@ -214,6 +214,13 @@ func (c *Client) GetModels(ctx context.Context) ([]ModelInfo, error) {
 					} else if quotaPct > 100 {
 						quotaPct = 100
 					}
+				} else if _, hasReset := parseRFC3339Time(resetTime); hasReset {
+					// Proto3 JSON omits remainingFraction when its scalar value is 0.0
+					// (exhausted) while retaining resetTime for the active quota window.
+					zero := 0.0
+					rawFrac = &zero
+					quotaKnown = true
+					quotaPct = 0
 				}
 			}
 			out = append(out, ModelInfo{
@@ -522,12 +529,15 @@ func (c *Client) fetchQuotaSummary(ctx context.Context, path string) ([]quotaBuc
 			if bid == "" {
 				continue
 			}
+			resetTS, hasReset := parseRFC3339Time(b.ResetTime)
 			var frac *float64
 			if b.RemainingFraction != nil {
 				v := *b.RemainingFraction
 				frac = &v
+			} else if hasReset {
+				zero := 0.0
+				frac = &zero
 			}
-			resetTS, hasReset := parseRFC3339Time(b.ResetTime)
 			desc := groupDesc
 			if desc == "" {
 				desc = strings.TrimSpace(b.Description)

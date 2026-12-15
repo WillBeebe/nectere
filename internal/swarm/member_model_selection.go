@@ -1368,18 +1368,11 @@ func (m *Manager) memberBucketID(mem *MemberRecord) string {
 	return strings.TrimSpace(m.bucketCtrl.BucketForModel(nonEmpty(mem.ModelEnum, mem.ModelRequested), mem.ModelLabel))
 }
 
-// handleRemoteWitnessQuotaExhaustedLocked records a bucket-scoped HTTP 429 / ResourceExhausted
-// signal for a remote Comlink verifier fail-closed dissent (without touching local quotaCtrl
-// family freeze state) and cascades the verifier off the exhausted bucket once Recent429Count >= 2,
-// even when AutoEscalate is disabled. Caller MUST hold ls.mu.
-func (m *Manager) handleRemoteWitnessQuotaExhaustedLocked(ls *liveSwarm, memberName, taskName, attestedModelID string) {
-	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
-		return
-	}
-	mem := ls.aggregate.Member(memberName)
-	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role != RoleVerifier {
-		return
-	}
+// recordRemoteBucket429Locked attributes a remote HTTP 429 / ResourceExhausted
+// failure to mem's attested bucket (avoiding charging a newly switched bucket
+// for a stale late report) and returns the bucket's updated Recent429Count and
+// whether the attested model differs from mem's current bucket/model.
+func (m *Manager) recordRemoteBucket429Locked(mem *MemberRecord, attestedModelID string) (int, bool) {
 	curBid := m.memberBucketID(mem)
 	failBid := curBid
 	staleModel := false
@@ -1399,11 +1392,64 @@ func (m *Manager) handleRemoteWitnessQuotaExhaustedLocked(ls *liveSwarm, memberN
 		}
 	}
 	if failBid == "" {
+		return 0, staleModel
+	}
+	return m.bucketCtrl.RecordBucket429(failBid), staleModel
+}
+
+// handleRemoteWitnessQuotaExhaustedLocked records a bucket-scoped HTTP 429 / ResourceExhausted
+// signal for a remote Comlink verifier fail-closed dissent (without touching local quotaCtrl
+// family freeze state) and cascades the verifier off the exhausted bucket once Recent429Count >= 2,
+// even when AutoEscalate is disabled. Caller MUST hold ls.mu.
+func (m *Manager) handleRemoteWitnessQuotaExhaustedLocked(ls *liveSwarm, memberName, taskName, attestedModelID string) {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
 		return
 	}
-	if m.bucketCtrl.RecordBucket429(failBid) >= 2 && !staleModel {
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role != RoleVerifier {
+		return
+	}
+	if count, staleModel := m.recordRemoteBucket429Locked(mem, attestedModelID); count >= 2 && !staleModel {
 		m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
 	}
+}
+
+// handleRemoteWorkerQuotaExhaustedLocked records a bucket-scoped HTTP 429 / ResourceExhausted
+// signal for a remote Comlink worker synthetic failed_safely report and cascades non-strictly-pinned
+// workers off the exhausted bucket once Recent429Count >= 2 so gen+1 infra retries do not loop
+// against an exhausted bucket. Caller MUST hold ls.mu.
+func (m *Manager) handleRemoteWorkerQuotaExhaustedLocked(ls *liveSwarm, memberName, taskName, attestedModelID string) {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return
+	}
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role == RoleVerifier {
+		return
+	}
+	if count, staleModel := m.recordRemoteBucket429Locked(mem, attestedModelID); count >= 2 && !staleModel && !(mem.ExplicitModelPin && !mem.AllowSpillover) {
+		m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
+	}
+}
+
+// maybeCascadeRemoteWorkerForDispatchLocked spills a non-strictly-pinned remote Comlink worker
+// off a bucket with >=2 recent 429s or a frozen/hard-floor-breached bucket before re-dispatching
+// a gen+1 infra retry. Caller MUST hold ls.mu.
+func (m *Manager) maybeCascadeRemoteWorkerForDispatchLocked(ls *liveSwarm, mem *MemberRecord, taskName string) bool {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role == RoleVerifier {
+		return false
+	}
+	if mem.ExplicitModelPin && !mem.AllowSpillover {
+		return false
+	}
+	bid := m.memberBucketID(mem)
+	if bid == "" || (m.bucketCtrl.Recent429Count(bid) < 2 && !m.bucketCtrl.IsBucketFrozen(bid)) {
+		return false
+	}
+	switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
+	return switched
 }
 
 // maybeCascadeRemoteVerifierForDispatchLocked spills a remote Comlink verifier off a bucket

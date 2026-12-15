@@ -624,8 +624,13 @@ func (c *BucketAdmission) UpdateObservationsSeq(seq uint64, models []lsclient.Mo
 	}
 	for bid, bv := range agg.ByBucket {
 		st := c.ensureKeyLocked(bid, c.defaultBucketMeta)
+		prevFrozenSameWindow := st.quotaKnown && st.frozen && !st.resetAt.IsZero() && now.Before(st.resetAt) &&
+			!bv.QuotaKnown && !bv.Expired && !bv.ResetAt.IsZero() && bv.ResetAt.Sub(st.resetAt).Abs() <= 5*time.Second
 		st.meta, st.liveInCatalog, st.disabledAll, st.quotaKnown, st.expired = bv.Meta, true, bv.DisabledAll, bv.QuotaKnown, bv.Expired
 		st.quotaPct, st.resetAt, st.verifierReservePct, st.frozen = bv.QuotaPct, bv.ResetAt, bv.VerifierReservePct, bv.Frozen
+		if prevFrozenSameWindow {
+			st.quotaKnown, st.quotaPct, st.frozen = true, 0, true
+		}
 		st.checkExpiry(now)
 		if bv.AnyEnabled && bv.QuotaKnown && !st.expired && bv.QuotaPct < softFloor {
 			st.decrease(c.minWindow, now)

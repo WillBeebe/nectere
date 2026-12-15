@@ -513,6 +513,14 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 				}
 				ls.dirtySet.MarkMember(autoReclaimAssignee)
 			}
+			if req.isInfraRetry {
+				if m.maybeCascadeRemoteWorkerForDispatchLocked(ls, am, taskName) {
+					if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil {
+						am = cur
+					}
+					reclaimReason += fmt.Sprintf(" [quota-cascaded @%s -> %s]", autoReclaimAssignee, am.ModelLabel)
+				}
+			}
 			if req.autoEscalateOnRework && !req.isInfraRetry {
 				skipScoutSpecDefect := isSpecDefectOrMissingFileDissent(rec, req.dissentAssessment) &&
 					isTrivialReadOnlyScoutMemberOrTask(am, rec)

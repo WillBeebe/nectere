@@ -362,19 +362,9 @@ func isInfraRemoteExecutionText(low string, isFailedSafely bool) bool {
 	return false
 }
 
-// IsQuotaExhaustedReview reports whether a witness dissent came from an
-// infrastructure/remote execution failure caused by quota exhaustion or HTTP 429
-// (including HTTP 500 RPC wrappers carrying ResourceExhausted / HTTP 429).
-// Requires an infra remote-execution or timeout cue so ordinary code-review prose
-// mentioning "HTTP 429" or "quota" does not trigger quota spillover.
-func IsQuotaExhaustedReview(assessment string) bool {
-	low := strings.ToLower(strings.TrimSpace(assessment))
-	if low == "" {
-		return false
-	}
-	if !isInfraRemoteExecutionText(low, false) && !isInfraTimeoutText(low, false) {
-		return false
-	}
+// hasQuotaExhaustedText reports whether normalized lowercase text contains an
+// explicit quota-exhaustion or HTTP 429 marker.
+func hasQuotaExhaustedText(low string) bool {
 	for _, needle := range []string{
 		"resourceexhausted",
 		"resource_exhausted",
@@ -387,6 +377,45 @@ func IsQuotaExhaustedReview(assessment string) bool {
 		"rate limit exceeded",
 	} {
 		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsQuotaExhaustedReview reports whether a witness dissent is a synthetic
+// remote-verifier execution failure caused by quota exhaustion or HTTP 429
+// (including HTTP 500 RPC wrappers carrying ResourceExhausted / HTTP 429).
+// Requires the harness-generated "fail-closed dissent: remote verifier " prefix
+// (excluding code_sync failures) so LLM-authored reviews quoting a failed
+// worker's ResourceExhausted report never blame or poison the verifier's bucket.
+func IsQuotaExhaustedReview(assessment string) bool {
+	low := strings.ToLower(strings.TrimSpace(assessment))
+	if low == "" || !strings.HasPrefix(low, "fail-closed dissent: remote verifier ") {
+		return false
+	}
+	if strings.Contains(low, "code_sync") {
+		return false
+	}
+	if !isInfraRemoteExecutionText(low, false) && !isInfraTimeoutText(low, false) {
+		return false
+	}
+	return hasQuotaExhaustedText(low)
+}
+
+// IsQuotaExhaustedWorkReport reports whether a failed_safely work report's
+// summary or content is a synthetic remote-worker execution failure caused by
+// quota exhaustion or HTTP 429 (excluding code_sync/worktree/packet_mesh errors).
+func IsQuotaExhaustedWorkReport(summary, content string) bool {
+	for _, raw := range []string{summary, content} {
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if low == "" || !strings.HasPrefix(low, "remote worker ") {
+			continue
+		}
+		if strings.Contains(low, "code_sync") || strings.Contains(low, "worktree") || strings.Contains(low, "packet_mesh") {
+			continue
+		}
+		if (isInfraRemoteExecutionText(low, true) || isInfraTimeoutText(low, true)) && hasQuotaExhaustedText(low) {
 			return true
 		}
 	}

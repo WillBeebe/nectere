@@ -1051,9 +1051,14 @@ func TestClient_QuotaKnownDecoding(t *testing.T) {
 						"modelOrAlias": map[string]any{"model": "MODEL_TEST_PRO_MAX"},
 					},
 					{
-						"label":        "Model D (RemainingFraction Omitted)",
+						"label":        "Model D (Proto3 Omitted Zero With ResetTime)",
 						"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH"},
 						"quotaInfo":    map[string]any{"resetTime": "2026-12-07T10:00:00Z"},
+					},
+					{
+						"label":        "Model E (Empty QuotaInfo)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_EMPTY"},
+						"quotaInfo":    map[string]any{},
 					},
 				},
 			})
@@ -1067,7 +1072,7 @@ func TestClient_QuotaKnownDecoding(t *testing.T) {
 	ctx := context.Background()
 
 	models, err := cl.GetModels(ctx)
-	if err != nil || len(models) != 4 {
+	if err != nil || len(models) != 5 {
 		t.Fatalf("GetModels got len=%d err=%v", len(models), err)
 	}
 	if !models[0].QuotaKnown || models[0].QuotaPct != 85 || models[0].ResetTime != "2026-12-07T08:00:00Z" {
@@ -1079,8 +1084,11 @@ func TestClient_QuotaKnownDecoding(t *testing.T) {
 	if models[2].QuotaKnown || models[2].QuotaPct != 0 || models[2].ResetTime != "" {
 		t.Fatalf("Model C omitted quotaInfo mismatch: %+v", models[2])
 	}
-	if models[3].QuotaKnown || models[3].QuotaPct != 0 || models[3].ResetTime != "2026-12-07T10:00:00Z" {
-		t.Fatalf("Model D omitted remainingFraction mismatch: %+v", models[3])
+	if !models[3].QuotaKnown || models[3].QuotaPct != 0 || models[3].ResetTime != "2026-12-07T10:00:00Z" {
+		t.Fatalf("Model D proto3-omitted 0.0 with resetTime mismatch: %+v", models[3])
+	}
+	if models[4].QuotaKnown || models[4].QuotaPct != 0 || models[4].ResetTime != "" {
+		t.Fatalf("Model E empty quotaInfo mismatch: %+v", models[4])
 	}
 }
 
