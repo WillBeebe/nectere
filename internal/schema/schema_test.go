@@ -92,3 +92,52 @@ func TestSubDAGExpansionAndCondition(t *testing.T) {
 		req(t, err == nil && ok == want, "EvaluateCondition(%q) = (%v, %v)", cond, ok, err)
 	}
 }
+
+func TestValidateConditionSyntax(t *testing.T) {
+	makeYAML := func(cond string) []byte {
+		return []byte("version: 1\nname: cond-test\nnodes:\n  - id: step_a\n    prompt: a\n  - id: step_b\n    depends_on: [step_a]\n    condition: " + cond + "\n    prompt: b\n")
+	}
+	for _, cond := range []string{
+		`""`,
+		`'contains(nodes.step_a.output, "ok")'`,
+		`'!contains(nodes.step_a.output, "err")'`,
+		`'nodes.step_a.outcome == "accepted"'`,
+		`'nodes.step_a.outcome != "rejected"'`,
+		`'!nodes.step_a.outcome == "accepted"'`,
+	} {
+		_, err := ParseAndValidate(makeYAML(cond), "")
+		req(t, err == nil, "expected valid condition %s, got err: %v", cond, err)
+	}
+
+	for _, tc := range []struct {
+		name, cond, wantSub string
+	}{
+		{"compound_and", `'nodes.step_a.outcome == "accepted" && contains(nodes.step_a.output, "ok")'`, "&&"},
+		{"compound_or", `'nodes.step_a.outcome == "accepted" || nodes.step_a.outcome == "incomplete"'`, "||"},
+		{"double_negate", `'!!contains(nodes.step_a.output, "ok")'`, "invalid condition"},
+		{"bare_negate", `'!'`, "invalid condition"},
+		{"unclosed_contains", `'contains(nodes.step_a.output, "ok"'`, "malformed contains()"},
+		{"contains_missing_comma", `'contains(nodes.step_a.output)'`, "malformed contains()"},
+		{"contains_empty_arg", `'contains(, "ok")'`, "malformed contains()"},
+		{"malformed_eq", `'== "accepted"'`, "malformed comparison"},
+		{"unknown_syntax", `'nodes.step_a.outcome'`, "unsupported condition syntax"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseAndValidate(makeYAML(tc.cond), "")
+			req(t, err != nil, "expected error for %s, got nil", tc.name)
+			req(t, strings.Contains(err.Error(), "step_b"), "expected node ID in error, got: %v", err)
+			req(t, strings.Contains(err.Error(), tc.wantSub), "expected %q in error, got: %v", tc.wantSub, err)
+		})
+	}
+}
+
+func TestBuiltinPipelinesValidate(t *testing.T) {
+	files, err := filepath.Glob("../../pipelines/*.yaml")
+	req(t, err == nil && len(files) > 0, "glob pipelines: %v (count=%d)", err, len(files))
+	for _, f := range files {
+		t.Run(filepath.Base(f), func(t *testing.T) {
+			_, err := LoadFile(f)
+			req(t, err == nil, "LoadFile(%s): %v", f, err)
+		})
+	}
+}

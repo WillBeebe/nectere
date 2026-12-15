@@ -424,3 +424,93 @@ func TestManager_NexumGoalGateFastPathAndFallbacks(t *testing.T) {
 		})
 	}
 }
+
+func TestManager_EvaluateReadiness_OutcomeAnySkippedAndCancelled(t *testing.T) {
+	t.Run("skipped_optional_upstream_outcome_any_unlocks_downstream", func(t *testing.T) {
+		mgr, _ := newTestEngineMgr(t, newMockLS(), false)
+		final := runTestYAML(t, mgr, `
+version: 1
+name: skipped-outcome-any-test
+inputs:
+  run_opt:
+    default: "no"
+nodes:
+  - id: opt_step
+    condition: "{{inputs.run_opt}} == 'yes'"
+    prompt: "Optional step"
+  - id: downstream_any
+    depends_on:
+      - node: opt_step
+        outcome: any
+    prompt: "Runs even if opt_step skipped"
+`, nil)
+		engReq(t, final.Status == RunStatusCompleted, "status=%s err=%s", final.Status, final.Error)
+		engReq(t, final.Nodes["opt_step"].Status == NodeStatusSkipped, "opt_step=%s", final.Nodes["opt_step"].Status)
+		engReq(t, final.Nodes["downstream_any"].Status == NodeStatusCompleted, "downstream_any=%s", final.Nodes["downstream_any"].Status)
+	})
+
+	t.Run("skipped_upstream_default_outcome_accepted_marks_downstream_impossible", func(t *testing.T) {
+		mgr, _ := newTestEngineMgr(t, newMockLS(), false)
+		final := runTestYAML(t, mgr, `
+version: 1
+name: skipped-default-accepted-test
+inputs:
+  run_opt:
+    default: "no"
+nodes:
+  - id: opt_step
+    condition: "{{inputs.run_opt}} == 'yes'"
+    prompt: "Optional step"
+  - id: downstream_default
+    depends_on: [opt_step]
+    prompt: "Requires accepted"
+`, nil)
+		engReq(t, final.Status == RunStatusCompleted, "status=%s err=%s", final.Status, final.Error)
+		engReq(t, final.Nodes["opt_step"].Status == NodeStatusSkipped, "opt_step=%s", final.Nodes["opt_step"].Status)
+		engReq(t, final.Nodes["downstream_default"].Status == NodeStatusSkipped, "downstream_default=%s", final.Nodes["downstream_default"].Status)
+	})
+
+	t.Run("cancelled_upstream_stays_blocked_under_fail_fast", func(t *testing.T) {
+		ls := newMockLS()
+		ls.failFirstAttempt = true
+		mgr, _ := newTestEngineMgr(t, ls, false)
+		st := &RunState{
+			Nodes: map[string]*NodeRunState{
+				"up_skipped":   {Status: NodeStatusSkipped},
+				"up_cancelled": {Status: NodeStatusCancelled},
+			},
+		}
+		engReq(t, mgr.evaluateReadinessLocked(st, schema.NodeSpec{
+			DependsOn: []schema.DependencySpec{{Node: "up_skipped", Outcome: schema.OutcomeAny}},
+		}) == "ready", "expected skipped + OutcomeAny to be ready")
+		engReq(t, mgr.evaluateReadinessLocked(st, schema.NodeSpec{
+			DependsOn: []schema.DependencySpec{{Node: "up_skipped", Outcome: schema.OutcomeAccepted}},
+		}) == "impossible", "expected skipped + OutcomeAccepted to be impossible")
+		engReq(t, mgr.evaluateReadinessLocked(st, schema.NodeSpec{
+			DependsOn: []schema.DependencySpec{{Node: "up_cancelled", Outcome: schema.OutcomeAny}},
+		}) == "impossible", "expected cancelled + OutcomeAny to be impossible")
+
+		final := runTestYAML(t, mgr, `
+version: 1
+name: fail-fast-cancelled-upstream-test
+nodes:
+  - id: fail_trigger
+    on_failure: fail_fast
+    prompt: "Triggers fail_fast via mock LS error"
+  - id: cancelled_up
+    depends_on:
+      - node: fail_trigger
+        outcome: accepted
+    prompt: "Cancelled by fail_fast"
+  - id: downstream_any
+    depends_on:
+      - node: cancelled_up
+        outcome: any
+    prompt: "Must stay cancelled under fail_fast"
+`, nil)
+		engReq(t, final.Status == RunStatusFailed, "status=%s err=%s", final.Status, final.Error)
+		engReq(t, final.Nodes["fail_trigger"].Status == NodeStatusFailed, "fail_trigger=%s", final.Nodes["fail_trigger"].Status)
+		engReq(t, final.Nodes["cancelled_up"].Status == NodeStatusCancelled, "cancelled_up=%s", final.Nodes["cancelled_up"].Status)
+		engReq(t, final.Nodes["downstream_any"].Status == NodeStatusCancelled, "downstream_any=%s", final.Nodes["downstream_any"].Status)
+	})
+}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +34,7 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)",
 		snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget)
 	if driver, ok := e.LS.(interface{ DriverMeta() harness.Meta }); ok && driver.DriverMeta().Capabilities.SupportsAuxPane {
-		txt += "\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux&swarm=" + url.QueryEscape(snap.SwarmID) + ")"
+		txt += "\n- **Live UI:** [Open Nectere Board](" + AuxPaneURI(snap.SwarmID) + ")"
 	} else {
 		txt += "\n- **Live UI:** Select Open on the Nectere swarm card for the full board."
 	}
