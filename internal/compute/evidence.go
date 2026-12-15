@@ -31,6 +31,20 @@ const (
 	// paired-host compute jobs (12 KiB).
 	MaxEvidenceBytes = 12 << 10
 
+	// DetachedEvidenceSchema identifies a signed compute evidence manifest
+	// whose output file bytes are omitted from the 12 KiB wire payload and
+	// staged content-addressed for chunked Portus transfer.
+	DetachedEvidenceSchema = "nectere-compute/evidence-detached/v1"
+
+	// DefaultArtifactChunkBytes is the default and maximum chunk size (24 KiB)
+	// for ReadArtifactChunk so base64 + JSON stays safely within 36 KiB
+	// ComputeRPC payloads.
+	DefaultArtifactChunkBytes = 24 << 10
+
+	// DefaultMaxArtifactBytes caps total detached output bytes per job (64 MiB)
+	// when maxArtifactBytes is omitted (0).
+	DefaultMaxArtifactBytes = 64 << 20
+
 	evidenceSchema  = "nectere-compute/evidence/v1"
 	receiptSchema   = "nectere-compute/build-receipt/v1"
 	legatusProject  = "nectere-compute"
@@ -59,13 +73,19 @@ var (
 	ErrUnsafeOutputPath = errors.New("compute: unsafe output path")
 )
 
-// EvidenceFile carries one approved small output file along with its Speculum
-// signed attestation envelope. Digest and size are committed in both the
-// signed Attestation and BuildReceipt.Files.
+// EvidenceFile carries one approved output file along with its Speculum
+// signed attestation envelope. For inline evidence (evidenceSchema), Content
+// holds the raw file bytes; for detached evidence (DetachedEvidenceSchema),
+// Content is omitted and Detached, Size, SHA256, and ChunkSize describe the
+// content-addressed artifact.
 type EvidenceFile struct {
 	Path        string                       `json:"path"`
 	Content     []byte                       `json:"content"`
 	Attestation speculum.AttestationEnvelope `json:"attestation"`
+	Detached    bool                         `json:"detached,omitempty"`
+	Size        int64                        `json:"size,omitempty"`
+	SHA256      string                       `json:"sha256,omitempty"`
+	ChunkSize   int                          `json:"chunk_size,omitempty"`
 }
 
 // ReceiptFile binds an approved output file and its signed Speculum packet
@@ -273,6 +293,34 @@ func BuildEvidence(j Job, workspace string, builder *nex.Identity) ([]byte, erro
 		deliveryDeps = append(deliveryDeps, cid)
 	}
 
+	return finalizeEvidenceEnvelope(
+		j,
+		builder,
+		builderPub,
+		jobDigest,
+		g,
+		now,
+		claimExpiry,
+		tmpDir,
+		evidenceSchema,
+		evidenceFiles,
+		receiptFiles,
+		deliveryDeps,
+	)
+}
+
+func finalizeEvidenceEnvelope(
+	j Job,
+	builder *nex.Identity,
+	builderPub nex.Public,
+	jobDigest string,
+	g *vestigium.Graph,
+	now, claimExpiry time.Time,
+	tmpDir, schema string,
+	evidenceFiles []EvidenceFile,
+	receiptFiles []ReceiptFile,
+	deliveryDeps []string,
+) ([]byte, error) {
 	if len(deliveryDeps) == 0 {
 		deliveryDeps = append(deliveryDeps, jobClaimID)
 	}
@@ -327,7 +375,7 @@ func BuildEvidence(j Job, workspace string, builder *nex.Identity) ([]byte, erro
 		Identity:       *builder,
 		ArtifactPath:   receiptStagePath,
 		ArtifactName:   receiptFileName,
-		SourceRevision: sourceRev,
+		SourceRevision: jobSourceRevision(jobDigest),
 		RecipeDigest:   receiptRecipeDigest(jobDigest, depsSHA),
 		BuilderLabel:   j.Provider,
 		Now:            now,
@@ -337,7 +385,7 @@ func BuildEvidence(j Job, workspace string, builder *nex.Identity) ([]byte, erro
 	}
 
 	ev := Evidence{
-		Schema:             evidenceSchema,
+		Schema:             schema,
 		Receipt:            receipt,
 		ReceiptAttestation: receiptAtt,
 		Files:              evidenceFiles,
@@ -353,81 +401,104 @@ func BuildEvidence(j Job, workspace string, builder *nex.Identity) ([]byte, erro
 	return wire, nil
 }
 
+type verifiedEvidenceEnvelope struct {
+	ev            Evidence
+	jobDigest     string
+	receiptSHA    string
+	receiptPkt    string
+	depsSHA       string
+	claims        int
+	edges         int
+	stale         bool
+	fileSummaries []verifiedFileSummary
+}
+
 // VerifyEvidence validates the bounded wire evidence against j and the pinned
 // trusted builder public key using Speculum and Vestigium, returning a
 // Legatus-compatible agent-report/v1 JSON document on success.
 func VerifyEvidence(j Job, evidence []byte, builder nex.Public) ([]byte, error) {
+	v, err := verifyEvidenceEnvelope(j, evidence, builder, evidenceSchema)
+	if err != nil {
+		return nil, err
+	}
+	return buildLegatusReport(j, builder, v, len(evidence), fmt.Sprintf(
+		"Verified compute evidence for task %q gen %d (%d output file(s), %d wire bytes) signed by %s.",
+		j.TaskID, j.Generation, len(v.fileSummaries), len(evidence), builder.ID()))
+}
+
+func verifyEvidenceEnvelope(j Job, evidence []byte, builder nex.Public, wantSchema string) (verifiedEvidenceEnvelope, error) {
+	var zero verifiedEvidenceEnvelope
 	if err := speculum.ValidatePublicKey(builder); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUntrustedBuilder, err)
+		return zero, fmt.Errorf("%w: %v", ErrUntrustedBuilder, err)
 	}
 	if err := validateJobOutputs(j.Outputs); err != nil {
-		return nil, err
+		return zero, err
 	}
 	if err := validateJobTimestamps(j); err != nil {
-		return nil, err
+		return zero, err
 	}
 	if len(evidence) == 0 {
-		return nil, fmt.Errorf("%w: evidence payload is empty", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: evidence payload is empty", ErrInvalidEvidence)
 	}
 	if len(evidence) > MaxEvidenceBytes {
-		return nil, fmt.Errorf("%w: wire size %d bytes exceeds %d bytes", ErrEvidenceTooLarge, len(evidence), MaxEvidenceBytes)
+		return zero, fmt.Errorf("%w: wire size %d bytes exceeds %d bytes", ErrEvidenceTooLarge, len(evidence), MaxEvidenceBytes)
 	}
 
 	var ev Evidence
 	if err := decodeStrictJSON(evidence, &ev); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidEvidence, err)
+		return zero, fmt.Errorf("%w: %v", ErrInvalidEvidence, err)
 	}
-	if ev.Schema != evidenceSchema {
-		return nil, fmt.Errorf("%w: unexpected evidence schema %q", ErrInvalidEvidence, ev.Schema)
+	if ev.Schema != wantSchema {
+		return zero, fmt.Errorf("%w: unexpected evidence schema %q", ErrInvalidEvidence, ev.Schema)
 	}
 
 	jobDigest := JobDigest(j)
 
 	r := ev.Receipt
 	if r.Schema != receiptSchema {
-		return nil, fmt.Errorf("%w: unexpected receipt schema %q", ErrInvalidEvidence, r.Schema)
+		return zero, fmt.Errorf("%w: unexpected receipt schema %q", ErrInvalidEvidence, r.Schema)
 	}
 	if !digestEqual(r.JobDigest, jobDigest) {
-		return nil, fmt.Errorf("%w: receipt job_digest does not match job", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: receipt job_digest does not match job", ErrInvalidEvidence)
 	}
 	if r.TaskID != j.TaskID || r.Generation != j.Generation || r.RequestID != j.Request.RequestID ||
 		r.Provider != j.Provider || r.Profile != j.Profile || r.Isolation != j.Isolation ||
 		r.ProfileDigest != j.ProfileDigest {
-		return nil, fmt.Errorf("%w: receipt job metadata does not match job", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: receipt job metadata does not match job", ErrInvalidEvidence)
 	}
 	if r.Files == nil || ev.Files == nil {
-		return nil, fmt.Errorf("%w: files list must not be null", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: files list must not be null", ErrInvalidEvidence)
 	}
 	if len(r.Files) != len(j.Outputs) || len(ev.Files) != len(j.Outputs) {
-		return nil, fmt.Errorf("%w: output file count mismatch (want %d, receipt %d, evidence %d)",
+		return zero, fmt.Errorf("%w: output file count mismatch (want %d, receipt %d, evidence %d)",
 			ErrInvalidEvidence, len(j.Outputs), len(r.Files), len(ev.Files))
 	}
 
 	if len(bytes.TrimSpace(ev.Dependencies)) == 0 {
-		return nil, fmt.Errorf("%w: missing vestigium dependency graph", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: missing vestigium dependency graph", ErrInvalidEvidence)
 	}
 	compactDeps, err := compactJSON(ev.Dependencies)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid vestigium JSON: %v", ErrInvalidEvidence, err)
+		return zero, fmt.Errorf("%w: invalid vestigium JSON: %v", ErrInvalidEvidence, err)
 	}
 	depsSHA := sha256Hex(compactDeps)
 	if !digestEqual(r.DependenciesSHA256, depsSHA) {
-		return nil, fmt.Errorf("%w: vestigium dependency digest mismatch", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: vestigium dependency digest mismatch", ErrInvalidEvidence)
 	}
 	g, err := vestigium.UnmarshalJSONGraph(ev.Dependencies)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid vestigium graph: %v", ErrInvalidEvidence, err)
+		return zero, fmt.Errorf("%w: invalid vestigium graph: %v", ErrInvalidEvidence, err)
 	}
 
 	receiptBytes, err := json.Marshal(r)
 	if err != nil {
-		return nil, fmt.Errorf("%w: encode receipt: %v", ErrInvalidEvidence, err)
+		return zero, fmt.Errorf("%w: encode receipt: %v", ErrInvalidEvidence, err)
 	}
 	receiptSHA := sha256Hex(receiptBytes)
 
 	receiptAtt, receiptPktHash, err := speculum.VerifyAttestation(&ev.ReceiptAttestation, builder)
 	if err != nil {
-		return nil, classifyAttestationError("receipt", err)
+		return zero, classifyAttestationError("receipt", err)
 	}
 	sourceRev := jobSourceRevision(jobDigest)
 	if receiptAtt.ArtifactName != receiptFileName ||
@@ -436,43 +507,66 @@ func VerifyEvidence(j Job, evidence []byte, builder nex.Public) ([]byte, error) 
 		receiptAtt.SourceRevision != sourceRev ||
 		!digestEqual(receiptAtt.RecipeDigest, receiptRecipeDigest(jobDigest, depsSHA)) ||
 		receiptAtt.BuilderLabel != j.Provider {
-		return nil, fmt.Errorf("%w: signed build receipt attestation mismatch", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: signed build receipt attestation mismatch", ErrInvalidEvidence)
 	}
 
 	attestedAt, err := time.Parse(time.RFC3339Nano, receiptAtt.CreatedAtUTC)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid receipt timestamp: %v", ErrInvalidEvidence, err)
+		return zero, fmt.Errorf("%w: invalid receipt timestamp: %v", ErrInvalidEvidence, err)
 	}
 
 	fileSummaries := make([]verifiedFileSummary, 0, len(j.Outputs))
 	expectedDeliveryDeps := make([]string, 0, max(1, len(j.Outputs)))
+	wantDetached := wantSchema == DetachedEvidenceSchema
 
 	for i, wantPath := range j.Outputs {
 		ef := ev.Files[i]
 		rf := r.Files[i]
 		if err := validateOutputPath(ef.Path); err != nil {
-			return nil, err
+			return zero, err
 		}
 		if ef.Path != wantPath || rf.Path != wantPath {
-			return nil, fmt.Errorf("%w: output path mismatch at index %d (want %q, receipt %q, file %q)",
+			return zero, fmt.Errorf("%w: output path mismatch at index %d (want %q, receipt %q, file %q)",
 				ErrInvalidEvidence, i, wantPath, rf.Path, ef.Path)
 		}
-		if ef.Content == nil {
-			return nil, fmt.Errorf("%w: output file %q content must not be null", ErrInvalidEvidence, wantPath)
-		}
 
-		actualSHA := sha256Hex(ef.Content)
-		actualSize := int64(len(ef.Content))
+		var actualSHA string
+		var actualSize int64
+		if wantDetached {
+			if !ef.Detached {
+				return zero, fmt.Errorf("%w: detached output file %q must set detached=true", ErrInvalidEvidence, wantPath)
+			}
+			if len(ef.Content) != 0 {
+				return zero, fmt.Errorf("%w: detached output file %q must omit inline content", ErrInvalidEvidence, wantPath)
+			}
+			if !isStrictLowerHexSHA256(ef.SHA256) || ef.Size < 0 {
+				return zero, fmt.Errorf("%w: detached output file %q has invalid digest or size", ErrInvalidEvidence, wantPath)
+			}
+			if ef.ChunkSize <= 0 || ef.ChunkSize > DefaultArtifactChunkBytes {
+				return zero, fmt.Errorf("%w: detached output file %q has invalid chunk_size %d", ErrInvalidEvidence, wantPath, ef.ChunkSize)
+			}
+			actualSHA = ef.SHA256
+			actualSize = ef.Size
+		} else {
+			if ef.Detached || ef.Size != 0 || ef.SHA256 != "" || ef.ChunkSize != 0 {
+				return zero, fmt.Errorf("%w: inline output file %q must not carry detached metadata", ErrInvalidEvidence, wantPath)
+			}
+			if ef.Content == nil {
+				return zero, fmt.Errorf("%w: output file %q content must not be null", ErrInvalidEvidence, wantPath)
+			}
+			actualSHA = sha256Hex(ef.Content)
+			actualSize = int64(len(ef.Content))
+		}
 		if !digestEqual(rf.SHA256, actualSHA) || rf.Size != actualSize {
-			return nil, fmt.Errorf("%w: receipt entry for %q does not match file bytes", ErrInvalidEvidence, wantPath)
+			return zero, fmt.Errorf("%w: receipt entry for %q does not match file metadata", ErrInvalidEvidence, wantPath)
 		}
 
 		fileAtt, filePktHash, err := speculum.VerifyAttestation(&ef.Attestation, builder)
 		if err != nil {
-			return nil, classifyAttestationError(wantPath, err)
+			return zero, classifyAttestationError(wantPath, err)
 		}
 		if !digestEqual(rf.PacketHash, filePktHash) {
-			return nil, fmt.Errorf("%w: receipt packet hash for %q does not match signed attestation", ErrInvalidEvidence, wantPath)
+			return zero, fmt.Errorf("%w: receipt packet hash for %q does not match signed attestation", ErrInvalidEvidence, wantPath)
 		}
 		if fileAtt.ArtifactName != path.Base(wantPath) ||
 			!digestEqual(fileAtt.ArtifactSHA256, actualSHA) ||
@@ -480,7 +574,7 @@ func VerifyEvidence(j Job, evidence []byte, builder nex.Public) ([]byte, error) 
 			fileAtt.SourceRevision != sourceRev ||
 			!digestEqual(fileAtt.RecipeDigest, fileRecipeDigest(jobDigest, wantPath)) ||
 			fileAtt.BuilderLabel != j.Provider {
-			return nil, fmt.Errorf("%w: output file %q attestation metadata mismatch", ErrInvalidEvidence, wantPath)
+			return zero, fmt.Errorf("%w: output file %q attestation metadata mismatch", ErrInvalidEvidence, wantPath)
 		}
 
 		fileSummaries = append(fileSummaries, verifiedFileSummary{
@@ -499,62 +593,75 @@ func VerifyEvidence(j Job, evidence []byte, builder nex.Public) ([]byte, error) 
 
 	expectedClaims := len(j.Outputs) + 2
 	if g.Len() != expectedClaims {
-		return nil, fmt.Errorf("%w: vestigium claim count mismatch (want %d, got %d)", ErrInvalidEvidence, expectedClaims, g.Len())
+		return zero, fmt.Errorf("%w: vestigium claim count mismatch (want %d, got %d)", ErrInvalidEvidence, expectedClaims, g.Len())
 	}
 
 	jobClaim, ok := g.Get(jobClaimID)
 	if !ok || !digestEqual(jobClaim.EvidenceSHA256, jobDigest) || jobClaim.Author != builder.ID() || len(jobClaim.Dependencies) != 0 {
-		return nil, fmt.Errorf("%w: vestigium job claim invalid or mismatched", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: vestigium job claim invalid or mismatched", ErrInvalidEvidence)
 	}
 
 	for i, wantPath := range j.Outputs {
 		cid := fileClaimID(i)
 		fc, ok := g.Get(cid)
 		if !ok {
-			return nil, fmt.Errorf("%w: vestigium missing output claim for %q", ErrInvalidEvidence, wantPath)
+			return zero, fmt.Errorf("%w: vestigium missing output claim for %q", ErrInvalidEvidence, wantPath)
 		}
 		if !digestEqual(fc.EvidenceSHA256, r.Files[i].SHA256) || fc.Author != builder.ID() || fc.Statement != wantPath {
-			return nil, fmt.Errorf("%w: vestigium output claim mismatch for %q", ErrInvalidEvidence, wantPath)
+			return zero, fmt.Errorf("%w: vestigium output claim mismatch for %q", ErrInvalidEvidence, wantPath)
 		}
 		if !slices.Equal(fc.Dependencies, []string{jobClaimID}) {
-			return nil, fmt.Errorf("%w: vestigium output claim %q has unexpected dependencies", ErrInvalidEvidence, wantPath)
+			return zero, fmt.Errorf("%w: vestigium output claim %q has unexpected dependencies", ErrInvalidEvidence, wantPath)
 		}
 		snap, ok := fc.DependencySnapshots[jobClaimID]
 		if !ok || !digestEqual(snap.EvidenceSHA256, jobDigest) {
-			return nil, fmt.Errorf("%w: vestigium output claim %q has mismatched job snapshot", ErrInvalidEvidence, wantPath)
+			return zero, fmt.Errorf("%w: vestigium output claim %q has mismatched job snapshot", ErrInvalidEvidence, wantPath)
 		}
 	}
 
 	wantManifestDigest, err := computeOutputsManifestDigest(r.Files)
 	if err != nil {
-		return nil, fmt.Errorf("%w: hash output manifest: %v", ErrInvalidEvidence, err)
+		return zero, fmt.Errorf("%w: hash output manifest: %v", ErrInvalidEvidence, err)
 	}
 	dc, ok := g.Get(deliveryClaimID)
 	if !ok || !digestEqual(dc.EvidenceSHA256, wantManifestDigest) || dc.Author != builder.ID() || !slices.Equal(dc.Dependencies, expectedDeliveryDeps) {
-		return nil, fmt.Errorf("%w: vestigium delivery claim invalid or mismatched", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: vestigium delivery claim invalid or mismatched", ErrInvalidEvidence)
 	}
 
 	prov, err := g.Provenance(deliveryClaimID, attestedAt)
 	if err != nil {
-		return nil, fmt.Errorf("%w: evaluate vestigium provenance: %v", ErrInvalidEvidence, err)
+		return zero, fmt.Errorf("%w: evaluate vestigium provenance: %v", ErrInvalidEvidence, err)
 	}
 	if prov.Stale || prov.Expired {
-		return nil, fmt.Errorf("%w: vestigium provenance is stale or expired at attestation time", ErrInvalidEvidence)
+		return zero, fmt.Errorf("%w: vestigium provenance is stale or expired at attestation time", ErrInvalidEvidence)
 	}
 	if len(prov.Ancestors) != len(j.Outputs)+1 {
-		return nil, fmt.Errorf("%w: unexpected vestigium ancestor count %d", ErrInvalidEvidence, len(prov.Ancestors))
+		return zero, fmt.Errorf("%w: unexpected vestigium ancestor count %d", ErrInvalidEvidence, len(prov.Ancestors))
 	}
 
+	return verifiedEvidenceEnvelope{
+		ev:            ev,
+		jobDigest:     jobDigest,
+		receiptSHA:    receiptSHA,
+		receiptPkt:    receiptPktHash,
+		depsSHA:       depsSHA,
+		claims:        g.Len(),
+		edges:         len(prov.Edges),
+		stale:         prov.Stale,
+		fileSummaries: fileSummaries,
+	}, nil
+}
+
+func buildLegatusReport(j Job, builder nex.Public, v verifiedEvidenceEnvelope, wireBytes int, summary string) ([]byte, error) {
 	rep := legatusReport{
 		Schema: speculum.AgentReportSchema,
 		// Legatus groups reports by project. Keep each provider visible in a fleet render.
 		Project: legatusProject + "-" + j.Provider,
 		Status:  speculum.StatusOK,
-		Summary: fmt.Sprintf("Verified compute evidence for task %q gen %d (%d output file(s), %d wire bytes) signed by %s.",
-			j.TaskID, j.Generation, len(fileSummaries), len(evidence), builder.ID()),
+		Summary: summary,
 		Result: evidenceReportResult{
-			Schema:             evidenceSchema,
-			JobDigest:          jobDigest,
+			Schema:             v.ev.Schema,
+			JobDigest:          v.jobDigest,
 			TaskID:             j.TaskID,
 			Generation:         j.Generation,
 			RequestID:          j.Request.RequestID,
@@ -564,14 +671,14 @@ func VerifyEvidence(j Job, evidence []byte, builder nex.Public) ([]byte, error) 
 			ProfileDigest:      j.ProfileDigest,
 			BuilderID:          builder.ID(),
 			BuilderEd25519Hash: speculum.Ed25519Fingerprint(builder.Signing),
-			ReceiptSHA256:      receiptSHA,
-			ReceiptPacketHash:  receiptPktHash,
-			DependenciesSHA256: depsSHA,
-			ProvenanceClaims:   g.Len(),
-			ProvenanceEdges:    len(prov.Edges),
-			ProvenanceStale:    prov.Stale,
-			WireBytes:          len(evidence),
-			Files:              fileSummaries,
+			ReceiptSHA256:      v.receiptSHA,
+			ReceiptPacketHash:  v.receiptPkt,
+			DependenciesSHA256: v.depsSHA,
+			ProvenanceClaims:   v.claims,
+			ProvenanceEdges:    v.edges,
+			ProvenanceStale:    v.stale,
+			WireBytes:          wireBytes,
+			Files:              v.fileSummaries,
 		},
 	}
 	out, err := json.Marshal(rep)

@@ -261,6 +261,12 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 				args[subKey] = cp
 			}
 		}
+	case "nex_compute":
+		aliasStr(args, "request_id", "id")
+		aliasStr(args, "profile", "profile_name")
+		aliasStr(args, "out_dir", "output_dir", "dir")
+		aliasAny(args, "max_wait_sec", "max_wait_seconds", "wait_seconds", "timeout_sec")
+		aliasAny(args, "job", "offer")
 	}
 	if normErr != nil {
 		return notes, normErr

@@ -61,12 +61,26 @@ type Decision struct {
 	Signature []byte    `json:"signature"`
 }
 
+// ProfileQuote describes an operator-configured execution profile in a Quote.
+type ProfileQuote struct {
+	Name           string   `json:"name"`
+	Isolation      string   `json:"isolation"`
+	CPUMilli       int64    `json:"cpu_milli"`
+	MemoryMiB      int64    `json:"memory_mib"`
+	TimeoutSeconds int      `json:"timeout_seconds"`
+	MaxCharge      int64    `json:"max_charge"`
+	Outputs        []string `json:"outputs"`
+}
+
 type Quote struct {
-	Provider   string    `json:"provider"`
-	FreeCPU    int64     `json:"free_cpu_milli"`
-	FreeMemory int64     `json:"free_memory_mib"`
-	Expires    time.Time `json:"expires"`
-	Isolation  string    `json:"isolation"`
+	Provider   string         `json:"provider"`
+	FreeCPU    int64          `json:"free_cpu_milli"`
+	FreeMemory int64          `json:"free_memory_mib"`
+	Expires    time.Time      `json:"expires"`
+	Isolation  string         `json:"isolation"`
+	Profiles   []ProfileQuote `json:"profiles,omitempty"`
+	FreeSlots  int            `json:"free_slots,omitempty"`
+	TotalSlots int            `json:"total_slots,omitempty"`
 }
 
 // Only the authority uses Store. Each mutation returns the newly signed

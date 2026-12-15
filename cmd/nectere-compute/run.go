@@ -19,6 +19,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/exchange"
+	"github.com/WillBeebe/speculum"
 	"golang.org/x/sys/unix"
 )
 
@@ -33,25 +34,34 @@ const (
 )
 
 type callFunc func(ctx context.Context, dir string, cmd exchange.Command) (exchange.Response, error)
+type fetchFunc func(ctx context.Context, c exchange.Config, peer, requestID, destDir string) ([]string, error)
+type initFunc func(opts exchange.InitOptions) (exchange.InitResult, error)
+type pubPinsFunc func(credential string) (exchange.Pins, error)
 
 type runOptions struct {
-	Call         callFunc
-	Now          func() time.Time
-	Sleep        func(ctx context.Context, d time.Duration) error
-	RPCTimeout   time.Duration
-	PollInterval time.Duration
-	SettleGrace  time.Duration
-	MaxWait      time.Duration
+	Call           callFunc
+	FetchArtifacts fetchFunc
+	InitConfig     initFunc
+	PublicPins     pubPinsFunc
+	Now            func() time.Time
+	Sleep          func(ctx context.Context, d time.Duration) error
+	RPCTimeout     time.Duration
+	PollInterval   time.Duration
+	SettleGrace    time.Duration
+	MaxWait        time.Duration
 }
 
 func defaultRunOptions() runOptions {
 	return runOptions{
-		Call:         exchange.Call,
-		Now:          time.Now,
-		Sleep:        sleepWithContext,
-		RPCTimeout:   defaultRPCTimeout,
-		PollInterval: defaultPollInterval,
-		SettleGrace:  defaultSettleGrace,
+		Call:           exchange.Call,
+		FetchArtifacts: exchange.FetchJobArtifacts,
+		InitConfig:     exchange.InitConfig,
+		PublicPins:     exchange.PublicPins,
+		Now:            time.Now,
+		Sleep:          sleepWithContext,
+		RPCTimeout:     defaultRPCTimeout,
+		PollInterval:   defaultPollInterval,
+		SettleGrace:    defaultSettleGrace,
 	}
 }
 
@@ -60,6 +70,27 @@ func (o runOptions) callFn() callFunc {
 		return o.Call
 	}
 	return exchange.Call
+}
+
+func (o runOptions) fetchFn() fetchFunc {
+	if o.FetchArtifacts != nil {
+		return o.FetchArtifacts
+	}
+	return exchange.FetchJobArtifacts
+}
+
+func (o runOptions) initFn() initFunc {
+	if o.InitConfig != nil {
+		return o.InitConfig
+	}
+	return exchange.InitConfig
+}
+
+func (o runOptions) pinsFn() pubPinsFunc {
+	if o.PublicPins != nil {
+		return o.PublicPins
+	}
+	return exchange.PublicPins
 }
 
 func (o runOptions) nowFn() func() time.Time {
@@ -135,11 +166,27 @@ func runOffer(ctx context.Context, c exchange.Config, opts runOptions, out io.Wr
 }
 
 func runOfferForPeer(ctx context.Context, c exchange.Config, peer string, opts runOptions, out io.Writer) error {
-	pc, err := c.ResolvePeer(peer)
-	if err != nil {
-		return err
+	return runOfferForPeerProfile(ctx, c, peer, "", opts, out)
+}
+
+func runOfferForPeerProfile(ctx context.Context, c exchange.Config, peer, profile string, opts runOptions, out io.Writer) error {
+	peer = strings.TrimSpace(peer)
+	profile = strings.TrimSpace(profile)
+
+	var pc exchange.PeerConfig
+	var cmdPeer string
+	if peer == "auto" {
+		cmdPeer = "auto"
+	} else {
+		var err error
+		pc, err = c.ResolvePeer(peer)
+		if err != nil {
+			return err
+		}
+		cmdPeer = commandPeer(c, pc, peer)
 	}
-	resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer", Peer: commandPeer(c, pc, peer)})
+
+	resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer", Peer: cmdPeer, Profile: profile})
 	if err != nil {
 		return err
 	}
@@ -150,8 +197,20 @@ func runOfferForPeer(ctx context.Context, c exchange.Config, peer string, opts r
 		return errors.New("unexpected decision in offer response")
 	}
 	job := *resp.Offer
+	if peer == "auto" {
+		if resp.SelectedPeer != "" && resp.SelectedPeer != job.Provider {
+			return fmt.Errorf("selected_peer %q does not match offer provider %q", resp.SelectedPeer, job.Provider)
+		}
+		pc, err = c.ResolvePeer(job.Provider)
+		if err != nil {
+			return err
+		}
+	}
 	if err := validateOfferJob(c, pc, job); err != nil {
 		return err
+	}
+	if profile != "" && job.Profile != profile {
+		return fmt.Errorf("provider offer profile %q does not match requested %q", job.Profile, profile)
 	}
 	return json.NewEncoder(out).Encode(job)
 }
@@ -161,11 +220,19 @@ func runRecoverable(ctx context.Context, c exchange.Config, filePath string, opt
 }
 
 func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePath string, opts runOptions, out io.Writer) error {
+	return runRecoverableForPeerProfile(ctx, c, peer, "", filePath, "", opts, out)
+}
+
+func runRecoverableForPeerProfile(ctx context.Context, c exchange.Config, peer, profile, filePath, outDir string, opts runOptions, out io.Writer) error {
 	parentFD, leaf, err := openCheckpointParent(filePath)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(parentFD)
+
+	peer = strings.TrimSpace(peer)
+	profile = strings.TrimSpace(profile)
+	outDir = strings.TrimSpace(outDir)
 
 	now := opts.nowFn()
 	job, exists, err := loadExistingCheckpoint(parentFD, leaf)
@@ -174,8 +241,9 @@ func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePat
 	}
 	var pc exchange.PeerConfig
 	if exists {
-		target := strings.TrimSpace(peer)
-		if target == "" {
+		// Resume always pins the checkpoint's resolved provider, even if -peer auto is passed.
+		target := peer
+		if target == "" || target == "auto" {
 			target = job.Provider
 		}
 		pc, err = c.ResolvePeer(target)
@@ -185,12 +253,21 @@ func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePat
 		if err := validateRunJob(c, pc, job); err != nil {
 			return fmt.Errorf("checkpoint %q rejected: %w", filePath, err)
 		}
-	} else {
-		pc, err = c.ResolvePeer(peer)
-		if err != nil {
-			return err
+		if profile != "" && job.Profile != profile {
+			return fmt.Errorf("checkpoint %q rejected: profile %q does not match requested %q", filePath, job.Profile, profile)
 		}
-		resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer", Peer: commandPeer(c, pc, peer)})
+	} else {
+		var offerCmdPeer string
+		if peer == "auto" {
+			offerCmdPeer = "auto"
+		} else {
+			pc, err = c.ResolvePeer(peer)
+			if err != nil {
+				return err
+			}
+			offerCmdPeer = commandPeer(c, pc, peer)
+		}
+		resp, err := callRPC(ctx, opts, c.Dir, exchange.Command{Op: "offer", Peer: offerCmdPeer, Profile: profile})
 		if err != nil {
 			return fmt.Errorf("fetch offer: %w", err)
 		}
@@ -201,6 +278,18 @@ func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePat
 			return errors.New("unexpected decision in offer response")
 		}
 		job = *resp.Offer
+		if peer == "auto" {
+			if resp.SelectedPeer != "" && resp.SelectedPeer != job.Provider {
+				return fmt.Errorf("provider offer rejected: selected_peer %q does not match provider %q", resp.SelectedPeer, job.Provider)
+			}
+			pc, err = c.ResolvePeer(job.Provider)
+			if err != nil {
+				return fmt.Errorf("provider offer rejected: %w", err)
+			}
+		}
+		if profile != "" && job.Profile != profile {
+			return fmt.Errorf("provider offer rejected: profile %q does not match requested %q", job.Profile, profile)
+		}
 		if err := validateRunJob(c, pc, job); err != nil {
 			return fmt.Errorf("provider offer rejected: %w", err)
 		}
@@ -233,7 +322,7 @@ func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePat
 	case compute.Denied:
 		return fmt.Errorf("reservation %s denied: %s", reqID, reasonOrUnknown(d.Reason))
 	case compute.Released:
-		return emitVerifiedRelease(pc, job, d, out)
+		return emitVerifiedReleaseWithFetch(ctx, c, pc, cmdPeer, job, d, outDir, opts, out)
 	case compute.Granted:
 		tNow := now()
 		if !tNow.Before(d.Expires) {
@@ -258,7 +347,7 @@ func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePat
 		case compute.Running:
 			// Proceed to bounded status polling below.
 		case compute.Released:
-			return emitVerifiedRelease(pc, job, d, out)
+			return emitVerifiedReleaseWithFetch(ctx, c, pc, cmdPeer, job, d, outDir, opts, out)
 		case compute.Denied:
 			return fmt.Errorf("reservation %s denied on start: %s", reqID, reasonOrUnknown(d.Reason))
 		default:
@@ -270,10 +359,14 @@ func runRecoverableForPeer(ctx context.Context, c exchange.Config, peer, filePat
 		return fmt.Errorf("reservation %s returned unexpected state %q", reqID, d.State)
 	}
 
-	return pollUntilReleased(ctx, c, pc, cmdPeer, job, jobDigest, d, filePath, opts, out)
+	return pollUntilReleasedWithFetch(ctx, c, pc, cmdPeer, job, jobDigest, d, filePath, outDir, opts, out)
 }
 
 func pollUntilReleased(ctx context.Context, c exchange.Config, pc exchange.PeerConfig, cmdPeer string, job compute.Job, jobDigest string, current compute.Decision, filePath string, opts runOptions, out io.Writer) error {
+	return pollUntilReleasedWithFetch(ctx, c, pc, cmdPeer, job, jobDigest, current, filePath, "", opts, out)
+}
+
+func pollUntilReleasedWithFetch(ctx context.Context, c exchange.Config, pc exchange.PeerConfig, cmdPeer string, job compute.Job, jobDigest string, current compute.Decision, filePath, outDir string, opts runOptions, out io.Writer) error {
 	now := opts.nowFn()
 	sleep := opts.sleepFn()
 	pollInterval := opts.pollInterval()
@@ -327,7 +420,7 @@ func pollUntilReleased(ctx context.Context, c exchange.Config, pc exchange.PeerC
 		case compute.Running:
 			continue
 		case compute.Released:
-			return emitVerifiedRelease(pc, job, current, out)
+			return emitVerifiedReleaseWithFetch(ctx, c, pc, cmdPeer, job, current, outDir, opts, out)
 		case compute.Denied:
 			return fmt.Errorf("job %s denied: %s", reqID, reasonOrUnknown(current.Reason))
 		default:
@@ -337,17 +430,77 @@ func pollUntilReleased(ctx context.Context, c exchange.Config, pc exchange.PeerC
 }
 
 func emitVerifiedRelease(pc exchange.PeerConfig, job compute.Job, d compute.Decision, out io.Writer) error {
+	return emitVerifiedReleaseWithFetch(context.Background(), exchange.Config{}, pc, "", job, d, "", defaultRunOptions(), out)
+}
+
+func emitVerifiedReleaseWithFetch(ctx context.Context, c exchange.Config, pc exchange.PeerConfig, cmdPeer string, job compute.Job, d compute.Decision, outDir string, opts runOptions, out io.Writer) error {
 	if d.State != compute.Released {
 		return fmt.Errorf("job %s is in state %q, want released", job.Request.RequestID, d.State)
 	}
 	if d.Reason != "" {
 		return fmt.Errorf("job %s failed or canceled (released: %s)", job.Request.RequestID, d.Reason)
 	}
-	report, err := compute.VerifyEvidence(job, d.Result, pc.Pins.Builder)
+	refs, err := compute.ParseDetachedFiles(job, d.Result, pc.Pins.Builder)
 	if err != nil {
 		return fmt.Errorf("verify evidence for %s: %w", job.Request.RequestID, err)
 	}
-	return json.NewEncoder(out).Encode(json.RawMessage(report))
+	var header struct {
+		Schema       string               `json:"schema"`
+		Receipt      compute.BuildReceipt `json:"receipt"`
+		Dependencies json.RawMessage      `json:"dependencies"`
+	}
+	if err := json.Unmarshal(d.Result, &header); err != nil {
+		return fmt.Errorf("decode evidence for %s: %w", job.Request.RequestID, err)
+	}
+	if header.Schema != compute.DetachedEvidenceSchema {
+		report, err := compute.VerifyEvidence(job, d.Result, pc.Pins.Builder)
+		if err != nil {
+			return fmt.Errorf("verify evidence for %s: %w", job.Request.RequestID, err)
+		}
+		return json.NewEncoder(out).Encode(json.RawMessage(report))
+	}
+
+	var downloaded []string
+	if strings.TrimSpace(outDir) != "" && len(refs) > 0 {
+		downloaded, err = opts.fetchFn()(ctx, c, cmdPeer, job.Request.RequestID, outDir)
+		if err != nil {
+			return fmt.Errorf("fetch detached outputs for %s: %w", job.Request.RequestID, err)
+		}
+	}
+	rep, err := buildDetachedAgentReport(job, pc, refs, downloaded, header.Receipt, len(d.Result))
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(rep)
+}
+
+func buildDetachedAgentReport(job compute.Job, pc exchange.PeerConfig, refs []compute.DetachedFileRef, downloaded []string, receipt compute.BuildReceipt, wireBytes int) (map[string]any, error) {
+	resultMap := map[string]any{
+		"schema":               compute.DetachedEvidenceSchema,
+		"job_digest":           compute.JobDigest(job),
+		"task_id":              job.TaskID,
+		"generation":           job.Generation,
+		"request_id":           job.Request.RequestID,
+		"provider":             job.Provider,
+		"profile":              job.Profile,
+		"isolation":            job.Isolation,
+		"profile_digest":       job.ProfileDigest,
+		"builder_id":           pc.Pins.Builder.ID(),
+		"builder_ed25519_hash": speculum.Ed25519Fingerprint(pc.Pins.Builder.Signing),
+		"dependencies_sha256":  receipt.DependenciesSHA256,
+		"wire_bytes":           wireBytes,
+		"files":                refs,
+	}
+	if len(downloaded) > 0 {
+		resultMap["downloaded_files"] = downloaded
+	}
+	return map[string]any{
+		"schema":  speculum.AgentReportSchema,
+		"project": "nectere-compute-" + job.Provider,
+		"status":  speculum.StatusOK,
+		"summary": fmt.Sprintf("Verified detached compute evidence for task %q gen %d (%d output file(s), %d wire bytes) signed by %s.", job.TaskID, job.Generation, len(refs), wireBytes, pc.Pins.Builder.ID()),
+		"result":  resultMap,
+	}, nil
 }
 
 func validateOfferJob(c exchange.Config, pc exchange.PeerConfig, j compute.Job) error {

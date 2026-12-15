@@ -418,7 +418,7 @@ func (r *coopRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	deadline, err := validateDecision(d, r.spec, Cooperative, r.now())
+	deadline, err := validateDecisionContext(ctx, d, r.spec, Cooperative, r.now())
 	if err != nil {
 		return nil, err
 	}

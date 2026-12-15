@@ -99,6 +99,8 @@ func (f *PeerSessions) returnRoute(ctx context.Context, peer string, includeCapa
 		localCap.SupportsGitRefRemote = true
 	}
 	localCap.AcceptsSelf = acceptsSelf
+	localCap = f.CapacityForPeer(peerNum, localCap)
+	acceptsSelf = localCap.AcceptsSelf
 	localCap.UpdatedAt = time.Now().UTC()
 	return route, &localCap, &acceptsSelf, nil
 }

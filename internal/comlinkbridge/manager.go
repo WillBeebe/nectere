@@ -121,6 +121,12 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		cancel()
 		return nil, fmt.Errorf("invalid %s: %w", EnvAllowedRootPubs, err)
 	}
+	peerPolicies, err := LoadPeerPoliciesFromEnv()
+	if err != nil {
+		client.Close()
+		cancel()
+		return nil, fmt.Errorf("invalid %s: %w", EnvPeerPolicies, err)
+	}
 	workspacePeers := cfg.WorkspacePeers
 	if workspacePeers == "" {
 		workspacePeers = strings.TrimSpace(os.Getenv(EnvWorkspacePeers))
@@ -196,6 +202,7 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 			LS:                       swarms.LS(),
 			PermissionPolicy:         strings.TrimSpace(os.Getenv(EnvInboundPolicy)),
 			AllowedRootAuthorityPubs: allowedRootPubs,
+			PeerPolicies:             peerPolicies,
 		}); dhErr == nil {
 			b.DaemonHandler = dh
 		}

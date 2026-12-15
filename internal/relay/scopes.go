@@ -62,8 +62,8 @@ func (e *ScopeError) Unwrap() error {
 	return e.Err
 }
 
-// toolPolicies enumerates the exact access classification for all 31 canonical
-// Nectere MCP tools plus nex_dashboard_link (32 total).
+// toolPolicies enumerates the exact access classification for all 32 canonical
+// Nectere MCP tools plus nex_dashboard_link (33 total).
 var toolPolicies = map[string]toolScopePolicy{
 	// 6 full mcp:read tools
 	"nex_swarm_status":     toolScopeRead,
@@ -101,8 +101,9 @@ var toolPolicies = map[string]toolScopePolicy{
 	"nex_verify_run":      toolScopeCoord,
 	"nex_swarm_join":      toolScopeCoord,
 
-	// 2 hard-blocked tools
+	// 3 hard-blocked tools
 	"nex_decision_eval":   toolScopeHardBlocked,
+	"nex_compute":         toolScopeHardBlocked,
 	mcp.DashboardLinkTool: toolScopeHardBlocked,
 }
 
@@ -154,7 +155,7 @@ func NormalizeScopes(scopes []string) ([]string, error) {
 }
 
 // FilterToolsForScopes filters MCP tool definitions to those permitted by scopes.
-// Hard-blocked tools (nex_decision_eval, nex_dashboard_link) and unknown tools
+// Hard-blocked tools (nex_decision_eval, nex_compute, nex_dashboard_link) and unknown tools
 // are always excluded. mcp:coord grants both mcp:read and mutating tools.
 func FilterToolsForScopes(tools []mcp.ToolDef, scopes []string) []mcp.ToolDef {
 	hasRead, hasCoord := parseScopeCapabilities(scopes)

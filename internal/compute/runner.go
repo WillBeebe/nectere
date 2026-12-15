@@ -52,9 +52,35 @@ func NewRunner(spec leaseworker.Spec, isolation string, stateDir string) (Runner
 	}
 }
 
+type templateWorkspaceKey struct{}
+
+type templateWorkspaceScope struct {
+	workspace string
+	digest    string
+}
+
+func contextWithTemplateWorkspace(ctx context.Context, workspace, digest string) context.Context {
+	return context.WithValue(ctx, templateWorkspaceKey{}, templateWorkspaceScope{
+		workspace: workspace,
+		digest:    digest,
+	})
+}
+
+func templateWorkspaceFromContext(ctx context.Context) (templateWorkspaceScope, bool) {
+	if ctx == nil {
+		return templateWorkspaceScope{}, false
+	}
+	scope, ok := ctx.Value(templateWorkspaceKey{}).(templateWorkspaceScope)
+	return scope, ok
+}
+
 // validateDecision enforces the exact operator profile digest, isolation mode,
 // resource limits, pre-recorded unit name, fence, and effective deadline.
 func validateDecision(d Decision, spec leaseworker.Spec, isolation string, now time.Time) (time.Time, error) {
+	return validateDecisionContext(context.Background(), d, spec, isolation, now)
+}
+
+func validateDecisionContext(ctx context.Context, d Decision, spec leaseworker.Spec, isolation string, now time.Time) (time.Time, error) {
 	if d.State != Running {
 		return time.Time{}, fmt.Errorf("decision state %q is not %q", d.State, Running)
 	}
@@ -68,7 +94,11 @@ func validateDecision(d Decision, spec leaseworker.Spec, isolation string, now t
 	if j.Isolation != isolation {
 		return time.Time{}, fmt.Errorf("job isolation %q does not match runner isolation %q", j.Isolation, isolation)
 	}
-	if want := spec.Digest(spec.Workspace); j.ProfileDigest == "" || j.ProfileDigest != want {
+	want := spec.Digest(spec.Workspace)
+	if scope, ok := templateWorkspaceFromContext(ctx); ok && scope.workspace != "" && scope.digest == j.ProfileDigest {
+		want = spec.Digest(scope.workspace)
+	}
+	if j.ProfileDigest == "" || j.ProfileDigest != want {
 		return time.Time{}, errors.New("job profile digest does not match operator profile")
 	}
 	req := j.Request
@@ -78,7 +108,7 @@ func validateDecision(d Decision, spec leaseworker.Spec, isolation string, now t
 		req.MemoryMiB != spec.MemoryBytes>>20 ||
 		req.DurationSeconds <= 0 ||
 		req.DurationSeconds > int64(spec.TimeoutSeconds) ||
-		len(req.Accelerators) != 0 {
+		!acceleratorsMatch(spec.Accelerators, req.Accelerators) {
 		return time.Time{}, errors.New("requested resources differ from worker limits")
 	}
 	if d.Expires.IsZero() && j.Deadline.IsZero() {

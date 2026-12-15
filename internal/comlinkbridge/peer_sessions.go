@@ -56,6 +56,7 @@ type PeerSessions struct {
 	computePeers       map[string]struct{}
 	hasAllowedParents  atomic.Bool
 	localCapacityFn    func() HostCapacity
+	peerCapacityFn     func(string, HostCapacity) HostCapacity
 	hooks              FederationHooks
 	circuits           map[string]*hostCircuit           // peerNumber -> hostCircuit
 	peerProfiles       map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
@@ -266,6 +267,39 @@ func (f *PeerSessions) SetLocalCapacityProvider(fn func() HostCapacity) {
 	f.localCapacityFn = fn
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
+}
+
+// SetPeerCapacityFn installs an optional callback projecting local HostCapacity for
+// a specific peer (used for per-peer slot caps and cross-owner headroom).
+func (f *PeerSessions) SetPeerCapacityFn(fn func(string, HostCapacity) HostCapacity) {
+	if f == nil {
+		return
+	}
+	f.mu.lockInternal()
+	f.peerCapacityFn = fn
+	f.mu.unlockInternal()
+}
+
+// CapacityForPeer returns baseCap projected for peerNumber via the installed
+// peerCapacityFn, or a clone of baseCap when unset.
+func (f *PeerSessions) CapacityForPeer(peerNumber string, baseCap HostCapacity) HostCapacity {
+	if f == nil {
+		return cloneHostCapacity(baseCap)
+	}
+	f.mu.Lock()
+	fn := f.peerCapacityFn
+	f.mu.Unlock()
+	if fn == nil {
+		return cloneHostCapacity(baseCap)
+	}
+	return fn(peerNumber, baseCap)
+}
+
+func (f *PeerSessions) capacityForPeerLocked(peerNumber string, baseCap HostCapacity) HostCapacity {
+	if f == nil || f.peerCapacityFn == nil {
+		return cloneHostCapacity(baseCap)
+	}
+	return f.peerCapacityFn(peerNumber, baseCap)
 }
 
 // StatePath returns the configured federation state path safely.

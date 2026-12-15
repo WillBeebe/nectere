@@ -176,6 +176,31 @@ func (h *InboundDaemonHandler) HandleTaskDispatch(ctx context.Context, meta Inbo
 	if err := h.requireAllowedParent(meta); err != nil {
 		return err
 	}
+	if err := h.checkInboundPolicyPreflight(ctx, meta.PeerNumber, op.SwarmID, op.TaskName, op.RepoFingerprint, op.CodeSync, op.CodeSyncs, op.WorkspaceURIs, "", false); err != nil {
+		return err
+	}
+	asyncLS := h.opts.OnInboundTaskDispatch == nil && !isNilLS(h.opts.LS)
+	var releaseSlot func()
+	if !asyncLS || !h.isInboundExecDuplicate(inboundExecKey{
+		peerNumber: meta.PeerNumber,
+		swarmID:    strings.TrimSpace(op.SwarmID),
+		memberName: normalizeMember(op.MemberName),
+		taskName:   strings.TrimSpace(op.TaskName),
+		generation: op.Generation,
+		opKind:     OpTaskDispatch,
+	}) {
+		var slotErr error
+		releaseSlot, slotErr = h.acquirePeerExecutionSlot(meta.PeerNumber)
+		if slotErr != nil {
+			return slotErr
+		}
+	}
+	slotHandedOff := false
+	defer func() {
+		if !slotHandedOff && releaseSlot != nil {
+			releaseSlot()
+		}
+	}()
 	attempt, complete, err := h.admitInboundAction(meta, op)
 	if err != nil {
 		return err
@@ -204,10 +229,15 @@ func (h *InboundDaemonHandler) HandleTaskDispatch(ctx context.Context, meta Inbo
 				return fmt.Errorf("apply task_dispatch code_sync: %w", err)
 			}
 		}
-		return h.opts.OnInboundTaskDispatch(ctx, meta, op)
+		dispatchOp := op
+		if peerMax := h.peerMaxPolicy(meta.PeerNumber); peerMax != "" {
+			dispatchOp.PermissionPolicy = clampInboundPermissionPolicyWithPeer(op.PermissionPolicy, h.opts.PermissionPolicy, peerMax, op.ReadOnly, false)
+		}
+		return h.opts.OnInboundTaskDispatch(ctx, meta, dispatchOp)
 	}
 	if !isNilLS(h.opts.LS) {
-		return h.dispatchInboundTaskAsync(meta, op)
+		slotHandedOff = true
+		return h.dispatchInboundTaskAsync(meta, op, releaseSlot)
 	}
 	if op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone {
 		repoDir := h.resolveRepoDirForSwarm(ctx, op.SwarmID, op.TaskName, "", "", op.CodeSync)
@@ -295,6 +325,31 @@ func (h *InboundDaemonHandler) HandleReviewRequest(ctx context.Context, meta Inb
 	if err := h.requireAllowedParent(meta); err != nil {
 		return err
 	}
+	if err := h.checkInboundPolicyPreflight(ctx, meta.PeerNumber, op.SwarmID, op.TaskName, op.RepoFingerprint, op.CodeSync, op.CodeSyncs, op.WorkspaceURIs, "", false); err != nil {
+		return err
+	}
+	asyncLS := h.opts.OnInboundReviewRequest == nil && !isNilLS(h.opts.LS)
+	var releaseSlot func()
+	if !asyncLS || !h.isInboundExecDuplicate(inboundExecKey{
+		peerNumber: meta.PeerNumber,
+		swarmID:    strings.TrimSpace(op.SwarmID),
+		memberName: normalizeMember(op.MemberName),
+		taskName:   strings.TrimSpace(op.TaskName),
+		generation: op.Generation,
+		opKind:     OpReviewRequest,
+	}) {
+		var slotErr error
+		releaseSlot, slotErr = h.acquirePeerExecutionSlot(meta.PeerNumber)
+		if slotErr != nil {
+			return slotErr
+		}
+	}
+	slotHandedOff := false
+	defer func() {
+		if !slotHandedOff && releaseSlot != nil {
+			releaseSlot()
+		}
+	}()
 	attempt, complete, err := h.admitInboundAction(meta, op)
 	if err != nil {
 		return err
@@ -313,10 +368,15 @@ func (h *InboundDaemonHandler) HandleReviewRequest(ctx context.Context, meta Inb
 	}
 
 	if h.opts.OnInboundReviewRequest != nil {
-		return h.opts.OnInboundReviewRequest(ctx, meta, op)
+		reviewOp := op
+		if peerMax := h.peerMaxPolicy(meta.PeerNumber); peerMax != "" {
+			reviewOp.PermissionPolicy = clampInboundPermissionPolicyWithPeer(op.PermissionPolicy, h.opts.PermissionPolicy, peerMax, true, true)
+		}
+		return h.opts.OnInboundReviewRequest(ctx, meta, reviewOp)
 	}
 	if !isNilLS(h.opts.LS) {
-		return h.dispatchInboundReviewAsync(meta, op)
+		slotHandedOff = true
+		return h.dispatchInboundReviewAsync(meta, op, releaseSlot)
 	}
 	return nil
 }
@@ -429,6 +489,9 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	}
 	if swarmID == "" {
 		swarmID = grant.ParentSwarmID
+	}
+	if err := h.checkInboundPolicyPreflight(ctx, meta.PeerNumber, swarmID, parentTaskName, "", codeSync, nil, payload.WorkspaceURIs, payload.RepoDir, true); err != nil {
+		return err
 	}
 	if grant.ChildSwarmID == "" || grant.ChildSwarmID != childSwarmID {
 		return fmt.Errorf("comlinkbridge: delegation grant child_swarm_id %q != %q", grant.ChildSwarmID, childSwarmID)
@@ -581,6 +644,12 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	permPolicy := nonEmptyString(payload.PermissionPolicy, h.opts.PermissionPolicy)
 	if permPolicy == "" {
 		permPolicy = "strict"
+	}
+	if peerMax := h.peerMaxPolicy(meta.PeerNumber); peerMax != "" {
+		clamped := clampInboundPermissionPolicyWithPeer(permPolicy, h.opts.PermissionPolicy, peerMax, false, false)
+		if permissionPolicyRank(clamped, 0) < permissionPolicyRank(permPolicy, 0) {
+			permPolicy = clamped
+		}
 	}
 
 	initWorkspaces := payload.WorkspaceURIs

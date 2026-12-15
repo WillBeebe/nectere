@@ -115,6 +115,13 @@ type InboundDaemonOptions struct {
 	// AuthProbeTimeout optionally overrides DefaultAuthProbeTimeout (2s) when
 	// executing NECTERE_COMLINK_AUTH_PROBE_CMD.
 	AuthProbeTimeout time.Duration
+
+	// PeerPolicies optionally supplies the parsed per-peer inbound policy set
+	// (defaults to loading NECTERE_COMLINK_PEER_POLICIES when nil).
+	PeerPolicies *PeerPolicySet
+	// AllowCrossOwnerDispatch explicitly overrides NECTERE_ALLOW_CROSS_OWNER_DISPATCH=1
+	// when non-nil; when nil, NECTERE_ALLOW_CROSS_OWNER_DISPATCH=1 is checked dynamically.
+	AllowCrossOwnerDispatch *bool
 }
 
 // SwarmRPCHandler handles verified inbound OpSwarmRPC invocations routed
@@ -171,6 +178,11 @@ type InboundDaemonHandler struct {
 	hostMetrics          *HostMetricsCollector
 	authProbeFunc        AuthProbeFunc
 	authProbeTimeout     time.Duration
+	peerPolicies         *PeerPolicySet
+	allowCrossOwner      *bool
+	peerSlotMu           sync.Mutex
+	peerActive           map[string]int
+	crossOwnerActive     int
 
 	execCtx    context.Context
 	execCancel context.CancelFunc
@@ -292,6 +304,26 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 	if authProbeTimeout <= 0 {
 		authProbeTimeout = DefaultAuthProbeTimeout
 	}
+	var peerPolicies *PeerPolicySet
+	if opts.PeerPolicies != nil {
+		if ppErr := opts.PeerPolicies.Validate(); ppErr != nil {
+			execCancel()
+			return nil, ppErr
+		}
+		peerPolicies = opts.PeerPolicies.Clone()
+	} else {
+		var ppErr error
+		peerPolicies, ppErr = LoadPeerPoliciesFromEnv()
+		if ppErr != nil {
+			execCancel()
+			return nil, ppErr
+		}
+	}
+	var allowCrossOwner *bool
+	if opts.AllowCrossOwnerDispatch != nil {
+		v := *opts.AllowCrossOwnerDispatch
+		allowCrossOwner = &v
+	}
 	h := &InboundDaemonHandler{
 		swarms:                   swarms,
 		fed:                      fed,
@@ -306,6 +338,9 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		hostMetrics:              metrics,
 		authProbeFunc:            opts.AuthProbeFunc,
 		authProbeTimeout:         authProbeTimeout,
+		peerPolicies:             peerPolicies,
+		allowCrossOwner:          allowCrossOwner,
+		peerActive:               make(map[string]int),
 		execCtx:                  execCtx,
 		execCancel:               execCancel,
 		remoteControlHandler:     cloneRemoteControlHandler(opts.RemoteControlHandler),
@@ -392,6 +427,7 @@ func (h *InboundDaemonHandler) AttachToFederation(ctx context.Context) {
 	}
 	h.fed.SetInboundHooks(h.FederationHooks())
 	h.fed.SetLocalCapacityProvider(h.LocalCapacity)
+	h.fed.SetPeerCapacityFn(h.CapacityForPeer)
 	h.fed.SetRemoteControlSwarmAPI(&daemonRemoteControlAPI{h: h})
 	h.fed.SetRemoteControlWakeHandler(h.HandleMemberWake)
 	if h.hasExplicitSwarmRPCHandler() {

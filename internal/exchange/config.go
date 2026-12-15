@@ -12,15 +12,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/fabrica"
 	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nexum/v3/chargeledger"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/pactum"
 )
@@ -34,41 +40,185 @@ type Pins struct {
 }
 
 type PeerConfig struct {
-	Peer     string `json:"peer"`
-	DaemonID string `json:"daemon_id"`
-	Pins     Pins   `json:"pins"`
+	Peer        string                     `json:"peer"`
+	DaemonID    string                     `json:"daemon_id"`
+	Pins        Pins                       `json:"pins"`
+	Reciprocity *compute.ReciprocityPolicy `json:"reciprocity,omitempty"`
 }
 
 type Config struct {
-	Dir           string                   `json:"dir"`
-	Credential    string                   `json:"credential"`
-	Machine       fabrica.Machine          `json:"machine"`
-	Profile       compute.Profile          `json:"profile"`
-	Peer          string                   `json:"peer,omitempty"`
-	DaemonID      string                   `json:"daemon_id,omitempty"`
-	Pins          Pins                     `json:"pins,omitzero"`
-	Peers         []PeerConfig             `json:"peers,omitempty"`
-	Enabled       bool                     `json:"enabled"`
-	TelemetryFile string                   `json:"telemetry_file,omitempty"`
-	Quotas        []compute.QuotaAuthority `json:"quotas,omitempty"`
+	Dir                string                     `json:"dir"`
+	Credential         string                     `json:"credential"`
+	Machine            fabrica.Machine            `json:"machine"`
+	Profile            compute.Profile            `json:"profile,omitzero"`
+	Profiles           []compute.Profile          `json:"profiles,omitempty"`
+	WorkspaceRoot      string                     `json:"workspace_root,omitempty"`
+	MaxConcurrent      int                        `json:"max_concurrent,omitempty"`
+	ArtifactDir        string                     `json:"artifact_dir,omitempty"`
+	MaxArtifactBytes   int64                      `json:"max_artifact_bytes,omitempty"`
+	DefaultReciprocity *compute.ReciprocityPolicy `json:"default_reciprocity,omitempty"`
+	Peer               string                     `json:"peer,omitempty"`
+	DaemonID           string                     `json:"daemon_id,omitempty"`
+	Pins               Pins                       `json:"pins,omitzero"`
+	Peers              []PeerConfig               `json:"peers,omitempty"`
+	Enabled            bool                       `json:"enabled"`
+	TelemetryFile      string                     `json:"telemetry_file,omitempty"`
+	Quotas             []compute.QuotaAuthority   `json:"quotas,omitempty"`
 }
 
 // AllPeers returns the configured compute peers in declaration order.
 // Single-peer configs using top-level peer/daemon_id/pins return a one-element slice.
 func (c Config) AllPeers() []PeerConfig {
 	if len(c.Peers) > 0 {
-		return slices.Clone(c.Peers)
+		out := make([]PeerConfig, len(c.Peers))
+		for i, pc := range c.Peers {
+			out[i] = clonePeerConfig(pc)
+		}
+		return out
 	}
 	if c.Peer != "" || c.DaemonID != "" || c.Pins.Party.PartyID != "" || c.Pins.Party.PublicKey != "" || len(c.Pins.Grant) != 0 || len(c.Pins.Builder.Signing) != 0 {
-		return []PeerConfig{{Peer: c.Peer, DaemonID: c.DaemonID, Pins: c.Pins}}
+		return []PeerConfig{clonePeerConfig(PeerConfig{Peer: c.Peer, DaemonID: c.DaemonID, Pins: c.Pins})}
 	}
 	return nil
+}
+
+// AllProfiles returns defensive copies of all configured profiles in declaration order.
+// Single-profile configs using top-level profile return a one-element slice.
+func (c Config) AllProfiles() []compute.Profile {
+	if len(c.Profiles) > 0 {
+		out := make([]compute.Profile, len(c.Profiles))
+		for i, p := range c.Profiles {
+			out[i] = cloneProfile(p)
+		}
+		return out
+	}
+	if hasSingleProfile(c.Profile) {
+		return []compute.Profile{cloneProfile(c.Profile)}
+	}
+	return nil
+}
+
+// ResolveProfile selects a configured profile by exact name.
+// When name is empty, it succeeds only when exactly one profile is configured.
+func (c Config) ResolveProfile(name string) (compute.Profile, error) {
+	profiles := c.AllProfiles()
+	if len(profiles) == 0 {
+		return compute.Profile{}, errors.New("no compute profiles configured")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		if len(profiles) == 1 {
+			return profiles[0], nil
+		}
+		names := make([]string, 0, len(profiles))
+		for _, p := range profiles {
+			names = append(names, p.Name)
+		}
+		slices.Sort(names)
+		return compute.Profile{}, fmt.Errorf("multiple compute profiles configured; specify --profile (%s)", strings.Join(names, ", "))
+	}
+	for _, p := range profiles {
+		if p.Name == name {
+			return p, nil
+		}
+	}
+	return compute.Profile{}, fmt.Errorf("unknown compute profile %q", name)
+}
+
+func (c Config) usesMultiProfileMode() bool {
+	return len(c.Profiles) > 0 || c.MaxConcurrent > 1 || c.WorkspaceRoot != ""
+}
+
+func (c Config) effectiveMaxConcurrent() int {
+	if c.MaxConcurrent <= 0 {
+		return 1
+	}
+	return c.MaxConcurrent
+}
+
+func (c Config) reciprocityFor(pc PeerConfig) *compute.ReciprocityPolicy {
+	if pc.Reciprocity != nil {
+		return cloneReciprocityPolicy(pc.Reciprocity)
+	}
+	return cloneReciprocityPolicy(c.DefaultReciprocity)
+}
+
+func (c Config) hasAnyReciprocity() bool {
+	if c.DefaultReciprocity != nil {
+		return true
+	}
+	for _, pc := range c.AllPeers() {
+		if pc.Reciprocity != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSingleProfile(p compute.Profile) bool {
+	return p.Name != "" || p.Isolation != "" || len(p.Outputs) != 0 || p.MaxCharge != 0 ||
+		p.Spec.Workspace != "" || len(p.Spec.Command) != 0 || len(p.Spec.WriteDirs) != 0 ||
+		p.Spec.MemoryBytes != 0 || p.Spec.CPUPercent != 0 || p.Spec.TimeoutSeconds != 0 ||
+		len(p.Spec.Accelerators) != 0 || p.Spec.MaxOpenFiles != 0
+}
+
+func cloneProfile(p compute.Profile) compute.Profile {
+	out := p
+	out.Outputs = slices.Clone(p.Outputs)
+	out.Spec.Command = slices.Clone(p.Spec.Command)
+	out.Spec.WriteDirs = slices.Clone(p.Spec.WriteDirs)
+	out.Spec.Accelerators = slices.Clone(p.Spec.Accelerators)
+	return out
+}
+
+func clonePeerConfig(pc PeerConfig) PeerConfig {
+	out := pc
+	out.Pins.Grant = slices.Clone(pc.Pins.Grant)
+	out.Pins.Builder.Signing = slices.Clone(pc.Pins.Builder.Signing)
+	out.Reciprocity = cloneReciprocityPolicy(pc.Reciprocity)
+	return out
+}
+
+func cloneReciprocityPolicy(p *compute.ReciprocityPolicy) *compute.ReciprocityPolicy {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func profileQuotesFrom(profiles []compute.Profile) []compute.ProfileQuote {
+	if len(profiles) == 0 {
+		return nil
+	}
+	out := make([]compute.ProfileQuote, len(profiles))
+	for i, p := range profiles {
+		out[i] = compute.ProfileQuote{
+			Name:           p.Name,
+			Isolation:      p.Isolation,
+			CPUMilli:       int64(p.Spec.CPUPercent) * 10,
+			MemoryMiB:      p.Spec.MemoryBytes >> 20,
+			TimeoutSeconds: p.Spec.TimeoutSeconds,
+			MaxCharge:      p.MaxCharge,
+			Outputs:        slices.Clone(p.Outputs),
+		}
+	}
+	return out
 }
 
 // PeerByNumber looks up a configured peer by its 128-character Comlink number.
 func (c Config) PeerByNumber(num string) (PeerConfig, bool) {
 	for _, pc := range c.AllPeers() {
 		if pc.Peer == num {
+			return pc, true
+		}
+	}
+	return PeerConfig{}, false
+}
+
+func (c Config) peerByParty(partyID string) (PeerConfig, bool) {
+	for _, pc := range c.AllPeers() {
+		if pc.Pins.Party.PartyID == partyID {
 			return pc, true
 		}
 	}
@@ -344,44 +494,114 @@ func (c Config) validate() error {
 		}
 		authorities[bucket] = true
 	}
-	p := c.Profile
-	if err := p.Spec.Validate(); err != nil {
-		return err
+	hasSingleProf := hasSingleProfile(c.Profile)
+	if len(c.Profiles) > 0 && hasSingleProf {
+		return errors.New("configure either profile or profiles, not both")
 	}
-	if p.Name == "" || !slices.Contains([]string{compute.Cooperative, compute.Isolated}, p.Isolation) || p.MaxCharge < 0 {
+	profiles := c.AllProfiles()
+	if len(profiles) == 0 {
 		return errors.New("invalid compute profile")
 	}
-	st, err := os.Lstat(c.Dir)
-	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 || !filepath.IsAbs(c.Dir) {
-		return errors.New("compute state needs a private directory")
+	if c.MaxConcurrent < 0 {
+		return errors.New("max_concurrent must be non-negative")
 	}
-	dir, err := filepath.EvalSymlinks(c.Dir)
-	if err != nil || dir != c.Dir {
-		return errors.New("use a canonical compute state directory")
+	if c.MaxArtifactBytes < 0 {
+		return errors.New("max_artifact_bytes must be non-negative")
 	}
-	ws, err := filepath.EvalSymlinks(p.Spec.Workspace)
-	if err != nil || ws != p.Spec.Workspace || dir == ws || strings.HasPrefix(dir, ws+"/") || strings.HasPrefix(ws, dir+"/") {
-		return errors.New("use a separate canonical compute workspace")
+	if c.MaxConcurrent > 1 && c.WorkspaceRoot == "" {
+		return errors.New("workspace_root is required when max_concurrent exceeds 1")
 	}
-	for _, o := range p.Outputs {
-		if !filepath.IsLocal(o) || o == "." || filepath.Clean(o) != o || !slices.ContainsFunc(p.Spec.WriteDirs, func(d string) bool { return strings.HasPrefix(o, d+"/") }) {
-			return errors.New("outputs must be below an approved write directory")
+	if c.DefaultReciprocity != nil {
+		if err := validateReciprocityPolicy(*c.DefaultReciprocity); err != nil {
+			return fmt.Errorf("invalid default_reciprocity: %w", err)
 		}
 	}
-	// One dedicated workspace per authority. A profile consumes the entire
-	// machine allocation so that two builds can never mix their outputs.
-	if c.Machine.CPUMilli <= 0 || c.Machine.CPUMilli != int64(p.Spec.CPUPercent)*10 || p.Spec.MemoryBytes%(1<<20) != 0 || c.Machine.MemoryMiB != p.Spec.MemoryBytes>>20 || len(c.Machine.Accelerators) != 0 {
-		return errors.New("inventory must match the approved one-slot profile")
+	dir, err := checkCanonicalPrivateDir(c.Dir, "compute state")
+	if err != nil {
+		return err
+	}
+	var wsRoot string
+	if c.WorkspaceRoot != "" {
+		wsRoot, err = checkCanonicalPrivateDir(c.WorkspaceRoot, "workspace_root")
+		if err != nil {
+			return err
+		}
+		if pathsOverlap(dir, wsRoot) {
+			return errors.New("workspace_root must be separate from compute state directory")
+		}
+	}
+	var artifactDir string
+	if c.ArtifactDir != "" {
+		artifactDir, err = checkCanonicalPrivateDir(c.ArtifactDir, "artifact_dir")
+		if err != nil {
+			return err
+		}
+		if artifactDir == dir || (wsRoot != "" && pathsOverlap(wsRoot, artifactDir)) {
+			return errors.New("artifact_dir must be separate from compute state root and workspace_root")
+		}
 	}
 	if err := fabrica.ValidateInventory(fabrica.Inventory{Machines: []fabrica.Machine{c.Machine}}); err != nil {
 		return err
+	}
+	multiMode := c.usesMultiProfileMode()
+	seenProfile := make(map[string]bool, len(profiles))
+	expectedIsolation := profiles[0].Isolation
+	for _, p := range profiles {
+		if err := p.Spec.Validate(); err != nil {
+			return err
+		}
+		if p.Name == "" || p.Name != strings.TrimSpace(p.Name) || strings.IndexByte(p.Name, 0) >= 0 || !slices.Contains([]string{compute.Cooperative, compute.Isolated}, p.Isolation) || p.MaxCharge < 0 {
+			return errors.New("invalid compute profile")
+		}
+		if p.Isolation != expectedIsolation {
+			return fmt.Errorf("all compute profiles must use the same isolation (%q uses %q, expected %q)", p.Name, p.Isolation, expectedIsolation)
+		}
+		if seenProfile[p.Name] {
+			return fmt.Errorf("duplicate compute profile %q", p.Name)
+		}
+		seenProfile[p.Name] = true
+
+		ws, err := filepath.EvalSymlinks(p.Spec.Workspace)
+		if err != nil || ws != p.Spec.Workspace || pathsOverlap(dir, ws) {
+			return errors.New("use a separate canonical compute workspace")
+		}
+		if wsRoot != "" && pathsOverlap(wsRoot, ws) {
+			return errors.New("compute workspace must be separate from workspace_root")
+		}
+		if artifactDir != "" && pathsOverlap(artifactDir, ws) {
+			return errors.New("compute workspace must be separate from artifact_dir")
+		}
+		for _, o := range p.Outputs {
+			if !filepath.IsLocal(o) || o == "." || filepath.Clean(o) != o || !slices.ContainsFunc(p.Spec.WriteDirs, func(d string) bool { return strings.HasPrefix(o, d+"/") }) {
+				return errors.New("outputs must be below an approved write directory")
+			}
+		}
+		if int64(p.Spec.CPUPercent) > 1<<50 || p.Spec.MemoryBytes%(1<<20) != 0 {
+			return errors.New("invalid compute profile resources")
+		}
+		cpuMilli := int64(p.Spec.CPUPercent) * 10
+		memMiB := p.Spec.MemoryBytes >> 20
+		if !multiMode {
+			// One dedicated workspace per authority. A profile consumes the entire
+			// machine allocation so that two builds can never mix their outputs.
+			if c.Machine.CPUMilli <= 0 || c.Machine.CPUMilli != cpuMilli || c.Machine.MemoryMiB != memMiB || len(c.Machine.Accelerators) != 0 || len(p.Spec.Accelerators) != 0 {
+				return errors.New("inventory must match the approved one-slot profile")
+			}
+		} else {
+			if c.Machine.CPUMilli <= 0 || cpuMilli > c.Machine.CPUMilli || c.Machine.MemoryMiB <= 0 || memMiB > c.Machine.MemoryMiB {
+				return fmt.Errorf("profile %q exceeds machine inventory", p.Name)
+			}
+			if !profileAcceleratorsFitMachine(p.Spec.Accelerators, c.Machine) {
+				return fmt.Errorf("profile %q accelerators exceed machine inventory", p.Name)
+			}
+		}
 	}
 	hasSingle := c.Peer != "" || c.DaemonID != "" || c.Pins.Party.PartyID != "" || c.Pins.Party.PublicKey != "" || len(c.Pins.Grant) != 0 || len(c.Pins.Builder.Signing) != 0
 	if len(c.Peers) > 0 && hasSingle {
 		return errors.New("configure either peer or peers, not both")
 	}
 	peers := c.AllPeers()
-	if len(peers) == 0 {
+	if len(peers) == 0 && c.Enabled {
 		return errors.New("invalid compute peer pins")
 	}
 	seenPeer := make(map[string]bool, len(peers))
@@ -391,6 +611,11 @@ func (c Config) validate() error {
 	seenGrant := make(map[string]bool, len(peers))
 	seenBuilder := make(map[string]bool, len(peers))
 	for _, pc := range peers {
+		if pc.Reciprocity != nil {
+			if err := validateReciprocityPolicy(*pc.Reciprocity); err != nil {
+				return fmt.Errorf("invalid reciprocity policy for peer %q: %w", pc.Pins.Party.PartyID, err)
+			}
+		}
 		if _, err := hex.DecodeString(pc.DaemonID); err != nil || len(pc.DaemonID) != 64 || len(pc.Peer) != 128 || !pc.Pins.valid() || pc.Pins.Party.PartyID == c.Machine.ID {
 			return errors.New("invalid compute peer pins")
 		}
@@ -407,4 +632,78 @@ func (c Config) validate() error {
 		seenBuilder[builderID] = true
 	}
 	return nil
+}
+
+func checkCanonicalPrivateDir(p, label string) (string, error) {
+	if strings.IndexByte(p, 0) >= 0 || !filepath.IsAbs(p) {
+		return "", fmt.Errorf("%s needs a private directory", label)
+	}
+	st, err := os.Lstat(p)
+	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+		return "", fmt.Errorf("%s needs a private directory", label)
+	}
+	realPath, err := filepath.EvalSymlinks(p)
+	if err != nil || realPath != p {
+		return "", fmt.Errorf("use a canonical %s directory", label)
+	}
+	return realPath, nil
+}
+
+func pathsOverlap(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	sep := string(filepath.Separator)
+	return a == b || strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
+}
+
+func validateReciprocityPolicy(p compute.ReciprocityPolicy) error {
+	if p.Resource != "" {
+		if len(p.Resource) > 256 || !utf8.ValidString(p.Resource) || p.Resource != strings.TrimSpace(p.Resource) {
+			return errors.New("invalid reciprocity resource name")
+		}
+		for _, r := range p.Resource {
+			if r == 0 || unicode.IsControl(r) {
+				return errors.New("invalid reciprocity resource name")
+			}
+		}
+	}
+	total, carry := bits.Add64(p.LocalCreditLimit, p.PeerCreditLimit, 0)
+	if carry != 0 || total == 0 || total > chargeledger.MaxChargeAmount || p.LocalCreditLimit > math.MaxInt64 || p.PeerCreditLimit > math.MaxInt64 {
+		return errors.New("reciprocity credit supply out of range")
+	}
+	return nil
+}
+
+func profileAcceleratorsFitMachine(specAccels []leaseworker.AcceleratorSpec, machine fabrica.Machine) bool {
+	if len(specAccels) == 0 {
+		return true
+	}
+	if len(machine.Accelerators) == 0 {
+		return false
+	}
+	m := machine
+	m.Cordoned = false
+	m.Cost = fabrica.CostModel{}
+	if m.ID == "" {
+		m.ID = "validate"
+	}
+	sched, err := fabrica.NewScheduler(fabrica.Inventory{Machines: []fabrica.Machine{m}})
+	if err != nil {
+		return false
+	}
+	reqs := make([]fabrica.AcceleratorRequirement, len(specAccels))
+	for i, a := range specAccels {
+		reqs[i] = fabrica.AcceleratorRequirement{Model: a.Model, Count: a.Count, MinVRAMMiB: a.MinVRAMMiB}
+	}
+	_, err = sched.Reserve(fabrica.ReserveRequest{
+		RequestID:       "validate-profile",
+		Owner:           "validate",
+		AllowedMachines: []string{m.ID},
+		CPUMilli:        1,
+		MemoryMiB:       1,
+		Accelerators:    reqs,
+		DurationSeconds: 1,
+	})
+	return err == nil
 }

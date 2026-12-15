@@ -255,8 +255,8 @@ func cmInitLocalSwarm(t *testing.T, h *mcpExtHarness, convID, title string) stri
 func TestComposableMeshMCP_ToolSchemas31AndArgs(t *testing.T) {
 	t.Parallel()
 	defs := mcp.ToolDefinitions()
-	if len(defs) != 31 {
-		t.Fatalf("ToolDefinitions() count = %d, want 31", len(defs))
+	if len(defs) != 32 {
+		t.Fatalf("ToolDefinitions() count = %d, want 32", len(defs))
 	}
 
 	assertExtToolProps(t, "nex_swarm_init", "host_peer")
@@ -287,6 +287,7 @@ func TestComposableMeshMCP_ToolSchemas31AndArgs(t *testing.T) {
 	}
 
 	assertExtToolProps(t, "nex_decision_eval", "hook", "swarm_id", "task_name", "prompt", "context", "peer", "local_only")
+	assertExtToolProps(t, "nex_compute", "action", "peer", "profile", "request_id", "fence", "job", "out_dir", "max_wait_sec")
 }
 
 func TestComposableMeshMCP_WorkerSpawnHostKindAndProviderFamily(t *testing.T) {

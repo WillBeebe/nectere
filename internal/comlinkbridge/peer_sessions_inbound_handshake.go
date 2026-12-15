@@ -502,6 +502,8 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	if sendAck && client != nil {
 		localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
 		localCap.AcceptsSelf = acceptsPeer
+		localCap = f.CapacityForPeer(peerNum, localCap)
+		acceptsPeer = localCap.AcceptsSelf
 		_, _, usedGen, quoteAttached, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(peerNum, callID, client, 0, &localCap)
 		if !stillAuth && f.computeQuoteFuncForPeer(peerNum) != nil {
 			return

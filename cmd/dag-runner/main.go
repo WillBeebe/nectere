@@ -675,6 +675,8 @@ func main() {
 		PreviousToken:          prevToken,
 		PreviousTokenExpiresAt: prevExpiresAt,
 		ExecAuth:               execIssuer,
+		ComputeConfigPath:      strings.TrimSpace(os.Getenv(exchange.ConfigEnv)),
+		ComputeClient:          exchangeComputeClient{},
 	}
 
 	srv := server.New(server.Config{

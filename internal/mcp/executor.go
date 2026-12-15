@@ -97,6 +97,8 @@ type Executor struct {
 	ExecAuth               *execauth.Issuer   // optional NC-2 Style #3 token issuer (falls back to Swarms.ExecAuthIssuer() or HMACKey/Token)
 	CursorTickets          *CursorTicketStore // optional bounded-LRU 30s single-use hook ticket store (lazily created when nil)
 	AllowUnverified        bool               // test-only override when hooks aren't attached
+	ComputeConfigPath      string             // optional path to NECTERE_COMPUTE_CONFIG for local nex_compute dispatch
+	ComputeClient          ComputeClient      // optional local-only compute.sock adapter injected by dag-runner
 
 	execIssuerMu    sync.Mutex
 	fallbackIssuer  *execauth.Issuer
@@ -422,7 +424,7 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			if parentSwarm == "" || parentSwarm != claims.SwarmID {
 				return errResult(fmt.Errorf("exec token scope mismatch: nex_swarm_init requires parent_swarm_id=%q", claims.SwarmID))
 			}
-		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" && name != "nex_swarm_join" {
+		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" && name != "nex_swarm_join" && name != "nex_compute" {
 			args["swarm_id"] = claims.SwarmID
 		}
 		callerConvID = mem.ConversationID
@@ -481,6 +483,16 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 					break
 				}
 				return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
+			case "nex_compute":
+				switch unverifiedActionArg(args) {
+				case "paired", "availability", "profiles", "balances", "status", "report":
+					break
+				default:
+					if strings.TrimSpace(e.ComputeConfigPath) == "" {
+						return errResult(errors.New(computeUnconfiguredMsg))
+					}
+					return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
+				}
 			default:
 				return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
 			}
@@ -593,6 +605,9 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchVerifyRun(ctx, strArg(args, "swarm_id"), callerConvID, args)
 	}
 	if e.Swarms == nil {
+		if name == "nex_compute" {
+			return e.dispatchCompute(ctx, args)
+		}
 		return nil, "", errors.New("swarm manager unavailable")
 	}
 	explicitSwarmID := strArg(args, "swarm_id")
@@ -601,7 +616,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	needsTopLevelResolve := true
 	switch name {
-	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_federation_peers":
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_federation_peers", "nex_compute":
 		needsTopLevelResolve = false
 	case "nex_worker_manage":
 		if strings.EqualFold(action, "models") {
@@ -713,6 +728,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchBudgetTransfer(swarmID, callerConvID, args)
 	case "nex_steer":
 		return e.dispatchSteer(swarmID, callerConvID, args)
+	case "nex_compute":
+		return e.dispatchCompute(ctx, args)
 	default:
 		return nil, "", fmt.Errorf("unknown nectere MCP tool %q", name)
 	}

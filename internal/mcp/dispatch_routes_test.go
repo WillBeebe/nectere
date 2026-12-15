@@ -206,8 +206,8 @@ func TestDispatchRoutes_MatchToolDefinitionsAndDashboardBoundary(t *testing.T) {
 	if preManagerTool != "nex_verify_run" {
 		t.Fatalf("pre-manager separate route = %q, want %q", preManagerTool, "nex_verify_run")
 	}
-	if len(switchCases) != 30 {
-		t.Fatalf("primary dispatch switch has %d cases, want 30", len(switchCases))
+	if len(switchCases) != 31 {
+		t.Fatalf("primary dispatch switch has %d cases, want 31", len(switchCases))
 	}
 
 	routed := append([]string{preManagerTool}, switchCases...)
@@ -290,6 +290,7 @@ func TestDispatchRoutes_EveryToolDefinitionIsRouted(t *testing.T) {
 		"nex_verify_run":       {"argv": []string{"true"}},
 		"nex_swarm_join":       {"action": "list"},
 		"nex_decision_eval":    {"swarm_id": sid},
+		"nex_compute":          {"action": "paired"},
 	}
 
 	for _, def := range ToolDefinitions() {
@@ -632,11 +633,22 @@ func TestDispatchRoutes_LocalVsRemoteForwarding(t *testing.T) {
 		"nex_federation_peers",
 		"nex_workspace",
 		"nex_verify_run",
+		"nex_compute",
 		DashboardLinkTool,
 	}
 	for _, tool := range nonProxyTools {
 		if _, attached := h.Exec.resolveRemoteAttachment(remoteOnlyConv, remoteSID, tool, "", "", ""); attached {
 			t.Fatalf("resolveRemoteAttachment(%s) = true, want false (non-proxyable)", tool)
 		}
+	}
+
+	// Live Execute of nex_compute with an attached remote swarm_id must stay local and never invoke OpSwarmRPC.
+	beforeComputeRPC := rc.rpcCount()
+	compRes := h.call(remoteOnlyConv, "nex_compute", map[string]any{"swarm_id": remoteSID, "action": "paired"})
+	if got := rc.rpcCount(); got != beforeComputeRPC {
+		t.Fatalf("nex_compute on attached remote swarm triggered OpSwarmRPC (%d -> %d)", beforeComputeRPC, got)
+	}
+	if !compRes.IsError || !strings.Contains(firstTextBlock(compRes.Content), computeUnconfiguredMsg) {
+		t.Fatalf("expected local unconfigured error for nex_compute, got %+v", compRes)
 	}
 }

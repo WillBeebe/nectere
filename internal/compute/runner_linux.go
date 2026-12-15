@@ -78,7 +78,7 @@ func (r *isolatedRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	deadline, err := validateDecision(d, r.spec, Isolated, r.now())
+	deadline, err := validateDecisionContext(ctx, d, r.spec, Isolated, r.now())
 	if err != nil {
 		return nil, err
 	}

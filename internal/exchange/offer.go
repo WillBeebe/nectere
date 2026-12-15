@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/fabrica"
@@ -36,11 +37,21 @@ func NewJob(c Config) (compute.Job, error) {
 // NewJobForPeer builds a fresh public compute.Job addressed to a specific
 // configured peer (or the sole configured peer when peer is empty).
 func NewJobForPeer(c Config, peer string) (compute.Job, error) {
+	return NewJobForPeerProfile(c, peer, "")
+}
+
+// NewJobForPeerProfile builds a fresh public compute.Job for a named profile
+// (or the sole configured profile when profile is empty) addressed to peer.
+func NewJobForPeerProfile(c Config, peer, profile string) (compute.Job, error) {
 	pc, err := c.ResolvePeer(peer)
 	if err != nil {
 		return compute.Job{}, err
 	}
-	return newJobForPeerAt(c, pc, time.Now())
+	prof, err := c.ResolveProfile(profile)
+	if err != nil {
+		return compute.Job{}, err
+	}
+	return newJobForPeerProfileAt(c, pc, prof, time.Now())
 }
 
 func newJobAt(c Config, now time.Time) (compute.Job, error) {
@@ -48,14 +59,51 @@ func newJobAt(c Config, now time.Time) (compute.Job, error) {
 	if err != nil {
 		return compute.Job{}, err
 	}
-	return newJobForPeerAt(c, pc, now)
+	prof, err := c.ResolveProfile("")
+	if err != nil {
+		return compute.Job{}, err
+	}
+	return newJobForPeerProfileAt(c, pc, prof, now)
 }
 
 func newJobForPeerAt(c Config, pc PeerConfig, now time.Time) (compute.Job, error) {
-	s := c.Profile.Spec
+	prof, err := c.ResolveProfile("")
+	if err != nil {
+		return compute.Job{}, err
+	}
+	return newJobForPeerProfileAt(c, pc, prof, now)
+}
+
+func newJobForPeerProfileAt(c Config, pc PeerConfig, prof compute.Profile, now time.Time) (compute.Job, error) {
+	s := prof.Spec
 	const maxTimeout = (1<<63 - 1) / int64(time.Second)
 	if s.TimeoutSeconds <= 0 || int64(s.TimeoutSeconds) > maxTimeout {
 		return compute.Job{}, errors.New("invalid compute profile timeout")
+	}
+	if int64(s.CPUPercent) > 1<<50 || s.MemoryBytes%(1<<20) != 0 {
+		return compute.Job{}, errors.New("invalid compute profile resources")
+	}
+	cpuMilli := int64(s.CPUPercent) * 10
+	memMiB := s.MemoryBytes >> 20
+	if !c.usesMultiProfileMode() {
+		if c.Machine.CPUMilli != cpuMilli || c.Machine.MemoryMiB != memMiB || len(c.Machine.Accelerators) != 0 || len(s.Accelerators) != 0 {
+			return compute.Job{}, errors.New("requested resources differ from worker limits")
+		}
+	} else {
+		if cpuMilli > c.Machine.CPUMilli || memMiB > c.Machine.MemoryMiB || !profileAcceleratorsFitMachine(s.Accelerators, c.Machine) {
+			return compute.Job{}, errors.New("profile exceeds machine inventory")
+		}
+	}
+	var accels []fabrica.AcceleratorRequirement
+	if len(s.Accelerators) > 0 {
+		accels = make([]fabrica.AcceleratorRequirement, len(s.Accelerators))
+		for i, a := range s.Accelerators {
+			accels[i] = fabrica.AcceleratorRequirement{
+				Model:      a.Model,
+				Count:      a.Count,
+				MinVRAMMiB: a.MinVRAMMiB,
+			}
+		}
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -67,25 +115,26 @@ func newJobForPeerAt(c Config, pc PeerConfig, now time.Time) (compute.Job, error
 			RequestID:       id,
 			Owner:           pc.Pins.Party.PartyID,
 			AllowedMachines: []string{c.Machine.ID},
-			CPUMilli:        c.Machine.CPUMilli,
-			MemoryMiB:       c.Machine.MemoryMiB,
+			CPUMilli:        cpuMilli,
+			MemoryMiB:       memMiB,
+			Accelerators:    accels,
 			DurationSeconds: int64(s.TimeoutSeconds),
-			MaxBudget:       c.Profile.MaxCharge,
+			MaxBudget:       prof.MaxCharge,
 		},
 		TaskID:        nex.Hash("compute/" + id),
 		Generation:    1,
 		Provider:      c.Machine.ID,
-		Profile:       c.Profile.Name,
-		Isolation:     c.Profile.Isolation,
+		Profile:       prof.Name,
+		Isolation:     prof.Isolation,
 		ProfileDigest: s.Digest(s.Workspace),
-		Outputs:       slices.Clone(c.Profile.Outputs),
-		MaxCharge:     c.Profile.MaxCharge,
+		Outputs:       slices.Clone(prof.Outputs),
+		MaxCharge:     prof.MaxCharge,
 		Deadline:      now.UTC().Truncate(time.Second).Add(time.Duration(s.TimeoutSeconds) * time.Second),
 	}
 	if err := compute.ValidateJob(job); err != nil {
 		return compute.Job{}, err
 	}
-	if err := c.Profile.Permits(job); err != nil {
+	if err := prof.Permits(job); err != nil {
 		return compute.Job{}, err
 	}
 	return job, nil
@@ -148,7 +197,7 @@ func (e *endpoint) provideOfferForPeer(pc PeerConfig, call string, m message) (R
 	if !e.config.Enabled {
 		return Response{}, errUnavailable
 	}
-	if m.Fence != 0 || m.Job != nil || m.Request != nil || len(m.Proof) != 0 || m.Peer != "" {
+	if m.Fence != 0 || m.Job != nil || m.Request != nil || len(m.Proof) != 0 || m.Peer != "" || m.SHA256 != "" || m.Offset != 0 || m.Length != 0 {
 		return Response{}, errors.New("unexpected offer parameters")
 	}
 	if !validOfferNonce(m.ID) {
@@ -157,8 +206,12 @@ func (e *endpoint) provideOfferForPeer(pc PeerConfig, call string, m message) (R
 	if len(e.keys.Grant) != ed25519.PrivateKeySize {
 		return Response{}, errors.New("compute grant key unavailable")
 	}
+	prof, err := e.config.ResolveProfile(m.Profile)
+	if err != nil {
+		return Response{}, err
+	}
 	now := e.now()
-	job, err := newJobForPeerAt(e.config, pc, now)
+	job, err := newJobForPeerProfileAt(e.config, pc, prof, now)
 	if err != nil {
 		return Response{}, err
 	}
@@ -182,24 +235,33 @@ func (e *endpoint) requestOffer(ctx context.Context, pc PeerConfig, call string,
 	if !e.config.Enabled {
 		return Response{}, errUnavailable
 	}
-	if cmd.ID != "" || cmd.Fence != 0 || cmd.Job != nil {
+	if cmd.ID != "" || cmd.Fence != 0 || cmd.Job != nil || cmd.SHA256 != "" || cmd.Offset != 0 || cmd.Length != 0 {
 		return Response{}, errors.New("unexpected offer parameters")
 	}
+	wantProfile := strings.TrimSpace(cmd.Profile)
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return Response{}, err
 	}
 	nonce := hex.EncodeToString(raw[:])
-	resp, err := e.rpc(ctx, pc, message{Command: Command{Op: "offer", ID: nonce}})
+	resp, err := e.rpc(ctx, pc, message{Command: Command{Op: "offer", ID: nonce, Profile: wantProfile}})
 	if err != nil {
 		return Response{}, err
 	}
-	return e.checkOffer(pc, call, nonce, resp)
+	checked, err := e.checkOffer(pc, call, nonce, resp)
+	if err != nil {
+		return Response{}, err
+	}
+	if wantProfile != "" && checked.Offer.Profile != wantProfile {
+		return Response{}, errors.New("provider offer profile mismatch")
+	}
+	return checked, nil
 }
 
 func (e *endpoint) checkOffer(pc PeerConfig, call, nonce string, resp Response) (Response, error) {
 	if resp.Offer == nil || len(resp.Proof) != ed25519.SignatureSize ||
-		resp.Available || resp.Quote != nil || resp.Decision != nil || resp.Approval != nil || resp.Error != "" || len(resp.Peers) != 0 {
+		resp.Available || resp.Quote != nil || resp.Decision != nil || resp.Approval != nil || resp.Error != "" || len(resp.Peers) != 0 ||
+		len(resp.Data) != 0 || resp.EOF || resp.TotalSize != 0 || len(resp.Balances) != 0 || len(resp.Profiles) != 0 || resp.SelectedPeer != "" || resp.Receipt != nil {
 		return Response{}, errors.New("invalid compute offer response")
 	}
 	if len(pc.Pins.Grant) != ed25519.PublicKeySize {
@@ -207,6 +269,8 @@ func (e *endpoint) checkOffer(pc PeerConfig, call, nonce string, resp Response) 
 	}
 	j := *resp.Offer
 	j.Outputs = slices.Clone(j.Outputs)
+	j.Request.AllowedMachines = slices.Clone(j.Request.AllowedMachines)
+	j.Request.Accelerators = slices.Clone(j.Request.Accelerators)
 	if j.Paid != nil {
 		paidCopy := *j.Paid
 		j.Paid = &paidCopy

@@ -53,14 +53,14 @@ func TestCallerHMAC_AntiSpoofingAndExecution(t *testing.T) {
 	}
 
 	defs := ToolDefinitions()
-	if len(defs) != 31 {
-		t.Fatalf("expected 31 MCP tool definitions, got %d", len(defs))
+	if len(defs) != 32 {
+		t.Fatalf("expected 32 MCP tool definitions, got %d", len(defs))
 	}
 	found := make(map[string]bool, len(defs))
 	for _, d := range defs {
 		found[d.Name] = true
 	}
-	for _, want := range []string{"nex_accord_attest", "nex_blackboard_put", "nex_blackboard_query", "nex_accord_promote", "nex_workspace", "nex_proof_export", "nex_external_effect", "nex_federation_peers", "nex_budget_transfer", "nex_steer", "nex_swarm_join", "nex_decision_eval"} {
+	for _, want := range []string{"nex_accord_attest", "nex_blackboard_put", "nex_blackboard_query", "nex_accord_promote", "nex_workspace", "nex_proof_export", "nex_external_effect", "nex_federation_peers", "nex_budget_transfer", "nex_steer", "nex_swarm_join", "nex_decision_eval", "nex_compute"} {
 		if !found[want] {
 			t.Fatalf("expected %s in ToolDefinitions", want)
 		}
@@ -814,8 +814,8 @@ func TestBlackboardAndAccordPromoteMCPTools(t *testing.T) {
 
 func TestNexWorkspace_SchemaUnverifiedSwarmAndSoloFlows(t *testing.T) {
 	t.Parallel()
-	if len(ToolDefinitions()) != 31 {
-		t.Fatalf("expected 31 tools, got %d", len(ToolDefinitions()))
+	if len(ToolDefinitions()) != 32 {
+		t.Fatalf("expected 32 tools, got %d", len(ToolDefinitions()))
 	}
 	wsDef := assertToolProps(t, "nex_workspace", "action", "workspace_uris", "ws_key", "label", "goal", "paths", "ttl_seconds", "kind", "title", "body", "status", "supersedes_id", "id", "to", "to_member", "text", "intent", "thread_id", "ttl_hops", "silent", "wake", "artifact_ref", "branch", "commit_sha", "since_seq", "unread_only", "path", "from", "limit", "include_dirty")
 	if enumVals, ok := wsDef.InputSchema["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]string); !ok || len(enumVals) != 8 {

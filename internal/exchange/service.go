@@ -18,6 +18,8 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func (e *endpoint) refresh(ctx context.Context, a compute.Allowance) error {
@@ -67,14 +69,91 @@ func Serve(ctx context.Context, b *comlinkbridge.Bridge, config string) error {
 	if err != nil {
 		return err
 	}
-	r, err := compute.NewProviderRunner(c.Profile.Spec, c.Profile.Isolation, c.Dir)
-	if err != nil {
-		return err
+	if !c.usesMultiProfileMode() {
+		r, err := compute.NewProviderRunner(c.Profile.Spec, c.Profile.Isolation, c.Dir)
+		if err != nil {
+			return err
+		}
+		return serve(ctx, b, c, keys, r)
 	}
-	return serve(ctx, b, c, keys, r)
+	profiles := c.AllProfiles()
+	isolation := profiles[0].Isolation
+	factory := func(spec leaseworker.Spec) (compute.Runner, error) {
+		return compute.NewProviderRunner(spec, isolation, c.Dir)
+	}
+	return serveWithFactory(ctx, b, c, keys, nil, factory)
 }
 
 func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, runner compute.Runner) error {
+	return serveWithFactory(ctx, b, c, k, runner, nil)
+}
+
+func newConfiguredEndpoint(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, l *compute.Ledger, runner compute.Runner, factory func(leaseworker.Spec) (compute.Runner, error)) (*endpoint, error) {
+	pub, err := k.public()
+	if err != nil || !pub.valid() || pub.Party.PartyID != c.Machine.ID {
+		return nil, errors.New("invalid local compute key binding")
+	}
+	var recip *compute.ReciprocityLedger
+	if c.hasAnyReciprocity() {
+		recip, err = compute.NewReciprocityLedger(l.DB(), c.Machine.ID)
+		if err != nil {
+			return nil, fmt.Errorf("init reciprocity ledger: %w", err)
+		}
+		if err := ensureRemoteSettlementSchema(ctx, l.DB()); err != nil {
+			return nil, fmt.Errorf("init remote settlement schema: %w", err)
+		}
+		for _, pc := range c.AllPeers() {
+			if pol := c.reciprocityFor(pc); pol != nil {
+				if err := recip.ConfigurePeer(ctx, pc.Pins.Party.PartyID, *pol); err != nil {
+					return nil, fmt.Errorf("configure reciprocity for %q: %w", pc.Pins.Party.PartyID, err)
+				}
+			}
+		}
+	}
+
+	e := &endpoint{config: c, keys: k, bridge: b, ledger: l, reciprocity: recip}
+
+	var evidenceBuilder func(compute.Job, string, *nex.Identity) ([]byte, error)
+	if c.ArtifactDir != "" {
+		artifactDir := c.ArtifactDir
+		maxArtifactBytes := c.MaxArtifactBytes
+		evidenceBuilder = func(j compute.Job, ws string, builder *nex.Identity) ([]byte, error) {
+			return compute.BuildEvidenceAuto(j, ws, builder, artifactDir, maxArtifactBytes)
+		}
+	}
+
+	var onSettle func(context.Context, compute.Decision)
+	if recip != nil {
+		onSettle = func(cbCtx context.Context, d compute.Decision) {
+			_, _ = e.settleReciprocity(cbCtx, d)
+		}
+	}
+
+	var a *compute.Authority
+	if c.usesMultiProfileMode() || evidenceBuilder != nil || onSettle != nil || factory != nil {
+		rf := factory
+		if rf == nil && runner != nil {
+			rf = func(leaseworker.Spec) (compute.Runner, error) { return runner, nil }
+		}
+		a, err = compute.NewMultiProfileAuthority(ctx, l, pub.Grant, compute.AuthorityOptions{
+			Profiles:        c.AllProfiles(),
+			MaxConcurrent:   c.effectiveMaxConcurrent(),
+			WorkspaceRoot:   c.WorkspaceRoot,
+			RunnerFactory:   rf,
+			EvidenceBuilder: evidenceBuilder,
+			OnSettle:        onSettle,
+		}, &k.Builder, nil)
+	} else {
+		a, err = compute.NewAuthority(ctx, l, runner, pub.Grant, c.Profile, &k.Builder, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	e.authority = a
+	return e, nil
+}
+
+func serveWithFactory(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, runner compute.Runner, factory func(leaseworker.Spec) (compute.Runner, error)) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
@@ -90,8 +169,15 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 	}
 	if c.Machine.Labels == nil {
 		c.Machine.Labels = map[string]string{}
+	} else {
+		labelsCopy := make(map[string]string, len(c.Machine.Labels)+1)
+		for lk, lv := range c.Machine.Labels {
+			labelsCopy[lk] = lv
+		}
+		c.Machine.Labels = labelsCopy
 	}
-	c.Machine.Labels["isolation"] = c.Profile.Isolation
+	profiles := c.AllProfiles()
+	c.Machine.Labels["isolation"] = profiles[0].Isolation
 	l, err := compute.OpenLedger(compute.LedgerConfig{Path: filepath.Join(c.Dir, "provider.sqlite"), Machine: c.Machine, Key: k.Grant})
 	if err != nil {
 		return err
@@ -102,10 +188,11 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 			return err
 		}
 	}
-	a, err := compute.NewAuthority(ctx, l, runner, pub.Grant, c.Profile, &k.Builder, nil)
+	e, err := newConfiguredEndpoint(ctx, b, c, k, l, runner, factory)
 	if err != nil {
 		return err
 	}
+	a := e.authority
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -113,7 +200,6 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 			log.Printf("compute shutdown: %v", err)
 		}
 	}()
-	e := &endpoint{config: c, keys: k, bridge: b, ledger: l, authority: a}
 	// The ledger's process lock permits only one socket owner. Never remove
 	// another file type, even when it occupies the configured socket path.
 	sock := filepath.Join(c.Dir, "compute.sock")
@@ -135,35 +221,37 @@ func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, ru
 	if err = os.Chmod(sock, 0600); err != nil {
 		return err
 	}
-	// Install the restricted dispatch policy before permitting any circuits.
-	// Existing harness peers continue using their own transport policies.
-	workers, err := comlinkbridge.ParseAllowedWorkers(os.Getenv(comlinkbridge.EnvAllowedWorkers))
-	if err != nil {
-		return err
-	}
-	for _, pc := range peers {
-		if pin, ok := workers[pc.Peer]; ok && pin != "" && pin != pc.DaemonID {
-			return errors.New("conflicting daemon key")
-		}
-		workers[pc.Peer] = pc.DaemonID
-	}
-	for _, pc := range peers {
-		if err = b.SetCompute(pc.Peer, e.quoteFor(pc.Peer), e.handle); err != nil {
+	if len(peers) > 0 {
+		// Install the restricted dispatch policy before permitting any circuits.
+		// Existing harness peers continue using their own transport policies.
+		workers, err := comlinkbridge.ParseAllowedWorkers(os.Getenv(comlinkbridge.EnvAllowedWorkers))
+		if err != nil {
 			return err
 		}
-	}
-	var entries []string
-	for peer, pin := range workers {
-		if pin != "" {
-			peer += "=" + pin
+		for _, pc := range peers {
+			if pin, ok := workers[pc.Peer]; ok && pin != "" && pin != pc.DaemonID {
+				return errors.New("conflicting daemon key")
+			}
+			workers[pc.Peer] = pc.DaemonID
 		}
-		entries = append(entries, peer)
+		for _, pc := range peers {
+			if err = b.SetCompute(pc.Peer, e.quoteFor(pc.Peer), e.handle); err != nil {
+				return err
+			}
+		}
+		var entries []string
+		for peer, pin := range workers {
+			if pin != "" {
+				peer += "=" + pin
+			}
+			entries = append(entries, peer)
+		}
+		slices.Sort(entries)
+		if err := b.Federation.SetAllowedWorkers(strings.Join(entries, ",")); err != nil {
+			return err
+		}
+		b.Federation.TriggerRedialAll()
 	}
-	slices.Sort(entries)
-	if err := b.Federation.SetAllowedWorkers(strings.Join(entries, ",")); err != nil {
-		return err
-	}
-	b.Federation.TriggerRedialAll()
 	srv := &http.Server{Handler: http.HandlerFunc(e.local), ReadTimeout: 10 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 4096}
 	defer srv.Close()
 	serveErr := make(chan error, 1)

@@ -219,6 +219,8 @@ func (f *PeerSessions) buildSignedHelloWithCapLocked(peerNum, nonce, echoNonce s
 	capInfo.ComputeQuote = nil
 	_, acceptsSelf := f.allowedParents[peerNum]
 	capInfo.AcceptsSelf = acceptsSelf
+	capInfo = f.capacityForPeerLocked(peerNum, capInfo)
+	acceptsSelf = capInfo.AcceptsSelf
 	signPayload := signedHelloPayload{
 		SenderNumber: f.selfNumber,
 		PeerNumber:   peerNum,

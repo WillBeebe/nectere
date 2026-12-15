@@ -71,6 +71,14 @@ func (f *FederationBridge) SetLocalCapacityProvider(fn func() HostCapacity) {
 	f.sessionOwner().SetLocalCapacityProvider(fn)
 }
 
+func (f *FederationBridge) SetPeerCapacityFn(fn func(string, HostCapacity) HostCapacity) {
+	f.sessionOwner().SetPeerCapacityFn(fn)
+}
+
+func (f *FederationBridge) CapacityForPeer(peerNumber string, baseCap HostCapacity) HostCapacity {
+	return f.sessionOwner().CapacityForPeer(peerNumber, baseCap)
+}
+
 func (f *FederationBridge) StatePath() string {
 	return f.sessionOwner().StatePath()
 }

@@ -223,6 +223,9 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		if n := len(h.execSem); n > inboundActive {
 			inboundActive = n
 		}
+		if n := h.totalPeerActive(); n > inboundActive {
+			inboundActive = n
+		}
 		if defaultDir := strings.TrimSpace(h.opts.DefaultGitDir); defaultDir != "" {
 			extraDirs = append(extraDirs, defaultDir)
 		}

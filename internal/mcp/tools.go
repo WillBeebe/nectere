@@ -27,7 +27,7 @@ var (
 	})
 )
 
-// ToolDefinitions returns all 31 Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
+// ToolDefinitions returns all 32 Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
 func ToolDefinitions() []ToolDef {
 	return cachedToolDefinitions()
 }
@@ -1164,6 +1164,20 @@ func buildToolDefinitions() []ToolDef {
 				"questions":           map[string]any{"type": "object", "description": "Optional typed Beyond Decisions question map ({qid: {instructions, choice|noul|score}})"},
 				"meta":                map[string]any{"type": "object", "description": "Optional ShadowMeta correlation metadata"},
 			}),
+		},
+		{
+			Name:        "nex_compute",
+			Description: "Interact with the local shared compute exchange over compute.sock (discover paired peers, quotes/profiles, reciprocity balances, and run or fetch leased compute jobs).",
+			InputSchema: obj(map[string]any{
+				"action":       enumStr("Compute exchange action to perform", "paired", "availability", "profiles", "offer", "reserve", "start", "status", "release", "report", "run", "balances", "fetch"),
+				"peer":         str("Optional paired peer ID or alias, or 'auto' for deterministic selection"),
+				"profile":      str("Optional execution profile name for availability, offer, or run"),
+				"request_id":   str("Request ID for start, status, release, report, or fetch"),
+				"fence":        intP("Monotonic reservation fence token required for action=start"),
+				"job":          map[string]any{"type": "object", "description": "Signed compute.Job offer payload required for action=reserve"},
+				"out_dir":      str("Destination directory for detached artifacts (required for action=fetch, optional on action=run)"),
+				"max_wait_sec": intP("Maximum bounded wait in seconds for action=run (default 60, max 300)"),
+			}, "action"),
 		},
 	}
 }

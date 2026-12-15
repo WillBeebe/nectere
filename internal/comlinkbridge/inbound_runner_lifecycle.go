@@ -480,6 +480,22 @@ func (h *InboundDaemonHandler) isClosing() bool {
 	return h.execCtx != nil && h.execCtx.Err() != nil
 }
 
+func (h *InboundDaemonHandler) isInboundExecDuplicate(key inboundExecKey) bool {
+	if h == nil {
+		return false
+	}
+	now := h.clock().UTC()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inFlightExecs[key] {
+		return true
+	}
+	if doneAt, ok := h.completedExecs[key]; ok {
+		return now.Sub(doneAt) <= defaultInboundDedupTTL
+	}
+	return false
+}
+
 func (h *InboundDaemonHandler) beginInboundExec(key inboundExecKey) (handle *inboundRunHandle, started bool, err error) {
 	now := h.clock().UTC()
 	h.mu.Lock()

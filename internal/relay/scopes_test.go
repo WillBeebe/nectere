@@ -10,12 +10,12 @@ import (
 
 func TestScopes_All31ToolsPlusDashboardLinkClassified(t *testing.T) {
 	baseDefs := mcp.ToolDefinitions()
-	if len(baseDefs) != 31 {
-		t.Fatalf("expected 31 canonical MCP tools, got %d", len(baseDefs))
+	if len(baseDefs) != 32 {
+		t.Fatalf("expected 32 canonical MCP tools, got %d", len(baseDefs))
 	}
 	appDefs := mcp.AppToolDefinitions()
-	if len(appDefs) != 32 {
-		t.Fatalf("expected 32 total app tool defs (31 + nex_dashboard_link), got %d", len(appDefs))
+	if len(appDefs) != 33 {
+		t.Fatalf("expected 33 total app tool defs (32 + nex_dashboard_link), got %d", len(appDefs))
 	}
 
 	var readCount, actionCount, coordCount, blockedCount int
@@ -39,11 +39,11 @@ func TestScopes_All31ToolsPlusDashboardLinkClassified(t *testing.T) {
 			t.Fatalf("unexpected policy %v for tool %q", pol, td.Name)
 		}
 	}
-	if len(seen) != 32 {
-		t.Fatalf("expected 32 unique tools, got %d", len(seen))
+	if len(seen) != 33 {
+		t.Fatalf("expected 33 unique tools, got %d", len(seen))
 	}
-	if readCount != 6 || actionCount != 2 || coordCount != 22 || blockedCount != 2 {
-		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 22, 2)",
+	if readCount != 6 || actionCount != 2 || coordCount != 22 || blockedCount != 3 {
+		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 22, 3)",
 			readCount, actionCount, coordCount, blockedCount)
 	}
 }
@@ -75,7 +75,7 @@ func TestFilterToolsForScopes(t *testing.T) {
 			t.Fatalf("mcp:read filtered tools missing %q: %v", want, readNames)
 		}
 	}
-	for _, forbid := range []string{"nex_swarm_init", "nex_task_create", "nex_decision_eval", "nex_dashboard_link"} {
+	for _, forbid := range []string{"nex_swarm_init", "nex_task_create", "nex_decision_eval", "nex_compute", "nex_dashboard_link"} {
 		if slices.Contains(readNames, forbid) {
 			t.Fatalf("mcp:read must not include %q", forbid)
 		}
@@ -83,10 +83,10 @@ func TestFilterToolsForScopes(t *testing.T) {
 
 	coordOnly := FilterToolsForScopes(all, []string{ScopeCoord})
 	if len(coordOnly) != 30 {
-		t.Fatalf("mcp:coord should yield 30 tools (excluding 2 hard-blocked), got %d", len(coordOnly))
+		t.Fatalf("mcp:coord should yield 30 tools (excluding 3 hard-blocked), got %d", len(coordOnly))
 	}
 	for _, td := range coordOnly {
-		if td.Name == "nex_decision_eval" || td.Name == "nex_dashboard_link" {
+		if td.Name == "nex_decision_eval" || td.Name == "nex_compute" || td.Name == "nex_dashboard_link" {
 			t.Fatalf("hard-blocked tool %q leaked into FilterToolsForScopes", td.Name)
 		}
 	}
@@ -105,7 +105,7 @@ func TestAuthorizeToolCall(t *testing.T) {
 		"nex_accord_promote", "nex_external_effect", "nex_budget_transfer", "nex_steer",
 		"nex_verify_run", "nex_swarm_join",
 	}
-	hardBlocked := []string{"nex_decision_eval", "nex_dashboard_link"}
+	hardBlocked := []string{"nex_decision_eval", "nex_compute", "nex_dashboard_link"}
 
 	for _, name := range fullRead {
 		if err := AuthorizeToolCall([]string{ScopeRead}, name, nil); err != nil {
@@ -172,7 +172,7 @@ func TestAuthorizeToolCall(t *testing.T) {
 	}
 
 	// Hard-blocked tools (including prefixed MCP tool names).
-	for _, name := range append(hardBlocked, "mcp_nectere_nex_decision_eval", "mcp_nectere_nectere_nex_dashboard_link") {
+	for _, name := range append(hardBlocked, "mcp_nectere_nex_decision_eval", "mcp_nectere_nex_compute", "mcp_nectere_nectere_nex_dashboard_link") {
 		if err := AuthorizeToolCall([]string{ScopeRead, ScopeCoord}, name, nil); !errors.Is(err, ErrToolHardBlocked) {
 			t.Fatalf("hard-blocked tool %q must fail with ErrToolHardBlocked, got %v", name, err)
 		}

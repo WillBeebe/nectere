@@ -130,7 +130,7 @@ func (h *InboundDaemonHandler) acquireMemberLock(ctx context.Context, peerNumber
 	}, true
 }
 
-func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageContext, op remoteOpMessage) error {
+func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageContext, op remoteOpMessage, releaseSlot func()) error {
 	key := inboundExecKey{
 		peerNumber: meta.PeerNumber,
 		swarmID:    strings.TrimSpace(op.SwarmID),
@@ -141,9 +141,15 @@ func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageConte
 	}
 	handle, started, err := h.beginInboundExec(key)
 	if err != nil {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		return err
 	}
 	if !started {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		_ = preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, true)
 		log.Printf("[comlinkbridge/inbound_runner] deduplicated task_dispatch (peer=%.16s swarm=%s member=%s task=%s gen=%d)",
 			key.peerNumber, key.swarmID, key.memberName, key.taskName, key.generation)
@@ -156,6 +162,9 @@ func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageConte
 	go func() {
 		recordDone := false
 		defer func() {
+			if releaseSlot != nil {
+				releaseSlot()
+			}
 			h.finishInboundExec(key, handle, recordDone)
 		}()
 		recordDone = h.executeInboundTask(meta, op, bundles, handle)
@@ -163,7 +172,7 @@ func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageConte
 	return nil
 }
 
-func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageContext, op remoteOpMessage) error {
+func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageContext, op remoteOpMessage, releaseSlot func()) error {
 	key := inboundExecKey{
 		peerNumber: meta.PeerNumber,
 		swarmID:    strings.TrimSpace(op.SwarmID),
@@ -174,9 +183,15 @@ func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageCon
 	}
 	handle, started, err := h.beginInboundExec(key)
 	if err != nil {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		return err
 	}
 	if !started {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		_ = preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, true)
 		log.Printf("[comlinkbridge/inbound_runner] deduplicated review_request (peer=%.16s swarm=%s member=%s task=%s gen=%d)",
 			key.peerNumber, key.swarmID, key.memberName, key.taskName, key.generation)
@@ -189,6 +204,9 @@ func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageCon
 	go func() {
 		recordDone := false
 		defer func() {
+			if releaseSlot != nil {
+				releaseSlot()
+			}
 			h.finishInboundExec(key, handle, recordDone)
 		}()
 		recordDone = h.executeInboundReview(meta, op, bundles, handle)
@@ -224,7 +242,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		handle.setCurrentModel(resolved.Enum, resolved.Label)
 	}
 	att := buildInboundAttestation(op, resolved)
-	effectivePolicy := clampInboundPermissionPolicy(op.PermissionPolicy, h.opts.PermissionPolicy, op.ReadOnly, false)
+	effectivePolicy := clampInboundPermissionPolicyWithPeer(op.PermissionPolicy, h.opts.PermissionPolicy, h.peerMaxPolicy(meta.PeerNumber), op.ReadOnly, false)
 	fallbackDir := h.resolveRepoDir(op.SwarmID, op.TaskName, "", "", op.CodeSync)
 	wsURIs := filterLocalWorkspaceURIs(op.WorkspaceURIs, fallbackDir)
 
@@ -497,7 +515,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 	resolved := resolveInboundModel(runCtx, h.opts.LS, op, true)
 	att := buildInboundAttestation(op, resolved)
 	// Verifiers are ALWAYS clamped <= bounded_research (read-only), even if op or host allows yolo.
-	effectivePolicy := clampInboundPermissionPolicy(op.PermissionPolicy, h.opts.PermissionPolicy, true, true)
+	effectivePolicy := clampInboundPermissionPolicyWithPeer(op.PermissionPolicy, h.opts.PermissionPolicy, h.peerMaxPolicy(meta.PeerNumber), true, true)
 	fallbackDir := h.resolveRepoDir(op.SwarmID, op.TaskName, "", "", op.CodeSync)
 	wsURIs := filterLocalWorkspaceURIs(op.WorkspaceURIs, fallbackDir)
 

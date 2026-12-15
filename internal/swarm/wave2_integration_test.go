@@ -211,7 +211,7 @@ func TestWave2Integration_CL2_CL3_CL4_FederationActionCardAndStyle3Engines(t *te
 
 	needTools := map[string]bool{
 		"nex_proof_export": true, "nex_external_effect": true, "nex_federation_peers": true,
-		"nex_budget_transfer": true, "nex_steer": true, "nex_swarm_join": true, "nex_decision_eval": true,
+		"nex_budget_transfer": true, "nex_steer": true, "nex_swarm_join": true, "nex_decision_eval": true, "nex_compute": true,
 	}
 	defs := mcp.ToolDefinitions()
 	seen := make(map[string]bool, len(defs))
@@ -219,8 +219,8 @@ func TestWave2Integration_CL2_CL3_CL4_FederationActionCardAndStyle3Engines(t *te
 		seen[d.Name] = true
 		delete(needTools, d.Name)
 	}
-	if len(defs) != 31 || len(seen) != 31 || len(needTools) != 0 {
-		t.Fatalf("MCP tools len=%d unique=%d want=31 missing=%v", len(defs), len(seen), needTools)
+	if len(defs) != 32 || len(seen) != 32 || len(needTools) != 0 {
+		t.Fatalf("MCP tools len=%d unique=%d want=32 missing=%v", len(defs), len(seen), needTools)
 	}
 	if reg, err := swarm.LoadAgentRegistry(filepath.Join("..", "..", "agents")); err != nil || reg.Len() != 42 {
 		t.Fatalf("LoadAgentRegistry: err=%v len=%d", err, reg.Len())

@@ -196,6 +196,11 @@ const (
 	EnvOwnerPubKey             = "NECTERE_COMLINK_OWNER_PUBKEY"
 	EnvAllowedRootPubs         = "NECTERE_COMLINK_ALLOWED_ROOT_PUBS"
 	EnvAutoCheckpointWorkspace = "NECTERE_COMLINK_AUTO_CHECKPOINT_WORKSPACE"
+	EnvComlinkCA               = "NECTERE_COMLINK_CA"
+	EnvComlinkClientCert       = "NECTERE_COMLINK_CLIENT_CERT"
+	EnvComlinkClientKey        = "NECTERE_COMLINK_CLIENT_KEY"
+	EnvComlinkAuthHeaderCmd    = "NECTERE_COMLINK_AUTH_HEADER_CMD"
+	EnvComlinkAuthHeaderFile   = "NECTERE_COMLINK_AUTH_HEADER_FILE"
 )
 
 // EventRingCapFromEnv returns the inbound Comlink event ring capacity
@@ -261,6 +266,11 @@ type Config struct {
 	GitRemote               string
 	MaxTransferMB           int
 	AutoCheckpointWorkspace bool
+	CACert                  string
+	ClientCert              string
+	ClientKey               string
+	AuthHeaderCmd           string
+	AuthHeaderFile          string
 }
 
 // DefaultHostLabel returns NECTERE_HOST_LABEL when set, falling back to the
@@ -325,6 +335,11 @@ func ConfigFromEnv() (Config, bool) {
 		GitRemote:               strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)),
 		MaxTransferMB:           maxTransferMB,
 		AutoCheckpointWorkspace: parseEnvTruthy(os.Getenv(EnvAutoCheckpointWorkspace)),
+		CACert:                  strings.TrimSpace(os.Getenv(EnvComlinkCA)),
+		ClientCert:              strings.TrimSpace(os.Getenv(EnvComlinkClientCert)),
+		ClientKey:               strings.TrimSpace(os.Getenv(EnvComlinkClientKey)),
+		AuthHeaderCmd:           strings.TrimSpace(os.Getenv(EnvComlinkAuthHeaderCmd)),
+		AuthHeaderFile:          strings.TrimSpace(os.Getenv(EnvComlinkAuthHeaderFile)),
 	}, true
 }
 
@@ -531,12 +546,25 @@ func ParseDeliveryEnvelope(raw json.RawMessage) (DeliveryEnvelope, bool) {
 	return env, true
 }
 
-// ConnectSubprocess spawns the configured Comlink handset binary in MCP stdio mode,
-// negotiates comlink.fyi/events v1, and starts the live event reader loop.
-func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (*Client, error) {
-	if !filepath.IsAbs(cfg.HandsetBinary) || !filepath.IsAbs(cfg.StateDir) {
-		return nil, errors.New("comlinkbridge: absolute handset binary and state directory required")
+// mcpArgs validates subprocess-relevant Config fields and constructs the CLI
+// argument slice passed to `<handset> mcp ...`.
+func mcpArgs(cfg Config) ([]string, error) {
+	caCert := strings.TrimSpace(cfg.CACert)
+	clientCert := strings.TrimSpace(cfg.ClientCert)
+	clientKey := strings.TrimSpace(cfg.ClientKey)
+	authHeaderCmd := strings.TrimSpace(cfg.AuthHeaderCmd)
+	authHeaderFile := strings.TrimSpace(cfg.AuthHeaderFile)
+
+	if clientCert != "" && clientKey == "" {
+		return nil, errors.New("comlinkbridge: ClientCert requires ClientKey to be set")
 	}
+	if clientKey != "" && clientCert == "" {
+		return nil, errors.New("comlinkbridge: ClientKey requires ClientCert to be set")
+	}
+	if cfg.LocalConfig != "" && !filepath.IsAbs(cfg.LocalConfig) {
+		return nil, errors.New("comlinkbridge: absolute local pairing config required")
+	}
+
 	maxCalls := cfg.MaxCalls
 	if maxCalls <= 0 {
 		maxCalls = DefaultMaxCalls
@@ -548,7 +576,6 @@ func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
 	}
-	ctx, cancel := context.WithCancel(parent)
 	args := []string{
 		"mcp", "--enroll",
 		"--file", filepath.Join(cfg.StateDir, "handset.json"),
@@ -562,12 +589,34 @@ func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (
 		args = append(args, "--max-calls", strconv.Itoa(maxCalls))
 	}
 	if cfg.LocalConfig != "" {
-		if !filepath.IsAbs(cfg.LocalConfig) {
-			cancel()
-			return nil, errors.New("comlinkbridge: absolute local pairing config required")
-		}
 		args = append(args, "--local-config", cfg.LocalConfig)
 	}
+	if caCert != "" {
+		args = append(args, "--ca", caCert)
+	}
+	if clientCert != "" && clientKey != "" {
+		args = append(args, "--client-cert", clientCert, "--client-key", clientKey)
+	}
+	if authHeaderCmd != "" {
+		args = append(args, "--auth-header-cmd", authHeaderCmd)
+	}
+	if authHeaderFile != "" {
+		args = append(args, "--auth-header-file", authHeaderFile)
+	}
+	return args, nil
+}
+
+// ConnectSubprocess spawns the configured Comlink handset binary in MCP stdio mode,
+// negotiates comlink.fyi/events v1, and starts the live event reader loop.
+func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (*Client, error) {
+	if !filepath.IsAbs(cfg.HandsetBinary) || !filepath.IsAbs(cfg.StateDir) {
+		return nil, errors.New("comlinkbridge: absolute handset binary and state directory required")
+	}
+	args, err := mcpArgs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
 	cmd := exec.CommandContext(ctx, cfg.HandsetBinary, args...)
 	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), nil)
 	cmd.Stderr = io.Discard

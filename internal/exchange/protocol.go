@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -20,11 +21,15 @@ import (
 )
 
 type Command struct {
-	Op    string       `json:"op"`
-	Peer  string       `json:"peer,omitempty"`
-	ID    string       `json:"id,omitempty"`
-	Fence int64        `json:"fence,omitempty"`
-	Job   *compute.Job `json:"job,omitempty"`
+	Op      string       `json:"op"`
+	Peer    string       `json:"peer,omitempty"`
+	Profile string       `json:"profile,omitempty"`
+	ID      string       `json:"id,omitempty"`
+	Fence   int64        `json:"fence,omitempty"`
+	Job     *compute.Job `json:"job,omitempty"`
+	SHA256  string       `json:"sha256,omitempty"`
+	Offset  int64        `json:"offset,omitempty"`
+	Length  int          `json:"length,omitempty"`
 }
 
 type message struct {
@@ -41,14 +46,21 @@ type PeerStatus struct {
 }
 
 type Response struct {
-	Available bool              `json:"available"`
-	Quote     *compute.Quote    `json:"quote,omitempty"`
-	Offer     *compute.Job      `json:"offer,omitempty"`
-	Decision  *compute.Decision `json:"decision,omitempty"`
-	Approval  *pactum.Approval  `json:"approval,omitempty"`
-	Proof     []byte            `json:"proof,omitempty"`
-	Peers     []PeerStatus      `json:"peers,omitempty"`
-	Error     string            `json:"error,omitempty"`
+	Available    bool                              `json:"available"`
+	Quote        *compute.Quote                    `json:"quote,omitempty"`
+	Offer        *compute.Job                      `json:"offer,omitempty"`
+	Decision     *compute.Decision                 `json:"decision,omitempty"`
+	Approval     *pactum.Approval                  `json:"approval,omitempty"`
+	Proof        []byte                            `json:"proof,omitempty"`
+	Peers        []PeerStatus                      `json:"peers,omitempty"`
+	Data         []byte                            `json:"data,omitempty"`
+	EOF          bool                              `json:"eof,omitempty"`
+	TotalSize    int64                             `json:"total_size,omitempty"`
+	Balances     []compute.ReciprocityBalance      `json:"balances,omitempty"`
+	Profiles     map[string][]compute.ProfileQuote `json:"profiles,omitempty"`
+	SelectedPeer string                            `json:"selected_peer,omitempty"`
+	Receipt      *compute.BilateralReceipt         `json:"receipt,omitempty"`
+	Error        string                            `json:"error,omitempty"`
 }
 
 type probeState struct {
@@ -57,18 +69,26 @@ type probeState struct {
 }
 
 type endpoint struct {
-	config             Config
-	keys               secrets
-	bridge             *comlinkbridge.Bridge
-	ledger             *compute.Ledger
-	authority          *compute.Authority
-	mu                 sync.Mutex
-	incoming, outgoing string
-	lastProof          time.Time
-	peerStates         map[string]*probeState
-	clock              func() time.Time
-	circuitFn          func() (*comlinkbridge.Client, string, error)
-	rpcFn              func(context.Context, string, []byte) ([]byte, error)
+	config                Config
+	keys                  secrets
+	bridge                *comlinkbridge.Bridge
+	ledger                *compute.Ledger
+	authority             *compute.Authority
+	reciprocity           *compute.ReciprocityLedger
+	mu                    sync.Mutex
+	reserveMu             sync.Mutex
+	settleMu              sync.Mutex
+	incoming, outgoing    string
+	lastProof             time.Time
+	peerStates            map[string]*probeState
+	clock                 func() time.Time
+	circuitFn             func() (*comlinkbridge.Client, string, error)
+	circuitForFn          func(string) (*comlinkbridge.Client, string, error)
+	quoteForFn            func(string) (compute.Quote, bool)
+	rpcFn                 func(context.Context, string, []byte) ([]byte, error)
+	agreementOpenFn       func(context.Context, *comlinkbridge.Client, map[string]any) ([]byte, error)
+	verifyProtocolFn      func(context.Context, *comlinkbridge.Client, string, compute.Request) error
+	beforeLedgerReserveFn func(string)
 }
 
 var errUnavailable = errors.New("compute peer unavailable or bidirectional verification pending")
@@ -127,6 +147,9 @@ func (e *endpoint) setOutgoingLocked(peer, call string, now time.Time) {
 }
 
 func (e *endpoint) circuitFor(pc PeerConfig) (*comlinkbridge.Client, string, error) {
+	if e.circuitForFn != nil {
+		return e.circuitForFn(pc.Peer)
+	}
 	if e.circuitFn != nil {
 		return e.circuitFn()
 	}
@@ -151,6 +174,16 @@ func (e *endpoint) readyFor(peer, call string) bool {
 	return call != "" && out == call && inc == call && time.Since(last) < 30*time.Second
 }
 
+func (e *endpoint) peerQuote(peer string) (compute.Quote, bool) {
+	if e.quoteForFn != nil {
+		return e.quoteForFn(peer)
+	}
+	if e.bridge == nil {
+		return compute.Quote{}, false
+	}
+	return e.bridge.ComputeQuote(peer)
+}
+
 func (e *endpoint) quoteFor(peer string) func() compute.Quote {
 	return func() compute.Quote {
 		// This callback may run as part of heartbeat construction. It never dials.
@@ -166,6 +199,13 @@ func (e *endpoint) quoteFor(peer string) func() compute.Quote {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
+		if e.authority != nil {
+			q, err := e.authority.Quote(ctx)
+			if err != nil {
+				return compute.Quote{}
+			}
+			return q
+		}
 		q, err := e.ledger.Quote(ctx)
 		if err != nil {
 			return compute.Quote{}
@@ -279,9 +319,14 @@ func (e *endpoint) provide(ctx context.Context, pc PeerConfig, c *comlinkbridge.
 	switch m.Op {
 	case "offer":
 		return e.provideOfferForPeer(pc, call, m)
+	case "fetch_chunk":
+		return e.provideFetchChunk(ctx, pc, m)
 	case "approve", "reserve":
 		if !e.config.Enabled || m.Job == nil {
 			return out, errUnavailable
+		}
+		if m.SHA256 != "" || m.Offset != 0 || m.Length != 0 || m.Profile != "" {
+			return out, errors.New("unexpected compute parameters")
 		}
 		j := *m.Job
 		if err := compute.ValidateJob(j); err != nil {
@@ -290,7 +335,14 @@ func (e *endpoint) provide(ctx context.Context, pc PeerConfig, c *comlinkbridge.
 		if j.Provider != e.config.Machine.ID || j.Request.Owner != pc.Pins.Party.PartyID {
 			return out, errors.New("unexpected compute parties")
 		}
-		if err := e.config.Profile.Permits(j); err != nil {
+		if j.Profile == "" {
+			return out, errors.New("job outside approved profile")
+		}
+		prof, err := e.config.ResolveProfile(j.Profile)
+		if err != nil {
+			return out, errors.New("job outside approved profile")
+		}
+		if err := prof.Permits(j); err != nil {
 			return out, err
 		}
 		if m.Op == "approve" {
@@ -316,22 +368,18 @@ func (e *endpoint) provide(ctx context.Context, pc PeerConfig, c *comlinkbridge.
 		if err := compute.VerifyRequest(req, e.pinsFor(pc)); err != nil {
 			return out, err
 		}
-		if err := verifyProtocol(ctx, c, call, req); err != nil {
+		verifyProto := verifyProtocol
+		if e.verifyProtocolFn != nil {
+			verifyProto = e.verifyProtocolFn
+		}
+		if err := verifyProto(ctx, c, call, req); err != nil {
 			return out, err
 		}
-		if j.Paid != nil {
-			// An exact replay consumes no new quota. Leave identity and
-			// conflict checks to Reserve's transaction even on a replay.
-			if _, prior := e.ledger.Status(ctx, j.Request.RequestID); errors.Is(prior, compute.ErrNotFound) {
-				if err := e.refresh(ctx, *j.Paid); err != nil {
-					return out, err
-				}
-			} else if prior != nil {
-				return out, prior
-			}
-		}
-		d, err = e.ledger.Reserve(ctx, req)
+		return e.provideReserve(ctx, pc, j, req)
 	case "start", "status", "release":
+		if m.SHA256 != "" || m.Offset != 0 || m.Length != 0 || m.Profile != "" {
+			return out, errors.New("unexpected compute parameters")
+		}
 		d, err = e.ledger.Status(ctx, m.ID)
 		if err != nil {
 			return out, err
@@ -356,7 +404,80 @@ func (e *endpoint) provide(ctx context.Context, pc PeerConfig, c *comlinkbridge.
 	if err != nil {
 		return out, err
 	}
-	return Response{Decision: &d}, nil
+	resp := Response{Decision: &d}
+	if d.State == compute.Released && (m.Op == "status" || m.Op == "release") {
+		if br, ok := e.settleReciprocity(ctx, d); ok {
+			resp.Receipt = &br
+		}
+	}
+	return resp, nil
+}
+
+func (e *endpoint) provideReserve(ctx context.Context, pc PeerConfig, j compute.Job, req compute.Request) (Response, error) {
+	e.reserveMu.Lock()
+	defer e.reserveMu.Unlock()
+
+	hasRecip := e.reciprocity != nil && e.config.reciprocityFor(pc) != nil && j.MaxCharge > 0
+	var isNewRequest bool
+	if j.Paid != nil || hasRecip {
+		// An exact replay consumes no new quota or reciprocity credit.
+		// Leave identity and conflict checks to Reserve's transaction.
+		if _, prior := e.ledger.Status(ctx, j.Request.RequestID); errors.Is(prior, compute.ErrNotFound) {
+			isNewRequest = true
+		} else if prior != nil {
+			return Response{}, prior
+		}
+	}
+	if j.Paid != nil && isNewRequest {
+		if err := e.refresh(ctx, *j.Paid); err != nil {
+			return Response{}, err
+		}
+	}
+	var reservedCredit bool
+	var reserveReceipt *compute.BilateralReceipt
+	if hasRecip && isNewRequest {
+		br, rerr := e.reciprocity.Reserve(ctx, pc.Pins.Party.PartyID, j.Request.RequestID, uint64(j.MaxCharge), e.keys.Grant)
+		if rerr != nil {
+			return Response{}, rerr
+		}
+		reservedCredit = true
+		reserveReceipt = &br
+		if e.beforeLedgerReserveFn != nil {
+			e.beforeLedgerReserveFn(j.Request.RequestID)
+		}
+	}
+	d, err := e.ledger.Reserve(ctx, req)
+	if reservedCredit && (err != nil || d.State == compute.Denied) {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shouldRelease := err == nil && d.State == compute.Denied
+		if err != nil {
+			cur, stErr := e.ledger.Status(rbCtx, j.Request.RequestID)
+			if errors.Is(stErr, compute.ErrNotFound) || (stErr == nil && cur.State == compute.Denied) {
+				shouldRelease = true
+			} else if stErr != nil {
+				log.Printf("compute reciprocity rollback status check %s: %v", j.Request.RequestID, stErr)
+			}
+		}
+		if shouldRelease {
+			if _, relErr := e.reciprocity.Release(rbCtx, pc.Pins.Party.PartyID, j.Request.RequestID, e.keys.Grant); relErr != nil {
+				log.Printf("compute reciprocity release after failure %s: %v", j.Request.RequestID, relErr)
+			}
+		}
+		rbCancel()
+		reserveReceipt = nil
+	}
+	if err != nil {
+		return Response{}, err
+	}
+	resp := Response{Decision: &d}
+	if reserveReceipt != nil {
+		resp.Receipt = reserveReceipt
+	} else if d.State == compute.Released && hasRecip {
+		if br, ok := e.settleReciprocity(ctx, d); ok {
+			resp.Receipt = &br
+		}
+	}
+	return resp, nil
 }
 
 func verifyProtocol(ctx context.Context, c *comlinkbridge.Client, call string, r compute.Request) error {
@@ -378,18 +499,52 @@ func verifyProtocol(ctx context.Context, c *comlinkbridge.Client, call string, r
 // Request is the harness-facing API. The provider obtains all executable
 // policy from its local config. The requester never supplies a command.
 func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
-	peers := e.config.AllPeers()
-	if (cmd.Op == "availability" || cmd.Op == "paired") && strings.TrimSpace(cmd.Peer) == "" && len(peers) > 1 {
-		return e.multiPeerStatus(cmd.Op, peers), nil
-	}
 	target := strings.TrimSpace(cmd.Peer)
-	if target == "" && cmd.Op == "reserve" && cmd.Job != nil && cmd.Job.Provider != "" {
-		target = cmd.Job.Provider
+	wantProfile := strings.TrimSpace(cmd.Profile)
+
+	switch cmd.Op {
+	case "balances":
+		return e.localBalances(ctx, target, cmd)
+	case "profiles":
+		return e.localProfiles(target, wantProfile, cmd)
 	}
-	pc, err := e.config.ResolvePeer(target)
-	if err != nil {
-		return Response{}, err
+
+	peers := e.config.AllPeers()
+	if (cmd.Op == "availability" || cmd.Op == "paired") && target == "" && len(peers) > 1 {
+		return e.multiPeerStatus(cmd.Op, wantProfile, peers), nil
 	}
+
+	autoSelected := false
+	var pc PeerConfig
+	var err error
+	if target == "auto" {
+		switch cmd.Op {
+		case "offer", "reserve", "run", "availability":
+			var q compute.Quote
+			pc, q, err = e.selectAutoPeer(ctx, wantProfile, cmd.Job)
+			if err != nil {
+				return Response{}, err
+			}
+			autoSelected = true
+			if cmd.Op == "availability" {
+				return Response{Available: true, Quote: &q, SelectedPeer: pc.Pins.Party.PartyID}, nil
+			}
+			if cmd.Op == "run" {
+				return Response{}, errors.New("unsupported operation: use offer, reserve, start, and status")
+			}
+		default:
+			return Response{}, fmt.Errorf("peer auto-selection is not supported for operation %q", cmd.Op)
+		}
+	} else {
+		if target == "" && cmd.Op == "reserve" && cmd.Job != nil && cmd.Job.Provider != "" {
+			target = cmd.Job.Provider
+		}
+		pc, err = e.config.ResolvePeer(target)
+		if err != nil {
+			return Response{}, err
+		}
+	}
+
 	if cmd.Op == "availability" && !e.config.Enabled {
 		return Response{}, nil
 	}
@@ -401,8 +556,11 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 		return Response{}, errUnavailable
 	}
 	if cmd.Op == "availability" {
-		q, ok := e.bridge.ComputeQuote(pc.Peer)
+		q, ok := e.peerQuote(pc.Peer)
 		if !ok || q.Provider != pc.Pins.Party.PartyID {
+			return Response{}, nil
+		}
+		if wantProfile != "" && !quoteHasProfile(q, wantProfile) {
 			return Response{}, nil
 		}
 		return Response{Available: true, Quote: &q}, nil
@@ -413,7 +571,16 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 	m := message{Command: cmd}
 	switch cmd.Op {
 	case "offer":
-		return e.requestOffer(ctx, pc, call, cmd)
+		resp, err := e.requestOffer(ctx, pc, call, cmd)
+		if err != nil {
+			return Response{}, err
+		}
+		if autoSelected {
+			resp.SelectedPeer = pc.Pins.Party.PartyID
+		}
+		return resp, nil
+	case "fetch_chunk":
+		return e.requestFetchChunk(ctx, pc, cmd)
 	case "reserve":
 		if !e.config.Enabled || cmd.Job == nil {
 			return Response{}, errUnavailable
@@ -431,8 +598,13 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 			return Response{}, err
 		}
 		m.ID = j.Request.RequestID
+		m.Profile = ""
 		if remote.Decision != nil {
-			return e.checkDecision(pc, m, remote)
+			checked, err := e.checkDecision(ctx, pc, m, remote)
+			if err == nil && autoSelected {
+				checked.SelectedPeer = pc.Pins.Party.PartyID
+			}
+			return checked, err
 		}
 		if remote.Approval == nil {
 			return Response{}, errors.New("missing provider approval")
@@ -444,7 +616,13 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 		r := compute.Request{Job: j, Agreement: agreement}
 		// The stable nonce and deterministic signatures let Comlink recover the
 		// exact stored opening after unknown delivery without a new operation.
-		raw, err := c.AgreementOpen(ctx, compute.AgreementArgs(call, r))
+		openAgreement := func(ctx context.Context, cl *comlinkbridge.Client, args map[string]any) ([]byte, error) {
+			return cl.AgreementOpen(ctx, args)
+		}
+		if e.agreementOpenFn != nil {
+			openAgreement = e.agreementOpenFn
+		}
+		raw, err := openAgreement(ctx, c, compute.AgreementArgs(call, r))
 		if err != nil {
 			return Response{}, fmt.Errorf("open protocol: %w", err)
 		}
@@ -470,10 +648,14 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	return e.checkDecision(pc, m, resp)
+	checked, err := e.checkDecision(ctx, pc, m, resp)
+	if err == nil && autoSelected {
+		checked.SelectedPeer = pc.Pins.Party.PartyID
+	}
+	return checked, err
 }
 
-func (e *endpoint) multiPeerStatus(op string, peers []PeerConfig) Response {
+func (e *endpoint) multiPeerStatus(op, wantProfile string, peers []PeerConfig) Response {
 	sorted := slices.Clone(peers)
 	slices.SortFunc(sorted, func(a, b PeerConfig) int {
 		return strings.Compare(a.Pins.Party.PartyID, b.Pins.Party.PartyID)
@@ -489,11 +671,11 @@ func (e *endpoint) multiPeerStatus(op string, peers []PeerConfig) Response {
 		if err == nil && e.readyFor(pc.Peer, call) {
 			if op == "paired" {
 				st.Available = true
-			} else if e.bridge != nil {
-				if q, ok := e.bridge.ComputeQuote(pc.Peer); ok && q.Provider == pc.Pins.Party.PartyID {
-					qCopy := q
+			} else if q, ok := e.peerQuote(pc.Peer); ok && q.Provider == pc.Pins.Party.PartyID {
+				qCopy := q
+				st.Quote = &qCopy
+				if wantProfile == "" || quoteHasProfile(q, wantProfile) {
 					st.Available = true
-					st.Quote = &qCopy
 				}
 			}
 		}
@@ -505,7 +687,7 @@ func (e *endpoint) multiPeerStatus(op string, peers []PeerConfig) Response {
 	return out
 }
 
-func (e *endpoint) checkDecision(pc PeerConfig, m message, resp Response) (Response, error) {
+func (e *endpoint) checkDecision(ctx context.Context, pc PeerConfig, m message, resp Response) (Response, error) {
 	d := resp.Decision
 	if d == nil || d.Request.Job.Request.RequestID != m.ID || d.Request.Job.Request.Owner != e.config.Machine.ID || d.Request.Job.Provider != pc.Pins.Party.PartyID {
 		return Response{}, errors.New("wrong provider decision")
@@ -526,8 +708,45 @@ func (e *endpoint) checkDecision(pc PeerConfig, m message, resp Response) (Respo
 		return Response{}, compute.ErrStaleFence
 	}
 	if d.State == compute.Released && d.Reason == "" {
-		if _, err := compute.VerifyEvidence(d.Request.Job, d.Result, pc.Pins.Builder); err != nil {
+		// ParseDetachedFiles cryptographically verifies both inline evidence/v1
+		// and detached evidence-detached/v1 manifests against pc.Pins.Builder.
+		if _, err := compute.ParseDetachedFiles(d.Request.Job, d.Result, pc.Pins.Builder); err != nil {
 			return Response{}, err
+		}
+	}
+	if resp.Receipt != nil {
+		if e.reciprocity == nil || e.config.reciprocityFor(pc) == nil {
+			resp.Receipt = nil
+			return resp, nil
+		}
+		if d.Request.Job.MaxCharge < 0 || d.Cost < 0 {
+			return Response{}, errors.New("invalid negative job charge or cost")
+		}
+		maxCharge := uint64(d.Request.Job.MaxCharge)
+		switch {
+		case d.State == compute.Released && d.Reason == "":
+			wantConsumed := min(uint64(d.Cost), maxCharge)
+			digest, err := validateBoundSettlementReceipt(*resp.Receipt, m.ID, e.config.Machine.ID, pc.Pins.Party.PartyID, wantConsumed, maxCharge, pc.Pins.Grant)
+			if err != nil {
+				return Response{}, err
+			}
+			if wantConsumed > 0 {
+				cs, err := e.recordBoundRemoteSettlement(ctx, pc.Pins.Party.PartyID, m.ID, *resp.Receipt, digest, wantConsumed, pc.Pins.Grant)
+				if err != nil {
+					return Response{}, err
+				}
+				resp.Receipt = &cs
+			}
+		case d.State == compute.Granted:
+			if err := validateBoundReserveReceipt(*resp.Receipt, m.ID, e.config.Machine.ID, maxCharge, pc.Pins.Grant); err != nil {
+				return Response{}, err
+			}
+		case d.State == compute.Released && d.Reason != "":
+			if err := validateBoundReleaseReceipt(*resp.Receipt, m.ID, e.config.Machine.ID, maxCharge, pc.Pins.Grant); err != nil {
+				return Response{}, err
+			}
+		default:
+			return Response{}, fmt.Errorf("unexpected receipt for decision state %q", d.State)
 		}
 	}
 	return resp, nil

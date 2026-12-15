@@ -755,6 +755,7 @@ func (f *PeerSessions) publishComputeCapacityAsync(peerNum string, expectedGen u
 		}
 		localCap := f.snapshotLocalCapacityOutsideLock()
 		localCap.AcceptsSelf = acceptsSelf
+		localCap = f.CapacityForPeer(peerNum, localCap)
 
 		curProtoVer, curClient, usedGen, _, stillAuth := f.attachAuthorizedComputeQuoteOutsideLock(peerNum, callID, client, expectedGen, &localCap)
 		if !stillAuth || curClient == nil {
@@ -763,7 +764,7 @@ func (f *PeerSessions) publishComputeCapacityAsync(peerNum string, expectedGen u
 		if expectedGen != 0 && usedGen != expectedGen {
 			return
 		}
-		accepts := acceptsSelf
+		accepts := localCap.AcceptsSelf
 		msg := remoteOpMessage{
 			NectereOp:    OpHostCapacity,
 			ProtoVersion: curProtoVer,

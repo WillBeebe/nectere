@@ -508,7 +508,7 @@ func TestEndToEndOAuthFlowAndMCPLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range readListRPC.Result.Tools {
-		if tool.Name == "nex_work_report" || tool.Name == "nex_decision_eval" || tool.Name == "nex_dashboard_link" {
+		if tool.Name == "nex_work_report" || tool.Name == "nex_decision_eval" || tool.Name == "nex_compute" || tool.Name == "nex_dashboard_link" {
 			t.Fatalf("tool %s should not be exposed to mcp:read", tool.Name)
 		}
 	}
@@ -524,9 +524,9 @@ func TestEndToEndOAuthFlowAndMCPLifecycle(t *testing.T) {
 		t.Fatalf("expected 403 insufficient_scope for mcp:read calling nex_work_report, got %d hdr=%q body=%s", forbResp.StatusCode, forbResp.Header.Get("WWW-Authenticate"), forbBytes)
 	}
 
-	// 7. Hard-blocked nex_decision_eval and nex_dashboard_link -> 200 JSON-RPC isError:true without upstream call
+	// 7. Hard-blocked nex_decision_eval, nex_compute, and nex_dashboard_link -> 200 JSON-RPC isError:true without upstream call
 	beforeCalls := len(h.op.recorded())
-	for _, blocked := range []string{"nex_decision_eval", mcp.DashboardLinkTool} {
+	for _, blocked := range []string{"nex_decision_eval", "nex_compute", mcp.DashboardLinkTool} {
 		bResp, bBytes := doMCPPost(t, h.httpClient, h.ts.URL+"/mcp", coordToken, sessID, mcpProtocolVersion20250618, "", map[string]any{
 			"jsonrpc": "2.0",
 			"id":      4,
