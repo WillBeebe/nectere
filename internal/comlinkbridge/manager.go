@@ -44,18 +44,23 @@ type Bridge struct {
 	MaxCalls      int
 	packetSwarm   *PacketSwarm
 
-	ctx              context.Context
-	cancel           context.CancelFunc
-	events           chan Event
-	mu               sync.Mutex
-	restartFn        RestartClientFunc
-	restartBaseDelay time.Duration
-	restartMaxDelay  time.Duration
-	handlerTimeout   time.Duration
-	shardChans       []chan Event
-	workersWG        sync.WaitGroup
-	closeOnce        sync.Once
-	done             chan struct{}
+	ctx                context.Context
+	cancel             context.CancelFunc
+	events             chan Event
+	mu                 sync.Mutex
+	restartFn          RestartClientFunc
+	restartBaseDelay   time.Duration
+	restartMaxDelay    time.Duration
+	handlerTimeout     time.Duration
+	shardChans         []chan Event
+	workersWG          sync.WaitGroup
+	closeOnce          sync.Once
+	done               chan struct{}
+	wakeCh             chan struct{}
+	reconnectState     string
+	reconnectAttempt   int
+	reconnectLastErr   string
+	reconnectNextRetry time.Time
 }
 
 // Start launches the configured Comlink handset subprocess, registers with
@@ -167,6 +172,8 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		restartMaxDelay:  DefaultRedialMaxDelay,
 		handlerTimeout:   DefaultEventHandlerTimeout,
 		done:             make(chan struct{}),
+		wakeCh:           make(chan struct{}, 1),
+		reconnectState:   "connected",
 	}
 	bridgePtr.Store(b)
 	if swarms != nil {
@@ -259,6 +266,10 @@ func StartWithClient(parent context.Context, client *Client, events chan Event, 
 func StartWithClientOptions(parent context.Context, client *Client, events chan Event, ownerContact string, swarms *swarm.Manager, fedOpts FederationOptions) *Bridge {
 	ctx, cancel := context.WithCancel(parent)
 	fed := NewFederationBridgeWithOptions(client, swarms, fedOpts)
+	initialReconnectState := "connected"
+	if client == nil {
+		initialReconnectState = "connecting"
+	}
 	b := &Bridge{
 		Client:           client,
 		Escalation:       NewEscalationBridge(client, swarms, ownerContact),
@@ -270,6 +281,8 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 		restartMaxDelay:  DefaultRedialMaxDelay,
 		handlerTimeout:   DefaultEventHandlerTimeout,
 		done:             make(chan struct{}),
+		wakeCh:           make(chan struct{}, 1),
+		reconnectState:   initialReconnectState,
 	}
 	if swarms != nil {
 		if ownerContact != "" {
@@ -675,6 +688,60 @@ func (b *Bridge) SetRestartFunc(fn RestartClientFunc, baseDelay, maxDelay time.D
 	b.mu.Unlock()
 }
 
+// ReconnectStatus returns a snapshot of the Bridge handset reconnect lifecycle state.
+func (b *Bridge) ReconnectStatus() swarm.FederationLifecycleStatus {
+	if b == nil {
+		return swarm.FederationLifecycleStatus{}
+	}
+	b.mu.Lock()
+	state := b.reconnectState
+	attempt := b.reconnectAttempt
+	lastErr := b.reconnectLastErr
+	nextRetry := b.reconnectNextRetry
+	hasClient := b.Client != nil
+	b.mu.Unlock()
+
+	if state == "" && hasClient {
+		state = "connected"
+	}
+	var nextRetryAt string
+	if !nextRetry.IsZero() {
+		nextRetryAt = nextRetry.UTC().Format(time.RFC3339)
+	}
+	return swarm.FederationLifecycleStatus{
+		Configured:  true,
+		State:       state,
+		Attempt:     attempt,
+		LastError:   lastErr,
+		NextRetryAt: nextRetryAt,
+	}
+}
+
+// WakeReconnect sends a lock-free non-blocking wake signal to the handset reconnect
+// loop and immediately wakes any eligible reconnecting circuits on b.Federation.
+func (b *Bridge) WakeReconnect() bool {
+	if b == nil {
+		return false
+	}
+	if b.ctx != nil && b.ctx.Err() != nil {
+		return false
+	}
+	if b.wakeCh == nil {
+		if b.Federation != nil {
+			b.Federation.WakeRedialAll()
+		}
+		return false
+	}
+	select {
+	case b.wakeCh <- struct{}{}:
+	default:
+	}
+	if b.Federation != nil {
+		b.Federation.WakeRedialAll()
+	}
+	return true
+}
+
 func (b *Bridge) startWorkerPool() {
 	if b.Federation != nil {
 		b.Federation.EnableAsyncInbound()
@@ -820,11 +887,28 @@ func (b *Bridge) reconnectClient() bool {
 		maxDelay = DefaultRedialMaxDelay
 	}
 
+	// Discard any stale wake signal queued before entering reconnect mode.
+	if b.wakeCh != nil {
+		select {
+		case <-b.wakeCh:
+		default:
+		}
+	}
+
+	b.mu.Lock()
+	b.reconnectState = "reconnecting"
+	b.reconnectAttempt = 0
+	b.reconnectLastErr = ""
+	b.reconnectNextRetry = time.Time{}
+	b.mu.Unlock()
+
 	delay := baseDelay
+	attempt := 0
 	for {
 		if b.ctx.Err() != nil {
 			return false
 		}
+		attempt++
 		attemptStart := time.Now()
 		telemetry.Default().Comlink.ObserveReconnect()
 		newClient, num, mc, err := restartFn(b.ctx)
@@ -838,6 +922,10 @@ func (b *Bridge) reconnectClient() bool {
 			if mc > 0 {
 				b.MaxCalls = mc
 			}
+			b.reconnectState = "connected"
+			b.reconnectAttempt = 0
+			b.reconnectLastErr = ""
+			b.reconnectNextRetry = time.Time{}
 			b.mu.Unlock()
 			if num != "" {
 				b.Federation.SetSelfNumber(num)
@@ -871,16 +959,58 @@ func (b *Bridge) reconnectClient() bool {
 			Outcome:    "error",
 			DurationMs: time.Since(attemptStart).Milliseconds(),
 		})
-		log.Printf("[comlinkbridge] handset reconnect failed (%v); retrying in %s", err, delay)
-		timer := time.NewTimer(jitterDuration(delay))
+
+		sanitizedErr := SanitizeStatusError(err)
+		var he *HandsetError
+		if errors.As(err, &he) && he.IsPermanent() {
+			b.mu.Lock()
+			wasUnavailable := b.reconnectState == "unavailable"
+			b.reconnectState = "unavailable"
+			b.reconnectAttempt = attempt
+			b.reconnectLastErr = sanitizedErr
+			b.reconnectNextRetry = time.Time{}
+			b.mu.Unlock()
+			if !wasUnavailable {
+				log.Printf("[comlinkbridge] handset reconnect permanently unavailable (%s); waiting for wake signal", sanitizedErr)
+			}
+			select {
+			case <-b.ctx.Done():
+				return false
+			case <-b.wakeCh:
+				delay = baseDelay
+				b.mu.Lock()
+				b.reconnectState = "reconnecting"
+				b.reconnectNextRetry = time.Time{}
+				b.mu.Unlock()
+				continue
+			}
+		}
+
+		wait := JitterDurationCapped(delay, maxDelay)
+		nextRetry := time.Now().UTC().Add(wait)
+		b.mu.Lock()
+		b.reconnectState = "reconnecting"
+		b.reconnectAttempt = attempt
+		b.reconnectLastErr = sanitizedErr
+		b.reconnectNextRetry = nextRetry
+		b.mu.Unlock()
+		log.Printf("[comlinkbridge] handset reconnect failed (%s); retrying in %s (attempt %d)", sanitizedErr, wait, attempt)
+		timer := time.NewTimer(wait)
 		select {
 		case <-b.ctx.Done():
-			timer.Stop()
+			stopAndDrainTimer(timer)
 			return false
+		case <-b.wakeCh:
+			stopAndDrainTimer(timer)
+			delay = baseDelay
+			b.mu.Lock()
+			b.reconnectNextRetry = time.Time{}
+			b.mu.Unlock()
+			continue
 		case <-timer.C:
 		}
 		delay *= 2
-		if delay > maxDelay {
+		if delay <= 0 || delay > maxDelay {
 			delay = maxDelay
 		}
 	}

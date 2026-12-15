@@ -604,6 +604,7 @@ func main() {
 
 	lc := newComlinkLifecycle()
 	defer lc.cancel()
+	swarmMgr.SetFederationLifecycleStatusProvider(lc.status)
 	refSweepCtx, refSweepCancel := context.WithCancel(context.Background())
 	defer refSweepCancel()
 	startPeriodicGitRefSweep(refSweepCtx, swarmMgr, 6*time.Hour, 24*time.Hour)
@@ -685,6 +686,8 @@ func main() {
 		Swarms:                 swarmMgr,
 		MCP:                    mcpExec,
 		Jev:                    jevRunner,
+		ComlinkReconnect:       lc.triggerReconnect,
+		ComlinkStatus:          lc.status,
 	})
 	defer srv.Close()
 	if broker != nil {
@@ -782,6 +785,11 @@ func main() {
 		}
 	}()
 
+	hupCh := make(chan os.Signal, 4)
+	signal.Notify(hupCh, syscall.SIGHUP)
+	defer signal.Stop(hupCh)
+	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, lc.triggerReconnect)
+
 	bootMS := time.Since(bootStart).Milliseconds()
 	prevPID := 0
 	if prevRT != nil {
@@ -806,6 +814,20 @@ func main() {
 	}
 	initiateShutdown("server_closed", 5*time.Second)
 	<-shutdownDone
+}
+
+func runComlinkSIGHUPWatcher(hupCh <-chan os.Signal, shutdownDone <-chan struct{}, trigger func() swarm.FederationLifecycleStatus) {
+	for {
+		select {
+		case <-hupCh:
+			if trigger != nil {
+				st := trigger()
+				log.Printf("[dag-runner] sighup_comlink_reconnect configured=%v state=%s", st.Configured, st.State)
+			}
+		case <-shutdownDone:
+			return
+		}
+	}
 }
 
 func openRuntimeDriver(ctx context.Context, cfg harness.Config) harness.Driver {

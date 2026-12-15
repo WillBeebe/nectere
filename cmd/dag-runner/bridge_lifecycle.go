@@ -24,6 +24,12 @@ type comlinkLifecycle struct {
 	bridge             *comlinkbridge.Bridge
 	started            bool
 	closed             bool
+	enabled            bool
+	state              string
+	attempt            int
+	lastErr            string
+	nextRetryAt        time.Time
+	wakeCh             chan struct{}
 	bootOnce           sync.Once
 	bootDone           chan struct{}
 	computeDone        chan struct{}
@@ -41,12 +47,23 @@ const (
 )
 
 func isLiveHandsetConflict(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "already has a live handset")
+	if err == nil {
+		return false
+	}
+	var he *comlinkbridge.HandsetError
+	if errors.As(err, &he) {
+		return he.IsLiveHandsetConflict()
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "already has a live handset")
 }
 
 func isPermanentComlinkStartError(err error) bool {
 	if err == nil {
 		return false
+	}
+	var he *comlinkbridge.HandsetError
+	if errors.As(err, &he) {
+		return he.IsPermanent()
 	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 		return true
@@ -74,6 +91,10 @@ func isPermanentComlinkStartError(err error) bool {
 func isTransientComlinkStartError(err error) bool {
 	if err == nil || isPermanentComlinkStartError(err) {
 		return false
+	}
+	var he *comlinkbridge.HandsetError
+	if errors.As(err, &he) {
+		return he.IsTransient()
 	}
 	if errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.EOF) ||
@@ -132,8 +153,67 @@ func newComlinkLifecycle() *comlinkLifecycle {
 	return &comlinkLifecycle{
 		ctx:      ctx,
 		cancel:   cancel,
+		wakeCh:   make(chan struct{}, 1),
 		bootDone: make(chan struct{}),
 	}
+}
+
+func (l *comlinkLifecycle) status() swarm.FederationLifecycleStatus {
+	if l == nil {
+		return swarm.FederationLifecycleStatus{Configured: false, State: "unconfigured"}
+	}
+	l.mu.Lock()
+	enabled := l.enabled
+	state := l.state
+	attempt := l.attempt
+	lastErr := l.lastErr
+	nextRetry := l.nextRetryAt
+	cb := l.bridge
+	l.mu.Unlock()
+
+	if !enabled {
+		return swarm.FederationLifecycleStatus{Configured: false, State: "unconfigured"}
+	}
+	if cb != nil {
+		st := cb.ReconnectStatus()
+		st.Configured = true
+		return st
+	}
+	var nextRetryStr string
+	if !nextRetry.IsZero() {
+		nextRetryStr = nextRetry.UTC().Format(time.RFC3339)
+	}
+	return swarm.FederationLifecycleStatus{
+		Configured:  true,
+		State:       state,
+		Attempt:     attempt,
+		LastError:   lastErr,
+		NextRetryAt: nextRetryStr,
+	}
+}
+
+func (l *comlinkLifecycle) triggerReconnect() swarm.FederationLifecycleStatus {
+	if l == nil {
+		return swarm.FederationLifecycleStatus{Configured: false, State: "unconfigured"}
+	}
+	l.mu.Lock()
+	closed := l.closed
+	enabled := l.enabled
+	cb := l.bridge
+	l.mu.Unlock()
+
+	if !closed && enabled {
+		if l.wakeCh != nil {
+			select {
+			case l.wakeCh <- struct{}{}:
+			default:
+			}
+		}
+		if cb != nil {
+			cb.WakeReconnect()
+		}
+	}
+	return l.status()
 }
 
 func (l *comlinkLifecycle) finishBoot() {
@@ -173,6 +253,11 @@ func (l *comlinkLifecycle) startAsync(
 		return
 	}
 	l.started = true
+	l.enabled = true
+	l.state = "connecting"
+	l.attempt = 0
+	l.lastErr = ""
+	l.nextRetryAt = time.Time{}
 	l.mu.Unlock()
 
 	go func() {
@@ -220,24 +305,52 @@ func (l *comlinkLifecycle) startAsync(
 				wait = retryDelay
 				handsetAttempts++
 			case isTransientComlinkStartError(cbErr):
+				rawWait := transientDelay
+				wait = comlinkbridge.JitterDurationCapped(rawWait, reconnectMax)
 				if transientAttempts == 0 || (transientDelay >= reconnectMax && transientAttempts%10 == 0) {
-					log.Printf("[dag-runner] comlink bridge endpoint unavailable (%v); retrying in background in %s (max %s)", cbErr, transientDelay, reconnectMax)
+					log.Printf("[dag-runner] comlink bridge endpoint unavailable (%v); retrying in background in %s (max %s)", cbErr, wait, reconnectMax)
 				}
-				wait = transientDelay
 				transientDelay = nextComlinkBackoff(transientDelay, reconnectMax)
 				transientAttempts++
 			}
 			if wait <= 0 {
 				break
 			}
+			totalAttempts := handsetAttempts + transientAttempts
+			sanitizedErr := comlinkbridge.SanitizeStatusError(cbErr)
+			nextRetry := time.Now().UTC().Add(wait)
+			l.mu.Lock()
+			l.state = "reconnecting"
+			l.attempt = totalAttempts
+			l.lastErr = sanitizedErr
+			l.nextRetryAt = nextRetry
+			l.mu.Unlock()
+
 			timer := time.NewTimer(wait)
 			select {
 			case <-l.ctx.Done():
-				timer.Stop()
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
 				cbErr = l.ctx.Err()
+			case <-l.wakeCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				transientDelay = reconnectBase
+				l.mu.Lock()
+				l.nextRetryAt = time.Time{}
+				l.mu.Unlock()
 			case <-timer.C:
 			}
 			if l.ctx.Err() != nil {
+				cbErr = l.ctx.Err()
 				break
 			}
 		}
@@ -245,10 +358,19 @@ func (l *comlinkLifecycle) startAsync(
 			if l.ctx.Err() == nil {
 				log.Printf("[dag-runner] warning: comlink bridge unavailable (%v); continuing without Comlink federation/escalation", cbErr)
 			}
+			l.mu.Lock()
+			l.state = "unavailable"
+			l.lastErr = comlinkbridge.SanitizeStatusError(cbErr)
+			l.nextRetryAt = time.Time{}
+			l.mu.Unlock()
 			return
 		}
 		l.mu.Lock()
 		if l.closed || l.ctx.Err() != nil {
+			if l.enabled {
+				l.state = "unavailable"
+				l.nextRetryAt = time.Time{}
+			}
 			l.mu.Unlock()
 			if cb != nil {
 				cb.Close()
@@ -256,6 +378,10 @@ func (l *comlinkLifecycle) startAsync(
 			return
 		}
 		l.bridge = cb
+		l.state = "connected"
+		l.attempt = 0
+		l.lastErr = ""
+		l.nextRetryAt = time.Time{}
 		l.mu.Unlock()
 		if cb != nil {
 			for _, hook := range onStarted {
@@ -296,6 +422,10 @@ func (l *comlinkLifecycle) closeBridge() {
 	l.closed = true
 	cb := l.bridge
 	l.bridge = nil
+	if l.enabled {
+		l.state = "unavailable"
+		l.nextRetryAt = time.Time{}
+	}
 	l.mu.Unlock()
 	if cb != nil {
 		cb.SetSwarmRPCHandler(nil)
