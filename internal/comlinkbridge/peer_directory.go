@@ -513,7 +513,7 @@ type peerDirectorySnapshot struct {
 	dualLane      bool
 	maxCalls      int
 	localCapFn    func() HostCapacity
-	client        *Client
+	client        Carrier
 	entries       []peerDirCircuitEntry
 	profilesByID  map[string]PeerProfileSnapshot
 	onlineWSPeers int
@@ -737,7 +737,7 @@ func (f *PeerSessions) PublishLocalProfile(ctx context.Context, profile Introduc
 		return IntroductionProfile{}, errors.New("comlinkbridge: federation bridge unavailable")
 	}
 	snap := f.loadPeerDirSnapshot()
-	var cl *Client
+	var cl Carrier
 	if snap != nil {
 		cl = snap.client
 	}
@@ -758,7 +758,7 @@ func (f *PeerSessions) RefreshPeerProfile(ctx context.Context, peerNumber string
 		return WhoisResult{}, errors.New("comlinkbridge: invalid peer number")
 	}
 	snap := f.loadPeerDirSnapshot()
-	var cl *Client
+	var cl Carrier
 	if snap != nil {
 		cl = snap.client
 	}

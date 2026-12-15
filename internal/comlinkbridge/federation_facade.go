@@ -91,7 +91,7 @@ func (f *FederationBridge) SetStateDir(dir string) error {
 	return f.sessionOwner().SetStateDir(dir)
 }
 
-func (f *FederationBridge) SwapClient(client *Client) {
+func (f *FederationBridge) SwapClient(client Carrier) {
 	f.sessionOwner().SwapClient(client)
 }
 

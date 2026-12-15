@@ -34,7 +34,7 @@ type pendingEscalation struct {
 }
 
 type EscalationBridge struct {
-	client      *Client
+	client      Carrier
 	swarms      SwarmAttentionAPI
 	ownerSpec   string
 	mu          sync.Mutex
@@ -48,11 +48,11 @@ type EscalationBridge struct {
 	unsent      []*pendingEscalation
 }
 
-func NewEscalationBridge(client *Client, swarms SwarmAttentionAPI, ownerContact string) *EscalationBridge {
-	return &EscalationBridge{client: client, swarms: swarms, ownerSpec: strings.TrimSpace(ownerContact), cardTTL: defaultActionCardTTL, pending: make(map[escalationKey]*pendingEscalation)}
+func NewEscalationBridge(client Carrier, swarms SwarmAttentionAPI, ownerContact string) *EscalationBridge {
+	return &EscalationBridge{client: normalizeCarrier(client), swarms: swarms, ownerSpec: strings.TrimSpace(ownerContact), cardTTL: defaultActionCardTTL, pending: make(map[escalationKey]*pendingEscalation)}
 }
 
-func NewEscalationBridgeWithOwnerKey(client *Client, swarms SwarmAttentionAPI, ownerContact string, ownerPub ed25519.PublicKey) (*EscalationBridge, error) {
+func NewEscalationBridgeWithOwnerKey(client Carrier, swarms SwarmAttentionAPI, ownerContact string, ownerPub ed25519.PublicKey) (*EscalationBridge, error) {
 	b := NewEscalationBridge(client, swarms, ownerContact)
 	if len(ownerPub) > 0 {
 		if err := b.SetOwnerPublicKey(ownerPub); err != nil {

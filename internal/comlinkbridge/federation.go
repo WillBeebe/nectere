@@ -454,7 +454,7 @@ type hostCircuit struct {
 	capacity                   HostCapacity
 	computeQuoteUpdatedAt      time.Time
 	lastComputeCapAdvertisedAt time.Time
-	boundClient                *Client
+	boundClient                Carrier
 	streams                    map[streamKey]*virtualStream
 	queuedOutbound             []queuedOutbound
 	transferSem                chan struct{} // per-peer cap on concurrent outbound SendTransfer loops
@@ -950,7 +950,7 @@ func openFederationStoreIfSQLite(dir, legacyJSONPath, explicitBackend string) fe
 }
 
 // NewFederationBridge builds a federated Comlink worker/verifier dispatcher with default options.
-func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationBridge {
+func NewFederationBridge(client Carrier, swarms SwarmFederationAPI) *FederationBridge {
 	return NewFederationBridgeWithOptions(client, swarms, FederationOptions{
 		AllowedParentsRaw:       strings.TrimSpace(os.Getenv(EnvAllowedParents)),
 		AllowedWorkersRaw:       strings.TrimSpace(os.Getenv(EnvAllowedWorkers)),
@@ -964,7 +964,8 @@ func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationB
 
 // NewFederationBridgeWithOptions builds a FederationBridge with explicit persistence,
 // allowlist, timeout, and hook configuration.
-func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
+func NewFederationBridgeWithOptions(client Carrier, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
+	client = normalizeCarrier(client)
 	dir := strings.TrimSpace(opts.DataDir)
 	permit, startupErr := statebackend.ConfiguredJournal(context.Background(), dir)
 	if startupErr == nil {

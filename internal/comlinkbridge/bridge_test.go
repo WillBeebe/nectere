@@ -646,7 +646,7 @@ func TestPersistentCircuitRedial(t *testing.T) {
 	check(t, okR && rInfo.State == CircuitReconnecting && rInfo.StreamCount == 1 && rInfo.QueuedCount == 1, "restored: ok=%v info=%+v", okR, rInfo)
 
 	srv2Ch := make(chan *fakeHandsetServer, 1)
-	bridge.SetRestartFunc(func(ctx context.Context) (*Client, string, int, error) {
+	bridge.SetRestartFunc(func(ctx context.Context) (Carrier, string, int, error) {
 		cl2, s2 := startRegisteredHandset(t, selfNum, peerContacts("worker-host", peerNum), ClientOptions{}, 32)
 		trySend(srv2Ch, s2)
 		return cl2, selfNum, 32, nil

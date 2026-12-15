@@ -590,7 +590,7 @@ func TestComlinkLifecycle_DelegatesStatusAndTriggerToBridge(t *testing.T) {
 
 	lc.startAsync(true, comlinkbridge.Config{}, nil, func(ctx context.Context, _ comlinkbridge.Config, _ *swarm.Manager) (*comlinkbridge.Bridge, error) {
 		cb := comlinkbridge.StartWithClient(ctx, cl1, nil, "", nil)
-		cb.SetRestartFunc(func(context.Context) (*comlinkbridge.Client, string, int, error) {
+		cb.SetRestartFunc(func(context.Context) (comlinkbridge.Carrier, string, int, error) {
 			n := attempts.Add(1)
 			attemptCh <- n
 			if n == 1 {

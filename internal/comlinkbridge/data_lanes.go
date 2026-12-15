@@ -409,7 +409,7 @@ func (f *PeerSessions) ensureDataLanesAsync(peerNum string) {
 	go f.dialDataLanesBG(peerNum, ctrlCallID, client, needed)
 }
 
-func (f *PeerSessions) dialDataLanesBG(peerNum, ctrlCallID string, client *Client, needed int) {
+func (f *PeerSessions) dialDataLanesBG(peerNum, ctrlCallID string, client Carrier, needed int) {
 	defer func() {
 		f.mu.Lock()
 		if c := f.circuits[peerNum]; c != nil {
@@ -497,7 +497,7 @@ func (f *PeerSessions) dialDataLanesBG(peerNum, ctrlCallID string, client *Clien
 	wg.Wait()
 }
 
-func (f *PeerSessions) sendLaneBindFrame(peerNum, laneCallID string, client *Client, laneIdx int) {
+func (f *PeerSessions) sendLaneBindFrame(peerNum, laneCallID string, client Carrier, laneIdx int) {
 	if client == nil || laneCallID == "" {
 		return
 	}
@@ -747,7 +747,7 @@ func (f *PeerSessions) executeTaskBatchFlush(b *peerTaskBatch) {
 // when op is a data-plane verb and lanes are available, failing open to callID
 // and retrying once on callID if a data lane drops mid-send (except when the
 // durable remote journal marked the attempt outcome unknown).
-func (f *PeerSessions) sendFrameViaDataLaneOrControl(ctx context.Context, client *Client, peerNum, callID string, op remoteOpMessage, raw []byte) error {
+func (f *PeerSessions) sendFrameViaDataLaneOrControl(ctx context.Context, client Carrier, peerNum, callID string, op remoteOpMessage, raw []byte) error {
 	targetCall := callID
 	var release func()
 	if isDataLaneOp(op.NectereOp) {

@@ -144,14 +144,14 @@ func setupPairedInMemory(t *testing.T, now time.Time, aCfg Config, aKeys secrets
 			_ = ep.authority.Shutdown(stop)
 		})
 		ep.clock = func() time.Time { return now }
-		ep.agreementOpenFn = func(_ context.Context, _ *comlinkbridge.Client, args map[string]any) ([]byte, error) {
+		ep.agreementOpenFn = func(_ context.Context, _ comlinkbridge.Carrier, args map[string]any) ([]byte, error) {
 			raw, _ := json.Marshal(args)
 			sum := sha256.Sum256(raw)
 			return json.Marshal(map[string]any{
 				"agreement": map[string]string{"AgreementID": hex.EncodeToString(sum[:])},
 			})
 		}
-		ep.verifyProtocolFn = func(context.Context, *comlinkbridge.Client, string, compute.Request) error {
+		ep.verifyProtocolFn = func(context.Context, comlinkbridge.Carrier, string, compute.Request) error {
 			return nil
 		}
 		return ep
@@ -164,7 +164,7 @@ func setupPairedInMemory(t *testing.T, now time.Time, aCfg Config, aKeys secrets
 	aPeerNum := bCfg.AllPeers()[0].Peer
 	bPeerNum := aCfg.AllPeers()[0].Peer
 	for _, ep := range []*endpoint{epA, epB} {
-		ep.circuitForFn = func(string) (*comlinkbridge.Client, string, error) {
+		ep.circuitForFn = func(string) (comlinkbridge.Carrier, string, error) {
 			return nil, callID, nil
 		}
 	}
@@ -987,7 +987,7 @@ func TestAutoPeerSelection(t *testing.T) {
 			Profiles: []compute.ProfileQuote{{Name: "gpu", CPUMilli: 1000, MemoryMiB: 1024, MaxCharge: 50}},
 		},
 	}
-	hub.circuitForFn = func(peer string) (*comlinkbridge.Client, string, error) {
+	hub.circuitForFn = func(peer string) (comlinkbridge.Carrier, string, error) {
 		if peer == pA.Peer {
 			return nil, "", errUnavailable
 		}

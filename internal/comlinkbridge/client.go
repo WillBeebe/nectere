@@ -856,6 +856,9 @@ func (c *Client) Close() {
 	})
 }
 
+// Closed reports whether Close has been initiated on this Client.
+func (c *Client) Closed() bool { return c == nil || c.closed.Load() }
+
 // Done is closed when the reader loop exits.
 func (c *Client) Done() <-chan struct{} { return c.done }
 

@@ -514,6 +514,15 @@ func (c *Client) AgreementView(ctx context.Context, protocolID string) (json.Raw
 	return c.CallTool(ctx, "agreement_view", map[string]any{"protocol_id": protocolID})
 }
 
+// AgreementViewOnCall fetches an agreement view, scoping peer_id to call when non-empty.
+func (c *Client) AgreementViewOnCall(ctx context.Context, protocolID, call string) (json.RawMessage, error) {
+	args := map[string]any{"protocol_id": protocolID}
+	if call != "" {
+		args["call"] = call
+	}
+	return c.CallTool(ctx, "agreement_view", args)
+}
+
 // ResolvePeerNumber resolves an exact 128-char Comlink number directly or looks up
 // a saved contact name (requiring communication_approved == true) via contacts_list.
 func (c *Client) ResolvePeerNumber(ctx context.Context, peer string) (string, error) {

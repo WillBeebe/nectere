@@ -845,7 +845,7 @@ func (f *PeerSessions) ensureDualLaneForTransfer(ctx context.Context, peerNumber
 	}
 }
 
-func (f *PeerSessions) flushQueuedItems(ctx context.Context, client *Client, peerNum, callID string, items []queuedOutbound) {
+func (f *PeerSessions) flushQueuedItems(ctx context.Context, client Carrier, peerNum, callID string, items []queuedOutbound) {
 	if client == nil || callID == "" || len(items) == 0 {
 		return
 	}

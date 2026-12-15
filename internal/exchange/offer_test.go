@@ -148,7 +148,7 @@ func newOfferHarness(t *testing.T, clock func() time.Time) *offerHarness {
 		config: reqCfg,
 		keys:   reqKeys,
 		clock:  clock,
-		circuitFn: func() (*comlinkbridge.Client, string, error) {
+		circuitFn: func() (comlinkbridge.Carrier, string, error) {
 			if h.call == "" {
 				return nil, "", errUnavailable
 			}
@@ -173,7 +173,7 @@ func newOfferHarness(t *testing.T, clock func() time.Time) *offerHarness {
 		keys:   provKeys,
 		ledger: ledger,
 		clock:  clock,
-		circuitFn: func() (*comlinkbridge.Client, string, error) {
+		circuitFn: func() (comlinkbridge.Carrier, string, error) {
 			if h.call == "" {
 				return nil, "", errUnavailable
 			}

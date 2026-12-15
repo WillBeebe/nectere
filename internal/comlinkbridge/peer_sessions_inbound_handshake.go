@@ -329,7 +329,7 @@ func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum
 
 	var replacedCtrlCallID string
 	var notifyWSOffline func(string)
-	var client *Client
+	var client Carrier
 	f.mu.Lock()
 	c = f.circuits[peerNum]
 	if c == nil {
@@ -419,7 +419,7 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	now := f.computeNow()
 	var onCap func(context.Context, string, HostCapacity)
 	var capSnap HostCapacity
-	var client *Client
+	var client Carrier
 	var sendAck bool
 	var acceptsPeer bool
 	var localCapFn func() HostCapacity

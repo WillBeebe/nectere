@@ -47,7 +47,7 @@ type PeerSessions struct {
 	peerDirSnap        atomic.Pointer[peerDirectorySnapshot]
 	authBreaker        atomic.Pointer[PeerAuthBreaker]
 	stickyCount        atomic.Int64
-	client             *Client
+	client             Carrier
 	selfNumber         string
 	maxCalls           int
 	allowedParents     map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
@@ -310,11 +310,12 @@ func (f *PeerSessions) StatePath() string {
 	return f.persistence.statePath()
 }
 
-// SwapClient atomically replaces the underlying handset Client after reconnect,
+// SwapClient atomically replaces the underlying handset Carrier after reconnect,
 // invalidating any circuits, verified calls, quotes, and pending compute RPCs
 // bound to the previous client so ComputeCall/ComputeQuote/ComputeRPC never pair
 // the replacement client with an old client's call ID.
-func (f *PeerSessions) SwapClient(client *Client) {
+func (f *PeerSessions) SwapClient(client Carrier) {
+	client = normalizeCarrier(client)
 	f.mu.lockInternal()
 	if f.client != nil && f.client != client {
 		f.callToPeer = make(map[string]string)

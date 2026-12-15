@@ -140,12 +140,12 @@ func TestMultiPeerProbeIsolationAndRouting(t *testing.T) {
 
 	callA := "call-hub-a"
 	callB := "call-hub-b"
-	provA.circuitFn = func() (*comlinkbridge.Client, string, error) { return nil, callA, nil }
-	provB.circuitFn = func() (*comlinkbridge.Client, string, error) { return nil, callB, nil }
+	provA.circuitFn = func() (comlinkbridge.Carrier, string, error) { return nil, callA, nil }
+	provB.circuitFn = func() (comlinkbridge.Carrier, string, error) { return nil, callB, nil }
 
 	// Hub uses per-peer routing for rpcFn; track which circuit is active.
 	activeCall := callA
-	hub.circuitFn = func() (*comlinkbridge.Client, string, error) { return nil, activeCall, nil }
+	hub.circuitFn = func() (comlinkbridge.Carrier, string, error) { return nil, activeCall, nil }
 	hub.rpcFn = func(ctx context.Context, peer string, payload []byte) ([]byte, error) {
 		switch peer {
 		case peerA.Peer:

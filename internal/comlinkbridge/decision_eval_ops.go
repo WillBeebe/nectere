@@ -356,7 +356,7 @@ func (f *PeerSessions) HandleDecisionEvalOp(ctx context.Context, peerNum, callID
 	}
 }
 
-func (f *PeerSessions) authorizeInboundDecisionPeer(peerNum, callID string) (replyCallID string, protoVer int, client *Client, err error) {
+func (f *PeerSessions) authorizeInboundDecisionPeer(peerNum, callID string) (replyCallID string, protoVer int, client Carrier, err error) {
 	if !numberBase36Regex.MatchString(peerNum) {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
 		return "", 0, nil, ErrPeerNotAllowed
@@ -432,7 +432,7 @@ func (f *PeerSessions) handleDecisionEvalResp(peerNum string, payload json.RawMe
 	return nil
 }
 
-func (f *PeerSessions) handleDecisionEvalReq(ctx context.Context, callID string, protoVer int, client *Client, payload json.RawMessage) error {
+func (f *PeerSessions) handleDecisionEvalReq(ctx context.Context, callID string, protoVer int, client Carrier, payload json.RawMessage) error {
 	var wireReq DecisionEvalWireRequest
 	if err := json.Unmarshal(payload, &wireReq); err != nil {
 		return fmt.Errorf("comlinkbridge: invalid %s payload: %w", OpDecisionEval, err)
