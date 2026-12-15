@@ -206,7 +206,9 @@
   async function inspectPatch(sw, o, patch, target, panel) {
     const sub = o.subject;
     const offset = Number(target.dataset.offset || 0);
-    const query = new URLSearchParams({task:sub.task, generation:sub.generation, report_ref:sub.report_ref, ref:patch.ref, offset});
+    // Built by hand so the dashboard also runs in hosts without URLSearchParams (gjs test harness).
+    const query = Object.entries({task:sub.task, generation:sub.generation, report_ref:sub.report_ref, ref:patch.ref, offset})
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v ?? '')}`).join('&');
     target.disabled = true;
     try {
       const page = await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/outcome/patch?${query}`);
