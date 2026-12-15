@@ -100,8 +100,8 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		}
 		return []*MemberRecord{mem}, nil
 	}
-	if count > 512 {
-		return nil, fmt.Errorf("batch spawn count %d exceeds max 512", count)
+	if count > MaxBatchSpawnMembers {
+		return nil, fmt.Errorf("batch spawn count %d exceeds max %d", count, MaxBatchSpawnMembers)
 	}
 	base := normalizeMemberName(req.Name)
 	if base == "" || base == RoleCoordinator || base == "all" {
@@ -298,8 +298,8 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	if len(req.Members) == 0 {
 		return nil, errors.New("at least one member is required in members[]")
 	}
-	if len(req.Members) > 512 {
-		return nil, fmt.Errorf("mixed spawn count %d exceeds max 512", len(req.Members))
+	if len(req.Members) > MaxBatchSpawnMembers {
+		return nil, fmt.Errorf("mixed spawn count %d exceeds max %d", len(req.Members), MaxBatchSpawnMembers)
 	}
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
