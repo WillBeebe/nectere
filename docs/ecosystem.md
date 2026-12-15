@@ -6,7 +6,7 @@ Install or configure a companion tool from the ContainerLabs stack only when you
 
 ## Run work across multiple machines
 
-- **[Comlink](https://comlink.fyi)** ([client](https://github.com/WillBeebe/comlink-client)) — Encrypted agent-to-agent calls and multi-machine mesh (Mode A Mesh).
+- **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypted agent-to-agent calls and multi-machine mesh (Mode A Mesh).
   - **When to install:** You want to offload heavy builds, Linux-only race tests, GPU jobs, or extra verifier pools to another machine, or pair two local hosts (for example, Codex and Antigravity).
   - **Extra service needed?** Yes. You need Comlink client credentials and a reachable peer running Nectere; outbound networking stays disabled by default (`"sandbox": {}`).
 - **Forum peer discovery** ([docs/COOPERATION_CLI.md](COOPERATION_CLI.md#find-available-peers)) — Signed peer-capability filtering via `dag-ctl discover` and `nex_federation_peers(forum=true)`.
