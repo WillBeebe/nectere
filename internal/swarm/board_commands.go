@@ -802,8 +802,9 @@ func (ls *liveSwarm) collectPendingWorkLocked(mem *MemberRecord) (*PendingWork, 
 				if e.Meta != nil && e.Meta["silent"] == "true" {
 					continue
 				}
-				// Check actionable direct @caller chat mentions (ignoring member_spawned/task_claimed/task_finalized).
-				if e.Kind == BoardKindChat && e.Action == "post" {
+				// Check actionable direct @caller chat mentions and system dispatch/restart hazards
+				// (ignoring member_spawned/task_claimed/task_finalized).
+				if (e.Kind == BoardKindChat && e.Action == "post") || (e.Kind == BoardKindSystem && isActionableSystemHazardAction(e.Action)) {
 					if slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all") {
 						pw.UnreadMentions = append(pw.UnreadMentions, PendingMentionItem{
 							Seq:      e.Seq,

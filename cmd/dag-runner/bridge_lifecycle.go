@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log"
+	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
@@ -13,26 +18,113 @@ import (
 )
 
 type comlinkLifecycle struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	mu          sync.Mutex
-	bridge      *comlinkbridge.Bridge
-	started     bool
-	closed      bool
-	bootOnce    sync.Once
-	bootDone    chan struct{}
-	computeDone chan struct{}
-	retryDelay  time.Duration
-	maxRetries  int
+	ctx                context.Context
+	cancel             context.CancelFunc
+	mu                 sync.Mutex
+	bridge             *comlinkbridge.Bridge
+	started            bool
+	closed             bool
+	bootOnce           sync.Once
+	bootDone           chan struct{}
+	computeDone        chan struct{}
+	retryDelay         time.Duration
+	maxRetries         int
+	reconnectBaseDelay time.Duration
+	reconnectMaxDelay  time.Duration
 }
 
 const (
-	defaultComlinkHandsetRetryDelay = 2 * time.Second
-	defaultComlinkHandsetMaxRetries = 15
+	defaultComlinkHandsetRetryDelay  = 2 * time.Second
+	defaultComlinkHandsetMaxRetries  = 15
+	defaultComlinkReconnectBaseDelay = 2 * time.Second
+	defaultComlinkReconnectMaxDelay  = 60 * time.Second
 )
 
 func isLiveHandsetConflict(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "already has a live handset")
+}
+
+func isPermanentComlinkStartError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"handset binary missing",
+		"no such file or directory",
+		"permission denied",
+		"absolute handset binary",
+		"absolute local pairing config",
+		"events channel must be buffered",
+		"invalid ",
+		"unauthorized",
+		"forbidden",
+		"revoked",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTransientComlinkStartError(err error) bool {
+	if err == nil || isPermanentComlinkStartError(err) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, marker := range []string{
+		"connection refused",
+		"connection failed",
+		"connection reset",
+		"dial tcp",
+		"i/o timeout",
+		"deadline exceeded",
+		"tls handshake timeout",
+		"broken pipe",
+		"unexpected eof",
+		"temporarily unavailable",
+		"service unavailable",
+		"network is unreachable",
+		"no route to host",
+		"no such host",
+		"bad gateway",
+		"gateway timeout",
+		"try again",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return msg == "eof" || strings.HasSuffix(msg, " eof") || strings.HasSuffix(msg, ": eof")
+}
+
+func nextComlinkBackoff(current, maxDelay time.Duration) time.Duration {
+	if current <= 0 {
+		return maxDelay
+	}
+	next := current * 2
+	if next <= 0 || (maxDelay > 0 && next > maxDelay) {
+		return maxDelay
+	}
+	return next
 }
 
 func newComlinkLifecycle() *comlinkLifecycle {
@@ -93,19 +185,52 @@ func (l *comlinkLifecycle) startAsync(
 		if maxRetries <= 0 {
 			maxRetries = defaultComlinkHandsetMaxRetries
 		}
+		reconnectBase := l.reconnectBaseDelay
+		if reconnectBase <= 0 {
+			reconnectBase = defaultComlinkReconnectBaseDelay
+		}
+		reconnectMax := l.reconnectMaxDelay
+		if reconnectMax <= 0 {
+			reconnectMax = defaultComlinkReconnectMaxDelay
+		}
+		if reconnectMax < reconnectBase {
+			reconnectMax = reconnectBase
+		}
 		var (
-			cb    *comlinkbridge.Bridge
-			cbErr error
+			cb                *comlinkbridge.Bridge
+			cbErr             error
+			handsetAttempts   int
+			transientAttempts int
+			transientDelay    = reconnectBase
 		)
-		for attempt := 0; ; attempt++ {
+		for {
 			cb, cbErr = starter(l.ctx, cfg, swarmMgr)
-			if cbErr == nil || l.ctx.Err() != nil || !isLiveHandsetConflict(cbErr) || attempt >= maxRetries {
+			if cbErr == nil || l.ctx.Err() != nil {
 				break
 			}
-			if attempt == 0 {
-				log.Printf("[dag-runner] comlink handset still held by exiting process (%v); retrying up to %d times every %s", cbErr, maxRetries, retryDelay)
+			var wait time.Duration
+			switch {
+			case isLiveHandsetConflict(cbErr):
+				if handsetAttempts >= maxRetries {
+					break
+				}
+				if handsetAttempts == 0 {
+					log.Printf("[dag-runner] comlink handset still held by exiting process (%v); retrying up to %d times every %s", cbErr, maxRetries, retryDelay)
+				}
+				wait = retryDelay
+				handsetAttempts++
+			case isTransientComlinkStartError(cbErr):
+				if transientAttempts == 0 || (transientDelay >= reconnectMax && transientAttempts%10 == 0) {
+					log.Printf("[dag-runner] comlink bridge endpoint unavailable (%v); retrying in background in %s (max %s)", cbErr, transientDelay, reconnectMax)
+				}
+				wait = transientDelay
+				transientDelay = nextComlinkBackoff(transientDelay, reconnectMax)
+				transientAttempts++
 			}
-			timer := time.NewTimer(retryDelay)
+			if wait <= 0 {
+				break
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-l.ctx.Done():
 				timer.Stop()

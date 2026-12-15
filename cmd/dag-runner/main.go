@@ -792,6 +792,12 @@ func main() {
 	if backendMode == swarm.StoreBackendSQLite {
 		sqliteLayout = swarm.SQLiteLayoutFromEnv()
 	}
+	if restarted {
+		rec := swarmMgr.ReconcileRestartedSwarms()
+		if rec.Swarms > 0 {
+			log.Printf("[dag-runner] restart_recovery swarms=%d local_members=%d coordinators=%d", rec.Swarms, rec.LocalMembers, rec.Coordinators)
+		}
+	}
 	log.Printf("[dag-runner] listening on http://127.0.0.1:%d host=%s daemon=%v boot_ms=%d backend=%s sqlite_layout=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",
 		actualPort, host, opts.Daemon, bootMS, backendMode, sqliteLayout, restarted, prevPID, prevToken != "", counts.Active, counts.Total, pluginRoot, dataDir, pluginDataDir)
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
