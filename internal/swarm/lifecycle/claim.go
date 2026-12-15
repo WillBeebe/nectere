@@ -102,6 +102,7 @@ func ApplyClaim(current *model.TaskRecord, in ClaimTransition) (ClaimResult, err
 	}
 	rec.ReportHash = ""
 	rec.ReportOutcome = ""
+	rec.WitnessWakeSkipped = false
 	rec.ReportSummary = ""
 	rec.ReportedAt = nil
 	rec.ResolutionOutcome = ""

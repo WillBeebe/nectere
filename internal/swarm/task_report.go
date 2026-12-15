@@ -797,6 +797,11 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	mentions := slices.Clone(rec.RequiredWitnesses)
 	if skipWitnessWakeOnInfraFailure {
 		mentions = []string{RoleCoordinator}
+		if len(rec.RequiredWitnesses) > 0 {
+			if next, markErr := ls.aggregate.MarkWitnessWakeSkipped(taskName, lifecycle.VersionOf(rec), opTok); markErr == nil {
+				rec = next
+			}
+		}
 	}
 	wakeCoord := len(rec.RequiredWitnesses) == 0 ||
 		slices.Contains(rec.RequiredWitnesses, RoleCoordinator) ||
@@ -901,7 +906,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 					actionHint = fmt.Sprintf("- Task %q reported specification_defect_reported by @%s (sha256=%s, %d bytes): %s -> after witness confirmation, renegotiate via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`; AutoSettle will NOT blindly rework).",
 						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
 				} else if skipWitnessWakeOnInfraFailure {
-					actionHint = fmt.Sprintf("- Task %q reported failed_safely (infra/remote/code_sync failure) by @%s (sha256=%s, %d bytes): %s -> skipped LLM witness wakes to save quota; resolve/reassign via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\"|\"incomplete\", reason=\"...\")`.",
+					actionHint = fmt.Sprintf("- Task %q reported failed_safely (infra/remote/code_sync failure) by @%s (sha256=%s, %d bytes): %s -> skipped LLM witness wakes to save quota; retry as gen+1 via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")` (closes this attempt as incomplete; no witness review needed) or close via `outcome=\"incomplete\"`.",
 						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
 				} else {
 					actionHint = fmt.Sprintf("- Task %q reported %s by @%s (sha256=%s, %d bytes): %s -> inspect and decide via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=..., reason=\"...\")`.",

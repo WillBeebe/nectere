@@ -17,6 +17,17 @@ func (a *Aggregate) RecordReclaimIntent(name string, expected TaskVersion, token
 	return model.CloneTask(rec), nil
 }
 
+// MarkWitnessWakeSkipped records that the current report intentionally did not
+// wake its required witnesses, so liveness checks must not treat them as stalled.
+func (a *Aggregate) MarkWitnessWakeSkipped(name string, expected TaskVersion, token uint64) (*model.TaskRecord, error) {
+	rec, err := a.requireTaskVersion(name, expected, token)
+	if err != nil {
+		return nil, err
+	}
+	rec.WitnessWakeSkipped = true
+	return model.CloneTask(rec), nil
+}
+
 func (a *Aggregate) PrepareTaskReclaim(name string, expected TaskVersion, token uint64, preserveWitnesses bool) (*model.TaskRecord, error) {
 	rec, err := a.requireTaskVersion(name, expected, token)
 	if err != nil {

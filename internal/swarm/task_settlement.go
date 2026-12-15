@@ -13,6 +13,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/provenance"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -151,6 +152,10 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	if req.AutoReclaim && (effectiveDisposition == "renegotiate" || effectiveDisposition == "refuse") {
 		return nil, nil, nil, nil, fmt.Errorf("auto_reclaim=true cannot be combined with disposition=%q", effectiveDisposition)
 	}
+	// Deterministic infra failed_safely reports may skip waking witnesses entirely (see
+	// ReportWork). Nexum cannot resolve such an attempt as "reject" without every required
+	// witness review, so a coordinator retry closes it as incomplete and reclaims gen+1.
+	infraIncompleteReclaim := outcome == "reject" && req.AutoReclaim && infraFailureAwaitingWitnesses(rec)
 
 	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, inheritedOpTok)
 	if opErr != nil {
@@ -241,6 +246,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		Outcome: outcome, Disposition: effectiveDisposition, Reason: req.Reason, PartialNote: req.PartialNote,
 		PrimaryDigest: primaryDigestSnap, ReportHash: reportHash, AttemptHeight: attemptH, ReturnByHeight: returnByH,
 		Outputs: outputsCopy, FailureOutputs: failOutputsCopy, SuccessorSpecs: slices.Clone(successorSpecsCopy), Artifacts: artifactsCopy,
+		CloseIncomplete: infraIncompleteReclaim,
 	}
 
 	// Keep the operation reservation, but release the aggregate lock for file
@@ -425,6 +431,10 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 		if req.isInfraRetry {
 			meta["infra_retry"] = "true"
+		}
+		if infraIncompleteReclaim {
+			meta["infra_incomplete_reclaim"] = "true"
+			msg += " (infra failure closed as incomplete without witness review; retrying gen+1)"
 		}
 		if settlementJournal != nil {
 			meta["operation_id"] = settlementJournal.record.OperationID
@@ -1085,4 +1095,14 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return res, nil
+}
+
+// infraFailureAwaitingWitnesses reports whether rec is a deterministic infra failed_safely
+// attempt with required witnesses but no reviews (typically because ReportWork skipped
+// the witness wake). Nexum requires every required witness review before "reject".
+func infraFailureAwaitingWitnesses(rec *TaskRecord) bool {
+	if rec == nil || len(rec.RequiredWitnesses) == 0 || len(rec.Reviews) > 0 || rec.ReportOutcome != nex.WorkFailedSafely {
+		return false
+	}
+	return rec.WitnessWakeSkipped || reviewpolicy.IsInfraFailure(rec, nil)
 }

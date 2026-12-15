@@ -68,6 +68,16 @@ func (a *Aggregate) AppendBudgetAttention(event model.AttentionEvent) {
 	a.appendAttention(event, false)
 }
 
+// HasAttentionID reports whether any retained attention event (pending or not) has id.
+func (a *Aggregate) HasAttentionID(id string) bool {
+	for i := range a.attention {
+		if a.attention[i].ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Aggregate) PendingAttention(id string) (model.AttentionEvent, bool) {
 	for _, event := range a.attention {
 		if event.ID == id && event.Pending {
