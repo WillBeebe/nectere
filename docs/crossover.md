@@ -154,6 +154,34 @@ Under `paired`, each step counts both answers present in `valid`, including H. T
 
 In the example pressure passes all six on the change case, while its missing control answer excludes that case from the complete paired comparison. Only control passes all six on the confirmation case. Report coverage alongside the paired differences. These counts describe decisions under the supplied conditions. The scorer cannot verify the prompts, establish evidence quality or infer intent.
 
+## Recognize profiles across models
+
+Run `nectere-crossover recognition < panel.json` to match a first ballot against repeat, model-swap and mirrored ballots. Record each question in the same order and normalize the letters to the same meanings before scoring. In particular, undo any option permutation in a mirrored prompt.
+
+```json
+{"models":["x","y"],"profiles":["p","q"],"rows":[
+  {"model":"x","profile":"p","to":"y","first":"AA","repeat":"AA","swap":"AB","mirror":"AA"},
+  {"model":"x","profile":"q","to":"y","first":"BB","repeat":"BB","swap":"AB","mirror":"BB"},
+  {"model":"y","profile":"p","to":"x","first":"AA","repeat":"AA","swap":"AA","mirror":"--"},
+  {"model":"y","profile":"q","to":"x","first":"BB","repeat":"BB","swap":"BB","mirror":"BB"}
+]}
+```
+
+Use the priorities command's label, row and document limits. Supply exactly one row per model and profile. Each `to` must be a different declared model, and each recipient must receive every profile exactly once. All fields are strings. Every ballot has the same length from 1 to 256 characters. Use A and B for decisions or a full string of hyphens for an absent ballot. Mixed and partial ballots invalidate the grid. The command checks the work limit before dropping missing ballots. Across all three arms it allows up to two million scheduled comparisons (three times rows times profiles) and 200 million compared positions (comparisons times ballot length).
+
+Each first ballot is a query. For `repeat` and `mirror` the candidate ballots come from its source model. For `swap` they come from the receiving model, even when different profiles travel different routes. Scores count positions that agree. Only decisions enter the distance calculation. The scorer skips a query if its first or corresponding candidate ballot is missing, or fewer than two candidates remain. A usable candidate stays in the pool when its own first ballot is missing.
+
+Each arm reports `scheduled` rows and `valid` queries. The four rates below average over valid queries, with equal weight per query. All four are null if none qualify.
+
+| Rate | Per-query value |
+| --- | --- |
+| `top_one` | One divided by the number of best matches if the correct profile ties for best, including a unique best match. Otherwise zero |
+| `chance` | One divided by the number of available candidates |
+| `same_profile` | Fraction of matching positions against the correct profile |
+| `other_profile` | Average fraction of matching positions against the other profiles |
+
+In this example the swap candidates received by y tie, while those received by x separate cleanly. Swap recognition is 0.75 against 0.5 chance. Only two mirrored queries qualify. Report coverage with accuracy. Recognition measures distinguishability under the supplied choices and routing. It cannot establish where a profile's behavior originated.
+
 ## Verify
 
 ```sh
