@@ -326,7 +326,7 @@ func TestLazyVerifierPoolAndAutoScale(t *testing.T) {
 		resolveAutoModelWithLatency(RoleVerifier, 4, 2, 3, "", h.mgr.LatencyTracker()),
 	}
 	wantStdGoogle := ModelForCostTier(CostTierStandard)
-	wantTrue(t, models[0] == "opus-high" && models[1] == "opus-high" && models[2] == wantStdGoogle, "2:1 ratio=%v (want google=%q)", models, wantStdGoogle)
+	wantTrue(t, models[0] == "opus-low" && models[1] == "opus-low" && models[2] == wantStdGoogle, "2:1 ratio=%v (want google=%q)", models, wantStdGoogle)
 
 	ls1.mu.Lock()
 	mutateMemberForTest(ls1, va.Name, func(member *MemberRecord) { member.ReviewsCompleted = VerifierRotationThreshold - 1 })
