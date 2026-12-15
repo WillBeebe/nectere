@@ -26,20 +26,32 @@
         const ids = [];
         const summaryById = {};
         const list = [];
-        for (const item of rawList) {
-          if (!item || !item.swarm_id) continue;
+        let allSame = state.loaded && rawList.length === state.list.length;
+        for (let i = 0; i < rawList.length; i += 1) {
+          const item = rawList[i];
+          if (!item || !item.swarm_id) {
+            allSame = false;
+            continue;
+          }
           const sid = String(item.swarm_id);
           const prevSum = state.summaryById[sid];
           const preserveTerminalCount = Boolean(
             prevSum && prevSum.blackboard_count > 0 &&
             (item.blackboard_count === undefined || ((item.status !== 'active' || item.archived) && item.blackboard_count === 0))
           );
-          const merged = preserveTerminalCount
+          const candidate = preserveTerminalCount
             ? { ...item, blackboard_count: prevSum.blackboard_count }
             : item;
+          const merged = (prevSum && shallowEqual(prevSum, candidate)) ? prevSum : candidate;
+          if (allSame && (state.ids[ids.length] !== sid || merged !== state.list[ids.length])) {
+            allSame = false;
+          }
           ids.push(sid);
           summaryById[sid] = merged;
           list.push(merged);
+        }
+        if (allSame && ids.length === state.list.length && action.loadedAt === undefined) {
+          return state;
         }
         return {
           ...state,
@@ -70,16 +82,30 @@
         if (!prevSum) return state;
         const rawBbCount = action.blackboardCount ?? action.blackboard_count ?? sw.blackboard_count;
         const hasBbCount = rawBbCount !== undefined && rawBbCount !== null && Number.isFinite(Number(rawBbCount));
-        const membersArr = (sw.members && typeof sw.members === 'object') ? Object.values(sw.members).filter(Boolean) : null;
+        let hasMembers = false;
+        let memberCount = 0;
+        let activeMembers = 0;
+        let workingMembers = 0;
+        if (sw.members && typeof sw.members === 'object') {
+          hasMembers = true;
+          for (const k in sw.members) {
+            if (!hasOwn(sw.members, k)) continue;
+            const m = sw.members[k];
+            if (!m) continue;
+            memberCount += 1;
+            if (m.state !== 'killed') activeMembers += 1;
+            if (m.state === 'working') workingMembers += 1;
+          }
+        }
         const nextSum = {
           ...prevSum,
           title: sw.title ?? prevSum.title,
           status: sw.status ?? prevSum.status,
           board_seq: sw.board_seq ?? prevSum.board_seq,
-          member_count: membersArr ? membersArr.length : prevSum.member_count,
-          ...(membersArr ? {
-            active_members: membersArr.filter((m) => m.state !== 'killed').length,
-            working_members: membersArr.filter((m) => m.state === 'working').length,
+          member_count: hasMembers ? memberCount : prevSum.member_count,
+          ...(hasMembers ? {
+            active_members: activeMembers,
+            working_members: workingMembers,
           } : {}),
           ...(hasBbCount ? { blackboard_count: Math.max(0, Number(rawBbCount)) } : {}),
         };
@@ -257,10 +283,31 @@
           return { ...state, swarm: null, readyTasks: [], effectiveStats: null, orphanHints: [] };
         }
         const sid = sw.swarm_id;
-        const { byId, order } = lruPutRecord(state.byId, state.order, sid, sw, ACTIVE_CACHE_MAX);
-        const readyById = { ...state.readyById, [sid]: ready };
         const selectedId = rootState?.selection?.selectedSwarmId;
         const shouldActivate = Boolean(action.activate || !selectedId || selectedId === sid);
+        const sameReady = state.readyTasks === ready || shallowEqual(state.readyTasks, ready);
+        if (
+          shouldActivate &&
+          state.swarm === sw &&
+          state.byId[sid] === sw &&
+          sameReady &&
+          (action.effectiveStats === undefined || Object.is(state.effectiveStats, action.effectiveStats)) &&
+          (!Array.isArray(action.orphanHints) || shallowEqual(state.orphanHints, action.orphanHints))
+        ) {
+          return state;
+        }
+        const { byId, order } = lruPutRecord(state.byId, state.order, sid, sw, ACTIVE_CACHE_MAX);
+        const prevReadyForSid = state.readyById[sid];
+        const nextReadyForSid = (prevReadyForSid && shallowEqual(prevReadyForSid, ready)) ? prevReadyForSid : ready;
+        let readyById = state.readyById;
+        if (readyById[sid] !== nextReadyForSid || order.length >= ACTIVE_CACHE_MAX) {
+          readyById = { ...state.readyById, [sid]: nextReadyForSid };
+          if (order.length >= ACTIVE_CACHE_MAX) {
+            for (const k in readyById) {
+              if (hasOwn(readyById, k) && !hasOwn(byId, k)) delete readyById[k];
+            }
+          }
+        }
         return {
           ...state,
           byId,
@@ -268,7 +315,7 @@
           readyById,
           ...(shouldActivate ? {
             swarm: sw,
-            readyTasks: ready,
+            readyTasks: nextReadyForSid,
             effectiveStats: action.effectiveStats !== undefined ? action.effectiveStats : state.effectiveStats,
             orphanHints: Array.isArray(action.orphanHints) ? action.orphanHints : state.orphanHints,
           } : {}),
@@ -300,7 +347,8 @@
       case TYPES.BOARD_LOADED: {
         const sid = extractSwarmId(action) || currentActiveIdFromState(rootState);
         if (!sid) return state;
-        const entries = mergeBoardEntries([], action.entries || []);
+        const maxCap = action.keepOlder ? Infinity : BOARD_MAX_ENTRIES;
+        const entries = mergeBoardEntries([], action.entries || [], maxCap);
         const maxEntrySeq = entries.length ? Number(entries[entries.length - 1].seq || 0) : 0;
         const headSeq = Math.max(Number(action.headSeq || 0), maxEntrySeq);
         return setSwarmBoardEntry(state, sid, {
@@ -315,9 +363,15 @@
         const sid = extractSwarmId(action) || currentActiveIdFromState(rootState);
         if (!sid) return state;
         const prev = state[sid] || EMPTY_BOARD;
-        const entries = mergeBoardEntries(prev.entries, action.entries || []);
+        const incoming = Array.isArray(action.entries) ? action.entries : [];
+        const incomingHead = Number(action.headSeq || 0);
+        if (!incoming.length && prev.loaded && incomingHead <= Number(prev.headSeq || 0)) {
+          return state;
+        }
+        const maxCap = action.keepOlder ? Infinity : BOARD_MAX_ENTRIES;
+        const entries = mergeBoardEntries(prev.entries, incoming, maxCap);
         const maxEntrySeq = entries.length ? Number(entries[entries.length - 1].seq || 0) : 0;
-        const headSeq = Math.max(Number(prev.headSeq || 0), Number(action.headSeq || 0), maxEntrySeq);
+        const headSeq = Math.max(Number(prev.headSeq || 0), incomingHead, maxEntrySeq);
         return setSwarmBoardEntry(state, sid, {
           entries,
           headSeq,

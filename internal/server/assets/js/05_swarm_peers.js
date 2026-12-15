@@ -8,6 +8,8 @@
   let wsPeersPending = false;
   let wsPeersReqSeq = 0;
   let wsEventsReqSeq = 0;
+  const PEER_CARD_CAP = 50;
+  const memberConvCache = new WeakMap();
 
   function resolveActiveWorkspaceReport(sw, workspaces) {
     if (!sw || !Array.isArray(workspaces) || !workspaces.length) return null;
@@ -18,15 +20,44 @@
     return cands.size ? (workspaces.find((rep) => cands.has(normalizeWsKey(rep?.ws_key))) || null) : null;
   }
 
+  function getFamilyConvSet(sw) {
+    const members = sw?.members;
+    const coordConv = sw?.coordinator_conversation_id || '';
+    if (!members || typeof members !== 'object') {
+      return coordConv ? new Set([coordConv]) : new Set();
+    }
+    const keys = Object.keys(members);
+    let cached = memberConvCache.get(members);
+    if (!cached || cached.count !== keys.length || cached.coordConv !== coordConv) {
+      const set = new Set();
+      if (coordConv) set.add(coordConv);
+      for (let i = 0; i < keys.length; i += 1) {
+        const cid = members[keys[i]]?.conversation_id;
+        if (cid) set.add(cid);
+      }
+      cached = { count: keys.length, coordConv, set };
+      memberConvCache.set(members, cached);
+    }
+    return cached.set;
+  }
+
   function partitionWorkspacePeers(sw, report) {
     if (!sw || !report) return { swarms: [], solos: [], remotes: [], total: 0 };
     const myRoot = sw.lineage?.root_swarm_id || sw.swarm_id;
     const famIds = new Set([sw.swarm_id, myRoot].filter(Boolean));
-    for (const p of (report.swarms || [])) if (p?.swarm_id && (p.root_swarm_id || p.swarm_id) === myRoot) famIds.add(p.swarm_id);
-    const famConvs = new Set([sw.coordinator_conversation_id, ...Object.values(sw.members || {}).map((m) => m?.conversation_id)].filter(Boolean));
-    const swarms = (report.swarms || []).filter((p) => p?.swarm_id && !famIds.has(p.swarm_id));
-    const solos = (report.solos || []).filter((s) => s?.session_id && !(s.conv_id && famConvs.has(s.conv_id))
-      && !((String(s.label || '').indexOf('/') > 0) && famIds.has(String(s.label).split('/')[0])));
+    const repSwarms = report.swarms || [];
+    for (let i = 0; i < repSwarms.length; i += 1) {
+      const p = repSwarms[i];
+      if (p?.swarm_id && (p.root_swarm_id || p.swarm_id) === myRoot) famIds.add(p.swarm_id);
+    }
+    const swarms = repSwarms.filter((p) => p?.swarm_id && !famIds.has(p.swarm_id));
+    const repSolos = report.solos || [];
+    let solos = [];
+    if (repSolos.length) {
+      const famConvs = getFamilyConvSet(sw);
+      solos = repSolos.filter((s) => s?.session_id && !(s.conv_id && famConvs.has(s.conv_id))
+        && !((String(s.label || '').indexOf('/') > 0) && famIds.has(String(s.label).split('/')[0])));
+    }
     const remotes = (report.remotes || []).filter((r) => r && (r.full_session_id || r.session_id));
     return { swarms, solos, remotes, total: swarms.length + solos.length + remotes.length };
   }
@@ -500,22 +531,25 @@
         + `${rightMeta ? `<span class="peer-card-right mono">${esc(rightMeta)}</span>` : ''}</div>`
         + `</div></div>`;
       const cards = [
-        ...peers.swarms.map((p) => peerCard('is-swarm', 'pill-info', 'Swarm', p.title || p.swarm_id,
+        ...peers.swarms.slice(0, PEER_CARD_CAP).map((p) => peerCard('is-swarm', 'pill-info', 'Swarm', p.title || p.swarm_id,
           btnHtml('btn-ghost btn-sm peer-act-btn', `data-peer-switch-swarm="${esc(p.swarm_id)}"`, 'View ↗'),
           [p.branch || '', p.isolated_worktree ? 'worktree' : '',
             `${p.active_tasks || 0} task${p.active_tasks === 1 ? '' : 's'}`,
             `${p.active_members || 0} agent${p.active_members === 1 ? '' : 's'}`],
           p.updated_at ? formatShortTime(p.updated_at) : '')),
-        ...peers.solos.map((s) => peerCard('is-solo', 'pill-warn', 'Solo', s.label || s.session_id,
+        ...peers.solos.slice(0, PEER_CARD_CAP).map((s) => peerCard('is-solo', 'pill-warn', 'Solo', s.label || s.session_id,
           s.conv_id ? btnHtml('btn-ghost btn-sm peer-act-btn', `data-peer-open-conv="${esc(s.conv_id)}"`, 'Chat ↗') : '',
           [s.branch || '', s.joined_explicit ? 'joined' : 'auto-tracked'],
           s.session_id ? String(s.session_id).slice(0, 13) : '')),
-        ...peers.remotes.map((r) => peerCard('is-remote', 'pill-sealed', 'Remote', r.title || r.session_id, '',
+        ...peers.remotes.slice(0, PEER_CARD_CAP).map((r) => peerCard('is-remote', 'pill-sealed', 'Remote', r.title || r.session_id, '',
           [r.host_label || r.peer_prefix || 'remote', r.branch || '', r.head_sha ? r.head_sha.slice(0, 8) : ''],
           r.kind || 'peer')),
       ];
+      const shownPeers = Math.min(peers.swarms.length, PEER_CARD_CAP) + Math.min(peers.solos.length, PEER_CARD_CAP) + Math.min(peers.remotes.length, PEER_CARD_CAP);
+      const capFoot = peers.total > shownPeers
+        ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${shownPeers} of ${peers.total} workspace peers</span></div>` : '';
       body.innerHTML = (cards.length
-        ? `<div class="peers-list">${cards.join('')}</div>`
+        ? `<div class="peers-list">${cards.join('')}</div>${capFoot}`
         : emptyHint('No other active peers on this workspace.')) + renderMeshPeersSection();
     }
     requestAnimationFrame(() => N.ui?.clampPopover?.(drawer));

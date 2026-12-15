@@ -654,8 +654,9 @@ const swarmsById = {
 };
 const routes = { '/api/health': { ls_connected: true, model_count: 1, active_swarms: 1, active_runs: 0 }, '/api/models': { models: [] }, '/api/prefs': { model_icon_pack: 'elements' }, '/api/mcp/call': { isError: false, structuredContent: { configured: false } }, '/api/swarms': { swarms: [swarmsById['swm-chat'], swarmsById['swm-target']] }, '/api/conversations/conv-chat-1/swarm': { swarm: swarmsById['swm-chat'], ready_tasks: [] }, '/api/swarms/swm-target': { swarm: swarmsById['swm-target'], ready_tasks: [] }, '/api/swarms/swm-chat': { swarm: swarmsById['swm-chat'], ready_tasks: [] } };
 N.api.fetch = (path) => {
-  if (routes[path]) return Promise.resolve(routes[path]);
-  if (path === '/api/swarms/swm-missing') { const e = new Error('swarm not found'); e.status = 404; return Promise.reject(e); }
+  const cleanPath = String(path).replace(/\?view=ui$/, '');
+  if (routes[cleanPath]) return Promise.resolve(routes[cleanPath]);
+  if (cleanPath === '/api/swarms/swm-missing') { const e = new Error('swarm not found'); e.status = 404; return Promise.reject(e); }
   if (path.includes('/verify')) { verifyCalls += 1; return Promise.resolve({ all_verified: true, task_handoffs: [], accord_bundles: [] }); }
   if (path.includes('/tree')) return Promise.resolve({ summary: swarmsById['swm-target'], children: [] });
   return Promise.resolve({ entries: [], head_seq: 0, total_tokens: 0, workspaces: [], events: [] });
@@ -797,8 +798,9 @@ const summaries = [
 ];
 let apiMode = 'empty';
 N.api.fetch = (path) => {
-  if (path === '/api/swarms') return Promise.resolve({ swarms: apiMode === 'empty' ? [] : summaries });
-  if (path === '/api/swarms/swm-main') return Promise.resolve({ swarm: activeSwarmObj, ready_tasks: [] });
+  const cleanPath = String(path).replace(/\?view=ui$/, '');
+  if (cleanPath === '/api/swarms') return Promise.resolve({ swarms: apiMode === 'empty' ? [] : summaries });
+  if (cleanPath === '/api/swarms/swm-main') return Promise.resolve({ swarm: activeSwarmObj, ready_tasks: [] });
   if (path.includes('/board')) return Promise.resolve({ entries: [
     { seq: 1, kind: 'commitment', action: 'witness_reviewed', author: 'v1', task_name: 't1_build_core_api', text: 'Witness approved build check', timestamp: '2026-12-11T08:05:00Z', digest: 'abcdef1234567890' },
     { seq: 2, kind: 'chat', intent: 'critique', author: 'v1', task_name: 't1_build_core_api', channel: 'reviews', text: 'Check edge case', timestamp: '2026-12-11T08:06:00Z' },
@@ -1467,7 +1469,7 @@ globalThis.fetch = (url) => {
     { swarm_id: 'swm-b', title: 'Swarm Beta', status: 'active', board_seq: 1, task_count: 1, accepted_tasks: 1, member_count: 2, blackboard_count: 1 },
   ] });
   if (u.includes('/conversations/') && u.endsWith('/swarm')) return resp({ swarm: mockSwarms['swm-a'].swarm, ready_tasks: [], blackboard_count: 1 });
-  if (/\/api\/swarms\/(swm-[ab])$/.test(u)) return resp({ swarm: mockSwarms[RegExp.$1].swarm, ready_tasks: [], blackboard_count: mockSwarms[RegExp.$1].blackboard_count });
+  if (/\/api\/swarms\/(swm-[ab])(?:\?view=ui)?$/.test(u)) return resp({ swarm: mockSwarms[RegExp.$1].swarm, ready_tasks: [], blackboard_count: mockSwarms[RegExp.$1].blackboard_count });
   if (/\/api\/swarms\/(swm-[ab])\/board/.test(u)) return resp({ entries: mockSwarms[RegExp.$1].board, head_seq: mockSwarms[RegExp.$1].swarm.board_seq });
   if (/\/api\/swarms\/(swm-[ab])\/blackboard/.test(u)) return resp({ entries: mockSwarms[RegExp.$1].bb });
   if (/\/api\/swarms\/(swm-[ab])\/usage/.test(u)) return resp({ total: { input_tokens: 100 }, breakdown: [] });

@@ -5,7 +5,7 @@
 
   const USAGE_CACHE_MAX = 64;
   const ACTIVE_CACHE_MAX = 64;
-  const BOARD_MAX_ENTRIES = 2000;
+  const BOARD_MAX_ENTRIES = 600;
   const WS_EVENTS_MAX = 200;
   const MAX_REENTRANT_PASSES = 64;
 
@@ -337,8 +337,8 @@
     }),
     activeSwarmCleared: () => ({ type: TYPES.ACTIVE_SWARM_CLEARED }),
 
-    boardLoaded: (swarmId, entries, headSeq) => ({ type: TYPES.BOARD_LOADED, swarmId, entries, headSeq }),
-    boardDeltaAppended: (swarmId, entries, headSeq) => ({ type: TYPES.BOARD_DELTA_APPENDED, swarmId, entries, headSeq }),
+    boardLoaded: (swarmId, entries, headSeq, opts = {}) => ({ type: TYPES.BOARD_LOADED, swarmId, entries, headSeq, ...opts }),
+    boardDeltaAppended: (swarmId, entries, headSeq, opts = {}) => ({ type: TYPES.BOARD_DELTA_APPENDED, swarmId, entries, headSeq, ...opts }),
     boardFilterChanged: (swarmId, patch = {}) => ({ type: TYPES.BOARD_FILTER_CHANGED, swarmId, ...patch }),
     boardCleared: (swarmId) => ({ type: TYPES.BOARD_CLEARED, swarmId }),
 
@@ -587,16 +587,92 @@
     return { byId: nextById, order: nextOrder };
   }
 
-  function mergeBoardEntries(existing, incoming) {
+  function attentionVersionSig(sw) {
+    const attn = sw?.attention;
+    if (!Array.isArray(attn) || !attn.length) return '';
+    const parts = new Array(attn.length);
+    for (let i = 0; i < attn.length; i += 1) {
+      const a = attn[i];
+      parts[i] = a
+        ? `${a.id || ''}:${a.revision || ''}:${a.pending ? 1 : 0}:${a.decision_state || ''}:${a.member_name || ''}:${a.kind || ''}`
+        : '';
+    }
+    return parts.join(',');
+  }
+
+  function swarmVersionKey(sw) {
+    if (!sw || typeof sw !== 'object') return '';
+    const seq = sw.board_seq || 0;
+    const upd = sw.updated_at || '';
+    const vt = sw.outcome?.view_token || '';
+    const height = sw.height || 0;
+    const planHead = sw.nexum_plan_head || '';
+    const stateRoot = sw.state_root || '';
+    const routingId = sw.routing?.decisions?.[0]?.id || '';
+    const routingLen = sw.routing?.decisions?.length || 0;
+    const attnSig = attentionVersionSig(sw);
+    if (!seq && !upd && !vt && !height && !planHead && !stateRoot && !routingId && !attnSig) return '';
+    const lin = sw.lineage;
+    return [
+      sw.swarm_id || '', seq, upd, vt, sw.status || '', height,
+      sw.steering_epoch || 0, sw.epoch_height || 0, planHead, sw.nexum_goal_id || '',
+      stateRoot, sw.title || '', sw.goal_purpose || '', sw.constraints || '',
+      sw.archived ? 1 : 0, sw.paused ? 1 : 0,
+      sw.coordinator_conversation_id || '', sw.goal_store_mode || '', sw.consensus_mode || '',
+      sw.protocol_version || 0, sw.permission_policy || '', sw.default_witness_strategy || '',
+      sw.default_witness_count || 0, sw.workspace_uris?.[0] || '', sw.attention_total || 0,
+      Array.isArray(sw.task_order) ? sw.task_order.length : 0,
+      Array.isArray(sw.accord_order) ? sw.accord_order.length : 0,
+      routingLen, routingId,
+      lin?.parent_swarm_id || '', lin?.root_swarm_id || '', lin?.depth || 0,
+      (lin?.child_swarm_ids || []).join(','),
+      attnSig,
+    ].join('|');
+  }
+
+  function isSortedUniqueEntries(arr) {
+    let prevSeq = -Infinity;
+    for (let i = 0; i < arr.length; i += 1) {
+      const e = arr[i];
+      if (!e || typeof e !== 'object') return false;
+      const s = Number(e.seq || 0);
+      if (s <= prevSeq) return false;
+      prevSeq = s;
+    }
+    return true;
+  }
+
+  function mergeBoardEntries(existing, incoming, maxEntries = BOARD_MAX_ENTRIES) {
+    const cap = Number.isFinite(maxEntries) && maxEntries > 0 ? maxEntries : Infinity;
+    const ex = Array.isArray(existing) ? existing : [];
+    const inc = Array.isArray(incoming) ? incoming : [];
+    if (!inc.length) {
+      return ex.length > cap ? ex.slice(-cap) : ex;
+    }
+    if (!ex.length && isSortedUniqueEntries(inc)) {
+      return inc.length > cap ? inc.slice(-cap) : inc.slice();
+    }
+    if (ex.length && isSortedUniqueEntries(ex) && isSortedUniqueEntries(inc)) {
+      const lastExSeq = Number(ex[ex.length - 1].seq || 0);
+      const firstIncSeq = Number(inc[0].seq || 0);
+      if (firstIncSeq > lastExSeq) {
+        const total = ex.length + inc.length;
+        if (total <= cap) return ex.concat(inc);
+        if (inc.length >= cap) return inc.slice(-cap);
+        return ex.slice(-(cap - inc.length)).concat(inc);
+      }
+    }
     const bySeq = new Map();
-    for (const e of (existing || [])) {
+    for (let i = 0; i < ex.length; i += 1) {
+      const e = ex[i];
       if (e && typeof e === 'object') bySeq.set(Number(e.seq || 0), e);
     }
-    for (const e of (incoming || [])) {
+    for (let i = 0; i < inc.length; i += 1) {
+      const e = inc[i];
       if (e && typeof e === 'object') bySeq.set(Number(e.seq || 0), e);
     }
     const merged = Array.from(bySeq.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
-    return merged.length > BOARD_MAX_ENTRIES ? merged.slice(-BOARD_MAX_ENTRIES) : merged;
+    return merged.length > cap ? merged.slice(-cap) : merged;
   }
 
   function upsertBlackboardEntries(existing, entry) {
@@ -665,7 +741,7 @@
     normalizeModelIconPack, normalizeMeshPlacementPolicy, normalizeGraphOrientation,
     normalizeProgressStyle, normalizeGraphBgTheme, normalizeGraphBgTexture,
     normalizePlasmaBrightness, normalizeUIScale,
-    shallowEqual, createSelector, TYPES, actions, createInitialState,
+    shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createInitialState,
     lruPutRecord, mergeBoardEntries, upsertBlackboardEntries, toggleArrayItem,
     setSwarmBoardEntry, setSwarmBlackboardEntry, setSwarmProofEntry,
     extractSwarmId, currentActiveIdFromState, hydrateTargetSwarmId,

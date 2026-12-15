@@ -369,7 +369,7 @@
       },
       getTexture: () => G.currentGraphBgTexture,
       setBrightness() {}, getBrightness: () => 100,
-      getPerfStats: () => ({ draws: 0, backingW: 0, backingH: 0, renderScale: 0, targetFps: 0, sloshSpeed: 0, sloshSplash: 0, sensorMode: 'none', webgl: false }),
+      getPerfStats: () => ({ draws: 0, backingW: 0, backingH: 0, renderScale: 0, targetFps: 0, sloshSpeed: 0, sloshSplash: 0, sensorMode: 'none', webgl: false, sampledNodes: 0 }),
       destroy() {},
     };
     if (!HAS_CANVAS || typeof document === 'undefined' || !viewport || !viewport.parentElement) return noop;
@@ -490,6 +490,7 @@
     let neutralX = null;
     let neutralY = null;
 
+    const MAX_SYNC_NODES = 128;
     const nodeUniform = new Float32Array(12 * 4);
     const NODE_PRIO = Object.freeze({ running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 });
     const rankedScratch = [];
@@ -701,7 +702,8 @@
       let count = 0;
       const limX = (cssW || 1200) + 220;
       const limY = (cssH || 900) + 220;
-      for (let i = 0; i < nodes.length; i++) {
+      const limit = Math.min(nodes.length, MAX_SYNC_NODES);
+      for (let i = 0; i < limit; i++) {
         const n = nodes[i];
         const b = pos.get(n.key);
         if (!b) continue;
@@ -1299,9 +1301,37 @@
       syncGraph({ orientation: orient, zoom: z, nodes, pos }) {
         zoom = Math.max(0.65, Math.min(2.0, Number(z) || 1));
         targetWindAng = orient === 'LR' ? 0.24 : 0.62;
-        activeGraphData = { nodes: nodes || [], pos: pos || null };
-        const hasRunning = Boolean(nodes && nodes.some((n) => n.bucket === 'running'));
-        const allDone = Boolean(nodes && nodes.length > 0 && nodes.every((n) => n.bucket === 'ok' || isGhostBucket(n.bucket)));
+        const list = Array.isArray(nodes) ? nodes : [];
+        let hasRunning = false;
+        let allDone = list.length > 0;
+        let sampled = list;
+        if (list.length > MAX_SYNC_NODES) {
+          const hot = [];
+          for (let i = 0; i < list.length; i++) {
+            const n = list[i];
+            if (n.bucket === 'running') hasRunning = true;
+            if (allDone && n.bucket !== 'ok' && !isGhostBucket(n.bucket)) allDone = false;
+            if ((NODE_PRIO[n.bucket] || 0) >= 3 && (!pos || pos.has(n.key))) hot.push(n);
+          }
+          if (hot.length >= MAX_SYNC_NODES) {
+            sampled = new Array(MAX_SYNC_NODES);
+            for (let i = 0; i < MAX_SYNC_NODES; i++) sampled[i] = hot[Math.floor((i * hot.length) / MAX_SYNC_NODES)];
+          } else {
+            sampled = hot;
+            for (let i = 0; i < MAX_SYNC_NODES && sampled.length < MAX_SYNC_NODES; i++) {
+              const cand = list[Math.floor((i * list.length) / MAX_SYNC_NODES)];
+              const p = NODE_PRIO[cand.bucket] || 0;
+              if (p > 0 && p < 3 && (!pos || pos.has(cand.key))) sampled.push(cand);
+            }
+          }
+        } else {
+          for (let i = 0; i < list.length; i++) {
+            const b = list[i].bucket;
+            if (b === 'running') hasRunning = true;
+            if (allDone && b !== 'ok' && !isGhostBucket(b)) allDone = false;
+          }
+        }
+        activeGraphData = { nodes: sampled, pos: pos || null };
         calmTarget = hasRunning ? 0.08 : (allDone ? 0.82 : 0.35);
         hasSvgBase = false;
         originDirty = true;
@@ -1410,6 +1440,7 @@
         sloshSplash: Number(sloshSplash.toFixed(3)),
         sensorMode,
         webgl: Boolean(gl),
+        sampledNodes: activeGraphData.nodes.length,
       }),
       hydrateFromServerPrefs,
       destroy() {
@@ -1438,6 +1469,8 @@
         gl = null;
         glState = null;
         ctx2d = null;
+        activeGraphData = { nodes: [], pos: null };
+        rankedScratch.length = 0;
         releaseBackingStore();
         canvas.remove();
       },

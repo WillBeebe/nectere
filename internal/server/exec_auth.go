@@ -146,6 +146,12 @@ func isExecAllowedHTTPRequest(r *http.Request, boundSwarmID string) bool {
 		case "usage", "board", "blackboard", "stats", "telemetry", "discovery", "waitfor", "authority/status":
 			return true
 		}
+		if task, ok := strings.CutPrefix(sub, "tasks/"); ok && task != "" && !strings.Contains(task, "/") && task != "." && task != ".." {
+			return true
+		}
+		if name, ok := strings.CutPrefix(sub, "members/"); ok && name != "" && !strings.Contains(name, "/") && name != "." && name != ".." {
+			return true
+		}
 	case http.MethodPost:
 		switch sub {
 		case "authority/proposal", "authority/vote", "authority/view-change", "authority/checkpoint":

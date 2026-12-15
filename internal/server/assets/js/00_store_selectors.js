@@ -2,10 +2,52 @@
   'use strict';
 
   const N = (root.__nectere = root.__nectere || {});
+  // Only actionable attention (not autonomous notices) counts as a blocker.
+  const isActionableAttnSel = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a) : Boolean(a && a.pending));
   const {
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS, ZERO_SUBTAB_COUNTS,
-    hasOwn, normalizeGraphBgTexture, shallowEqual, createSelector, TYPES, actions, createStore,
+    hasOwn, normalizeGraphBgTexture, shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createStore,
   } = N._storeInternals;
+
+  function createSwarmMemo(computeFn, maxEntries = 16, extraKeyFn = null) {
+    const byRef = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+    const byKey = new Map();
+    return function memoizedForSwarm(sw) {
+      if (!sw || typeof sw !== 'object') return computeFn(sw);
+      const extra = extraKeyFn ? extraKeyFn(sw) : '';
+      if (byRef) {
+        const refHit = byRef.get(sw);
+        if (refHit && refHit.extra === extra) return refHit.val;
+      }
+      const vKey = swarmVersionKey(sw);
+      const fullKey = vKey ? (extra ? `${vKey}|${extra}` : vKey) : '';
+      if (fullKey) {
+        const hit = byKey.get(fullKey);
+        if (hit !== undefined) {
+          byKey.delete(fullKey);
+          byKey.set(fullKey, hit);
+          if (byRef) byRef.set(sw, { extra, val: hit });
+          return hit;
+        }
+      }
+      const val = computeFn(sw);
+      if (fullKey) {
+        byKey.delete(fullKey);
+        byKey.set(fullKey, val);
+        while (byKey.size > maxEntries) byKey.delete(byKey.keys().next().value);
+      }
+      if (byRef) byRef.set(sw, { extra, val });
+      return val;
+    };
+  }
+
+  const memoMemberMeta = createSwarmMemo((sw) => {
+    if (!sw || !sw.members || typeof sw.members !== 'object') {
+      return { sorted: EMPTY_ARR, key: '', count: 0 };
+    }
+    const sorted = Object.keys(sw.members).sort();
+    return { sorted, key: sorted.join(','), count: sorted.length };
+  });
 
   // --- Selectors ---
 
@@ -55,34 +97,66 @@
     (sid, proofsBySwarm) => (sid && proofsBySwarm?.[sid]) || EMPTY_PROOFS
   );
 
-  const selectRootSwarmId = (state, swarmId) => {
-    const sid = swarmId || selectActiveSwarmId(state);
+  function resolveRootSwarmId(sid, activeSwarm, activeById, summaryById) {
     if (!sid) return '';
-    const act = state.active?.swarm;
-    if (act && act.swarm_id === sid) {
-      return act.lineage?.root_swarm_id || sid;
+    if (activeSwarm && activeSwarm.swarm_id === sid) {
+      return activeSwarm.lineage?.root_swarm_id || sid;
     }
-    const cached = state.active?.byId?.[sid];
+    const cached = activeById?.[sid];
     if (cached) return cached.lineage?.root_swarm_id || sid;
-    const summaryById = state.swarms?.summaryById || {};
+    const sums = summaryById || {};
     const seen = new Set();
     let cur = sid;
     while (cur && !seen.has(cur)) {
       seen.add(cur);
-      const sum = summaryById[cur];
+      const sum = sums[cur];
       if (!sum || !sum.parent_swarm_id) return cur;
       cur = sum.parent_swarm_id;
     }
     return sid;
+  }
+
+  const selectRootSwarmIdMemo = createSelector(
+    [selectActiveSwarmId, selectActiveSwarm, (state) => state.active?.byId, selectSummaryById],
+    resolveRootSwarmId
+  );
+
+  const selectRootSwarmId = (state, swarmId) => {
+    if (swarmId === undefined) return selectRootSwarmIdMemo(state);
+    const sid = swarmId || selectActiveSwarmId(state);
+    return resolveRootSwarmId(sid, state.active?.swarm, state.active?.byId, state.swarms?.summaryById);
   };
 
   const selectTreeForRoot = (state, rootId) => (rootId && state.treeByRoot?.[rootId]) || null;
-  const selectActiveTree = (state) => {
-    const rootId = selectRootSwarmId(state);
-    return (rootId && state.treeByRoot?.[rootId]?.tree) || null;
-  };
+  const selectActiveTree = createSelector(
+    [selectRootSwarmIdMemo, (state) => state.treeByRoot],
+    (rootId, treeByRoot) => (rootId && treeByRoot?.[rootId]?.tree) || null
+  );
 
   const OMITTED_PROOF_TASK_STATUSES = new Set(['skipped', 'cancelled', 'superseded', 'bypassed']);
+
+  const memoProofsCount = createSwarmMemo((sw) => {
+    if (!sw || typeof sw !== 'object') return 0;
+    let count = 0;
+    const tasksMap = sw.tasks && typeof sw.tasks === 'object' ? sw.tasks : {};
+    const taskKeys = Array.isArray(sw.task_order) && sw.task_order.length ? sw.task_order : Object.keys(tasksMap);
+    for (let i = 0; i < taskKeys.length; i += 1) {
+      const t = tasksMap[taskKeys[i]];
+      if (!t || typeof t !== 'object') continue;
+      if (t.result != null || Boolean(t.result_hash)) count += 1;
+      const st = String(t.status || '').toLowerCase();
+      if (t.lifecycle_receipt != null || OMITTED_PROOF_TASK_STATUSES.has(st)) count += 1;
+      if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) count += 1;
+    }
+    const accordsMap = sw.accords && typeof sw.accords === 'object' ? sw.accords : {};
+    const accordKeys = Array.isArray(sw.accord_order) && sw.accord_order.length ? sw.accord_order : Object.keys(accordsMap);
+    for (let i = 0; i < accordKeys.length; i += 1) {
+      const ac = accordsMap[accordKeys[i]];
+      if (ac && typeof ac === 'object' && ac.phase && String(ac.phase).toLowerCase() !== 'open') count += 1;
+    }
+    if (sw.nexum_goal_id && sw.nexum_plan_head) count += 1;
+    return count;
+  });
 
   function computeProofsCount(sw, summary, proofState) {
     const rep = proofState?.report;
@@ -94,25 +168,7 @@
       );
     }
     if (sw && typeof sw === 'object') {
-      let count = 0;
-      const tasksMap = sw.tasks && typeof sw.tasks === 'object' ? sw.tasks : {};
-      const taskKeys = Array.isArray(sw.task_order) && sw.task_order.length ? sw.task_order : Object.keys(tasksMap);
-      for (const tn of taskKeys) {
-        const t = tasksMap[tn];
-        if (!t || typeof t !== 'object') continue;
-        if (t.result != null) count += 1;
-        const st = String(t.status || '').toLowerCase();
-        if (t.lifecycle_receipt != null || OMITTED_PROOF_TASK_STATUSES.has(st)) count += 1;
-        if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) count += 1;
-      }
-      const accordsMap = sw.accords && typeof sw.accords === 'object' ? sw.accords : {};
-      const accordKeys = Array.isArray(sw.accord_order) && sw.accord_order.length ? sw.accord_order : Object.keys(accordsMap);
-      for (const gid of accordKeys) {
-        const ac = accordsMap[gid];
-        if (ac && typeof ac === 'object' && ac.phase && String(ac.phase).toLowerCase() !== 'open') count += 1;
-      }
-      if (sw.nexum_goal_id && sw.nexum_plan_head) count += 1;
-      return count;
+      return memoProofsCount(sw);
     }
     if (summary && summary.proof_count !== null && summary.proof_count !== undefined && Number.isFinite(Number(summary.proof_count))) {
       return Math.max(0, Number(summary.proof_count));
@@ -129,7 +185,7 @@
       Number(summary?.board_seq || 0)
     );
     const members = (sw?.members && typeof sw.members === 'object')
-      ? Object.keys(sw.members).length
+      ? memoMemberMeta(sw).count
       : Math.max(0, Number(summary?.member_count || 0));
     const proofs = computeProofsCount(sw, summary, proofState);
 
@@ -144,29 +200,36 @@
     return { board, members, proofs, blackboard };
   }
 
-  const selectSubtabCountsMemo = createSelector(
-    [
-      selectActiveSwarmId,
-      selectActiveSwarm,
-      (state) => state.active?.byId,
-      selectSummaryById,
-      (state) => state.boardBySwarm,
-      (state) => state.blackboardBySwarm,
-      (state) => state.proofsBySwarm,
-    ],
-    (sid, activeSwarm, activeById, summaryById, boardBySwarm, blackboardBySwarm, proofsBySwarm) => {
+  const selectSubtabCountsMemo = (() => {
+    let lastInputs = null;
+    let lastCounts = ZERO_SUBTAB_COUNTS;
+    return function memoSubtabCounts(state) {
+      const sid = selectActiveSwarmId(state);
       if (!sid) return ZERO_SUBTAB_COUNTS;
-      const sw = (activeSwarm?.swarm_id === sid ? activeSwarm : activeById?.[sid]) || null;
-      return computeSubtabCounts(
-        sid,
-        sw,
-        summaryById?.[sid] || null,
-        boardBySwarm?.[sid] || null,
-        blackboardBySwarm?.[sid] || null,
-        proofsBySwarm?.[sid] || null
-      );
-    }
-  );
+      const activeSw = state.active?.swarm;
+      const sw = (activeSw?.swarm_id === sid ? activeSw : state.active?.byId?.[sid]) || null;
+      const summary = state.swarms?.summaryById?.[sid] || null;
+      const boardState = state.boardBySwarm?.[sid] || null;
+      const bbState = state.blackboardBySwarm?.[sid] || null;
+      const proofState = state.proofsBySwarm?.[sid] || null;
+      if (
+        lastInputs &&
+        lastInputs[0] === sid &&
+        lastInputs[1] === sw &&
+        lastInputs[2] === summary &&
+        lastInputs[3] === boardState &&
+        lastInputs[4] === bbState &&
+        lastInputs[5] === proofState
+      ) {
+        return lastCounts;
+      }
+      lastInputs = [sid, sw, summary, boardState, bbState, proofState];
+      const next = computeSubtabCounts(sid, sw, summary, boardState, bbState, proofState);
+      if (shallowEqual(lastCounts, next)) return lastCounts;
+      lastCounts = next;
+      return next;
+    };
+  })();
 
   function selectSubtabCounts(state, swarmId) {
     if (swarmId === undefined) return selectSubtabCountsMemo(state);
@@ -197,10 +260,13 @@
   const selectWsGraphLayout = (state) => state.ui.wsGraphLayout || 'portals';
   const selectWsGraphFocus = (state) => state.ui.wsGraphFocus || '';
 
-  const selectPendingAttention = createSelector(
-    [selectActiveSwarm],
-    (sw) => (sw?.attention || []).filter((a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a) : Boolean(a && a.pending)))
+  const memoPendingAttention = createSwarmMemo(
+    (sw) => (sw?.attention || []).filter(isActionableAttnSel),
+    16,
+    (sw) => (sw?.attention || []).map((a) => `${a?.id || ''}:${a?.revision || ''}:${a?.pending ? 1 : 0}`).join(',')
   );
+
+  const selectPendingAttention = (state) => memoPendingAttention(selectActiveSwarm(state));
 
   function collectTreeSwarmIds(node, out) {
     if (!node || typeof node !== 'object') return;
@@ -208,22 +274,191 @@
     for (const ch of (node.children || [])) collectTreeSwarmIds(ch, out);
   }
 
+  const memoSwarmLineageIds = createSwarmMemo((sw) => {
+    if (!sw) return { ids: EMPTY_ARR, ws: '' };
+    const idSet = new Set();
+    [
+      sw.swarm_id, sw.lineage?.root_swarm_id, sw.lineage?.parent_swarm_id,
+      ...(sw.lineage?.child_swarm_ids || []),
+    ].forEach((v) => {
+      const s = String(v || '').trim();
+      if (s) idSet.add(s);
+    });
+    return { ids: Array.from(idSet), ws: sw.workspace_uris?.[0] || '' };
+  });
+
   const selectSseStreamFilterParams = createSelector(
-    [selectSelectedSwarmId, selectChatSwarmId, selectActiveSwarm, selectActiveTree, selectWorkspaceUris],
-    (selectedSwarmId, chatSwarmId, sw, tree, workspaceUris) => {
+    [
+      selectSelectedSwarmId,
+      selectChatSwarmId,
+      (state) => memoSwarmLineageIds(selectActiveSwarm(state)),
+      (state) => selectActiveSwarm(state)?.lineage?.root_swarm_id || selectActiveSwarm(state)?.swarm_id || '',
+      selectActiveTree,
+      (state) => state.workspace.uris?.[0] || '',
+    ],
+    (selectedSwarmId, chatSwarmId, swLin, rootId, tree, wsUri0) => {
       const idSet = new Set();
-      [
-        selectedSwarmId, chatSwarmId, sw?.swarm_id, sw?.lineage?.root_swarm_id, sw?.lineage?.parent_swarm_id,
-        ...(sw?.lineage?.child_swarm_ids || []),
-      ].forEach((v) => {
-        const s = String(v || '').trim();
-        if (s) idSet.add(s);
-      });
-      const rootId = sw?.lineage?.root_swarm_id || sw?.swarm_id || '';
+      if (selectedSwarmId) idSet.add(String(selectedSwarmId).trim());
+      if (chatSwarmId) idSet.add(String(chatSwarmId).trim());
+      for (const s of swLin.ids) idSet.add(s);
       if (tree && (!rootId || tree.summary?.swarm_id === rootId)) collectTreeSwarmIds(tree, idSet);
-      const swarmIds = Array.from(idSet).sort();
-      const rawWs = sw?.workspace_uris?.[0] || workspaceUris?.[0] || '';
+      const swarmIds = Array.from(idSet).filter(Boolean).sort();
+      const rawWs = swLin.ws || wsUri0 || '';
       return { swarmIds, rawWs, includeNew: true };
+    }
+  );
+
+  // --- Scale-Memoized Selectors (1k-member / 800-task swarms) ---
+
+  const selectSwarmVersionKey = (state) => swarmVersionKey(selectActiveSwarm(state));
+
+  const selectSortedMemberNames = (state) => memoMemberMeta(selectActiveSwarm(state)).sorted;
+  const selectSortedMemberNamesKey = (state) => memoMemberMeta(selectActiveSwarm(state)).key;
+  const selectSwarmMemberCount = (state) => memoMemberMeta(selectActiveSwarm(state)).count;
+
+  const memoSwarmChromeSig = createSwarmMemo((sw) => {
+    if (!sw) return 'none';
+    const memberNames = memoMemberMeta(sw).sorted;
+    const memParts = new Array(memberNames.length);
+    for (let i = 0; i < memberNames.length; i += 1) {
+      const m = sw.members[memberNames[i]];
+      memParts[i] = m ? `${m.name}:${m.state}` : memberNames[i];
+    }
+    const taskOrder = sw.task_order || [];
+    const taskParts = new Array(taskOrder.length);
+    for (let i = 0; i < taskOrder.length; i += 1) {
+      const n = taskOrder[i];
+      const t = sw.tasks?.[n];
+      taskParts[i] = `${n}:${t?.status || ''}:${t?.assignee || ''}`;
+    }
+    const accordOrder = sw.accord_order || [];
+    const accParts = new Array(accordOrder.length);
+    for (let i = 0; i < accordOrder.length; i += 1) {
+      const id = accordOrder[i];
+      const a = sw.accords?.[id];
+      const win = a?.outcome?.winning_option_id || a?.gate_resolution?.winning_option_id || '';
+      accParts[i] = `${id}:${a?.phase || ''}:${win}`;
+    }
+    const attnParts = [];
+    for (const a of (sw.attention || [])) {
+      if (isActionableAttnSel(a)) attnParts.push(`${a.id}:${a.revision}:${a.decision_state}:${a.member_name || ''}:${a.kind || ''}`);
+    }
+    return [
+      sw.swarm_id, sw.status || '', sw.title || '', sw.created_at || '', sw.board_seq || 0, sw.outcome?.view_token || '',
+      sw.coordinator_conversation_id || '', sw.goal_store_mode || '', sw.consensus_mode || '', sw.epoch_height || 0,
+      sw.protocol_version || 0, sw.state_root || '', sw.permission_policy || '', sw.default_witness_strategy || '',
+      sw.default_witness_count || 0, sw.nexum_goal_id || '', sw.nexum_plan_head || '',
+      sw.lineage?.parent_swarm_id || '', sw.lineage?.root_swarm_id || '', sw.lineage?.depth || 0,
+      (sw.lineage?.child_swarm_ids || []).join(','),
+      memParts.join(','), taskParts.join(','), accParts.join(','), attnParts.join(','),
+    ].join('|');
+  });
+
+  const selectSwarmChromeSig = (state) => memoSwarmChromeSig(selectActiveSwarm(state));
+
+  const memoSwarmOverviewSig = createSwarmMemo((sw) => {
+    if (!sw) return 'none';
+    const taskOrder = sw.task_order || [];
+    const taskParts = new Array(taskOrder.length);
+    for (let i = 0; i < taskOrder.length; i += 1) {
+      const n = taskOrder[i];
+      const t = sw.tasks?.[n];
+      if (!t) { taskParts[i] = n; continue; }
+      const revs = t.reviews || [];
+      let dissent = 0;
+      for (let j = 0; j < revs.length; j += 1) {
+        const r = revs[j];
+        if (r && (typeof r.dissent === 'boolean' ? r.dissent : String(r.verdict || '').toLowerCase() === 'dissent')) {
+          dissent = 1;
+          break;
+        }
+      }
+      taskParts[i] = `${n}:${t.status}:${t.assignee || ''}:${t.generation || 1}:${revs.length}:${dissent}:${(t.child_swarm_ids || []).join('+')}:${t.delegated_child_swarm_id || ''}`;
+    }
+    const accordOrder = sw.accord_order || [];
+    const accParts = new Array(accordOrder.length);
+    for (let i = 0; i < accordOrder.length; i += 1) {
+      const id = accordOrder[i];
+      const a = sw.accords?.[id];
+      if (!a) { accParts[i] = id; continue; }
+      const win = a.outcome?.winning_option_id || a.gate_resolution?.winning_option_id || '';
+      const ballots = a.ballots || [];
+      let vCount = 0;
+      if (ballots.length) {
+        const voters = new Set();
+        for (let j = 0; j < ballots.length; j += 1) if (ballots[j]?.voter) voters.add(ballots[j].voter);
+        vCount = voters.size;
+      }
+      accParts[i] = `${id}:${a.phase}:${win}:${vCount}`;
+    }
+    const memberNames = memoMemberMeta(sw).sorted;
+    const memParts = new Array(memberNames.length);
+    for (let i = 0; i < memberNames.length; i += 1) {
+      const m = sw.members[memberNames[i]];
+      memParts[i] = m ? `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}` : memberNames[i];
+    }
+    const attnParts = [];
+    for (const a of (sw.attention || [])) {
+      if (isActionableAttnSel(a)) attnParts.push(`${a.id}:${a.member_name || ''}`);
+    }
+    return [
+      sw.swarm_id, sw.status || '', sw.goal_purpose || '', sw.constraints || '',
+      sw.outcome?.view_token || '', sw.routing?.decisions?.[0]?.id || '',
+      taskParts.join(','), accParts.join(','), memParts.join(','), attnParts.join(','),
+    ].join(';');
+  });
+
+  const selectSwarmOverviewSig = (state) => memoSwarmOverviewSig(selectActiveSwarm(state));
+
+  const memoSwarmMembersSig = createSwarmMemo((sw) => {
+    if (!sw) return { taskAssignSig: '', memSig: '' };
+    const tasksMap = sw.tasks && typeof sw.tasks === 'object' ? sw.tasks : {};
+    const taskKeys = Object.keys(tasksMap).sort();
+    const taskParts = new Array(taskKeys.length);
+    for (let i = 0; i < taskKeys.length; i += 1) {
+      const t = tasksMap[taskKeys[i]];
+      if (!t) { taskParts[i] = ''; continue; }
+      const revs = t.reviews || [];
+      let revStr = '';
+      if (revs.length) {
+        const w = new Array(revs.length);
+        for (let j = 0; j < revs.length; j += 1) w[j] = revs[j]?.witness || '';
+        revStr = w.join('+');
+      }
+      taskParts[i] = `${t.name}:${t.status || ''}:${t.assignee || ''}:${revStr}`;
+    }
+    const pendingSet = new Set();
+    for (const a of (sw.attention || [])) {
+      if (a && a.pending && a.member_name && (a.kind === 'pending_permission' || a.kind === 'pending_question')) {
+        pendingSet.add(a.member_name);
+      }
+    }
+    const memberNames = memoMemberMeta(sw).sorted;
+    const memParts = new Array(memberNames.length);
+    for (let i = 0; i < memberNames.length; i += 1) {
+      const m = sw.members[memberNames[i]];
+      if (!m) { memParts[i] = memberNames[i]; continue; }
+      memParts[i] = `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}:${m.fallback_from_3p ? 1 : 0}:${m.original_model || ''}:${m.horizontal_switches || 0}:${pendingSet.has(m.name) ? 1 : 0}`;
+    }
+    return { taskAssignSig: taskParts.join(','), memSig: memParts.join(',') };
+  });
+
+  const selectSwarmMembersSig = (state) => memoSwarmMembersSig(selectActiveSwarm(state));
+
+  const selectSwarmListChromeSig = createSelector(
+    [selectSwarmsList],
+    (list) => (list || []).map((s) => `${s.swarm_id}:${s.title || ''}`).join(',')
+  );
+
+  const selectSwarmActiveCount = createSelector(
+    [selectSwarmsList],
+    (list) => {
+      let n = 0;
+      for (let i = 0; i < (list || []).length; i += 1) {
+        const s = list[i];
+        if (s && s.status === 'active' && !s.archived) n += 1;
+      }
+      return n;
     }
   );
 
@@ -272,6 +507,15 @@
     selectWsGraphFocus,
     selectPendingAttention,
     selectSseStreamFilterParams,
+    selectSwarmVersionKey,
+    selectSortedMemberNames,
+    selectSortedMemberNamesKey,
+    selectSwarmMemberCount,
+    selectSwarmChromeSig,
+    selectSwarmOverviewSig,
+    selectSwarmMembersSig,
+    selectSwarmListChromeSig,
+    selectSwarmActiveCount,
   };
 
   // --- Legacy N.state Facade ---

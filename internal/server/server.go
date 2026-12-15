@@ -184,6 +184,7 @@ type (
 		started            time.Time
 		events             *eventHub
 		interactiveWakes   *InteractiveWakeHub
+		snapshotCache      *swarmSnapshotCache
 		appJSBundle        []byte
 		staticAssets       map[string]cachedStaticAsset
 		liveAssetsMu       sync.RWMutex
@@ -241,8 +242,9 @@ func New(cfg Config) *Server {
 	s := &Server{
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
 		events: newEventHub(), interactiveWakes: interactiveWakes,
-		staticAssets: buildStaticAssets(buildAppJSBundle()),
-		worktrees:    cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
+		snapshotCache: newSwarmSnapshotCache(defaultSwarmSnapshotCacheSize),
+		staticAssets:  buildStaticAssets(buildAppJSBundle()),
+		worktrees:     cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 	}
 	if cfg.BuildBroker != nil {
 		s.buildBroker.Store(cfg.BuildBroker)
@@ -251,7 +253,10 @@ func New(cfg Config) *Server {
 		s.jevRunner.Store(cfg.Jev)
 	}
 	if cfg.Swarms != nil {
-		cfg.Swarms.SetChangeListener(s.events.PublishSwarm)
+		cfg.Swarms.SetChangeListener(func(swarmID string, boardSeq uint64) {
+			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
+			s.events.PublishSwarm(swarmID, boardSeq)
+		})
 		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
 			_ = cfg.Swarms.LoadAgentRegistry(cfg.PluginRoot)
 		}
@@ -310,6 +315,9 @@ func (s *Server) Close() {
 	}
 	if s.interactiveWakes != nil {
 		s.interactiveWakes.Close()
+	}
+	if s.snapshotCache != nil {
+		s.snapshotCache.clear()
 	}
 	s.wtMu.Lock()
 	owned := s.ownedWorktrees
@@ -438,7 +446,10 @@ func (s *Server) routes() {
 		{"GET /api/agents", s.handleAgents},
 		{"GET /api/agents/inventory", s.handleAgentInventory},
 		{"GET /api/swarms/{id}/routing", s.handleRouting},
-		{"POST /api/swarms/{id}/routing/decline", s.handleRouting},
+		{"POST /api/swarms/{id}/routing/decline", func(w http.ResponseWriter, r *http.Request) {
+			s.handleRouting(w, r)
+			s.invalidateSwarmSnapshotCache(r.PathValue("id"))
+		}},
 		{"GET /api/pipelines", jsonOK("pipelines", func() any { return s.listPipelineSummariesReadOnly() })},
 		{"POST /api/pipelines/validate", s.handleValidatePipeline},
 		{"POST /api/pipelines/save", s.handleSavePipeline},
@@ -465,14 +476,9 @@ func (s *Server) routes() {
 		{"GET /api/swarms", s.handleListSwarms},
 		{"GET /api/swarms/{id}/outcome/patch", s.handleOutcomePatch},
 		{"GET /api/conversations/{convId}/swarm", s.handleSwarmByConversation},
-		{"GET /api/swarms/{id}", swarmGetHandler(s, true, "", http.StatusNotFound, func(m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request) (any, error) {
-			ready, _ := m.ReadyTasks(snap.SwarmID)
-			response := swarmOutcomeResponse(m, snap, r)
-			response["ready_tasks"] = ready
-			response["orphan_hints"] = nonNilSlice(swarm.DetectOrphanTaskHints(snap))
-			response["blackboard_count"] = s.swarmBlackboardCount(m, snap.SwarmID)
-			return response, nil
-		})},
+		{"GET /api/swarms/{id}", s.handleGetSwarm},
+		{"GET /api/swarms/{id}/tasks/{task}", s.handleGetSwarmTask},
+		{"GET /api/swarms/{id}/members/{name}", s.handleGetSwarmMember},
 		{"GET /api/swarms/{id}/tree", swarmGetHandler(s, false, "swarm_tree", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 			return m.BuildSwarmTreeSummary(r.PathValue("id"))
 		})},
@@ -489,10 +495,17 @@ func (s *Server) routes() {
 			}
 			return m.WaitForGraph(r.PathValue("id"), th)
 		})},
-		{"GET /api/swarms/{id}/board", swarmGetHandler(s, false, "", http.StatusBadRequest, s.querySwarmBoard)},
+		{"GET /api/swarms/{id}/board", s.handleGetSwarmBoard},
 		{"GET /api/swarms/{id}/blackboard", swarmGetHandler(s, false, "swarm_blackboard", http.StatusBadRequest, s.querySwarmBlackboard)},
 		{"POST /api/swarms/{id}/verify", swarmPostHandler(s, false, false, "", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req struct{ Raw, Recursive bool }) (any, error) {
-			return m.VerifySwarmWithV3(r.PathValue("id"), req.Raw, req.Recursive)
+			sid := r.PathValue("id")
+			res, err := m.VerifySwarmWithV3(sid, req.Raw, req.Recursive)
+			if req.Recursive {
+				s.clearSwarmSnapshotCache()
+			} else {
+				s.invalidateSwarmSnapshotCache(sid)
+			}
+			return res, err
 		})},
 		{"POST /api/swarms/{id}/fides/bind", s.handleFidesBinding},
 		{"GET /api/swarms/{id}/authority/status", s.handleAuthorityStatus},
@@ -583,7 +596,12 @@ func (s *Server) routes() {
 			response["summary"], response["archived"] = sum, sum.Archived
 			return response, nil
 		})},
-		{"POST /api/verify/run", s.handleVerifyRun},
+		{"POST /api/verify/run", func(w http.ResponseWriter, r *http.Request) {
+			s.handleVerifyRun(w, r)
+			if ec, ok := execContextFromRequest(r); ok && ec.Claims.SwarmID != "" {
+				s.invalidateSwarmSnapshotCache(ec.Claims.SwarmID)
+			}
+		}},
 		{"GET /api/worktrees", s.handleListWorktrees},
 		{"POST /api/worktrees/prune", s.handlePruneWorktrees},
 		{"POST /api/swarms/{id}/attention/{eventId}", s.handleAttention},
@@ -930,6 +948,9 @@ func (s *Server) registryAgents() []swarm.AgentDescriptor {
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	refresh := queryBool(r.URL.Query(), "refresh")
+	if refresh {
+		s.clearSwarmSnapshotCache()
+	}
 	if s.cfg.Swarms != nil {
 		if refresh {
 			if strings.TrimSpace(s.cfg.PluginRoot) != "" {

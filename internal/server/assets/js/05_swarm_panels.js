@@ -5,6 +5,163 @@
   const C = N._swarmInternals;
   const { domKeyCache, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, hasStore, dispatch, isStoreSubscribed, hasFlag, sortedKeys, sameDomKey, ensureUiState, view, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, computeSwarmLineage, usagePayloadSig, selectSwarm, ensureGraph, getActiveOrphanHints, describeTaskLineage, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, refreshSwarmView, applySurgeryResponse, promptPruneSwarm, renderSubtabBadges, humanizeTaskTitle, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList } = C;
 
+  const MEM_INIT_WIN = 80;
+  const MEM_PAGE_STEP = 100;
+  const DATALIST_CAP = 100;
+  const BOARD_INIT_WIN = 120;
+  const BOARD_PAGE_STEP = 120;
+  const FACET_CAP = 18;
+  const REV_CAP = 25;
+  const DETAIL_CACHE_MAX = 64;
+
+  const memWinState = new Map();
+  const boardWinState = new Map();
+  const facetExpState = new Map();
+  const revExpState = new Map();
+  const boardFacetCache = new WeakMap();
+  const detailHydrateCache = new Map();
+  const detailInFlight = new Set();
+  const detailUnavailable = new Set();
+  const latestFlightSeq = new Map();
+  const boundPanelEls = new WeakSet();
+  const DETAIL_TRACK_MAX = 256;
+  let detailReqSeq = 0;
+  let detailCacheRev = 0;
+
+  function markDetailUnavailable(flightKey) {
+    if (detailUnavailable.has(flightKey)) detailUnavailable.delete(flightKey);
+    detailUnavailable.add(flightKey);
+    if (detailUnavailable.size > DETAIL_TRACK_MAX) {
+      const oldest = detailUnavailable.values().next().value;
+      if (oldest !== undefined) detailUnavailable.delete(oldest);
+    }
+    detailCacheRev += 1;
+  }
+
+  function recordLatestFlight(flightKey, seq) {
+    if (latestFlightSeq.has(flightKey)) latestFlightSeq.delete(flightKey);
+    latestFlightSeq.set(flightKey, seq);
+    if (latestFlightSeq.size > DETAIL_TRACK_MAX) {
+      const oldest = latestFlightSeq.keys().next().value;
+      if (oldest !== undefined) latestFlightSeq.delete(oldest);
+    }
+  }
+
+  function putHydratedDetail(key, entry) {
+    if (detailHydrateCache.has(key)) detailHydrateCache.delete(key);
+    detailHydrateCache.set(key, entry);
+    if (detailHydrateCache.size > DETAIL_CACHE_MAX) {
+      const oldest = detailHydrateCache.keys().next().value;
+      if (oldest !== undefined) detailHydrateCache.delete(oldest);
+    }
+    detailCacheRev += 1;
+  }
+
+  function taskHydrateStamp(sw, t) {
+    return `${sw?.swarm_id || ''}|${sw?.board_seq || 0}|${t?.generation || 1}|${t?.updated_at || ''}`;
+  }
+
+  function memberHydrateStamp(sw, m) {
+    return `${sw?.swarm_id || ''}|${sw?.board_seq || 0}|${m?.state || ''}|${m?.last_active_at || ''}|${m?.model_enum || ''}`;
+  }
+
+  function taskNeedsHydration(t) {
+    return Boolean(t && (t.detail_omitted || (t.reviews || []).some((r) => r && r.assessment_omitted)));
+  }
+
+  function memberNeedsHydration(m) {
+    return Boolean(m && (m.brief_omitted || m.subscriptions_omitted || m.detail_omitted));
+  }
+
+  function unwrapDetailPayload(raw, kind) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (kind === 'task' && raw.task && typeof raw.task === 'object') return raw.task;
+    if (kind === 'member' && raw.member && typeof raw.member === 'object') return raw.member;
+    return raw;
+  }
+
+  function resolveTaskForInspector(sw, t) {
+    if (!sw || !t || !taskNeedsHydration(t)) return { task: t, loading: false, rev: '' };
+    const swId = sw.swarm_id || '';
+    const tName = t.name || '';
+    const stamp = taskHydrateStamp(sw, t);
+    const cacheKey = `${swId}|task|${tName}`;
+    const cached = detailHydrateCache.get(cacheKey);
+    if (cached && cached.stamp === stamp && cached.data) {
+      return { task: { ...t, ...cached.data, detail_omitted: false }, loading: false, rev: cached.rev };
+    }
+    const flightKey = `${cacheKey}|${stamp}`;
+    const fetchFn = N.api?.fetchSwarmTaskDetail;
+    if (typeof fetchFn !== 'function' || detailUnavailable.has(flightKey)) {
+      return { task: t, loading: false, rev: 'fallback' };
+    }
+    if (!detailInFlight.has(flightKey)) {
+      const reqSeq = ++detailReqSeq;
+      recordLatestFlight(flightKey, reqSeq);
+      detailInFlight.add(flightKey);
+      let reqPromise;
+      try { reqPromise = Promise.resolve(fetchFn(swId, tName)); }
+      catch (err) { reqPromise = Promise.reject(err); }
+      reqPromise.then((raw) => {
+        const full = unwrapDetailPayload(raw, 'task');
+        if (full) putHydratedDetail(cacheKey, { stamp, data: full, rev: String(reqSeq) });
+        else markDetailUnavailable(flightKey);
+      }, () => {
+        markDetailUnavailable(flightKey);
+      }).then(() => {
+        detailInFlight.delete(flightKey);
+        if (latestFlightSeq.get(flightKey) !== reqSeq) return;
+        const cur = view();
+        if (cur.activeSwarm?.swarm_id !== swId) return;
+        if (cur.selectedSwarmItem?.kind !== 'task' || cur.selectedSwarmItem?.id !== tName) return;
+        renderSwarmDetailInspector();
+      });
+    }
+    return { task: t, loading: true, rev: '' };
+  }
+
+  function resolveMemberDetail(sw, m, allowFetch, onHydrate) {
+    if (!sw || !m || !memberNeedsHydration(m)) return { member: m, loading: false, rev: '' };
+    const swId = sw.swarm_id || '';
+    const mName = m.name || '';
+    const stamp = memberHydrateStamp(sw, m);
+    const cacheKey = `${swId}|member|${mName}`;
+    const cached = detailHydrateCache.get(cacheKey);
+    if (cached && cached.stamp === stamp && cached.data) {
+      return {
+        member: { ...m, ...cached.data, brief_omitted: false, subscriptions_omitted: false, detail_omitted: false },
+        loading: false,
+        rev: cached.rev,
+      };
+    }
+    const flightKey = `${cacheKey}|${stamp}`;
+    const fetchFn = N.api?.fetchSwarmMemberDetail;
+    if (!allowFetch || typeof fetchFn !== 'function' || detailUnavailable.has(flightKey)) {
+      return { member: m, loading: false, rev: 'fallback' };
+    }
+    if (!detailInFlight.has(flightKey)) {
+      const reqSeq = ++detailReqSeq;
+      recordLatestFlight(flightKey, reqSeq);
+      detailInFlight.add(flightKey);
+      let reqPromise;
+      try { reqPromise = Promise.resolve(fetchFn(swId, mName)); }
+      catch (err) { reqPromise = Promise.reject(err); }
+      reqPromise.then((raw) => {
+        const full = unwrapDetailPayload(raw, 'member');
+        if (full) putHydratedDetail(cacheKey, { stamp, data: full, rev: String(reqSeq) });
+        else markDetailUnavailable(flightKey);
+      }, () => {
+        markDetailUnavailable(flightKey);
+      }).then(() => {
+        detailInFlight.delete(flightKey);
+        if (latestFlightSeq.get(flightKey) !== reqSeq) return;
+        if (view().activeSwarm?.swarm_id !== swId) return;
+        onHydrate?.();
+      });
+    }
+    return { member: m, loading: true, rev: '' };
+  }
+
   function buildTaskDiagnosePrompt(sw, t) {
     const dissents = (t.reviews || []).filter(isReviewDissent).map(
       (r) => `- @${r.witness}: ${trim(redactPaths(r.assessment || r.rationale || 'dissented'), 260)}`
@@ -30,7 +187,7 @@
       qs('sw-detail-status-pill'), qs('sw-detail-hmetrics'), qs('sw-detail-body'), qs('btn-sw-inspector-chat'),
     ];
     const sel = v.selectedSwarmItem;
-    const item = sel && sw ? (sel.kind === 'task' ? sw.tasks?.[sel.id] : sel.kind === 'accord' ? sw.accords?.[sel.id] : null) : null;
+    const item = sel && sw ? (sel.kind === 'task' ? sw.tasks?.[sel.id] : sel.kind === 'accord' ? sw.accords?.[sel.id] : sel.kind === 'member' ? sw.members?.[sel.id] : null) : null;
     if (!item || !panel || !body) {
       panel?.classList.add('hidden');
       chatBtn?.classList.add('hidden');
@@ -55,8 +212,51 @@
       }
     };
 
+    if (sel.kind === 'member') {
+      const memSwId = sw.swarm_id;
+      const { member: m, loading: memLoading } = resolveMemberDetail(sw, item, true, () => {
+        const cur = view();
+        if (cur.activeSwarm?.swarm_id !== memSwId) return;
+        if (cur.selectedSwarmItem?.kind !== 'member' || cur.selectedSwarmItem?.id !== item.name) return;
+        renderSwarmDetailInspector();
+      });
+      title.textContent = `@${m.name}`;
+      title.title = m.name;
+      chatBtn.classList.toggle('hidden', !m.conversation_id);
+      if (m.conversation_id) {
+        chatBtn.textContent = 'Chat ↗';
+        chatBtn.title = `Open @${m.name} chat`;
+        chatBtn.onclick = () => N.api.openConversation(m.conversation_id);
+      }
+      const isWorking = m.state === 'working';
+      const isKilled = m.state === 'killed';
+      setHeadChrome(isKilled ? 'stripe-muted' : isWorking ? 'stripe-active' : 'stripe-muted',
+        isWorking ? 'pill-info' : m.role === 'verifier' ? 'pill-ok' : '',
+        formatStatusLabel(m.state || 'waiting'), [
+          `<span>${esc(sentenceCase(m.role || 'worker'))}</span>`,
+          m.model_label && `<span>${esc(shortModelLabel(m.model_label))}</span>`,
+          m.cost_tier && `<span>${esc(m.cost_tier)}</span>`,
+        ]);
+      const memRows = [
+        ['Role', sentenceCase(m.role || 'worker')],
+        ['Model', m.model_label || m.agent || 'Default'],
+        ['Wake mode', m.wake_mode || 'mentions'],
+        ['Tasks completed', String(m.tasks_completed || 0)],
+        ['Reviews signed', String(m.reviews_completed || 0)],
+        m.current_task && ['Current task', m.current_task],
+      ].filter(Boolean);
+      const loadingHint = memLoading ? '<div class="inspector-loading-hint" role="status">Loading full details...</div>' : '';
+      const briefHtml = m.brief ? subList('Member brief', tag('pre', 'output-pre', esc(redactPaths(m.brief)))) : '';
+      const subsList = Array.isArray(m.subscriptions) ? m.subscriptions : [];
+      const subsHtml = subsList.length ? chipRow('Subscriptions', subsList.slice(0, 32).map((s) => pill('mono', s)).join(''))
+        : (m.subscriptions_omitted && !memLoading ? '<div class="muted-text" style="margin-top:6px;">Subscriptions summarized.</div>' : '');
+      body.innerHTML = `${loadingHint}${kvGrid(memRows, '', 'margin-bottom:0;')}${briefHtml}${subsHtml}`;
+      body.onclick = null;
+      return;
+    }
+
     if (sel.kind === 'task') {
-      const t = item;
+      const { task: t, loading: taskLoading } = resolveTaskForInspector(sw, item);
       const humanTitle = humanizeTaskTitle(t.name) || t.name;
       title.textContent = humanTitle;
       title.title = t.name;
@@ -260,21 +460,37 @@
         if (receipt.authority_pub_id) tech.push(['Receipt authority', receipt.authority_pub_id]);
         if (receipt.signature) tech.push(['Receipt signature', receipt.signature]);
       }
-      const revHtml = subList('Witness reviews', (t.reviews || []).map((r) => {
+      const allRevs = Array.isArray(t.reviews) ? t.reviews : [];
+      const revKey = `${sw.swarm_id}:${t.name}`;
+      const revExpanded = Boolean(revExpState.get(revKey));
+      let visRevs = allRevs;
+      if (!revExpanded && allRevs.length > REV_CAP) {
+        const dissents = allRevs.filter(isReviewDissent);
+        const rest = allRevs.filter((r) => !isReviewDissent(r));
+        visRevs = [...dissents, ...rest].slice(0, REV_CAP);
+      }
+      const hiddenRevCount = Math.max(0, allRevs.length - visRevs.length);
+      const revMoreHtml = allRevs.length > REV_CAP
+        ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${visRevs.length} of ${allRevs.length} reviews</span>`
+          + `${btnHtml('btn-link list-more-inline', `data-rev-expand="${esc(revKey)}"`, revExpanded ? 'Show fewer' : `+${hiddenRevCount} more`)}</div>`
+        : '';
+      const revTitle = allRevs.length > REV_CAP ? `Witness reviews (${allRevs.length})` : 'Witness reviews';
+      const revHtml = subList(revTitle, visRevs.map((r) => {
         const d = isReviewDissent(r);
         const h = r.receipt_hash || r.review_hash || '';
-        const n = r.assessment || r.rationale || '';
+        const n = r.assessment || r.rationale || (r.assessment_omitted && !taskLoading ? 'Full assessment omitted in compact view.' : '');
         return `<div class="stripe-card ${d ? 'stripe-err' : 'stripe-ok'}" style="margin-bottom:6px;">`
           + `<div class="board-head"><div class="board-head-left"><span class="board-author">@${esc(r.witness)}</span>`
           + `${pill(d ? 'pill-err' : 'pill-ok', d ? 'Dissent' : 'Approved')}</div>`
           + `${h ? `<span class="board-time mono" title="${esc(h)}">${esc(shortHexEdge(h))}</span>` : ''}</div>`
           + `${n ? `<div class="event-detail">${esc(redactPaths(n))}</div>` : ''}</div>`;
-      }).join(''));
+      }).join('') + revMoreHtml);
+      const loadingHintHtml = taskLoading ? '<div class="inspector-loading-hint" role="status">Loading full details...</div>' : '';
       const repHtml = t.report_summary ? subList('Work report', tag('pre', 'output-pre', esc(redactPaths(t.report_summary)))) : '';
       const diagBtn = btnHtml('btn-ghost btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose');
       const supDiag = sup ? tag('div', 'inspector-tech-actions', diagBtn) : '';
       const ask = btnHtml('btn-secondary btn-sm', 'id="btn-chat-step"', 'Ask about this step');
-      body.innerHTML = `${calloutHtml}${orphanBannerHtml}${extraKv}${ask}${repHtml}${metaGridHtml}${revHtml}${ownedPathsRow}${childSwarmsRow}${surgeryHtml}${techDetails(tech, supDiag)}`;
+      body.innerHTML = `${calloutHtml}${orphanBannerHtml}${loadingHintHtml}${extraKv}${ask}${repHtml}${metaGridHtml}${revHtml}${ownedPathsRow}${childSwarmsRow}${surgeryHtml}${techDetails(tech, supDiag)}`;
       N.gyro?.scan?.(body);
       const runTaskSurgery = async (triggerBtn, execFn, okMsg, fallbackErr) => {
         if (triggerBtn) triggerBtn.disabled = true;
@@ -290,6 +506,12 @@
         }
       };
       body.onclick = (e) => {
+        const revBtn = e.target.closest('[data-rev-expand]');
+        if (revBtn) {
+          const rk = revBtn.dataset.revExpand;
+          revExpState.set(rk, !revExpState.get(rk));
+          return renderSwarmDetailInspector();
+        }
         if (e.target.closest('#btn-chat-step')) return N.planChat?.ask?.(sw, t);
         if (e.target.closest('#btn-sw-diagnose')) {
           return handoff(buildTaskDiagnosePrompt(sw, t), sw.coordinator_conversation_id || convId || N.api.currentConvId(), `Diagnose ${t.name}`);
@@ -475,17 +697,114 @@
       + `<div class="board-body">${highlightMentions(esc(redactPaths(e.text || '')))}</div>${hMetricsHtml(metrics)}</article>`;
   }
 
-  function renderFacetBar(box, slot, sig, items, cur, attr, allLbl, fmtItem) {
-    if (sameDomKey(box, slot, sig)) return;
+  function bindFacetControls(facetBar) {
+    if (!facetBar || boundPanelEls.has(facetBar)) return;
+    boundPanelEls.add(facetBar);
+    facetBar.addEventListener?.('click', (e) => {
+      const btn = e.target?.closest?.('[data-facet-expand]');
+      if (!btn) return;
+      const key = btn.dataset?.facetExpand || btn.getAttribute?.('data-facet-expand');
+      if (!key) return;
+      facetExpState.set(key, !facetExpState.get(key));
+      renderSwarmBoard();
+    });
+  }
+
+  function bindBoardWindowControls(winBar, btnAll) {
+    if (!winBar) return;
+    if (!qs('btn-board-load-older') && btnAll && btnAll.parentNode && typeof document?.createElement === 'function') {
+      const loadBtn = document.createElement('button');
+      loadBtn.id = 'btn-board-load-older';
+      loadBtn.type = 'button';
+      loadBtn.className = 'btn-link board-load-older-btn';
+      loadBtn.textContent = 'Load older';
+      btnAll.parentNode.insertBefore(loadBtn, btnAll);
+    }
+    if (boundPanelEls.has(winBar)) return;
+    boundPanelEls.add(winBar);
+    winBar.addEventListener?.('click', (e) => {
+      const olderBtn = e.target?.closest?.('#btn-board-load-older');
+      if (!olderBtn) return;
+      const v = view();
+      const sid = v.activeSwarm?.swarm_id;
+      if (!sid) return;
+      if (v.boardShowAll) {
+        if (hasStore()) dispatch(N.actions.boardFilterChanged(sid, { showAll: false }));
+        else C.S.boardShowAll = false;
+      }
+      const bw = boardWinState.get(sid);
+      if (bw) bw.limit += BOARD_PAGE_STEP;
+      else boardWinState.set(sid, { filterKey: '', limit: BOARD_INIT_WIN + BOARD_PAGE_STEP, wasShowAll: false });
+      renderSwarmBoard();
+    });
+  }
+
+  function renderFacetBar(box, slot, sig, items, cur, attr, allLbl, fmtItem, expKey) {
+    const isExp = Boolean(expKey && facetExpState.get(expKey));
+    const fullSig = `${sig}|${isExp ? 1 : 0}`;
+    if (sameDomKey(box, slot, fullSig)) return;
     box.classList.toggle('hidden', !items.length);
     if (!items.length) {
       box.innerHTML = '';
       return;
     }
+    let visItems = items;
+    if (!isExp && items.length > FACET_CAP) {
+      visItems = items.slice(0, FACET_CAP);
+      if (cur && !visItems.includes(cur)) visItems = [...items.slice(0, FACET_CAP - 1), cur];
+    }
+    const remaining = Math.max(0, items.length - visItems.length);
+    const moreBtn = items.length > FACET_CAP && expKey
+      ? btnHtml('btn-link facet-more-btn', `data-facet-expand="${esc(expKey)}" aria-expanded="${isExp}"`,
+          isExp ? 'Show fewer' : `+${remaining} more`)
+      : '';
     box.innerHTML = [
       btnHtml(`facet-pill${!cur ? ' active' : ''}`, `${attr}="" aria-pressed="${!cur}"`, allLbl),
-      ...items.map((v) => btnHtml(`facet-pill mono${cur === v ? ' active' : ''}`, `${attr}="${esc(v)}" aria-pressed="${cur === v}"`, fmtItem(v))),
-    ].join('');
+      ...visItems.map((val) => btnHtml(`facet-pill mono${cur === val ? ' active' : ''}`, `${attr}="${esc(val)}" aria-pressed="${cur === val}"`, fmtItem(val))),
+      moreBtn,
+    ].filter(Boolean).join('');
+  }
+
+  function getCachedBoardFacets(entries, boardChannel) {
+    const len = entries.length;
+    const firstSeq = len ? (entries[0]?.seq || 0) : 0;
+    const lastSeq = len ? (entries[len - 1]?.seq || 0) : 0;
+    let cached = boardFacetCache.get(entries);
+    if (!cached || cached.len !== len || cached.firstSeq !== firstSeq || cached.lastSeq !== lastSeq) {
+      const chanSet = new Set();
+      const threadsAll = new Set();
+      const threadsByChan = new Map();
+      for (let i = 0; i < len; i += 1) {
+        const e = entries[i];
+        if (!e) continue;
+        if (e.channel) chanSet.add(e.channel);
+        if (e.thread_id) {
+          threadsAll.add(e.thread_id);
+          if (e.channel) {
+            let s = threadsByChan.get(e.channel);
+            if (!s) { s = new Set(); threadsByChan.set(e.channel, s); }
+            s.add(e.thread_id);
+          }
+        }
+      }
+      const channels = Array.from(chanSet).sort();
+      cached = {
+        len, firstSeq, lastSeq, channels,
+        chanKey: `${channels.length}:${channels[0] || ''}:${channels[channels.length - 1] || ''}`,
+        threadsAll: Array.from(threadsAll).sort(),
+        threadsByChan,
+        threadArrCache: new Map(),
+      };
+      boardFacetCache.set(entries, cached);
+    }
+    const tcKey = boardChannel || '';
+    let threads = cached.threadArrCache.get(tcKey);
+    if (!threads) {
+      threads = boardChannel ? Array.from(cached.threadsByChan.get(boardChannel) || []).sort() : cached.threadsAll;
+      cached.threadArrCache.set(tcKey, threads);
+    }
+    const threadKey = `${threads.length}:${threads[0] || ''}:${threads[threads.length - 1] || ''}`;
+    return { channels: cached.channels, chanKey: cached.chanKey, threads, threadKey, firstSeq, headSeq: lastSeq };
   }
 
   function renderSwarmBoard() {
@@ -493,28 +812,72 @@
     const v = view();
     const [sw, feed] = [v.activeSwarm, qs('board-feed')];
     if (!sw || !feed || !isSubTabVisible('subtab-board')) return;
-    const uniqSorted = (arr) => Array.from(new Set(arr.filter(Boolean))).sort();
     const entries = v.boardEntries || [];
-    const channels = uniqSorted(entries.map((e) => e.channel));
-    const threads = uniqSorted(entries.filter((e) => !v.boardChannel || e.channel === v.boardChannel).map((e) => e.thread_id));
+    const { channels, chanKey, threads, threadKey, firstSeq, headSeq } = getCachedBoardFacets(entries, v.boardChannel);
     const [facetBar, chanBox, threadBox] = [qs('board-facet-bar'), qs('board-channel-pills'), qs('board-thread-pills')];
     if (facetBar && chanBox && threadBox) {
+      bindFacetControls(facetBar);
       facetBar.classList.toggle('hidden', !channels.length && !threads.length);
-      renderFacetBar(chanBox, 'chan', `${sw.swarm_id}|${v.boardChannel}|${channels.join(',')}`,
-        channels, v.boardChannel, 'data-filter-channel', 'All channels', (c) => `#${esc(c)}`);
-      renderFacetBar(threadBox, 'thread', `${sw.swarm_id}|${v.boardChannel}|${v.boardThread}|${threads.join(',')}`,
-        threads, v.boardThread, 'data-filter-thread', 'All threads', (t) => `thread:${esc(trim(t, 16))}`);
-    }
-    const memberNames = Object.keys(sw.members || {}).sort();
-    const dlSig = memberNames.join(',');
-    const dlEl = qs('board-members-datalist');
-    if (dlEl && !sameDomKey(dlEl, 'dl', dlSig)) {
-      dlEl.innerHTML = memberNames.map((m) => `<option value="@${esc(m)}">`).join('');
+      renderFacetBar(chanBox, 'chan', `${sw.swarm_id}|${v.boardChannel}|${chanKey}`,
+        channels, v.boardChannel, 'data-filter-channel', 'All channels', (c) => `#${esc(c)}`, `${sw.swarm_id}|chan`);
+      renderFacetBar(threadBox, 'thread', `${sw.swarm_id}|${v.boardChannel}|${v.boardThread}|${threadKey}`,
+        threads, v.boardThread, 'data-filter-thread', 'All threads', (t) => `thread:${esc(trim(t, 16))}`, `${sw.swarm_id}|thread`);
     }
     const rawQ = (qs('board-filter-text')?.value ?? v.boardFilterText ?? '').trim().toLowerCase();
     const tokens = rawQ ? rawQ.split(/\s+/) : [];
-    const authTok = tokens.find((tok) => tok.startsWith('@') && tok.length > 1 && memberNames.some((m) => `@${m.toLowerCase()}` === tok));
-    const [authMatch, textMatch] = [authTok ? authTok.slice(1) : '', tokens.filter((tok) => tok !== authTok).join(' ')];
+    const memberMap = sw.members || {};
+    const memberKeys = Object.keys(memberMap);
+    const dlTok = tokens.find((tok) => tok.startsWith('@')) || '';
+    const dlQuery = dlTok ? dlTok.slice(1) : rawQ;
+    const dlEl = qs('board-members-datalist');
+    const dlSig = `${sw.swarm_id}|${sw.board_seq || 0}|${memberKeys.length}|${dlQuery}`;
+    if (dlEl && !sameDomKey(dlEl, 'dl', dlSig)) {
+      const dlList = [];
+      for (const name of memberKeys) {
+        if (!dlQuery || name.toLowerCase().includes(dlQuery)) {
+          const st = memberMap[name]?.state;
+          const rank = st === 'working' ? 0 : name === 'coordinator' ? 1 : st === 'waiting' ? 2 : 3;
+          dlList.push({ name, rank });
+        }
+      }
+      dlList.sort((a, b) => (a.rank - b.rank) || a.name.localeCompare(b.name));
+      dlEl.innerHTML = dlList.slice(0, DATALIST_CAP).map((item) => `<option value="@${esc(item.name)}">`).join('');
+    }
+    let authTok = '';
+    let authMatch = '';
+    for (const tok of tokens) {
+      if (tok.startsWith('@') && tok.length > 1) {
+        const bare = tok.slice(1);
+        if (memberMap[bare]) { authTok = tok; authMatch = bare.toLowerCase(); break; }
+        const found = memberKeys.find((m) => m.toLowerCase() === bare);
+        if (found) { authTok = tok; authMatch = found.toLowerCase(); break; }
+      }
+    }
+    const textMatch = tokens.filter((tok) => tok !== authTok).join(' ');
+    const bwFilterKey = `${sw.swarm_id}|${v.boardKind}|${v.boardChannel}|${v.boardThread}|${rawQ}`;
+    let bw = boardWinState.get(sw.swarm_id);
+    if (!bw || bw.filterKey !== bwFilterKey) {
+      bw = { filterKey: bwFilterKey, limit: BOARD_INIT_WIN, wasShowAll: Boolean(v.boardShowAll) };
+      boardWinState.set(sw.swarm_id, bw);
+    } else if (bw.wasShowAll && !v.boardShowAll) {
+      bw.limit = BOARD_INIT_WIN;
+    }
+    bw.wasShowAll = Boolean(v.boardShowAll);
+    const winSz = bw.limit;
+    const [winBar, winInfo, btnAll] = [qs('board-window-bar'), qs('board-window-info'), qs('btn-board-show-all')];
+    let feedState = domKeyCache?.get(feed);
+    if (!feedState) {
+      feedState = { boardKey: '', boardSeq: 0, boardSig: '' };
+      domKeyCache?.set(feed, feedState);
+    }
+    const preSig = `${sw.swarm_id}|${firstSeq}:${headSeq}|${bwFilterKey}|${v.boardShowAll ? 'all' : winSz}|${entries.length}`;
+    if (feedState.boardSig === preSig && (!feed.children || feed.children.length > 0)) {
+      if (v.boardAutoScroll) {
+        feed.scrollTop = feed.scrollHeight;
+        hide('btn-board-jump-latest');
+      }
+      return;
+    }
     const filtered = entries.filter((e) => {
       if ((v.boardKind === 'commitment' && e.kind !== 'commitment') || (v.boardKind === 'chat' && e.kind !== 'chat')) return false;
       if ((v.boardChannel && e.channel !== v.boardChannel) || (v.boardThread && e.thread_id !== v.boardThread)) return false;
@@ -522,55 +885,64 @@
       return !textMatch || `@${e.author} ${e.action || ''} ${e.channel || ''} ${e.thread_id || ''} `
         .concat(`${e.intent || ''} ${e.task_name || ''} ${e.accord_gate_id || ''} ${e.text || ''}`).toLowerCase().includes(textMatch);
     });
-    const [winBar, winInfo, btnAll] = [qs('board-window-bar'), qs('board-window-info'), qs('btn-board-show-all')];
-    const filterKey = `${sw.swarm_id}|${v.boardKind}|${v.boardChannel}|${v.boardThread}|${rawQ}|${v.boardShowAll}`;
-    let feedState = domKeyCache?.get(feed);
-    if (!feedState) {
-      feedState = { boardKey: '', boardSeq: 0 };
-      domKeyCache?.set(feed, feedState);
-    }
+    const filterKey = `${bwFilterKey}|${v.boardShowAll ? 'all' : winSz}`;
     if (!filtered.length) {
       winBar?.classList.add('hidden');
       hide('btn-board-jump-latest');
       if (feedState.boardKey !== `${filterKey}|empty`) {
         feedState.boardKey = `${filterKey}|empty`;
         feedState.boardSeq = 0;
+        feedState.boardSig = preSig;
         feed.innerHTML = emptyHint('No board entries match this filter.');
       }
       return;
     }
-    const winSz = 200;
     const clipped = !v.boardShowAll && filtered.length > winSz;
     const visible = clipped ? filtered.slice(-winSz) : filtered;
-    winBar?.classList.toggle('hidden', filtered.length <= winSz);
-    if (filtered.length > winSz) {
+    const olderRem = Math.max(0, filtered.length - visible.length);
+    if (winBar) {
+      bindBoardWindowControls(winBar, btnAll);
+      winBar.classList.toggle('hidden', filtered.length <= BOARD_INIT_WIN);
+      const loadBtn = qs('btn-board-load-older');
+      if (loadBtn) {
+        loadBtn.classList.toggle('hidden', !clipped);
+        const step = Math.min(BOARD_PAGE_STEP, olderRem);
+        loadBtn.textContent = step > 0 ? `Load older (+${step})` : 'Load older';
+      }
       if (winInfo) winInfo.textContent = clipped ? `Showing latest ${visible.length} of ${filtered.length} entries` : `Showing all ${filtered.length} entries`;
-      if (btnAll) btnAll.textContent = clipped ? `Show all ${filtered.length}` : `Show latest ${winSz}`;
+      if (btnAll) btnAll.textContent = clipped ? `Show all ${filtered.length}` : `Show latest ${BOARD_INIT_WIN}`;
     }
     const tailSeq = visible[visible.length - 1].seq;
     if (filterKey === feedState.boardKey && feedState.boardSeq > 0) {
-      if (tailSeq === feedState.boardSeq && visible.length === feed.children.length) return;
+      if (tailSeq === feedState.boardSeq && (!feed.children || visible.length === feed.children.length)) {
+        feedState.boardSig = preSig;
+        return;
+      }
       const fresh = tailSeq > feedState.boardSeq ? visible.filter((e) => e.seq > feedState.boardSeq) : [];
-      if (fresh.length && !clipped) {
+      if (fresh.length && !clipped && typeof feed.appendChild === 'function' && typeof document?.createElement === 'function') {
         const tpl = document.createElement('template');
         tpl.innerHTML = fresh.map(buildBoardEntryHtml).join('');
         feed.appendChild(tpl.content);
         feedState.boardSeq = tailSeq;
-      } else if (fresh.length && clipped && visible.length <= winSz) {
+        feedState.boardSig = preSig;
+      } else if (fresh.length && clipped && visible.length <= winSz && typeof feed.appendChild === 'function' && typeof document?.createElement === 'function') {
         const tpl = document.createElement('template');
         tpl.innerHTML = fresh.map(buildBoardEntryHtml).join('');
         feed.appendChild(tpl.content);
-        while (feed.children.length > winSz) feed.removeChild(feed.firstElementChild);
+        while (feed.children && feed.children.length > winSz) feed.removeChild(feed.firstElementChild);
         feedState.boardSeq = tailSeq;
+        feedState.boardSig = preSig;
       } else {
         feed.innerHTML = visible.map(buildBoardEntryHtml).join('');
         feedState.boardKey = filterKey;
         feedState.boardSeq = tailSeq;
+        feedState.boardSig = preSig;
       }
     } else {
       feed.innerHTML = visible.map(buildBoardEntryHtml).join('');
       feedState.boardKey = filterKey;
       feedState.boardSeq = tailSeq;
+      feedState.boardSig = preSig;
     }
     if (v.boardAutoScroll) {
       feed.scrollTop = feed.scrollHeight;
@@ -578,16 +950,68 @@
     }
   }
 
+  function bindMembersListControls(list) {
+    if (!list || boundPanelEls.has(list)) return;
+    boundPanelEls.add(list);
+    list.addEventListener?.('click', (e) => {
+      const moreBtn = e.target?.closest?.('[data-members-more]');
+      if (!moreBtn) return;
+      const sid = view().activeSwarm?.swarm_id;
+      if (!sid) return;
+      const mw = memWinState.get(sid);
+      if (mw) mw.limit += MEM_PAGE_STEP;
+      else memWinState.set(sid, { filterKey: '', limit: MEM_INIT_WIN + MEM_PAGE_STEP, hasMore: false });
+      renderSwarmMembers();
+    });
+    list.addEventListener?.('scroll', () => {
+      const sid = view().activeSwarm?.swarm_id;
+      const mw = sid ? memWinState.get(sid) : null;
+      if (!mw || !mw.hasMore) return;
+      if ((list.scrollHeight || 0) <= (list.clientHeight || 0)) return;
+      if ((list.scrollHeight - list.scrollTop - list.clientHeight) <= 120) {
+        mw.limit += MEM_PAGE_STEP;
+        renderSwarmMembers();
+      }
+    });
+  }
+
   function renderSwarmMembers() {
     ensureUiState();
     const v = view();
     const [sw, list, activeEl] = [v.activeSwarm, qs('members-list'), document.activeElement];
     if (!sw || !list || (activeEl && list.contains(activeEl) && activeEl.tagName === 'SELECT') || !isSubTabVisible('subtab-members')) return;
+    bindMembersListControls(list);
     const rank = { working: 0, waiting: 1, killed: 2 };
     const allM = Object.values(sw.members || {}).sort((a, b) => (a.name === 'coordinator' ? -1 : b.name === 'coordinator' ? 1
       : ((rank[a.state] ?? 1) - (rank[b.state] ?? 1)) || a.name.localeCompare(b.name)));
+    let workingCount = 0;
+    let workerCount = 0;
+    let verifierCount = 0;
+    for (let i = 0; i < allM.length; i += 1) {
+      const itemM = allM[i];
+      if (itemM.state === 'working') workingCount += 1;
+      if (itemM.role === 'verifier') verifierCount += 1;
+      else if (itemM.name !== 'coordinator' && itemM.role !== 'coordinator') workerCount += 1;
+    }
     const [stF, q] = [v.memberStateFilter || 'all', (qs('mem-filter-text')?.value ?? v.memberFilterText ?? '').trim().toLowerCase()];
     hide('members-toolbar', allM.length <= 4 && stF === 'all' && !q);
+    const allBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="all"]') || document.querySelector?.('[data-mem-state="all"]');
+    const workBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="working"]') || document.querySelector?.('[data-mem-state="working"]');
+    if (allBtn) allBtn.textContent = allM.length > 4 ? `All (${allM.length})` : 'All';
+    if (workBtn) workBtn.textContent = allM.length > 4 ? `Working (${workingCount})` : 'Working';
+    const toolbar = qs('members-toolbar');
+    if (toolbar && allM.length > 4 && typeof document?.createElement === 'function') {
+      let roleEl = qs('members-role-summary');
+      if (!roleEl) {
+        roleEl = document.createElement('span');
+        roleEl.id = 'members-role-summary';
+        roleEl.className = 'muted-text tnum members-role-summary';
+        toolbar.appendChild(roleEl);
+      }
+      roleEl.textContent = `${workerCount} worker${workerCount === 1 ? '' : 's'} · ${verifierCount} verifier${verifierCount === 1 ? '' : 's'}`;
+    } else if (qs('members-role-summary')) {
+      qs('members-role-summary').textContent = '';
+    }
     const activeByA = {};
     const doneByA = {};
     const reviewsByW = {};
@@ -599,14 +1023,24 @@
     const pendingSet = pendingMembersSet(sw);
     const filtered = allM.filter((m) => (stF !== 'working' || m.state === 'working') && (!q
       || `@${m.name} ${m.role} ${m.model_label || ''} ${m.bucket_id || ''} ${m.original_model || ''} ${activeByA[m.name]?.name || ''} ${m.state || ''}`.toLowerCase().includes(q)));
+    const mFilterKey = `${sw.swarm_id}|${stF}|${q}`;
+    let mw = memWinState.get(sw.swarm_id);
+    if (!mw || mw.filterKey !== mFilterKey) {
+      mw = { filterKey: mFilterKey, limit: MEM_INIT_WIN, hasMore: false };
+      memWinState.set(sw.swarm_id, mw);
+    }
+    const visLimit = mw.limit;
+    const visibleM = filtered.length > visLimit ? filtered.slice(0, visLimit) : filtered;
+    const remainingM = Math.max(0, filtered.length - visibleM.length);
+    mw.hasMore = remainingM > 0;
     const mSig = (v.models || []).map((x) => [x.model_enum || '', x.bucket_id || '', x.quota_known ? Math.round(x.quota_pct || 0) : '',
       x.frozen ? 1 : 0, x.verifier_reserve_active ? 1 : 0, x.disabled ? 1 : 0, x.congestion_stale ? '' : (x.congestion_bucket || '')].join(':')).join(';');
-    const memSig = filtered.map((m) => [m.name, m.state, m.model_enum || '', m.model_label || '', m.bucket_id || '',
+    const visSig = visibleM.map((m) => [m.name, m.state, m.model_enum || '', m.model_label || '', m.bucket_id || '',
       m.fallback_from_3p ? 1 : 0, m.original_model || '', m.horizontal_switches || 0, activeByA[m.name]?.name || '',
       pendingSet.has(m.name) ? 1 : 0, doneByA[m.name] || 0, reviewsByW[m.name] || 0].join(':')).join(',');
     const iconPack = N.ui?.getModelIconPack?.() || 'elements';
     const usageSig = usagePayloadSig(v.swarmUsage);
-    const sig = `${sw.swarm_id}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}|${memSig}`;
+    const sig = `${sw.swarm_id}|${sw.board_seq || 0}|${allM.length}:${workingCount}:${filtered.length}:${visLimit}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}|${visSig}`;
     if (sameDomKey(list, 'members', sig)) {
       N.gyro?.scan?.(list);
       return;
@@ -616,8 +1050,12 @@
       return;
     }
     const usageIdx = buildUsageIndex(v.swarmUsage);
-    list.innerHTML = filtered.map((m) => {
-      const [leased, isCoord, isAlive, exp] = [activeByA[m.name], m.name === 'coordinator', m.state !== 'killed', hasFlag(v.expandedMembers, m.name)];
+    const rowsHtml = visibleM.map((mRaw) => {
+      const exp = hasFlag(v.expandedMembers, mRaw.name);
+      const { member: m, loading: memLoading } = exp
+        ? resolveMemberDetail(sw, mRaw, true, () => renderSwarmMembers())
+        : { member: mRaw, loading: false };
+      const [leased, isCoord, isAlive] = [activeByA[m.name], m.name === 'coordinator', m.state !== 'killed'];
       const hasAttn = pendingSet.has(m.name);
       const curM = m.model_label || m.agent || 'Default model';
       const meta = resolveModelMeta(v.models, m.model_enum, m.model_label, m.bucket_id);
@@ -675,11 +1113,14 @@
           m.cost_tier && ['Cost tier', m.cost_tier, true], m.escalation_rung && ['Escalation', `rung ${m.escalation_rung}`, false],
           m.transport === 'comlink' && ['Comlink peer', m.comlink_peer || 'connected', true],
           (m.questions_answered || m.permissions_solved) && ['Zero-HITL', `${m.questions_answered || 0} Q&A · ${m.permissions_solved || 0} perms`, false],
+          m.brief && ['Brief', trim(redactPaths(m.brief), 220), false],
+          Array.isArray(m.subscriptions) && m.subscriptions.length && ['Subscriptions', m.subscriptions.slice(0, 12).join(', ') + (m.subscriptions.length > 12 ? ` (+${m.subscriptions.length - 12} more)` : ''), true],
         ].filter(Boolean);
+        const loadingHint = memLoading ? '<div class="member-loading-hint" role="status">Loading full details...</div>' : '';
         const act = !isCoord && isAlive
           ? tag('div', 'member-actions-row', `${modelCtrl}${btnHtml('btn-danger-soft btn-sm', `data-mem-kill="${esc(m.name)}"`, 'Remove member…')}`)
           : '';
-        drawerHtml = tag('div', 'member-drawer', `${act}${kvGrid(mr, '', 'margin-bottom:0;')}`);
+        drawerHtml = tag('div', 'member-drawer', `${loadingHint}${act}${kvGrid(mr, '', 'margin-bottom:0;')}`);
       }
       const hopBtn = m.conversation_id
         ? btnHtml('btn-secondary btn-sm member-hop-btn', `data-mem-open="${esc(m.conversation_id)}" aria-label="Open @${esc(m.name)} chat" `
@@ -691,6 +1132,11 @@
             + `${hMetricsHtml(metricItems)}</div>`)
         + `${hopBtn}</div>${drawerHtml}</div>`;
     }).join('');
+    const footHtml = remainingM > 0
+      ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${visibleM.length} of ${filtered.length} members (${workingCount} working)</span>`
+        + `${btnHtml('btn-secondary btn-sm list-show-more-btn', `data-members-more="${remainingM}"`, `Show more (${remainingM} remaining)`)}</div>`
+      : '';
+    list.innerHTML = `${rowsHtml}${footHtml}`;
     N.gyro?.scan?.(list);
   }
 

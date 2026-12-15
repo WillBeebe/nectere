@@ -4259,6 +4259,106 @@ html[data-plasma-boost="1"] .dock-task-model-badge.is-gyro[data-model-tone] {
   }
 }
 
+/* ==================== SCALE WINDOWING, LAZY DETAILS & LOD PROXY ==================== */
+
+.list-window-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  padding: calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  margin-top: var(--sp-1);
+  border-top: 1px solid color-mix(in srgb, var(--line-card) 72%, transparent);
+  background: color-mix(in srgb, var(--surface-secondary) 45%, transparent);
+  border-radius: var(--radius-sm);
+  font-size: calc(12px * var(--ui-scale));
+}
+
+.blocker-window-foot {
+  border-top: none;
+  border: 1px solid var(--line-card);
+  background: var(--surface-card);
+}
+
+.switcher-window-foot {
+  margin-top: var(--sp-2);
+}
+
+.facet-more-btn,
+.list-more-inline,
+.board-load-older-btn {
+  font-size: calc(12px * var(--ui-scale));
+  padding: 2px calc(8px * var(--ui-scale));
+  white-space: nowrap;
+}
+
+.members-role-summary {
+  font-size: calc(12px * var(--ui-scale));
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.switcher-triage-chips-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  width: 100%;
+}
+
+.switcher-search-wrap {
+  padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border-bottom: 1px solid color-mix(in srgb, var(--line-card) 75%, transparent);
+}
+
+.switcher-search-input {
+  width: 100%;
+  font-size: calc(12.5px * var(--ui-scale));
+}
+
+.inspector-loading-hint,
+.member-loading-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  margin-bottom: var(--sp-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--info-border);
+  background: var(--info-tint);
+  color: var(--info-fg);
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 500;
+}
+
+.g-node.is-proxy .node-proxy-bg,
+.g-node.is-lod-proxy .node-bg {
+  fill: var(--surface-card);
+  stroke: var(--line-card);
+  stroke-width: 1;
+  filter: none;
+}
+
+.g-node.is-proxy:hover .node-proxy-bg,
+.g-node.is-proxy.is-selected .node-proxy-bg,
+.g-node.is-lod-proxy:hover .node-bg,
+.g-node.is-lod-proxy.is-selected .node-bg {
+  stroke: var(--accent-primary);
+  stroke-width: 1.5;
+  filter: none;
+}
+
+.g-node.is-proxy .node-proxy-title {
+  fill: var(--ink-fg);
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 600;
+}
+
+.g-node.is-proxy .node-proxy-stripe {
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .status-dot.ok, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen,
   .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier,
