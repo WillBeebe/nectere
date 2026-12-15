@@ -104,13 +104,17 @@ func (ls *liveSwarm) refreshLightViewLocked() {
 		ls.cachedEffStats = eff
 		ls.cachedEffSeq = curSeq
 		ls.cachedPendingAtt = pendingAtt
+		ls.cachedHasOwnedPaths = ls.aggregate.HasWritableOwnedPaths()
 		ls.cachedEffValid = true
 	}
 	lv := &swarmLightView{
-		Summary:     ls.aggregate.SummaryWithStats(ls.depth, eff, pendingAtt),
-		Lineage:     ls.aggregate.Lineage(),
-		Budget:      ls.aggregate.Budget(),
-		CoordConvID: ls.aggregate.CoordinatorConvID(),
+		Summary:            ls.aggregate.SummaryWithStats(ls.depth, eff, pendingAtt),
+		Lineage:            ls.aggregate.Lineage(),
+		Budget:             ls.aggregate.Budget(),
+		CoordConvID:        ls.aggregate.CoordinatorConvID(),
+		WorkspaceKeys:      normalizeBusWSKeys(ls.aggregate.WorkspaceURIs()),
+		HasOwnedPaths:      ls.cachedHasOwnedPaths,
+		HasOwnedPathsKnown: true,
 	}
 	ls.lightView.Store(lv)
 	// Strictly invalidate summariesCache AFTER storing the new lightView so concurrent
@@ -232,10 +236,11 @@ func restoreTerminalHeader(header *sqlstore.TerminalHeader, dir, statePath strin
 	}
 	ls.active.Store(false)
 	ls.lightView.Store(&swarmLightView{
-		Summary:     sum,
-		Lineage:     metaSnap.Lineage,
-		Budget:      metaSnap.Budget,
-		CoordConvID: metaSnap.CoordinatorConvID,
+		Summary:       sum,
+		Lineage:       metaSnap.Lineage,
+		Budget:        metaSnap.Budget,
+		CoordConvID:   metaSnap.CoordinatorConvID,
+		WorkspaceKeys: normalizeBusWSKeys(metaSnap.WorkspaceURIs),
 	})
 
 	out := &bootLoadedSwarm{

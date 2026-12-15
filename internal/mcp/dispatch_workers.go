@@ -364,8 +364,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 			if count == 0 {
 				count = batchReq.N
 			}
-			if count > 512 {
-				return nil, "", fmt.Errorf("batch spawn count %d exceeds max 512", count)
+			if count > swarm.MaxBatchSpawnMembers {
+				return nil, "", fmt.Errorf("batch spawn count %d exceeds max %d", count, swarm.MaxBatchSpawnMembers)
 			}
 			base := strings.TrimSpace(batchReq.Name)
 			if len(base) > 22 {

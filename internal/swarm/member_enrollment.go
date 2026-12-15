@@ -104,6 +104,9 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 }
 
 func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, batch *batchRouting, preCommitGate <-chan struct{}, hints spawnModelHints) (*MemberRecord, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
 		return nil, err
@@ -198,6 +201,11 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		ls.mu.RUnlock()
 		return nil, fmt.Errorf("swarm %q state unavailable", ls.swarmID)
 	}
+	if !ls.active.Load() || ls.aggregate.Status() != SwarmStatusActive {
+		st := ls.aggregate.Status()
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("swarm %q is no longer active (status=%s)", ls.swarmID, st)
+	}
 	callerRec := ls.aggregate.Member(caller)
 	if callerRec == nil || (callerRec.Role != RoleCoordinator && callerRec.Role != RolePlanner) {
 		ls.mu.RUnlock()
@@ -231,29 +239,12 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	inferredTierPre, inferredReadOnlyPre, inferredMultiFileConcPre := ls.inferSpawnTaskRoutingLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags, req.ScopedPaths)
 	spawnHeavyCompute, explicitLightOverride := ls.inferSpawnHeavyComputeLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags)
 	isBrokeredVerifyTarget := ls.isBrokeredVerifySpawnTargetLocked(req.Agent, req.TaskName, req.TaskPrefix)
-	liveWorkersPre := 0
-	liveVerifiersPre := 0
-	for _, mem := range ls.aggregate.Members() {
-		if mem == nil || mem.State == MemberStateKilled {
-			continue
-		}
-		if mem.Role == RoleVerifier {
-			liveVerifiersPre++
-		} else if IsWorkerLikeRole(mem.Role) {
-			liveWorkersPre++
-		}
-	}
+	liveWorkersPre, liveVerifiersPre := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
 	var avoidCheckpoints []string
 	if role == RoleVerifier {
 		avoidCheckpoints = ls.activeWorkerCheckpointsLocked(req.TaskName)
 	}
-	anyTaskReported := false
-	for _, t := range ls.aggregate.Tasks() {
-		if t != nil && t.Status == TaskStatusReported {
-			anyTaskReported = true
-			break
-		}
-	}
+	anyTaskReported := ls.aggregate.HasReportedTask()
 	tracker := ls.treeTracker
 	depth := ls.depth
 	parentSwarmID := ""
@@ -509,6 +500,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					NoWidthDowngrade:         multiFileConc,
 					AllowSpillover:           allowSpill,
 					StrictPin:                pinPolicy.ForceStrictNoSpill,
+					ExplicitConcreteModel:    explicitPin && !isAutoReq,
 					RequireStrictCrossFamily: requireStrictCrossFamily,
 					IsAuto:                   codexCatalog && isAuto,
 					AvoidCheckpoints:         avoidCheckpoints,
@@ -823,29 +815,28 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		}
 	}
 
-	var convID string
-	var comlinkCallID string
+	var convID, comlinkCallID string
+	var regDisp FederationDispatcher
+	var regRemoteMem *MemberRecord
+	var enrolledCommitted bool
+	defer func() {
+		if !enrolledCommitted && regDisp != nil && regRemoteMem != nil {
+			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = regDisp.CloseRemoteMember(cCtx, swarmID, regRemoteMem)
+			cancel()
+		}
+	}()
 	if transportMode == TransportComlink {
 		convID = "comlink:" + swarmID + ":" + name
 		if disp := m.getFederationDispatcher(); disp != nil {
-			cid, rerr := disp.RegisterRemoteMember(ctx, swarmID, &MemberRecord{
-				Name:              name,
-				Role:              role,
-				ConversationID:    convID,
-				PublicID:          pub.ID(),
-				Transport:         TransportComlink,
-				ActualTransport:   TransportComlink,
-				HostKind:          memberHostKind,
-				PreferredHostKind: prefHostKind,
-				ComlinkPeer:       comlinkPeer,
-				ModelRequested:    requestedModel,
-				ModelEnum:         modelEnum,
-				ModelLabel:        modelLabel,
-				ModelFamily:       modelFamily,
-				ProviderFamily:    providerFamily,
-				CostTier:          costTier,
-				Brief:             req.Brief,
-			})
+			remoteRec := &MemberRecord{
+				Name: name, Role: role, ConversationID: convID, PublicID: pub.ID(),
+				Transport: TransportComlink, ActualTransport: TransportComlink,
+				HostKind: memberHostKind, PreferredHostKind: prefHostKind, ComlinkPeer: comlinkPeer,
+				ModelRequested: requestedModel, ModelEnum: modelEnum, ModelLabel: modelLabel,
+				ModelFamily: modelFamily, ProviderFamily: providerFamily, CostTier: costTier, Brief: req.Brief,
+			}
+			cid, rerr := disp.RegisterRemoteMember(ctx, swarmID, remoteRec)
 			if rerr != nil {
 				if wasAutoTransport && resolvedPlacementPolicy != PlacementPolicyMeshOnly && !(reqHostKind != "" && localHK != "" && reqHostKind != localHK) {
 					log.Printf("[swarm] transport=auto remote registration failed for @%s on peer %q (%v); falling back to local scheduling", name, comlinkPeer, rerr)
@@ -887,6 +878,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				}
 			} else {
 				comlinkCallID = cid
+				remoteRec.ComlinkCallID = cid
+				regDisp, regRemoteMem = disp, remoteRec
 			}
 		}
 	}
@@ -1159,6 +1152,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		return nil, enrollErr
 	}
 	rec = enrolled
+	enrolledCommitted = true
 	entry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindChat,
 		Action:   "member_spawned",

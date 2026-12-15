@@ -907,7 +907,7 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 
 		var capInfo HostCapacity
 		if ent.hasCircuit {
-			if req.RequireGitRef && !ent.baseCapacity.SupportsGitRefRemote {
+			if req.RequireGitRef && !(ent.baseCapacity.SupportsGitRefRemote && isPeerGitRefHealthyAt(ent.peerNumber, now)) {
 				continue
 			}
 			capInfo = effectiveCapacityForEntry(ent, now)
@@ -952,7 +952,7 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			info.Models = capInfo.Models
 			info.FamilyQuotaPct = capInfo.FamilyQuotaPct
 			info.BucketQuotaPct = capInfo.BucketQuotaPct
-			info.SupportsGitRefRemote = capInfo.SupportsGitRefRemote
+			info.SupportsGitRefRemote = capInfo.SupportsGitRefRemote && isPeerGitRefHealthyAt(ent.peerNumber, now)
 			info.WakeP95Ms = capInfo.WakeP95Ms
 			info.RTTMs = capInfo.RTTMs
 			info.CapacityUpdatedAt = capInfo.UpdatedAt

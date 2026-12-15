@@ -108,14 +108,17 @@ func (o *RemoteOperations) dispatchPeer(swarmID, member, task string, generation
 	}
 	return ""
 }
-func (o *RemoteOperations) removeMemberDispatches(swarmID, member string) {
+func (o *RemoteOperations) removeMemberDispatches(swarmID, member string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	removed := 0
 	for key, r := range o.activeDispatches {
 		if r.SwarmID == swarmID && r.MemberName == member {
 			delete(o.activeDispatches, key)
+			removed++
 		}
 	}
+	return removed
 }
 func (o *RemoteOperations) removeStreamDispatches(peer string, streams map[streamKey]struct{}) []RemoteDispatchRecord {
 	o.mu.Lock()
@@ -464,6 +467,15 @@ func (o *RemoteOperations) submitWitnessReview(swarmID, member string, op remote
 	}
 	defer runtime.KeepAlive(o)
 
+	type reviewOverflowLog struct {
+		streamID       string
+		merkleRoot     string
+		packets        int
+		origBytes      int
+		inlineBytes    int
+		artifactDigest string
+	}
+	var overflowLog *reviewOverflowLog
 	assessment := op.Assessment
 	if len(assessment) > DefaultReviewInlineMaxBytes {
 		store, err := o.ensureReviewOverflowStore()
@@ -498,14 +510,32 @@ func (o *RemoteOperations) submitWitnessReview(swarmID, member string, op remote
 				assessment = truncateValidUTF8ReviewFallback(assessment, DefaultReviewInlineMaxBytes)
 			} else {
 				store.putSeal(swarmID, streamID, seal)
-				log.Printf("[comlinkbridge/federation] review overflow cached swarm=%s task=%s gen=%d member=%s stream=%s root=%.12s packets=%d orig_bytes=%d inline_bytes=%d artifact=%.12s",
-					swarmID, op.TaskName, op.Generation, member, streamID, seal.MerkleRoot, len(packets), len(op.Assessment), len(inlineSummary), artifactDigest)
+				overflowLog = &reviewOverflowLog{
+					streamID:       streamID,
+					merkleRoot:     seal.MerkleRoot,
+					packets:        len(packets),
+					origBytes:      len(op.Assessment),
+					inlineBytes:    len(inlineSummary),
+					artifactDigest: artifactDigest,
+				}
 				assessment = inlineSummary
 			}
 		}
 	}
 
-	if receipt, err := o.swarms.SubmitRemoteWitnessReview(swarmID, member, op.TaskName, op.Dissent, assessment, op.Attestation); err != nil {
+	receipt, err := o.swarms.SubmitRemoteWitnessReview(swarmID, member, op.TaskName, op.Dissent, assessment, op.Attestation)
+	if overflowLog != nil {
+		logGen := op.Generation
+		if logGen == 0 && receipt != nil {
+			logGen = receipt.Generation
+			if op.Dissent && receipt.Status == swarm.TaskStatusActive && logGen > 1 {
+				logGen--
+			}
+		}
+		log.Printf("[comlinkbridge/federation] review overflow cached swarm=%s task=%s gen=%d member=%s stream=%s root=%.12s packets=%d orig_bytes=%d inline_bytes=%d artifact=%.12s",
+			swarmID, op.TaskName, logGen, member, overflowLog.streamID, overflowLog.merkleRoot, overflowLog.packets, overflowLog.origBytes, overflowLog.inlineBytes, overflowLog.artifactDigest)
+	}
+	if err != nil {
 		log.Printf("[comlinkbridge/federation] SubmitRemoteWitnessReview(%s/%s): %v", member, op.TaskName, err)
 	} else if receipt != nil {
 		if err := o.acknowledgeRemoteTask(swarmID, member, op.TaskName, receipt.Generation, receipt); err != nil {

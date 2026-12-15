@@ -188,12 +188,69 @@ func AdvanceRelevantBoardSeq(st *model.SwarmSnapshot, e model.BoardEntry, gateVo
 	if st == nil || e.Seq == 0 {
 		return
 	}
-
+	ch := EntryChannel(e)
+	silent := IsSilentEntry(e)
+	if silent && ch == "" {
+		return
+	}
+	var mentionAll bool
+	var relevant map[string]struct{}
+	addRelevant := func(name string) {
+		if name == "" {
+			return
+		}
+		if relevant == nil {
+			relevant = make(map[string]struct{}, 8)
+		}
+		relevant[name] = struct{}{}
+	}
+	if !silent {
+		addRelevant(model.RoleCoordinator)
+		for _, mn := range e.Mentions {
+			if mn == "all" {
+				mentionAll = true
+				break
+			}
+			addRelevant(mn)
+		}
+		if !mentionAll && e.TaskName != "" {
+			for _, t := range st.Tasks {
+				if t == nil {
+					continue
+				}
+				if t.Name == e.TaskName || (!IsTerminalTaskStatus(t.Status) && TaskRefsName(t, e.TaskName)) {
+					addRelevant(t.Assignee)
+					for _, wn := range t.RequiredWitnesses {
+						addRelevant(wn)
+					}
+				}
+			}
+		}
+		if !mentionAll && e.AccordGateID != "" {
+			for _, v := range gateVoters {
+				addRelevant(v)
+			}
+		}
+	}
 	for _, mem := range st.Members {
-		if mem != nil && mem.State != model.MemberStateKilled && EntryRelevant(st, mem, e, gateVoters) && e.Seq > mem.RelevantBoardSeq {
+		if mem == nil || mem.State == model.MemberStateKilled || e.Author == mem.Name || e.Seq <= mem.RelevantBoardSeq {
+			continue
+		}
+		hit := false
+		if silent {
+			hit = MemberSubscribed(mem, ch)
+		} else if mentionAll {
+			hit = true
+		} else {
+			if _, ok := relevant[mem.Name]; ok {
+				hit = true
+			} else if ch != "" && MemberSubscribed(mem, ch) {
+				hit = true
+			}
+		}
+		if hit {
 			mem.RelevantBoardSeq = e.Seq
 			changed = append(changed, mem.Name)
-
 		}
 	}
 	return

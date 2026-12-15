@@ -487,7 +487,12 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 				}
 			}
 			if len(working) > 0 && ls.aggregate.BoardSeq() > mem.LastReadSeq {
-				blockReason = fmt.Sprintf("Unread Nexum board updates exist through #%d while workers (%s) are active. Call `nex_board_read` or `nex_wait`.", ls.aggregate.BoardSeq(), strings.Join(working, ", "))
+				const maxStopGuardWorkingNames = 10
+				workingList := strings.Join(working, ", ")
+				if len(working) > maxStopGuardWorkingNames {
+					workingList = fmt.Sprintf("%s (+%d more)", strings.Join(working[:maxStopGuardWorkingNames], ", "), len(working)-maxStopGuardWorkingNames)
+				}
+				blockReason = fmt.Sprintf("Unread Nexum board updates exist through #%d while workers (%s) are active. Call `nex_board_read` or `nex_wait`.", ls.aggregate.BoardSeq(), workingList)
 				blockSwarmID = ls.aggregate.SwarmID()
 				blockMemberName = mem.Name
 				blockEnrollment = lifecycle.ObserveEnrollment(mem)

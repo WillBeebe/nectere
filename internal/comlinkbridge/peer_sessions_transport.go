@@ -54,6 +54,22 @@ func (f *PeerSessions) dropCompletedTransferIfOwned(peerNum, transferID, memberN
 	f.mu.Unlock()
 }
 
+func (f *PeerSessions) releasePinnedCompletedTransfer(xferKey, memberName string) {
+	if f == nil || xferKey == "" {
+		return
+	}
+	f.mu.Lock()
+	if ent, ok := f.completedXfers[xferKey]; ok && ent != nil {
+		if ent.pinned > 0 {
+			ent.pinned--
+		}
+		if ent.pinned <= 0 {
+			f.dropCompletedTransferIfOwnedLocked(xferKey, memberName)
+		}
+	}
+	f.mu.Unlock()
+}
+
 func (f *PeerSessions) openProtocolAgreement(ctx context.Context, client *Client, peerNum, callID, taskName string, agreeArgs map[string]any) {
 	if client == nil || callID == "" || len(agreeArgs) == 0 {
 		return
@@ -1219,7 +1235,7 @@ func (f *PeerSessions) evictStaleTransfers() {
 	var expiredPending int
 	f.mu.Lock()
 	for id, entry := range f.completedXfers {
-		if now.Sub(entry.receivedAt) > DefaultTransferTTL {
+		if entry != nil && entry.pinned == 0 && now.Sub(entry.receivedAt) > DefaultTransferTTL {
 			delete(f.completedXfers, id)
 		}
 	}

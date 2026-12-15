@@ -19,7 +19,7 @@ type remoteDelivery interface {
 	memberRoute(string, *swarm.MemberRecord, bool) (operationRoute, error)
 	returnRoute(context.Context, string, bool) (operationRoute, *HostCapacity, *bool, error)
 	deliverOperation(context.Context, operationRoute, remoteOpMessage, []byte, map[string]any) error
-	recordDispatchAndReserve(RemoteDispatchRecord)
+	recordDispatchAndReserve(RemoteDispatchRecord) bool
 	reserveRemoteSlot(string, string, time.Time)
 	resolvePeerCircuit(context.Context, string) (string, int, error)
 	sendV2RawOp(context.Context, string, remoteOpMessage, bool) error
@@ -167,11 +167,21 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	}
 
 	for _, repo := range repos {
-		if task.ReadOnly {
+		needsScopedSnapshot := len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths))
+		var (
+			priorCand        *PriorOutSeed
+			priorSeedErr     error
+			priorSeedChecked bool
+		)
+		if !task.ReadOnly && gen > 1 && !needsScopedSnapshot && !f.autoCheckpointWorkspace {
+			priorCand, priorSeedErr = ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			priorSeedChecked = true
+		}
+		if task.ReadOnly || (!needsScopedSnapshot && !f.autoCheckpointWorkspace && (gen <= 1 || (priorSeedErr == nil && priorCand == nil))) {
 			headSHA, hErr := resolveCommitSHA(ctx, repo.dir, "HEAD")
 			if hErr != nil {
 				abortReleases(hErr)
-				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch resolve HEAD for read_only repo %s (%s): %w", repo.dir, repo.fp, hErr)
+				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch resolve HEAD for repo %s (%s): %w", repo.dir, repo.fp, hErr)
 			}
 			specCopy, totalSHA, rel, sErr := f.delivery.syncCommittedRepoToPeerSingleFlight(
 				ctx, peerNum, swarmID, normMem, task.Name, gen,
@@ -224,7 +234,10 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		var prepErr error
 		var seed *PriorOutSeed
 		if gen > 1 {
-			cand, seedErr := ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			cand, seedErr := priorCand, priorSeedErr
+			if !priorSeedChecked {
+				cand, seedErr = ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			}
 			if seedErr != nil {
 				log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed lookup failed (swarm=%s task=%s gen=%d repo=%s): %v; using base HEAD",
 					swarmID, task.Name, gen, repo.fp, seedErr)
@@ -370,7 +383,9 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		PeerNumber:   peerNum,
 		DispatchedAt: now,
 	}
-	f.delivery.recordDispatchAndReserve(rec)
+	if !f.delivery.recordDispatchAndReserve(rec) {
+		return fmt.Errorf("remote member @%s closed before dispatch", normMem)
+	}
 
 	op := remoteOpMessage{
 		NectereOp:          OpTaskDispatch,
@@ -967,6 +982,7 @@ func (f *RemoteOperations) SendWitnessReview(ctx context.Context, peer string, r
 		SwarmID:      req.SwarmID,
 		MemberName:   normMem,
 		TaskName:     req.TaskName,
+		Generation:   req.Generation,
 		Dissent:      req.Dissent,
 		Assessment:   req.Assessment,
 		Attestation:  req.Attestation,

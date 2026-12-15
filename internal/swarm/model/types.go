@@ -91,10 +91,11 @@ const (
 	HardMaxChildrenPerNode                      = 20
 	DefaultMaxActiveSwarmsPerTree               = 250
 	HardMaxActiveSwarmsPerTree                  = 500
-	DefaultMaxTreeMembers                       = 1000
-	HardMaxTreeMembers                          = 1000
-	DefaultMaxConcurrentActive                  = 1000
-	HardMaxConcurrentActive                     = 1000
+	DefaultMaxTreeMembers                       = 2048
+	HardMaxTreeMembers                          = 4096
+	DefaultMaxConcurrentActive                  = 2048
+	HardMaxConcurrentActive                     = 4096
+	MaxBatchSpawnMembers                        = 2048
 	DefaultChildBudgetShareBps           uint16 = 0 // 0 = shared root pool (bps 0..10000)
 	DefaultIdleTTLSeconds                       = 900
 	DefaultChildTTLSeconds                      = 0

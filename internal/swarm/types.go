@@ -94,6 +94,7 @@ const (
 	HardMaxTreeMembers                   = model.HardMaxTreeMembers
 	DefaultMaxConcurrentActive           = model.DefaultMaxConcurrentActive
 	HardMaxConcurrentActive              = model.HardMaxConcurrentActive
+	MaxBatchSpawnMembers                 = model.MaxBatchSpawnMembers
 	DefaultChildBudgetShareBps           = model.DefaultChildBudgetShareBps
 	DefaultIdleTTLSeconds                = model.DefaultIdleTTLSeconds
 	DefaultChildTTLSeconds               = model.DefaultChildTTLSeconds

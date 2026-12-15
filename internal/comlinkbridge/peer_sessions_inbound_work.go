@@ -10,6 +10,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func (f *PeerSessions) resolveAuthorizedStreamLocked(peerNum string, op remoteOpMessage) (swarmID, memberName string, ok bool) {
@@ -40,6 +41,22 @@ func (f *PeerSessions) resolveAuthorizedStreamLocked(peerNum string, op remoteOp
 		}
 	}
 	return "", "", false
+}
+
+func (f *PeerSessions) notePeerGitRefFetchFailure(peerNum, swarmID, memberName, taskName, source string) {
+	if f == nil || strings.TrimSpace(peerNum) == "" {
+		return
+	}
+	entered, cd := recordPeerGitRefFetchFailure(peerNum, time.Now())
+	f.invalidateGitRefSyncedCommitsForPeer(peerNum)
+	if !entered {
+		return
+	}
+	log.Printf("[comlinkbridge/federation] peer %.16s reported git_ref fetch failure via %s (swarm=%s member=%s task=%s); suppressing git_ref for peer for %s and falling back to git_bundle",
+		peerNum, source, swarmID, memberName, taskName, cd.Round(time.Second))
+	f.mu.Lock()
+	f.publishPeerDirSnapshotLocked()
+	f.mu.Unlock()
 }
 
 func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
@@ -153,8 +170,14 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	if artXferKey != "" {
 		f.dropCompletedTransferIfOwnedLocked(artXferKey, memberName)
 	}
-	if csXferKey != "" && onCodeSync == nil {
-		f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+	var pinnedCSKey string
+	if csXferKey != "" {
+		if onCodeSync == nil {
+			f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+		} else if ent := f.completedXfers[csXferKey]; ent != nil {
+			ent.pinned++
+			pinnedCSKey = csXferKey
+		}
 	}
 	var capSnap *HostCapacity
 	var onCap func(context.Context, string, HostCapacity)
@@ -200,7 +223,10 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
 	f.mu.Unlock()
 
-	f.runAsyncInbound(ctx, asyncInboundWorkReport, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+	if !f.runAsyncInbound(ctx, asyncInboundWorkReport, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+		if pinnedCSKey != "" {
+			defer f.releasePinnedCompletedTransfer(pinnedCSKey, memberName)
+		}
 		targetTask := op.TaskName
 		expectedGen := op.Generation
 		if csSpec != nil && onCodeSync != nil {
@@ -233,6 +259,32 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 					f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
 				}
 				log.Printf("[comlinkbridge/federation] OnWorkReportCodeSync(%s/%s gen=%d): %v", memberName, canonicalTask, liveGen, err)
+				// Record failed_safely when the coordinator itself is not shutting down so the leased
+				// task does not stay wedged active until remoteActiveTimeout after the worker exited.
+				if runCtx.Err() == nil {
+					failOp := op
+					failOp.Outcome = nex.WorkFailedSafely
+					failOp.Summary = fmt.Sprintf("apply reverse work_report code_sync failed: %s", err.Error())
+					if len(failOp.Summary) > 300 {
+						failOp.Summary = failOp.Summary[:300]
+					}
+					failContent := fmt.Sprintf("apply reverse work_report code_sync failed for %s/%s gen=%d: %v", memberName, canonicalTask, expectedGen, err)
+					if f.operations.submitWorkReport(swarmID, memberName, targetTask, failContent, failOp, expectedGen) {
+						f.mu.lockInternal()
+						clearedRecs := f.operations.completeDispatches(swarmID, memberName, expectedGen, op.TaskName, targetTask)
+						var snap persistedFederationState
+						var seq uint64
+						if len(clearedRecs) > 0 {
+							snap, seq = f.buildPersistSnapshotLocked()
+						}
+						f.mu.unlockInternal()
+						if len(clearedRecs) == 1 {
+							f.persistDispatchPointOrSnapshot(clearedRecs[0], true, snap, seq)
+						} else if len(clearedRecs) > 1 {
+							f.persistSnapshot(snap, seq)
+						}
+					}
+				}
 				return
 			}
 		}
@@ -292,6 +344,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		if onTokenUsageDetail != nil && usageDetail != nil {
 			onTokenUsageDetail(runCtx, meta, swarmID, memberName, targetTask, expectedGen, *usageDetail)
 		}
+		if op.Outcome == nex.WorkFailedSafely && (isPeerGitRefFetchFailureText(op.Summary) || isPeerGitRefFetchFailureText(content)) {
+			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, targetTask, "work_report")
+		}
 		submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
 		if submitted {
 			f.mu.lockInternal()
@@ -308,7 +363,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 				f.persistSnapshot(snap, seq)
 			}
 		}
-	})
+	}) && pinnedCSKey != "" {
+		f.releasePinnedCompletedTransfer(pinnedCSKey, memberName)
+	}
 }
 
 func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ string, op remoteOpMessage) {
@@ -332,6 +389,9 @@ func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ strin
 				return
 			}
 			op.Assessment = string(verified.Payload)
+		}
+		if op.Dissent && isPeerGitRefFetchFailureText(op.Assessment) {
+			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, op.TaskName, "witness_review")
 		}
 		f.operations.submitWitnessReview(swarmID, memberName, op)
 	})
