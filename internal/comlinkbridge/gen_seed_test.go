@@ -60,8 +60,8 @@ func (d *genSeedDelivery) deliverOperation(_ context.Context, _ operationRoute, 
 	return nil
 }
 
-func (d *genSeedDelivery) recordDispatchAndReserve(RemoteDispatchRecord) {}
-func (d *genSeedDelivery) reserveRemoteSlot(string, string, time.Time)   {}
+func (d *genSeedDelivery) recordDispatchAndReserve(RemoteDispatchRecord) bool { return true }
+func (d *genSeedDelivery) reserveRemoteSlot(string, string, time.Time)        {}
 func (d *genSeedDelivery) resolvePeerCircuit(context.Context, string) (string, int, error) {
 	return d.peerNum, ComlinkProtoV2, nil
 }

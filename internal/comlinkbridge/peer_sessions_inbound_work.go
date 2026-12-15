@@ -43,6 +43,22 @@ func (f *PeerSessions) resolveAuthorizedStreamLocked(peerNum string, op remoteOp
 	return "", "", false
 }
 
+func (f *PeerSessions) notePeerGitRefFetchFailure(peerNum, swarmID, memberName, taskName, source string) {
+	if f == nil || strings.TrimSpace(peerNum) == "" {
+		return
+	}
+	entered, cd := recordPeerGitRefFetchFailure(peerNum, time.Now())
+	f.invalidateGitRefSyncedCommitsForPeer(peerNum)
+	if !entered {
+		return
+	}
+	log.Printf("[comlinkbridge/federation] peer %.16s reported git_ref fetch failure via %s (swarm=%s member=%s task=%s); suppressing git_ref for peer for %s and falling back to git_bundle",
+		peerNum, source, swarmID, memberName, taskName, cd.Round(time.Second))
+	f.mu.Lock()
+	f.publishPeerDirSnapshotLocked()
+	f.mu.Unlock()
+}
+
 func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
 	// OpWorkReport never supplies or mutates compute exchange quotes (authenticated
 	// host_hello / host_capacity / host_heartbeat carry quotes). Strip ComputeQuote
@@ -328,6 +344,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		if onTokenUsageDetail != nil && usageDetail != nil {
 			onTokenUsageDetail(runCtx, meta, swarmID, memberName, targetTask, expectedGen, *usageDetail)
 		}
+		if op.Outcome == nex.WorkFailedSafely && (isPeerGitRefFetchFailureText(op.Summary) || isPeerGitRefFetchFailureText(content)) {
+			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, targetTask, "work_report")
+		}
 		submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
 		if submitted {
 			f.mu.lockInternal()
@@ -370,6 +389,9 @@ func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ strin
 				return
 			}
 			op.Assessment = string(verified.Payload)
+		}
+		if op.Dissent && isPeerGitRefFetchFailureText(op.Assessment) {
+			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, op.TaskName, "witness_review")
 		}
 		f.operations.submitWitnessReview(swarmID, memberName, op)
 	})

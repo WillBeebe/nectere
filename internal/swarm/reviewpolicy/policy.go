@@ -214,9 +214,9 @@ func isInfraTimeoutText(low string, isFailedSafely bool) bool {
 }
 
 func isInfraCodeSyncOrWorktreeText(low string, isFailedSafely bool) bool {
-	if strings.Contains(low, "index.lock") && (isFailedSafely ||
+	if (isFailedSafely && (strings.Contains(low, "index.lock") || strings.Contains(low, "index lock"))) ||
 		strings.Contains(low, "index.lock': file exists") ||
-		strings.Contains(low, "index.lock: file exists")) {
+		strings.Contains(low, "index.lock: file exists") {
 		return true
 	}
 	for _, needle := range []string{

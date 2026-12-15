@@ -206,3 +206,179 @@ func TestSendWitnessReviewCarriesGenerationAndOverflowLogFallsBackToReceipt(t *t
 		t.Fatalf("expected fallback gen=1 (auto-reclaimed dissent receipt gen=2) in log, got %q", buf.String())
 	}
 }
+
+func TestPeerGitRefCooldown_BackoffMatcherAndRouteSuppression(t *testing.T) {
+	resetGitRefRemoteCooldownForTest()
+	t.Cleanup(resetGitRefRemoteCooldownForTest)
+
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"exit128_login_required", "apply incoming code_sync: git fetch remote ref refs/nectere/s/t/g1/in: git fetch: exit status 128 (login required)", true},
+		{"remote_helper_aborted", "git fetch remote ref refs/nectere/s/t/g1/in: fatal: remote helper aborted session", true},
+		{"auth_failed", "git fetch remote ref refs/nectere/s/t/g1/in: Authentication failed for remote", true},
+		{"transient_ref_missing_ignored", "git fetch remote ref refs/nectere/s/t/g1/in: fatal: couldn't find remote ref refs/nectere/s/t/g1/in (exit status 128)", false},
+		{"ordinary_review_ignored", "please verify exit status 128 handling in auth middleware", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPeerGitRefFetchFailureText(tc.text); got != tc.want {
+				t.Fatalf("isPeerGitRefFetchFailureText(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+
+	now := time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC)
+	peerBad := syntheticPeerNumber(21)
+	peerGood := syntheticPeerNumber(22)
+	if !isPeerGitRefHealthyAt(peerBad, now) {
+		t.Fatal("fresh peer should be healthy")
+	}
+	entered, dur := recordPeerGitRefFetchFailure(peerBad, now)
+	if !entered || dur != 15*time.Minute {
+		t.Fatalf("first failure = (%v, %v), want (true, 15m)", entered, dur)
+	}
+	if entered2, _ := recordPeerGitRefFetchFailure(peerBad, now.Add(time.Minute)); entered2 {
+		t.Fatal("second failure inside active window must not extend")
+	}
+	if isPeerGitRefHealthyAt(peerBad, now.Add(14*time.Minute)) {
+		t.Fatal("peer should still be cooled down at 14m")
+	}
+	if !isPeerGitRefHealthyAt(peerGood, now.Add(time.Minute)) {
+		t.Fatal("unrelated peer must stay healthy")
+	}
+	if !isPeerGitRefHealthyAt(peerBad, now.Add(15*time.Minute)) {
+		t.Fatal("peer should expire cooldown at 15m")
+	}
+	entered3, dur3 := recordPeerGitRefFetchFailure(peerBad, now.Add(15*time.Minute))
+	if !entered3 || dur3 != 30*time.Minute {
+		t.Fatalf("second window = (%v, %v), want (true, 30m)", entered3, dur3)
+	}
+	clearPeerGitRefFailure(peerBad)
+
+	// Wire PeerSessions.notePeerGitRefFetchFailure -> memberRoute.supportsGitRef=false,
+	// ListFederationPeers.SupportsGitRefRemote=false, and git_ref syncedCommits eviction
+	// (while preserving git_bundle entries and peerGood).
+	fed := newTestFedBridge(t, nil, nil, FederationOptions{SelfNumber: syntheticPeerNumber(20)})
+	fed.mu.Lock()
+	fed.client = &Client{}
+	for _, p := range []string{peerBad, peerGood} {
+		fed.circuits[p] = &hostCircuit{
+			peerNumber:    p,
+			callID:        "call-" + p[:8],
+			state:         CircuitOnline,
+			answered:      true,
+			helloVerified: true,
+			protoVersion:  ComlinkProtoV2,
+			streams:       make(map[streamKey]*virtualStream),
+			capacity:      HostCapacity{SupportsGitRefRemote: true, FreeSlots: 16, MaxLocalWorkers: 16, UpdatedAt: time.Now().UTC()},
+		}
+	}
+	fed.memberToPeer[memberKey("swm-l20", "w-bad")] = peerBad
+	fed.memberToPeer[memberKey("swm-l20", "w-good")] = peerGood
+	fed.publishPeerDirSnapshotLocked()
+	fed.mu.Unlock()
+
+	refKey := syncedCommitKey{peerNum: peerBad, repoFP: "fp1", commitSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	bundleKey := syncedCommitKey{peerNum: peerBad, repoFP: "fp1", commitSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	fed.syncCommitMu.Lock()
+	fed.syncedCommits[refKey] = syncedCommitEntry{mode: CodeSyncModeGitRef, refName: "refs/nectere/x", syncedAt: time.Now()}
+	fed.syncedCommits[bundleKey] = syncedCommitEntry{mode: CodeSyncModeGitBundle, syncedAt: time.Now()}
+	fed.syncCommitMu.Unlock()
+
+	rBefore, err := fed.memberRoute("swm-l20", &swarm.MemberRecord{Name: "w-bad"}, true)
+	if err != nil || !rBefore.supportsGitRef {
+		t.Fatalf("before cooldown supportsGitRef=%v err=%v", rBefore.supportsGitRef, err)
+	}
+
+	fed.notePeerGitRefFetchFailure(peerBad, "swm-l20", "ver-1", "s001", "witness_review")
+
+	rAfter, err := fed.memberRoute("swm-l20", &swarm.MemberRecord{Name: "w-bad"}, true)
+	if err != nil || rAfter.supportsGitRef {
+		t.Fatalf("after cooldown peerBad supportsGitRef=%v err=%v, want false", rAfter.supportsGitRef, err)
+	}
+	rGood, err := fed.memberRoute("swm-l20", &swarm.MemberRecord{Name: "w-good"}, true)
+	if err != nil || !rGood.supportsGitRef {
+		t.Fatalf("after cooldown peerGood supportsGitRef=%v err=%v, want true", rGood.supportsGitRef, err)
+	}
+	fed.syncCommitMu.Lock()
+	_, hasRef := fed.syncedCommits[refKey]
+	_, hasBundle := fed.syncedCommits[bundleKey]
+	fed.syncCommitMu.Unlock()
+	if hasRef || !hasBundle {
+		t.Fatalf("syncedCommits after cooldown: hasRef=%v (want false), hasBundle=%v (want true)", hasRef, hasBundle)
+	}
+
+	peers, pErr := fed.ListFederationPeers(context.Background(), swarm.FederationPeerQuery{RequireGitRef: true})
+	if pErr != nil || len(peers) != 1 || peers[0].PeerNumber != peerGood {
+		t.Fatalf("RequireGitRef peers = %+v err=%v, want only peerGood", peers, pErr)
+	}
+	allPeers, pErr := fed.ListFederationPeers(context.Background(), swarm.FederationPeerQuery{})
+	if pErr != nil {
+		t.Fatalf("ListFederationPeers: %v", pErr)
+	}
+	for _, p := range allPeers {
+		if p.PeerNumber == peerBad && p.SupportsGitRefRemote {
+			t.Fatal("ListFederationPeers still advertised SupportsGitRefRemote=true for cooled-down peer")
+		}
+	}
+
+	// returnRoute also respects IsGitRefRemoteHealthy when synthesizing localCap.SupportsGitRefRemote.
+	fed.mu.Lock()
+	fed.localCapacityFn = func() HostCapacity { return HostCapacity{FreeSlots: 8} }
+	fed.mu.Unlock()
+	t.Setenv(EnvComlinkGitRemote, "mesh")
+	recordGitRefRemoteFailure("scope\x00mesh\x00https://example.invalid/repo.git", "mesh", "https://example.invalid/repo.git", time.Now())
+	_, localCap, _, err := fed.returnRoute(context.Background(), peerGood, true)
+	if err != nil {
+		t.Fatalf("returnRoute: %v", err)
+	}
+	if localCap == nil || localCap.SupportsGitRefRemote {
+		t.Fatalf("returnRoute localCap = %+v, want non-nil with SupportsGitRefRemote=false while local remote is in cooldown", localCap)
+	}
+}
+
+func TestRecordDispatchAndReserve_RejectsClosedMemberAndOrdersPersistence(t *testing.T) {
+	dir := t.TempDir()
+	peer := syntheticPeerNumber(31)
+	fed := newTestFedBridge(t, nil, nil, FederationOptions{SelfNumber: syntheticPeerNumber(30), DataDir: dir})
+	defer fed.Close()
+	if err := fed.InitializationError(); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	fed.mu.Lock()
+	fed.circuits[peer] = &hostCircuit{peerNumber: peer, state: CircuitOnline, protoVersion: ComlinkProtoV2, streams: make(map[streamKey]*virtualStream)}
+	fed.mu.Unlock()
+
+	rec := RemoteDispatchRecord{SwarmID: "swm-l23", MemberName: "w-1", TaskName: "s001", Generation: 2, PeerNumber: peer, DispatchedAt: time.Now().UTC()}
+	if fed.recordDispatchAndReserve(rec) {
+		t.Fatal("expected recordDispatchAndReserve to reject unmapped/closed member")
+	}
+	fed.mu.lockInternal()
+	activeCnt := len(fed.operations.activeDispatches)
+	fed.mu.unlockInternal()
+	if activeCnt != 0 {
+		t.Fatalf("expected 0 active dispatches, got %d", activeCnt)
+	}
+
+	// Stale point upsert (lower seq) must not overwrite a newer point delete (higher seq).
+	fed.mu.Lock()
+	fed.memberToPeer[memberKey("swm-l23", "w-1")] = peer
+	snap, _ := fed.buildPersistSnapshotLocked()
+	fed.mu.Unlock()
+	if !fed.recordDispatchAndReserve(rec) {
+		t.Fatal("expected live member dispatch to succeed")
+	}
+	seqDel := fed.persistence.nextRevision()
+	seqStale := seqDel - 1
+	fed.persistence.persistDispatchPointOrSnapshot(rec, true, snap, seqDel)
+	fed.persistence.persistDispatchPointOrSnapshot(rec, false, snap, seqStale)
+	loaded, err := fed.persistence.store.LoadAll()
+	if err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	if len(loaded.ActiveDispatches) != 0 {
+		t.Fatalf("stale upsert resurrected deleted dispatch: %+v", loaded.ActiveDispatches)
+	}
+}

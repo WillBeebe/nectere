@@ -19,7 +19,7 @@ type remoteDelivery interface {
 	memberRoute(string, *swarm.MemberRecord, bool) (operationRoute, error)
 	returnRoute(context.Context, string, bool) (operationRoute, *HostCapacity, *bool, error)
 	deliverOperation(context.Context, operationRoute, remoteOpMessage, []byte, map[string]any) error
-	recordDispatchAndReserve(RemoteDispatchRecord)
+	recordDispatchAndReserve(RemoteDispatchRecord) bool
 	reserveRemoteSlot(string, string, time.Time)
 	resolvePeerCircuit(context.Context, string) (string, int, error)
 	sendV2RawOp(context.Context, string, remoteOpMessage, bool) error
@@ -383,7 +383,9 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		PeerNumber:   peerNum,
 		DispatchedAt: now,
 	}
-	f.delivery.recordDispatchAndReserve(rec)
+	if !f.delivery.recordDispatchAndReserve(rec) {
+		return fmt.Errorf("remote member @%s closed before dispatch", normMem)
+	}
 
 	op := remoteOpMessage{
 		NectereOp:          OpTaskDispatch,

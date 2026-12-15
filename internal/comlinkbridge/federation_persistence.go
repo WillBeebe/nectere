@@ -31,22 +31,22 @@ type federationInitializationFailure struct{ err error }
 // while holding a state lock. This preserves the existing point/full ordering;
 // journal writes use the same owner and transaction as nonce admission.
 type federationPersistence struct {
-	initializationFailure                                     atomic.Pointer[federationInitializationFailure]
-	mu                                                        sync.Mutex
-	source                                                    federationSnapshotSource
-	journalPermit                                             atomic.Pointer[statebackend.JournalPermit]
-	remoteSlots                                               atomic.Pointer[remoteSlotView]
-	journalLock                                               *os.File
-	journalMetadata                                           *state.CompatibilityMetadata
-	operations                                                map[string]RemoteOperationRecord
-	journalNonces                                             map[string]SeenGrantNonce
-	store                                                     federationStore
-	backend                                                   string
-	config                                                    atomic.Pointer[federationPersistenceConfig]
-	closed                                                    atomic.Bool
-	revision                                                  atomic.Uint64
-	lastPersistedSeq, lastFullSnapshotSeq, maxPointPersistSeq uint64
-	circuitPersistSeq, childPersistSeq, noncePersistSeq       map[string]uint64
+	initializationFailure                                                   atomic.Pointer[federationInitializationFailure]
+	mu                                                                      sync.Mutex
+	source                                                                  federationSnapshotSource
+	journalPermit                                                           atomic.Pointer[statebackend.JournalPermit]
+	remoteSlots                                                             atomic.Pointer[remoteSlotView]
+	journalLock                                                             *os.File
+	journalMetadata                                                         *state.CompatibilityMetadata
+	operations                                                              map[string]RemoteOperationRecord
+	journalNonces                                                           map[string]SeenGrantNonce
+	store                                                                   federationStore
+	backend                                                                 string
+	config                                                                  atomic.Pointer[federationPersistenceConfig]
+	closed                                                                  atomic.Bool
+	revision                                                                atomic.Uint64
+	lastPersistedSeq, lastFullSnapshotSeq, maxPointPersistSeq               uint64
+	circuitPersistSeq, dispatchPersistSeq, childPersistSeq, noncePersistSeq map[string]uint64
 }
 
 func (p *federationPersistence) initializationError() error {
@@ -275,19 +275,24 @@ func (f *federationPersistence) persistDispatchPointOrSnapshot(rec RemoteDispatc
 	if seq == 0 {
 		return
 	}
+	dk := dispatchKey(rec.SwarmID, rec.TaskName, rec.MemberName)
 	f.mu.Lock()
-	if seq <= f.lastFullSnapshotSeq {
+	if seq <= f.lastFullSnapshotSeq || seq <= f.dispatchPersistSeq[dk] {
 		f.mu.Unlock()
 		return
 	}
 	if dps, ok := f.store.(dispatchPointStore); ok && dps != nil {
 		var err error
 		if deleted {
-			err = dps.DeleteDispatch(dispatchKey(rec.SwarmID, rec.TaskName, rec.MemberName))
+			err = dps.DeleteDispatch(dk)
 		} else {
 			err = dps.UpsertDispatch(rec)
 		}
 		if err == nil {
+			if f.dispatchPersistSeq == nil {
+				f.dispatchPersistSeq = make(map[string]uint64, 16)
+			}
+			f.dispatchPersistSeq[dk] = seq
 			if seq > f.maxPointPersistSeq {
 				f.maxPointPersistSeq = seq
 			}
@@ -313,6 +318,11 @@ func (f *federationPersistence) recordFullSnapshotLocked(seq uint64) {
 	for k, v := range f.circuitPersistSeq {
 		if v <= f.lastFullSnapshotSeq {
 			delete(f.circuitPersistSeq, k)
+		}
+	}
+	for k, v := range f.dispatchPersistSeq {
+		if v <= f.lastFullSnapshotSeq {
+			delete(f.dispatchPersistSeq, k)
 		}
 	}
 	for k, v := range f.childPersistSeq {

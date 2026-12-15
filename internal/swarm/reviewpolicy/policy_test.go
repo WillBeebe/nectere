@@ -152,6 +152,22 @@ func TestIsInfraFailure(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "failed_safely mentioning worktree index lock (with space) is infra failure",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "git commit could not acquire the worktree index lock",
+			},
+			want: true,
+		},
+		{
+			name: "code review mentioning index lock on completed task is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "document index lock contention in README"},
+			},
+			want: false,
+		},
 	}
 
 	for _, tc := range tests {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
@@ -714,7 +715,7 @@ func (h *InboundDaemonHandler) captureRemoteTaskReverseCodeSync(
 	peerSupportsGitRef := false
 	if h.fed != nil && strings.TrimSpace(meta.PeerNumber) != "" {
 		if capInfo, ok := h.fed.PeerCapacity(meta.PeerNumber); ok {
-			peerSupportsGitRef = capInfo.SupportsGitRefRemote
+			peerSupportsGitRef = capInfo.SupportsGitRefRemote && isPeerGitRefHealthyAt(meta.PeerNumber, time.Now())
 		}
 	}
 

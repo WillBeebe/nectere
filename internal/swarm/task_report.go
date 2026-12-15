@@ -782,16 +782,15 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		len(rec.RequiredWitnesses) > 0 &&
 		!slices.Contains(rec.RequiredWitnesses, RoleCoordinator) &&
 		rec.InfraRetryCount < infraBudget
-	skipWitnessWakeOnInfraFailure := workOutcome == nex.WorkFailedSafely &&
-		reviewpolicy.IsInfraFailure(rec, nil) &&
-		!needsWitnessForAutoInfraRetry
+	isInfraFailedSafely := workOutcome == nex.WorkFailedSafely && reviewpolicy.IsInfraFailure(rec, nil)
+	skipWitnessWakeOnInfraFailure := isInfraFailedSafely && !needsWitnessForAutoInfraRetry
 	mentions := slices.Clone(rec.RequiredWitnesses)
 	if skipWitnessWakeOnInfraFailure {
 		mentions = []string{RoleCoordinator}
 	}
 	wakeCoord := len(rec.RequiredWitnesses) == 0 ||
 		slices.Contains(rec.RequiredWitnesses, RoleCoordinator) ||
-		workOutcome != nex.WorkCompleted
+		(workOutcome != nex.WorkCompleted && !(isInfraFailedSafely && needsWitnessForAutoInfraRetry))
 	if wakeCoord && !slices.Contains(mentions, RoleCoordinator) {
 		mentions = append(mentions, RoleCoordinator)
 	}

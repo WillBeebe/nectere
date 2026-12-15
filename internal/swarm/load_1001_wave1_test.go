@@ -2,7 +2,9 @@ package swarm
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -201,6 +203,9 @@ func TestIndexLockFailedSafely_UsesInfraRetryBudget(t *testing.T) {
 	if rep == nil || !slices.Contains(rep.Mentions, v.Name) {
 		t.Fatalf("AutoSettle with remaining infra_retry_budget must still mention required witness @%s: %+v", v.Name, rep)
 	}
+	if slices.Contains(rep.Mentions, RoleCoordinator) {
+		t.Fatalf("AutoSettle with remaining infra_retry_budget should not wake @coordinator: %+v", rep.Mentions)
+	}
 	f.review(v.Name, "t_lock", true, "blocking dissent: payload not committed due to worker failed_safely")
 	st := f.state()
 	rec := st.Tasks["t_lock"]
@@ -233,5 +238,35 @@ func TestVerifySwarmProofs_InFlightGen2UsesResultProtocolID(t *testing.T) {
 	noErr(t, err, "VerifySwarmProofs")
 	if !report.AllVerified {
 		t.Fatalf("expected AllVerified=true with in-flight gen=2, got items=%+v", report.Items)
+	}
+}
+
+func TestCheckStopGuard_TruncatesActiveWorkerList(t *testing.T) {
+	h := newFastHarness(t)
+	f := h.initSwarm("conv-sg-trunc", "StopGuard Trunc", "Truncate active worker list", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	for i := 1; i <= 15; i++ {
+		f.spawn(fmt.Sprintf("w-%02d", i), RoleWorker, "flash-lite")
+	}
+	live := f.live()
+	live.mu.Lock()
+	for i := 1; i <= 15; i++ {
+		if mem := live.aggregate.Member(fmt.Sprintf("w-%02d", i)); mem != nil {
+			mem.State = MemberStateWorking
+		}
+	}
+	if coord := live.aggregate.Member(RoleCoordinator); coord != nil {
+		coord.LastReadSeq = 0
+		coord.WaitingExplicit = false
+	}
+	live.mu.Unlock()
+
+	blocked, reason := f.mgr.CheckStopGuard(f.coordConv)
+	if !blocked {
+		t.Fatal("expected CheckStopGuard to block with unread entries and 15 active workers")
+	}
+	if !strings.Contains(reason, "(+5 more)") {
+		t.Fatalf("expected truncated worker list with (+5 more), got %q", reason)
 	}
 }

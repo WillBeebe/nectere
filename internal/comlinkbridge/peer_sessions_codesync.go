@@ -74,6 +74,19 @@ func (f *PeerSessions) invalidateSyncedCommitsForPeer(peerNum string) {
 	f.syncCommitMu.Unlock()
 }
 
+func (f *PeerSessions) invalidateGitRefSyncedCommitsForPeer(peerNum string) {
+	if f == nil || peerNum == "" {
+		return
+	}
+	f.syncCommitMu.Lock()
+	for k, ent := range f.syncedCommits {
+		if k.peerNum == peerNum && ent.mode == CodeSyncModeGitRef {
+			delete(f.syncedCommits, k)
+		}
+	}
+	f.syncCommitMu.Unlock()
+}
+
 func (f *PeerSessions) hasPendingInboundCommitSync(repoFP, commitSHA string) bool {
 	if f == nil {
 		return false
@@ -227,6 +240,9 @@ func (f *PeerSessions) augmentPeerTipsForCommit(ctx context.Context, peerNum, re
 		}
 		k := syncedCommitKey{peerNum: peerNum, repoFP: repoFP, commitSHA: sha}
 		if ent, ok := f.syncedCommits[k]; ok && (ttl < 0 || now.Sub(ent.syncedAt) < ttl) && ent.mode != "" && ent.mode != CodeSyncModeNone {
+			if ent.mode == CodeSyncModeGitRef && !isPeerGitRefHealthyAt(peerNum, now) {
+				continue
+			}
 			ent.syncedAt = now
 			f.syncedCommits[k] = ent
 			extra = append(extra, sha)
@@ -278,7 +294,7 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 		if ttl == 0 {
 			ttl = defaultSyncedCommitTTL
 		}
-		if ent, ok := f.syncedCommits[key]; ok && (ttl < 0 || time.Since(ent.syncedAt) < ttl) {
+		if ent, ok := f.syncedCommits[key]; ok && (ttl < 0 || time.Since(ent.syncedAt) < ttl) && (peerSupportsGitRef || ent.mode != CodeSyncModeGitRef) {
 			ent.syncedAt = time.Now()
 			f.syncedCommits[key] = ent
 			f.syncCommitMu.Unlock()
@@ -297,7 +313,7 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 				f.syncCommitMu.Unlock()
 				select {
 				case <-existing.done:
-					if existing.err == nil {
+					if existing.err == nil && (peerSupportsGitRef || existing.mode != CodeSyncModeGitRef) {
 						return CodeSyncSpec{
 							Mode:            existing.mode,
 							RepoFingerprint: repoFP,
@@ -330,7 +346,7 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 		finishLeader := func(mode, baseSHA, refName string, cacheIt bool, finalErr error) {
 			finishOnce.Do(func() {
 				f.syncCommitMu.Lock()
-				if finalErr == nil && cacheIt && mode != "" && mode != CodeSyncModeNone {
+				if finalErr == nil && cacheIt && mode != "" && mode != CodeSyncModeNone && (mode != CodeSyncModeGitRef || isPeerGitRefHealthyAt(peerNum, time.Now())) {
 					if f.syncedCommits == nil {
 						f.syncedCommits = make(map[syncedCommitKey]syncedCommitEntry)
 					}

@@ -8,10 +8,13 @@ import (
 )
 
 const (
-	defaultGitRefFailureCooldown = 5 * time.Minute
-	maxGitRefFailureCooldown     = 30 * time.Minute
-	gitRefAdvertiseGrace         = 30 * time.Second
-	maxGitRefCooldownEntries     = 64
+	defaultGitRefFailureCooldown     = 5 * time.Minute
+	maxGitRefFailureCooldown         = 30 * time.Minute
+	gitRefAdvertiseGrace             = 30 * time.Second
+	maxGitRefCooldownEntries         = 64
+	defaultPeerGitRefFailureCooldown = 15 * time.Minute
+	maxPeerGitRefFailureCooldown     = 30 * time.Minute
+	maxPeerGitRefCooldownEntries     = 256
 )
 
 type gitRefCooldownEntry struct {
@@ -21,9 +24,15 @@ type gitRefCooldownEntry struct {
 	until    time.Time
 }
 
+type peerGitRefCooldownEntry struct {
+	failures int
+	until    time.Time
+}
+
 var (
-	gitRefCooldownMu      sync.Mutex
-	gitRefCooldownEntries = map[string]gitRefCooldownEntry{}
+	gitRefCooldownMu          sync.Mutex
+	gitRefCooldownEntries     = map[string]gitRefCooldownEntry{}
+	peerGitRefCooldownEntries = map[string]peerGitRefCooldownEntry{}
 )
 
 func isLocalFilesystemGitURL(raw string) bool {
@@ -163,5 +172,109 @@ func IsGitRefRemoteHealthy(remote string) bool {
 func resetGitRefRemoteCooldownForTest() {
 	gitRefCooldownMu.Lock()
 	clear(gitRefCooldownEntries)
+	clear(peerGitRefCooldownEntries)
 	gitRefCooldownMu.Unlock()
+}
+
+// recordPeerGitRefFetchFailure places a specific remote peer into exponential backoff
+// (15m -> 30m cap) when it reports a git_ref fetch failure while still advertising
+// SupportsGitRefRemote (for example, asymmetric remote auth or a missing remote on an
+// older peer binary). Other peers with working remote access keep using git_ref.
+func recordPeerGitRefFetchFailure(peerNum string, now time.Time) (bool, time.Duration) {
+	key := strings.TrimSpace(peerNum)
+	if key == "" {
+		return false, 0
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	gitRefCooldownMu.Lock()
+	defer gitRefCooldownMu.Unlock()
+	prev, existed := peerGitRefCooldownEntries[key]
+	if existed && now.Before(prev.until) {
+		return false, prev.until.Sub(now)
+	}
+	failures := prev.failures + 1
+	dur := defaultPeerGitRefFailureCooldown
+	for i := 1; i < failures && dur < maxPeerGitRefFailureCooldown; i++ {
+		dur *= 2
+		if dur > maxPeerGitRefFailureCooldown {
+			dur = maxPeerGitRefFailureCooldown
+		}
+	}
+	if !existed && len(peerGitRefCooldownEntries) >= maxPeerGitRefCooldownEntries {
+		var oldestKey string
+		var oldestUntil time.Time
+		for k, v := range peerGitRefCooldownEntries {
+			if oldestKey == "" || v.until.Before(oldestUntil) {
+				oldestKey, oldestUntil = k, v.until
+			}
+		}
+		if oldestKey != "" {
+			delete(peerGitRefCooldownEntries, oldestKey)
+		}
+	}
+	peerGitRefCooldownEntries[key] = peerGitRefCooldownEntry{
+		failures: failures,
+		until:    now.Add(dur),
+	}
+	return true, dur
+}
+
+func isPeerGitRefHealthyAt(peerNum string, now time.Time) bool {
+	key := strings.TrimSpace(peerNum)
+	if key == "" {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	gitRefCooldownMu.Lock()
+	ent, ok := peerGitRefCooldownEntries[key]
+	gitRefCooldownMu.Unlock()
+	return !ok || !now.Before(ent.until)
+}
+
+func clearPeerGitRefFailure(peerNum string) {
+	key := strings.TrimSpace(peerNum)
+	if key == "" {
+		return
+	}
+	gitRefCooldownMu.Lock()
+	delete(peerGitRefCooldownEntries, key)
+	gitRefCooldownMu.Unlock()
+}
+
+// isPeerGitRefFetchFailureText matches deterministic remote git_ref fetch failures
+// (auth/credential, helper abort, unreachable/missing remote, or generic exit 128)
+// while excluding transient single-ref propagation misses.
+func isPeerGitRefFetchFailureText(text string) bool {
+	low := strings.ToLower(text)
+	if !strings.Contains(low, "git fetch remote ref") {
+		return false
+	}
+	if strings.Contains(low, "couldn't find remote ref") || strings.Contains(low, "could not find remote ref") {
+		return false
+	}
+	for _, needle := range []string{
+		"exit status 128",
+		"login required",
+		"remote helper",
+		"authentication failed",
+		"could not read from remote",
+		"permission denied",
+		"terminal prompts disabled",
+		"unable to access",
+		"does not appear to be a git repository",
+		"not a git repository",
+		"no such remote",
+		"expired",
+		"401 unauthorized",
+		"403 forbidden",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
 }
