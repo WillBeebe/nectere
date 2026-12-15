@@ -64,8 +64,35 @@
       if (t.task_id) byId.set(t.task_id, t.name);
     }
     for (const t of tasks) depsByTask.set(t.name, extractTaskDeps(t, byId));
-    const statusOf = (t) => String(t?.status || '').trim().toLowerCase();
-    const rankOf = (t) => RECOVERY_STATUS_RANK[statusOf(t)] || 0;
+    const statusByName = new Map();
+    const rankByName = new Map();
+    const hardDepsByTask = new Map();
+    const revIncDeps = new Map();
+    const revHardDeps = new Map();
+    const isHardAcc = (d) => (!d.outcome || d.outcome === 'accepted') && d.onSkip !== 'continue';
+    const addRev = (map, k, v) => {
+      let arr = map.get(k);
+      if (!arr) { arr = []; map.set(k, arr); }
+      arr.push(v);
+    };
+    const statusOf = (t) => (t ? (statusByName.get(t.name) ?? String(t.status || '').trim().toLowerCase()) : '');
+    const rankOf = (t) => (t ? (rankByName.get(t.name) ?? (RECOVERY_STATUS_RANK[statusOf(t)] || 0)) : 0);
+    for (const t of tasks) {
+      const st = String(t?.status || '').trim().toLowerCase();
+      statusByName.set(t.name, st);
+      rankByName.set(t.name, RECOVERY_STATUS_RANK[st] || 0);
+      const deps = depsByTask.get(t.name);
+      const hard = [];
+      for (let i = 0; i < deps.length; i++) {
+        const d = deps[i];
+        if (d.outcome === 'incomplete' && d.name !== t.name) addRev(revIncDeps, t.name, d.name);
+        if (isHardAcc(d)) {
+          hard.push(d);
+          addRev(revHardDeps, d.name, t.name);
+        }
+      }
+      hardDepsByTask.set(t.name, hard);
+    }
     const isInc = (t) => statusOf(t) === 'incomplete';
     const cleanName = (raw) => String(raw || '').trim();
     const getSupList = (t) => {
@@ -120,73 +147,113 @@
         explicitSup.add(src);
       }
     }
+    const revSupSource = new Map();
+    const supQueue = [];
+    const supQueued = new Set();
+    const enqueueSup = (name) => {
+      if (supQueued.has(name)) return;
+      supQueued.add(name);
+      supQueue.push(name);
+    };
+    const recordSupLink = (pName, cand) => {
+      supersededBy.set(pName, cand);
+      addRev(revSupSource, cand.name, pName);
+      enqueueSup(pName);
+    };
     const consider = (pName, cand) => {
       const [r, prev] = [rankOf(cand), supersededBy.get(pName)];
       if (r <= 0 || (prev && r <= rankOf(prev))) return false;
-      supersededBy.set(pName, cand);
+      recordSupLink(pName, cand);
       return true;
     };
-    const fixpoint = (step) => { for (let i = 0; i < tasks.length; i++) if (!step()) break; };
+    for (const [pName, cand] of supersededBy.entries()) {
+      addRev(revSupSource, cand.name, pName);
+      enqueueSup(pName);
+    }
     for (const t of tasks) {
-      if (rankOf(t) > 0) for (const d of depsByTask.get(t.name)) {
-        if (d.outcome === 'incomplete' && d.name !== t.name && isInc(byName.get(d.name))) consider(d.name, t);
+      if (rankOf(t) > 0) {
+        const incTargets = revIncDeps.get(t.name) || [];
+        for (let i = 0; i < incTargets.length; i++) {
+          const dn = incTargets[i];
+          if (isInc(byName.get(dn))) consider(dn, t);
+        }
       }
     }
-    fixpoint(() => {
-      let ch = false;
-      for (const t of tasks) {
-        const st = statusOf(t);
-        const term = (st === 'incomplete' || st === 'superseded' || explicitSup.has(t.name)) ? supersededBy.get(t.name) : null;
-        if (!term) continue;
-        const deeper = supersededBy.get(term.name);
-        if (deeper && deeper.name !== t.name && deeper.name !== term.name && rankOf(deeper) > rankOf(term)) {
-          supersededBy.set(t.name, deeper);
-          ch = true;
-          continue;
-        }
-        if (st === 'incomplete') for (const d of depsByTask.get(t.name)) {
-          if (d.outcome === 'incomplete' && d.name !== t.name && d.name !== term.name && isInc(byName.get(d.name)) && consider(d.name, term)) ch = true;
+    for (let qi = 0; qi < supQueue.length; qi++) {
+      const name = supQueue[qi];
+      supQueued.delete(name);
+      const st = statusByName.get(name) || '';
+      const term = (st === 'incomplete' || st === 'superseded' || explicitSup.has(name)) ? supersededBy.get(name) : null;
+      if (!term) continue;
+      const deeper = supersededBy.get(term.name);
+      if (deeper && deeper.name !== name && deeper.name !== term.name && rankOf(deeper) > rankOf(term)) {
+        recordSupLink(name, deeper);
+        continue;
+      }
+      const upstreamPtrs = revSupSource.get(name) || [];
+      for (let i = 0; i < upstreamPtrs.length; i++) {
+        const uName = upstreamPtrs[i];
+        const uCur = supersededBy.get(uName);
+        if (uCur && uCur.name === name && term.name !== uName && term.name !== name && rankOf(term) > rankOf(uCur)) {
+          recordSupLink(uName, term);
         }
       }
-      return ch;
-    });
+      if (st === 'incomplete') {
+        const incTargets = revIncDeps.get(name) || [];
+        for (let i = 0; i < incTargets.length; i++) {
+          const dn = incTargets[i];
+          if (dn !== name && dn !== term.name && isInc(byName.get(dn))) consider(dn, term);
+        }
+      }
+    }
     for (const info of bypassedBy.values()) {
       if (info.explicit && info.bypassedByTask && !info.recoveryTask) {
         const rec = supersededBy.get(info.bypassedByTask);
         if (rec) info.recoveryTask = rec;
       }
     }
-    const isHardAcc = (d) => (!d.outcome || d.outcome === 'accepted') && d.onSkip !== 'continue';
     const unrec = new Set();
-    fixpoint(() => {
-      let ch = false;
-      for (const t of tasks) {
-        if (unrec.has(t.name) || statusOf(t) !== 'waiting_deps') continue;
-        const dead = depsByTask.get(t.name).filter(isHardAcc).some((d) => {
-          if (unrec.has(d.name)) return true;
-          const up = byName.get(d.name);
-          if (!up) return false;
-          const st = statusOf(up);
-          const upHasSup = supersededBy.has(up.name);
-          return st === 'rejected'
-            || (st === 'incomplete' && !upHasSup)
-            || st === 'skipped'
-            || st === 'cancelled'
-            || (st === 'superseded' && (!upHasSup || explicitSup.has(up.name)))
-            || st === 'bypassed';
-        });
-        if (!dead) continue;
-        unrec.add(t.name);
-        ch = true;
+    const unrecQueue = [];
+    for (const t of tasks) {
+      const st = statusByName.get(t.name) || '';
+      const hasSup = supersededBy.has(t.name);
+      if (st === 'rejected' || (st === 'incomplete' && !hasSup) || st === 'skipped'
+        || st === 'cancelled' || (st === 'superseded' && (!hasSup || explicitSup.has(t.name))) || st === 'bypassed') {
+        unrecQueue.push(t.name);
       }
-      return ch;
-    });
-    fixpoint(() => {
-      let ch = false;
-      for (const t of tasks) {
-        if (bypassedBy.has(t.name) || unrec.has(t.name) || statusOf(t) !== 'waiting_deps') continue;
-        let best = null;
-        for (const d of depsByTask.get(t.name).filter(isHardAcc)) {
+    }
+    for (let qi = 0; qi < unrecQueue.length; qi++) {
+      const deadName = unrecQueue[qi];
+      const down = revHardDeps.get(deadName) || [];
+      for (let i = 0; i < down.length; i++) {
+        const dn = down[i];
+        if (unrec.has(dn) || statusByName.get(dn) !== 'waiting_deps') continue;
+        unrec.add(dn);
+        unrecQueue.push(dn);
+      }
+    }
+    const bypQueue = [];
+    const bypQueued = new Set();
+    const enqueueByp = (name) => {
+      if (bypQueued.has(name)) return;
+      bypQueued.add(name);
+      bypQueue.push(name);
+    };
+    for (const name of supersededBy.keys()) enqueueByp(name);
+    for (const [name, info] of bypassedBy.entries()) if (info?.recoveryTask) enqueueByp(name);
+    for (let qi = 0; qi < bypQueue.length; qi++) {
+      const srcName = bypQueue[qi];
+      bypQueued.delete(srcName);
+      const down = revHardDeps.get(srcName) || [];
+      for (let i = 0; i < down.length; i++) {
+        const dn = down[i];
+        if (unrec.has(dn) || statusByName.get(dn) !== 'waiting_deps') continue;
+        const curByp = bypassedBy.get(dn);
+        if (curByp?.explicit) continue;
+        let best = curByp || null;
+        const hard = hardDepsByTask.get(dn) || [];
+        for (let j = 0; j < hard.length; j++) {
+          const d = hard[j];
           const prev = bypassedBy.get(d.name);
           const supTask = byName.get(d.name);
           const recTask = supersededBy.get(d.name);
@@ -194,48 +261,83 @@
             : (prev && prev.recoveryTask) ? { supersededTask: prev.supersededTask, recoveryTask: prev.recoveryTask, viaTask: supTask || prev.viaTask } : null;
           if (cand && (!best || rankOf(cand.recoveryTask) > rankOf(best.recoveryTask))) best = cand;
         }
-        if (!best) continue;
-        bypassedBy.set(t.name, best);
-        ch = true;
+        if (best && best !== curByp) {
+          bypassedBy.set(dn, best);
+          enqueueByp(dn);
+        }
       }
-      return ch;
-    });
+    }
     return { supersededBy, bypassedBy, supersededByAll, explicitSuperseded: explicitSup };
   }
 
+  const CROSSING_REDUCE_MAX_LAYER = 40;
   function buildAdj(nodes, edges) {
-    const byKey = new Map(nodes.map((n) => [n.key, n]));
-    const inM = new Map(nodes.map((n) => [n.key, []]));
-    const outM = new Map(nodes.map((n) => [n.key, []]));
-    for (const e of edges) {
-      if (!byKey.has(e.from) || !byKey.has(e.to) || e.from === e.to) continue;
-      if (!inM.get(e.to).includes(e.from)) inM.get(e.to).push(e.from);
-      if (!outM.get(e.from).includes(e.to)) outM.get(e.from).push(e.to);
+    const byKey = new Map();
+    const inM = new Map();
+    const outM = new Map();
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      byKey.set(n.key, n);
+      inM.set(n.key, []);
+      outM.set(n.key, []);
+    }
+    const seen = new Set();
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (e.from === e.to || !byKey.has(e.from) || !byKey.has(e.to)) continue;
+      const pair = `${e.from}\x00${e.to}`;
+      if (seen.has(pair)) continue;
+      seen.add(pair);
+      inM.get(e.to).push(e.from);
+      outM.get(e.from).push(e.to);
     }
     return { byKey, inM, outM };
   }
   function deriveGroupLabel(nodes) {
-    const names = nodes.map((n) => String(n.title || n.id || ''));
-    if (!names.length) return 'Group';
-    let prefix = names[0];
-    for (let i = 1; i < names.length; i++) while (prefix && !names[i].startsWith(prefix)) prefix = prefix.slice(0, -1);
+    if (!nodes.length) return 'Group';
+    let prefix = String(nodes[0].title || nodes[0].id || '');
+    for (let i = 1; i < nodes.length && prefix; i++) {
+      const s = String(nodes[i].title || nodes[i].id || '');
+      while (prefix && !s.startsWith(prefix)) prefix = prefix.slice(0, -1);
+    }
     prefix = prefix.replace(/^t\d*[_-]/i, '').replace(/[_-\d\s]+$/, '').trim();
     return prefix.length >= 3 ? sentenceCase(prefix) : 'Parallel tasks';
   }
-  function computeDepths(nodes, edges) {
-    const { inM } = buildAdj(nodes, edges);
+  function computeDepths(nodes, edges, adjArg) {
+    const { inM } = adjArg || buildAdj(nodes, edges);
     const memo = new Map();
-    const visit = (k, seen) => {
-      if (memo.has(k)) return memo.get(k);
-      if (seen.has(k)) return 0;
-      seen.add(k);
-      let d = 0;
-      for (const p of (inM.get(k) || [])) d = Math.max(d, visit(p, seen) + 1);
-      seen.delete(k);
-      memo.set(k, d);
-      return d;
-    };
-    for (const n of nodes) visit(n.key, new Set());
+    const visiting = new Set();
+    const stack = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const rootKey = nodes[i].key;
+      if (memo.has(rootKey)) continue;
+      stack.push(rootKey, 0);
+      while (stack.length) {
+        const idx = stack.pop();
+        const k = stack.pop();
+        if (memo.has(k)) continue;
+        const preds = inM.get(k) || [];
+        if (idx === 0) visiting.add(k);
+        let nextIdx = idx;
+        while (nextIdx < preds.length) {
+          const p = preds[nextIdx];
+          if (!memo.has(p) && !visiting.has(p)) {
+            stack.push(k, nextIdx + 1, p, 0);
+            break;
+          }
+          nextIdx += 1;
+        }
+        if (nextIdx === preds.length) {
+          let d = 0;
+          for (let j = 0; j < preds.length; j++) {
+            const pd = memo.get(preds[j]);
+            if (pd !== undefined && pd + 1 > d) d = pd + 1;
+          }
+          visiting.delete(k);
+          memo.set(k, d);
+        }
+      }
+    }
     return memo;
   }
   function rewriteClusteredEdges(edges, remap, keptKeys) {
@@ -287,40 +389,123 @@
       if (remap.size) {
         nodes = kept;
         edges = rewriteClusteredEdges(edges, remap, new Set(nodes.map((x) => x.key)));
+        return true;
       }
+      return false;
     };
-    const depths = computeDepths(nodes, edges);
-    const { inM, outM } = buildAdj(nodes, edges);
+    const isLarge = raw.nodes.length > 48;
+    const adj1 = buildAdj(nodes, edges);
+    const depths = computeDepths(nodes, edges, adj1);
+    const { inM, outM } = adj1;
     const groups = new Map();
-    const sigOf = (n) => `${depths.get(n.key) || 0}|${n.kind}|`
-      + `${inM.get(n.key).slice().sort().join(',')}|${outM.get(n.key).slice().sort().join(',')}`;
-    for (const n of nodes) {
-      if (n.shape !== 'rect' || n.dock || isGhostBucket(n.bucket) || n.bucket === 'waiting_hold') continue;
-      const s = sigOf(n);
-      (groups.get(s) || groups.set(s, []).get(s)).push(n);
+    const ghostGroups = new Map();
+    const sigByKey = new Map();
+    const buildSig = (n) => {
+      const ins = inM.get(n.key);
+      const outs = outM.get(n.key);
+      const d = depths.get(n.key) || 0;
+      if (!ins.length && !outs.length) return `${d}|${n.kind}||`;
+      const inStr = ins.length > 1 ? ins.slice().sort().join(',') : (ins[0] || '');
+      const outStr = outs.length > 1 ? outs.slice().sort().join(',') : (outs[0] || '');
+      return `${d}|${n.kind}|${inStr}|${outStr}`;
+    };
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n.shape !== 'rect' || n.dock || n.bucket === 'waiting_hold') continue;
+      if (isGhostBucket(n.bucket)) {
+        if (!isLarge) continue;
+        const gs = `g:${n.bucket}|${buildSig(n)}`;
+        sigByKey.set(n.key, gs);
+        let arr = ghostGroups.get(gs);
+        if (!arr) { arr = []; ghostGroups.set(gs, arr); }
+        arr.push(n);
+        continue;
+      }
+      const s = buildSig(n);
+      sigByKey.set(n.key, s);
+      let entry = groups.get(s);
+      if (!entry) {
+        entry = { items: [], hasHot: false, byBucket: null };
+        groups.set(s, entry);
+      }
+      entry.items.push(n);
+      if (!entry.hasHot && isHotBucket(n.bucket)) entry.hasHot = true;
     }
     const usedGroupSigs = new Set();
-    applyPass((n) => {
-      const s = (n.shape === 'rect' && !n.dock && !isGhostBucket(n.bucket) && n.bucket !== 'waiting_hold') ? sigOf(n) : '';
-      const grp = (s && !usedGroupSigs.has(s)) ? groups.get(s) : null;
-      if (!grp || grp.length < 4 || grp.some((m) => isHotBucket(m.bucket))) return null;
-      usedGroupSigs.add(s);
-      const ck = `cluster:fan:${grp[0].key}`;
-      if (expandedClusters.has(ck)) return null;
-      const ok = grp.filter((m) => m.bucket === 'ok').length;
-      const wt = grp.filter((m) => m.bucket === 'waiting').length;
+    const bucketSubLabel = (bucket, len, ok, wt) => {
+      if (bucket === 'running') return `${len} active`;
+      if (bucket === 'failed') return `${len} failed`;
+      if (bucket === 'blocked') return `${len} blocked`;
+      if (bucket === 'waiting') return `${len} in review`;
+      if (bucket === 'pending') return `${len} pending`;
+      if (isGhostBucket(bucket)) return `${len} ${bucket}`;
+      return `${ok}/${len} done${ok < len && wt > 0 ? ` · ${wt} review` : ''}`;
+    };
+    const makeFanCluster = (ck, grp, fixedBucket) => {
+      let ok = 0;
+      let wt = 0;
+      for (let i = 0; i < grp.length; i++) {
+        if (grp[i].bucket === 'ok') ok += 1;
+        else if (grp[i].bucket === 'waiting') wt += 1;
+      }
       const lbl = deriveGroupLabel(grp);
-      const sub = `${ok}/${grp.length} done${ok < grp.length && wt > 0 ? ` · ${wt} review` : ''}`;
+      const bucket = fixedBucket || (ok === grp.length ? 'ok' : wt > 0 ? 'waiting' : 'pending');
+      const sub = fixedBucket ? bucketSubLabel(fixedBucket, grp.length, ok, wt)
+        : `${ok}/${grp.length} done${ok < grp.length && wt > 0 ? ` · ${wt} review` : ''}`;
       return {
         members: grp,
         node: {
           key: ck, kind: 'cluster', id: ck, shape: 'cluster', title: `${lbl} · ${grp.length}`, subtitle: sub,
           tooltip: `${lbl}: ${grp.length} grouped items (${sub}). Click to expand.`,
-          bucket: ok === grp.length ? 'ok' : wt > 0 ? 'waiting' : 'pending', children: grp.map((m) => m.key),
+          bucket, children: grp.map((m) => m.key),
         },
       };
+    };
+    const pass1Changed = applyPass((n) => {
+      const s = sigByKey.get(n.key);
+      if (!s) return null;
+      if (isGhostBucket(n.bucket)) {
+        if (usedGroupSigs.has(s)) return null;
+        const gGrp = ghostGroups.get(s);
+        if (!gGrp || gGrp.length < 12) return null;
+        usedGroupSigs.add(s);
+        const ck = `cluster:fan:g:${n.bucket}:${gGrp[0].key}`;
+        if (expandedClusters.has(ck)) return null;
+        return makeFanCluster(ck, gGrp, n.bucket);
+      }
+      const entry = groups.get(s);
+      if (!entry || entry.items.length < 4) return null;
+      const grp = entry.items;
+      if (!entry.hasHot) {
+        if (usedGroupSigs.has(s)) return null;
+        usedGroupSigs.add(s);
+        const ck = `cluster:fan:${grp[0].key}`;
+        if (expandedClusters.has(ck)) return null;
+        return makeFanCluster(ck, grp, null);
+      }
+      if (!isLarge || grp.length < 24) return null;
+      if (!entry.byBucket) {
+        entry.byBucket = new Map();
+        for (let i = 0; i < grp.length; i++) {
+          const m = grp[i];
+          const b = m.bucket || 'pending';
+          let sub = entry.byBucket.get(b);
+          if (!sub) { sub = []; entry.byBucket.set(b, sub); }
+          sub.push(m);
+        }
+      }
+      const b = n.bucket || 'pending';
+      const bSig = `${s}\x1f${b}`;
+      if (usedGroupSigs.has(bSig)) return null;
+      const sub = entry.byBucket.get(b);
+      const minSz = isHotBucket(b) ? 12 : 8;
+      if (!sub || sub.length < minSz) return null;
+      usedGroupSigs.add(bSig);
+      const ck = `cluster:fan:${grp[0].key}:${b}`;
+      if (expandedClusters.has(ck)) return null;
+      return makeFanCluster(ck, sub, b);
     });
-    const { byKey, inM: cIn, outM: cOut } = buildAdj(nodes, edges);
+    const { byKey, inM: cIn, outM: cOut } = pass1Changed ? buildAdj(nodes, edges) : adj1;
     const isSettled = (n) => n && n.shape === 'rect' && n.bucket === 'ok' && !n.dock;
     applyPass((n, visited) => {
       const preds = cIn.get(n.key) || [];
@@ -338,36 +523,67 @@
       }
       const ck = `cluster:chain:${chain[0].key}`;
       if (chain.length < 3 || expandedClusters.has(ck)) return null;
+      const tipPath = chain.length > 12
+        ? `${chain.slice(0, 5).map((x) => x.title).join(' → ')} → … (+${chain.length - 8}) → ${chain.slice(-3).map((x) => x.title).join(' → ')}`
+        : chain.map((x) => x.title).join(' → ');
       return {
         members: chain,
         node: {
           key: ck, kind: 'cluster', id: ck, shape: 'cluster', title: `${chain.length} settled steps`,
           subtitle: `${trim(chain[0].title, 10)} → ${trim(chain[chain.length - 1].title, 10)}`,
-          tooltip: `${chain.map((x) => x.title).join(' → ')}. Click to expand.`, bucket: 'ok', children: chain.map((x) => x.key),
+          tooltip: `${tipPath}. Click to expand.`, bucket: 'ok', children: chain.map((x) => x.key),
         },
       };
     });
     return { nodes, edges, hasCollapsed };
   }
   function buildOrderedLayers(nodes, edges) {
-    const depths = computeDepths(nodes, edges);
-    const origIdx = new Map(nodes.map((n, i) => [n.key, i]));
+    const adj = buildAdj(nodes, edges);
+    const depths = computeDepths(nodes, edges, adj);
     const layers = [];
-    for (const n of nodes) (layers[depths.get(n.key) || 0] ||= []).push(n);
-    const dense = layers.filter((l) => l && l.length);
-    const { inM: parents, outM: children } = buildAdj(nodes, edges);
-    const orderPos = () => new Map(dense.flatMap((l) => l.map((n, idx) => [n.key, idx])));
-    const sortBy = (layer, nbMap, posMap) => layer.sort((a, b) => {
-      const avg = (n) => {
-        const vs = (nbMap.get(n.key) || []).map((k) => posMap.get(k)).filter((v) => v !== undefined);
-        return vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : posMap.get(n.key);
-      };
-      const [ba, bb] = [avg(a), avg(b)];
-      return Math.abs(ba - bb) > 0.01 ? ba - bb : (origIdx.get(a.key) || 0) - (origIdx.get(b.key) || 0);
-    });
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const d = depths.get(n.key) || 0;
+      (layers[d] ||= []).push(n);
+    }
+    const dense = [];
+    for (let i = 0; i < layers.length; i++) if (layers[i] && layers[i].length) dense.push(layers[i]);
+    if (dense.length <= 1) return dense;
+    const origIdx = new Map();
+    const posMap = new Map();
+    for (let i = 0; i < nodes.length; i++) origIdx.set(nodes[i].key, i);
+    for (let li = 0; li < dense.length; li++) {
+      const l = dense[li];
+      for (let idx = 0; idx < l.length; idx++) posMap.set(l[idx].key, idx);
+    }
+    const { inM: parents, outM: children } = adj;
+    const bary = new Map();
+    const sortBy = (layer, nbMap) => {
+      if (layer.length <= 1 || layer.length > CROSSING_REDUCE_MAX_LAYER) return;
+      bary.clear();
+      for (let i = 0; i < layer.length; i++) {
+        const key = layer[i].key;
+        const nbs = nbMap.get(key);
+        let sum = 0;
+        let cnt = 0;
+        if (nbs) {
+          for (let j = 0; j < nbs.length; j++) {
+            const v = posMap.get(nbs[j]);
+            if (v !== undefined) { sum += v; cnt += 1; }
+          }
+        }
+        bary.set(key, cnt ? sum / cnt : posMap.get(key));
+      }
+      layer.sort((a, b) => {
+        const ba = bary.get(a.key);
+        const bb = bary.get(b.key);
+        return Math.abs(ba - bb) > 0.01 ? ba - bb : (origIdx.get(a.key) || 0) - (origIdx.get(b.key) || 0);
+      });
+      for (let i = 0; i < layer.length; i++) posMap.set(layer[i].key, i);
+    };
     for (let pass = 0; pass < 2; pass++) {
-      for (let i = 1; i < dense.length; i++) sortBy(dense[i], parents, orderPos());
-      for (let i = dense.length - 2; i >= 0; i--) sortBy(dense[i], children, orderPos());
+      for (let i = 1; i < dense.length; i++) sortBy(dense[i], parents);
+      for (let i = dense.length - 2; i >= 0; i--) sortBy(dense[i], children);
     }
     return dense;
   }
@@ -469,7 +685,9 @@
     let bodyH = 0;
     rows.forEach((row, rIdx) => {
       row._w = row.reduce((s, it, i) => s + it.fw + (i > 0 ? DOCK.TASK_GAP_X : 0), 0);
-      row._h = Math.max(...row.map((it) => it.fh), DOCK.TASK_H);
+      let rh = DOCK.TASK_H;
+      for (let i = 0; i < row.length; i++) if (row[i].fh > rh) rh = row[i].fh;
+      row._h = rh;
       maxRowW = Math.max(maxRowW, row._w);
       bodyH += row._h + (rIdx > 0 ? DOCK.TASK_GAP_Y : 0);
     });
@@ -624,12 +842,24 @@
       const denseW = Math.min(metrics.cardWMax, Math.max(metrics.denseLrMin, avail));
       const clusterW = Math.max(baseW, Math.min(metrics.cardWMax, Math.round(lerpNum(212, 248, metrics.t))));
       const nwOf = (n) => (isDense(n) ? denseW : (isCluster(n) ? clusterW : baseW));
-      const colWidths = layers.map((l) => Math.max(baseW, ...l.map((n) => Math.max(nwOf(n), dockMetrics.get(n.key)?.w || 0))));
-      const colHeights = layers.map((l) => l.reduce((s, n, i) => {
-        const dm = dockMetrics.get(n.key);
-        return s + nodeH(n) + (dm ? DOCK.STEM_H + dm.h : 0) + (i > 0 ? gapY : 0);
-      }, 0));
-      const maxColH = Math.max(...colHeights, 54);
+      const colWidths = layers.map((l) => {
+        let mw = baseW;
+        for (let i = 0; i < l.length; i++) {
+          const w = Math.max(nwOf(l[i]), dockMetrics.get(l[i].key)?.w || 0);
+          if (w > mw) mw = w;
+        }
+        return mw;
+      });
+      const colHeights = layers.map((l) => {
+        let s = 0;
+        for (let i = 0; i < l.length; i++) {
+          const dm = dockMetrics.get(l[i].key);
+          s += nodeH(l[i]) + (dm ? DOCK.STEM_H + dm.h : 0) + (i > 0 ? gapY : 0);
+        }
+        return s;
+      });
+      let maxColH = 54;
+      for (let i = 0; i < colHeights.length; i++) if (colHeights[i] > maxColH) maxColH = colHeights[i];
       let curX = pad;
       layers.forEach((layer, cIdx) => {
         const cw = colWidths[cIdx];
@@ -727,8 +957,125 @@
     return { d: `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2 };
   }
 
+  function buildSpatialIndex(nodes, edges, pos, cellSize = 320) {
+    const inv = 1 / cellSize;
+    const keyOf = (cx, cy) => (cy + 0x80000) * 0x1000000 + (cx + 0x80000);
+    const nodeItems = [];
+    const nodeCells = new Map();
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const b = pos.get(n.key);
+      if (!b) continue;
+      const x0 = Math.min(b.x, b.fx ?? b.x) - 4;
+      const y0 = b.y - 4;
+      const x1 = Math.max(b.x + b.w, b.fx !== undefined ? b.fx + b.fw : b.x + b.w) + 4;
+      const y1 = b.y + (b.fh || b.h) + 4;
+      const rec = { key: n.key, x0, y0, x1, y1 };
+      nodeItems.push(rec);
+      const cx0 = Math.floor(x0 * inv);
+      const cy0 = Math.floor(y0 * inv);
+      const cx1 = Math.floor(x1 * inv);
+      const cy1 = Math.floor(y1 * inv);
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const ck = keyOf(cx, cy);
+          let bucket = nodeCells.get(ck);
+          if (!bucket) { bucket = []; nodeCells.set(ck, bucket); }
+          bucket.push(rec);
+        }
+      }
+    }
+    const edgeItems = [];
+    const edgeCells = new Map();
+    const longEdges = [];
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      const s = pos.get(e.from);
+      const d = pos.get(e.to);
+      if (!s || !d) continue;
+      const x0 = Math.min(s.x, d.x) - 24;
+      const y0 = Math.min(s.y, d.y) - 24;
+      const x1 = Math.max(s.x + s.w, d.x + d.w) + 24;
+      const y1 = Math.max(s.y + (s.fh || s.h), d.y + (d.fh || d.h)) + 24;
+      const rec = { key: e.key, x0, y0, x1, y1 };
+      edgeItems.push(rec);
+      const cx0 = Math.floor(x0 * inv);
+      const cy0 = Math.floor(y0 * inv);
+      const cx1 = Math.floor(x1 * inv);
+      const cy1 = Math.floor(y1 * inv);
+      if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 64) {
+        longEdges.push(rec);
+        continue;
+      }
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const ck = keyOf(cx, cy);
+          let bucket = edgeCells.get(ck);
+          if (!bucket) { bucket = []; edgeCells.set(ck, bucket); }
+          bucket.push(rec);
+        }
+      }
+    }
+    const hits = (r, x0, y0, x1, y1) => r.x1 >= x0 && r.x0 <= x1 && r.y1 >= y0 && r.y0 <= y1;
+    const collect = (items, cells, extras, x0, y0, x1, y1, outSet, outArr) => {
+      const cx0 = Math.floor(x0 * inv);
+      const cy0 = Math.floor(y0 * inv);
+      const cx1 = Math.floor(x1 * inv);
+      const cy1 = Math.floor(y1 * inv);
+      const span = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+      if (span > items.length) {
+        for (let i = 0; i < items.length; i++) {
+          const r = items[i];
+          if (hits(r, x0, y0, x1, y1)) {
+            outSet.add(r.key);
+            if (outArr) outArr.push(r.key);
+          }
+        }
+        return;
+      }
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const bucket = cells.get(keyOf(cx, cy));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const r = bucket[i];
+            if (!outSet.has(r.key) && hits(r, x0, y0, x1, y1)) {
+              outSet.add(r.key);
+              if (outArr) outArr.push(r.key);
+            }
+          }
+        }
+      }
+      if (extras) {
+        for (let i = 0; i < extras.length; i++) {
+          const r = extras[i];
+          if (!outSet.has(r.key) && hits(r, x0, y0, x1, y1)) {
+            outSet.add(r.key);
+            if (outArr) outArr.push(r.key);
+          }
+        }
+      }
+    };
+    return {
+      query(x0, y0, x1, y1) {
+        const nodeKeys = new Set();
+        const nodeKeyList = [];
+        const edgeKeys = new Set();
+        const edgeKeyList = [];
+        collect(nodeItems, nodeCells, null, x0, y0, x1, y1, nodeKeys, nodeKeyList);
+        collect(edgeItems, edgeCells, longEdges, x0, y0, x1, y1, edgeKeys, edgeKeyList);
+        return { nodeKeys, nodeKeyList, edgeKeys, edgeKeyList };
+      },
+      queryNodeKeys(x0, y0, x1, y1) {
+        const nodeKeys = new Set();
+        collect(nodeItems, nodeCells, null, x0, y0, x1, y1, nodeKeys, null);
+        return nodeKeys;
+      },
+    };
+  }
+
   Object.assign(G, {
-    extractTaskDeps, computeTaskRecoveryLineage, clusterGraph, DOCK, DOCK_PROG_COLORS,
+    extractTaskDeps, computeTaskRecoveryLineage, clusterGraph, buildSpatialIndex, DOCK, DOCK_PROG_COLORS,
     humanizeTaskTitle, getDockProgressStyle, dockProgressSegments, clampNum, lerpNum,
     readUIScalePref, optionCScaleMetrics, computeLayout, edgeGeometry,
   });

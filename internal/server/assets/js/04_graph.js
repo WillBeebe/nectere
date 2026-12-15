@@ -22,7 +22,9 @@
   const addTip = (p, txt) => addSvg(p, 'title', {}, txt);
   const addSpecs = (p, specs) => specs.forEach(([t, a, x]) => addSvg(p, t, a, x));
   const showEl = (el, on) => {
-    if (el) el.style.display = on ? '' : 'none';
+    if (!el) return;
+    const want = on ? '' : 'none';
+    if (el.style.display !== want) el.style.display = want;
   };
   const glyphIdForNode = (b, o = {}) => (
     b === 'superseded' ? 'g-superseded'
@@ -777,6 +779,7 @@
 
   const GYRO_SESSION_SALT = Math.floor(Math.random() * 0x7fffffff);
   const GYRO_FRAME_MS = 50; // 20 FPS calm orbital cadence (~3x-6x less CPU/GC than 60-120Hz)
+  const GYRO_MAX_ACTIVE = 24;
   const gyroItems = new Map();
   let gyroRaf = 0;
   let gyroSimTime = 1.4;
@@ -792,7 +795,10 @@
         for (let i = 0; i < entries.length; i++) {
           const ent = entries[i];
           const item = gyroItems.get(ent.target);
-          if (item) item.inViewport = Boolean(ent.isIntersecting);
+          if (item) {
+            item.inViewport = Boolean(ent.isIntersecting);
+            item.priority = effectiveGyroPriority(ent.target, item.inViewport, item.explicitPriority);
+          }
         }
       }, { rootMargin: '64px' });
     } catch (_) {
@@ -840,21 +846,155 @@
     return v;
   }
 
+  const GYRO_HIDDEN_SEL = '.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]';
+  function isPlanDetailOpen() {
+    const dlg = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+      ? document.getElementById('plan-detail') : null;
+    return Boolean(dlg && dlg.open);
+  }
+  function isGyroHidden(el, detailOpenArg) {
+    if (!el || typeof el.closest !== 'function') return false;
+    if (el.closest(GYRO_HIDDEN_SEL)) return true;
+    const ownDialog = el.closest('dialog');
+    if (ownDialog && !ownDialog.open) return true;
+    const detailOpen = detailOpenArg !== undefined ? detailOpenArg : isPlanDetailOpen();
+    if (detailOpen && !el.closest('#plan-detail, dialog[open]')) return true;
+    return false;
+  }
+
+  function inferGyroBasePriority(cv) {
+    let p = 0;
+    const node = typeof cv?.closest === 'function' ? cv.closest('[data-node-key], [data-key], [data-member]') : null;
+    if (node) {
+      if (node.classList?.contains?.('is-selected')) p += 1000;
+      if (node.getAttribute?.('data-hover') === 'true') p += 400;
+      const b = node.getAttribute?.('data-bucket') || '';
+      if (b === 'running') p += 200;
+      else if (b === 'failed' || b === 'blocked') p += 100;
+      else if (b === 'waiting') p += 50;
+      else if (b === 'ok') p += 10;
+    }
+    return p;
+  }
+
+  function effectiveGyroPriority(cv, inViewport, explicitPrio, detailOpenArg) {
+    if (isGyroHidden(cv, detailOpenArg)) return -1000;
+    const base = (typeof explicitPrio === 'number' && Number.isFinite(explicitPrio))
+      ? explicitPrio : inferGyroBasePriority(cv);
+    return base + (inViewport ? 500 : 0);
+  }
+
+  function renderStaticHtmlGyroFallback(cv, elKey, size) {
+    if (!cv) return null;
+    const s = Math.max(16, Number(size) || Number(cv.getAttribute?.('data-gyro-size')) || 24);
+    const key = String(elKey || cv.getAttribute?.('data-gyro-el') || 'ti').toLowerCase();
+    const seed = cv.getAttribute?.('data-gyro-seed') || '';
+    try { cv.width = 0; cv.height = 0; } catch (_) {}
+    const parent = cv.parentNode;
+    if (parent?.classList?.contains?.('el-badge')) {
+      parent.classList.remove('is-gyro');
+      parent.classList.add('is-gyro-static');
+    }
+    if (typeof document !== 'undefined' && typeof document.createElementNS === 'function' && parent && typeof parent.insertBefore === 'function') {
+      const spec = resolveGyroSpec(key);
+      const c1 = rgbA(spec.c1, 0.78);
+      const c2 = rgbA(spec.c2, 0.72);
+      const attrs = {
+        class: 'gyro-static-svg', viewBox: '0 0 24 24', width: s, height: s,
+        'data-gyro-el': key, 'data-gyro-size': String(s), 'data-gyro-static': 'true', 'aria-hidden': 'true',
+      };
+      if (seed) attrs['data-gyro-seed'] = seed;
+      const svg = svgEl('svg', attrs);
+      if (svg.style) {
+        svg.style.display = 'block';
+        svg.style.width = '100%';
+        svg.style.height = '100%';
+        svg.style.borderRadius = '5px';
+        svg.style.pointerEvents = 'none';
+      }
+      addSpecs(svg, [
+        ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: isLightMode() ? '#0f131d' : '#090c14', stroke: c1, 'stroke-width': 1.1 }],
+        ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c2, 'stroke-width': 0.9, transform: 'rotate(-32 12 12)' }],
+        ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c1, 'stroke-width': 0.9, transform: 'rotate(32 12 12)' }],
+        ['circle', { cx: 12, cy: 12, r: 2.5, fill: spec.coreHex || '#fff3c4' }],
+      ]);
+      parent.insertBefore(svg, cv);
+      if (typeof cv.remove === 'function') cv.remove();
+      else parent.removeChild?.(cv);
+      return svg;
+    }
+    cv.setAttribute?.('data-gyro-static', 'true');
+    return null;
+  }
+
+  function stopGyroRafIfEmpty() {
+    if (!gyroItems.size && gyroRaf && typeof root.cancelAnimationFrame === 'function') {
+      root.cancelAnimationFrame(gyroRaf);
+      gyroRaf = 0;
+    }
+  }
+
+  function gyroUnregisterCanvas(cv, invokeEvict = false) {
+    const item = cv ? gyroItems.get(cv) : null;
+    if (!item) return;
+    try { gyroIO?.unobserve?.(cv); } catch (_) {}
+    try { cv.width = 0; cv.height = 0; } catch (_) {}
+    if (item.host && item.host._gyroCanvas === cv) item.host._gyroCanvas = null;
+    gyroItems.delete(cv);
+    if (invokeEvict && typeof item.onEvict === 'function') {
+      try { item.onEvict(cv, item); } catch (_) {}
+    }
+  }
+
+  function gyroUnregisterSubtree(el) {
+    if (!el || !gyroItems.size) return;
+    if (el.tagName === 'CANVAS') {
+      gyroUnregisterCanvas(el, false);
+    } else {
+      if (el._gyroCanvas) gyroUnregisterCanvas(el._gyroCanvas, false);
+      if (el._refs?.modelPillEl?._gyroCanvas) gyroUnregisterCanvas(el._refs.modelPillEl._gyroCanvas, false);
+      const isLeafNode = Boolean(el._refs && !el.classList?.contains?.('g-dock'));
+      if (gyroItems.size && !isLeafNode && typeof el.querySelectorAll === 'function') {
+        const list = el.querySelectorAll('.gyro-atom-canvas');
+        for (let i = 0; i < list.length; i++) gyroUnregisterCanvas(list[i], false);
+      }
+    }
+    stopGyroRafIfEmpty();
+  }
+
+  function gyroFindLowest(detailOpenArg) {
+    const detailOpen = detailOpenArg !== undefined ? detailOpenArg : isPlanDetailOpen();
+    let lowCv = null;
+    let lowItem = null;
+    for (const [cv, item] of gyroItems.entries()) {
+      item.priority = effectiveGyroPriority(cv, item.inViewport, item.explicitPriority, detailOpen);
+      if (!lowItem || item.priority < lowItem.priority
+        || (item.priority === lowItem.priority && item.createdAt < lowItem.createdAt)) {
+        lowCv = cv;
+        lowItem = item;
+      }
+    }
+    return lowCv ? { cv: lowCv, item: lowItem } : null;
+  }
+
   function gyroPrune() {
     const now = Date.now();
     for (const [cv, item] of gyroItems.entries()) {
       if (cv.isConnected) {
         item.seenConnected = true;
       } else if (item.seenConnected || (now - item.createdAt > 1500)) {
-        try { gyroIO?.unobserve?.(cv); } catch (_) {}
-        try { cv.width = 0; cv.height = 0; } catch (_) {}
-        gyroItems.delete(cv);
+        gyroUnregisterCanvas(cv, false);
       }
     }
-    if (!gyroItems.size && gyroRaf && typeof root.cancelAnimationFrame === 'function') {
-      root.cancelAnimationFrame(gyroRaf);
-      gyroRaf = 0;
-    }
+    stopGyroRafIfEmpty();
+  }
+
+  function gyroCanAcquire(priority) {
+    if (gyroItems.size < GYRO_MAX_ACTIVE) return true;
+    gyroPrune();
+    if (gyroItems.size < GYRO_MAX_ACTIVE) return true;
+    const low = gyroFindLowest();
+    return Boolean(low && priority > low.item.priority);
   }
 
   function gyroSchedule() {
@@ -882,17 +1022,17 @@
       const light = isLightMode();
       const bright = getPlasmaBrightnessFactor();
       const wall = Date.now();
+      const detailOpen = isPlanDetailOpen();
       let visCount = 0;
       for (const [cv, item] of gyroItems.entries()) {
         if (cv.isConnected) item.seenConnected = true;
         else if (item.seenConnected || (wall - item.createdAt > 1500)) {
-          try { gyroIO?.unobserve?.(cv); } catch (_) {}
-          try { cv.width = 0; cv.height = 0; } catch (_) {}
-          gyroItems.delete(cv);
+          gyroUnregisterCanvas(cv, false);
           continue;
         } else continue;
         if (!item.inViewport) continue;
-        if (typeof cv.closest === 'function' && cv.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden')) continue;
+        if (isGyroHidden(cv, detailOpen)) continue;
+        if (visCount >= GYRO_MAX_ACTIVE) continue;
         visCount += 1;
         item.ctx.clearRect(0, 0, item.size, item.size);
         drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright);
@@ -907,8 +1047,22 @@
     }
   }
 
-  function registerGyroCanvas(cv, elKey, size, seedHint) {
-    if (!HAS_CANVAS || !cv || typeof cv.getContext !== 'function') return;
+  function registerGyroCanvas(cv, elKey, size, seedHint, opts = {}) {
+    if (!HAS_CANVAS || !cv || typeof cv.getContext !== 'function') return false;
+    const prev = gyroItems.get(cv);
+    const inViewport = opts.inViewport !== undefined ? Boolean(opts.inViewport) : (prev ? prev.inViewport : true);
+    const explicitPriority = (typeof opts.priority === 'number' && Number.isFinite(opts.priority))
+      ? opts.priority : (prev ? prev.explicitPriority : null);
+    if (!prev && isGyroHidden(cv)) return false;
+    const priority = effectiveGyroPriority(cv, inViewport, explicitPriority);
+    if (!prev && gyroItems.size >= GYRO_MAX_ACTIVE) {
+      gyroPrune();
+      while (gyroItems.size >= GYRO_MAX_ACTIVE) {
+        const low = gyroFindLowest();
+        if (!low || priority <= low.item.priority) return false;
+        gyroUnregisterCanvas(low.cv, true);
+      }
+    }
     const s = Math.max(16, Number(size) || Number(cv.getAttribute?.('data-gyro-size')) || 24);
     const maxDpr = s <= 36 ? 1.5 : 2;
     const dpr = Math.min(Math.max(root.devicePixelRatio || 1, 1.25), maxDpr);
@@ -916,18 +1070,21 @@
     if (cv.width !== px) cv.width = px;
     if (cv.height !== px) cv.height = px;
     const ctx = cv.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return false;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const spec = resolveGyroSpec(elKey);
-    const prev = gyroItems.get(cv);
     const variance = prev ? { tOffset: prev.tOffset, speedMul: prev.speedMul } : resolveGyroVariance(cv, seedHint);
     const item = {
       cv, ctx, size: s, spec,
       tOffset: variance.tOffset,
       speedMul: variance.speedMul,
-      inViewport: prev ? prev.inViewport : true,
+      inViewport,
+      explicitPriority,
+      priority,
+      host: opts.host || prev?.host || null,
+      onEvict: opts.onEvict || prev?.onEvict || null,
       seenConnected: Boolean(cv.isConnected),
-      createdAt: Date.now(),
+      createdAt: prev ? prev.createdAt : Date.now(),
     };
     gyroItems.set(cv, item);
     if (!prev && gyroIO) {
@@ -936,20 +1093,74 @@
     ctx.clearRect(0, 0, s, s);
     drawGyroElement(ctx, s, spec, gyroSimTime * item.speedMul + item.tOffset, isLightMode());
     gyroSchedule();
+    return true;
+  }
+
+  function promoteStaticHtmlGyro(svg) {
+    const parent = svg?.parentNode;
+    if (!parent || typeof parent.insertBefore !== 'function' || typeof document?.createElement !== 'function') return false;
+    const elKey = svg.getAttribute('data-gyro-el');
+    const size = Number(svg.getAttribute('data-gyro-size')) || 24;
+    const seed = svg.getAttribute('data-gyro-seed') || '';
+    const cv = document.createElement('canvas');
+    cv.className = 'gyro-atom-canvas';
+    cv.setAttribute('data-gyro-el', elKey);
+    cv.setAttribute('data-gyro-size', String(size));
+    if (seed) cv.setAttribute('data-gyro-seed', seed);
+    parent.insertBefore(cv, svg);
+    if (typeof svg.remove === 'function') svg.remove();
+    else parent.removeChild?.(svg);
+    if (registerGyroCanvas(cv, elKey, size, seed, { onEvict: (evCv) => renderStaticHtmlGyroFallback(evCv, elKey, size) })) {
+      if (parent.classList?.contains?.('el-badge')) {
+        parent.classList.remove('is-gyro-static');
+        parent.classList.add('is-gyro');
+      }
+      return true;
+    }
+    renderStaticHtmlGyroFallback(cv, elKey, size);
+    return false;
   }
 
   function scanGyroCanvases(scope) {
     if (!HAS_CANVAS) return;
+    gyroPrune();
+    const detailOpen = isPlanDetailOpen();
+    for (const [cv, item] of gyroItems.entries()) {
+      item.priority = effectiveGyroPriority(cv, item.inViewport, item.explicitPriority, detailOpen);
+    }
     const rootEl = scope || document;
     if (rootEl && typeof rootEl.querySelectorAll === 'function') {
-      rootEl.querySelectorAll('canvas.gyro-atom-canvas[data-gyro-el]').forEach((cv) => {
+      const rootConnected = (typeof document !== 'undefined' && rootEl === document) || Boolean(rootEl.isConnected);
+      const list = Array.from(rootEl.querySelectorAll('canvas.gyro-atom-canvas[data-gyro-el]'));
+      for (let i = 0; i < list.length; i++) {
+        const cv = list[i];
+        if (!cv.parentNode || (rootConnected && !cv.isConnected)) continue;
         const elKey = cv.getAttribute('data-gyro-el');
         const size = Number(cv.getAttribute('data-gyro-size')) || 24;
         const ex = gyroItems.get(cv);
-        if (!ex || ex.spec.key !== String(elKey || '').toLowerCase() || ex.size !== size) {
-          registerGyroCanvas(cv, elKey, size);
+        if (isGyroHidden(cv, detailOpen)) {
+          if (ex) ex.priority = -1000;
+          continue;
         }
-      });
+        if (!ex || ex.spec.key !== String(elKey || '').toLowerCase() || ex.size !== size) {
+          if (cv.closest?.('foreignObject')) continue;
+          const ok = registerGyroCanvas(cv, elKey, size, '', {
+            onEvict: (evCv) => renderStaticHtmlGyroFallback(evCv, elKey, size),
+          });
+          if (!ok) renderStaticHtmlGyroFallback(cv, elKey, size);
+        } else {
+          ex.priority = effectiveGyroPriority(cv, ex.inViewport, ex.explicitPriority, detailOpen);
+        }
+      }
+      const statics = Array.from(rootEl.querySelectorAll('svg.gyro-static-svg[data-gyro-el]'));
+      for (let i = 0; i < statics.length; i++) {
+        const svg = statics[i];
+        if (!svg.parentNode || (rootConnected && !svg.isConnected)) continue;
+        if (isGyroHidden(svg, detailOpen)) continue;
+        const prio = effectiveGyroPriority(svg, true, null, detailOpen);
+        if (!gyroCanAcquire(prio)) continue;
+        promoteStaticHtmlGyro(svg);
+      }
     }
     gyroPrune();
     gyroSchedule();
@@ -973,7 +1184,7 @@
     const light = isLightMode();
     const bright = getPlasmaBrightnessFactor();
     for (const [cv, item] of gyroItems.entries()) {
-      if (!cv.isConnected) continue;
+      if (!cv.isConnected || isGyroHidden(cv)) continue;
       item.ctx.clearRect(0, 0, item.size, item.size);
       drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright);
     }
@@ -985,10 +1196,12 @@
     prune: gyroPrune,
     redrawAll: redrawAllGyroCanvases,
     drawElement: drawGyroElement,
-    getStats: () => ({ active: gyroItems.size, visible: gyroVisibleCount, draws: gyroDrawCount, sprites: gyroSpriteCache.size }),
+    getStats: () => ({ active: gyroItems.size, visible: gyroVisibleCount, draws: gyroDrawCount, sprites: gyroSpriteCache.size, maxActive: GYRO_MAX_ACTIVE }),
   };
   function populateModelBadge(host, badge, opts = {}) {
     if (!host) return { w: 0, h: 0 };
+    gyroUnregisterSubtree(host);
+    host._gyroCanvas = null;
     clearEl(host);
     host.classList?.remove('is-gyro');
     if (!badge || (!badge.fullLabel && !badge.text)) {
@@ -1020,18 +1233,22 @@
     let [rawW, rawH] = [24, 24];
     const isPhys = badge.pack === 'physics';
     const kind = (opts.pillMode || badge.kind === 'pill') ? 'pill' : badge.kind;
+    const gyroBasePrio = typeof opts.gyroPriority === 'number' ? opts.gyroPriority : (isDock ? 5 : 10);
+    const gyroInVis = opts.inViewport !== undefined ? Boolean(opts.inViewport) : !isDock;
+    const hostHidden = isGyroHidden(host);
+    const wantGyro = opts.allowGyro !== false && !hostHidden && isPhys && HAS_CANVAS
+      && typeof document.createElement === 'function' && gyroCanAcquire(gyroBasePrio + (gyroInVis ? 500 : 0));
+    let gyroRegistered = false;
     if (kind === 'pill') {
       const txt = badge.text || N.fmt?.compactModelTag?.(badge.fullLabel, N.state?.models) || 'model';
       rawW = Math.max(isDock ? 30 : 32, Math.min(isDock ? 58 : 62, Math.round(txt.length * 7.2 + (isDock ? 10 : 12))));
       rawH = isDock ? 17 : 18;
       add('rect', { class: `${pfx}bg`, width: rawW, height: rawH, rx: isDock ? 4 : 5 });
       add('text', { class: `${pfx}text`, x: rawW / 2, y: isDock ? 12.5 : 13, 'text-anchor': 'middle' }, txt);
-    } else if (isPhys && HAS_CANVAS && typeof document.createElement === 'function') {
+    } else if (wantGyro) {
       const wantSize = opts.size > 0 ? opts.size : 24;
       const foSize = (maxH && maxH < wantSize) ? maxH : wantSize;
       const gyroKey = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || 'ti');
-      [rawW, rawH] = [foSize, foSize];
-      host.classList?.add('is-gyro');
       const fo = svgEl('foreignObject', { class: 'gyro-fo', x: 0, y: 0, width: foSize, height: foSize });
       const cv = document.createElement('canvas');
       cv.className = 'gyro-atom-canvas';
@@ -1042,9 +1259,25 @@
       cv.style.width = `${foSize}px`;
       cv.style.height = `${foSize}px`;
       fo.appendChild(cv);
-      elems.push(fo);
-      registerGyroCanvas(cv, gyroKey, foSize, seed);
-    } else if (kind === 'pro-next') {
+      gyroRegistered = registerGyroCanvas(cv, gyroKey, foSize, seed, {
+        priority: gyroBasePrio,
+        inViewport: gyroInVis,
+        host,
+        onEvict: opts.onGyroEvict || (() => {
+          if (host.isConnected && host._gyroCanvas === null) {
+            populateModelBadge(host, badge, { ...opts, allowGyro: false, onGyroEvict: null });
+          }
+        }),
+      });
+      if (gyroRegistered) {
+        [rawW, rawH] = [foSize, foSize];
+        host.classList?.add('is-gyro');
+        host._gyroCanvas = cv;
+        elems.push(fo);
+      }
+    }
+    if (kind !== 'pill' && !gyroRegistered) {
+    if (kind === 'pro-next') {
       add('polygon', { class: `${pfx}bg`, points: OCT_PTS });
       if (isPhys) [-35, 35].forEach((a) => ell(8.4, 3.6, a));
       else add('polygon', { class: `${pfx}sheen`, points: OCT_SHEEN, 'stroke-width': 0.75, opacity: 0.42 });
@@ -1103,6 +1336,7 @@
       const numPath = bitmapNumPath(badge.atomicNum, 3.3, 3.1, 0.8);
       if (numPath) add('path', { class: `${pfx}num`, d: numPath });
       drawSym(badge.symbol || 'E', 13.6, 17.8);
+    }
     }
     if (maxH && rawH > maxH) {
       const scale = maxH / rawH;
@@ -1196,7 +1430,7 @@
     isGhostBucket, setAttrs, svgEl, RECOVERY_STATUS_RANK, clearEl, addSvg, addTip, addSpecs,
     showEl, glyphIdForNode, isHotBucket, tx, mkPill,
     populateGlyphHost, HAS_CANVAS, isLightMode, prefersReducedMotion, getPlasmaBrightnessFactor,
-    gyroPrune, gyroSchedule, populateModelBadge,
+    GYRO_MAX_ACTIVE, gyroPrune, gyroSchedule, gyroUnregisterSubtree, isGyroHidden, populateModelBadge,
     LA_CELL_W, LA_CELL_H, LA_BINS, LA_RAMP, LA_FONT5X7, LA_WEIGHTS, LA_THEMES, LA_THEME_ALIASES,
     LA_STORAGE_KEY, LA_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_TEX_CHANNEL_NAME, LA_TEXTURE_ORDER,
     LA_TEXTURE_ALIASES, cachedLivingAtlases, normalizeGraphBgTheme, normalizeGraphBgTexture,

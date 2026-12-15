@@ -1,7 +1,28 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
   const sr = (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) || window.location.search || '';
-  const urlParams = new URLSearchParams(sr && !sr.startsWith('?') ? `?${sr}` : sr);
+  const parseQueryParams = (raw) => {
+    const clean = String(raw || '');
+    if (typeof URLSearchParams === 'function') {
+      return new URLSearchParams(clean && !clean.startsWith('?') ? `?${clean}` : clean);
+    }
+    const map = Object.create(null);
+    for (const kv of clean.replace(/^\?/, '').split('&')) {
+      if (!kv) continue;
+      const idx = kv.indexOf('=');
+      let k = idx >= 0 ? kv.slice(0, idx) : kv;
+      let v = idx >= 0 ? kv.slice(idx + 1) : '';
+      try { k = decodeURIComponent(k); } catch (_) {}
+      try { v = decodeURIComponent(v); } catch (_) {}
+      if (k) map[k] = v;
+    }
+    return {
+      get: (k) => (Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null),
+      set: (k, v) => { map[k] = String(v); },
+      toString: () => Object.keys(map).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(map[k])}`).join('&'),
+    };
+  };
+  const urlParams = parseQueryParams(sr);
   const isAuxView = urlParams.get('view') === 'aux';
   const initialSwarmId = (urlParams.get('swarm') || urlParams.get('swarm_id') || '').trim();
   const initialSubTab = (urlParams.get('subtab') || urlParams.get('tab') || '').trim().toLowerCase();
@@ -76,14 +97,101 @@
       },
     };
   }
+  const ETAG_CACHE_MAX = 64;
+  const DETAIL_CACHE_MAX = 32;
+  const etagCache = new Map();
+  const detailCache = new Map();
+  const detailInFlight = new Map();
+  const swarmBoardSeqs = new Map();
+
+  function lruMapGet(cacheMap, key) {
+    if (!(cacheMap instanceof Map) || !key) return null;
+    const entry = cacheMap.get(key);
+    if (!entry) return null;
+    cacheMap.delete(key);
+    cacheMap.set(key, entry);
+    return entry;
+  }
+  function lruMapSet(cacheMap, key, entry, maxEntries) {
+    if (!(cacheMap instanceof Map) || !key) return entry;
+    cacheMap.delete(key);
+    cacheMap.set(key, entry);
+    while (cacheMap.size > maxEntries) cacheMap.delete(cacheMap.keys().next().value);
+    return entry;
+  }
+  function readRespHeader(headers, name) {
+    if (!headers) return '';
+    if (typeof headers.get === 'function') {
+      return String(headers.get(name) || headers.get(name.toLowerCase()) || '');
+    }
+    const lo = name.toLowerCase();
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === lo) return String(headers[k] || '');
+    }
+    return '';
+  }
+  function getKnownSwarmBoardSeq(sid) {
+    let seq = swarmBoardSeqs.has(sid) ? swarmBoardSeqs.get(sid) : -1;
+    const st = N.store?.getState?.();
+    if (st) {
+      const act = st.active?.swarm?.swarm_id === sid ? st.active.swarm : st.active?.byId?.[sid];
+      if (act && act.board_seq !== undefined) seq = Math.max(seq, Number(act.board_seq || 0));
+      const sum = st.swarms?.summaryById?.[sid];
+      if (sum && sum.board_seq !== undefined) seq = Math.max(seq, Number(sum.board_seq || 0));
+    } else if (N.state?.activeSwarm?.swarm_id === sid && N.state.activeSwarm.board_seq !== undefined) {
+      seq = Math.max(seq, Number(N.state.activeSwarm.board_seq || 0));
+    }
+    return seq;
+  }
+  function invalidateDetailCacheForSwarm(sid, newBoardSeq) {
+    if (!sid) return;
+    for (const [k, entry] of detailCache.entries()) {
+      if (entry && entry.swarmId === sid && (newBoardSeq === undefined || entry.boardSeq < newBoardSeq)) {
+        detailCache.delete(k);
+      }
+    }
+  }
+  function noteSwarmBoardSeq(sid, nextSeq) {
+    if (!sid || nextSeq === undefined || nextSeq === null) return;
+    const num = Number(nextSeq);
+    if (!Number.isFinite(num)) return;
+    const prev = swarmBoardSeqs.get(sid);
+    if (prev !== undefined && num > prev) {
+      invalidateDetailCacheForSwarm(sid, num);
+    }
+    if (prev === undefined || num > prev) {
+      lruMapSet(swarmBoardSeqs, sid, num, 256);
+    }
+  }
+
   async function api(path, opts = {}) {
     const isHigh = opts.priority === 'high' || String(opts.method || 'GET').toUpperCase() !== 'GET';
     const timeoutMs = opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : 15000;
-    const { priority: _p, timeoutMs: _t, signal: callerSignal, ...forwardOpts } = opts;
+    const { priority: _p, timeoutMs: _t, signal: callerSignal, etag: useEtagOpt, ...forwardOpts } = opts;
+    const useEtag = Boolean(useEtagOpt) && String(opts.method || 'GET').toUpperCase() === 'GET';
+    const urlKey = String(path || '');
     const exec = async () => {
       const { signal, cleanup, timedOut } = createTimeoutSignal(callerSignal, timeoutMs);
       try {
-        const resp = await rawFetch(path, { ...forwardOpts, ...(signal ? { signal } : {}) });
+        const cachedEntry = useEtag ? lruMapGet(etagCache, urlKey) : null;
+        let fetchOpts = forwardOpts;
+        if (cachedEntry?.etag) {
+          const headers = forwardOpts.headers ? { ...forwardOpts.headers } : {};
+          if (!headers['If-None-Match'] && !headers['if-none-match']) {
+            headers['If-None-Match'] = cachedEntry.etag;
+          }
+          fetchOpts = { ...forwardOpts, headers };
+        }
+        const resp = await rawFetch(path, { ...fetchOpts, ...(signal ? { signal } : {}) });
+        if (useEtag && resp.status === 304) {
+          N.ui?.setAuthExpired?.(false);
+          if (cachedEntry) {
+            const respEtag = readRespHeader(resp.headers, 'ETag') || cachedEntry.etag;
+            lruMapSet(etagCache, urlKey, { etag: respEtag, data: cachedEntry.data }, ETAG_CACHE_MAX);
+            return { _notModified: true, data: cachedEntry.data };
+          }
+          return { _notModified: true, data: null };
+        }
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           const msg = resp.status === 401
@@ -92,6 +200,14 @@
           throw Object.assign(new Error(msg), { status: resp.status });
         }
         N.ui?.setAuthExpired?.(false);
+        if (useEtag) {
+          const respEtag = readRespHeader(resp.headers, 'ETag');
+          if (respEtag) lruMapSet(etagCache, urlKey, { etag: respEtag, data }, ETAG_CACHE_MAX);
+          else etagCache.delete(urlKey);
+        }
+        if (data?.swarm?.swarm_id && data.swarm.board_seq !== undefined) {
+          noteSwarmBoardSeq(data.swarm.swarm_id, data.swarm.board_seq);
+        }
         return data;
       } catch (err) {
         if (timedOut() && !callerSignal?.aborted) throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
@@ -100,6 +216,58 @@
     };
     return isHigh ? exec() : scheduleBg(exec, callerSignal);
   }
+  async function fetchSwarmDetailItem(kind, swarmId, itemName, opts = {}) {
+    const sid = String(swarmId || '').trim();
+    const name = String(itemName || '').trim();
+    if (!sid || !name) return null;
+    const curSeq = opts?.boardSeq !== undefined && opts.boardSeq !== null
+      ? Number(opts.boardSeq)
+      : getKnownSwarmBoardSeq(sid);
+    if (Number.isFinite(curSeq) && curSeq >= 0) noteSwarmBoardSeq(sid, curSeq);
+    const effectiveSeq = Number.isFinite(curSeq) && curSeq >= 0 ? curSeq : -1;
+    const cacheKey = `${kind}\0${sid}\0${name}`;
+    if (!opts?.force) {
+      const cached = lruMapGet(detailCache, cacheKey);
+      if (cached) {
+        if (effectiveSeq > cached.boardSeq) {
+          invalidateDetailCacheForSwarm(sid, effectiveSeq);
+        } else {
+          return cached.value;
+        }
+      }
+    }
+    const flightKey = `${cacheKey}\0${effectiveSeq}`;
+    if (!opts?.signal && !opts?.force && detailInFlight.has(flightKey)) {
+      return detailInFlight.get(flightKey);
+    }
+    const seg = kind === 'task' ? 'tasks' : 'members';
+    const url = `/api/swarms/${encodeURIComponent(sid)}/${seg}/${encodeURIComponent(name)}`;
+    const reqPromise = (async () => {
+      try {
+        const resp = await (N.api?.fetch || api)(url, {
+          priority: 'high',
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        });
+        const item = resp && typeof resp === 'object' ? (resp[kind] ?? null) : null;
+        if (item && typeof item === 'object') {
+          const curKnown = getKnownSwarmBoardSeq(sid);
+          if (curKnown <= effectiveSeq) {
+            lruMapSet(detailCache, cacheKey, { swarmId: sid, boardSeq: effectiveSeq, value: item }, DETAIL_CACHE_MAX);
+          }
+          return item;
+        }
+        return null;
+      } catch (_) {
+        return null;
+      } finally {
+        if (detailInFlight.get(flightKey) === reqPromise) detailInFlight.delete(flightKey);
+      }
+    })();
+    if (!opts?.signal && !opts?.force) detailInFlight.set(flightKey, reqPromise);
+    return reqPromise;
+  }
+  const fetchSwarmTaskDetail = (swarmId, taskName, opts = {}) => fetchSwarmDetailItem('task', swarmId, taskName, opts);
+  const fetchSwarmMemberDetail = (swarmId, memberName, opts = {}) => fetchSwarmDetailItem('member', swarmId, memberName, opts);
   const postJson = (path, body = {}) => (N.api?.fetch || api)(path, { method: 'POST', body: JSON.stringify(body) });
   let cachedDriver = null;
   let driverPromise = null;
@@ -841,7 +1009,7 @@
   }
 
   function buildQS(entries) {
-    const p = new URLSearchParams();
+    const p = parseQueryParams('');
     for (const [k, v] of entries) if (v !== undefined && v !== null && v !== '' && v !== 0) p.set(k, String(v));
     const s = p.toString();
     return s ? `?${s}` : '';
@@ -871,20 +1039,9 @@
     usageListeners.add(fn);
     return () => usageListeners.delete(fn);
   }
-  function lruGetUsage(cacheMap, id) {
-    if (!(cacheMap instanceof Map) || !id) return null;
-    const entry = cacheMap.get(id);
-    if (!entry) return null;
-    cacheMap.delete(id);
-    cacheMap.set(id, entry);
-    return entry;
-  }
+  const lruGetUsage = lruMapGet;
   function lruSetUsage(cacheMap, id, entry, maxEntries = USAGE_MAX) {
-    if (!(cacheMap instanceof Map) || !id) return entry;
-    cacheMap.delete(id);
-    cacheMap.set(id, entry);
-    while (cacheMap.size > maxEntries) cacheMap.delete(cacheMap.keys().next().value);
-    return entry;
+    return lruMapSet(cacheMap, id, entry, maxEntries);
   }
   async function fetchUsageCached({
     cacheMap, kind, id, key, watermark = '', terminal = false, force = false, minActiveIntervalMs = USAGE_INTERVAL_MS, fetcher,
@@ -1022,6 +1179,10 @@
     openConversation, openWorkspaceFile, resolveOwnedPathUri, handoffToChat, setTabTitle,
     requestCredentialRefresh, createEventStream, normalizeWorkspaceKey, createUsageSync,
     getSwarmTree: (id) => api(`/api/swarms/${encodeURIComponent(id)}/tree`),
+    fetchSwarmTaskDetail,
+    fetchSwarmMemberDetail,
+    invalidateSwarmDetailCache: (swarmId, boardSeq) => invalidateDetailCacheForSwarm(String(swarmId || '').trim(), boardSeq),
+    clearEtagCache: () => etagCache.clear(),
     pruneSwarm: (id, { reason = '', keepPartial = true } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/prune`, { reason, keep_partial: keepPartial }),
     verifySwarm: (id, { raw = false, recursive = false } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/verify`, { raw, recursive }),
     skipTask: (swarmId, taskName, body = {}) => {

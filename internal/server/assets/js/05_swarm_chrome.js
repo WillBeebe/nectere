@@ -5,15 +5,99 @@
   const C = N._swarmInternals;
   const { domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
-  function resolveSwitcherTaskBuckets(sw) {
-    if (Array.isArray(sw?.task_buckets) && sw.task_buckets.length) {
-      return sw.task_buckets
-        .map((b) => String(b || '').toLowerCase())
-        .filter((lo) => !isGhostStatus(lo))
-        .map((lo) => ((lo === 'ok' || lo === 'running' || lo === 'blocked' || lo === 'failed' || lo === 'waiting') ? lo : 'pending'));
+  const SWITCHER_BUCKET_CAP = 48;
+  const SWITCHER_INIT_WIN = 60;
+  const SWITCHER_PAGE_STEP = 60;
+  const BLOCKER_CAP = 15;
+  const BUCKET_ORDER = ['ok', 'running', 'blocked', 'failed', 'waiting', 'pending'];
+  const BUCKET_PRIORITY = ['failed', 'blocked', 'running', 'waiting', 'ok', 'pending'];
+
+  let switcherQuery = '';
+  let switcherWinLimit = SWITCHER_INIT_WIN;
+  let switcherWinKey = '';
+  let switcherHasMore = false;
+  const blockersExpState = new Map();
+  const boundChromeEls = new WeakSet();
+
+  function normalizeBucketName(b) {
+    const lo = String(b || '').toLowerCase();
+    return (lo === 'ok' || lo === 'running' || lo === 'blocked' || lo === 'failed' || lo === 'waiting') ? lo : 'pending';
+  }
+
+  function analyzeRawSwitcherBuckets(sw) {
+    if (!Array.isArray(sw?.task_buckets) || !sw.task_buckets.length) return null;
+    const counts = { ok: 0, running: 0, blocked: 0, failed: 0, waiting: 0, pending: 0 };
+    const normalized = [];
+    for (let i = 0; i < sw.task_buckets.length; i += 1) {
+      const rawLo = String(sw.task_buckets[i] || '').toLowerCase();
+      if (isGhostStatus(rawLo)) continue;
+      const nb = normalizeBucketName(rawLo);
+      counts[nb] += 1;
+      if (normalized.length <= SWITCHER_BUCKET_CAP) normalized.push(nb);
+    }
+    const total = counts.ok + counts.running + counts.blocked + counts.failed + counts.waiting + counts.pending;
+    return { counts, total, small: total <= SWITCHER_BUCKET_CAP ? normalized : null };
+  }
+
+  function downsampleBucketCounts(counts, total, cap) {
+    if (total <= 0) return [];
+    const target = Math.min(total, cap);
+    const alloc = { ok: 0, running: 0, blocked: 0, failed: 0, waiting: 0, pending: 0 };
+    const rem = {};
+    let used = 0;
+    for (const k of BUCKET_ORDER) {
+      const prod = (counts[k] || 0) * target;
+      const floored = Math.floor(prod / total);
+      alloc[k] = floored;
+      rem[k] = prod - floored * total;
+      used += floored;
+    }
+    let left = target - used;
+    while (left > 0) {
+      let bestK = '';
+      let bestR = -1;
+      for (const k of BUCKET_PRIORITY) {
+        if ((counts[k] || 0) > alloc[k] && alloc[k] === 0) { bestK = k; break; }
+      }
+      if (!bestK) {
+        for (const k of BUCKET_PRIORITY) {
+          if ((counts[k] || 0) > alloc[k] && rem[k] > bestR) { bestK = k; bestR = rem[k]; }
+        }
+      }
+      if (!bestK) break;
+      alloc[bestK] += 1;
+      rem[bestK] = -1;
+      left -= 1;
+    }
+    // Guarantee visible representation for nonzero critical statuses (failed/blocked/running).
+    for (const k of BUCKET_PRIORITY) {
+      if ((counts[k] || 0) > 0 && alloc[k] === 0) {
+        let donor = '';
+        let donorN = 1;
+        for (const d of BUCKET_ORDER) {
+          if (alloc[d] > donorN) { donor = d; donorN = alloc[d]; }
+        }
+        if (donor) { alloc[donor] -= 1; alloc[k] = 1; }
+      }
+    }
+    const out = [];
+    for (const k of BUCKET_ORDER) {
+      for (let i = 0; i < alloc[k] && out.length < target; i += 1) out.push(k);
+    }
+    return out;
+  }
+
+  function resolveSwitcherTaskBuckets(sw, rawStatsArg = null) {
+    const rawStats = rawStatsArg || analyzeRawSwitcherBuckets(sw);
+    if (rawStats) {
+      return rawStats.small || downsampleBucketCounts(rawStats.counts, rawStats.total, SWITCHER_BUCKET_CAP);
     }
     if (sw?.tasks && typeof sw.tasks === 'object' && Object.keys(sw.tasks).length) {
-      return computeEffectiveProgress(sw).taskBuckets;
+      const full = computeEffectiveProgress(sw).taskBuckets || [];
+      if (full.length <= SWITCHER_BUCKET_CAP) return full;
+      const counts = { ok: 0, running: 0, blocked: 0, failed: 0, waiting: 0, pending: 0 };
+      for (let i = 0; i < full.length; i += 1) counts[normalizeBucketName(full[i])] += 1;
+      return downsampleBucketCounts(counts, full.length, SWITCHER_BUCKET_CAP);
     }
     const rawTotal = Number(sw?.task_count || 0);
     const skipped = Number(sw?.skipped_tasks || 0);
@@ -21,26 +105,20 @@
       ? Math.max(0, sw.effective_task_count)
       : Math.max(0, rawTotal - skipped);
     if (total <= 0) return [];
-    const cap = Math.min(total, 32);
-    const scale = (n) => (total <= 32 ? n : Math.round((n / total) * cap));
-    const acc = Math.max(0, scale(Number(sw.accepted_tasks || 0)));
-    const fail = Math.max(0, scale(Number(sw.failed_tasks || 0)));
-    const blk = Math.max(0, scale(Number(sw.blocked_tasks || 0)));
+    const cap = Math.min(total, SWITCHER_BUCKET_CAP);
+    const acc = Math.max(0, Number(sw.accepted_tasks || 0));
+    const fail = Math.max(0, Number(sw.failed_tasks || 0));
+    const blk = Math.max(0, Number(sw.blocked_tasks || 0));
     const activeRaw = sw.active_tasks !== undefined ? Number(sw.active_tasks || 0)
-      : (sw.status === 'active' ? Math.min(Number(sw.active_members || 0), Math.max(0, total - Number(sw.accepted_tasks || 0))) : 0);
-    const run = Math.max(0, scale(activeRaw));
-    const out = [];
-    const pushN = (b, n) => { for (let i = 0; i < n && out.length < cap; i++) out.push(b); };
-    pushN('ok', acc);
-    pushN('failed', fail);
-    pushN('blocked', blk);
-    pushN('running', run);
-    while (out.length < cap) out.push('pending');
-    return out;
+      : (sw.status === 'active' ? Math.min(Number(sw.active_members || 0), Math.max(0, total - acc)) : 0);
+    const run = Math.max(0, activeRaw);
+    const pend = Math.max(0, total - acc - fail - blk - run);
+    return downsampleBucketCounts({ ok: acc, failed: fail, blocked: blk, running: run, waiting: 0, pending: pend }, total, cap);
   }
 
   function summarizeSwarmSwitcher(sw) {
-    const buckets = resolveSwitcherTaskBuckets(sw);
+    const rawBucketStats = analyzeRawSwitcherBuckets(sw);
+    const buckets = resolveSwitcherTaskBuckets(sw, rawBucketStats);
     const hasTasksObj = Boolean(sw?.tasks && typeof sw.tasks === 'object' && Object.keys(sw.tasks).length);
     const localProg = hasTasksObj ? computeEffectiveProgress(sw) : null;
     const skippedCount = typeof sw.skipped_tasks === 'number'
@@ -48,15 +126,15 @@
       : (localProg ? localProg.skipped : 0);
     const rawTotal = typeof sw.task_count === 'number'
       ? Math.max(0, sw.task_count)
-      : (localProg ? localProg.totalTasks : buckets.length);
+      : (localProg ? localProg.totalTasks : (rawBucketStats ? rawBucketStats.total : buckets.length));
     const tCount = typeof sw.effective_task_count === 'number'
       ? Math.max(0, sw.effective_task_count)
       : (localProg ? localProg.effectiveTotal
         : (typeof sw.skipped_tasks === 'number' ? Math.max(0, rawTotal - skippedCount)
-          : (buckets.length || rawTotal)));
+          : (rawBucketStats ? rawBucketStats.total : (buckets.length || rawTotal))));
     const accCount = typeof sw.accepted_tasks === 'number'
       ? Math.max(0, sw.accepted_tasks)
-      : (localProg ? localProg.accepted : buckets.filter((b) => b === 'ok').length);
+      : (localProg ? localProg.accepted : (rawBucketStats ? rawBucketStats.counts.ok : buckets.filter((b) => b === 'ok').length));
     const membersArr = (sw?.members && typeof sw.members === 'object') ? Object.values(sw.members).filter(Boolean) : null;
     const mCount = sw.member_count ?? (membersArr ? membersArr.length : 0);
     const hasLiveCount = typeof sw.active_members === 'number' || Boolean(membersArr);
@@ -70,10 +148,10 @@
     const killedCount = Math.max(0, mCount - liveCount);
     const failedCount = typeof sw.failed_tasks === 'number'
       ? Math.max(0, sw.failed_tasks)
-      : (localProg ? localProg.failed : buckets.filter((b) => b === 'failed').length);
+      : (localProg ? localProg.failed : (rawBucketStats ? rawBucketStats.counts.failed : buckets.filter((b) => b === 'failed').length));
     const blockedCount = typeof sw.blocked_tasks === 'number'
       ? Math.max(0, sw.blocked_tasks)
-      : (localProg ? localProg.blocked : buckets.filter((b) => b === 'blocked').length);
+      : (localProg ? localProg.blocked : (rawBucketStats ? rawBucketStats.counts.blocked : buckets.filter((b) => b === 'blocked').length));
     const attnCount = Number(sw.pending_attention || 0);
     const hasExplicitIssue = typeof sw.issue_count === 'number';
     const issueCount = hasExplicitIssue
@@ -93,6 +171,56 @@
     };
   }
 
+  function ensureSwitcherSearchInput(list, totalCount) {
+    let inp = qs('switcher-filter-text');
+    let wrap = qs('swarm-switcher-search-wrap');
+    if (!inp && list?.parentNode && typeof document?.createElement === 'function') {
+      wrap = document.createElement('div');
+      wrap.id = 'swarm-switcher-search-wrap';
+      wrap.className = 'switcher-search-wrap';
+      inp = document.createElement('input');
+      inp.id = 'switcher-filter-text';
+      inp.type = 'search';
+      inp.className = 'compact-search switcher-search-input';
+      inp.placeholder = 'Filter swarms by title or ID…';
+      inp.setAttribute('aria-label', 'Filter swarms by title or ID');
+      wrap.appendChild(inp);
+      list.parentNode.insertBefore(wrap, list);
+    }
+    if (wrap) wrap.classList.toggle('hidden', totalCount <= 1);
+    if (inp && !boundChromeEls.has(inp)) {
+      boundChromeEls.add(inp);
+      inp.addEventListener('click', (e) => e.stopPropagation());
+      inp.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
+      inp.addEventListener('input', () => {
+        switcherQuery = inp.value || '';
+        switcherWinLimit = SWITCHER_INIT_WIN;
+        renderSwarmSwitcherList();
+      });
+    }
+    return inp;
+  }
+
+  function bindSwitcherBarControls(bar) {
+    if (!bar || boundChromeEls.has(bar)) return;
+    boundChromeEls.add(bar);
+    bar._stopClickBound = true;
+    bar.addEventListener('click', (e) => e.stopPropagation());
+  }
+
+  function bindSwitcherListControls(list) {
+    if (!list || boundChromeEls.has(list)) return;
+    boundChromeEls.add(list);
+    list.addEventListener('scroll', () => {
+      if (!switcherHasMore) return;
+      if ((list.scrollHeight || 0) <= (list.clientHeight || 0)) return;
+      if ((list.scrollHeight - list.scrollTop - list.clientHeight) <= 120) {
+        switcherWinLimit += SWITCHER_PAGE_STEP;
+        renderSwarmSwitcherList();
+      }
+    });
+  }
+
   function renderSwarmSwitcherList() {
     ensureUiState();
     const v = view();
@@ -100,6 +228,13 @@
     if (!list) return;
     const filter = ['all', 'issues', 'done', 'archived'].includes(v.switcherFilter) ? v.switcherFilter : 'all';
     if (!hasStore()) C.S.switcherFilter = filter;
+    const searchInp = ensureSwitcherSearchInput(list, v.swarms.length);
+    const rawSq = (searchInp?.value ?? switcherQuery ?? '').trim().toLowerCase();
+    const nextWinKey = `${filter}|${rawSq}`;
+    if (switcherWinKey !== nextWinKey) {
+      switcherWinKey = nextWinKey;
+      switcherWinLimit = SWITCHER_INIT_WIN;
+    }
     const summaries = v.swarms.map(summarizeSwarmSwitcher);
     const metaById = new Map(summaries.map((m) => [m.sw.swarm_id, m]));
     const liveSummaries = summaries.filter((m) => !m.isArchived);
@@ -113,18 +248,24 @@
     const activeKilledAgents = activeSummaries.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
     const activeHasWorking = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasWorkingCount);
     const activeHasLive = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasLiveCount);
-    const totalAgents = liveSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
-    const visible = filter === 'archived'
+    const tabFiltered = filter === 'archived'
       ? archivedSummaries
       : liveSummaries.filter((m) => (filter === 'issues' ? m.hasIssue : filter === 'done' ? m.isDone : true));
+    const visible = !rawSq
+      ? tabFiltered
+      : tabFiltered.filter((m) => {
+        const s = m.sw;
+        return `${s.title || ''} ${s.swarm_id || ''} ${s.goal_purpose || ''} ${s.parent_task_name || ''} ${s.status || ''}`
+          .toLowerCase().includes(rawSq);
+      });
     const visibleAgents = visible.reduce((sum, m) => sum + Number((m.sw.status === 'active' && m.hasLiveCount) ? m.liveCount : (m.mCount || 0)), 0);
     let fleetLabel = `${visibleAgents === 1 ? '1 agent' : `${visibleAgents} agents`}`;
-    let fleetTip = `${activeRosterAgents} agents across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} · ${totalAgents} total across ${liveSummaries.length} swarms`;
-    if (filter === 'all' && activeSummaries.length > 0) {
+    let fleetTip = `${activeRosterAgents} agents across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} · ${liveSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0)} total across ${liveSummaries.length} swarms`;
+    if (filter === 'all' && !rawSq && activeSummaries.length > 0) {
       if (activeHasWorking) {
         fleetLabel = `${activeWorkingAgents} running`;
         const parked = Math.max(0, activeLiveAgents - activeWorkingAgents);
-        fleetTip = `${activeWorkingAgents} running · ${parked} parked${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster · ${totalAgents} total across ${liveSummaries.length} swarms)`;
+        fleetTip = `${activeWorkingAgents} running · ${parked} parked${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster across ${liveSummaries.length} swarms)`;
       } else if (activeHasLive) {
         fleetLabel = `${activeLiveAgents} live`;
         fleetTip = `${activeLiveAgents} live (non-killed)${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster)`;
@@ -133,41 +274,48 @@
       }
     }
     if (bar) {
-      bar.innerHTML = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
-        + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${liveSummaries.length}</button>`
-        + `<button type="button" class="filter-chip${filter === 'issues' ? ' active' : ''}" data-switcher-filter="issues" aria-pressed="${filter === 'issues'}"><span class="chip-issue-dot" aria-hidden="true">●</span> Issues ${issueCount}</button>`
-        + `<button type="button" class="filter-chip${filter === 'done' ? ' active' : ''}" data-switcher-filter="done" aria-pressed="${filter === 'done'}">Done ${doneCount}</button>`
-        + `<button type="button" class="filter-chip${filter === 'archived' ? ' active' : ''}" data-switcher-filter="archived" aria-pressed="${filter === 'archived'}">Archived (${archivedSummaries.length})</button>`
-        + `</div>`
-        + `<span class="switcher-fleet-agents tnum" title="${esc(fleetTip)}">${esc(fleetLabel)}</span>`;
-      if (!bar._stopClickBound) {
-        bar._stopClickBound = true;
-        bar.addEventListener('click', (e) => e.stopPropagation());
-      }
-      bar.querySelectorAll('[data-switcher-filter]').forEach((btn) => btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const next = btn.dataset.switcherFilter || 'all';
-        if (view().switcherFilter !== next) {
-          if (hasStore()) {
-            dispatch(N.actions.uiUpdated({ switcherFilter: next }));
-            renderSwarmSwitcherList();
-          } else {
-            C.S.switcherFilter = next;
-            renderSwarmSwitcherList();
+      bindSwitcherBarControls(bar);
+      const barSig = `${filter}|${liveSummaries.length}:${issueCount}:${doneCount}:${archivedSummaries.length}|${fleetLabel}|${fleetTip}`;
+      if (!sameDomKey(bar, 'swbar', barSig)) {
+        const chipsHtml = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
+          + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${liveSummaries.length}</button>`
+          + `<button type="button" class="filter-chip${filter === 'issues' ? ' active' : ''}" data-switcher-filter="issues" aria-pressed="${filter === 'issues'}"><span class="chip-issue-dot" aria-hidden="true">●</span> Issues ${issueCount}</button>`
+          + `<button type="button" class="filter-chip${filter === 'done' ? ' active' : ''}" data-switcher-filter="done" aria-pressed="${filter === 'done'}">Done ${doneCount}</button>`
+          + `<button type="button" class="filter-chip${filter === 'archived' ? ' active' : ''}" data-switcher-filter="archived" aria-pressed="${filter === 'archived'}">Archived (${archivedSummaries.length})</button>`
+          + `</div>`
+          + `<span class="switcher-fleet-agents tnum" title="${esc(fleetTip)}">${esc(fleetLabel)}</span>`;
+        bar.innerHTML = chipsHtml;
+        bar.querySelectorAll('[data-switcher-filter]').forEach((btn) => btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const next = btn.dataset?.switcherFilter || 'all';
+          if (view().switcherFilter !== next) {
+            switcherWinLimit = SWITCHER_INIT_WIN;
+            if (hasStore()) {
+              dispatch(N.actions.uiUpdated({ switcherFilter: next }));
+              renderSwarmSwitcherList();
+            } else {
+              C.S.switcherFilter = next;
+              renderSwarmSwitcherList();
+            }
           }
-        }
-      }));
+        }));
+      }
     }
+    bindSwitcherListControls(list);
     if (!v.swarms.length) {
-      list.innerHTML = emptyHint('No swarms yet.', 'padding:8px;');
+      switcherHasMore = false;
+      if (!sameDomKey(list, 'switcher', 'empty:none')) list.innerHTML = emptyHint('No swarms yet.', 'padding:8px;');
       return;
     }
     if (!visible.length) {
-      const msg = filter === 'issues' ? 'No swarms with active issues.'
+      switcherHasMore = false;
+      const msg = rawSq ? `No swarms matching "${esc(rawSq)}".`
+        : filter === 'issues' ? 'No swarms with active issues.'
         : filter === 'done' ? 'No completed swarms yet.'
         : filter === 'archived' ? 'No archived swarms.'
         : 'All swarms are archived.';
-      list.innerHTML = emptyHint(msg, 'padding:12px;');
+      const emptySig = `empty:${filter}:${rawSq}`;
+      if (!sameDomKey(list, 'switcher', emptySig)) list.innerHTML = emptyHint(msg, 'padding:12px;');
       return;
     }
     const recencyMs = (sw) => {
@@ -188,9 +336,76 @@
     const activeRoots = roots.filter((sw) => sw.status === 'active').sort(byRecentDesc);
     const restRoots = roots.filter((sw) => sw.status !== 'active').sort(byRecentDesc);
     const style = N.ui?.getProgressStyle?.() || 'breakout';
-    const renderNode = (sw, depth, seen) => {
-      if (!sw || seen.has(sw.swarm_id)) return '';
+
+    const pushNodeUnits = (sw, depth, seen, targetArr) => {
+      if (!sw || seen.has(sw.swarm_id)) return;
       seen.add(sw.swarm_id);
+      targetArr.push({ kind: 'node', sw, depth });
+      const children = kidsMap.get(sw.swarm_id) || [];
+      if (children.length && !hasFlag(v.collapsedTreeNodes, sw.swarm_id)) {
+        for (const ch of children) pushNodeUnits(ch, depth + 1, seen, targetArr);
+      }
+    };
+    const activeUnits = [];
+    for (const sw of activeRoots) pushNodeUnits(sw, 0, new Set(), activeUnits);
+
+    const isFoldableCancelled = (sw) => (sw?.status === 'cancelled' || sw?.status === 'pruned') && !(kidsMap.get(sw.swarm_id)?.length);
+    const normStackTitle = (sw) => String(sw?.title || sw?.swarm_id || '').trim().toLowerCase();
+    const restUnits = [];
+    for (let i = 0; i < restRoots.length; ) {
+      const first = restRoots[i];
+      if (!isFoldableCancelled(first)) {
+        pushNodeUnits(first, 0, new Set(), restUnits);
+        i += 1;
+        continue;
+      }
+      const keyTitle = normStackTitle(first);
+      let j = i + 1;
+      while (j < restRoots.length && isFoldableCancelled(restRoots[j]) && normStackTitle(restRoots[j]) === keyTitle) j += 1;
+      const group = restRoots.slice(i, j);
+      i = j;
+      if (group.length < 2) {
+        pushNodeUnits(first, 0, new Set(), restUnits);
+        continue;
+      }
+      const stackKey = `cancel-stack:${first.swarm_id}:${group.length}`;
+      const expanded = isCancelStackExpanded(stackKey);
+      restUnits.push({ kind: 'cancel-stack', first, group, stackKey, expanded });
+      if (expanded) {
+        for (const sw of group) restUnits.push({ kind: 'node', sw, depth: 0, inStack: true });
+      }
+    }
+
+    const totalRowCards = activeUnits.length + restUnits.length;
+    const activeShown = activeUnits.slice(0, switcherWinLimit);
+    const remBudget = Math.max(0, switcherWinLimit - activeShown.length);
+    const restShown = restUnits.slice(0, remBudget);
+    const cardsShown = activeShown.length + restShown.length;
+    const remainingCards = Math.max(0, totalRowCards - cardsShown);
+    switcherHasMore = remainingCards > 0;
+
+    const unitSig = (u) => {
+      if (u.kind === 'cancel-stack') return `cs:${u.stackKey}:${u.expanded ? 1 : 0}`;
+      const m = metaById.get(u.sw.swarm_id) || summarizeSwarmSwitcher(u.sw);
+      const cachedUsage = (u.sw.swarm_id === v.activeSwarm?.swarm_id && v.swarmUsage)
+        ? v.swarmUsage
+        : (hasStore()
+          ? (getEntry(v.swarmUsageCache, u.sw.swarm_id)?.data || null)
+          : (N.api?.lruGetUsage?.(v.swarmUsageCache, u.sw.swarm_id)?.data || getEntry(v.swarmUsageCache, u.sw.swarm_id)?.data || null));
+      const tokNum = cachedUsage?.total
+        ? (cachedUsage.total.input_tokens || 0) + (cachedUsage.total.cache_read_tokens || 0) + (cachedUsage.total.output_tokens || 0)
+        : Number(u.sw.total_tokens || u.sw.tokens || 0);
+      return `n:${u.sw.swarm_id}:${u.sw.title || ''}:${u.depth}:${u.sw.status}:${u.sw.updated_at || ''}:${u.sw.paused ? 1 : 0}:${u.sw.archived ? 1 : 0}:${hasFlag(v.collapsedTreeNodes, u.sw.swarm_id) ? 1 : 0}:${m.mCount}:${m.liveCount}:${m.attnCount}:${tokNum}:${m.accCount}/${m.tCount}:${m.failedCount}:${m.blockedCount}:${m.workingCount}:${m.buckets.join('')}`;
+    };
+    const listSig = [
+      filter, rawSq, style, v.selectedSwarmId || '', switcherWinLimit, totalRowCards, cardsShown,
+      activeRoots.length, restRoots.length,
+      activeShown.map(unitSig).join(','),
+      restShown.map(unitSig).join(','),
+    ].join('|');
+    if (sameDomKey(list, 'switcher', listSig)) return;
+    const renderCardHtml = (sw, depth) => {
+      if (!sw) return '';
       const {
         buckets, tCount, skippedCount, accCount, mCount, liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
         failedCount, blockedCount, attnCount, issueCount: swIssueCount,
@@ -266,7 +481,7 @@
         archLbl);
       const cardCls = `run-picker-item${depth > 0 || children.length ? ' tree-row' : ''}${sw.swarm_id === v.selectedSwarmId ? ' active' : ''}${!isCancelled && hasErr ? ' is-err' : ''}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}${isArchived ? ' is-archived' : ''}`;
       const indentAttr = depth > 0 ? ` style="margin-left:${Math.min(depth, 5) * 14}px;"` : '';
-      let html = `<div class="${cardCls}" role="button" tabindex="0" data-switch-swarm="${esc(sw.swarm_id)}"${indentAttr}>`
+      return `<div class="${cardCls}" role="button" tabindex="0" data-switch-swarm="${esc(sw.swarm_id)}"${indentAttr}>`
         + `<div class="switcher-card-top">`
         + `<div class="switcher-card-left">${tog}${leadRing}<div class="switcher-card-info">`
         + `<div class="switcher-card-title" title="${esc(titleText)}">${esc(titleText)}</div>`
@@ -274,49 +489,22 @@
         + `</div></div>`
         + `<div class="switcher-card-right">${archBtn}${pill(`${rightPillCls} switcher-status-pill tnum`, stLbl)}</div>`
         + `</div>${barHtml}</div>`;
-      if (children.length && !collapsed) for (const ch of children) html += renderNode(ch, depth + 1, seen);
-      return html;
     };
-    const isFoldableCancelled = (sw) => (sw?.status === 'cancelled' || sw?.status === 'pruned') && !(kidsMap.get(sw.swarm_id)?.length);
-    const normStackTitle = (sw) => String(sw?.title || sw?.swarm_id || '').trim().toLowerCase();
-    const renderRestWithCancelFolding = (items) => {
-      let out = '';
-      for (let i = 0; i < items.length; ) {
-        const first = items[i];
-        if (!isFoldableCancelled(first)) {
-          out += renderNode(first, 0, new Set());
-          i += 1;
-          continue;
-        }
-        const keyTitle = normStackTitle(first);
-        let j = i + 1;
-        while (j < items.length && isFoldableCancelled(items[j]) && normStackTitle(items[j]) === keyTitle) j += 1;
-        const group = items.slice(i, j);
-        i = j;
-        if (group.length < 2) {
-          out += renderNode(first, 0, new Set());
-          continue;
-        }
-        const stackKey = `cancel-stack:${first.swarm_id}:${group.length}`;
-        const expanded = isCancelStackExpanded(stackKey);
-        const stackTitle = first.title || first.swarm_id;
-        const latestWhen = first.updated_at || first.created_at;
-        const subTxt = `${group.length} consecutive cancelled runs${latestWhen ? ` · latest ${formatShortTime(latestWhen)}` : ''}`;
-        out += `<div class="run-picker-item is-cancelled switcher-cancel-stack${expanded ? ' is-expanded' : ''}" role="button" tabindex="0" data-cancel-stack="${esc(stackKey)}" aria-expanded="${expanded}">`
-          + `<div class="switcher-card-top">`
-          + `<div class="switcher-card-left"><span class="tree-toggle" aria-hidden="true">${expanded ? '▾' : '▸'}</span>`
-          + `${C.swarmProgressRingHtml(0, 20, 'muted', `${group.length} cancelled runs`)}`
-          + `<div class="switcher-card-info">`
-          + `<div class="switcher-card-title" title="${esc(stackTitle)}">${esc(stackTitle)}</div>`
-          + `<div class="switcher-card-sub tnum">${esc(subTxt)}</div>`
-          + `</div></div>`
-          + `<div class="switcher-card-right">${pill('switcher-cancel-stack-pill switcher-status-pill tnum', `×${group.length} cancelled`)}</div>`
-          + `</div></div>`;
-        if (expanded) {
-          out += `<div class="switcher-cancel-stack-body">${group.map((sw) => renderNode(sw, 0, new Set())).join('')}</div>`;
-        }
-      }
-      return out;
+    const renderUnitHtml = (u) => {
+      if (u.kind === 'node') return renderCardHtml(u.sw, u.depth);
+      const stackTitle = u.first.title || u.first.swarm_id;
+      const latestWhen = u.first.updated_at || u.first.created_at;
+      const subTxt = `${u.group.length} consecutive cancelled runs${latestWhen ? ` · latest ${formatShortTime(latestWhen)}` : ''}`;
+      return `<div class="run-picker-item is-cancelled switcher-cancel-stack${u.expanded ? ' is-expanded' : ''}" role="button" tabindex="0" data-cancel-stack="${esc(u.stackKey)}" aria-expanded="${u.expanded}">`
+        + `<div class="switcher-card-top">`
+        + `<div class="switcher-card-left"><span class="tree-toggle" aria-hidden="true">${u.expanded ? '▾' : '▸'}</span>`
+        + `${C.swarmProgressRingHtml(0, 20, 'muted', `${u.group.length} cancelled runs`)}`
+        + `<div class="switcher-card-info">`
+        + `<div class="switcher-card-title" title="${esc(stackTitle)}">${esc(stackTitle)}</div>`
+        + `<div class="switcher-card-sub tnum">${esc(subTxt)}</div>`
+        + `</div></div>`
+        + `<div class="switcher-card-right">${pill('switcher-cancel-stack-pill switcher-status-pill tnum', `×${u.group.length} cancelled`)}</div>`
+        + `</div></div>`;
     };
     const activeGroupMetas = activeRoots.map((sw) => metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw));
     const activeGroupRoster = activeGroupMetas.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
@@ -336,7 +524,7 @@
         ? `${activeGroupLive} live (non-killed)${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
         : '');
     let listHtml = '';
-    if (activeRoots.length) {
+    if (activeShown.length) {
       listHtml += `<div class="switcher-sec-divider is-active">`
         + `<span class="switcher-sec-dot" aria-hidden="true"></span>`
         + `<span>Active · ${activeRoots.length}</span>`
@@ -344,18 +532,27 @@
         + `<span class="switcher-sec-meta tnum"${activeGroupTip ? ` title="${esc(activeGroupTip)}"` : ''}>${esc(activeGroupLabel)}</span>`
         + `<button type="button" class="switcher-ws-graph-btn" data-open-ws-graph="portals" title="Open Workspace Graph">⬡ Graph ↗</button>`
         + `</div>`;
-      listHtml += activeRoots.map((sw) => renderNode(sw, 0, new Set())).join('');
+      listHtml += activeShown.map(renderUnitHtml).join('');
     }
-    if (restRoots.length) {
-      if (activeRoots.length) {
+    if (restShown.length) {
+      if (activeShown.length) {
         listHtml += `<div class="switcher-sec-divider">`
           + `<span>Recent · ${restRoots.length}</span>`
           + `<span class="switcher-sec-line" aria-hidden="true"></span>`
           + `</div>`;
       }
-      listHtml += renderRestWithCancelFolding(restRoots);
+      listHtml += restShown.map(renderUnitHtml).join('');
+    }
+    if (remainingCards > 0) {
+      listHtml += `<div class="list-window-foot switcher-window-foot"><span class="muted-text tnum">Showing ${cardsShown} of ${totalRowCards} swarms</span>`
+        + `${btnHtml('btn-secondary btn-sm switcher-show-more-btn', `data-switcher-more="${remainingCards}"`, `Show more (${remainingCards} remaining)`)}</div>`;
     }
     list.innerHTML = listHtml;
+    list.querySelectorAll('[data-switcher-more]').forEach((btn) => btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switcherWinLimit += SWITCHER_PAGE_STEP;
+      renderSwarmSwitcherList();
+    }));
     list.querySelectorAll('[data-open-ws-graph]').forEach((btn) => {
       btn.addEventListener('keydown', (e) => e.stopPropagation());
       btn.addEventListener('click', (e) => {
@@ -379,26 +576,26 @@
     list.querySelectorAll('[data-archive-swarm]').forEach((btn) => {
       btn.addEventListener('keydown', (e) => e.stopPropagation());
       btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const sid = btn.dataset.archiveSwarm;
-      const nextArch = btn.dataset.archiveNext !== '0';
-      if (!sid) return;
-      btn.disabled = true;
-      try {
-        const resp = await apiArchiveSwarm(sid, nextArch);
-        const archivedNow = typeof resp?.archived === 'boolean' ? resp.archived : nextArch;
-        applySwarmSummaryPatch(sid, { archived: archivedNow });
-        if (!hasStore() && C.S.activeSwarm?.swarm_id === sid) {
-          C.S.activeSwarm = { ...S.activeSwarm, archived: archivedNow };
+        e.stopPropagation();
+        const sid = btn.dataset.archiveSwarm;
+        const nextArch = btn.dataset.archiveNext !== '0';
+        if (!sid) return;
+        btn.disabled = true;
+        try {
+          const resp = await apiArchiveSwarm(sid, nextArch);
+          const archivedNow = typeof resp?.archived === 'boolean' ? resp.archived : nextArch;
+          applySwarmSummaryPatch(sid, { archived: archivedNow });
+          if (!hasStore() && C.S.activeSwarm?.swarm_id === sid) {
+            C.S.activeSwarm = { ...C.S.activeSwarm, archived: archivedNow };
+          }
+          const swTitle = (view().swarms || []).find((s) => s.swarm_id === sid)?.title || sid;
+          N.ui?.showToast?.(`${archivedNow ? 'Archived' : 'Restored'} "${swTitle}".`, { variant: 'ok' });
+          renderSwarmSwitcherList();
+        } catch (err) {
+          N.ui?.showToast?.(redactPaths(err?.message || `Could not ${nextArch ? 'archive' : 'restore'} swarm.`), { variant: 'err' });
+        } finally {
+          btn.disabled = false;
         }
-        const swTitle = (view().swarms || []).find((s) => s.swarm_id === sid)?.title || sid;
-        N.ui?.showToast?.(`${archivedNow ? 'Archived' : 'Restored'} "${swTitle}".`, { variant: 'ok' });
-        renderSwarmSwitcherList();
-      } catch (err) {
-        N.ui?.showToast?.(redactPaths(err?.message || `Could not ${nextArch ? 'archive' : 'restore'} swarm.`), { variant: 'err' });
-      } finally {
-        btn.disabled = false;
-      }
       });
     });
     bindActivatedRows(list, 'data-cancel-stack', (row) => {
@@ -579,7 +776,7 @@
     } else {
       for (const t of Object.values(sw.tasks || {})) {
         if (!t) continue;
-        if (t.result != null) proofs += 1;
+        if (t.result != null || Boolean(t.result_hash)) proofs += 1;
         if (t.lifecycle_receipt != null || /^(?:skipped|cancelled|superseded|bypassed)$/i.test(String(t.status || ''))) proofs += 1;
         if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) proofs += 1;
       }
@@ -979,11 +1176,16 @@
 
   function blockerContentSig(sw) {
     if (!sw) return '';
-    const pending = (sw.attention || []).filter((a) => Boolean(a.pending));
+    const allAttn = sw.attention || [];
+    const pending = allAttn.filter((a) => Boolean(a.pending));
     if (!pending.length) return '';
-    return `${sw.swarm_id || ''}|${sw.status || ''}|` + pending.map(
+    const isExp = Boolean(blockersExpState.get(sw.swarm_id));
+    const cap = isExp ? pending.length : BLOCKER_CAP;
+    const visSig = pending.slice(0, cap).map(
       (ev) => `${ev.id}:${ev.revision}:${ev.decision_state}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${JSON.stringify(ev.questions || [])}`
     ).join('|');
+    const tailSig = pending.length > cap ? `|more:${pending.length}:${pending.slice(cap).map((ev) => `${ev.id}:${ev.revision}:${ev.decision_state}`).join(',')}` : '';
+    return `${sw.swarm_id || ''}|${sw.status || ''}|${isExp ? 1 : 0}|${allAttn.length}|${sw.attention_total || 0}|${visSig}${tailSig}`;
   }
 
   function renderSwarmBlockers(sw) {
@@ -1004,11 +1206,13 @@
     region.classList.remove('hidden');
     const sig = blockerContentSig(sw);
     if (sameDomKey(region, 'blockers', sig)) return;
+    const isExp = Boolean(blockersExpState.get(sw.swarm_id));
+    const visiblePending = isExp ? pending : pending.slice(0, BLOCKER_CAP);
     const activeEl = document.activeElement;
     const priorDraft = activeEl?.closest?.('.blocker-card')?.dataset.draftKey;
     const [prevFocus, ps, pe] = [activeEl?.dataset?.attnInput || null, activeEl?.selectionStart, activeEl?.selectionEnd];
     region.innerHTML = '';
-    for (const ev of pending) {
+    for (const ev of visiblePending) {
       const card = document.createElement('div');
       card.className = 'blocker-card';
       card.dataset.attnId = ev.id;
@@ -1037,6 +1241,35 @@
         ]);
       } else mountEscalationCard(card, ev, sw.status === 'active');
       region.appendChild(card);
+    }
+    const hiddenCount = Math.max(0, pending.length - visiblePending.length);
+    const totalLoadedAttn = (sw.attention || []).length;
+    const hasPartialAttn = typeof sw.attention_total === 'number' && sw.attention_total > totalLoadedAttn;
+    if ((pending.length > BLOCKER_CAP || hasPartialAttn) && typeof document?.createElement === 'function') {
+      const foot = document.createElement('div');
+      foot.className = 'list-window-foot blocker-window-foot';
+      const msg = document.createElement('span');
+      msg.className = 'muted-text tnum';
+      const partialNote = hasPartialAttn ? ` · latest ${totalLoadedAttn} of ${sw.attention_total} attention events` : '';
+      msg.textContent = pending.length > BLOCKER_CAP
+        ? `Showing ${visiblePending.length} of ${pending.length} blockers${partialNote}`
+        : `${pending.length} pending blocker${pending.length === 1 ? '' : 's'}${partialNote}`;
+      foot.appendChild(msg);
+      if (pending.length > BLOCKER_CAP) {
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'btn-secondary btn-sm blocker-more-btn';
+        moreBtn.dataset.blockersMore = sw.swarm_id;
+        moreBtn.setAttribute('data-blockers-more', sw.swarm_id);
+        moreBtn.setAttribute('aria-expanded', String(isExp));
+        moreBtn.textContent = isExp ? 'Show fewer' : `+${hiddenCount} more`;
+        moreBtn.addEventListener('click', () => {
+          blockersExpState.set(sw.swarm_id, !isExp);
+          renderSwarmBlockers(view().activeSwarm || sw);
+        });
+        foot.appendChild(moreBtn);
+      }
+      region.appendChild(foot);
     }
     if (prevFocus) {
       const r = region.querySelector(`[data-attn-input="${CSS.escape(prevFocus)}"]`);

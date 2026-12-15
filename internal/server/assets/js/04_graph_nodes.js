@@ -1,10 +1,10 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
-  const { trim, formatStatusLabel } = N.fmt;
+  const { trim, sentenceCase, formatStatusLabel } = N.fmt;
   const G = N._graphInternals;
   const {
-    addSpecs, addSvg, addTip, clearEl, glyphIdForNode, isGhostBucket, mkPill,
-    populateGlyphHost, populateModelBadge, setAttrs, svgEl, tx,
+    addSpecs, addSvg, addTip, clearEl, glyphIdForNode, gyroUnregisterSubtree, isGhostBucket, mkPill,
+    populateGlyphHost, populateModelBadge, setAttrs, showEl, svgEl, tx,
     DOCK, DOCK_PROG_COLORS, clampNum, dockProgressSegments, getDockProgressStyle,
     humanizeTaskTitle, lerpNum,
   } = G;
@@ -359,8 +359,8 @@
   function createNodeElement(node, box, markerPrefix) {
     const isDense = node.shape === 'rect' && Boolean(node.dense);
     const g = svgEl('g', {
-      class: isDense ? 'g-node is-dense' : 'g-node', role: 'button', tabindex: '-1',
-      'data-node-key': node.key, 'data-kind': node.kind, 'data-id': node.id, transform: tx(box.x, box.y),
+      class: isDense ? 'g-node is-dense' : 'g-node', role: 'button', tabindex: '-1', 'aria-pressed': 'false',
+      'data-lod': 'full', 'data-node-key': node.key, 'data-kind': node.kind, 'data-id': node.id, transform: tx(box.x, box.y),
     });
     const tip = addTip(g, '');
     let [cp, stackEl, bgEl, accentEl, clusterRailEl, echoEl] = [null, null, null, null, null, null];
@@ -428,6 +428,8 @@
       subEl: addSvg(g, 'text', { class: 'node-sub', x: textX, y: node.shape === 'cluster' ? Math.round(box.h * 0.75) : (isDense ? 47 : 41) }),
       boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h,
       textW: box.w - textX - (node.shape === 'hex' ? 14 : 11),
+      isProxy: false, lod: 'full', stateSig: '', hiSig: '0|0', tabIndex: '-1', hasGyro: false,
+      witPipsSig: '', witBadgeSig: '', witBadgeW: 0, metaSig: '',
       glyphId: '', modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, crownSig: '', gradSig: '',
     };
     if (node.shape === 'cluster') {
@@ -492,15 +494,68 @@
     return g;
   }
 
+  function proxyNodeTitleMaxChars(w) {
+    return Math.max(4, Math.min(22, Math.floor((Math.max(40, w) - 18) / 7.5)));
+  }
+
+  function createProxyNodeElement(node, box) {
+    const isDense = node.shape === 'rect' && Boolean(node.dense);
+    const rx = (isDense || node.shape === 'cluster') ? 10 : 7;
+    const g = svgEl('g', {
+      class: 'g-node is-proxy', role: 'button', tabindex: '-1', 'aria-pressed': 'false',
+      'data-lod': 'proxy', 'data-node-key': node.key, 'data-kind': node.kind, 'data-id': node.id, transform: tx(box.x, box.y),
+    });
+    // Keep strictly <= 3 SVG primitive children (zero clipPath, canvas, or crown bar).
+    const bgEl = addSvg(g, 'rect', { class: 'node-bg node-proxy-bg', width: box.w, height: box.h, rx });
+    const stripeEl = addSvg(g, 'rect', { class: 'node-proxy-stripe', x: 0, y: 0, width: 4, height: box.h, rx: 2 });
+    const titleEl = addSvg(g, 'text', { class: 'node-title node-proxy-title', x: 11, y: Math.round(box.h * 0.5 + 4) });
+    g._refs = {
+      isProxy: true, isDense, shape: node.shape, lod: 'proxy',
+      bgEl, stripeEl, titleEl,
+      boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h,
+      stateSig: '', hiSig: '0|0', tabIndex: '-1', hasGyro: false,
+    };
+    return g;
+  }
+
+  function nodeStateSig(node, refs, resolvedBadge, skin, allowGyro) {
+    const b = resolvedBadge;
+    const badgePart = b
+      ? `${b.sig || ''}:${b.kind || ''}:${b.pack || ''}:${b.fullLabel || ''}:${b.text || ''}:${b.tone || ''}:${b.key || ''}:${b.symbol || ''}:${b.atomicNum || ''}`
+      : '';
+    const pips = node.witnessPips;
+    let pipsPart = '';
+    if (pips && pips.length) {
+      for (let i = 0; i < pips.length; i++) pipsPart += (i ? ',' : '') + `${pips[i]?.name || ''}=${pips[i]?.state || ''}`;
+    }
+    return [
+      refs.lod, node.bucket || '', node.status || '', node.accordType || '',
+      node.title || '', node.subtitle || '', node.tooltip || '',
+      node.modelTag || '', badgePart, pipsPart, skin || '',
+      node.subSwarmId || '', node.subSwarmBadge || '', node.convId || '',
+      node.tokenLabel || '', node.statusPillLabel || '',
+      node.hostTag || '', node.hostFull || '',
+      node.isRetry ? 1 : 0, node.genLabel || '', node.durationLabel || '',
+      node.count ?? '', node.children?.length ?? '',
+      refs.boxW, refs.boxH, refs.wideInfo ? 1 : 0, allowGyro ? 1 : 0,
+    ].join('\x1f');
+  }
+
   function updateNodeGeometry(g, node, box) {
     const refs = g?._refs;
     if (!refs || !box || (
       refs.boxX === box.x && refs.boxY === box.y && refs.boxW === box.w && refs.boxH === box.h
-      && (!refs.isDense || refs.wideInfo === Boolean(box.wideInfo))
+      && (refs.isProxy || !refs.isDense || refs.wideInfo === Boolean(box.wideInfo))
     )) return;
-    g.setAttribute('transform', tx(box.x, box.y));
-    if (refs.boxW !== box.w || refs.boxH !== box.h || (refs.isDense && refs.wideInfo !== Boolean(box.wideInfo))) {
-      if (refs.shape === 'hex') {
+    if (refs.boxX !== box.x || refs.boxY !== box.y) g.setAttribute('transform', tx(box.x, box.y));
+    const sizeChanged = refs.boxW !== box.w || refs.boxH !== box.h
+      || (!refs.isProxy && refs.isDense && refs.wideInfo !== Boolean(box.wideInfo));
+    if (sizeChanged) {
+      if (refs.isProxy) {
+        setAttrs(refs.bgEl, { width: box.w, height: box.h });
+        refs.stripeEl?.setAttribute('height', String(box.h));
+        refs.titleEl?.setAttribute('y', String(Math.round(box.h * 0.5 + 4)));
+      } else if (refs.shape === 'hex') {
         refs.bgEl?.setAttribute('points', hexPoints(box.w, box.h, 0));
         refs.echoEl?.setAttribute('points', hexPoints(box.w, box.h, -2));
       } else {
@@ -525,12 +580,13 @@
           refs.tokenEl?.setAttribute('x', String(box.w - 10));
         }
       }
-      if (!refs.isDense) {
+      if (!refs.isProxy && !refs.isDense) {
         const textX = refs.shape === 'cluster'
           ? (refs.leftPad || 16)
           : ((refs.leftPad || (refs.shape === 'hex' ? 17 : 12)) + 18);
         refs.textW = box.w - textX - (refs.shape === 'hex' ? 14 : 11);
       }
+      refs.stateSig = '';
     }
     Object.assign(refs, { boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h });
   }
@@ -549,7 +605,7 @@
       lblBg = addSvg(lblGroup, 'rect', { class: 'edge-label-bg', x: geom.lx - lblW / 2, y: geom.ly - 10, width: lblW, height: 20, rx: 10 });
       lblText = addSvg(lblGroup, 'text', { class: 'edge-label-text', x: geom.lx, y: geom.ly + 4, 'text-anchor': 'middle' }, txt);
     }
-    g._refs = { path, lblGroup, lblBg, lblText, lblW, geomSig: `${geom.d}|${geom.lx},${geom.ly}` };
+    g._refs = { path, lblGroup, lblBg, lblText, lblW, geomSig: `${geom.d}|${geom.lx},${geom.ly}`, srcDstSig: '', stateSig: '00000', hiSig: '0|0' };
     return g;
   }
   function updateEdgeGeometry(g, geom) {
@@ -776,7 +832,7 @@
     const badge = t.modelBadge || (t.modelTag ? N.fmt?.resolveModelBadge?.(t.modelTag, N.state?.models) : null);
     if (badge && (badge.fullLabel || badge.text)) {
       const mp = addSvg(tg, 'g', { class: 'dock-task-model-badge' });
-      const dims = populateModelBadge(mp, badge, { variant: 'dock', maxHeight: 18 });
+      const dims = populateModelBadge(mp, badge, { variant: 'dock', maxHeight: 18, gyroPriority: 5 });
       const bw = dims.w || 18;
       const my = badge.kind === 'pill' ? 6 : Math.round(5 + Math.max(0, 18 - (dims.h || 18)) / 2);
       mp.setAttribute('transform', `translate(${DOCK.TASK_W - bw - 8},${my})`);
@@ -964,16 +1020,360 @@
       '.g-node[data-has-hop="true"][data-hover="true"] .node-model-pill{opacity:0}',
       '.g-edge[data-hover="true"] path{stroke:var(--ink-fg);stroke-opacity:.78;stroke-width:1.6}',
       '.edge-label-group[data-hover="true"]{opacity:1}',
+      '.g-node.is-proxy .node-proxy-title{font-size:12px;pointer-events:none}',
+      '.g-node.is-proxy .node-proxy-stripe{pointer-events:none}',
     ].join('');
     document.head.appendChild(s);
   }
 
 
+  function setAttrIf(el, k, v) {
+    const s = String(v);
+    if (el.getAttribute(k) !== s) el.setAttribute(k, s);
+  }
+  function applyNodeBaseAttrs(el, node, effectiveBucket, isGhost, isHold, withModel) {
+    setAttrIf(el, 'data-bucket', effectiveBucket);
+    el.classList.toggle('is-ghost', isGhost);
+    el.classList.toggle('is-hold', isHold);
+    setAttrIf(el, 'data-ghost', isGhost ? 'true' : 'false');
+    if (node.accordType) setAttrIf(el, 'data-accord', node.accordType);
+    else if (el.getAttribute('data-accord') !== null) el.removeAttribute('data-accord');
+    setAttrIf(el, 'aria-label', node.shape === 'cluster'
+      ? `${node.title}, ${node.subtitle}. Press Enter to expand group.`
+      : [node.title, node.subtitle, withModel ? (node.modelBadge?.fullLabel || node.modelTag) : ''].filter(Boolean).join(', '));
+  }
+  function patchNodeElement(node, el, skin, allowGyro, gyroMeta, badgeCache) {
+    if (!node || !el) return false;
+    const refs = el._refs;
+    const rawStatus = String(node.status || '').trim().toLowerCase();
+    const isGhost = node.shape !== 'cluster' && (isGhostBucket(node.bucket) || isGhostBucket(rawStatus));
+    const isHold = node.shape !== 'cluster' && (node.bucket === 'waiting_hold' || rawStatus === 'waiting_hold');
+    const effectiveBucket = isHold ? 'waiting_hold' : node.bucket;
+    if (refs.isProxy) {
+      const pSig = `P\x1f${effectiveBucket || ''}\x1f${isGhost ? 1 : 0}\x1f${isHold ? 1 : 0}\x1f${node.accordType || ''}\x1f${node.title || ''}\x1f${node.subtitle || ''}\x1f${refs.boxW}`;
+      if (refs.stateSig === pSig) return false;
+      refs.stateSig = pSig;
+      applyNodeBaseAttrs(el, node, effectiveBucket, isGhost, isHold, false);
+      if (refs.stripeEl) setAttrIf(refs.stripeEl, 'fill', NODE_STATUS_COLORS[effectiveBucket] || '#64748b');
+      if (refs.titleEl) {
+        const shortTitle = trim(node.title || node.id || '', proxyNodeTitleMaxChars(refs.boxW));
+        if (refs.titleEl.textContent !== shortTitle) refs.titleEl.textContent = shortTitle;
+      }
+      return true;
+    }
+    let resolvedBadge = badgeCache.get(node.key);
+    if (resolvedBadge === undefined) {
+      resolvedBadge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null) || null;
+      badgeCache.set(node.key, resolvedBadge);
+    }
+    const nextSig = nodeStateSig(node, refs, resolvedBadge, refs.isDense && refs.crownEl ? skin : '', allowGyro);
+    if (refs.stateSig === nextSig) return false;
+    refs.stateSig = nextSig;
+    applyNodeBaseAttrs(el, node, effectiveBucket, isGhost, isHold, true);
+    const nextTip = node.tooltip || `${node.title} — ${node.subtitle}`;
+    if (refs.tip.textContent !== nextTip) refs.tip.textContent = nextTip;
+    let [reservedRight, subBadgeReserve, modelRightReserve] = [0, 0, 0];
+    const dm = refs.isDense ? (refs.dm || denseCardMetrics({ w: refs.boxW, h: refs.boxH, wideInfo: refs.wideInfo })) : null;
+    let ghostTextStart = refs.isDense ? dm.padX : (refs.shape === 'cluster' ? (refs.leftPad || 16) : ((refs.leftPad || 12) + 18));
+    if (refs.ghostRingEl) {
+      if (isGhost) {
+        const ringKind = effectiveBucket === 'superseded' ? 'superseded' : 'cancelled';
+        const ringX = refs.isDense ? dm.padX : (refs.leftPad || 12);
+        const ringY = refs.isDense ? (dm.iconTopY + Math.round((dm.iconSize - 24) / 2)) : 14;
+        setAttrs(refs.ghostRingEl, {
+          'data-ring-kind': ringKind, 'data-ring-symbol': ringKind === 'superseded' ? '↩' : '×', transform: tx(ringX, ringY),
+        });
+        refs.ghostRingMark?.setAttribute('d', ringKind === 'superseded' ? GHOST_RING_RET_PATH : GHOST_RING_X_PATH);
+        showEl(refs.ghostRingEl, true);
+        ghostTextStart = refs.isDense ? (dm.padX + 32) : ((refs.leftPad || 12) + 30);
+        if (!refs.isDense && refs.glyphHost) showEl(refs.glyphHost, false);
+      } else {
+        showEl(refs.ghostRingEl, false);
+        if (!refs.isDense && refs.shape !== 'cluster' && refs.glyphHost) showEl(refs.glyphHost, true);
+      }
+    }
+    refs.titleEl?.setAttribute('x', String(ghostTextStart));
+    const subStart = refs.isDense && !isGhost ? ghostTextStart + 16 : ghostTextStart;
+    refs.subEl?.setAttribute('x', String(subStart));
+    if (refs.isDense && refs.glyphHost) {
+      refs.glyphHost.setAttribute('transform', tx(ghostTextStart, dm.subY - 10));
+      showEl(refs.glyphHost, !isGhost);
+    }
+    const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
+    if (refs.isDense) {
+      const stHex = NODE_STATUS_COLORS[effectiveBucket] || '#64748b';
+      const elHex = isGhost ? stHex : resolveNodeElementHex(resolvedBadge, stHex);
+      const gradSig = `${stHex}|${elHex}|${isGhost ? 1 : 0}`;
+      if (refs.gradSig !== gradSig) {
+        refs.gradSig = gradSig;
+        refs.leftStop0?.setAttribute('stop-color', stHex);
+        refs.leftStop1?.setAttribute('stop-color', stHex);
+        refs.mistStop0?.setAttribute('stop-color', elHex);
+        refs.mistStop0?.setAttribute('stop-opacity', isGhost || effectiveBucket === 'pending' ? '0' : '0.24');
+        refs.topStop0?.setAttribute('stop-color', stHex);
+        refs.topStop0?.setAttribute('stop-opacity', isGhost || effectiveBucket === 'pending' ? '0' : '0.12');
+      }
+      if (refs.crownEl) {
+        const cSegs = nodeCrownSegments(node, effectiveBucket, witSummary);
+        const cSig = `${skin}|${cSegs.join(',')}|${stHex}|${refs.boxW}`;
+        if (refs.crownSig !== cSig) {
+          refs.crownSig = cSig;
+          const ch = renderNodeCrownBar(refs.crownEl, cSegs, refs.boxW, stHex, skin, refs.idSeed);
+          refs.accentEl?.setAttribute('y', String(ch));
+          refs.accentEl?.setAttribute('height', String(Math.max(10, refs.boxH - ch)));
+        }
+      }
+    }
+    if (refs.subBadgeEl) {
+      if (node.subSwarmId && node.subSwarmBadge) {
+        const pillW = Math.min(Math.max(42, Math.round(node.subSwarmBadge.length * 7.2 + 14)), Math.max(44, refs.boxW - 44));
+        setAttrs(refs.subBadgeEl, {
+          'data-subswarm-id': node.subSwarmId, 'aria-label': `Open child swarm ${node.subSwarmBadge}`,
+          transform: `translate(${Math.max(24, refs.boxW - pillW - (node.convId ? 38 : 10))},${refs.isDense ? dm.subBadgeY : 5})`,
+        });
+        showEl(refs.subBadgeEl, true);
+        refs.subBadgeBg.setAttribute('width', String(pillW));
+        refs.subBadgeTxt.textContent = trim(node.subSwarmBadge, Math.max(4, Math.floor((pillW - 10) / 7)));
+        subBadgeReserve = pillW + (node.convId ? 28 : 4);
+        reservedRight = subBadgeReserve;
+      } else {
+        refs.subBadgeEl.setAttribute('data-subswarm-id', '');
+        showEl(refs.subBadgeEl, false);
+      }
+    }
+    if (refs.modelPillEl) {
+      const badge = resolvedBadge;
+      if (badge && (badge.fullLabel || badge.text)) {
+        const iconSize = refs.isDense ? dm.iconSize : 24;
+        const sig = `${badge.sig}:${badge.kind}:${badge.pack}:${iconSize}:${allowGyro ? 1 : 0}`;
+        if (refs.modelBadgeSig !== sig) {
+          const d = populateModelBadge(refs.modelPillEl, badge, {
+            variant: 'node', seed: node.key, size: iconSize, allowGyro,
+            gyroPriority: gyroMeta?.prio, inViewport: gyroMeta?.inVis,
+            onGyroEvict: () => {
+              refs.hasGyro = false;
+              refs.modelBadgeSig = '';
+              refs.stateSig = '';
+              if (refs.modelPillEl.isConnected && refs.modelPillEl._gyroCanvas === null) {
+                populateModelBadge(refs.modelPillEl, badge, { variant: 'node', seed: node.key, size: iconSize, allowGyro: false, onGyroEvict: null });
+              }
+            },
+          });
+          Object.assign(refs, {
+            modelBadgeSig: sig, modelBadgeW: d.w, modelBadgeH: d.h,
+            hasGyro: Boolean(refs.modelPillEl.classList?.contains?.('is-gyro')),
+          });
+        }
+        const [bw, bh] = [refs.modelBadgeW || iconSize, refs.modelBadgeH || 24];
+        const rOff = subBadgeReserve ? (subBadgeReserve + 10) : (refs.isDense ? 10 : (badge.kind === 'pill' ? 8 : 5));
+        const topY = refs.isDense ? (bh >= 24 ? dm.iconTopY : dm.iconTopYSmall) : (bh >= 24 ? 5 : bh >= 20 ? 6 : 7);
+        refs.modelPillEl.setAttribute('transform', `translate(${Math.max(24, refs.boxW - bw - rOff)},${topY})`);
+        showEl(refs.modelPillEl, true);
+        modelRightReserve = bw + rOff;
+        reservedRight = Math.max(reservedRight, modelRightReserve + 4, node.convId ? 30 : 0);
+      } else {
+        if (refs.modelBadgeSig !== '') {
+          gyroUnregisterSubtree(refs.modelPillEl);
+          clearEl(refs.modelPillEl);
+          refs.modelPillEl.removeAttribute('data-model-tone');
+          Object.assign(refs, { modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, hasGyro: false });
+        }
+        showEl(refs.modelPillEl, false);
+        if (node.convId) reservedRight = Math.max(reservedRight, 30);
+      }
+    }
+    if (refs.tokenEl) {
+      const tok = (!node.subSwarmBadge && node.tokenLabel) ? node.tokenLabel : '';
+      if (tok) {
+        const tokX = modelRightReserve > 0 ? Math.max(40, refs.boxW - modelRightReserve - 6) : (refs.boxW - 10);
+        refs.tokenEl.setAttribute('x', String(tokX));
+        refs.tokenEl.textContent = tok;
+        showEl(refs.tokenEl, true);
+        reservedRight = Math.max(reservedRight, (refs.boxW - tokX) + Math.round(tok.length * 6.9 + 8));
+      } else {
+        refs.tokenEl.textContent = '';
+        showEl(refs.tokenEl, false);
+      }
+    }
+    let pipsReserved = 0;
+    if (!refs.isDense && refs.witPipsEl) {
+      const pips = node.witnessPips || [];
+      const pSig = `${refs.boxW}|${pips.map((p) => `${p?.name || ''}=${p?.state || ''}`).join(',')}`;
+      if (refs.witPipsSig !== pSig) {
+        refs.witPipsSig = pSig;
+        refs.witPipsW = populateWitnessPips(refs.witPipsEl, pips, refs.boxW - 10, 34);
+      }
+      pipsReserved = refs.witPipsW || 0;
+    }
+    let subRightReserve = refs.isDense ? (modelRightReserve > 0 ? modelRightReserve + 6 : 8) : pipsReserved;
+    if (refs.statusPillEl) {
+      const pillBucket = isHold ? 'waiting_hold' : (isGhostBucket(node.bucket) ? node.bucket : (isGhostBucket(rawStatus) ? rawStatus : ''));
+      const pillLabel = node.statusPillLabel || (isHold ? 'On hold'
+        : pillBucket ? (formatStatusLabel ? formatStatusLabel(pillBucket) : sentenceCase(pillBucket)) : '');
+      if (pillLabel) {
+        const pillTxt = trim(pillLabel, 12);
+        const pillW = Math.min(Math.max(46, Math.round(pillTxt.length * 6.7 + 14)), Math.max(48, refs.boxW - 44));
+        const placeRow2 = Boolean(subBadgeReserve || modelRightReserve);
+        const pillX = refs.isDense
+          ? Math.max(28, refs.boxW - pillW - (modelRightReserve ? modelRightReserve + 8 : 10))
+          : (placeRow2 ? Math.max(28, refs.boxW - pillW - (pipsReserved ? pipsReserved + 6 : 8)) : Math.max(28, refs.boxW - pillW - 8));
+        refs.statusPillEl.setAttribute('transform', `translate(${pillX},${refs.isDense ? dm.row2PillY : (placeRow2 ? 25 : 6)})`);
+        refs.statusPillEl.setAttribute('data-status-bucket', pillBucket || effectiveBucket || '');
+        refs.statusBg.setAttribute('width', String(pillW));
+        if (refs.statusTxt.textContent !== pillTxt) refs.statusTxt.textContent = pillTxt;
+        if (refs.statusTip) refs.statusTip.textContent = pillTxt;
+        showEl(refs.statusPillEl, true);
+        if (refs.isDense || placeRow2) subRightReserve = Math.max(subRightReserve, (refs.boxW - pillX) + 6);
+        else reservedRight = Math.max(reservedRight, pillW + 10);
+      } else {
+        refs.statusPillEl.removeAttribute('data-status-bucket');
+        showEl(refs.statusPillEl, false);
+      }
+    }
+    if (refs.isDense) {
+      if (refs.hostPillEl) {
+        const hostLbl = node.hostTag || (node.hostFull ? cleanFullHostLabel(node.hostFull, '') : '');
+        const statusShowing = refs.statusPillEl && refs.statusPillEl.style.display !== 'none';
+        if (hostLbl && !statusShowing) {
+          const fullHost = cleanFullHostLabel(node.hostFull, hostLbl);
+          const charW = dm.metaFont >= 12.3 ? 7.2 : 6.8;
+          const rightEdge = refs.boxW - (modelRightReserve ? modelRightReserve + 8 : 10);
+          const subLen = Math.min(16, String(node.subtitle || '').length);
+          const minHx = dm.wideInfo
+            ? Math.max(88, Math.min(Math.round(refs.boxW * 0.44), Math.round(dm.padX + subLen * (dm.metaFont >= 12.3 ? 6.6 : 6.2) + 10))) : 82;
+          const maxPillW = dm.wideInfo ? Math.min(168, Math.max(0, rightEdge - minHx)) : Math.min(104, Math.max(0, rightEdge - 82));
+          const fullCandidate = `☁ ${trim(fullHost, 20)}`;
+          const fullNeedW = Math.max(44, Math.round(fullCandidate.length * charW + 12));
+          const compactCandidate = `☁ ${trim(hostLbl, 10)}`;
+          const compactNeedW = Math.max(44, Math.round(compactCandidate.length * charW + 12));
+          const useFull = dm.wideInfo && fullHost && fullNeedW <= maxPillW;
+          const displayHost = useFull ? fullCandidate : compactCandidate;
+          const hW = Math.min(maxPillW || 104, useFull ? fullNeedW : compactNeedW);
+          const hx = Math.max(dm.wideInfo ? minHx : 82, rightEdge - hW);
+          if (rightEdge - hx >= 42) {
+            refs.hostPillEl.setAttribute('transform', tx(hx, dm.row2PillY));
+            refs.hostBg.setAttribute('width', String(hW));
+            if (refs.hostTxt.textContent !== displayHost) refs.hostTxt.textContent = displayHost;
+            if (refs.hostTip) refs.hostTip.textContent = `Remote host: ${node.hostFull || hostLbl} (Comlink)`;
+            showEl(refs.hostPillEl, true);
+            subRightReserve = Math.max(subRightReserve, (refs.boxW - hx) + 8);
+          } else showEl(refs.hostPillEl, false);
+        } else showEl(refs.hostPillEl, false);
+      }
+      let footRightX = refs.boxW - 11;
+      if (refs.witBadgeEl) {
+        const wbSig = `${witSummary.tot}|${witSummary.ok}|${witSummary.dissent}|${witSummary.inReview ? 1 : 0}|${effectiveBucket}|${footRightX}|${dm.footerY}|${dm.metaFont}`;
+        if (refs.witBadgeSig !== wbSig) {
+          refs.witBadgeSig = wbSig;
+          refs.witBadgeW = populateWitnessBadge(refs.witBadgeEl, witSummary, effectiveBucket, footRightX, dm.footerY, dm.metaFont);
+        }
+        if (refs.witBadgeW > 0) footRightX -= (refs.witBadgeW + 7);
+      }
+      if (refs.retryPillEl) {
+        if (node.isRetry && node.genLabel) {
+          const rW = Math.max(24, Math.round(node.genLabel.length * (dm.metaFont >= 12.3 ? 7.5 : 7.2) + 10));
+          const rx = Math.round(footRightX - rW);
+          refs.retryPillEl.setAttribute('transform', tx(rx, dm.retryPillY));
+          refs.retryBg.setAttribute('width', String(rW));
+          if (refs.retryTxt.textContent !== node.genLabel) refs.retryTxt.textContent = node.genLabel;
+          showEl(refs.retryPillEl, true);
+          footRightX = rx - 7;
+        } else showEl(refs.retryPillEl, false);
+      }
+      const cols = Math.max(0, Math.floor((footRightX - dm.padX) / (dm.metaFont * .65)));
+      const duration = node.durationLabel || (effectiveBucket === 'pending' ? 'queued' : '');
+      const durStr = duration.length <= cols ? duration : '';
+      if (refs.footerTokEl) {
+        const label = node.tokenLabel || (resolvedBadge?.kind === 'pill' ? '' : resolvedBadge?.text || node.modelTag || '');
+        const remaining = cols - (durStr ? durStr.length + 2 : 0);
+        const text = remaining >= 3 ? trim(label, remaining) : '';
+        if (refs.footerTokEl.textContent !== text) refs.footerTokEl.textContent = text;
+      }
+      if (refs.footerMetaEl) {
+        refs.footerMetaEl.setAttribute('x', String(Math.round(footRightX)));
+        if (refs.footerMetaEl.textContent !== durStr) refs.footerMetaEl.textContent = durStr;
+      }
+    } else {
+      if (refs.footerTokEl) {
+        const t = node.tokenLabel || (node.hostTag ? '' : '—');
+        if (refs.footerTokEl.textContent !== t) refs.footerTokEl.textContent = t;
+      }
+      if (refs.hostPillEl) {
+        const hostLbl = node.hostTag || '';
+        const mc = ((node.durationLabel || '').length + (node.genLabel || '').length) + (node.durationLabel && node.genLabel ? 3 : 0);
+        const hx = node.tokenLabel ? Math.round(12 + node.tokenLabel.length * 6.9 + 6) : 10;
+        const availW = refs.boxW - 10 - (mc > 0 ? Math.round(mc * 6.5 + 10) : 0) - hx - 4;
+        if (hostLbl && availW >= 36) {
+          const shown = trim(hostLbl, Math.max(4, Math.floor((availW - 10) / 7.1)));
+          refs.hostPillEl.setAttribute('transform', `translate(${hx},51)`);
+          refs.hostBg.setAttribute('width', String(Math.min(availW, Math.max(34, Math.round(shown.length * 7.1 + 10)))));
+          if (refs.hostTxt.textContent !== shown) refs.hostTxt.textContent = shown;
+          if (refs.hostTip) refs.hostTip.textContent = `Remote host: ${node.hostFull || hostLbl} (Comlink)`;
+          showEl(refs.hostPillEl, true);
+        } else showEl(refs.hostPillEl, false);
+      }
+      if (refs.footerMetaEl) {
+        const mSig = `${node.durationLabel || ''}|${node.genLabel || ''}|${node.isRetry ? 1 : 0}`;
+        if (refs.metaSig !== mSig) {
+          refs.metaSig = mSig;
+          populateMetaLine(refs.footerMetaEl, node.durationLabel || '', node.genLabel || '', Boolean(node.isRetry), 'node-footer-gen');
+        }
+      }
+    }
+    if (refs.shape === 'cluster') {
+      const cd = parseClusterCardDisplay(node);
+      let clusterRightReserve = 0;
+      if (refs.clusterCountEl && refs.clusterUnitEl) {
+        if (cd.count) {
+          refs.clusterCountEl.setAttribute('x', String(refs.boxW - 14));
+          refs.clusterUnitEl.setAttribute('x', String(refs.boxW - 14));
+          if (refs.clusterCountEl.textContent !== cd.count) refs.clusterCountEl.textContent = cd.count;
+          if (refs.clusterUnitEl.textContent !== cd.unit) refs.clusterUnitEl.textContent = cd.unit;
+          showEl(refs.clusterCountEl, true);
+          showEl(refs.clusterUnitEl, Boolean(cd.unit));
+          clusterRightReserve = Math.max(Math.ceil(cd.count.length * 11.2), cd.unit ? Math.ceil(cd.unit.length * 6.8) : 0) + 18;
+        } else {
+          refs.clusterCountEl.textContent = '';
+          refs.clusterUnitEl.textContent = '';
+          showEl(refs.clusterCountEl, false);
+          showEl(refs.clusterUnitEl, false);
+        }
+      }
+      const clusterAvailPx = Math.max(40, refs.boxW - ghostTextStart - (clusterRightReserve > 0 ? clusterRightReserve + 12 : 14));
+      const nextTitle = trim(cd.title, Math.max(4, Math.floor(clusterAvailPx / 8.0)));
+      const nextSub = trim(node.subtitle || '', Math.max(4, Math.floor(clusterAvailPx / 6.7)));
+      if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
+      if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
+    } else {
+      const titleCharPx = refs.isDense ? (7.2 + dm.hT * 0.2) : 7.4;
+      const titleAvailPx = Math.max(32, refs.boxW - ghostTextStart - (refs.shape === 'hex' ? 14 : (reservedRight > 0 ? reservedRight + 4 : 12)));
+      const nextTitle = trim(node.title, Math.max(isGhost || reservedRight > 0 ? 4 : 8, Math.floor(titleAvailPx / titleCharPx)));
+      const rawSub = node.subtitle || (isHold ? 'On hold' : '');
+      const subCharPx = refs.isDense ? (6.6 + dm.hT * 0.3) : 6.7;
+      const subAvailPx = refs.boxW - subStart - (refs.shape === 'hex' ? 14 : (subRightReserve > 0 ? subRightReserve + 2 : 12));
+      const nextSub = subAvailPx < 22 ? '' : trim(rawSub, Math.max(isGhost || subRightReserve > 0 ? 3 : 8, Math.floor(subAvailPx / subCharPx)));
+      if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
+      if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
+      if (!isGhost) {
+        const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: false, sealed: node.accordType === 'sealed' });
+        if (refs.glyphId !== nextGlyph) {
+          refs.glyphId = nextGlyph;
+          populateGlyphHost(refs.glyphHost, nextGlyph);
+        }
+      }
+    }
+    if (refs.hopEl) {
+      const cid = node.convId || '';
+      el.setAttribute('data-has-hop', cid ? 'true' : 'false');
+      setAttrs(refs.hopEl, { 'data-hop-conv': cid, 'aria-label': cid ? `Open chat for ${node.title}` : '' });
+      showEl(refs.hopEl, Boolean(cid));
+    }
+    return true;
+  }
+
   Object.assign(G, {
-    GHOST_RING_RET_PATH, GHOST_RING_X_PATH, NODE_STATUS_COLORS, cleanFullHostLabel,
-    computeWitnessSummary, createDockElement, createEdgeElement, createNodeElement,
-    denseCardMetrics, dockContentSig, ensureGraphHoverStyles, nodeCrownSegments,
-    parseClusterCardDisplay, populateMetaLine, populateWitnessBadge, populateWitnessPips,
-    renderNodeCrownBar, resolveNodeElementHex, updateEdgeGeometry, updateNodeGeometry,
+    createDockElement, createEdgeElement, createNodeElement, createProxyNodeElement,
+    denseCardMetrics, dockContentSig, ensureGraphHoverStyles, patchNodeElement,
+    updateEdgeGeometry, updateNodeGeometry,
   });
 })(window);
