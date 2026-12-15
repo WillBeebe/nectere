@@ -273,7 +273,8 @@
       const repHtml = t.report_summary ? subList('Work report', tag('pre', 'output-pre', esc(redactPaths(t.report_summary)))) : '';
       const diagBtn = btnHtml('btn-ghost btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose');
       const supDiag = sup ? tag('div', 'inspector-tech-actions', diagBtn) : '';
-      body.innerHTML = `${calloutHtml}${orphanBannerHtml}${surgeryHtml}${metaGridHtml}${extraKv}${ownedPathsRow}${childSwarmsRow}${revHtml}${repHtml}${techDetails(tech, supDiag)}`;
+      const ask = btnHtml('btn-secondary btn-sm', 'id="btn-chat-step"', 'Ask about this step');
+      body.innerHTML = `${calloutHtml}${orphanBannerHtml}${extraKv}${ask}${repHtml}${metaGridHtml}${revHtml}${ownedPathsRow}${childSwarmsRow}${surgeryHtml}${techDetails(tech, supDiag)}`;
       N.gyro?.scan?.(body);
       const runTaskSurgery = async (triggerBtn, execFn, okMsg, fallbackErr) => {
         if (triggerBtn) triggerBtn.disabled = true;
@@ -289,6 +290,7 @@
         }
       };
       body.onclick = (e) => {
+        if (e.target.closest('#btn-chat-step')) return N.planChat?.ask?.(sw, t);
         if (e.target.closest('#btn-sw-diagnose')) {
           return handoff(buildTaskDiagnosePrompt(sw, t), sw.coordinator_conversation_id || convId || N.api.currentConvId(), `Diagnose ${t.name}`);
         }

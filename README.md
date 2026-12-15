@@ -5,9 +5,11 @@
 <h1 align="center">Nectere</h1>
 
 <p align="center">
-  <strong>Coordinate dozens of AI agents in one shared codebase.</strong><br />
-  Dynamic graphs · Shared working tree · Cross-family review · Multi-machine mesh
+  <strong>See your agents’ plan as a live graph.</strong><br />
+  Follow each step, see which model is working on it and steer the team in chat.
 </p>
+
+![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
 
 <p align="center">
   <a href="https://nectere.fyi">Website</a> ·
@@ -26,7 +28,7 @@
 
 ## Run Your First Local Task
 
-After [installing Nectere](#quick-start), open a project in your coding host and try a small request in chat.
+After [installing Nectere](#quick-start), open a project in your coding host. Explore the example graph by selecting a step. Describe your goal, review the request and start the plan. You can also start in chat.
 
 ```text
 /nectere Find a repeated date formatter, consolidate it and add tests for the current output.
@@ -36,7 +38,7 @@ After [installing Nectere](#quick-start), open a project in your coding host and
 2. The worker makes the change, runs the relevant tests and submits a report with evidence.
 3. An independent verifier checks the result. A blocking objection can send the task back for another attempt.
 
-Open the swarm card to see the result and anything that needs a decision. Expand the graph for dependencies. [Why this team?](docs/outcomes-and-specialists.md) explains specialist suggestions and the evidence behind each result. The [first swarm walkthrough](docs/first-swarm.md) shows how to inspect a signed handoff, retry a failed check and recover after a restart.
+The live graph shows each step, its dependencies, status and assigned model. Select a step for details. Chat with the coordinator alongside the graph. Open **Progress** or **Result** to see what was verified. [Why this team?](docs/outcomes-and-specialists.md) explains specialist suggestions and the evidence behind each result. The [first swarm walkthrough](docs/first-swarm.md) shows how to inspect a signed handoff, retry a failed check and recover after a restart.
 
 ## When to use more than one worker
 
@@ -168,8 +170,6 @@ Run the sidecar as a non-root Linux amd64 or arm64 user with a running systemd u
 </details>
 
 ## Optional Ecosystem Tools
-
-[Verify a signed decision history](docs/decisions.md) to check nested work offline, merge local replicas or mount a read-only Linux view.
 
 Local swarms need no extra services or sibling installs—Nectere embeds [Nexum](https://github.com/WillBeebe/nexum) and ships pinned [signed extensions](docs/EXTENSIONS.md) out of the box. When you need multi-machine execution ([Comlink](https://comlink.fyi)), reproducible-build verification, cross-lab aggregation, peer discovery, or offline worker standing ([Fides](docs/FIDES.md)), see **[docs/ecosystem.md](docs/ecosystem.md)** for optional ContainerLabs tools organized by job.
 

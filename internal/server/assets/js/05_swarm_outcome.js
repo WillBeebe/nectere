@@ -6,7 +6,6 @@
   const readable = key => String(key || 'unknown').replace(/_/g, ' ');
   const line = (key, value) => `<div class="work-row"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`;
   const btn = (label, action) => `<button type="button" class="btn-secondary btn-sm" data-work="${action}">${esc(label)}</button>`;
-  const expanded = new Set();
   let current = '', sequence = 0, lastToken = '', opened = false;
 
   function attach(data) {
@@ -21,7 +20,7 @@
       sw.coordinator_conversation_id || N.api.currentConvId(), 'Review specialist choice');
   }
 
-  function renderProfiles(panel, profiles, sw) {
+  function renderProfiles(panel, profiles, onSelect, actionLabel) {
     const inputs = panel.querySelector('[data-filter]');
     const list = panel.querySelector('[data-profiles]');
     function filter() {
@@ -34,12 +33,128 @@
           <code>${esc(p.id)}</code><p>${esc(p.purpose)}</p><p>${esc(p.limits)}</p>
           <small>${esc(p.signed_extension ? 'Signed extension' : 'Host profile')} · ${esc(p.source_version || 'Version unavailable')}</small>
           ${p.manual_reason ? `<small>${esc(p.manual_reason)}</small>` : ''}
-          ${p.available && p.trusted ? `<button type="button" class="btn-secondary btn-sm" data-profile="${esc(p.id)}">Discuss in chat</button>` : '<small>Check the installed profile and host policy.</small>'}
+          ${p.available && p.trusted ? `<button type="button" class="btn-secondary btn-sm" data-profile="${esc(p.id)}">${esc(actionLabel)}</button>` : '<small>Check the installed profile and host policy.</small>'}
         </details>`).join('');
     }
     inputs.oninput = filter;
-    list.onclick = e => handoff(sw, e.target.closest('[data-profile]')?.dataset.profile);
+    list.onclick = e => {
+      const id = e.target.closest('[data-profile]')?.dataset.profile;
+      const p = id && profiles.find(p => p.id === id && p.trusted && p.available);
+      if (p) onSelect(p);
+    };
     filter();
+  }
+
+  // The coordinator deliberately receives an ordinary role-only pair.
+  // A catalog choice is a request for consideration, never a tool grant.
+  function firstRequest(goal, profile) {
+    if (!goal.trim()) return '';
+    const lines = [
+      '/nectere ' + goal.trim(),
+      'Start a local swarm with guided_review=true. Enroll one worker and an independent parked verifier, using the role defaults. Preserve any stronger requirements.',
+      'Pin the verifier in witnesses, check the result and show the outcome with evidence. If independent review is unavailable, leave the task open.'
+    ];
+    if (profile) lines.push(`Consider the profile ${JSON.stringify(profile.id)} for its stated role. Check availability, scope and consent before use. Ask before substituting another profile.`);
+    return lines.join('\n');
+  }
+
+  function bindStart() {
+    const goal = qs('start-goal'), send = qs('btn-empty-start-swarm');
+    if (!goal || !send || !goal.tagName || String(goal.tagName).toLowerCase() !== 'textarea') return;
+    const preview = qs('start-text'), note = qs('start-note'), example = qs('start-example');
+    const selected = qs('start-selection'), chooser = qs('start-profiles'), panel = qs('start-inventory');
+    // A connection change must not convert a copy click into a send.
+    const mode = () => N.api.isSidecarHosted() ? 'host' :
+      (N.store?.getState?.().health?.data?.ls_connected ?? N.state?.health?.ls_connected) === true ? 'start' : 'copy';
+    let action = mode();
+    let profile = null, busy = false, loaded = false, sent = '';
+    function update() {
+      const prompt = firstRequest(goal.value, profile);
+      preview.textContent = prompt || 'Enter a goal to preview the request.';
+      action = mode();
+      send.disabled = !prompt || busy || (action !== 'copy' && prompt === sent);
+      send.textContent = busy ? 'Preparing…' : {host:'Send to chat',start:'Start plan',copy:'Copy request'}[action];
+      note.textContent = sent && sent === prompt ? 'Check your coding chat for the request.' : {
+        host:'Your coding host handles the request and any approvals.',
+        start:'Starts a new chat and requests a worker and verifier.',
+        copy:'Paste the request in your coding chat to begin.',
+      }[action];
+      example.disabled = !!goal.value.trim() || busy;
+      show(selected, !!profile);
+      selected.querySelector('span').textContent = profile ? `Consider ${profile.label || profile.id}` : '';
+    }
+    N.outcome.refreshStart = () => { if (!busy && action !== mode()) update(); };
+    goal.oninput = update;
+    example.onclick = () => {
+      if (goal.value.trim()) return;
+      goal.value = goal.dataset?.example || goal.placeholder;
+      update();
+      goal.focus();
+    };
+    selected.querySelector('button').onclick = () => {
+      profile = null;
+      update();
+      chooser.querySelector('summary').focus();
+    };
+    const review = qs('start-preview');
+    review.ontoggle = () => { if (review.open) chooser.open = false; };
+    chooser.ontoggle = async () => {
+      if (chooser.open) review.open = false;
+      if (!chooser.open || loaded) return;
+      loaded = true;
+      panel.textContent = 'Checking installed profiles…';
+      try {
+        const {profiles} = await N.api.fetch('/api/agents/inventory');
+        if (!Array.isArray(profiles)) throw Error('missing inventory');
+        panel.innerHTML = '<label>Find a profile<input type="search" data-filter placeholder="Search by task, role or ID"></label><div data-profiles></div>';
+        renderProfiles(panel, profiles, p => {
+          profile = p;
+          chooser.open = false;
+          update();
+          chooser.querySelector('summary').focus();
+        }, 'Consider this profile');
+      } catch (_) {
+        loaded = false;
+        panel.textContent = 'Catalog unavailable. Reopen to retry or continue with the two roles.';
+      }
+    };
+    send.onclick = async () => {
+      const prompt = firstRequest(goal.value, profile);
+      if (busy || !prompt) return;
+      // Host discovery can finish after the view mounts. Never turn a copy
+      // action into a send without a second click on the updated label.
+      if (action !== mode()) {
+        update();
+        return;
+      }
+      if (action !== 'copy' && prompt === sent) return;
+      const selectedAction = action;
+      busy = true;
+      update();
+      let manual = false;
+      try {
+        if (selectedAction === 'start') {
+          const created = await N.api.postJson('/_sidecar/new-conversation', {
+            message:prompt, title:goal.value.trim().slice(0, 90),
+            workspaceUris:N.store?.getState?.().workspace?.uris || N.state?.workspaceUris || [],
+          });
+          manual = !created?.ok || !created.conversationId;
+        } else {
+          manual = (await C.handoff(prompt, N.api.currentConvId(), 'Start a reviewed task')) === false;
+        }
+      } catch (_) { manual = true; }
+      finally {
+        if (selectedAction !== 'copy') sent = prompt;
+        busy = false;
+        update();
+      }
+      if (manual) {
+        qs('start-preview').open = true;
+        note.textContent = 'Check your chat first. If needed, copy the request from the preview.';
+        preview.focus();
+      }
+    };
+    update();
   }
 
   async function inspect(sw) {
@@ -66,7 +181,7 @@
       (view?.dropped ? `<small>${view.dropped} observations dropped or evicted</small>` : '') +
       (Array.isArray(profiles) ? '<label class="work-search">Find a profile<input type="search" data-filter placeholder="Search by capability, role or ID"></label><div data-profiles></div>'
         : '<p>No installed inventory was returned. Check the host plugin version.</p>');
-    if (Array.isArray(profiles)) renderProfiles(panel, profiles, sw);
+    if (Array.isArray(profiles)) renderProfiles(panel, profiles, p => handoff(sw, p.id), N.api.isSidecarHosted?.() ? 'Discuss in chat' : 'Copy profile request');
   }
 
   function evidenceRow(e) {
@@ -132,23 +247,23 @@
       ${task ? btn(`Inspect ${task}`, 'task') : ''}
       ${decision ? `<div class="work-advice"><strong>${esc(decision.suggested_id || 'Profile unavailable')}</strong>
         <p>${esc(decision.task)} · ${esc(decision.reason)}</p>${decision.suggested_id && !sw.tasks?.[decision.task]?.required_agent
-          ? btn('Discuss in chat', 'suggest') + btn('Keep current team', 'decline') : ''}</div>` : ''}`;
+          ? btn(N.api.isSidecarHosted?.() ? 'Discuss in chat' : 'Copy profile request', 'suggest') + btn('Keep current team', 'decline') : ''}</div>` : ''}`;
     if (focus) Array.from(body.querySelectorAll('[data-work]')).find(b => b.dataset.work === focus)?.focus();
     body.onclick = async e => {
       const target = e.target.closest('[data-work]');
       if (!target || sw.swarm_id !== current) return;
       switch (target.dataset.work) {
         case 'patch': await inspectPatch(sw, o, patch, target, body.querySelector('[data-patch]')); break;
-        case 'proofs': qs('subtab-btn-proofs')?.click(); break;
+        case 'proofs': qs('sw-outcome').close(); N.switchSubTab('proofs'); break;
         case 'attention': {
+          qs('sw-outcome').close();
           const region = qs('swarm-blockers');
           region?.scrollIntoView({block:'nearest'});
           region?.querySelector('input, button')?.focus();
           break;
         }
         case 'task':
-          expanded.add(current);
-          C.renderSwarmOverview(true);
+          qs('sw-outcome').close();
           C.selectAndFocusSwarmTask(sw, task);
           break;
         case 'suggest': handoff(sw, decision.suggested_id); break;
@@ -166,27 +281,24 @@
   }
 
   function render(sw, v, scope) {
-    const host = qs('sw-outcome'), split = qs('sw-workspace-split');
-    if (!host || !split) return false;
+    const host = qs('sw-outcome'), toggle = qs('sw-outcome-toggle');
+    if (!host || !toggle) return;
     const o = sw?.outcome;
     const id = sw?.swarm_id || '';
-    if (current !== id) {
+    const enabled = o?.version === 1 && scope !== 'workspace' && !v.pendingDeepLinkTask;
+    show(toggle, enabled);
+    if (current !== id || !enabled) {
+      if (host.open) host.close();
       current = id; lastToken = ''; opened = false; sequence++;
       qs('sw-outcome-routing').textContent = '';
     }
-    const enabled = o?.version === 1 && scope !== 'workspace' && !v.pendingDeepLinkTask;
-    show(host, enabled);
-    if (!enabled) {show(split,true); return false;}
-    if (v.selectedSwarmItem || v.overviewMode === 'list') expanded.add(id);
-    const open = expanded.has(id);
-    const toggle = qs('sw-outcome-toggle'), why = qs('sw-outcome-team');
+    if (!enabled) return;
+    const why = qs('sw-outcome-team');
     const stamp = JSON.stringify([o.view_token || o, sw.routing?.decisions?.[0]?.id]);
     if (stamp !== lastToken) {
       draw(sw, o, qs('sw-outcome-body'));
       lastToken = stamp;
     }
-    host.classList.toggle('compact-work',open);
-    show(split,open);
     show(qs('sw-outcome-routing'),opened);
     why.setAttribute('aria-expanded', String(opened));
     why.onclick = () => {
@@ -195,20 +307,10 @@
       show(qs('sw-outcome-routing'), opened);
       if (opened) inspect(sw);
     };
-    toggle.textContent = open ? 'Back to result' : 'Task graph';
-    toggle.setAttribute('aria-expanded',String(open));
-    toggle.onclick = () => {
-      if (open) {
-        expanded.delete(id);
-        if (C.hasStore()) {
-          C.dispatch(N.actions.itemSelected(null));
-          C.dispatch(N.actions.uiUpdated({overviewMode:'graph'}));
-        } else { C.S.selectedSwarmItem = null; C.S.overviewMode = 'graph'; }
-      } else expanded.add(id);
-      opened = false;
-      C.renderSwarmOverview(true);
-    };
-    return !open;
+    toggle.textContent = o.attention_count ? 'Needs input' : o.work === 'completed' || o.acceptance === 'accepted' ? 'Result' : 'Progress';
+    toggle.title = o.summary || 'Plan progress';
+    toggle.onclick = () => host.showModal();
   }
-  N.outcome = {attach,render};
+
+  N.outcome = {attach, render, bindStart};
 })(typeof window !== 'undefined' ? window : globalThis);

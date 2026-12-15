@@ -1213,15 +1213,15 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 			"   - `PreToolUse` (`./bin/nectere-hook --format=codex pre-tool-use`) automatically signs stdio caller identity and attaches `workspace_uris`; spawned `codex app-server` workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp`.",
 		},
 		{
-			"2. **Immediately share the clickable AuxPane link:**\n   - `[Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.",
-			"2. **Open the standalone board.**\n   - Select **Open** on the swarm card to view this swarm, its proofs, and worker transcripts. For CLI sessions, run `dag-ctl daemon url --host codex` locally.",
+			"2. **Immediately share the clickable AuxPane link:**\n   - `[Open Nectere graph](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.",
+			"2. **Open the live graph.**\n   - Select **Open** on the swarm card to view the live plan and chat. For CLI sessions, run `dag-ctl daemon url --host codex` locally.",
 		},
 		{
 			"2. **Park with `nex_wait` (never poll via `schedule` or `sleep`):**\n   - Call `nex_wait(swarm_id=\"all\", wake_mode=\"events\")` (modes: `\"mentions\"`, `\"events\"`, `\"any\"`) and **end your turn**. Pass explicit `swarm_id` on single-swarm calls when enrolled in `>1` swarm.",
 			"2. **Follow the swarm in the initiating chat.**\n   - Give launch updates as progress messages. Call `nex_swarm_status(swarm_id=...)` and act on reviews, blockers, or completed tasks. While workers are running, call it again with `after_seq` set to the last `swarm.board_seq` and `wait_seconds=20`. A timeout returns a fresh status. Continue in this turn until the outcome is ready or the user needs to act.\n   - Background workers, verifiers, and child coordinators may park with `nex_wait` and end their turn.",
 		},
 		{
-			"3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via AuxPane **Proofs** or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).",
+			"3. Summarize verified deliverables and Accord outcomes in chat. Inspect evidence under **Progress** or **Result** on the graph. For offline verification, run `dag-ctl swarm verify --recursive <swarm_id>`.",
 			"3. **Deliver the final report in the initiating chat.** Read the workers’ outputs with `nex_artifact_read(task_names=[...])` before closeout. For exploration, give the concrete findings and supporting file paths. For edits, identify the changed files, what changed, and the checks run with their results. Mention unresolved items and distinguish a submitted report from an accepted one. For a read-only run, say whether files changed or checks ran.",
 		},
 		{

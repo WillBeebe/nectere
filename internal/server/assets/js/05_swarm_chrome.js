@@ -602,7 +602,10 @@
     if (qs('subtab-board-badge')) qs('subtab-board-badge').textContent = String(c.board ?? 0);
     if (qs('subtab-members-badge')) qs('subtab-members-badge').textContent = String(c.members ?? 0);
     if (qs('subtab-proofs-badge')) qs('subtab-proofs-badge').textContent = String(c.proofs ?? 0);
-    if (qs('subtab-blackboard-badge')) qs('subtab-blackboard-badge').textContent = String(c.blackboard ?? 0);
+    const v = view();
+    const count = v.bbCount ?? v.activeSwarm?.blackboard_count;
+    const bb = !isSubTabVisible('subtab-blackboard') && Number.isFinite(count) ? count : c.blackboard;
+    if (qs('subtab-blackboard-badge')) qs('subtab-blackboard-badge').textContent = String(bb ?? 0);
   }
 
   function syncSegActiveDom(attr, dataKey, curVal) {
@@ -634,10 +637,13 @@
     const [loaded, sw] = [v.swarmsLoaded, v.activeSwarm];
     const has = Boolean(sw);
     syncFreshnessPlacement(loaded && has);
-    hide('swarm-loading', loaded);
-    hide('swarm-empty', !loaded || has);
+    const firstVisit = loaded && !has && !v.selectedSwarmId && !v.swarms?.length;
+    hide('swarm-loading', has || firstVisit);
+    hide('swarm-empty', !firstVisit);
     hide('swarm-workspace', !loaded || !has);
     hide('swarm-hero-header', !loaded || !has);
+    N.examplePlan?.show?.(firstVisit);
+    N.planChat?.render?.(v);
     hide('swarm-detached-bar', !(v.chatSwarmId && v.selectedSwarmId && v.selectedSwarmId !== v.chatSwarmId));
     if (!loaded || !has) {
       hide('swarm-blockers');
@@ -737,9 +743,9 @@
     return [{ question: redactPaths(raw || ev?.summary || 'Provide a response'), isMultiSelect: false, options: [] }];
   }
 
-  function ensureQuestionDraft(eventId, count) {
+  function ensureQuestionDraft(key, count) {
     const drafts = view().attentionDrafts || {};
-    const ex = drafts[eventId];
+    const ex = drafts[key];
     if (ex && typeof ex === 'object' && Array.isArray(ex.answers) && ex.answers.length === count) {
       const cloned = {
         step: Math.max(0, Math.min(count - 1, ex.step || 0)),
@@ -751,20 +757,20 @@
           skipped: Boolean(a?.skipped),
         })),
       };
-      if (!hasStore()) C.S.attentionDrafts[eventId] = cloned;
+      if (!hasStore()) C.S.attentionDrafts[key] = cloned;
       return cloned;
     }
     const fresh = {
       step: 0, error: '', answers: Array.from({ length: count }, () => ({ selected: [], otherChecked: false, writeIn: '', skipped: false })),
     };
-    if (hasStore()) dispatch(N.actions.attentionDraftSet(eventId, fresh));
-    else C.S.attentionDrafts[eventId] = fresh;
+    if (hasStore()) dispatch(N.actions.attentionDraftSet(key, fresh));
+    else C.S.attentionDrafts[key] = fresh;
     return fresh;
   }
 
-  function saveQuestionDraft(eventId, draft) {
+  function saveQuestionDraft(key, draft) {
     if (hasStore()) {
-      dispatch(N.actions.attentionDraftSet(eventId, {
+      dispatch(N.actions.attentionDraftSet(key, {
         step: draft.step || 0,
         error: draft.error || '',
         answers: (draft.answers || []).map((a) => ({
@@ -775,7 +781,7 @@
         })),
       }));
     } else {
-      C.S.attentionDrafts[eventId] = draft;
+      C.S.attentionDrafts[key] = draft;
     }
   }
 
@@ -827,12 +833,12 @@
 
   function mountQuestionCard(card, ev, focusSelector = '') {
     const qsList = parseAttentionQuestions(ev);
-    const draft = ensureQuestionDraft(ev.id, qsList.length);
+    const draft = ensureQuestionDraft(card.dataset.draftKey, qsList.length);
     card.innerHTML = buildQuestionCardInner(ev, qsList, draft);
     const [q, ans] = [qsList[draft.step], draft.answers[draft.step]];
     const redraw = (focus = '') => {
       draft.error = '';
-      saveQuestionDraft(ev.id, draft);
+      saveQuestionDraft(card.dataset.draftKey, draft);
       mountQuestionCard(card, ev, focus);
     };
     const setStep = (s) => {
@@ -869,7 +875,7 @@
         if (miss >= 0) {
           draft.step = miss;
           draft.error = 'Answer or skip this question before submitting.';
-          saveQuestionDraft(ev.id, draft);
+          saveQuestionDraft(card.dataset.draftKey, draft);
           return mountQuestionCard(card, ev);
         }
         submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
@@ -882,7 +888,7 @@
         ans.writeIn = inp.value;
         ans.skipped = false;
         draft.error = '';
-        saveQuestionDraft(ev.id, draft);
+        saveQuestionDraft(card.dataset.draftKey, draft);
         card.querySelector(`[data-attn-err="${CSS.escape(ev.id)}"]`)?.classList.add('hidden');
       });
       inp.addEventListener('keydown', (e) => {
@@ -890,7 +896,7 @@
         e.preventDefault();
         if (draft.step < qsList.length - 1) {
           draft.step += 1;
-          saveQuestionDraft(ev.id, draft);
+          saveQuestionDraft(card.dataset.draftKey, draft);
           redraw('.q-other-input, .q-free-input, .q-opt');
         } else submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
       });
@@ -913,7 +919,7 @@
       draft.step = missing;
       draft.error = qsList.length > 1 ? 'Answer or skip this question before submitting.'
         : (qsList[0].options.length ? 'Choose an option, type a response, or click Skip.' : 'Enter a response or click Skip.');
-      saveQuestionDraft(ev.id, draft);
+      saveQuestionDraft(card.dataset.draftKey, draft);
       return mountQuestionCard(card, ev, '.q-other-input, .q-free-input');
     }
     const answers = draft.answers.map((a, i) => ({
@@ -937,7 +943,9 @@
     + `<div class="blocker-controls">${controlsHtml}</div>`;
 
   function mountEscalationCard(card, ev, isActive) {
-    const draftText = typeof C.S.attentionDrafts[ev.id] === 'string' ? C.S.attentionDrafts[ev.id] : '';
+    const key = card.dataset.draftKey;
+    const saved = view().attentionDrafts?.[key];
+    const draftText = typeof saved === 'string' ? saved : '';
     const controlsHtml = isActive
       ? `<input type="text" data-attn-input="${esc(ev.id)}" placeholder="Optional guidance for @coordinator…" `
         + 'aria-label="Optional guidance for coordinator">'
@@ -952,7 +960,8 @@
     if (inp) {
       inp.value = draftText;
       inp.addEventListener('input', () => {
-        C.S.attentionDrafts[ev.id] = inp.value;
+        if (hasStore()) dispatch(N.actions.attentionDraftSet(key, inp.value));
+        else C.S.attentionDrafts[key] = inp.value;
         if (guideBtn) guideBtn.disabled = !inp.value.trim();
       });
       inp.addEventListener('keydown', (e) => {
@@ -983,7 +992,7 @@
     if (!region) return;
     const pending = (sw?.attention || []).filter((a) => Boolean(a.pending));
     if (!hasStore()) {
-      const ids = new Set(pending.map((ev) => ev.id));
+      const ids = new Set(pending.map((ev) => C.attentionKey(sw.swarm_id, ev)));
       for (const k of Object.keys(C.S.attentionDrafts || {})) if (!ids.has(k)) delete C.S.attentionDrafts[k];
     }
     if (!pending.length) {
@@ -996,12 +1005,14 @@
     const sig = blockerContentSig(sw);
     if (sameDomKey(region, 'blockers', sig)) return;
     const activeEl = document.activeElement;
+    const priorDraft = activeEl?.closest?.('.blocker-card')?.dataset.draftKey;
     const [prevFocus, ps, pe] = [activeEl?.dataset?.attnInput || null, activeEl?.selectionStart, activeEl?.selectionEnd];
     region.innerHTML = '';
     for (const ev of pending) {
       const card = document.createElement('div');
       card.className = 'blocker-card';
       card.dataset.attnId = ev.id;
+      card.dataset.draftKey = C.attentionKey(sw.swarm_id, ev);
       card.dataset.revision = ev.revision || '';
       card.dataset.swarmId = sw.swarm_id;
       if (!ev.revision || ev.decision_state === 'submitting') {
@@ -1029,7 +1040,7 @@
     }
     if (prevFocus) {
       const r = region.querySelector(`[data-attn-input="${CSS.escape(prevFocus)}"]`);
-      if (r) {
+      if (r && priorDraft && r.closest('.blocker-card')?.dataset.draftKey === priorDraft) {
         r.focus();
         if (typeof ps === 'number' && typeof pe === 'number') try { r.setSelectionRange(ps, pe); } catch (_) {}
       }
@@ -1065,8 +1076,8 @@
       await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/attention/${encodeURIComponent(eventId)}`, {
         method: 'POST', body: JSON.stringify(payload),
       });
-      if (hasStore()) dispatch(N.actions.attentionDraftDeleted(eventId));
-      else delete C.S.attentionDrafts[eventId];
+      if (hasStore()) dispatch(N.actions.attentionDraftDeleted(card.dataset.draftKey));
+      else delete C.S.attentionDrafts[card.dataset.draftKey];
       domKeyCache?.delete(qs('swarm-blockers'));
       N.ui.showToast(okMessage || 'Submitted.', { variant: 'ok' });
       await refreshSwarmView();

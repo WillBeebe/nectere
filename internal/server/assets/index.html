@@ -62,13 +62,42 @@
           <span>Loading swarms…</span>
         </div>
 
-        <div id="swarm-empty" class="empty-hero hidden">
-          <h1 class="empty-title">No active swarm</h1>
-          <p class="muted-text">Start a Nexum swarm with separated workers and read-only verifiers.</p>
-          <div class="empty-actions">
-            <button id="btn-empty-start-swarm" type="button" class="btn-primary">Start swarm</button>
+        <section id="swarm-empty" class="hidden" aria-labelledby="start-title">
+          <div class="example-heading">
+            <img src="/logo.svg" width="26" height="26" alt="Nectere">
+            <h1 id="start-title">Consistent invoice dates</h1>
+            <span>Example plan</span>
           </div>
-        </div>
+          <div class="graph-surface example-surface">
+            <div id="example-graph-box" class="graph-viewport">
+              <svg class="dag-svg" id="example-graph" role="application" aria-label="Example plan. Select a step to read its message."></svg>
+              <div id="example-graph-empty" class="graph-empty hidden"></div>
+            </div>
+          </div>
+          <div class="start-composer">
+            <div class="example-note" aria-live="polite"><strong id="example-speaker">Example</strong> <span id="example-message">Select a step to see what happens there.</span></div>
+            <label for="start-goal">What should we build?</label>
+            <textarea id="start-goal" rows="2" maxlength="3000" placeholder="Describe your goal to plan the work…" data-example="Use one date formatter for invoices and exports. Keep the current output and test midnight in each time zone."></textarea>
+            <div class="start-options">
+              <button id="start-example" type="button" class="btn-link">Use example</button>
+              <details id="start-profiles">
+                <summary>Specialists</summary>
+                <div id="start-inventory"></div>
+              </details>
+              <details id="start-preview">
+                <summary>Review request</summary>
+                <pre tabindex="0" id="start-text"></pre>
+              </details>
+            </div>
+            <div id="start-selection" aria-live="polite" class="hidden">
+              <span></span> <button type="button" class="btn-link">Remove</button>
+            </div>
+            <div class="empty-actions">
+              <small id="start-note">Paste the request in your coding chat to begin.</small>
+              <button id="btn-empty-start-swarm" type="button" class="btn-primary" disabled>Copy request</button>
+            </div>
+          </div>
+        </section>
 
         <div id="swarm-hero-header" class="topic-header hidden">
           <div class="topic-header-top">
@@ -180,13 +209,7 @@
         <div id="swarm-workspace" class="board-surface hidden">
           <div class="board-header-shell">
             <div class="board-subtab-row">
-              <nav class="subtabs" role="tablist" aria-label="Swarm sections">
-                <button id="subtab-btn-overview" type="button" class="subtab active" role="tab" aria-selected="true" aria-controls="subtab-overview" data-subtab="overview" tabindex="0">Overview</button>
-                <button id="subtab-btn-board" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-board" data-subtab="board" tabindex="-1">Board <span id="subtab-board-badge" class="count-tag tnum">0</span></button>
-                <button id="subtab-btn-members" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-members" data-subtab="members" tabindex="-1">Members <span id="subtab-members-badge" class="count-tag tnum">0</span></button>
-                <button id="subtab-btn-proofs" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-proofs" data-subtab="proofs" tabindex="-1">Proofs <span id="subtab-proofs-badge" class="count-tag tnum">0</span></button>
-                <button id="subtab-btn-blackboard" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-blackboard" data-subtab="blackboard" tabindex="-1">Blackboard <span id="subtab-blackboard-badge" class="count-tag tnum">0</span></button>
-              </nav>
+              <button id="sw-outcome-toggle" type="button" class="btn-ghost btn-sm hidden" aria-haspopup="dialog" aria-controls="sw-outcome">Progress</button>
               <div class="summary-meta board-metrics tnum" aria-label="Swarm progress metrics">
                 <span id="sw-summary-text" class="summary-text"></span>
                 <span id="sw-summary-elapsed" class="summary-elapsed hidden" data-elapsed-since=""></span>
@@ -201,18 +224,18 @@
             <div id="sw-step-bar" class="board-step-bar hidden" role="progressbar" aria-label="Swarm task progress" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
           </div>
 
-          <div id="subtab-overview" class="subtab-panel active" role="tabpanel" aria-labelledby="subtab-btn-overview">
+          <div id="subtab-overview" class="subtab-panel active" role="region" aria-label="Plan and chat">
             <button id="sw-ov-goal" type="button" class="goal-caption hidden" aria-expanded="false"></button>
             <div id="sw-ov-goal-expanded" class="goal-expanded hidden"></div>
 
-            <section id="sw-outcome" class="hidden" aria-label="Work and outcome">
-              <div id="sw-outcome-body" aria-live="polite"></div>
-              <div class="outcome-actions">
-                <button id="sw-outcome-toggle" type="button" class="btn-secondary" aria-controls="sw-workspace-split" aria-expanded="false">Task graph</button>
+            <dialog id="sw-outcome" class="plan-dialog" aria-label="Plan progress">
+              <div class="plan-dialog-head">
                 <button id="sw-outcome-team" type="button" class="btn-ghost" aria-expanded="false" aria-controls="sw-outcome-routing">Why this team?</button>
+                <form method="dialog"><button class="btn-ghost" autofocus>Back to plan</button></form>
               </div>
               <div id="sw-outcome-routing" class="hidden"></div>
-            </section>
+              <div id="sw-outcome-body"></div>
+            </dialog>
             <div id="sw-workspace-split" class="workspace-split">
               <div class="workspace-main">
                 <div id="sw-ov-graph-view" class="graph-surface">
@@ -220,8 +243,8 @@
                     <div class="graph-float-left">
                       <div id="sw-ov-orient-pill" class="graph-glass-pill">
                         <div class="segmented glass-seg" role="group" aria-label="Graph orientation">
-                          <button id="btn-ov-orient-td" type="button" class="seg-btn active" aria-pressed="true" data-ov-orient="TD">TD</button>
-                          <button id="btn-ov-orient-lr" type="button" class="seg-btn" aria-pressed="false" data-ov-orient="LR">LR</button>
+                          <button id="btn-ov-orient-td" type="button" class="seg-btn active" aria-pressed="true" data-ov-orient="TD" title="Top to bottom" aria-label="Top to bottom">↓</button>
+                          <button id="btn-ov-orient-lr" type="button" class="seg-btn" aria-pressed="false" data-ov-orient="LR" title="Left to right" aria-label="Left to right">→</button>
                         </div>
                       </div>
                       <div id="sw-ov-ws-layout-pill" class="graph-glass-pill hidden">
@@ -244,7 +267,7 @@
                   </div>
                   <div id="swarm-graph-box" class="graph-viewport">
                     <svg id="swarm-svg" class="dag-svg" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Swarm task and Accord graph. Use arrow keys to traverse nodes and Enter to inspect."></svg>
-                    <div id="swarm-graph-empty" class="graph-empty hidden">No tasks or Accords declared yet.</div>
+                    <div id="swarm-graph-empty" class="graph-empty hidden">Waiting for the first step. The plan will appear here.</div>
                   </div>
                   <div id="workspace-graph-box" class="ws-graph-viewport hidden" aria-label="Workspace multi-swarm graph"></div>
                 </div>
@@ -252,6 +275,19 @@
                 <div id="sw-ov-list-view" class="flat-list hidden"></div>
               </div>
 
+              <aside id="plan-chat" aria-label="Plan chat">
+                <div class="chat-toolbar">
+                  <button id="chat-toggle" type="button" aria-controls="chat-log" aria-expanded="true">Chat</button>
+                  <span id="chat-target"></span>
+                  <button id="chat-team" type="button" class="btn-link" aria-haspopup="dialog">Team <span id="subtab-members-badge"></span></button>
+                </div>
+                <div id="chat-log" role="log" aria-label="Recent messages" aria-live="polite"></div>
+                <form id="chat-form">
+                  <textarea id="chat-draft" aria-label="Message coordinator" rows="1" maxlength="12000" placeholder="Message the coordinator…"></textarea>
+                  <button id="chat-send" type="submit" class="btn-primary" disabled>Send</button>
+                </form>
+                <small id="chat-note" role="status"></small>
+              </aside>
               <aside id="sw-inspector-panel" class="inspector-surface hidden" aria-label="Selected item details">
                 <div class="sheet-handle" aria-hidden="true"></div>
                 <div id="sw-inspector-head" class="inspector-head">
@@ -272,7 +308,12 @@
             </div>
           </div>
 
-          <div id="subtab-board" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-board">
+          <dialog id="plan-detail" class="plan-dialog" aria-labelledby="plan-detail-title">
+            <div class="plan-dialog-head">
+              <strong id="plan-detail-title"></strong>
+              <form method="dialog"><button type="submit" class="btn-ghost" autofocus>Back to plan</button></form>
+            </div>
+          <div id="subtab-board" class="subtab-panel">
             <div class="control-row">
               <div class="segmented" role="group" aria-label="Board plane filter">
                 <button type="button" class="seg-btn active" data-board-kind="all" aria-pressed="true">All</button>
@@ -296,7 +337,7 @@
             </div>
           </div>
 
-          <div id="subtab-members" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-members">
+          <div id="subtab-members" class="subtab-panel">
             <div id="members-toolbar" class="control-row hidden">
               <div class="segmented" role="group" aria-label="Member state filter">
                 <button type="button" class="seg-btn active" data-mem-state="all" aria-pressed="true">All</button>
@@ -307,7 +348,7 @@
             <div id="members-list" class="members-list"></div>
           </div>
 
-          <div id="subtab-proofs" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-proofs">
+          <div id="subtab-proofs" class="subtab-panel">
             <div id="proofs-bar" class="proofs-bar" role="status">
               <span id="proofs-summary-text" class="muted-text tnum">Checks signatures, artifact digests, and Accord tally proofs from disk.</span>
               <div class="header-actions">
@@ -319,7 +360,7 @@
             <div id="proofs-list" class="proofs-list"></div>
           </div>
 
-          <div id="subtab-blackboard" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-blackboard">
+          <div id="subtab-blackboard" class="subtab-panel">
             <div class="control-row">
               <div id="bb-kind-pills" class="segmented" role="group" aria-label="Blackboard kind filter">
                 <button type="button" class="seg-btn active" data-bb-kind="" aria-pressed="true">All</button>
@@ -333,6 +374,7 @@
             </div>
             <div id="blackboard-list" class="blackboard-list"></div>
           </div>
+          </dialog>
         </div>
       </section>
     </main>

@@ -754,7 +754,7 @@
     if (!list) return;
     list.addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+      const tabs = Array.from(list.querySelectorAll('[role="tab"]')).filter(tab => !tab.hidden && !tab.classList?.contains?.('hidden'));
       const idx = tabs.indexOf(document.activeElement);
       if (idx < 0) return;
       let next = -1;

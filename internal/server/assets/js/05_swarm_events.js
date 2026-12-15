@@ -257,7 +257,7 @@
       }, () => renderSwarmDetailInspector()),
       subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
-        if (!sw || !isSubTabVisible('subtab-board')) return { key: 'hidden' };
+        if (!sw) return { key: 'hidden' };
         const brd = selectActiveBoard(st);
         const ui = selectUI(st);
         const entries = brd?.entries || [];
@@ -265,13 +265,14 @@
         const memberNames = Object.keys(sw.members || {}).sort().join(',');
         return {
           key: [
-            ui.activeSubTab || '', sw.swarm_id, brd?.headSeq || 0, entries.length, lastSeq,
+            ui.activeSubTab || '', sw.swarm_id, sw.coordinator_conversation_id || '', brd?.headSeq || 0, entries.length, lastSeq,
             brd?.kind || ui.boardKind || 'all', brd?.channel || '', brd?.thread || '',
             brd?.filterText ?? ui.boardFilterText ?? '', brd?.showAll ? 1 : 0, memberNames,
           ].join('|'),
         };
       }, ({ key }) => {
-        if (key !== 'hidden') renderSwarmBoard();
+        N.planChat?.render?.(view());
+        if (key !== 'hidden' && isSubTabVisible('subtab-board')) renderSwarmBoard();
       }),
       subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
@@ -421,12 +422,9 @@
         syncSegActiveDom(attr, dataKey, val);
       }));
     };
+    N.outcome?.bindStart?.();
     const bindings = [
       ['sw-ov-goal', 'click', toggleGoal], ['sw-ov-goal-wide', 'click', toggleGoal],
-      ['btn-empty-start-swarm', 'click', () => handoff(
-        '/nectere — help me plan and launch a Nexum-backed swarm for the current workspace.',
-        N.api.currentConvId(), 'New Nectere swarm'
-      )],
       ['btn-follow-chat-inline', 'click', () => {
         if (hasStore()) {
           dispatch(N.actions.autoFollowConvSet(true));
@@ -491,7 +489,6 @@
       }],
       ['btn-run-verify', 'click', () => runOfflineVerify(view().proofHasRaw, false)],
       ['btn-verify-tree', 'click', () => runOfflineVerify(view().proofHasRaw, true)],
-      ['subtab-btn-blackboard', 'click', () => refreshSwarmBlackboard(true)],
       ['bb-filter-text', 'input', (e) => {
         const val = e?.target?.value ?? qs('bb-filter-text')?.value ?? '';
         const sid = view().activeSwarm?.swarm_id;

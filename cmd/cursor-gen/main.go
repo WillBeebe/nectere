@@ -1008,12 +1008,8 @@ func adaptSkillForCursor(raw string, agents []agentSpec) string {
 			"   - `preToolUse` / `beforeMCPExecution` (`${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor`) automatically signs caller identity (`updated_input` HMAC signing + 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/cursor-pre-tool`) and attaches `workspace_uris`; spawned headless Cursor workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp`.",
 		},
 		{
-			"2. **Immediately share the clickable AuxPane link:**\n   - `[Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.",
-			"2. **Surface the live standalone Board & Transcript Viewer URL (`dag-ctl daemon url --host cursor`):**\n   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` alongside inline SEP-1865 MCP Apps (`ui://nectere/*`) cards (`GET /api/driver` and `GET /api/transcripts/{conv_id}` power the browser transcript viewer modal; distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures).",
-		},
-		{
-			"3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via AuxPane **Proofs** or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).",
-			"3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via the browser dashboard **Proofs** tab or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).",
+			"2. **Immediately share the clickable AuxPane link:**\n   - `[Open Nectere graph](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.",
+			"2. **Surface the live standalone graph and chat URL (`dag-ctl daemon url --host cursor`):**\n   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` alongside inline SEP-1865 MCP Apps (`ui://nectere/*`) cards (`GET /api/driver` and `GET /api/transcripts/{conv_id}` power the browser transcript viewer modal; distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures).",
 		},
 		{
 			"- Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`).",

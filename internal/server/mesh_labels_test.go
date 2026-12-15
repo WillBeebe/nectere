@@ -182,8 +182,7 @@ assert(saved.length === savedBeforeSSE, 'SSE prefs update must not re-POST saveP
 		true, prelude, body)
 }
 
-func TestOptionC_GraphScalingAndTDLR_JSRuntimeBehavior(t *testing.T) {
-	prelude := jsDOMShim + `
+const graphDOMShim = jsDOMShim + `
 const lsMap = new Map();
 globalThis.localStorage = { getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null), setItem: (k, v) => lsMap.set(k, String(v)), removeItem: (k) => lsMap.delete(k) };
 globalThis.location = { search: '', href: 'http://127.0.0.1:46599/', pathname: '/' };
@@ -314,6 +313,8 @@ globalThis.document = {
   createElementNS: (_ns, tag) => makeSvgNode(tag),
 };
 `
+
+func TestOptionC_GraphScalingAndTDLR_JSRuntimeBehavior(t *testing.T) {
 	body := `
 const N = window.__nectere;
 const { optionCScaleMetrics, denseCardMetrics, computeLayout, createGraphController } = N.graph;
@@ -421,5 +422,5 @@ for (let i = 1; i < renderedCoords.length; i++) {
 `
 	runJSHarness(t, "option_c_graph_and_tdlr_runtime",
 		appJSFamilyModules("store", "format", "api", "ui", "graph"),
-		true, prelude, body)
+		true, graphDOMShim, body)
 }

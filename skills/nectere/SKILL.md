@@ -18,10 +18,10 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 
 ## Quick Start — First Local Task (`docs/first-swarm.md`)
 
-1. Call `nex_swarm_init` with a title and goal. Share the board link.
-2. Enroll a worker and an independent verifier via `nex_worker_spawn` (`start_parked: true`). Set roles and leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned artifact digest with execution consent.
+1. Call `nex_swarm_init` with a title, goal and `guided_review: true` for local work. Share the live graph link.
+2. Use `nex_worker_spawn` for a `worker` and an independent verifier (role `verifier`, `start_parked: true`). For role defaults, leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned artifact digest with execution consent.
 3. Pin the verifier in `witnesses` with `nex_task_create` and state acceptance criteria. The worker calls `nex_task_claim`, then `nex_work_report`.
-4. Check signed reviews in `nex_swarm_status`. Report missing reviewers and keep the task open. `NECTERE_GUIDED_REVIEW=1` blocks quorum reductions and implicit coordinator fallback. Settle via `nex_task_resolve` or auto-settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
+4. Check `nex_swarm_status` for signed reviews. Keep missing reviews open. Never reduce quorum or substitute the coordinator. `NECTERE_GUIDED_REVIEW=1` guards all local swarms. Settle via `nex_task_resolve` or auto-settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
 
 ### Core Architecture & References
 
@@ -34,7 +34,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 
 ---
 
-## Step 1 — Initialize the Swarm & Surface the Live Board
+## Step 1 — Initialize the Swarm & Show the Live Graph
 
 1. Call `nex_swarm_init`:
    - `title` (3–6 words), `goal_purpose`, optional `constraints`, optional `permission_policy` (default `"yolo"`).
@@ -44,7 +44,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
    - **Storage/caches & scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
    - `PreToolUse` automatically signs caller identity and attaches active `workspace_uris`.
 2. **Immediately share the clickable AuxPane link:**
-   - `[Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.
+   - `[Open Nectere graph](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.
 3. Optional: inspect live availability/quota via `nex_worker_manage(action="models")`.
 
 ---
@@ -153,7 +153,7 @@ Use a real Nexum Accord for architecture choices, quality gates, or disputed tra
 
 1. **Land worktrees before killing workers:** Inspect worker branches and cherry-pick, merge, or call `nex_worker_manage(action="merge_child", child_swarm_id=...)` first.
 2. **Prune & close:** Prune unneeded child branches via `nex_worker_manage(action="prune", child_swarm_id=..., reason=..., keep_partial=true)` (prefix `"tournament_eliminated"` for tournament losers). Finish and kill members via `nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)` (or `action="kill"`).
-3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via AuxPane **Proofs** or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).
+3. Summarize verified deliverables and Accord outcomes in chat. Inspect evidence under **Progress** or **Result** on the graph. For offline verification, run `dag-ctl swarm verify --recursive <swarm_id>`.
 
 ---
 

@@ -6,9 +6,10 @@
 <title>Nectere Swarm Card</title>
 <style>
   /* __NECTERE_BASE_CSS__ */
-  .sc-canvas-wrap{position:relative;border-top:1px solid var(--c-bd2);display:flex;flex-direction:column}
-  .sc-float-bar{position:absolute;top:9px;left:12px;right:12px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;pointer-events:none}
-  .graph-viewport{position:relative;width:100%;max-height:430px;overflow:auto;padding:46px 6px 10px;background-color:var(--c-bg1);background-image:linear-gradient(to right,color-mix(in srgb,var(--c-bd2) 65%,transparent) 1px,transparent 1px),linear-gradient(to bottom,color-mix(in srgb,var(--c-bd2) 65%,transparent) 1px,transparent 1px);background-size:20px 20px}
+  .sc-header-actions{flex-wrap:wrap}
+  .sc-outcome{border-top:1px solid var(--c-bd2);padding:10px 14px;overflow-wrap:anywhere;line-height:1.55;color:var(--c-fg2)}
+  .sc-outcome summary{cursor:pointer;color:var(--c-fg1)}
+  .graph-viewport{border-top:1px solid var(--c-bd2);width:100%;max-height:430px;overflow:auto;padding:0 6px;background-color:var(--c-bg1);background-image:linear-gradient(to right,color-mix(in srgb,var(--c-bd2) 65%,transparent) 1px,transparent 1px),linear-gradient(to bottom,color-mix(in srgb,var(--c-bd2) 65%,transparent) 1px,transparent 1px);background-size:20px 20px}
   .graph-svg{display:block;margin:0 auto;user-select:none}
   .g-edge{fill:none;stroke:var(--c-bd1);stroke-width:1.5;transition:opacity 120ms ease,stroke 120ms ease,stroke-width 120ms ease}
   .g-edge.is-gate{stroke-dasharray:5 3;stroke:var(--fb-sealed-bd)}
@@ -71,7 +72,7 @@
 </style>
 </head>
 <body>
-<main id="app" aria-live="polite">
+<main id="app">
   <div id="content">
     <div class="swarm-card">
       <div class="sc-header">
@@ -80,6 +81,7 @@
       </div>
     </div>
   </div>
+  <div id="action-note" class="status-note" role="status"></div>
 </main>
 <script>
 (function () {
@@ -88,7 +90,7 @@
   /* __NECTERE_BASE_JS__ */
 
   const SVG_NS = "http://www.w3.org/2000/svg";
-  let viewMode = "TD", userToggledViewMode = false, viewWriteSeq = 0, graphOpen = false;
+  let viewMode = "TD", userToggledViewMode = false, viewWriteSeq = 0, graphOpen = true;
   let selectedKey = "", hoveredKey = "", activeModel = null;
   let modelIconPack = "elements", progressStyle = "breakout", plasmaBr = 1;
   let lastVpWidth=0,isSyncing=false,liveTimer=null,myCardGen=0,latestCardGen=0,isSuperseded=false,appHost=null;
@@ -355,7 +357,7 @@
 
   const GHOST_RE=/^(?:skipped|cancelled|superseded|bypassed)$/;
   const statusTone=(s)=>{const k=String(s||"").toLowerCase();return/^(?:completed|accepted|decided)$/.test(k)?"pill-ok":/^(?:active|reported|reviewed|open|working)$/.test(k)?"pill-info":/^(?:rejected|breached|deadlocked|pruned|killed)$/.test(k)?"pill-err":GHOST_RE.test(k)?"pill-ghost":/^(?:waiting_deps|waiting_gate|waiting_paths|waiting_hold|blocked|incomplete|expired|waiting)$/.test(k)?"pill-warn":"";};
-  const statusLabel=(s)=>{const k=String(s||"").toLowerCase();return k==="waiting_hold"?"On hold":(k==="reported"?"In Review":(k?k[0].toUpperCase()+k.slice(1).replace(/_/g," "):"Pending"));};
+  const statusLabel=(s)=>{const k=String(s||"").toLowerCase();return ({waiting_hold:"On hold",reported:"In review",waiting_deps:"Waiting on steps",waiting_gate:"Awaiting decision",waiting_paths:"Waiting for files"})[k]||(k?k[0].toUpperCase()+k.slice(1).replace(/_/g," "):"Pending");};
   const isGhostStatus=(st,eb)=>{const e=String(eb||"").toLowerCase();return e?GHOST_RE.test(e):GHOST_RE.test(String(st||"").toLowerCase());};
   function taskBucket(task,hasDissent,eb){
     const s=String(task&&task.status||"").toLowerCase(),e=String(eb||"").toLowerCase();
@@ -381,16 +383,15 @@
   function normalizeSwarmPayload(sc){
     if(!sc||typeof sc!=="object")return null;
     if(sc.swarm&&typeof sc.swarm==="object"){
-      const d=sc.discovery||{},pick=(a,b)=>Array.isArray(a)?a:(Array.isArray(b)?b:[]);
       const es=(sc.effective_stats&&typeof sc.effective_stats==="object")?sc.effective_stats:(sc.swarm.effective_stats&&typeof sc.swarm.effective_stats==="object"?sc.swarm.effective_stats:null);
-      return{snap:sc.swarm,readyTasks:Array.isArray(sc.ready_tasks)?sc.ready_tasks:[],discovery:sc.discovery||null,effStats:es,totalTokens:Number(sc.total_tokens)||0,peerSwarms:Array.isArray(sc.workspace_peers)?sc.workspace_peers.length:0,reclaimable:pick(sc.reclaimable_tasks,d.reclaimable),depsMismatch:pick(sc.dependencies_mismatch,d.dependencies_mismatch),gatesMismatch:pick(sc.gates_mismatch,d.gates_mismatch)};
+      return{snap:sc.swarm,readyTasks:Array.isArray(sc.ready_tasks)?sc.ready_tasks:[],effStats:es,totalTokens:Number(sc.total_tokens)||0,peerSwarms:Array.isArray(sc.workspace_peers)?sc.workspace_peers.length:0};
     }
-    return(sc.swarm_id||sc.tasks||sc.members)?{snap:sc,readyTasks:[],discovery:null,effStats:sc.effective_stats&&typeof sc.effective_stats==="object"?sc.effective_stats:null,totalTokens:0,peerSwarms:0,reclaimable:[],depsMismatch:[],gatesMismatch:[]}:null;
+    return(sc.swarm_id||sc.tasks||sc.members)?{snap:sc,readyTasks:[],effStats:sc.effective_stats||null,totalTokens:0,peerSwarms:0}:null;
   }
   function computeEffectiveStats(norm){
     const snap=norm.snap||{},tm=snap.tasks&&typeof snap.tasks==="object"?snap.tasks:{},ord=orderedKeys(tm,snap.task_order);
     const eff=norm.effStats&&typeof norm.effStats==="object"?norm.effStats:null,allB=eff&&eff.all_task_buckets&&typeof eff.all_task_buckets==="object"?eff.all_task_buckets:null;
-    let lAcc=0,lAct=0,lBlk=0,lFail=0,lIss=0,lHeld=0,lSkip=0,lEff=0,firstOwner="";
+    let lAcc=0,lAct=0,lBlk=0,lFail=0,lIss=0,lHeld=0,lSkip=0,lEff=0;
     const stepItems=[];
     for(const name of ord){
       const t=tm[name],s=String(t&&t.status||"").toLowerCase(),eb=allB&&allB[name]?String(allB[name]).toLowerCase():"";
@@ -398,7 +399,7 @@
       if(b==="skipped"){lSkip++;continue;}
       lEff++;
       if(b==="done")lAcc++;
-      else if(b==="running"||b==="review"){lAct++;if(!firstOwner&&t&&t.assignee)firstOwner=t.assignee;}
+      else if(b==="running"||b==="review")lAct++;
       else if(b==="held")lHeld++;
       else if(b==="blocked"){lBlk++;if(s==="blocked"||s==="incomplete"||eb==="blocked")lIss++;}
       else if(b==="failed"){lFail++;lIss++;}
@@ -408,7 +409,7 @@
     }
     const num=(v,fb)=>(typeof v==="number"&&Number.isFinite(v)&&v>=0)?Math.floor(v):fb;
     const rawSkip=eff?(eff.skipped!=null?eff.skipped:eff.ghost_count):null;
-    return{taskOrder:ord,accepted:eff?num(eff.accepted,lAcc):lAcc,effectiveTotal:eff?num(eff.effective_total,lEff):lEff,active:eff?num(eff.active,lAct):lAct,skipped:eff?num(rawSkip,lSkip):lSkip,failed:eff?num(eff.failed,lFail):lFail,blocked:eff?num(eff.blocked,lBlk):lBlk,issueCount:eff?num(eff.issue_count,lIss):lIss,held:eff?num(eff.held,lHeld):lHeld,firstOwner,stepItems};
+    return{taskOrder:ord,accepted:eff?num(eff.accepted,lAcc):lAcc,effectiveTotal:eff?num(eff.effective_total,lEff):lEff,active:eff?num(eff.active,lAct):lAct,skipped:eff?num(rawSkip,lSkip):lSkip,failed:eff?num(eff.failed,lFail):lFail,blocked:eff?num(eff.blocked,lBlk):lBlk,issueCount:eff?num(eff.issue_count,lIss):lIss,held:eff?num(eff.held,lHeld):lHeld,stepItems};
   }
   function currentSwarmID(res,inp){const tr=res!==undefined?res:(appHost&&appHost.getLastToolResult()),ti=inp!==undefined?inp:(appHost&&appHost.getLastToolInput()),norm=normalizeSwarmPayload(tr&&tr.structuredContent);return(norm&&norm.snap&&norm.snap.swarm_id)||(ti&&ti.swarm_id)||"";}
   function extractTaskDeps(task,taskById){
@@ -427,7 +428,7 @@
   }
   const compactHostLabel=(m,t)=>(m&&m.host_label)||(((m&&m.comlink_peer)||(t&&t.comlink_peer))?shortHex((m&&m.comlink_peer)||(t&&t.comlink_peer),10):(((m&&m.transport)||(t&&t.transport))==="comlink"?"comlink":""));
 
-  const orderedKeys = (mapObj, orderArr) => (Array.isArray(orderArr) && orderArr.length > 0) ? orderArr.filter((k) => mapObj[k]) : Object.keys(mapObj);
+  const orderedKeys = (map, order) => [...new Set([...(Array.isArray(order)?order:[]),...Object.keys(map)])].filter(k=>Object.hasOwn(map,k)&&map[k]);
 
   function buildGraphModel(norm) {
     const snap = norm.snap || {};
@@ -450,8 +451,9 @@
         const hasD=(Array.isArray(t.reviews)?t.reviews:[]).some((r)=>r&&r.dissent),eb=allB&&allB[name]?String(allB[name]).toLowerCase():"",st=String(t.status||"").toLowerCase();
         const bucket=taskBucket(t,hasD,eb),isGhost=bucket==="skipped",isHeld=bucket==="held",ghostKey=isGhost?(GHOST_RE.test(eb)?eb:st):"",ghostBadge=isGhost?statusLabel(ghostKey):"";
         const mem=t.assignee&&members[t.assignee]?members[t.assignee]:null,genNum=t.generation||0,rawName=t.name||name;
-        const subText=t.assignee?("@"+t.assignee):(isGhost?ghostBadge:formatStatusWord(t.status,hasD,readySet.has(name),t.assignee));
-        addNode({key:"task:"+name,kind:"task",id:name,shape:"rect",title:humanizeTaskTitle(rawName),rawName,subtitle:subText,bucket,isGhost,ghostKey,ghostBadge,isHeld,pips:buildWitnessPips(t),hostTag:compactHostLabel(mem,t),genTag:genNum>1?"g"+genNum:"",isRetry:genNum>1,childSwarm:t.delegated_child_swarm_id||"",raw:t,member:mem});
+        const subText=(ghostBadge||formatStatusWord(st,hasD,readySet.has(name),t.assignee))+(t.assignee?" · @"+t.assignee:"");
+        const message=isGhost?"":String(t.report_summary||t.purpose||"").trim();
+        addNode({key:"task:"+name,kind:"task",id:name,shape:"rect",title:humanizeTaskTitle(rawName),rawName,subtitle:subText,message,bucket,isGhost,ghostKey,ghostBadge,isHeld,pips:buildWitnessPips(t),hostTag:compactHostLabel(mem,t),genTag:genNum>1?"g"+genNum:"",isRetry:genNum>1,childSwarm:t.delegated_child_swarm_id||"",raw:t,member:mem});
       }
       for(const gid of accordOrder){
         const ac=accordsMap[gid];if(!ac)continue;
@@ -491,19 +493,23 @@
   }
   function layoutGraph(nodes,edges,orient,availW){
     const layers=computeLayers(nodes,edges),pos=new Map();if(!nodes.length)return{pos,width:320,height:120};
-    const padX=16,padY=16,nodeH=58,flatLR=orient==="LR"&&layers.length===1&&layers[0].length>1;
+    const padX=12,padY=16,nodeH=nodes.some(n=>n.message)?76:58,flatLR=orient==="LR"&&layers.length===1&&layers[0].length>1;
     if(orient==="LR"&&!flatLR){
       const colW=198,gapX=44,gapY=12,maxH=Math.max(...layers.map((l)=>l.length*nodeH+Math.max(0,l.length-1)*gapY));
       let cx=padX;
       for(const l of layers){let cy=padY+Math.floor((maxH-(l.length*nodeH+Math.max(0,l.length-1)*gapY))/2);for(const n of l){pos.set(n.key,{x:cx,y:cy,w:colW,h:nodeH});cy+=nodeH+gapY;}cx+=colW+gapX;}
-      return{pos,width:Math.max(320,cx-gapX+padX),height:Math.max(120,maxH+padY*2)};
+      return{pos,width:cx-gapX+padX,height:maxH+padY*2};
     }
-    const W=Math.max(320,Math.floor(availW||620)),gapX=12,gapY=34,subGap=12,maxR=W<420?1:W<620?2:W<860?3:4;
+    // Wrapping connected siblings onto separate rows would imply a dependency.
+    const gapX=12,gapY=34,subGap=12,minW=158;
+    const cols=edges.length?Math.max(...layers.map(l=>l.length)):1;
+    const W=Math.max(availW||620,cols*(minW+gapX)-gapX+padX*2);
+    const maxR=edges.length?cols:Math.max(1,Math.floor((W-padX*2+gapX)/(minW+gapX)));
     let cy=padY;
     for(let li=0;li<layers.length;li++){
       const l=layers[li],rows=[];for(let i=0;i<l.length;i+=maxR)rows.push(l.slice(i,i+maxR));
       for(let ri=0;ri<rows.length;ri++){
-        const r=rows[ri],m=r.length,nw=Math.min(m===1?Math.min(280,W-padX*2):210,Math.max(174,Math.floor((W-padX*2-gapX*(m-1))/m)));
+        const r=rows[ri],m=r.length,nw=Math.min(m===1?280:210,Math.floor((W-padX*2-gapX*(m-1))/m));
         let cx=Math.max(padX,Math.floor((W-(m*nw+(m-1)*gapX))/2));
         for(const n of r){pos.set(n.key,{x:cx,y:cy,w:nw,h:nodeH});cx+=nw+gapX;}
         cy+=nodeH+(ri<rows.length-1?subGap:0);
@@ -512,7 +518,7 @@
     }
     let minX=Infinity,maxX=0;for(const p of pos.values()){if(p.x<minX)minX=p.x;if(p.x+p.w>maxX)maxX=p.x+p.w;}
     if(Number.isFinite(minX)&&minX>padX){const s=minX-padX;for(const p of pos.values())p.x-=s;maxX-=s;}
-    return{pos,width:Math.max(320,maxX+padX),height:Math.max(120,cy+padY)};
+    return{pos,width:maxX+padX,height:cy+padY};
   }
   function collectChain(anchorKey,edges){
     const activeNodes=new Set([anchorKey]),activeEdges=new Set(),up=new Map(),down=new Map();
@@ -525,7 +531,7 @@
   function applyGraphHighlights(svg,model){
     if(!svg||!model)return;
     const anchor=(hoveredKey&&model.nodeByKey.has(hoveredKey))?hoveredKey:((selectedKey&&model.nodeByKey.has(selectedKey))?selectedKey:""),chain=anchor?collectChain(anchor,model.edges):null;
-    svg.querySelectorAll("[data-key]").forEach((el)=>{const k=el.getAttribute("data-key")||"";el.classList.toggle("is-selected",k===selectedKey);el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeNodes.has(k)));});
+    svg.querySelectorAll("[data-key]").forEach((el)=>{const k=el.getAttribute("data-key")||"";el.setAttribute("aria-pressed",k===selectedKey);el.classList.toggle("is-selected",k===selectedKey);el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeNodes.has(k)));});
     svg.querySelectorAll("[data-edge-key]").forEach((el)=>{const k=el.getAttribute("data-edge-key")||"";el.classList.toggle("is-highlighted",Boolean(chain&&chain.activeEdges.has(k)));el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeEdges.has(k)));});
     svg.querySelectorAll("[data-edge-lbl-key]").forEach((el)=>el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeEdges.has(el.getAttribute("data-edge-lbl-key")||""))));
   }
@@ -534,10 +540,10 @@
     const prevSl=vpEl.scrollLeft||0,prevSt=vpEl.scrollTop||0;
     gyroMap.clear();gyroStop();vpEl.innerHTML="";
     if(!model||!model.nodes.length){vpEl.innerHTML='<div style="padding:20px;text-align:center;color:var(--c-fg2);font-size:12px;">No tasks or members in this swarm.</div>';return;}
-    const availW=Math.max(340,(vpEl.clientWidth||window.innerWidth||620)-12);
+    const availW=(vpEl.clientWidth||window.innerWidth||620)-12;
     lastVpWidth=Math.round(vpEl.clientWidth||window.innerWidth||0);
     const ori=viewMode==="LR"?"LR":"TD",lay=layoutGraph(model.nodes,model.edges,ori,availW);
-    const svg=svgEl("svg",{class:"graph-svg",width:Math.max(1,Math.ceil(lay.width)),height:Math.max(1,Math.ceil(lay.height)),viewBox:"0 0 "+lay.width+" "+lay.height,role:"img","aria-label":"Nectere Swarm Dependency Graph ("+ori+")"});
+    const svg=svgEl("svg",{class:"graph-svg",width:lay.width,height:lay.height,viewBox:"0 0 "+lay.width+" "+lay.height,role:"group","aria-label":"Plan and dependencies"});
     const defs=svgEl("defs"),mk=svgEl("marker",{id:"nectere-arrow",viewBox:"0 0 8 8",refX:7,refY:4,markerWidth:6,markerHeight:6,orient:"auto",markerUnits:"userSpaceOnUse"});
     mk.appendChild(svgEl("path",{d:"M 0.5 1 L 7.2 4 L 0.5 7 z",fill:"var(--color-text-secondary, var(--fb-text-secondary))"}));
     defs.appendChild(mk);svg.appendChild(defs);
@@ -553,9 +559,10 @@
 
     for(const n of model.nodes){
       const box=lay.pos.get(n.key);if(!box)continue;
-      const lblSub=n.isGhost?n.ghostBadge:(n.isHeld?"On hold":n.subtitle);
-      const g=svgEl("g",{class:"g-node"+(n.isGhost?" is-ghost":(n.isHeld?" is-held":"")),role:"button",tabindex:"0","data-key":n.key,"data-kind":n.kind,"data-bucket":n.bucket,"data-status":n.ghostKey||(n.isHeld?"waiting_hold":""),"data-ghost":n.isGhost?"true":"","data-accord":n.accordType||"",transform:"translate("+box.x+","+box.y+")","aria-label":n.title+" — "+lblSub});
-      g.appendChild(svgEl("title",{},(n.rawName||n.title)+" — "+lblSub+(n.hostTag?" ("+n.hostTag+")":"")));
+      const badge=n.shape==="rect"?resolveModelBadge(n.member||n.raw,modelIconPack):null;
+      const label=[n.title,n.subtitle,badge?.fullLabel,n.hostTag,trimText(n.message,180)].filter(Boolean).join(" · ");
+      const g=svgEl("g",{class:"g-node"+(n.isGhost?" is-ghost":(n.isHeld?" is-held":"")),role:"button",tabindex:"0","data-key":n.key,"data-kind":n.kind,"data-bucket":n.bucket,"data-status":n.ghostKey||n.raw.status||"","data-ghost":n.isGhost?"true":"","data-accord":n.accordType||"",transform:"translate("+box.x+","+box.y+")","aria-label":label,"aria-controls":"graph-inspector"});
+      g.appendChild(svgEl("title",{},label));
       if(n.shape==="hex")g.appendChild(svgEl("polygon",{class:"node-bg",points:hexPoints(box.w,box.h)}));
       else g.append(svgEl("rect",{class:"node-bg",width:box.w,height:box.h,rx:8}),svgEl("rect",{class:"node-accent",x:0,y:0,width:3.5,height:box.h,rx:2}));
       const leftPad=n.shape==="hex"?16:12,showDot=n.bucket==="running"||n.bucket==="review"||n.bucket==="failed"||n.bucket==="blocked";
@@ -564,25 +571,31 @@
       const titleX=(showDot||n.isHeld)?leftPad+11:leftPad,reservedTopRight=n.shape==="hex"?16:10;
       g.appendChild(svgEl("text",{class:"node-title",x:titleX,y:23},trimText(n.title,Math.max(10,Math.floor(Math.max(70,box.w-titleX-reservedTopRight)/6.9)))));
       let reservedBotRight=n.shape==="hex"?14:8;
-      const rightTag=n.isGhost?n.ghostBadge:(n.isHeld?"⏸ On hold":(n.hostTag?("☁ "+trimText(n.hostTag,8)):(n.isRetry?n.genTag:(n.childSwarm?"↳ sub":""))));
+      const rightTag=n.isGhost?n.ghostBadge:(n.isHeld?"⏸ On hold":(n.isRetry?n.genTag:(n.childSwarm?"↳ sub":"")));
       if(rightTag){
         const tagW=Math.min(84,Math.max(30,Math.round(rightTag.length*6.8+10))),tx=box.w-reservedBotRight-tagW,bCls=n.isGhost?" is-ghost":((n.isHeld||(n.isRetry&&!n.hostTag))?" is-warn":"");
         g.append(svgEl("rect",{class:"node-badge-bg"+bCls,x:tx,y:33,width:tagW,height:17,rx:4}),svgEl("text",{class:"node-badge-txt"+bCls,x:tx+tagW/2,y:45,"text-anchor":"middle"},rightTag));
         reservedBotRight+=tagW+6;
       }
-      if(n.shape==="rect"){const rd=renderModelBadgeSVG(resolveModelBadge(n.member||n.raw,modelIconPack),n.key);if(rd){rd.g.setAttribute("transform","translate("+(box.w-reservedBotRight-rd.w)+","+Math.max(28,Math.round(box.h-4-rd.h))+")");g.appendChild(rd.g);reservedBotRight+=rd.w+6;}}
-      g.appendChild(svgEl("text",{class:"node-sub",x:leftPad+2,y:45},trimText(n.subtitle,Math.max(5,Math.floor(Math.max(36,box.w-(leftPad+2)-reservedBotRight)/6.7)))));
+      const rd=renderModelBadgeSVG(badge,n.key);
+      if(rd){rd.g.setAttribute("transform","translate("+(box.w-reservedBotRight-rd.w)+","+(41-rd.h/2)+")");g.appendChild(rd.g);reservedBotRight+=rd.w+6;}
+      const sub=n.isHeld||n.isGhost?(n.raw.assignee?"@"+n.raw.assignee:""):n.subtitle;
+      g.appendChild(svgEl("text",{class:"node-sub",x:leftPad,y:45},trimText(sub,Math.floor((box.w-leftPad-reservedBotRight)/7.3))));
+      if(n.message)g.appendChild(svgEl("text",{class:"node-sub",x:leftPad,y:64},trimText(n.message,Math.floor((box.w-leftPad-10)/7.3))));
       g.addEventListener("mouseenter",()=>{if(hoveredKey!==n.key){hoveredKey=n.key;applyGraphHighlights(svg,model);}});
       g.addEventListener("mouseleave",()=>{if(hoveredKey===n.key){hoveredKey="";applyGraphHighlights(svg,model);}});
       const act=()=>{selectedKey=selectedKey===n.key?"":n.key;updateSelectionInPlace();};
       g.addEventListener("click",act);g.addEventListener("keydown",(ev)=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();act();}});
       nL.appendChild(g);
     }
-    vpEl.appendChild(svg);vpEl.scrollLeft=prevSl;vpEl.scrollTop=prevSt;applyGraphHighlights(svg,model);
+    vpEl.appendChild(svg);
+    vpEl.scrollLeft=prevSl||(ori==="TD"?Math.max(0,(lay.width-availW)/2):0);
+    vpEl.scrollTop=prevSt;
+    applyGraphHighlights(svg,model);
   }
   function bindInspectorActions(){const b=$("graph-inspector");if(!b)return;const c=b.querySelector('[data-act="clear-select"]'),a=b.querySelector('[data-act="attach-node"]');if(c)c.addEventListener("click",()=>{selectedKey="";updateSelectionInPlace();});if(a)a.addEventListener("click",()=>appHost.attachContext(buildContextPayload(selectedKey)));}
   function updateSelectionInPlace(){const vp=$("graph-viewport"),s=vp&&vp.querySelector("svg.graph-svg"),b=$("graph-inspector");appHost.contentEl.querySelectorAll("[data-step-key]").forEach((e)=>e.classList.toggle("is-selected",e.getAttribute("data-step-key")===selectedKey));if(s&&activeModel)applyGraphHighlights(s,activeModel);if(b&&activeModel){b.innerHTML=renderInspectorHTML(activeModel);bindInspectorActions();appHost.scheduleSizeReport();}else renderResult(appHost.getLastToolResult());}
-  function syncAutoRefresh(on){if(on&&!liveTimer){liveTimer=setInterval(()=>{if(document.visibilityState!=="hidden"&&appHost&&!appHost.isRefreshing())appHost.refresh();},8000);}else if(!on&&liveTimer){clearInterval(liveTimer);liveTimer=null;}}
+  function syncAutoRefresh(on){if(on&&!liveTimer){liveTimer=setInterval(()=>{if(document.visibilityState!=="hidden"&&appHost&&!appHost.isRefreshing())appHost.refresh(null,true);},8000);}else if(!on&&liveTimer){clearInterval(liveTimer);liveTimer=null;}}
   function updateLiveIndicator(){const b=appHost&&appHost.contentEl.querySelector('[data-act="live-refresh"]');if(!b)return;const a=b.getAttribute("data-active")==="true",u=isSuperseded||b.getAttribute("data-superseded")==="true";b.disabled=isSyncing;b.innerHTML='<span class="live-dot '+(isSyncing?"is-syncing":(a&&!u?"is-live":""))+'"></span>'+(isSyncing?"Syncing…":(u?"Superseded":(a?"Live":"Synced")));}
 
   function renderInspectorHTML(model){
@@ -629,59 +642,71 @@
     const snap=norm.snap||{},members=snap.members&&typeof snap.members==="object"?snap.members:{},st=computeEffectiveStats(norm),stepItems=st.stepItems;
     const pct=st.effectiveTotal>0?Math.round((st.accepted/st.effectiveTotal)*100):(snap.status==="completed"?100:0);
     const totalAgents=Object.keys(members).length,elapsed=formatElapsed(snap),isSwarmActive=String(snap.status||"active").toLowerCase()==="active",liveActive=isSwarmActive&&!isSuperseded;
-    syncAutoRefresh(liveActive);activeModel=graphOpen?buildGraphModel(norm):null;if(selectedKey&&activeModel&&!activeModel.nodeByKey.has(selectedKey))selectedKey="";
+    const sameSwarm=activeModel?.snap.swarm_id===snap.swarm_id;
+    syncAutoRefresh(liveActive);activeModel=graphOpen?buildGraphModel(norm):null;
+    if(!sameSwarm||!activeModel?.nodeByKey.has(selectedKey))selectedKey="";
+    hoveredKey="";
     const outcome=sO.outcome?.version===1?sO.outcome:null, suggestion=sO.routing?.decisions?.[0];
-    const segBtn=(attr,val,cur,label)=>'<button type="button" class="seg-btn'+(cur===val?" is-active":"")+'" '+attr+'="'+val+'" aria-pressed="'+(cur===val)+'">'+label+"</button>";
+    const segBtn=(attr,val,cur,label)=>'<button type="button" class="seg-btn'+(cur===val?" is-active":"")+'" '+attr+'="'+val+'" title="'+(val==="TD"?"Top to bottom":"Left to right")+'" aria-pressed="'+(cur===val)+'">'+label+"</button>";
     const progTxt=st.skipped>0?(st.accepted+"/"+st.effectiveTotal+" · "+st.skipped+" skipped"):(st.accepted+"/"+st.effectiveTotal+" accepted");
     const metrics=['<span class="m-ok">'+progTxt+"</span>",'<span class="m-active">'+st.active+" active</span>"];
     if(st.held>0)metrics.push('<span class="m-warn">⏸ '+st.held+" On hold</span>");
     if(st.issueCount>0)metrics.push('<span class="'+(st.failed>0?"m-err":"m-warn")+'">'+st.issueCount+(st.issueCount===1?" issue":" issues")+"</span>");
-    if(elapsed)metrics.push("<span>"+esc(elapsed)+"</span>");
-    if(norm.totalTokens>0)metrics.push("<span>"+esc(formatTokens(norm.totalTokens))+"</span>");
-    metrics.push("<span>"+totalAgents+(totalAgents===1?" agent":" agents")+"</span>");
-    if(norm.peerSwarms>0)metrics.push("<span>"+norm.peerSwarms+(norm.peerSwarms===1?" peer":" peers")+"</span>");
+    const usage=[elapsed,norm.totalTokens?formatTokens(norm.totalTokens):"",totalAgents+(totalAgents===1?" agent":" agents"),norm.peerSwarms?norm.peerSwarms+(norm.peerSwarms===1?" peer":" peers"):""].filter(Boolean).join(" · ");
     if(stepItems.length===0){
       const tb=norm.effStats&&Array.isArray(norm.effStats.task_buckets)?norm.effStats.task_buckets:[];
       if(tb.length>0)for(const bk of tb)stepItems.push({cls:bk==="ok"?"is-done":(bk==="running"?"is-running":(bk==="blocked"?"is-blocked":(bk==="failed"?"is-failed":"")))});
       else stepItems.push({cls:pct===100?"is-done":(isSwarmActive&&st.skipped===0?"is-running":"")});
     }
-    const stepHTML=renderSkinBarHTML(stepItems,progressStyle,{pct}),ringColor=st.failed>0?"#ef4444":((st.blocked>0||st.issueCount>0)?"#f59e0b":(pct>=100?"#22c55e":"#4f8cff"));
-    const statusChip=(st.firstOwner?pillHTML("@"+st.firstOwner,"pill-info mono"):pillHTML(snap.status||"active",statusTone(snap.status)))+(snap.paused?pillHTML("⏸ On hold","pill-warn"):"");
+    const stepHTML=renderSkinBarHTML(stepItems,progressStyle,{pct});
+    const statusChip=snap.paused?pillHTML("⏸ On hold","pill-warn"):pillHTML(statusLabel(outcome?.work||snap.status||"active"),statusTone(snap.status));
 
     let html = (result.isError && textFallback ? '<div class="alert-box err"><strong>Error</strong><div>' + esc(textFallback) + "</div></div>" : "");
     html += '<section class="swarm-card" data-icon-pack="' + esc(modelIconPack) + '"><header class="sc-header"><div class="sc-header-top"><div class="sc-header-left">' +
-      (outcome ? "" : '<button type="button" class="sc-ring-btn" data-act="toggle-fold" aria-expanded="' + graphOpen + '" title="' + (graphOpen ? "Hide graph" : "Show graph") + '">' + ringSVGHTML(pct, { color: ringColor }) + "</button>") +
-      '<div class="sc-title-block"><div class="sc-title-row"><h1 class="hdr-title">' + esc(snap.title || snap.swarm_id || "Nectere") + "</h1>" + (outcome ? pillHTML(outcome.work,"pill-info") : statusChip) + "</div>" +
-      (outcome&&!graphOpen ? "" : '<div class="h-metrics tnum">' + metrics.join("") + "</div>") + "</div></div>" +
+      '<div class="sc-title-block"><div class="sc-title-row"><h1 class="hdr-title">' + esc(snap.title || snap.swarm_id || "Nectere") + "</h1>" + statusChip + "</div>" +
+      '<div class="h-metrics tnum">' + metrics.join("") + "</div></div></div>" +
       '<div class="sc-header-actions">' +
       '<button type="button" class="live-btn' + (isSuperseded ? " is-superseded" : "") + '" data-act="live-refresh" data-active="' + liveActive + '" data-superseded="' + isSuperseded + '" title="' + (isSuperseded ? "Superseded by newer card · Click to refresh manually" : "Auto-refreshing · Click to refresh now") + '">' +
       '<span class="live-dot ' + (isSyncing ? "is-syncing" : (liveActive ? "is-live" : "")) + '"></span>' + (isSyncing ? "Syncing…" : (isSuperseded ? "Superseded" : (liveActive ? "Live" : "Synced"))) + "</button>" +
-      '<button type="button" class="ghost-btn" data-act="toggle-fold" aria-expanded="' + graphOpen + '">' + (graphOpen ? "Hide" : "Graph ▾") + "</button>" +
-      '<button type="button" class="primary" data-act="open-board" aria-label="Open Nectere Board">' + (outcome?.attention_count?"Review":"Open") + '</button></div></div>' + (outcome&&!graphOpen?"":stepHTML) + "</header>";
-    if(outcome){
-      html+='<div role="status" style="padding:12px 16px;overflow-wrap:anywhere;line-height:1.55"><strong>'+esc(outcome.summary)+'</strong>'+
-        '<div style="color:var(--c-fg2)">Acceptance · '+esc(String(outcome.acceptance||"unknown").replaceAll("_"," "))+' &nbsp; Verification · '+esc(String(outcome.verification||"unknown").replaceAll("_"," "))+'</div>';
-      if(outcome.attention_count)html+='<div>'+esc(outcome.attention?.[0]?.summary||"Review pending decisions")+"</div>";
+      (isSuperseded?'<button type="button" class="ghost-btn" data-act="toggle-fold" aria-expanded="'+graphOpen+'">'+(graphOpen?"Hide":"Show earlier plan")+'</button>':"") +
+      (graphOpen?'<div class="glass-pill" role="group" aria-label="Graph direction">' + segBtn("data-view", "TD", viewMode, "TD") + segBtn("data-view", "LR", viewMode, "LR") + '</div>':"") +
+      '<button type="button" class="primary" data-act="open-board" aria-label="Open Nectere graph">Open</button></div></div>' + (graphOpen?stepHTML:"") + "</header>";
+    if(graphOpen)html+='<div id="graph-viewport" class="graph-viewport"></div><div id="graph-inspector" aria-live="polite">'+renderInspectorHTML(activeModel)+'</div>';
+    if(outcome&&graphOpen){
+      html+='<footer class="sc-outcome">';
+      if(outcome.attention_count)html+='<div class="m-warn">'+esc(outcome.attention?.[0]?.summary||"Review pending decisions")+"</div>";
+      html+='<details id="run-details"'+(sameSwarm&&$("run-details")?.open?" open":"")+'><summary>'+esc(outcome.summary||"Run details")+'</summary>'+
+        '<div>Acceptance · '+esc(String(outcome.acceptance||"unknown").replaceAll("_"," "))+' &nbsp; Verification · '+esc(String(outcome.verification||"unknown").replaceAll("_"," "))+'</div>';
       if(outcome.delivery)html+='<div>Delivery · '+esc(outcome.delivery)+'</div>';
       for(const d of outcome.deliveries||[])html+='<div>'+esc(d.target)+(d.required==null?"":d.required?" · required":" · optional")+' · '+esc(d.state)+'</div>';
       if(suggestion)html+='<div>'+esc(suggestion.suggested_id||"Profile unavailable")+" · "+esc(suggestion.reason)+'</div>';
-      html+="</div>";
-    }
-
-    if (graphOpen) {
-      html += '<div class="sc-canvas-wrap"><div class="sc-float-bar"><div class="glass-pill" role="group" aria-label="View mode">' +
-        segBtn("data-view", "TD", viewMode, "TD") + segBtn("data-view", "LR", viewMode, "LR") +
-        '</div></div><div id="graph-viewport" class="graph-viewport"></div><div id="graph-inspector">' + renderInspectorHTML(activeModel) + "</div></div>";
+      html+="<div>"+esc(usage)+"</div></details></footer>";
     }
     html += "</section>";
 
+    const prev=sameSwarm&&$("graph-viewport"),left=prev?.scrollLeft,top=prev?.scrollTop;
+    const focusKey=prev&&document.activeElement?.getAttribute("data-key");
     appHost.contentEl.innerHTML=html;
+    $("run-details")?.addEventListener("toggle",appHost.scheduleSizeReport);
     appHost.contentEl.querySelectorAll('[data-act="toggle-fold"]').forEach((b)=>b.addEventListener("click",()=>{graphOpen=!graphOpen;renderResult(appHost.getLastToolResult());}));
     const ob=appHost.contentEl.querySelector('[data-act="open-board"]'),lb=appHost.contentEl.querySelector('[data-act="live-refresh"]');
     if(ob)ob.addEventListener("click",()=>appHost.openBoard());if(lb)lb.addEventListener("click",()=>appHost.refresh());
-    appHost.contentEl.querySelectorAll("[data-step-key]").forEach((b)=>b.addEventListener("click",()=>{const k=b.getAttribute("data-step-key")||"";selectedKey=selectedKey===k?"":k;if(!graphOpen&&selectedKey){graphOpen=true;renderResult(appHost.getLastToolResult());}else updateSelectionInPlace();}));
+    appHost.contentEl.querySelectorAll("[data-step-key]").forEach((b)=>b.addEventListener("click",()=>{
+      const k=b.getAttribute("data-step-key")||"";
+      selectedKey=selectedKey===k?"":k;
+      updateSelectionInPlace();
+      $("graph-viewport")?.querySelector(".is-selected")?.scrollIntoView({block:"nearest",inline:"nearest"});
+    }));
     appHost.contentEl.querySelectorAll("[data-view]").forEach((b)=>b.addEventListener("click",()=>{const m=b.getAttribute("data-view");if(!m||m===viewMode)return;userToggledViewMode=true;viewMode=m;const seq=++viewWriteSeq;renderResult(appHost.getLastToolResult());appHost.persistUIPrefs({graph_orientation:viewMode}).then((r)=>{if(seq===viewWriteSeq&&r&&!r.isError){const rp=extractUIPrefs(r);if(rp&&String(rp.graph_orientation||"").trim().toUpperCase()===viewMode)userToggledViewMode=false;renderResult(r);}});}));
-    if(graphOpen){bindInspectorActions();const vp=$("graph-viewport");if(vp)renderSVGInto(vp,activeModel);}else{gyroMap.clear();gyroStop();}
+    if(graphOpen){
+      bindInspectorActions();
+      const vp=$("graph-viewport");
+      if(vp){
+        renderSVGInto(vp,activeModel);
+        if(prev){vp.scrollLeft=left;vp.scrollTop=top;}
+        if(focusKey)for(const g of vp.querySelectorAll("[data-key]"))if(g.getAttribute("data-key")===focusKey)g.focus({preventScroll:true});
+      }
+    }else{gyroMap.clear();gyroStop();}
     appHost.scheduleSizeReport();
   }
 
@@ -708,8 +733,8 @@
   }
 
   appHost=mountMCPApp({
-    appName:"nectere-swarm-card",appVersion:"1.1.0",refreshTool:"nex_swarm_status",
-    getBoardURI:(res,inp)=>{const sid=currentSwarmID(res,inp);return sid?AUX_PANE_URI+"&swarm="+encodeURIComponent(sid):AUX_PANE_URI;},
+    appName:"nectere-swarm-card",appVersion:"1.1.0",refreshTool:"nex_swarm_status",openLabel:"Open Nectere graph",
+    getBoardArgs:(res,inp)=>{const sid=currentSwarmID(res,inp);return sid?{swarm_id:sid}:null;},
     getRefreshArgs:(res,inp)=>{const sid=currentSwarmID(res,inp);return sid?{swarm_id:sid}:{};},
     buildContextPayload,onRenderLoading:renderLoading,onRenderResult:renderResult,onPrefsResult:()=>{},
     onRefreshState:(busy)=>{isSyncing=Boolean(busy);updateLiveIndicator();},
