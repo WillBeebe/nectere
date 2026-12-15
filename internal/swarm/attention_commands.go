@@ -12,77 +12,25 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 )
 
-// ResolvePendingAttention lets a human approve/deny a strict-mode pending permission,
-// answer a pending ask_question, or acknowledge/dismiss/guide a swarm-level escalation
-// (such as accord_deadlocked or rework_exhausted) directly from the Nectere AuxPane UI.
+// ResolvePendingAttention and ResolvePendingAttentionAnswers serve trusted
+// in-process callers. Interactive clients must use ResolveAttentionDecision.
 func (m *Manager) ResolvePendingAttention(ctx context.Context, swarmID, eventID string, allow bool, answerText string) error {
-	ls, err := m.getLive(swarmID)
-	if err != nil {
-		return err
-	}
-	ls.mu.Lock()
-	ev, found := ls.aggregate.PendingAttention(eventID)
-	if !found {
-		ls.mu.Unlock()
-		return fmt.Errorf("pending attention event %q not found", eventID)
-	}
-	ls.mu.Unlock()
+	return m.resolveAttentionDecision(ctx, swarmID, eventID, AttentionDecision{Allow: &allow, Answer: answerText}, true)
+}
 
-	trimmedAnswer := strings.TrimSpace(answerText)
-	statusTag := " [RESOLVED BY USER]"
-	var postGuidance string
-
-	switch ev.Kind {
-	case "pending_permission":
-		if m.ls == nil {
-			return errors.New("language server unavailable")
-		}
-		deny := ""
-		if !allow {
-			deny = nonEmpty(answerText, "Denied from Nectere UI")
-		}
-		if err := m.ls.HandlePermission(ctx, ev.ConversationID, ev.TrajectoryID, ev.StepIndex, allow, "PERMISSION_SCOPE_CONVERSATION", deny); err != nil {
-			return err
-		}
-	case "pending_question":
-		if m.ls == nil {
-			return errors.New("language server unavailable")
-		}
-		var qs []lsclient.AskQuestionEntry
-		_ = json.Unmarshal([]byte(ev.Detail), &qs)
-		for i := range qs {
-			qs[i].WriteInResponse = nonEmpty(answerText, "Proceed with recommended approach")
-		}
-		if err := m.ls.HandleAskQuestion(ctx, ev.ConversationID, ev.TrajectoryID, ev.StepIndex, qs); err != nil {
-			return err
-		}
-	case "accord_deadlocked", "rework_exhausted":
-		if trimmedAnswer != "" {
-			postGuidance = trimmedAnswer
-		} else {
-			statusTag = " [DISMISSED BY USER]"
-		}
-	default:
-		// Any other non-LS pending escalation/alert can be dismissed cleanly (and
-		// optionally forward guidance to @coordinator) rather than stranding a card.
-		if trimmedAnswer != "" {
-			postGuidance = trimmedAnswer
-		} else {
-			statusTag = " [DISMISSED BY USER]"
-		}
+func (m *Manager) ResolvePendingAttentionAnswers(ctx context.Context, swarmID, eventID string, answers []AttentionQuestionAnswer) error {
+	if len(answers) == 0 {
+		return errors.New("at least one question answer is required")
 	}
+	return m.resolveAttentionDecision(ctx, swarmID, eventID, AttentionDecision{Answers: answers}, true)
+}
 
+func (m *Manager) postAttentionGuidanceLocked(ls *liveSwarm, ev AttentionEvent, postGuidance string) (*wakeRequest, error) {
+	swarmID, eventID := ls.swarmID, ev.ID
 	var wakeCoord *wakeRequest
-	ls.mu.Lock()
-	if _, err := ls.aggregate.ResolveAttention(ev, statusTag); err != nil {
-		ls.mu.Unlock()
-		return err
-	}
-	now := m.nowForLineage().UTC()
-	ls.aggregate.Touch(now)
 	if postGuidance != "" {
 		msgText := fmt.Sprintf("@%s [User guidance for %s (%s)]: %s", RoleCoordinator, eventID, ev.Kind, postGuidance)
-		entry, _ := m.appendBoardLocked(ls, BoardEntry{
+		entry, err := m.appendBoardLocked(ls, BoardEntry{
 			Kind:         BoardKindChat,
 			Action:       "attention_guidance",
 			Author:       "user",
@@ -95,6 +43,9 @@ func (m *Manager) ResolvePendingAttention(ctx context.Context, swarmID, eventID 
 				"attention_kind": ev.Kind,
 			},
 		})
+		if err != nil {
+			return nil, err
+		}
 		if ls.aggregate.Status() == SwarmStatusActive {
 			if coord := ls.aggregate.Member(RoleCoordinator); coord != nil && coord.State != MemberStateKilled && coord.ConversationID != "" {
 				wakeCoord = &wakeRequest{
@@ -111,15 +62,7 @@ func (m *Manager) ResolvePendingAttention(ctx context.Context, swarmID, eventID 
 			}
 		}
 	}
-	_ = ls.persistStateLocked()
-	boardSeq := ls.aggregate.BoardSeq()
-	ls.mu.Unlock()
-	if wakeCoord != nil && m.waker != nil {
-		m.waker.ScheduleEvent(*wakeCoord)
-	}
-	m.notifyChange(swarmID, boardSeq)
-	m.jevOnAttentionResolved(swarmID, eventID, ev.Kind, ev.TaskName, allow, postGuidance != "")
-	return nil
+	return wakeCoord, nil
 }
 
 // DismissSwarmAttention lets @coordinator (or an ancestor @coordinator) dismiss a
@@ -175,54 +118,30 @@ func (m *Manager) DismissSwarmAttention(swarmID, callerConvID, eventID, reason s
 	return &cp, nil
 }
 
-// ResolvePendingAttentionAnswers submits validated per-question responses
-// (single-select, multi-select, write-in, or skipped) for a pending ask_question event.
-func (m *Manager) ResolvePendingAttentionAnswers(ctx context.Context, swarmID, eventID string, answers []AttentionQuestionAnswer) error {
-	if len(answers) == 0 {
-		return errors.New("at least one question answer is required")
-	}
-	ls, err := m.getLive(swarmID)
-	if err != nil {
-		return err
-	}
-	ls.mu.Lock()
-	ev, found := ls.aggregate.PendingAttention(eventID)
-	if !found {
-		ls.mu.Unlock()
-		return fmt.Errorf("pending attention event %q not found", eventID)
-	}
-	ls.mu.Unlock()
-
-	if ev.Kind != "pending_question" {
-		return fmt.Errorf("event %q is not a pending question", eventID)
-	}
-	if m.ls == nil {
-		return errors.New("language server unavailable")
-	}
-
+func validatedAnswers(ev AttentionEvent, answers []AttentionQuestionAnswer) ([]lsclient.AskQuestionEntry, error) {
 	var qs []lsclient.AskQuestionEntry
 	if len(ev.Questions) > 0 {
 		qs = make([]lsclient.AskQuestionEntry, len(ev.Questions))
 		copy(qs, ev.Questions)
 	} else if trimmed := strings.TrimSpace(ev.Detail); strings.HasPrefix(trimmed, "[") {
 		if err := json.Unmarshal([]byte(trimmed), &qs); err != nil {
-			return fmt.Errorf("invalid stored question payload: %w", err)
+			return nil, fmt.Errorf("invalid stored question payload: %w", err)
 		}
 	} else {
 		qs = []lsclient.AskQuestionEntry{{Question: nonEmpty(trimmed, ev.Summary)}}
 	}
 	if len(qs) == 0 {
-		return errors.New("pending question contains no entries")
+		return nil, errors.New("pending question contains no entries")
 	}
 
 	seen := make(map[int]bool, len(answers))
 	for _, ans := range answers {
 		qi := ans.QuestionIndex
 		if qi < 0 || qi >= len(qs) {
-			return fmt.Errorf("question_index %d out of range (0..%d)", qi, len(qs)-1)
+			return nil, fmt.Errorf("question_index %d out of range (0..%d)", qi, len(qs)-1)
 		}
 		if seen[qi] {
-			return fmt.Errorf("duplicate answer for question_index %d", qi)
+			return nil, fmt.Errorf("duplicate answer for question_index %d", qi)
 		}
 		seen[qi] = true
 
@@ -245,17 +164,17 @@ func (m *Manager) ResolvePendingAttentionAnswers(ctx context.Context, swarmID, e
 				continue
 			}
 			if !validIDs[id] {
-				return fmt.Errorf("question %d: unknown option %q", qi+1, id)
+				return nil, fmt.Errorf("question %d: unknown option %q", qi+1, id)
 			}
 			picked[id] = true
 			dedup = append(dedup, id)
 		}
 		if !qs[qi].IsMultiSelect && len(dedup) > 1 {
-			return fmt.Errorf("question %d allows only one selected option", qi+1)
+			return nil, fmt.Errorf("question %d allows only one selected option", qi+1)
 		}
 		writeIn := strings.TrimSpace(ans.WriteInResponse)
 		if len(dedup) == 0 && writeIn == "" {
-			return fmt.Errorf("question %d requires a selection, write-in response, or skip", qi+1)
+			return nil, fmt.Errorf("question %d requires a selection, write-in response, or skip", qi+1)
 		}
 		qs[qi].SelectedOptionIDs = dedup
 		qs[qi].WriteInResponse = writeIn
@@ -263,26 +182,10 @@ func (m *Manager) ResolvePendingAttentionAnswers(ctx context.Context, swarmID, e
 	}
 	for i := range qs {
 		if !seen[i] {
-			return fmt.Errorf("missing answer for question %d", i+1)
+			return nil, fmt.Errorf("missing answer for question %d", i+1)
 		}
 	}
-
-	if err := m.ls.HandleAskQuestion(ctx, ev.ConversationID, ev.TrajectoryID, ev.StepIndex, qs); err != nil {
-		return err
-	}
-
-	ls.mu.Lock()
-	if err := ls.aggregate.AnswerAttention(ev, qs); err != nil {
-		ls.mu.Unlock()
-		return err
-	}
-	ls.aggregate.Touch(m.nowForLineage().UTC())
-	_ = ls.persistStateLocked()
-	boardSeq := ls.aggregate.BoardSeq()
-	ls.mu.Unlock()
-	m.notifyChange(swarmID, boardSeq)
-	m.jevOnAttentionResolved(swarmID, eventID, ev.Kind, ev.TaskName, true, true)
-	return nil
+	return qs, nil
 }
 
 func (m *Manager) setSupervisorConv(swarmID, convID string) {
@@ -317,6 +220,7 @@ func (m *Manager) recordAttentionForConversation(swarmID, memberName, expectedCo
 	ls.mu.Unlock()
 	if ev.Pending && IsEscalatableAttentionKind(ev.Kind) {
 		m.notifyEscalation(EscalationEvent{
+			Revision:   ev.Revision,
 			SwarmID:    swarmID,
 			EventID:    ev.ID,
 			Kind:       ev.Kind,
@@ -347,6 +251,7 @@ func (m *Manager) recordWorkerResolution(swarmID, memberName, expectedConversati
 	ls.mu.Unlock()
 	if ev.Pending && IsEscalatableAttentionKind(ev.Kind) {
 		m.notifyEscalation(EscalationEvent{
+			Revision:   ev.Revision,
 			SwarmID:    swarmID,
 			EventID:    ev.ID,
 			Kind:       ev.Kind,

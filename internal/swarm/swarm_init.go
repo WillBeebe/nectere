@@ -18,6 +18,8 @@ import (
 // InitSwarmRequest configures creation of a new Nexum Swarm anchored on CoordinatorConvID
 // (or a nested child swarm when sprouted by an active parent worker).
 type InitSwarmRequest struct {
+	DeliveryTargets []DeliveryTargetRequest `json:"delivery_targets,omitempty"`
+
 	ChildRequestID              string              `json:"child_request_id,omitempty"`
 	Title                       string              `json:"title"`
 	GoalPurpose                 string              `json:"goal_purpose"`
@@ -73,6 +75,22 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	if strings.TrimSpace(req.CoordinatorConvID) == "" {
 		return nil, errors.New("coordinator_conversation_id is required")
 	}
+	targets, err := normalizeDeliveryTargets(req.DeliveryTargets)
+	if err != nil {
+		return nil, err
+	}
+	if len(targets) > 0 {
+		if req.ParentSwarmID != "" || req.ParentTaskName != "" {
+			return nil, errors.New("delivery_targets must be declared by the root coordinator")
+		}
+		for _, member := range m.MembershipsForConversation(req.CoordinatorConvID) {
+			if member.Role != RoleCoordinator {
+				return nil, errors.New("only a root coordinator may declare delivery_targets")
+			}
+		}
+	}
+	// Do not forward destination strings to observers or child initialization.
+	req.DeliveryTargets = nil
 	v3Cfg, v3Err := normalizeV3SwarmInitConfig(req)
 	if v3Err != nil {
 		return nil, v3Err
@@ -109,6 +127,9 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 
 	// Idempotent check: if this conversation already coordinates an active root swarm, return it.
 	if existing, member, ok := m.ResolveByConversation(req.CoordinatorConvID); ok && member == RoleCoordinator && existing.Status == SwarmStatusActive {
+		if len(targets) > 0 && !slices.Equal(existing.DeliveryTargets, targets) {
+			return nil, errors.New("delivery_targets differ from the active plan, create a new swarm for changed destinations")
+		}
 		return existing, nil
 	}
 
@@ -269,6 +290,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		ConstitutionalL0:         rootL0,
 		ConstitutionalL0Hash:     rootL0Hash,
 		WorkspaceURIs:            slices.Clone(req.WorkspaceURIs),
+		DeliveryTargets:          targets,
 		Lineage: &SwarmLineage{
 			RootSwarmID:    swarmID,
 			Depth:          0,

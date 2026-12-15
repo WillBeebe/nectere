@@ -554,6 +554,14 @@ type AttentionQuestionAnswer struct {
 type AttentionQuestion = lsclient.AskQuestionEntry
 
 type AttentionEvent struct {
+	// Revision binds an occurrence to its original action and enrollment.
+	// Digests let the daemon replay an acknowledgement without storing answers
+	// or client request IDs separately. They are not authorization credentials.
+	Revision       string `json:"revision,omitempty"`
+	RequestDigest  string `json:"request_digest,omitempty"`
+	DecisionDigest string `json:"decision_digest,omitempty"`
+	DecisionState  string `json:"decision_state,omitempty"`
+
 	// Pointer-containing fields first.
 	ID             string                      `json:"id"`
 	Timestamp      time.Time                   `json:"timestamp"`
@@ -569,6 +577,15 @@ type AttentionEvent struct {
 	// Pointer-free scalar tail.
 	StepIndex uint32 `json:"step_index,omitempty"`
 	Pending   bool   `json:"pending,omitempty"`
+}
+
+// DeliveryTarget records local presentation intent only. No endpoint address,
+// payload, execution permission or signing material belongs in the snapshot.
+type DeliveryTarget struct {
+	Namespace           string `json:"namespace"`
+	TargetSHA256        string `json:"target_sha256"`
+	ExpectedInputSHA256 string `json:"expected_input_sha256,omitempty"`
+	Required            bool   `json:"required"`
 }
 
 type SwarmSnapshot struct {
@@ -596,6 +613,7 @@ type SwarmSnapshot struct {
 	PruneDisposition       string                    `json:"prune_disposition,omitempty"`
 	PrunedAt               *time.Time                `json:"pruned_at,omitempty"`
 	WorkspaceURIs          []string                  `json:"workspace_uris,omitempty"`
+	DeliveryTargets        []DeliveryTarget          `json:"delivery_targets,omitempty"`
 	CoordinatorConvID      string                    `json:"coordinator_conversation_id"`
 	SupervisorConvID       string                    `json:"supervisor_conversation_id,omitempty"`
 	NexumGoalID            string                    `json:"nexum_goal_id"`
@@ -960,6 +978,7 @@ type BoardDigest struct {
 
 type SwarmSummary struct {
 	// Pointer-containing fields first (strings, slice, time.Time).
+	Outcome           string    `json:"outcome,omitempty"`
 	SwarmID           string    `json:"swarm_id"`
 	Title             string    `json:"title"`
 	GoalPurpose       string    `json:"goal_purpose"`

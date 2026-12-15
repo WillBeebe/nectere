@@ -62,3 +62,34 @@ func TestAggregateTaskResolutionAndSwarmCloseAreScoped(t *testing.T) {
 		}
 	}
 }
+
+func TestAttentionBindingFollowsTaskGenerationAndPeer(t *testing.T) {
+	var a Aggregate
+	a.Restore(&model.SwarmSnapshot{
+		SwarmID: "task-scope", Status: model.SwarmStatusActive,
+		Members: map[string]*model.MemberRecord{"worker": {Name: "worker", ConversationID: "conv", PublicID: "agent", ComlinkPeer: "peer-a"}},
+		Tasks:   map[string]*model.TaskRecord{"deploy": {Name: "deploy", Generation: 1}},
+	})
+	ev := model.AttentionEvent{ID: "permit", Pending: true, MemberName: "worker", Kind: "pending_permission", TaskName: "deploy", Detail: "publish release"}
+	a.AppendAttention(ev)
+	observed, ok := a.PendingAttention("permit")
+	if !ok || !a.AttentionCurrent(observed) {
+		t.Fatal("missing initial binding")
+	}
+	for _, change := range []func(){
+		func() { a.tasks["deploy"].Generation++ },
+		func() { a.members["worker"].ComlinkPeer = "peer-b" },
+		func() { a.members["worker"].PublicID = "new-worker" },
+	} {
+		change()
+		if _, ok := a.ReserveAttention(observed, "request", "action"); ok {
+			t.Fatal("reserved after task or peer replacement")
+		}
+		a.AppendAttention(ev)
+		newEvent, ok := a.PendingAttention("permit")
+		if !ok || newEvent.Revision == observed.Revision || !a.AttentionCurrent(newEvent) {
+			t.Fatal("revision did not follow replacement")
+		}
+		observed = newEvent
+	}
+}

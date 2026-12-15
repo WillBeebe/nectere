@@ -49,7 +49,13 @@
     mesh_only: "Mesh Only"
   };
   const VALID_POLICIES = new Set(POLICIES);
-  const DEGRADED_REASONS = new Set(["stale_capacity", "hello_unverified", "no_circuit", "inbound_unallowlisted", "workspace_only_peer", "peer_rejects_self"]);
+  const DEGRADED_REASONS = new Set(["stale_capacity", "hello_unverified", "no_circuit", "inbound_unallowlisted", "unallowlisted_worker", "workspace_only_peer", "peer_rejects_self"]);
+  // Disclosure: a signed description proves who published it, never that this
+  // host may place work there. Authorization, freshness and compute-vs-agent
+  // capability are each derived from their own fields and shown separately.
+  const CAPACITY_FRESH_MS = 90 * 1000; // directory default max capacity staleness
+  const AUTHZ_REASONS = new Set(["hello_unverified", "not_allowlisted", "inbound_unallowlisted", "unallowlisted_worker", "workspace_only_peer", "peer_rejects_self", "auth_breaker_quarantined"]);
+  const AGENT_AUTH_REASONS = new Set(["auth_unhealthy", "auth_probe_stale", "auth_expiring_soon"]);
 
   let meshOpen = true, selectedPolicy = "auto_resource", progressStyle = "breakout";
   let policyWriteSeq = 0, userChangedPolicy = false, isSyncing = false, liveTimer = null;
@@ -73,6 +79,110 @@
     if (st && st !== "online") return true;
     const reason = String(p.ineligible_reason || "").toLowerCase();
     return DEGRADED_REASONS.has(reason) || reason.startsWith("circuit_") || reason.startsWith("proto_");
+  }
+
+  function parseTs(raw) {
+    if (!raw) return 0;
+    const t = Date.parse(String(raw));
+    return Number.isFinite(t) && t > 946684800000 ? t : 0; // ignore Go zero time
+  }
+
+  function fmtAge(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + "s";
+    const m = Math.round(s / 60);
+    if (m < 60) return m + "m";
+    const h = Math.round(m / 60);
+    return h < 48 ? h + "h" : Math.round(h / 24) + "d";
+  }
+
+  function describeDescription(p) {
+    const hasProfile = Boolean(p.profile_name || p.profile_bio || (Array.isArray(p.profile_tags) && p.profile_tags.length));
+    const upd = parseTs(p.profile_updated_at);
+    const when = upd ? " Published " + new Date(upd).toISOString() + "." : "";
+    if (p.profile_verified === true) {
+      return { key: "signed", label: "description signed", cls: "m-ok", tip: "The peer description carries a verified signature. This proves who published it, not that this host may run work there." + when };
+    }
+    if (p.profile_self_described === true) {
+      return { key: "self_described", label: "description self-described", cls: "", tip: "Published by the peer about itself without a verified signature. Treat its claims as unverified." + when };
+    }
+    if (hasProfile) {
+      return { key: "unverified", label: "description unverified", cls: "m-warn", tip: "A description is present but its signature was not verified." + when };
+    }
+    return { key: "none", label: "", cls: "", tip: "" };
+  }
+
+  function describeAuthorization(p) {
+    const reason = String(p.ineligible_reason || "").toLowerCase();
+    if (AUTHZ_REASONS.has(reason)) {
+      return { key: "denied", label: "not authorized: " + reason, cls: "m-warn", tip: "Placement on this peer is not authorized (" + reason + "), regardless of any signed description." };
+    }
+    if (p.hello_verified === false && isPeerOnline(p)) {
+      return { key: "unverified", label: "handshake unverified", cls: "m-warn", tip: "The Comlink hello was not verified, so peer identity and authorization are not established." };
+    }
+    if (p.eligible === true && p.hello_verified !== false) {
+      return {
+        key: "authorized",
+        label: "authorized for placement",
+        cls: "m-ok",
+        tip: (p.hello_verified === true
+          ? "Handshake verified and this host's allowlist and placement checks admit this peer."
+          : "This host's allowlist and placement checks admit this peer.") + " Tools, quota and isolation are still checked per task."
+      };
+    }
+    if (p.hello_verified === true) {
+      return { key: "authenticated", label: "handshake verified", cls: "", tip: "Peer identity verified; placement authorization was not established in this snapshot" + (reason ? " (" + reason + ")" : "") + "." };
+    }
+    return { key: "unknown", label: "authorization unknown", cls: "", tip: "This snapshot does not establish whether this host may place work on the peer." };
+  }
+
+  function describeFreshness(p, now) {
+    const reason = String(p.ineligible_reason || "").toLowerCase();
+    const t = parseTs(p.capacity_updated_at);
+    const age = t ? now - t : NaN;
+    if (reason === "stale_capacity" || (t && age > CAPACITY_FRESH_MS)) {
+      return { key: "stale", label: "stale" + (t && age >= 0 ? " · " + fmtAge(age) + " old" : ""), cls: "m-warn", tip: "Capacity report is older than the freshness bound; last known values are shown." + (t ? " Last report " + new Date(t).toISOString() + "." : "") };
+    }
+    if (!t || age < -5000) {
+      const dirOnly = String(p.state || "").toLowerCase() === "directory";
+      return { key: "unknown", label: dirOnly ? "directory only · freshness unknown" : "freshness unknown", cls: "", tip: t ? "Capacity timestamp is ahead of this clock; freshness cannot be judged." : "No capacity report timestamp; freshness cannot be judged." };
+    }
+    return { key: "fresh", label: "fresh · " + fmtAge(age) + " ago", cls: "m-ok", tip: "Capacity reported " + new Date(t).toISOString() + "." };
+  }
+
+  function describeKinds(p) {
+    const tools = Array.isArray(p.available_tools) ? p.available_tools.filter(Boolean) : [];
+    const hostKinds = Array.isArray(p.host_kinds) ? p.host_kinds.filter(Boolean) : [];
+    const models = Array.isArray(p.models) ? p.models.filter(Boolean) : [];
+    const reason = String(p.ineligible_reason || "").toLowerCase();
+    const cap = p.capacity || {};
+    const cores = Number(p.cpu_cores != null ? p.cpu_cores : cap.cpu_cores || 0);
+    const mem = Number(p.mem_total_bytes || p.mem_avail_bytes || cap.mem_avail_bytes || 0);
+    const out = [];
+    if (cores > 0 || mem > 0 || tools.length > 0) {
+      out.push({ key: "compute", label: "compute" + (tools.length ? ": " + tools.slice(0, 3).join(", ") + (tools.length > 3 ? " +" + (tools.length - 3) : "") : ""), cls: "", tip: "Advertised host telemetry and tools. Compute capacity does not imply an authenticated model host." });
+    }
+    if (hostKinds.length > 0 || models.length > 0 || AGENT_AUTH_REASONS.has(reason)) {
+      const agentAuth = AGENT_AUTH_REASONS.has(reason);
+      out.push({ key: "agent", label: "agent" + (hostKinds.length ? ": " + hostKinds.join(", ") : "") + (agentAuth ? " · " + reason : " (advertised)"), cls: agentAuth ? "m-warn" : "", tip: agentAuth ? "Advertised agent host whose model authentication is not healthy (" + reason + ")." : "Advertised agent host kinds or models. A working, authenticated model driver is not verified by this snapshot." });
+    }
+    if (!out.length) out.push({ key: "unknown", label: "compute/agent unknown", cls: "", tip: "The peer did not advertise host telemetry, tools or agent host kinds." });
+    return out;
+  }
+
+  function disclosureSpan(d, attr) {
+    if (!d || !d.label) return "";
+    return '<span class="' + esc(d.cls || "") + '" ' + attr + '="' + esc(d.key) + '" title="' + esc(d.tip || "") + '">' + esc(d.label) + "</span>";
+  }
+
+  function renderDisclosure(p, now) {
+    const parts = [
+      disclosureSpan(describeDescription(p), "data-desc"),
+      disclosureSpan(describeAuthorization(p), "data-authz"),
+      disclosureSpan(describeFreshness(p, now), "data-fresh"),
+      describeKinds(p).map((k) => disclosureSpan(k, "data-kind")).join("")
+    ].filter(Boolean).join("");
+    return parts ? '<div class="h-metrics mesh-disclosure" data-disclosure>' + parts + "</div>" : "";
   }
 
   function syncAutoRefresh(active) {
@@ -104,7 +214,7 @@
     appHost.scheduleSizeReport();
   }
 
-  function renderPeerRow(p, outcomesV1) {
+  function renderPeerRow(p, outcomesV1, now) {
     const online = isPeerOnline(p), degraded = isPeerDegraded(p);
     const hostLabel = String(p.host_label || p.profile_name || "").trim();
     const shortID = p.peer_short_id || shortMiddle(p.peer_number, 8, 4), label = hostLabel || shortID || "peer";
@@ -126,7 +236,6 @@
 
     const topPills = [
       p.role_hint ? pillHTML(p.role_hint, p.role_hint === "verifier_farm" ? "pill-info" : "") : "",
-      p.profile_verified ? pillHTML("verified", "pill-ok") : "",
       (!online || degraded || !p.eligible) ? pillHTML(p.state || (online ? (p.eligible ? "online" : "ineligible") : "offline"), !online ? "pill-err" : "pill-warn") : ""
     ].filter(Boolean).join("");
 
@@ -147,6 +256,7 @@
       '<div class="row-top"><div class="nc-title-row"><span class="row-name">' + esc(label) + "</span>" + topPills + "</div>" +
       '<span class="tnum ' + slotCls + '" title="' + esc(slotTip) + '">' + esc(slotText) + "</span></div>" +
       (metrics ? '<div class="h-metrics tnum">' + metrics + "</div>" : "") +
+      renderDisclosure(p, Number.isFinite(now) ? now : Date.now()) +
       (p.ineligible_reason ? '<div class="h-metrics"><span class="m-warn mono">Reason: ' + esc(p.ineligible_reason) + "</span></div>" : "") +
       (Array.isArray(p.models) && p.models.length > 0 ? '<div class="h-metrics"><span>models: ' + esc(p.models.slice(0, 4).join(", ")) + (p.models.length > 4 ? " +" + (p.models.length - 4) : "") + "</span></div>" : "") +
       "</article>";
@@ -187,10 +297,14 @@
     const dualLane = Boolean(sc.dual_lane_enabled), outcomesV1 = Boolean(sc.outcomes_negotiated);
     syncAutoRefresh(configured);
 
-    let totalFree = 0, totalMax = 0, bestRTT = 0, gitRefCount = 0;
+    let totalFree = 0, totalMax = 0, bestRTT = 0, gitRefCount = 0, freshCount = 0, staleCount = 0;
+    const nowMs = Date.now();
     const peerSegs = [];
     for (const p of peers) {
       if (!p) continue;
+      const fk = describeFreshness(p, nowMs).key;
+      if (fk === "fresh") freshCount++;
+      else if (fk === "stale") staleCount++;
       totalFree += Number(p.free_slots || 0);
       totalMax += Number(p.max_local_workers || 0);
       const rtt = Number(p.rtt_ms || 0);
@@ -221,6 +335,7 @@
         ? '<span class="' + (localLow ? "m-warn" : "") + '" title="Local host worker slots (NECTERE_MAX_LOCAL_ACTIVE=' + esc(localMax) + ')">local <strong>' + esc(localFree) + "/" + esc(localMax) + "</strong> free" + (localActive > 0 ? " (" + esc(localActive) + " busy)" : "") + "</span>"
         : "",
       bestRTT > 0 ? "<span>" + esc(bestRTT) + "ms RTT</span>" : "",
+      (freshCount + staleCount) > 0 ? '<span data-fresh-summary title="Peers with a fresh vs stale capacity report">' + esc(freshCount) + " fresh · " + '<span class="' + (staleCount > 0 ? "m-warn" : "") + '">' + esc(staleCount) + " stale</span></span>" : "",
       "<span>dual_lane:" + (dualLane ? "on" : "off") + "</span>",
       outcomesV1 ? "<span>outcomes_v1</span>" : "",
       gitRefCount > 0 ? "<span>git_ref</span>" : "",
@@ -255,7 +370,7 @@
           (configured ? "No remote peers matched the current filter." : "Comlink federation is not configured on this daemon (0 peers).") +
           "</span></div></div>";
       } else {
-        html += '<div class="peer-list">' + peers.filter(Boolean).map((p) => renderPeerRow(p, outcomesV1)).join("") + "</div>";
+        html += '<div class="peer-list">' + peers.filter(Boolean).map((p) => renderPeerRow(p, outcomesV1, nowMs)).join("") + "</div>";
       }
       html += '<div id="action-note" class="status-note"></div></div>';
     }
@@ -310,10 +425,13 @@
       (locMax > 0 ? " local_free=" + locFree + "/" + locMax + " (" + locBusy + " busy)" : "") +
       " policy=" + selectedPolicy + " dual_lane=" + Boolean(sc.dual_lane_enabled) + " outcomes_v1=" + Boolean(sc.outcomes_negotiated)
     ];
+    const nowMs = Date.now();
     for (const p of peers.slice(0, 20)) {
       if (!p) continue;
       const name = p.host_label || p.profile_name || p.peer_short_id || shortMiddle(p.peer_number, 8, 4);
-      lines.push("- " + name + ": " + (p.online ? "online" : "offline") + " (" + (p.eligible ? "eligible" : "ineligible") + ") free_slots=" + (p.free_slots || 0) + "/" + (p.max_local_workers || 0) + " rtt=" + (p.rtt_ms || 0) + "ms git_ref=" + Boolean(p.supports_git_ref_remote));
+      const kinds = describeKinds(p).map((k) => k.key).join("+");
+      lines.push("- " + name + ": " + (p.online ? "online" : "offline") + " (" + (p.eligible ? "eligible" : "ineligible") + ") free_slots=" + (p.free_slots || 0) + "/" + (p.max_local_workers || 0) + " rtt=" + (p.rtt_ms || 0) + "ms git_ref=" + Boolean(p.supports_git_ref_remote) +
+        " description=" + describeDescription(p).key + " authorization=" + describeAuthorization(p).key + " freshness=" + describeFreshness(p, nowMs).key + " kind=" + kinds);
     }
     return { label: "Mesh: " + (sc.eligible_count || 0) + "/" + total + " peers", text: lines.join("\n") };
   }

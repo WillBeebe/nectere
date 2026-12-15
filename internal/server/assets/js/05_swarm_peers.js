@@ -32,7 +32,75 @@
   }
 
   let wsPeersTab = 'peers';
+  let meshSubscribedStore = null;
 
+  // Comlink federation (mesh) state is loaded lazily by 07_boot.js. The peers
+  // drawer only reads the cached slice and offers an explicit load action; it
+  // never queries federation while merely rendering or on background refresh.
+  function readMeshSlice() {
+    if (N.store && typeof N.store.getState === 'function') return N.store.getState().mesh || {};
+    const st = N.state || {};
+    return { snap: st.federationMesh || null, error: st.federationError || '', updatedAt: st.federationUpdatedAt || 0 };
+  }
+
+  function meshSectionSig() {
+    const m = readMeshSlice();
+    const snap = m.snap || null;
+    return [Boolean(snap?.configured), Number(snap?.count || 0), Number(snap?.eligible_count || 0), String(m.error || ''), Number(m.updatedAt || 0)];
+  }
+
+  function ensureMeshStoreSubscription() {
+    if (!hasStore() || !N.store || typeof N.store.subscribe !== 'function' || meshSubscribedStore === N.store) return;
+    meshSubscribedStore = N.store;
+    N.store.subscribe(
+      (st) => {
+        const m = st?.mesh || {};
+        const snap = m.snap || null;
+        return `${Boolean(snap?.configured)}|${Number(snap?.count || 0)}|${Number(snap?.eligible_count || 0)}|${String(m.error || '')}|${Number(m.updatedAt || 0)}`;
+      },
+      () => {
+        if (view().wsPeersOpen) renderWorkspacePeersDrawer(false);
+      },
+      Object.is
+    );
+  }
+
+  function renderMeshPeersSection() {
+    const m = readMeshSlice();
+    const snap = m.snap || null;
+    const err = String(m.error || '').trim();
+    const checkedAt = Number(m.updatedAt || 0);
+    const when = checkedAt > 0 ? formatShortTime(checkedAt) : '';
+    const canLoad = typeof N.refreshFederationPeers === 'function';
+    const btn = (label, title) => (canLoad
+      ? btnHtml('btn-ghost btn-sm peer-act-btn', `data-peer-load-mesh="1" title="${esc(title)}"`, label)
+      : '');
+    let tone = 'is-idle';
+    let text = 'Comlink mesh not checked. Local work makes no peer query.';
+    let action = btn('Load mesh peers', 'Query Comlink federation peers now');
+    if (err) {
+      tone = 'is-err';
+      text = `Comlink mesh error: ${redactPaths(err)}`;
+      action = btn('Retry', 'Retry the Comlink federation peer query');
+    } else if (snap?.configured) {
+      const total = Math.max(Number(snap.count || 0), Array.isArray(snap.peers) ? snap.peers.length : 0);
+      const eligible = Number(snap.eligible_count || 0);
+      tone = (total > 0 && eligible < total) ? 'is-warn' : 'is-ok';
+      text = `Comlink mesh: ${eligible}/${total} eligible${when ? ` · checked ${when}` : ''}`;
+      action = btn('Refresh mesh', 'Re-query Comlink federation peers');
+    } else if (checkedAt > 0 || snap) {
+      text = 'Comlink federation is not configured on this daemon.';
+      action = btn('Check again', 'Re-query Comlink federation peers');
+    }
+    return `<div class="peers-mesh-row ${tone}" data-peers-mesh role="status">`
+      + `<span class="peers-mesh-text">${esc(text)}</span>${action}</div>`;
+  }
+
+  async function loadMeshPeerDetails(force = true) {
+    if (typeof N.refreshFederationPeers !== 'function') return;
+    try { await N.refreshFederationPeers(force); } catch (_) {}
+    if (view().wsPeersOpen) renderWorkspacePeersDrawer(true);
+  }
   function ensureWorkspacePeersButton() {
     let btn = qs('btn-swarm-peers');
     if (btn) return btn;
@@ -105,6 +173,7 @@
   }
 
   function ensureWorkspacePeersDrawer() {
+    ensureMeshStoreSubscription();
     let drawer = qs('swarm-peers-drawer');
     if (drawer) return drawer;
     const anchor = qs('swarm-peers-anchor') || qs('swarm-details-drawer') || qs('swarm-hero-header');
@@ -173,6 +242,7 @@
     delegateClick(qs('peers-drawer-body'), [
       ['[data-peer-switch-swarm]', (el) => { closeWorkspacePeersDrawer(); selectSwarm(el.dataset.peerSwitchSwarm); }],
       ['[data-peer-open-conv]', (el) => { closeWorkspacePeersDrawer(); N.api.openConversation(el.dataset.peerOpenConv); }],
+      ['[data-peer-load-mesh]', () => { void loadMeshPeerDetails(true); }],
     ]);
     qs('peers-composer-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -366,6 +436,7 @@
       swarms: peers.swarms.map((p) => [p.swarm_id, p.title, p.branch, p.active_tasks, p.active_members]),
       solos: peers.solos.map((s) => [s.session_id, s.label, s.branch]),
       remotes: peers.remotes.map((r) => [r.full_session_id || r.session_id, r.host_label, r.branch]),
+      mesh: wsPeersTab === 'peers' ? meshSectionSig() : null,
     });
     if (!force && sameDomKey(body, 'peerBody', bSig)) return;
 
@@ -413,9 +484,9 @@
           [r.host_label || r.peer_prefix || 'remote', r.branch || '', r.head_sha ? r.head_sha.slice(0, 8) : ''],
           r.kind || 'peer')),
       ];
-      body.innerHTML = cards.length
+      body.innerHTML = (cards.length
         ? `<div class="peers-list">${cards.join('')}</div>`
-        : emptyHint('No other active peers on this workspace.');
+        : emptyHint('No other active peers on this workspace.')) + renderMeshPeersSection();
     }
     requestAnimationFrame(() => N.ui?.clampPopover?.(drawer));
   }
@@ -508,6 +579,9 @@
       if (vc.wsPeersOpen) {
         if (!isStoreSubscribed()) renderWorkspacePeersDrawer(force);
         const rep = vc.wsActiveReport || activeReport;
+        // An explicit open/refresh that shows remote Comlink sessions affects
+        // existing remote work: load mesh peer details (throttled upstream).
+        if (force && partitionWorkspacePeers(curSw, rep).remotes.length > 0) void loadMeshPeerDetails(false);
         if (rep?.ws_key) {
           await refreshWorkspaceEvents(rep.ws_key, rep.bus_seq || 0, force);
         }
@@ -526,5 +600,6 @@
 
   Object.assign(C, {
     resolveActiveWorkspaceReport, partitionWorkspacePeers, closeWorkspacePeersDrawer, hideWorkspacePeersUI, renderWorkspacePeersChip, renderWorkspacePeersDrawer, refreshWorkspacePeers,
+    renderMeshPeersSection, loadMeshPeerDetails,
   });
 })(window);

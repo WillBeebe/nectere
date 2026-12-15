@@ -1,0 +1,499 @@
+package swarm
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Optional routing never mutates an assignment. Observations are local to one
+// manager. The coordinator only sees suggestions in an opted-in cohort.
+const (
+	routingLimit   = 1024
+	routingWindow  = 7 * 24 * time.Hour
+	routingVersion = "profiles-v1"
+)
+
+type routingRecord struct {
+	ID             string         `json:"id"`
+	Run            string         `json:"run"`
+	Task           string         `json:"task"` // hash, never a user-supplied task name
+	Generation     uint64         `json:"generation"`
+	Version        string         `json:"version"`
+	Mode           string         `json:"mode"`
+	Pilot          bool           `json:"pilot,omitempty"`
+	Considered     int            `json:"considered"`
+	Eligible       []string       `json:"eligible,omitempty"`
+	Exclusions     map[string]int `json:"exclusions,omitempty"`
+	Recommendation string         `json:"recommendation,omitempty"`
+	Reason         string         `json:"reason"`
+	ReviewStep     bool           `json:"review_step,omitempty"`
+	Claimed        bool           `json:"claimed,omitempty"`
+	Reported       bool           `json:"reported,omitempty"`
+	Rework         int            `json:"rework,omitempty"`
+	Dissent        bool           `json:"dissent,omitempty"`
+	WorkMS         *int64         `json:"work_ms,omitempty"`
+	Selected       string         `json:"selected,omitempty"`
+	Model          string         `json:"model,omitempty"`
+	Source         string         `json:"source,omitempty"`
+	State          string         `json:"state"`
+	Offered        bool           `json:"offered,omitempty"`
+	Declined       bool           `json:"declined,omitempty"`
+	Reviewed       bool           `json:"reviewed,omitempty"`
+	FirstSeen      time.Time      `json:"first_seen"`
+	Updated        time.Time      `json:"updated"`
+}
+
+type routingLedger struct {
+	mode    string
+	path    string
+	mu      sync.Mutex
+	rows    map[string]routingRecord
+	changed bool
+	dropped atomic.Uint64
+	jobs    chan string
+	done    chan struct{}
+}
+
+func routingKey(parts ...string) string {
+	h := sha256.New()
+	for _, v := range parts {
+		fmt.Fprintf(h, "%d:%s", len(v), v)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func newRoutingLedger(dir string) *routingLedger {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("NECTERE_SPECIALIST_ROUTING")))
+	switch mode {
+	case "off":
+		return nil
+	case "suggest", "pilot":
+	default:
+		mode = "observe"
+	}
+	l := &routingLedger{mode: mode, rows: make(map[string]routingRecord), jobs: make(chan string, 128), done: make(chan struct{})}
+	if dir != "" {
+		l.path = filepath.Join(dir, "routing-observations-v1.json")
+		if fi, err := os.Lstat(l.path); err == nil && fi.Mode().IsRegular() && fi.Size() <= 4<<20 {
+			if data, err := os.ReadFile(l.path); err == nil {
+				var records []routingRecord
+				if json.Unmarshal(data, &records) == nil {
+					cutoff := time.Now().Add(-routingWindow)
+					for _, r := range records {
+						if len(l.rows) < routingLimit && r.Updated.After(cutoff) && r.ID != "" {
+							l.rows[r.ID] = r
+						} else {
+							l.changed = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return l
+}
+func (l *routingLedger) cohort(id string) string {
+	if l == nil {
+		return "off"
+	}
+	if l.mode != "pilot" {
+		return l.mode
+	}
+	if sha256.Sum256([]byte(routingVersion + ":" + id))[0] < 128 {
+		return "observe"
+	}
+	return "suggest"
+}
+
+// No swarm locks, callbacks or network I/O while the ledger is locked.
+func (l *routingLedger) flush(now time.Time) {
+	l.mu.Lock()
+	for id, r := range l.rows {
+		if now.Sub(r.Updated) >= routingWindow {
+			delete(l.rows, id)
+			l.changed = true
+		}
+	}
+	if !l.changed || l.path == "" {
+		l.mu.Unlock()
+		return
+	}
+	rows := make([]routingRecord, 0, len(l.rows))
+	for _, r := range l.rows {
+		rows = append(rows, r)
+	}
+	l.changed = false
+	l.mu.Unlock()
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	if err := writeRoutingFile(l.path, rows); err != nil {
+		l.mu.Lock()
+		l.changed = true
+		l.mu.Unlock()
+		l.dropped.Add(1)
+	}
+}
+func writeRoutingFile(path string, rows []routingRecord) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".routing-*.part")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(rows)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (m *Manager) runRoutingObserver() {
+	l := m.routing
+	defer close(l.done)
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	pending := map[string]bool{}
+	drain := func() {
+		if m.AgentRegistry() != nil {
+			for id := range pending {
+				if snap, ok := m.GetSwarmReadOnly(id); ok {
+					m.observeRouting(snap, nil)
+				}
+			}
+		}
+		clear(pending)
+		l.flush(time.Now())
+	}
+	for {
+		select {
+		case id := <-l.jobs:
+			if len(pending) < 128 {
+				pending[id] = true
+			} else {
+				l.dropped.Add(1)
+			}
+		case <-tick.C:
+			drain()
+		case <-m.flushStop:
+			for len(l.jobs) > 0 {
+				pending[<-l.jobs] = true
+			}
+			drain()
+			return
+		}
+	}
+}
+
+type routingChoice struct {
+	Task        string         `json:"task"`
+	ID          string         `json:"id"`
+	Considered  int            `json:"considered"`
+	Eligible    []string       `json:"eligible,omitempty"`
+	Exclusions  map[string]int `json:"exclusions,omitempty"`
+	SuggestedID string         `json:"suggested_id,omitempty"`
+	ReasonCode  string         `json:"reason_code"`
+	Reason      string         `json:"reason"`
+	Blocker     string         `json:"blocker,omitempty"`
+	Declined    bool           `json:"declined,omitempty"`
+}
+
+func (m *Manager) routingChoice(s *SwarmSnapshot, t *TaskRecord) routingChoice {
+	reg := m.AgentRegistry()
+	facts := RecommendForSnapshot(s, t)
+	m.EnrichAgentFacts(s, t, &facts)
+	decision := reg.RecommendAgent(facts)
+	excluded := map[string]int{}
+	for _, code := range decision.Excluded {
+		excluded[code]++
+	}
+	// Include host eligibility and policy signals. Never include a polling cursor
+	// or an unrelated board message in the identity of a recommendation.
+	relevant, _ := json.Marshal(struct {
+		F AgentFacts
+		E map[string]string
+	}{facts, decision.Excluded})
+	id := routingKey(routingVersion, decision.InventoryVersion, m.routing.mode, s.SwarmID, t.Name, fmt.Sprint(max(t.Generation, 1)), s.PermissionPolicy, string(relevant))
+	return routingChoice{Task: t.Name, ID: id, Considered: len(decision.CandidateIDs), Eligible: decision.EligibleIDs,
+		Exclusions: excluded, SuggestedID: decision.SuggestedID, ReasonCode: decision.ReasonCode, Reason: decision.Reason, Blocker: decision.Blocker}
+}
+
+func (l *routingLedger) upsert(r routingRecord) {
+	if old, ok := l.rows[r.ID]; ok {
+		if old.Updated.After(r.Updated) {
+			return
+		}
+		r.FirstSeen = old.FirstSeen
+		r.Offered = old.Offered
+		r.Declined = old.Declined
+		if old.State == r.State && old.Selected == r.Selected && old.Reviewed == r.Reviewed && old.Model == r.Model &&
+			old.Claimed == r.Claimed && old.Reported == r.Reported && old.Rework == r.Rework && old.Dissent == r.Dissent && old.Source == r.Source {
+			return
+		}
+	} else if len(l.rows) >= routingLimit {
+		oldest := ""
+		for k, rec := range l.rows {
+			if oldest == "" || rec.Updated.Before(l.rows[oldest].Updated) {
+				oldest = k
+			}
+		}
+		delete(l.rows, oldest)
+		l.dropped.Add(1)
+	}
+	l.rows[r.ID] = r
+	l.changed = true
+}
+
+func routingTaskNames(s *SwarmSnapshot) []string {
+	names := make([]string, 0, len(s.Tasks))
+	for name, t := range s.Tasks {
+		if t != nil {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func routingOpen(t *TaskRecord) bool {
+	return t.Status == TaskStatusUnclaimed || t.Status == TaskStatusWaitingPaths || t.Status == TaskStatusReported
+}
+
+// Link the original opportunity to observed task transitions, even when the
+// review stage has different eligible profiles. A worker claim cannot count
+// as uptake of a reviewer suggestion. Neither proves someone used an output.
+func (m *Manager) recordRoutingProgress(r *routingRecord, s *SwarmSnapshot, t *TaskRecord) {
+	r.State, r.Reviewed = t.Status, len(t.Reviews) > 0
+	r.Claimed, r.Reported = t.ClaimedAt != nil, t.ReportedAt != nil
+	r.Rework = t.CodeReworkCount
+	if r.Claimed && r.Reported && !t.ReportedAt.Before(*t.ClaimedAt) {
+		ms := t.ReportedAt.Sub(*t.ClaimedAt).Milliseconds()
+		r.WorkMS = &ms
+	}
+	for _, review := range t.Reviews {
+		r.Dissent = r.Dissent || review.Dissent
+	}
+	member := s.Members[t.Assignee]
+	if r.ReviewStep {
+		member = nil
+		for _, review := range t.Reviews {
+			if reviewer := s.Members[review.Witness]; reviewer != nil && reviewer.Role == RoleVerifier {
+				member = reviewer
+				if reviewer.Agent == r.Recommendation {
+					break
+				}
+			}
+		}
+	} else if t.RequiredAgent != "" {
+		r.Source = "required"
+	}
+	if member == nil {
+		return
+	}
+	if r.Source == "" {
+		r.Source = "assigned"
+	}
+	r.Selected = "other"
+	if _, ok := m.AgentRegistry().Get(member.Agent); ok {
+		r.Selected = member.Agent
+	}
+	// Never retain free-form model labels or local provider paths.
+	if len(member.ModelEnum) <= 96 && strings.IndexFunc(member.ModelEnum, func(c rune) bool {
+		return !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("-_.:", c))
+	}) < 0 {
+		r.Model = member.ModelEnum
+	}
+}
+
+func (m *Manager) observeRouting(s *SwarmSnapshot, created []*TaskRecord) {
+	if m == nil || m.routing == nil || m.AgentRegistry() == nil || s == nil {
+		return
+	}
+	l := m.routing
+	names := make([]string, 0, len(created))
+	for _, t := range created {
+		if t != nil {
+			names = append(names, t.Name)
+		}
+	}
+	if created == nil {
+		names = routingTaskNames(s)
+	}
+	now := time.Now().UTC()
+	run := routingKey(s.SwarmID)
+	// Snapshot prior opportunities once per coalesced board change. Do not
+	// rescore completed work as if it were a new planning opportunity.
+	prior := map[string][]routingRecord{}
+	if created == nil {
+		l.mu.Lock()
+		for _, rec := range l.rows {
+			if rec.Run == run {
+				prior[rec.Task] = append(prior[rec.Task], rec)
+			}
+		}
+		l.mu.Unlock()
+	}
+	if len(names) > routingLimit {
+		l.dropped.Add(uint64(len(names) - routingLimit))
+		names = names[:routingLimit]
+	}
+	for _, name := range names {
+		t := s.Tasks[name]
+		if t == nil {
+			continue
+		}
+		taskID := routingKey(s.SwarmID, name)
+		generation := max(t.Generation, 1)
+		for _, old := range prior[taskID] {
+			if old.Generation != generation {
+				continue
+			}
+			m.recordRoutingProgress(&old, s, t)
+			old.Updated = now
+			l.mu.Lock()
+			l.upsert(old)
+			l.mu.Unlock()
+		}
+		if created == nil && !routingOpen(t) {
+			continue
+		}
+		c := m.routingChoice(s, t)
+		r := routingRecord{ID: c.ID, Run: run, Task: taskID, Generation: generation,
+			Version: AgentInventoryVersion(), Mode: l.cohort(s.SwarmID), Pilot: l.mode == "pilot", Considered: c.Considered, Eligible: c.Eligible,
+			Exclusions: c.Exclusions, Recommendation: c.SuggestedID, Reason: c.ReasonCode,
+			ReviewStep: t.Status == TaskStatusReported, FirstSeen: now, Updated: now}
+		m.recordRoutingProgress(&r, s, t)
+		l.mu.Lock()
+		l.upsert(r)
+		l.mu.Unlock()
+	}
+}
+
+type routingView struct {
+	Mode         string          `json:"mode"`
+	Version      string          `json:"version"`
+	Decisions    []routingChoice `json:"decisions"`
+	Observations []routingRecord `json:"observations,omitempty"`
+	Dropped      uint64          `json:"dropped,omitempty"`
+	Total        int             `json:"total"`
+}
+
+func routingViewFor(m *Manager, s *SwarmSnapshot, detail bool) *routingView {
+	if m == nil || s == nil || m.routing == nil || m.AgentRegistry() == nil {
+		return nil
+	}
+	l := m.routing
+	mode := l.cohort(s.SwarmID)
+	if !detail && mode != "suggest" {
+		return nil
+	}
+	v := &routingView{Mode: mode, Version: AgentInventoryVersion(), Decisions: []routingChoice{}}
+	for _, name := range routingTaskNames(s) {
+		t := s.Tasks[name]
+		if !routingOpen(t) {
+			continue
+		}
+		c := m.routingChoice(s, t)
+		if !detail && (c.ReasonCode == "required" || l.mode == "pilot" && c.SuggestedID != "cross-repo-conductor") {
+			continue
+		}
+		if !detail && c.SuggestedID == "" && c.Blocker == "" {
+			continue
+		}
+		l.mu.Lock()
+		c.Declined = l.rows[c.ID].Declined
+		l.mu.Unlock()
+		if !detail && c.Declined {
+			continue
+		}
+		v.Total++
+		if len(v.Decisions) < 32 {
+			v.Decisions = append(v.Decisions, c)
+		}
+		if !detail {
+			break
+		}
+	}
+	if detail {
+		run := routingKey(s.SwarmID)
+		l.mu.Lock()
+		for _, r := range l.rows {
+			if r.Run == run {
+				v.Observations = append(v.Observations, r)
+			}
+		}
+		l.mu.Unlock()
+		sort.Slice(v.Observations, func(i, j int) bool { return v.Observations[i].Updated.After(v.Observations[j].Updated) })
+		if len(v.Observations) > 64 {
+			v.Observations = v.Observations[:64]
+		}
+		v.Dropped = l.dropped.Load()
+	}
+	return v
+}
+
+// RoutingSummary is for authorized status readers. Observation mode deliberately
+// adds no prompt or recommendation payload.
+func RoutingSummary(m *Manager, s *SwarmSnapshot) *routingView { return routingViewFor(m, s, false) }
+func RoutingDetail(m *Manager, s *SwarmSnapshot) *routingView  { return routingViewFor(m, s, true) }
+
+func RoutingAdvice(m *Manager, s *SwarmSnapshot) string {
+	v := RoutingSummary(m, s)
+	if v == nil || len(v.Decisions) == 0 {
+		return ""
+	}
+	c := v.Decisions[0]
+	if c.Blocker != "" {
+		return fmt.Sprintf("Profile check for %q. %s", c.Task, c.Blocker)
+	}
+	if c.SuggestedID == "" {
+		return ""
+	}
+	if t := s.Tasks[c.Task]; t != nil && t.RequiredAgent != "" {
+		return ""
+	} // already in the signed plan
+	l := m.routing
+	l.mu.Lock()
+	r, ok := l.rows[c.ID]
+	if ok && !r.Offered {
+		r.Offered = true
+		l.rows[c.ID] = r
+		l.changed = true
+	}
+	l.mu.Unlock()
+	return fmt.Sprintf("Consider agent %q for %q. %s Check role, permissions and independence before enrollment.", c.SuggestedID, c.Task, c.Reason)
+}
+
+// DeclineRouting only changes future advice for this exact set of facts.
+func DeclineRouting(m *Manager, s *SwarmSnapshot, id string) bool {
+	v := RoutingSummary(m, s)
+	if v == nil || len(v.Decisions) != 1 {
+		return false
+	}
+	c := v.Decisions[0]
+	if c.ID != id || c.SuggestedID == "" || s.Tasks[c.Task].RequiredAgent != "" {
+		return false
+	}
+	m.observeRouting(s, []*TaskRecord{s.Tasks[c.Task]})
+	l := m.routing
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, ok := l.rows[id]
+	if !ok {
+		return false
+	}
+	r.Declined = true
+	l.rows[id] = r
+	l.changed = true
+	return true
+}

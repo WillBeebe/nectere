@@ -1,17 +1,38 @@
-# Wave-2 Specialist Agents (`38 / 38` Shipped), Protocol Discipline & Kernel Enforcement
+# Specialist Agents (`42` Shipped), Starting Roles, Protocol Discipline & Kernel Enforcement
 
-Authoritative specialist catalog and operational reference supporting [SKILL.md](../SKILL.md). Reflects full **Wave 2 graduation** of the ratified Nectere 100X Agent Architecture (`6` core agents + `26` specialist LLM agents + `10` zero-token exec agents = **`42` shipped agents** across **`12` compiled binaries**; `NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `31` MCP tools, and all P0 safety/liveness fixes live).
+Operational specialist reference supporting [SKILL.md](../SKILL.md). The packaged inventory covers `6` core agents + `26` specialist LLM agents + `10` zero-token exec agents = **`42` shipped agents** (`NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `31` MCP tools, and all P0 safety/liveness fixes live). The per-entry default role, support status, signed-extension badge and fallback are authoritative in `docs/agent-catalog.md`, which `TestAgentCatalog_MatchesShippedRegistry` checks against `AgentRegistry`.
 
 > **Baseline Context:** Across 144 historical local swarms (`838` tasks, `1,050` members), `99.23%` (`899/906`) of non-coordinators spawned as generic `nexum-worker` or `nexum-verifier`, resulting in `77.0%` member idle time, `51.28x` storage amplification, `268` MCP schema errors, and `0/838` `specification_defect_reported` / `0/51` `interface_reservation` / `0/51` `promote_to_parent` usage.
+>
+> Offer a specialist at assignment time when an observable task fact matches its purpose. Explain the match and keep the ordinary path available for optional suggestions.
 
 ---
 
-## 1. Shipped Specialist Catalog (`38 / 38` Total: `6` Core + `20` Wave-0 + `6` Wave-1 + `6` Wave-2)
+## 0. Starting Roles, Discovery & Hard Requirements
 
-All `38` shipped agents are dynamically loaded by `AgentRegistry` (`GET /api/agents`, `internal/swarm/agent_registry.go`) and validated by `TestShippedAgentConfigsAndPipelines` across all three manifest styles:
-- **Style #1 (`6` core agents):** `dag-coordinator`, `nexum-worker`, `nexum-verifier`, `swarm-researcher`, `synthesizer`, `red-team-auditor` (`main_agent: true` + `config.yaml` + portable `agent.md`).
-- **Style #2 (`25` subagents: `20` Wave-0 + `liveness-deadlock-healer` + `kv-prefix-primer` + `3` Wave-2 specialists):** `agents/<slug>/{agent.json,config.yaml,agent.md}` with `"main_agent": false`, `"subagent": true`, `"hidden": true`, stripped `mixin_config` (`~65–85%` lighter Turn-1 prefill), strict built-in tool allowlists (`approval / sandbox` policy only when shell command tools (`Shell`) is mounted), and `rules: { inherit_user: true }`.
-- **Style #3 (`7` pure executable agents + `1` hybrid companion binary = `8` exec binaries + `4` core binaries = `12` total):** `agents/<slug>/agent.json` declaring `command_spec.command` (`bin/nectere-*`), auto-selecting `transport: "exec"` and `quota_class: "zero_token"` with member-scoped `nexexec1.*` HMAC tokens (`NC-2`) at `0` LLM tokens.
+- **Two starting roles.** For an ordinary local change, start with one `nexum-worker` and one independently enrolled `nexum-verifier` (`start_parked: true`). Use the role defaults by leaving `agent` omitted. Name the verifier in `witnesses` on `nex_task_create` to pin the quorum, and check required count, family diversity, tree separation and eligibility at assignment and again before acceptance. With `NECTERE_GUIDED_REVIEW=1`, the runtime blocks implicit coordinator fallback and silent quorum reductions. Report the missing quorum and leave the task open. Stronger configured policies (`default_witness_count`, `require_strict_cross_family: true`, healer recovery, signed helpers, explicit specialist pipelines, research or read-only tasks with their own completion rules) always win.
+- **Every specialist stays discoverable and nameable:** All `42` entries are listed in `docs/agent-catalog.md`. Check `GET /api/agents/inventory` for the host file, presence, source trust, availability and matching signals. The legacy `GET /api/agents` returns runtime descriptors and may omit flat host prompts. Any of them, and custom profiles admitted under the existing trust policy, can be named explicitly with `agent` on `nex_worker_spawn` or reserved with `required_agent` / `capability_tags` on `nex_task_create`. Only the trusted loader and runtime grant execution, witness or remote access.
+- **Hard requirements never fall back:** An explicit profile, `required_agent`, `capability_tags`, explicit `witnesses`, `strict_model_pin`, and `require_strict_cross_family: true` are binding. A missing required profile or reviewer blocks that assignment and is reported; a generic `nexum-worker` cannot claim a reserved task. Explain an incompatible pair as a conflict before any substitution. Only optional suggestions may be skipped, and skipping one leaves the ordinary path available.
+- **Suggest only on observable facts (one candidate, one reason):**
+
+| Observable condition | Suggestion | Negative control (do not suggest) |
+|---|---|---|
+| Multiple named repositories, dependency edges and a handoff to plan | `cross-repo-conductor` for a read-only plan, handed to the worker | Several paths in one checkout |
+| Two active swarms contend for the same write path | `workspace-conflict-arbiter`; the lease stays with its owner until released | Two readers sharing a file |
+| `4–8` routine pending reviews | `batch-fast-witness` if independence and policy permit | A single review or any critical review |
+| `>8` inputs or `>32 KiB` of material to condense | `context-compactor-reducer` with source references | Two small inputs |
+| Formal vote design requested | `accord-stage-architect` for the blueprint only | An ordinary user choice |
+| Locked-rule audit required | Resolve the specified eligible reviewer (e.g. `constitutional-invariant-guardian`); show a blocker if missing | An incidental mention of a rule |
+| Exact known digest and permitted executable witness | `zero-token-gate-witness` for that digest only | Any judgment about behavior or intent |
+
+---
+
+## 1. Shipped Catalog (`42` Total: `6` Core + `26` Specialist LLM + `10` Zero-Token Exec)
+
+The inventory checks all `42` shipped profiles against the installed host files. `TestAgentInventoryAcrossHosts` verifies the generated packages and `TestAgentCatalog_MatchesShippedRegistry` checks the canonical descriptors. By release wave they are `6` Core + `20` Wave-0 + `6` Wave-1 + `6` Wave-2 + `4` additional profiles (§1.5):
+- **Style #1 (`6` core agents):** `dag-coordinator`, `nexum-worker`, `nexum-verifier`, `swarm-researcher`, `synthesizer`, `red-team-auditor` (`mainAgent: true` in portable `agent.md`).
+- **Style #2 (`26` subagents: `20` Wave-0 + `liveness-deadlock-healer` + `kv-prefix-primer` + `3` Wave-2 specialists + `dynamic-steering-controller`):** `agents/<slug>/agent.md` with `mainAgent: false`, `subagent: true`, `hidden: true` and a bounded tool list. Check host restrictions and permissions before assignment.
+- **Style #3 (`10` executable agents; the hybrid `liveness-deadlock-healer` companion binary is counted with Style #2):** `agents/<slug>/agent.json` declaring `command_spec.command` (a dedicated `bin/nectere-*` binary or the `bin/nectere-exec --role ...` multicall), auto-selecting `transport: "exec"` and `quota_class: "zero_token"` with member-scoped `nexexec1.*` HMAC tokens (`NC-2`) at `0` LLM tokens.
 
 ### 1.1 Core-20 Wave-0 Specialists (`13 / 20`; CL-1 Auto-Routing & Auto-Scaling Now Live)
 
@@ -20,14 +41,14 @@ All `38` shipped agents are dynamically loaded by `AgentRegistry` (`GET /api/age
 | 1 | `micro-shard-scout` | Speed & Scale | `worker` | `composer-2-fast` -> `gemini-3-flash` | `bounded_research` · **Full** | **Activate:** any atomic read-only `trivial` shard (`<=3` files or single check, even on `<4`-task swarms). **Skip:** multi-file edits or complex synthesis. |
 | 2 | `batch-fast-witness` | Speed & Scale | `verifier` | `gemini-3-flash` + `cross-family verifier` | `bounded_research` · **Full** | **Activate:** `>=4` trivial/standard shards or `VerifierPool` queue `>=4` (batch `1–8`, rotate `>10`). **Skip:** security/crypto/kernel tasks. |
 | 3 | `context-compactor-reducer` | Speed & Scale | `worker` | `composer-2-fast` -> `gemini-3-flash` | `bounded_research` · **Full** | **Activate:** `len(depends_on) > 8`, `>32 KiB` upstream artifacts, or `>=5` child tasks; owns Wave-1 `promote_to_parent=true`. **Skip:** `<=4`-task fan-ins. |
-| 4 | `worktree-merge-train` | Speed & Scale | `worker` | `gemini-3-flash` -> `claude-4.6-opus-max` | `yolo` (`approval / sandbox` policy) · **MVP** | **Activate:** `>=3` coding tasks overlap `owned_paths` in worktrees (`git merge-tree` + bisect). **Skip:** `<=2` disjoint edits. |
-| 5 | `accord-stage-architect` | Agreement & Gov | `planner` *(advisory)* | `claude-4.6-sonnet` -> `claude-4.6-opus-max` | `bounded_research` · **Full** | **Activate:** `>=2` competing proposals, `>=3` evidence artifacts, or `>=10` voters needing subcommittees. **Skip:** single-path `<8`-member swarms. |
+| 4 | `worktree-merge-train` | Speed & Scale | `operator` | `gemini-3-flash` -> `claude-4.6-opus-max` | `yolo` (`approval / sandbox` policy) · **MVP** | **Activate:** `>=3` coding tasks overlap `owned_paths` in worktrees (`git merge-tree` + bisect). **Skip:** `<=2` disjoint edits. |
+| 5 | `accord-stage-architect` | Agreement & Gov | `accord_compiler` *(advisory)* | `claude-4.6-sonnet` -> `claude-4.6-opus-max` | `bounded_research` · **Full** | **Activate:** `>=2` competing proposals, `>=3` evidence artifacts, or `>=10` voters needing subcommittees. **Skip:** single-path `<8`-member swarms. |
 | 6 | `sealed-veto-councilor` | Agreement & Gov | `verifier` | `claude-4.6-sonnet` paired w/ `cross-family verifier` | `bounded_research` · **Full** | **Activate:** `3–7` cross-family councilors on Stage-2 `sealed_paillier` gates (no board posting). **Skip:** runs with `0` Accords. |
 | 7 | `split-verdict-mediator` | Agreement & Gov | `verifier` *(standby)* | `gemini-3-flash`; `claude-4.6-opus-max` / orthogonal `cross-family verifier` override | `bounded_research` · **Full** | **Activate:** `start_parked: true`; wakes on `isSplit` (`>=2` splits) or `rework_exhausted`. Precedence #2 behind Healer. |
-| 8 | `spec-defect-renegotiator` | Agreement & Gov | `planner` *(advisory)* | `gemini-3-flash` -> `claude-4.6-opus-max` | `bounded_research` · **MVP** | **Activate:** `start_parked: true`; wakes strictly on `specification_defect_reported` or Mediator `spec_ambiguity`. Precedence #3. **Skip:** normal code bugs. |
+| 8 | `spec-defect-renegotiator` | Agreement & Gov | `broker` *(advisory)* | `gemini-3-flash` -> `claude-4.6-opus-max` | `bounded_research` · **MVP** | **Activate:** `start_parked: true`; wakes strictly on `specification_defect_reported` or Mediator `spec_ambiguity`. Precedence #3. **Skip:** normal code bugs. |
 | 9 | `fractal-subswarm-architect` | Self-Org & Deleg | `worker` -> child `coordinator` | `claude-4.6-sonnet` at `d=0..2` -> `gemini-3-flash` at `d>=3` (`auto_depth_decay: true`) | `bounded_research` *(read-only; delegates edits)* · **Full** | **Activate:** `>=3` orthogonal sub-modules (`>180s`, `depth < max_depth`, `>25%` budget). **Skip:** `<=2` files or `<25%` budget. |
 | 10 | `hypothesis-tournament-director` | Self-Org & Deleg | `worker` -> branch `coordinator` | `claude-4.6-sonnet` -> `gemini-3-flash` / `composer-2-fast` child probes | `bounded_research` *(worktree branches)* · **Full** | **Activate:** `>=2` incompatible designs or gen-1 design dissent with `TreeBudget >= 35%` (`K<=4` + `t0_probe` + `prune`). **Skip:** deterministic tasks. |
-| 11 | `workspace-conflict-arbiter` | Self-Org & Deleg | `planner` *(advisory)* | `gemini-3-flash` (`composer-2-fast` eligible for trivial reads) | `bounded_research` · **Full (Style #2)** | **Activate:** `>=2` concurrent swarms on same `wsKey`, `>=5` overlapping paths, or first lease conflict. **Skip:** `read_only=true` swarms. |
+| 11 | `workspace-conflict-arbiter` | Self-Org & Deleg | `broker` *(advisory)* | `gemini-3-flash` (`composer-2-fast` eligible for trivial reads) | `bounded_research` · **Full (Style #2)** | **Activate:** `>=2` concurrent swarms on same `wsKey`, `>=5` overlapping paths, or first lease conflict. **Skip:** `read_only=true` swarms. |
 | 12 | `comlink-remote-executor` | Comlink Fed | `worker` | `claude-4.6-sonnet` / `gemini-3-flash` | `bounded_research` (`approval / sandbox` policy) · **Auto-Routed (CL-1)** | **Activate:** `transport: "auto"` or `comlink_peer: "auto"` (auto-selects healthiest verified Comlink v2 peer via `SelectBestRemotePeer` / `PickHostForTask` with fail-closed local fallback & DualLane `BindBulkCall`). **Skip:** `<30s` local single-file edits. |
 | 13 | `federated-verifier-guild` | Comlink Fed | `verifier` | `gemini-3-flash` + `cross-family verifier` (strict cross-family) | `bounded_research` · **Auto-Scaled (CL-1)** | **Activate:** remote `verifier_farm` Comlink peer auto-scaled by `autoScalePoolVerifierAsync` on queue pressure or local 3P quota saturation. **Skip:** routine `<8`-member local runs. |
 
@@ -38,12 +59,12 @@ Seven additional specialized archetypes shipped alongside Wave 0 (`tier0_ship_no
 | # | Agent Slug | Pillar | Role (T0) | Default Model (`ModelProfile`) | T0 Status & Operational Caveat | Activation Summary |
 |---|---|---|---|---|---|---|
 | 14 | `speculative-hedge-racer` | Speed & Scale | `worker` | `claude-4.6-sonnet` | **MVP** *(2-child race + `prune`; `approval / sandbox` policy)* | Parallel race for high-tail critical tasks; prunes loser on first `accept`. |
-| 15 | `breach-incomplete-salvager` | Agreement & Gov | `worker` | `gemini-3-flash` | **Full** | Salvages partial deliverables from `failed_safely` / `incomplete` / unsettled leaves. |
-| 16 | `topology-dag-refactorer` | Self-Org & Deleg | `planner` *(advisory)* | `gemini-3-flash` | **Full** *(additive DAG split)* | Splits critical-path bottlenecks into finer ready shards via `nex_task_create`. |
+| 15 | `breach-incomplete-salvager` | Agreement & Gov | `healer` | `gemini-3-flash` | **Full** | Salvages partial deliverables from `failed_safely` / `incomplete` / unsettled leaves. |
+| 16 | `topology-dag-refactorer` | Self-Org & Deleg | `operator` *(advisory)* | `gemini-3-flash` | **Full** *(additive DAG split)* | Splits critical-path bottlenecks into finer ready shards via `nex_task_create`. |
 | 17 | `emergent-knowledge-crystallizer` | Self-Org & Deleg | `worker` *(read-only)* | `gemini-3-flash` | **Full** *(use `bounded_research`)* | Distills noisy board chatter into structured `contract` / `hazard` blackboard entries. |
-| 18 | `sandbox-hw-executor` | Comlink Fed | `worker` | `gemini-3-flash` | **MVP** *(manual `edge` peer; `approval / sandbox` policy)* | Executes platform-pinned builds/tests (`darwin-arm64`, GPU/CDP) on explicit `edge` peers. |
+| 18 | `sandbox-hw-executor` | Comlink Fed | `actuator` | `gemini-3-flash` | **MVP** *(manual `edge` peer; `approval / sandbox` policy)* | Executes platform-pinned builds/tests (`darwin-arm64`, GPU/CDP) on explicit `edge` peers. |
 | 19 | `mobile-accord-concierge` | Comlink Fed | `worker` | `gemini-3-flash` | **Full (CL-4)** *(`<=3500 B` `ActionCard` + Ed25519)* | Formats pending escalations (8 kinds) into bounded `<=3500 B` `ActionCard` payloads with Ed25519 owner-signed `ActionCardReply` verification (`CL-4`). |
-| 20 | `cross-repo-conductor` | Comlink Fed | `planner` *(advisory)* | `claude-4.6-sonnet` | **Full** *(read-only probes)* | Coordinates multi-repo dependency ordering and `nex_workspace` handoffs across active checkouts. |
+| 20 | `cross-repo-conductor` | Comlink Fed | `operator` *(advisory)* | `claude-4.6-sonnet` | **Full** *(read-only probes)* | Coordinates multi-repo dependency ordering and `nex_workspace` handoffs across active checkouts. |
 
 ### 1.3 Wave-1 Graduated Agents (`6` Newly Unlocked: `4` Pure Style #3 + `1` Hybrid + `1` Unblocked `kv-prefix-primer`)
 
@@ -58,9 +79,9 @@ Wave 1 (`NC-1` + `NC-2` + `bb-21`) unlocked all 5 executable/hybrid Core-20 spec
 | 25 | `liveness-deadlock-healer` | Self-Org & Deleg | **Hybrid #2+#3** (`bin/nectere-liveness-detector` + `gemini-3-flash`) | `healer` · `standard` / `zero_token` | **Live (NC-1+NC-2).** Pairs `O(V+E)` Tarjan SCC wait-for detection (`GET /api/swarms/{id}/waitfor`) with kernel-enforced `swap_stalled_witness` (`>90s` + SoD + `RequireStrictCrossFamily` + Ed25519 receipt) and `break_review_pin_livelock`. Precedence #1. |
 | 26 | `kv-prefix-primer` | Speed & Scale | **Style #2** (`gemini-3-flash`, read-only) | `worker` *(strictly)* · `worker` | **Unblocked (bb-21).** Warms shared repo/contract KV prefix once so `>=4` sibling `RoleWorker`s can `fork_from` it; `RoleVerifier` `fork_from` is hard-banned fail-closed and `ForkRootConvID` enforces cross-tree SoD. |
 
-### 1.4 Wave-2 Graduated Agents (`6` Final Agents -> `38 / 38` Shipped · `12` Binaries)
+### 1.4 Wave-2 Graduated Agents (`6` Agents)
 
-Wave 2 (`NX-1..NX-6` + `CL-2..CL-4`) graduated the final `2` Core-20 archetypes (`binding-actuation-executor`, `comlink-mesh-broker`) plus `4` specialized Wave-2 archetypes (`3` new Style #3 binaries + `3` Style #2 specialists) so **`38 / 38`** planned agents are live:
+Wave 2 (`NX-1..NX-6` + `CL-2..CL-4`) graduated the final `2` Core-20 archetypes (`binding-actuation-executor`, `comlink-mesh-broker`) plus `4` specialized Wave-2 archetypes (`comlink-event-sentinel` and `3` Style #2 specialists), completing the `38` planned wave agents:
 
 | # | Agent Slug | Pillar | Style & Binary / Model | Role & `quota_class` | Wave-2 Status & Activation Trigger |
 |---|---|---|---|---|---|
@@ -71,7 +92,16 @@ Wave 2 (`NX-1..NX-6` + `CL-2..CL-4`) graduated the final `2` Core-20 archetypes 
 | 31 | `capability-auction-dispatcher` | Speed & Scale | **Style #2** (`gemini-3-flash`, read-only) | `broker` · `standard` | **Live (NX-4+CL-2).** Matches ready tasks to specialist `required_agent` / `capability_tags`, tunes `AllowPrefixStealAfterSec` work-stealing, and dispatches claims across worker pools. |
 | 32 | `external-ci-incident-responder` | Comlink Fed | **Style #2** (`gemini-3-flash`, `approval / sandbox` policy) | `worker` · `complex` | **Live (NX-2+CL-4).** Triages `effect_quarantined` external CI/webhook hazards, reconciles ambiguous `nex_external_effect` dispatches (`action="reconcile"`), and coordinates `ActionCard` escalations. |
 
-*(Core Style #1 `[6]` + Wave-0 `[20]` + Wave-1 `[6]` + Wave-2 `[6]` = **`38 / 38` shipped agents**; `0` deferred.)*
+### 1.5 Additional Shipped Profiles (`4`)
+
+| # | Agent Slug | Pillar | Style & Binary / Model | Role & `quota_class` | Status & Activation Trigger |
+|---|---|---|---|---|---|
+| 33 | `dynamic-steering-controller` | Self-Org & Deleg | **Style #2** (`ModelProfile` default, read-only) | `operator` · `standard` | **Experimental.** Dry-run-checked L3–L5 steering (`ttl_turns <= 5`) on `>=15`-member swarms with explicit `PermitSteer`; never touches L0 or L1–L2 policy. |
+| 34 | `brokered-verify-worker` | Speed & Scale | **Style #3** (`bin/nectere-exec --role verify-worker`) | `worker` · `zero_token` | **Live.** Runs allowlisted build/test commands through the single-flight BuildBroker and reports signed execution receipts at `0` LLM tokens. |
+| 35 | `threshold-decrypt-custodian` | Agreement & Gov | **Style #3** (`bin/nectere-exec --role threshold-custodian`) | `operator` · `zero_token` | **Live.** Isolates one `(t,n)`-threshold Paillier share and contributes Chaum-Pedersen partials; requires multi-custodian launch. |
+| 36 | `bft-authority-node` | Agreement & Gov | **Style #3** (`bin/nectere-exec --role bft-authority`) | `operator` · `zero_token` | **Live.** Isolated Raft/HotStuff BFT authority signer for `EpochCommit` checkpoints; requires a multi-authority cluster. |
+
+*(Core Style #1 `[6]` + Wave-0 `[20]` + Wave-1 `[6]` + Wave-2 `[6]` + Additional `[4]` = **`42` shipped agents** = `6` core + `26` specialist LLM + `10` zero-token exec; `0` deferred.)*
 
 ---
 
@@ -81,7 +111,7 @@ Wave 2 (`NX-1..NX-6` + `CL-2..CL-4`) graduated the final `2` Core-20 archetypes 
 
 Because historical swarms average **`5.82` tasks** and **`7.29` members** (`90.97%` use `0` Accords), spawning standing governance, brokerage, or routing daemons on small swarms injects `nex_worker_spawn` cold-start latency (`p50=1.90s`, `p90=5.52s`, `max=22.56s`) plus serial LLM hops, worsening the `77.0%` idle rate:
 
-- **Swarms with `<=6` tasks or `<8` members:** Cap active archetypes at **`<=4` max** (`@coordinator` + `micro-shard-scout` for atomic `<=3`-file / single-check read-only `trivial` leaves and/or `gemini-3-flash` / `nexum-worker` + `batch-fast-witness` / `nexum-verifier` + optional `context-compactor-reducer` only when `>8` fan-ins apply). Even on `<4`-task swarms, delegate atomic `trivial` recon/check leaves to `micro-shard-scout` (`composer-2-fast`) and `standard` leaves to `gemini-3-flash` rather than reusing heavy `nexum-worker` (`claude-4.6-sonnet`).
+- **Swarms with `<=6` tasks or `<8` members:** Cap active archetypes at **`<=4` max**: `@coordinator` + the starting `nexum-worker` + independently enrolled `nexum-verifier`, plus at most one task-matched specialist (e.g. `micro-shard-scout` for atomic `<=3`-file / single-check read-only `trivial` leaves, `batch-fast-witness` at `4–8` routine reviews, or `context-compactor-reducer` only when `>8` fan-ins apply).
 - **Never** pre-spawn `accord-stage-architect`, `sealed-veto-councilor`, `workspace-conflict-arbiter`, `throughput-pacer-daemon`, or `tree-budget-treasurer` on single-path `<8`-member runs without an active trigger.
 
 ### 2.2 Stuck-Task Recovery Precedence (`healer -> mediator -> renegotiator`)
@@ -115,4 +145,4 @@ All four temporary Wave-0 workarounds are now **enforced directly in the Go kern
 - **Accord Liveness & Approval Completion Fixed (`bb-22a/b/c`, `bb-23a/b`):**
   - `require_proposal_close: true` is now safe: `ProposalPolicy` persists in SQLite + `state.json` and rehydrates on restart (`bb-22c`), non-proposers no longer livelock `nex_wait` or Stop hooks (`bb-22a`), and coordinators with open Accords are guarded cleanly (`bb-22b`).
   - `ballot_mode: "approval"` + `auto_resolve: true` is now safe (`bb-23a`): atomic `choices{}` maps finalize by default (`finalize_ballot: true`), while single `option_id` shorthand waits until all options are voted or `finalize_ballot: true` is explicitly passed. Deadlocked unbroken ties promote cleanly via `nex_accord_promote` (`bb-23b`).
-- **Anti-Hijack Task Routing Enforced (`P0-7`):** `required_agent` (alias `reserve_for_agent`) and `capability_tags` are now enforced across `autoDispatchUnlockedLocked`, `MarkWait` inline steals, `ClaimNextReady`, and `ClaimTask`, so specialist lanes can share ready queues safely without `nexum-worker` hijacking.
+- **Anti-Hijack Task Routing Enforced (`P0-7`):** `required_agent` (alias `reserve_for_agent`) and `capability_tags` are now enforced across `autoDispatchUnlockedLocked`, `MarkWait` inline steals, `ClaimNextReady`, and `ClaimTask`, so specialist lanes can share ready queues safely without `nexum-worker` hijacking. A reserved task with no matching member stays unclaimed and visible; it never falls back to a generic worker.

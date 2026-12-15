@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Nectere · Design walkthrough</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f4f0;color:#22312f;font:15px/1.5 system-ui,sans-serif}
+button,select,input,textarea{font:inherit;color:inherit;max-width:100%}
+a{color:inherit;text-decoration:none}
+a,button,summary,select{cursor:pointer}
+:focus-visible{outline:3px solid #bc7c04;outline-offset:3px}
+header,main{max-width:1230px;margin:auto;padding:18px 4%}
+header,.bar,.bar>span,.nav,.row,.line,.choices,.trail,footer{display:flex;align-items:center;gap:10px}
+header,footer,.row,.bar{justify-content:space-between}
+header{border-bottom:1px solid #d7dfd9;flex-wrap:wrap}
+header strong{font-size:20px;letter-spacing:-.8px}
+header span,footer,aside,.nav,.trail{font-size:13px}
+header span,footer,.trail{color:#546662}
+main{display:grid;grid-template-columns:210px minmax(0,1fr);gap:clamp(16px,4vw,70px);padding-top:30px}
+aside a{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:8px}
+aside span,.trail{font-variant-numeric:tabular-nums}
+aside span{color:#62736c}
+aside a[aria-current],aside a:hover{background:#dce5de;color:#163931}
+section,article,div{min-width:0}
+.nav{flex-wrap:wrap;gap:6px;margin:16px 0 22px}
+.nav a,footer a{padding:8px 13px;border:1px solid #cbd4ce;border-radius:20px}
+.nav a[aria-current]{background:#21423b;color:white;border-color:#21423b}
+.trail{justify-content:space-between}
+select{background:white;border:1px solid #bccac2;padding:10px;border-radius:8px;display:none}
+h1{font-size:clamp(24px,3vw,34px);font-weight:570;line-height:1.2;letter-spacing:-1.1px;margin:9px 0}
+#stage{background:radial-gradient(#cdd7d0 .8px,transparent 1px) 0 0/15px 15px,#e5eae5;border-radius:22px;display:grid;place-items:center;padding:30px 18px;min-height:540px}
+footer{margin:18px 0 24px;flex-wrap:wrap}
+article{
+ --bg:#11151e;--in:#1c2330;--ln:#2c3645;--text:#f4f7fc;--muted:#acb8cb;--blue:#95bcff;--green:#79ddba;--yellow:#ffd18b;
+ width:100%;max-width:424px;overflow-wrap:anywhere;color:var(--text);background:var(--bg);
+ border-radius:19px;overflow:hidden;font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;
+ box-shadow:0 10px 25px #12241d1a;align-self:center
+}
+article.paper{--bg:#fff;--in:#f1f5f8;--text:#1f2b3b;--ln:#dbe2e9;--muted:#56657b;--blue:#2259b2;--green:#067454;--yellow:#9e5300}
+article[hidden], [hidden]{display:none!important}
+article .bar{padding:15px 20px;border-bottom:1px solid var(--ln);font-size:13px;flex-wrap:wrap;font-weight:590}
+.bar>span:before{content:"";width:13px;height:13px;border-radius:50%;box-shadow:inset 0 0 0 3px var(--blue),5px 0 0 -2px var(--bg),6px 0 0 0 var(--green);margin-right:5px}
+.bar small{font-weight:440}
+article .body{padding:21px}
+article h2{font-size:24px;line-height:1.15;font-weight:620;letter-spacing:-.76px;margin:8px 0 13px}
+article h3{font-size:16px;margin:14px 0 6px}
+article p{margin:7px 0 14px}
+article small,.sub{font-size:13px;line-height:1.45;color:var(--muted)}
+article small{display:block}
+article b{font-weight:600}
+article a,article button{border:0;background:transparent;color:var(--blue);font-weight:560;padding:0;text-align:left}
+article a:hover,article button:hover{text-decoration:underline}
+article .cta,article button.act{display:block;text-align:center;background:#a5c9ff;color:#0c2648;border-radius:10px;padding:12px 14px;font-weight:600;margin-top:16px;width:100%}
+.paper .cta,.paper button.act{background:#205bbb;color:white}
+article .tag{font-size:13px;letter-spacing:.1px;display:flex;gap:8px;align-items:center;font-weight:600;color:var(--blue)}
+.tag:before{content:"";display:inline-block;height:8px;width:8px;border-radius:50%;background:currentColor}
+article .ok{color:var(--green)}
+article .warn{color:var(--yellow)}
+article .box,article textarea,article input[type=search]{display:block;padding:14px;border-radius:12px;background:var(--in);margin:14px 0}
+article input[type=search],article textarea{width:100%;border:1px solid var(--ln);font-size:16px}
+article textarea{resize:vertical}
+article .row,details{border-top:1px solid var(--ln);padding:12px 0;flex-wrap:wrap;row-gap:5px}
+article .row:last-child,article details:last-child{padding-bottom:0}
+.row span{min-width:0;flex:1}
+article a.row:after{content:'›';font-size:20px;line-height:1;color:var(--muted)}
+.choices{flex-wrap:wrap;margin:14px 0;justify-content:space-between}
+.line{align-items:flex-start}
+article label{display:block;padding:8px 0}
+article input{accent-color:#4789ff}
+article input[type=radio],article input[type=checkbox]{width:17px;height:17px;vertical-align:-3px;margin:0 6px 0 0}
+article summary{color:var(--blue);font-weight:550}
+article pre,article code,.mono{font:13px/1.65 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+article pre{margin:8px 0}
+article .term{color:var(--green)}
+article .path{border-left:2px solid var(--ln);padding:3px 0 5px 18px;margin-left:7px}
+article .path p{position:relative;margin:6px 0 13px}
+.path p:before{content:'';position:absolute;top:7px;left:-24px;border-radius:50%;width:10px;height:10px;background:var(--green);box-shadow:0 0 0 4px var(--bg)}
+.path p.live:before{background:var(--blue)}
+.path p.next:before{background:var(--ln)}
+article.wide{max-width:780px}
+.grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
+.grid>div+div{background:var(--in)}
+article .big{font-size:29px;letter-spacing:-1px}
+article .danger{color:#ffabad}
+article .muted{color:var(--muted)}
+article .pill{border-radius:10px;font-size:13px;color:var(--green)}
+article output{display:block;margin-top:9px;color:var(--green);font-size:14px}
+article output:empty{display:none}
+#catalog:empty{display:none}
+#catalog button{padding:10px 0;display:block;width:100%;border-top:1px solid var(--ln)}
+#catalog small{font-weight:400}
+#sheet{display:none}
+body.folio>header,body.folio>main{display:none}
+body.folio #sheet{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;align-items:start;padding:22px 24px 28px;background:#e7ece8}
+#sheet h3.label{font-size:16px;font-weight:560;margin:0 0 12px 3px}
+#sheet article{font-size:15px}
+#sheet .grid{display:block}
+#sheet .grid>div+div{padding:12px 21px}
+#sheet .extra{display:none}
+@media(max-width:930px){aside{display:none}main{grid-template-columns:1fr;gap:0}select{display:block;width:100%;margin-bottom:18px}}
+@media(max-width:640px){.grid{display:block}main{padding:12px 10px}#stage{min-height:0;padding:12px 5px}.nav a,footer a{padding:10px}.nav{margin:12px 0}.bar,.body,article .body{padding:16px}header{padding:12px}.trail span+span{display:none}footer span{display:none}article .row{min-height:44px}article summary{padding:4px 0}article .choices a{padding:9px 0}}
+</style>
+</head>
+<body>
+<header><strong>Nectere <span> / Product walkthrough</span></strong><span>Interactive mockups · Sample data · No live actions</span></header>
+<main>
+<aside aria-label="Chapters" id="chapters"></aside>
+<section>
+<select id="jump" aria-label="Choose chapter"></select>
+<div class="trail"><span id="counter"></span><span>Design proposal · December 2026</span></div>
+<h1 id="title"></h1>
+<nav class="nav" aria-label="Surfaces" id="surfaces"></nav>
+<div id="stage">
+<article id="welcome" data-name="First run" class="paper">
+<div class="bar"><span>Nectere</span><small>Get started</small></div>
+<div class="body">
+<div class="tag">Local workspace</div><h2 class="big">What should change?</h2>
+<p>Describe a result. A worker makes the change and a separate verifier checks it.</p>
+<div class="box"><code>/nectere Consolidate the date formatters and test the current output.</code></div>
+<a class="cta" href="#launch">Try this in chat</a>
+<div class="choices"><a href="#setup">Set up a host</a><a href="#pipeline">Run a pipeline</a></div>
+</div></article>
+<article id="setup" data-name="Install">
+<div class="bar"><span>Plugin setup</span><small>Local</small></div>
+<div class="body">
+<div class="tag ok">Plugin enabled</div><h2>Ready in Codex</h2>
+<div class="row"><span>Runner</span><b class="ok">Connected</b></div>
+<div class="row"><span>Conversation identity</span>Hook ready</div>
+<div class="row"><span>Project</span><code>calendar</code></div>
+<p class="sub">You can work locally without pairing another machine.</p>
+<details><summary>Other hosts</summary><p>Antigravity · Claude · Cursor · OpenCode</p><small>Check the active host after switching.</small></details>
+<a href="#launch" class="cta">Open first task</a>
+<div class="choices"><a href="#identity">Trouble connecting?</a><a href="#relay">Remote connector</a></div>
+</div></article>
+<article id="launch" data-name="Chat">
+<div class="bar"><span>Chat</span><small>calendar / main</small></div>
+<div class="body">
+<div class="box">/nectere Consolidate the date formatters and test the current output.</div>
+<h2>Keep printed dates unchanged</h2>
+<p>I’ll capture both outputs, share the formatter and test the result around midnight.</p>
+<div class="row"><span>Worker<small>Changes code</small></span><b>Local</b></div>
+<div class="row"><span>Verifier<small>Reviews independently</small></span><b>Read only</b></div>
+<div class="choices"><a href="#catalogue">Choose a specialist</a><a href="#placement">Placement</a></div>
+<a href="#live" class="cta">View work</a>
+</div></article>
+<article id="catalogue" data-name="Find a specialist" class="paper">
+<div class="bar"><span>Agents</span><small>All 42 profiles</small></div>
+<div class="body">
+<h2>Choose by capability</h2>
+<label for="search">Search names, roles or tasks</label>
+<input id="search" type="search" placeholder="Try lease, CI or proof" autocomplete="off">
+<div id="catalog" aria-live="polite"></div>
+<div id="picks">
+<div class="tag">Two swarms need the same file</div>
+<a href="#suggest" class="row"><span>Coordinate shared edits<small>Read-only broker · Specialist</small></span></a>
+<a href="#locked" class="row"><span>Review project rules<small>Verifier · Specialist</small></span></a>
+<a href="#extension" class="row"><span>Mobile approval summaries<small>Worker · Signed extension</small></span></a>
+<button id="all">Show all 42 profiles</button>
+</div>
+<a href="#launch" class="cta">Keep current team</a>
+</div></article>
+<article id="suggest" data-name="Suggested">
+<div class="bar"><span>Shared checkout</span><small>Optional</small></div>
+<div class="body">
+<div class="tag warn">Overlapping write requests</div><h2>Coordinate shared edits</h2>
+<p>Two swarms need <code>format.go</code>. A broker can propose who edits first while the worker keeps its place.</p>
+<div class="box"><b>Workspace conflict arbiter</b><small>Read only · One advisory task</small><small>No edits or review vote</small></div>
+<details><summary>Why this match?</summary><small>Two live leases request the same path. No additional verifier is needed. The broker can advise both owners.</small></details>
+<button class="act" data-msg="Broker requested for the handoff. The original leases still apply.">Request the broker</button><output></output>
+<div class="choices"><a href="#workspace">Handle in workspace</a><a href="#live">Keep waiting</a></div>
+</div></article>
+<article id="locked" data-name="Required">
+<div class="bar"><span>Policy review</span><small>Required</small></div>
+<div class="body">
+<div class="tag warn">Review blocked</div><h2>Project rules need a specialist</h2>
+<p>The plan requires an independent review of a locked rule. The selected host can’t load the required profile.</p>
+<div class="box"><code>constitutional-invariant-guardian</code><small>Verifier · Read only · Required by this plan</small></div>
+<div class="row"><span>Eligible reviewers</span><b class="warn">0 of 1</b></div>
+<a href="#setup" class="cta">Check host setup</a>
+<div class="choices"><a href="#placement">Check other hosts</a><a href="#members">Inspect team</a></div>
+</div></article>
+<article id="live" data-name="Inline card">
+<div class="bar"><span>Nectere</span><small>Live · calendar</small></div>
+<div class="body">
+<div class="tag">In progress</div><h2>Consolidate date formatting</h2>
+<p>Both call sites now use one formatter. The verifier is checking midnight in two time zones.</p>
+<div class="path"><p>Recorded current output</p><p>Shared the formatter</p><p class="live">Checking boundary cases</p></div>
+<p class="sub">No decision needed.</p>
+<details><summary>Task graph</summary><pre>Capture → Edit → Check → Review</pre><a href="#graph">Inspect tasks</a></details>
+<a href="#work" class="cta">Open work</a>
+<div class="choices"><a href="#board">Activity</a><a href="#decision">Preview a question</a></div>
+</div></article>
+<article id="work" data-name="Browser" class="wide">
+<div class="bar"><span>Nectere / calendar</span><a href="#history">Switch run</a></div>
+<div class="grid">
+<div class="body"><div class="tag ok">Accepted · Local only</div><h2>One formatter, same dates</h2>
+<p>Invoice and export now share the same date logic. The boundary tests passed after one correction.</p>
+<a class="row" href="#diff"><span>3 changed files<small>2 source files and 1 test</small></span></a>
+<a class="row" href="#review"><span>Independent review<small>Approved revision 2</small></span></a>
+<a class="row" href="#proof"><span>Evidence<small>6 checks passed on revision 2</small></span></a>
+<a class="row" href="#graph"><span>Task graph</span></a></div>
+<div class="body"><b>No decision needed</b><p class="sub">Ready in the working tree. No commit or release requested.</p>
+<div class="extra"><a class="row" href="#members"><span>Team</span></a><a class="row" href="#board"><span>Activity</span></a><a class="row" href="#controls"><span>Run controls</span></a></div></div>
+</div></article>
+<article id="panel" data-name="IDE pane">
+<div class="bar"><span>AuxPane</span><small>Following chat</small></div>
+<div class="body"><div class="tag">Rework · Round 2</div><h2>Restore the original time zone</h2>
+<p>The verifier caught a one-day shift in Pacific time. The worker is correcting it.</p>
+<div class="box"><small>Invoice · midnight case</small><div class="row"><span>Expected</span>Dec 13</div><div class="row"><span>Observed</span><b class="warn">Dec 14</b></div></div>
+<small>One automated correction. Nothing to approve.</small>
+<a class="cta" href="#review">Inspect review</a>
+<div class="choices"><a href="#graph">Task graph</a><a href="#history">Switch run</a></div>
+</div></article>
+<article id="diff" data-name="Changes">
+<div class="bar"><span>Changes</span><small>Revision 2</small></div>
+<div class="body"><div class="tag ok">Captured patch</div><h2>3 files changed</h2>
+<div class="row"><span>invoice.go</span><code class="ok">+4</code><code class="danger">−2</code></div>
+<div class="row"><span>export.go</span><code class="ok">+1</code><code class="danger">−2</code></div>
+<div class="row"><span>date_test.go</span><code class="ok">+26</code></div>
+<div class="box"><small>export.go · line 42</small><pre><span class="danger">− day := t.Format(layout)</span>
+<span class="ok">+ day := displayDate(t)</span></pre></div>
+<small>Scoped from the task baseline. One unrelated local edit is excluded.</small>
+<a class="cta" href="#review">See why it changed</a></div></article>
+<article id="review" data-name="Task review" class="paper">
+<div class="bar"><span>Independent review</span><small>calendar</small></div>
+<div class="body"><div class="tag ok">Approved · Revision 2</div><h2>Midnight stays on Dec 13</h2>
+<p>The shared helper keeps the input time zone. Both callers now match the original behavior.</p>
+<div class="box"><small>Dec 14 · 00:30 UTC</small><b>Dec 13 · 16:30 Pacific</b></div>
+<details><summary>Revision 1 · Changes requested</summary><p>Converting to UTC before formatting moved one invoice into the next day.</p></details>
+<div class="row"><span>Reviewer</span>Independent verifier</div>
+<a class="cta" href="#proof">Inspect checks</a>
+<div class="choices"><a href="#work">Return to work</a><a href="#transcript">Transcript</a></div></div></article>
+<article id="proof" data-name="Proof card">
+<div class="bar"><span>Evidence</span><small>Revision 2</small></div>
+<div class="body"><div class="tag ok">Matches the reviewed inputs</div><h2>6 checks passed</h2>
+<code>go test ./calendar</code>
+<p>The trusted runner checked the same files the verifier reviewed. This covers the calendar package.</p>
+<div class="row"><span>Execution receipt</span><b class="ok">Matched</b></div>
+<div class="row"><span>Review record</span><b class="ok">Valid</b></div>
+<details><summary>Proof details</summary><pre>Task     date-format · gen 2
+Tree     91b6…a4e1
+Report   0f2c…ae52
+Runner   Local · exit 0</pre><small>Digests shortened in this sample.</small></details>
+<button class="act" data-msg="Saved a proof bundle in this simulation.">Export proof bundle</button><output></output>
+<div class="choices"><a href="#stale">After an edit</a><a href="#method">Other checks</a></div></div></article>
+<article id="notify" data-name="Handset" class="paper">
+<div class="bar"><span>Comlink</span><small>Just now</small></div>
+<div class="body"><small>NECTERE &nbsp; / &nbsp; DECISION</small><h2>Which date should exports use?</h2>
+<p>Invoice and export currently disagree at midnight. The original request gives two possible answers.</p>
+<div class="box"><b>Calendar · One question</b><small>Only export work is paused. Tests can continue.</small></div>
+<a href="#decision" class="cta">Review choices</a>
+<div class="choices"><a href="#quiet">Notification settings</a><a href="#work">Back to work</a></div>
+</div></article>
+<article id="decision" data-name="Answer">
+<div class="bar"><span>Calendar</span><small>Decision 4</small></div>
+<div class="body"><div class="tag warn">Needs your input</div><h2>Keep both date rules?</h2>
+<p>At 00:30 UTC, the invoice reads Dec 13 in California. The export reads Dec 14.</p>
+<label><input type="radio" name="rule" value="Keep both rules" checked>Keep both rules<small>Share the formatter. Preserve current output.</small></label>
+<label><input type="radio" name="rule" value="Request a scope change">Use the invoice date everywhere<small>Request a change to the export requirement.</small></label>
+<button id="answer" class="act">Send answer</button><output aria-live="polite"></output>
+<div class="choices"><a href="#changed">Someone answered first</a></div></div></article>
+<article id="changed" data-name="Already answered" class="paper">
+<div class="bar"><span>Calendar</span><small>Updated just now</small></div>
+<div class="body"><div class="tag">Answered on desktop</div><h2>Both date rules will stay</h2>
+<p>A newer answer arrived while you were reading. Your phone didn’t send a second answer.</p>
+<div class="box"><b>Worker resumed</b><small>One helper, separate time zones. The verifier will check both.</small></div>
+<div class="row"><span>Open decisions</span>0</div>
+<a class="cta" href="#live">Follow progress</a></div></article>
+<article id="release" data-name="Delivery">
+<div class="bar"><span>Companion extensions</span><small>Release snapshot</small></div>
+<div class="body"><div class="tag ok">Registry published</div><h2>Three profiles updated</h2>
+<p>Both registry origins served the same signed index. The packaged app still pinned the earlier profiles.</p>
+<div class="row"><span>Extensions</span><code>v1.0.1</code></div>
+<div class="row"><span>Registry</span><b class="ok">2 of 2 origins</b></div>
+<div class="row"><span>Nectere main</span><code>v1.0.1 pins</code></div>
+<div class="row"><span>App v1.9.0</span><b class="warn">v1.0.0 pins</b></div>
+<details><summary>Inspect evidence</summary><p>Index sequence 2 · <code>43fb05a8…bdc5a5f1431afbffbd5f</code></p><small>Separate checks are needed to identify installed versions.</small></details>
+<a class="cta" href="#extension">Inspect profile pins</a></div></article>
+<article id="stale" data-name="Changed inputs">
+<div class="bar"><span>Calendar</span><small>Local changes</small></div>
+<div class="body"><div class="tag warn">Checks out of date</div><h2>Export changed after review</h2>
+<p>All six checks passed on revision 2. The current <code>export.go</code> differs from that snapshot.</p>
+<div class="box"><small>Needs a fresh check</small><b>Calendar tests and export review</b><small>Other evidence remains available.</small></div>
+<button class="act" data-msg="Recheck queued for the updated inputs. Previous results stay in history.">Request another check</button><output></output>
+<div class="choices"><a href="#diff">See changes</a><a href="#proof">Previous evidence</a></div></div></article>
+<article id="offline" data-name="Disconnected" class="paper">
+<div class="bar"><span>Nectere</span><small>Last seen 14:05</small></div>
+<div class="body"><div class="tag warn">Offline · Saved view</div><h2>Review was in progress</h2>
+<p>Connection lost 3 minutes ago. The current answer and review status are unknown.</p>
+<div class="box"><small>Last confirmed</small><b>Worker submitted revision 2</b></div>
+<p class="sub">Reconnect before sending an answer.</p>
+<a class="cta" href="#changed">Reconnect and refresh</a>
+<div class="choices"><a href="#identity">Connection details</a></div></div></article>
+<article id="graph" data-name="Task graph">
+<div class="bar"><span>Task graph</span><a href="#work">Collapse</a></div>
+<div class="body"><h2>Trace the date change</h2>
+<div class="path">
+<p><a href="#diff">Capture existing output</a><small>Before editing</small></p>
+<p><a href="#diff">Share the formatter</a><small>Revision 2</small></p>
+<div class="box"><small>Run in parallel</small><div class="choices"><a href="#proof">Invoice ✓</a><a href="#proof">Export ✓</a></div></div>
+<p><a href="#review">Review both results</a><small>Accepted after one correction</small></p>
+</div>
+<details><summary>Dependency list</summary><small>Capture → Edit. Edit → Invoice and Export. Both checks → Review.</small></details>
+<div class="choices"><a href="#workspace">Workspace graph</a><a href="#board">Activity</a></div></div></article>
+<article id="board" data-name="Board">
+<div class="bar"><span>Activity</span><small>Calendar</small></div>
+<div class="body"><h2>What changed?</h2>
+<div class="path"><p><b>Verifier approved</b><small>14:09 · Revision 2</small></p><p>Worker restored local dates<small>14:07 · 6 checks passed</small></p><p>Verifier requested a correction<small>14:04 · Wrong date near midnight</small></p></div>
+<details><summary>3 informational posts</summary><small>14:03 · Baseline saved<br>14:05 · Patch prepared<br>14:07 · Artifacts indexed</small></details>
+<div class="choices"><a href="#notes">Shared findings</a><a href="#transcript">Full transcript</a></div>
+<a href="#steer" class="cta">Send guidance</a></div></article>
+<article id="notes" data-name="Blackboard" class="paper">
+<div class="bar"><span>Shared findings</span><small>Blackboard</small></div>
+<div class="body"><small>CONTRACT · INHERITED</small><h2>Preserve the input zone</h2><p>Format dates in the caller’s zone. Converting to UTC first can move an invoice to the next day.</p>
+<div class="box"><small>Finding · Verifier</small>Midnight in London falls on the previous afternoon in California.</div>
+<details><summary>Source and scope</summary><small>Parent run · Calendar rules · Applies to invoice and export.</small></details>
+<a href="#review" class="cta">Inspect the review</a></div></article>
+<article id="history" data-name="Switch run" class="paper">
+<div class="bar"><span>My work</span><small>All projects</small></div>
+<div class="body"><h2>Pick up where you left off</h2>
+<a class="row" href="#decision"><span>Export time zone<small class="warn">One decision · calendar</small></span></a>
+<a class="row" href="#live"><span>Date formatters<small>In review · calendar</small></span></a>
+<a class="row" href="#release"><span>Companion extensions<small>Published · nectere</small></span></a>
+<a class="row" href="#remote"><span>Linux tests<small>Reconciling remote attempt</small></span></a>
+<a class="cta" href="#launch">Follow active chat</a></div></article>
+<article id="members" data-name="Team">
+<div class="bar"><span>Team</span><small>2 members</small></div>
+<div class="body"><h2>Reviewing revision 2</h2>
+<a class="row" href="#transcript"><span>Worker<small>Model A · Waiting for review</small></span></a>
+<a class="row" href="#review"><span>Verifier<small>Sonnet · Read only · Independent</small></span></a>
+<details><summary>Why this team?</summary><p>One isolated edit, no overlapping leases and no specialist requirement.</p><a href="#routing">Inspect routing</a></details>
+<a class="row" href="#budget"><span>Models and cost</span></a>
+<div class="choices"><a href="#catalogue">All profiles</a><a href="#controls">Manage run</a></div></div></article>
+<article id="transcript" data-name="Transcript">
+<div class="bar"><span>Worker / Transcript</span><a href="#members">Team</a></div>
+<div class="body"><small>14:04 · VERIFIER</small><p>The UTC conversion changes the local day. Please keep the input zone.</p>
+<small>14:06 · WORKER</small><p>I removed the conversion and added tests on both sides of midnight.</p>
+<div class="box"><code>go test ./calendar</code><small class="ok">6 passed · exit 0</small></div>
+<details><summary>View tool output</summary><pre>ok  calendar
+PASS TestInvoiceLocalDay
+PASS TestExportLocalDay</pre><small>Excerpt · 4 more passing checks</small></details>
+<a href="#board" class="cta">Return to activity</a></div></article>
+<article id="placement" data-name="Mesh card">
+<div class="bar"><span>Placement</span><small>Paired machines</small></div>
+<div class="body"><div class="tag">Local by default in this example</div><h2>Where can work run?</h2>
+<a href="#build" class="row"><span>Hetzner · Linux build<small>Go available · Allowed compute peer</small></span></a>
+<a href="#remote" class="row"><span>Remote agent host<small>Model A · Reconnecting</small></span></a>
+<details><summary>Connection details</summary><small>Compute peer identity pinned. Capability description signed. Execution access checked separately.</small></details>
+<a href="#consent" class="cta">Review remote inputs</a>
+<div class="choices"><a href="#launch">Stay local</a><a href="#identity">Connection help</a></div></div></article>
+<article id="build" data-name="Remote build">
+<div class="bar"><span>Build detail</span><small>Hetzner · Linux</small></div>
+<div class="body"><div class="tag ok">Command passed</div><h2>Linux checks finished</h2>
+<code>go test ./calendar</code><p>Run on a compute peer. A separate verifier still needs to review the change.</p>
+<div class="row"><span>Execution</span>Exit 0</div><div class="row"><span>Inputs</span>Revision 2</div>
+<div class="row"><span>Receipt</span><b class="ok">Signature checked</b></div>
+<details><summary>Isolation and inputs</summary><small>Linux sandbox · Scoped source bundle · No reverse sync · Input digest 91b6…a4e1</small></details>
+<a href="#proof" class="cta">Check evidence scope</a></div></article>
+<article id="remote" data-name="Remote agent">
+<div class="bar"><span>Remote worker</span><small>Attempt 3</small></div>
+<div class="body"><div class="tag warn">Connection lost</div><h2>Checking whether the worker started</h2>
+<p>The remote host received a request. Its reply never arrived. A second worker could repeat the same edit.</p>
+<div class="box"><b>Waiting for confirmation</b><small>Lease held · No duplicate assignment</small></div>
+<div class="row"><span>Infrastructure retries</span>1 used</div>
+<div class="row"><span>Review corrections</span>0 used</div>
+<button class="act" data-msg="Status still unknown. Lease retained. No new attempt started.">Check this attempt</button><output></output>
+<div class="choices"><a href="#placement">Host details</a><a href="#controls">Run controls</a></div></div></article>
+<article id="consent" data-name="Permission" class="paper">
+<div class="bar"><span>Permission request</span><small>One run</small></div>
+<div class="body"><div class="tag warn">Review before sending</div><h2>Run tests on Hetzner?</h2>
+<p>The Linux runner needs the calendar package and its build inputs for this revision.</p>
+<div class="box"><code>go test ./calendar</code><small>Read-only source copy · Linux sandbox</small><small>No credentials or write-back requested</small></div>
+<details><summary>View input list</summary><pre>calendar/*.go
+go.mod · go.sum
+Approved dependency bundle</pre></details>
+<a class="cta" href="#build">Allow this test once</a>
+<div class="choices"><a href="#launch">Keep local</a><a href="#placement">Host details</a></div></div></article>
+<article id="accord" data-name="Accord">
+<div class="bar"><span>Release decision</span><small>Sealed vote</small></div>
+<div class="body"><div class="tag">Waiting for eligible voters</div><h2>Publish the release candidate?</h2>
+<p>Two of three required ballots arrived. Only authorized voters may participate.</p>
+<div class="box"><b>Candidate 4 · digests pinned</b><small>Ballot contents remain private.</small></div>
+<details><summary>Quorum and proof</summary><small>3 ballots required. The tally is unavailable until the threshold is reached. Execution needs separate authorization.</small></details>
+<div class="row"><span>Your access</span>Observer</div>
+<a href="#method" class="cta">Inspect required check</a></div></article>
+<article id="method" data-name="Required method">
+<div class="bar"><span>Verification</span><small>Release candidate 4</small></div>
+<div class="body"><div class="tag warn">Required check unavailable</div><h2>Aggregation could not run</h2>
+<p>This task pins a statistical method. Its approved implementation is missing on the selected host.</p>
+<div class="box"><small>Required method</small><code>nectere/concordia/v1</code><small>Exact policy and proof required</small></div>
+<p class="sub">A general review cannot satisfy this condition.</p>
+<a href="#extension" class="cta">Inspect installed versions</a>
+<div class="choices"><a href="#accord">Return to vote</a><a href="#proof">Proof details</a></div></div></article>
+<article id="workspace" data-name="Workspace">
+<div class="bar"><span>Workspace</span><small>Two swarms</small></div>
+<div class="body"><div class="tag warn">One path in common</div><h2>Who edits format.go?</h2>
+<div class="box"><b>Invoice</b><small>Owns the write lease</small><pre>       ↓ format.go</pre><b>Export</b><small>Waiting to edit</small></div>
+<small>Both can still read. The lease shows ownership, not a change to the file.</small>
+<a class="cta" href="#suggest">Review handoff suggestion</a>
+<div class="choices"><a href="#steer">Message owners</a><a href="#graph">Task graph</a></div></div></article>
+<article id="steer" data-name="Guide work" class="paper">
+<div class="bar"><span>Send guidance</span><small>Calendar</small></div>
+<div class="body"><h2>Message the worker</h2>
+<label for="msg">Note</label><textarea id="msg" rows="3">Please include a Pacific midnight case.</textarea>
+<label><input type="radio" name="intent" checked>Request a reply</label>
+<label><input type="radio" name="intent">Share as information</label>
+<p class="sub">Changing the scope or granting permission needs a separate decision.</p>
+<button class="act" id="send">Send message</button><output aria-live="polite"></output>
+<div class="choices"><a href="#board">Back to activity</a><a href="#quiet">Delivery rules</a></div></div></article>
+<article id="controls" data-name="Stop guard">
+<div class="bar"><span>Run controls</span><small>Calendar</small></div>
+<div class="body"><div class="tag warn">1 review pending</div><h2>Leave while work continues?</h2>
+<p>Closing this view keeps the review running. Stopping the run leaves the latest patch unreviewed.</p>
+<a class="cta" href="#history">Leave it running</a>
+<details><summary>More actions</summary><p><button data-msg="Hold requested. Work already running may still return.">Hold new work</button></p><output></output><p><button class="danger" data-msg="Stop requested. Waiting for the worker to confirm.">Confirm stop for this run</button></p><output></output><small>Prune only a selected child branch. Pending reviews remain visible after a forced finish.</small></details>
+<div class="choices"><a href="#live">Keep watching</a><a href="#remote">Check remote work</a></div></div></article>
+<article id="cli" data-name="CLI">
+<div class="bar"><span>Terminal</span><small>dag-ctl</small></div>
+<div class="body"><pre><span class="term">$</span> dag-ctl swarm status swm-calendar
+
+<b>One formatter, same dates</b>
+<span class="ok">Accepted</span>  ·  local only
+
+3 files changed
+6 checks passed on revision 2
+Independent review approved
+No decision needed
+
+<span class="term">$</span> dag-ctl swarm verify swm-calendar
+Proof bundle valid · revision 2
+
+<span class="term">$</span> <span class="muted">▌</span></pre>
+<details><summary>Machine output · excerpt</summary><pre>{
+  "outcome": {
+    "version": 1,
+    "acceptance": "accepted",
+    "verification": "current"
+  }
+}</pre></details>
+<div class="choices"><a href="#tui">Open TUI</a><a href="#proof">View evidence</a></div></div></article>
+<article id="tui" data-name="Claude TUI" class="wide">
+<div class="bar"><span>nectere-tui</span><small>Claude · Inspector</small></div>
+<div class="grid"><div class="body"><pre><span class="term">SWARM</span>  BOARD   MESH   PROOFS
+
+<b>Consolidate date formatting</b>
+<span class="warn">Decision required</span>
+Keep both date rules?
+
+  ✓  Capture output
+  ›  Resolve time zones
+  ·  Review patch
+
+<span class="term">a</span> attention     <span class="term">h</span> hold
+<span class="term">r</span> resume        <span class="term">f</span> finish
+</pre><a href="#decision" class="cta">Review question</a></div>
+<div class="body"><code>Ctrl+B · Switch pane</code><p class="sub">One reply pending. The worker can keep running unrelated tests.</p><a href="#controls">Stop guard</a></div></div></article>
+<article id="pipeline" data-name="DAG">
+<div class="bar"><span>Repeatable workflow</span><small>/dag</small></div>
+<div class="body"><div class="tag">Running · Step 2 of 3</div><h2>Research and review</h2>
+<code>research_audit_synthesize.yaml</code>
+<div class="path"><p>Research<small>Output saved</small></p><p class="live">Independent audit<small>Reading the evidence</small></p><p class="next">Synthesis<small>Waiting for audit</small></p></div>
+<details><summary>Validate and inspect</summary><pre>dag-ctl validate pipelines/research_audit_synthesize.yaml
+dag-ctl status run-example --json</pre></details>
+<div class="choices"><a href="#controls">Stop options</a><a href="#cli">Swarm status</a></div></div></article>
+<article id="identity" data-name="Hook recovery">
+<div class="bar"><span>Host setup</span><small>Codex</small></div>
+<div class="body"><div class="tag warn">Setup needed</div><h2>Can’t identify this chat</h2>
+<p>Nectere needs its pre-tool hook to associate requests with this conversation. No swarm was created.</p>
+<div class="box"><b>Enable the Nectere plugin hooks</b><small>Reload this host, then check the connection.</small></div>
+<details><summary>CLI check</summary><code>dag-ctl daemon status --host codex --json</code><small>Daemon health alone does not confirm the hook ran.</small></details>
+<a class="cta" href="#setup">Review host setup</a></div></article>
+<article id="relay" data-name="Remote sign-in" class="paper">
+<div class="bar"><span>Nectere connector</span><small>Access</small></div>
+<div class="body"><div class="tag">Signed in</div><h2>Open a shared run</h2>
+<p>Your account can read the calendar run. Joining as a worker needs separate access.</p>
+<div class="row"><span>Read outcomes</span><b class="ok">Allowed</b></div><div class="row"><span>Join or answer</span>Unavailable</div>
+<p class="sub">Private transcripts and decision controls stay hidden.</p>
+<button class="act" data-msg="Calendar · Review in progress. The owner will answer one question.">View read-only summary</button><output></output>
+<div class="choices"><a href="#identity">Connection help</a></div></div></article>
+<article id="advisory" data-name="Edit hook">
+<div class="bar"><span>Worker context</span><small>Private advisory</small></div>
+<div class="body"><div class="tag">One cleanup pass</div><h2>format.go reached 1,506 lines</h2><p>Look for one cohesive extraction within this assignment. Run focused tests if you change it. Skip if that would expand the work.</p>
+<div class="box"><small>Worker only · Nonblocking</small>No human alert. No automatic rewrite.</div>
+<details><summary>Why now?</summary><small>Grew past 1,500 lines since the baseline. Suppress repeats in this conversation until the file drops below the threshold.</small></details>
+<div class="choices"><a href="#workspace">Workspace warnings</a><a href="#quiet">Notifications</a></div></div></article>
+<article id="quiet" data-name="Notifications" class="paper">
+<div class="bar"><span>Notifications</span><small>This workspace</small></div>
+<div class="body"><h2>When should I interrupt?</h2>
+<label><input type="checkbox" checked disabled>Required decisions and permissions</label>
+<label><input type="checkbox" checked>Final result</label>
+<label><input type="checkbox">Routine progress</label>
+<div class="box"><b>Always in activity</b><small>Informational updates, retries and corrections stay available here.</small></div>
+<button class="act" data-msg="Preview preference saved for this session.">Save preference</button><output></output>
+<div class="choices"><a href="#notify">Preview alert</a><a href="#board">View activity</a></div></div></article>
+<article id="budget" data-name="Model and cost">
+<div class="bar"><span>Run details</span><small>Calendar</small></div>
+<div class="body"><h2>Team and usage</h2>
+<div class="row"><span>Worker</span>Model A · Auto</div><div class="row"><span>Verifier</span>Sonnet · Pinned</div><div class="row"><span>Tokens so far</span>14,620</div>
+<p class="sub">The verifier is pinned for independence. Unreported usage is excluded.</p>
+<details><summary>Change worker model</summary><label><input type="radio" name="tier" checked>Automatic</label><label><input type="radio" name="tier">Keep current model</label><button data-msg="Preference recorded for the next eligible assignment.">Apply to next assignment</button><output></output></details>
+<div class="choices"><a href="#members">Team</a><a href="#controls">Run controls</a></div></div></article>
+<article id="routing" data-name="Routing log">
+<div class="bar"><span>Routing details</span><small>Sample decision</small></div>
+<div class="body"><div class="tag">Optional recommendation</div><h2>Why this specialist?</h2>
+<div class="path"><p>42 profiles checked<small>Host catalog complete</small></p><p>One matching broker<small>Two requests for the same path</small></p><p class="live">Suggested to coordinator<small>Waiting for a selection</small></p><p class="next">Measure handoff<small>Time to lease release and rework</small></p></div>
+<details><summary>Other candidates</summary><small>Worker cannot arbitrate. Reviewers cannot broker. Remote profiles excluded by local policy.</small></details>
+<a class="cta" href="#suggest">Review suggestion</a></div></article>
+<article id="extension" data-name="Extensions" class="paper">
+<div class="bar"><span>Profile versions</span><small>Source lock</small></div>
+<div class="body"><div class="tag ok">Signed · Pinned</div><h2>Mobile approval summaries</h2>
+<code>mobile-accord-concierge</code>
+<p>Summarizes decisions for small screens. It has no vote and cannot grant permission.</p>
+<div class="row"><span>Source selection</span>v1.0.1</div><div class="row"><span>App v1.9.0 pin</span>v1.0.0</div>
+<details><summary>Trust and permissions</summary><small>Index sequence 2 · Worker only · No executable entitlement. This source selection says nothing about your current installation.</small></details>
+<a class="cta" href="#publish">Inspect packaging</a></div></article>
+<article id="publish" data-name="Author and stage">
+<div class="bar"><span>Extension author</span><small>Offline staging</small></div>
+<div class="body"><h2>Check before packaging</h2>
+<pre><span class="term">$</span> nectere-ext check ./profile
+Manifest valid
+
+<span class="term">$</span> nectere-ext stage --root . --out ./stage --target darwin/arm64 --offline
+3 profiles · 2 helpers staged</pre>
+<div class="box"><b>Preview complete</b><small>Publishing and updating the app are separate operations.</small></div>
+<details><summary>Release checklist</summary><p>Verify package signatures, index sequence and witness grants. Test each staged host and keep the prior selection available.</p></details>
+<div class="choices"><a href="#release">Delivery status</a><a href="#extension">Profile pins</a></div></div></article>
+<article id="fallback" data-name="Text-only host">
+<div class="bar"><span>Chat</span><small>Text only</small></div>
+<div class="body"><p class="sub">How did the formatter change go?</p><h2>One formatter, same dates</h2><p>The worker changed three files. All six calendar checks passed on revision 2, and the independent verifier approved it.</p>
+<p>The change is local. No decision is pending.</p>
+<div class="box"><code>dag-ctl swarm status swm-calendar</code></div>
+<div class="choices"><a href="#work">Open work</a><a href="#review">Review details</a></div></div></article>
+<article id="opportunity" data-name="Opportunity">
+<div class="bar"><span>Plan release</span><small>3 repositories</small></div>
+<div class="body"><div class="tag">Suggested for this step</div><h2>Plan the release order</h2><p>The app pins the extensions. The registry must serve the new packages before the app can pick them up.</p>
+<div class="box"><b>Cross-repo conductor</b><small>Proposes the order and handoffs. Cannot edit, approve or publish.</small></div>
+<details><summary>Why this suggestion?</summary><p>Three named repositories, a dependency between them and a request to plan the handoff.</p><code>cross-repo-conductor · operator</code></details>
+<a class="cta" href="#handoff">Ask for the plan</a>
+<div class="choices"><a href="#pilot">Keep current team</a><a href="#catalogue">Other profiles</a></div></div></article>
+<article id="handoff" data-name="Handoff" class="paper">
+<div class="bar"><span>Conductor</span><small>Read only</small></div>
+<div class="body"><div class="tag ok">Plan returned</div><h2>Update the registry first</h2>
+<div class="path"><p>Extensions<small>Sign and check the new packages.</small></p><p>Registry<small>Compare the index on both origins.</small></p><p class="live">Nectere<small>Update pins, then build and review the app.</small></p></div>
+<small>Proposed sequence only. The normal approvals and verifier still apply.</small>
+<button class="act" data-msg="Plan attached to the worker brief. No publish action was requested.">Attach to worker brief</button><output></output>
+<div class="choices"><a href="#pilot">How is this measured?</a></div></div></article>
+<article id="pilot" data-name="Pilot data">
+<div class="bar"><span>Specialist pilot</span><small>Routing exercise</small></div>
+<div class="body"><div class="tag">10 synthetic cases · Model A</div><h2>One choice changed</h2><p>The extra information helped Model A identify the release planner.</p>
+<div class="row"><span>Current excerpts</span><b>5 of 6</b></div>
+<div class="row"><span>All 42 entries</span><b>6 of 6</b></div>
+<div class="row"><span>One relevant entry</span><b>6 of 6</b></div>
+<small>Four routine cases stayed generic in each condition. Actual handoff quality and cost remain unmeasured.</small>
+<a class="cta" href="#opportunity">Inspect the changed choice</a></div></article>
+</div>
+<footer><a id="prev" href="#welcome">← Previous</a><span>Each screen shows an illustrative state.</span><a id="next" href="#launch">Next →</a></footer>
+</section></main>
+<div id="sheet"></div>
+<script>
+const labels = ["Start a local task","Choose the right expertise","Follow the work","Inspect the result","Answer once","Understand what shipped","Trace a decision","Find a run or a person","Use remote capacity","Check authority","Manage shared work","Work in a terminal","Connect a host","Tune the experience","Ship an extension","Try the specialist pilot"];
+const get = id => document.getElementById(id);
+const screens = Array.from(document.querySelectorAll('article'));
+const two = i => String(i+1).padStart(2,'0');
+const first = group => '#'+screens[group*3].id;
+const link = (target, label, on) => {
+ const a=document.createElement('a');
+ a.href=target; a.textContent=label;
+ if (on) a.setAttribute('aria-current','page');
+ return a;
+};
+labels.forEach((label,i)=>{
+ const a=link(first(i),label,false);
+ const n=document.createElement('span'); n.textContent=two(i);
+ a.prepend(n);get('chapters').append(a);
+ get('jump').add(new Option(two(i)+' · '+label,i));
+});
+get('jump').onchange=e=>location.hash=first(Number(e.target.value));
+function show(){
+ const i=Math.max(0,screens.findIndex(x=>x.id===location.hash.slice(1)));
+ const g=Math.floor(i/3);
+ get('jump').value=String(g);
+ Array.from(get('chapters').children).forEach((a,j)=>j===g?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+ get('counter').textContent='Screen '+two(i)+' / '+screens.length;
+ get('title').textContent=labels[g];
+ get('surfaces').replaceChildren(...screens.slice(3*g,3*g+3).map(x=>link('#'+x.id,x.dataset.name,x===screens[i])));
+ screens.forEach((x,j)=>x.hidden=j!==i);
+ get('prev').href='#'+screens[(i+screens.length-1)%screens.length].id;
+ get('next').href='#'+screens[(i+1)%screens.length].id;
+ document.title=screens[i].dataset.name+' · Nectere walkthrough';
+ window.scrollTo(0,0);
+}
+const profiles = [["Run tasks and edit files","nexum-worker","worker","core"],["Review work independently","nexum-verifier","verifier","core"],["Supervise automated DAGs","dag-coordinator","coordinator","core"],["Plan parallel research","swarm-researcher","worker","core"],["Challenge plans and claims","red-team-auditor","verifier","core"],["Write decision summaries","synthesizer","worker","core"],["Run small read-only checks","micro-shard-scout","worker","specialist"],["Batch routine reviews","batch-fast-witness","verifier","specialist"],["Compact large fan-in outputs","context-compactor-reducer","worker","specialist"],["Warm shared worker context","kv-prefix-primer","worker","experimental"],["Delegate multi-module sub-swarms","fractal-subswarm-architect","worker","specialist"],["Race competing designs","hypothesis-tournament-director","worker","specialist"],["Split slow bottleneck tasks","topology-dag-refactorer","operator","specialist"],["Race straggler tasks","speculative-hedge-racer","worker","experimental"],["Merge overlapping worktrees","worktree-merge-train","operator","experimental"],["Coordinate shared-file edits","workspace-conflict-arbiter","broker","specialist"],["Coordinate multi-repo releases","cross-repo-conductor","operator","specialist"],["Distill board discussions","emergent-knowledge-crystallizer","worker","specialist (signed extension)"],["Match tasks to specialists","capability-auction-dispatcher","broker","specialist"],["Check project rules","constitutional-invariant-guardian","verifier","specialist"],["Design formal vote blueprints","accord-stage-architect","accord_compiler","specialist"],["Cast sealed-ballot votes","sealed-veto-councilor","verifier","specialist"],["Resolve split review verdicts","split-verdict-mediator","verifier","specialist"],["Fix ambiguous task specs","spec-defect-renegotiator","broker","experimental"],["Salvage failed or stalled work","breach-incomplete-salvager","healer","specialist"],["Unblock stalled reviews and leases","liveness-deadlock-healer","healer","experimental"],["Adjust large-swarm steering","dynamic-steering-controller","operator","experimental"],["Summarize mobile approval cards","mobile-accord-concierge","worker","experimental (signed extension)"],["Run tasks on remote peers","comlink-remote-executor","worker","experimental"],["Verify work on remote peers","federated-verifier-guild","verifier","experimental (signed extension)"],["Run OS or GPU hardware checks","sandbox-hw-executor","actuator","experimental"],["Triage external CI incidents","external-ci-incident-responder","worker","experimental"],["Verify exact artifact digests","zero-token-gate-witness","verifier","executable (signed extension)"],["Verify cryptographic proofs offline","crypto-proof-verifier","verifier","executable"],["Pace concurrency and model quotas","throughput-pacer-daemon","operator","executable (signed extension)"],["Track nested swarm token budgets","tree-budget-treasurer","operator","executable"],["Execute approved Accord actions","binding-actuation-executor","actuator","executable"],["Select remote Comlink peers","comlink-mesh-broker","broker","executable"],["Watch swarm health and hazards","comlink-event-sentinel","operator","executable"],["Run allowlisted build and test checks","brokered-verify-worker","worker","executable"],["Hold a threshold decryption share","threshold-decrypt-custodian","operator","executable"],["Participate in BFT consensus","bft-authority-node","operator","executable"]];
+function matches(all) {
+ const s=get('search').value.toLowerCase().trim();
+ const rows=profiles.filter(x=>all||s&&x.join(' ').toLowerCase().includes(s));
+ get('picks').hidden=!!s||all;
+ get('catalog').replaceChildren();
+ if(!rows.length&&s)get('catalog').textContent='No matching profile. Try the exact identifier.';
+ if(!rows.length)return;
+ const label=document.createElement('small');label.textContent=rows.length+' matching profiles';
+ get('catalog').append(label);
+ for (const [title,slug,role,status] of rows) {
+  const b=document.createElement('button'),p=document.createElement('small');
+  b.textContent=title;p.textContent=slug+' · '+role+' · '+status;b.append(p);
+  b.onclick=()=>{
+   const back=document.createElement('button');back.textContent='← Back to results';back.onclick=()=>matches(all);
+   const tag=document.createElement('p');tag.textContent=title;
+   const desc=document.createElement('small');desc.textContent=slug+' · '+role+' · '+status;
+   const use=document.createElement('button');use.textContent='Check eligibility';
+   use.onclick=()=>{use.textContent='Check requested for '+slug;use.disabled=true;desc.textContent+=' · Selection pending policy and host checks';};
+   get('catalog').replaceChildren(back,tag,desc,use);
+  };
+  get('catalog').append(b);
+ }
+}
+get('search').oninput=()=>matches(false);
+get('all').onclick=()=>matches(true);
+document.querySelectorAll('[data-msg]').forEach(b=>b.onclick=()=>{b.nextElementSibling.textContent=b.dataset.msg;});
+get('answer').onclick=e=>{
+ const v=document.querySelector('[name="rule"]:checked').value;
+ e.target.nextElementSibling.textContent=v==='Keep both rules'?'Answer recorded. The worker can proceed.':'Scope change requested. Work stays paused until approved.';
+ e.target.disabled=true;e.target.textContent='Sent';
+ document.querySelectorAll('[name="rule"]').forEach(x=>x.disabled=true);
+};
+get('send').onclick=e=>{e.target.nextElementSibling.textContent=!get('msg').value.trim()?'Add a message first.':document.querySelector('[name="intent"]').checked?'Reply requested.':'Added to activity.';};
+const page=Number(new URLSearchParams(location.search).get('sheet'));
+if(Number.isInteger(page)&&page>=1&&page<=labels.length){
+ document.body.className='folio';
+ screens.slice(3*page-3,3*page).forEach(x=>{
+  const slot=document.createElement('div'),label=document.createElement('h3');
+  label.className='label';label.textContent=two(screens.indexOf(x))+'   /   '+x.dataset.name;
+  slot.append(label,x);get('sheet').append(slot);
+ });
+}else{
+ window.addEventListener('hashchange',show);show();
+}
+</script>
+</body></html>

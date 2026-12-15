@@ -159,6 +159,9 @@ func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*Swarm
 					}
 				}
 				item.Verified = artOK
+				if artOK {
+					indexOutcomeHandoff(snap.SwarmID, exp.handoff, resultHashes[j], true)
+				}
 				if includeRawJSON {
 					if raw, err := json.Marshal(exp.handoff); err == nil {
 						item.ExportJSON = string(raw)
@@ -168,8 +171,9 @@ func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*Swarm
 			}
 		}
 	}
-	for _, item := range taskItems {
+	for i, item := range taskItems {
 		if !item.Verified {
+			failedOutcomeHandoff(snap.SwarmID, item.ID, finalizedTasks[i].ResultHash)
 			report.AllVerified = false
 		}
 		report.Items = append(report.Items, item)

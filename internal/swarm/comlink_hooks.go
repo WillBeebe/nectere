@@ -37,6 +37,7 @@ func IsEscalatableAttentionKind(kind string) bool {
 
 // EscalationEvent describes a genuine human-required blocker surfaced to an escalation bridge.
 type EscalationEvent struct {
+	Revision   string `json:"revision,omitempty"`
 	SwarmID    string `json:"swarm_id"`
 	EventID    string `json:"event_id"`
 	Kind       string `json:"kind"`
@@ -402,7 +403,23 @@ func (m *Manager) notifyEscalation(ev EscalationEvent) {
 	n := m.escalationNotifier
 	m.mu.RUnlock()
 	if n != nil {
-		go n.NotifyEscalation(ev)
+		// Several producers notify while holding the swarm lock. Re-read
+		// after unlock so a superseded event can never be sent as current.
+		go func() {
+			ls, err := m.getLive(ev.SwarmID)
+			if err != nil {
+				return
+			}
+			ls.mu.RLock()
+			current, ok := ls.aggregate.PendingAttention(ev.EventID)
+			ls.mu.RUnlock()
+			if !ok || current.DecisionState != "" || (ev.Revision != "" && ev.Revision != current.Revision) || !IsEscalatableAttentionKind(current.Kind) {
+				return
+			}
+			ev.Revision, ev.Kind, ev.Summary, ev.Detail = current.Revision, current.Kind, current.Summary, current.Detail
+			ev.MemberName, ev.TaskName, ev.GateID = current.MemberName, current.TaskName, current.GateID
+			n.NotifyEscalation(ev)
+		}()
 	}
 }
 
@@ -1022,4 +1039,20 @@ func (m *Manager) dispatchExternalWakeRequest(r wakeRequest) bool {
 		defer cancel()
 		_ = m.WakeRemoteMember(ctx, peer, notif)
 	})
+}
+
+// EscalationPending revalidates an interruption at delivery time, including
+// delayed retries. The authenticated destination is owned by its bridge.
+func (m *Manager) EscalationPending(ev EscalationEvent) bool {
+	if m == nil || m.closing.Load() || ev.Revision == "" || !IsEscalatableAttentionKind(ev.Kind) {
+		return false
+	}
+	ls, err := m.getLive(ev.SwarmID)
+	if err != nil {
+		return false
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	current, ok := ls.aggregate.PendingAttention(ev.EventID)
+	return ok && current.Revision == ev.Revision && current.Kind == ev.Kind && current.DecisionState == "" && ls.aggregate.AttentionCurrent(current)
 }

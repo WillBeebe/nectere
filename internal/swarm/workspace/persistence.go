@@ -233,6 +233,7 @@ func (wb *workspaceBus) appendEventLocked(r *workspaceRoom, ev WorkspaceEvent) (
 	}
 	now := wb.now()
 	r.busSeq++
+	ev = cloneWorkspaceEvent(ev)
 	ev.Seq, ev.WSKey = r.busSeq, r.wsKey
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = now

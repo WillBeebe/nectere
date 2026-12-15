@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nectere/internal/worktree"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -156,6 +158,27 @@ func (m *Manager) annotateDirtyOverlapError(parentWT string, err error) error {
 	return m.workspaceCoordinator().AnnotateDirtyOverlapError(parentWT, err)
 }
 
+// NECTERE_WORKSPACE_WAKE_POLICY allows observation or rollback independently
+// of ordinary board, ballot, lease and review delivery.
+func workspaceWakePolicy() string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_WAKE_POLICY"))) {
+	case "quiet":
+		return "quiet"
+	case "legacy":
+		return "legacy"
+	default:
+		return "shadow"
+	}
+}
+
+// Only the workspace message producer has enough information to classify an
+// informational broadcast. Some other producers use FYI even for urgent work.
+func quietWorkspaceBroadcast(ev WorkspaceEvent, recipient *MemberRecord) bool {
+	return !ev.Silent && ev.Kind == WorkspaceEventMessage && ev.Intent == "fyi" &&
+		ev.Wake != nil && !*ev.Wake && ev.ToSession == "all" && ev.ToMember == "" &&
+		len(extractMentions(ev.Body)) == 0 && recipient != nil && recipient.WakeMode != WakeModeAny
+}
+
 func (b workspaceBridge) DeliverSwarm(sid string, ev WorkspaceEvent, wsKey string, now time.Time) {
 	m := b.manager
 	to := cmp.Or(strings.TrimSpace(ev.ToSession), "all")
@@ -184,7 +207,13 @@ func (b workspaceBridge) DeliverSwarm(sid string, ev WorkspaceEvent, wsKey strin
 			"from_session": ev.FromSession, "from_host": hostTag, "ws_key": wsKey, "intent": ev.Intent,
 			"thread_id": ev.ThreadID, "ttl_hops": strconv.Itoa(ev.TTLHops), "workspace_bus_seq": strconv.FormatUint(ev.Seq, 10),
 		}
+		policy := workspaceWakePolicy()
+		candidate := quietWorkspaceBroadcast(ev, targetMem)
+		quiet := policy == "quiet" && candidate
 		channel := ""
+		if quiet {
+			meta["silent"], meta["wake_policy"] = "true", "broadcast_fyi"
+		}
 		if ev.Silent {
 			meta["silent"], channel = "true", "contracts"
 			if ev.Intent == "hazard" || ev.Kind == WorkspaceEventOverlapNotice {
@@ -198,13 +227,22 @@ func (b workspaceBridge) DeliverSwarm(sid string, ev WorkspaceEvent, wsKey strin
 			Meta: meta,
 		})
 		_ = ls.flushDirtyLocked()
-		if !ev.Silent && targetMem != nil && targetMem.ConversationID != "" && b.manager.allowPeerWakeLocked(ls, "peer:"+wakeSenderKey, targetMemName, now) {
+		if !quiet && !ev.Silent && targetMem != nil && targetMem.ConversationID != "" && b.manager.allowPeerWakeLocked(ls, "peer:"+wakeSenderKey, targetMemName, now) {
 			wk = &wakeRequest{
 				swarmID: sid, memberName: targetMemName, convID: targetMem.ConversationID, modelEnum: targetMem.ModelEnum, seq: entry.Seq,
 				reason: wakeReason, urgentPeer: ev.Intent == "request_reply" || ev.Intent == "lease_request",
 				actionPrompt: fmt.Sprintf("- External workspace peer %q (%s, intent=%s) sent message #%d%s: %s\n- Reply via `nex_workspace(action=\"message\", to=%q, intent=\"fyi\", text=\"...\")` (never mutate peer files without coordination).",
 					ev.FromSession, hostTag, intentLabel, ev.Seq, pathNote, promptBody, ev.FromSession),
 			}
+		}
+		if candidate && policy != "legacy" {
+			outcome := "already_suppressed"
+			if quiet {
+				outcome = "board_only"
+			} else if wk != nil && m.waker != nil {
+				outcome = "routed"
+			}
+			telemetry.Default().Wake.ObserveWorkspaceDecision(policy + ".broadcast_fyi." + outcome)
 		}
 	}
 	ls.mu.Unlock()

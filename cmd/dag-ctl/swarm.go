@@ -35,6 +35,7 @@ func cmdSwarm(args []string) {
 		}
 		var resp struct {
 			Swarms []struct {
+				Outcome      string         `json:"outcome"`
 				SwarmID      string         `json:"swarm_id"`
 				Title        string         `json:"title"`
 				Status       string         `json:"status"`
@@ -68,6 +69,9 @@ func cmdSwarm(args []string) {
 			}
 			fmt.Printf("- %-24s [%-9s] %-32s members=%d tasks=%d accords=%d board=#%d goal=%s\n",
 				sw.SwarmID, sw.Status, sw.Title, mCount, tCount, aCount, sw.BoardSeq, shortStr(sw.NexumGoalID, 12))
+			if sw.Outcome != "" {
+				fmt.Println("  " + sw.Outcome)
+			}
 		}
 	case "status":
 		if len(rest) < 1 {
@@ -387,6 +391,11 @@ func printSwarmVerifyPretty(raw []byte) {
 
 func printSwarmPretty(raw []byte) {
 	var resp struct {
+		Outcome *struct {
+			Version      int    `json:"version"`
+			ViewRevision uint64 `json:"view_revision"`
+			Text         string `json:"text"`
+		} `json:"outcome"`
 		ReadyTasks []string `json:"ready_tasks"`
 		Swarm      struct {
 			SwarmID          string `json:"swarm_id"`
@@ -436,6 +445,11 @@ func printSwarmPretty(raw []byte) {
 	}
 	_ = json.Unmarshal(raw, &resp)
 	sw := resp.Swarm
+	if o := resp.Outcome; o != nil && o.Version == 1 && o.ViewRevision == sw.BoardSeq && o.Text != "" {
+		fmt.Println(o.Text)
+	} else {
+		fmt.Println("No current outcome available. Verification and delivery are unknown.")
+	}
 	fmt.Printf("Swarm: %s | %s [%s] policy=%s\n", sw.SwarmID, sw.Title, sw.Status, sw.PermissionPolicy)
 	fmt.Printf("Nexum GoalID=%s PlanHead=%s Board=#%d\n", shortStr(sw.NexumGoalID, 16), shortStr(sw.NexumPlanHead, 16), sw.BoardSeq)
 	if sw.ProtocolVersion >= 3 || sw.GoalStoreMode == "sharded" || (sw.ConsensusMode != "" && sw.ConsensusMode != "single") || sw.EpochHeight > 0 {

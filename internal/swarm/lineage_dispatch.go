@@ -1143,7 +1143,16 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 					}
 					// Check if bloated verifier has 0 in-flight reviews on this swarm before retiring.
 					inFlight := false
+					guided := guidedReviewEnabled()
 					for _, t := range ls.aggregate.Tasks() {
+						// Guided pins apply before a claim as well. Postpone rotation
+						// until the named verifier is no longer needed.
+						if guided && t != nil && isPreClaimTaskStatus(t.Status) &&
+							(slices.Contains(t.RequiredWitnesses, mem.Name) ||
+								t.PendingReclaim != nil && slices.Contains(t.PendingReclaim.Witnesses, mem.Name)) {
+							inFlight = true
+							break
+						}
 						if t != nil && (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) &&
 							slices.Contains(t.RequiredWitnesses, mem.Name) &&
 							!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {

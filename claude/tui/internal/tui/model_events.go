@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -442,11 +443,15 @@ func (m *Model) maybePromptPendingAttention() {
 		return
 	}
 	for _, ev := range m.swarmDetail.Swarm.Attention {
-		if ev.Pending && !m.handledAttnIDs[ev.ID] {
+		if ev.Pending && ev.DecisionState == "" && !m.handledAttnIDs[ev.presentationKey()] {
 			m.openAttentionModal(ev)
 			return
 		}
 	}
+}
+
+func (ev AttentionEvent) presentationKey() string {
+	return ev.ID + "." + ev.Revision
 }
 
 func (m *Model) openAttentionModal(ev AttentionEvent) {
@@ -699,24 +704,34 @@ func (m *Model) resolveAttentionCmd(eventID string, allow bool, answer string, a
 	d := m.daemon
 	sid := m.activeSwarmID
 	ansCopy := slices.Clone(answers)
+	var revision string
+	if ev := m.pendingAttention; ev != nil && ev.ID == eventID {
+		revision = ev.Revision
+	}
+	requestID := rand.Text()
 	return func() tea.Msg {
 		if d == nil || sid == "" {
 			return AttentionResolvedMsg{EventID: eventID, Err: fmt.Errorf("no active swarm")}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if revision == "" {
+			return AttentionResolvedMsg{EventID: eventID, Err: fmt.Errorf("open the current dashboard to answer this request")}
+		}
 		req := ResolveAttentionRequest{
-			Allow:  allow,
-			Answer: strings.TrimSpace(answer),
+			ExpectedRevision: revision,
+			RequestID:        requestID,
+			Allow:            allow,
+			Answer:           strings.TrimSpace(answer),
 		}
 		if len(ansCopy) > 0 {
 			req.Answers = ansCopy
 		}
 		res, err := d.ResolveAttention(ctx, sid, eventID, req)
 		if err != nil {
-			return AttentionResolvedMsg{EventID: eventID, Err: err}
+			return AttentionResolvedMsg{EventID: eventID, Revision: revision, Err: err}
 		}
-		return AttentionResolvedMsg{EventID: eventID, Allow: allow, Swarm: res.Swarm}
+		return AttentionResolvedMsg{EventID: eventID, Revision: revision, Allow: allow, Swarm: res.Swarm, Outcome: res.Outcome, EffectiveStats: res.EffectiveStats}
 	}
 }
 
@@ -915,11 +930,11 @@ func (m *Model) swarmFinishCmd() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		sw, err := d.FinishSwarm(ctx, sid, "completed", true, false)
+		detail, err := d.finishSwarmDetail(ctx, sid, "completed", true, false)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		return ActionResultMsg{Toast: "Finished swarm " + sid, SwarmDetail: &SwarmDetailResponse{Swarm: sw}}
+		return ActionResultMsg{Toast: "Finished swarm " + sid, SwarmDetail: detail}
 	}
 }
 
@@ -928,9 +943,20 @@ func surgeryToDetail(res *TaskSurgeryResponse) *SwarmDetailResponse {
 		return nil
 	}
 	return &SwarmDetailResponse{
+		Outcome:        res.Outcome,
 		Swarm:          res.Swarm,
 		ReadyTasks:     res.ReadyTasks,
 		EffectiveStats: res.EffectiveStats,
 		OrphanHints:    res.OrphanHints,
 	}
+}
+
+// A refresh from the previous selection or an older board revision must
+// never replace a decision the operator is already looking at.
+func (m *Model) acceptSwarmUpdate(s *SwarmSnapshot) bool {
+	if s == nil || (m.activeSwarmID != "" && s.SwarmID != m.activeSwarmID) {
+		return false
+	}
+	return m.swarmDetail == nil || m.swarmDetail.Swarm == nil ||
+		m.swarmDetail.Swarm.SwarmID != s.SwarmID || s.BoardSeq >= m.swarmDetail.Swarm.BoardSeq
 }

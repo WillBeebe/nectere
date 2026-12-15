@@ -973,7 +973,7 @@
     const pending = (sw.attention || []).filter((a) => Boolean(a.pending));
     if (!pending.length) return '';
     return `${sw.swarm_id || ''}|${sw.status || ''}|` + pending.map(
-      (ev) => `${ev.id}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${JSON.stringify(ev.questions || [])}`
+      (ev) => `${ev.id}:${ev.revision}:${ev.decision_state}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${JSON.stringify(ev.questions || [])}`
     ).join('|');
   }
 
@@ -1002,6 +1002,15 @@
       const card = document.createElement('div');
       card.className = 'blocker-card';
       card.dataset.attnId = ev.id;
+      card.dataset.revision = ev.revision || '';
+      card.dataset.swarmId = sw.swarm_id;
+      if (!ev.revision || ev.decision_state === 'submitting') {
+        card.textContent = ev.decision_state === 'submitting'
+          ? 'Waiting for confirmation. This action will not be sent twice.'
+          : 'Refresh this request or answer in the originating chat.';
+        region.appendChild(card);
+        continue;
+      }
       const kind = String(ev.kind || '');
       const isPerm = kind === 'pending_permission';
       if (kind === 'pending_question' || kind.includes('question')) mountQuestionCard(card, ev);
@@ -1027,10 +1036,25 @@
     }
   }
 
+  const submissionIds = new WeakMap();
   async function resolveAttention(eventId, payload, triggerBtn, okMessage) {
     const sw = view().activeSwarm;
     if (!sw) return;
     const card = triggerBtn?.closest('.blocker-card');
+    const event = sw.attention?.find(a => a.pending && a.id === eventId);
+    if (!event?.revision || event.revision !== card?.dataset.revision ||
+        sw.swarm_id !== card.dataset.swarmId || event.decision_state === 'submitting' || !navigator.onLine) {
+      N.ui.showToast('Refresh the decision before answering.', { variant: 'warn' });
+      return refreshSwarmView();
+    }
+    const signature = JSON.stringify(payload);
+    let request = submissionIds.get(card);
+    if (request?.signature !== signature) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+      request = { signature, id };
+      submissionIds.set(card, request);
+    }
+    payload = { ...payload, expected_revision: event.revision, request_id: request.id };
     const controls = card ? Array.from(card.querySelectorAll('button, input')) : [];
     const prevDis = new Map(controls.map((el) => [el, el.disabled]));
     const isBtn = triggerBtn?.tagName === 'BUTTON';
@@ -1047,6 +1071,11 @@
       N.ui.showToast(okMessage || 'Submitted.', { variant: 'ok' });
       await refreshSwarmView();
     } catch (err) {
+      if (err.status === 409) {
+        N.ui.showToast('This decision changed. Refreshing the latest answer.', { variant: 'warn' });
+        domKeyCache?.delete(qs('swarm-blockers'));
+        return refreshSwarmView({ abortInFlight: true });
+      }
       for (const el of controls) el.disabled = Boolean(prevDis.get(el));
       if (isBtn && prevLbl) triggerBtn.textContent = prevLbl;
       N.ui.showToast(`Could not resolve request: ${redactPaths(err.message)}`, { variant: 'err' });

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,7 +67,14 @@ func (s *ArtifactStore) GetVerified(ref nex.ArtifactRef) ([]byte, error) {
 	if err := ref.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid artifact ref: %w", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(s.dir, ref.Digest))
+	f, err := os.Open(filepath.Join(s.dir, ref.Digest))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// A corrupted on-disk artifact must not defeat the caller's size limit.
+	// ArtifactRef.Validate also ensures Size+1 fits in an int64.
+	raw, err := io.ReadAll(io.LimitReader(f, int64(ref.Size)+1))
 	if err != nil {
 		return nil, err
 	}

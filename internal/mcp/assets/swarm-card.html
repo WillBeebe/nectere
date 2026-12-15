@@ -88,7 +88,7 @@
   /* __NECTERE_BASE_JS__ */
 
   const SVG_NS = "http://www.w3.org/2000/svg";
-  let viewMode = "TD", userToggledViewMode = false, viewWriteSeq = 0, graphOpen = true;
+  let viewMode = "TD", userToggledViewMode = false, viewWriteSeq = 0, graphOpen = false;
   let selectedKey = "", hoveredKey = "", activeModel = null;
   let modelIconPack = "elements", progressStyle = "breakout", plasmaBr = 1;
   let lastVpWidth=0,isSyncing=false,liveTimer=null,myCardGen=0,latestCardGen=0,isSuperseded=false,appHost=null;
@@ -629,7 +629,8 @@
     const snap=norm.snap||{},members=snap.members&&typeof snap.members==="object"?snap.members:{},st=computeEffectiveStats(norm),stepItems=st.stepItems;
     const pct=st.effectiveTotal>0?Math.round((st.accepted/st.effectiveTotal)*100):(snap.status==="completed"?100:0);
     const totalAgents=Object.keys(members).length,elapsed=formatElapsed(snap),isSwarmActive=String(snap.status||"active").toLowerCase()==="active",liveActive=isSwarmActive&&!isSuperseded;
-    syncAutoRefresh(liveActive);activeModel=buildGraphModel(norm);if(selectedKey&&!activeModel.nodeByKey.has(selectedKey))selectedKey="";
+    syncAutoRefresh(liveActive);activeModel=graphOpen?buildGraphModel(norm):null;if(selectedKey&&activeModel&&!activeModel.nodeByKey.has(selectedKey))selectedKey="";
+    const outcome=sO.outcome?.version===1?sO.outcome:null, suggestion=sO.routing?.decisions?.[0];
     const segBtn=(attr,val,cur,label)=>'<button type="button" class="seg-btn'+(cur===val?" is-active":"")+'" '+attr+'="'+val+'" aria-pressed="'+(cur===val)+'">'+label+"</button>";
     const progTxt=st.skipped>0?(st.accepted+"/"+st.effectiveTotal+" · "+st.skipped+" skipped"):(st.accepted+"/"+st.effectiveTotal+" accepted");
     const metrics=['<span class="m-ok">'+progTxt+"</span>",'<span class="m-active">'+st.active+" active</span>"];
@@ -649,14 +650,23 @@
 
     let html = (result.isError && textFallback ? '<div class="alert-box err"><strong>Error</strong><div>' + esc(textFallback) + "</div></div>" : "");
     html += '<section class="swarm-card" data-icon-pack="' + esc(modelIconPack) + '"><header class="sc-header"><div class="sc-header-top"><div class="sc-header-left">' +
-      '<button type="button" class="sc-ring-btn" data-act="toggle-fold" aria-expanded="' + graphOpen + '" title="' + (graphOpen ? "Hide graph" : "Show graph") + '">' + ringSVGHTML(pct, { color: ringColor }) + "</button>" +
-      '<div class="sc-title-block"><div class="sc-title-row"><h1 class="hdr-title">' + esc(snap.title || snap.swarm_id || "Nexum Swarm") + "</h1>" + statusChip + "</div>" +
-      '<div class="h-metrics tnum">' + metrics.join("") + "</div></div></div>" +
+      (outcome ? "" : '<button type="button" class="sc-ring-btn" data-act="toggle-fold" aria-expanded="' + graphOpen + '" title="' + (graphOpen ? "Hide graph" : "Show graph") + '">' + ringSVGHTML(pct, { color: ringColor }) + "</button>") +
+      '<div class="sc-title-block"><div class="sc-title-row"><h1 class="hdr-title">' + esc(snap.title || snap.swarm_id || "Nectere") + "</h1>" + (outcome ? pillHTML(outcome.work,"pill-info") : statusChip) + "</div>" +
+      (outcome&&!graphOpen ? "" : '<div class="h-metrics tnum">' + metrics.join("") + "</div>") + "</div></div>" +
       '<div class="sc-header-actions">' +
       '<button type="button" class="live-btn' + (isSuperseded ? " is-superseded" : "") + '" data-act="live-refresh" data-active="' + liveActive + '" data-superseded="' + isSuperseded + '" title="' + (isSuperseded ? "Superseded by newer card · Click to refresh manually" : "Auto-refreshing · Click to refresh now") + '">' +
       '<span class="live-dot ' + (isSyncing ? "is-syncing" : (liveActive ? "is-live" : "")) + '"></span>' + (isSyncing ? "Syncing…" : (isSuperseded ? "Superseded" : (liveActive ? "Live" : "Synced"))) + "</button>" +
       '<button type="button" class="ghost-btn" data-act="toggle-fold" aria-expanded="' + graphOpen + '">' + (graphOpen ? "Hide" : "Graph ▾") + "</button>" +
-      '<button type="button" class="primary" data-act="open-board" aria-label="Open Nectere Board">Open</button></div></div>' + stepHTML + "</header>";
+      '<button type="button" class="primary" data-act="open-board" aria-label="Open Nectere Board">' + (outcome?.attention_count?"Review":"Open") + '</button></div></div>' + (outcome&&!graphOpen?"":stepHTML) + "</header>";
+    if(outcome){
+      html+='<div role="status" style="padding:12px 16px;overflow-wrap:anywhere;line-height:1.55"><strong>'+esc(outcome.summary)+'</strong>'+
+        '<div style="color:var(--c-fg2)">Acceptance · '+esc(String(outcome.acceptance||"unknown").replaceAll("_"," "))+' &nbsp; Verification · '+esc(String(outcome.verification||"unknown").replaceAll("_"," "))+'</div>';
+      if(outcome.attention_count)html+='<div>'+esc(outcome.attention?.[0]?.summary||"Review pending decisions")+"</div>";
+      if(outcome.delivery)html+='<div>Delivery · '+esc(outcome.delivery)+'</div>';
+      for(const d of outcome.deliveries||[])html+='<div>'+esc(d.target)+(d.required==null?"":d.required?" · required":" · optional")+' · '+esc(d.state)+'</div>';
+      if(suggestion)html+='<div>'+esc(suggestion.suggested_id||"Profile unavailable")+" · "+esc(suggestion.reason)+'</div>';
+      html+="</div>";
+    }
 
     if (graphOpen) {
       html += '<div class="sc-canvas-wrap"><div class="sc-float-bar"><div class="glass-pill" role="group" aria-label="View mode">' +

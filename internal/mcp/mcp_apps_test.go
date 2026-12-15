@@ -1129,7 +1129,7 @@ window.addEventListener = (ev, fn) => { if (ev === "message") msgHandler = fn; }
 `+swarmJS+"\n"+body)
 	}
 
-	swarmPayload := `swarm: {
+	swarmPayload := `outcome: {version:1, work:"active", summary:"Waiting for <review>", acceptance:"in_progress",verification:"reported",deliveries:[{target:"release",state:"unknown"}]}, swarm: {
   swarm_id: "swm-sup-1",
   title: "Supersede Test Swarm",
   status: "active",
@@ -1152,7 +1152,10 @@ msgHandler({
   }
 });
 assert(activeIntervals.size === 1, "expected 1 active polling interval after init");
-assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "initial card should be expanded");
+assert(!elMap.content.innerHTML.includes('id="graph-viewport"'), "initial graph should be folded");
+assert(elMap.content.innerHTML.includes("Waiting for &lt;review&gt;") && elMap.content.innerHTML.includes("release · unknown"), "escaped outcome and delivery before expansion");
+clickHooks["toggle-fold"]();
+assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "user can expand the graph");
 assert(elMap.content.innerHTML.includes('>Live<'), "initial active card should show Live");
 
 // Same generation refresh stays Live and expanded.
@@ -1297,6 +1300,7 @@ const mkNode = (tag) => {
     getBoundingClientRect: () => ({ height: 320 }),
     querySelector: () => null,
     querySelectorAll(sel) {
+      if (sel === '[data-act="toggle-fold"]') return [{addEventListener: (_, fn) => { node.toggleFold = fn; }}];
       const out = [];
       const walk = (n) => {
         if (!n || !n.children) return;
@@ -1434,6 +1438,8 @@ assert(!h2.includes("<img src=x>") && h2.includes("&lt;img src=x&gt;"), "dynamic
 const segKeys2 = [...h2.matchAll(/data-step-key="([^"]+)"/g)].map((m) => m[1]);
 assert(segKeys2.length === 2, "expected 2 effective segments (omitting all 4 ghosts), got " + segKeys2.length);
 
+assert(!elMap.content.innerHTML.includes('id="graph-viewport"'), "graph stays folded during refresh");
+elMap.content.toggleFold();
 // Verify rendered SVG nodes for all 4 ghost statuses and waiting_hold pause indicator.
 const svgNodes = findAll(elMap["graph-viewport"], (n) => n.tagName === "g" && n.getAttribute("data-key"));
 const byKey = new Map(svgNodes.map((n) => [n.getAttribute("data-key"), n]));

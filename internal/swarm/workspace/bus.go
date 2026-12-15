@@ -165,6 +165,7 @@ type WorkspaceEvent struct {
 	ToMember        string                `json:"to_member,omitempty"`
 	ThreadID        string                `json:"thread_id,omitempty"`
 	TTLHops         int                   `json:"ttl_hops,omitempty"`
+	Wake            *bool                 `json:"wake,omitempty"` // nil means the sender did not declare wake intent.
 	Silent          bool                  `json:"silent,omitempty"`
 	Paths           []string              `json:"paths,omitempty"`
 	Body            string                `json:"body"`

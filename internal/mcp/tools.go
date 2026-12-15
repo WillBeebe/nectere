@@ -243,8 +243,18 @@ func buildToolDefinitions() []ToolDef {
 				"openai/widgetPrefersBorder": true,
 			},
 			InputSchema: obj(map[string]any{
-				"title":                           str("Short human-readable swarm title"),
-				"goal_purpose":                    str("Overarching swarm objective committed into Nexum GoalSpec"),
+				"title":        str("Short human-readable swarm title"),
+				"goal_purpose": str("Overarching swarm objective committed into Nexum GoalSpec"),
+				"delivery_targets": map[string]any{
+					"type": "array", "maxItems": 8,
+					"description": "Optional delivery checklist for the local root coordinator. Each exact target is stored as a digest. Declarations do not authorize or initiate an effect.",
+					"items": obj(map[string]any{
+						"namespace":             enumStr("External effect namespace", "release", "git_push", "ci", "webhook"),
+						"target":                str("Exact external effect target, 1–1024 bytes. Do not include credentials."),
+						"expected_input_sha256": str("Optional SHA-256 of the canonical JSON effect payload."),
+						"required":              boolP("Required for delivery (default true)."),
+					}, "namespace", "target"),
+				},
 				"constraints":                     str("Optional explicit constraints committed by hash into GoalSpec"),
 				"permission_policy":               str("Default worker permission policy: yolo (default), bounded_research, or strict"),
 				"placement_policy":                enumStr("Swarm-wide mesh placement policy: auto_resource (default: keep light work local when idle and offload HeavyCompute/degraded hosts), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),

@@ -943,6 +943,7 @@
         try {
           const byConv = await N.api.fetch(`/api/conversations/${encodeURIComponent(convId)}/swarm`, fetchOpts);
           if (seq !== refreshSeq) return;
+          N.outcome.attach(byConv);
           lastConvCheckAt = Date.now();
           const convSwId = byConv?.swarm?.swarm_id || null;
           const followNow = Boolean(convSwId && view().autoFollowConv);
@@ -1008,6 +1009,7 @@
             N.ui?.showToast?.(`Swarm "${targetId}" not found.`, { variant: 'warn', durationMs: 4000 });
           }
           if (seq !== refreshSeq) return;
+          N.outcome.attach(d);
           setActive(d?.swarm, d?.ready_tasks, d?.blackboard_count ?? d?.swarm?.blackboard_count, d?.effective_stats, d?.orphan_hints);
         } else {
           if (hasStore()) dispatch(N.actions.activeSwarmCleared());
@@ -1109,6 +1111,7 @@
 
   function applySurgeryResponse(resp) {
     if (!resp || typeof resp !== 'object') return;
+    N.outcome.attach(resp);
     const sw = resp.swarm || null;
     if (sw) {
       const es = resp.effective_stats;

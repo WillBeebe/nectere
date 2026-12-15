@@ -266,7 +266,11 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	rollbackExecSlots := executionReservation.Release
 
 	origPinnedWitnesses := slices.Clone(rec.RequiredWitnesses)
-	witnessNames := m.selectWitnessesLocked(ls, rec, assignee, req)
+	witnessNames, policyErr := m.selectWitnessesWithPolicyLocked(ls, rec, assignee, req)
+	if policyErr != nil {
+		rollbackExecSlots()
+		return nil, nil, policyErr
+	}
 	if len(witnessNames) == 0 {
 		rollbackExecSlots()
 		return nil, nil, fmt.Errorf("nexum independence violation: no eligible independent witness available for task %q (depth=%d)", taskName, ls.depth)

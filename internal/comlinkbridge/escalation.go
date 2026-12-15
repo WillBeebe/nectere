@@ -28,6 +28,9 @@ type pendingEscalation struct {
 	Card      *ActionCard
 	Nonce     string
 	ExpiresAt time.Time
+	Delivered bool
+	Sending   bool
+	Retries   int
 }
 
 type EscalationBridge struct {
@@ -40,12 +43,13 @@ type EscalationBridge struct {
 	cardTTL     time.Duration
 	activeCall  string
 	answered    bool
-	pending     map[string]*pendingEscalation
+	pending     map[escalationKey]*pendingEscalation
+	dialing     bool
 	unsent      []*pendingEscalation
 }
 
 func NewEscalationBridge(client *Client, swarms SwarmAttentionAPI, ownerContact string) *EscalationBridge {
-	return &EscalationBridge{client: client, swarms: swarms, ownerSpec: strings.TrimSpace(ownerContact), cardTTL: defaultActionCardTTL, pending: make(map[string]*pendingEscalation)}
+	return &EscalationBridge{client: client, swarms: swarms, ownerSpec: strings.TrimSpace(ownerContact), cardTTL: defaultActionCardTTL, pending: make(map[escalationKey]*pendingEscalation)}
 }
 
 func NewEscalationBridgeWithOwnerKey(client *Client, swarms SwarmAttentionAPI, ownerContact string, ownerPub ed25519.PublicKey) (*EscalationBridge, error) {
@@ -84,57 +88,13 @@ func (b *EscalationBridge) PendingActionCard(eventID string) (ActionCard, bool) 
 	if b != nil {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if pe := b.pending[eventID]; pe != nil && pe.Card != nil {
+		if pe := b.lookupLocked("", eventID); pe != nil && pe.Card != nil {
 			cp := *pe.Card
 			cp.Actions = append([]ActionOption(nil), pe.Card.Actions...)
 			return cp, true
 		}
 	}
 	return ActionCard{}, false
-}
-
-func (b *EscalationBridge) NotifyEscalation(ev swarm.EscalationEvent) {
-	if b == nil || b.client == nil || b.ownerSpec == "" || !swarm.IsEscalatableAttentionKind(ev.Kind) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	ownerNum, err := b.resolveOwnerNumber(ctx)
-	if err != nil {
-		log.Printf("[comlinkbridge/escalation] skip blocker %s: resolve owner %q failed: %v", ev.EventID, b.ownerSpec, err)
-		return
-	}
-
-	b.mu.Lock()
-	ttl := b.cardTTL
-	if ttl <= 0 {
-		ttl = defaultActionCardTTL
-	}
-	pe := &pendingEscalation{Event: ev, Nonce: generateRandomHex(16), ExpiresAt: time.Now().UTC().Add(ttl)}
-	b.pending[ev.EventID] = pe
-	callID, isAnswered := b.activeCall, b.answered
-	if callID != "" && isAnswered {
-		b.mu.Unlock()
-		_ = b.sendBlockerPrompt(ctx, callID, pe)
-		return
-	}
-	b.unsent = append(b.unsent, pe)
-	needDial := callID == ""
-	b.mu.Unlock()
-	if !needDial {
-		return
-	}
-	newCall, err := b.client.Dial(ctx, ownerNum)
-	if err != nil {
-		log.Printf("[comlinkbridge/escalation] dial owner failed for blocker %s: %v", ev.EventID, err)
-		return
-	}
-	b.mu.Lock()
-	if b.activeCall == "" {
-		b.activeCall, b.answered = newCall, false
-	}
-	b.mu.Unlock()
 }
 
 func (b *EscalationBridge) resolveOwnerNumber(ctx context.Context) (string, error) {
@@ -158,7 +118,7 @@ func (b *EscalationBridge) clearCallLocked() { b.activeCall, b.answered, b.unsen
 
 func (b *EscalationBridge) flushPrompts(ctx context.Context, callID string, items []*pendingEscalation) {
 	for _, item := range items {
-		_ = b.sendBlockerPrompt(ctx, callID, item)
+		b.deliverPrompt(ctx, callID, item)
 	}
 }
 
@@ -251,17 +211,19 @@ func (b *EscalationBridge) sendBlockerPrompt(ctx context.Context, callID string,
 		return err
 	}
 	b.mu.Lock()
-	if cur := b.pending[pe.Event.EventID]; cur != nil && cur.Nonce == pe.Nonce {
-		cur.Card = &card
+	if cur := b.pending[keyForEscalation(pe.Event)]; cur != pe || b.activeCall != callID {
+		b.mu.Unlock()
+		return errors.New("escalation no longer current")
 	}
+	pe.Card = &card
 	b.mu.Unlock()
 	return b.client.Say(ctx, callID, wire)
 }
 
-func (b *EscalationBridge) lookupPending(id string) (swarm.EscalationEvent, string, time.Time, []ActionOption, bool) {
+func (b *EscalationBridge) lookupPending(swarmID, id string) (swarm.EscalationEvent, string, time.Time, []ActionOption, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	pe := b.pending[id]
+	pe := b.lookupLocked(swarmID, id)
 	if pe == nil {
 		return swarm.EscalationEvent{}, "", time.Time{}, nil, false
 	}
@@ -294,7 +256,7 @@ func (b *EscalationBridge) handleOwnerReply(ctx context.Context, callID, ownerNu
 			sayf("Rejected action_card_reply: %v", sigErr)
 			return
 		}
-		ev, expectedNonce, expiresAt, actions, ok := b.lookupPending(reply.CardID)
+		ev, expectedNonce, expiresAt, actions, ok := b.lookupPending(reply.SwarmID, reply.CardID)
 		if !ok {
 			sayf("No pending blocker with id=%q", reply.CardID)
 			return
@@ -327,7 +289,7 @@ func (b *EscalationBridge) handleOwnerReply(ctx context.Context, callID, ownerNu
 				return
 			}
 		}
-		b.applyOwnerDecision(ctx, callID, ev, verb, strings.TrimSpace(reply.Text))
+		b.applyOwnerDecision(ctx, callID, ev, verb, strings.TrimSpace(reply.Text), expectedNonce)
 		return
 	}
 
@@ -345,12 +307,16 @@ func (b *EscalationBridge) handleOwnerReply(ctx context.Context, callID, ownerNu
 	if idx := strings.Index(trimmed[len(fields[0]):], eventID); idx >= 0 {
 		rest = strings.TrimSpace(trimmed[len(fields[0])+idx+len(eventID):])
 	}
-	ev, _, _, _, ok := b.lookupPending(eventID)
+	ev, _, _, _, ok := b.lookupPending("", eventID)
 	if !ok {
 		sayf("No pending blocker with id=%q", eventID)
 		return
 	}
-	b.applyOwnerDecision(ctx, callID, ev, verb, rest)
+	if ev.Revision != "" {
+		sayf("Use the current action card or open the dashboard to answer this decision.")
+		return
+	}
+	b.applyOwnerDecision(ctx, callID, ev, verb, rest, "")
 }
 
 func isDenyEscalationVerb(verb string) bool {
@@ -364,7 +330,7 @@ func nonEmptyStr(s, fallback string) string {
 	return fallback
 }
 
-func (b *EscalationBridge) applyOwnerDecision(ctx context.Context, callID string, ev swarm.EscalationEvent, verb, rest string) {
+func (b *EscalationBridge) applyOwnerDecision(ctx context.Context, callID string, ev swarm.EscalationEvent, verb, rest, requestID string) {
 	eventID, kind := ev.EventID, strings.ToLower(strings.TrimSpace(ev.Kind))
 	allow, answer := false, rest
 
@@ -382,6 +348,10 @@ func (b *EscalationBridge) applyOwnerDecision(ctx context.Context, callID string
 				answer = nonEmptyStr(answer, "Do not proceed; stop and wait for further instructions")
 			}
 		case "reply", "answer":
+			if !isQ {
+				_ = b.client.Say(ctx, callID, "Use Allow once or Deny on the current permission request.")
+				return
+			}
 			if rest == "" {
 				_ = b.client.Say(ctx, callID, fmt.Sprintf("Provide reply text: reply %s <%s>", eventID, nonEmptyStr(map[bool]string{true: "answer"}[isQ], "text")))
 				return
@@ -418,12 +388,27 @@ func (b *EscalationBridge) applyOwnerDecision(ctx context.Context, callID string
 		}
 	}
 
-	if err := b.swarms.ResolvePendingAttention(ctx, ev.SwarmID, ev.EventID, allow, answer); err != nil {
+	var err error
+	if current, ok := b.swarms.(revisionAttentionAPI); ok {
+		if ev.Revision == "" || requestID == "" {
+			_ = b.client.Say(ctx, callID, "Open the current dashboard to answer this decision.")
+			return
+		}
+		err = current.ResolveAttentionDecision(ctx, ev.SwarmID, ev.EventID, swarm.AttentionDecision{ExpectedRevision: ev.Revision, RequestID: requestID, Allow: &allow, Answer: answer})
+	} else if ev.Revision != "" {
+		err = swarm.ErrAttentionConflict
+	} else {
+		err = b.swarms.ResolvePendingAttention(ctx, ev.SwarmID, ev.EventID, allow, answer)
+	}
+	if err != nil {
 		_ = b.client.Say(ctx, callID, fmt.Sprintf("Failed to apply %s on %s: %v", verb, eventID, err))
 		return
 	}
 	b.mu.Lock()
-	delete(b.pending, eventID)
+	key := keyForEscalation(ev)
+	if pe := b.pending[key]; pe != nil && pe.Event == ev && (requestID == "" || pe.Nonce == requestID) {
+		delete(b.pending, key)
+	}
 	b.mu.Unlock()
 	_ = b.client.Say(ctx, callID, fmt.Sprintf("Resolved blocker %s (%s).", eventID, verb))
 }

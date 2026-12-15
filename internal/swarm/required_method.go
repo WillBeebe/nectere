@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/aggregation"
 	"github.com/WillBeebe/nectere/internal/reproduction"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -22,17 +21,19 @@ const (
 )
 
 // A task has at most one required method. Its primary output is derived by
-// the server, and the second slot carries the reviewed evidence.
+// the server, and the second slot carries the reviewed evidence. Aggregation
+// tasks carry the provider selected for them; there is no global override.
 type requiredMethod struct {
 	slot, pin string
+	agg       aggregationProvider
 }
 
 func taskMethod(t *TaskRecord) requiredMethod {
 	if t.ReproductionSHA256 != "" {
-		return requiredMethod{reproductionSlot, t.ReproductionSHA256}
+		return requiredMethod{slot: reproductionSlot, pin: t.ReproductionSHA256}
 	}
 	if t.AggregationSHA256 != "" {
-		return requiredMethod{aggregationSlot, t.AggregationSHA256}
+		return requiredMethod{slot: aggregationSlot, pin: t.AggregationSHA256, agg: builtinAggregationProvider()}
 	}
 	return requiredMethod{}
 }
@@ -64,7 +65,7 @@ func (m requiredMethod) hash() string {
 	case reproductionSlot:
 		return nex.Hash([2]string{"nectere/testis-speculum/v1", m.pin})
 	case aggregationSlot:
-		return nex.Hash([2]string{"nectere/concordia/v1", m.pin})
+		return aggregationMethodHash(m.agg, m.pin)
 	default:
 		return ""
 	}
@@ -95,7 +96,7 @@ func (m requiredMethod) report(arts *ArtifactStore, content string, now time.Tim
 	case aggregationSlot:
 		proof = []byte(content)
 		var report []byte
-		report, err = aggregation.Verified(proof, m.pin)
+		report, err = verifyAggregation(m.agg, proof, m.pin)
 		if err == nil {
 			out.Primary, err = arts.Put(report, "application/json")
 		}
@@ -152,16 +153,10 @@ func checkMethodAcceptance(ls *liveSwarm, task *TaskRecord, now time.Time) error
 			return fmt.Errorf("verify reproduction output: %w", err)
 		}
 	case aggregationSlot:
-		expected, err := aggregation.Verified(proof, m.pin)
-		if err != nil {
+		if err := checkAggregationAcceptance(m.agg, proof, m.pin, func() ([]byte, error) {
+			return ls.artifacts.GetVerified(output)
+		}); err != nil {
 			return err
-		}
-		actual, err := ls.artifacts.GetVerified(output)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(actual, expected) {
-			return errors.New("task output does not match verified aggregate")
 		}
 	default:
 		return errors.New("unrecognized required method")
@@ -174,6 +169,9 @@ func checkMethodAcceptance(ls *liveSwarm, task *TaskRecord, now time.Time) error
 	bundle, err := stores.Protocols.Export(task.ProtocolID)
 	if err != nil {
 		return err
+	}
+	if m.hash() == "" {
+		return fmt.Errorf("missing %s method binding", m.slot)
 	}
 	if bundle.Spec.AcceptanceHash != taskAcceptanceHash(task) {
 		return errors.New("verification terms differ from the signed task")

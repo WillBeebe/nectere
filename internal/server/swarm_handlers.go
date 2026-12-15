@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -10,6 +11,36 @@ import (
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
+
+func (s *Server) handleOutcomePatch(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, restricted := execContextFromRequest(r); restricted {
+		writeErr(w, http.StatusForbidden, "patch inspection requires operator access")
+		return
+	}
+	m, ok := s.requireSwarms(w)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	gen, gerr := strconv.ParseUint(q.Get("generation"), 10, 64)
+	offset, oerr := strconv.ParseUint(firstNonEmpty(q.Get("offset"), "0"), 10, 64)
+	if gerr != nil || gen == 0 || oerr != nil || q.Get("task") == "" || len(q.Get("ref")) != 64 || len(q.Get("report_ref")) != 64 {
+		writeErr(w, http.StatusBadRequest, "provide task, generation, report_ref, ref and an optional byte offset")
+		return
+	}
+	page, err := m.OutcomePatch(r.PathValue("id"), q.Get("task"), gen, q.Get("report_ref"), q.Get("ref"), offset)
+	switch {
+	case errors.Is(err, swarm.ErrOutcomePatchText):
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.Is(err, swarm.ErrOutcomePatchOffset):
+		writeErr(w, http.StatusRequestedRangeNotSatisfiable, err.Error())
+	case err != nil:
+		writeErr(w, http.StatusConflict, "patch is unavailable for the current handoff, refresh the outcome")
+	default:
+		writeJSON(w, http.StatusOK, page)
+	}
+}
 
 type swarmListSummary struct {
 	swarm.SwarmSummary
@@ -71,17 +102,38 @@ func (s *Server) broadcastSwarmImmediate(swarmID string, snap *swarm.SwarmSnapsh
 	})
 }
 
-func (s *Server) finishTaskSurgeryResponse(m *swarm.Manager, swarmID string, task *swarm.TaskRecord, action string) map[string]any {
+// Keep detail, follow-chat and mutation responses on the exact same detached
+// snapshot. Scoped member credentials never receive operator-only metadata.
+func swarmOutcomeResponse(m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request) map[string]any {
+	stats := swarm.ComputeEffectiveTaskStats(snap)
+	operator := ""
+	if _, scoped := execContextFromRequest(r); !scoped && r != nil && snap != nil {
+		if conv := r.PathValue("convId"); conv == "" || conv == snap.CoordinatorConvID {
+			operator = snap.CoordinatorConvID
+		}
+	}
+	response := map[string]any{
+		"swarm":           snap,
+		"effective_stats": stats,
+		"outcome":         m.OutcomeForCaller(snap, stats, operator),
+	}
+	if operator != "" {
+		if routing := swarm.RoutingSummary(m, snap); routing != nil {
+			response["routing"] = routing
+		}
+	}
+	return response
+}
+
+func (s *Server) finishTaskSurgeryResponse(m *swarm.Manager, swarmID string, task *swarm.TaskRecord, action string, r *http.Request) map[string]any {
 	updated, _ := m.GetSwarm(swarmID)
 	ready, _ := m.ReadyTasks(swarmID)
 	s.broadcastSwarmImmediate(swarmID, updated, action)
-	return map[string]any{
-		"task":            task,
-		"swarm":           updated,
-		"ready_tasks":     ready,
-		"effective_stats": swarm.ComputeEffectiveTaskStats(updated),
-		"orphan_hints":    nonNilSlice(swarm.DetectOrphanTaskHints(updated)),
-	}
+	response := swarmOutcomeResponse(m, updated, r)
+	response["task"] = task
+	response["ready_tasks"] = ready
+	response["orphan_hints"] = nonNilSlice(swarm.DetectOrphanTaskHints(updated))
+	return response
 }
 
 func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
@@ -154,15 +206,13 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 	if len(memberships) == 0 {
 		memberships = s.cfg.Swarms.AllMembershipsForConversation(convID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"swarm":            snap,
-		"member":           member,
-		"ready_tasks":      ready,
-		"memberships":      memberships,
-		"effective_stats":  swarm.ComputeEffectiveTaskStats(snap),
-		"orphan_hints":     nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
-		"blackboard_count": s.swarmBlackboardCount(s.cfg.Swarms, snap.SwarmID),
-	})
+	response := swarmOutcomeResponse(s.cfg.Swarms, snap, r)
+	response["member"] = member
+	response["ready_tasks"] = ready
+	response["memberships"] = memberships
+	response["orphan_hints"] = nonNilSlice(swarm.DetectOrphanTaskHints(snap))
+	response["blackboard_count"] = s.swarmBlackboardCount(s.cfg.Swarms, snap.SwarmID)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) querySwarmBoard(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {

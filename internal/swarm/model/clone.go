@@ -489,6 +489,7 @@ func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 	cp.EscalationLadder = cloneStringsInto(strSlab, &strPos, st.EscalationLadder)
 	cp.SteeringDirectives = ClonePersistedSteerDirectives(st.SteeringDirectives)
 	cp.WorkspaceURIs = cloneStringsInto(strSlab, &strPos, st.WorkspaceURIs)
+	cp.DeliveryTargets = slices.Clone(st.DeliveryTargets)
 	cp.PrunedAt = cloneTimeInto(timeSlab, &timePos, st.PrunedAt)
 	cp.TaskOrder = cloneStringsInto(strSlab, &strPos, st.TaskOrder)
 	cp.AccordOrder = cloneStringsInto(strSlab, &strPos, st.AccordOrder)

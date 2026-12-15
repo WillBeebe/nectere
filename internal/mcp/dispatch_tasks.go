@@ -9,6 +9,14 @@ import (
 )
 
 func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[string]any) (any, string, error) {
+	withAdvice := func(txt string) string {
+		if snap, ok := e.Swarms.GetSwarmReadOnly(swarmID); ok && callerConvID != "" && snap.CoordinatorConvID == callerConvID {
+			if advice := swarm.RoutingAdvice(e.Swarms, snap); advice != "" {
+				return txt + "\n" + advice
+			}
+		}
+		return txt
+	}
 	if rawBatch, ok := args["tasks"]; ok && rawBatch != nil {
 		explicitHeavyPtrs := extractHeavyComputeItemPtrs(rawBatch)
 		var batchWrap struct {
@@ -69,7 +77,7 @@ func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[str
 					len(heavyTasks), strings.Join(heavyTasks, ", "))
 				out["heavy_compute_tasks"] = heavyTasks
 			}
-			return out, txt, nil
+			return out, withAdvice(txt), nil
 		}
 	}
 	explicitHeavyPtr := boolPtrArg(args, "heavy_compute")
@@ -105,7 +113,7 @@ func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[str
 	case autoTier == swarm.CostTierStandard:
 		txt += "\nAuto-assigned `cost_tier=\"standard\"` (`flash-next`)."
 	}
-	return rec, txt, nil
+	return rec, withAdvice(txt), nil
 }
 
 // autoAssignTaskCostTier auto-classifies an unset ("" or "auto") CostTier on req

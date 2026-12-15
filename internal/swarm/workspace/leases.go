@@ -361,6 +361,11 @@ func (m *Coordinator) ingestRemoteEventForRepoFP(peerNum, peerPubID string, ev W
 func (m *Coordinator) IngestRemoteWorkspaceMessage(peerNum, peerPubID string, ev WorkspaceEvent) error {
 	wsSeqs, events, err := m.ingestRemoteEventForRepoFP(peerNum, peerPubID, ev, func(e *WorkspaceEvent) {
 		if e.Kind != WorkspaceEventMessage && e.Kind != WorkspaceEventLeaseRequest && e.Kind != WorkspaceEventLeaseYielded && e.Kind != WorkspaceEventOverlapNotice {
+			// The compatibility normalization below must not turn an unknown
+			// event into a suppressible FYI. Preserve an explicit wake request.
+			if e.Wake != nil && !*e.Wake {
+				e.Wake = nil
+			}
 			e.Kind = WorkspaceEventMessage
 			if e.Intent == "lease_request" {
 				e.Kind = WorkspaceEventLeaseRequest
@@ -374,6 +379,11 @@ func (m *Coordinator) IngestRemoteWorkspaceMessage(peerNum, peerPubID string, ev
 			} else {
 				e.ToSession = "all"
 			}
+			// A message to a particular peer is directed even when the
+			// receiver normalizes its local target to all sessions.
+			if e.ToSession == "all" && e.Wake != nil && !*e.Wake {
+				e.Wake = nil
+			}
 		}
 	}, func(r *workspaceRoom, e *WorkspaceEvent) {
 		reqTTL := e.TTLHops
@@ -385,7 +395,7 @@ func (m *Coordinator) IngestRemoteWorkspaceMessage(peerNum, peerPubID string, ev
 	seenSwarm, seenSolo := make(map[string]struct{}), make(map[string]struct{})
 	for i, d := range wsSeqs {
 		m.notifyChange("workspace:"+d.wsKey, d.busSeq)
-		m.deliverWorkspaceEventLocalDedup(d.wsKey, events[i], "", "", false, seenSwarm, seenSolo)
+		m.deliverWorkspaceEventLocalDedup(d.wsKey, events[i], "", "", seenSwarm, seenSolo)
 	}
 	return nil
 }

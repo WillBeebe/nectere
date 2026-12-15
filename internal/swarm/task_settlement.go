@@ -17,7 +17,9 @@ import (
 )
 
 func (ls *liveSwarm) projectHandoff(h nex.TaskHandoff, taskID, resultHash string) {
-	provenance.Project(ls.dir, h, taskID, resultHash, time.Now())
+	if provenance.Project(ls.dir, h, taskID, resultHash, time.Now()) {
+		indexOutcomeHandoff(ls.swarmID, h, resultHash, false)
+	}
 }
 
 // ResolveTaskRequest finalizes a reported & reviewed task (accept | reject | breach)
@@ -682,7 +684,15 @@ func (m *Manager) selectIndependentReworkWitnessesLocked(ls *liveSwarm, rec *Tas
 		return nil, false
 	}
 	var wits []string
-	if rec != nil {
+	if guidedReviewEnabled() {
+		// Rework must satisfy the same named reviewers and quorum as a claim.
+		// Never retry with a partial set of the surviving pinned witnesses.
+		selected, err := m.selectWitnessesWithPolicyLocked(ls, rec, assignee, ClaimTaskRequest{})
+		if err != nil || len(selected) == 0 {
+			return nil, false
+		}
+		wits = selected
+	} else if rec != nil {
 		for _, wn := range rec.RequiredWitnesses {
 			if wn == assignee {
 				continue

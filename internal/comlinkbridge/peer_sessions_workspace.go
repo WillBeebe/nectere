@@ -487,6 +487,31 @@ func (f *PeerSessions) SendWorkspaceMessage(ctx context.Context, peerPrefix stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	f.mu.Lock()
+	peerNum, err := f.resolveWorkspacePeerByPrefixLocked(peerPrefix)
+	if err != nil {
+		f.mu.Unlock()
+		return err
+	}
+	c := f.circuits[peerNum]
+	if c == nil || c.state == CircuitClosed {
+		f.mu.Unlock()
+		return fmt.Errorf("comlinkbridge: no active circuit for workspace peer %.16s", peerNum)
+	}
+	if c.protoVersion == ComlinkProtoV1 {
+		f.mu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
+		return ErrRemoteParentUnsupported
+	}
+	callID := c.callID
+	canSendNow := c.state == CircuitOnline && c.protoVersion == ComlinkProtoV2 && c.helloVerified && callID != ""
+	// Older peers verify the original payload shape. Without a negotiated
+	// capability, omit the optional field before signing and keep legacy delivery.
+	if !capabilitySliceContains(c.peerCapabilities, ComlinkCapWorkspaceWake) {
+		ev.Wake = nil
+	}
+	f.mu.Unlock()
+
 	signed, err := f.signWorkspaceEvent(ev)
 	if err != nil {
 		return err
@@ -509,26 +534,6 @@ func (f *PeerSessions) SendWorkspaceMessage(ctx context.Context, peerPrefix stri
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
 		return fmt.Errorf("%w: workspace_message size %d > %d", ErrFrameTooLarge, len(raw), MaxEventTextBytes)
 	}
-
-	f.mu.Lock()
-	peerNum, err := f.resolveWorkspacePeerByPrefixLocked(peerPrefix)
-	if err != nil {
-		f.mu.Unlock()
-		return err
-	}
-	c := f.circuits[peerNum]
-	if c == nil || c.state == CircuitClosed {
-		f.mu.Unlock()
-		return fmt.Errorf("comlinkbridge: no active circuit for workspace peer %.16s", peerNum)
-	}
-	if c.protoVersion == ComlinkProtoV1 {
-		f.mu.Unlock()
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
-		return ErrRemoteParentUnsupported
-	}
-	callID := c.callID
-	canSendNow := c.state == CircuitOnline && c.protoVersion == ComlinkProtoV2 && c.helloVerified && callID != ""
-	f.mu.Unlock()
 
 	if !canSendNow {
 		return f.enqueueOutboundItem(peerNum, queuedOutbound{

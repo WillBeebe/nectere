@@ -2,6 +2,10 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/schema"
 	"maps"
 	"time"
 )
@@ -18,7 +22,11 @@ type WatchStatus struct {
 func (w *Watchdog) Status() WatchStatus {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return WatchStatus{maps.Clone(w.handledSteps), maps.Clone(w.witnessRewoken), maps.Clone(w.witnessEscalated), maps.Clone(w.activeRecovered), maps.Clone(w.activeEscalated)}
+	handled := make(map[string]bool, len(w.handledSteps))
+	for key := range w.handledSteps {
+		handled[key] = true
+	}
+	return WatchStatus{handled, maps.Clone(w.witnessRewoken), maps.Clone(w.witnessEscalated), maps.Clone(w.activeRecovered), maps.Clone(w.activeEscalated)}
 }
 func (w *Watchdog) Timing() (time.Duration, time.Duration, time.Duration) {
 	w.mu.Lock()
@@ -53,4 +61,14 @@ func (w *Watchdog) ResetRecoveryForTests() {
 	defer w.mu.Unlock()
 	clear(w.activeRecovered)
 	clear(w.activeEscalated)
+}
+
+// The host may reuse a step index after changing the question, or reopen a
+// resolved question. Only strict manual prompts need this extra tracking.
+func strictStepBinding(target WatchedMember, ws lsclient.WaitingStep) [32]byte {
+	if target.PermissionPolicy != schema.PermissionPolicyStrict {
+		return [32]byte{}
+	}
+	input, _ := json.Marshal([]any{target.SwarmID, target.MemberName, target.ConvID, target.ActiveTaskName, ws.TrajectoryID, ws.Kind, ws.PermissionSpec, ws.Questions})
+	return sha256.Sum256(input)
 }

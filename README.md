@@ -36,7 +36,7 @@ After [installing Nectere](#quick-start), open a project in your coding host and
 2. The worker makes the change, runs the relevant tests and submits a report with evidence.
 3. An independent verifier checks the result. A blocking objection can send the task back for another attempt.
 
-Open the swarm card to follow the work and see the review. The [first swarm walkthrough](docs/first-swarm.md) shows how to inspect a signed handoff, retry a failed check and recover after a restart.
+Open the swarm card to see the result and anything that needs a decision. Expand the graph for dependencies. [Why this team?](docs/outcomes-and-specialists.md) explains specialist suggestions and the evidence behind each result. The [first swarm walkthrough](docs/first-swarm.md) shows how to inspect a signed handoff, retry a failed check and recover after a restart.
 
 ## When to use more than one worker
 
@@ -100,7 +100,7 @@ For a quick check while editing swarm policy, run `make test-swarm-fast`. It exe
 | Surface | What it gives you |
 | :--- | :--- |
 | **Live UI & Inline Cards** | Interactive SEP-1865 inline chat cards (`swarm-card`, `mesh-card`, `proof-card`), Antigravity AuxPane Graph Inspector (TD/LR, Living ASCII plasma grid, Elemental badges), Claude interactive TUI (`nectere-tui`), and standalone browser dashboard. |
-| **6 Core Profiles + Optional Catalog (`agents/`)** | Start with the **6 core profiles** (`nexum-worker`, `nexum-verifier`, `dag-coordinator`, `swarm-researcher`, `red-team-auditor`, `synthesizer`). Add from **26 optional specialists/experimental subagents** and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) only when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
+| **6 Core Profiles + Optional Catalog (`agents/`)** | Start with **Worker** (`nexum-worker`) and **Verifier** (`nexum-verifier`). The other core profiles cover pipeline supervision, research, adversarial review and synthesis. Add from **26 optional specialists/experimental subagents** and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) only when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
 | **Live-Catalog Model Routing** | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |
 | **31 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server, HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
 | **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, research-audit-synthesize, and fork-and-vote flows. |

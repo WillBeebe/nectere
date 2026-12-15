@@ -11,6 +11,17 @@ import (
 )
 
 func TestVerifierRotation_RewritesPreClaimPinnedWitnesses(t *testing.T) {
+	t.Setenv(EnvGuidedReview, "")
+	testVerifierRotationPins(t, false)
+}
+
+func TestGuidedWitnessRotationPreservesPreClaimPins(t *testing.T) {
+	t.Setenv(EnvGuidedReview, "1")
+	testVerifierRotationPins(t, true)
+}
+
+func testVerifierRotationPins(t *testing.T, guided bool) {
+	t.Helper()
 	h := newCascadeHarness(t, withNoLS())
 	f := h.initSwarm("conv-rot-rewrite", "Rotation Rewrite", "Rewrite pre-claim pinned witnesses on verifier rotation", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
@@ -50,6 +61,12 @@ func TestVerifierRotation_RewritesPreClaimPinnedWitnesses(t *testing.T) {
 	h.mgr.triggerDeferredDispatches(context.Background())
 
 	snap := f.state()
+	if guided {
+		wantEq(t, snap.Members["vo-1"].State, MemberStateWaiting, "named verifier should remain available")
+		wantTrue(t, slices.Equal(snap.Tasks["t1_down"].RequiredWitnesses, []string{"vo-1", "vg-1"}),
+			"guided rotation lost a required reviewer")
+		return
+	}
 	wantEq(t, snap.Members["vo-1"].State, MemberStateKilled, "bloated vo-1 should be retired")
 	wantEq(t, snap.Members["vo-2"].State, MemberStateWaiting, "healthy vo-2 should remain live")
 	t1 := snap.Tasks["t1_down"]

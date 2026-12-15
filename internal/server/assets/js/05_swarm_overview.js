@@ -510,6 +510,10 @@
     const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
     if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) return;
     if (sw) syncGoalCaption(sw);
+    if (N.outcome?.render(sw, v, scope)) {
+      if (sw) renderBoardHeaderBar(sw);
+      return;
+    }
     const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = sw
       ? filteredSwarmItems(sw)
       : { tasks: [], accords: [], allTasks: [], allAccords: [], pendingSet: new Set(), lineage: { supersededBy: new Map(), bypassedBy: new Map() } };

@@ -132,6 +132,52 @@
   }
 
   let [healthInFlight, lastHealthAt, fedInFlight, fedPendingForce, fedReqSeq, lastFedAt] = [false, 0, false, false, 0, 0];
+  // Lazy mesh discovery (outcome-first plan section 5): an ordinary local
+  // health refresh never queries Comlink federation peers. Background
+  // refreshes query only when a cheap signal says the mesh matters; an
+  // explicit open (freshness popover, manual sync, retry, peers drawer) or a
+  // direct refreshFederationPeers() call always queries.
+  const MESH_KNOWN_KEY = 'nectere.meshConfigured';
+  const MESH_REQUIRED_POLICIES = new Set(['prefer_mesh', 'mesh_only']);
+  let meshKnownHint = false;
+  try { meshKnownHint = root.localStorage?.getItem(MESH_KNOWN_KEY) === '1'; } catch (_) {}
+  const meshDiscovery = { lastReason: '', lastQueryAt: 0, queries: 0, skipped: 0 };
+  function writeMeshKnownHint(on) {
+    const next = Boolean(on);
+    if (next === meshKnownHint) return;
+    meshKnownHint = next;
+    try {
+      if (next) root.localStorage?.setItem(MESH_KNOWN_KEY, '1');
+      else root.localStorage?.removeItem(MESH_KNOWN_KEY);
+    } catch (_) {}
+  }
+  function meshDiscoveryReason(stArg) {
+    const st = stArg || (N.store ? N.store.getState() : null);
+    const health = st ? st.health?.data : S.health;
+    // Additive health signal: honored when a server reports it; never required.
+    if (health && (health.federation_configured === true || health.comlink_configured === true)) return 'configured';
+    const mesh = st ? (st.mesh || {}) : getMesh();
+    if (mesh.snap && mesh.snap.configured) return 'configured';
+    if (String(mesh.error || '').trim()) return 'error';
+    if (meshKnownHint) return 'configured';
+    const policy = String((st ? st.prefs?.meshPlacementPolicy : (N.ui?.getMeshPlacementPolicy?.() || S.uiPrefs?.meshPlacementPolicy)) || '')
+      .trim().toLowerCase();
+    if (MESH_REQUIRED_POLICIES.has(policy)) return 'placement';
+    const sw = st ? N.selectors?.selectActiveSwarm?.(st) : S.activeSwarm;
+    const members = sw && typeof sw === 'object' ? Object.values(sw.members || {}) : [];
+    if (members.some((m) => m && (m.transport === 'comlink' || String(m.comlink_peer || '').trim()))) return 'remote_work';
+    return '';
+  }
+  function maybeRefreshFederationPeers(force = false) {
+    const reason = meshDiscoveryReason();
+    meshDiscovery.lastReason = reason;
+    if (!reason) {
+      meshDiscovery.skipped += 1;
+      return false;
+    }
+    void refreshFederationPeers(force);
+    return true;
+  }
   async function refreshFederationPeers(force = false) {
     if (!force && lastFedAt > 0 && (Date.now() - lastFedAt) < 20000) return;
     if (fedInFlight) {
@@ -140,6 +186,8 @@
     }
     fedInFlight = true;
     const reqSeq = ++fedReqSeq;
+    meshDiscovery.queries += 1;
+    meshDiscovery.lastQueryAt = Date.now();
     try {
       const res = await N.api.postJson('/api/mcp/call', { name: 'nex_federation_peers', arguments: { include_offline: true } });
       if (reqSeq !== fedReqSeq) return;
@@ -154,6 +202,8 @@
         );
         const nextSnap = keep ? (snap || curMesh.snap || { configured: true, count: 0, eligible_count: 0, peers: [] }) : null;
         const nextErr = keep ? (errMsg || 'Comlink federation check failed') : '';
+        if (!keep) writeMeshKnownHint(false);
+        else if (nextSnap?.configured) writeMeshKnownHint(true);
         if (N.store && N.actions?.meshError) {
           N.store.dispatch(N.actions.meshError(nextErr, { snap: nextSnap, updatedAt: now }));
         } else {
@@ -163,6 +213,7 @@
         }
       } else {
         const nextErr = snap?.configured ? errMsg : '';
+        writeMeshKnownHint(Boolean(snap?.configured));
         if (N.store && N.actions?.meshLoaded) {
           N.store.dispatch(N.actions.meshLoaded(snap || null, nextErr, now));
         } else {
@@ -177,18 +228,31 @@
       const [msg, st] = [String(err?.message || '').trim(), Number(err?.status || 0)];
       const now = Date.now();
       const curMesh = getMesh();
-      if (st === 404 || st === 501 || st === 503 || !curMesh.snap?.configured) {
+      if (st === 404 || st === 501 || st === 503) {
+        writeMeshKnownHint(false);
         if (N.store && N.actions?.meshLoaded) {
           N.store.dispatch(N.actions.meshLoaded(null, '', now));
         } else {
           S.federationMesh = null;
           S.federationError = '';
+          S.federationUpdatedAt = now;
         }
-      } else if (N.ui?.isCredentialErrorText?.(msg)) {
+      } else if (st === 401 || st === 403 || N.ui?.isCredentialErrorText?.(msg)) {
+        const errText = msg || `HTTP ${st} unauthorized`;
         if (N.store && N.actions?.meshError) {
-          N.store.dispatch(N.actions.meshError(msg, { updatedAt: now }));
+          N.store.dispatch(N.actions.meshError(errText, { updatedAt: now }));
         } else {
-          S.federationError = msg;
+          S.federationError = errText;
+          S.federationUpdatedAt = now;
+        }
+      } else if (!curMesh.snap?.configured) {
+        writeMeshKnownHint(false);
+        if (N.store && N.actions?.meshLoaded) {
+          N.store.dispatch(N.actions.meshLoaded(null, '', now));
+        } else {
+          S.federationMesh = null;
+          S.federationError = '';
+          S.federationUpdatedAt = now;
         }
       }
       lastFedAt = now;
@@ -205,9 +269,10 @@
       }
     }
   }
-  async function refreshHealth(force = false) {
+  async function refreshHealth(force = false, opts = {}) {
+    const explicitMesh = Boolean(opts && opts.mesh === 'explicit');
+    if (explicitMesh) void refreshFederationPeers(true);
     if (!force && getHealth().streamMode === 'sse' && lastHealthAt > 0 && (Date.now() - lastHealthAt) < 30000) return;
-    void refreshFederationPeers(force);
     if (healthInFlight) return;
     healthInFlight = true;
     const body = qs('freshness-popover-body');
@@ -236,6 +301,8 @@
       }
       if (body) body.innerHTML = `<div><strong>Sidecar unreachable</strong></div><div class="muted-text">${esc(redactPaths(err.message))}</div>`;
     } finally { healthInFlight = false; }
+    // Evaluated after health lands so an additive health signal can apply.
+    if (!explicitMesh) maybeRefreshFederationPeers(force);
     if (!N.store) {
       N.ui.renderFederationMesh?.();
       N.ui.updateFreshnessUI();
@@ -282,7 +349,10 @@
       const raw = d?.model_icon_pack ?? d?.modelIconPack;
       if (raw) N.ui.setModelIconPack(raw, { persist: false, fromServer: true });
       const rawPolicy = d?.mesh_placement_policy ?? d?.meshPlacementPolicy;
-      if (rawPolicy !== undefined && N.ui.setMeshPlacementPolicy) N.ui.setMeshPlacementPolicy(rawPolicy, { persist: false, fromServer: true });
+      if (rawPolicy !== undefined && N.ui.setMeshPlacementPolicy) {
+        N.ui.setMeshPlacementPolicy(rawPolicy, { persist: false, fromServer: true });
+        if (meshDiscoveryReason() === 'placement') void refreshFederationPeers(false);
+      }
       const rawOrient = d?.graph_orientation ?? d?.graphOrientation;
       if (rawOrient && N.ui.setGraphOrientation) N.ui.setGraphOrientation(rawOrient, { persist: false, fromServer: true });
       const rawProg = d?.progress_style ?? d?.progressStyle;
@@ -305,9 +375,9 @@
       }
     } catch (_) {}
   }
-  function syncNow(forceUsage = false) {
+  function syncNow(forceUsage = false, opts = {}) {
     N.ui.closeAllPopovers();
-    refreshHealth(true);
+    refreshHealth(true, opts);
     loadModels();
     loadPrefs();
     N.swarm.refresh({ priority: 'high' });
@@ -326,7 +396,18 @@
     if (h.streamMode !== 'sse' && h.lastSyncAt) N.ui.updateFreshnessUI();
   }
 
-  Object.assign(N, { switchSubTab, refreshHealth, refreshFederationPeers, loadPrefs });
+  Object.assign(N, {
+    switchSubTab, refreshHealth, refreshFederationPeers, loadPrefs,
+    meshDiscoveryReason: () => meshDiscoveryReason(),
+    getMeshDiscoveryStats: () => ({ ...meshDiscovery, knownHint: meshKnownHint }),
+  });
+  if (N.store && typeof N.store.subscribe === 'function') {
+    // Placement turning mesh-dependent or remote members appearing (existing
+    // remote work) are cheap local signals; react without waiting for a tick.
+    N.store.subscribe((st) => meshDiscoveryReason(st), (reason) => {
+      if (reason === 'placement' || reason === 'remote_work') void refreshFederationPeers(false);
+    }, Object.is);
+  }
   N.ui.bindConfirmDialog();
   N.ui.bindPopovers((panelId) => {
     if (panelId === 'swarm-switcher-popover') {
@@ -334,7 +415,8 @@
       syncSseSwarmId();
       N.swarm.refresh({ background: true });
     } else if (panelId === 'freshness-popover') {
-      refreshHealth(true);
+      // Explicitly opening the mesh/freshness details always loads peers.
+      refreshHealth(true, { mesh: 'explicit' });
       if (getHealth().consecutiveErrors >= 1) syncNow();
     }
   });
@@ -353,8 +435,8 @@
   document.querySelectorAll('.subtab').forEach((b) => b.addEventListener('click', () => switchSubTab(b.dataset.subtab)));
   N.ui.bindTablistKeyboard('.subtabs', (b) => switchSubTab(b.dataset.subtab));
   [
-    ['btn-manual-sync', () => syncNow(true)],
-    ['btn-retry-connection', () => syncNow(true)], ['btn-refresh-creds', () => N.api.requestCredentialRefresh()],
+    ['btn-manual-sync', () => syncNow(true, { mesh: 'explicit' })],
+    ['btn-retry-connection', () => syncNow(true, { mesh: 'explicit' })], ['btn-refresh-creds', () => N.api.requestCredentialRefresh()],
     ['btn-popover-refresh-creds', () => N.api.requestCredentialRefresh()],
   ].forEach(([id, fn]) => qs(id)?.addEventListener('click', fn));
   N.ui.bindPrefsControls?.();

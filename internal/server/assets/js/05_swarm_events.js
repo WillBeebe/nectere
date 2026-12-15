@@ -88,7 +88,7 @@
         const peersTot = sw ? partitionWorkspacePeers(sw, rep).total : 0;
         const style = N.ui?.getProgressStyle?.() || 'breakout';
         const swSig = !sw ? 'none' : [
-          sw.swarm_id, sw.status || '', sw.title || '', sw.created_at || '', sw.board_seq || 0,
+          sw.swarm_id, sw.status || '', sw.title || '', sw.created_at || '', sw.board_seq || 0, sw.outcome?.view_token || '',
           sw.coordinator_conversation_id || '', sw.goal_store_mode || '', sw.consensus_mode || '', sw.epoch_height || 0,
           sw.protocol_version || 0, sw.state_root || '', sw.permission_policy || '', sw.default_witness_strategy || '',
           sw.default_witness_count || 0, sw.nexum_goal_id || '', sw.nexum_plan_head || '',
@@ -97,7 +97,7 @@
           Object.values(sw.members || {}).map((m) => `${m.name}:${m.state}`).sort().join(','),
           (sw.task_order || []).map((n) => `${n}:${sw.tasks?.[n]?.status || ''}:${sw.tasks?.[n]?.assignee || ''}`).join(','),
           (sw.accord_order || []).map((id) => `${id}:${sw.accords?.[id]?.phase || ''}:${accordWinner(sw.accords?.[id])}`).join(','),
-          (sw.attention || []).filter((a) => a.pending).map((a) => `${a.id}:${a.member_name || ''}:${a.kind || ''}`).join(','),
+          (sw.attention || []).filter((a) => a.pending).map((a) => `${a.id}:${a.revision}:${a.decision_state}:${a.member_name || ''}:${a.kind || ''}`).join(','),
         ].join('|');
         const selKey = sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '';
         return {
@@ -177,6 +177,7 @@
         const wsGraphSig = `${ws.graphAt || 0}:${ws.graphWsKey || ''}:${ws.graphLoading ? 1 : 0}:${ws.graphError || ''}:${(ws.graph?.swarms || []).length}`;
         const swKey = !sw ? 'none' : [
           sw.swarm_id, sw.status || '', sw.goal_purpose || '', sw.constraints || '',
+          sw.outcome?.view_token || '', sw.routing?.decisions?.[0]?.id || '',
           (sw.task_order || []).map((n) => {
             const t = sw.tasks?.[n];
             return t ? `${n}:${t.status}:${t.assignee || ''}:${t.generation || 1}:${(t.reviews || []).length}:${hasBlockingDissent(t) ? 1 : 0}:${(t.child_swarm_ids || []).join('+')}:${t.delegated_child_swarm_id || ''}` : n;

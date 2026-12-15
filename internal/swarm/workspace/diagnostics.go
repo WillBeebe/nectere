@@ -55,6 +55,10 @@ func (c *Coordinator) RefreshRepoIdentity(ctx context.Context, key string, timeo
 }
 
 func cloneWorkspaceEvent(e WorkspaceEvent) WorkspaceEvent {
+	if e.Wake != nil {
+		wake := *e.Wake
+		e.Wake = &wake
+	}
 	e.Paths = slices.Clone(e.Paths)
 	e.OriginSig = slices.Clone(e.OriginSig)
 	if e.ArtifactRef != nil {

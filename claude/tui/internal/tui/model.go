@@ -183,10 +183,13 @@ type (
 		Err      error
 	}
 	AttentionResolvedMsg struct {
-		EventID string
-		Allow   bool
-		Swarm   *SwarmSnapshot
-		Err     error
+		Outcome        *SwarmOutcome
+		EffectiveStats *EffectiveTaskStats
+		Revision       string
+		EventID        string
+		Allow          bool
+		Swarm          *SwarmSnapshot
+		Err            error
 	}
 	StopGuardResultMsg struct {
 		Decision string
@@ -520,6 +523,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Detail != nil && msg.Detail.Swarm != nil {
+			if !m.acceptSwarmUpdate(msg.Detail.Swarm) {
+				return m, nil
+			}
 			m.swarmDetail = msg.Detail
 			m.activeSwarmID = msg.Detail.Swarm.SwarmID
 			if m.daemon != nil {
@@ -576,7 +582,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Toast != "" {
 			m.setToast(msg.Toast, false)
 		}
-		if msg.SwarmDetail != nil && msg.SwarmDetail.Swarm != nil {
+		if msg.SwarmDetail != nil && m.acceptSwarmUpdate(msg.SwarmDetail.Swarm) {
 			m.swarmDetail = msg.SwarmDetail
 		}
 		m.refreshInspectorViewport()
@@ -601,10 +607,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case AttentionResolvedMsg:
 		if msg.Err != nil {
 			m.setToast("Attention error: "+msg.Err.Error(), true)
+			if m.daemon != nil && msg.Revision != "" && m.pendingAttention != nil && m.pendingAttention.Revision == msg.Revision {
+				m.pendingAttention = nil
+				if m.activeModal == ModalAttention {
+					m.activeModal = ModalNone
+					m.attnInput.Blur()
+				}
+				return m, m.loadSwarmCmd(m.activeSwarmID)
+			}
 		} else {
-			m.handledAttnIDs[msg.EventID] = true
-			if msg.Swarm != nil && m.swarmDetail != nil {
+			if current := m.pendingAttention; current != nil && (current.ID != msg.EventID || current.Revision != msg.Revision) {
+				return m, nil
+			}
+			m.handledAttnIDs[AttentionEvent{ID: msg.EventID, Revision: msg.Revision}.presentationKey()] = true
+			if m.swarmDetail != nil && m.acceptSwarmUpdate(msg.Swarm) {
 				m.swarmDetail.Swarm = msg.Swarm
+				m.swarmDetail.Outcome = msg.Outcome
+				m.swarmDetail.EffectiveStats = msg.EffectiveStats
 			}
 			m.pendingAttention = nil
 			if m.activeModal == ModalAttention {

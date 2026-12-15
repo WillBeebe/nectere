@@ -161,7 +161,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyEsc {
-			m.handledAttnIDs[ev.ID] = true
+			m.handledAttnIDs[ev.presentationKey()] = true
 			m.activeModal = ModalNone
 			m.pendingAttention = nil
 			m.attnInput.Blur()

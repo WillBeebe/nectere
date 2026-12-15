@@ -1,0 +1,195 @@
+[
+  {
+    "requested": "model-a",
+    "mode": "json",
+    "status": 200,
+    "returned": "model-a",
+    "usage": {
+      "completion_tokens": 1175,
+      "prompt_tokens": 287,
+      "total_tokens": 1462
+    },
+    "finish": "stop",
+    "error": "JSONDecodeError",
+    "elapsed_ms": 12222,
+    "route": "ada"
+  },
+  {
+    "requested": "model-a",
+    "mode": "tool",
+    "status": 200,
+    "returned": "model-a",
+    "usage": {
+      "completion_tokens": 1124,
+      "prompt_tokens": 1215,
+      "total_tokens": 2339
+    },
+    "finish": "tool_calls",
+    "schema": "valid",
+    "missed": [],
+    "specialist": 6,
+    "routine": 6,
+    "elapsed_ms": 12677,
+    "route": "ada"
+  },
+  {
+    "requested": "grok-4.7",
+    "mode": "json",
+    "status": 401,
+    "code": "invalid_api_key",
+    "elapsed_ms": 580,
+    "route": "ada"
+  },
+  {
+    "requested": "grok-4.7",
+    "mode": "tool",
+    "status": 401,
+    "code": "invalid_api_key",
+    "elapsed_ms": 909,
+    "route": "ada"
+  },
+  {
+    "requested": "glm-5.3-flash",
+    "mode": "json",
+    "status": 200,
+    "returned": "glm-5.3-flash",
+    "usage": {
+      "completion_tokens": 3193,
+      "prompt_tokens": 253,
+      "total_tokens": 3446
+    },
+    "finish": "stop",
+    "schema": "valid",
+    "missed": [],
+    "specialist": 6,
+    "routine": 6,
+    "elapsed_ms": 63580,
+    "route": "ada"
+  },
+  {
+    "requested": "glm-5.3-flash",
+    "mode": "tool",
+    "status": 200,
+    "returned": "glm-5.3-flash",
+    "usage": {
+      "completion_tokens": 1911,
+      "prompt_tokens": 1108,
+      "total_tokens": 3019
+    },
+    "finish": "tool_calls",
+    "schema": "valid",
+    "missed": [
+      "k"
+    ],
+    "specialist": 6,
+    "routine": 5,
+    "elapsed_ms": 33686,
+    "route": "ada"
+  },
+  {
+    "requested": "deepseek-flash",
+    "mode": "json",
+    "status": 402,
+    "code": "insufficient_quota",
+    "elapsed_ms": 1390,
+    "route": "ada"
+  },
+  {
+    "requested": "deepseek-flash",
+    "mode": "tool",
+    "status": 402,
+    "code": "insufficient_quota",
+    "elapsed_ms": 1195,
+    "route": "ada"
+  },
+  {
+    "requested": "kimi-k3",
+    "mode": "json",
+    "status": 200,
+    "returned": "kimi-k3",
+    "usage": {
+      "completion_tokens": 1227,
+      "prompt_tokens": 246,
+      "total_tokens": 1473
+    },
+    "finish": "stop",
+    "schema": "valid",
+    "missed": [
+      "k"
+    ],
+    "specialist": 6,
+    "routine": 5,
+    "elapsed_ms": 25421,
+    "route": "ada"
+  },
+  {
+    "requested": "kimi-k3",
+    "mode": "tool",
+    "status": 400,
+    "code": "invalid_request_error",
+    "elapsed_ms": 522,
+    "route": "ada"
+  },
+  {
+    "route": "local-cli",
+    "requested": "grok-4.7",
+    "requested_effort": "medium",
+    "returned": "grok-4.7-build",
+    "elapsed_ms": 26080,
+    "mode": "text",
+    "turns": 3,
+    "schema": "invalid_json",
+    "recovered": {
+      "schema": "valid",
+      "missed": [],
+      "specialist": 6,
+      "routine": 6
+    }
+  },
+  {
+    "requested": "model-a",
+    "mode": "schema",
+    "status": 200,
+    "returned": "model-a",
+    "usage": {
+      "completion_tokens": 1059,
+      "prompt_tokens": 287,
+      "total_tokens": 1346
+    },
+    "finish": "stop",
+    "schema": "valid",
+    "missed": [],
+    "specialist": 6,
+    "routine": 6,
+    "elapsed_ms": 10453,
+    "route": "ada"
+  },
+  {
+    "requested": "kimi-k3",
+    "mode": "auto",
+    "status": 200,
+    "returned": "kimi-k3",
+    "usage": {
+      "completion_tokens": 5235,
+      "prompt_tokens": 936,
+      "total_tokens": 6171
+    },
+    "finish": "stop",
+    "schema": "missing_or_wrong_function",
+    "elapsed_ms": 79981,
+    "route": "ada"
+  },
+  {
+    "route": "local-cli",
+    "requested": "grok-4.7",
+    "requested_effort": "medium",
+    "returned": "grok-4.7-build",
+    "elapsed_ms": 34203,
+    "mode": "schema",
+    "turns": 1,
+    "schema": "valid",
+    "missed": [],
+    "specialist": 6,
+    "routine": 6
+  }
+]

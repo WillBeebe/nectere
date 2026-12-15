@@ -14,9 +14,11 @@ import (
 // Project derives local, repairable views from a finalized attempt. Projection
 // failures must never cause the caller to submit the signed settlement again.
 // Neither a report nor a graph entry authorizes a subsequent operation.
-func Project(dir string, h nex.TaskHandoff, taskID, resultHash string, now time.Time) {
+// The return value covers the signed handoff alone. It does not attest to
+// artifact availability or successful projection to the local graph.
+func Project(dir string, h nex.TaskHandoff, taskID, resultHash string, now time.Time) bool {
 	if dir == "" {
-		return
+		return false
 	}
 	result := h.Result
 	status, summary := "attention", fmt.Sprintf("Task %s ended as %s.", taskID, result.Outcome)
@@ -63,6 +65,7 @@ func Project(dir string, h nex.TaskHandoff, taskID, resultHash string, now time.
 	if err != nil {
 		log.Printf("cooperation: report task %s: %v", taskID, err)
 	}
+	return handoffVerified
 }
 
 func publishReport(dir, hash string, data []byte) error {
