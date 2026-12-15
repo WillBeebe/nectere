@@ -133,10 +133,17 @@ func resolveTestHandset(raw string) (string, string) {
 // It skips unless NECTERE_COMPUTE_TEST_HANDSET points to a built executable comlink binary.
 func pairedBridges(t *testing.T) (*comlinkbridge.Bridge, *comlinkbridge.Bridge) {
 	t.Helper()
-
 	handsetBin, skipReason := resolveTestHandset(os.Getenv(testHandsetEnv))
 	if skipReason != "" {
 		t.Skip(skipReason)
+	}
+	return pairedBridgesConfigured(t, false, false, handsetBin)
+}
+
+func pairedBridgesConfigured(t *testing.T, inProcA, inProcB bool, handsetBin string) (*comlinkbridge.Bridge, *comlinkbridge.Bridge) {
+	t.Helper()
+	if (!inProcA || !inProcB) && handsetBin == "" {
+		t.Fatal("handset binary required when either peer runs in subprocess mode")
 	}
 
 	// Isolate bridges from any ambient Comlink allowlist/policy env vars so no
@@ -148,6 +155,8 @@ func pairedBridges(t *testing.T) (*comlinkbridge.Bridge, *comlinkbridge.Bridge) 
 		comlinkbridge.EnvWorkspacePeers,
 		comlinkbridge.EnvOwnerPubKey,
 		comlinkbridge.EnvAutoCheckpointWorkspace,
+		comlinkbridge.EnvComlinkMode,
+		comlinkbridge.EnvComlinkInProcess,
 		"NECTERE_COMLINK_DUAL_LANE",
 		"NECTERE_COMLINK_DATA_LANES",
 		"COMLINK_LOCAL_CONFIG",
@@ -250,9 +259,14 @@ func pairedBridges(t *testing.T) (*comlinkbridge.Bridge, *comlinkbridge.Bridge) 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	startBridge := func(self, other fixturePeer) *comlinkbridge.Bridge {
+	startBridge := func(self, other fixturePeer, inProc bool) *comlinkbridge.Bridge {
+		bin := handsetBin
+		if inProc {
+			bin = ""
+		}
 		cfg := comlinkbridge.Config{
-			HandsetBinary:       handsetBin,
+			InProcess:           inProc,
+			HandsetBinary:       bin,
 			LocalConfig:         self.localCfgPath,
 			StateDir:            self.stateDir,
 			DataDir:             self.dataDir,
@@ -276,8 +290,8 @@ func pairedBridges(t *testing.T) (*comlinkbridge.Bridge, *comlinkbridge.Bridge) 
 		return br
 	}
 
-	bridgeA := startBridge(peerA, peerB)
-	bridgeB := startBridge(peerB, peerA)
+	bridgeA := startBridge(peerA, peerB, inProcA)
+	bridgeB := startBridge(peerB, peerA, inProcB)
 
 	circuitVerified := func(br *comlinkbridge.Bridge, peerNum, wantPubID string) (comlinkbridge.CircuitSnapshot, bool) {
 		info, ok := br.Federation.CircuitInfo(peerNum)

@@ -481,6 +481,13 @@ func (e *endpoint) provideReserve(ctx context.Context, pc PeerConfig, j compute.
 }
 
 func verifyProtocol(ctx context.Context, c comlinkbridge.Carrier, call string, r compute.Request) error {
+	if direct, ok := c.(comlinkbridge.DirectAgreementCarrier); ok {
+		spec, selfID, peerID, err := direct.ViewAgreementOnCall(ctx, r.ProtocolID, call)
+		if err != nil {
+			return fmt.Errorf("provider agreement unavailable: %w", err)
+		}
+		return compute.CheckProtocol(r, spec, peerID, selfID)
+	}
 	raw, err := c.AgreementViewOnCall(ctx, r.ProtocolID, call)
 	if err != nil {
 		return fmt.Errorf("provider agreement unavailable: %w", err)
@@ -616,6 +623,22 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 		r := compute.Request{Job: j, Agreement: agreement}
 		// The stable nonce and deterministic signatures let Comlink recover the
 		// exact stored opening after unknown delivery without a new operation.
+		if e.agreementOpenFn == nil {
+			if direct, ok := c.(comlinkbridge.DirectAgreementCarrier); ok {
+				pt := compute.ProtocolTerms(r)
+				terms := pt.Terms
+				protoID, err := direct.OpenAgreementTerms(ctx, call, pt.Purpose, pt.Outcome, pt.Scope, pt.Nonce, &terms)
+				if err != nil {
+					return Response{}, fmt.Errorf("open protocol: %w", err)
+				}
+				if protoID == "" {
+					return Response{}, errors.New("invalid agreement response")
+				}
+				r.ProtocolID = protoID
+				m.Request = &r
+				break
+			}
+		}
 		openAgreement := func(ctx context.Context, cl comlinkbridge.Carrier, args map[string]any) ([]byte, error) {
 			return cl.AgreementOpen(ctx, args)
 		}

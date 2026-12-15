@@ -22,8 +22,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
+	"github.com/WillBeebe/comlink/delivery"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
@@ -172,8 +172,8 @@ const (
 	EventCapability             = "comlink.fyi/events"
 	EventNotification           = "notifications/comlink.fyi/event"
 	EventVersion                = 1
-	OutcomesCapability          = "comlink.fyi/outcomes"
-	OutcomesVersion             = 1
+	OutcomesCapability          = delivery.Capability
+	OutcomesVersion             = delivery.Version
 	DefaultEndpoint             = "https://api.comlink.fyi/mcp"
 	MaxAllowedCalls             = 128
 	DefaultMaxCalls             = MaxAllowedCalls
@@ -182,14 +182,15 @@ const (
 	MaxEventTextBytes           = 65536
 	DefaultBackpressureDebounce = 2 * time.Second
 
-	// Delivery outcomes matching origin-comlink internal/delivery (comlink.fyi/outcomes v1).
-	OutcomeNotSubmitted    = "not_submitted"
-	OutcomeRefused         = "refused"
-	OutcomeSwitchAccepted  = "switch_accepted"
-	OutcomeUnknown         = "unknown"
-	OutcomeCallClosed      = "call_closed"
-	maxDeliveryReasonRunes = 160
+	// Delivery outcomes aliased from github.com/WillBeebe/comlink/delivery (comlink.fyi/outcomes v1).
+	OutcomeNotSubmitted   = delivery.NotSubmitted
+	OutcomeRefused        = delivery.Refused
+	OutcomeSwitchAccepted = delivery.SwitchAccepted
+	OutcomeUnknown        = delivery.Unknown
+	OutcomeCallClosed     = delivery.CallClosed
 
+	EnvComlinkMode             = "NECTERE_COMLINK_MODE"
+	EnvComlinkInProcess        = "NECTERE_COMLINK_INPROCESS"
 	EnvWorkspacePeers          = "NECTERE_COMLINK_WORKSPACE_PEERS"
 	EnvHostLabel               = "NECTERE_HOST_LABEL"
 	EnvComlinkEventRingCap     = "NECTERE_COMLINK_EVENT_RING_CAP"
@@ -249,6 +250,7 @@ type Event struct {
 
 // Config configures the optional persistent Comlink handset bridge.
 type Config struct {
+	InProcess               bool
 	AgreementUnixHeight     bool
 	HandsetBinary           string
 	LocalConfig             string
@@ -289,12 +291,28 @@ func defaultHostLabel() string {
 	return DefaultHostLabel()
 }
 
+func comlinkInProcessFromEnv() bool {
+	if mode := strings.ToLower(strings.TrimSpace(os.Getenv(EnvComlinkMode))); mode != "" {
+		switch mode {
+		case "inproc":
+			return true
+		case "subprocess":
+			return false
+		default:
+			return false
+		}
+	}
+	return parseEnvTruthy(os.Getenv(EnvComlinkInProcess))
+}
+
 // ConfigFromEnv reads optional Comlink bridge settings from environment variables.
-// Returns (cfg, false) when NECTERE_COMLINK_HANDSET or NECTERE_COMLINK_STATE is unset.
+// Returns (cfg, false) when NECTERE_COMLINK_STATE is unset, or when subprocess
+// mode (the default) is active and NECTERE_COMLINK_HANDSET is unset.
 func ConfigFromEnv() (Config, bool) {
+	inProc := comlinkInProcessFromEnv()
 	bin := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_HANDSET"))
 	state := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_STATE"))
-	if bin == "" || state == "" {
+	if state == "" || (!inProc && bin == "") {
 		return Config{}, false
 	}
 	endpoint := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_ENDPOINT"))
@@ -318,6 +336,7 @@ func ConfigFromEnv() (Config, bool) {
 		dataDir = state
 	}
 	return Config{
+		InProcess:               inProc,
 		HandsetBinary:           bin,
 		AgreementUnixHeight:     strings.TrimSpace(os.Getenv("NECTERE_COMPUTE_CONFIG")) != "",
 		LocalConfig:             strings.TrimSpace(os.Getenv("NECTERE_COMLINK_LOCAL_CONFIG")),
@@ -454,14 +473,9 @@ type Client struct {
 	outcomesNegotiated atomic.Bool  // true when handset negotiated comlink.fyi/outcomes v1
 }
 
-// DeliveryEnvelope mirrors origin-comlink internal/delivery.Envelope (comlink.fyi/outcomes v1).
+// DeliveryEnvelope aliases github.com/WillBeebe/comlink/delivery.Envelope (comlink.fyi/outcomes v1).
 // switch_accepted means only that the authenticated exchange accepted the packet on this live session.
-type DeliveryEnvelope struct {
-	Outcome string `json:"outcome"`
-	Call    string `json:"call,omitempty"`
-	Seq     uint64 `json:"seq,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-}
+type DeliveryEnvelope = delivery.Envelope
 
 // DeliveryError wraps a failed Comlink packet submission with its classified DeliveryEnvelope.
 type DeliveryError struct {
@@ -501,49 +515,23 @@ func DeliveryEnvelopeFromError(err error) (DeliveryEnvelope, bool) {
 	if errors.As(err, &de) && de != nil {
 		return de.Envelope, true
 	}
-	return DeliveryEnvelope{Outcome: OutcomeUnknown, Reason: boundDeliveryReason(err.Error())}, false
-}
-
-func validDeliveryOutcome(outcome string) bool {
-	switch outcome {
-	case OutcomeNotSubmitted, OutcomeRefused, OutcomeSwitchAccepted, OutcomeUnknown, OutcomeCallClosed:
-		return true
-	default:
-		return false
+	var dErr *delivery.Error
+	if errors.As(err, &dErr) && dErr != nil {
+		return dErr.Envelope, true
 	}
+	return DeliveryEnvelope{Outcome: OutcomeUnknown, Reason: delivery.BoundReason(err)}, false
 }
 
 func boundDeliveryReason(s string) string {
-	var b strings.Builder
-	n := 0
-	for _, r := range s {
-		if r < 32 || r == 127 {
-			continue
-		}
-		if n >= maxDeliveryReasonRunes {
-			break
-		}
-		b.WriteRune(r)
-		n++
-	}
-	out := b.String()
-	if !utf8.ValidString(out) {
+	if s == "" {
 		return ""
 	}
-	return out
+	return delivery.BoundReason(errors.New(s))
 }
 
 // ParseDeliveryEnvelope parses and validates a comlink.fyi/outcomes v1 DeliveryEnvelope.
 func ParseDeliveryEnvelope(raw json.RawMessage) (DeliveryEnvelope, bool) {
-	if len(raw) == 0 {
-		return DeliveryEnvelope{}, false
-	}
-	var env DeliveryEnvelope
-	if json.Unmarshal(raw, &env) != nil || !validDeliveryOutcome(env.Outcome) {
-		return DeliveryEnvelope{}, false
-	}
-	env.Reason = boundDeliveryReason(env.Reason)
-	return env, true
+	return delivery.Parse(raw)
 }
 
 // mcpArgs validates subprocess-relevant Config fields and constructs the CLI
@@ -604,6 +592,16 @@ func mcpArgs(cfg Config) ([]string, error) {
 		args = append(args, "--auth-header-file", authHeaderFile)
 	}
 	return args, nil
+}
+
+// Connect creates a Comlink Carrier using the in-process handset library when
+// cfg.InProcess is true (unavailable under -tags google3) or the default MCP
+// stdio subprocess otherwise.
+func Connect(parent context.Context, cfg Config, opts ClientOptions) (Carrier, error) {
+	if cfg.InProcess {
+		return ConnectInProcess(parent, cfg, opts)
+	}
+	return ConnectSubprocess(parent, cfg, opts)
 }
 
 // ConnectSubprocess spawns the configured Comlink handset binary in MCP stdio mode,
@@ -756,14 +754,18 @@ func (c *Client) NextEvent(ctx context.Context) (Event, bool) {
 }
 
 func (c *Client) pumpEventsChan(dst chan Event) {
+	runEventChanPump(c.ctx, c.ring, dst)
+}
+
+func runEventChanPump(ctx context.Context, ring *EventRing, dst chan Event) {
 	for {
-		ev, ok := c.ring.Pop(c.ctx)
+		ev, ok := ring.Pop(ctx)
 		if !ok {
 			return
 		}
 		select {
 		case dst <- ev:
-		case <-c.ctx.Done():
+		case <-ctx.Done():
 			return
 		}
 	}
@@ -772,17 +774,30 @@ func (c *Client) pumpEventsChan(dst chan Event) {
 // backpressureLoop runs completely outside readLoop() so outbound SayFrame calls
 // can safely await JSON-RPC replies read by readLoop() with zero self-deadlock.
 func (c *Client) backpressureLoop() {
+	runBackpressureLoop(c.ctx, c.done, c.ring, c.bpCh, c.bpDebounce, c.disableBPFrame, c.onBackpressure, c.SayFrame)
+}
+
+func runBackpressureLoop(
+	ctx context.Context,
+	done <-chan struct{},
+	ring *EventRing,
+	bpCh <-chan BackpressureSignal,
+	bpDebounce time.Duration,
+	disableBPFrame bool,
+	onBackpressure func(BackpressureSignal),
+	sayFrame func(context.Context, string, string) error,
+) {
 	lastSent := make(map[string]time.Time)
 	var lastLog time.Time
 	for {
 		select {
-		case <-c.ctx.Done():
+		case <-ctx.Done():
 			return
-		case <-c.done:
+		case <-done:
 			return
-		case sig := <-c.bpCh:
+		case sig := <-bpCh:
 			now := time.Now()
-			ctrlLen, telLen, droppedNow := c.ring.Stats()
+			ctrlLen, telLen, droppedNow := ring.Stats()
 			liveDepth := ctrlLen + telLen
 			if liveDepth > sig.QueueDepth {
 				sig.QueueDepth = liveDepth
@@ -790,25 +805,25 @@ func (c *Client) backpressureLoop() {
 			if droppedNow > sig.DroppedTelemetry {
 				sig.DroppedTelemetry = droppedNow
 			}
-			if lastLog.IsZero() || now.Sub(lastLog) >= c.bpDebounce {
+			if lastLog.IsZero() || now.Sub(lastLog) >= bpDebounce {
 				lastLog = now
 				log.Printf("[comlinkbridge] queue_pressure call=%s depth=%d cap=%d dropped_telemetry=%d",
 					sig.CallID, sig.QueueDepth, sig.RingCap, sig.DroppedTelemetry)
 			}
-			if c.onBackpressure != nil {
-				c.onBackpressure(sig)
+			if onBackpressure != nil {
+				onBackpressure(sig)
 			}
-			if c.disableBPFrame || sig.CallID == "" || !callHex64Pattern.MatchString(sig.CallID) {
+			if disableBPFrame || sig.CallID == "" || !callHex64Pattern.MatchString(sig.CallID) {
 				continue
 			}
-			if prev, ok := lastSent[sig.CallID]; ok && now.Sub(prev) < c.bpDebounce {
+			if prev, ok := lastSent[sig.CallID]; ok && now.Sub(prev) < bpDebounce {
 				continue
 			}
 			lastSent[sig.CallID] = now
 			// Prune map periodically if many calls churned.
 			if len(lastSent) > 256 {
 				for k, ts := range lastSent {
-					if now.Sub(ts) >= c.bpDebounce*2 {
+					if now.Sub(ts) >= bpDebounce*2 {
 						delete(lastSent, k)
 					}
 				}
@@ -822,8 +837,8 @@ func (c *Client) backpressureLoop() {
 			if err != nil {
 				continue
 			}
-			bpCtx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
-			_ = c.SayFrame(bpCtx, sig.CallID, string(frame))
+			bpCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = sayFrame(bpCtx, sig.CallID, string(frame))
 			cancel()
 		}
 	}
@@ -936,15 +951,7 @@ func (c *Client) readLoop() {
 				c.onTerminal(ev)
 			}
 		}
-		if ev.Type == "say" && ev.Text != "" && strings.Contains(ev.Text, `"nectere_op"`) {
-			var op remoteOpMessage
-			if json.Unmarshal([]byte(ev.Text), &op) == nil && op.NectereOp != "" {
-				ev.parsedOp = &op
-				telemetry.Default().Comlink.ObserveFrame(normalizeNectereOp(op.NectereOp), int64(len(ev.Text)))
-			} else if opName, ok := extractNectereOp(ev.Text); ok {
-				telemetry.Default().Comlink.ObserveFrame(opName, int64(len(ev.Text)))
-			}
-		}
+		classifyInboundSayEvent(&ev)
 		// Non-blocking enqueue into 2-tier mutex ring; NEVER call Say/SayFrame here.
 		dropped, underPressure, depth := c.ring.Push(ev)
 		if dropped || underPressure {

@@ -14,20 +14,21 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/comlink/actioncard"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
 const (
-	ActionCardVersion           = 1
-	ActionCardSchema            = "comlink.action_card/v1"
-	ActionCardReplySchema       = "comlink.action_card_reply/v1"
-	ActionCardWirePrefix        = "comlink-action-card-v1\n"
-	ActionCardReplyWirePrefix   = "comlink-action-card-reply-v1\n"
-	ActionCardReplySignDomain   = "comlink/action-card-reply/v1"
-	MaxActionCardBytes          = 3500
-	MaxActionCardReplyBytes     = 3500
-	MaxActionCardOptions        = 8
+	ActionCardVersion           = actioncard.ActionCardVersion
+	ActionCardSchema            = actioncard.ActionCardSchema
+	ActionCardReplySchema       = actioncard.ActionCardReplySchema
+	ActionCardWirePrefix        = actioncard.ActionCardWirePrefix
+	ActionCardReplyWirePrefix   = actioncard.ActionCardReplyWirePrefix
+	ActionCardReplySignDomain   = actioncard.ActionCardReplySignDomain
+	MaxActionCardBytes          = actioncard.MaxActionCardBytes
+	MaxActionCardReplyBytes     = actioncard.MaxActionCardReplyBytes
+	MaxActionCardOptions        = actioncard.MaxActionCardOptions
 	ActionCardNexumVersion      = NexumProtocolVersion
 	ActionCardAgreementProtocol = ComlinkAgreementV3
 )
@@ -36,27 +37,8 @@ func ActionCardCapabilities() []string {
 	return []string{ActionCardSchema, ComlinkAgreementV3, "nexum/" + NexumProtocolVersion}
 }
 
-type ActionOption struct {
-	ID           string `json:"id"`
-	Label        string `json:"label"`
-	Style        string `json:"style,omitempty"`
-	RequiresText bool   `json:"requires_text,omitempty"`
-}
-
-func (o ActionOption) Validate() error {
-	if !validActionRunes(o.ID, 64, false, charToken) {
-		return errors.New("action_card: invalid option id")
-	}
-	if !validActionRunes(o.Label, 80, false, charLine) {
-		return errors.New("action_card: invalid option label")
-	}
-	switch o.Style {
-	case "", "default", "primary", "destructive":
-		return nil
-	default:
-		return errors.New("action_card: invalid option style")
-	}
-}
+// ActionOption aliases github.com/WillBeebe/comlink/actioncard.ActionOption.
+type ActionOption = actioncard.ActionOption
 
 type ActionCard struct {
 	Schema            string         `json:"schema"`
@@ -96,33 +78,27 @@ func firstNonNilErr(errs ...error) error {
 func (c ActionCard) Validate() error { _, err := c.validateAndMarshal(); return err }
 
 func (c ActionCard) validateAndMarshal() ([]byte, error) {
-	if c.Schema != ActionCardSchema {
-		return nil, errors.New("action_card: unexpected schema")
+	base := actioncard.ActionCard{
+		Schema:    c.Schema,
+		ID:        c.ID,
+		Kind:      c.Kind,
+		SwarmID:   c.SwarmID,
+		TaskName:  c.TaskName,
+		GateID:    c.GateID,
+		Title:     c.Title,
+		Summary:   c.Summary,
+		Actions:   c.Actions,
+		ExpiresAt: c.ExpiresAt,
+		Nonce:     c.Nonce,
+	}
+	if err := base.Validate(); err != nil {
+		return nil, err
 	}
 	if err := firstNonNilErr(
-		checkActionGroup("action_card", "invalid id", 128, false, charToken, c.ID),
-		checkActionGroup("action_card", "invalid kind", 64, false, charToken, c.Kind),
-		checkActionGroup("action_card", "invalid title", 160, false, charLine, c.Title),
-		checkActionGroup("action_card", "invalid summary", 2000, true, charText, c.Summary),
-		checkActionGroup("action_card", "invalid nonce", 128, false, charToken, c.Nonce),
-		checkActionGroup("action_card", "invalid swarm/task/gate identifier", 128, true, charToken, c.SwarmID, c.TaskName, c.GateID),
 		checkActionGroup("action_card", "invalid capability metadata", 64, true, charToken, c.NexumVersion, c.AgreementProtocol),
 		checkActionGroup("action_card", "invalid capability entry", 64, false, charToken, c.Capabilities...),
 	); err != nil {
 		return nil, err
-	}
-	if len(c.Actions) == 0 || len(c.Actions) > MaxActionCardOptions {
-		return nil, fmt.Errorf("action_card: expected 1..%d action options", MaxActionCardOptions)
-	}
-	seen := make(map[string]struct{}, len(c.Actions))
-	for _, opt := range c.Actions {
-		if err := opt.Validate(); err != nil {
-			return nil, err
-		}
-		if _, dup := seen[opt.ID]; dup {
-			return nil, errors.New("action_card: duplicate action option id")
-		}
-		seen[opt.ID] = struct{}{}
 	}
 	return c.MarshalJSONBounded()
 }
@@ -221,73 +197,8 @@ func ParseActionCardWire(text string) (ActionCard, bool, error) {
 	return card, true, card.Validate()
 }
 
-type ActionCardReply struct {
-	Schema       string    `json:"schema"`
-	CardID       string    `json:"card_id"`
-	ActionID     string    `json:"action_id"`
-	Text         string    `json:"text,omitempty"`
-	Nonce        string    `json:"nonce"`
-	SwarmID      string    `json:"swarm_id,omitempty"`
-	TaskName     string    `json:"task_name,omitempty"`
-	GateID       string    `json:"gate_id,omitempty"`
-	CallID       string    `json:"call_id,omitempty"`
-	SignerNumber string    `json:"signer_number,omitempty"`
-	OwnerPubKey  []byte    `json:"owner_pub_key"`
-	SignedAt     time.Time `json:"signed_at"`
-	Signature    []byte    `json:"signature"`
-}
-
-// actionCardReplySigningPayload MUST match bb-3-441cbd99 exact Go field order & JSON tags.
-type actionCardReplySigningPayload struct {
-	Schema       string    `json:"schema"`
-	CardID       string    `json:"card_id"`
-	ActionID     string    `json:"action_id"`
-	Text         string    `json:"text,omitempty"`
-	Nonce        string    `json:"nonce"`
-	SwarmID      string    `json:"swarm_id,omitempty"`
-	TaskName     string    `json:"task_name,omitempty"`
-	GateID       string    `json:"gate_id,omitempty"`
-	CallID       string    `json:"call_id,omitempty"`
-	SignerNumber string    `json:"signer_number,omitempty"`
-	OwnerPubKey  []byte    `json:"owner_pub_key"`
-	SignedAt     time.Time `json:"signed_at"`
-}
-
-func (r ActionCardReply) validateFields() error {
-	if r.Schema != ActionCardReplySchema {
-		return errors.New("action_card_reply: unexpected schema")
-	}
-	if err := firstNonNilErr(
-		checkActionGroup("action_card_reply", "invalid card_id", 128, false, charToken, r.CardID),
-		checkActionGroup("action_card_reply", "invalid action_id", 64, false, charToken, r.ActionID),
-		checkActionGroup("action_card_reply", "invalid text", 2000, true, charText, r.Text),
-		checkActionGroup("action_card_reply", "invalid nonce", 128, false, charToken, r.Nonce),
-		checkActionGroup("action_card_reply", "invalid metadata field", 128, true, charToken, r.SwarmID, r.TaskName, r.GateID, r.CallID, r.SignerNumber),
-	); err != nil {
-		return err
-	}
-	if r.SignedAt.IsZero() {
-		return errors.New("action_card_reply: signed_at required")
-	}
-	if len(r.OwnerPubKey) != ed25519.PublicKeySize {
-		return errors.New("action_card_reply: invalid owner public key")
-	}
-	return nil
-}
-
-func (r ActionCardReply) signingBytes() []byte {
-	raw, _ := json.Marshal(actionCardReplySigningPayload{
-		r.Schema, r.CardID, r.ActionID, r.Text, r.Nonce, r.SwarmID, r.TaskName, r.GateID, r.CallID, r.SignerNumber, r.OwnerPubKey, r.SignedAt.UTC(),
-	})
-	return append(append([]byte(ActionCardReplySignDomain), 0), raw...)
-}
-
-func (r ActionCardReply) MarshalJSONBounded() ([]byte, error) {
-	if !r.SignedAt.IsZero() {
-		r.SignedAt = r.SignedAt.UTC()
-	}
-	return marshalJSONBounded(r, MaxActionCardReplyBytes, "action_card_reply")
-}
+// ActionCardReply aliases github.com/WillBeebe/comlink/actioncard.ActionCardReply.
+type ActionCardReply = actioncard.ActionCardReply
 
 func SignActionCardReply(owner circuit.Identity, reply ActionCardReply) (ActionCardReply, error) {
 	if _, err := owner.Public(); err != nil {
@@ -309,30 +220,58 @@ func SignActionCardReplyWithKey(priv ed25519.PrivateKey, reply ActionCardReply) 
 	}
 	if reply.SignedAt.IsZero() {
 		reply.SignedAt = time.Now().UTC()
+	} else {
+		reply.SignedAt = reply.SignedAt.UTC()
 	}
-	reply.SignedAt, reply.OwnerPubKey = reply.SignedAt.UTC(), bytes.Clone(pub)
-	if err := reply.validateFields(); err != nil {
-		return ActionCardReply{}, err
+	owner := circuit.Identity{
+		Signing:    priv,
+		Encryption: placeholderCircuitIdentity().Encryption,
 	}
-	reply.Signature = ed25519.Sign(priv, reply.signingBytes())
-	_, err := reply.MarshalJSONBounded()
-	return reply, err
-}
-
-func (r ActionCardReply) Verify() error {
-	if err := firstNonNilErr(r.validateFields(), func() error {
-		if len(r.Signature) != ed25519.SignatureSize {
-			return errors.New("action_card_reply: invalid signature length")
+	signed, err := actioncard.SignActionCardReply(owner, reply)
+	if err == nil {
+		return signed, nil
+	}
+	// comlink/actioncard zeroes the reply when MarshalJSONBounded fails the size cap.
+	// Preserve Nectere's contract of returning the signed oversized reply alongside the
+	// cap error (after actioncard already validated all fields) for boundary callers.
+	if strings.Contains(err.Error(), "exceeds ") && strings.Contains(err.Error(), " byte cap") {
+		reply.OwnerPubKey = bytes.Clone(pub)
+		payload := struct {
+			Schema       string    `json:"schema"`
+			CardID       string    `json:"card_id"`
+			ActionID     string    `json:"action_id"`
+			Text         string    `json:"text,omitempty"`
+			Nonce        string    `json:"nonce"`
+			SwarmID      string    `json:"swarm_id,omitempty"`
+			TaskName     string    `json:"task_name,omitempty"`
+			GateID       string    `json:"gate_id,omitempty"`
+			CallID       string    `json:"call_id,omitempty"`
+			SignerNumber string    `json:"signer_number,omitempty"`
+			OwnerPubKey  []byte    `json:"owner_pub_key"`
+			SignedAt     time.Time `json:"signed_at"`
+		}{
+			Schema:       reply.Schema,
+			CardID:       reply.CardID,
+			ActionID:     reply.ActionID,
+			Text:         reply.Text,
+			Nonce:        reply.Nonce,
+			SwarmID:      reply.SwarmID,
+			TaskName:     reply.TaskName,
+			GateID:       reply.GateID,
+			CallID:       reply.CallID,
+			SignerNumber: reply.SignerNumber,
+			OwnerPubKey:  reply.OwnerPubKey,
+			SignedAt:     reply.SignedAt,
 		}
-		_, err := r.MarshalJSONBounded()
-		return err
-	}()); err != nil {
-		return err
+		raw, _ := json.Marshal(payload)
+		msg := make([]byte, 0, len(ActionCardReplySignDomain)+1+len(raw))
+		msg = append(msg, ActionCardReplySignDomain...)
+		msg = append(msg, 0)
+		msg = append(msg, raw...)
+		reply.Signature = ed25519.Sign(priv, msg)
+		return reply, err
 	}
-	if !ed25519.Verify(ed25519.PublicKey(r.OwnerPubKey), r.signingBytes(), r.Signature) {
-		return errors.New("action_card_reply: invalid Ed25519 signature")
-	}
-	return nil
+	return ActionCardReply{}, err
 }
 
 func VerifyActionCardReply(reply ActionCardReply, expectedOwnerPub ed25519.PublicKey) error {
@@ -349,10 +288,7 @@ func VerifyActionCardReply(reply ActionCardReply, expectedOwnerPub ed25519.Publi
 }
 
 func VerifyActionCardReplyWithPublic(reply ActionCardReply, expectedOwner circuit.Public) error {
-	if err := expectedOwner.Validate(); err != nil {
-		return err
-	}
-	return VerifyActionCardReply(reply, ed25519.PublicKey(expectedOwner.Signing))
+	return actioncard.VerifyActionCardReply(reply, expectedOwner)
 }
 
 func ParseActionCardReplyWire(text string) (ActionCardReply, bool, error) {

@@ -3,6 +3,9 @@ package comlinkbridge
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/session"
 )
 
 // Carrier abstracts the Comlink handset surface used by Bridge, PeerSessions,
@@ -46,13 +49,25 @@ type Carrier interface {
 	AgreementViewOnCall(ctx context.Context, protocolID, call string) (json.RawMessage, error)
 }
 
+// DirectAgreementCarrier is an optional extension implemented by carriers backed
+// directly by a local nexum/v3/session.Session (such as InProcCarrier), letting
+// callers open and view agreements with typed session.Terms and handset.Phone
+// SendData/AcceptedPeer instead of MCP JSON round-trips.
+type DirectAgreementCarrier interface {
+	OpenAgreementTerms(ctx context.Context, call, purpose, outcome, scope, nonce string, terms *session.Terms) (protocolID string, err error)
+	ViewAgreementOnCall(ctx context.Context, protocolID, call string) (spec nex.ProtocolSpec, selfID, peerID string, err error)
+}
+
 var _ Carrier = (*Client)(nil)
 
-// normalizeCarrier converts a typed-nil *Client interface value into untyped nil
-// so callers forwarding a nil *Client variable (such as legacy test helpers)
-// preserve standard client == nil semantics.
+// normalizeCarrier converts a typed-nil *Client or *InProcCarrier interface value
+// into untyped nil so callers forwarding a nil pointer variable preserve standard
+// client == nil semantics.
 func normalizeCarrier(c Carrier) Carrier {
 	if cl, ok := c.(*Client); ok && cl == nil {
+		return nil
+	}
+	if isNilInProcCarrier(c) {
 		return nil
 	}
 	return c

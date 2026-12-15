@@ -72,7 +72,7 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 
 	var bridgePtr atomic.Pointer[Bridge]
 	makeClient := func(cCtx context.Context) (Carrier, string, int, error) {
-		cl, err := ConnectSubprocess(cCtx, cfg, ClientOptions{
+		cl, err := Connect(cCtx, cfg, ClientOptions{
 			OnTerminal: func(ev Event) {
 				if cur := bridgePtr.Load(); cur != nil && ev.Type == "disconnected" {
 					cur.Escalation.ClearCallState()

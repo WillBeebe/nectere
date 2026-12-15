@@ -13,115 +13,79 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
+	"github.com/WillBeebe/comlink/introduction"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
 const (
-	// IntroductionSignDomain matches origin-comlink internal/introduction/profile.go byte-for-byte.
-	IntroductionSignDomain = "comlink/introduction/v1"
+	// IntroductionSignDomain aliases github.com/WillBeebe/comlink/introduction.DomainPrefix.
+	IntroductionSignDomain = introduction.DomainPrefix
 
-	maxIntroductionNameRunes = 64
-	maxIntroductionBioRunes  = 280
-	maxIntroductionSession   = 256
-	defaultPeerListLimit     = 50
-	maxPeerListLimit         = 256
+	defaultPeerListLimit = 50
+	maxPeerListLimit     = 256
 )
 
-// IntroductionProfile mirrors origin-comlink internal/introduction.Profile.
+// IntroductionProfile aliases github.com/WillBeebe/comlink/introduction.Profile.
 // It holds public, self-described identity metadata (untrusted peer content, not authorization).
-type IntroductionProfile struct {
-	Name string `json:"name"`
-	Bio  string `json:"bio"`
-}
+type IntroductionProfile = introduction.Profile
 
-// Valid checks UTF-8 validity, rune bounds (name <= 64, bio <= 280), and rejects control/Cf characters.
-func (p IntroductionProfile) Valid() bool {
-	if !utf8.ValidString(p.Name) || !utf8.ValidString(p.Bio) ||
-		utf8.RuneCountInString(p.Name) > maxIntroductionNameRunes ||
-		utf8.RuneCountInString(p.Bio) > maxIntroductionBioRunes {
-		return false
+// SignedIntroduction aliases github.com/WillBeebe/comlink/introduction.Signed.
+type SignedIntroduction = introduction.Signed
+
+// placeholderCircuitIdentity supplies a valid, never-used X25519 encryption key
+// pair solely to satisfy circuit.Identity/circuit.Public validation when
+// delegating Ed25519-only sign/verify helpers to comlink/introduction and
+// comlink/actioncard.
+var placeholderCircuitIdentity = sync.OnceValue(func() circuit.Identity {
+	id, err := circuit.NewIdentity()
+	if err != nil {
+		panic("comlinkbridge: generate placeholder circuit identity: " + err.Error())
 	}
-	for _, s := range []string{p.Name, p.Bio} {
-		for _, r := range s {
-			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-				return false
-			}
-		}
+	return id
+})
+
+func placeholderCircuitEncryptionPub() []byte {
+	pub, err := placeholderCircuitIdentity().Public()
+	if err != nil {
+		panic("comlinkbridge: derive placeholder circuit public key: " + err.Error())
 	}
-	return true
-}
-
-// SignedIntroduction mirrors origin-comlink internal/introduction.Signed.
-type SignedIntroduction struct {
-	Profile   IntroductionProfile `json:"profile"`
-	Session   string              `json:"session"`
-	Signature []byte              `json:"signature"`
-}
-
-func (s SignedIntroduction) signingBytes(number string) []byte {
-	raw, _ := json.Marshal(struct {
-		Number  string              `json:"number"`
-		Session string              `json:"session"`
-		Profile IntroductionProfile `json:"profile"`
-	}{number, s.Session, s.Profile})
-	out := make([]byte, 0, len(IntroductionSignDomain)+1+len(raw))
-	out = append(out, IntroductionSignDomain...)
-	out = append(out, 0)
-	out = append(out, raw...)
-	return out
+	return pub.Encryption
 }
 
 // SignIntroduction signs an IntroductionProfile using a Comlink circuit.Identity,
-// matching origin-comlink internal/introduction.Sign byte-for-byte.
+// delegating directly to github.com/WillBeebe/comlink/introduction.Sign.
 func SignIntroduction(owner circuit.Identity, number, session string, p IntroductionProfile) (*SignedIntroduction, error) {
-	if _, err := owner.Public(); err != nil {
-		return nil, err
+	if !numberBase36Regex.MatchString(number) {
+		return nil, errors.New("comlinkbridge: invalid 128-char Comlink number")
 	}
-	return SignIntroductionWithKey(owner.Signing, number, session, p)
+	return introduction.Sign(owner, number, session, p)
 }
 
 // SignIntroductionWithKey signs an IntroductionProfile using a raw Ed25519 private key.
 func SignIntroductionWithKey(priv ed25519.PrivateKey, number, session string, p IntroductionProfile) (*SignedIntroduction, error) {
-	if !p.Valid() || session == "" || len(session) > maxIntroductionSession {
-		return nil, errors.New("comlinkbridge: invalid public introduction")
-	}
 	if len(priv) != ed25519.PrivateKeySize {
 		return nil, errors.New("comlinkbridge: invalid Ed25519 signing key")
 	}
-	if !numberBase36Regex.MatchString(number) {
-		return nil, errors.New("comlinkbridge: invalid 128-char Comlink number")
+	owner := circuit.Identity{
+		Signing:    priv,
+		Encryption: placeholderCircuitIdentity().Encryption,
 	}
-	s := &SignedIntroduction{
-		Profile: p,
-		Session: session,
-	}
-	s.Signature = ed25519.Sign(priv, s.signingBytes(number))
-	return s, nil
+	return SignIntroduction(owner, number, session, p)
 }
 
-// Verify verifies s against a Comlink circuit.Credential (matching origin-comlink introduction.Signed.Verify).
-func (s SignedIntroduction) Verify(c circuit.Credential) bool {
-	if c.Owner.Validate() != nil {
-		return false
-	}
-	return s.VerifyWithPublicKey(ed25519.PublicKey(c.Owner.Signing), c.Number)
-}
-
-// VerifyWithPublicKey verifies s against an explicit 32-byte Ed25519 owner public key and Comlink number.
-func (s SignedIntroduction) VerifyWithPublicKey(ownerPub ed25519.PublicKey, number string) bool {
+func verifySignedIntroductionWithKey(s SignedIntroduction, ownerPub ed25519.PublicKey, number string) bool {
 	if len(ownerPub) != ed25519.PublicKeySize || !numberBase36Regex.MatchString(number) {
 		return false
 	}
-	if !s.Profile.Valid() || s.Session == "" || len(s.Session) > maxIntroductionSession {
-		return false
-	}
-	if len(s.Signature) != ed25519.SignatureSize {
-		return false
-	}
-	return ed25519.Verify(ownerPub, s.signingBytes(number), s.Signature)
+	return s.Verify(circuit.Credential{
+		Number: number,
+		Owner: circuit.Public{
+			Signing:    ownerPub,
+			Encryption: placeholderCircuitEncryptionPub(),
+		},
+	})
 }
 
 // WhoisResult captures the decoded, verified result of a Comlink handset whois RPC.
@@ -385,7 +349,7 @@ func (f *PeerSessions) UpsertPeerProfileWithKey(peerNumber string, ownerPub ed25
 		return errors.New("comlinkbridge: federation bridge unavailable")
 	}
 	peerNumber = strings.TrimSpace(peerNumber)
-	if !signed.VerifyWithPublicKey(ownerPub, peerNumber) {
+	if !verifySignedIntroductionWithKey(signed, ownerPub, peerNumber) {
 		return errors.New("comlinkbridge: signed introduction Ed25519 verification failed")
 	}
 	return f.storePeerProfileRecord(peerNumber, &peerProfileRecord{

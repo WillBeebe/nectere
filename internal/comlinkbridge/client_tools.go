@@ -523,6 +523,34 @@ func (c *Client) AgreementViewOnCall(ctx context.Context, protocolID, call strin
 	return c.CallTool(ctx, "agreement_view", args)
 }
 
+func classifyInboundSayEvent(ev *Event) {
+	if ev == nil || ev.Type != "say" || ev.Text == "" || !strings.Contains(ev.Text, `"nectere_op"`) {
+		return
+	}
+	var op remoteOpMessage
+	if json.Unmarshal([]byte(ev.Text), &op) == nil && op.NectereOp != "" {
+		ev.parsedOp = &op
+		telemetry.Default().Comlink.ObserveFrame(normalizeNectereOp(op.NectereOp), int64(len(ev.Text)))
+	} else if opName, ok := extractNectereOp(ev.Text); ok {
+		telemetry.Default().Comlink.ObserveFrame(opName, int64(len(ev.Text)))
+	}
+}
+
+func resolveApprovedContact(peer string, contacts []Contact) (string, error) {
+	for _, ct := range contacts {
+		if strings.EqualFold(strings.TrimSpace(ct.Name), peer) {
+			if !ct.CommunicationApproved {
+				return "", fmt.Errorf("contact %q is not communication_approved", peer)
+			}
+			if !numberBase36Regex.MatchString(ct.Number) {
+				return "", fmt.Errorf("contact %q has invalid Comlink number", peer)
+			}
+			return ct.Number, nil
+		}
+	}
+	return "", fmt.Errorf("contact %q not found in handset address book", peer)
+}
+
 // ResolvePeerNumber resolves an exact 128-char Comlink number directly or looks up
 // a saved contact name (requiring communication_approved == true) via contacts_list.
 func (c *Client) ResolvePeerNumber(ctx context.Context, peer string) (string, error) {
@@ -537,16 +565,5 @@ func (c *Client) ResolvePeerNumber(ctx context.Context, peer string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("resolve contact %q: %w", peer, err)
 	}
-	for _, ct := range contacts {
-		if strings.EqualFold(strings.TrimSpace(ct.Name), peer) {
-			if !ct.CommunicationApproved {
-				return "", fmt.Errorf("contact %q is not communication_approved", peer)
-			}
-			if !numberBase36Regex.MatchString(ct.Number) {
-				return "", fmt.Errorf("contact %q has invalid Comlink number", peer)
-			}
-			return ct.Number, nil
-		}
-	}
-	return "", fmt.Errorf("contact %q not found in handset address book", peer)
+	return resolveApprovedContact(peer, contacts)
 }
