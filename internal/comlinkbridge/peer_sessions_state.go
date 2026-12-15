@@ -89,6 +89,7 @@ func (f *PeerSessions) LoadState() error {
 		if !numberBase36Regex.MatchString(pc.PeerNumber) {
 			continue
 		}
+		restorePeerGitRefCooldown(pc.PeerNumber, pc.GitRefFailures, pc.GitRefCooldownUntil)
 		if _, exists := f.circuits[pc.PeerNumber]; exists {
 			continue
 		}

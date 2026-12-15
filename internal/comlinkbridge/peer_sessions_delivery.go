@@ -51,7 +51,7 @@ func (f *PeerSessions) memberRoute(swarmID string, mem *swarm.MemberRecord, revi
 		peerNumber:           peerNum,
 		callID:               c.callID,
 		protoVersion:         c.protoVersion,
-		supportsGitRef:       c.capacity.SupportsGitRefRemote && isPeerGitRefHealthyAt(peerNum, time.Now()),
+		supportsGitRef:       c.capacity.SupportsGitRefRemote && acquirePeerGitRefProbe(peerNum, peerGitRefProbeKey(swarmID, mem.Name), time.Now()),
 		supportsROCommitSync: capabilitySliceContains(c.peerCapabilities, ComlinkCapROCommitSync),
 		supportsTaskBatch:    capabilitySliceContains(c.peerCapabilities, ComlinkCapTaskBatch) || capabilitySliceContains(c.capacity.Capabilities, ComlinkCapTaskBatch),
 		canSendNow:           c.answered && c.state == CircuitOnline && c.protoVersion != 0 && (c.protoVersion == ComlinkProtoV2 || len(c.streams) <= 1),
