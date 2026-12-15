@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
@@ -188,6 +189,30 @@ func (h *InboundDaemonHandler) HandleRepoSyncProbeWithURIs(ctx context.Context, 
 	}
 	if wantFP != "" && fp != wantFP {
 		return nil, fmt.Errorf("repo fingerprint mismatch: got %s want %s", fp, wantFP)
+	}
+	// If the caller supplied a linked worktree hint sharing wantFP (e.g. a branch worktree whose
+	// HEAD differs from the cached primary checkout), prepend its HEAD so reverse deltas stay minimal.
+	if wantFP != "" && len(workspaceURIs) > 0 {
+		hints := workspaceURIs
+		if len(hints) > maxProbeWorkspaceURIs {
+			hints = hints[:maxProbeWorkspaceURIs]
+		}
+		if hintDir, hintFP := resolveLocalGitRepoFromURIsMatchingFP(ctx, hints, wantFP); hintDir != "" && hintDir != repoDir && hintFP == wantFP {
+			// Require the exact same git-common-dir so a separate clone sharing the filesystem
+			// (e.g. single-host tests or a distinct local copy) can never advertise commits
+			// absent from repoDir's object store.
+			hintCommon, err1 := resolveGitCommonDir(ctx, hintDir)
+			repoCommon, err2 := resolveGitCommonDir(ctx, repoDir)
+			if err1 == nil && err2 == nil && hintCommon != "" && hintCommon == repoCommon {
+				if hintSHA, hErr := resolveCommitSHA(ctx, hintDir, "HEAD"); hErr == nil && hintSHA != "" && !slices.Contains(tips, hintSHA) {
+					capTips := MaxRepoSyncTipsFromEnv()
+					tips = append([]string{hintSHA}, tips...)
+					if len(tips) > capTips {
+						tips = tips[:capTips]
+					}
+				}
+			}
+		}
 	}
 	return tips, nil
 }

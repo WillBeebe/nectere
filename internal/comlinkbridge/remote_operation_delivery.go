@@ -167,11 +167,12 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	}
 
 	for _, repo := range repos {
-		if task.ReadOnly {
+		needsScopedSnapshot := len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths))
+		if task.ReadOnly || (gen <= 1 && !needsScopedSnapshot && !f.autoCheckpointWorkspace) {
 			headSHA, hErr := resolveCommitSHA(ctx, repo.dir, "HEAD")
 			if hErr != nil {
 				abortReleases(hErr)
-				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch resolve HEAD for read_only repo %s (%s): %w", repo.dir, repo.fp, hErr)
+				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch resolve HEAD for repo %s (%s): %w", repo.dir, repo.fp, hErr)
 			}
 			specCopy, totalSHA, rel, sErr := f.delivery.syncCommittedRepoToPeerSingleFlight(
 				ctx, peerNum, swarmID, normMem, task.Name, gen,

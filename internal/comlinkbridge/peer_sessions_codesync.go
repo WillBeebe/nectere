@@ -202,6 +202,54 @@ func (f *PeerSessions) prepareCommittedBundleSingleFlight(
 	return nil, ctx.Err()
 }
 
+func (f *PeerSessions) augmentPeerTipsForCommit(ctx context.Context, peerNum, repoDir, repoFP, commitSHA string, peerTips []string) []string {
+	if f == nil || peerNum == "" || repoFP == "" || commitSHA == "" {
+		return peerTips
+	}
+	now := time.Now()
+	ttl := f.syncedCommitTTL
+	if ttl == 0 {
+		ttl = defaultSyncedCommitTTL
+	}
+	// Check up to 8 recent ancestors of commitSHA (including commitSHA itself) against commits
+	// already confirmed synced to this peer on the live circuit. Remote RepoTips only walks HEAD,
+	// so synced refs under refs/nectere/* would otherwise be missed and re-shipped on every review.
+	out, err := runHardenedGit(ctx, repoDir, "rev-list", "--max-count=8", commitSHA, "--")
+	if err != nil {
+		return peerTips
+	}
+	var extra []string
+	f.syncCommitMu.Lock()
+	for _, line := range strings.Split(out, "\n") {
+		sha := strings.TrimSpace(line)
+		if sha == "" || slices.Contains(peerTips, sha) || slices.Contains(extra, sha) {
+			continue
+		}
+		k := syncedCommitKey{peerNum: peerNum, repoFP: repoFP, commitSHA: sha}
+		if ent, ok := f.syncedCommits[k]; ok && (ttl < 0 || now.Sub(ent.syncedAt) < ttl) && ent.mode != "" && ent.mode != CodeSyncModeNone {
+			ent.syncedAt = now
+			f.syncedCommits[k] = ent
+			extra = append(extra, sha)
+		}
+	}
+	f.syncCommitMu.Unlock()
+	if len(extra) == 0 {
+		return peerTips
+	}
+	capTips := MaxRepoSyncTipsFromEnv()
+	merged := make([]string, 0, min(len(extra)+len(peerTips), capTips))
+	merged = append(merged, extra...)
+	for _, t := range peerTips {
+		if len(merged) >= capTips {
+			break
+		}
+		if !slices.Contains(merged, t) {
+			merged = append(merged, t)
+		}
+	}
+	return merged
+}
+
 // syncCommittedRepoToPeerSingleFlight performs O(1) single-flight commit sync for an immutable
 // committed SHA (read-only tasks and reviews) keyed by (peerNum, repoFP, commitSHA).
 // When the peer already has commitSHA (confirmed via ProbeRepoHeadsWithURIs) or advertises
@@ -231,6 +279,8 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 			ttl = defaultSyncedCommitTTL
 		}
 		if ent, ok := f.syncedCommits[key]; ok && (ttl < 0 || time.Since(ent.syncedAt) < ttl) {
+			ent.syncedAt = time.Now()
+			f.syncedCommits[key] = ent
 			f.syncCommitMu.Unlock()
 			return CodeSyncSpec{
 				Mode:            ent.mode,
@@ -323,6 +373,9 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 		if probeErr != nil {
 			finishLeader("", "", "", false, probeErr)
 			return CodeSyncSpec{}, "", noop, fmt.Errorf("comlinkbridge: repo_sync_probe failed for %s (%s): %w", repoDir, repoFP, probeErr)
+		}
+		if peerSupportsROSync {
+			peerTips = f.augmentPeerTipsForCommit(ctx, peerNum, repoDir, repoFP, commitSHA, peerTips)
 		}
 
 		// Zero-commit fast-path when peer already advertises commitSHA in its probed tips.

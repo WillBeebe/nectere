@@ -10,6 +10,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func (f *PeerSessions) resolveAuthorizedStreamLocked(peerNum string, op remoteOpMessage) (swarmID, memberName string, ok bool) {
@@ -233,6 +234,32 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 					f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
 				}
 				log.Printf("[comlinkbridge/federation] OnWorkReportCodeSync(%s/%s gen=%d): %v", memberName, canonicalTask, liveGen, err)
+				// Record failed_safely when the coordinator itself is not shutting down so the leased
+				// task does not stay wedged active until remoteActiveTimeout after the worker exited.
+				if runCtx.Err() == nil {
+					failOp := op
+					failOp.Outcome = nex.WorkFailedSafely
+					failOp.Summary = fmt.Sprintf("apply reverse work_report code_sync failed: %s", err.Error())
+					if len(failOp.Summary) > 300 {
+						failOp.Summary = failOp.Summary[:300]
+					}
+					failContent := fmt.Sprintf("apply reverse work_report code_sync failed for %s/%s gen=%d: %v", memberName, canonicalTask, expectedGen, err)
+					if f.operations.submitWorkReport(swarmID, memberName, targetTask, failContent, failOp, expectedGen) {
+						f.mu.lockInternal()
+						clearedRecs := f.operations.completeDispatches(swarmID, memberName, expectedGen, op.TaskName, targetTask)
+						var snap persistedFederationState
+						var seq uint64
+						if len(clearedRecs) > 0 {
+							snap, seq = f.buildPersistSnapshotLocked()
+						}
+						f.mu.unlockInternal()
+						if len(clearedRecs) == 1 {
+							f.persistDispatchPointOrSnapshot(clearedRecs[0], true, snap, seq)
+						} else if len(clearedRecs) > 1 {
+							f.persistSnapshot(snap, seq)
+						}
+					}
+				}
 				return
 			}
 		}

@@ -37,7 +37,7 @@ func buildLocalCapacitySnapshot(capFn func() HostCapacity, hostLabel string, dua
 	if capInfo.CPUCores <= 0 {
 		capInfo.CPUCores = maxInt(runtime.NumCPU(), 1)
 	}
-	if !capInfo.SupportsGitRefRemote && strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)) != "" {
+	if envRemote := strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)); !capInfo.SupportsGitRefRemote && envRemote != "" && IsGitRefRemoteHealthy(envRemote) {
 		capInfo.SupportsGitRefRemote = true
 	}
 	if capInfo.NexumVersion == "" {

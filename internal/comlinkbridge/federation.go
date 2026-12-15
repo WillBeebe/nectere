@@ -39,9 +39,9 @@ const (
 	ComlinkCapWorkspaceWake = "comlink/workspace-wake-v1"
 	ComlinkCapMidTaskTaper  = "comlink/mid-task-taper-v1"
 
-	defaultSyncedCommitTTL = 15 * time.Minute
+	defaultSyncedCommitTTL = 45 * time.Minute
 	defaultBundleCacheTTL  = 2 * time.Minute
-	maxSyncedCommitEntries = 512
+	maxSyncedCommitEntries = 4096
 	maxBundleCacheEntries  = 32
 
 	EnvAllowedParents                = "NECTERE_COMLINK_ALLOWED_PARENTS"
