@@ -234,18 +234,7 @@ func (a *Aggregate) PlanSurgeryRevisions(
 			pinned = nil
 		}
 
-		var gateDeps []nex.TaskGateDependency
-		for _, gd := range rec.GateDeps {
-			reqPhase := gd.RequiredPhase
-			if reqPhase == "" {
-				reqPhase = nex.AccordPhaseDecided
-			}
-			gateDeps = append(gateDeps, nex.TaskGateDependency{
-				GateID:        model.SanitizeName(gd.GateID),
-				RequiredPhase: reqPhase,
-				OptionID:      model.SanitizeName(gd.OptionID),
-			})
-		}
+		gateDeps := BuildNexGateDependencies(a.accords.byGate, rec)
 
 		newRev := rec.SpecRevision
 		var priorID string
@@ -470,16 +459,8 @@ func (a *Aggregate) EvaluateSurgeryBypass(taskName, reason string) (SurgeryBypas
 		if _, mismatch := a.accords.EvaluateGates(t); mismatch {
 			for _, gd := range t.GateDeps {
 				gid := model.SanitizeName(gd.GateID)
-				ac := a.accords.byGate[gid]
-				if ac == nil || ac.Phase == nex.AccordPhaseOpen {
-					continue
-				}
-				reqPhase := gd.RequiredPhase
-				if reqPhase == "" {
-					reqPhase = nex.AccordPhaseDecided
-				}
-				wantOpt := model.SanitizeName(gd.OptionID)
-				if ac.Phase != reqPhase || (reqPhase == nex.AccordPhaseDecided && wantOpt != "" && (ac.Outcome == nil || ac.Outcome.WinningOptionID != wantOpt)) {
+				satisfied, pending, _ := GateDepSatisfied(a.accords.byGate[gid], gd)
+				if !pending && !satisfied {
 					byGate = gid
 					break
 				}

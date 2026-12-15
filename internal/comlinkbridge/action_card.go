@@ -316,13 +316,14 @@ func ParseEd25519PublicKey(raw string) (ed25519.PublicKey, error) {
 }
 
 func defaultActionOptionsForKind(kind string) []ActionOption {
+	if swarm.IsCoordinatorOnlyAttentionKind(kind) {
+		return nil
+	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case swarm.EscalationKindPendingPermission:
 		return []ActionOption{{ID: "approve", Label: "Approve", Style: "primary"}, {ID: "deny", Label: "Deny", Style: "destructive"}, {ID: "reply", Label: "Reply with note", Style: "default", RequiresText: true}}
 	case swarm.EscalationKindPendingQuestion:
 		return []ActionOption{{ID: "reply", Label: "Answer", Style: "primary", RequiresText: true}, {ID: "approve", Label: "Approve recommended", Style: "default"}, {ID: "deny", Label: "Deny / Stop", Style: "destructive"}}
-	case swarm.EscalationKindAccordDeadlocked, swarm.EscalationKindReworkExhausted:
-		return []ActionOption{{ID: "dismiss", Label: "Dismiss", Style: "default"}, {ID: "reply", Label: "Send guidance", Style: "primary", RequiresText: true}, {ID: "deny", Label: "Abort / Halt", Style: "destructive"}}
 	}
 	labels := [2]string{"Approve", "Deny"}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
@@ -330,22 +331,21 @@ func defaultActionOptionsForKind(kind string) []ActionOption {
 		labels = [2]string{"Approve & Retry", "Keep Quarantined"}
 	case swarm.EscalationKindBudgetThreshold:
 		labels = [2]string{"Approve Extension", "Pause / Stop"}
-	case swarm.EscalationKindSpecDefect, "spec_defect_reported", "spec_defect_renegotiate":
-		labels = [2]string{"Approve Amendment", "Reject / Halt"}
 	}
 	return []ActionOption{{ID: "approve", Label: labels[0], Style: "primary"}, {ID: "deny", Label: labels[1], Style: "destructive"}, {ID: "reply", Label: "Send guidance", Style: "default", RequiresText: true}, {ID: "dismiss", Label: "Dismiss", Style: "default"}}
 }
 
 func commandHintForEvent(kind, eventID string) string {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case swarm.EscalationKindAccordDeadlocked, swarm.EscalationKindReworkExhausted:
-		return fmt.Sprintf("Commands: dismiss %s | reply %s <guidance>", eventID, eventID)
-	default:
-		return fmt.Sprintf("Commands: approve %s | deny %s [reason] | reply %s <text>", eventID, eventID, eventID)
+	if swarm.IsCoordinatorOnlyAttentionKind(kind) {
+		return ""
 	}
+	return fmt.Sprintf("Commands: approve %s | deny %s [reason] | reply %s <text>", eventID, eventID, eventID)
 }
 
 func BuildEscalationActionCard(ev swarm.EscalationEvent, nonce string, expiresAt time.Time) (ActionCard, error) {
+	if swarm.IsCoordinatorOnlyAttentionKind(ev.Kind) {
+		return ActionCard{}, fmt.Errorf("comlinkbridge: attention kind %q is coordinator-only and does not emit user action cards", strings.ToLower(strings.TrimSpace(ev.Kind)))
+	}
 	id := sanitizeActionRunes(ev.EventID, 128, charToken)
 	if id == "" {
 		id = "esc-" + generateRandomHex(8)
@@ -353,6 +353,9 @@ func BuildEscalationActionCard(ev swarm.EscalationEvent, nonce string, expiresAt
 	kind := sanitizeActionRunes(strings.ToLower(strings.TrimSpace(ev.Kind)), 64, charToken)
 	if kind == "" {
 		kind = swarm.EscalationKindCustom
+	}
+	if !swarm.IsEscalatableAttentionKind(kind) {
+		return ActionCard{}, fmt.Errorf("comlinkbridge: attention kind %q is not escalatable to user action cards", kind)
 	}
 	if nonce = sanitizeActionRunes(nonce, 128, charToken); nonce == "" {
 		nonce = generateRandomHex(16)

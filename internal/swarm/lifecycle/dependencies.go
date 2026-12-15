@@ -79,25 +79,13 @@ func EvaluateGates(accords map[string]*model.AccordRecord, rec *model.TaskRecord
 		return true, false
 	}
 	for _, gd := range rec.GateDeps {
-		gid := model.SanitizeName(gd.GateID)
-		ac, exists := accords[gid]
-		if !exists || ac == nil || ac.Phase == nex.AccordPhaseOpen {
+		ac := accords[model.SanitizeName(gd.GateID)]
+		satisfied, pending, _ := GateDepSatisfied(ac, gd)
+		if pending {
 			return false, false
 		}
-		reqPhase := gd.RequiredPhase
-		if reqPhase == "" {
-			reqPhase = nex.AccordPhaseDecided
-		}
-		if ac.Phase != reqPhase {
+		if !satisfied {
 			return false, true
-		}
-		if reqPhase == nex.AccordPhaseDecided {
-			wantOpt := model.SanitizeName(gd.OptionID)
-			if wantOpt != "" {
-				if ac.Outcome == nil || ac.Outcome.WinningOptionID != wantOpt {
-					return false, true
-				}
-			}
 		}
 	}
 	return true, false

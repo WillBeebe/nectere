@@ -172,7 +172,7 @@ func TestCL2_SignedIntroductionProfileAndPeerDirectory(t *testing.T) {
 func TestCL4_ActionCardSchemaSizeCapAndEd25519Verification(t *testing.T) {
 	hugeSummary, hugeDetail := strings.Repeat("summary-chunk-\r\x07-", 2000), strings.Repeat("detail-payload-\x00\u200b-", 3000)
 	exp := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	for _, kind := range []string{swarm.EscalationKindPendingPermission, swarm.EscalationKindPendingQuestion, swarm.EscalationKindAccordDeadlocked, swarm.EscalationKindReworkExhausted, swarm.EscalationKindEffectQuarantined, swarm.EscalationKindBudgetThreshold, swarm.EscalationKindSpecDefect, swarm.EscalationKindCustom, "custom:deploy_gate"} {
+	for _, kind := range []string{swarm.EscalationKindPendingPermission, swarm.EscalationKindPendingQuestion, swarm.EscalationKindEffectQuarantined, swarm.EscalationKindBudgetThreshold, swarm.EscalationKindCustom, "custom:deploy_gate"} {
 		tag := strings.ReplaceAll(kind, ":", "-")
 		card, err := BuildEscalationActionCard(swarm.EscalationEvent{SwarmID: "sw-cl4", EventID: "ev-" + tag, Kind: kind, MemberName: "w1", TaskName: "t10", GateID: "g1", Summary: hugeSummary, Detail: hugeDetail}, "nonce-"+tag, exp)
 		must(t, err)
@@ -182,6 +182,11 @@ func TestCL4_ActionCardSchemaSizeCapAndEd25519Verification(t *testing.T) {
 		check(t, err == nil && isCard && parsed.Schema == ActionCardSchema && parsed.Kind == kind && len(parsed.Actions) > 0, "ParseActionCardWire(%q): isCard=%v err=%v", kind, isCard, err)
 		p2, ok2, err2 := ParseActionCardWire(ActionCardWirePrefix + wire)
 		check(t, err2 == nil && ok2 && p2.ID == parsed.ID, "prefixed ParseActionCardWire(%q): err=%v", kind, err2)
+	}
+	for _, coordKind := range []string{swarm.EscalationKindAccordDeadlocked, swarm.EscalationKindReworkExhausted, swarm.EscalationKindSpecDefect, swarm.EscalationKindSpecDefectReported, swarm.EscalationKindSpecDefectRenegotiate, swarm.EscalationKindAccordRefused, swarm.EscalationKindAccordHold, swarm.EscalationKindAccordRenegotiate} {
+		if _, err := BuildEscalationActionCard(swarm.EscalationEvent{SwarmID: "sw-cl4", EventID: "ev-" + coordKind, Kind: coordKind, Summary: "Coordinator-only"}, "nonce-"+coordKind, exp); err == nil {
+			t.Fatalf("expected coordinator-only kind %q to fail BuildEscalationActionCard", coordKind)
+		}
 	}
 
 	ownerID, _ := circuit.NewIdentity()
@@ -274,9 +279,15 @@ func TestCL4_EscalationBridge_PinnedEd25519AndGeneralizedKindsEndToEnd(t *testin
 	sendAndExpect(goodWire, "Resolved blocker eff-q-1 (approve)")
 	sendAndExpect(goodWire, "No pending blocker")
 
+	for _, coordKind := range []string{swarm.EscalationKindReworkExhausted, swarm.EscalationKindAccordDeadlocked, swarm.EscalationKindSpecDefect} {
+		if err := mgr.EmitEscalation(snap.SwarmID, swarm.AttentionEvent{ID: "coord-" + coordKind, Kind: coordKind, Summary: "Coordinator-only"}); err == nil {
+			t.Fatalf("expected EmitEscalation(%q) to fail", coordKind)
+		}
+	}
+	assertNoRecv(t, srv.sayCh, 60*time.Millisecond, "coordinator-only kind must not emit user card")
+
 	for _, tc := range []struct{ id, kind, action, text string }{
 		{"bud-1", swarm.EscalationKindBudgetThreshold, "approve", "Raise cap by 20%"},
-		{"spec-1", swarm.EscalationKindSpecDefect, "reply", "Use v2 schema instead"},
 		{"cust-1", swarm.EscalationKindCustom, "dismiss", ""},
 	} {
 		must(t, mgr.EmitEscalation(snap.SwarmID, swarm.AttentionEvent{ID: tc.id, Kind: tc.kind, Summary: "Escalation for " + tc.kind}))
@@ -286,7 +297,7 @@ func TestCL4_EscalationBridge_PinnedEd25519AndGeneralizedKindsEndToEnd(t *testin
 	}
 
 	finalSnap, _ := mgr.GetSwarm(snap.SwarmID)
-	for _, wantID := range []string{"eff-q-1", "bud-1", "spec-1", "cust-1"} {
+	for _, wantID := range []string{"eff-q-1", "bud-1", "cust-1"} {
 		check(t, slices.ContainsFunc(finalSnap.Attention, func(ae swarm.AttentionEvent) bool { return ae.ID == wantID && !ae.Pending }), "attention %s not resolved", wantID)
 	}
 }

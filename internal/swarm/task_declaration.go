@@ -708,18 +708,7 @@ func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord
 			pinned = nil
 		}
 
-		var gateDeps []nex.TaskGateDependency
-		for _, gd := range rec.GateDeps {
-			reqPhase := gd.RequiredPhase
-			if reqPhase == "" {
-				reqPhase = nex.AccordPhaseDecided
-			}
-			gateDeps = append(gateDeps, nex.TaskGateDependency{
-				GateID:        sanitizeName(gd.GateID),
-				RequiredPhase: reqPhase,
-				OptionID:      sanitizeName(gd.OptionID),
-			})
-		}
+		gateDeps := ls.aggregate.Accords().BuildNexGateDependencies(rec)
 
 		nonce := sanitizeName("task-" + rec.Name)
 		if rec.SpecRevision > 0 {

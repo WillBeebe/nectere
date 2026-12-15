@@ -822,20 +822,26 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			Timestamp:  now,
 			MemberName: caller,
 			TaskName:   taskName,
-			Kind:       "spec_defect_reported",
+			Kind:       EscalationKindSpecDefectReported,
 			Summary:    defectSummary,
 			Detail:     truncateText(rec.ReportSummary, 400),
-			Pending:    true,
+			Pending:    false,
 		})
-
-		m.notifyEscalation(EscalationEvent{
-			SwarmID:    ls.aggregate.SwarmID(),
-			EventID:    evID,
-			Kind:       "spec_defect_reported",
-			MemberName: caller,
-			TaskName:   taskName,
-			Summary:    defectSummary,
-			Detail:     truncateText(rec.ReportSummary, 400),
+		_, _ = m.appendBoardLocked(ls, BoardEntry{
+			Kind:     BoardKindSystem,
+			Action:   EscalationKindSpecDefectReported,
+			Author:   RoleCoordinator,
+			Mentions: []string{RoleCoordinator},
+			TaskName: taskName,
+			Channel:  "task:" + taskName,
+			Text:     defectSummary + " -> inspect and resolve via nex_task_resolve(outcome=\"reject\", disposition=\"renegotiate\"|\"refuse\", successor_specs=[...])",
+			Head:     head,
+			Meta: map[string]string{
+				"work_outcome": string(workOutcome),
+				"reporter":     caller,
+				"generation":   fmt.Sprintf("%d", rec.Generation),
+				"channel":      "task:" + taskName,
+			},
 		})
 	}
 

@@ -12,21 +12,50 @@ import (
 	"time"
 )
 
-// Standard CL-4 human-actionable escalation kinds.
+// Standard attention and escalation kinds. Coordinator-only kinds stay internal
+// to the engine and @coordinator (informational history only); the remaining
+// human-actionable kinds may raise pending attention items and Comlink cards.
 const (
-	EscalationKindPendingPermission = "pending_permission"
-	EscalationKindPendingQuestion   = "pending_question"
-	EscalationKindAccordDeadlocked  = "accord_deadlocked"
-	EscalationKindReworkExhausted   = "rework_exhausted"
-	EscalationKindEffectQuarantined = "effect_quarantined"
-	EscalationKindBudgetThreshold   = "budget_threshold"
-	EscalationKindSpecDefect        = "spec_defect"
-	EscalationKindCustom            = "custom"
+	EscalationKindPendingPermission     = "pending_permission"
+	EscalationKindPendingQuestion       = "pending_question"
+	EscalationKindAccordDeadlocked      = "accord_deadlocked"
+	EscalationKindReworkExhausted       = "rework_exhausted"
+	EscalationKindEffectQuarantined     = "effect_quarantined"
+	EscalationKindBudgetThreshold       = "budget_threshold"
+	EscalationKindSpecDefect            = "spec_defect"
+	EscalationKindSpecDefectReported    = "spec_defect_reported"
+	EscalationKindSpecDefectRenegotiate = "spec_defect_renegotiate"
+	EscalationKindAccordRefused         = "accord_refused"
+	EscalationKindAccordHold            = "accord_hold"
+	EscalationKindAccordRenegotiate     = "accord_renegotiate"
+	EscalationKindCustom                = "custom"
 )
 
+// IsCoordinatorOnlyAttentionKind reports whether an AttentionEvent kind represents
+// an autonomous coordinator-handled outcome rather than a human-actionable blocker.
+func IsCoordinatorOnlyAttentionKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case EscalationKindReworkExhausted,
+		EscalationKindAccordDeadlocked,
+		EscalationKindSpecDefect,
+		EscalationKindSpecDefectReported,
+		EscalationKindSpecDefectRenegotiate,
+		EscalationKindAccordRefused,
+		EscalationKindAccordHold,
+		EscalationKindAccordRenegotiate:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsEscalatableAttentionKind reports whether a pending AttentionEvent kind represents
-// a genuine human-actionable escalation (filtering out routine autonomous events).
+// a genuine human-actionable escalation (filtering out routine autonomous and
+// coordinator-only events).
 func IsEscalatableAttentionKind(kind string) bool {
+	if IsCoordinatorOnlyAttentionKind(kind) {
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "", "wake", "system", "info", "permission_resolved", "question_answered", "model_escalated", "model_cascaded":
 		return false

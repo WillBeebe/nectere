@@ -576,7 +576,14 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		}
 	}
 
-	reworkExhausted := ls.aggregate.AutoSettle() && reviewResult.Settlement == reviewpolicy.Exhausted
+	escalationModels := liveCodexModels
+	if codexAssignee && !assigneeModel.Matches(ls.aggregate.Member(rec.Assignee)) {
+		escalationModels = nil
+	}
+	willGrantFinalReheat := ls.aggregate.AutoSettle() &&
+		reviewResult.Settlement == reviewpolicy.Exhausted &&
+		m.canGrantFinalTopRungReheatLocked(ls, rec, req.Assessment, escalationModels)
+	reworkExhausted := ls.aggregate.AutoSettle() && reviewResult.Settlement == reviewpolicy.Exhausted && !willGrantFinalReheat
 	m.jevEnqueueWitnessSignalLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady, reworkExhausted)
 	decEv := m.snapshotReviewDecisionEventLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, reviewResult.Settlement)
 	if m.dynamicModel != nil {
@@ -655,10 +662,6 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 				if isInfra {
 					reason = fmt.Sprintf("auto-infra-retry gen %d->%d (%d/%d infra retries used) after infrastructure/remote failure", rec.Generation, rec.Generation+1, rec.InfraRetryCount, infraBudget)
 				}
-				escalationModels := liveCodexModels
-				if codexAssignee && !assigneeModel.Matches(ls.aggregate.Member(rec.Assignee)) {
-					escalationModels = nil
-				}
 				reclaimedRec, _, resWakes, resAffected, resErr := m.resolveTaskLocked(ls, RoleCoordinator, ResolveTaskRequest{
 					SwarmID:              ls.aggregate.SwarmID(),
 					TaskName:             taskName,
@@ -679,33 +682,141 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 				}
 				autoSettleErr = resErr
 				log.Printf("[swarm] auto-settle reject failed for %s/%s (gen %d): %v", ls.aggregate.SwarmID(), taskName, rec.Generation, resErr)
-			} else if m != nil {
-				// Rework or infra-retry budget exhausted even after escalation: surface a real human blocker.
-				evID := fmt.Sprintf("rework-exhausted-%s-g%d-%d", taskName, rec.Generation, ls.aggregate.BoardSeq())
-				summary := fmt.Sprintf("Task %q exhausted max_auto_rework=%d after blocking dissent from @%s", taskName, maxRework, caller)
-				if reviewpolicy.IsInfraFailure(rec, rec.Reviews) {
-					summary = fmt.Sprintf("Task %q exhausted infra_retry_budget=%d after infrastructure/remote failure on @%s", taskName, infraBudget, caller)
+			} else {
+				isInfra := reviewpolicy.IsInfraFailure(rec, rec.Reviews)
+				if willGrantFinalReheat {
+					reason := fmt.Sprintf("final top-rung re-heat gen %d->%d (%d/%d auto-rework attempts used) after blocking witness dissent",
+						rec.Generation, rec.Generation+1, rec.CodeReworkCount, maxRework)
+					if isInfra {
+						reason = fmt.Sprintf("final top-rung re-heat gen %d->%d (%d/%d infra retries used) after infrastructure/remote failure",
+							rec.Generation, rec.Generation+1, rec.InfraRetryCount, infraBudget)
+					}
+					reclaimedRec, _, resWakes, resAffected, resErr := m.resolveTaskLocked(ls, RoleCoordinator, ResolveTaskRequest{
+						SwarmID:              ls.aggregate.SwarmID(),
+						TaskName:             taskName,
+						Outcome:              "reject",
+						Reason:               reason,
+						AutoReclaim:          true,
+						AutoSettled:          true,
+						autoEscalateOnRework: true,
+						finalTopRungReheat:   true,
+						isInfraRetry:         isInfra,
+						dissentAssessment:    req.Assessment,
+						liveCodexModels:      escalationModels,
+					}, false, false, deferPersist, opTok)
+					if resErr == nil {
+						return reclaimedRec, resWakes, resAffected, siblingCancels, decEv, nil
+					}
+					if errors.Is(resErr, ErrSettlementOutcomeUnknown) || errors.Is(resErr, ErrClaimOutcomeUnknown) {
+						return nil, resWakes, resAffected, siblingCancels, emptyDec, resErr
+					}
+					autoSettleErr = resErr
+					log.Printf("[swarm] final top-rung re-heat reject failed for %s/%s (gen %d): %v", ls.aggregate.SwarmID(), taskName, rec.Generation, resErr)
+					if latest := ls.aggregate.Task(taskName); latest != nil {
+						rec = latest
+					}
 				}
-				ls.aggregate.AppendAttention(AttentionEvent{
-					ID:         evID,
-					Timestamp:  now,
-					MemberName: rec.Assignee,
-					TaskName:   taskName,
-					Kind:       "rework_exhausted",
-					Summary:    summary,
-					Detail:     truncateText(req.Assessment, 400),
-					Pending:    true,
-				})
-
-				m.notifyEscalation(EscalationEvent{
-					SwarmID:    ls.aggregate.SwarmID(),
-					EventID:    evID,
-					Kind:       "rework_exhausted",
-					MemberName: rec.Assignee,
-					TaskName:   taskName,
-					Summary:    summary,
-					Detail:     truncateText(req.Assessment, 400),
-				})
+				if m != nil && rec != nil && rec.Status == TaskStatusReviewed {
+					// Budget exhausted (or final top-rung re-heat ineligible): auto-settle incomplete,
+					// emit audit record + informational history + urgent @coordinator wake (no Pending attention or notifyEscalation).
+					exhaustSummary := fmt.Sprintf("Task %q exhausted max_auto_rework=%d after blocking dissent from @%s", taskName, maxRework, caller)
+					if isInfra {
+						exhaustSummary = fmt.Sprintf("Task %q exhausted infra_retry_budget=%d after infrastructure/remote failure on @%s", taskName, infraBudget, caller)
+					}
+					lastDissent := lastDissentSummaryLocked(rec, caller, req.Assessment)
+					incompleteReason := exhaustSummary
+					if lastDissent != "" {
+						incompleteReason += " | Last dissent: " + lastDissent
+					}
+					evID := fmt.Sprintf("rework-exhausted-%s-g%d-%d", taskName, rec.Generation, ls.aggregate.BoardSeq())
+					prevAssignee := rec.Assignee
+					settledRec, _, resWakes, resAffected, resErr := m.resolveTaskLocked(ls, RoleCoordinator, ResolveTaskRequest{
+						SwarmID:         ls.aggregate.SwarmID(),
+						TaskName:        taskName,
+						Outcome:         "incomplete",
+						Reason:          incompleteReason,
+						PartialNote:     truncateText(nonEmpty(lastDissent, exhaustSummary), 600),
+						AutoSettled:     true,
+						reworkExhausted: true,
+					}, false, false, deferPersist, opTok)
+					if resErr == nil {
+						ls.aggregate.AppendAttention(AttentionEvent{
+							ID:         evID,
+							Timestamp:  now,
+							MemberName: prevAssignee,
+							TaskName:   taskName,
+							Kind:       EscalationKindReworkExhausted,
+							Summary:    exhaustSummary,
+							Detail:     truncateText(nonEmpty(lastDissent, req.Assessment), 400),
+							Pending:    false,
+						})
+						m.jevEnqueueAttentionResolvedLocked(ls, evID, EscalationKindReworkExhausted, taskName, false)
+						auditText := fmt.Sprintf("%s; auto-settled incomplete. Next: inspect diagnostics and re-split into smaller tasks (nex_task_mutate), reassign to a different worker/agent, or renegotiate via nex_task_resolve(disposition=\"renegotiate\", successor_specs=[...]).", incompleteReason)
+						auditEntry, _ := m.appendBoardLocked(ls, BoardEntry{
+							Kind:     BoardKindSystem,
+							Action:   EscalationKindReworkExhausted,
+							Author:   RoleCoordinator,
+							Mentions: []string{RoleCoordinator},
+							TaskName: taskName,
+							Channel:  "task:" + taskName,
+							Text:     truncateText(auditText, maxReviewBoardTextLen),
+							Head:     settledRec.ResultHash,
+							Meta: map[string]string{
+								"assignee":          prevAssignee,
+								"generation":        fmt.Sprintf("%d", settledRec.Generation),
+								"code_rework":       fmt.Sprintf("%d", settledRec.CodeReworkCount),
+								"infra_retries":     fmt.Sprintf("%d", settledRec.InfraRetryCount),
+								"final_reheat_used": fmt.Sprintf("%t", settledRec.FinalReheatGranted),
+								"outcome":           "incomplete",
+								"auto_settled":      "true",
+								"channel":           "task:" + taskName,
+							},
+						})
+						if !deferPersist {
+							m.scheduleDirtyFlushLocked(ls)
+						}
+						if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled && coordMem.ConversationID != "" {
+							seq := ls.aggregate.BoardSeq()
+							if auditEntry.Seq > 0 {
+								seq = auditEntry.Seq
+							}
+							nextSteps := fmt.Sprintf("- REWORK EXHAUSTED -> AUTO-SETTLED INCOMPLETE on %q (gen=%d, assignee=@%s, final_reheat_used=%t): %s -> Next: re-split into smaller tasks (`nex_task_mutate(swarm_id=%q, ...)` / child swarm), reassign to a different worker/agent, or renegotiate via replacement tasks (`nex_task_resolve` `disposition=\"renegotiate\"` + `successor_specs`).",
+								taskName, settledRec.Generation, prevAssignee, settledRec.FinalReheatGranted, truncateText(incompleteReason, 260), ls.aggregate.SwarmID())
+							if ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked() {
+								eff := ls.aggregate.EffectiveTaskStats()
+								nextSteps += fmt.Sprintf(" (All %d effective tasks are now terminal: add replacement tasks or close via `nex_worker_manage(action=\"finish\", status=\"partial\", kill_members=true)`.)", eff.EffectiveTotal)
+							}
+							resWakes = append(resWakes, wakeRequest{
+								swarmID:      ls.aggregate.SwarmID(),
+								memberName:   RoleCoordinator,
+								convID:       coordMem.ConversationID,
+								modelEnum:    coordMem.ModelEnum,
+								seq:          seq,
+								reason:       fmt.Sprintf("task %q exhausted rework budget; auto-settled incomplete", taskName),
+								actionPrompt: nextSteps,
+								urgent:       true,
+								commitment:   true,
+							})
+						}
+						return settledRec, resWakes, resAffected, siblingCancels, decEv, nil
+					}
+					if errors.Is(resErr, ErrSettlementOutcomeUnknown) || errors.Is(resErr, ErrClaimOutcomeUnknown) {
+						return nil, resWakes, resAffected, siblingCancels, emptyDec, resErr
+					}
+					autoSettleErr = resErr
+					log.Printf("[swarm] auto-settle incomplete failed for %s/%s (gen %d): %v", ls.aggregate.SwarmID(), taskName, rec.Generation, resErr)
+					ls.aggregate.AppendAttention(AttentionEvent{
+						ID:         evID,
+						Timestamp:  now,
+						MemberName: prevAssignee,
+						TaskName:   taskName,
+						Kind:       EscalationKindReworkExhausted,
+						Summary:    exhaustSummary,
+						Detail:     truncateText(nonEmpty(lastDissent, req.Assessment), 400),
+						Pending:    false,
+					})
+					m.jevEnqueueAttentionResolvedLocked(ls, evID, EscalationKindReworkExhausted, taskName, false)
+				}
 			}
 		}
 	}
@@ -971,4 +1082,148 @@ func escalatedDissentPrefixLocked(ls *liveSwarm, rec *TaskRecord, base string) s
 		return fmt.Sprintf("ESCALATED %s (exceeded infra_retry_budget=%d)", base, infraBudget)
 	}
 	return fmt.Sprintf("ESCALATED %s (exceeded max_auto_rework=%d)", base, maxRework)
+}
+
+func (m *Manager) canGrantFinalTopRungReheatLocked(ls *liveSwarm, rec *TaskRecord, dissentAssessment string, liveCodexModels []lsclient.ModelInfo) bool {
+	if ls == nil || m == nil || !ls.aggregate.Hydrated() || rec == nil {
+		return false
+	}
+	if !ls.aggregate.AutoEscalate() || rec.FinalReheatGranted {
+		return false
+	}
+	targetMember, ok := m.resolveFinalReheatTargetLocked(ls, rec)
+	if !ok {
+		return false
+	}
+	am := ls.aggregate.Member(targetMember)
+	if am == nil {
+		return false
+	}
+	if isSpecDefectOrMissingFileDissent(rec, dissentAssessment) && isTrivialReadOnlyScoutMemberOrTask(am, rec) {
+		return false
+	}
+	return m.canEscalateToTopRungLocked(ls, targetMember, rec, liveCodexModels)
+}
+
+func (m *Manager) resolveFinalReheatTargetLocked(ls *liveSwarm, rec *TaskRecord) (string, bool) {
+	if ls == nil || m == nil || rec == nil {
+		return "", false
+	}
+	targetMember := rec.Assignee
+	if targetMember == "" {
+		return "", false
+	}
+	if ls.memberHasActiveTaskLeaseLocked(targetMember, rec.Name) {
+		if idle := m.findIdleReworkWorkerLocked(ls, rec, targetMember); idle != nil {
+			targetMember = idle.Name
+		} else {
+			return "", false
+		}
+	}
+	am, exists := ls.aggregate.LookupMember(targetMember)
+	if !exists || am.State == MemberStateKilled {
+		return "", false
+	}
+	if ls.vault != nil {
+		if _, _, hasID, idErr := ls.vault.Identity(targetMember); idErr != nil || !hasID {
+			return "", false
+		}
+	}
+	if _, wOK := m.selectIndependentReworkWitnessesLocked(ls, rec, targetMember); !wOK {
+		return "", false
+	}
+	return targetMember, true
+}
+
+func (m *Manager) canEscalateToTopRungLocked(ls *liveSwarm, memberName string, rec *TaskRecord, liveCodexModels []lsclient.ModelInfo) bool {
+	if ls == nil || m == nil || memberName == "" {
+		return false
+	}
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || mem.State == MemberStateKilled {
+		return false
+	}
+	codex := m.isCodexMember(mem)
+	if (mem.ExplicitModelPin && (!mem.AllowSpillover || codex)) || (codex && !IsCodexModelCatalog(liveCodexModels)) {
+		return false
+	}
+	maxRank := ls.maxCostTierRankLocked()
+	if isTrivialReadOnlyScoutMemberOrTask(mem, rec) && (maxRank <= 0 || maxRank > 2) {
+		maxRank = 2
+	}
+	bc := m.bucketCtrl
+	var models []lsclient.ModelInfo
+	if codex {
+		models = liveCodexModels
+	} else if bc != nil {
+		models = bc.ModelsSnapshot()
+	}
+	cong := m.CongestionSnapshot()
+
+	if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
+		reheatQuery := nonEmpty(mem.AnnealedFrom, mem.InitialModel)
+		if _, nextEnum, _, _, nextBid, nextRank, rOK := resolveMemberReheat(mem, reheatQuery, models, bc, cong, codex); rOK &&
+			!strings.EqualFold(nextEnum, mem.ModelEnum) &&
+			(maxRank <= 0 || nextRank <= maxRank) {
+			bucketBlocked := bc != nil && nextBid != "" &&
+				(bc.IsBucketFrozen(nextBid) || (!UsesVerifierReserve(mem.QuotaClass, mem.Role) && bc.IsVerifierReserveActive(nextBid)))
+			if !bucketBlocked {
+				return true
+			}
+		}
+	}
+
+	var avoidCheckpoints []string
+	if mem.Role == RoleVerifier {
+		avoidCheckpoints = ls.activeWorkerCheckpointsLocked("")
+	}
+	var customLadder []string
+	if len(ls.aggregate.EscalationLadder()) > 0 &&
+		!isDefaultEscalationLadder(ls.aggregate.EscalationLadder()) &&
+		!slices.Equal(ls.aggregate.EscalationLadder(), DefaultCursorEscalationLadder) {
+		customLadder = ls.aggregate.EscalationLadder()
+	}
+	hasLiveCatalog := codex
+	for _, mod := range models {
+		if mod.QuotaKnown || mod.Disabled || strings.TrimSpace(mod.BucketID) != "" {
+			hasLiveCatalog = true
+			break
+		}
+	}
+	var evalModels []lsclient.ModelInfo
+	if hasLiveCatalog {
+		evalModels = models
+	}
+	_, _, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
+		CurrentEnum:              mem.ModelEnum,
+		CurrentLabel:             mem.ModelLabel,
+		CurrentRequested:         mem.ModelRequested,
+		Role:                     mem.Role,
+		QuotaClass:               mem.QuotaClass,
+		MaxRank:                  maxRank,
+		JumpToCeiling:            true,
+		RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(),
+		AvoidCheckpoints:         avoidCheckpoints,
+		CustomLadder:             customLadder,
+		Models:                   evalModels,
+		Buckets:                  bc,
+		ModelProfile:             driverModelProfile(m.ls),
+		Congestion:               cong,
+	})
+	return ok
+}
+
+func lastDissentSummaryLocked(rec *TaskRecord, latestCaller, latestAssessment string) string {
+	var notes []string
+	if rec != nil {
+		for _, rev := range rec.Reviews {
+			if rev.Dissent {
+				notes = append(notes, fmt.Sprintf("@%s: %s", rev.Witness, truncateText(rev.Assessment, maxReworkDissentAssessmentLen)))
+			}
+		}
+	}
+	if len(notes) == 0 && strings.TrimSpace(latestAssessment) != "" {
+		notes = append(notes, fmt.Sprintf("@%s: %s", latestCaller, truncateText(latestAssessment, maxReworkDissentAssessmentLen)))
+	}
+	return strings.Join(notes, "; ")
 }

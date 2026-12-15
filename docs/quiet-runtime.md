@@ -24,7 +24,7 @@ Periodic workspace refresh batches unchanged repository fingerprints for each el
 
 ## Answer a pending decision
 
-Use the authenticated dashboard or a current client. A notification can be hidden while the underlying decision remains pending. An explicit acknowledgement of a non-permission escalation closes that escalation. A permission can only be granted for the observed host step and input. Verification runs again immediately before reserving the action.
+Use the authenticated dashboard or a current client. A notification can be hidden while the underlying decision remains pending. An explicit acknowledgement of a non-permission human escalation (`budget_threshold`, `effect_quarantined`, or `custom`) closes that escalation; coordinator-only outcomes (`rework_exhausted`, `accord_deadlocked`, `spec_defect*`, `accord_refused`/`hold`/`renegotiate`) stay with `@coordinator`. A permission can only be granted for the observed host step and input. Verification runs again immediately before reserving the action.
 
 Interactive clients post to `/api/swarms/{id}/attention/{eventId}`. Copy `expected_revision` from the displayed event's `revision`, generate a unique `request_id` for that action, and include the existing `allow` and `answer` fields or structured `answers`. An explicit `false` denies a permission. Never infer a response from a missing field.
 

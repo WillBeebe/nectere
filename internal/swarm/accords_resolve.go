@@ -202,7 +202,7 @@ func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) err
 	// Scan tasks with GateDeps matching rec.GateID: unlock satisfied tasks to unclaimed,
 	// mark terminal gate mismatches blocked, then auto-bypass dead Accord branches with
 	// signed TaskLifecycleReceipts so losing tasks do not linger as waiting_gate/blocked.
-	unlockedTasks, blockedTasks := m.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
+	unlockedTasks, blockedTasks, reanchorErr := m.reconcileGateDependentTasksWithErrLocked(ls, rec.GateID, now)
 	bypassedTasks, bypassCompleteWake := m.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
 
 	var (
@@ -219,6 +219,12 @@ func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) err
 		actWinCommit   string
 		actBinding     *nex.OptionBinding
 	)
+	// Engine deadlock FallbackWinner does NOT execute AutoActuateBinding:
+	// fenced effect actuation and authorizeAccordBindingFromView fail closed unless
+	// the signed Accord outcome itself reached AccordPhaseDecided with an intact
+	// WinningBinding, and fallback metadata never rewrites signed tallies or Outcomes.
+	// Dependent gate tasks still unlock via FallbackWinner metadata, while explicit
+	// side-effect bindings stay coordinator-managed.
 	if rec.Phase == nex.AccordPhaseDecided && rec.AutoActuateBinding {
 		needActuate = true
 		if cp := cloneAccord(rec); cp != nil {
@@ -292,7 +298,11 @@ func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) err
 	if len(bypassedTasks) > 0 {
 		meta["bypassed_tasks"] = strings.Join(bypassedTasks, ",")
 	}
-	_, _ = m.appendBoardLocked(ls, BoardEntry{
+	if reanchorErr != nil {
+		meta["fallback_reanchor_error"] = reanchorErr.Error()
+		summary += " | fallback_reanchor_error=" + reanchorErr.Error()
+	}
+	resolvedEntry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_resolved",
 		Author:       RoleCoordinator,
@@ -303,7 +313,7 @@ func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) err
 		Head:         head,
 		Meta:         meta,
 	})
-	m.recordAccordDeadlockAttentionLocked(ls, rec, gateRes, summary, now)
+	deadlockCoordWake := m.recordAccordDeadlockLocked(ls, rec, gateRes, summary, resolvedEntry.Seq, reanchorErr, now)
 	_ = ls.persistAccordDirtyLocked(rec.GateID)
 
 	shouldActuateOnResolve := !fencedActuated && rec.Phase == nex.AccordPhaseDecided && rec.Outcome != nil && rec.Outcome.WinningBinding != nil && m != nil
@@ -325,11 +335,17 @@ func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) err
 			m.waker.ScheduleEvent(*bypassCompleteWake)
 		}
 	}
+	if deadlockCoordWake != nil && m != nil && m.waker != nil {
+		m.waker.ScheduleEvent(*deadlockCoordWake)
+	}
 	if shouldActuateOnResolve {
 		m.actuateResolvedAccordOnResolve(actSwarmID, actGateID, actAccordID, actHead, actWinOpt, actWinCommit, actBinding)
 	}
 	if actuationErr != nil {
 		return fmt.Errorf("auto_actuate_binding on Accord %q: %w", actGateID, actuationErr)
+	}
+	if reanchorErr != nil {
+		return fmt.Errorf("re-anchor fallback tasks on Accord %q: %w", actGateID, reanchorErr)
 	}
 	return nil
 }
@@ -345,35 +361,289 @@ func (ls *liveSwarm) accordActorNamesLocked(voters []string) map[string]string {
 }
 
 func (m *Manager) recordAccordDeadlockAttentionLocked(ls *liveSwarm, rec *AccordRecord, gateRes nex.GateResolution, summary string, now time.Time) {
+	if wk := m.recordAccordDeadlockLocked(ls, rec, gateRes, summary, ls.aggregate.BoardSeq(), nil, now); wk != nil && m.waker != nil {
+		w := *wk
+		_ = m.launchAsync(func() { m.waker.ScheduleEvent(w) })
+	}
+}
+
+func (m *Manager) buildCoordinatorWakeLocked(ls *liveSwarm, seq uint64, reason, actionPrompt string) *wakeRequest {
+	if ls == nil || m == nil {
+		return nil
+	}
+	if seq == 0 {
+		seq = ls.aggregate.BoardSeq()
+	}
+	coordMem := ls.aggregate.Member(RoleCoordinator)
+	if coordMem == nil || coordMem.State == MemberStateKilled {
+		return nil
+	}
+	if coordMem.ConversationID == "" && (m.waker == nil || !m.waker.extSet.Load()) {
+		return nil
+	}
+	return &wakeRequest{
+		swarmID:      ls.aggregate.SwarmID(),
+		memberName:   RoleCoordinator,
+		convID:       coordMem.ConversationID,
+		modelEnum:    coordMem.ModelEnum,
+		seq:          seq,
+		reason:       reason,
+		actionPrompt: actionPrompt,
+		urgent:       true,
+		commitment:   true,
+	}
+}
+
+func (m *Manager) recordAccordDeadlockLocked(ls *liveSwarm, rec *AccordRecord, gateRes nex.GateResolution, summary string, seqHint uint64, reanchorErr error, now time.Time) *wakeRequest {
 	if rec == nil || rec.Phase != nex.AccordPhaseDeadlocked || m == nil {
-		return
+		return nil
 	}
 	evID := fmt.Sprintf("accord-deadlock-%s-%d", rec.GateID, ls.aggregate.BoardSeq())
+	attSummary := fmt.Sprintf("Accord %q deadlocked (%s)", rec.GateID, gateRes.DeadlockReason)
+	if rec.FallbackWinner != "" {
+		attSummary = fmt.Sprintf("Accord %q deadlocked (%s); engine non-tally fallback=%q", rec.GateID, gateRes.DeadlockReason, rec.FallbackWinner)
+	}
+	// Fail-fast policy: never create a blocking Pending=true attention item or external
+	// user escalation on Accord deadlock; record an informational history entry only.
 	ls.aggregate.AppendAttention(AttentionEvent{
 		ID:        evID,
 		Timestamp: now,
 		GateID:    rec.GateID,
 		Kind:      "accord_deadlocked",
-		Summary:   fmt.Sprintf("Accord %q deadlocked (%s)", rec.GateID, gateRes.DeadlockReason),
+		Summary:   attSummary,
 		Detail:    summary,
-		Pending:   true,
+		Pending:   false,
 	})
 
-	m.notifyEscalation(EscalationEvent{
-		SwarmID: ls.aggregate.SwarmID(),
-		EventID: evID,
-		Kind:    "accord_deadlocked",
-		GateID:  rec.GateID,
-		Summary: fmt.Sprintf("Accord %q deadlocked (%s)", rec.GateID, gateRes.DeadlockReason),
-		Detail:  summary,
+	if rec.FallbackWinner != "" {
+		auditMeta := map[string]string{
+			"phase":                     string(rec.Phase),
+			"deadlock_reason":           string(gateRes.DeadlockReason),
+			"fallback_winner":           rec.FallbackWinner,
+			"fallback_reason":           rec.FallbackReason,
+			"engine_fallback_non_tally": "true",
+			"silent":                    "true",
+		}
+		auditText := fmt.Sprintf(
+			"[engine non-tally fallback] Accord %q remained cryptographically %s (%s); selected fallback winner %q (%s). Dependent gate tasks unlocked without rewriting signed tallies.",
+			rec.GateID, rec.Phase, gateRes.DeadlockReason, rec.FallbackWinner, rec.FallbackReason,
+		)
+		if rec.AutoActuateBinding {
+			auditMeta["auto_actuate_binding"] = "skipped_deadlocked_fallback"
+			auditText += " AutoActuateBinding skipped because signed Accord phase is deadlocked rather than decided."
+		}
+		if reanchorErr != nil {
+			auditMeta["fallback_reanchor_error"] = reanchorErr.Error()
+			auditText += " Fallback GoalStore re-anchor incomplete: " + reanchorErr.Error()
+		}
+		fbEntry, _ := m.appendBoardLocked(ls, BoardEntry{
+			Kind:         BoardKindSystem,
+			Action:       "accord_deadlock_fallback",
+			Author:       RoleCoordinator,
+			AccordGateID: rec.GateID,
+			Channel:      DefaultChannelContracts,
+			Intent:       BoardIntentFYI,
+			Text:         auditText,
+			ReceiptHash:  rec.Head,
+			Head:         rec.Head,
+			Meta:         auditMeta,
+		})
+		if reanchorErr == nil {
+			return nil
+		}
+		seq := max(seqHint, fbEntry.Seq)
+		actionPrompt := fmt.Sprintf(
+			"Accord %q deadlocked (%s) with fallback winner %q, but GoalStore fallback re-anchor returned error (%v). Check waiting/held tasks and rewire or resume them before claiming.",
+			rec.GateID, gateRes.DeadlockReason, rec.FallbackWinner, reanchorErr,
+		)
+		return m.buildCoordinatorWakeLocked(ls, seq, fmt.Sprintf("accord %q fallback re-anchor incomplete: %v", rec.GateID, reanchorErr), actionPrompt)
+	}
+
+	actionPrompt := fmt.Sprintf(
+		"Accord %q deadlocked (%s) with zero approvals (no fallback winner). Keep gate deadlocked and re-propose or promote a runoff via nex_accord_open or nex_accord_promote (swarm_id=%s, gate_id=%s).",
+		rec.GateID, gateRes.DeadlockReason, ls.aggregate.SwarmID(), rec.GateID,
+	)
+	sysEntry, _ := m.appendBoardLocked(ls, BoardEntry{
+		Kind:         BoardKindSystem,
+		Action:       "accord_deadlock_repropose",
+		Author:       RoleCoordinator,
+		Mentions:     []string{RoleCoordinator},
+		AccordGateID: rec.GateID,
+		Channel:      DefaultChannelHazards,
+		Intent:       BoardIntentRequestReply,
+		Text:         actionPrompt,
+		ReceiptHash:  rec.Head,
+		Head:         rec.Head,
+		Meta: map[string]string{
+			"phase":                     string(rec.Phase),
+			"deadlock_reason":           string(gateRes.DeadlockReason),
+			"engine_fallback_non_tally": "false",
+			"requires_repropose":        "true",
+			"silent":                    "true",
+		},
 	})
+	return m.buildCoordinatorWakeLocked(ls, max(seqHint, sysEntry.Seq), fmt.Sprintf("accord %q deadlocked with zero approvals; coordinator re-propose required", rec.GateID), actionPrompt)
 }
 
-// reconcileGateDependentTasksLocked evaluates every waiting_gate / unclaimed task that
-// depends on resolvedGateID, transitioning newly satisfied tasks to unclaimed and
-// terminally mismatched tasks to blocked. Caller must hold ls.mu.
+func taskReferencesGate(task *TaskRecord, gateID string) bool {
+	if task == nil {
+		return false
+	}
+	for _, dep := range task.GateDeps {
+		if sanitizeName(dep.GateID) == gateID {
+			return true
+		}
+	}
+	return false
+}
+
+func isFallbackReanchorCandidateStatus(status string) bool {
+	switch status {
+	case TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusUnclaimed, TaskStatusWaitingHold:
+		return true
+	default:
+		return false
+	}
+}
+
+// reconcileGateDependentTasksLocked preserves the 2-value signature for v3/expire
+// callers while surfacing any fallback GoalStore re-anchor error via hazard audit + wake.
 func (m *Manager) reconcileGateDependentTasksLocked(ls *liveSwarm, resolvedGateID string, now time.Time) (unlocked []string, blocked []string) {
+	unlocked, blocked, err := m.reconcileGateDependentTasksWithErrLocked(ls, resolvedGateID, now)
+	if err != nil && m != nil {
+		reason := fmt.Sprintf("accord %q fallback re-anchor incomplete: %v", resolvedGateID, err)
+		actionPrompt := fmt.Sprintf(
+			"Accord %q fallback GoalStore re-anchor returned error (%v). Check waiting/held tasks and rewire or resume them before claiming.",
+			resolvedGateID, err,
+		)
+		sysEntry, _ := m.appendBoardLocked(ls, BoardEntry{
+			Kind:         BoardKindSystem,
+			Action:       "accord_fallback_reanchor_failed",
+			Author:       RoleCoordinator,
+			Mentions:     []string{RoleCoordinator},
+			AccordGateID: resolvedGateID,
+			Channel:      DefaultChannelHazards,
+			Intent:       BoardIntentRequestReply,
+			Text:         actionPrompt,
+			Meta: map[string]string{
+				"fallback_reanchor_error": err.Error(),
+				"silent":                  "true",
+			},
+		})
+		if wk := m.buildCoordinatorWakeLocked(ls, sysEntry.Seq, reason, actionPrompt); wk != nil && m.waker != nil {
+			w := *wk
+			_ = m.launchAsync(func() { m.waker.ScheduleEvent(w) })
+		}
+	}
+	return unlocked, blocked
+}
+
+// reconcileGateDependentTasksWithErrLocked evaluates every waiting_gate / unclaimed task that
+// depends on resolvedGateID, transitioning newly satisfied tasks to unclaimed and
+// terminally mismatched tasks to blocked. When a task relies on a deadlocked Accord's
+// non-tally FallbackWinner, its GoalStore TaskSpec (and PlanRegistered downstream, including
+// waiting_hold tasks) is registered or re-anchored with RequiredPhase=deadlocked so GoalStore
+// Claim/Verify pass without orphaning downstreams or silently unlocking un-anchored tasks.
+// Caller must hold ls.mu.
+func (m *Manager) reconcileGateDependentTasksWithErrLocked(ls *liveSwarm, resolvedGateID string, now time.Time) (unlocked []string, blocked []string, reanchorErr error) {
+	var (
+		reanchored         map[string]bool
+		unanchoredFallback = make(map[string]bool)
+		reanchorErrs       []error
+	)
+	resolvedAc, _ := ls.aggregate.Accords().Lookup(resolvedGateID)
+	if m != nil && ls.vault != nil && ls.residency != nil {
+		var fallbackRoots []string
+		for _, name := range ls.aggregate.TaskOrder() {
+			task := ls.aggregate.Task(name)
+			if task == nil || !taskReferencesGate(task, resolvedGateID) {
+				continue
+			}
+			needsAnchor := false
+			if task.PlanRegistered {
+				needsAnchor = lifecycle.TaskUsesFallbackWinnerOnGate(task, resolvedAc) && isFallbackReanchorCandidateStatus(task.Status)
+			} else {
+				needsAnchor = ls.aggregate.Accords().TaskUsesFallbackWinner(task) &&
+					task.Status != TaskStatusWaitingHold &&
+					ls.aggregate.Accords().EvaluateTask(task, resolvedGateID) == lifecycle.GateReady
+			}
+			if needsAnchor {
+				fallbackRoots = append(fallbackRoots, name)
+			}
+		}
+		if len(fallbackRoots) > 0 {
+			candNames := make([]string, 0, len(fallbackRoots))
+			candSeen := make(map[string]bool, len(fallbackRoots))
+			reanchorMap := make(map[string]bool, len(fallbackRoots))
+			preStatus := make(map[string]string, len(fallbackRoots))
+			for _, root := range fallbackRoots {
+				comp := ls.aggregate.CollectDownstreamReanchorSet([]string{root})
+				var busyMember string
+				compCands := make([]string, 0, len(comp))
+				compReanchor := make(map[string]bool, len(comp))
+				compPreStatus := make(map[string]string, len(comp))
+				for _, name := range comp {
+					if ls.aggregate.TaskOperationToken(name) != 0 {
+						busyMember = name
+						break
+					}
+					cur := ls.aggregate.Task(name)
+					if cur == nil || !isFallbackReanchorCandidateStatus(cur.Status) {
+						busyMember = name
+						break
+					}
+					compCands = append(compCands, name)
+					compPreStatus[name] = cur.Status
+					if cur.PlanRegistered {
+						compReanchor[name] = true
+					}
+				}
+				if busyMember != "" {
+					reanchorErrs = append(reanchorErrs, fmt.Errorf("cannot re-anchor fallback task %q: task %q is busy or in non-reanchorable state", root, busyMember))
+					for _, name := range comp {
+						unanchoredFallback[name] = true
+					}
+					continue
+				}
+				for _, name := range compCands {
+					if !candSeen[name] {
+						candSeen[name] = true
+						candNames = append(candNames, name)
+						preStatus[name] = compPreStatus[name]
+					}
+					if compReanchor[name] {
+						reanchorMap[name] = true
+					}
+				}
+			}
+			if len(candNames) > 0 {
+				appliedNames, _, revErr := m.applySurgeryPlanRevisionsLocked(ls, candNames, reanchorMap, "accord-fallback")
+				reanchored = make(map[string]bool, len(appliedNames))
+				for _, name := range appliedNames {
+					reanchored[name] = true
+					ls.dirtySet.MarkTask(name)
+					cur := ls.aggregate.Task(name)
+					if cur != nil && taskReferencesGate(cur, resolvedGateID) && cur.Status == TaskStatusUnclaimed &&
+						(preStatus[name] == TaskStatusWaitingGate || preStatus[name] == TaskStatusUnclaimed) {
+						unlocked = append(unlocked, cur.Name)
+					}
+				}
+				for _, name := range candNames {
+					if !reanchored[name] {
+						unanchoredFallback[name] = true
+					}
+				}
+				if revErr != nil {
+					reanchorErrs = append(reanchorErrs, revErr)
+				}
+			}
+		}
+	}
+
 	for _, name := range ls.aggregate.TaskOrder() {
+		if reanchored[name] || unanchoredFallback[name] {
+			continue
+		}
 		// A lifecycle command owns its detached task until its commitment has
 		// returned. Do not replace that projection or register a competing plan.
 		if ls.aggregate.TaskOperationToken(name) != 0 {
@@ -384,8 +654,17 @@ func (m *Manager) reconcileGateDependentTasksLocked(ls *liveSwarm, resolvedGateI
 		if decision == lifecycle.GateUnchanged {
 			continue
 		}
-		if decision == lifecycle.GateReady && !task.PlanRegistered {
-			_ = m.tryRegisterTaskInPlanLocked(ls, task)
+		if decision == lifecycle.GateReady && m != nil && ls.vault != nil && ls.residency != nil &&
+			((task.PlanRegistered && lifecycle.TaskUsesFallbackWinnerOnGate(task, resolvedAc)) ||
+				(!task.PlanRegistered && ls.aggregate.Accords().TaskUsesFallbackWinner(task))) {
+			reanchorErrs = append(reanchorErrs, fmt.Errorf("fallback task %q was not anchored in GoalStore", name))
+			continue
+		}
+		if decision == lifecycle.GateReady && !task.PlanRegistered && m != nil && ls.vault != nil && ls.residency != nil {
+			if regErr := m.tryRegisterTaskInPlanLocked(ls, task); regErr != nil {
+				reanchorErrs = append(reanchorErrs, fmt.Errorf("register gate task %q: %w", name, regErr))
+				continue
+			}
 		}
 		decision, err := ls.aggregate.ReconcileGateTask(name, resolvedGateID, now)
 		if err != nil || decision == lifecycle.GateUnchanged {
@@ -399,7 +678,7 @@ func (m *Manager) reconcileGateDependentTasksLocked(ls *liveSwarm, resolvedGateI
 			blocked = append(blocked, task.Name)
 		}
 	}
-	return unlocked, blocked
+	return unlocked, blocked, errors.Join(reanchorErrs...)
 }
 
 func formatAccordResolvedCard(
@@ -423,11 +702,25 @@ func formatAccordResolvedCard(
 		}
 		b.WriteString(")")
 	}
+	if rec.Phase == nex.AccordPhaseDeadlocked && rec.FallbackWinner != "" {
+		fmt.Fprintf(&b, " | engine_fallback(non_tally)=%q reason=%q", rec.FallbackWinner, rec.FallbackReason)
+		if rec.AutoActuateBinding {
+			b.WriteString(" | auto_actuate_binding=skipped_deadlocked_fallback")
+		}
+	}
 
 	meta := map[string]string{
 		"phase":  string(rec.Phase),
 		"winner": gateRes.WinningOptionID,
 		"sealed": fmt.Sprintf("%t", rec.SealedProofOK),
+	}
+	if rec.Phase == nex.AccordPhaseDeadlocked && rec.FallbackWinner != "" {
+		meta["fallback_winner"] = rec.FallbackWinner
+		meta["fallback_reason"] = rec.FallbackReason
+		meta["engine_fallback_non_tally"] = "true"
+		if rec.AutoActuateBinding {
+			meta["auto_actuate_binding"] = "skipped_deadlocked_fallback"
+		}
 	}
 
 	var guardFailures []string

@@ -66,8 +66,8 @@ func (m *Manager) postAttentionGuidanceLocked(ls *liveSwarm, ev AttentionEvent, 
 }
 
 // DismissSwarmAttention lets @coordinator (or an ancestor @coordinator) dismiss a
-// non-human-gated pending escalation (such as a superseded accord_deadlocked or
-// resolved rework_exhausted alert). Human-gated strict-mode events
+// non-human-gated pending escalation (such as a budget_threshold,
+// effect_quarantined, or custom alert). Human-gated strict-mode events
 // (pending_permission, pending_question) fail closed and must be resolved by a
 // human via the Nectere UI or Comlink.
 func (m *Manager) DismissSwarmAttention(swarmID, callerConvID, eventID, reason string) (*AttentionEvent, error) {
@@ -203,6 +203,9 @@ func (m *Manager) recordAttention(swarmID string, ev AttentionEvent) {
 }
 
 func (m *Manager) recordAttentionForConversation(swarmID, memberName, expectedConversation string, ev AttentionEvent) {
+	if IsCoordinatorOnlyAttentionKind(ev.Kind) {
+		ev.Pending = false
+	}
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil || m.lockHydrated(ls) != nil {
 		return

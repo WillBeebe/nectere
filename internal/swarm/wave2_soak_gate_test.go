@@ -1027,14 +1027,14 @@ func soakSLO6WorktreeComlink(t *testing.T, env *soakEnv, rootID string) string {
 	nowUTC := time.Now().UTC()
 	fedSnap := w2VerifyFedPeers(t, env.ctx, wtSwarmMgr, env.soakToken, "comlink-hq-001", "soak-host", w2FedPeers(128, "comlink-peer-", "Peer ", nowUTC))
 
-	kinds := []string{swarm.EscalationKindPendingPermission, swarm.EscalationKindPendingQuestion, swarm.EscalationKindAccordDeadlocked, swarm.EscalationKindReworkExhausted, swarm.EscalationKindEffectQuarantined, swarm.EscalationKindBudgetThreshold, swarm.EscalationKindSpecDefect, swarm.EscalationKindCustom}
+	kinds := []string{swarm.EscalationKindPendingPermission, swarm.EscalationKindPendingQuestion, swarm.EscalationKindEffectQuarantined, swarm.EscalationKindBudgetThreshold, swarm.EscalationKindCustom}
 	events, detail := make([]swarm.EscalationEvent, len(kinds)), strings.Repeat("quarantined-effect-diagnostic-detail-", 180)
 	for i, k := range kinds {
 		events[i] = swarm.EscalationEvent{SwarmID: rootID, Kind: k, TaskName: "t_escalate_" + k, Summary: "Escalation test for " + k, Detail: detail}
 	}
 	maxCardBytes := w2VerifyEscalationCards(t, events, 15*time.Minute, nowUTC)
-	return fmt.Sprintf("| SLO 6 (Worktree & Comlink Scale) | >=50 concurrent wt ops (0 owned_paths conflicts), max_calls=128, card<=3500 B Ed25519 | wt_ops=%d/%d (conflicts=%d, elapsed=%v, sqlite_wal=true), peers=%d (max_calls=%d), cards=%d/8 (max=%d B <= 3500 B, Ed25519 fail-closed=OK) | PASS |",
-		wtOps.Load(), numConcurrentWT, wtConflicts.Load(), time.Since(wtStart).Round(time.Millisecond), len(fedSnap.Peers), fedSnap.MaxCalls, len(kinds), maxCardBytes)
+	return fmt.Sprintf("| SLO 6 (Worktree & Comlink Scale) | >=50 concurrent wt ops (0 owned_paths conflicts), max_calls=128, card<=3500 B Ed25519 | wt_ops=%d/%d (conflicts=%d, elapsed=%v, sqlite_wal=true), peers=%d (max_calls=%d), cards=%d/%d (max=%d B <= 3500 B, Ed25519 fail-closed=OK) | PASS |",
+		wtOps.Load(), numConcurrentWT, wtConflicts.Load(), time.Since(wtStart).Round(time.Millisecond), len(fedSnap.Peers), fedSnap.MaxCalls, len(kinds), len(kinds), maxCardBytes)
 }
 
 func TestWave2SoakGate_250Members_Depth8_All6SLOs(t *testing.T) {

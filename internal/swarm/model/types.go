@@ -368,6 +368,7 @@ type TaskRecord struct {
 	PlanRegistered        bool   `json:"plan_registered"`
 	SpeculativeWinner     bool   `json:"speculative_winner,omitempty"`
 	WitnessWakeSkipped    bool   `json:"witness_wake_skipped,omitempty"` // current infra failed_safely report did not wake witnesses (cleared on claim)
+	FinalReheatGranted    bool   `json:"final_reheat_granted,omitempty"`
 }
 
 // TaskLifecycleReceipt is a coordinator-signed Ed25519 audit record emitted on
@@ -504,8 +505,12 @@ type AccordRecord struct {
 	FreezePhase                      nex.TwoPhaseAccordPhase `json:"freeze_phase,omitempty"`
 	FreezeCommitmentDigest           string                  `json:"freeze_commitment_digest,omitempty"`
 	EpochHead                        string                  `json:"epoch_head,omitempty"`
-	CreatedAt                        time.Time               `json:"created_at"`
-	UpdatedAt                        time.Time               `json:"updated_at"`
+	// Engine fallback selection metadata recorded on deadlocked Accords (does not
+	// alter signed deadlocked tallies, AccordBundle, Outcome, or GateResolution).
+	FallbackWinner string    `json:"fallback_winner,omitempty"`
+	FallbackReason string    `json:"fallback_reason,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 
 	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; zero GC scan overhead).
 	Height                 uint64 `json:"height"`
@@ -705,22 +710,25 @@ type DynamicModelPolicy struct {
 }
 
 type ProofVerificationItem struct {
-	Kind            string                               `json:"kind"`
-	Name            string                               `json:"name"`
-	ID              string                               `json:"id"`
-	Head            string                               `json:"head"`
-	Outcome         string                               `json:"outcome"`
-	Verified        bool                                 `json:"verified"`
-	Artifacts       int                                  `json:"artifacts_verified,omitempty"`
-	Sealed          bool                                 `json:"sealed,omitempty"`
-	ProtocolVersion int                                  `json:"protocol_version,omitempty"`
-	ReviewSeverity  nex.ReviewSeverity                   `json:"review_severity,omitempty"`
-	ReviewScore     float64                              `json:"review_score,omitempty"`
-	EpochHeight     uint64                               `json:"epoch_height,omitempty"`
-	Anchored        bool                                 `json:"anchored,omitempty"`
-	Attestations    map[string]*nex.ExecutionAttestation `json:"attestations,omitempty"`
-	Error           string                               `json:"error,omitempty"`
-	ExportJSON      string                               `json:"export_json,omitempty"`
+	Kind                   string                               `json:"kind"`
+	Name                   string                               `json:"name"`
+	ID                     string                               `json:"id"`
+	Head                   string                               `json:"head"`
+	Outcome                string                               `json:"outcome"`
+	Verified               bool                                 `json:"verified"`
+	Artifacts              int                                  `json:"artifacts_verified,omitempty"`
+	Sealed                 bool                                 `json:"sealed,omitempty"`
+	ProtocolVersion        int                                  `json:"protocol_version,omitempty"`
+	ReviewSeverity         nex.ReviewSeverity                   `json:"review_severity,omitempty"`
+	ReviewScore            float64                              `json:"review_score,omitempty"`
+	EpochHeight            uint64                               `json:"epoch_height,omitempty"`
+	Anchored               bool                                 `json:"anchored,omitempty"`
+	Attestations           map[string]*nex.ExecutionAttestation `json:"attestations,omitempty"`
+	FallbackWinner         string                               `json:"fallback_winner,omitempty"`
+	FallbackReason         string                               `json:"fallback_reason,omitempty"`
+	EngineFallbackNonTally bool                                 `json:"engine_fallback_non_tally,omitempty"`
+	Error                  string                               `json:"error,omitempty"`
+	ExportJSON             string                               `json:"export_json,omitempty"`
 }
 
 type SwarmProofReport struct {

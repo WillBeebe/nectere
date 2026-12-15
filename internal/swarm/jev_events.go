@@ -474,7 +474,7 @@ func (m *Manager) jevOnPermissionEval(watchedMember, lsclient.WaitingStep, coord
 }
 
 func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string, _, hasGuidance bool) {
-	if m == nil || swarmID == "" || eventID == "" || kind != "rework_exhausted" || taskName == "" || !m.hasAnyJevHookState() {
+	if m == nil || swarmID == "" || eventID == "" || kind != EscalationKindReworkExhausted || taskName == "" || !m.hasAnyJevHookState() {
 		return
 	}
 	target, src := m.resolveJevTargetState(DecisionTrafficContext{SwarmID: swarmID, TaskName: taskName})
@@ -486,6 +486,28 @@ func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string
 		trafficSource: src,
 		attnResolved: &jevAttentionResolvedPayload{
 			swarmID:     swarmID,
+			kind:        kind,
+			taskName:    taskName,
+			hasGuidance: hasGuidance,
+		},
+	})
+}
+
+// jevEnqueueAttentionResolvedLocked enqueues a rework_exhausted JEV hook signal
+// inside ls.mu without re-acquiring ls.mu (used when rework exhaustion settles autonomously).
+func (m *Manager) jevEnqueueAttentionResolvedLocked(ls *liveSwarm, eventID, kind, taskName string, hasGuidance bool) {
+	if m == nil || ls == nil || !ls.aggregate.Hydrated() || eventID == "" || kind != EscalationKindReworkExhausted || taskName == "" || !m.hasAnyJevHookState() {
+		return
+	}
+	target, src := m.resolveJevTargetStateLocked(ls)
+	if target == nil {
+		return
+	}
+	target.enqueue(jevAsyncEvent{
+		kind:          jevEvAttentionResolved,
+		trafficSource: src,
+		attnResolved: &jevAttentionResolvedPayload{
+			swarmID:     ls.aggregate.SwarmID(),
 			kind:        kind,
 			taskName:    taskName,
 			hasGuidance: hasGuidance,

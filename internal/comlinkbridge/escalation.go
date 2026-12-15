@@ -369,22 +369,17 @@ func (b *EscalationBridge) applyOwnerDecision(ctx context.Context, callID string
 		if !swarm.IsEscalatableAttentionKind(ev.Kind) {
 			return
 		}
-		isDeadlockOrRework := kind == swarm.EscalationKindReworkExhausted || kind == swarm.EscalationKindAccordDeadlocked
 		switch verb {
 		case "dismiss", "ack", "acknowledge", "clear":
 			allow = true
 		case "reply", "answer":
-			if !isDeadlockOrRework && rest == "" {
+			if rest == "" {
 				_ = b.client.Say(ctx, callID, fmt.Sprintf("Provide reply text: reply %s <guidance>", eventID))
 				return
 			}
-			allow, answer = true, fmt.Sprintf("[Owner Comlink %s] %s", verb, nonEmptyStr(rest, verb))
+			allow, answer = true, fmt.Sprintf("[Owner Comlink %s] %s", verb, rest)
 		default:
-			fallback := ev.Kind
-			if isDeadlockOrRework {
-				fallback = verb
-			}
-			allow, answer = !isDenyEscalationVerb(verb), fmt.Sprintf("[Owner Comlink %s] %s", verb, nonEmptyStr(rest, fallback))
+			allow, answer = !isDenyEscalationVerb(verb), fmt.Sprintf("[Owner Comlink %s] %s", verb, nonEmptyStr(rest, ev.Kind))
 		}
 	}
 

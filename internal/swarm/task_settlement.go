@@ -43,6 +43,8 @@ type ResolveTaskRequest struct {
 	WakeAssignee         bool     `json:"wake_assignee,omitempty"`   // when reject without AutoReclaim, optionally notify assignee
 	AutoSettled          bool     `json:"-"`                         // internal marker for engine auto-settlement board metadata
 	autoEscalateOnRework bool
+	finalTopRungReheat   bool
+	reworkExhausted      bool
 	isInfraRetry         bool
 	dissentAssessment    string
 	liveCodexModels      []lsclient.ModelInfo
@@ -436,6 +438,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			meta["infra_incomplete_reclaim"] = "true"
 			msg += " (infra failure closed as incomplete without witness review; retrying gen+1)"
 		}
+		if req.reworkExhausted {
+			meta["rework_exhausted"] = "true"
+		}
 		if settlementJournal != nil {
 			meta["operation_id"] = settlementJournal.record.OperationID
 		}
@@ -467,7 +472,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 	}
 
-	m.jevEnqueueTaskFinalizedLocked(ls, rec, caller, outcome, effectiveDisposition, req.AutoReclaim, req.AutoSettled, false)
+	m.jevEnqueueTaskFinalizedLocked(ls, rec, caller, outcome, effectiveDisposition, req.AutoReclaim, req.AutoSettled, req.reworkExhausted)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
 	}
@@ -501,6 +506,12 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 		if deferRework {
 			affectedSwarms = append(affectedSwarms, m.deferRejectedTaskReadyLocked(ls, rec, caller, reclaimReason, now, opTok)...)
+			if req.finalTopRungReheat {
+				if marked, mErr := ls.aggregate.MarkTaskFinalReheatGranted(taskName, lifecycle.VersionOf(rec), opTok); mErr == nil && marked != nil {
+					rec = marked
+					ls.dirtySet.MarkTask(taskName)
+				}
+			}
 			ls.aggregate.Touch(now)
 			if !deferPersist {
 				m.scheduleDirtyFlushLocked(ls)
@@ -509,6 +520,11 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 
 		am := ls.aggregate.Member(autoReclaimAssignee)
+		var (
+			finalReheatApplied bool
+			finalReheatFrom    string
+			finalReheatTo      string
+		)
 		// Mesh Bugs #3, #7, #9:
 		//  - Always pin AnnealBlockedGen >= rec.Generation+1 on the member ACTUALLY receiving the gen+1 lease
 		//    so thermostat annealing never downgrades a gen>=2 rework worker (even when AutoEscalate=false).
@@ -517,7 +533,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		//  - Never auto-escalate trivial/read_only micro-shard-scout workers on spec_defect / missing-file dissent.
 		if am != nil {
 			nextGen := rec.Generation + 1
-			if (!req.isInfraRetry || rec.CodeReworkCount > 0) && am.AnnealBlockedGen < nextGen {
+			if (!req.isInfraRetry || req.finalTopRungReheat || rec.CodeReworkCount > 0) && am.AnnealBlockedGen < nextGen {
 				if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), nextGen); err == nil {
 					*am = *next
 				}
@@ -531,14 +547,18 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 					reclaimReason += fmt.Sprintf(" [quota-cascaded @%s -> %s]", autoReclaimAssignee, am.ModelLabel)
 				}
 			}
-			if req.autoEscalateOnRework && !req.isInfraRetry {
+			if req.autoEscalateOnRework && (!req.isInfraRetry || req.finalTopRungReheat) {
 				skipScoutSpecDefect := isSpecDefectOrMissingFileDissent(rec, req.dissentAssessment) &&
 					isTrivialReadOnlyScoutMemberOrTask(am, rec)
 				if !skipScoutSpecDefect {
 					escReason := fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
+					if req.finalTopRungReheat {
+						escReason = fmt.Sprintf("final rework-exhausted top-rung re-heat on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
+					}
 					isFirstCodeRework := rec.CodeReworkCount <= 1 && int(rec.Generation)-rec.InfraRetryCount <= 1
-					jumpToCeiling := isFirstCodeRework && shouldJumpToCeilingOnDissentLocked(ls, rec)
-					if autoReclaimAssignee == priorAssignee || am.AnnealStep > 0 || jumpToCeiling {
+					jumpToCeiling := req.finalTopRungReheat || (isFirstCodeRework && shouldJumpToCeilingOnDissentLocked(ls, rec))
+					if req.finalTopRungReheat || autoReclaimAssignee == priorAssignee || am.AnnealStep > 0 || jumpToCeiling {
+						finalReheatFrom = nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
 						if newLabel, escalated := m.escalateMemberForTaskWithOptionsLocked(ls, autoReclaimAssignee, escReason, rec, jumpToCeiling, req.liveCodexModels); escalated {
 							if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {
 								if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(cur), nextGen); err == nil {
@@ -547,7 +567,11 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 							}
 							am = ls.aggregate.Member(autoReclaimAssignee)
 							tag := "re-heated"
-							if autoReclaimAssignee == priorAssignee || (jumpToCeiling && am != nil && am.AnnealStep == 0) {
+							if req.finalTopRungReheat {
+								tag = "final-reheat"
+								finalReheatApplied = true
+								finalReheatTo = newLabel
+							} else if autoReclaimAssignee == priorAssignee || (jumpToCeiling && am != nil && am.AnnealStep == 0) {
 								tag = "auto-escalated"
 							}
 							reclaimReason += fmt.Sprintf(" [%s @%s -> %s]", tag, autoReclaimAssignee, newLabel)
@@ -591,6 +615,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 						"status":   TaskStatusWaitingPaths,
 					},
 				})
+				if req.finalTopRungReheat {
+					rec = m.recordFinalTopRungReheatLocked(ls, rec, caller, autoReclaimAssignee, finalReheatFrom, finalReheatTo, finalHead, finalReheatApplied, req.isInfraRetry, opTok)
+				}
 				if !deferPersist {
 					m.scheduleDirtyFlushLocked(ls)
 				}
@@ -620,6 +647,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 		if wk != nil {
 			wakes = append(wakes, *wk)
+		}
+		if req.finalTopRungReheat {
+			reclaimed = m.recordFinalTopRungReheatLocked(ls, reclaimed, caller, autoReclaimAssignee, finalReheatFrom, finalReheatTo, finalHead, finalReheatApplied, req.isInfraRetry, opTok)
 		}
 		if autoReclaimAssignee != "" && autoReclaimAssignee != priorAssignee {
 			ls.pruneTaskSubscriptionsLocked(taskName)
@@ -677,6 +707,42 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		m.scheduleDirtyFlushLocked(ls)
 	}
 	return rec, unlocked, wakes, affectedSwarms, nil
+}
+
+func (m *Manager) recordFinalTopRungReheatLocked(ls *liveSwarm, rec *TaskRecord, caller, assignee, fromModel, toModel, head string, escalated, isInfraRetry bool, opTok uint64) *TaskRecord {
+	if ls == nil || rec == nil {
+		return rec
+	}
+	if marked, err := ls.aggregate.MarkTaskFinalReheatGranted(rec.Name, lifecycle.VersionOf(rec), opTok); err == nil && marked != nil {
+		rec = marked
+		ls.dirtySet.MarkTask(rec.Name)
+	}
+	if escalated && m != nil {
+		budgetKind := "max_auto_rework"
+		if isInfraRetry {
+			budgetKind = "infra_retry_budget"
+		}
+		_, _ = m.appendBoardLocked(ls, BoardEntry{
+			Kind:     BoardKindSystem,
+			Action:   "rework_final_reheat",
+			Author:   nonEmpty(caller, RoleCoordinator),
+			TaskName: rec.Name,
+			Channel:  "task:" + rec.Name,
+			Text: fmt.Sprintf("Granted single final top-rung re-heat for %q (gen=%d, assignee=@%s, %s -> %s) upon %s exhaustion",
+				rec.Name, rec.Generation, assignee, fromModel, toModel, budgetKind),
+			Head: head,
+			Meta: map[string]string{
+				"assignee":     assignee,
+				"from_model":   fromModel,
+				"to_model":     toModel,
+				"generation":   fmt.Sprintf("%d", rec.Generation),
+				"budget_kind":  budgetKind,
+				"auto_settled": "true",
+				"channel":      "task:" + rec.Name,
+			},
+		})
+	}
+	return rec
 }
 
 func (ls *liveSwarm) memberHasActiveTaskLeaseLocked(memberName, excludeTask string) bool {

@@ -91,8 +91,14 @@ func TestAutoSettleDualWitnessDissentAutoReworkAndEscalation(t *testing.T) {
 	f.report("w1", "t1", "still buggy v2")
 	f.review("ver-a", "t1", true, "still buggy")
 	r3 := f.review("ver-b", "t1", true, "confirmed bug")
-	wantTrue(t, r3.Status == TaskStatusReviewed && r3.Generation == 2, "gen=2 dissent stays reviewed: %+v", r3)
-	h.ls.waitSentContains(t, "coord-auto-2", "ESCALATED BLOCKING DISSENT", time.Second)
+	wantTrue(t, r3.Status == TaskStatusIncomplete && r3.Generation == 2, "gen=2 dissent auto-settles incomplete: %+v", r3)
+	st := f.state()
+	for _, ev := range st.Attention {
+		if ev.Kind == EscalationKindReworkExhausted && ev.Pending {
+			t.Fatalf("unexpected pending rework_exhausted attention: %+v", ev)
+		}
+	}
+	h.ls.waitSentContains(t, "coord-auto-2", "AUTO-SETTLED INCOMPLETE", time.Second)
 }
 
 func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {

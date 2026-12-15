@@ -130,43 +130,33 @@ func TestHandleHookPreInvocation_AttentionDeepLinkAndFiltering(t *testing.T) {
 	}
 	assertEmptyPreInv(t, h, ts.URL, coordConv, 2)
 
-	v1 := mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "v1", Role: swarm.RoleVerifier, Brief: "Voter 1", StartParked: true})
-	v2 := mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "v2", Role: swarm.RoleVerifier, Brief: "Voter 2", StartParked: true})
+	// 0-ballot deadlocked Accord (and coordinator-only kinds) must NOT emit a Nectere Action Needed banner.
+	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "v1", Role: swarm.RoleVerifier, Brief: "Voter 1", StartParked: true})
+	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "v2", Role: swarm.RoleVerifier, Brief: "Voter 2", StartParked: true})
 	autoResFalse := false
 	_, err := h.Swarms.OpenAccord(swarm.OpenAccordRequest{
 		SwarmID: snap.SwarmID, CallerConvID: coordConv, GateID: "gate_ui_tie", Purpose: "Deadlock test",
 		Voters: []string{"v1", "v2"}, AutoResolve: &autoResFalse, Options: []swarm.AccordOptionSpec{{ID: "opt_a", Title: "A"}, {ID: "opt_b", Title: "B"}},
 	})
 	srvMust(t, err)
-	for _, b := range [][3]string{{v1.ConversationID, "opt_a", "A"}, {v2.ConversationID, "opt_b", "B"}} {
-		_, err = h.Swarms.CastAccordBallot(swarm.CastBallotRequest{SwarmID: snap.SwarmID, CallerConvID: b[0], GateID: "gate_ui_tie", OptionID: b[1], Rationale: b[2]})
-		srvMust(t, err)
-	}
 	_, err = h.Swarms.ResolveAccord(swarm.ResolveAccordRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, GateID: "gate_ui_tie"})
 	srvMust(t, err)
+	if swarm.IsEscalatableAttentionKind("wake") || swarm.IsEscalatableAttentionKind("permission_resolved") ||
+		swarm.IsEscalatableAttentionKind(swarm.EscalationKindAccordDeadlocked) || swarm.IsEscalatableAttentionKind(swarm.EscalationKindReworkExhausted) {
+		t.Fatalf("routine and coordinator-only kinds must not escalate")
+	}
 
+	srvMust(t, h.Swarms.EmitEscalation(snap.SwarmID, swarm.AttentionEvent{
+		ID: "esc-budget-ui-1", Kind: swarm.EscalationKindBudgetThreshold, MemberName: "w1", TaskName: "t_deploy", Summary: "Budget threshold 85% reached",
+	}))
 	code, out = preInvReq(t, h, ts.URL, coordConv, 3)
-	parsed := mustDecodePreInv(t, code, out, 2)
-	dlMD := parsed.InjectSteps[1].SystemMessage.Metadata["user_markdown"]
-	if parsed.InjectSteps[0].SystemMessage.SystemMessage == "" || parsed.InjectSteps[1].SystemMessage.SystemMessage != "" || !strings.Contains(dlMD, "gate_ui_tie") || !strings.Contains(dlMD, wantLink) {
-		t.Fatalf("accord deadlock mismatch: %+v", parsed.InjectSteps)
-	}
-	if swarm.IsEscalatableAttentionKind("wake") || swarm.IsEscalatableAttentionKind("permission_resolved") {
-		t.Fatalf("routine kinds must not escalate")
+	parsed := mustDecodePreInv(t, code, out, 1)
+	budMD := parsed.InjectSteps[0].SystemMessage.Metadata["user_markdown"]
+	if parsed.InjectSteps[0].SystemMessage.SystemMessage != "" || !strings.Contains(budMD, "Budget threshold 85% reached") || !strings.Contains(budMD, wantLink) {
+		t.Fatalf("budget escalation banner mismatch: %+v", parsed.InjectSteps)
 	}
 
-	curSnap, _ := h.Swarms.GetSwarm(snap.SwarmID)
-	var deadlockID string
-	for _, ev := range curSnap.Attention {
-		if ev.Pending && ev.Kind == swarm.EscalationKindAccordDeadlocked {
-			deadlockID = ev.ID
-			break
-		}
-	}
-	if deadlockID == "" {
-		t.Fatalf("expected pending accord_deadlocked event")
-	}
-	_, err = h.Swarms.DismissSwarmAttention(snap.SwarmID, coordConv, deadlockID, "resolved")
+	_, err = h.Swarms.DismissSwarmAttention(snap.SwarmID, coordConv, "esc-budget-ui-1", "resolved")
 	srvMust(t, err)
 	vIdle := mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "v-idle", Role: swarm.RoleVerifier, Brief: "Idle", StartParked: true})
 	if steps := h.Srv.buildPreInvocationUISteps(vIdle.ConversationID); len(steps) != 0 {

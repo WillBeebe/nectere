@@ -215,7 +215,8 @@ func TestInfraRetryBudget_ExhaustionEmitsDistinctBudgetAttention(t *testing.T) {
 	f.spawn("w1", RoleWorker, "flash", parked)
 	f.spawn("v1", RoleVerifier, "pro", parked)
 
-	// Case A: 4th infra failure exhausts default infra_retry_budget=3 and skips further auto-retry.
+	// Case A: 4th infra failure hits default infra_retry_budget=3 while w1 is below top rung ->
+	// grants one final top-rung re-heat gen (gen 5 at pro-max), and a 5th failure auto-settles incomplete.
 	f.task("t_infra_ex", "Remote runner task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
 	for i := 0; i < 4; i++ {
 		ensureTaskClaimedForTest(f, "t_infra_ex", "w1")
@@ -225,19 +226,34 @@ func TestInfraRetryBudget_ExhaustionEmitsDistinctBudgetAttention(t *testing.T) {
 		})
 		f.review("v1", "t_infra_ex", true, "worker timed out")
 	}
+	stReheat := f.state()
+	wantEq(t, stReheat.Tasks["t_infra_ex"].Status, TaskStatusActive, "4th infra failure grants 1 final top-rung re-heat gen")
+	wantTrue(t, stReheat.Tasks["t_infra_ex"].FinalReheatGranted, "FinalReheatGranted set on t_infra_ex")
+	wantEq(t, stReheat.Members["w1"].ModelLabel, "Gemini Pro Max", "w1 re-heated to top rung on final attempt")
+
+	ensureTaskClaimedForTest(f, "t_infra_ex", "w1")
+	f.report("w1", "t_infra_ex", "failed safely on final gen", func(r *ReportWorkRequest) {
+		r.Outcome = nex.WorkFailedSafely
+		r.Summary = "context deadline exceeded during remote run"
+	})
+	f.review("v1", "t_infra_ex", true, "worker timed out on final gen")
+
 	stA := f.state()
 	recA := stA.Tasks["t_infra_ex"]
-	wantEq(t, recA.Status, TaskStatusReviewed, "4th infra failure pauses in reviewed for coordinator")
+	wantEq(t, recA.Status, TaskStatusIncomplete, "final infra failure auto-settles incomplete")
 	wantEq(t, recA.InfraRetryCount, 3, "InfraRetryCount capped at budget=3")
 	wantEq(t, recA.CodeReworkCount, 0, "CodeReworkCount stays 0 on pure infra exhaustion")
+	wantContains(t, recA.ResolutionReason, "infra_retry_budget=3", "t_infra_ex ResolutionReason")
 
 	idxA := slices.IndexFunc(stA.Attention, func(ev AttentionEvent) bool {
 		return ev.TaskName == "t_infra_ex" && ev.Kind == "rework_exhausted"
 	})
-	wantTrue(t, idxA >= 0, "expected rework_exhausted attention for t_infra_ex")
+	wantTrue(t, idxA >= 0, "expected rework_exhausted attention history for t_infra_ex")
+	wantTrue(t, !stA.Attention[idxA].Pending, "t_infra_ex attention must be Pending=false")
 	wantContains(t, stA.Attention[idxA].Summary, "infra_retry_budget=3", "infra exhaustion summary")
 
-	// Case B: 4th genuine code dissent exhausts bumped max_auto_rework=3.
+	// Case B: w1 is now at top rung; 4th genuine code dissent hits bumped max_auto_rework=3 and
+	// immediately auto-settles incomplete without another re-heat generation.
 	f.task("t_code_ex", "Code rework task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
 	for i := 0; i < 4; i++ {
 		ensureTaskClaimedForTest(f, "t_code_ex", "w1")
@@ -246,18 +262,23 @@ func TestInfraRetryBudget_ExhaustionEmitsDistinctBudgetAttention(t *testing.T) {
 	}
 	stB := f.state()
 	recB := stB.Tasks["t_code_ex"]
-	wantEq(t, recB.Status, TaskStatusReviewed, "4th code dissent pauses in reviewed for coordinator")
+	wantEq(t, recB.Status, TaskStatusIncomplete, "4th code dissent auto-settles incomplete")
+	wantTrue(t, !recB.FinalReheatGranted, "no final re-heat granted when already at top rung")
 	wantEq(t, recB.CodeReworkCount, 3, "CodeReworkCount capped at max_auto_rework=3")
 	wantEq(t, recB.InfraRetryCount, 0, "InfraRetryCount stays 0 on pure code exhaustion")
+	wantContains(t, recB.ResolutionReason, "max_auto_rework=3", "t_code_ex ResolutionReason")
 
 	idxB := slices.IndexFunc(stB.Attention, func(ev AttentionEvent) bool {
 		return ev.TaskName == "t_code_ex" && ev.Kind == "rework_exhausted"
 	})
-	wantTrue(t, idxB >= 0, "expected rework_exhausted attention for t_code_ex")
+	wantTrue(t, idxB >= 0, "expected rework_exhausted attention history for t_code_ex")
+	wantTrue(t, !stB.Attention[idxB].Pending, "t_code_ex attention must be Pending=false")
 	wantContains(t, stB.Attention[idxB].Summary, "max_auto_rework=3", "code exhaustion summary")
 
-	waitFor(t, 2*time.Second, "coordinator wake for exhaustion alerts", func() bool {
+	waitFor(t, 2*time.Second, "coordinator urgent wake for autonomous incomplete settlement", func() bool {
 		joined := strings.Join(f.ls.sentPrompts(f.coordConv), "\n")
-		return strings.Contains(joined, "infra_retry_budget=3") && strings.Contains(joined, "max_auto_rework=3")
+		return strings.Contains(joined, "infra_retry_budget=3") &&
+			strings.Contains(joined, "max_auto_rework=3") &&
+			strings.Contains(joined, "AUTO-SETTLED INCOMPLETE")
 	})
 }

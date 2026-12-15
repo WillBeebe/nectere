@@ -72,6 +72,12 @@ func (a *AccordRecords) EvaluateTask(task *model.TaskRecord, gate string) GateDe
 func (a *AccordRecords) EvaluateGates(task *model.TaskRecord) (bool, bool) {
 	return EvaluateGates(a.byGate, task)
 }
+func (a *AccordRecords) TaskUsesFallbackWinner(task *model.TaskRecord) bool {
+	return TaskUsesFallbackWinner(task, a.byGate)
+}
+func (a *AccordRecords) BuildNexGateDependencies(rec *model.TaskRecord) []nex.TaskGateDependency {
+	return BuildNexGateDependencies(a.byGate, rec)
+}
 func (a *AccordRecords) Open(rec *model.AccordRecord) error {
 	if rec == nil || rec.AccordID == "" || rec.GateID == "" || a.Has(rec.GateID) {
 		return errors.New("invalid or duplicate Accord")

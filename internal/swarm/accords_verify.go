@@ -213,6 +213,11 @@ func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*Swarm
 			}
 			if ac.Outcome != nil && ac.Outcome.WinningOptionID != "" {
 				item.Outcome = fmt.Sprintf("%s:%s", ac.Phase, ac.Outcome.WinningOptionID)
+			} else if ac.Phase == nex.AccordPhaseDeadlocked && ac.FallbackWinner != "" {
+				item.Outcome = fmt.Sprintf("%s(fallback:%s)", ac.Phase, ac.FallbackWinner)
+				item.FallbackWinner = ac.FallbackWinner
+				item.FallbackReason = ac.FallbackReason
+				item.EngineFallbackNonTally = true
 			}
 			if IsV3AccordPrivacy(ac.Privacy) {
 				if ac.Phase == nex.AccordPhaseExpired {

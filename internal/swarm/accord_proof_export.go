@@ -40,15 +40,18 @@ type ExportedTaskHandoff struct {
 // ExportedAccordBundle pairs an Accord's exported AccordBundle with offline
 // VerifyAccordBundle verification status and evaluated OptionGuardStatuses.
 type ExportedAccordBundle struct {
-	GateID        string                  `json:"gate_id"`
-	AccordID      string                  `json:"accord_id"`
-	Phase         nex.AccordPhase         `json:"phase"`
-	Head          string                  `json:"head"`
-	Sealed        bool                    `json:"sealed,omitempty"`
-	Verified      bool                    `json:"verified"`
-	Error         string                  `json:"error,omitempty"`
-	GuardStatuses []nex.OptionGuardStatus `json:"guard_statuses,omitempty"`
-	Bundle        nex.AccordBundle        `json:"bundle"`
+	GateID                 string                  `json:"gate_id"`
+	AccordID               string                  `json:"accord_id"`
+	Phase                  nex.AccordPhase         `json:"phase"`
+	Head                   string                  `json:"head"`
+	Sealed                 bool                    `json:"sealed,omitempty"`
+	Verified               bool                    `json:"verified"`
+	FallbackWinner         string                  `json:"fallback_winner,omitempty"`
+	FallbackReason         string                  `json:"fallback_reason,omitempty"`
+	EngineFallbackNonTally bool                    `json:"engine_fallback_non_tally,omitempty"`
+	Error                  string                  `json:"error,omitempty"`
+	GuardStatuses          []nex.OptionGuardStatus `json:"guard_statuses,omitempty"`
+	Bundle                 nex.AccordBundle        `json:"bundle"`
 }
 
 // ExportedEvidenceProtocolBundle pairs a ProtocolBundle attested on an Accord
@@ -499,11 +502,14 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			continue
 		}
 		item := ExportedAccordBundle{
-			GateID:   ac.GateID,
-			AccordID: ac.AccordID,
-			Phase:    ac.Phase,
-			Head:     ac.Head,
-			Sealed:   ac.Privacy == nex.BallotPrivacySealedPaillier,
+			GateID:                 ac.GateID,
+			AccordID:               ac.AccordID,
+			Phase:                  ac.Phase,
+			Head:                   ac.Head,
+			Sealed:                 ac.Privacy == nex.BallotPrivacySealedPaillier,
+			FallbackWinner:         ac.FallbackWinner,
+			FallbackReason:         ac.FallbackReason,
+			EngineFallbackNonTally: ac.Phase == nex.AccordPhaseDeadlocked && ac.FallbackWinner != "",
 		}
 		bundle, expErr := stores.Accords.Export(ac.AccordID)
 		if expErr != nil {

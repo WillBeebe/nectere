@@ -789,14 +789,20 @@ func TestWorkSpecDefect_RoutesOutOfBlindAutoSettle(t *testing.T) {
 	if curSnap.Members["w1"].EscalationRung != 0 {
 		t.Fatalf("expected w1 EscalationRung=0 (no blind escalation), got %d", curSnap.Members["w1"].EscalationRung)
 	}
-	hasRenegAttn := false
+	hasReportedAttn, hasRenegAttn := false, false
 	for _, ev := range curSnap.Attention {
-		if ev.Kind == "spec_defect_renegotiate" && ev.TaskName == "t_defect_dissent" && ev.Pending {
+		if ev.Pending {
+			t.Fatalf("coordinator-only spec_defect attention must not be pending: %+v", ev)
+		}
+		if ev.Kind == EscalationKindSpecDefectReported && ev.TaskName == "t_defect_dissent" {
+			hasReportedAttn = true
+		}
+		if ev.Kind == EscalationKindSpecDefectRenegotiate && ev.TaskName == "t_defect_dissent" {
 			hasRenegAttn = true
 		}
 	}
-	if !hasRenegAttn {
-		t.Fatalf("expected pending spec_defect_renegotiate attention event, got %+v", curSnap.Attention)
+	if !hasReportedAttn || !hasRenegAttn {
+		t.Fatalf("expected informational spec_defect_reported and spec_defect_renegotiate attention rows, got %+v", curSnap.Attention)
 	}
 
 	// Verify spec_defect_routed commitment card mentioned both @coordinator and @reneg!

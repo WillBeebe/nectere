@@ -13,14 +13,14 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
-func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T) {
+func TestHandleResolveAttention_CoordinatorOnlyIgnoredAndHumanResolved(t *testing.T) {
 	h := newServerTestHarness(t, true, func(c *Config) {
 		c.Token = "attn-tok"
 		c.LS = &attentionStubLS{}
 	})
 	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
-		Title:             "Deadlocked accord HTTP test",
-		GoalPurpose:       "Verify HTTP attention resolution for accord_deadlocked and rework_exhausted",
+		Title:             "Coordinator-only & human attention HTTP test",
+		GoalPurpose:       "Verify coordinator-only kinds never become pending HTTP escalations while human kinds resolve with revision checks",
 		CoordinatorConvID: "conv-coord-http",
 	})
 	convs := map[string]string{}
@@ -32,37 +32,44 @@ func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T)
 		convs[name] = m.ConversationID
 	}
 
+	// A 0-ballot deadlocked Accord (and any coordinator-only EmitEscalation) must NOT create a pending attention item.
 	autoResFalse := false
 	tryV(h.Swarms.OpenAccord(swarm.OpenAccordRequest{
 		SwarmID: snap.SwarmID, CallerConvID: "conv-coord-http", GateID: "slate_s1_public",
 		Purpose: "Select architecture", Voters: []string{"v1", "v2"}, AutoResolve: &autoResFalse,
 		Options: []swarm.AccordOptionSpec{{ID: "opt_a", Title: "Option A"}, {ID: "opt_b", Title: "Option B"}},
 	}))(t, "OpenAccord")
-	for _, vote := range []struct{ who, opt, why string }{{"v1", "opt_a", "Prefer A"}, {"v2", "opt_b", "Prefer B"}} {
-		tryV(h.Swarms.CastAccordBallot(swarm.CastBallotRequest{
-			SwarmID: snap.SwarmID, CallerConvID: convs[vote.who], GateID: "slate_s1_public", OptionID: vote.opt, Rationale: vote.why,
-		}))(t, "CastAccordBallot "+vote.who)
-	}
 	tryV(h.Swarms.ResolveAccord(swarm.ResolveAccordRequest{
 		SwarmID: snap.SwarmID, CallerConvID: "conv-coord-http", GateID: "slate_s1_public",
 	}))(t, "ResolveAccord")
+	for _, kind := range []string{swarm.EscalationKindAccordDeadlocked, swarm.EscalationKindReworkExhausted, swarm.EscalationKindSpecDefectReported} {
+		if err := h.Swarms.EmitEscalation(snap.SwarmID, swarm.AttentionEvent{ID: "coord-" + kind, Kind: kind, Summary: "Coordinator-only " + kind}); err == nil {
+			t.Fatalf("expected EmitEscalation(%q) to fail", kind)
+		}
+	}
+
+	if err := h.Swarms.EmitEscalation(snap.SwarmID, swarm.AttentionEvent{
+		ID: "eff-http-1", Kind: swarm.EscalationKindEffectQuarantined, MemberName: "w1", TaskName: "deploy",
+		Summary: "External effect quarantined",
+	}); err != nil {
+		t.Fatalf("EmitEscalation(effect_quarantined): %v", err)
+	}
 
 	cur, ok := h.Swarms.GetSwarm(snap.SwarmID)
 	if !ok {
 		t.Fatal("swarm not found")
 	}
-	var deadlockEvID, revision string
+	var humanEvID, revision string
 	for _, ev := range cur.Attention {
-		if ev.Pending && ev.Kind == "accord_deadlocked" {
-			deadlockEvID, revision = ev.ID, ev.Revision
-			if ev.GateID != "slate_s1_public" {
-				t.Fatalf("expected GateID=slate_s1_public, got %q", ev.GateID)
-			}
-			break
+		if ev.Pending && swarm.IsCoordinatorOnlyAttentionKind(ev.Kind) {
+			t.Fatalf("coordinator-only kind %q must never be pending: %+v", ev.Kind, ev)
+		}
+		if ev.Pending && ev.ID == "eff-http-1" {
+			humanEvID, revision = ev.ID, ev.Revision
 		}
 	}
-	if deadlockEvID == "" {
-		t.Fatalf("expected pending accord_deadlocked attention event, got %+v", cur.Attention)
+	if humanEvID == "" {
+		t.Fatalf("expected pending eff-http-1 attention event, got %+v", cur.Attention)
 	}
 
 	ts := mustLiveServer(t, h.Handler)
@@ -70,7 +77,7 @@ func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T)
 		Resolved bool                 `json:"resolved"`
 		Swarm    *swarm.SwarmSnapshot `json:"swarm"`
 	}
-	path := "/api/swarms/" + snap.SwarmID + "/attention/" + deadlockEvID
+	path := "/api/swarms/" + snap.SwarmID + "/attention/" + humanEvID
 	if revision == "" {
 		t.Fatal("missing revision")
 	}
@@ -83,15 +90,15 @@ func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T)
 	for i := 0; i < 2; i++ {
 		parsed.Swarm = nil // Pending=false is omitted on resolved records.
 		if code := h.liveJSON(t, ts.URL, http.MethodPost, path, body, &parsed); code != http.StatusOK || !parsed.Resolved || parsed.Swarm == nil {
-			t.Fatalf("expected 200 resolving accord_deadlocked: code=%d parsed=%+v", code, parsed)
+			t.Fatalf("expected 200 resolving eff-http-1: code=%d parsed=%+v", code, parsed)
 		}
 	}
 	if code := h.liveJSON(t, ts.URL, http.MethodPost, path, strings.Replace(body, "true", "false", 1), &parsed); code != http.StatusConflict {
 		t.Fatalf("request ID reuse got %d", code)
 	}
 	for _, ev := range parsed.Swarm.Attention {
-		if ev.ID == deadlockEvID && ev.Pending {
-			t.Fatalf("expected %q to be non-pending after HTTP dismiss", deadlockEvID)
+		if ev.ID == humanEvID && ev.Pending {
+			t.Fatalf("expected %q to be non-pending after HTTP dismiss", humanEvID)
 		}
 	}
 }

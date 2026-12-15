@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,43 +72,53 @@ func TestResolvePendingAttentionAnswers(t *testing.T) {
 	wantTrue(t, ok && !updated.Attention[len(updated.Attention)-1].Pending, "expected event non-pending")
 }
 
-func TestResolvePendingAttention_AccordDeadlockedAndReworkExhausted(t *testing.T) {
-	f := newTestHarness(t, withNoLS()).initSwarm("conv-coord-esc", "Escalation attention", "Deadlocked accords & exhausted rework")
+func TestResolvePendingAttention_CoordinatorOnlyIgnoredAndHumanResolved(t *testing.T) {
+	f := newTestHarness(t, withNoLS()).initSwarm("conv-coord-esc", "Escalation attention", "Coordinator-only vs human-actionable attention")
 	var notified atomic.Int32
 	f.mgr.SetChangeListener(func(string, uint64) { notified.Add(1) })
 	for _, ev := range []AttentionEvent{
 		{ID: "accord-deadlock-slate_s1_public-12", GateID: "slate_s1_public", Kind: "accord_deadlocked", Summary: `Accord "slate_s1_public" deadlocked`, Detail: "5-5 tie", Pending: true},
-		{ID: "accord-deadlock-slate_s1b_seed-18", GateID: "slate_s1b_seed", Kind: "accord_deadlocked", Summary: `Accord "slate_s1b_seed" deadlocked`, Detail: "No supermajority", Pending: true},
 		{ID: "rework-exhausted-task_a-g3-25", MemberName: "worker-1", TaskName: "task_a", Kind: "rework_exhausted", Summary: `Task "task_a" exhausted max_auto_rework=2`, Detail: "Missing tests", Pending: true},
+		{ID: "eff-q-1", MemberName: "worker-1", TaskName: "task_a", Kind: EscalationKindEffectQuarantined, Summary: "Effect quarantined", Detail: "HTTP 503", Pending: true},
+		{ID: "bud-1", Kind: EscalationKindBudgetThreshold, Summary: "Budget at 85%", Pending: true},
 	} {
 		f.mgr.recordAttention(f.id, ev)
 	}
+	for _, ev := range f.state().Attention {
+		if IsCoordinatorOnlyAttentionKind(ev.Kind) && ev.Pending {
+			t.Fatalf("coordinator-only kind %q must never be pending: %+v", ev.Kind, ev)
+		}
+	}
+	if err := f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "accord-deadlock-slate_s1_public-12", true, ""); !errors.Is(err, ErrAttentionConflict) {
+		t.Fatalf("expected ErrAttentionConflict for accord_deadlocked, got %v", err)
+	}
+	if err := f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "rework-exhausted-task_a-g3-25", true, ""); !errors.Is(err, ErrAttentionConflict) {
+		t.Fatalf("expected ErrAttentionConflict for rework_exhausted, got %v", err)
+	}
 
 	before := notified.Load()
-	noErr(t, f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "accord-deadlock-slate_s1_public-12", true, ""), "dismiss")
+	noErr(t, f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "eff-q-1", true, ""), "dismiss")
 	wantTrue(t, notified.Load() > before, "expected change notification on dismiss")
 	var dismissedFound bool
 	for _, ev := range f.state().Attention {
-		if ev.ID == "accord-deadlock-slate_s1_public-12" {
+		if ev.ID == "eff-q-1" {
 			dismissedFound = true
 			wantTrue(t, !ev.Pending && strings.Contains(ev.Summary, "[DISMISSED BY USER]"), "unexpected dismissed event: %+v", ev)
 		}
 	}
 	wantTrue(t, dismissedFound, "dismissed event missing")
-	wantErr(t, f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "accord-deadlock-slate_s1_public-12", true, ""))
-	noErr(t, f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "accord-deadlock-slate_s1b_seed-18", true, "Superseded by slate_s2_sealed; proceed with winner"), "accord guidance")
-	noErr(t, f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "rework-exhausted-task_a-g3-25", true, "Mark task_a incomplete and move on"), "rework guidance")
+	wantErr(t, f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "eff-q-1", true, ""))
+	noErr(t, f.mgr.ResolvePendingAttention(f.h.ctx, f.id, "bud-1", true, "Raise budget cap by 20%"), "budget guidance")
 
 	board, err := f.mgr.ReadBoardWithOptions(ReadBoardOptions{SwarmID: f.id, CallerConvID: f.coordConv, UnreadOnly: boolPtr(false)})
 	noErr(t, err, "ReadBoardWithOptions")
-	var gotAccord, gotRework bool
+	var gotBudget bool
 	for _, e := range board.Entries {
-		if e.Action == "attention_guidance" {
-			gotAccord = gotAccord || (e.AccordGateID == "slate_s1b_seed" && strings.Contains(e.Text, "Superseded by slate_s2_sealed"))
-			gotRework = gotRework || (e.TaskName == "task_a" && strings.Contains(e.Text, "Mark task_a incomplete"))
+		if e.Action == "attention_guidance" && strings.Contains(e.Text, "Raise budget cap by 20%") {
+			gotBudget = true
 		}
 	}
-	wantTrue(t, gotAccord && gotRework, "missing attention_guidance: accord=%v rework=%v", gotAccord, gotRework)
+	wantTrue(t, gotBudget, "missing attention_guidance for budget_threshold")
 	for _, ev := range f.state().Attention {
 		wantTrue(t, !ev.Pending, "expected 0 pending events, got %+v", ev)
 	}
@@ -120,17 +131,19 @@ func TestDismissSwarmAttention_SecurityAndLifecycle(t *testing.T) {
 	for _, ev := range []AttentionEvent{
 		{ID: "perm-strict-1", MemberName: "w1", Kind: "pending_permission", Summary: "waiting permission", Pending: true},
 		{ID: "q-strict-1", MemberName: "w1", Kind: "pending_question", Summary: "asked 1 question", Pending: true},
+		{ID: "eff-strict-1", MemberName: "w1", Kind: EscalationKindEffectQuarantined, Summary: "quarantined", Pending: true},
 		{ID: "accord-deadlock-slate_s1-7", GateID: "slate_s1", Kind: "accord_deadlocked", Summary: "deadlocked", Pending: true},
 	} {
 		f.mgr.recordAttention(f.id, ev)
 	}
-	wantErr(t, drop(f.mgr.DismissSwarmAttention(f.id, "conv-stranger", "accord-deadlock-slate_s1-7", "nope")))
+	wantErr(t, drop(f.mgr.DismissSwarmAttention(f.id, "conv-stranger", "eff-strict-1", "nope")))
+	wantErr(t, drop(f.mgr.DismissSwarmAttention(f.id, f.coordConv, "accord-deadlock-slate_s1-7", "never pending")))
 	for _, id := range []string{"perm-strict-1", "q-strict-1"} {
 		wantErr(t, drop(f.mgr.DismissSwarmAttention(f.id, f.coordConv, id, "bypass")), "human-gated")
 	}
-	ev, err := f.mgr.DismissSwarmAttention(f.id, f.coordConv, "accord-deadlock-slate_s1-7", "superseded by slate_s2")
+	ev, err := f.mgr.DismissSwarmAttention(f.id, f.coordConv, "eff-strict-1", "handled out of band")
 	noErr(t, err, "DismissSwarmAttention")
-	wantTrue(t, !ev.Pending && strings.Contains(ev.Summary, "superseded by slate_s2"), "dismiss failed: %+v", ev)
+	wantTrue(t, !ev.Pending && strings.Contains(ev.Summary, "handled out of band"), "dismiss failed: %+v", ev)
 	pending := 0
 	for _, a := range f.state().Attention {
 		if a.Pending {
@@ -145,34 +158,37 @@ func TestDismissSwarmAttention_SecurityAndLifecycle(t *testing.T) {
 	}
 }
 
-func TestResolveTask_AutoClearsMatchingReworkExhausted(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog()).initSwarm("conv-coord-rw", "Rework auto-clear", "Auto-clear matching rework_exhausted", func(r *InitSwarmRequest) {
-		r.AutoSettle, r.MaxAutoRework = true, 1
+func TestResolveTask_AutoClearsLegacyReworkExhausted(t *testing.T) {
+	f := newTestHarness(t, withStoppedWatchdog()).initSwarm("conv-coord-rw", "Rework auto-clear", "Auto-clear legacy rework_exhausted", func(r *InitSwarmRequest) {
+		r.AutoSettle = false
 	})
 	w1 := f.spawn("w1", RoleWorker, "", func(r *SpawnMemberRequest) { r.StartParked = true })
 	f.spawn("v1", RoleVerifier, "", func(r *SpawnMemberRequest) { r.StartParked = true })
 	f.task("task_a", "Do A", func(r *CreateTaskRequest) { r.AcceptanceCriteria, r.Witnesses = "Done", []string{"v1"} })
 	noErr(t, drop(f.mgr.ClaimTask(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w1.ConversationID, TaskName: "task_a", Witnesses: []string{"v1"}})), "ClaimTask")
+	f.report("w1", "task_a", "art 1", func(r *ReportWorkRequest) { r.Summary = "Attempt 1" })
+	f.review("v1", "task_a", true, "Gen 1 defect")
 
-	for _, gen := range []string{"1", "2"} {
-		f.report("w1", "task_a", "art "+gen, func(r *ReportWorkRequest) { r.Summary = "Attempt " + gen })
-		f.review("v1", "task_a", true, "Gen "+gen+" defect")
-	}
-	var realReworkID string
+	// recordAttention coerces coordinator-only rework_exhausted to informational (Pending=false).
+	f.mgr.recordAttention(f.id, AttentionEvent{ID: "rework-exhausted-task_a-info", Kind: "rework_exhausted", TaskName: "task_a", Summary: "informational", Pending: true})
 	for _, ev := range f.state().Attention {
-		if ev.Pending && ev.Kind == "rework_exhausted" && ev.TaskName == "task_a" {
-			realReworkID = ev.ID
-			break
+		if ev.ID == "rework-exhausted-task_a-info" {
+			wantTrue(t, !ev.Pending, "recordAttention must keep rework_exhausted non-pending")
 		}
 	}
-	wantTrue(t, realReworkID != "", "missing rework_exhausted for task_a")
 
-	f.mgr.recordAttention(f.id, AttentionEvent{ID: "rework-exhausted-task_a-g1-9", Kind: "rework_exhausted", Summary: `Task "task_a" exhausted max_auto_rework=1`, Pending: true})
-	f.mgr.recordAttention(f.id, AttentionEvent{ID: "rework-exhausted-task_a-g-other-11", Kind: "rework_exhausted", Summary: `Task "task_a-g-other" exhausted max_auto_rework=1`, Pending: true})
+	// Simulate pre-upgrade restored pending rework_exhausted events and verify ResolveTask clears matching ones.
+	ls, err := f.mgr.getLive(f.id)
+	noErr(t, err, "getLive")
+	ls.mu.Lock()
+	ls.aggregate.AppendAttention(AttentionEvent{ID: "rework-exhausted-task_a-g1-9", Kind: "rework_exhausted", Summary: `Task "task_a" exhausted max_auto_rework=1`, Pending: true})
+	ls.aggregate.AppendAttention(AttentionEvent{ID: "rework-exhausted-task_a-g-other-11", Kind: "rework_exhausted", Summary: `Task "task_a-g-other" exhausted max_auto_rework=1`, Pending: true})
+	ls.mu.Unlock()
+
 	f.resolve("task_a", "incomplete", "Closing incomplete")
 
 	for _, ev := range f.state().Attention {
-		if ev.ID == realReworkID || ev.ID == "rework-exhausted-task_a-g1-9" {
+		if ev.ID == "rework-exhausted-task_a-g1-9" {
 			wantTrue(t, !ev.Pending, "expected %q auto-cleared", ev.ID)
 		}
 		if ev.ID == "rework-exhausted-task_a-g-other-11" {

@@ -398,7 +398,7 @@ func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 	if res.AppliedDisposition != "" {
 		meta["disposition"] = res.AppliedDisposition
 	}
-	_, _ = m.appendBoardLocked(ls, BoardEntry{
+	boardEntry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_binding_actuated",
 		Author:       RoleCoordinator,
@@ -409,8 +409,87 @@ func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 		Head:         head,
 		Meta:         meta,
 	})
+	var coordWake *wakeRequest
+	if res.BindingKind == nex.BindingDisposition {
+		if sysAction, sysText, wakeReason, actionHint, ok := accordDispositionCoordinatorRoute(ls.aggregate.SwarmID(), rec.GateID, res); ok {
+			sysMeta := map[string]string{
+				"disposition":        res.AppliedDisposition,
+				"winning_option":     res.WinningOptionID,
+				"winning_commitment": shortStr(res.WinningCommitment, 16),
+			}
+			if len(res.AffectedTasks) > 0 {
+				sysMeta["affected_tasks"] = strings.Join(res.AffectedTasks, ",")
+			}
+			sysEntry, _ := m.appendBoardLocked(ls, BoardEntry{
+				Kind:         BoardKindSystem,
+				Action:       sysAction,
+				Author:       RoleCoordinator,
+				Mentions:     []string{RoleCoordinator},
+				AccordGateID: rec.GateID,
+				Channel:      DefaultChannelHazards,
+				Text:         sysText,
+				ReceiptHash:  head,
+				Head:         head,
+				Meta:         sysMeta,
+			})
+			seq := max(boardEntry.Seq, sysEntry.Seq)
+			if seq == 0 {
+				seq = ls.aggregate.BoardSeq()
+			}
+			ls.dirtySet.MarkMeta()
+			m.scheduleDirtyFlushLocked(ls)
+			if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled && coordMem.ConversationID != "" {
+				coordWake = &wakeRequest{
+					swarmID:      ls.aggregate.SwarmID(),
+					memberName:   RoleCoordinator,
+					convID:       coordMem.ConversationID,
+					modelEnum:    coordMem.ModelEnum,
+					seq:          seq,
+					reason:       wakeReason,
+					actionPrompt: actionHint,
+					urgent:       true,
+					commitment:   true,
+				}
+			}
+		}
+	}
 	ls.mu.Unlock()
+	if coordWake != nil && m.waker != nil {
+		m.waker.ScheduleEvent(*coordWake)
+	}
 	return res, nil
+}
+
+func accordDispositionCoordinatorRoute(swarmID, gateID string, res *AccordActuationResult) (action, text, reason, hint string, ok bool) {
+	if res == nil {
+		return "", "", "", "", false
+	}
+	disp := strings.ToLower(strings.TrimSpace(res.AppliedDisposition))
+	switch disp {
+	case "refuse":
+		return EscalationKindAccordRefused,
+			fmt.Sprintf("Accord %q actuated disposition=refuse (option=%q, affected_tasks=%v): blocked evidence tasks; @coordinator must resolve or re-plan impacted work.", gateID, res.WinningOptionID, res.AffectedTasks),
+			fmt.Sprintf("accord %q actuated disposition=refuse", gateID),
+			fmt.Sprintf("- [ACCORD REFUSED] Accord %q actuated disposition=refuse (option=%q, blocked_tasks=%v). Inspect via `nex_swarm_status(swarm_id=%q)` and settle or re-plan impacted work via `nex_task_resolve(swarm_id=%q, task_name=..., outcome=\"reject\", disposition=\"refuse\")` (or `outcome=\"incomplete\"` without `disposition`), `nex_task_mutate(action=\"skip\"|\"cancel\", ...)`, or `nex_task_create`.",
+				gateID, res.WinningOptionID, res.AffectedTasks, swarmID, swarmID),
+			true
+	case "renegotiate":
+		return EscalationKindAccordRenegotiate,
+			fmt.Sprintf("Accord %q actuated disposition=renegotiate (option=%q, commitment=%s): author revised successor tasks or close impacted tasks.", gateID, res.WinningOptionID, shortStr(res.WinningCommitment, 16)),
+			fmt.Sprintf("accord %q actuated disposition=renegotiate", gateID),
+			fmt.Sprintf("- [ACCORD RENEGOTIATE] Accord %q actuated disposition=renegotiate (option=%q, commitment=%s). Author revised tasks via `nex_task_create(swarm_id=%q, ...)`, resolve impacted tasks via `nex_task_resolve(swarm_id=%q, task_name=..., outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...])`, or re-propose via `nex_accord_open(swarm_id=%q, ...)`.",
+				gateID, res.WinningOptionID, shortStr(res.WinningCommitment, 16), swarmID, swarmID, swarmID),
+			true
+	case "hold":
+		return EscalationKindAccordHold,
+			fmt.Sprintf("Accord %q actuated disposition=hold (option=%q): gate-dependent tasks remain held until @coordinator supersedes or cancels.", gateID, res.WinningOptionID),
+			fmt.Sprintf("accord %q actuated disposition=hold", gateID),
+			fmt.Sprintf("- [ACCORD HOLD] Accord %q actuated disposition=hold (option=%q). Inspect held tasks via `nex_swarm_status(swarm_id=%q)` and either open a superseding gate via `nex_accord_open(swarm_id=%q, ...)` or adjust/cancel waiting tasks via `nex_task_mutate`.",
+				gateID, res.WinningOptionID, swarmID, swarmID),
+			true
+	default:
+		return "", "", "", "", false
+	}
 }
 
 // actuateTaskSpecLocked anchors an Accord-authorized TaskSpec verbatim into GoalStore
@@ -549,10 +628,10 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 			ID:        evID,
 			Timestamp: now,
 			GateID:    rec.GateID,
-			Kind:      "accord_refused",
+			Kind:      EscalationKindAccordRefused,
 			Summary:   fmt.Sprintf("Accord %q actuated disposition=refuse (option=%s)", rec.GateID, res.WinningOptionID),
 			Detail:    fmt.Sprintf("Winning commitment %s authorized refusal; affected_tasks=%v", shortStr(res.WinningCommitment, 16), res.AffectedTasks),
-			Pending:   true,
+			Pending:   false,
 		})
 
 		res.Summary = fmt.Sprintf("Actuated disposition=refuse from decided Accord %q (option=%q, blocked_tasks=%d)", rec.GateID, res.WinningOptionID, len(res.AffectedTasks))
@@ -563,10 +642,10 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 			ID:        evID,
 			Timestamp: now,
 			GateID:    rec.GateID,
-			Kind:      "accord_renegotiate",
+			Kind:      EscalationKindAccordRenegotiate,
 			Summary:   fmt.Sprintf("Accord %q actuated disposition=renegotiate (option=%s)", rec.GateID, res.WinningOptionID),
 			Detail:    fmt.Sprintf("Winning commitment %s authorized renegotiation; coordinate revised successor specs via @coordinator / spec-defect-renegotiator.", shortStr(res.WinningCommitment, 16)),
-			Pending:   true,
+			Pending:   false,
 		})
 
 		res.Summary = fmt.Sprintf("Actuated disposition=renegotiate from decided Accord %q (option=%q, commitment=%.12s)", rec.GateID, res.WinningOptionID, res.WinningCommitment)
@@ -577,9 +656,9 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 			ID:        evID,
 			Timestamp: now,
 			GateID:    rec.GateID,
-			Kind:      "accord_hold",
+			Kind:      EscalationKindAccordHold,
 			Summary:   fmt.Sprintf("Accord %q actuated disposition=hold (option=%s)", rec.GateID, res.WinningOptionID),
-			Pending:   true,
+			Pending:   false,
 		})
 
 		res.Summary = fmt.Sprintf("Actuated disposition=hold from decided Accord %q (option=%q)", rec.GateID, res.WinningOptionID)
@@ -706,30 +785,39 @@ func (m *Manager) routeWorkSpecDefectLocked(ls *liveSwarm,
 	detail := fmt.Sprintf("Report summary: %s | Witness @%s assessment: %s",
 		truncateText(rec.ReportSummary, 200), caller, truncateText(assessment, 240))
 
-	_, alreadyPending := ls.aggregate.PendingAttention(evID)
-	if !alreadyPending {
+	alreadyRecorded := slices.ContainsFunc(ls.aggregate.Attention(), func(ae AttentionEvent) bool {
+		return ae.ID == evID
+	})
+	if !alreadyRecorded {
 		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:         evID,
 			Timestamp:  now,
 			MemberName: rec.Assignee,
 			TaskName:   taskName,
-			Kind:       "spec_defect_renegotiate",
+			Kind:       EscalationKindSpecDefectRenegotiate,
 			Summary:    summary,
 			Detail:     detail,
-			Pending:    true,
+			Pending:    false,
 		})
+	}
 
-		if m != nil {
-			m.notifyEscalation(EscalationEvent{
-				SwarmID:    ls.aggregate.SwarmID(),
-				EventID:    evID,
-				Kind:       "spec_defect_renegotiate",
-				MemberName: rec.Assignee,
-				TaskName:   taskName,
-				Summary:    summary,
-				Detail:     detail,
-			})
-		}
+	sysEntry, _ := m.appendBoardLocked(ls, BoardEntry{
+		Kind:     BoardKindSystem,
+		Action:   EscalationKindSpecDefectRenegotiate,
+		Author:   RoleCoordinator,
+		Mentions: []string{RoleCoordinator},
+		TaskName: taskName,
+		Channel:  "task:" + taskName,
+		Text:     summary + " -> resolve via nex_task_resolve(outcome=\"reject\", disposition=\"renegotiate\"|\"refuse\", successor_specs=[...])",
+		Head:     rec.ProtocolHead,
+		Meta: map[string]string{
+			"work_outcome": string(nex.WorkSpecDefect),
+			"generation":   fmt.Sprintf("%d", rec.Generation),
+			"channel":      "task:" + taskName,
+		},
+	})
+	if sysEntry.Seq > entrySeq {
+		entrySeq = sysEntry.Seq
 	}
 
 	routedEntry, _ := m.appendBoardLocked(ls, BoardEntry{

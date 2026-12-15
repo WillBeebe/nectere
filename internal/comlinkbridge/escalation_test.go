@@ -8,32 +8,54 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
-func TestEscalationBridge_AccordDeadlockedAndReworkExhausted(t *testing.T) {
+func TestEscalationBridge_IgnoresCoordinatorOnlyAndRoutesHumanKinds(t *testing.T) {
 	selfNum, ownerNum := testPeerNum("mother00", "a"), testPeerNum("mother00", "b")
 	client, srv := startRegisteredHandset(t, selfNum, peerContacts("owner-phone", ownerNum), ClientOptions{}, 32)
 	mockSwarms := &mockAttentionSwarms{doneCh: make(chan struct{}, 4)}
 	esc := NewEscalationBridge(client, mockSwarms, "owner-phone")
 	startEscalationLoop(t, client, esc)
 
-	esc.NotifyEscalation(swarm.EscalationEvent{SwarmID: "sw-esc", EventID: "accord-deadlock-slate_s1-9", Kind: "accord_deadlocked", GateID: "slate_s1", Summary: `Accord "slate_s1" deadlocked`})
+	for _, kind := range []string{
+		swarm.EscalationKindAccordDeadlocked,
+		swarm.EscalationKindReworkExhausted,
+		swarm.EscalationKindSpecDefect,
+		swarm.EscalationKindSpecDefectReported,
+		swarm.EscalationKindSpecDefectRenegotiate,
+		swarm.EscalationKindAccordRefused,
+		swarm.EscalationKindAccordHold,
+		swarm.EscalationKindAccordRenegotiate,
+	} {
+		esc.NotifyEscalation(swarm.EscalationEvent{
+			SwarmID:  "sw-esc",
+			EventID:  "coord-only-" + kind,
+			Kind:     kind,
+			TaskName: "t1",
+			GateID:   "g1",
+			Summary:  "Coordinator-only " + kind,
+		})
+	}
+	assertNoRecv(t, srv.sayCh, 60*time.Millisecond, "coordinator-only kind must not send user card")
+	assertNoRecv(t, srv.dialCh, 60*time.Millisecond, "coordinator-only kind must not dial owner")
+
+	esc.NotifyEscalation(swarm.EscalationEvent{SwarmID: "sw-esc", EventID: "eff-q-9", Kind: swarm.EscalationKindEffectQuarantined, MemberName: "w1", TaskName: "t1", Summary: "External effect quarantined"})
 	escCall := waitForDialCall(t, srv, ownerNum)
 	srv.emitEvent(Event{Type: "answer", Call: escCall, From: ownerNum})
-	check(t, strings.Contains(mustRecv(t, srv.sayCh, 2*time.Second, "accord_deadlocked prompt").Text, "dismiss accord-deadlock-slate_s1-9"), "expected dismiss command")
+	check(t, strings.Contains(mustRecv(t, srv.sayCh, 2*time.Second, "effect_quarantined prompt").Text, "eff-q-9"), "expected effect_quarantined card")
 
-	srv.emitEvent(Event{Type: "say", Call: escCall, From: ownerNum, Text: "dismiss accord-deadlock-slate_s1-9"})
+	srv.emitEvent(Event{Type: "say", Call: escCall, From: ownerNum, Text: "dismiss eff-q-9"})
 	mustRecv(t, mockSwarms.doneCh, 2*time.Second, "dismiss resolve")
 	drainChan(srv.sayCh, 1, 2*time.Second)
 
-	esc.NotifyEscalation(swarm.EscalationEvent{SwarmID: "sw-esc", EventID: "rework-exhausted-t1-g3-12", Kind: "rework_exhausted", MemberName: "w1", TaskName: "t1", Summary: `Task "t1" exhausted max_auto_rework=2`})
-	check(t, strings.Contains(mustRecv(t, srv.sayCh, 2*time.Second, "rework_exhausted prompt").Text, "dismiss rework-exhausted-t1-g3-12"), "expected dismiss command")
-	srv.emitEvent(Event{Type: "say", Call: escCall, From: ownerNum, Text: "reply rework-exhausted-t1-g3-12 Accept partial deliverable"})
+	esc.NotifyEscalation(swarm.EscalationEvent{SwarmID: "sw-esc", EventID: "bud-12", Kind: swarm.EscalationKindBudgetThreshold, MemberName: "w1", TaskName: "t1", Summary: "Budget at 85%"})
+	check(t, strings.Contains(mustRecv(t, srv.sayCh, 2*time.Second, "budget_threshold prompt").Text, "bud-12"), "expected budget_threshold card")
+	srv.emitEvent(Event{Type: "say", Call: escCall, From: ownerNum, Text: "reply bud-12 Approve extra budget"})
 	mustRecv(t, mockSwarms.doneCh, 2*time.Second, "reply resolve")
 
 	mockSwarms.mu.Lock()
 	defer mockSwarms.mu.Unlock()
 	r := mockSwarms.resolved
-	check(t, len(r) == 2 && r[0].EventID == "accord-deadlock-slate_s1-9" && r[0].Answer == "" && r[0].Allow &&
-		r[1].EventID == "rework-exhausted-t1-g3-12" && strings.Contains(r[1].Answer, "Accept partial deliverable") && r[1].Allow, "unexpected resolved: %+v", r)
+	check(t, len(r) == 2 && r[0].EventID == "eff-q-9" && r[0].Answer == "" && r[0].Allow &&
+		r[1].EventID == "bud-12" && strings.Contains(r[1].Answer, "Approve extra budget") && r[1].Allow, "unexpected resolved: %+v", r)
 }
 
 func TestEscalationBridgeDeliveryDedupRetryAndReopen(t *testing.T) {

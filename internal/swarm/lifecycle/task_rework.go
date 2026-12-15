@@ -74,3 +74,14 @@ func (a *Aggregate) AbandonPendingReclaim(name string, expected TaskVersion, now
 	rec.UpdatedAt = now
 	return model.CloneTask(rec), nil
 }
+
+// MarkTaskFinalReheatGranted records durable usage of a task's single automatic
+// final-model re-heat escalation upon rework exhaustion.
+func (a *Aggregate) MarkTaskFinalReheatGranted(name string, expected TaskVersion, token uint64) (*model.TaskRecord, error) {
+	rec, err := a.requireTaskVersion(name, expected, token)
+	if err != nil {
+		return nil, err
+	}
+	rec.FinalReheatGranted = true
+	return model.CloneTask(rec), nil
+}
