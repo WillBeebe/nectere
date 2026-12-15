@@ -736,10 +736,27 @@
     };
     let drag = null;
     let suppressClick = false;
+    let lastScrollL = viewport.scrollLeft || 0;
+    let lastScrollT = viewport.scrollTop || 0;
+    let sloshPtr = null;
     viewport.addEventListener('scroll', () => {
+      const curL = viewport.scrollLeft || 0;
+      const curT = viewport.scrollTop || 0;
+      const dL = curL - lastScrollL;
+      const dT = curT - lastScrollT;
+      lastScrollL = curL;
+      lastScrollT = curT;
       livingGrid.syncViewport(vp.k);
+      if (!syncingScroll && (dL || dT)) {
+        const bw = Math.max(240, containerW || 360);
+        const bh = Math.max(240, viewH || 480);
+        livingGrid.injectSlosh?.(
+          Math.max(-1.8, Math.min(1.8, (-dL / bw) * 6.5)),
+          Math.max(-1.8, Math.min(1.8, (-dT / bh) * 6.5))
+        );
+      }
       if (syncingScroll || drag?.moved) return;
-      const scrolled = viewport.scrollLeft > 2 || viewport.scrollTop > 2;
+      const scrolled = curL > 2 || curT > 2;
       if (scrolled && !vp.userControlled) {
         vp.userControlled = true;
         vp.followActive = false;
@@ -750,14 +767,27 @@
       }
     }, { passive: true });
     viewport.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 && e.pointerType !== 'touch') return;
       const r = viewport.getBoundingClientRect();
       if (e.clientX - r.left > viewport.clientWidth || e.clientY - r.top > viewport.clientHeight) return;
+      sloshPtr = { id: e.pointerId, lx: e.clientX, ly: e.clientY, isTouch: e.pointerType === 'touch', w: Math.max(240, r.width || 360), h: Math.max(240, r.height || 480) };
       if (viewport.scrollWidth <= viewport.clientWidth + 2 && viewport.scrollHeight <= viewport.clientHeight + 2 && Math.abs(vp.k - vp.autoFitK) <= 0.01) return;
       drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, sl: viewport.scrollLeft, st: viewport.scrollTop, moved: false };
     });
     viewport.addEventListener('pointermove', (e) => {
       livingGrid.onPointerMove(e.clientX, e.clientY);
+      if (sloshPtr && e.pointerId === sloshPtr.id) {
+        const sdx = e.clientX - sloshPtr.lx;
+        const sdy = e.clientY - sloshPtr.ly;
+        sloshPtr.lx = e.clientX;
+        sloshPtr.ly = e.clientY;
+        if (Math.abs(sdx) + Math.abs(sdy) > 1.5) {
+          const gain = sloshPtr.isTouch ? 8.5 : 5.2;
+          const ix = Math.max(-2.4, Math.min(2.4, (sdx / sloshPtr.w) * gain));
+          const iy = Math.max(-2.4, Math.min(2.4, (sdy / sloshPtr.h) * gain));
+          livingGrid.injectSlosh?.(ix, iy);
+        }
+      }
       if (!drag || e.pointerId !== drag.id) return;
       const [dx, dy] = [e.clientX - drag.sx, e.clientY - drag.sy];
       if (!drag.moved && Math.hypot(dx, dy) > 5) {
@@ -771,6 +801,7 @@
       vp.followActive = false;
     });
     const endDrag = (e) => {
+      if (sloshPtr && e.pointerId === sloshPtr.id) sloshPtr = null;
       if (!drag || e.pointerId !== drag.id) return;
       if (drag.moved) {
         suppressClick = true;

@@ -62,6 +62,11 @@
     docEl.style.setProperty('--plasma-glow-blur', glowBlur);
     docEl.style.setProperty('--plasma-glow-mix', glowMix);
     docEl.style.setProperty('--plasma-mist-opacity', mistOp.toFixed(3));
+    if (pct === DEFAULT_PLASMA_BRIGHTNESS) {
+      docEl.removeAttribute('data-plasma-boost');
+    } else {
+      docEl.setAttribute('data-plasma-boost', '1');
+    }
   }
 
   function setPlasmaSliderHue(themeId) {

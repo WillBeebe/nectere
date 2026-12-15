@@ -1503,6 +1503,8 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   z-index: 0;
   pointer-events: none;
   display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 .graph-bg-grid {
   display: grid;
@@ -1584,11 +1586,14 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   flex-shrink: 0;
 }
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node .node-bg {
-  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.32));
+  stroke-width: 1.15;
+}
+.graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node:is(:hover, .is-selected) .node-bg {
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.36));
 }
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) .dock-card-bg,
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) .dock-drawer-bg {
-  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.28));
+  stroke-width: 1.1;
 }
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-edge path {
   stroke: color-mix(in srgb, var(--ink-fg) 46%, var(--line));
@@ -1605,8 +1610,8 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   border: 1px solid color-mix(in srgb, var(--line-card) 80%, transparent);
 }
 @media (prefers-color-scheme: light) {
-  .graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node .node-bg {
-    filter: drop-shadow(0 1px 4px rgba(15, 23, 42, 0.12));
+  .graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node:is(:hover, .is-selected) .node-bg {
+    filter: drop-shadow(0 1px 4px rgba(15, 23, 42, 0.14));
   }
 }
 .board-surface {
@@ -2272,7 +2277,10 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   stroke: color-mix(in srgb, var(--ink-fg) 10%, var(--line-card));
 }
 .g-node.is-dense .node-bg {
-  filter: drop-shadow(0 6px 16px color-mix(in srgb, #000 26%, transparent));
+  stroke-width: 1.1;
+}
+.g-node.is-dense:is(:hover, .is-selected) .node-bg {
+  filter: drop-shadow(0 4px 10px color-mix(in srgb, #000 30%, transparent));
 }
 .g-node.is-dense .node-title {
   font-size: 13.5px;
@@ -2289,7 +2297,7 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 .g-node.is-dense .node-top-wash {
   pointer-events: none;
 }
-.g-node.is-dense .node-accent {
+html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
   filter: brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat));
 }
 .g-node.is-dense .node-crown { pointer-events: none; }
@@ -2319,14 +2327,14 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 }
 .node-crown-spark {
   fill: #ffffff;
-  filter: drop-shadow(0 0 4px #93c5fd);
+  stroke: #93c5fd;
+  stroke-width: 0.65;
   animation: dock-ball-bounce 1.55s ease-in-out infinite;
 }
 .node-crown-orb {
   fill: #38bdf8;
   stroke: #ffffff;
-  stroke-width: 0.65;
-  filter: drop-shadow(0 0 4px #38bdf8);
+  stroke-width: 0.75;
   animation: dock-ball-bounce 1.45s ease-in-out infinite;
 }
 .node-crown-charge {
@@ -2445,9 +2453,8 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 .g-node.is-dense[data-bucket="superseded"].is-selected .node-bg {
   fill: #0a1019;
   stroke: rgba(45, 212, 191, 0.56);
-  stroke-width: 1;
+  stroke-width: 1.1;
   stroke-dasharray: 4 3;
-  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.78));
 }
 .g-node[data-bucket="superseded"] .node-accent,
 .g-node.is-dense[data-bucket="superseded"] .node-accent { fill: #2dd4bf; }
@@ -2466,9 +2473,8 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 .g-node[data-bucket="bypassed"].is-selected .node-bg {
   fill: #0a0e17;
   stroke: rgba(148, 163, 184, 0.44);
-  stroke-width: 1;
+  stroke-width: 1.1;
   stroke-dasharray: 4 3;
-  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.78));
 }
 .dock-task.is-ghost .dock-task-bg,
 .dock-task[data-bucket="skipped"] .dock-task-bg,
@@ -2578,16 +2584,14 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 .g-node[data-kind="cluster"]:hover .node-bg,
 .g-node[data-kind="cluster"].is-selected .node-bg {
   fill: #0a0e17;
-  stroke: rgba(255, 255, 255, 0.16);
-  stroke-width: 1;
-  filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.82));
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 1.1;
 }
 .g-node[data-kind="cluster"].is-selected .node-bg {
   stroke: var(--cluster-rail-color, var(--plasma-slider-hue));
 }
 .g-node[data-kind="cluster"] .node-cluster-rail {
   fill: var(--cluster-rail-color, var(--plasma-slider-hue));
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--cluster-rail-color, var(--plasma-slider-hue)) 65%, transparent));
 }
 .g-node[data-kind="cluster"][data-bucket="waiting"] .node-cluster-rail {
   fill: var(--stripe-active);
@@ -2622,7 +2626,7 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   letter-spacing: 0.04em;
 }
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node:is([data-kind="cluster"], .is-ghost, [data-bucket="superseded"], [data-bucket="skipped"], [data-bucket="cancelled"], [data-bucket="bypassed"]) .node-bg {
-  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.78));
+  stroke-width: 1.15;
 }
 @media (prefers-color-scheme: light) {
   .g-node[data-kind="cluster"] .node-stack {
@@ -2756,12 +2760,12 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   --model-accent: color-mix(in srgb, var(--model-hue, var(--ink-muted)) 78%, var(--ink-fg));
   color: var(--model-ink);
 }
-.node-model-pill[data-model-tone]:not(.is-gyro),
-.dock-task-model-badge[data-model-tone]:not(.is-gyro) {
+html[data-plasma-boost="1"] .node-model-pill[data-model-tone]:not(.is-gyro),
+html[data-plasma-boost="1"] .dock-task-model-badge[data-model-tone]:not(.is-gyro) {
   filter: brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat)) drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent));
 }
-.node-model-pill.is-gyro[data-model-tone],
-.dock-task-model-badge.is-gyro[data-model-tone] {
+html[data-plasma-boost="1"] .node-model-pill.is-gyro[data-model-tone],
+html[data-plasma-boost="1"] .dock-task-model-badge.is-gyro[data-model-tone] {
   filter: drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent));
 }
 [data-model-tone="h"] { --model-hue: #f43f5e; }

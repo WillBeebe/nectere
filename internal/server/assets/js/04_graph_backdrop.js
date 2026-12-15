@@ -36,6 +36,8 @@
     uniform vec4 uMouse;
     uniform float uMouseEnergy;
     uniform vec4 uPulse;
+    uniform vec4 uSlosh;
+    uniform vec4 uSloshMeta;
     uniform vec4 uNodes[12];
 
     const float PI = 3.14159265359;
@@ -58,15 +60,22 @@
       );
     }
 
+    // 3-octave macro fbm + 2-octave detail fbm: ~45% lighter GPU ALU, velvety on 5x7 glyphs
     float fbm(vec2 p) {
       float s = 0.0;
       float a = 0.5;
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < 3; i++) {
         s += a * vnoise(p);
         p = p * 2.02 + vec2(17.1, 31.7);
         a *= 0.5;
       }
-      return s / 0.9375;
+      return s / 0.875;
+    }
+
+    float fbm2(vec2 p) {
+      float s = 0.5 * vnoise(p);
+      s += 0.25 * vnoise(p * 2.02 + vec2(17.1, 31.7));
+      return s / 0.75;
     }
 
     float luma(vec3 c) {
@@ -74,10 +83,9 @@
     }
 
     void main() {
-      // Top-down CSS coordinates for crisp cell locking to graph viewport
+      // Top-down pixel coordinates for crisp 5x7 glyph locking at glyph-native backing scale
       vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
       float z = clamp(uZoom, 0.65, 2.0);
-      // Crisp 5x7 pitch that zooms smoothly with the graph (revealing strokes up close)
       float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
       vec2 cellPx = vec2(5.0, 7.0) * dotPx;
 
@@ -90,27 +98,41 @@
       vec2 local = vec2(localTop.x, 1.0 - localTop.y);
 
       vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
-      vec2 screenCss = cellCenterPx / max(uDpr, 1.0);
+      vec2 screenCss = cellCenterPx / max(uDpr, 0.25);
       vec2 worldCss = (screenCss - uOrigin) / z;
+      vec2 screenNorm = (fragTopPx / max(uRes, vec2(1.0))) - 0.5;
 
-      // Isotropic wave coordinate (~460px macro scale)
-      vec2 q = worldCss / 460.0;
+      // Viscous Mercury / Lava Drift: slow downhill advection + syrupy swell projection
+      vec2 q = worldCss / 460.0 - uSlosh.zw * 0.16;
       vec2 perpW = vec2(-uWind.y, uWind.x);
       vec2 rq = vec2(dot(q, uWind), dot(q, perpW));
 
-      // School-of-fish wind physics (living-ascii inspired)
-      float speed = mix(0.20, 0.135, uCalm);
+      // Relaxing viscous plasma cadence (delicate, heavy, subtle)
+      float speed = mix(0.155, 0.095, uCalm);
       float t = uTime * speed;
-      float sub = fbm(rq * 2.05 - vec2(t * 1.42, 0.0)) * 2.0 - 1.0;
-      float lean = 0.28 * sin(t * 2.2) + 0.10 * sin(t * 4.5 + 1.3);
-      float gustWave = 0.5 + 0.5 * sin(TAU * 1.38 * rq.x - t * 6.4 + sub * 1.55);
-      float gustTex = 0.44 + 0.92 * fbm(rq * 3.35 - vec2(t * 2.25, -t * 0.25));
+      float sub = fbm(rq * 1.95 - vec2(t * 1.25, 0.0)) * 2.0 - 1.0;
+      float lean = 0.24 * sin(t * 1.85) + 0.09 * sin(t * 3.7 + 1.3);
+      float gustWave = 0.5 + 0.5 * sin(TAU * 1.32 * rq.x - t * 5.2 + sub * 1.45);
+      float gustTex = 0.46 + 0.88 * fbm2(rq * 3.15 - vec2(t * 1.9, -t * 0.22));
       float gust = smoothstep(0.22, 0.88, gustWave * gustTex);
 
-      float wave = sin(TAU * (1.22 * rq.x + 0.34 * rq.y) - t * 6.0 + 2.25 * sub);
-      float bend = clamp((0.60 * wave + 0.40 * sub + lean) * (0.96 + 0.62 * gust), -1.42, 1.42);
+      float wave = sin(TAU * (1.18 * rq.x + 0.34 * rq.y) - t * 4.9 + 2.05 * sub);
+      float bend = clamp((0.58 * wave + 0.42 * sub + lean) * (0.94 + 0.58 * gust), -1.38, 1.38);
       float windAng = atan(uWind.y, uWind.x);
       float heading = windAng + bend;
+
+      // Viscous Mercury downhill flow alignment + soft cushion rebound wave
+      float sloshMag = length(uSlosh.xy);
+      float downProj = dot(screenNorm, uSlosh.xy * vec2(1.45, 1.65));
+      float reboundRipple = sin(downProj * 8.5 - uSloshMeta.z * 3.4) * (uSloshMeta.x * 0.075 + uSloshMeta.y * 0.155);
+      float mercuryPool = clamp(downProj * 0.34, -0.14, 0.32);
+      float mercuryCrest = max(0.0, downProj - 0.24) * (0.28 + uSloshMeta.y * 0.55);
+      if (sloshMag > 0.015) {
+        float sloshAng = atan(uSlosh.y, uSlosh.x);
+        float ds = mod(sloshAng - heading + PI, TAU) - PI;
+        heading += ds * clamp(sloshMag * 0.52, 0.0, 0.58) + reboundRipple * 0.55;
+        gust = clamp(gust + mercuryCrest * 0.42 + uSloshMeta.y * 0.14, 0.0, 1.0);
+      }
 
       // Interactive pointer breeze wake
       vec2 dM = screenCss - uMouse.xy;
@@ -180,14 +202,14 @@
       vec2 advQ = q - uWind * (0.095 * gust + 0.042 * wave) - dir * (0.055 * gust);
       float clumpMacro = fbm(vec2(rq.x * 1.55 - t * 0.34, rq.y * 2.75 + sub * 0.38));
       vec2 fiberUv = vec2(dot(advQ, dir) * 1.65, dot(advQ, nrm) * 5.6);
-      float tuftMicro = fbm(fiberUv + vec2(sub * 0.85, -t * 0.52));
+      float tuftMicro = fbm2(fiberUv + vec2(sub * 0.85, -t * 0.52));
       float terrain = smoothstep(0.16, 0.88, mix(clumpMacro, tuftMicro, 0.54));
 
       // Drifting sun pools + anisotropic school-of-fish glint
       float sunAz = 2.25 + 0.68 * sin(t * 1.1) + 0.16 * sin(t * 2.2 + 1.3);
       float sunEl = 0.78 + 0.22 * sin(t * 1.1 + 2.1);
       vec3 sunDir = normalize(vec3(cos(sunAz), sin(sunAz), sunEl));
-      float sunPool = smoothstep(0.26, 0.76, fbm(rq * 1.28 + vec2(0.0, 5.1) - vec2(t * 0.62, 0.0)));
+      float sunPool = smoothstep(0.26, 0.76, fbm2(rq * 1.28 + vec2(0.0, 5.1) - vec2(t * 0.62, 0.0)));
       vec3 T = normalize(vec3(dir, 0.54));
       vec3 H = normalize(sunDir + vec3(0.0, 0.0, 1.0));
       float th = dot(T, H);
@@ -200,7 +222,7 @@
       float gridCalm = 1.0 - 0.68 * clamp(gust + mInf + pulseBoost, 0.0, 1.0);
       float gridSignal = (onLine * 0.10 + onCross * 0.18) * gridCalm;
 
-      // Combined field intensity [0..1]
+      // Combined field intensity [0..1] with soft molten mercury pooling + rebound swells
       float fieldV = clamp(
         terrain * (0.48 + 0.52 * sunPool)
         + gust * 0.22
@@ -208,7 +230,10 @@
         + pulseBoost * 0.34
         + nodeEnergy * 0.24
         + mInf * 0.22
-        + gridSignal * 0.75,
+        + gridSignal * 0.75
+        + mercuryPool
+        + mercuryCrest * 0.45
+        + reboundRipple * 0.48,
         0.0, 1.0
       );
 
@@ -256,7 +281,7 @@
       // Blend hollow -> mid -> crest -> anisotropic plasma glint
       vec3 c = mix(hollowCol, midCol, smoothstep(0.05, 0.54, fieldV));
       c = mix(c, crestCol, smoothstep(0.46, 0.92, fieldV));
-      c = mix(c, glintCol, clamp(glint * 0.74 + pulseBoost * 0.32 + mInf * 0.22, 0.0, 0.80));
+      c = mix(c, glintCol, clamp(glint * 0.74 + pulseBoost * 0.32 + mInf * 0.22 + mercuryCrest * 0.42, 0.0, 0.82));
 
       // Subtle live DAG node energy harmony around active/alert cards
       if (nodeTintW > 0.02) {
@@ -334,7 +359,8 @@
   function createLivingAsciiGrid(viewport, svg) {
     const noop = {
       syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
-      emitPulse() {}, resize() {}, setTheme() {}, getTheme: () => 'off',
+      emitPulse() {}, injectSlosh() {}, setGravityTarget() {}, recalibrateTilt() {},
+      resize() {}, setTheme() {}, getTheme: () => 'off',
       setTexture(tex) {
         const next = normalizeGraphBgTexture(tex);
         G.currentGraphBgTexture = next;
@@ -342,7 +368,9 @@
         return next;
       },
       getTexture: () => G.currentGraphBgTexture,
-      setBrightness() {}, getBrightness: () => 100, destroy() {},
+      setBrightness() {}, getBrightness: () => 100,
+      getPerfStats: () => ({ draws: 0, backingW: 0, backingH: 0, renderScale: 0, targetFps: 0, sloshSpeed: 0, sloshSplash: 0, sensorMode: 'none', webgl: false }),
+      destroy() {},
     };
     if (!HAS_CANVAS || typeof document === 'undefined' || !viewport || !viewport.parentElement) return noop;
     const surface = viewport.parentElement;
@@ -382,12 +410,31 @@
     let ctx2d = null;
     let destroyed = false;
     let rafId = 0;
+    let hiddenReleaseTimer = 0;
     let simTime = 4.2;
     let lastTs = 0;
-    let last2dTs = 0;
+    let lastDrawTs = 0;
+    let drawCount = 0;
+    let lastTargetFps = 20;
+    let drawDirty = true;
+    let originDirty = true;
+    let nodesDirty = true;
     let cssW = 0;
     let cssH = 0;
-    let dpr = 1;
+    let surfLeft = 0;
+    let surfTop = 0;
+    let svgBaseX = 0;
+    let svgBaseY = 52;
+    let hasSvgBase = false;
+    let dpr = 0.72;
+
+    // Glyph-native backing-store pixel caps (5x7 pixel-art glyphs look razor sharp at 1 dot = 1 backing px)
+    const MAX_BACKDROP_PIXELS_DESKTOP = 400000;
+    const MAX_BACKDROP_PIXELS_MOBILE = 160000;
+    const NATIVE_GLYPH_SCALE = 0.72;
+    const isCoarsePointer = () => Boolean(
+      typeof root.matchMedia === 'function' && root.matchMedia('(pointer: coarse)').matches
+    );
 
     // Smoothly cross-fading elemental plasma spectrum uniforms
     const initSpec = resolveElementSpectrum(theme === 'off' ? 'krypton' : theme);
@@ -417,7 +464,36 @@
     let pulseY = 0;
     let pulseR = 0;
     let pulseStrength = 0;
+
+    // Viscous Mercury / Lava Drift 2D damped oscillator (zero-alloc scalar state)
+    const SLOSH_STIFF = 5.4;
+    const SLOSH_DAMP = 2.85;
+    const SLOSH_WALL_BOUNCE = 0.28;
+    const SLOSH_ADV_GAIN = 0.92;
+    const SLOSH_LIM = 1.25;
+    let sloshTargetX = 0;
+    let sloshTargetY = 0;
+    let sloshX = 0;
+    let sloshY = 0;
+    let sloshVx = 0;
+    let sloshVy = 0;
+    let sloshAdvX = 0;
+    let sloshAdvY = 0;
+    let sloshSplash = 0;
+    let sloshWavePhase = 0;
+    let sloshSpeed = 0;
+
+    // Optional mobile hardware gravity tilt sensor (auto-calibrates around natural ~45deg posture)
+    let liveSensorOn = false;
+    let sensorMode = 'touch';
+    let sensorCleanup = null;
+    let neutralX = null;
+    let neutralY = null;
+
     const nodeUniform = new Float32Array(12 * 4);
+    const NODE_PRIO = Object.freeze({ running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 });
+    const rankedScratch = [];
+    const lut2d = new Array(16);
     let activeGraphData = { nodes: [], pos: null };
 
     // Theme cache
@@ -436,6 +512,87 @@
         accent: resolveThemeRgb(surface, '--accent-primary', light ? [0.102, 0.451, 0.91] : [0.31, 0.55, 1.0]),
         okHue: resolveThemeRgb(surface, '--stripe-ok', [0.133, 0.773, 0.369]),
       };
+      drawDirty = true;
+    }
+
+    function stopTiltSensor() {
+      if (typeof sensorCleanup === 'function') {
+        try { sensorCleanup(); } catch (_) {}
+        sensorCleanup = null;
+      }
+      liveSensorOn = false;
+    }
+
+    function applyGravitySample(rawX, rawY) {
+      if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
+      if (neutralX === null) {
+        neutralX = rawX;
+        neutralY = rawY;
+      }
+      // Gentle neutral-posture drift so holding phone naturally at ~45deg stays calm & centered
+      neutralX += (rawX - neutralX) * 0.004;
+      neutralY += (rawY - neutralY) * 0.004;
+      sloshTargetX = Math.max(-1, Math.min(1, (rawX - neutralX) * 1.35));
+      sloshTargetY = Math.max(-1, Math.min(1, (rawY - neutralY) * 1.35));
+      if (Math.abs(sloshTargetX) > 0.03 || Math.abs(sloshTargetY) > 0.03) {
+        schedule();
+      }
+    }
+
+    function tryStartMobileTiltSensor() {
+      if (destroyed || theme === 'off' || document.hidden || prefersReducedMotion() || sensorCleanup) return;
+      if (!isCoarsePointer()) return;
+      // Respect Permissions-Policy cleanly (zero exceptions/noise inside sandboxed iframes like SafeContentFrame)
+      const fp = document.permissionsPolicy || document.featurePolicy;
+      if (fp && typeof fp.allowsFeature === 'function' && fp.allowsFeature('accelerometer') === false) {
+        sensorMode = 'touch';
+        return;
+      }
+      // Prefer low-power 20Hz GravitySensor on Android Chrome (matches slow Viscous Mercury rhythm)
+      if (typeof root.GravitySensor === 'function') {
+        try {
+          const gs = new root.GravitySensor({ frequency: 20 });
+          const onRead = () => {
+            liveSensorOn = true;
+            sensorMode = 'gravity';
+            applyGravitySample(-gs.x / 9.81, gs.y / 9.81);
+          };
+          const onErr = () => {
+            try { gs.stop(); } catch (_) {}
+            sensorCleanup = null;
+            liveSensorOn = false;
+            sensorMode = 'touch';
+          };
+          gs.addEventListener('reading', onRead);
+          gs.addEventListener('error', onErr);
+          sensorCleanup = () => {
+            gs.removeEventListener?.('reading', onRead);
+            gs.removeEventListener?.('error', onErr);
+            try { gs.stop(); } catch (_) {}
+          };
+          gs.start();
+          return;
+        } catch (_) {
+          sensorCleanup = null;
+        }
+      }
+      // Fallback: DeviceOrientationEvent (works on standalone HTTPS tabs; iOS requires explicit gesture permission)
+      if (typeof root.DeviceOrientationEvent !== 'undefined'
+          && typeof root.DeviceOrientationEvent.requestPermission !== 'function'
+          && typeof root.addEventListener === 'function') {
+        let lastOrientTs = 0;
+        const onOrient = (ev) => {
+          if (ev.gamma == null || ev.beta == null) return;
+          const now = Date.now();
+          if (now - lastOrientTs < 45) return; // cap at ~22Hz
+          lastOrientTs = now;
+          liveSensorOn = true;
+          sensorMode = 'orientation';
+          applyGravitySample(ev.gamma / 55, (ev.beta - 45) / 55);
+        };
+        root.addEventListener('deviceorientation', onOrient, { passive: true });
+        sensorCleanup = () => root.removeEventListener?.('deviceorientation', onOrient);
+      }
     }
 
     function initWebGL() {
@@ -470,7 +627,8 @@
           uDpr: u('uDpr'), uZoom: u('uZoom'), uTime: u('uTime'),
           uLight: u('uLight'), uCalm: u('uCalm'), uBrightness: u('uBrightness'), uBaseBg: u('uBaseBg'), uAccent: u('uAccent'),
           uOkHue: u('uOkHue'), uPriCol: u('uPriCol'), uSecCol: u('uSecCol'), uCoreCol: u('uCoreCol'),
-          uMouse: u('uMouse'), uMouseEnergy: u('uMouseEnergy'), uPulse: u('uPulse'), uNodes: u('uNodes'),
+          uMouse: u('uMouse'), uMouseEnergy: u('uMouseEnergy'), uPulse: u('uPulse'),
+          uSlosh: u('uSlosh'), uSloshMeta: u('uSloshMeta'), uNodes: u('uNodes'),
         };
         return true;
       } catch (_) {
@@ -483,7 +641,7 @@
     function initCanvas2D() {
       if (gl) return false;
       try {
-        ctx2d = canvas.getContext('2d');
+        ctx2d = canvas.getContext('2d', { alpha: false });
         return Boolean(ctx2d);
       } catch (_) {
         ctx2d = null;
@@ -493,63 +651,123 @@
 
     const hasRenderer = initWebGL() || initCanvas2D();
 
-    function syncOriginAndNodes() {
+    function releaseBackingStore() {
+      if (canvas.width !== 0 || canvas.height !== 0) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      cssW = 0;
+      cssH = 0;
+    }
+
+    function computeRenderScale(w, h) {
+      const area = Math.max(1, w * h);
+      const budget = (isCoarsePointer() || Math.max(w, h) <= 920)
+        ? MAX_BACKDROP_PIXELS_MOBILE
+        : MAX_BACKDROP_PIXELS_DESKTOP;
+      const budgetScale = Math.sqrt(budget / area);
+      return Math.max(0.28, Math.min(NATIVE_GLYPH_SCALE, budgetScale));
+    }
+
+    function measureOriginBase() {
       const sr = surface.getBoundingClientRect();
+      surfLeft = sr.left || 0;
+      surfTop = sr.top || 0;
       if (svg && typeof svg.getBoundingClientRect === 'function' && !svg.classList.contains('hidden')) {
         const vr = svg.getBoundingClientRect();
-        originX = vr.left - sr.left;
-        originY = vr.top - sr.top;
+        svgBaseX = (vr.left - surfLeft) + (viewport.scrollLeft || 0);
+        svgBaseY = (vr.top - surfTop) + (viewport.scrollTop || 0);
+        hasSvgBase = true;
       } else {
-        originX = -viewport.scrollLeft;
-        originY = 52 - viewport.scrollTop;
+        svgBaseX = 0;
+        svgBaseY = 52;
+        hasSvgBase = false;
       }
+    }
+
+    function syncOriginAndNodes() {
+      if (!originDirty && !nodesDirty) return;
+      if (originDirty) {
+        if (!hasSvgBase) measureOriginBase();
+        originX = svgBaseX - (viewport.scrollLeft || 0);
+        originY = svgBaseY - (viewport.scrollTop || 0);
+        originDirty = false;
+      }
+      if (!nodesDirty) return;
+      nodesDirty = false;
       nodeUniform.fill(0);
       const { nodes, pos } = activeGraphData;
       if (!nodes || !nodes.length || !pos) return;
-      const prio = { running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 };
-      const ranked = [];
+      let count = 0;
+      const limX = (cssW || 1200) + 220;
+      const limY = (cssH || 900) + 220;
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         const b = pos.get(n.key);
         if (!b) continue;
-        const p = prio[n.bucket] || 0;
+        const p = NODE_PRIO[n.bucket] || 0;
         if (p <= 0) continue;
         const cx = originX + (b.x + b.w * 0.5) * zoom;
         const cy = originY + (b.y + b.h * 0.5) * zoom;
-        if (cx < -220 || cy < -220 || cx > (cssW || 1200) + 220 || cy > (cssH || 900) + 220) continue;
-        ranked.push({ p, n, cx, cy, rad: Math.max(90, Math.min(185, Math.max(b.w, b.h) * 0.82 * zoom)) });
+        if (cx < -220 || cy < -220 || cx > limX || cy > limY) continue;
+        const rad = Math.max(90, Math.min(185, Math.max(b.w, b.h) * 0.82 * zoom));
+        const k = n.bucket === 'running' ? 2.0 : n.bucket === 'ok' ? 1.0 : n.bucket === 'failed' ? -2.0 : -1.0;
+        let slot = rankedScratch[count];
+        if (!slot) {
+          slot = { p: 0, cx: 0, cy: 0, rad: 0, k: 0 };
+          rankedScratch[count] = slot;
+        }
+        slot.p = p;
+        slot.cx = cx;
+        slot.cy = cy;
+        slot.rad = rad;
+        slot.k = k;
+        count += 1;
       }
-      ranked.sort((a, b) => b.p - a.p);
-      const count = Math.min(12, ranked.length);
-      for (let i = 0; i < count; i++) {
-        const r = ranked[i];
-        const k = r.n.bucket === 'running' ? 2.0 : r.n.bucket === 'ok' ? 1.0 : r.n.bucket === 'failed' ? -2.0 : -1.0;
-        nodeUniform[i * 4] = r.cx;
-        nodeUniform[i * 4 + 1] = r.cy;
-        nodeUniform[i * 4 + 2] = r.rad;
-        nodeUniform[i * 4 + 3] = k;
+      rankedScratch.length = count;
+      if (count > 1) rankedScratch.sort((a, b) => b.p - a.p);
+      const emit = Math.min(12, count);
+      for (let i = 0; i < emit; i++) {
+        const r = rankedScratch[i];
+        const off = i * 4;
+        nodeUniform[off] = r.cx;
+        nodeUniform[off + 1] = r.cy;
+        nodeUniform[off + 2] = r.rad;
+        nodeUniform[off + 3] = r.k;
       }
     }
 
     function resize() {
       if (destroyed) return;
+      if (theme === 'off') {
+        releaseBackingStore();
+        return;
+      }
       const r = surface.getBoundingClientRect();
+      surfLeft = r.left || 0;
+      surfTop = r.top || 0;
       const w = Math.floor(r.width || surface.clientWidth || 0);
       const h = Math.floor(r.height || surface.clientHeight || 0);
       if (w < 8 || h < 8) return;
-      const nextDpr = Math.min(root.devicePixelRatio || 1, 2);
-      const pw = Math.max(1, Math.round(w * nextDpr));
-      const ph = Math.max(1, Math.round(h * nextDpr));
-      if (w !== cssW || h !== cssH || nextDpr !== dpr || canvas.width !== pw || canvas.height !== ph) {
+      const nextScale = computeRenderScale(w, h);
+      const pw = Math.max(1, Math.round(w * nextScale));
+      const ph = Math.max(1, Math.round(h * nextScale));
+      if (w !== cssW || h !== cssH || Math.abs(nextScale - dpr) > 0.002 || canvas.width !== pw || canvas.height !== ph) {
         cssW = w;
         cssH = h;
-        dpr = nextDpr;
+        dpr = nextScale;
         canvas.width = pw;
         canvas.height = ph;
         if (gl) gl.viewport(0, 0, pw, ph);
       }
-      syncOriginAndNodes();
-      if (theme !== 'off') drawFrame();
+      hasSvgBase = false;
+      originDirty = true;
+      nodesDirty = true;
+      drawDirty = true;
+      if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') {
+        syncOriginAndNodes();
+        drawFrame();
+      }
     }
 
     function isSurfaceVisible() {
@@ -559,7 +777,11 @@
     }
 
     function drawWebGL() {
-      if (!gl || !glState || theme === 'off') return;
+      if (!gl || !glState || theme === 'off' || canvas.width < 1 || canvas.height < 1) return;
+      syncOriginAndNodes();
+      const bg = themeCache.baseBg;
+      const ac = themeCache.accent;
+      const ok = themeCache.okHue;
       gl.useProgram(glState.prog);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glState.tex);
@@ -573,60 +795,84 @@
       gl.uniform1f(glState.uLight, themeCache.light ? 1.0 : 0.0);
       gl.uniform1f(glState.uCalm, calmCur);
       gl.uniform1f(glState.uBrightness, curBright);
-      gl.uniform3fv(glState.uBaseBg, themeCache.baseBg);
-      gl.uniform3fv(glState.uAccent, themeCache.accent);
-      gl.uniform3fv(glState.uOkHue, themeCache.okHue);
-      gl.uniform3fv(glState.uPriCol, curPri);
-      gl.uniform3fv(glState.uSecCol, curSec);
-      gl.uniform3fv(glState.uCoreCol, curCore);
+      gl.uniform3f(glState.uBaseBg, bg[0], bg[1], bg[2]);
+      gl.uniform3f(glState.uAccent, ac[0], ac[1], ac[2]);
+      gl.uniform3f(glState.uOkHue, ok[0], ok[1], ok[2]);
+      gl.uniform3f(glState.uPriCol, curPri[0], curPri[1], curPri[2]);
+      gl.uniform3f(glState.uSecCol, curSec[0], curSec[1], curSec[2]);
+      gl.uniform3f(glState.uCoreCol, curCore[0], curCore[1], curCore[2]);
       gl.uniform4f(glState.uMouse, mouseX, mouseY, mouseVx, mouseVy);
       gl.uniform1f(glState.uMouseEnergy, mouseEnergy);
       gl.uniform4f(glState.uPulse, pulseX, pulseY, pulseR, pulseStrength);
+      gl.uniform4f(glState.uSlosh, sloshX, sloshY, sloshAdvX, sloshAdvY);
+      gl.uniform4f(glState.uSloshMeta, sloshSpeed, sloshSplash, sloshWavePhase, Math.min(1, sloshSpeed * 0.45 + sloshSplash));
       gl.uniform4fv(glState.uNodes, nodeUniform);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      drawCount += 1;
+      drawDirty = false;
     }
 
     function drawCanvas2D() {
-      if (!ctx2d || cssW < 8 || cssH < 8 || theme === 'off') return;
+      if (!ctx2d || cssW < 8 || cssH < 8 || theme === 'off' || canvas.width < 1 || canvas.height < 1) return;
+      syncOriginAndNodes();
       const [br, bg, bb] = themeCache.baseBg;
       ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx2d.fillStyle = `rgb(${Math.round(br * 255)},${Math.round(bg * 255)},${Math.round(bb * 255)})`;
       ctx2d.fillRect(0, 0, cssW, cssH);
-      const stepX = Math.max(9, Math.round(11 * zoom));
-      const stepY = Math.max(12, Math.round(15 * zoom));
+      const stepX = Math.max(10, Math.round(12 * zoom));
+      const stepY = Math.max(13, Math.round(16 * zoom));
       const wx = Math.cos(curWindAng);
       const wy = Math.sin(curWindAng);
-      const t = simTime * 0.18;
+      const t = simTime * 0.14;
       const light = themeCache.light;
+      const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
+      const lMul = light ? 0.72 : 1;
+      // Precompute 16-bin quantized RGBA palette once per frame (zero per-cell string GC!)
+      for (let bi = 0; bi < 16; bi++) {
+        const fv = (bi + 0.5) / 16;
+        const mixS = Math.min(1, fv * 0.55);
+        const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * lMul * brGain) * 255));
+        const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * lMul * brGain) * 255));
+        const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * lMul * brGain) * 255));
+        const baseAlpha = light ? (0.14 + 0.32 * fv) : (0.18 + 0.46 * fv);
+        const alpha = Math.max(0.03, Math.min(1, baseAlpha * curBright)).toFixed(2);
+        lut2d[bi] = `rgba(${cr},${cg},${cb},${alpha})`;
+      }
+      const sloshMag = Math.hypot(sloshX, sloshY);
+      const sloshAng = sloshMag > 0.02 ? Math.atan2(sloshY, sloshX) : curWindAng;
+      const invW = 1 / Math.max(1, cssW);
+      const invH = 1 / Math.max(1, cssH);
       ctx2d.lineCap = 'round';
       for (let y = (originY % stepY) - stepY; y < cssH + stepY; y += stepY) {
+        const ny = y * invH - 0.5;
         for (let x = (originX % stepX) - stepX; x < cssW + stepX; x += stepX) {
-          const qx = (x - originX) / (440 * zoom);
-          const qy = (y - originY) / (440 * zoom);
+          const nx = x * invW - 0.5;
+          const qx = (x - originX) / (440 * zoom) - sloshAdvX * 0.16;
+          const qy = (y - originY) / (440 * zoom) - sloshAdvY * 0.16;
           const rqx = qx * wx + qy * wy;
           const rqy = -qx * wy + qy * wx;
-          const sub = Math.sin(rqx * 6.2 - t * 2.1) * Math.cos(rqy * 5.4 + t * 0.9);
-          const wave = Math.sin(6.283 * (1.2 * rqx + 0.32 * rqy) - t * 6.0 + 1.8 * sub);
-          const gust = 0.5 + 0.5 * Math.sin(6.283 * 1.4 * rqx - t * 6.4 + sub);
-          let ang = curWindAng + (0.6 * wave + 0.35 * sub) * (0.9 + 0.5 * gust);
+          const sub = Math.sin(rqx * 6.0 - t * 1.9) * Math.cos(rqy * 5.2 + t * 0.8);
+          const wave = Math.sin(6.283 * (1.15 * rqx + 0.32 * rqy) - t * 5.0 + 1.7 * sub);
+          const gust = 0.5 + 0.5 * Math.sin(6.283 * 1.32 * rqx - t * 5.2 + sub);
+          let ang = curWindAng + (0.58 * wave + 0.35 * sub) * (0.9 + 0.48 * gust);
+          const downProj = nx * sloshX * 1.45 + ny * sloshY * 1.65;
+          const rebound = Math.sin(downProj * 8.5 - sloshWavePhase * 3.4) * (sloshSpeed * 0.075 + sloshSplash * 0.155);
+          if (sloshMag > 0.02) {
+            const ds = ((sloshAng - ang + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+            ang += ds * Math.min(0.55, sloshMag * 0.5) + rebound * 0.5;
+          }
           const dxm = x - mouseX;
           const dym = y - mouseY;
-          const dm = Math.hypot(dxm, dym);
-          const mInf = mouseEnergy * Math.exp(-(dm * dm) / (145 * 145));
+          const dm2 = dxm * dxm + dym * dym;
+          const mInf = mouseEnergy > 0.01 && dm2 < 90000 ? mouseEnergy * Math.exp(-dm2 / (145 * 145)) : 0;
           if (mInf > 0.02) ang += mInf * 0.85;
-          const v = Math.max(0.08, Math.min(1, 0.35 + 0.42 * (0.5 + 0.5 * wave) + 0.25 * gust + 0.3 * mInf));
-          const len = (2.2 + v * 3.6) * zoom;
-          const dx = Math.cos(ang) * len;
-          const dy = Math.sin(ang) * len;
-          const mixS = Math.min(1, v * 0.55);
-          const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
-          const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * (light ? 0.72 : 1) * brGain) * 255));
-          const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * (light ? 0.72 : 1) * brGain) * 255));
-          const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * (light ? 0.72 : 1) * brGain) * 255));
-          const baseAlpha = light ? (0.14 + 0.32 * v) : (0.18 + 0.46 * v);
-          const alpha = Math.max(0.03, Math.min(1, baseAlpha * curBright)).toFixed(2);
-          const colCss = `rgba(${cr},${cg},${cb},${alpha})`;
+          const pool = Math.max(-0.14, Math.min(0.32, downProj * 0.34));
+          const v = Math.max(0.08, Math.min(1, 0.34 + 0.40 * (0.5 + 0.5 * wave) + 0.24 * gust + 0.28 * mInf + pool + rebound * 0.45));
+          const colCss = lut2d[Math.min(15, (v * 16) | 0)];
           if (texture === 'strokes' || !activeAtlas?.spans) {
+            const len = (2.2 + v * 3.6) * zoom;
+            const dx = Math.cos(ang) * len;
+            const dy = Math.sin(ang) * len;
             ctx2d.strokeStyle = colCss;
             ctx2d.lineWidth = Math.max(1, (0.9 + v * 1.1) * zoom);
             ctx2d.beginPath();
@@ -652,6 +898,8 @@
           }
         }
       }
+      drawCount += 1;
+      drawDirty = false;
     }
 
     function drawFrame() {
@@ -667,15 +915,68 @@
       rafId = 0;
     }
 
+    function stepViscousPhysics(dt) {
+      // Relax touch/scroll lean back toward zero when hardware gravity sensor isn't actively driving
+      if (!liveSensorOn) {
+        const relax = Math.exp(-dt * 2.4);
+        sloshTargetX *= relax;
+        sloshTargetY *= relax;
+        if (Math.abs(sloshTargetX) < 0.002) sloshTargetX = 0;
+        if (Math.abs(sloshTargetY) < 0.002) sloshTargetY = 0;
+      }
+      const ax = (sloshTargetX - sloshX) * SLOSH_STIFF - sloshVx * SLOSH_DAMP;
+      const ay = (sloshTargetY - sloshY) * SLOSH_STIFF - sloshVy * SLOSH_DAMP;
+      sloshVx += ax * dt;
+      sloshVy += ay * dt;
+      sloshX += sloshVx * dt;
+      sloshY += sloshVy * dt;
+
+      if (sloshX > SLOSH_LIM) { sloshX = SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVx) * 0.25); sloshVx = -sloshVx * SLOSH_WALL_BOUNCE; }
+      else if (sloshX < -SLOSH_LIM) { sloshX = -SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVx) * 0.25); sloshVx = -sloshVx * SLOSH_WALL_BOUNCE; }
+      if (sloshY > SLOSH_LIM) { sloshY = SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVy) * 0.25); sloshVy = -sloshVy * SLOSH_WALL_BOUNCE; }
+      else if (sloshY < -SLOSH_LIM) { sloshY = -SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVy) * 0.25); sloshVy = -sloshVy * SLOSH_WALL_BOUNCE; }
+
+      sloshSpeed = Math.hypot(sloshVx, sloshVy);
+      sloshSplash = Math.min(1, Math.max(0, sloshSplash * Math.exp(-dt * 2.1) + Math.min(0.28, sloshSpeed * 0.35 * dt)));
+      if (sloshSpeed < 0.002 && Math.abs(sloshX) < 0.002 && Math.abs(sloshY) < 0.002 && !liveSensorOn) {
+        sloshVx = 0; sloshVy = 0; sloshX = 0; sloshY = 0; sloshSpeed = 0;
+      } else {
+        sloshAdvX = Math.max(-240, Math.min(240, sloshAdvX + (sloshX * SLOSH_ADV_GAIN + sloshVx * 0.32) * dt));
+        sloshAdvY = Math.max(-240, Math.min(240, sloshAdvY + (sloshY * SLOSH_ADV_GAIN + sloshVy * 0.32) * dt));
+      }
+      sloshWavePhase = (sloshWavePhase + dt * (0.85 + sloshSpeed * 1.15)) % 628.3185;
+    }
+
+    function targetFrameIntervalMs() {
+      const colDelta = Math.abs(tgtPri[0] - curPri[0]) + Math.abs(tgtPri[1] - curPri[1])
+        + Math.abs(tgtPri[2] - curPri[2]) + Math.abs(tgtBright - curBright);
+      const interactive = sloshSpeed > 0.06 || sloshSplash > 0.06 || mouseEnergy > 0.08
+        || pulseStrength > 0.04 || colDelta > 0.015;
+      if (!gl) return interactive ? 60 : 100;
+      if (interactive) return 33; // 30 FPS silky viscous response during flick / slosh / pulse / crossfade
+      if (calmCur > 0.65) return 80; // 12.5 FPS ultra-light calm drift
+      return 55; // ~18 FPS relaxing Viscous Mercury ambient cadence
+    }
+
     function tick(now) {
       rafId = 0;
       if (!isSurfaceVisible()) return;
       const ts = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
-      const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
+      const minInterval = targetFrameIntervalMs();
+      lastTargetFps = Math.round(1000 / minInterval);
+      // Respect frame cadence cleanly; only immediate structural dirty flags (theme/texture/resize) fast-path
+      if (!drawDirty && lastDrawTs && (ts - lastDrawTs) < minInterval) {
+        if (!prefersReducedMotion() && isSurfaceVisible() && typeof root.requestAnimationFrame === 'function') {
+          rafId = root.requestAnimationFrame(tick);
+        }
+        return;
+      }
+      const dt = lastTs ? Math.min(0.08, Math.max(0.004, (ts - lastTs) / 1000)) : 0.033;
       lastTs = ts;
+      lastDrawTs = ts;
       simTime += dt;
-      curWindAng += (targetWindAng - curWindAng) * Math.min(1, dt * 2.4);
-      calmCur += (calmTarget - calmCur) * Math.min(1, dt * 1.8);
+      curWindAng += (targetWindAng - curWindAng) * Math.min(1, dt * 2.0);
+      calmCur += (calmTarget - calmCur) * Math.min(1, dt * 1.6);
       const colLerp = Math.min(1, dt * 5.8);
       for (let i = 0; i < 3; i++) {
         curPri[i] += (tgtPri[i] - curPri[i]) * colLerp;
@@ -687,19 +988,14 @@
       mouseVx *= Math.pow(0.08, dt);
       mouseVy *= Math.pow(0.08, dt);
       if (pulseStrength > 0.005) {
-        pulseR += dt * 360;
-        pulseStrength = Math.max(0, pulseStrength - dt * 0.92);
+        pulseR += dt * 340;
+        pulseStrength = Math.max(0, pulseStrength - dt * 0.88);
       } else {
         pulseStrength = 0;
       }
-      if (!gl) {
-        if (ts - last2dTs >= 40) {
-          last2dTs = ts;
-          drawCanvas2D();
-        }
-      } else {
-        drawWebGL();
-      }
+      stepViscousPhysics(dt);
+      if (gl) drawWebGL();
+      else if (ctx2d) drawCanvas2D();
       if (!prefersReducedMotion() && isSurfaceVisible() && typeof root.requestAnimationFrame === 'function') {
         rafId = root.requestAnimationFrame(tick);
       }
@@ -800,8 +1096,9 @@
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, nextAtlas.width, nextAtlas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, nextAtlas.data);
       }
       if (theme !== 'off') {
-        drawFrame();
-        schedule();
+        drawDirty = true;
+        if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
+        else schedule();
       }
       if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
         N.store.dispatch(N.actions.prefsUpdated({ graphBgTexture: next }, { fromServer: false }));
@@ -824,11 +1121,15 @@
       applyThemeVisuals(Boolean(opts.instant || wasOff));
       if (theme === 'off') {
         stopLoop();
+        stopTiltSensor();
+        releaseBackingStore();
       } else {
         refreshTheme();
         resize();
-        drawFrame();
-        schedule();
+        drawDirty = true;
+        tryStartMobileTiltSensor();
+        if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
+        else schedule();
       }
       if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
         N.store.dispatch(N.actions.prefsUpdated({ graphBgTheme: next }, { fromServer: false }));
@@ -848,8 +1149,9 @@
       tgtBright = next;
       if (opts.instant || prefersReducedMotion()) curBright = next;
       if (theme !== 'off') {
-        drawFrame();
-        schedule();
+        drawDirty = true;
+        if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
+        else schedule();
       }
       return Math.round(next * 100);
     }
@@ -931,15 +1233,27 @@
     if (typeof root.MutationObserver === 'function' && document.documentElement) {
       mo = new root.MutationObserver(() => {
         refreshTheme();
-        if (theme !== 'off') drawFrame();
+        if (theme !== 'off') {
+          drawDirty = true;
+          schedule();
+        }
       });
-      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
     }
     const onVis = () => {
-      if (document.hidden) stopLoop();
-      else {
+      if (document.hidden) {
+        stopLoop();
+        stopTiltSensor();
+        clearTimeout(hiddenReleaseTimer);
+        hiddenReleaseTimer = setTimeout(() => {
+          if (document.hidden && !destroyed) releaseBackingStore();
+        }, 4000);
+      } else {
+        clearTimeout(hiddenReleaseTimer);
+        hiddenReleaseTimer = 0;
         refreshTheme();
         resize();
+        tryStartMobileTiltSensor();
         schedule();
         hydrateFromServerPrefs(false);
       }
@@ -947,8 +1261,15 @@
     const onFocus = () => {
       if (!document.hidden) hydrateFromServerPrefs(false);
     };
+    const onPageHide = () => {
+      stopLoop();
+      stopTiltSensor();
+    };
     document.addEventListener('visibilitychange', onVis);
-    if (typeof root.addEventListener === 'function') root.addEventListener('focus', onFocus);
+    if (typeof root.addEventListener === 'function') {
+      root.addEventListener('focus', onFocus);
+      root.addEventListener('pagehide', onPageHide);
+    }
 
     let subtabMo = null;
     const subtabPanel = typeof surface.closest === 'function' ? surface.closest('.subtab-panel') : null;
@@ -956,9 +1277,11 @@
       subtabMo = new root.MutationObserver(() => {
         if (subtabPanel.classList.contains('active')) {
           resize();
+          tryStartMobileTiltSensor();
           schedule();
         } else {
           stopLoop();
+          stopTiltSensor();
         }
       });
       subtabMo.observe(subtabPanel, { attributes: true, attributeFilter: ['class'] });
@@ -968,6 +1291,7 @@
     bindSettingsControls();
     applyThemeVisuals(true);
     resize();
+    tryStartMobileTiltSensor();
     schedule();
     hydrateFromServerPrefs(true);
 
@@ -979,23 +1303,69 @@
         const hasRunning = Boolean(nodes && nodes.some((n) => n.bucket === 'running'));
         const allDone = Boolean(nodes && nodes.length > 0 && nodes.every((n) => n.bucket === 'ok' || isGhostBucket(n.bucket)));
         calmTarget = hasRunning ? 0.08 : (allDone ? 0.82 : 0.35);
-        syncOriginAndNodes();
+        hasSvgBase = false;
+        originDirty = true;
+        nodesDirty = true;
+        drawDirty = true;
         if (theme !== 'off') {
           if (cssW < 8 || cssH < 8) resize();
-          drawFrame();
-          schedule();
+          if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') {
+            syncOriginAndNodes();
+            drawFrame();
+          } else {
+            schedule();
+          }
         }
       },
       syncViewport(nextZoom) {
-        if (typeof nextZoom === 'number' && nextZoom > 0) zoom = nextZoom;
-        syncOriginAndNodes();
-        if (theme !== 'off' && prefersReducedMotion()) drawFrame();
+        if (typeof nextZoom === 'number' && nextZoom > 0 && nextZoom !== zoom) {
+          zoom = nextZoom;
+          hasSvgBase = false;
+        }
+        originDirty = true;
+        nodesDirty = true;
+        if (theme !== 'off') {
+          if (prefersReducedMotion()) {
+            syncOriginAndNodes();
+            drawFrame();
+          } else {
+            schedule();
+          }
+        }
+      },
+      injectSlosh(ix, iy, leanX, leanY) {
+        if (theme === 'off' || !hasRenderer || prefersReducedMotion()) return;
+        const dx = Number(ix) || 0;
+        const dy = Number(iy) || 0;
+        if (dx || dy) {
+          sloshVx = Math.max(-3.6, Math.min(3.6, sloshVx + dx));
+          sloshVy = Math.max(-3.6, Math.min(3.6, sloshVy + dy));
+          sloshSplash = Math.min(1, sloshSplash + Math.hypot(dx, dy) * 0.06);
+        }
+        if (!liveSensorOn && typeof leanX === 'number' && typeof leanY === 'number') {
+          sloshTargetX = Math.max(-0.85, Math.min(0.85, leanX));
+          sloshTargetY = Math.max(-0.85, Math.min(0.85, leanY));
+        }
+        schedule();
+      },
+      setGravityTarget(gx, gy) {
+        if (theme === 'off' || !hasRenderer || prefersReducedMotion()) return;
+        sloshTargetX = Math.max(-1, Math.min(1, Number(gx) || 0));
+        sloshTargetY = Math.max(-1, Math.min(1, Number(gy) || 0));
+        schedule();
+      },
+      recalibrateTilt() {
+        neutralX = null;
+        neutralY = null;
+        if (!liveSensorOn) {
+          sloshTargetX = 0;
+          sloshTargetY = 0;
+        }
       },
       onPointerMove(clientX, clientY) {
         if (theme === 'off' || !hasRenderer) return;
-        const sr = surface.getBoundingClientRect();
-        const nx = clientX - sr.left;
-        const ny = clientY - sr.top;
+        const nx = clientX - surfLeft;
+        const ny = clientY - surfTop;
         if (mouseX > -5000) {
           mouseVx = Math.max(-28, Math.min(28, (nx - mouseX) * 0.55 + mouseVx * 0.45));
           mouseVy = Math.max(-28, Math.min(28, (ny - mouseY) * 0.55 + mouseVy * 0.45));
@@ -1014,12 +1384,13 @@
           pulseX = clientOrBoxX;
           pulseY = clientOrBoxY;
         } else {
-          const sr = surface.getBoundingClientRect();
-          pulseX = clientOrBoxX - sr.left;
-          pulseY = clientOrBoxY - sr.top;
+          pulseX = clientOrBoxX - surfLeft;
+          pulseY = clientOrBoxY - surfTop;
         }
         pulseR = 12;
         pulseStrength = Math.min(1.0, Math.max(0.2, strength));
+        sloshSplash = Math.min(1, sloshSplash + strength * 0.14);
+        drawDirty = true;
         schedule();
       },
       resize,
@@ -1029,17 +1400,45 @@
       getTexture: () => texture,
       setBrightness,
       getBrightness: () => Math.round(tgtBright * 100),
+      getPerfStats: () => ({
+        draws: drawCount,
+        backingW: canvas.width,
+        backingH: canvas.height,
+        renderScale: Number(dpr.toFixed(3)),
+        targetFps: lastTargetFps,
+        sloshSpeed: Number(sloshSpeed.toFixed(3)),
+        sloshSplash: Number(sloshSplash.toFixed(3)),
+        sensorMode,
+        webgl: Boolean(gl),
+      }),
       hydrateFromServerPrefs,
       destroy() {
         destroyed = true;
         stopLoop();
+        stopTiltSensor();
+        clearTimeout(hiddenReleaseTimer);
         ro?.disconnect();
         mo?.disconnect();
         subtabMo?.disconnect();
         try { bc?.close(); } catch (_) {}
         try { texBc?.close(); } catch (_) {}
         document.removeEventListener('visibilitychange', onVis);
-        if (typeof root.removeEventListener === 'function') root.removeEventListener('focus', onFocus);
+        if (typeof root.removeEventListener === 'function') {
+          root.removeEventListener('focus', onFocus);
+          root.removeEventListener('pagehide', onPageHide);
+        }
+        if (gl && glState) {
+          try {
+            if (glState.tex) gl.deleteTexture(glState.tex);
+            if (glState.buf) gl.deleteBuffer(glState.buf);
+            if (glState.prog) gl.deleteProgram(glState.prog);
+            gl.getExtension('WEBGL_lose_context')?.loseContext?.();
+          } catch (_) {}
+        }
+        gl = null;
+        glState = null;
+        ctx2d = null;
+        releaseBackingStore();
         canvas.remove();
       },
     };

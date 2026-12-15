@@ -405,9 +405,95 @@
     ctx.restore();
   }
 
+  const gyroSpriteCache = new Map();
+  const GYRO_SPRITE_MAX = 48;
+  function gyroSpriteGet(key, builder) {
+    const hit = gyroSpriteCache.get(key);
+    if (hit !== undefined) return hit;
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+    try {
+      const sprite = builder();
+      if (!sprite) return null;
+      if (gyroSpriteCache.size >= GYRO_SPRITE_MAX) {
+        const oldest = gyroSpriteCache.keys().next().value;
+        const old = gyroSpriteCache.get(oldest);
+        if (old) { old.width = 0; old.height = 0; }
+        gyroSpriteCache.delete(oldest);
+      }
+      gyroSpriteCache.set(key, sprite);
+      return sprite;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getGyroPlateSprite(spec, s, isLight, bKey, c1, c2, b, hi) {
+    const px = Math.max(24, Math.min(96, Math.round(s * 1.5)));
+    const key = `p|${spec.key}|${px}|${isLight ? 1 : 0}|${bKey}`;
+    return gyroSpriteGet(key, () => {
+      const off = document.createElement('canvas');
+      off.width = px;
+      off.height = px;
+      const octx = off.getContext('2d');
+      if (!octx) return null;
+      const sc = px / s;
+      octx.setTransform(sc, 0, 0, sc, 0, 0);
+      const [cx, cy, pad, rad] = [s / 2, s / 2, s * 0.035, s * 0.20];
+      gyroRoundRect(octx, pad, pad, s - pad * 2, s - pad * 2, rad);
+      octx.fillStyle = isLight ? '#0f131d' : '#090c14';
+      octx.fill();
+      const bgGrad = octx.createRadialGradient(cx, cy, s * 0.04, cx, cy, s * 0.54);
+      bgGrad.addColorStop(0, rgbA(c1, 0.17 * b));
+      bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * b));
+      bgGrad.addColorStop(1, rgbA(c1, 0));
+      octx.fillStyle = bgGrad;
+      octx.fill();
+      octx.lineWidth = Math.max(1.15, s * 0.025) * (1 + hi * 0.14);
+      octx.strokeStyle = rgbA(c1, 0.68 * b);
+      octx.stroke();
+      return off;
+    });
+  }
+
+  function getGyroDotSprite(col, core, coreHex) {
+    const key = `e|${col[0]},${col[1]},${col[2]}|${coreHex}`;
+    return gyroSpriteGet(key, () => {
+      const dim = 24;
+      const half = dim / 2;
+      const off = document.createElement('canvas');
+      off.width = dim;
+      off.height = dim;
+      const octx = off.getContext('2d');
+      if (!octx) return null;
+      const g = octx.createRadialGradient(half, half, 0, half, half, half);
+      g.addColorStop(0, rgbA(core, 0.96));
+      g.addColorStop(0.38, rgbA(col, 0.72));
+      g.addColorStop(1, rgbA(col, 0));
+      octx.fillStyle = g;
+      octx.beginPath();
+      octx.arc(half, half, half, 0, Math.PI * 2);
+      octx.fill();
+      octx.fillStyle = coreHex;
+      octx.beginPath();
+      octx.arc(half, half, half * 0.42, 0, Math.PI * 2);
+      octx.fill();
+      return off;
+    });
+  }
+
   function drawGyroElectron(ctx, x, y, r, col, core, coreHex, alpha, glowMul) {
+    const a = Math.max(0.05, Math.min(1, alpha));
+    const sprite = getGyroDotSprite(col, core, coreHex);
+    if (sprite && typeof ctx.drawImage === 'function') {
+      const rad = r * glowMul;
+      const prevA = ctx.globalAlpha;
+      ctx.globalAlpha = a;
+      ctx.drawImage(sprite, x - rad, y - rad, rad * 2, rad * 2);
+      ctx.globalAlpha = prevA;
+      return;
+    }
     ctx.save();
-    ctx.globalAlpha = Math.max(0.05, Math.min(1, alpha));
+    ctx.globalAlpha = a;
     const g = ctx.createRadialGradient(x, y, 0, x, y, r * glowMul);
     g.addColorStop(0, rgbA(core, 0.96));
     g.addColorStop(0.38, rgbA(col, 0.72));
@@ -440,117 +526,157 @@
     ];
   }
 
+  // Reusable scratch pool to keep drawGyroElement virtually zero-allocation per frame
+  const gyroPtPool = [];
   function drawGyroElement(ctx, s, spec, t, isLight, brightArg) {
     const b = Math.max(0.2, Math.min(2.0, Number(brightArg) > 0 ? Number(brightArg) : getPlasmaBrightnessFactor()));
     const hi = Math.max(0, b - 1);
+    const bKey = Math.round(b * 20);
     const c1 = liftPlasmaRgb(spec.c1, b);
     const c2 = liftPlasmaRgb(spec.c2, b);
     const { core, coreHex } = spec;
     const haloBoost = b <= 1 ? (0.72 + 0.28 * b) : (1 + hi * 0.32);
-    const [cx, cy, pad, rad] = [s / 2, s / 2, s * 0.035, s * 0.20];
+    const cx = s * 0.5;
+    const cy = s * 0.5;
 
-    ctx.save();
-    gyroRoundRect(ctx, pad, pad, s - pad * 2, s - pad * 2, rad);
-    ctx.fillStyle = isLight ? '#0f131d' : '#090c14';
-    ctx.fill();
-    const bgGrad = ctx.createRadialGradient(cx, cy, s * 0.04, cx, cy, s * 0.54);
-    bgGrad.addColorStop(0, rgbA(c1, 0.17 * b));
-    bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * b));
-    bgGrad.addColorStop(1, rgbA(c1, 0));
-    ctx.fillStyle = bgGrad;
-    ctx.fill();
-    ctx.lineWidth = Math.max(1.15, s * 0.025) * (1 + hi * 0.14);
-    ctx.strokeStyle = rgbA(c1, 0.68 * b);
-    ctx.stroke();
-    ctx.restore();
+    const plate = getGyroPlateSprite(spec, s, isLight, bKey, c1, c2, b, hi);
+    if (plate && typeof ctx.drawImage === 'function') {
+      ctx.drawImage(plate, 0, 0, s, s);
+    } else {
+      const pad = s * 0.035;
+      const rad = s * 0.20;
+      ctx.save();
+      gyroRoundRect(ctx, pad, pad, s - pad * 2, s - pad * 2, rad);
+      ctx.fillStyle = isLight ? '#0f131d' : '#090c14';
+      ctx.fill();
+      const bgGrad = ctx.createRadialGradient(cx, cy, s * 0.04, cx, cy, s * 0.54);
+      bgGrad.addColorStop(0, rgbA(c1, 0.17 * b));
+      bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * b));
+      bgGrad.addColorStop(1, rgbA(c1, 0));
+      ctx.fillStyle = bgGrad;
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.15, s * 0.025) * (1 + hi * 0.14);
+      ctx.strokeStyle = rgbA(c1, 0.68 * b);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     const isSmall = s <= 36;
     const isDense = spec.z >= 36;
-    const backRings = [];
-    const frontRings = [];
-    const particles = [];
-    const trails = [];
+    const ringSteps = isSmall ? 18 : 44;
+    const stepAng = (Math.PI * 2) / ringSteps;
+    const pAlphaMul = Math.min(1.45, b);
 
+    // 1. Batched back-half orbital rings + collect particles in reusable pool
+    let ptCount = 0;
+    ctx.save();
+    ctx.lineCap = 'round';
     for (let pi = 0; pi < spec.planes.length; pi++) {
       const pl = spec.planes[pi];
       const r = s * pl.rFrac;
       const tz = pl.tiltZ + t * pl.prec;
       const col = pl.outer ? c1 : c2;
+      const cosX = Math.cos(pl.tiltX);
+      const sinX = Math.sin(pl.tiltX);
+      const cosZ = Math.cos(tz);
+      const sinZ = Math.sin(tz);
 
       if (!isSmall || pl.lum >= 0.45) {
-        const ringSteps = isSmall ? 28 : 64;
-        const pts = [];
-        for (let k = 0; k <= ringSteps; k++) {
-          pts.push(gyroProject(r, (2 * Math.PI * k) / ringSteps, pl.tiltX, tz));
-        }
         const lw = Math.max(0.55, s * (pl.outer ? 0.012 : (isDense ? 0.006 : 0.008)));
-        for (let k = 0; k < ringSteps; k++) {
-          const a = pts[k];
-          const b = pts[k + 1];
-          const seg = { x1: cx + a.x, y1: cy + a.y, x2: cx + b.x, y2: cy + b.y, col, lw, lum: pl.lum, outer: pl.outer };
-          if ((a.z + b.z) * 0.5 < 0) backRings.push(seg); else frontRings.push(seg);
+        ctx.beginPath();
+        let prevX = 0;
+        let prevY = 0;
+        let prevZ = 0;
+        for (let k = 0; k <= ringSteps; k++) {
+          const ang = k * stepAng;
+          const x0 = r * Math.cos(ang);
+          const y0 = r * Math.sin(ang);
+          const y1 = y0 * cosX;
+          const z1 = y0 * sinX;
+          const px = cx + x0 * cosZ - y1 * sinZ;
+          const py = cy + x0 * sinZ + y1 * cosZ;
+          if (k > 0 && (prevZ + z1) < 0) {
+            ctx.moveTo(prevX, prevY);
+            ctx.lineTo(px, py);
+          }
+          prevX = px;
+          prevY = py;
+          prevZ = z1;
         }
+        ctx.strokeStyle = rgbA(col, (pl.outer ? 0.16 : 0.07) * pl.lum * b);
+        ctx.lineWidth = lw * 0.85;
+        ctx.stroke();
       }
 
       const outerDotFrac = pl.count <= 2 ? 0.036 : 0.026;
       const innerDotFrac = spec.z >= 50 ? 0.0125 : (spec.z >= 30 ? 0.0145 : (spec.z > 15 ? 0.017 : 0.022));
       const baseDot = Math.max(isSmall ? 0.85 : 1.15, s * (pl.outer ? outerDotFrac : innerDotFrac));
       const trailSpan = Math.min(0.56, (Math.PI * 0.82) / Math.max(pl.count, 1.5));
-      const trailSteps = isSmall ? 3 : (isDense && !pl.outer ? 4 : 7);
       const enableTrail = !isSmall || pl.lum >= 0.65;
+      const dir = pl.speed >= 0 ? 1 : -1;
 
       for (let e = 0; e < pl.count; e++) {
         const theta = (2 * Math.PI * e) / pl.count + t * pl.speed + pi * 1.17;
-        const pt = gyroProject(r, theta, pl.tiltX, tz);
-        particles.push({ x: cx + pt.x, y: cy + pt.y, z: pt.z, maxR: r, baseDot, col, lum: pl.lum });
+        const x0 = r * Math.cos(theta);
+        const y0 = r * Math.sin(theta);
+        const y1 = y0 * cosX;
+        const z1 = y0 * sinX;
+        const px = cx + x0 * cosZ - y1 * sinZ;
+        const py = cy + x0 * sinZ + y1 * cosZ;
 
-        if (enableTrail) {
-          const dir = pl.speed >= 0 ? 1 : -1;
-          for (let ts = 0; ts < trailSteps; ts++) {
-            const f0 = ts / trailSteps;
-            const f1 = (ts + 1) / trailSteps;
-            const p0 = gyroProject(r, theta - dir * trailSpan * f0, pl.tiltX, tz);
-            const p1 = gyroProject(r, theta - dir * trailSpan * f1, pl.tiltX, tz);
-            trails.push({
-              x1: cx + p0.x, y1: cy + p0.y, x2: cx + p1.x, y2: cy + p1.y,
-              z: (p0.z + p1.z) * 0.5, maxR: r, f: f0, col, lum: pl.lum,
-              lw: baseDot * (1.35 - f0 * 0.98),
-            });
-          }
+        let slot = gyroPtPool[ptCount];
+        if (!slot) {
+          slot = { x: 0, y: 0, z: 0, maxR: 0, baseDot: 0, col: c1, lum: 1, tx: 0, ty: 0, hasTrail: false };
+          gyroPtPool[ptCount] = slot;
         }
+        slot.x = px;
+        slot.y = py;
+        slot.z = z1;
+        slot.maxR = r;
+        slot.baseDot = baseDot;
+        slot.col = col;
+        slot.lum = pl.lum;
+        if (enableTrail) {
+          const ta = theta - dir * trailSpan * 0.72;
+          const tx0 = r * Math.cos(ta);
+          const ty0 = r * Math.sin(ta);
+          const ty1 = ty0 * cosX;
+          slot.tx = cx + tx0 * cosZ - ty1 * sinZ;
+          slot.ty = cy + tx0 * sinZ + ty1 * cosZ;
+          slot.hasTrail = true;
+        } else {
+          slot.hasTrail = false;
+        }
+        ptCount += 1;
       }
     }
+    gyroPtPool.length = ptCount;
+    if (ptCount > 1) gyroPtPool.sort((a, bPt) => a.z - bPt.z);
 
-    ctx.save();
-    ctx.lineCap = 'round';
-    for (const seg of backRings) {
-      ctx.beginPath();
-      ctx.moveTo(seg.x1, seg.y1);
-      ctx.lineTo(seg.x2, seg.y2);
-      ctx.strokeStyle = rgbA(seg.col, (seg.outer ? 0.16 : 0.07) * seg.lum * b);
-      ctx.lineWidth = seg.lw * 0.85;
-      ctx.stroke();
-    }
-    for (const tr of trails) {
-      if (tr.z >= 0) continue;
-      const depth = (tr.z / Math.max(1, tr.maxR) + 1) * 0.5;
-      ctx.beginPath();
-      ctx.moveTo(tr.x1, tr.y1);
-      ctx.lineTo(tr.x2, tr.y2);
-      ctx.strokeStyle = rgbA(tr.col, (1 - tr.f) * 0.36 * tr.lum * (0.4 + depth * 0.6) * b);
-      ctx.lineWidth = Math.max(0.55, tr.lw * (0.6 + depth * 0.4));
-      ctx.stroke();
+    // 2. Back trails + back orbital dots
+    for (let i = 0; i < ptCount; i++) {
+      const pt = gyroPtPool[i];
+      if (pt.z >= 0) break;
+      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
+      if (pt.hasTrail) {
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y);
+        ctx.lineTo(pt.tx, pt.ty);
+        ctx.strokeStyle = rgbA(pt.col, 0.28 * pt.lum * (0.4 + depth * 0.6) * b);
+        ctx.lineWidth = Math.max(0.55, pt.baseDot * (0.65 + depth * 0.35));
+        ctx.stroke();
+      }
     }
     ctx.restore();
 
-    const pAlphaMul = Math.min(1.45, b);
-    particles.sort((a, bPt) => a.z - bPt.z);
-    for (const pt of particles) {
+    for (let i = 0; i < ptCount; i++) {
+      const pt = gyroPtPool[i];
       if (pt.z >= 0) break;
       const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
       drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.64 + depth * 0.52), pt.col, core, coreHex, pt.lum * (0.24 + depth * 0.52) * pAlphaMul, 2.0 * haloBoost);
     }
 
+    // 3. Central nucleus / core
     ctx.save();
     if (b < 1) ctx.globalAlpha = 0.28 + 0.72 * b;
     if (hi > 0.01) {
@@ -573,29 +699,60 @@
     else drawGyroNucleus(ctx, cx, cy, Math.max(2.2, s * (spec.z >= 36 ? 0.072 : 0.070)), c1, core, coreHex);
     ctx.restore();
 
+    // 4. Batched front-half orbital rings + front trails
     ctx.save();
     ctx.lineCap = 'round';
-    for (const seg of frontRings) {
+    for (let pi = 0; pi < spec.planes.length; pi++) {
+      const pl = spec.planes[pi];
+      if (isSmall && pl.lum < 0.45) continue;
+      const r = s * pl.rFrac;
+      const tz = pl.tiltZ + t * pl.prec;
+      const col = pl.outer ? c1 : c2;
+      const cosX = Math.cos(pl.tiltX);
+      const sinX = Math.sin(pl.tiltX);
+      const cosZ = Math.cos(tz);
+      const sinZ = Math.sin(tz);
+      const lw = Math.max(0.55, s * (pl.outer ? 0.012 : (isDense ? 0.006 : 0.008)));
       ctx.beginPath();
-      ctx.moveTo(seg.x1, seg.y1);
-      ctx.lineTo(seg.x2, seg.y2);
-      ctx.strokeStyle = rgbA(seg.col, (seg.outer ? 0.34 : 0.15) * seg.lum * b);
-      ctx.lineWidth = seg.lw * 1.1;
+      let prevX = 0;
+      let prevY = 0;
+      let prevZ = 0;
+      for (let k = 0; k <= ringSteps; k++) {
+        const ang = k * stepAng;
+        const x0 = r * Math.cos(ang);
+        const y0 = r * Math.sin(ang);
+        const y1 = y0 * cosX;
+        const z1 = y0 * sinX;
+        const px = cx + x0 * cosZ - y1 * sinZ;
+        const py = cy + x0 * sinZ + y1 * cosZ;
+        if (k > 0 && (prevZ + z1) >= 0) {
+          ctx.moveTo(prevX, prevY);
+          ctx.lineTo(px, py);
+        }
+        prevX = px;
+        prevY = py;
+        prevZ = z1;
+      }
+      ctx.strokeStyle = rgbA(col, (pl.outer ? 0.34 : 0.15) * pl.lum * b);
+      ctx.lineWidth = lw * 1.1;
       ctx.stroke();
     }
-    for (const tr of trails) {
-      if (tr.z < 0) continue;
-      const depth = (tr.z / Math.max(1, tr.maxR) + 1) * 0.5;
+    for (let i = 0; i < ptCount; i++) {
+      const pt = gyroPtPool[i];
+      if (pt.z < 0 || !pt.hasTrail) continue;
+      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
       ctx.beginPath();
-      ctx.moveTo(tr.x1, tr.y1);
-      ctx.lineTo(tr.x2, tr.y2);
-      ctx.strokeStyle = rgbA(tr.col, (1 - tr.f) * 0.64 * tr.lum * (0.5 + depth * 0.5) * b);
-      ctx.lineWidth = Math.max(0.65, tr.lw * (0.75 + depth * 0.45));
+      ctx.moveTo(pt.x, pt.y);
+      ctx.lineTo(pt.tx, pt.ty);
+      ctx.strokeStyle = rgbA(pt.col, 0.52 * pt.lum * (0.5 + depth * 0.5) * b);
+      ctx.lineWidth = Math.max(0.65, pt.baseDot * (0.78 + depth * 0.42));
       ctx.stroke();
     }
     ctx.restore();
 
-    for (const pt of particles) {
+    // 5. Front orbital dots
+    for (let i = 0; i < ptCount; i++) {
+      const pt = gyroPtPool[i];
       if (pt.z < 0) continue;
       const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
       drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.70 + depth * 0.56), pt.col, core, coreHex, pt.lum * (0.52 + depth * 0.48) * pAlphaMul, (2.35 + depth * 0.85) * haloBoost);
@@ -619,11 +776,29 @@
   );
 
   const GYRO_SESSION_SALT = Math.floor(Math.random() * 0x7fffffff);
+  const GYRO_FRAME_MS = 50; // 20 FPS calm orbital cadence (~3x-6x less CPU/GC than 60-120Hz)
   const gyroItems = new Map();
   let gyroRaf = 0;
   let gyroSimTime = 1.4;
   let gyroLastTs = 0;
+  let gyroLastDrawTs = 0;
+  let gyroDrawCount = 0;
+  let gyroVisibleCount = 0;
   let gyroInTick = false;
+  let gyroIO = null;
+  if (typeof root.IntersectionObserver === 'function') {
+    try {
+      gyroIO = new root.IntersectionObserver((entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          const ent = entries[i];
+          const item = gyroItems.get(ent.target);
+          if (item) item.inViewport = Boolean(ent.isIntersecting);
+        }
+      }, { rootMargin: '64px' });
+    } catch (_) {
+      gyroIO = null;
+    }
+  }
 
   function gyroHash32(str, salt) {
     let h = (2166136261 ^ salt) >>> 0;
@@ -671,6 +846,8 @@
       if (cv.isConnected) {
         item.seenConnected = true;
       } else if (item.seenConnected || (now - item.createdAt > 1500)) {
+        try { gyroIO?.unobserve?.(cv); } catch (_) {}
+        try { cv.width = 0; cv.height = 0; } catch (_) {}
         gyroItems.delete(cv);
       }
     }
@@ -690,24 +867,38 @@
   function gyroTick(now) {
     gyroRaf = 0;
     if (gyroInTick || !HAS_CANVAS) return;
+    const ts = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    if (gyroLastDrawTs && (ts - gyroLastDrawTs) < GYRO_FRAME_MS) {
+      if (gyroItems.size && !document.hidden && !prefersReducedMotion()) {
+        gyroRaf = root.requestAnimationFrame(gyroTick);
+      }
+      return;
+    }
     gyroInTick = true;
     try {
-      const ts = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
-      if (gyroLastTs) gyroSimTime += Math.min(0.05, Math.max(0, (ts - gyroLastTs) / 1000));
+      if (gyroLastTs) gyroSimTime += Math.min(0.08, Math.max(0, (ts - gyroLastTs) / 1000));
       gyroLastTs = ts;
+      gyroLastDrawTs = ts;
       const light = isLightMode();
       const bright = getPlasmaBrightnessFactor();
       const wall = Date.now();
+      let visCount = 0;
       for (const [cv, item] of gyroItems.entries()) {
         if (cv.isConnected) item.seenConnected = true;
         else if (item.seenConnected || (wall - item.createdAt > 1500)) {
+          try { gyroIO?.unobserve?.(cv); } catch (_) {}
+          try { cv.width = 0; cv.height = 0; } catch (_) {}
           gyroItems.delete(cv);
           continue;
         } else continue;
+        if (!item.inViewport) continue;
         if (typeof cv.closest === 'function' && cv.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden')) continue;
+        visCount += 1;
         item.ctx.clearRect(0, 0, item.size, item.size);
         drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright);
       }
+      gyroVisibleCount = visCount;
+      if (visCount > 0) gyroDrawCount += 1;
     } finally {
       gyroInTick = false;
     }
@@ -719,7 +910,8 @@
   function registerGyroCanvas(cv, elKey, size, seedHint) {
     if (!HAS_CANVAS || !cv || typeof cv.getContext !== 'function') return;
     const s = Math.max(16, Number(size) || Number(cv.getAttribute?.('data-gyro-size')) || 24);
-    const dpr = Math.min(Math.max(root.devicePixelRatio || 1, 2), 2.5);
+    const maxDpr = s <= 36 ? 1.5 : 2;
+    const dpr = Math.min(Math.max(root.devicePixelRatio || 1, 1.25), maxDpr);
     const px = Math.round(s * dpr);
     if (cv.width !== px) cv.width = px;
     if (cv.height !== px) cv.height = px;
@@ -733,10 +925,14 @@
       cv, ctx, size: s, spec,
       tOffset: variance.tOffset,
       speedMul: variance.speedMul,
+      inViewport: prev ? prev.inViewport : true,
       seenConnected: Boolean(cv.isConnected),
       createdAt: Date.now(),
     };
     gyroItems.set(cv, item);
+    if (!prev && gyroIO) {
+      try { gyroIO.observe(cv); } catch (_) {}
+    }
     ctx.clearRect(0, 0, s, s);
     drawGyroElement(ctx, s, spec, gyroSimTime * item.speedMul + item.tOffset, isLightMode());
     gyroSchedule();
@@ -783,7 +979,14 @@
     }
   }
 
-  N.gyro = { registerCanvas: registerGyroCanvas, scan: scanGyroCanvases, prune: gyroPrune, redrawAll: redrawAllGyroCanvases, drawElement: drawGyroElement };
+  N.gyro = {
+    registerCanvas: registerGyroCanvas,
+    scan: scanGyroCanvases,
+    prune: gyroPrune,
+    redrawAll: redrawAllGyroCanvases,
+    drawElement: drawGyroElement,
+    getStats: () => ({ active: gyroItems.size, visible: gyroVisibleCount, draws: gyroDrawCount, sprites: gyroSpriteCache.size }),
+  };
   function populateModelBadge(host, badge, opts = {}) {
     if (!host) return { w: 0, h: 0 };
     clearEl(host);
