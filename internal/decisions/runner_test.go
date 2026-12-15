@@ -741,3 +741,81 @@ func TestBuildDAGReflexPrompt_OrganicGraphEditLabels(t *testing.T) {
 		t.Fatal("expected edit_urgency score question")
 	}
 }
+
+func TestShadowRunner_CostRouterAccuracyGate(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenStore(filepath.Join(t.TempDir(), ShadowDBFileName))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer st.Close()
+
+	cfg := DefaultConfig("")
+	cfg.Mode = ModeShadow
+	cfg.Store = st
+	cfg.CostRouterMinAccuracyPct = 75.0
+	cfg.CostRouterGateWindow = 48 * time.Hour
+	cfg.CostRouterGateMinSamples = 10
+	cfg.Transport = &mockTransport{fn: func(context.Context, CreateDecisionRequest) (CreateDecisionResponse, error) {
+		return CreateDecisionResponse{}, nil
+	}}
+	r, err := NewShadowRunner(cfg)
+	if err != nil {
+		t.Fatalf("NewShadowRunner: %v", err)
+	}
+	defer r.Close()
+
+	now := time.Now().UTC()
+	record := func(id, runID, pred, act string, age time.Duration) {
+		ts := now.Add(-age)
+		_ = st.RecordObservation(ctx, Observation{
+			DecisionID: id, Hook: HookCostRouter, QuestionID: "cost_tier", QuestionType: string(QuestionTypeChoice),
+			Model: DefaultModel, ABGroup: "v5xs", RunID: runID, PredictedLabel: pred,
+			Confidence: 0.85, Applicability: 1.0, LatencyMs: 10, InputTokens: 50, CreatedAt: ts,
+		})
+		_ = st.RecordOutcome(ctx, Outcome{
+			DecisionID: id, Hook: HookCostRouter, ActualLabel: act, CreatedAt: ts,
+		})
+	}
+
+	// Below minSamples (5/5 wrong) -> fail open (cold start).
+	for i := 0; i < 5; i++ {
+		record("low-n-"+string(rune('a'+i)), "swm-live", "standard", "complex", time.Hour)
+	}
+	if open, _, matched := r.CostRouterAccuracyGate(ctx); !open || matched != 5 {
+		t.Fatalf("cold-start gate = (%t, matched=%d), want (true, 5)", open, matched)
+	}
+
+	// Add stale (>48h) and replay correct rows; they must NOT save the drifting live window.
+	for i := 0; i < 10; i++ {
+		record("old-"+string(rune('a'+i)), "swm-old", "standard", "standard", 72*time.Hour)
+		record("rep-"+string(rune('a'+i)), "replay:batch", "standard", "standard", time.Hour)
+	}
+	// Add 5 more live rows (4 correct, 1 wrong -> 4/10 = 40% < 75%) -> gate closes.
+	for i := 0; i < 4; i++ {
+		record("ok-"+string(rune('a'+i)), "swm-live", "standard", "standard", 30*time.Minute)
+	}
+	record("bad-extra", "swm-live", "trivial", "complex", 30*time.Minute)
+	r.InvalidateCostRouterAccuracyGateCache()
+	if open, acc, matched := r.CostRouterAccuracyGate(ctx); open || matched != 10 || acc >= 75.0 {
+		t.Fatalf("drifted gate = (%t, acc=%.1f%%, matched=%d), want closed <75%%", open, acc, matched)
+	}
+
+	// Add 14 correct live rows -> 18/24 = 75.0% -> gate re-opens.
+	for i := 0; i < 14; i++ {
+		record("rec-"+string(rune('a'+i)), "swm-live", "complex", "complex", 5*time.Minute)
+	}
+	r.InvalidateCostRouterAccuracyGateCache()
+	if open, acc, matched := r.CostRouterAccuracyGate(ctx); !open || matched != 24 || acc < 75.0 {
+		t.Fatalf("recovered gate = (%t, acc=%.1f%%, matched=%d), want open >=75%%", open, acc, matched)
+	}
+
+	// Env var = 0 disables the gate.
+	t.Setenv(EnvCostRouterMinAccuracyPct, "0")
+	t.Setenv(EnvCostRouterGateWindowHours, "24")
+	t.Setenv(EnvCostRouterGateMinSamples, "5")
+	envCfg := ConfigFromEnv("")
+	if !envCfg.CostRouterGateDisabled || envCfg.CostRouterGateWindow != 24*time.Hour || envCfg.CostRouterGateMinSamples != 5 {
+		t.Fatalf("unexpected env gate config: %+v", envCfg)
+	}
+}

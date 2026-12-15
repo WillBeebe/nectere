@@ -773,7 +773,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		return "", false
 	}
 	codex := manager.isCodexMember(mem)
-	if codex && (mem.ExplicitModelPin || !IsCodexModelCatalog(liveCodexModels)) {
+	if (mem.ExplicitModelPin && (!mem.AllowSpillover || codex)) || (codex && !IsCodexModelCatalog(liveCodexModels)) {
 		return "", false
 	}
 	maxRank := ls.maxCostTierRankLocked()

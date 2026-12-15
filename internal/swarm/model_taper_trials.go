@@ -496,6 +496,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 			Accepted:             accepted,
 			Gen1Accepted:         gen1Accepted,
 		}
+		trial.CostValid = decisions.ComputeTaperTrialCostValidPtr(trial)
 
 		isNonWorkTerminal := routing.IsNonWorkTerminalOutcome(outcome)
 		midSwitches := countMidTaskSwitches(st.Switches)
@@ -662,6 +663,7 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 							trial.TotalModelCalls = st.TotalModelCalls
 							trial.HeavyModelCalls = st.HeavyModelCalls
 							trial.LightModelCalls = st.LightModelCalls
+							trial.CostValid = decisions.ComputeTaperTrialCostValidPtr(trial)
 						}
 						c.mu.Unlock()
 					}

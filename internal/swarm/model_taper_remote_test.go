@@ -261,6 +261,9 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 		},
 	}
 	h, tls, _ := newTaperTestHarness(t, tr)
+	// This test drives each evaluation directly. A background tick can
+	// claim evalInFlight first and make the direct call return without an RPC.
+	h.mgr.watchdog.Stop()
 	f := h.initSwarm("conv-coord-rem-guards", "Remote Mid-Task Fail-Open", "Verify fail-open on Applied=false/error/nil, stale progress, SafeStepGate, floor, and opt-out", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
 		r.AutoDispatch = boolPtr(false)
@@ -270,7 +273,7 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 			p.StartRoutingEnabled = false
 			p.MinStepsBeforeTaper = 3
 			p.MinModelCallsBeforeTaper = 2
-			p.CheckIntervalSteps = 50 // keep 10ms background watchdog quiet during manual eval sub-checks
+			p.CheckIntervalSteps = 50
 			p.CheckIntervalCalls = 1
 			p.SwitchCooldownSec = 1
 			p.MaxSwitchesPerGen = 2
@@ -287,11 +290,6 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 	ls.mu.Lock()
 	mutateMemberForTest(ls, wRem.Name, func(m *MemberRecord) { m.WaitingExplicit = false })
 	ls.mu.Unlock()
-
-	// Seed lastEvalStep high so background 10ms watchdog never races with direct MaybeEvaluateMidTaskTaper calls.
-	h.mgr.dynamicModel.mu.Lock()
-	h.mgr.dynamicModel.lastEvalStep[f.id+":"+wRem.Name] = 1000
-	h.mgr.dynamicModel.mu.Unlock()
 
 	baseSnap := func(step int, calls int) RemoteTaskProgressSnapshot {
 		return RemoteTaskProgressSnapshot{
@@ -352,13 +350,15 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 	wantTrue(t, !h.mgr.dynamicModel.isTaperInFlight(f.id, "t_rem_fo", 1, wRem.Name), "taperInFlight cleared after Applied=false")
 
 	// 4. Remote error -> fail-open cleanly (no AdaptMemberModel, no TaperSwitchEvent, taperInFlight cleared).
+	remoteErr := errors.New("comlink peer circuit reset")
 	h.mgr.SetRemoteMidTaskTaperFunc(func(_ context.Context, _ RemoteMidTaskTaperRequest) (RemoteMidTaskTaperResult, error) {
 		rpcCalls.Add(1)
-		return RemoteMidTaskTaperResult{Applied: true}, errors.New("comlink peer circuit reset")
+		return RemoteMidTaskTaperResult{Applied: true}, remoteErr
 	})
 	h.mgr.RecordRemoteTaskProgress(baseSnap(8, 5))
 	swErr, actErr, err := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_rem_fo", wRem.Name)
-	wantTrue(t, err != nil, "expected error returned on remote RPC failure")
+	wantTrue(t, errors.Is(err, remoteErr), "expected remote RPC error, got %v", err)
+	wantEq(t, rpcCalls.Load(), int32(2), "failed remote RPC invoked once after Applied=false")
 	wantTrue(t, !swErr && actErr == "", "remote error must fail open without committing switch")
 	wantEq(t, f.state().Members[wRem.Name].ModelEnum, synthCodeProNext, "model unchanged on remote error")
 	wantEq(t, f.state().Members[wRem.Name].TaperSwitches, 0, "TaperSwitches remains 0 on remote error")

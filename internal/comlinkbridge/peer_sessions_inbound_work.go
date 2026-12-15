@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/portusfetch"
 	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func (f *PeerSessions) resolveAuthorizedStreamLocked(peerNum string, op remoteOpMessage) (swarmID, memberName string, ok bool) {
@@ -40,6 +43,22 @@ func (f *PeerSessions) resolveAuthorizedStreamLocked(peerNum string, op remoteOp
 		}
 	}
 	return "", "", false
+}
+
+func (f *PeerSessions) notePeerGitRefFetchFailure(peerNum, swarmID, memberName, taskName, source string) {
+	if f == nil || strings.TrimSpace(peerNum) == "" {
+		return
+	}
+	entered, cd := recordPeerGitRefFetchFailure(peerNum, time.Now())
+	f.invalidateGitRefSyncedCommitsForPeer(peerNum)
+	if !entered {
+		return
+	}
+	log.Printf("[comlinkbridge/federation] peer %.16s reported git_ref fetch failure via %s (swarm=%s member=%s task=%s); suppressing git_ref for peer for %s and falling back to git_bundle",
+		peerNum, source, swarmID, memberName, taskName, cd.Round(time.Second))
+	f.mu.Lock()
+	f.publishPeerDirSnapshotLocked()
+	f.mu.Unlock()
 }
 
 func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
@@ -108,6 +127,38 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 			return
 		}
 	}
+	var wantsPortusPull bool
+	var portusSHA string
+	var portusSize int64
+	if op.ArtifactPull || (content == "" && op.ArtifactTransferID == "" && op.ArtifactPacketRef == nil && op.SignedWorkReport != nil) {
+		curPortusCircuit := f.circuits[peerNum]
+		if (op.ArtifactPull && (op.ArtifactTransferID != "" || op.ArtifactPacketRef != nil)) ||
+			op.SignedWorkReport == nil || curPortusCircuit == nil || !curPortusCircuit.helloVerified || curPortusCircuit.peerPub == nil {
+			f.mu.Unlock()
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected unsigned/unverified work_report portus pull from %.16s (swarm=%s task=%s)", peerNum, swarmID, op.TaskName)
+			return
+		}
+		peerPub := *curPortusCircuit.peerPub
+		peerPub.Signing = slices.Clone(curPortusCircuit.peerPub.Signing)
+		peerPub.Encryption = slices.Clone(curPortusCircuit.peerPub.Encryption)
+		vSHA, vSize, vErr := VerifySignedWorkReportArtifact(op.SignedWorkReport, peerPub, swarmID, memberName, op.TaskName, op.Generation, op.Slot, f.maxTransferBytes)
+		if vErr != nil {
+			f.mu.Unlock()
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected work_report signed manifest from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, vErr)
+			return
+		}
+		if wireSHA := strings.TrimSpace(op.ArtifactSHA256); wireSHA != "" && !portusfetch.DigestEqual(wireSHA, vSHA) {
+			f.mu.Unlock()
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected work_report portus digest mismatch from %.16s: wire=%s manifest=%s", peerNum, wireSHA, vSHA)
+			return
+		}
+		wantsPortusPull = true
+		portusSHA = vSHA
+		portusSize = vSize
+	}
 	var csXferKey string
 	var csSpec *CodeSyncSpec
 	var onCodeSync func(context.Context, InboundMessageContext, string, string, string, int, *CodeSyncSpec) error
@@ -153,8 +204,14 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	if artXferKey != "" {
 		f.dropCompletedTransferIfOwnedLocked(artXferKey, memberName)
 	}
-	if csXferKey != "" && onCodeSync == nil {
-		f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+	var pinnedCSKey string
+	if csXferKey != "" {
+		if onCodeSync == nil {
+			f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+		} else if ent := f.completedXfers[csXferKey]; ent != nil {
+			ent.pinned++
+			pinnedCSKey = csXferKey
+		}
 	}
 	var capSnap *HostCapacity
 	var onCap func(context.Context, string, HostCapacity)
@@ -200,7 +257,22 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
 	f.mu.Unlock()
 
-	f.runAsyncInbound(ctx, asyncInboundWorkReport, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+	if !f.runWorkReportInbound(ctx, wantsPortusPull, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+		if pinnedCSKey != "" {
+			defer f.releasePinnedCompletedTransfer(pinnedCSKey, memberName)
+		}
+		if wantsPortusPull {
+			pulled, pErr := f.pullWorkReportArtifactBytes(runCtx, peerNum, swarmID, op.TaskName, op.Slot, portusSHA, portusSize)
+			if pErr != nil {
+				if csSpec != nil && csSpec.TransferID != "" {
+					f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+				}
+				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+				log.Printf("[comlinkbridge/federation] rejected work_report portus pull from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, pErr)
+				return
+			}
+			content = string(pulled)
+		}
 		targetTask := op.TaskName
 		expectedGen := op.Generation
 		if csSpec != nil && onCodeSync != nil {
@@ -233,6 +305,32 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 					f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
 				}
 				log.Printf("[comlinkbridge/federation] OnWorkReportCodeSync(%s/%s gen=%d): %v", memberName, canonicalTask, liveGen, err)
+				// Record failed_safely when the coordinator itself is not shutting down so the leased
+				// task does not stay wedged active until remoteActiveTimeout after the worker exited.
+				if runCtx.Err() == nil {
+					failOp := op
+					failOp.Outcome = nex.WorkFailedSafely
+					failOp.Summary = fmt.Sprintf("apply reverse work_report code_sync failed: %s", err.Error())
+					if len(failOp.Summary) > 300 {
+						failOp.Summary = failOp.Summary[:300]
+					}
+					failContent := fmt.Sprintf("apply reverse work_report code_sync failed for %s/%s gen=%d: %v", memberName, canonicalTask, expectedGen, err)
+					if f.operations.submitWorkReport(swarmID, memberName, targetTask, failContent, failOp, expectedGen) {
+						f.mu.lockInternal()
+						clearedRecs := f.operations.completeDispatches(swarmID, memberName, expectedGen, op.TaskName, targetTask)
+						var snap persistedFederationState
+						var seq uint64
+						if len(clearedRecs) > 0 {
+							snap, seq = f.buildPersistSnapshotLocked()
+						}
+						f.mu.unlockInternal()
+						if len(clearedRecs) == 1 {
+							f.persistDispatchPointOrSnapshot(clearedRecs[0], true, snap, seq)
+						} else if len(clearedRecs) > 1 {
+							f.persistSnapshot(snap, seq)
+						}
+					}
+				}
 				return
 			}
 		}
@@ -292,6 +390,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		if onTokenUsageDetail != nil && usageDetail != nil {
 			onTokenUsageDetail(runCtx, meta, swarmID, memberName, targetTask, expectedGen, *usageDetail)
 		}
+		if op.Outcome == nex.WorkFailedSafely && (isPeerGitRefFetchFailureText(op.Summary) || isPeerGitRefFetchFailureText(content)) {
+			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, targetTask, "work_report")
+		}
 		submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
 		if submitted {
 			f.mu.lockInternal()
@@ -308,7 +409,9 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 				f.persistSnapshot(snap, seq)
 			}
 		}
-	})
+	}) && pinnedCSKey != "" {
+		f.releasePinnedCompletedTransfer(pinnedCSKey, memberName)
+	}
 }
 
 func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ string, op remoteOpMessage) {
@@ -332,6 +435,9 @@ func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ strin
 				return
 			}
 			op.Assessment = string(verified.Payload)
+		}
+		if op.Dissent && isPeerGitRefFetchFailureText(op.Assessment) {
+			f.notePeerGitRefFetchFailure(peerNum, swarmID, memberName, op.TaskName, "witness_review")
 		}
 		f.operations.submitWitnessReview(swarmID, memberName, op)
 	})

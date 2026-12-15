@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	reproductionSlot = "reproduction"
-	aggregationSlot  = "aggregation"
+	reproductionSlot   = "reproduction"
+	aggregationSlot    = "aggregation"
+	counterexampleSlot = "counterexample"
 )
 
 // A task has at most one required method. Its primary output is derived by
@@ -35,14 +36,30 @@ func taskMethod(t *TaskRecord) requiredMethod {
 	if t.AggregationSHA256 != "" {
 		return requiredMethod{slot: aggregationSlot, pin: t.AggregationSHA256, agg: builtinAggregationProvider()}
 	}
+	if t.CounterexampleSHA256 != "" {
+		return requiredMethod{slot: counterexampleSlot, pin: t.CounterexampleSHA256}
+	}
 	return requiredMethod{}
 }
 
-func (r CreateTaskRequest) methodOutputs(outputs []string, now time.Time) ([]string, error) {
-	if r.ReproductionSHA256 != "" && r.AggregationSHA256 != "" {
-		return nil, errors.New("reproduction and aggregation require separate tasks")
+func (r CreateTaskRequest) methodCount() int {
+	count := 0
+	for _, pin := range [...]string{r.ReproductionSHA256, r.AggregationSHA256, r.CounterexampleSHA256} {
+		if pin != "" {
+			count++
+		}
 	}
-	m := taskMethod(&TaskRecord{ReproductionSHA256: r.ReproductionSHA256, AggregationSHA256: r.AggregationSHA256})
+	return count
+}
+
+func (r CreateTaskRequest) methodOutputs(outputs []string, now time.Time) ([]string, error) {
+	if r.methodCount() > 1 {
+		return nil, errors.New("reproduction, aggregation and counterexample checks require separate tasks")
+	}
+	m := taskMethod(&TaskRecord{
+		ReproductionSHA256: r.ReproductionSHA256, AggregationSHA256: r.AggregationSHA256,
+		CounterexampleSHA256: r.CounterexampleSHA256,
+	})
 	if m.slot == "" {
 		return outputs, nil
 	}
@@ -66,6 +83,8 @@ func (m requiredMethod) hash() string {
 		return nex.Hash([2]string{"nectere/testis-speculum/v1", m.pin})
 	case aggregationSlot:
 		return aggregationMethodHash(m.agg, m.pin)
+	case counterexampleSlot:
+		return nex.Hash([2]string{"nectere/instantia-gate/v1", m.pin})
 	default:
 		return ""
 	}
@@ -80,8 +99,8 @@ func taskAcceptanceHash(t *TaskRecord) string {
 	return nex.Hash([4]string{"nex/required-method/v1", criteria, m.hash(), m.slot})
 }
 
-// Only operator-staged files or the signed summaries in the submission are
-// read. No worker may select a path or write a precomputed proof.
+// Only operator-staged files or signed inputs in the submission are read.
+// No worker may select a path or write directly to the evidence slot.
 func (m requiredMethod) report(arts *ArtifactStore, content string, now time.Time) (lifecycle.ReportArtifacts, error) {
 	var out lifecycle.ReportArtifacts
 	var proof []byte
@@ -93,10 +112,14 @@ func (m requiredMethod) report(arts *ArtifactStore, content string, now time.Tim
 		if err == nil {
 			out.Primary, err = reproduction.PublishOutput(context.Background(), dir, m.pin, arts.Directory(), proof, content)
 		}
-	case aggregationSlot:
+	case aggregationSlot, counterexampleSlot:
 		proof = []byte(content)
 		var report []byte
-		report, err = verifyAggregation(m.agg, proof, m.pin)
+		if m.slot == counterexampleSlot {
+			report, err = verifyCounterexample(proof, m.pin)
+		} else {
+			report, err = verifyAggregation(m.agg, proof, m.pin)
+		}
 		if err == nil {
 			out.Primary, err = arts.Put(report, "application/json")
 		}
@@ -157,6 +180,18 @@ func checkMethodAcceptance(ls *liveSwarm, task *TaskRecord, now time.Time) error
 			return ls.artifacts.GetVerified(output)
 		}); err != nil {
 			return err
+		}
+	case counterexampleSlot:
+		expected, err := verifyCounterexample(proof, m.pin)
+		if err != nil {
+			return fmt.Errorf("revalidate counterexample: %w", err)
+		}
+		actual, err := ls.artifacts.GetVerified(output)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(actual, expected) {
+			return errors.New("task output does not match the verified Instantia result")
 		}
 	default:
 		return errors.New("unrecognized required method")

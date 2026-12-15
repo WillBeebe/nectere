@@ -32,6 +32,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	wkPin, hasWorkerAllow := f.allowedWorkers[peerNum]
 	wsPin, hasWSAllow := f.workspacePeers[peerNum]
 	isInbound := c.inbound
+	hadPeerDCV2Cap := capabilitySliceContains(c.peerCapabilities, ComlinkCapDataChannelV2)
 	client := f.client
 	f.mu.Unlock()
 
@@ -87,6 +88,21 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		}
 	}
 
+	var advertisedCaps []string
+	if len(op.Capabilities) > 0 || (op.Capacity != nil && len(op.Capacity.Capabilities) > 0) {
+		var capCaps []string
+		if op.Capacity != nil {
+			capCaps = op.Capacity.Capabilities
+		}
+		advertisedCaps = mergeCapabilities(op.Capabilities, capCaps)
+	}
+	preEnabledDCV2 := false
+	if client != nil && client.SupportsBinaryDataChannel() &&
+		(capabilitySliceContains(advertisedCaps, ComlinkCapDataChannelV2) || (hadPeerDCV2Cap && len(advertisedCaps) == 0)) {
+		client.EnableBinaryDataChannel(callID, true)
+		preEnabledDCV2 = true
+	}
+
 	var replyRaw []byte
 	var flushQueue []queuedOutbound
 	var onCap func(context.Context, string, HostCapacity)
@@ -103,11 +119,17 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	c = f.circuits[peerNum]
 	if c == nil || c.callID != callID {
 		f.mu.Unlock()
+		if preEnabledDCV2 && client != nil {
+			client.EnableBinaryDataChannel(callID, false)
+		}
 		return
 	}
 	// If already pinned to another key on this circuit, fail closed.
 	if c.peerPubID != "" && c.peerPubID != pubID {
 		f.mu.Unlock()
+		if preEnabledDCV2 && client != nil {
+			client.EnableBinaryDataChannel(callID, false)
+		}
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
 		log.Printf("[comlinkbridge/federation] rejected mid-circuit Ed25519 key change for %.16s", peerNum)
 		f.rejectCircuitOnAuthError(ctx, peerNum, callID)
@@ -145,13 +167,13 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	} else if op.Capacity != nil && strings.TrimSpace(op.Capacity.AgreementProtocol) != "" {
 		c.peerAgreementProtocol = strings.TrimSpace(op.Capacity.AgreementProtocol)
 	}
-	if len(op.Capabilities) > 0 || (op.Capacity != nil && len(op.Capacity.Capabilities) > 0) {
-		var capCaps []string
-		if op.Capacity != nil {
-			capCaps = op.Capacity.Capabilities
-		}
-		c.peerCapabilities = mergeCapabilities(op.Capabilities, capCaps)
+	if len(advertisedCaps) > 0 {
+		c.peerCapabilities = advertisedCaps
 	}
+	prevDCV2 := c.dataChannelV2
+	wantDCV2 := client != nil && client.SupportsBinaryDataChannel() && capabilitySliceContains(c.peerCapabilities, ComlinkCapDataChannelV2)
+	c.dataChannelV2 = wantDCV2 && (preEnabledDCV2 || prevDCV2)
+	postToggleDCV2 := (wantDCV2 && !preEnabledDCV2 && !prevDCV2) || (!wantDCV2 && (preEnabledDCV2 || prevDCV2))
 	if !c.echoedPeer || c.peerNonce != op.HelloNonce {
 		c.peerNonce = op.HelloNonce
 		c.echoedPeer = true
@@ -235,6 +257,16 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 
+	if postToggleDCV2 && client != nil {
+		client.EnableBinaryDataChannel(callID, wantDCV2)
+		if wantDCV2 {
+			f.mu.Lock()
+			if cur := f.circuits[peerNum]; cur != nil && cur.callID == callID && f.client == client && (cur.boundClient == nil || cur.boundClient == client) {
+				cur.dataChannelV2 = true
+			}
+			f.mu.Unlock()
+		}
+	}
 	f.persistCircuitPointOrSnapshot(pc, pcDeleted, snap, seq)
 	if hasCap && onCap != nil {
 		onCap(ctx, peerNum, capSnap)
@@ -329,7 +361,7 @@ func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum
 
 	var replacedCtrlCallID string
 	var notifyWSOffline func(string)
-	var client *Client
+	var client Carrier
 	f.mu.Lock()
 	c = f.circuits[peerNum]
 	if c == nil {
@@ -374,6 +406,7 @@ func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum
 	f.callToPeer[callID] = peerNum
 	if replacedCtrlCallID != "" {
 		f.failPendingComputeRPCsLocked(peerNum, replacedCtrlCallID, ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked(peerNum, replacedCtrlCallID, ErrArtifactRangeCircuitClosed)
 	}
 	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()
@@ -401,11 +434,23 @@ func (f *PeerSessions) rejectCircuitOnAuthError(ctx context.Context, peerNum, ca
 			c.bulkInbound = false
 			c.bulkConfirmed = false
 		}
-		c.state = CircuitClosed
 		delete(f.callToPeer, callID)
-		delete(f.circuits, peerNum)
+		c.callID = ""
+		c.answered = false
+		resetHandshakeStateLocked(c)
+		if len(c.streams) > 0 || len(c.queuedOutbound) > 0 {
+			c.state = CircuitReconnecting
+			if c.disconnectedAt.IsZero() {
+				c.disconnectedAt = time.Now().UTC()
+			}
+			c.lastDropReason = disconnectReasonAuthError
+		} else {
+			c.state = CircuitClosed
+			delete(f.circuits, peerNum)
+		}
 	}
 	f.failPendingComputeRPCsLocked(peerNum, callID, ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked(peerNum, callID, ErrArtifactRangeCircuitClosed)
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	telemetry.Default().Comlink.ObserveDisconnect(disconnectReasonAuthError)
@@ -419,7 +464,7 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	now := f.computeNow()
 	var onCap func(context.Context, string, HostCapacity)
 	var capSnap HostCapacity
-	var client *Client
+	var client Carrier
 	var sendAck bool
 	var acceptsPeer bool
 	var localCapFn func() HostCapacity
@@ -501,6 +546,7 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 	}
 	if sendAck && client != nil {
 		localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
+		localCap.Capabilities = f.carrierCapabilities(localCap.Capabilities)
 		localCap.AcceptsSelf = acceptsPeer
 		localCap = f.CapacityForPeer(peerNum, localCap)
 		acceptsPeer = localCap.AcceptsSelf

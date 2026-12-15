@@ -276,7 +276,7 @@ func (f *PeerSessions) handleInboundWorkspaceOp(ctx context.Context, peerNum, ca
 	}
 }
 
-func (f *PeerSessions) sendWorkspaceFullSyncRequest(ctx context.Context, client *Client, callID string) {
+func (f *PeerSessions) sendWorkspaceFullSyncRequest(ctx context.Context, client Carrier, callID string) {
 	if client == nil || callID == "" {
 		return
 	}
@@ -293,7 +293,7 @@ func (f *PeerSessions) sendWorkspaceFullSyncRequest(ctx context.Context, client 
 	_ = f.sendWorkspaceOrderedFrame(ctx, client, callID, string(raw))
 }
 
-func (f *PeerSessions) sendWorkspaceOrderedFrame(ctx context.Context, client *Client, callID, frameJSON string) error {
+func (f *PeerSessions) sendWorkspaceOrderedFrame(ctx context.Context, client Carrier, callID, frameJSON string) error {
 	if client == nil || callID == "" {
 		return errors.New("comlinkbridge: circuit unavailable for workspace frame")
 	}
@@ -327,7 +327,7 @@ func (f *PeerSessions) signWorkspaceEvent(ev swarm.WorkspaceEvent) (swarm.Worksp
 	return out, nil
 }
 
-func (f *PeerSessions) workspacePeerCircuitLocked(peerNum string) (client *Client, callID, hostLabel string, explicitHost bool, allowed bool, online bool, pinMismatch bool) {
+func (f *PeerSessions) workspacePeerCircuitLocked(peerNum string) (client Carrier, callID, hostLabel string, explicitHost bool, allowed bool, online bool, pinMismatch bool) {
 	wsPin, ok := f.workspacePeers[peerNum]
 	if !ok {
 		return nil, "", "", false, false, false, false
@@ -342,7 +342,7 @@ func (f *PeerSessions) workspacePeerCircuitLocked(peerNum string) (client *Clien
 	return f.client, c.callID, f.hostLabel, f.explicitHostLabel, true, true, false
 }
 
-func (f *PeerSessions) onlineWorkspaceTargetsLocked() (*Client, []workspaceTarget) {
+func (f *PeerSessions) onlineWorkspaceTargetsLocked() (Carrier, []workspaceTarget) {
 	if f.closed || f.client == nil || len(f.workspacePeers) == 0 {
 		return nil, nil
 	}

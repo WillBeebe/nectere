@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -730,10 +728,6 @@ func (r *ChunkReassembler) ReceiveScoped(scope string, frame ChunkFrame) (ChunkA
 	return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("%w: transfer receive aborted", ErrInvalidChunk)
 }
 
-func (r *ChunkReassembler) BuildAck(transferID string) (ChunkAck, bool) {
-	return r.BuildAckScoped("", transferID)
-}
-
 func (r *ChunkReassembler) BuildAckScoped(scope, transferID string) (ChunkAck, bool) {
 	r.mu.Lock()
 	evicted := r.evictExpiredLocked(r.nowFunc())
@@ -772,15 +766,6 @@ func (r *ChunkReassembler) MarkScopeResumed(scope string) {
 }
 
 func (r *ChunkReassembler) MarkAllResumed() { r.MarkScopeResumed("") }
-
-func (r *ChunkReassembler) PendingTransferIDs() []string {
-	r.mu.Lock()
-	evicted := r.evictExpiredLocked(r.nowFunc())
-	ids := slices.Collect(maps.Keys(r.active))
-	r.mu.Unlock()
-	cleanupTransfers(evicted)
-	return ids
-}
 
 func (r *ChunkReassembler) EvictExpired() int {
 	r.mu.Lock()

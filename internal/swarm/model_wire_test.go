@@ -28,8 +28,9 @@ func TestModelWireCompatibilityWithBaseline(t *testing.T) {
 
 func TestRequiredMethodWireFormat(t *testing.T) {
 	for name, tag := range map[string]string{
-		"ReproductionSHA256": "reproduction_sha256",
-		"AggregationSHA256":  "aggregation_sha256",
+		"ReproductionSHA256":   "reproduction_sha256",
+		"AggregationSHA256":    "aggregation_sha256",
+		"CounterexampleSHA256": "counterexample_sha256",
 	} {
 		field, ok := reflect.TypeFor[TaskRecord]().FieldByName(name)
 		if !ok || field.Type != reflect.TypeFor[string]() || field.Tag.Get("json") != tag+",omitempty" {
@@ -133,7 +134,7 @@ func historicalWireFixture(t *testing.T) []byte {
 						}
 						// Optional post-baseline fields (verified explicitly in dedicated tests);
 						// keep comparing every historical field and sample byte against 2f8fe99.
-						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256") {
+						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256" || field.Name == "CounterexampleSHA256") {
 							continue
 						}
 						if typ == reflect.TypeFor[MemberRecord]() && (field.Name == "ActualTransport" || field.Name == "TransportFallback") {

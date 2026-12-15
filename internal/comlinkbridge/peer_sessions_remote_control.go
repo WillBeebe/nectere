@@ -542,7 +542,6 @@ func (f *PeerSessions) ensureRemoteControlCircuit(ctx context.Context, peer stri
 				dialing:      true,
 				dialDone:     dialDone,
 				streams:      make(map[streamKey]*virtualStream),
-				protocols:    make(map[string]string),
 				lastActivity: now,
 			}
 			f.circuits[peerNum] = c

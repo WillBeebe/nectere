@@ -21,6 +21,7 @@ import (
 
 	"github.com/WillBeebe/fabrica"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/session"
 	"github.com/WillBeebe/pactum"
 )
 
@@ -209,29 +210,67 @@ func VerifyRequest(r Request, pins map[string]string) error {
 	return nil
 }
 
+// ProtocolOpenTerms holds the typed metadata and Nexum session.Terms needed to
+// open a compute protocol directly via github.com/WillBeebe/nexum/v3/session
+// without encoding an MCP argument map.
+type ProtocolOpenTerms struct {
+	Purpose string
+	Outcome string
+	Scope   string
+	Nonce   string
+	Terms   session.Terms
+}
+
+// ProtocolTerms builds the typed Nexum v2 session.Terms and protocol metadata
+// for r, aligned with AgreementArgs. ProtocolID is set only after opening and
+// is ignored here.
+func ProtocolTerms(r Request) ProtocolOpenTerms {
+	exp := contractBuildExpectedProtocol(r)
+	return ProtocolOpenTerms{
+		Purpose: exp.purpose,
+		Outcome: exp.outcome,
+		Scope:   exp.scope,
+		Nonce:   exp.nonce,
+		Terms: session.Terms{
+			Version:           nex.ProtocolVersionV2,
+			TaskID:            exp.taskID,
+			Generation:        exp.generation,
+			SpecificationHash: exp.specificationHash,
+			AcceptanceHash:    exp.acceptanceHash,
+			FailurePolicyHash: exp.failurePolicyHash,
+			LimitsHash:        exp.limitsHash,
+			WorkByHeight:      exp.workByHeight,
+			ReturnByHeight:    exp.returnByHeight,
+			DissentPolicy:     exp.dissentPolicy,
+			SuccessArtifacts:  slices.Clone(exp.successArtifacts),
+			FailureArtifacts:  slices.Clone(exp.failureArtifacts),
+		},
+	}
+}
+
 // AgreementArgs builds the exact Comlink agreement_open MCP argument map for r.
 // ProtocolID is set only after agreement_open and is ignored here.
 func AgreementArgs(call string, r Request) map[string]any {
-	exp := contractBuildExpectedProtocol(r)
+	pt := ProtocolTerms(r)
 	return map[string]any{
 		"call":    call,
-		"purpose": exp.purpose,
-		"outcome": exp.outcome,
-		"scope":   exp.scope,
-		"nonce":   exp.nonce,
+		"purpose": pt.Purpose,
+		"outcome": pt.Outcome,
+		"scope":   pt.Scope,
+		"nonce":   pt.Nonce,
 		"terms": map[string]any{
-			"version":             nex.ProtocolVersionV2,
-			"task_id":             exp.taskID,
-			"generation":          exp.generation,
-			"specification_hash":  exp.specificationHash,
-			"acceptance_hash":     exp.acceptanceHash,
-			"failure_policy_hash": exp.failurePolicyHash,
-			"limits_hash":         exp.limitsHash,
-			"work_by_height":      exp.workByHeight,
-			"return_by_height":    exp.returnByHeight,
-			"dissent_policy":      exp.dissentPolicy,
-			"success_artifacts":   slices.Clone(exp.successArtifacts),
-			"failure_artifacts":   slices.Clone(exp.failureArtifacts),
+			"version":             pt.Terms.Version,
+			"task_id":             pt.Terms.TaskID,
+			"generation":          pt.Terms.Generation,
+			"specification_hash":  pt.Terms.SpecificationHash,
+			"acceptance_hash":     pt.Terms.AcceptanceHash,
+			"failure_policy_hash": pt.Terms.FailurePolicyHash,
+			"limits_hash":         pt.Terms.LimitsHash,
+			"work_by_height":      pt.Terms.WorkByHeight,
+			"return_by_height":    pt.Terms.ReturnByHeight,
+			"dissent_policy":      pt.Terms.DissentPolicy,
+			"success_artifacts":   slices.Clone(pt.Terms.SuccessArtifacts),
+			"failure_artifacts":   slices.Clone(pt.Terms.FailureArtifacts),
 		},
 	}
 }

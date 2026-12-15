@@ -237,7 +237,7 @@ func (f *PeerSessions) deliverCustodyReply(peerNum, callID string, op remoteOpMe
 
 func (f *PeerSessions) handleInboundCustodyApply(
 	ctx context.Context,
-	client *Client,
+	client Carrier,
 	daemonID nex.Identity,
 	selfID, peerNum, callID string,
 	meta InboundMessageContext,
@@ -299,7 +299,7 @@ func (f *PeerSessions) handleInboundCustodyApply(
 
 func (f *PeerSessions) handleInboundCustodyStatus(
 	ctx context.Context,
-	client *Client,
+	client Carrier,
 	daemonID nex.Identity,
 	selfID, peerNum, callID string,
 	meta InboundMessageContext,
@@ -365,7 +365,7 @@ func (f *PeerSessions) handleInboundCustodyStatus(
 
 func (f *PeerSessions) sendSignedCustodyApplyError(
 	ctx context.Context,
-	client *Client,
+	client Carrier,
 	daemonID nex.Identity,
 	selfID, callID, reqID, idemKey, errMsg string,
 ) {
@@ -397,7 +397,7 @@ func (f *PeerSessions) sendSignedCustodyApplyError(
 
 func (f *PeerSessions) sendSignedCustodyStatusError(
 	ctx context.Context,
-	client *Client,
+	client Carrier,
 	daemonID nex.Identity,
 	selfID, callID string,
 	req CustodyStatusRequest,
@@ -425,7 +425,7 @@ func (f *PeerSessions) sendSignedCustodyStatusError(
 	f.sendCustodyReplyFrame(ctx, client, callID, OpCustodyStatusReply, req.RequestID, resp)
 }
 
-func (f *PeerSessions) sendCustodyReplyFrame(ctx context.Context, client *Client, callID, opName, reqID string, payloadObj any) {
+func (f *PeerSessions) sendCustodyReplyFrame(ctx context.Context, client Carrier, callID, opName, reqID string, payloadObj any) {
 	if client == nil || callID == "" {
 		return
 	}
@@ -448,7 +448,7 @@ func (f *PeerSessions) sendCustodyReplyFrame(ctx context.Context, client *Client
 	_ = client.SayFrame(ctx, callID, string(frameRaw))
 }
 
-func (f *PeerSessions) ensureCustodyCircuit(ctx context.Context, peer string) (peerNum, callID string, peerPub *nex.Public, client *Client, err error) {
+func (f *PeerSessions) ensureCustodyCircuit(ctx context.Context, peer string) (peerNum, callID string, peerPub *nex.Public, client Carrier, err error) {
 	if f == nil {
 		return "", "", nil, nil, fmt.Errorf("%w: peer sessions unavailable", swarm.ErrExternalCustodianUnavailable)
 	}
@@ -540,7 +540,7 @@ func (f *PeerSessions) ensureCustodyCircuit(ctx context.Context, peer string) (p
 	}
 }
 
-func (f *PeerSessions) dialCustodyCircuit(ctx context.Context, client *Client, peerNum, peerSpec string) error {
+func (f *PeerSessions) dialCustodyCircuit(ctx context.Context, client Carrier, peerNum, peerSpec string) error {
 	if !numberBase36Regex.MatchString(peerNum) {
 		num, err := client.ResolvePeerNumber(ctx, peerSpec)
 		if err != nil {
@@ -575,7 +575,6 @@ func (f *PeerSessions) dialCustodyCircuit(ctx context.Context, client *Client, p
 				dialing:      true,
 				dialDone:     dialDone,
 				streams:      make(map[streamKey]*virtualStream),
-				protocols:    make(map[string]string),
 				lastActivity: now,
 			}
 			f.circuits[peerNum] = c

@@ -82,7 +82,7 @@ func TestFederationRemoteWorkerAndVerifierEndToEnd(t *testing.T) {
 	must(t, err)
 	check(t, waitForSayOp(t, srv, rw.ComlinkCallID, OpTaskDispatch, 5*time.Second).TaskName == "fed_task", "unexpected task dispatch")
 	_, nOpen := srv.counts()
-	check(t, nOpen > 0, "expected agreement_open for federated task")
+	check(t, nOpen == 0, "expected no decorative agreement_open for federated task, got %d", nOpen)
 
 	emitSayJSON(srv, rw.ComlinkCallID, workerNum, map[string]any{"nectere_op": "work_report", "task_name": "fed_task", "content": "federated verified deliverable bytes", "summary": "Computed cleanly", "outcome": nex.WorkCompleted, "attestation": nex.ExecutionAttestation{ProviderFamily: "google", ModelID: "flash-next", CostTier: "standard"}})
 	check(t, waitForSayOp(t, srv, rv.ComlinkCallID, OpReviewRequest, 2*time.Second).TaskName == "fed_task", "unexpected review request")
@@ -646,7 +646,7 @@ func TestPersistentCircuitRedial(t *testing.T) {
 	check(t, okR && rInfo.State == CircuitReconnecting && rInfo.StreamCount == 1 && rInfo.QueuedCount == 1, "restored: ok=%v info=%+v", okR, rInfo)
 
 	srv2Ch := make(chan *fakeHandsetServer, 1)
-	bridge.SetRestartFunc(func(ctx context.Context) (*Client, string, int, error) {
+	bridge.SetRestartFunc(func(ctx context.Context) (Carrier, string, int, error) {
 		cl2, s2 := startRegisteredHandset(t, selfNum, peerContacts("worker-host", peerNum), ClientOptions{}, 32)
 		trySend(srv2Ch, s2)
 		return cl2, selfNum, 32, nil
@@ -796,7 +796,6 @@ func TestReapExpiredRemoteLeases_MeasuresDisconnectDurationNotTaskAge(t *testing
 		state:        CircuitOnline,
 		protoVersion: ComlinkProtoV2,
 		streams:      make(map[streamKey]*virtualStream),
-		protocols:    make(map[string]string),
 		lastActivity: time.Now().UTC(),
 	}
 	fed.operations.recordDispatch(RemoteDispatchRecord{

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -189,6 +191,30 @@ func (h *InboundDaemonHandler) HandleRepoSyncProbeWithURIs(ctx context.Context, 
 	if wantFP != "" && fp != wantFP {
 		return nil, fmt.Errorf("repo fingerprint mismatch: got %s want %s", fp, wantFP)
 	}
+	// If the caller supplied a linked worktree hint sharing wantFP (e.g. a branch worktree whose
+	// HEAD differs from the cached primary checkout), prepend its HEAD so reverse deltas stay minimal.
+	if wantFP != "" && len(workspaceURIs) > 0 {
+		hints := workspaceURIs
+		if len(hints) > maxProbeWorkspaceURIs {
+			hints = hints[:maxProbeWorkspaceURIs]
+		}
+		if hintDir, hintFP := resolveLocalGitRepoFromURIsMatchingFP(ctx, hints, wantFP); hintDir != "" && hintDir != repoDir && hintFP == wantFP {
+			// Require the exact same git-common-dir so a separate clone sharing the filesystem
+			// (e.g. single-host tests or a distinct local copy) can never advertise commits
+			// absent from repoDir's object store.
+			hintCommon, err1 := resolveGitCommonDir(ctx, hintDir)
+			repoCommon, err2 := resolveGitCommonDir(ctx, repoDir)
+			if err1 == nil && err2 == nil && hintCommon != "" && hintCommon == repoCommon {
+				if hintSHA, hErr := resolveCommitSHA(ctx, hintDir, "HEAD"); hErr == nil && hintSHA != "" && !slices.Contains(tips, hintSHA) {
+					capTips := MaxRepoSyncTipsFromEnv()
+					tips = append([]string{hintSHA}, tips...)
+					if len(tips) > capTips {
+						tips = tips[:capTips]
+					}
+				}
+			}
+		}
+	}
 	return tips, nil
 }
 
@@ -202,36 +228,64 @@ func (h *InboundDaemonHandler) rememberRepoDir(wantFP, dir string) string {
 	if h.repoDirCache == nil {
 		h.repoDirCache = make(map[string]string, 8)
 	}
+	if h.repoDirVerifiedAt == nil {
+		h.repoDirVerifiedAt = make(map[string]time.Time, 8)
+	}
 	if len(h.repoDirCache) >= 128 {
 		if _, exists := h.repoDirCache[wantFP]; !exists {
 			for k := range h.repoDirCache {
 				delete(h.repoDirCache, k)
+				delete(h.repoDirVerifiedAt, k)
 				break
 			}
 		}
 	}
 	h.repoDirCache[wantFP] = dir
+	h.repoDirVerifiedAt[wantFP] = time.Now()
 	h.mu.Unlock()
 	return dir
 }
 
+const repoDirCacheVerifyTTL = 15 * time.Second
+
 func (h *InboundDaemonHandler) lookupCachedRepoDir(ctx context.Context, wantFP string) string {
 	wantFP = strings.TrimSpace(wantFP)
-	if h == nil || wantFP == "" {
+	if h == nil || wantFP == "" || (ctx != nil && ctx.Err() != nil) {
 		return ""
 	}
 	h.mu.Lock()
 	cached := h.repoDirCache[wantFP]
+	verifiedAt := h.repoDirVerifiedAt[wantFP]
 	h.mu.Unlock()
 	if cached == "" {
 		return ""
 	}
+	if !verifiedAt.IsZero() && time.Since(verifiedAt) < repoDirCacheVerifyTTL {
+		if _, err := os.Stat(filepath.Join(cached, ".git")); err == nil {
+			return cached
+		}
+		if _, err := os.Stat(filepath.Join(cached, "HEAD")); err == nil {
+			return cached
+		}
+	}
 	if dir, fp := resolveLocalGitRepoDir(ctx, cached); dir != "" && fp == wantFP {
+		h.mu.Lock()
+		if h.repoDirCache[wantFP] == cached {
+			if h.repoDirVerifiedAt == nil {
+				h.repoDirVerifiedAt = make(map[string]time.Time, 8)
+			}
+			h.repoDirVerifiedAt[wantFP] = time.Now()
+		}
+		h.mu.Unlock()
 		return dir
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ""
 	}
 	h.mu.Lock()
 	if h.repoDirCache[wantFP] == cached {
 		delete(h.repoDirCache, wantFP)
+		delete(h.repoDirVerifiedAt, wantFP)
 	}
 	h.mu.Unlock()
 	return ""
@@ -243,6 +297,9 @@ func (h *InboundDaemonHandler) resolveRepoDirForProbe(ctx context.Context, wantF
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ""
 	}
 	wantFP = strings.TrimSpace(wantFP)
 	// Respect explicit test/host override hook before cache lookup.
@@ -331,6 +388,9 @@ func (h *InboundDaemonHandler) resolveRepoDirForSwarm(ctx context.Context, swarm
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		return ""
+	}
 	if wantFP != "" {
 		if dir := h.lookupCachedRepoDir(ctx, wantFP); dir != "" {
 			return dir
@@ -363,6 +423,9 @@ func (h *InboundDaemonHandler) resolveRepoDirForSwarm(ctx context.Context, swarm
 						return h.rememberRepoDir(wantFP, dir)
 					}
 				}
+			}
+			if ctx.Err() != nil {
+				return ""
 			}
 			// Fallback: inspect active swarm summaries first, then recent summaries,
 			// deduplicating WorkspaceURIs without deep-cloning all historical swarms at once.

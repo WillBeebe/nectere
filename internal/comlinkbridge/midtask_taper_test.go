@@ -1303,7 +1303,6 @@ func TestMidTaskTaperSendFailOpenTimeoutAndUnsupportedPeer(t *testing.T) {
 		answered:     true,
 		protoVersion: ComlinkProtoV1,
 		streams:      make(map[streamKey]*virtualStream),
-		protocols:    make(map[string]string),
 	}
 	fed.callToPeer["call-v1"] = v1Peer
 	fed.mu.Unlock()
@@ -1324,7 +1323,6 @@ func TestMidTaskTaperSendFailOpenTimeoutAndUnsupportedPeer(t *testing.T) {
 		protoVersion:     ComlinkProtoV2,
 		peerCapabilities: []string{"nexum/" + NexumProtocolVersion, ComlinkAgreementV3},
 		streams:          make(map[streamKey]*virtualStream),
-		protocols:        make(map[string]string),
 	}
 	fed.callToPeer["call-oldv2"] = oldV2Peer
 	fed.mu.Unlock()
@@ -1346,7 +1344,6 @@ func TestMidTaskTaperSendFailOpenTimeoutAndUnsupportedPeer(t *testing.T) {
 		protoVersion:     ComlinkProtoV2,
 		peerCapabilities: DefaultFederationCapabilities(),
 		streams:          make(map[streamKey]*virtualStream),
-		protocols:        make(map[string]string),
 	}
 	fed.callToPeer["call-drop"] = dropPeer
 	fed.circuits[otherPeer] = &hostCircuit{
@@ -1358,7 +1355,6 @@ func TestMidTaskTaperSendFailOpenTimeoutAndUnsupportedPeer(t *testing.T) {
 		protoVersion:     ComlinkProtoV2,
 		peerCapabilities: DefaultFederationCapabilities(),
 		streams:          make(map[streamKey]*virtualStream),
-		protocols:        make(map[string]string),
 	}
 	fed.callToPeer["call-other"] = otherPeer
 	fed.mu.Unlock()

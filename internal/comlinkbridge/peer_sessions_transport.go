@@ -54,30 +54,20 @@ func (f *PeerSessions) dropCompletedTransferIfOwned(peerNum, transferID, memberN
 	f.mu.Unlock()
 }
 
-func (f *PeerSessions) openProtocolAgreement(ctx context.Context, client *Client, peerNum, callID, taskName string, agreeArgs map[string]any) {
-	if client == nil || callID == "" || len(agreeArgs) == 0 {
+func (f *PeerSessions) releasePinnedCompletedTransfer(xferKey, memberName string) {
+	if f == nil || xferKey == "" {
 		return
 	}
-	argsCopy := make(map[string]any, len(agreeArgs))
-	for k, v := range agreeArgs {
-		argsCopy[k] = v
-	}
-	argsCopy["call"] = callID
-	raw, err := client.AgreementOpen(ctx, argsCopy)
-	if err == nil {
-		var openResp struct {
-			Agreement struct {
-				AgreementID string `json:"agreement_id"`
-			} `json:"agreement"`
+	f.mu.Lock()
+	if ent, ok := f.completedXfers[xferKey]; ok && ent != nil {
+		if ent.pinned > 0 {
+			ent.pinned--
 		}
-		if json.Unmarshal(raw, &openResp) == nil && openResp.Agreement.AgreementID != "" {
-			f.mu.Lock()
-			if cur := f.circuits[peerNum]; cur != nil {
-				cur.protocols[openResp.Agreement.AgreementID] = taskName
-			}
-			f.mu.Unlock()
+		if ent.pinned <= 0 {
+			f.dropCompletedTransferIfOwnedLocked(xferKey, memberName)
 		}
 	}
+	f.mu.Unlock()
 }
 
 // acquirePeerTransferSlot bounds concurrent outbound chunk transfers per peer so
@@ -143,6 +133,10 @@ func (f *PeerSessions) sendTransfer(ctx context.Context, peerNumber, swarmID, me
 		return "", "", slotErr
 	}
 	defer releaseSlot()
+
+	if xferID, shaHex, handled, v2Err := f.trySendTransferV2(ctx, peerNumber, swarmID, memberName, taskName, kind, payload); handled {
+		return xferID, shaHex, v2Err
+	}
 
 	transferID := "xfer-" + generateRandomHex(12)
 	sum := sha256.Sum256(payload)
@@ -641,7 +635,7 @@ func (f *PeerSessions) EnsureDualLaneBulkCall(ctx context.Context, peerNumber st
 			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s is not verified", peerNumber)
 		}
 		ctrlCallID := c.callID
-		if c.protoVersion == ComlinkProtoV1 || !f.isDualLaneEnabledLocked() {
+		if c.protoVersion == ComlinkProtoV1 || c.dataChannelV2 || !f.isDualLaneEnabledLocked() {
 			f.mu.Unlock()
 			return ctrlCallID, nil
 		}
@@ -840,7 +834,7 @@ func (f *PeerSessions) ensureDualLaneForTransfer(ctx context.Context, peerNumber
 	f.mu.Lock()
 	c := f.circuits[peerNumber]
 	needBulkEnsure := c != nil && c.answered && c.state == CircuitOnline &&
-		c.protoVersion == ComlinkProtoV2 && c.helloVerified &&
+		c.protoVersion == ComlinkProtoV2 && c.helloVerified && !c.dataChannelV2 &&
 		f.isDualLaneEnabledLocked() && c.bulkCallID == "" &&
 		!(c.peerHelloSeen && !c.peerDualLane) &&
 		(c.bulkDropAt.IsZero() || time.Since(c.bulkDropAt) >= bulkAutoCooldown)
@@ -871,20 +865,24 @@ func (f *PeerSessions) ensureDualLaneForTransfer(ctx context.Context, peerNumber
 	}
 }
 
-func (f *PeerSessions) flushQueuedItems(ctx context.Context, client *Client, peerNum, callID string, items []queuedOutbound) {
+func (f *PeerSessions) flushQueuedItems(ctx context.Context, client Carrier, peerNum, callID string, items []queuedOutbound) {
 	if client == nil || callID == "" || len(items) == 0 {
 		return
 	}
+	var needEnsure bool
 	for _, q := range items {
 		if q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck {
-			f.ensureDualLaneForTransfer(ctx, peerNum)
+			needEnsure = true
 			break
 		}
+	}
+	if needEnsure {
+		f.ensureDualLaneForTransfer(ctx, peerNum)
 	}
 	bulkCallID := ""
 	f.mu.Lock()
 	if f.isDualLaneEnabledLocked() {
-		if c := f.circuits[peerNum]; c != nil && c.bulkAnswered {
+		if c := f.circuits[peerNum]; c != nil && c.bulkAnswered && !c.dataChannelV2 {
 			bulkCallID = c.bulkCallID
 		}
 	}
@@ -895,9 +893,6 @@ func (f *PeerSessions) flushQueuedItems(ctx context.Context, client *Client, pee
 		targetCall := callID
 		if bulkCallID != "" && (q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck) {
 			targetCall = bulkCallID
-		}
-		if q.Op == OpTaskDispatch && len(q.AgreementArgs) > 0 {
-			f.openProtocolAgreement(ctx, client, peerNum, callID, q.TaskName, q.AgreementArgs)
 		}
 		var op remoteOpMessage
 		_ = json.Unmarshal([]byte(q.FrameJSON), &op)
@@ -1142,6 +1137,7 @@ func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
 	}
 
 	baseCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
+	baseCap.Capabilities = f.carrierCapabilities(baseCap.Capabilities)
 	nowMs := time.Now().UnixMilli()
 	for _, t := range targets {
 		capCopy := cloneHostCapacity(baseCap)
@@ -1219,7 +1215,7 @@ func (f *PeerSessions) evictStaleTransfers() {
 	var expiredPending int
 	f.mu.Lock()
 	for id, entry := range f.completedXfers {
-		if now.Sub(entry.receivedAt) > DefaultTransferTTL {
+		if entry != nil && entry.pinned == 0 && now.Sub(entry.receivedAt) > DefaultTransferTTL {
 			delete(f.completedXfers, id)
 		}
 	}

@@ -29,14 +29,14 @@ const (
 	DefaultEventHandlerTimeout = 30 * time.Second
 )
 
-// RestartClientFunc reconnects a Comlink handset Client after subprocess/transport disconnect.
-type RestartClientFunc func(ctx context.Context) (*Client, string, int, error)
+// RestartClientFunc reconnects a Comlink handset Carrier after subprocess/transport disconnect.
+type RestartClientFunc func(ctx context.Context) (Carrier, string, int, error)
 
-// Bridge coordinates a persistent Comlink handset MCP session (max_calls up to 128)
+// Bridge coordinates a persistent Comlink handset session (max_calls up to 128)
 // backing both optional mobile HITL escalation and host-multiplexed federated
 // transport="comlink" remote swarm execution with automatic reconnect and redial.
 type Bridge struct {
-	Client        *Client
+	Client        Carrier
 	Escalation    *EscalationBridge
 	Federation    *FederationBridge
 	DaemonHandler *InboundDaemonHandler
@@ -71,8 +71,8 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 	ctx, cancel := context.WithCancel(parent)
 
 	var bridgePtr atomic.Pointer[Bridge]
-	makeClient := func(cCtx context.Context) (*Client, string, int, error) {
-		cl, err := ConnectSubprocess(cCtx, cfg, ClientOptions{
+	makeClient := func(cCtx context.Context) (Carrier, string, int, error) {
+		cl, err := Connect(cCtx, cfg, ClientOptions{
 			OnTerminal: func(ev Event) {
 				if cur := bridgePtr.Load(); cur != nil && ev.Type == "disconnected" {
 					cur.Escalation.ClearCallState()
@@ -257,9 +257,9 @@ func publishStartupProfile(ctx context.Context, fed *FederationBridge, dh *Inbou
 	}
 }
 
-// StartWithClient wires an already-connected Client (e.g. from ConnectPipes in tests).
-// When events is nil, Bridge reads directly from client's internal 2-tier mutex ring.
-func StartWithClient(parent context.Context, client *Client, events chan Event, ownerContact string, swarms *swarm.Manager) *Bridge {
+// StartWithClient wires an already-connected Carrier (e.g. from ConnectPipes in tests).
+// When events is nil, Bridge reads directly from client.NextEvent.
+func StartWithClient(parent context.Context, client Carrier, events chan Event, ownerContact string, swarms *swarm.Manager) *Bridge {
 	return StartWithClientOptions(parent, client, events, ownerContact, swarms, FederationOptions{
 		AllowedParentsRaw:       strings.TrimSpace(os.Getenv(EnvAllowedParents)),
 		AllowedWorkersRaw:       strings.TrimSpace(os.Getenv(EnvAllowedWorkers)),
@@ -269,8 +269,9 @@ func StartWithClient(parent context.Context, client *Client, events chan Event, 
 	})
 }
 
-// StartWithClientOptions wires an already-connected Client with explicit FederationOptions.
-func StartWithClientOptions(parent context.Context, client *Client, events chan Event, ownerContact string, swarms *swarm.Manager, fedOpts FederationOptions) *Bridge {
+// StartWithClientOptions wires an already-connected Carrier with explicit FederationOptions.
+func StartWithClientOptions(parent context.Context, client Carrier, events chan Event, ownerContact string, swarms *swarm.Manager, fedOpts FederationOptions) *Bridge {
+	client = normalizeCarrier(client)
 	ctx, cancel := context.WithCancel(parent)
 	fed := NewFederationBridgeWithOptions(client, swarms, fedOpts)
 	initialReconnectState := "connected"
@@ -458,9 +459,9 @@ func (b *Bridge) ComputeRPC(ctx context.Context, peer string, payload []byte) ([
 	return b.Federation.ComputeRPC(ctx, peer, payload)
 }
 
-// ComputeCall returns the current connected Comlink Client and answered callID
+// ComputeCall returns the current connected Comlink Carrier and answered callID
 // bound to peer's verified online circuit for use with Comlink agreement tools.
-func (b *Bridge) ComputeCall(peer string) (*Client, string, error) {
+func (b *Bridge) ComputeCall(peer string) (Carrier, string, error) {
 	if b == nil || b.Federation == nil {
 		return nil, "", errors.New("comlinkbridge: federation bridge unavailable")
 	}
@@ -844,7 +845,7 @@ func (b *Bridge) dispatchLoop() {
 	}
 }
 
-func (b *Bridge) pumpFromChan(cl *Client, evChan chan Event) (disconnected bool) {
+func (b *Bridge) pumpFromChan(cl Carrier, evChan chan Event) (disconnected bool) {
 	for {
 		select {
 		case <-b.ctx.Done():
@@ -865,7 +866,7 @@ func (b *Bridge) pumpFromChan(cl *Client, evChan chan Event) (disconnected bool)
 	}
 }
 
-func (b *Bridge) pumpFromRing(cl *Client) (disconnected bool) {
+func (b *Bridge) pumpFromRing(cl Carrier) (disconnected bool) {
 	for {
 		ev, ok := cl.NextEvent(b.ctx)
 		if !ok {
@@ -919,10 +920,15 @@ func (b *Bridge) reconnectClient() bool {
 		attemptStart := time.Now()
 		telemetry.Default().Comlink.ObserveReconnect()
 		newClient, num, mc, err := restartFn(b.ctx)
+		newClient = normalizeCarrier(newClient)
 		if err == nil && newClient != nil {
 			b.mu.Lock()
 			b.Client = newClient
-			b.events = newClient.eventsChan
+			if cl, ok := newClient.(*Client); ok {
+				b.events = cl.eventsChan
+			} else {
+				b.events = nil
+			}
 			if num != "" {
 				b.Number = num
 			}

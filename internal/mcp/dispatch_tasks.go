@@ -8,7 +8,33 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
+// Check presence before decoding into string fields, where JSON null and ""
+// would become indistinguishable from an omitted (ungated) claim. MCP argument
+// normalization has already converted task arrays to []any.
+func validateInstantiaPins(args map[string]any, batchKey string) error {
+	const field = "counterexample_sha256"
+	tasks, _ := args[batchKey].([]any)
+	if _, present := args[field]; present {
+		if len(tasks) > 0 || batchKey == "subtasks" {
+			return fmt.Errorf("set counterexample_sha256 on each applicable task in %s[]", batchKey)
+		}
+		if strArg(args, field) == "" {
+			return errors.New("counterexample_sha256 requires a nonempty claim digest")
+		}
+	}
+	for i, value := range tasks {
+		task, _ := value.(map[string]any)
+		if _, present := task[field]; present && strArg(task, field) == "" {
+			return fmt.Errorf("%s[%d].counterexample_sha256 requires a nonempty claim digest", batchKey, i)
+		}
+	}
+	return nil
+}
+
 func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[string]any) (any, string, error) {
+	if err := validateInstantiaPins(args, "tasks"); err != nil {
+		return nil, "", err
+	}
 	withAdvice := func(txt string) string {
 		if snap, ok := e.Swarms.GetSwarmReadOnly(swarmID); ok && callerConvID != "" && snap.CoordinatorConvID == callerConvID {
 			if advice := swarm.RoutingAdvice(e.Swarms, snap); advice != "" {
@@ -655,6 +681,9 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 	dryRun := boolArg(args, "dry_run")
 	switch action {
 	case "split":
+		if err := validateInstantiaPins(args, "subtasks"); err != nil {
+			return nil, "", err
+		}
 		explicitHeavyPtrs := extractHeavyComputeItemPtrs(args["subtasks"])
 		rewireDownstreamPtr := boolPtrArg(args, "rewire_downstream")
 		var req swarm.SplitTaskRequest

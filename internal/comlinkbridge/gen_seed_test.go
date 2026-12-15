@@ -53,15 +53,15 @@ func (d *genSeedDelivery) returnRoute(context.Context, string, bool) (operationR
 	return operationRoute{}, nil, nil, errors.New("genSeedDelivery: returnRoute unsupported")
 }
 
-func (d *genSeedDelivery) deliverOperation(_ context.Context, _ operationRoute, op remoteOpMessage, _ []byte, _ map[string]any) error {
+func (d *genSeedDelivery) deliverOperation(_ context.Context, _ operationRoute, op remoteOpMessage, _ []byte) error {
 	d.mu.Lock()
 	d.delivered = append(d.delivered, op)
 	d.mu.Unlock()
 	return nil
 }
 
-func (d *genSeedDelivery) recordDispatchAndReserve(RemoteDispatchRecord) {}
-func (d *genSeedDelivery) reserveRemoteSlot(string, string, time.Time)   {}
+func (d *genSeedDelivery) recordDispatchAndReserve(RemoteDispatchRecord) bool { return true }
+func (d *genSeedDelivery) reserveRemoteSlot(string, string, time.Time)        {}
 func (d *genSeedDelivery) resolvePeerCircuit(context.Context, string) (string, int, error) {
 	return d.peerNum, ComlinkProtoV2, nil
 }

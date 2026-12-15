@@ -212,6 +212,7 @@ type InboundDaemonHandler struct {
 	commitImports     map[roWorktreeKey]*inboundCommitImport
 	commitImportCh    chan struct{}
 	repoDirCache      map[string]string
+	repoDirVerifiedAt map[string]time.Time
 	lastModelWarmAt   time.Time
 	modelWarmInFlight bool
 	activeStatsCache  activeSwarmStatsCache

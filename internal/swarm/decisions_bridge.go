@@ -279,6 +279,15 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 			Source:   "shadow_only",
 		}
 	}
+	if runner != nil {
+		if open, _, _ := runner.CostRouterAccuracyGate(ctx); !open {
+			m.submitDecisionShadow(runner, trafficSrc, spec, meta)
+			return CostTierDecision{
+				CostTier: baseline,
+				Source:   "shadow_only",
+			}
+		}
+	}
 
 	timeout := decisions.DefaultCostRouterTimeout
 	if runner != nil {

@@ -80,7 +80,7 @@ func TestBridgeReconnect_WakeDrainedOnEntryResetsBackoffAndClearsOnRecovery(t *t
 	attemptCh := make(chan int32, 16)
 	allowRecover := make(chan struct{})
 
-	b.SetRestartFunc(func(ctx context.Context) (*Client, string, int, error) {
+	b.SetRestartFunc(func(ctx context.Context) (Carrier, string, int, error) {
 		n := attempts.Add(1)
 		attemptCh <- n
 		if n <= 3 {
@@ -182,7 +182,7 @@ func TestBridgeReconnect_PermanentErrorParksUnavailableUntilWakeOrClose(t *testi
 
 	var attempts atomic.Int32
 	attemptCh := make(chan int32, 8)
-	b.SetRestartFunc(func(ctx context.Context) (*Client, string, int, error) {
+	b.SetRestartFunc(func(ctx context.Context) (Carrier, string, int, error) {
 		n := attempts.Add(1)
 		attemptCh <- n
 		switch n {
@@ -256,7 +256,7 @@ func TestBridgeReconnect_PermanentErrorParksUnavailableUntilWakeOrClose(t *testi
 	// Close while parked in unavailable must unblock immediately.
 	cl3, ev3, srv3 := startFakeHandset(t, testPeerNum("brperm01", "d"), nil)
 	b2 := StartWithClient(context.Background(), cl3, ev3, "", nil)
-	b2.SetRestartFunc(func(ctx context.Context) (*Client, string, int, error) {
+	b2.SetRestartFunc(func(ctx context.Context) (Carrier, string, int, error) {
 		return nil, "", 0, &HandsetError{Code: HandsetErrForbidden, Message: "forbidden"}
 	}, 10*time.Millisecond, 20*time.Millisecond)
 	srv3.mu.Lock()

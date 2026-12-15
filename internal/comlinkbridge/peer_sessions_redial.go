@@ -29,6 +29,7 @@ func (f *PeerSessions) shouldKeepOutboundOnGlareLocked(existing *hostCircuit, pe
 func (f *PeerSessions) canAcceptInboundBulkLaneLocked(c *hostCircuit, inboundCallID string) bool {
 	if !(f.isDualLaneEnabledLocked() &&
 		c != nil &&
+		!c.dataChannelV2 &&
 		c.state == CircuitOnline &&
 		c.protoVersion == ComlinkProtoV2 &&
 		c.helloVerified &&
@@ -89,10 +90,25 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 				c.bulkConfirmed = false
 			}
 			_ = f.clearAllDataLanesLocked(c)
-			c.state = CircuitClosed
 			delete(f.callToPeer, expectedCallID)
-			delete(f.circuits, peerNum)
+			c.callID = ""
+			c.answered = false
+			resetHandshakeStateLocked(c)
+			if len(c.streams) > 0 || len(c.queuedOutbound) > 0 {
+				c.state = CircuitReconnecting
+				if c.disconnectedAt.IsZero() {
+					c.disconnectedAt = time.Now().UTC()
+				}
+				c.lastDropReason = disconnectReasonHelloTimeout
+				if (wsPin != "" || wkPin != "" || f.isWorkspacePeerLocked(peerNum) || f.hasAllowedWorkerLocked(peerNum)) && !f.closed && !c.redialing {
+					f.startRedialLocked(c)
+				}
+			} else {
+				c.state = CircuitClosed
+				delete(f.circuits, peerNum)
+			}
 			f.failPendingComputeRPCsLocked(peerNum, expectedCallID, ErrComputeCircuitClosed)
+			f.failPendingArtifactRangeRPCsLocked(peerNum, expectedCallID, ErrArtifactRangeCircuitClosed)
 			snap, seq := f.buildPersistSnapshotLocked()
 			f.mu.Unlock()
 			if !allowed {
@@ -121,6 +137,7 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 		closeBulkAnswerChLocked(c)
 	}
 	_ = f.clearAllDataLanesLocked(c)
+	c.dataChannelV2 = false
 	c.protoVersion = ComlinkProtoV1
 	c.state = CircuitOnline
 	c.disconnectedAt = time.Time{}
@@ -185,6 +202,9 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 	for i := 0; i < evictedCount; i++ {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrV1MultiplexUnsupported)
 	}
+	if client != nil && client.SupportsBinaryDataChannel() {
+		client.EnableBinaryDataChannel(expectedCallID, false)
+	}
 	f.persistSnapshot(snap, seq)
 	log.Printf("[comlinkbridge/federation] host_hello timeout (%s) for peer %.16s; pinned protoVersion=1 (no multiplexing)", f.helloTimeout, peerNum)
 	for _, rec := range expiredLeases {
@@ -207,7 +227,9 @@ func (f *PeerSessions) snapshotLocalCapacityOutsideLock() HostCapacity {
 	if snap == nil {
 		return HostCapacity{}
 	}
-	return buildLocalCapacitySnapshot(snap.localCapFn, snap.hostLabel, snap.dualLane)
+	capInfo := buildLocalCapacitySnapshot(snap.localCapFn, snap.hostLabel, snap.dualLane)
+	capInfo.Capabilities = f.carrierCapabilities(capInfo.Capabilities)
+	return capInfo
 }
 
 func (f *PeerSessions) buildSignedHelloLocked(peerNum, nonce, echoNonce string) []byte {
@@ -232,6 +254,7 @@ func (f *PeerSessions) buildSignedHelloWithCapLocked(peerNum, nonce, echoNonce s
 	if len(f.daemonID.Signing) > 0 {
 		sig = nex.Sign(f.daemonID, helloSignDomain, signPayload)
 	}
+	capInfo.Capabilities = f.carrierCapabilities(capInfo.Capabilities)
 	pubCopy := f.daemonPub
 	msg := remoteOpMessage{
 		NectereOp:         OpHostHello,
@@ -245,7 +268,7 @@ func (f *PeerSessions) buildSignedHelloWithCapLocked(peerNum, nonce, echoNonce s
 		Capacity:          &capInfo,
 		NexumVersion:      NexumProtocolVersion,
 		AgreementProtocol: ComlinkAgreementV3,
-		Capabilities:      DefaultFederationCapabilities(),
+		Capabilities:      f.carrierCapabilities(DefaultFederationCapabilities()),
 		DualLane:          f.isDualLaneEnabledLocked(),
 		AcceptsSelf:       &acceptsSelf,
 	}
@@ -290,6 +313,7 @@ func (f *PeerSessions) MarkAllReconnecting() {
 		c.lastDropReason = disconnectReasonDisconnected
 	}
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
@@ -347,7 +371,6 @@ func (f *PeerSessions) ensureConfiguredRedialCircuitsLocked() {
 					peerSpec:       peerNum,
 					state:          CircuitReconnecting,
 					streams:        make(map[streamKey]*virtualStream),
-					protocols:      make(map[string]string),
 					lastActivity:   now,
 					disconnectedAt: now,
 					lastDropReason: redialReasonRestored,

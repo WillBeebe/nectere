@@ -508,32 +508,22 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 		if poolSwarmID == "" {
 			return 0
 		}
-		cnt := 0
-		for _, t := range ls.aggregate.Tasks() {
-			if t != nil && (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) &&
-				slices.Contains(t.RequiredWitnesses, name) &&
-				!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == name }) {
-				cnt++
-			}
-		}
-		return cnt
+		return ls.aggregate.CountInFlightReviews(name)
 	}
 	var targets []killTarget
 	seen := make(map[string]bool)
 	var preErrs []string
 
 	if req.KillAll || killRole != "" {
-		names := make([]string, 0, len(ls.aggregate.Members()))
-		for n := range ls.aggregate.Members() {
-			names = append(names, n)
+		onlyRole := ""
+		if !req.KillAll {
+			onlyRole = killRole
 		}
+		names := ls.aggregate.LiveMemberNames(RoleCoordinator, onlyRole)
 		sort.Strings(names)
 		for _, n := range names {
 			mem := ls.aggregate.Member(n)
-			if mem == nil || mem.Name == RoleCoordinator || mem.State == MemberStateKilled {
-				continue
-			}
-			if !req.KillAll && killRole != "" && mem.Role != killRole {
+			if mem == nil {
 				continue
 			}
 			seen[n] = true

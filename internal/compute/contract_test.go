@@ -14,6 +14,7 @@ import (
 
 	"github.com/WillBeebe/fabrica"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/session"
 	"github.com/WillBeebe/pactum"
 )
 
@@ -94,9 +95,8 @@ func contractTestSignedRequest(t *testing.T, j Job, owner, provider pactum.Keypa
 	}
 }
 
-// contractSpecFromArgs mirrors comlink-client/internal/agreement.TwoPartyWithTerms
-// (and MultiPartyWithTerms) to verify real end-to-end wire compatibility with
-// Comlink's agreement_open MCP tool.
+// contractSpecFromArgs round-trips AgreementArgs through MCP's JSON map[string]any
+// encoding and delegates spec construction directly to nexum/v3/session.
 func contractSpecFromArgs(t *testing.T, args map[string]any, initiator, worker nex.Public, witnesses ...nex.Public) (nex.ProtocolSpec, string) {
 	t.Helper()
 	raw, err := json.Marshal(args)
@@ -115,83 +115,26 @@ func contractSpecFromArgs(t *testing.T, args map[string]any, initiator, worker n
 		t.Fatalf("remarshal MCP map[string]any: %v", err)
 	}
 	var in struct {
-		Call    string `json:"call"`
-		Purpose string `json:"purpose"`
-		Outcome string `json:"outcome"`
-		Scope   string `json:"scope"`
-		Nonce   string `json:"nonce"`
-		Terms   struct {
-			Version           int      `json:"version"`
-			TaskID            string   `json:"task_id"`
-			Generation        uint64   `json:"generation"`
-			SpecificationHash string   `json:"specification_hash"`
-			AcceptanceHash    string   `json:"acceptance_hash"`
-			FailurePolicyHash string   `json:"failure_policy_hash"`
-			LimitsHash        string   `json:"limits_hash"`
-			WorkByHeight      uint64   `json:"work_by_height"`
-			ReturnByHeight    uint64   `json:"return_by_height"`
-			DissentPolicy     string   `json:"dissent_policy"`
-			SuccessArtifacts  []string `json:"success_artifacts"`
-			FailureArtifacts  []string `json:"failure_artifacts"`
-		} `json:"terms"`
+		Call    string        `json:"call"`
+		Purpose string        `json:"purpose"`
+		Outcome string        `json:"outcome"`
+		Scope   string        `json:"scope"`
+		Nonce   string        `json:"nonce"`
+		Terms   session.Terms `json:"terms"`
 	}
 	dec := json.NewDecoder(strings.NewReader(string(wire)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
 		t.Fatalf("AgreementArgs does not match Comlink agreement_open schema: %v", err)
 	}
-	grant := func(id string, actor nex.Public, perms ...nex.ProtocolPermission) nex.RoleGrant {
-		return nex.RoleGrant{
-			ID:                 id,
-			Actor:              actor.ID(),
-			Label:              id,
-			Scope:              in.Scope,
-			Permissions:        perms,
-			ExpiresAtHeight:    in.Terms.ReturnByHeight,
-			LimitsHash:         in.Terms.LimitsHash,
-			EvidenceObligation: in.Terms.AcceptanceHash,
-		}
+	var spec nex.ProtocolSpec
+	if len(witnesses) == 0 {
+		spec, err = session.TwoPartyWithTerms(initiator, worker, in.Purpose, in.Outcome, in.Scope, in.Nonce, &in.Terms)
+	} else {
+		spec, err = session.MultiPartyWithTerms(initiator, worker, witnesses, in.Purpose, in.Outcome, in.Scope, in.Nonce, &in.Terms)
 	}
-	participants := []nex.Public{initiator, worker}
-	roles := []nex.RoleGrant{
-		grant("initiator", initiator, nex.PermitCommit, nex.PermitDecide, nex.PermitReturn),
-		grant("worker", worker, nex.PermitWork, nex.PermitReturn),
-	}
-	var reqWitnesses []string
-	for i, w := range witnesses {
-		participants = append(participants, w)
-		reqWitnesses = append(reqWitnesses, w.ID())
-		roleID := "witness"
-		if len(witnesses) > 1 {
-			roleID = "witness-" + string(rune('0'+i))
-		}
-		roles = append(roles, grant(roleID, w, nex.PermitReview))
-	}
-	spec := nex.ProtocolSpec{
-		Version:           in.Terms.Version,
-		TaskID:            in.Terms.TaskID,
-		Generation:        in.Terms.Generation,
-		Nonce:             in.Nonce,
-		Purpose:           in.Purpose,
-		IntendedOutcome:   in.Outcome,
-		Scope:             in.Scope,
-		SpecificationHash: in.Terms.SpecificationHash,
-		AcceptanceHash:    in.Terms.AcceptanceHash,
-		FailurePolicyHash: in.Terms.FailurePolicyHash,
-		Initiator:         initiator.ID(),
-		Participants:      participants,
-		Roles:             roles,
-		WorkByHeight:      in.Terms.WorkByHeight,
-		ReturnByHeight:    in.Terms.ReturnByHeight,
-		RequiredWitnesses: reqWitnesses,
-		DissentPolicy:     in.Terms.DissentPolicy,
-		Return: nex.ReturnRequirements{
-			SuccessArtifacts:   in.Terms.SuccessArtifacts,
-			FailureArtifacts:   in.Terms.FailureArtifacts,
-			AllowedDisposition: []string{"retry", "continue", "refuse"},
-			AllowSuccessors:    true,
-		},
-		MaxEvents: 32,
+	if err != nil {
+		t.Fatalf("session spec construction: %v", err)
 	}
 	proto, err := nex.NewProtocol(spec)
 	if err != nil {
@@ -1239,5 +1182,49 @@ func TestApprovalRequiresEncodableJob(t *testing.T) {
 		if err := VerifyRequest(signed, pins); err == nil {
 			t.Fatal("accepted changed paid job")
 		}
+	}
+}
+
+func TestProtocolTermsMatchesAgreementArgs(t *testing.T) {
+	owner, provider, pins := contractTestKeys(t)
+	j := contractTestJob()
+	req := contractTestSignedRequest(t, j, owner, provider, pins)
+	initPub := contractTestNexPublic(t)
+	workPub := contractTestNexPublic(t)
+
+	pt := ProtocolTerms(req)
+	terms := pt.Terms
+	directSpec, err := session.TwoPartyWithTerms(initPub, workPub, pt.Purpose, pt.Outcome, pt.Scope, pt.Nonce, &terms)
+	if err != nil {
+		t.Fatalf("session.TwoPartyWithTerms: %v", err)
+	}
+	directProto, err := nex.NewProtocol(directSpec)
+	if err != nil {
+		t.Fatalf("nex.NewProtocol: %v", err)
+	}
+	directID := directProto.View().ID
+
+	argsSpec, argsID := contractSpecFromArgs(t, AgreementArgs("call-123", req), initPub, workPub)
+	if directID != argsID {
+		t.Fatalf("ProtocolTerms ID %q != AgreementArgs ID %q", directID, argsID)
+	}
+	bDirect, err := json.Marshal(directSpec)
+	if err != nil {
+		t.Fatalf("marshal directSpec: %v", err)
+	}
+	bArgs, err := json.Marshal(argsSpec)
+	if err != nil {
+		t.Fatalf("marshal argsSpec: %v", err)
+	}
+	if string(bDirect) != string(bArgs) {
+		t.Fatalf("ProtocolTerms spec diverges from AgreementArgs:\ndirect=%s\nargs=%s", bDirect, bArgs)
+	}
+	req.ProtocolID = directID
+	if err := CheckProtocol(req, directSpec, initPub.ID(), workPub.ID()); err != nil {
+		t.Fatalf("CheckProtocol(directSpec): %v", err)
+	}
+	ptAfter := ProtocolTerms(req)
+	if ptAfter.Nonce != pt.Nonce || ptAfter.Terms.SpecificationHash != pt.Terms.SpecificationHash {
+		t.Fatalf("ProtocolTerms changed after setting ProtocolID")
 	}
 }

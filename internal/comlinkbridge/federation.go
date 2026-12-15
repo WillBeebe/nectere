@@ -38,10 +38,11 @@ const (
 	ComlinkCapPacketMesh    = "packet_mesh"
 	ComlinkCapWorkspaceWake = "comlink/workspace-wake-v1"
 	ComlinkCapMidTaskTaper  = "comlink/mid-task-taper-v1"
+	ComlinkCapDataChannelV2 = "comlink/data-channel-v2"
 
-	defaultSyncedCommitTTL = 15 * time.Minute
+	defaultSyncedCommitTTL = 45 * time.Minute
 	defaultBundleCacheTTL  = 2 * time.Minute
-	maxSyncedCommitEntries = 512
+	maxSyncedCommitEntries = 4096
 	maxBundleCacheEntries  = 32
 
 	EnvAllowedParents                = "NECTERE_COMLINK_ALLOWED_PARENTS"
@@ -142,6 +143,8 @@ func IsKnownFederationOp(op string) bool {
 		OpChildRollupReturn,
 		OpArtifactChunk,
 		OpArtifactAck,
+		OpArtifactRangeReq,
+		OpArtifactRangeResp,
 		OpBackpressure,
 		OpWorkspaceAnnounce,
 		OpWorkspaceLeaseDelta,
@@ -184,6 +187,7 @@ func DefaultFederationCapabilities() []string {
 		ComlinkCapTaskBatch,
 		ComlinkCapMidTaskTaper,
 		ComlinkCapWorkspaceWake,
+		ComlinkCapArtifactRange,
 	}
 }
 
@@ -389,15 +393,14 @@ type virtualStream struct {
 }
 
 type queuedOutbound struct {
-	MsgID         string         `json:"msg_id"`
-	Op            string         `json:"op"`
-	SwarmID       string         `json:"swarm_id,omitempty"`
-	MemberName    string         `json:"member_name,omitempty"`
-	TaskName      string         `json:"task_name,omitempty"`
-	FrameJSON     string         `json:"frame_json"`
-	EnqueuedAt    time.Time      `json:"enqueued_at"`
-	Ephemeral     bool           `json:"-"` // chunk frames live in outboundTransfers; excluded from comlink_federation.json
-	AgreementArgs map[string]any `json:"-"` // optional ProtocolV2 agreement_open args for queued task_dispatch
+	MsgID      string    `json:"msg_id"`
+	Op         string    `json:"op"`
+	SwarmID    string    `json:"swarm_id,omitempty"`
+	MemberName string    `json:"member_name,omitempty"`
+	TaskName   string    `json:"task_name,omitempty"`
+	FrameJSON  string    `json:"frame_json"`
+	EnqueuedAt time.Time `json:"enqueued_at"`
+	Ephemeral  bool      `json:"-"` // chunk frames live in outboundTransfers; excluded from comlink_federation.json
 }
 
 // RemoteDispatchRecord tracks an active remote task dispatch for persistence and lease reaping.
@@ -433,6 +436,7 @@ type hostCircuit struct {
 	dialDone                   chan struct{}
 	peerHelloSeen              bool     // true once a signed v2/v3 OpHostHello was verified on this circuit
 	peerDualLane               bool     // peer advertised DualLane=true in its signed OpHostHello
+	dataChannelV2              bool     // true once mutual ComlinkCapDataChannelV2 negotiated and enabled on callID
 	peerAcceptsSelf            bool     // explicit bilateral allowlist bit advertised by peer in OpHostHello / heartbeat
 	peerAcceptsSelfKnown       bool     // true once peer explicitly reported AcceptsSelf in wire frame
 	hasCapacitySample          bool     // true once initial capacity sample seeded EMA smoothing
@@ -455,12 +459,11 @@ type hostCircuit struct {
 	capacity                   HostCapacity
 	computeQuoteUpdatedAt      time.Time
 	lastComputeCapAdvertisedAt time.Time
-	boundClient                *Client
+	boundClient                Carrier
 	streams                    map[streamKey]*virtualStream
 	queuedOutbound             []queuedOutbound
-	transferSem                chan struct{}     // per-peer cap on concurrent outbound SendTransfer loops
-	seenArtifactAck            atomic.Bool       // true once peer has sent at least one OpArtifactAck (enables ACK-paced release)
-	protocols                  map[string]string // comlink agreement_id -> taskName
+	transferSem                chan struct{} // per-peer cap on concurrent outbound SendTransfer loops
+	seenArtifactAck            atomic.Bool   // true once peer has sent at least one OpArtifactAck (enables ACK-paced release)
 	lastActivity               time.Time
 	lastHeartbeat              time.Time
 	disconnectedAt             time.Time
@@ -590,6 +593,12 @@ type remoteOpMessage struct {
 
 	// Track 3 verified packet_mesh artifact handoff reference (PacketKindWork / PacketKindReview / PacketKindBundle / PacketKindReplLog)
 	ArtifactPacketRef *RemoteArtifactPacketRef `json:"artifact_packet_ref,omitempty"`
+
+	// Resumable Portus pull envelopes (OpArtifactRangeReq / OpArtifactRangeResp / signed WorkReport manifest)
+	ArtifactPull      bool                      `json:"artifact_pull,omitempty"`
+	SignedWorkReport  *SignedWorkReportManifest `json:"signed_work_report,omitempty"`
+	ArtifactRangeReq  *ArtifactRangeRequest     `json:"artifact_range_req,omitempty"`
+	ArtifactRangeResp *ArtifactRangeResponse    `json:"artifact_range_resp,omitempty"`
 }
 
 type signedHelloPayload struct {
@@ -952,7 +961,7 @@ func openFederationStoreIfSQLite(dir, legacyJSONPath, explicitBackend string) fe
 }
 
 // NewFederationBridge builds a federated Comlink worker/verifier dispatcher with default options.
-func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationBridge {
+func NewFederationBridge(client Carrier, swarms SwarmFederationAPI) *FederationBridge {
 	return NewFederationBridgeWithOptions(client, swarms, FederationOptions{
 		AllowedParentsRaw:       strings.TrimSpace(os.Getenv(EnvAllowedParents)),
 		AllowedWorkersRaw:       strings.TrimSpace(os.Getenv(EnvAllowedWorkers)),
@@ -966,7 +975,8 @@ func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationB
 
 // NewFederationBridgeWithOptions builds a FederationBridge with explicit persistence,
 // allowlist, timeout, and hook configuration.
-func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
+func NewFederationBridgeWithOptions(client Carrier, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
+	client = normalizeCarrier(client)
 	dir := strings.TrimSpace(opts.DataDir)
 	permit, startupErr := statebackend.ConfiguredJournal(context.Background(), dir)
 	if startupErr == nil {
@@ -1154,6 +1164,8 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		persistence: persistence,
 	}
 	f.authBreaker.Store(NewPeerAuthBreaker(nil))
+	f.clientSupportsDataChannelV2.Store(client != nil && client.SupportsBinaryDataChannel())
+	f.registerDataChannelHandlers(client)
 	f.operations.delivery = f
 	f.operations.maxTransferBytes = f.maxTransferBytes
 	f.operations.autoCheckpointWorkspace = autoCheckpointWS
@@ -1205,6 +1217,7 @@ type CircuitSnapshot struct {
 	CallID            string
 	BulkCallID        string
 	DataLaneCount     int
+	DataChannelV2     bool
 	State             CircuitState
 	ProtoVersion      int
 	PeerPubID         string
@@ -1236,19 +1249,21 @@ func (s CircuitSnapshot) SupportsAgreementV3() bool {
 // WorkReportRequest carries the payload sent by a remote worker daemon to its
 // parent swarm host via FederationBridge.SendWorkReport.
 type WorkReportRequest struct {
-	SwarmID     string
-	MemberName  string
-	TaskName    string
-	Generation  uint64
-	Slot        string
-	Content     string
-	Summary     string
-	Outcome     nex.WorkOutcome
-	Attestation *nex.ExecutionAttestation
-	TokenUsage  map[string]uint64
-	UsageDetail *lsclient.TokenUsage
-	Capacity    *HostCapacity
-	CodeSync    *PreparedCodeSync
+	SwarmID          string
+	MemberName       string
+	TaskName         string
+	Generation       uint64
+	Slot             string
+	Content          string
+	Summary          string
+	Outcome          nex.WorkOutcome
+	Attestation      *nex.ExecutionAttestation
+	TokenUsage       map[string]uint64
+	UsageDetail      *lsclient.TokenUsage
+	Capacity         *HostCapacity
+	CodeSync         *PreparedCodeSync
+	WorkReport       *nex.WorkReport
+	SignedWorkReport *SignedWorkReportManifest
 }
 
 // WitnessReviewRequest carries the payload sent by a remote verifier daemon to
@@ -1257,6 +1272,7 @@ type WitnessReviewRequest struct {
 	SwarmID     string
 	MemberName  string
 	TaskName    string
+	Generation  uint64
 	Dissent     bool
 	Assessment  string
 	Attestation *nex.ExecutionAttestation
@@ -1326,6 +1342,7 @@ func resetHandshakeStateLocked(c *hostCircuit) {
 	c.peerPubID = ""
 	c.peerHelloSeen = false
 	c.peerDualLane = false
+	c.dataChannelV2 = false
 	c.capacity.ComputeQuote = nil
 	c.computeQuoteUpdatedAt = time.Time{}
 	c.lastComputeCapAdvertisedAt = time.Time{}

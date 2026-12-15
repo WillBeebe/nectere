@@ -299,6 +299,9 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	if h != nil && h.fed != nil && h.fed.PacketMeshFetcher() != nil && !capabilitySliceContains(capInfo.Capabilities, ComlinkCapPacketMesh) {
 		capInfo.Capabilities = append(capInfo.Capabilities, ComlinkCapPacketMesh)
 	}
+	if h != nil && h.fed != nil && h.fed.SupportsBinaryDataChannel() && !capabilitySliceContains(capInfo.Capabilities, ComlinkCapDataChannelV2) {
+		capInfo.Capabilities = append(capInfo.Capabilities, ComlinkCapDataChannelV2)
+	}
 	var decRunner *decisions.ShadowRunner
 	if h != nil {
 		if h.fed != nil {
@@ -314,7 +317,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	if h != nil && h.fed != nil && h.fed.FabricaAdmitter() != nil && !capabilitySliceContains(capInfo.Capabilities, CapabilityFabricaCompute) {
 		capInfo.Capabilities = append(capInfo.Capabilities, CapabilityFabricaCompute)
 	}
-	if h.gitRemote != "" || strings.TrimSpace(h.opts.GitRemote) != "" {
+	if gitRemote := nonEmptyString(strings.TrimSpace(h.gitRemote), strings.TrimSpace(h.opts.GitRemote)); gitRemote != "" && IsGitRefRemoteHealthy(gitRemote) {
 		capInfo.SupportsGitRefRemote = true
 	}
 	if h.swarms == nil {

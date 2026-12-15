@@ -360,8 +360,8 @@ func clampedQuoteUpdatedAt(advertised, now time.Time) time.Time {
 	return advertised
 }
 
-func isClientConnected(client *Client) bool {
-	if client == nil || client.closed.Load() {
+func isClientConnected(client Carrier) bool {
+	if client == nil || client.Closed() {
 		return false
 	}
 	select {
@@ -444,7 +444,7 @@ func (f *PeerSessions) resolveComputePeer(ctx context.Context, peer string) (str
 // authorizeComputeCircuitLocked verifies fail-closed that peerNum has an allowlisted,
 // key-pin-verified, hello-verified, answered, online v2/v3 circuit on an active connected
 // Client. When requiredCallID is non-empty, it enforces exact callID binding as well.
-func (f *PeerSessions) authorizeComputeCircuitLocked(peerNum, requiredCallID string) (callID string, protoVer int, client *Client, err error) {
+func (f *PeerSessions) authorizeComputeCircuitLocked(peerNum, requiredCallID string) (callID string, protoVer int, client Carrier, err error) {
 	return f.checkComputeCircuitLocked(peerNum, requiredCallID, nil, true)
 }
 
@@ -452,7 +452,7 @@ func (f *PeerSessions) authorizeComputeCircuitLocked(peerNum, requiredCallID str
 // authorization against current allowlists, key pins, circuit state, and connected client.
 // When observeMetrics is false, sentinel telemetry counters are not incremented (suitable for
 // background heartbeat/capacity probes).
-func (f *PeerSessions) checkComputeCircuitLocked(peerNum, requiredCallID string, expectedClient *Client, observeMetrics bool) (callID string, protoVer int, client *Client, err error) {
+func (f *PeerSessions) checkComputeCircuitLocked(peerNum, requiredCallID string, expectedClient Carrier, observeMetrics bool) (callID string, protoVer int, client Carrier, err error) {
 	if !numberBase36Regex.MatchString(peerNum) {
 		if observeMetrics {
 			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
@@ -656,7 +656,7 @@ func (f *PeerSessions) computeBindingGenForPeer(peerNum string) uint64 {
 // binding, invokes the callback outside locks, evaluates quote expiry using the
 // post-callback clock, and rejects superseded or expired samples before
 // attaching ComputeQuote onto capInfo.
-func (f *PeerSessions) attachAuthorizedComputeQuoteOutsideLock(peerNum, callID string, expectedClient *Client, expectedGen uint64, capInfo *HostCapacity) (protoVer int, liveClient *Client, bindingGen uint64, quoteAttached bool, stillAuthorized bool) {
+func (f *PeerSessions) attachAuthorizedComputeQuoteOutsideLock(peerNum, callID string, expectedClient Carrier, expectedGen uint64, capInfo *HostCapacity) (protoVer int, liveClient Carrier, bindingGen uint64, quoteAttached bool, stillAuthorized bool) {
 	if f == nil || capInfo == nil || peerNum == "" || callID == "" {
 		return 0, nil, 0, false, false
 	}
@@ -797,9 +797,9 @@ func (f *PeerSessions) publishComputeCapacityAsync(peerNum string, expectedGen u
 	}()
 }
 
-// ComputeCall returns the current connected Comlink Client and answered callID
+// ComputeCall returns the current connected Comlink Carrier and answered callID
 // bound to peer's verified online circuit for use with Comlink agreement tools.
-func (f *PeerSessions) ComputeCall(peer string) (*Client, string, error) {
+func (f *PeerSessions) ComputeCall(peer string) (Carrier, string, error) {
 	if f == nil {
 		return nil, "", errors.New("comlinkbridge: federation bridge unavailable")
 	}
@@ -1207,7 +1207,7 @@ func (f *PeerSessions) handleComputeResp(peerNum, callID string, payload json.Ra
 	return nil
 }
 
-func (f *PeerSessions) handleComputeReq(ctx context.Context, peerNum, callID string, protoVer int, client *Client, payload json.RawMessage) error {
+func (f *PeerSessions) handleComputeReq(ctx context.Context, peerNum, callID string, protoVer int, client Carrier, payload json.RawMessage) error {
 	var wireReq computeWireRequest
 	if err := json.Unmarshal(payload, &wireReq); err != nil {
 		return fmt.Errorf("comlinkbridge: invalid %s payload: %w", OpComputeReq, err)
@@ -1343,7 +1343,7 @@ func (f *FederationBridge) ComputeRPC(ctx context.Context, peer string, payload 
 }
 
 // ComputeCall forwards to PeerSessions while preserving nil-receiver safety.
-func (f *FederationBridge) ComputeCall(peer string) (*Client, string, error) {
+func (f *FederationBridge) ComputeCall(peer string) (Carrier, string, error) {
 	return f.sessionOwner().ComputeCall(peer)
 }
 

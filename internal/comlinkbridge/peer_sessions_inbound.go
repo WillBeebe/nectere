@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -14,9 +15,12 @@ import (
 )
 
 var (
-	packetRouterMu    sync.RWMutex
-	packetRouters     = make(map[weak.Pointer[PeerSessions]]*PacketRouter)
-	inboundControlSem = make(chan struct{}, 64)
+	packetRouterMu          sync.RWMutex
+	packetRouters           = make(map[weak.Pointer[PeerSessions]]*PacketRouter)
+	inboundControlSem       = make(chan struct{}, 256)
+	inboundCtrlDropTotal    atomic.Int64
+	inboundCtrlDropSuppr    atomic.Int64
+	inboundCtrlDropLastUnix atomic.Int64
 )
 
 func cleanupPeerSessionsPacketRouter(wp weak.Pointer[PeerSessions]) {
@@ -231,7 +235,6 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 		c = &hostCircuit{
 			peerNumber: ev.From,
 			streams:    make(map[streamKey]*virtualStream),
-			protocols:  make(map[string]string),
 		}
 		f.circuits[ev.From] = c
 	} else {
@@ -292,6 +295,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	f.startHelloTimerLocked(c, ev.Call)
 	if replacedCallID != "" {
 		f.failPendingComputeRPCsLocked(ev.From, replacedCallID, ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked(ev.From, replacedCallID, ErrArtifactRangeCircuitClosed)
 	}
 	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
@@ -578,6 +582,17 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		f.handleArtifactChunk(ctx, peerNum, ev.Call, op)
 	case OpArtifactAck:
 		f.handleArtifactAck(ctx, peerNum, ev.Call, op)
+	case OpArtifactRangeResp:
+		if err := f.HandleArtifactRangeResp(peerNum, ev.Call, op); err != nil {
+			log.Printf("[comlinkbridge/federation] artifact_range_resp (peer=%.16s): %v", peerNum, err)
+		}
+	case OpArtifactRangeReq:
+		callID := ev.Call
+		f.dispatchInboundControlAsync(ctx, "artifact_range_req", defaultArtifactRangeRPCTimeout+5*time.Second, func(runCtx context.Context) {
+			if err := f.HandleArtifactRangeReq(runCtx, peerNum, callID, op); err != nil {
+				log.Printf("[comlinkbridge/federation] artifact_range_req (peer=%.16s): %v", peerNum, err)
+			}
+		})
 	case OpBackpressure:
 		f.mu.Lock()
 		fn := f.hooks.OnBackpressure
@@ -622,7 +637,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 	case OpSwarmList, OpSwarmInit, OpSwarmJoin, OpSwarmRPC, OpOperatorRead:
 		frameLen := len(ev.Text)
 		callID := ev.Call
-		f.dispatchInboundControlAsync(ctx, DefaultRemoteRPCTimeout+5*time.Second, func(runCtx context.Context) {
+		f.dispatchInboundControlAsync(ctx, op.NectereOp, DefaultRemoteRPCTimeout+5*time.Second, func(runCtx context.Context) {
 			if err := f.HandleRemoteControlOp(runCtx, peerNum, callID, frameLen, op); err != nil {
 				log.Printf("[comlinkbridge/federation] remote control op %s (peer=%.16s): %v", op.NectereOp, peerNum, err)
 			}
@@ -633,7 +648,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		}
 	case OpDecisionEval:
 		callID := ev.Call
-		f.dispatchInboundControlAsync(ctx, maxRemoteDecisionTimeout+2*time.Second, func(runCtx context.Context) {
+		f.dispatchInboundControlAsync(ctx, op.NectereOp, maxRemoteDecisionTimeout+2*time.Second, func(runCtx context.Context) {
 			if err := f.HandleDecisionEvalOp(runCtx, peerNum, callID, op); err != nil {
 				log.Printf("[comlinkbridge/federation] decision eval op (peer=%.16s): %v", peerNum, err)
 			}
@@ -648,7 +663,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 			log.Printf("[comlinkbridge/federation] rejected inbound %s from peer %.16s call=%s: %v", op.NectereOp, peerNum, callID, err)
 			return true
 		}
-		f.dispatchInboundControlAsync(ctx, maxComputeRPCTimeout+5*time.Second, func(runCtx context.Context) {
+		f.dispatchInboundControlAsync(ctx, op.NectereOp, maxComputeRPCTimeout+5*time.Second, func(runCtx context.Context) {
 			if err := f.HandleComputeOp(runCtx, peerNum, callID, op); err != nil {
 				log.Printf("[comlinkbridge/federation] compute op (peer=%.16s): %v", peerNum, err)
 			}
@@ -659,7 +674,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		}
 	case OpFabricaReserve, OpFabricaExtend, OpFabricaRelease, OpFabricaCapacity:
 		callID := ev.Call
-		f.dispatchInboundControlAsync(ctx, maxFabricaRPCTimeout+2*time.Second, func(runCtx context.Context) {
+		f.dispatchInboundControlAsync(ctx, op.NectereOp, maxFabricaRPCTimeout+2*time.Second, func(runCtx context.Context) {
 			if err := f.HandleFabricaOp(runCtx, peerNum, callID, op); err != nil {
 				log.Printf("[comlinkbridge/federation] fabrica op %s (peer=%.16s): %v", op.NectereOp, peerNum, err)
 			}
@@ -716,9 +731,9 @@ func (f *PeerSessions) cancelAsyncInbound() {
 	}
 }
 
-func (f *PeerSessions) runAsyncInbound(ctx context.Context, kind asyncInboundKind, timeout time.Duration, fn func(context.Context)) {
+func (f *PeerSessions) runAsyncInbound(ctx context.Context, kind asyncInboundKind, timeout time.Duration, fn func(context.Context)) bool {
 	if f == nil || fn == nil {
-		return
+		return false
 	}
 	f.mu.lockInternal()
 	var sem chan struct{}
@@ -733,11 +748,11 @@ func (f *PeerSessions) runAsyncInbound(ctx context.Context, kind asyncInboundKin
 	if sem == nil {
 		f.mu.unlockInternal()
 		fn(ctx)
-		return
+		return true
 	}
 	if f.closed || f.asyncInboundCancel == nil {
 		f.mu.unlockInternal()
-		return
+		return false
 	}
 	bgCtx := f.asyncInboundCtx
 	f.redialWG.Add(1)
@@ -759,9 +774,10 @@ func (f *PeerSessions) runAsyncInbound(ctx context.Context, kind asyncInboundKin
 		}
 		fn(runCtx)
 	}()
+	return true
 }
 
-func (f *PeerSessions) dispatchInboundControlAsync(parent context.Context, timeout time.Duration, fn func(context.Context)) {
+func (f *PeerSessions) dispatchInboundControlAsync(parent context.Context, opName string, timeout time.Duration, fn func(context.Context)) {
 	if f == nil || fn == nil {
 		return
 	}
@@ -784,7 +800,18 @@ func (f *PeerSessions) dispatchInboundControlAsync(parent context.Context, timeo
 			fn(runCtx)
 		}()
 	default:
-		log.Printf("[comlinkbridge/federation] inbound control semaphore full; rejecting async op")
+		total := inboundCtrlDropTotal.Add(1)
+		now := time.Now().Unix()
+		last := inboundCtrlDropLastUnix.Load()
+		if total <= 5 || (now-last >= 10 && inboundCtrlDropLastUnix.CompareAndSwap(last, now)) {
+			suppressed := inboundCtrlDropSuppr.Swap(0)
+			if total <= 5 {
+				inboundCtrlDropLastUnix.Store(now)
+			}
+			log.Printf("[comlinkbridge/federation] inbound control semaphore full; rejecting async op=%s (cap=%d total=%d suppressed=%d)", opName, cap(inboundControlSem), total, suppressed)
+		} else {
+			inboundCtrlDropSuppr.Add(1)
+		}
 	}
 }
 
@@ -860,6 +887,7 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 	resetHandshakeStateLocked(c)
 	f.invalidateSyncedCommitsForPeer(peerNum)
 	f.failPendingComputeRPCsLocked(peerNum, droppedCallID, ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked(peerNum, droppedCallID, ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers(peerNum, "circuit_dropped")
 
 	isWSPeer := f.isWorkspacePeerLocked(peerNum)

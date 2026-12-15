@@ -119,7 +119,9 @@ func isDataLaneOp(op string) bool {
 		OpPacketHave,
 		OpPacketWant,
 		OpPacketAck,
-		OpPacketSeal:
+		OpPacketSeal,
+		OpArtifactRangeReq,
+		OpArtifactRangeResp:
 		return true
 	default:
 		return false
@@ -166,7 +168,7 @@ func (f *PeerSessions) effectiveTaskBatchWindow() time.Duration {
 }
 
 func (f *PeerSessions) canAcceptInboundPendingLaneLocked(c *hostCircuit, inboundCallID string) bool {
-	if c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified {
+	if c == nil || c.dataChannelV2 || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified {
 		return false
 	}
 	if c.callID == "" || c.callID == inboundCallID {
@@ -331,7 +333,7 @@ func (f *PeerSessions) acquireDataLaneCall(peerNum, fallbackCallID string) (stri
 	}
 	f.mu.lockInternal()
 	c := f.circuits[peerNum]
-	if c == nil || len(c.dataLanes) == 0 {
+	if c == nil || c.dataChannelV2 || len(c.dataLanes) == 0 {
 		f.mu.unlockInternal()
 		return fallbackCallID, nil
 	}
@@ -380,7 +382,7 @@ func (f *PeerSessions) ensureDataLanesAsync(peerNum string) {
 		return
 	}
 	c := f.circuits[peerNum]
-	if c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
+	if c == nil || c.dataChannelV2 || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
 		f.mu.Unlock()
 		return
 	}
@@ -409,7 +411,7 @@ func (f *PeerSessions) ensureDataLanesAsync(peerNum string) {
 	go f.dialDataLanesBG(peerNum, ctrlCallID, client, needed)
 }
 
-func (f *PeerSessions) dialDataLanesBG(peerNum, ctrlCallID string, client *Client, needed int) {
+func (f *PeerSessions) dialDataLanesBG(peerNum, ctrlCallID string, client Carrier, needed int) {
 	defer func() {
 		f.mu.Lock()
 		if c := f.circuits[peerNum]; c != nil {
@@ -497,7 +499,7 @@ func (f *PeerSessions) dialDataLanesBG(peerNum, ctrlCallID string, client *Clien
 	wg.Wait()
 }
 
-func (f *PeerSessions) sendLaneBindFrame(peerNum, laneCallID string, client *Client, laneIdx int) {
+func (f *PeerSessions) sendLaneBindFrame(peerNum, laneCallID string, client Carrier, laneIdx int) {
 	if client == nil || laneCallID == "" {
 		return
 	}
@@ -743,41 +745,11 @@ func (f *PeerSessions) executeTaskBatchFlush(b *peerTaskBatch) {
 	}
 }
 
-// dispatchAgreementAsync runs best-effort openProtocolAgreement off the critical
-// task-dispatch path (and onto a striped data lane when available) so 70+ parallel
-// spawns never serialize on c.callID.
-func (f *PeerSessions) dispatchAgreementAsync(peerNum, fallbackCallID, taskName string, agreeArgs map[string]any) {
-	if f == nil || len(agreeArgs) == 0 {
-		return
-	}
-	f.mu.lockInternal()
-	client := f.client
-	closed := f.closed
-	f.mu.unlockInternal()
-	if closed || client == nil {
-		return
-	}
-	// Copy args so caller cannot race.
-	cp := make(map[string]any, len(agreeArgs))
-	for k, v := range agreeArgs {
-		cp[k] = v
-	}
-	go func() {
-		targetCall, release := f.acquireDataLaneCall(peerNum, fallbackCallID)
-		if release != nil {
-			defer release()
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		f.openProtocolAgreement(ctx, client, peerNum, targetCall, taskName, cp)
-	}()
-}
-
 // sendFrameViaDataLaneOrControl sends raw over a least-loaded striped data lane
 // when op is a data-plane verb and lanes are available, failing open to callID
 // and retrying once on callID if a data lane drops mid-send (except when the
 // durable remote journal marked the attempt outcome unknown).
-func (f *PeerSessions) sendFrameViaDataLaneOrControl(ctx context.Context, client *Client, peerNum, callID string, op remoteOpMessage, raw []byte) error {
+func (f *PeerSessions) sendFrameViaDataLaneOrControl(ctx context.Context, client Carrier, peerNum, callID string, op remoteOpMessage, raw []byte) error {
 	targetCall := callID
 	var release func()
 	if isDataLaneOp(op.NectereOp) {

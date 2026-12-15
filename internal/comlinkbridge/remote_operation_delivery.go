@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
-	"github.com/WillBeebe/nexum/v3/nex"
 	"log"
 	"strings"
 	"time"
@@ -18,8 +17,8 @@ import (
 type remoteDelivery interface {
 	memberRoute(string, *swarm.MemberRecord, bool) (operationRoute, error)
 	returnRoute(context.Context, string, bool) (operationRoute, *HostCapacity, *bool, error)
-	deliverOperation(context.Context, operationRoute, remoteOpMessage, []byte, map[string]any) error
-	recordDispatchAndReserve(RemoteDispatchRecord)
+	deliverOperation(context.Context, operationRoute, remoteOpMessage, []byte) error
+	recordDispatchAndReserve(RemoteDispatchRecord) bool
 	reserveRemoteSlot(string, string, time.Time)
 	resolvePeerCircuit(context.Context, string) (string, int, error)
 	sendV2RawOp(context.Context, string, remoteOpMessage, bool) error
@@ -167,11 +166,32 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	}
 
 	for _, repo := range repos {
-		if task.ReadOnly {
+		needsScopedSnapshot := len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths))
+		var (
+			priorCand        *PriorOutSeed
+			priorSeedErr     error
+			priorSeedChecked bool
+		)
+		if !task.ReadOnly && gen > 1 && !needsScopedSnapshot && !f.autoCheckpointWorkspace {
+			priorCand, priorSeedErr = ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			priorSeedChecked = true
+		}
+		if task.ReadOnly || (!needsScopedSnapshot && !f.autoCheckpointWorkspace && (gen <= 1 || (priorSeedErr == nil && priorCand == nil))) {
+			if !task.ReadOnly {
+				dirty, dErr := IsWorktreeDirty(ctx, repo.dir)
+				if dErr != nil {
+					abortReleases(dErr)
+					return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch check dirty worktree for repo %s (%s): %w", repo.dir, repo.fp, dErr)
+				}
+				if dirty {
+					abortReleases(ErrDirtyWorktree)
+					return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, ErrDirtyWorktree)
+				}
+			}
 			headSHA, hErr := resolveCommitSHA(ctx, repo.dir, "HEAD")
 			if hErr != nil {
 				abortReleases(hErr)
-				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch resolve HEAD for read_only repo %s (%s): %w", repo.dir, repo.fp, hErr)
+				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch resolve HEAD for repo %s (%s): %w", repo.dir, repo.fp, hErr)
 			}
 			specCopy, totalSHA, rel, sErr := f.delivery.syncCommittedRepoToPeerSingleFlight(
 				ctx, peerNum, swarmID, normMem, task.Name, gen,
@@ -224,7 +244,10 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		var prepErr error
 		var seed *PriorOutSeed
 		if gen > 1 {
-			cand, seedErr := ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			cand, seedErr := priorCand, priorSeedErr
+			if !priorSeedChecked {
+				cand, seedErr = ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			}
 			if seedErr != nil {
 				log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed lookup failed (swarm=%s task=%s gen=%d repo=%s): %v; using base HEAD",
 					swarmID, task.Name, gen, repo.fp, seedErr)
@@ -313,15 +336,15 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	return &primary, primarySHA, specs, shaMap, combineReleaseFuncs(releases), nil
 }
 
-// DispatchRemoteTask opens a ProtocolVersionV2 agreement over the peer's hostCircuit
-// and delivers task instructions via fail-closed SayFrame (chunking if >56000 B).
+// DispatchRemoteTask delivers task instructions over the peer's hostCircuit
+// via fail-closed SayFrame (chunking if >56000 B).
 func (f *RemoteOperations) DispatchRemoteTask(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string) error {
 	return f.DispatchRemoteTaskWithNotes(ctx, swarmID, mem, task, witnessNames, "")
 }
 
-// DispatchRemoteTaskWithNotes opens a ProtocolVersionV2 agreement over the peer's
-// hostCircuit, optionally prepares and streams forward CodeSync (Direction="in")
-// without mutating parent HEAD/.git/index, and delivers task instructions + rework notes.
+// DispatchRemoteTaskWithNotes optionally prepares and streams forward CodeSync
+// (Direction="in") over the peer's hostCircuit without mutating parent
+// HEAD/.git/index, and delivers task instructions + rework notes.
 func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string, reworkNotes string) (retErr error) {
 	if f == nil || mem == nil || task == nil {
 		return nil
@@ -330,7 +353,7 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 	if err != nil {
 		return err
 	}
-	peerNum, callID, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.callID, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
+	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
 	normMem := normalizeMember(mem.Name)
 
 	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
@@ -370,7 +393,9 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		PeerNumber:   peerNum,
 		DispatchedAt: now,
 	}
-	f.delivery.recordDispatchAndReserve(rec)
+	if !f.delivery.recordDispatchAndReserve(rec) {
+		return fmt.Errorf("remote member @%s closed before dispatch", normMem)
+	}
 
 	op := remoteOpMessage{
 		NectereOp:          OpTaskDispatch,
@@ -408,30 +433,7 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		return err
 	}
 
-	dissentPolicy := task.DissentPolicy
-	if dissentPolicy == "" {
-		dissentPolicy = "block"
-	}
-	if len(witnessNames) > 1 && dissentPolicy == "block" {
-		dissentPolicy = "block_fast"
-	}
-	agreeArgs := map[string]any{
-		"call":    callID,
-		"purpose": task.Purpose,
-		"outcome": task.AcceptanceCriteria,
-		"scope":   task.Scope,
-		"nonce":   fmt.Sprintf("nectere-%s-%s-g%d", swarmID, task.Name, task.Generation),
-		"terms": map[string]any{
-			"version":           nex.ProtocolVersionV2,
-			"task_id":           task.TaskID,
-			"generation":        task.Generation,
-			"dissent_policy":    dissentPolicy,
-			"success_artifacts": task.Outputs,
-			"failure_artifacts": task.FailureOutputs,
-		},
-	}
-
-	return f.delivery.deliverOperation(ctx, route, op, payload, agreeArgs)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 func (f *RemoteOperations) prepareReviewForwardCodeSync(
@@ -846,7 +848,7 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 		}
 	}
 
-	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 // SendWorkReport transmits an OpWorkReport frame back to peer (auto-chunking
@@ -918,12 +920,45 @@ func (f *RemoteOperations) SendWorkReport(ctx context.Context, peer string, req 
 		CodeSync:       codeSyncSpec,
 		CodeSyncSHA256: codeSyncSHA,
 	}
+	usedPortus := false
+	if req.Content != "" {
+		hasPacketMesh := false
+		if capProv, ok := f.delivery.(packetMeshCapabilityProvider); ok && capProv.peerSupportsPacketMesh(peerNum) {
+			if fetchProv, ok := f.delivery.(packetMeshFetcherProvider); ok && fetchProv.PacketMeshFetcher() != nil {
+				hasPacketMesh = true
+			}
+		}
+		if !hasPacketMesh {
+			if portusProv, ok := f.delivery.(portusWorkReportProvider); ok {
+				signed, shaHex, used, pErr := portusProv.preparePortusWorkReport(
+					peerNum, req.SwarmID, normMem, req.TaskName, req.Generation,
+					req.Slot, req.Summary, req.Outcome, req.Attestation,
+					req.WorkReport, req.SignedWorkReport, []byte(req.Content),
+				)
+				if pErr != nil {
+					return pErr
+				}
+				if used {
+					op.Content = ""
+					op.ArtifactPull = true
+					op.SignedWorkReport = signed
+					op.ArtifactSHA256 = shaHex
+					usedPortus = true
+				}
+			}
+		}
+	}
 	payload, err := json.Marshal(op)
 	if err != nil {
 		return err
 	}
 
-	if ShouldChunkFrame(payload) {
+	if usedPortus {
+		if ShouldChunkFrame(payload) {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+			return fmt.Errorf("%w: frame %s metadata size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		}
+	} else if ShouldChunkFrame(payload) {
 		if req.Content == "" {
 			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
 			return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d with empty content", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
@@ -942,7 +977,7 @@ func (f *RemoteOperations) SendWorkReport(ctx context.Context, peer string, req 
 		}
 	}
 
-	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 // SendWitnessReview transmits an OpWitnessReview frame back to peer via sendFrameOrQueue.
@@ -967,6 +1002,7 @@ func (f *RemoteOperations) SendWitnessReview(ctx context.Context, peer string, r
 		SwarmID:      req.SwarmID,
 		MemberName:   normMem,
 		TaskName:     req.TaskName,
+		Generation:   req.Generation,
 		Dissent:      req.Dissent,
 		Assessment:   req.Assessment,
 		Attestation:  req.Attestation,
@@ -992,7 +1028,7 @@ func (f *RemoteOperations) SendWitnessReview(ctx context.Context, peer string, r
 		}
 	}
 
-	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 // DispatchChildSwarmRaw implements swarm.FederationRawHookDispatcher (v2 only) and

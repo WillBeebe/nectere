@@ -43,56 +43,58 @@ type PeerSessions struct {
 	outboundTransfers *outboundTransferCache
 	msgDedup          *msgIDCache
 
-	mu                 trackingMutex
-	peerDirSnap        atomic.Pointer[peerDirectorySnapshot]
-	authBreaker        atomic.Pointer[PeerAuthBreaker]
-	stickyCount        atomic.Int64
-	client             *Client
-	selfNumber         string
-	maxCalls           int
-	allowedParents     map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
-	allowedWorkers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (outbound compute workers)
-	workspacePeers     map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
-	computePeers       map[string]struct{}
-	hasAllowedParents  atomic.Bool
-	localCapacityFn    func() HostCapacity
-	peerCapacityFn     func(string, HostCapacity) HostCapacity
-	hooks              FederationHooks
-	circuits           map[string]*hostCircuit           // peerNumber -> hostCircuit
-	peerProfiles       map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
-	callToPeer         map[string]string                 // callID -> peerNumber
-	memberToPeer       map[string]string                 // memberKey(swarmID, memberName) -> peerNumber
-	authorizedStreams  map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
-	completedXfers     map[string]*completedTransferEntry
-	pendingXferOps     map[string][]pendingTransferOp
-	repoProbes         map[string]chan []string         // probeID -> tips channel
-	repoProbeCache     map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
-	repoProbeFlight    map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
-	repoProbeCacheTTL  time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)
-	syncCommitMu       sync.Mutex
-	syncedCommits      map[syncedCommitKey]syncedCommitEntry
-	syncCommitFlight   map[syncedCommitKey]*syncedCommitFlight
-	syncedCommitTTL    time.Duration
-	bundleCreateMu     sync.Mutex
-	bundleCache        map[bundleCreateKey]bundleCacheEntry
-	bundleFlight       map[bundleCreateKey]*bundleCreateFlight
-	lastSentWSDigest   map[string]map[string]string                 // peerNumber -> repoFP -> sha256
-	lastPeerWSDigest   map[string]map[string]string                 // peerNumber -> repoFP -> sha256
-	localWSAnnounces   map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
-	stickyHosts        map[stickyAffinityKey]stickyHostRecord       // (swarmID, repoFP, heavyCompute, preferredRole) -> hysteresis state
-	slotReservations   map[string]map[string]virtualSlotReservation // peerNumber -> reservationKey -> 30s expiry
-	slotResSeq         uint64
-	bgCancel           context.CancelFunc
-	bgDone             chan struct{}
-	asyncInboundSem    chan struct{}
-	asyncReviewSem     chan struct{}
-	asyncProbeSem      chan struct{}
-	asyncInboundCtx    context.Context
-	asyncInboundCancel context.CancelFunc
-	redialWG           sync.WaitGroup
-	closed             bool
+	mu                          trackingMutex
+	peerDirSnap                 atomic.Pointer[peerDirectorySnapshot]
+	authBreaker                 atomic.Pointer[PeerAuthBreaker]
+	stickyCount                 atomic.Int64
+	client                      Carrier
+	clientSupportsDataChannelV2 atomic.Bool
+	selfNumber                  string
+	maxCalls                    int
+	allowedParents              map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin (inbound authority)
+	allowedWorkers              map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (outbound compute workers)
+	workspacePeers              map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
+	computePeers                map[string]struct{}
+	hasAllowedParents           atomic.Bool
+	localCapacityFn             func() HostCapacity
+	peerCapacityFn              func(string, HostCapacity) HostCapacity
+	hooks                       FederationHooks
+	circuits                    map[string]*hostCircuit           // peerNumber -> hostCircuit
+	peerProfiles                map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
+	callToPeer                  map[string]string                 // callID -> peerNumber
+	memberToPeer                map[string]string                 // memberKey(swarmID, memberName) -> peerNumber
+	authorizedStreams           map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
+	completedXfers              map[string]*completedTransferEntry
+	pendingXferOps              map[string][]pendingTransferOp
+	repoProbes                  map[string]chan []string         // probeID -> tips channel
+	repoProbeCache              map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
+	repoProbeFlight             map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
+	repoProbeCacheTTL           time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)
+	syncCommitMu                sync.Mutex
+	syncedCommits               map[syncedCommitKey]syncedCommitEntry
+	syncCommitFlight            map[syncedCommitKey]*syncedCommitFlight
+	syncedCommitTTL             time.Duration
+	bundleCreateMu              sync.Mutex
+	bundleCache                 map[bundleCreateKey]bundleCacheEntry
+	bundleFlight                map[bundleCreateKey]*bundleCreateFlight
+	lastSentWSDigest            map[string]map[string]string                 // peerNumber -> repoFP -> sha256
+	lastPeerWSDigest            map[string]map[string]string                 // peerNumber -> repoFP -> sha256
+	localWSAnnounces            map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
+	stickyHosts                 map[stickyAffinityKey]stickyHostRecord       // (swarmID, repoFP, heavyCompute, preferredRole) -> hysteresis state
+	slotReservations            map[string]map[string]virtualSlotReservation // peerNumber -> reservationKey -> 30s expiry
+	slotResSeq                  uint64
+	bgCancel                    context.CancelFunc
+	bgDone                      chan struct{}
+	asyncInboundSem             chan struct{}
+	asyncReviewSem              chan struct{}
+	asyncProbeSem               chan struct{}
+	asyncInboundCtx             context.Context
+	asyncInboundCancel          context.CancelFunc
+	redialWG                    sync.WaitGroup
+	closed                      bool
 
 	wsSendMu       sync.Mutex
+	taskProgress   taskProgressQueue
 	midTaskMu      sync.Mutex
 	midTaskPending map[string]pendingMidTaskTaper
 	operations     *RemoteOperations
@@ -310,11 +312,12 @@ func (f *PeerSessions) StatePath() string {
 	return f.persistence.statePath()
 }
 
-// SwapClient atomically replaces the underlying handset Client after reconnect,
+// SwapClient atomically replaces the underlying handset Carrier after reconnect,
 // invalidating any circuits, verified calls, quotes, and pending compute RPCs
 // bound to the previous client so ComputeCall/ComputeQuote/ComputeRPC never pair
 // the replacement client with an old client's call ID.
-func (f *PeerSessions) SwapClient(client *Client) {
+func (f *PeerSessions) SwapClient(client Carrier) {
+	client = normalizeCarrier(client)
 	f.mu.lockInternal()
 	if f.client != nil && f.client != client {
 		f.callToPeer = make(map[string]string)
@@ -342,11 +345,14 @@ func (f *PeerSessions) SwapClient(client *Client) {
 			c.lastDropReason = disconnectReasonDisconnected
 		}
 		f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 		f.failPendingMidTaskTapers("", "circuit_closed")
 	}
 	f.client = client
+	f.clientSupportsDataChannelV2.Store(client != nil && client.SupportsBinaryDataChannel())
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
+	f.registerDataChannelHandlers(client)
 }
 
 // StartBackground launches the periodic 15s host_heartbeat, remoteLeaseTimeout reaper,
@@ -393,6 +399,7 @@ func (f *PeerSessions) StartBackground(parent context.Context) {
 					f.reassembler.EvictExpired()
 				}
 				f.evictStaleTransfers()
+				f.evictExpiredPortusArtifacts()
 			}
 		}
 	}()
@@ -426,9 +433,12 @@ func (f *PeerSessions) Close() {
 		}
 	}
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
+	clear(f.completedXfers)
 	f.mu.unlockInternal()
+	f.closeTaskProgress()
 	f.closeTaskBatches()
 	for _, ch := range dialDoneChans {
 		close(ch)
@@ -446,11 +456,27 @@ func (f *PeerSessions) Close() {
 	if f.reassembler != nil {
 		f.reassembler.Close()
 	}
+	f.closePortusState()
 	f.persistence.Close()
 }
 
 func (f *PeerSessions) localCapacityLocked() HostCapacity {
-	return buildLocalCapacitySnapshot(f.localCapacityFn, f.hostLabel, f.isDualLaneEnabledLocked())
+	capInfo := buildLocalCapacitySnapshot(f.localCapacityFn, f.hostLabel, f.isDualLaneEnabledLocked())
+	capInfo.Capabilities = f.carrierCapabilities(capInfo.Capabilities)
+	return capInfo
+}
+
+// SupportsBinaryDataChannel reports whether the active Carrier supports
+// capability-gated binary data-channel v2 framing and flow control.
+func (f *PeerSessions) SupportsBinaryDataChannel() bool {
+	return f != nil && f.clientSupportsDataChannelV2.Load()
+}
+
+func (f *PeerSessions) carrierCapabilities(caps []string) []string {
+	if f == nil || !f.clientSupportsDataChannelV2.Load() {
+		return caps
+	}
+	return mergeCapabilities(caps, []string{ComlinkCapDataChannelV2})
 }
 
 // PeerSupportsAgreementV3 reports whether peerNumber is online and advertised comlink-agreement-v3 / v3.0.0.
@@ -498,6 +524,7 @@ func (f *PeerSessions) CircuitInfo(peerNumber string) (CircuitSnapshot, bool) {
 		CallID:            c.callID,
 		BulkCallID:        c.bulkCallID,
 		DataLaneCount:     dataLaneCnt,
+		DataChannelV2:     c.dataChannelV2,
 		State:             c.state,
 		ProtoVersion:      c.protoVersion,
 		PeerPubID:         c.peerPubID,
@@ -584,6 +611,12 @@ func (f *PeerSessions) RegisterRemoteMember(ctx context.Context, swarmID string,
 		f.authorizedStreams[peerNum][sk] = struct{}{}
 		f.memberToPeer[mk] = peerNum
 		callID := existing.callID
+		if f.persistence.config.Load().hasSQL {
+			pc, seq := persistedCircuitLocked(existing), f.persistence.nextRevision()
+			f.mu.Unlock()
+			f.persistCircuitPointOrSnapshot(pc, false, persistedFederationState{}, seq)
+			return callID, nil
+		}
 		snap, seq := f.buildPersistSnapshotLocked()
 		f.mu.Unlock()
 		f.persistSnapshot(snap, seq)
@@ -619,7 +652,6 @@ func (f *PeerSessions) RegisterRemoteMember(ctx context.Context, swarmID string,
 				dialing:      true,
 				dialDone:     dialDone,
 				streams:      map[streamKey]*virtualStream{sk: {SwarmID: swarmID, MemberName: normMem, Role: mem.Role, RegisteredAt: now}},
-				protocols:    make(map[string]string),
 				lastActivity: now,
 			}
 			f.circuits[peerNum] = c
@@ -659,6 +691,12 @@ func (f *PeerSessions) RegisterRemoteMember(ctx context.Context, swarmID string,
 		f.authorizedStreams[peerNum][sk] = struct{}{}
 		f.memberToPeer[mk] = peerNum
 		existingCall := existing.callID
+		if f.persistence.config.Load().hasSQL {
+			pc, seq := persistedCircuitLocked(existing), f.persistence.nextRevision()
+			f.mu.Unlock()
+			f.persistCircuitPointOrSnapshot(pc, false, persistedFederationState{}, seq)
+			return existingCall, nil
+		}
 		snap, seq := f.buildPersistSnapshotLocked()
 		f.mu.Unlock()
 		f.persistSnapshot(snap, seq)
@@ -909,6 +947,7 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 	var hangupCallID string
 	var hangupBulkCallID string
 	var hangupDataCalls []string
+	removedDispatches := f.operations.removeMemberDispatches(swarmID, normMem)
 	if peerNum != "" {
 		if authSet := f.authorizedStreams[peerNum]; authSet != nil {
 			delete(authSet, sk)
@@ -916,7 +955,6 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 				delete(f.authorizedStreams, peerNum)
 			}
 		}
-		f.operations.removeMemberDispatches(swarmID, normMem)
 		if c := f.circuits[peerNum]; c != nil {
 			delete(c.streams, sk)
 			if len(c.streams) == 0 && !c.inbound && !f.isWorkspacePeerLocked(peerNum) {
@@ -946,10 +984,29 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 	}
 	if hangupCallID != "" {
 		f.failPendingComputeRPCsLocked(peerNum, hangupCallID, ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked(peerNum, hangupCallID, ErrArtifactRangeCircuitClosed)
 	}
-	snap, seq := f.buildPersistSnapshotLocked()
-	f.mu.Unlock()
-	f.persistSnapshot(snap, seq)
+	if peerNum == "" && removedDispatches == 0 {
+		f.mu.Unlock()
+		return nil
+	}
+	if peerNum != "" && removedDispatches == 0 && f.persistence.config.Load().hasSQL {
+		var pc persistedCircuit
+		deleted := false
+		if c := f.circuits[peerNum]; c != nil && c.state != CircuitClosed {
+			pc = persistedCircuitLocked(c)
+		} else {
+			pc = persistedCircuit{PeerNumber: peerNum}
+			deleted = true
+		}
+		seq := f.persistence.nextRevision()
+		f.mu.Unlock()
+		f.persistCircuitPointOrSnapshot(pc, deleted, persistedFederationState{}, seq)
+	} else {
+		snap, seq := f.buildPersistSnapshotLocked()
+		f.mu.Unlock()
+		f.persistSnapshot(snap, seq)
+	}
 
 	if hangupCallID != "" && client != nil {
 		_ = client.Hangup(ctx, hangupCallID)
@@ -1039,6 +1096,7 @@ func (f *PeerSessions) ClearAll() {
 	f.memberToPeer = make(map[string]string)
 	f.authorizedStreams = make(map[string]map[streamKey]struct{})
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()

@@ -197,7 +197,6 @@ func TestComputeOps_BidirectionalVerifiedHandshakeAndQuotes(t *testing.T) {
 		state:      CircuitDialing,
 		inbound:    false,
 		streams:    make(map[streamKey]*virtualStream),
-		protocols:  make(map[string]string),
 	}
 	bridgeA.Federation.callToPeer[callA] = numB
 	bridgeA.Federation.mu.Unlock()
@@ -987,7 +986,6 @@ func TestComputeOps_IncompleteHandshakeInvokesNeitherCallback(t *testing.T) {
 		state:      CircuitDialing,
 		inbound:    false,
 		streams:    make(map[streamKey]*virtualStream),
-		protocols:  make(map[string]string),
 	}
 	bridgeA.Federation.callToPeer[callA] = numB
 	bridgeA.Federation.mu.Unlock()
@@ -1078,7 +1076,6 @@ func TestComputeOps_PreHandshakeComputeReqRejectedSynchronously(t *testing.T) {
 		state:      CircuitDialing,
 		inbound:    false,
 		streams:    make(map[streamKey]*virtualStream),
-		protocols:  make(map[string]string),
 	}
 	bridgeA.Federation.callToPeer[callA] = numB
 	bridgeA.Federation.mu.Unlock()

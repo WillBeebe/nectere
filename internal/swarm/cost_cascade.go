@@ -25,6 +25,7 @@ type CascadeRequest struct {
 	NoWidthDowngrade         bool
 	AllowSpillover           bool
 	StrictPin                bool // take the pinned fast-path even for logical lite aliases (when AllowSpillover is false)
+	ExplicitConcreteModel    bool // caller passed a concrete non-auto model (preserves reserve Op A/C spillover while skipping Step-7 re-ranking for verifiers)
 	AllowWTUForTrivial       bool
 	RequireStrictCrossFamily bool
 	IsAuto                   bool
@@ -885,7 +886,8 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 	}
 
-	if profile.scoreEligible && primBV != nil && !primBV.expired && primBV.quotaKnown {
+	skipScoreForExplicitVerifier := req.ExplicitConcreteModel && UsesVerifierReserve(req.QuotaClass, req.Role)
+	if profile.scoreEligible && !skipScoreForExplicitVerifier && primBV != nil && !primBV.expired && primBV.quotaKnown {
 		primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || primBV.recent429s > 0
 		if !primDegraded && prof.isProNextBucket(primBV.meta.BucketID) && !primBV.resetAt.IsZero() &&
 			primBV.resetAt.Sub(eval.now) <= DefaultExpiringPrimaryProtectHours*time.Hour &&

@@ -367,7 +367,7 @@ func TestTelemetryManagerSubprocessReconnect(t *testing.T) {
 	defer b.Close()
 
 	var attempts atomic.Int32
-	b.SetRestartFunc(func(ctx context.Context) (*Client, string, int, error) {
+	b.SetRestartFunc(func(ctx context.Context) (Carrier, string, int, error) {
 		n := attempts.Add(1)
 		if n <= 2 {
 			return nil, "", 0, errors.New("simulated handset restart failure")

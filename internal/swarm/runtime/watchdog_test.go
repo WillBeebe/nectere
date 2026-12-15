@@ -114,6 +114,40 @@ func TestWatchdogRemoteDialingGracePreservesGeneration(t *testing.T) {
 	}
 }
 
+func TestWatchdogRemoteHandshakingGraceAndExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 15, 16, 12, 50, 0, time.UTC)
+	f := &watchFixture{snapshot: WatchSnapshot{
+		Now:           now,
+		HasActive:     true,
+		StalledActive: []StalledActiveTask{{SwarmID: "s", TaskName: "t", Generation: 2, Assignee: "remote", AssigneeConvID: "comlink:s:remote"}},
+		RemoteTargets: map[string]RemoteObservation{RemoteObservationKey("s", "remote", "t"): {Conversation: "comlink:s:remote", Peer: "peer", Elapsed: time.Minute, HasElapsed: true, Comlink: true}},
+		Peers:         []PeerObservation{{PeerNumber: "peer", State: "reconnecting"}},
+	}}
+	w := newTestWatch(f, observerHost{})
+	defer w.Stop()
+	w.Tick()
+	w.Join()
+	if len(f.ofKind(CancelRemote)) != 0 {
+		t.Fatal("transient reconnecting canceled remote lease")
+	}
+	// Transitioning reconnecting -> handshaking must preserve the grace window instead of canceling immediately.
+	f.snapshot.Now = now.Add(2 * time.Second)
+	f.snapshot.Peers = []PeerObservation{{PeerNumber: "peer", State: "handshaking"}}
+	w.Tick()
+	w.Join()
+	if len(f.ofKind(CancelRemote)) != 0 {
+		t.Fatal("transient handshaking canceled remote lease")
+	}
+	// Past defaultRemoteDialingGracePeriod (measured from initial reconnecting tick), cancel fires cleanly.
+	f.snapshot.Now = now.Add(defaultRemoteDialingGracePeriod)
+	w.Tick()
+	w.Join()
+	got := f.ofKind(CancelRemote)
+	if len(got) != 1 || got[0].RemoteCancel.Generation != 2 {
+		t.Fatalf("expected 1 cancel after grace expiry, got %+v", got)
+	}
+}
+
 func TestWatchdogStarvedReadyAndGhostWorkingCommands(t *testing.T) {
 	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	f := &watchFixture{snapshot: WatchSnapshot{

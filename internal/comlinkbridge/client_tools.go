@@ -510,55 +510,45 @@ func (c *Client) AgreementOpen(ctx context.Context, args map[string]any) (json.R
 	return c.CallTool(ctx, "agreement_open", args)
 }
 
-func (c *Client) AgreementApply(ctx context.Context, args map[string]any) (json.RawMessage, error) {
-	return c.CallTool(ctx, "agreement_apply", args)
-}
-
 func (c *Client) AgreementView(ctx context.Context, protocolID string) (json.RawMessage, error) {
 	return c.CallTool(ctx, "agreement_view", map[string]any{"protocol_id": protocolID})
 }
 
-func (c *Client) AgreementReconcile(ctx context.Context, call, request string) (json.RawMessage, error) {
-	args := map[string]any{}
+// AgreementViewOnCall fetches an agreement view, scoping peer_id to call when non-empty.
+func (c *Client) AgreementViewOnCall(ctx context.Context, protocolID, call string) (json.RawMessage, error) {
+	args := map[string]any{"protocol_id": protocolID}
 	if call != "" {
 		args["call"] = call
 	}
-	if request != "" {
-		args["request"] = request
+	return c.CallTool(ctx, "agreement_view", args)
+}
+
+func classifyInboundSayEvent(ev *Event) {
+	if ev == nil || ev.Type != "say" || ev.Text == "" || !strings.Contains(ev.Text, `"nectere_op"`) {
+		return
 	}
-	return c.CallTool(ctx, "agreement_reconcile", args)
-}
-
-func (c *Client) AgreementBroadcast(ctx context.Context, calls []string, accordID string, maxConcurrency int) (json.RawMessage, error) {
-	args := map[string]any{"calls": calls}
-	if accordID != "" {
-		args["accord_id"] = accordID
+	var op remoteOpMessage
+	if json.Unmarshal([]byte(ev.Text), &op) == nil && op.NectereOp != "" {
+		ev.parsedOp = &op
+		telemetry.Default().Comlink.ObserveFrame(normalizeNectereOp(op.NectereOp), int64(len(ev.Text)))
+	} else if opName, ok := extractNectereOp(ev.Text); ok {
+		telemetry.Default().Comlink.ObserveFrame(opName, int64(len(ev.Text)))
 	}
-	if maxConcurrency > 0 {
-		args["max_concurrency"] = maxConcurrency
+}
+
+func resolveApprovedContact(peer string, contacts []Contact) (string, error) {
+	for _, ct := range contacts {
+		if strings.EqualFold(strings.TrimSpace(ct.Name), peer) {
+			if !ct.CommunicationApproved {
+				return "", fmt.Errorf("contact %q is not communication_approved", peer)
+			}
+			if !numberBase36Regex.MatchString(ct.Number) {
+				return "", fmt.Errorf("contact %q has invalid Comlink number", peer)
+			}
+			return ct.Number, nil
+		}
 	}
-	return c.CallTool(ctx, "agreement_broadcast", args)
-}
-
-func (c *Client) AccordOpen(ctx context.Context, call string, spec any) (json.RawMessage, error) {
-	return c.CallTool(ctx, "accord_open", map[string]any{"call": call, "spec": spec})
-}
-
-func (c *Client) AccordApply(ctx context.Context, args map[string]any) (json.RawMessage, error) {
-	return c.CallTool(ctx, "accord_apply", args)
-}
-
-func (c *Client) AccordView(ctx context.Context, accordID string) (json.RawMessage, error) {
-	return c.CallTool(ctx, "accord_view", map[string]any{"accord_id": accordID})
-}
-
-func (c *Client) HandoffSend(ctx context.Context, call string, handoff any, expectedTaskID, expectedResultHash string) (json.RawMessage, error) {
-	return c.CallTool(ctx, "handoff_send", map[string]any{
-		"call":                 call,
-		"handoff":              handoff,
-		"expected_task_id":     expectedTaskID,
-		"expected_result_hash": expectedResultHash,
-	})
+	return "", fmt.Errorf("contact %q not found in handset address book", peer)
 }
 
 // ResolvePeerNumber resolves an exact 128-char Comlink number directly or looks up
@@ -575,16 +565,5 @@ func (c *Client) ResolvePeerNumber(ctx context.Context, peer string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("resolve contact %q: %w", peer, err)
 	}
-	for _, ct := range contacts {
-		if strings.EqualFold(strings.TrimSpace(ct.Name), peer) {
-			if !ct.CommunicationApproved {
-				return "", fmt.Errorf("contact %q is not communication_approved", peer)
-			}
-			if !numberBase36Regex.MatchString(ct.Number) {
-				return "", fmt.Errorf("contact %q has invalid Comlink number", peer)
-			}
-			return ct.Number, nil
-		}
-	}
-	return "", fmt.Errorf("contact %q not found in handset address book", peer)
+	return resolveApprovedContact(peer, contacts)
 }

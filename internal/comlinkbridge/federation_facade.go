@@ -7,6 +7,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/portus"
 	"time"
 )
 
@@ -91,7 +92,7 @@ func (f *FederationBridge) SetStateDir(dir string) error {
 	return f.sessionOwner().SetStateDir(dir)
 }
 
-func (f *FederationBridge) SwapClient(client *Client) {
+func (f *FederationBridge) SwapClient(client Carrier) {
 	f.sessionOwner().SwapClient(client)
 }
 
@@ -373,6 +374,26 @@ func (f *FederationBridge) SendWorkspaceDigestsIfChanged(ctx context.Context, pe
 
 func (f *FederationBridge) SendTransferPipelined(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
 	return f.sessionOwner().SendTransferPipelined(ctx, peerNumber, swarmID, memberName, taskName, kind, payload)
+}
+
+func (f *FederationBridge) SetPortusDirs(stageDir, recvDir string) error {
+	return f.sessionOwner().SetPortusDirs(stageDir, recvDir)
+}
+
+func (f *FederationBridge) SetPortusThresholdBytes(threshold int64) {
+	f.sessionOwner().SetPortusThresholdBytes(threshold)
+}
+
+func (f *FederationBridge) StageAuthorizedArtifact(peerNum, swarmID, taskName, slot string, data []byte) (string, int64, error) {
+	return f.sessionOwner().StageAuthorizedArtifact(peerNum, swarmID, taskName, slot, data)
+}
+
+func (f *FederationBridge) FetchArtifactRange(ctx context.Context, peerNum, swarmID, taskName, slot, sha256Hex string, offset int64, length int) ([]byte, bool, int64, error) {
+	return f.sessionOwner().FetchArtifactRange(ctx, peerNum, swarmID, taskName, slot, sha256Hex, offset, length)
+}
+
+func (f *FederationBridge) PullVerifiedArtifact(ctx context.Context, peerNum, swarmID, memberName, taskName string, generation uint64, slot string, signed *SignedWorkReportManifest, destPath string, opts portus.Options) (portus.Result, error) {
+	return f.sessionOwner().PullVerifiedArtifact(ctx, peerNum, swarmID, memberName, taskName, generation, slot, signed, destPath, opts)
 }
 
 func (f *FederationBridge) sessionOwner() *PeerSessions {

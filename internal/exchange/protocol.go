@@ -82,12 +82,12 @@ type endpoint struct {
 	lastProof             time.Time
 	peerStates            map[string]*probeState
 	clock                 func() time.Time
-	circuitFn             func() (*comlinkbridge.Client, string, error)
-	circuitForFn          func(string) (*comlinkbridge.Client, string, error)
+	circuitFn             func() (comlinkbridge.Carrier, string, error)
+	circuitForFn          func(string) (comlinkbridge.Carrier, string, error)
 	quoteForFn            func(string) (compute.Quote, bool)
 	rpcFn                 func(context.Context, string, []byte) ([]byte, error)
-	agreementOpenFn       func(context.Context, *comlinkbridge.Client, map[string]any) ([]byte, error)
-	verifyProtocolFn      func(context.Context, *comlinkbridge.Client, string, compute.Request) error
+	agreementOpenFn       func(context.Context, comlinkbridge.Carrier, map[string]any) ([]byte, error)
+	verifyProtocolFn      func(context.Context, comlinkbridge.Carrier, string, compute.Request) error
 	beforeLedgerReserveFn func(string)
 }
 
@@ -146,7 +146,7 @@ func (e *endpoint) setOutgoingLocked(peer, call string, now time.Time) {
 	st.lastProof = now
 }
 
-func (e *endpoint) circuitFor(pc PeerConfig) (*comlinkbridge.Client, string, error) {
+func (e *endpoint) circuitFor(pc PeerConfig) (comlinkbridge.Carrier, string, error) {
 	if e.circuitForFn != nil {
 		return e.circuitForFn(pc.Peer)
 	}
@@ -312,7 +312,7 @@ func (e *endpoint) handle(ctx context.Context, peer, call string, data []byte) (
 	return json.Marshal(resp)
 }
 
-func (e *endpoint) provide(ctx context.Context, pc PeerConfig, c *comlinkbridge.Client, call string, m message) (Response, error) {
+func (e *endpoint) provide(ctx context.Context, pc PeerConfig, c comlinkbridge.Carrier, call string, m message) (Response, error) {
 	var out Response
 	var d compute.Decision
 	var err error
@@ -480,8 +480,15 @@ func (e *endpoint) provideReserve(ctx context.Context, pc PeerConfig, j compute.
 	return resp, nil
 }
 
-func verifyProtocol(ctx context.Context, c *comlinkbridge.Client, call string, r compute.Request) error {
-	raw, err := c.CallTool(ctx, "agreement_view", map[string]any{"protocol_id": r.ProtocolID, "call": call})
+func verifyProtocol(ctx context.Context, c comlinkbridge.Carrier, call string, r compute.Request) error {
+	if direct, ok := c.(comlinkbridge.DirectAgreementCarrier); ok {
+		spec, selfID, peerID, err := direct.ViewAgreementOnCall(ctx, r.ProtocolID, call)
+		if err != nil {
+			return fmt.Errorf("provider agreement unavailable: %w", err)
+		}
+		return compute.CheckProtocol(r, spec, peerID, selfID)
+	}
+	raw, err := c.AgreementViewOnCall(ctx, r.ProtocolID, call)
 	if err != nil {
 		return fmt.Errorf("provider agreement unavailable: %w", err)
 	}
@@ -616,7 +623,23 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 		r := compute.Request{Job: j, Agreement: agreement}
 		// The stable nonce and deterministic signatures let Comlink recover the
 		// exact stored opening after unknown delivery without a new operation.
-		openAgreement := func(ctx context.Context, cl *comlinkbridge.Client, args map[string]any) ([]byte, error) {
+		if e.agreementOpenFn == nil {
+			if direct, ok := c.(comlinkbridge.DirectAgreementCarrier); ok {
+				pt := compute.ProtocolTerms(r)
+				terms := pt.Terms
+				protoID, err := direct.OpenAgreementTerms(ctx, call, pt.Purpose, pt.Outcome, pt.Scope, pt.Nonce, &terms)
+				if err != nil {
+					return Response{}, fmt.Errorf("open protocol: %w", err)
+				}
+				if protoID == "" {
+					return Response{}, errors.New("invalid agreement response")
+				}
+				r.ProtocolID = protoID
+				m.Request = &r
+				break
+			}
+		}
+		openAgreement := func(ctx context.Context, cl comlinkbridge.Carrier, args map[string]any) ([]byte, error) {
 			return cl.AgreementOpen(ctx, args)
 		}
 		if e.agreementOpenFn != nil {

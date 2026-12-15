@@ -612,8 +612,11 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	var reportArtifacts lifecycle.ReportArtifacts
 	if method.slot != "" && workOutcome == nex.WorkCompleted {
 		reportArtifacts, ioErr = method.report(arts, req.Content, m.nowForLineage())
-		if method.slot == aggregationSlot {
+		switch method.slot {
+		case aggregationSlot:
 			req.Summary = nonEmpty(req.Summary, "Verified signed Concordia summaries")
+		case counterexampleSlot:
+			req.Summary = nonEmpty(req.Summary, "Instantia found no counterexample in the pinned suite")
 		}
 	} else {
 		reportArtifacts, ioErr = reportAdapter.StoreArtifacts(lifecycle.ReportArtifactCommand{
@@ -774,16 +777,23 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	// Selective @coordinator wake: wake @coordinator ONLY when no independent witnesses exist,
 	// @coordinator is explicitly a required witness, or workOutcome != WorkCompleted.
 	// Skip waking LLM witnesses on deterministic infrastructure/remote/code_sync failed_safely
-	// reports: Nexum cannot accept a failed_safely report, and waking Opus/Gemini verifiers to
-	// reject a 1-line infra error burns quota without adding verification value.
-	skipWitnessWakeOnInfraFailure := workOutcome == nex.WorkFailedSafely && reviewpolicy.IsInfraFailure(rec, nil)
+	// reports when AutoSettle will not auto-retry (or once infra_retry_budget is exhausted):
+	// Nexum requires signed witness reviews before resolving a task as rejected for gen+1, so
+	// suppressing the witness while AutoSettle still has infra retries left strands the task.
+	_, infraBudget := effectiveReworkBudgetsLocked(ls)
+	needsWitnessForAutoInfraRetry := ls.aggregate.AutoSettle() &&
+		len(rec.RequiredWitnesses) > 0 &&
+		!slices.Contains(rec.RequiredWitnesses, RoleCoordinator) &&
+		rec.InfraRetryCount < infraBudget
+	isInfraFailedSafely := workOutcome == nex.WorkFailedSafely && reviewpolicy.IsInfraFailure(rec, nil)
+	skipWitnessWakeOnInfraFailure := isInfraFailedSafely && !needsWitnessForAutoInfraRetry
 	mentions := slices.Clone(rec.RequiredWitnesses)
 	if skipWitnessWakeOnInfraFailure {
 		mentions = []string{RoleCoordinator}
 	}
 	wakeCoord := len(rec.RequiredWitnesses) == 0 ||
 		slices.Contains(rec.RequiredWitnesses, RoleCoordinator) ||
-		workOutcome != nex.WorkCompleted
+		(workOutcome != nex.WorkCompleted && !(isInfraFailedSafely && needsWitnessForAutoInfraRetry))
 	if wakeCoord && !slices.Contains(mentions, RoleCoordinator) {
 		mentions = append(mentions, RoleCoordinator)
 	}

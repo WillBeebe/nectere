@@ -191,7 +191,20 @@ func TestCL4_ActionCardSchemaSizeCapAndEd25519Verification(t *testing.T) {
 	signedAt := time.Date(2026, 12, 9, 16, 45, 0, 0, time.UTC)
 	signed, err := SignActionCardReply(ownerID, ActionCardReply{Schema: ActionCardReplySchema, CardID: "ev-effect-1", ActionID: "approve", Text: "Retry with idempotency key", Nonce: "deadbeef12345678", SwarmID: "sw-cl4", TaskName: "t10", CallID: fmt.Sprintf("%064x", 1), SignerNumber: testPeerNum("mother00", "b"), SignedAt: signedAt})
 	must(t, err)
-	canonJSON, _ := json.Marshal(actionCardReplySigningPayload{ActionCardReplySchema, signed.CardID, signed.ActionID, signed.Text, signed.Nonce, signed.SwarmID, signed.TaskName, signed.GateID, signed.CallID, signed.SignerNumber, ownerPub.Signing, signedAt.UTC()})
+	canonJSON, _ := json.Marshal(struct {
+		Schema       string    `json:"schema"`
+		CardID       string    `json:"card_id"`
+		ActionID     string    `json:"action_id"`
+		Text         string    `json:"text,omitempty"`
+		Nonce        string    `json:"nonce"`
+		SwarmID      string    `json:"swarm_id,omitempty"`
+		TaskName     string    `json:"task_name,omitempty"`
+		GateID       string    `json:"gate_id,omitempty"`
+		CallID       string    `json:"call_id,omitempty"`
+		SignerNumber string    `json:"signer_number,omitempty"`
+		OwnerPubKey  []byte    `json:"owner_pub_key"`
+		SignedAt     time.Time `json:"signed_at"`
+	}{ActionCardReplySchema, signed.CardID, signed.ActionID, signed.Text, signed.Nonce, signed.SwarmID, signed.TaskName, signed.GateID, signed.CallID, signed.SignerNumber, ownerPub.Signing, signedAt.UTC()})
 	check(t, ed25519.Verify(ed25519.PublicKey(ownerPub.Signing), append([]byte("comlink/action-card-reply/v1\x00"), canonJSON...), signed.Signature), "independent Ed25519 verification failed")
 	must(t, VerifyActionCardReply(signed, ed25519.PublicKey(ownerPub.Signing)))
 	tampered := signed

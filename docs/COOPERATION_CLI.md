@@ -1,8 +1,8 @@
 # Verified swarm tasks
 
-Use `nex_task_create` to require either a reproduced binary or a verified numerical aggregate. Set the digest on one task or on each applicable entry in `tasks`. Use a separate task for each method. Declare one primary output (default `output`). Nectere adds the evidence slot, binds the method and policy to the signed task, and generates both artifacts. The worker cannot fill the evidence slot. Unpinned tasks keep the existing acceptance hash.
+Use `nex_task_create` to require a reproduced binary, a verified numerical aggregate or a behavioral check. Set the digest on one task or on each applicable entry in `tasks`. Use a separate task for each method. Declare one primary output (default `output`). Nectere adds the evidence slot, binds the method and policy to the signed task, and generates both artifacts. The worker cannot fill the evidence slot. Unpinned tasks keep the existing acceptance hash.
 
-Before reporting, approve sharing the binary or the signed summaries with the swarm. Reviewers and downstream consumers can read both artifacts. Keep credentials, private keys, source data and machine paths out of task content. The operator controls the staging directory, trusted keys and the choice of policy.
+Before reporting, approve sharing the binary, signed summaries or behavioral evidence with the swarm. Reviewers and downstream consumers can read both artifacts. Keep credentials, private keys, source data and machine paths out of task content. The operator controls the staging directory, trusted keys and the choice of policy.
 
 ## Reproduce a build
 
@@ -34,6 +34,21 @@ dag-ctl aggregate --input study.json
 Use `result.aggregation_sha256` as the task's `aggregation_sha256`. This digest covers the study, normalized trusted keys and effective thresholds. You can obtain it before any labs respond. Have the worker fill `summaries` with signed lab summaries and supply the complete JSON document as the `content` string of `nex_work_report`.
 
 Nectere checks the policy digest and each signature and calculates the sample-count-weighted result. The primary artifact is a Legatus report. The `aggregation` slot holds the exact submitted JSON. A missing lab is visible in the report even when quorum is met. Below quorum, the CLI returns an attention report without a mean and a completed swarm report fails. The verifier recomputes the result at acceptance. The signed summaries disclose counts and statistics. This workflow provides no differential privacy.
+
+## Require a behavioral check
+
+[Instantia](https://github.com/WillBeebe/instantia/tree/v0.1.0) checks whether a calendar formatter preserves the date in the supplied time zone. Nectere runs the installed calendar adapter locally. It supports the fixed suite and a bounded exploration regenerated from an approved seed. The evidence cannot supply a command, executable or file path.
+
+1. Review the candidate, rule, cases and signing identities. Retain the signed claim’s SHA-256 from the approved `instantia open` result independently of the worker’s proof. Put this digest in `counterexample_sha256` when creating the task. For batch creation, set it inside each applicable `tasks` entry.
+
+```json
+{"name":"calendar","purpose":"Preserve the date at the supplied offset","counterexample_sha256":"<approved claim SHA-256>"}
+```
+
+2. Have the challenger and reviewer [sign their observations](https://github.com/WillBeebe/instantia/blob/v0.1.0/docs/PROTOCOL.md). For a local preview, run `instantia gate -proof evidence.json -pin "$pin"` with the retained digest. The proof includes public identities, inputs, expectations and actual outputs. Share it only with an approved swarm.
+3. Submit the canonical JSON from `evidence.json` as the `content` string of `nex_work_report`. Nectere verifies the claim and both observations and recomputes the cases. Only `no_counterexample_in_suite` permits a completed report. A confirmed counterexample, an inconclusive run or invalid evidence blocks completion. Passing covers only the tested inputs.
+
+The primary artifact contains the computed Instantia result. The reserved `counterexample` slot holds the exact submitted proof bytes. At acceptance, Nectere repeats verification and checks the result and proof against the signed report. The method hash is `nex.Hash([2]string{"nectere/instantia-gate/v1", pin})`. A revised candidate requires a new approved claim and task. A receipt for delivering evidence alone cannot pass this check.
 
 ## Find available peers
 
@@ -74,7 +89,7 @@ Use [trusted pipeline bindings](VESTIGIUM.md) to recheck stale claims. Inspect t
 
 ## Test both repositories locally
 
-The default build uses the released Nexum module. To check both methods against a sibling checkout containing `nex.VerifyRequiredMethod`, run the following from Nectere. The temporary module file keeps local paths out of `go.mod`.
+The default build uses the released Nexum module. To check all three methods against a sibling checkout containing `nex.VerifyRequiredMethod`, run the following from Nectere. The temporary module file keeps local paths out of `go.mod`.
 
 ```sh
 scratch=$(mktemp -d)

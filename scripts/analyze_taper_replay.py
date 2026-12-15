@@ -27,6 +27,7 @@ import argparse
 from collections import defaultdict
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -139,13 +140,136 @@ FALSE_POLARITY_TOKENS = frozenset(
 )
 
 
+def _normalize_token(raw: str | None) -> str:
+    return (raw or "").strip().lower()
+
+
+def _bucket_roles(bucket: dict[str, Any]) -> set[str]:
+    roles: set[str] = set()
+    for r in bucket.get("roles") or []:
+        tok = _normalize_token(str(r))
+        if tok:
+            roles.add(tok)
+    role_str = str(bucket.get("role") or "")
+    for part in role_str.split(","):
+        tok = _normalize_token(part)
+        if tok:
+            roles.add(tok)
+    return roles
+
+
+class ProfileModelIndex:
+    """Declarative model rank/checkpoint/tier lookup loaded from a ModelProfile JSON."""
+
+    def __init__(self, source_path: str | None = None) -> None:
+        self.source_path = source_path
+        self.rank_by_token: dict[str, int] = {}
+        self.thinking_checkpoint_by_token: dict[str, str] = {}
+        self.thinking_checkpoints: set[str] = set()
+        self.next_tier_tokens: set[str] = set()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], source_path: str | None = None) -> ProfileModelIndex:
+        idx = cls(source_path=source_path)
+        next_or_lite_buckets: set[str] = set()
+        for b in data.get("buckets") or []:
+            if not isinstance(b, dict):
+                continue
+            bid = _normalize_token(str(b.get("bucket_id") or ""))
+            roles = _bucket_roles(b)
+            if bid and ("next" in roles or "lite" in roles):
+                next_or_lite_buckets.add(bid)
+
+        models = [m for m in (data.get("models") or []) if isinstance(m, dict)]
+        cp_counts: dict[str, int] = defaultdict(int)
+        model_cp: list[str] = []
+        model_is_next: list[bool] = []
+        for m in models:
+            bid = _normalize_token(str(m.get("bucket_id") or ""))
+            is_next = bid in next_or_lite_buckets
+            model_is_next.append(is_next)
+            cp = "" if is_next else _normalize_token(str(m.get("checkpoint") or ""))
+            model_cp.append(cp)
+            if cp:
+                cp_counts[cp] += 1
+
+        idx.thinking_checkpoints = {cp for cp, cnt in cp_counts.items() if cnt >= 2}
+
+        for m, cp, is_next in zip(models, model_cp, model_is_next):
+            keys: list[str] = []
+            code = _normalize_token(str(m.get("code") or ""))
+            if code:
+                keys.append(code)
+                prefix = "model_placeholder_"
+                if code.startswith(prefix) and len(code) > len(prefix):
+                    keys.append(code[len(prefix) :])
+            alias = _normalize_token(str(m.get("alias") or ""))
+            if alias:
+                keys.append(alias)
+            for a in m.get("aliases") or []:
+                al = _normalize_token(str(a))
+                if al:
+                    keys.append(al)
+            label = _normalize_token(str(m.get("label") or ""))
+            if label:
+                keys.append(label)
+
+            rank_raw = m.get("rank")
+            rank: int | None = None
+            try:
+                rv = int(rank_raw)
+                if 1 <= rv <= 4:
+                    rank = rv
+            except (TypeError, ValueError):
+                rank = None
+
+            for k in keys:
+                if rank is not None:
+                    idx.rank_by_token[k] = rank
+                if is_next:
+                    idx.next_tier_tokens.add(k)
+                elif cp in idx.thinking_checkpoints:
+                    idx.thinking_checkpoint_by_token[k] = cp
+        return idx
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> ProfileModelIndex:
+        p = Path(path).expanduser()
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"Model profile JSON must be an object: {p}")
+        return cls.from_dict(data, source_path=str(p))
+
+
+def load_profile_index(profile_path: str | Path | None = None) -> ProfileModelIndex:
+    """Load a ModelProfile index from explicit path, NECTERE_MODEL_PROFILE_FILE, or public default."""
+    if profile_path is not None and str(profile_path).strip():
+        return ProfileModelIndex.from_file(profile_path)
+    env_path = os.environ.get("NECTERE_MODEL_PROFILE_FILE", "").strip()
+    if env_path:
+        return ProfileModelIndex.from_file(env_path)
+    default_path = (
+        Path(__file__).resolve().parent.parent
+        / "internal"
+        / "swarm"
+        / "modelprofile"
+        / "profiles"
+        / "public_default.json"
+    )
+    if default_path.is_file():
+        return ProfileModelIndex.from_file(default_path)
+    return ProfileModelIndex()
+
+
 def _is_model_tier_group(norm_group: str) -> bool:
     if norm_group in MODEL_TIER_GROUPS:
         return True
     return any(sub in norm_group for sub in MODEL_TIER_SUBSTRINGS)
 
 
-def _normalize_thinking_checkpoint(norm_group: str) -> str:
+def _normalize_thinking_checkpoint(
+    norm_group: str, profile_index: ProfileModelIndex | None = None
+) -> str:
     if _is_model_tier_group(norm_group):
         return ""
     for prefix in ("alpha", "beta", "peer2", "pro"):
@@ -162,20 +286,32 @@ def _normalize_thinking_checkpoint(norm_group: str) -> str:
         or norm_group.startswith("opus_")
     ):
         return "opus"
+    if profile_index is not None and norm_group in profile_index.thinking_checkpoints:
+        return norm_group
     return ""
 
 
-def _is_next_tier_model_token(raw: str) -> bool:
-    m = (raw or "").strip().lower()
+def _is_next_tier_model_token(
+    raw: str, profile_index: ProfileModelIndex | None = None
+) -> bool:
+    m = _normalize_token(raw)
     if not m:
         return False
-    return any(tok in m for tok in NEXT_TIER_MODEL_TOKENS)
+    if any(tok in m for tok in NEXT_TIER_MODEL_TOKENS):
+        return True
+    return profile_index is not None and m in profile_index.next_tier_tokens
 
 
-def _detect_thinking_checkpoint_from_model(raw: str) -> str:
-    m = (raw or "").strip().lower()
-    if not m or _is_next_tier_model_token(m):
+def _detect_thinking_checkpoint_from_model(
+    raw: str, profile_index: ProfileModelIndex | None = None
+) -> str:
+    m = _normalize_token(raw)
+    if not m or _is_next_tier_model_token(m, profile_index):
         return ""
+    if profile_index is not None and m in profile_index.thinking_checkpoint_by_token:
+        return _normalize_thinking_checkpoint(
+            profile_index.thinking_checkpoint_by_token[m], profile_index
+        )
     for tok in ("alpha", "beta", "peer2", "opus"):
         if tok in m:
             return tok
@@ -192,10 +328,16 @@ def _detect_thinking_checkpoint_from_model(raw: str) -> str:
 
 def _collect_trial_models(row: dict[str, Any]) -> list[str]:
     models: list[str] = []
-    for field in ("initial_model", "final_model"):
-        val = (row.get(field) or "").strip()
-        if val:
-            models.append(val)
+    init_val = (row.get("initial_model") or "").strip()
+    if init_val:
+        models.append(init_val)
+    # Auto-escalation on blocking dissent can legitimately move a worker onto
+    # an off-ladder global rung; enforce isolation on final_model only when no
+    # escalation occurred (matching taper_store.go).
+    if int(row.get("escalation_count") or 0) == 0:
+        final_val = (row.get("final_model") or "").strip()
+        if final_val:
+            models.append(final_val)
     raw_switches = (row.get("switches_json") or "").strip()
     if raw_switches:
         try:
@@ -213,7 +355,9 @@ def _collect_trial_models(row: dict[str, Any]) -> list[str]:
     return models
 
 
-def validate_taper_trial_isolation(row: dict[str, Any]) -> str | None:
+def validate_taper_trial_isolation(
+    row: dict[str, Any], profile_index: ProfileModelIndex | None = None
+) -> str | None:
     """Validate strict category & checkpoint isolation matching taper_store.go."""
     cat = (row.get("category") or "").strip().lower()
     grp = (row.get("checkpoint_group") or "").strip().lower()
@@ -229,12 +373,12 @@ def validate_taper_trial_isolation(row: dict[str, Any]) -> str | None:
     if cat == "thinking_effort":
         if _is_model_tier_group(grp):
             return f"thinking_effort cannot use model_tier checkpoint_group {grp!r}"
-        want_cp = _normalize_thinking_checkpoint(grp)
+        want_cp = _normalize_thinking_checkpoint(grp, profile_index)
         seen_cp = ""
         for m in models:
-            if _is_next_tier_model_token(m):
+            if _is_next_tier_model_token(m, profile_index):
                 return f"thinking_effort cannot enroll Next-tier model {m!r}"
-            detected = _detect_thinking_checkpoint_from_model(m)
+            detected = _detect_thinking_checkpoint_from_model(m, profile_index)
             if detected:
                 if want_cp and detected != want_cp:
                     return f"thinking_effort cohort {grp!r} cannot mix model {m!r} ({detected})"
@@ -242,20 +386,24 @@ def validate_taper_trial_isolation(row: dict[str, Any]) -> str | None:
                     return f"thinking_effort mixes checkpoints {seen_cp!r} and {detected!r}"
                 seen_cp = detected
     else:
-        if _normalize_thinking_checkpoint(grp):
+        if _normalize_thinking_checkpoint(grp, profile_index):
             return f"model_tier cannot use thinking_effort checkpoint_group {grp!r}"
         for m in models:
-            detected = _detect_thinking_checkpoint_from_model(m)
+            detected = _detect_thinking_checkpoint_from_model(m, profile_index)
             if detected:
                 return f"model_tier cannot mix thinking-effort model {m!r} ({detected})"
     return None
 
 
-def classify_model_rank(model: str) -> int | None:
+def classify_model_rank(
+    model: str, profile_index: ProfileModelIndex | None = None
+) -> int | None:
     """Map a model string onto Nectere cost rank 1..4 (None when unspecified)."""
-    m = (model or "").strip().lower()
+    m = _normalize_token(model)
     if not m:
         return None
+    if profile_index is not None and m in profile_index.rank_by_token:
+        return profile_index.rank_by_token[m]
     rank1_subs = (
         "flash-lite",
         "flash lite",
@@ -361,24 +509,45 @@ def _finite_float(val: Any, default: float = 0.0) -> float:
     return f if math.isfinite(f) else default
 
 
-def _cost_exclusion_reasons(row: dict[str, Any], has_cost_valid_col: bool) -> list[str]:
+def _note_tokens(notes: str) -> set[str]:
+    return {tok.strip().lower() for tok in notes.split(";") if tok.strip()}
+
+
+def _cost_exclusion_reasons(
+    row: dict[str, Any],
+    has_cost_valid_col: bool,
+    *,
+    strict_cost_valid: bool = False,
+) -> list[str]:
     reasons: list[str] = []
     if has_cost_valid_col:
         cv = row.get("cost_valid")
-        if cv is not None:
+        if cv is None:
+            if strict_cost_valid:
+                reasons.append("cost_valid=null")
+        else:
             try:
                 if int(cv) == 0:
                     reasons.append("cost_valid=0")
             except (TypeError, ValueError):
                 reasons.append("cost_valid=invalid")
-    notes_low = str(row.get("notes") or "").lower()
+    note_toks = _note_tokens(str(row.get("notes") or ""))
     for tok in COST_EXCLUDE_NOTE_TOKENS:
-        if tok in notes_low:
+        if tok in note_toks:
             reasons.append(tok)
     try:
         cost = float(row.get("cost_estimate_usd") or 0.0)
         if not math.isfinite(cost):
             reasons.append("non_finite_cost")
+        elif cost < 0.0:
+            reasons.append("negative_cost")
+        elif cost == 0.0:
+            has_usage = (
+                int(row.get("total_tokens") or 0) > 0
+                or int(row.get("thinking_tokens") or 0) > 0
+                or int(row.get("total_model_calls") or 0) > 0
+            )
+            reasons.append("zero_cost_with_usage" if has_usage else "zero_cost_missing_telemetry")
     except (TypeError, ValueError):
         reasons.append("invalid_cost")
     return reasons
@@ -402,7 +571,11 @@ def _dissent_aware_flags(row: dict[str, Any]) -> tuple[bool, bool, bool, bool]:
 
 
 def _summarize_taper_arm(
-    arm: str, rows: list[dict[str, Any]], has_cost_valid_col: bool
+    arm: str,
+    rows: list[dict[str, Any]],
+    has_cost_valid_col: bool,
+    *,
+    strict_cost_valid: bool = False,
 ) -> dict[str, Any]:
     n = len(rows)
     if n == 0:
@@ -410,6 +583,7 @@ def _summarize_taper_arm(
             "arm": arm,
             "n": 0,
             "n_cost_valid": 0,
+            "n_cost_valid_null": 0,
             "n_cost_excluded": 0,
             "cost_excluded_reasons": {},
             "accepted_count": 0,
@@ -422,6 +596,7 @@ def _summarize_taper_arm(
             "rework_trial_count": 0,
             "total_cost_usd_valid": 0.0,
             "mean_cost_usd": None,
+            "median_cost_usd": None,
             "mean_heavy_calls": 0.0,
             "mean_total_calls": 0.0,
             "heavy_call_share_pct": 0.0,
@@ -444,7 +619,9 @@ def _summarize_taper_arm(
     dissent_trial_count = 0
     rework_trial_count = 0
     n_cost_valid = 0
+    n_cost_valid_null = 0
     sum_cost_valid = 0.0
+    valid_costs: list[float] = []
     cost_excl_reasons: dict[str, int] = defaultdict(int)
     sum_heavy = 0
     sum_calls = 0
@@ -477,13 +654,19 @@ def _summarize_taper_arm(
         if r_cnt > 0 or gen > 1:
             rework_trial_count += 1
 
-        excl = _cost_exclusion_reasons(row, has_cost_valid_col)
+        if has_cost_valid_col and row.get("cost_valid") is None:
+            n_cost_valid_null += 1
+        excl = _cost_exclusion_reasons(
+            row, has_cost_valid_col, strict_cost_valid=strict_cost_valid
+        )
         if excl:
             for r in excl:
                 cost_excl_reasons[r] += 1
         else:
+            c_val = float(row.get("cost_estimate_usd") or 0.0)
             n_cost_valid += 1
-            sum_cost_valid += float(row.get("cost_estimate_usd") or 0.0)
+            sum_cost_valid += c_val
+            valid_costs.append(c_val)
 
         sum_heavy += int(row.get("heavy_model_calls") or 0)
         sum_calls += int(row.get("total_model_calls") or 0)
@@ -508,10 +691,12 @@ def _summarize_taper_arm(
             escalated_trials += 1
 
     mean_cost = (sum_cost_valid / n_cost_valid) if n_cost_valid > 0 else None
+    median_cost = percentile_float(valid_costs, 0.50) if valid_costs else None
     return {
         "arm": arm,
         "n": n,
         "n_cost_valid": n_cost_valid,
+        "n_cost_valid_null": n_cost_valid_null,
         "n_cost_excluded": n - n_cost_valid,
         "cost_excluded_reasons": dict(sorted(cost_excl_reasons.items())),
         "accepted_count": accepted_count,
@@ -524,6 +709,7 @@ def _summarize_taper_arm(
         "rework_trial_count": rework_trial_count,
         "total_cost_usd_valid": sum_cost_valid,
         "mean_cost_usd": mean_cost,
+        "median_cost_usd": median_cost,
         "mean_heavy_calls": sum_heavy / n,
         "mean_total_calls": sum_calls / n,
         "heavy_call_share_pct": (100.0 * sum_heavy / sum_calls) if sum_calls > 0 else 0.0,
@@ -596,6 +782,13 @@ def _apply_control_deltas(treat: dict[str, Any], ctrl: dict[str, Any]) -> None:
         if (c_mean is not None and t_mean is not None and c_mean > 0)
         else None
     )
+    c_med = ctrl.get("median_cost_usd")
+    t_med = treat.get("median_cost_usd")
+    median_cost_saved_pct = (
+        (100.0 * (c_med - t_med) / c_med)
+        if (c_med is not None and t_med is not None and c_med > 0)
+        else None
+    )
     heavy_red_pct = (
         100.0 * (ctrl["mean_heavy_calls"] - treat["mean_heavy_calls"]) / ctrl["mean_heavy_calls"]
         if ctrl["mean_heavy_calls"] > 0
@@ -613,6 +806,7 @@ def _apply_control_deltas(treat: dict[str, Any], ctrl: dict[str, Any]) -> None:
     )
     treat["deltas_vs_control"] = {
         "cost_saved_pct": cost_saved_pct,
+        "median_cost_saved_pct": median_cost_saved_pct,
         "heavy_call_reduction_pct": heavy_red_pct,
         "thinking_token_saved_pct": think_saved_pct,
         "accept_delta_pp": treat["accept_rate_pct"] - ctrl["accept_rate_pct"],
@@ -696,12 +890,22 @@ def effective_confidence(row: dict[str, Any]) -> float:
     return c
 
 
-def classify_obs_model_arm(model: str, ab_group: str) -> str:
-    m = (model or "").strip().lower()
-    g = (ab_group or "").strip().lower()
-    if "v5xs" in m or g == "v5xs":
+def classify_obs_model_arm(
+    model: str, ab_group: str, *, fallback_used: bool = False
+) -> str:
+    """Classify the executed model arm, checking model before ab_group so v4xs
+    fallback rows on v5xs-assigned traffic are never conflated with v5xs."""
+    m = _normalize_token(model)
+    g = _normalize_token(ab_group)
+    if "v4xs" in m:
+        if fallback_used and g == "v5xs":
+            return "v4xs_fallback"
+        return "v4xs"
+    if "v5xs" in m:
         return "v5xs"
-    if "v4xs" in m or g == "v4xs":
+    if g == "v5xs":
+        return "v5xs"
+    if g == "v4xs":
         return "v4xs"
     return g if g else "other"
 
@@ -796,8 +1000,12 @@ def analyze_connection(
     conn: sqlite3.Connection,
     *,
     expected_treatment_pct: float = 50.0,
+    profile_index: ProfileModelIndex | None = None,
+    strict_cost_valid: bool = False,
 ) -> dict[str, Any]:
     """Run the full read-only audit against an open SQLite connection."""
+    if profile_index is None:
+        profile_index = load_profile_index()
     taper_cols = _table_columns(conn, "jev_taper_trials")
     obs_cols = _table_columns(conn, "jev_observations")
     out_cols = _table_columns(conn, "jev_outcomes")
@@ -829,12 +1037,12 @@ def analyze_connection(
             ORDER BY created_at_ns ASC, trial_id ASC""",
         )
 
-    cohorts_map: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    cohorts_map: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     rejected_trials: list[dict[str, str]] = []
     valid_trials: list[dict[str, Any]] = []
 
     for row in taper_rows:
-        err = validate_taper_trial_isolation(row)
+        err = validate_taper_trial_isolation(row, profile_index)
         if err is not None:
             rejected_trials.append(
                 {
@@ -848,11 +1056,13 @@ def analyze_connection(
         exp_id = (row.get("experiment_id") or "").strip() or "default"
         cat = (row.get("category") or "").strip().lower()
         grp = (row.get("checkpoint_group") or "").strip().lower()
+        mode = (row.get("mode") or "").strip().lower() or "<empty>"
         row["experiment_id"] = exp_id
         row["category"] = cat
         row["checkpoint_group"] = grp
+        row["mode"] = mode
         row["arm"] = (row.get("arm") or "").strip()
-        cohorts_map[(exp_id, cat, grp)].append(row)
+        cohorts_map[(exp_id, cat, grp, mode)].append(row)
         valid_trials.append(row)
 
     cohorts: list[dict[str, Any]] = []
@@ -863,7 +1073,7 @@ def analyze_connection(
     srm_cohorts: list[dict[str, Any]] = []
 
     for key in sorted(cohorts_map.keys()):
-        exp_id, cat, grp = key
+        exp_id, cat, grp, mode = key
         c_rows = cohorts_map[key]
         ctrl_rows = [r for r in c_rows if r["arm"].lower() == "control"]
         treat_by_arm: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -871,10 +1081,17 @@ def analyze_connection(
             if r["arm"].lower() != "control":
                 treat_by_arm[r["arm"]].append(r)
 
-        ctrl_stats = _summarize_taper_arm("control", ctrl_rows, has_cost_valid_col)
+        ctrl_stats = _summarize_taper_arm(
+            "control", ctrl_rows, has_cost_valid_col, strict_cost_valid=strict_cost_valid
+        )
         treatments: list[dict[str, Any]] = []
         for arm_name in sorted(treat_by_arm.keys()):
-            tr_stats = _summarize_taper_arm(arm_name, treat_by_arm[arm_name], has_cost_valid_col)
+            tr_stats = _summarize_taper_arm(
+                arm_name,
+                treat_by_arm[arm_name],
+                has_cost_valid_col,
+                strict_cost_valid=strict_cost_valid,
+            )
             _apply_control_deltas(tr_stats, ctrl_stats)
             treatments.append(tr_stats)
 
@@ -887,19 +1104,13 @@ def analyze_connection(
         srm_all = compute_two_arm_srm(
             len(ctrl_rows), treat_n_all, expected_treatment_pct=expected_treatment_pct
         )
-        ab_rows = [r for r in c_rows if (r.get("mode") or "").strip().lower() == "ab"]
-        srm_ab = None
-        if ab_rows:
-            ab_ctrl = sum(1 for r in ab_rows if r["arm"].lower() == "control")
-            ab_treat = sum(1 for r in ab_rows if r["arm"].lower() == "treatment")
-            srm_ab = compute_two_arm_srm(
-                ab_ctrl, ab_treat, expected_treatment_pct=expected_treatment_pct
-            )
+        srm_ab = srm_all if mode == "ab" else None
 
         srm_entry = {
             "experiment_id": exp_id,
             "category": cat,
             "checkpoint_group": grp,
+            "mode": mode,
             "all_modes": srm_all,
             "ab_mode_only": srm_ab,
             "other_arms": other_arms_all,
@@ -910,6 +1121,7 @@ def analyze_connection(
             "experiment_id": exp_id,
             "category": cat,
             "checkpoint_group": grp,
+            "mode": mode,
             "total_trials": len(c_rows),
             "control": ctrl_stats,
             "treatments": treatments,
@@ -941,7 +1153,7 @@ def analyze_connection(
     cheap_baseline: list[dict[str, Any]] = []
 
     for row in valid_trials:
-        init_rank = classify_model_rank(row.get("initial_model") or "")
+        init_rank = classify_model_rank(row.get("initial_model") or "", profile_index)
         is_baseline_like = (
             row["arm"].lower() == "control" or int(row.get("switch_count") or 0) == 0
         )
@@ -1016,6 +1228,7 @@ def analyze_connection(
     grouped_obs: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     obs_v5xs_n = 0
     obs_v4xs_n = 0
+    obs_v4xs_fallback_n = 0
     outcomes_joined = 0
 
     for row in obs_joined_rows:
@@ -1025,11 +1238,15 @@ def analyze_connection(
         swarm_id = (row.get("swarm_id") or "").strip() or "<empty>"
         source = "replay" if is_replay_row(row) else "live"
         model = (row.get("model") or "").strip() or "<empty>"
-        model_arm = classify_obs_model_arm(model, row.get("ab_group") or "")
+        ab_group = row.get("ab_group") or ""
+        fallback_used = bool(int(row.get("fallback_used") or 0))
+        model_arm = classify_obs_model_arm(model, ab_group, fallback_used=fallback_used)
         if model_arm == "v5xs":
             obs_v5xs_n += 1
         elif model_arm == "v4xs":
             obs_v4xs_n += 1
+        elif model_arm == "v4xs_fallback":
+            obs_v4xs_fallback_n += 1
         grouped_obs[(hook, swarm_id, source, model_arm, model)].append(row)
 
     per_hook_swarm_groups: list[dict[str, Any]] = []
@@ -1201,6 +1418,8 @@ def analyze_connection(
             "has_outcomes_table": has_out_table,
             "has_cost_valid_column": has_cost_valid_col,
             "taper_columns": taper_cols,
+            "profile_source": profile_index.source_path,
+            "strict_cost_valid": strict_cost_valid,
             "read_only": True,
         },
         "totals": {
@@ -1229,10 +1448,11 @@ def analyze_connection(
             if (global_ab_ctrl + global_ab_treat) > 0
             else None,
             "cohorts": srm_cohorts,
+            "observations_v4xs_fallback_count": obs_v4xs_fallback_n,
             "observations_ab_v4xs_share_10pct": compute_two_arm_srm(
-                obs_v5xs_n, obs_v4xs_n, expected_treatment_pct=10.0
+                obs_v5xs_n + obs_v4xs_fallback_n, obs_v4xs_n, expected_treatment_pct=10.0
             )
-            if (obs_v5xs_n + obs_v4xs_n) > 0
+            if (obs_v5xs_n + obs_v4xs_fallback_n + obs_v4xs_n) > 0
             else None,
         },
         "hook_calibration": {
@@ -1252,7 +1472,7 @@ def open_sqlite_readonly(db_path: Path) -> sqlite3.Connection:
     if resolved.is_dir():
         raise IsADirectoryError(f"Expected SQLite database file, got directory: {db_path}")
     uri = f"file:{quote(str(resolved), safe='/')}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
+    conn = sqlite3.connect(uri, uri=True, timeout=5.0)
     conn.execute("PRAGMA query_only = ON")
     return conn
 
@@ -1261,10 +1481,18 @@ def analyze_db(
     db_path: str | Path,
     *,
     expected_treatment_pct: float = 50.0,
+    profile_path: str | Path | None = None,
+    strict_cost_valid: bool = False,
 ) -> dict[str, Any]:
+    profile_index = load_profile_index(profile_path)
     conn = open_sqlite_readonly(Path(db_path))
     try:
-        return analyze_connection(conn, expected_treatment_pct=expected_treatment_pct)
+        return analyze_connection(
+            conn,
+            expected_treatment_pct=expected_treatment_pct,
+            profile_index=profile_index,
+            strict_cost_valid=strict_cost_valid,
+        )
     finally:
         conn.close()
 
@@ -1305,7 +1533,7 @@ def format_report_text(report: dict[str, Any]) -> str:
             continue
         for c in cat_cohorts:
             lines.append(
-                f"  Cohort ({c['experiment_id']}, {c['category']}, {c['checkpoint_group']}) "
+                f"  Cohort ({c['experiment_id']}, {c['category']}, {c['checkpoint_group']}, mode={c.get('mode', '<empty>')}) "
                 f"total={c['total_trials']}"
             )
             arms = [c["control"], *c["treatments"]]
@@ -1318,14 +1546,16 @@ def format_report_text(report: dict[str, Any]) -> str:
                     d = a["deltas_vs_control"]
                     delta_str = (
                         f" | vs_ctrl: cost_saved={_fmt_opt_pct(d['cost_saved_pct'])} "
+                        f"med_saved={_fmt_opt_pct(d.get('median_cost_saved_pct'))} "
                         f"gen1_da_delta={d['dissent_aware_gen1_accept_delta_pp']:+.1f}pp "
                         f"think_saved={_fmt_opt_pct(d['thinking_token_saved_pct'])}"
                     )
                 cost_str = _fmt_opt_float(a["mean_cost_usd"], ".4f")
+                med_str = _fmt_opt_float(a.get("median_cost_usd"), ".4f")
                 lines.append(
                     f"    arm={a['arm']} n={a['n']} (cost_valid={a['n_cost_valid']}, excl={a['n_cost_excluded']}) "
                     f"accept={a['accept_rate_pct']:.1f}% gen1_da={a['dissent_aware_gen1_accept_rate_pct']:.1f}% "
-                    f"(raw_gen1={a['raw_gen1_accept_rate_pct']:.1f}%) mean_cost=${cost_str} "
+                    f"(raw_gen1={a['raw_gen1_accept_rate_pct']:.1f}%) mean_cost=${cost_str} med_cost=${med_str} "
                     f"think_tok={a['mean_thinking_tokens']:.1f} heavy_calls={a['mean_heavy_calls']:.2f}"
                     f"{delta_str}"
                 )
@@ -1419,11 +1649,24 @@ def main(argv: list[str] | None = None) -> int:
         default=50.0,
         help="Expected treatment allocation percentage for SRM chi-square test (default: 50.0)",
     )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="Optional ModelProfile JSON path for resolving opaque model IDs/ranks/checkpoints (defaults to NECTERE_MODEL_PROFILE_FILE or public_default.json)",
+    )
+    parser.add_argument(
+        "--strict-cost-valid",
+        action="store_true",
+        help="Exclude rows where cost_valid IS NULL from cost aggregates when the column exists",
+    )
     args = parser.parse_args(argv)
 
     try:
         report = analyze_db(
-            args.db, expected_treatment_pct=args.expected_treatment_pct
+            args.db,
+            expected_treatment_pct=args.expected_treatment_pct,
+            profile_path=args.profile,
+            strict_cost_valid=args.strict_cost_valid,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"error: {exc}", file=sys.stderr)

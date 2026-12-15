@@ -582,7 +582,7 @@ func startTestBridge(t *testing.T, cl *Client, ev chan Event, dataDir string, mg
 func seedCircuitState(f *FederationBridge, peerNum, callID string, state CircuitState, proto int, verified bool, cap HostCapacity) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.circuits[peerNum] = &hostCircuit{peerNumber: peerNum, callID: callID, state: state, answered: state == CircuitOnline, protoVersion: proto, helloVerified: verified, capacity: cap, streams: map[streamKey]*virtualStream{}, protocols: map[string]string{}}
+	f.circuits[peerNum] = &hostCircuit{peerNumber: peerNum, callID: callID, state: state, answered: state == CircuitOnline, protoVersion: proto, helloVerified: verified, capacity: cap, streams: map[streamKey]*virtualStream{}}
 	if callID != "" {
 		f.callToPeer[callID] = peerNum
 	}

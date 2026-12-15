@@ -540,7 +540,7 @@ func (f *PeerSessions) HandleFabricaOp(ctx context.Context, peerNum, callID stri
 	return f.handleFabricaReq(ctx, peerNum, peerPubID, replyCallID, protoVer, client, op.NectereOp, op.Payload)
 }
 
-func (f *PeerSessions) authorizeInboundFabricaPeer(peerNum, callID string, isResp bool) (replyCallID, peerPubID string, protoVer int, client *Client, err error) {
+func (f *PeerSessions) authorizeInboundFabricaPeer(peerNum, callID string, isResp bool) (replyCallID, peerPubID string, protoVer int, client Carrier, err error) {
 	if !numberBase36Regex.MatchString(peerNum) {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
 		return "", "", 0, nil, ErrPeerNotAllowed
@@ -620,7 +620,7 @@ func (f *PeerSessions) handleFabricaResp(peerNum string, payload json.RawMessage
 	return nil
 }
 
-func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID, callID string, protoVer int, client *Client, opKind string, payload json.RawMessage) error {
+func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID, callID string, protoVer int, client Carrier, opKind string, payload json.RawMessage) error {
 	var wireReq fabricaWireRequest
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
@@ -772,7 +772,8 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 	}
 }
 
-func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubID string, client *Client, now time.Time, requireFuture bool) (fabricaadmit.LeaseRef, error) {
+func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubID string, client Carrier, now time.Time, requireFuture bool) (fabricaadmit.LeaseRef, error) {
+	client = normalizeCarrier(client)
 	if err := auth.Authority.Validate(); err != nil {
 		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
 	}

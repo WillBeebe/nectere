@@ -59,29 +59,30 @@ func hasSwarmDirGlobTask(swarmID, taskName string) bool {
 // CreateTaskRequest appends a task to the swarm's GoalPlan (immediately if deps are
 // finalized, or automatically upon upstream finalization for upfront multi-stage graphs).
 type CreateTaskRequest struct {
-	SwarmID            string            `json:"swarm_id"`
-	CallerConvID       string            `json:"caller_conv_id"`
-	Name               string            `json:"name"`
-	Purpose            string            `json:"purpose"`
-	AcceptanceCriteria string            `json:"acceptance_criteria,omitempty"`
-	ReproductionSHA256 string            `json:"reproduction_sha256,omitempty"`
-	AggregationSHA256  string            `json:"aggregation_sha256,omitempty"`
-	Scope              string            `json:"scope,omitempty"`
-	CostTier           string            `json:"cost_tier,omitempty"`         // trivial | standard | complex | critical
-	HeavyCompute       *bool             `json:"heavy_compute,omitempty"`     // optional override; nil infers from name/purpose/tags
-	RequiredAgent      string            `json:"required_agent,omitempty"`    // restrict auto-dispatch & next_ready steals to this agent archetype
-	ReserveForAgent    string            `json:"reserve_for_agent,omitempty"` // alias for required_agent
-	CapabilityTags     []string          `json:"capability_tags,omitempty"`   // optional required capability tags on assigned worker
-	OwnedPaths         []string          `json:"owned_paths,omitempty"`
-	ReadPaths          []string          `json:"read_paths,omitempty"`
-	ReadOnly           bool              `json:"read_only,omitempty"`
-	Outputs            []string          `json:"outputs,omitempty"`
-	FailureOutputs     []string          `json:"failure_outputs,omitempty"`
-	DependsOn          []PendingTaskDep  `json:"depends_on,omitempty"`
-	ContextRefs        []ContextRef      `json:"context_refs,omitempty"`
-	GateDependencies   []TaskGateDepSpec `json:"gate_dependencies,omitempty"`
-	Witnesses          []string          `json:"witnesses,omitempty"`
-	DissentPolicy      string            `json:"dissent_policy,omitempty"` // block | block_fast (default when >=2 witnesses) | record
+	SwarmID              string            `json:"swarm_id"`
+	CallerConvID         string            `json:"caller_conv_id"`
+	Name                 string            `json:"name"`
+	Purpose              string            `json:"purpose"`
+	AcceptanceCriteria   string            `json:"acceptance_criteria,omitempty"`
+	ReproductionSHA256   string            `json:"reproduction_sha256,omitempty"`
+	AggregationSHA256    string            `json:"aggregation_sha256,omitempty"`
+	CounterexampleSHA256 string            `json:"counterexample_sha256,omitempty"`
+	Scope                string            `json:"scope,omitempty"`
+	CostTier             string            `json:"cost_tier,omitempty"`         // trivial | standard | complex | critical
+	HeavyCompute         *bool             `json:"heavy_compute,omitempty"`     // optional override; nil infers from name/purpose/tags
+	RequiredAgent        string            `json:"required_agent,omitempty"`    // restrict auto-dispatch & next_ready steals to this agent archetype
+	ReserveForAgent      string            `json:"reserve_for_agent,omitempty"` // alias for required_agent
+	CapabilityTags       []string          `json:"capability_tags,omitempty"`   // optional required capability tags on assigned worker
+	OwnedPaths           []string          `json:"owned_paths,omitempty"`
+	ReadPaths            []string          `json:"read_paths,omitempty"`
+	ReadOnly             bool              `json:"read_only,omitempty"`
+	Outputs              []string          `json:"outputs,omitempty"`
+	FailureOutputs       []string          `json:"failure_outputs,omitempty"`
+	DependsOn            []PendingTaskDep  `json:"depends_on,omitempty"`
+	ContextRefs          []ContextRef      `json:"context_refs,omitempty"`
+	GateDependencies     []TaskGateDepSpec `json:"gate_dependencies,omitempty"`
+	Witnesses            []string          `json:"witnesses,omitempty"`
+	DissentPolicy        string            `json:"dissent_policy,omitempty"` // block | block_fast (default when >=2 witnesses) | record
 }
 
 // CreateTask declares a task and anchors it into Nexum GoalStore once upstream pins exist.
@@ -273,7 +274,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		if len(outputs) == 0 {
 			outputs = []string{"output"}
 		}
-		if req.ReproductionSHA256 != "" || req.AggregationSHA256 != "" {
+		if req.methodCount() > 0 {
 			var err error
 			outputs, err = req.methodOutputs(outputs, m.nowForLineage())
 			if err != nil {
@@ -454,6 +455,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			Purpose:               pt.req.Purpose,
 			ReproductionSHA256:    pt.req.ReproductionSHA256,
 			AggregationSHA256:     pt.req.AggregationSHA256,
+			CounterexampleSHA256:  pt.req.CounterexampleSHA256,
 			AcceptanceCriteria:    nonEmpty(pt.req.AcceptanceCriteria, "Satisfy task purpose with verifiable primary-source evidence"),
 			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
 			CostTier:              pt.costTier,
