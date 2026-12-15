@@ -171,3 +171,111 @@ func TestRemoteWitnessQuotaExhaustion_RecordsBucketAndCascades(t *testing.T) {
 	wantTrue(t, !h.mgr.quotaCtrl.IsFrozen("anthropic"), "remote 3p 429 must not freeze local anthropic quotaCtrl")
 	wantEq(t, fs.state().Members["ver-anth"].ModelFamily, "anthropic", "strict cross-family kept ver-anth on anthropic")
 }
+
+func TestRemoteWorkerQuotaExhaustion_RecordsBucketCascadesSoftAndPreservesStrictPin(t *testing.T) {
+	t.Setenv(EnvMeshPlacementPolicy, "")
+	withSyntheticMultiBucketProfile(t)
+	h := newCascadeHarness(t)
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{
+		synthBucketAlpha:     60,
+		synthBucketFlashNext: 95,
+		synthBucketProNext:   55,
+		synthBucketBetaWTU:   50,
+		synthBucket3P:        85,
+	}))
+	fed := &reviewDispatchRecordingFed{}
+	fed.selectFn = func(RemoteHostProfileRequest) (RemoteHostProfileSelection, error) {
+		return RemoteHostProfileSelection{Local: false, Peer: "peer-wq1"}, nil
+	}
+	h.mgr.SetFederationDispatcher(fed)
+
+	f := h.initSwarm("conv-coord-wq1", "Remote Worker Quota Cascade", "Verify remote worker 429 cascades soft workers without blaming verifier or breaking strict pin", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoEscalate = boolPtr(false)
+		r.AutoDispatch = boolPtr(false)
+		r.InfraRetryBudget = 3
+	})
+	spawn := func(name, role, mdl string, allowSpillover bool) *MemberRecord {
+		t.Helper()
+		m, err := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+			SwarmID:        f.id,
+			CallerConvID:   f.coordConv,
+			Name:           name,
+			Role:           role,
+			Model:          mdl,
+			Transport:      TransportComlink,
+			ComlinkPeer:    "auto",
+			AllowSpillover: allowSpillover,
+			StrictModelPin: !allowSpillover && role == RoleWorker,
+			StartParked:    true,
+			Brief:          "member " + name,
+		})
+		noErr(t, err, "SpawnMember", name)
+		return m
+	}
+	wSoft1 := spawn("w-soft-1", RoleWorker, "flash-next", true)
+	wSoft2 := spawn("w-soft-2", RoleWorker, "flash-next", true)
+	wStrict := spawn("w-strict", RoleWorker, "flash-next", false)
+	vAnth := spawn("ver-anth", RoleVerifier, "opus-high", false)
+	wantEq(t, wSoft1.BucketID, synthBucketFlashNext, "wSoft1 initial bucket")
+	wantEq(t, wSoft2.BucketID, synthBucketFlashNext, "wSoft2 initial bucket")
+	wantEq(t, wStrict.BucketID, synthBucketFlashNext, "wStrict initial bucket")
+	wantEq(t, vAnth.BucketID, synthBucket3P, "vAnth initial bucket")
+	wantTrue(t, wStrict.ExplicitModelPin && !wStrict.AllowSpillover, "wStrict is strictly pinned")
+
+	const workerQuota429 = `remote worker execution failed: rpc /exa.language_server_pb.LanguageServerService/WaitForConversationFullyIdle status 500: {"code":"internal","message":"transport error (ResourceExhausted, HTTP 429): Individual quota reached."}`
+	flashEnum := wSoft1.ModelEnum
+
+	f.task("tw-1", "task tw-1", func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-anth"} })
+	f.task("tw-2", "task tw-2", func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-anth"} })
+	f.task("tw-3", "task tw-3", func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-anth"} })
+	f.claim("tw-1", "w-soft-1")
+	f.claim("tw-2", "w-soft-2")
+	f.claim("tw-3", "w-strict")
+
+	// 1. First worker 429 records count=1; w-soft-1 stays on flash-next for now.
+	_, err := h.mgr.SubmitRemoteWorkReport(f.id, "w-soft-1", "tw-1", workerQuota429, workerQuota429, "output", nex.WorkFailedSafely, &nex.ExecutionAttestation{ModelID: flashEnum})
+	noErr(t, err, "SubmitRemoteWorkReport tw-1")
+	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucketFlashNext), 1, "flash-next 429 count after tw-1")
+	wantEq(t, f.state().Members["w-soft-1"].BucketID, synthBucketFlashNext, "w-soft-1 stays at count=1")
+
+	// 2. Second worker 429 hits count=2; soft worker w-soft-2 cascades off flash-next immediately.
+	_, err = h.mgr.SubmitRemoteWorkReport(f.id, "w-soft-2", "tw-2", workerQuota429, workerQuota429, "output", nex.WorkFailedSafely, &nex.ExecutionAttestation{ModelID: flashEnum})
+	noErr(t, err, "SubmitRemoteWorkReport tw-2")
+	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucketFlashNext), 2, "flash-next 429 count after tw-2")
+	wSoft2After := f.state().Members["w-soft-2"]
+	wantTrue(t, wSoft2After.BucketID != synthBucketFlashNext, "w-soft-2 should cascade off %s, still %s", synthBucketFlashNext, wSoft2After.BucketID)
+
+	// 3. LLM-authored verifier dissent quoting the worker's 429 must NOT blame or cascade ver-anth's 3P bucket,
+	// and AutoSettle InfraRetry (gen 1->2) must proactively cascade w-soft-1 off flash-next before re-lease.
+	quotedDissent := "VERIFY-RECEIPT name=tw-1 observed_bytes=0 receipt_ok=no Blocking dissent: worker reported: " + workerQuota429
+	_, err = h.mgr.SubmitRemoteWitnessReview(f.id, "ver-anth", "tw-1", true, quotedDissent, &nex.ExecutionAttestation{ModelID: synthCodeOpusHigh})
+	noErr(t, err, "SubmitRemoteWitnessReview tw-1 quoted")
+	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucket3P), 0, "3P 429 count must stay 0 when verifier only quotes worker 429")
+	wantEq(t, f.state().Members["ver-anth"].BucketID, synthBucket3P, "ver-anth must stay on 3P")
+	st := f.state()
+	wantEq(t, st.Tasks["tw-1"].Generation, uint64(2), "tw-1 auto-retried to gen 2")
+	wantTrue(t, st.Members["w-soft-1"].BucketID != synthBucketFlashNext, "w-soft-1 should cascade off %s on gen 2 infra retry, still %s", synthBucketFlashNext, st.Members["w-soft-1"].BucketID)
+
+	// 4. Strictly pinned worker increments the bucket 429 count but stays pinned to flash-next.
+	_, err = h.mgr.SubmitRemoteWorkReport(f.id, "w-strict", "tw-3", workerQuota429, workerQuota429, "output", nex.WorkFailedSafely, &nex.ExecutionAttestation{ModelID: flashEnum})
+	noErr(t, err, "SubmitRemoteWorkReport tw-3")
+	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucketFlashNext), 3, "flash-next 429 count after tw-3")
+	wantEq(t, f.state().Members["w-strict"].BucketID, synthBucketFlashNext, "strictly pinned worker must stay on flash-next")
+	_, err = h.mgr.SubmitRemoteWitnessReview(f.id, "ver-anth", "tw-3", true, quotedDissent, &nex.ExecutionAttestation{ModelID: synthCodeOpusHigh})
+	noErr(t, err, "SubmitRemoteWitnessReview tw-3 quoted")
+	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucket3P), 0, "3P 429 count still 0 after second quoted dissent")
+	wantEq(t, f.state().Members["w-strict"].BucketID, synthBucketFlashNext, "strictly pinned worker stays pinned on gen 2 infra retry")
+
+	// 5. Stale late 429 attested against the old flash-next model after w-soft-2 already switched
+	// charges flash-next only and does not poison w-soft-2's new bucket.
+	f.task("tw-4", "task tw-4", func(r *CreateTaskRequest) { r.Witnesses = []string{"ver-anth"} })
+	f.claim("tw-4", "w-soft-2")
+	newBucket := f.state().Members["w-soft-2"].BucketID
+	newEnum := f.state().Members["w-soft-2"].ModelEnum
+	_, err = h.mgr.SubmitRemoteWorkReport(f.id, "w-soft-2", "tw-4", workerQuota429, workerQuota429, "output", nex.WorkFailedSafely, &nex.ExecutionAttestation{ModelID: flashEnum})
+	noErr(t, err, "SubmitRemoteWorkReport tw-4 stale")
+	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucketFlashNext), 4, "stale worker 429 charges old flash-next bucket")
+	wantEq(t, h.mgr.BucketController().Recent429Count(newBucket), 0, "stale worker 429 must not charge new bucket")
+	wantEq(t, f.state().Members["w-soft-2"].ModelEnum, newEnum, "stale worker 429 must not re-cascade w-soft-2")
+}

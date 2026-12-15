@@ -355,3 +355,42 @@ func TestStaleHostObservationsAndReplacementWorkerFencing(t *testing.T) {
 		t.Fatalf("replacement release leaked capacity: bucket=%+v famInFlight=%d", st, f.InFlight("google"))
 	}
 }
+
+func TestBucketAdmission_FrozenBucketNotUnfrozenByUnknownSameWindow(t *testing.T) {
+	now := time.Date(2026, 12, 15, 18, 25, 0, 0, time.UTC)
+	reset := now.Add(6 * time.Hour)
+	ba := NewBucketAdmission(32, nil, nil)
+	curNow := now
+	ba.SetClockForTests(func() time.Time { return curNow })
+	meta := BucketMeta{BucketID: "b-flash", Family: "google", Unit: "calls"}
+	models := []lsclient.ModelInfo{{ModelEnum: "M1", Label: "Flash", BucketID: "b-flash", QuotaKnown: true, QuotaPct: 1.5, ResetTime: reset.Format(time.RFC3339)}}
+	ba.UpdateObservationsSeq(1, models, BucketObservations{
+		ByBucket: map[string]BucketObservation{
+			"b-flash": {Meta: meta, AnyEnabled: true, QuotaKnown: true, QuotaPct: 1.5, ResetAt: reset, Frozen: true},
+		},
+	}, now)
+	// Proto3-omitted zero arriving as QuotaKnown=false with the same unexpired reset must keep the bucket frozen at 0%.
+	models[0].QuotaKnown = false
+	models[0].QuotaPct = 0
+	curNow = now.Add(time.Minute)
+	ba.UpdateObservationsSeq(2, models, BucketObservations{
+		ByBucket: map[string]BucketObservation{
+			"b-flash": {Meta: meta, AnyEnabled: true, QuotaKnown: false, QuotaPct: 0, ResetAt: reset, Frozen: false},
+		},
+	}, curNow)
+	st, ok := ba.Status("b-flash")
+	if !ok || !st.Frozen || !st.QuotaKnown || st.QuotaPct != 0 {
+		t.Fatalf("expected frozen 0%% bucket in same window, got ok=%v st=%+v", ok, st)
+	}
+	// Once the reset window passes, an expired observation clears the freeze.
+	curNow = reset.Add(time.Second)
+	ba.UpdateObservationsSeq(3, models, BucketObservations{
+		ByBucket: map[string]BucketObservation{
+			"b-flash": {Meta: meta, AnyEnabled: true, QuotaKnown: false, Expired: true},
+		},
+	}, curNow)
+	st, _ = ba.Status("b-flash")
+	if st.Frozen || st.QuotaKnown {
+		t.Fatalf("expected freeze cleared after reset expiry, got st=%+v", st)
+	}
+}
