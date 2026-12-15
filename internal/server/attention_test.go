@@ -96,9 +96,9 @@ func TestHandleResolveAttention_AccordDeadlockedAndReworkExhausted(t *testing.T)
 	}
 }
 
-func TestSwarmJS_RendersEscalationCardsWithoutPermissionButtons(t *testing.T) {
+func TestSwarmJS_HidesAutonomousNoticesFromBlockers(t *testing.T) {
 	var combined strings.Builder
-	for _, mod := range appJSFamilyModules("swarm") {
+	for _, mod := range append(appJSFamilyModules("swarm"), "assets/js/01_format.js") {
 		raw, err := fs.ReadFile(embeddedAssets, mod)
 		if err != nil {
 			t.Fatalf("read embedded %s: %v", mod, err)
@@ -108,16 +108,24 @@ func TestSwarmJS_RendersEscalationCardsWithoutPermissionButtons(t *testing.T) {
 	}
 	src := combined.String()
 	for _, want := range []string{
-		"function mountEscalationCard(",
 		"const isPerm = kind === 'pending_permission';",
-		"Accord deadlocked",
-		"Rework limit reached",
-		"data-attn-dismiss",
-		"data-attn-guide",
+		"isActionableAttention",
 		"isMemberApprovalAttention",
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("expected swarm JS modules to contain %q", want)
+		}
+	}
+	// Deadlocked accords and exhausted rework are handled by the coordinator;
+	// the dashboard must not render guidance/dismiss cards for them.
+	for _, gone := range []string{
+		"function mountEscalationCard(",
+		"Rework limit reached",
+		"data-attn-guide",
+		"Optional guidance for @coordinator",
+	} {
+		if strings.Contains(src, gone) {
+			t.Fatalf("expected swarm JS modules to drop %q", gone)
 		}
 	}
 }

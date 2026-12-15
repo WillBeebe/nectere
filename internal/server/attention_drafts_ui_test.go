@@ -65,26 +65,26 @@ runPromise((async()=>{
   const escalation = {kind:'rework_exhausted',id:'e',revision:'one',pending:true};
   sw = {...sw,attention:[question,escalation]};
   await refresh();
+  assert(region.cards.length===1,'autonomous notices are not rendered as blockers');
   const type = (i,value) => {
     const input = region.cards[i].input;
     input.value=value; input.input();
   };
   type(0,'old answer');
-  type(1,'old guidance');
   // Force a full redraw without changing the decisions.
   C.domKeyCache.delete(region);
   sw = {...sw,board_seq:2};
   await refresh();
-  assert(region.cards[0].innerHTML.includes('old answer') && region.cards[1].input.value==='old guidance','same decisions preserve drafts');
-  assert(announcements.length===2 && reads===0,'no repeated announcements or hidden reads');
+  assert(region.cards.length===1 && region.cards[0].innerHTML.includes('old answer'),'same decisions preserve drafts');
+  assert(announcements.length===1 && reads===0,'only actionable decisions are announced');
   sw = {...sw,attention:[{...question,revision:'two',questions:[{question:'Which branch?'}]},escalation]};
   await refresh();
-  assert(!region.cards[0].innerHTML.includes('old answer') && region.cards[1].input.value==='old guidance','only revised answer cleared');
+  assert(!region.cards[0].innerHTML.includes('old answer'),'revised answer cleared');
   sw = {...sw,attention:[sw.attention[0],{...escalation,revision:'two'}]};
   await refresh();
   await refresh();
-  assert(region.cards[1].input.value==='' && announcements.length===4,'each changed decision announced once');
-  assert(Object.keys(C.view().attentionDrafts).length===1,'stale drafts pruned');
+  assert(region.cards.length===1 && announcements.length===2,'notice revisions stay silent');
+  assert(Object.keys(C.view().attentionDrafts).length<=1,'stale drafts pruned');
   notesOpen=true;
   await refresh();
   assert(reads===1,'visible notes loaded');

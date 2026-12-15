@@ -1,5 +1,10 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
+  // Only permission requests and questions surface as UI blockers; autonomous
+  // notices (deadlocked accords, exhausted rework) stay with the coordinator.
+  const isActionableAttn = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a)
+    : Boolean(a && a.pending && (a.kind === 'pending_permission'
+      || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
   const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag } = N.fmt;
   const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
@@ -518,7 +523,7 @@
       effectiveTaskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage)
     ));
     const issueAs = allAccords.filter((a) => accordBucket(a) === 'failed');
-    const pendingAttns = sw ? (sw.attention || []).filter((a) => a.pending) : [];
+    const pendingAttns = sw ? (sw.attention || []).filter(isActionableAttn) : [];
     if (sw) renderBoardHeaderBar(sw);
     syncOverviewBoardControls(v);
     const isGraph = v.overviewMode === 'graph';
@@ -734,7 +739,7 @@
         if (ct.status === 'incomplete' && !lin.supersededBy.has(ct.name)) hasFailed = true;
       }
     }
-    const ownAttn = (sum?.pending_attention || 0) > 0;
+    const ownAttn = (sum?.pending_actions || 0) > 0;
     let [maxDepth, descCount, childHot, childIssue] = [baseDepth, 1, false, false];
     let subTasks = sum?.task_count ?? (cached ? Object.keys(cached.tasks || {}).length : 0);
     let subAcc = sum?.accepted_tasks ?? (cached ? Object.values(cached.tasks || {}).filter((x) => x?.status === 'accepted').length : 0);

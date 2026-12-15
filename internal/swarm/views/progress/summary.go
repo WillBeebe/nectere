@@ -3,6 +3,7 @@ package progress
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -25,6 +26,28 @@ func compactOutcome(stats model.EffectiveTaskStats, pending, open int) string {
 	default:
 		return fmt.Sprintf("Tasks accepted · %d/%d", stats.Accepted, stats.EffectiveTotal)
 	}
+}
+
+// IsUserActionableAttentionKind reports whether a pending attention kind needs
+// a person to answer in the UI (permission requests and questions). Autonomous
+// notices such as deadlocked accords or exhausted rework stay with the
+// coordinator and are not surfaced as UI blockers.
+func IsUserActionableAttentionKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "question_answered" {
+		return false
+	}
+	return k == "pending_permission" || strings.Contains(k, "question")
+}
+
+func countPendingActions(attention []model.AttentionEvent) int {
+	n := 0
+	for _, ev := range attention {
+		if ev.Pending && IsUserActionableAttentionKind(ev.Kind) {
+			n++
+		}
+	}
+	return n
 }
 
 func BuildSwarmSummaryWithStats(st *model.SwarmSnapshot, depth int, eff model.EffectiveTaskStats, pendingAtt int) model.SwarmSummary {
@@ -73,6 +96,7 @@ func BuildSwarmSummaryWithStats(st *model.SwarmSnapshot, depth int, eff model.Ef
 		OpenAccords:        openAccords,
 		TotalAccords:       len(st.Accords),
 		PendingAttention:   pendingAtt,
+		PendingActions:     countPendingActions(st.Attention),
 		Depth:              depth,
 		ParentSwarmID:      parentSwarmID,
 		ParentTaskName:     parentTaskName,

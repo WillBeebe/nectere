@@ -1,5 +1,10 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
+  // Only permission requests and questions surface as UI blockers; autonomous
+  // notices (deadlocked accords, exhausted rework) stay with the coordinator.
+  const isActionableAttn = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a)
+    : Boolean(a && a.pending && (a.kind === 'pending_permission'
+      || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
   const { qs, trim, esc, formatStatusLabel, hasBlockingDissent, taskBucket, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, renderTokenPopover } = N.fmt;
   const { pill, hide } = N.dom || {};
 
@@ -602,9 +607,6 @@
   }
 
   function attentionMilestoneText(ev) {
-    const k = String(ev?.kind || '');
-    if (k === 'accord_deadlocked') return ev.summary || 'Accord deadlocked';
-    if (k === 'rework_exhausted') return ev.summary || 'Rework limit reached';
     if (isMemberApprovalAttention(ev) || ev.member_name) return `Action needed for @${ev.member_name || 'worker'}`;
     return ev.summary || 'Swarm attention needed';
   }
@@ -631,7 +633,7 @@
     }
     const pending = new Set();
     for (const a of (sw.attention || [])) {
-      if (!a.pending) continue;
+      if (!isActionableAttn(a)) continue;
       const key = C.attentionKey(sw.swarm_id, a);
       if (!seed && !seenPendingAttn.has(key) && !pending.has(key)) N.ui.announceMilestone(attentionMilestoneText(a));
       pending.add(key);
@@ -675,7 +677,7 @@
     if (!qs('tab-swarm')?.classList.contains('active')) return;
     const sw = view().activeSwarm;
     if (!sw) return N.api.setTabTitle('Nectere');
-    const pendingAttns = (sw.attention || []).filter((a) => a.pending).length;
+    const pendingAttns = (sw.attention || []).filter(isActionableAttn).length;
     if (pendingAttns > 0) return N.api.setTabTitle(`Nectere · ${pendingAttns} blocked`);
     const prog = computeEffectiveProgress(sw);
     const issues = prog.issueCount;
@@ -1032,7 +1034,7 @@
       if (seq !== refreshSeq) return;
       const v1 = view();
       if (hasStore() && v1.activeSwarm) {
-        const pendingIds = (v1.activeSwarm.attention || []).filter((a) => a.pending)
+        const pendingIds = (v1.activeSwarm.attention || []).filter(isActionableAttn)
           .map((a) => C.attentionKey(v1.activeSwarm.swarm_id, a));
         dispatch(N.actions.attentionDraftsPruned(pendingIds));
         if (v1.wsWorkspaces.length) {

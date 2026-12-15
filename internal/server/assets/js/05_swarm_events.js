@@ -1,5 +1,10 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
+  // Only permission requests and questions surface as UI blockers; autonomous
+  // notices (deadlocked accords, exhausted rework) stay with the coordinator.
+  const isActionableAttn = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a)
+    : Boolean(a && a.pending && (a.kind === 'pending_permission'
+      || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
   const { qs, redactPaths, hasBlockingDissent, renderTokenPopover } = N.fmt;
   const { hide, delegateClick, bindSeg } = N.dom || {};
   const C = N._swarmInternals;
@@ -97,7 +102,7 @@
           Object.values(sw.members || {}).map((m) => `${m.name}:${m.state}`).sort().join(','),
           (sw.task_order || []).map((n) => `${n}:${sw.tasks?.[n]?.status || ''}:${sw.tasks?.[n]?.assignee || ''}`).join(','),
           (sw.accord_order || []).map((id) => `${id}:${sw.accords?.[id]?.phase || ''}:${accordWinner(sw.accords?.[id])}`).join(','),
-          (sw.attention || []).filter((a) => a.pending).map((a) => `${a.id}:${a.revision}:${a.decision_state}:${a.member_name || ''}:${a.kind || ''}`).join(','),
+          (sw.attention || []).filter(isActionableAttn).map((a) => `${a.id}:${a.revision}:${a.decision_state}:${a.member_name || ''}:${a.kind || ''}`).join(','),
         ].join('|');
         const selKey = sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '';
         return {
@@ -187,7 +192,7 @@
             return a ? `${id}:${a.phase}:${accordWinner(a)}:${accordVoterCount(a)}` : id;
           }).join(','),
           Object.values(sw.members || {}).map((m) => `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}`).sort().join(','),
-          (sw.attention || []).filter((a) => a.pending).map((a) => `${a.id}:${a.member_name || ''}`).join(','),
+          (sw.attention || []).filter(isActionableAttn).map((a) => `${a.id}:${a.member_name || ''}`).join(','),
         ].join(';');
         return {
           key: [

@@ -415,7 +415,15 @@
       `<div class="muted-text tnum" style="margin-bottom:${rows.length ? 8 : 0}px;">${meta}</div>${tableHtml}`;
   }
 
-  N.fmt = { qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel, isGhostTaskStatus, formatShortTime, formatDateTime,
+  // Only permission requests and questions need a person. Autonomous notices
+  // (deadlocked accords, exhausted rework, escalations) stay with the coordinator.
+  const isActionableAttentionKind = (kind) => {
+    const k = String(kind || '').trim().toLowerCase();
+    return k !== 'question_answered' && (k === 'pending_permission' || k.includes('question'));
+  };
+  const isActionableAttention = (ev) => Boolean(ev && ev.pending && isActionableAttentionKind(ev.kind));
+
+  N.fmt = { qs, trim, esc, sentenceCase, isActionableAttentionKind, isActionableAttention, formatStatusLabel, formatActionLabel, isGhostTaskStatus, formatShortTime, formatDateTime,
     formatDurationMs, elapsedBetween, formatRelativeAge, formatTokens, shortModelLabel, ELEMENT_MODEL_MAP,
     ELEMENT_PLASMA, compactModelTag, resolveModelBadge, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
     formatModelTooltip, findModelInfo, resolveModelMeta, shortWorkspaceName, redactPaths, highlightMentions,

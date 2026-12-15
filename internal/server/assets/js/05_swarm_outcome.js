@@ -6,6 +6,18 @@
   const readable = key => String(key || 'unknown').replace(/_/g, ' ');
   const line = (key, value) => `<div class="work-row"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`;
   const btn = (label, action) => `<button type="button" class="btn-secondary btn-sm" data-work="${action}">${esc(label)}</button>`;
+  // Count only decisions a person can act on (permissions and questions);
+  // autonomous notices such as deadlocked accords stay with the coordinator.
+  const actionableKind = (kind) => {
+    const k = String(kind || '').trim().toLowerCase();
+    return k !== 'question_answered' && (k === 'pending_permission' || k.includes('question'));
+  };
+  const actionableCount = (o) => (Array.isArray(o?.attention) ? o.attention.filter((a) => actionableKind(a?.kind)).length : 0);
+  const displaySummary = (o) => {
+    const s = String(o?.summary || '');
+    if (!s.startsWith('Needs attention · ') || actionableCount(o)) return s;
+    return o.work === 'completed' ? 'Work completed.' : `Work ${readable(o.work)}.`;
+  };
   let current = '', sequence = 0, lastToken = '', opened = false;
 
   function attach(data) {
@@ -229,13 +241,14 @@
     const prior = body.dataset.swarm === sw.swarm_id && body.querySelector('details')?.open;
     body.dataset.swarm = sw.swarm_id;
     const focus = body.contains(document.activeElement) && document.activeElement?.dataset?.work;
-    const label = o.attention_count ? 'Needs your input' :
+    const actionCount = actionableCount(o);
+    const label = actionCount ? 'Needs your input' :
       o.delivery === 'partial' ? 'Partial delivery' :
       o.work === o.acceptance ? 'Work summary' : readable(o.work);
     body.innerHTML = `<div class="work-label">${esc(label)}</div>
-      <h2>${esc(o.summary)}</h2>
+      <h2>${esc(displaySummary(o))}</h2>
       ${o.subject?.description ? `<p>${esc(o.subject.description)}</p>` : ''}
-      ${o.attention_count ? btn(`Review pending decisions (${o.attention_count})`, 'attention') : ''}
+      ${actionCount ? btn(`Review pending decisions (${actionCount})`, 'attention') : ''}
       ${line('Acceptance', readable(o.acceptance))}${line('Verification', readable(o.verification))}
       ${o.delivery ? line('Delivery', readable(o.delivery)) : ''}
       ${(o.deliveries || []).map(d => line(d.target + (d.required == null ? '' : d.required ? ' · required' : ' · optional'), readable(d.state)) +
@@ -307,8 +320,8 @@
       show(qs('sw-outcome-routing'), opened);
       if (opened) inspect(sw);
     };
-    toggle.textContent = o.attention_count ? 'Needs input' : o.work === 'completed' || o.acceptance === 'accepted' ? 'Result' : 'Progress';
-    toggle.title = o.summary || 'Plan progress';
+    toggle.textContent = actionableCount(o) ? 'Needs input' : o.work === 'completed' || o.acceptance === 'accepted' ? 'Result' : 'Progress';
+    toggle.title = displaySummary(o) || 'Plan progress';
     toggle.onclick = () => host.showModal();
   }
 

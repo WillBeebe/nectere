@@ -1,5 +1,10 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
+  // Only permission requests and questions surface as UI blockers; autonomous
+  // notices (deadlocked accords, exhausted rework) stay with the coordinator.
+  const isActionableAttn = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a)
+    : Boolean(a && a.pending && (a.kind === 'pending_permission'
+      || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
@@ -74,7 +79,7 @@
     const blockedCount = typeof sw.blocked_tasks === 'number'
       ? Math.max(0, sw.blocked_tasks)
       : (localProg ? localProg.blocked : buckets.filter((b) => b === 'blocked').length);
-    const attnCount = Number(sw.pending_attention || 0);
+    const attnCount = Number(sw.pending_actions || 0);
     const hasExplicitIssue = typeof sw.issue_count === 'number';
     const issueCount = hasExplicitIssue
       ? Math.max(0, sw.issue_count)
@@ -666,7 +671,7 @@
       swBtn.classList.toggle('hidden', !multi);
     }
     const workingCount = Object.values(sw.members || {}).filter((m) => m.state === 'working').length;
-    const pendingAttns = (sw.attention || []).filter((a) => a.pending).length;
+    const pendingAttns = (sw.attention || []).filter(isActionableAttn).length;
     const prog = computeEffectiveProgress(sw);
     const hasFailed = prog.failed > 0;
     const hasBlocked = prog.blocked > 0;
@@ -929,57 +934,15 @@
     resolveAttention(ev.id, { allow: true, answers }, triggerBtn, qsList.length > 1 ? 'Answers sent.' : 'Answer sent.');
   }
 
-  function escalationHeading(ev) {
-    const kind = String(ev?.kind || '');
-    if (kind === 'accord_deadlocked') return 'Accord deadlocked';
-    if (kind === 'rework_exhausted') return ev.member_name ? `Rework limit reached · @${ev.member_name}` : 'Rework limit reached';
-    return ev.member_name ? `Attention needed · @${ev.member_name}` : 'Swarm attention needed';
-  }
-
   const blockerShell = (heading, summary, detail, controlsHtml) =>
     `<div class="blocker-head"><span class="blocker-head-main">${glyphHtml('g-warn', 'tone-warn', 14)}`
     + `<span>${esc(heading)}</span></span></div>`
     + `<div class="blocker-detail">${esc(redactPaths(summary))}${detail ? esc(`\n${redactPaths(detail)}`) : ''}</div>`
     + `<div class="blocker-controls">${controlsHtml}</div>`;
 
-  function mountEscalationCard(card, ev, isActive) {
-    const key = card.dataset.draftKey;
-    const saved = view().attentionDrafts?.[key];
-    const draftText = typeof saved === 'string' ? saved : '';
-    const controlsHtml = isActive
-      ? `<input type="text" data-attn-input="${esc(ev.id)}" placeholder="Optional guidance for @coordinator…" `
-        + 'aria-label="Optional guidance for coordinator">'
-        + btnHtml('btn-secondary btn-sm', `data-attn-guide="${esc(ev.id)}"${draftText.trim() ? '' : ' disabled'}`, 'Send guidance')
-        + btnHtml('btn-ghost btn-sm', `data-attn-dismiss="${esc(ev.id)}"`, 'Dismiss')
-      : btnHtml('btn-secondary btn-sm', `data-attn-dismiss="${esc(ev.id)}"`, 'Dismiss');
-    card.innerHTML = blockerShell(escalationHeading(ev), ev.summary, ev.detail, controlsHtml);
-    const [inp, guideBtn] = [card.querySelector('[data-attn-input]'), card.querySelector('[data-attn-guide]')];
-    const sendGuide = (btn) => {
-      if (inp?.value.trim()) resolveAttention(ev.id, { allow: true, answer: inp.value.trim() }, btn, 'Guidance sent to @coordinator.');
-    };
-    if (inp) {
-      inp.value = draftText;
-      inp.addEventListener('input', () => {
-        if (hasStore()) dispatch(N.actions.attentionDraftSet(key, inp.value));
-        else C.S.attentionDrafts[key] = inp.value;
-        if (guideBtn) guideBtn.disabled = !inp.value.trim();
-      });
-      inp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey && inp.value.trim()) {
-          e.preventDefault();
-          sendGuide(guideBtn || inp);
-        }
-      });
-    }
-    guideBtn?.addEventListener('click', (e) => sendGuide(e.currentTarget));
-    card.querySelector('[data-attn-dismiss]')?.addEventListener('click', (e) =>
-      resolveAttention(ev.id, { allow: true, answer: '' }, e.currentTarget, 'Notice dismissed.')
-    );
-  }
-
   function blockerContentSig(sw) {
     if (!sw) return '';
-    const pending = (sw.attention || []).filter((a) => Boolean(a.pending));
+    const pending = (sw.attention || []).filter(isActionableAttn);
     if (!pending.length) return '';
     return `${sw.swarm_id || ''}|${sw.status || ''}|` + pending.map(
       (ev) => `${ev.id}:${ev.revision}:${ev.decision_state}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${JSON.stringify(ev.questions || [])}`
@@ -990,7 +953,7 @@
     ensureUiState();
     const region = qs('swarm-blockers');
     if (!region) return;
-    const pending = (sw?.attention || []).filter((a) => Boolean(a.pending));
+    const pending = (sw?.attention || []).filter(isActionableAttn);
     if (!hasStore()) {
       const ids = new Set(pending.map((ev) => C.attentionKey(sw.swarm_id, ev)));
       for (const k of Object.keys(C.S.attentionDrafts || {})) if (!ids.has(k)) delete C.S.attentionDrafts[k];
@@ -1035,7 +998,7 @@
           ['[data-attn-allow]', (el) => resolveAttention(ev.id, { allow: true, answer: '' }, el, 'Permission granted.')],
           ['[data-attn-deny]', (el) => resolveAttention(ev.id, { allow: false, answer: '' }, el, 'Permission denied.')],
         ]);
-      } else mountEscalationCard(card, ev, sw.status === 'active');
+      }
       region.appendChild(card);
     }
     if (prevFocus) {

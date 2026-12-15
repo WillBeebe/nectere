@@ -199,7 +199,7 @@
 
   const selectPendingAttention = createSelector(
     [selectActiveSwarm],
-    (sw) => (sw?.attention || []).filter((a) => Boolean(a && a.pending))
+    (sw) => (sw?.attention || []).filter((a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a) : Boolean(a && a.pending)))
   );
 
   function collectTreeSwarmIds(node, out) {

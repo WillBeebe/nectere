@@ -1003,25 +1003,28 @@ type SwarmSummary struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 
 	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; cuts GC ptrdata ~33%).
-	BoardSeq           uint64 `json:"board_seq"`
-	EpochHeight        uint64 `json:"epoch_height,omitempty"`
-	MemberCount        int    `json:"member_count"`
-	ActiveMembers      int    `json:"active_members"`
-	TaskCount          int    `json:"task_count"`
-	AcceptedTasks      int    `json:"accepted_tasks"`
-	OpenAccords        int    `json:"open_accords"`
-	TotalAccords       int    `json:"total_accords"`
-	PendingAttention   int    `json:"pending_attention"`
-	Depth              int    `json:"depth,omitempty"`
-	ProtocolVersion    int    `json:"protocol_version,omitempty"`
-	EffectiveTaskCount int    `json:"effective_task_count,omitempty"`
-	SkippedTasks       int    `json:"skipped_tasks,omitempty"`
-	ActiveTasks        int    `json:"active_tasks,omitempty"`
-	BlockedTasks       int    `json:"blocked_tasks,omitempty"`
-	FailedTasks        int    `json:"failed_tasks,omitempty"`
-	IssueCount         int    `json:"issue_count,omitempty"`
-	Archived           bool   `json:"archived,omitempty"`
-	Paused             bool   `json:"paused,omitempty"`
+	BoardSeq         uint64 `json:"board_seq"`
+	EpochHeight      uint64 `json:"epoch_height,omitempty"`
+	MemberCount      int    `json:"member_count"`
+	ActiveMembers    int    `json:"active_members"`
+	TaskCount        int    `json:"task_count"`
+	AcceptedTasks    int    `json:"accepted_tasks"`
+	OpenAccords      int    `json:"open_accords"`
+	TotalAccords     int    `json:"total_accords"`
+	PendingAttention int    `json:"pending_attention"`
+	// PendingActions counts only pending items a person can act on in the UI
+	// (permission requests and questions). Autonomous notices are excluded.
+	PendingActions     int  `json:"pending_actions"`
+	Depth              int  `json:"depth,omitempty"`
+	ProtocolVersion    int  `json:"protocol_version,omitempty"`
+	EffectiveTaskCount int  `json:"effective_task_count,omitempty"`
+	SkippedTasks       int  `json:"skipped_tasks,omitempty"`
+	ActiveTasks        int  `json:"active_tasks,omitempty"`
+	BlockedTasks       int  `json:"blocked_tasks,omitempty"`
+	FailedTasks        int  `json:"failed_tasks,omitempty"`
+	IssueCount         int  `json:"issue_count,omitempty"`
+	Archived           bool `json:"archived,omitempty"`
+	Paused             bool `json:"paused,omitempty"`
 }
 
 type SwarmTreeNode struct {
