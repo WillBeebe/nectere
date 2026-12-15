@@ -894,12 +894,45 @@ func (f *RemoteOperations) SendWorkReport(ctx context.Context, peer string, req 
 		CodeSync:       codeSyncSpec,
 		CodeSyncSHA256: codeSyncSHA,
 	}
+	usedPortus := false
+	if req.Content != "" {
+		hasPacketMesh := false
+		if capProv, ok := f.delivery.(packetMeshCapabilityProvider); ok && capProv.peerSupportsPacketMesh(peerNum) {
+			if fetchProv, ok := f.delivery.(packetMeshFetcherProvider); ok && fetchProv.PacketMeshFetcher() != nil {
+				hasPacketMesh = true
+			}
+		}
+		if !hasPacketMesh {
+			if portusProv, ok := f.delivery.(portusWorkReportProvider); ok {
+				signed, shaHex, used, pErr := portusProv.preparePortusWorkReport(
+					peerNum, req.SwarmID, normMem, req.TaskName, req.Generation,
+					req.Slot, req.Summary, req.Outcome, req.Attestation,
+					req.WorkReport, req.SignedWorkReport, []byte(req.Content),
+				)
+				if pErr != nil {
+					return pErr
+				}
+				if used {
+					op.Content = ""
+					op.ArtifactPull = true
+					op.SignedWorkReport = signed
+					op.ArtifactSHA256 = shaHex
+					usedPortus = true
+				}
+			}
+		}
+	}
 	payload, err := json.Marshal(op)
 	if err != nil {
 		return err
 	}
 
-	if ShouldChunkFrame(payload) {
+	if usedPortus {
+		if ShouldChunkFrame(payload) {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+			return fmt.Errorf("%w: frame %s metadata size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		}
+	} else if ShouldChunkFrame(payload) {
 		if req.Content == "" {
 			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
 			return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d with empty content", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)

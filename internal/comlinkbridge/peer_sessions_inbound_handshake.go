@@ -406,6 +406,7 @@ func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum
 	f.callToPeer[callID] = peerNum
 	if replacedCtrlCallID != "" {
 		f.failPendingComputeRPCsLocked(peerNum, replacedCtrlCallID, ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked(peerNum, replacedCtrlCallID, ErrArtifactRangeCircuitClosed)
 	}
 	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()
@@ -438,6 +439,7 @@ func (f *PeerSessions) rejectCircuitOnAuthError(ctx context.Context, peerNum, ca
 		delete(f.circuits, peerNum)
 	}
 	f.failPendingComputeRPCsLocked(peerNum, callID, ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked(peerNum, callID, ErrArtifactRangeCircuitClosed)
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	telemetry.Default().Comlink.ObserveDisconnect(disconnectReasonAuthError)

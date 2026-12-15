@@ -117,6 +117,8 @@ func normalizeNectereOp(raw string) string {
 		OpChildRollupReturn,
 		OpArtifactChunk,
 		OpArtifactAck,
+		OpArtifactRangeReq,
+		OpArtifactRangeResp,
 		OpBackpressure,
 		OpWorkspaceAnnounce,
 		OpWorkspaceLeaseDelta,

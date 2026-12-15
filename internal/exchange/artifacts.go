@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/internal/portusfetch"
 	"github.com/WillBeebe/portus"
-	"golang.org/x/sys/unix"
 )
 
 type localCallFunc func(ctx context.Context, dir string, cmd Command) (Response, error)
@@ -160,17 +157,21 @@ func fetchJobArtifactsWithCall(ctx context.Context, c Config, peer, requestID, d
 		if chunkSize <= 0 || chunkSize > compute.DefaultArtifactChunkBytes {
 			chunkSize = compute.DefaultArtifactChunkBytes
 		}
-		reader := &chunkReaderAt{
-			ctx:       ctx,
-			dir:       c.Dir,
-			cmdPeer:   cmdPeer,
-			requestID: requestID,
-			sha256:    ref.SHA256,
-			totalSize: ref.Size,
-			chunkSize: chunkSize,
-			call:      callFn,
+		fetchFn := func(fCtx context.Context, off int64, length int) ([]byte, bool, int64, error) {
+			resp, err := callFn(fCtx, c.Dir, Command{
+				Op:     "fetch_chunk",
+				Peer:   cmdPeer,
+				ID:     requestID,
+				SHA256: ref.SHA256,
+				Offset: off,
+				Length: length,
+			})
+			if err != nil {
+				return nil, false, 0, err
+			}
+			return resp.Data, resp.EOF, resp.TotalSize, nil
 		}
-		if _, err := compute.AssembleArtifactWithPortus(ctx, reader, destPath, ref.SHA256, ref.Size, opts); err != nil {
+		if _, err := portusfetch.Receive(ctx, fetchFn, destPath, ref.SHA256, ref.Size, chunkSize, opts); err != nil {
 			return nil, fmt.Errorf("assemble artifact %q: %w", ref.Path, err)
 		}
 		written = append(written, destPath)
@@ -178,179 +179,22 @@ func fetchJobArtifactsWithCall(ctx context.Context, c Config, peer, requestID, d
 	return written, nil
 }
 
-type chunkReaderAt struct {
-	ctx       context.Context
-	dir       string
-	cmdPeer   string
-	requestID string
-	sha256    string
-	totalSize int64
-	chunkSize int
-	call      localCallFunc
-}
-
-func (r *chunkReaderAt) ReadAt(p []byte, off int64) (int, error) {
-	if off < 0 {
-		return 0, errors.New("negative read offset")
-	}
-	if off >= r.totalSize {
-		return 0, io.EOF
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	filled := 0
-	for filled < len(p) && off+int64(filled) < r.totalSize {
-		if err := r.ctx.Err(); err != nil {
-			return filled, err
-		}
-		curOff := off + int64(filled)
-		want := int(min(int64(len(p)-filled), int64(r.chunkSize), r.totalSize-curOff))
-		resp, err := r.call(r.ctx, r.dir, Command{
-			Op:     "fetch_chunk",
-			Peer:   r.cmdPeer,
-			ID:     r.requestID,
-			SHA256: r.sha256,
-			Offset: curOff,
-			Length: want,
-		})
-		if err != nil {
-			return filled, err
-		}
-		if resp.TotalSize != r.totalSize {
-			return filled, fmt.Errorf("artifact %s size mismatch: got %d, want %d", r.sha256, resp.TotalSize, r.totalSize)
-		}
-		if len(resp.Data) > want {
-			return filled, fmt.Errorf("artifact %s chunk exceeded requested length %d", r.sha256, want)
-		}
-		if len(resp.Data) == 0 {
-			if resp.EOF {
-				return filled, io.ErrUnexpectedEOF
-			}
-			return filled, fmt.Errorf("artifact %s returned empty chunk at offset %d", r.sha256, curOff)
-		}
-		copy(p[filled:], resp.Data)
-		filled += len(resp.Data)
-		if resp.EOF && off+int64(filled) < r.totalSize && filled < len(p) {
-			return filled, io.ErrUnexpectedEOF
-		}
-	}
-	if filled < len(p) {
-		return filled, io.EOF
-	}
-	return filled, nil
-}
-
 func isStrictLowerHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return portusfetch.IsStrictLowerHex64(s)
 }
 
-// canonicalizeDarwinAlias translates only the two SIP-sealed macOS root aliases
-// (/var -> /private/var and /tmp -> /private/tmp) returned by os.TempDir() and
-// t.TempDir() so user-controlled symlinks remain strictly rejected.
 func canonicalizeDarwinAlias(p string) string {
-	return canonicalizeDarwinAliasForOS(runtime.GOOS, p)
+	return portusfetch.CanonicalizeDarwinAlias(p)
 }
 
 func canonicalizeDarwinAliasForOS(goos, p string) string {
-	if goos == "darwin" {
-		if p == "/var" || strings.HasPrefix(p, "/var/") ||
-			p == "/tmp" || strings.HasPrefix(p, "/tmp/") {
-			return "/private" + p
-		}
-	}
-	return p
+	return portusfetch.CanonicalizeDarwinAliasForOS(goos, p)
 }
 
 func ensurePrivateDirNoSymlink(dir string) (string, error) {
-	if strings.IndexByte(dir, 0) >= 0 {
-		return "", errors.New("directory path contains NUL")
-	}
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return "", err
-	}
-	absDir = canonicalizeDarwinAlias(filepath.Clean(absDir))
-	if absDir == "/" {
-		return "", errors.New("directory path cannot be /")
-	}
-	if st, err := os.Lstat(absDir); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return "", fmt.Errorf("path %q must be a non-symlink directory", absDir)
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		// Reject any symlinked existing ancestor before creating the leaf.
-		probe := absDir
-		for {
-			parent := filepath.Dir(probe)
-			if parent == probe {
-				break
-			}
-			if pst, perr := os.Lstat(parent); perr == nil {
-				if pst.Mode()&os.ModeSymlink != 0 || !pst.IsDir() {
-					return "", fmt.Errorf("ancestor %q must be a non-symlink directory", parent)
-				}
-			}
-			probe = parent
-		}
-		if err := os.MkdirAll(absDir, 0o700); err != nil {
-			return "", err
-		}
-	} else {
-		return "", err
-	}
-	if err := os.Chmod(absDir, 0o700); err != nil {
-		return "", err
-	}
-	realDir, err := filepath.EvalSymlinks(absDir)
-	if err != nil {
-		return "", err
-	}
-	if realDir != absDir {
-		return "", fmt.Errorf("directory %q traverses a symlink", absDir)
-	}
-	return realDir, nil
+	return portusfetch.EnsurePrivateDirNoSymlink(dir)
 }
 
 func ensureRelSubdirNoSymlink(rootDir, relDir string) error {
-	rootFD, err := unix.Open(rootDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	curFD := rootFD
-	defer func() { _ = unix.Close(curFD) }()
-	for _, part := range strings.Split(filepath.ToSlash(relDir), "/") {
-		if part == "" || part == "." || part == ".." {
-			return fmt.Errorf("invalid subdirectory component in %q", relDir)
-		}
-		var st unix.Stat_t
-		err := unix.Fstatat(curFD, part, &st, unix.AT_SYMLINK_NOFOLLOW)
-		switch {
-		case errors.Is(err, unix.ENOENT):
-			if err := unix.Mkdirat(curFD, part, 0o700); err != nil {
-				return err
-			}
-		case err != nil:
-			return err
-		case st.Mode&unix.S_IFMT != unix.S_IFDIR:
-			return fmt.Errorf("output directory component %q is not a directory", part)
-		}
-		nextFD, err := unix.Openat(curFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if err != nil {
-			return err
-		}
-		_ = unix.Fchmod(nextFD, 0o700)
-		_ = unix.Close(curFD)
-		curFD = nextFD
-	}
-	return nil
+	return portusfetch.EnsureRelSubdirNoSymlink(rootDir, relDir)
 }

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/portusfetch"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
@@ -108,6 +110,38 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 			return
 		}
 	}
+	var wantsPortusPull bool
+	var portusSHA string
+	var portusSize int64
+	if op.ArtifactPull || (content == "" && op.ArtifactTransferID == "" && op.ArtifactPacketRef == nil && op.SignedWorkReport != nil) {
+		curPortusCircuit := f.circuits[peerNum]
+		if (op.ArtifactPull && (op.ArtifactTransferID != "" || op.ArtifactPacketRef != nil)) ||
+			op.SignedWorkReport == nil || curPortusCircuit == nil || !curPortusCircuit.helloVerified || curPortusCircuit.peerPub == nil {
+			f.mu.Unlock()
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected unsigned/unverified work_report portus pull from %.16s (swarm=%s task=%s)", peerNum, swarmID, op.TaskName)
+			return
+		}
+		peerPub := *curPortusCircuit.peerPub
+		peerPub.Signing = slices.Clone(curPortusCircuit.peerPub.Signing)
+		peerPub.Encryption = slices.Clone(curPortusCircuit.peerPub.Encryption)
+		vSHA, vSize, vErr := VerifySignedWorkReportArtifact(op.SignedWorkReport, peerPub, swarmID, memberName, op.TaskName, op.Generation, op.Slot, f.maxTransferBytes)
+		if vErr != nil {
+			f.mu.Unlock()
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected work_report signed manifest from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, vErr)
+			return
+		}
+		if wireSHA := strings.TrimSpace(op.ArtifactSHA256); wireSHA != "" && !portusfetch.DigestEqual(wireSHA, vSHA) {
+			f.mu.Unlock()
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected work_report portus digest mismatch from %.16s: wire=%s manifest=%s", peerNum, wireSHA, vSHA)
+			return
+		}
+		wantsPortusPull = true
+		portusSHA = vSHA
+		portusSize = vSize
+	}
 	var csXferKey string
 	var csSpec *CodeSyncSpec
 	var onCodeSync func(context.Context, InboundMessageContext, string, string, string, int, *CodeSyncSpec) error
@@ -200,7 +234,19 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
 	f.mu.Unlock()
 
-	f.runAsyncInbound(ctx, asyncInboundWorkReport, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+	f.runWorkReportInbound(ctx, wantsPortusPull, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+		if wantsPortusPull {
+			pulled, pErr := f.pullWorkReportArtifactBytes(runCtx, peerNum, swarmID, op.TaskName, op.Slot, portusSHA, portusSize)
+			if pErr != nil {
+				if csSpec != nil && csSpec.TransferID != "" {
+					f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+				}
+				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+				log.Printf("[comlinkbridge/federation] rejected work_report portus pull from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, pErr)
+				return
+			}
+			content = string(pulled)
+		}
 		targetTask := op.TaskName
 		expectedGen := op.Generation
 		if csSpec != nil && onCodeSync != nil {

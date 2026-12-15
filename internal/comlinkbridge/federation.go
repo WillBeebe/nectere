@@ -143,6 +143,8 @@ func IsKnownFederationOp(op string) bool {
 		OpChildRollupReturn,
 		OpArtifactChunk,
 		OpArtifactAck,
+		OpArtifactRangeReq,
+		OpArtifactRangeResp,
 		OpBackpressure,
 		OpWorkspaceAnnounce,
 		OpWorkspaceLeaseDelta,
@@ -185,6 +187,7 @@ func DefaultFederationCapabilities() []string {
 		ComlinkCapTaskBatch,
 		ComlinkCapMidTaskTaper,
 		ComlinkCapWorkspaceWake,
+		ComlinkCapArtifactRange,
 	}
 }
 
@@ -590,6 +593,12 @@ type remoteOpMessage struct {
 
 	// Track 3 verified packet_mesh artifact handoff reference (PacketKindWork / PacketKindReview / PacketKindBundle / PacketKindReplLog)
 	ArtifactPacketRef *RemoteArtifactPacketRef `json:"artifact_packet_ref,omitempty"`
+
+	// Resumable Portus pull envelopes (OpArtifactRangeReq / OpArtifactRangeResp / signed WorkReport manifest)
+	ArtifactPull      bool                      `json:"artifact_pull,omitempty"`
+	SignedWorkReport  *SignedWorkReportManifest `json:"signed_work_report,omitempty"`
+	ArtifactRangeReq  *ArtifactRangeRequest     `json:"artifact_range_req,omitempty"`
+	ArtifactRangeResp *ArtifactRangeResponse    `json:"artifact_range_resp,omitempty"`
 }
 
 type signedHelloPayload struct {
@@ -1240,19 +1249,21 @@ func (s CircuitSnapshot) SupportsAgreementV3() bool {
 // WorkReportRequest carries the payload sent by a remote worker daemon to its
 // parent swarm host via FederationBridge.SendWorkReport.
 type WorkReportRequest struct {
-	SwarmID     string
-	MemberName  string
-	TaskName    string
-	Generation  uint64
-	Slot        string
-	Content     string
-	Summary     string
-	Outcome     nex.WorkOutcome
-	Attestation *nex.ExecutionAttestation
-	TokenUsage  map[string]uint64
-	UsageDetail *lsclient.TokenUsage
-	Capacity    *HostCapacity
-	CodeSync    *PreparedCodeSync
+	SwarmID          string
+	MemberName       string
+	TaskName         string
+	Generation       uint64
+	Slot             string
+	Content          string
+	Summary          string
+	Outcome          nex.WorkOutcome
+	Attestation      *nex.ExecutionAttestation
+	TokenUsage       map[string]uint64
+	UsageDetail      *lsclient.TokenUsage
+	Capacity         *HostCapacity
+	CodeSync         *PreparedCodeSync
+	WorkReport       *nex.WorkReport
+	SignedWorkReport *SignedWorkReportManifest
 }
 
 // WitnessReviewRequest carries the payload sent by a remote verifier daemon to

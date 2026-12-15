@@ -344,6 +344,7 @@ func (f *PeerSessions) SwapClient(client Carrier) {
 			c.lastDropReason = disconnectReasonDisconnected
 		}
 		f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 		f.failPendingMidTaskTapers("", "circuit_closed")
 	}
 	f.client = client
@@ -397,6 +398,7 @@ func (f *PeerSessions) StartBackground(parent context.Context) {
 					f.reassembler.EvictExpired()
 				}
 				f.evictStaleTransfers()
+				f.evictExpiredPortusArtifacts()
 			}
 		}
 	}()
@@ -430,6 +432,7 @@ func (f *PeerSessions) Close() {
 		}
 	}
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
@@ -450,6 +453,7 @@ func (f *PeerSessions) Close() {
 	if f.reassembler != nil {
 		f.reassembler.Close()
 	}
+	f.closePortusState()
 	f.persistence.Close()
 }
 
@@ -965,6 +969,7 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 	}
 	if hangupCallID != "" {
 		f.failPendingComputeRPCsLocked(peerNum, hangupCallID, ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked(peerNum, hangupCallID, ErrArtifactRangeCircuitClosed)
 	}
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
@@ -1058,6 +1063,7 @@ func (f *PeerSessions) ClearAll() {
 	f.memberToPeer = make(map[string]string)
 	f.authorizedStreams = make(map[string]map[streamKey]struct{})
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	f.mu.Unlock()

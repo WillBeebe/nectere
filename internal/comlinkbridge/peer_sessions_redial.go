@@ -94,6 +94,7 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 			delete(f.callToPeer, expectedCallID)
 			delete(f.circuits, peerNum)
 			f.failPendingComputeRPCsLocked(peerNum, expectedCallID, ErrComputeCircuitClosed)
+			f.failPendingArtifactRangeRPCsLocked(peerNum, expectedCallID, ErrArtifactRangeCircuitClosed)
 			snap, seq := f.buildPersistSnapshotLocked()
 			f.mu.Unlock()
 			if !allowed {
@@ -298,6 +299,7 @@ func (f *PeerSessions) MarkAllReconnecting() {
 		c.lastDropReason = disconnectReasonDisconnected
 	}
 	f.failPendingComputeRPCsLocked("", "", ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()

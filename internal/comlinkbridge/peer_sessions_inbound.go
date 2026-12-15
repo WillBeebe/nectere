@@ -291,6 +291,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	f.startHelloTimerLocked(c, ev.Call)
 	if replacedCallID != "" {
 		f.failPendingComputeRPCsLocked(ev.From, replacedCallID, ErrComputeCircuitClosed)
+		f.failPendingArtifactRangeRPCsLocked(ev.From, replacedCallID, ErrArtifactRangeCircuitClosed)
 	}
 	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
@@ -577,6 +578,17 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		f.handleArtifactChunk(ctx, peerNum, ev.Call, op)
 	case OpArtifactAck:
 		f.handleArtifactAck(ctx, peerNum, ev.Call, op)
+	case OpArtifactRangeResp:
+		if err := f.HandleArtifactRangeResp(peerNum, ev.Call, op); err != nil {
+			log.Printf("[comlinkbridge/federation] artifact_range_resp (peer=%.16s): %v", peerNum, err)
+		}
+	case OpArtifactRangeReq:
+		callID := ev.Call
+		f.dispatchInboundControlAsync(ctx, defaultArtifactRangeRPCTimeout+5*time.Second, func(runCtx context.Context) {
+			if err := f.HandleArtifactRangeReq(runCtx, peerNum, callID, op); err != nil {
+				log.Printf("[comlinkbridge/federation] artifact_range_req (peer=%.16s): %v", peerNum, err)
+			}
+		})
 	case OpBackpressure:
 		f.mu.Lock()
 		fn := f.hooks.OnBackpressure
@@ -859,6 +871,7 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 	resetHandshakeStateLocked(c)
 	f.invalidateSyncedCommitsForPeer(peerNum)
 	f.failPendingComputeRPCsLocked(peerNum, droppedCallID, ErrComputeCircuitClosed)
+	f.failPendingArtifactRangeRPCsLocked(peerNum, droppedCallID, ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers(peerNum, "circuit_dropped")
 
 	isWSPeer := f.isWorkspacePeerLocked(peerNum)

@@ -119,7 +119,9 @@ func isDataLaneOp(op string) bool {
 		OpPacketHave,
 		OpPacketWant,
 		OpPacketAck,
-		OpPacketSeal:
+		OpPacketSeal,
+		OpArtifactRangeReq,
+		OpArtifactRangeResp:
 		return true
 	default:
 		return false
