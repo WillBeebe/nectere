@@ -259,6 +259,70 @@ func spawnSlotReservationKey(swarmID, memberName string) string {
 	return swarmID + ":" + memberName
 }
 
+func memberPlacementPeerKey(transport, comlinkPeer string) string {
+	if transport == TransportComlink {
+		if p := strings.TrimSpace(comlinkPeer); p != "" {
+			return p
+		}
+	}
+	return "local"
+}
+
+// snapshotVerifierPeerCounts returns per-host counts of live (non-killed) and
+// currently in-flight RoleVerifier members in ls. Caller MUST NOT hold ls.mu.
+func (ls *liveSwarm) snapshotVerifierPeerCounts() map[string]int {
+	if ls == nil {
+		return nil
+	}
+	ls.verifierPlaceMu.Lock()
+	defer ls.verifierPlaceMu.Unlock()
+	return ls.snapshotVerifierPeerCountsLocked()
+}
+
+// snapshotVerifierPeerCountsLocked requires ls.verifierPlaceMu and MUST NOT be called with ls.mu held.
+func (ls *liveSwarm) snapshotVerifierPeerCountsLocked() map[string]int {
+	var counts map[string]int
+	var committed map[string]struct{}
+	add := func(peer string) {
+		if counts == nil {
+			counts = make(map[string]int)
+		}
+		counts[peer]++
+	}
+	ls.mu.RLock()
+	if ls.aggregate.Hydrated() {
+		for _, mem := range ls.aggregate.Members() {
+			if mem == nil || mem.State == MemberStateKilled || mem.Role != RoleVerifier {
+				continue
+			}
+			add(memberPlacementPeerKey(mem.Transport, mem.ComlinkPeer))
+			if len(ls.verifierPlaceInFlight) > 0 {
+				if committed == nil {
+					committed = make(map[string]struct{})
+				}
+				committed[mem.Name] = struct{}{}
+			}
+		}
+	}
+	ls.mu.RUnlock()
+	for name, peer := range ls.verifierPlaceInFlight {
+		if _, exists := committed[name]; exists {
+			continue
+		}
+		add(peer)
+	}
+	return counts
+}
+
+func (ls *liveSwarm) releaseInFlightVerifierPeer(name string) {
+	if ls == nil || name == "" {
+		return
+	}
+	ls.verifierPlaceMu.Lock()
+	delete(ls.verifierPlaceInFlight, name)
+	ls.verifierPlaceMu.Unlock()
+}
+
 // selectSpawnHostForProfile delegates spawn placement to m.selectHostForTaskProfile,
 // except when an existing TaskRecord explicitly overrode InferHeavyCompute to false:
 // comlink_hooks.go:selectHostForTaskProfile re-runs InferHeavyCompute whenever

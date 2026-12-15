@@ -82,27 +82,28 @@ type RemoteHostPicker interface {
 
 // RemoteHostProfileRequest mirrors comlinkbridge.TaskProfile without introducing a reverse dependency.
 type RemoteHostProfileRequest struct {
-	SwarmID              string        `json:"swarm_id,omitempty"`
-	TaskName             string        `json:"task_name,omitempty"`
-	TaskKind             string        `json:"task_kind,omitempty"` // llm_worker | verifier | build_test | gate_witness
-	HeavyCompute         bool          `json:"heavy_compute,omitempty"`
-	PlacementPolicy      string        `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
-	PreferredRole        string        `json:"preferred_role,omitempty"`   // general | worker | verifier_farm | edge
-	PreferredHostKind    string        `json:"preferred_host_kind,omitempty"`
-	RequiredHostKind     string        `json:"required_host_kind,omitempty"`
-	RequiredCapabilities []string      `json:"required_capabilities,omitempty"`
-	ModelFamily          string        `json:"model_family,omitempty"`
-	ModelBucket          string        `json:"model_bucket,omitempty"`
-	RepoFP               string        `json:"repo_fp,omitempty"`
-	StickyPeer           string        `json:"sticky_peer,omitempty"`
-	RequireGitRef        bool          `json:"require_git_ref,omitempty"`
-	MinFreeSlots         int           `json:"min_free_slots,omitempty"`
-	MinAvailRAMBytes     uint64        `json:"min_avail_ram_bytes,omitempty"`
-	MaxStaleness         time.Duration `json:"max_staleness,omitempty"`
-	LocalUnderPressure   bool          `json:"local_under_pressure,omitempty"`
-	ReserveSlotKey       string        `json:"reserve_slot_key,omitempty"`
-	SpreadBatch          bool          `json:"spread_batch,omitempty"`
-	Now                  time.Time     `json:"now,omitempty"`
+	SwarmID              string         `json:"swarm_id,omitempty"`
+	TaskName             string         `json:"task_name,omitempty"`
+	TaskKind             string         `json:"task_kind,omitempty"` // llm_worker | verifier | build_test | gate_witness
+	HeavyCompute         bool           `json:"heavy_compute,omitempty"`
+	PlacementPolicy      string         `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	PreferredRole        string         `json:"preferred_role,omitempty"`   // general | worker | verifier_farm | edge
+	PreferredHostKind    string         `json:"preferred_host_kind,omitempty"`
+	RequiredHostKind     string         `json:"required_host_kind,omitempty"`
+	RequiredCapabilities []string       `json:"required_capabilities,omitempty"`
+	ModelFamily          string         `json:"model_family,omitempty"`
+	ModelBucket          string         `json:"model_bucket,omitempty"`
+	RepoFP               string         `json:"repo_fp,omitempty"`
+	StickyPeer           string         `json:"sticky_peer,omitempty"`
+	RequireGitRef        bool           `json:"require_git_ref,omitempty"`
+	MinFreeSlots         int            `json:"min_free_slots,omitempty"`
+	MinAvailRAMBytes     uint64         `json:"min_avail_ram_bytes,omitempty"`
+	MaxStaleness         time.Duration  `json:"max_staleness,omitempty"`
+	LocalUnderPressure   bool           `json:"local_under_pressure,omitempty"`
+	ReserveSlotKey       string         `json:"reserve_slot_key,omitempty"`
+	SpreadBatch          bool           `json:"spread_batch,omitempty"`
+	AvoidPeerCounts      map[string]int `json:"avoid_peer_counts,omitempty"`
+	Now                  time.Time      `json:"now,omitempty"`
 }
 
 // RemoteHostProfileSelection captures a unified ScoreHost placement outcome (local vs remote peer).

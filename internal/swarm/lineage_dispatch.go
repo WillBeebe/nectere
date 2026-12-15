@@ -400,6 +400,8 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 		ModelFamily:        family,
 		ModelBucket:        routingBucketID,
 		LocalUnderPressure: localQuotaBlocked || m.isLocalUnderPressure(family, bucketID, RoleVerifier, poolLS.treeTracker),
+		SpreadBatch:        true,
+		AvoidPeerCounts:    poolLS.snapshotVerifierPeerCounts(),
 	})
 	transport := TransportLocal
 	comlinkPeer := ""

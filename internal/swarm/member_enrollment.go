@@ -639,13 +639,13 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			routingBucketID = m.bucketCtrl.CanonicalBucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
 		}
 		routingFamily := nonEmpty(reqProviderFamily, modelFamily)
-		// Batch and pool spawns select a host for many members within milliseconds, long
-		// before the chosen peer's next capacity heartbeat. Without a virtual slot
-		// reservation every selection sees the same stale FreeSlots, and without
-		// SpreadBatch the per-swarm sticky host pins the whole batch to the first winner,
-		// so a 100-member pool lands on one 64-slot peer. Reserve a slot per member on
-		// every auto-routed remote spawn, and spread when the spawn is part of a batch.
-		sel, selErr := m.selectSpawnHostForProfile(disp, RemoteHostProfileRequest{
+		// Batch, pool, and verifier spawns select hosts within milliseconds (or across
+		// sequential solo verifier calls), long before the next capacity heartbeat.
+		// Reserve a virtual slot per member on every auto-routed spawn, enable
+		// SpreadBatch for batches and verifiers (while keeping solo workers sticky),
+		// and pass soft per-peer anti-affinity counts for verifiers so witness pairs
+		// spread across distinct hosts without failing closed when only one exists.
+		profileReq := RemoteHostProfileRequest{
 			SwarmID:            swarmID,
 			TaskName:           strings.TrimSpace(req.TaskName),
 			TaskKind:           taskKind,
@@ -657,9 +657,38 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			ModelFamily:        routingFamily,
 			ModelBucket:        routingBucketID,
 			LocalUnderPressure: localUnderPressure,
-			SpreadBatch:        batch != nil,
+			SpreadBatch:        batch != nil || role == RoleVerifier,
 			ReserveSlotKey:     spawnSlotReservationKey(swarmID, name),
-		}, explicitLightOverride)
+		}
+		var sel RemoteHostProfileSelection
+		var selErr error
+		if role == RoleVerifier {
+			reservedVerifierPeer := false
+			func() {
+				ls.verifierPlaceMu.Lock()
+				defer ls.verifierPlaceMu.Unlock()
+				profileReq.AvoidPeerCounts = ls.snapshotVerifierPeerCountsLocked()
+				sel, selErr = m.selectSpawnHostForProfile(disp, profileReq, explicitLightOverride)
+				remoteChosen := selErr == nil && !sel.Local && strings.TrimSpace(sel.Peer) != ""
+				localAllowed := transportMode != TransportComlink && policyForProfile != PlacementPolicyMeshOnly
+				if remoteChosen || localAllowed {
+					chosenPeer := "local"
+					if remoteChosen {
+						chosenPeer = strings.TrimSpace(sel.Peer)
+					}
+					if ls.verifierPlaceInFlight == nil {
+						ls.verifierPlaceInFlight = make(map[string]string)
+					}
+					ls.verifierPlaceInFlight[name] = chosenPeer
+					reservedVerifierPeer = true
+				}
+			}()
+			if reservedVerifierPeer {
+				defer ls.releaseInFlightVerifierPeer(name)
+			}
+		} else {
+			sel, selErr = m.selectSpawnHostForProfile(disp, profileReq, explicitLightOverride)
+		}
 		if selErr != nil {
 			if transportMode == TransportComlink {
 				return nil, fmt.Errorf("comlink_peer is required or no verified v2 comlink peer is available for auto-routing when transport=comlink: %w", selErr)

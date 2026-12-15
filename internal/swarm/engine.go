@@ -94,10 +94,11 @@ type liveSwarm struct {
 	readyDispatchErr map[string]string
 
 	// Fractal lineage tracker, lazy verifier pool vault reference, and post-unlock effect queue.
-	treeTracker       *rootTreeTracker
-	verifierPoolVault *KeyVault
-	verifierPoolFloor map[string]int
-	pendingEffects    postUnlockEffects
+	treeTracker           *rootTreeTracker
+	verifierPoolVault     *KeyVault
+	verifierPoolFloor     map[string]int
+	verifierPlaceInFlight map[string]string // memberName -> chosen peer ("local" or peer number); guarded by verifierPlaceMu
+	pendingEffects        postUnlockEffects
 
 	// Leaf-locked typed blackboard store and Track 4.2 thread/rate-limit state.
 	blackboard *BlackboardStore
@@ -120,6 +121,7 @@ type liveSwarm struct {
 	// Pointer-free scalar, mutex, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex
 	dispatchMu           sync.Mutex // serializes off-lock auto-dispatch passes strictly outside mu; never nested across swarms
+	verifierPlaceMu      sync.Mutex // serializes verifier placement selection strictly outside mu; never nested across swarms
 	bbMu                 sync.Mutex
 	v3Mu                 sync.Mutex
 	witnessRR            uint64

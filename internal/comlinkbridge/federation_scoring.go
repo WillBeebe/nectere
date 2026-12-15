@@ -144,12 +144,14 @@ const (
 	DefaultMaxSwapLowRAMBytes uint64 = 2 << 30 // 2 GiB
 	DefaultLowRAMSwapCeiling  uint64 = 6 << 30 // 6 GiB
 
-	ScoreHostStickyBonus      int64 = 150
-	ScoreHostSwitchMargin     int64 = 150
-	ScoreHostSwitchCooldown         = 45 * time.Second
-	ScoreHostStickyTTL              = 30 * time.Minute
-	VirtualSlotReservationTTL       = 30 * time.Second
-	VirtualSlotMinHold              = 8 * time.Second
+	ScoreHostStickyBonus       int64 = 150
+	ScoreHostSwitchMargin      int64 = 150
+	ScoreHostSpreadSlotPenalty int64 = 60
+	ScoreHostAvoidPeerPenalty  int64 = 200
+	ScoreHostSwitchCooldown          = 45 * time.Second
+	ScoreHostStickyTTL               = 30 * time.Minute
+	VirtualSlotReservationTTL        = 30 * time.Second
+	VirtualSlotMinHold               = 8 * time.Second
 )
 
 // NormalizePlacementPolicy canonicalizes placement policy names, defaulting to auto_resource.
@@ -187,8 +189,9 @@ type TaskProfile struct {
 	MinAvailRAMBytes     uint64
 	MaxStaleness         time.Duration
 	LocalUnderPressure   bool
-	SpreadBatch          bool   // when true (batch/pool spawns), bypass 45s sticky hold & apply per-slot load spreading
-	ReserveSlotKey       string // optional virtual slot reservation key recorded atomically on selection
+	SpreadBatch          bool           // when true (batch/pool/verifier spawns), bypass 45s sticky hold & apply per-slot load spreading
+	ReserveSlotKey       string         // optional virtual slot reservation key recorded atomically on selection
+	AvoidPeerCounts      map[string]int // optional soft per-peer anti-affinity counts ("local" or peer number)
 	Now                  time.Time
 }
 
@@ -513,7 +516,7 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		}
 		score -= pen
 	}
-	if profile.SpreadBatch && !h.IsLocal {
+	if profile.SpreadBatch {
 		usedSlots := capInfo.ActiveWorkers
 		if capInfo.MaxLocalWorkers > 0 && capInfo.MaxLocalWorkers-capInfo.FreeSlots > usedSlots {
 			usedSlots = capInfo.MaxLocalWorkers - capInfo.FreeSlots
@@ -521,7 +524,18 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		if usedSlots > 0 {
 			// Keep the per-slot penalty uncapped for SpreadBatch so oversubscribed
 			// waves (usedSlots > MaxLocalWorkers) keep spreading evenly across hosts.
-			score -= int64(usedSlots) * 18
+			score -= int64(usedSlots) * ScoreHostSpreadSlotPenalty
+		}
+	}
+	if len(profile.AvoidPeerCounts) > 0 {
+		avoidKey := peerID
+		if h.IsLocal && avoidKey != "local" {
+			if _, ok := profile.AvoidPeerCounts[avoidKey]; !ok {
+				avoidKey = "local"
+			}
+		}
+		if count := profile.AvoidPeerCounts[avoidKey]; count > 0 {
+			score -= int64(count) * ScoreHostAvoidPeerPenalty
 		}
 	}
 	return score, degraded, ""

@@ -131,7 +131,7 @@ func (f *PeerSessions) reserveVirtualSlotLocked(peerNum, slotKey string, now tim
 		f.slotReservations[peerNum] = m
 	}
 	for k, res := range m {
-		if !now.Before(res.ExpiresAt) && !f.persistence.retainedRemoteSlots(peerNum)[k] {
+		if !now.Before(res.ExpiresAt) && (peerNum == "local" || !f.persistence.retainedRemoteSlots(peerNum)[k]) {
 			delete(m, k)
 		}
 	}
@@ -141,16 +141,15 @@ func (f *PeerSessions) reserveVirtualSlotLocked(peerNum, slotKey string, now tim
 	}
 }
 
-func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) HostCapacity {
-	if f == nil || c == nil {
-		return HostCapacity{}
+func (f *PeerSessions) applyVirtualSlotsLocked(peerID string, capInfo HostCapacity, now time.Time) HostCapacity {
+	if f == nil || peerID == "" {
+		return capInfo
 	}
-	if now.IsZero() {
-		now = f.computeNow()
+	m := f.slotReservations[peerID]
+	var retained map[string]bool
+	if peerID != "local" {
+		retained = f.persistence.retainedRemoteSlots(peerID)
 	}
-	capInfo := f.sanitizedHostCapacityLocked(c, now)
-	m := f.slotReservations[c.peerNumber]
-	retained := f.persistence.retainedRemoteSlots(c.peerNumber)
 	if len(m) == 0 && len(retained) == 0 {
 		return capInfo
 	}
@@ -163,7 +162,7 @@ func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) Ho
 			delete(m, k)
 			continue
 		}
-		// Retire virtual reservation once a remote capacity sample arrives past the min hold window.
+		// Retire virtual reservation once a capacity sample arrives past the min hold window.
 		if virtualSlotRetiredByCapacity(res, capInfo.UpdatedAt) {
 			delete(m, k)
 			continue
@@ -171,7 +170,7 @@ func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) Ho
 		activeReserved++
 	}
 	if len(m) == 0 {
-		delete(f.slotReservations, c.peerNumber)
+		delete(f.slotReservations, peerID)
 	}
 	if activeReserved > 0 {
 		if capInfo.FreeSlots > activeReserved {
@@ -182,6 +181,17 @@ func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) Ho
 		capInfo.ActiveWorkers += activeReserved
 	}
 	return capInfo
+}
+
+func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) HostCapacity {
+	if f == nil || c == nil {
+		return HostCapacity{}
+	}
+	if now.IsZero() {
+		now = f.computeNow()
+	}
+	capInfo := f.sanitizedHostCapacityLocked(c, now)
+	return f.applyVirtualSlotsLocked(c.peerNumber, capInfo, now)
 }
 
 // ReserveRemoteSlot records a 30s virtual slot reservation against peer so burst
@@ -246,10 +256,19 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 		// Compute local capacity before taking f.mu to avoid invoking external callbacks
 		// under the lock, then serialize candidate read, scoring, and slot reservation so
 		// concurrent batch/pool spawns do not all read the same snapshot and pick one peer.
+		localCapHasUpdatedAt := false
+		var wrappedLocalCapFn func() HostCapacity
+		if localCapFn != nil {
+			wrappedLocalCapFn = func() HostCapacity {
+				c := localCapFn()
+				localCapHasUpdatedAt = !c.UpdatedAt.IsZero()
+				return c
+			}
+		}
 		localCand := HostCandidate{
 			PeerID:   "local",
 			IsLocal:  true,
-			Capacity: buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane),
+			Capacity: buildLocalCapacitySnapshot(wrappedLocalCapFn, hostLabel, dualLane),
 			Online:   true,
 		}
 		f.mu.lockInternal()
@@ -262,6 +281,10 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 			now = f.computeNow()
 			profile.Now = now
 		}
+		if !localCapHasUpdatedAt && !now.IsZero() {
+			localCand.Capacity.UpdatedAt = now
+		}
+		localCand.Capacity = f.applyVirtualSlotsLocked("local", localCand.Capacity, now)
 		curGen := f.mu.gen.Load()
 		curSnap := f.peerDirSnap.Load()
 		if curSnap == nil || curSnap.muGen != curGen {
@@ -278,9 +301,13 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 			peers[i].AuthQuarantined = f.peerAuthQuarantinedAt(peers[i].PeerID, breakerNow)
 		}
 		res := ScoreHost(localCand, peers, profile)
-		if res.Winner != nil && !res.Winner.IsLocal && res.Winner.PeerID != "" {
-			f.reserveVirtualSlotLocked(res.Winner.PeerID, strings.TrimSpace(profile.ReserveSlotKey), now)
-			f.publishPeerDirSnapshotLocked()
+		if res.Winner != nil && res.Winner.PeerID != "" {
+			if res.Winner.IsLocal {
+				f.reserveVirtualSlotLocked("local", strings.TrimSpace(profile.ReserveSlotKey), now)
+			} else {
+				f.reserveVirtualSlotLocked(res.Winner.PeerID, strings.TrimSpace(profile.ReserveSlotKey), now)
+				f.publishPeerDirSnapshotLocked()
+			}
 		}
 		return res
 	}
@@ -423,6 +450,7 @@ func (f *PeerSessions) SelectHostForTaskProfile(req swarm.RemoteHostProfileReque
 		LocalUnderPressure:   req.LocalUnderPressure,
 		SpreadBatch:          req.SpreadBatch,
 		ReserveSlotKey:       req.ReserveSlotKey,
+		AvoidPeerCounts:      req.AvoidPeerCounts,
 		Now:                  req.Now,
 	}
 	res := f.SelectHostForProfile(profile)
