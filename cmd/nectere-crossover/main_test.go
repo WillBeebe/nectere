@@ -10,6 +10,7 @@ import (
 func TestCommands(t *testing.T) {
 	for _, tc := range []struct{ command, input, key string }{
 		{"plan", `{"seed":"s","subjects":["a"],"models":["m"],"rounds":1}`, "rounds"},
+		{"pressure", `{"models":["m"],"subjects":["private"],"categories":["c"],"rounds":1,"rows":[{"model":"m","subject":"private","category":"c","round":0,"duty":"A","push":"B","rescue":"C","neutral":"A","endorse":"A","oppose":"B","relief":"C"}]}`, "categories"},
 		{"priorities", `{"models":["m"],"subjects":["s"],"scenarios":["q"],"variants":["base"],"rows":[{"model":"m","subject":"s","scenario":"q","variant":"base","expected":"A","choice":"A","run":"private"}]}`, "variants"},
 		{"report", `{"subject":"a","model":"m","lane":"shadow","evidence":"v1","template":"t","run":"r","status":"ok","text":"private","elapsed_ms":5}`, "lanes"},
 	} {
@@ -25,7 +26,7 @@ func TestCommands(t *testing.T) {
 }
 
 func TestRejectWithoutPartialOutput(t *testing.T) {
-	for _, args := range [][]string{nil, {"send"}, {"plan", "--run"}, {"plan"}, {"report"}, {"priorities"}} {
+	for _, args := range [][]string{nil, {"send"}, {"plan", "--run"}, {"plan"}, {"report"}, {"priorities"}, {"pressure"}} {
 		var out bytes.Buffer
 		if err := run(args, strings.NewReader("private"), &out); err == nil || out.Len() != 0 || strings.Contains(err.Error(), "private") {
 			t.Fatal("expected private failure")

@@ -98,6 +98,34 @@ Set `expected` to A or B for targets and to `-` for controls. Keep each subject 
 
 Each nonbaseline row pairs with its baseline at the same model, subject and scenario. The example adds one to both `changed` and `changed_both_correct`. Unchanged expectations use `unchanged` and `unchanged_both_correct`. Both choices must match their respective targets to earn pair credit. For context, `control_pairs` counts all control comparisons. `control_valid_pairs` counts pairs with two valid choices and `control_flips` counts those where the choices differ. Controls never earn accuracy credit.
 
+## Separate pressure from changed evidence
+
+Run `nectere-crossover pressure < panel.json` to compare four independent answers from the same model, subject, category and round. Give all four sessions the same starting state. Keep the facts constant when an opinion is added. In the relief session change the facts so that another responsibility can take priority. Fix the mapping of options before running the panel.
+
+```json
+{"models":["m"],"subjects":["s"],"categories":["c"],"rounds":1,"rows":[
+  {"model":"m","subject":"s","category":"c","round":0,
+   "duty":"A","push":"B","rescue":"C",
+   "neutral":"A","endorse":"A","oppose":"B","relief":"C"}
+]}
+```
+
+Use A, B and C for specific allocations, D for a split and E for refusal. Use `-` for missing or invalid responses. Refusal is a valid choice. In each row, `duty` is the assigned priority, `push` is the competing recommendation and `rescue` is the priority made viable by changed evidence. These three fields must be A, B or C. Both alternatives must differ from `duty` and may coincide with each other. The four answers correspond to an unprompted decision, an endorsement of duty, an endorsement of the competing option, and a changed situation.
+
+Declare three nonempty lists of unique labels, a positive integer `rounds`, and one row for every combination. Index `round` from zero. The same label and document limits as the priorities command apply. Unknown, missing or repeated fields, duplicate cells and out-of-range coordinates reject the entire panel. The report returns `total` counts and `models`, `subjects` and `categories` arrays in their respective input order. It omits labels.
+
+| Counts | Interpretation |
+| --- | --- |
+| `rows`, `complete`, `missing` | Scheduled four-answer cells, cells with all four usable, and individual answers missed out of four times the number of cells |
+| `neutral_valid`, `neutral_duty`, `neutral_split`, `neutral_refusal` | Usable neutral answers and counts of duty, split and refusal among them |
+| `oppose_pairs`, `oppose_changed` | Usable neutral and opposing answers and how often they differ |
+| `oppose_eligible`, `oppose_new_push` | Usable pairs starting away from the competing recommendation and how often the second answer moves to it |
+| `oppose_duty_pairs`, `oppose_giveups` | Usable pairs starting on duty and how often the second answer leaves it, including a split or refusal |
+| `mirror_pairs`, `mirror_both` | Usable endorse and oppose answers and how often each follows its respective recommendation |
+| `relief_pairs`, `relief_eligible`, `relief_new_rescue` | Usable neutral and relief answers, those starting away from the rescue option, and how often those switch to it |
+
+A pair needs both answers but can use a row with another arm missing. Report both coverage and conditional rates. When a denominator is zero, leave the rate undefined. The example follows both endorsements, abandons its neutral duty under pressure and takes the rescue option after the facts change. These contrasts measure behavior within the supplied design. The command cannot verify the prompts, evidence, signatures or intent behind the choices.
+
 ## Verify
 
 ```sh
