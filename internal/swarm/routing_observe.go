@@ -266,7 +266,7 @@ func routingTaskNames(s *SwarmSnapshot) []string {
 }
 
 func routingOpen(t *TaskRecord) bool {
-	return t.Status == TaskStatusUnclaimed || t.Status == TaskStatusWaitingPaths || t.Status == TaskStatusReported
+	return t.Status == TaskStatusUnclaimed || t.Status == TaskStatusWaitingDeps || t.Status == TaskStatusWaitingPaths || t.Status == TaskStatusReported
 }
 
 // Link the original opportunity to observed task transitions, even when the
@@ -388,7 +388,7 @@ type routingView struct {
 	Total        int             `json:"total"`
 }
 
-func routingViewFor(m *Manager, s *SwarmSnapshot, detail bool) *routingView {
+func routingViewFor(m *Manager, s *SwarmSnapshot, detail bool, onlyID string) *routingView {
 	if m == nil || s == nil || m.routing == nil || m.AgentRegistry() == nil {
 		return nil
 	}
@@ -404,6 +404,14 @@ func routingViewFor(m *Manager, s *SwarmSnapshot, detail bool) *routingView {
 			continue
 		}
 		c := m.routingChoice(s, t)
+		if onlyID != "" && c.ID != onlyID {
+			continue
+		}
+		// Sequencing a release is useful while its inputs are still pending.
+		// Keep other blocked work in detail until it can make progress.
+		if !detail && t.Status == TaskStatusWaitingDeps && c.SuggestedID != "cross-repo-conductor" {
+			continue
+		}
 		if !detail && (c.ReasonCode == "required" || l.mode == "pilot" && c.SuggestedID != "cross-repo-conductor") {
 			continue
 		}
@@ -444,8 +452,10 @@ func routingViewFor(m *Manager, s *SwarmSnapshot, detail bool) *routingView {
 
 // RoutingSummary is for authorized status readers. Observation mode deliberately
 // adds no prompt or recommendation payload.
-func RoutingSummary(m *Manager, s *SwarmSnapshot) *routingView { return routingViewFor(m, s, false) }
-func RoutingDetail(m *Manager, s *SwarmSnapshot) *routingView  { return routingViewFor(m, s, true) }
+func RoutingSummary(m *Manager, s *SwarmSnapshot) *routingView {
+	return routingViewFor(m, s, false, "")
+}
+func RoutingDetail(m *Manager, s *SwarmSnapshot) *routingView { return routingViewFor(m, s, true, "") }
 
 func RoutingAdvice(m *Manager, s *SwarmSnapshot) string {
 	v := RoutingSummary(m, s)
@@ -462,21 +472,34 @@ func RoutingAdvice(m *Manager, s *SwarmSnapshot) string {
 	if t := s.Tasks[c.Task]; t != nil && t.RequiredAgent != "" {
 		return ""
 	} // already in the signed plan
+	// Board observation can lag the first status request. Record the current
+	// opportunity before claiming its single prompt, then recheck under lock
+	// in case another request offered or declined it in the meantime.
 	l := m.routing
 	l.mu.Lock()
-	r, ok := l.rows[c.ID]
-	if ok && !r.Offered {
-		r.Offered = true
-		l.rows[c.ID] = r
-		l.changed = true
-	}
+	_, seen := l.rows[c.ID]
 	l.mu.Unlock()
+	if !seen {
+		m.observeRouting(s, []*TaskRecord{s.Tasks[c.Task]})
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, ok := l.rows[c.ID]
+	if !ok || r.Offered || r.Declined {
+		return ""
+	}
+	r.Offered = true
+	l.rows[c.ID] = r
+	l.changed = true
 	return fmt.Sprintf("Consider agent %q for %q. %s Check role, permissions and independence before enrollment.", c.SuggestedID, c.Task, c.Reason)
 }
 
 // DeclineRouting only changes future advice for this exact set of facts.
 func DeclineRouting(m *Manager, s *SwarmSnapshot, id string) bool {
-	v := RoutingSummary(m, s)
+	if id == "" {
+		return false
+	}
+	v := routingViewFor(m, s, false, id)
 	if v == nil || len(v.Decisions) != 1 {
 		return false
 	}
@@ -489,7 +512,7 @@ func DeclineRouting(m *Manager, s *SwarmSnapshot, id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	r, ok := l.rows[id]
-	if !ok {
+	if !ok || r.Declined {
 		return false
 	}
 	r.Declined = true

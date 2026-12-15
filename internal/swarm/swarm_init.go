@@ -39,6 +39,7 @@ type InitSwarmRequest struct {
 	DefaultWitnessStrategy      string              `json:"default_witness_strategy,omitempty"`
 	DefaultWitnessCount         int                 `json:"default_witness_count,omitempty"`
 	RequireStrictCrossFamily    bool                `json:"require_strict_cross_family,omitempty"`
+	GuidedReview                bool                `json:"guided_review,omitempty"`
 	AllowPrefixStealAfterSec    int                 `json:"allow_prefix_steal_after_sec,omitempty"`
 	AutoPausePolicy             *AutoPausePolicy    `json:"auto_pause_policy,omitempty"`
 	DynamicModelPolicy          *DynamicModelPolicy `json:"dynamic_model_policy,omitempty"`
@@ -129,6 +130,9 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	if existing, member, ok := m.ResolveByConversation(req.CoordinatorConvID); ok && member == RoleCoordinator && existing.Status == SwarmStatusActive {
 		if len(targets) > 0 && !slices.Equal(existing.DeliveryTargets, targets) {
 			return nil, errors.New("delivery_targets differ from the active plan, create a new swarm for changed destinations")
+		}
+		if req.GuidedReview && !existing.GuidedReview {
+			return nil, errors.New("guided_review differs from the active swarm, create a new swarm to enable guided_review")
 		}
 		return existing, nil
 	}
@@ -283,6 +287,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		DefaultWitnessStrategy:   strings.ToLower(strings.TrimSpace(req.DefaultWitnessStrategy)),
 		DefaultWitnessCount:      req.DefaultWitnessCount,
 		RequireStrictCrossFamily: req.RequireStrictCrossFamily,
+		GuidedReview:             req.GuidedReview,
 		AllowPrefixStealAfterSec: allowPrefixStealAfterSec,
 		AutoPausePolicy:          autoPausePolicy,
 		DynamicModelPolicy:       resolveInitDynamicModelPolicy(req.DynamicModelPolicy, req.ParentMidTaskComlinkEnabled),

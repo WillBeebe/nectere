@@ -584,9 +584,10 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
 		}
 
-		// Clear stale RequiredWitnesses so claimTaskLocked uses the pre-validated independent autoReclaimWitnesses.
+		// Guided assignments retain their pins even if the new claim fails.
+		// Legacy claims can replace the previous generation's reviewers.
 		var prepareErr error
-		rec, prepareErr = ls.aggregate.PrepareTaskReclaim(taskName, lifecycle.VersionOf(rec), opTok)
+		rec, prepareErr = ls.aggregate.PrepareTaskReclaim(taskName, lifecycle.VersionOf(rec), opTok, guidedReviewEnabledForSwarm(ls))
 		if prepareErr != nil {
 			return nil, unlocked, wakes, affectedSwarms, prepareErr
 		}
@@ -684,7 +685,7 @@ func (m *Manager) selectIndependentReworkWitnessesLocked(ls *liveSwarm, rec *Tas
 		return nil, false
 	}
 	var wits []string
-	if guidedReviewEnabled() {
+	if guidedReviewEnabledForSwarm(ls) {
 		// Rework must satisfy the same named reviewers and quorum as a claim.
 		// Never retry with a partial set of the surviving pinned witnesses.
 		selected, err := m.selectWitnessesWithPolicyLocked(ls, rec, assignee, ClaimTaskRequest{})
@@ -812,7 +813,7 @@ func (m *Manager) deferRejectedTaskReadyLocked(ls *liveSwarm, rec *TaskRecord, c
 		affected = append(affected, m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), rec.Name)...)
 		m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
 	}
-	updated, updateErr := ls.aggregate.DeferTaskRework(rec.Name, lifecycle.VersionOf(rec), token, reason, now)
+	updated, updateErr := ls.aggregate.DeferTaskRework(rec.Name, lifecycle.VersionOf(rec), token, reason, now, guidedReviewEnabledForSwarm(ls))
 	if updateErr != nil {
 		return affected
 	}

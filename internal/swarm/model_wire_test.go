@@ -67,7 +67,7 @@ func optionalOutcomeFields() map[reflect.Type]map[string]string {
 		reflect.TypeFor[AttentionEvent](): {
 			"Revision": "revision", "RequestDigest": "request_digest", "DecisionDigest": "decision_digest", "DecisionState": "decision_state",
 		},
-		reflect.TypeFor[SwarmSnapshot](): {"DeliveryTargets": "delivery_targets"},
+		reflect.TypeFor[SwarmSnapshot](): {"DeliveryTargets": "delivery_targets", "GuidedReview": "guided_review"},
 		reflect.TypeFor[SwarmSummary]():  {"Outcome": "outcome"},
 	}
 }
@@ -88,7 +88,9 @@ func TestOutcomeMetadataWireCompatibility(t *testing.T) {
 				t.Fatalf("expected optional %v.%s as %q, got %+v", typ, name, tag, f)
 			}
 			value := `"sample"`
-			if name == "DeliveryTargets" {
+			if name == "GuidedReview" {
+				value = "true"
+			} else if name == "DeliveryTargets" {
 				value = `[{"namespace":"release","target_sha256":"example","required":true}]`
 			}
 			decoded := reflect.New(typ)

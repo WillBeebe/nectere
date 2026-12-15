@@ -77,7 +77,7 @@ func TestReworkTransitionsPreserveEvidenceAndDetachInputs(t *testing.T) {
 		t.Fatalf("bad queued rework: %+v", queued)
 	}
 	queued.PendingReclaim.Witnesses[0] = "mutated"
-	deferred := DeferRework(queued, "worker busy", now.Add(time.Second))
+	deferred := DeferRework(queued, "worker busy", now.Add(time.Second), false)
 	if deferred.Status != model.TaskStatusUnclaimed || deferred.Lease != nil || deferred.Assignee != "" || deferred.RequiredWitnesses != nil || deferred.PendingReclaim != nil || deferred.ResolutionReason != "worker busy" || deferred.ProtocolHead != "final-head" || deferred.Generation != 3 || deferred.Result.Outcome != nex.TaskRejected {
 		t.Fatalf("bad deferred rework: %+v", deferred)
 	}

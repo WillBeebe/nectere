@@ -17,12 +17,14 @@ func (a *Aggregate) RecordReclaimIntent(name string, expected TaskVersion, token
 	return model.CloneTask(rec), nil
 }
 
-func (a *Aggregate) PrepareTaskReclaim(name string, expected TaskVersion, token uint64) (*model.TaskRecord, error) {
+func (a *Aggregate) PrepareTaskReclaim(name string, expected TaskVersion, token uint64, preserveWitnesses bool) (*model.TaskRecord, error) {
 	rec, err := a.requireTaskVersion(name, expected, token)
 	if err != nil {
 		return nil, err
 	}
-	rec.RequiredWitnesses = nil
+	if !preserveWitnesses {
+		rec.RequiredWitnesses = nil
+	}
 	return model.CloneTask(rec), nil
 }
 
@@ -37,14 +39,16 @@ func (a *Aggregate) ClearTaskCalibration(name string, expected TaskVersion, toke
 	return model.CloneTask(rec), nil
 }
 
-func (a *Aggregate) ReroutePendingReclaim(name string, expected TaskVersion, assignee string) (*model.TaskRecord, error) {
+func (a *Aggregate) ReroutePendingReclaim(name string, expected TaskVersion, assignee string, preserveWitnesses bool) (*model.TaskRecord, error) {
 	rec, err := a.requireTaskVersion(name, expected, 0)
 	if err != nil {
 		return nil, err
 	}
 	if rec.PendingReclaim != nil {
 		rec.PendingReclaim.Assignee = assignee
-		rec.PendingReclaim.Witnesses = nil
+		if !preserveWitnesses {
+			rec.PendingReclaim.Witnesses = nil
+		}
 	}
 	return model.CloneTask(rec), nil
 }

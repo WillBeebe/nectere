@@ -80,6 +80,7 @@ type OutcomeAttention struct {
 // lifecycle -> progress dependency and carries only authorized, detached
 // delivery metadata. It never retains a manager, client or store.
 type OutcomeInputs struct {
+	AssignmentGap       func(*model.TaskRecord) string
 	Escalatable         func(string) bool
 	DependenciesCurrent func(*model.SwarmSnapshot, *model.TaskRecord) bool
 	Deliveries          []OutcomeDelivery

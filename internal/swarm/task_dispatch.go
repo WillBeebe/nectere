@@ -850,15 +850,15 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 			continue
 		}
 		pr := *t.PendingReclaim
+		guided := guidedReviewEnabledForSwarm(ls)
 		if ls.memberHasActiveTaskLeaseLocked(pr.Assignee, tn) {
 			if idle := m.findIdleReworkWorkerLocked(ls, t, pr.Assignee); idle != nil {
-				pr.Assignee = idle.Name
-				pr.Witnesses = nil
-				updated, updateErr := ls.aggregate.ReroutePendingReclaim(tn, lifecycle.VersionOf(t), idle.Name)
+				updated, updateErr := ls.aggregate.ReroutePendingReclaim(tn, lifecycle.VersionOf(t), idle.Name, guided)
 				if updateErr != nil {
 					continue
 				}
 				t = updated
+				pr = *updated.PendingReclaim
 			} else {
 				_ = m.deferRejectedTaskReadyLocked(ls, t, pr.Caller, pr.Reason, time.Now().UTC(), 0)
 				continue
@@ -889,7 +889,7 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 			leaseHeld = true
 			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
 		}
-		updated, updateErr := ls.aggregate.PrepareTaskReclaim(tn, lifecycle.VersionOf(t), 0)
+		updated, updateErr := ls.aggregate.PrepareTaskReclaim(tn, lifecycle.VersionOf(t), 0, guided)
 		if updateErr != nil {
 			continue
 		}
