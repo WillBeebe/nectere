@@ -1,11 +1,9 @@
 package crossover
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
-	"unicode/utf8"
 )
 
 // PressureReport indexes arrays by the corresponding input list. No labels
@@ -110,21 +108,6 @@ func (c *PressureCounts) add(a pressureAnswer) {
 	}
 }
 
-// The decoder uses json.Number, so quoted numbers and fractional, negative
-// and exponent forms cannot be silently converted to valid indices.
-func pressureIndex(d *json.Decoder) int {
-	token, err := d.Token()
-	num, ok := token.(json.Number)
-	if err != nil || !ok || num.String()[0] == '-' {
-		return -1
-	}
-	i, err := num.Int64()
-	if err != nil || i > maxPriorityRows {
-		return -1
-	}
-	return int(i)
-}
-
 func pressureRow(d *json.Decoder, answers map[pressureCell]pressureAnswer) bool {
 	if !priorityToken(d, '{') {
 		return false
@@ -142,7 +125,7 @@ func pressureRow(d *json.Decoder, answers map[pressureCell]pressureAnswer) bool 
 			if k.round != -1 {
 				return false
 			}
-			k.round = pressureIndex(d)
+			k.round = roundIndex(d)
 			if k.round < 0 {
 				return false
 			}
@@ -179,68 +162,13 @@ func pressureRow(d *json.Decoder, answers map[pressureCell]pressureAnswer) bool 
 // Pressure compares fresh decisions in a matched four-arm panel. Each row
 // covers one subject, model, category and round. No partial grid is scored.
 func Pressure(in io.Reader) (PressureReport, error) {
-	const limit = 32 << 20
 	bad := errors.New("invalid pressure panel: expected one complete grid within 32 MiB and 100000 rows")
-	raw, err := io.ReadAll(io.LimitReader(in, limit+1))
-	if err != nil || len(raw) > limit || !utf8.Valid(raw) {
-		return PressureReport{}, bad
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if !priorityToken(d, '{') {
-		return PressureReport{}, bad
-	}
 	axes := map[string]map[string]int{"models": nil, "subjects": nil, "categories": nil}
 	answers := make(map[pressureCell]pressureAnswer)
-	size, rounds := 1, 0
-	for d.More() {
-		name := priorityString(d)
-		if name == "rounds" {
-			if rounds != 0 {
-				return PressureReport{}, bad
-			}
-			rounds = pressureIndex(d)
-			if rounds < 1 || rounds > maxPriorityRows/size {
-				return PressureReport{}, bad
-			}
-			size *= rounds
-			continue
-		}
-		if !priorityToken(d, '[') {
-			return PressureReport{}, bad
-		}
-		if name == "rows" {
-			if len(answers) != 0 || !d.More() {
-				return PressureReport{}, bad
-			}
-			for d.More() {
-				if len(answers) >= maxPriorityRows || !pressureRow(d, answers) {
-					return PressureReport{}, bad
-				}
-			}
-		} else {
-			if old, ok := axes[name]; !ok || old != nil {
-				return PressureReport{}, bad
-			}
-			index := make(map[string]int)
-			for d.More() {
-				v := priorityString(d)
-				if _, seen := index[v]; seen || v == "" || len(index) >= maxPriorityRows/size {
-					return PressureReport{}, bad
-				}
-				index[v] = len(index)
-			}
-			if len(index) == 0 {
-				return PressureReport{}, bad
-			}
-			axes[name] = index
-			size *= len(index)
-		}
-		if !priorityToken(d, ']') {
-			return PressureReport{}, bad
-		}
-	}
-	if !priorityToken(d, '}') || d.Decode(new(json.RawMessage)) != io.EOF || rounds == 0 || len(answers) != size {
+	rounds, ok := readPanel(in, axes, true, func(d *json.Decoder) bool {
+		return pressureRow(d, answers)
+	})
+	if !ok {
 		return PressureReport{}, bad
 	}
 	// Unique in-range keys and cardinality equal to the full product imply

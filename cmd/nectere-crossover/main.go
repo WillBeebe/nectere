@@ -16,13 +16,15 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		return crossover.Observe(in, out, args[1], args[2], args[3])
 	}
 	if len(args) != 1 {
-		return errors.New("usage: nectere-crossover plan | observe {live|shadow} EVIDENCE TEMPLATE | report | priorities | pressure")
+		return errors.New("usage: nectere-crossover plan | observe {live|shadow} EVIDENCE TEMPLATE | report | priorities | pressure | dissent")
 	}
 	var result any
 	var err error
 	switch args[0] {
 	case "plan":
 		result, err = crossover.ReadPlan(in)
+	case "dissent":
+		result, err = crossover.Dissent(in)
 	case "pressure":
 		result, err = crossover.Pressure(in)
 	case "priorities":
@@ -30,7 +32,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	case "report":
 		result, err = crossover.Analyze(in)
 	default:
-		return errors.New("expected plan, observe, report, priorities or pressure")
+		return errors.New("expected plan, observe, report, priorities, pressure or dissent")
 	}
 	if err != nil {
 		return err
