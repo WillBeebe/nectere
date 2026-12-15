@@ -231,7 +231,6 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 		c = &hostCircuit{
 			peerNumber: ev.From,
 			streams:    make(map[streamKey]*virtualStream),
-			protocols:  make(map[string]string),
 		}
 		f.circuits[ev.From] = c
 	} else {

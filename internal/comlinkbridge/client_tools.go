@@ -510,55 +510,8 @@ func (c *Client) AgreementOpen(ctx context.Context, args map[string]any) (json.R
 	return c.CallTool(ctx, "agreement_open", args)
 }
 
-func (c *Client) AgreementApply(ctx context.Context, args map[string]any) (json.RawMessage, error) {
-	return c.CallTool(ctx, "agreement_apply", args)
-}
-
 func (c *Client) AgreementView(ctx context.Context, protocolID string) (json.RawMessage, error) {
 	return c.CallTool(ctx, "agreement_view", map[string]any{"protocol_id": protocolID})
-}
-
-func (c *Client) AgreementReconcile(ctx context.Context, call, request string) (json.RawMessage, error) {
-	args := map[string]any{}
-	if call != "" {
-		args["call"] = call
-	}
-	if request != "" {
-		args["request"] = request
-	}
-	return c.CallTool(ctx, "agreement_reconcile", args)
-}
-
-func (c *Client) AgreementBroadcast(ctx context.Context, calls []string, accordID string, maxConcurrency int) (json.RawMessage, error) {
-	args := map[string]any{"calls": calls}
-	if accordID != "" {
-		args["accord_id"] = accordID
-	}
-	if maxConcurrency > 0 {
-		args["max_concurrency"] = maxConcurrency
-	}
-	return c.CallTool(ctx, "agreement_broadcast", args)
-}
-
-func (c *Client) AccordOpen(ctx context.Context, call string, spec any) (json.RawMessage, error) {
-	return c.CallTool(ctx, "accord_open", map[string]any{"call": call, "spec": spec})
-}
-
-func (c *Client) AccordApply(ctx context.Context, args map[string]any) (json.RawMessage, error) {
-	return c.CallTool(ctx, "accord_apply", args)
-}
-
-func (c *Client) AccordView(ctx context.Context, accordID string) (json.RawMessage, error) {
-	return c.CallTool(ctx, "accord_view", map[string]any{"accord_id": accordID})
-}
-
-func (c *Client) HandoffSend(ctx context.Context, call string, handoff any, expectedTaskID, expectedResultHash string) (json.RawMessage, error) {
-	return c.CallTool(ctx, "handoff_send", map[string]any{
-		"call":                 call,
-		"handoff":              handoff,
-		"expected_task_id":     expectedTaskID,
-		"expected_result_hash": expectedResultHash,
-	})
 }
 
 // ResolvePeerNumber resolves an exact 128-char Comlink number directly or looks up

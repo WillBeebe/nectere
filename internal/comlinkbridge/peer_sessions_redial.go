@@ -347,7 +347,6 @@ func (f *PeerSessions) ensureConfiguredRedialCircuitsLocked() {
 					peerSpec:       peerNum,
 					state:          CircuitReconnecting,
 					streams:        make(map[streamKey]*virtualStream),
-					protocols:      make(map[string]string),
 					lastActivity:   now,
 					disconnectedAt: now,
 					lastDropReason: redialReasonRestored,

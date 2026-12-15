@@ -575,7 +575,6 @@ func (f *PeerSessions) dialCustodyCircuit(ctx context.Context, client *Client, p
 				dialing:      true,
 				dialDone:     dialDone,
 				streams:      make(map[streamKey]*virtualStream),
-				protocols:    make(map[string]string),
 				lastActivity: now,
 			}
 			f.circuits[peerNum] = c

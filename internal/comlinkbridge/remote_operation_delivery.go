@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
-	"github.com/WillBeebe/nexum/v3/nex"
 	"log"
 	"strings"
 	"time"
@@ -18,7 +17,7 @@ import (
 type remoteDelivery interface {
 	memberRoute(string, *swarm.MemberRecord, bool) (operationRoute, error)
 	returnRoute(context.Context, string, bool) (operationRoute, *HostCapacity, *bool, error)
-	deliverOperation(context.Context, operationRoute, remoteOpMessage, []byte, map[string]any) error
+	deliverOperation(context.Context, operationRoute, remoteOpMessage, []byte) error
 	recordDispatchAndReserve(RemoteDispatchRecord)
 	reserveRemoteSlot(string, string, time.Time)
 	resolvePeerCircuit(context.Context, string) (string, int, error)
@@ -313,15 +312,15 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	return &primary, primarySHA, specs, shaMap, combineReleaseFuncs(releases), nil
 }
 
-// DispatchRemoteTask opens a ProtocolVersionV2 agreement over the peer's hostCircuit
-// and delivers task instructions via fail-closed SayFrame (chunking if >56000 B).
+// DispatchRemoteTask delivers task instructions over the peer's hostCircuit
+// via fail-closed SayFrame (chunking if >56000 B).
 func (f *RemoteOperations) DispatchRemoteTask(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string) error {
 	return f.DispatchRemoteTaskWithNotes(ctx, swarmID, mem, task, witnessNames, "")
 }
 
-// DispatchRemoteTaskWithNotes opens a ProtocolVersionV2 agreement over the peer's
-// hostCircuit, optionally prepares and streams forward CodeSync (Direction="in")
-// without mutating parent HEAD/.git/index, and delivers task instructions + rework notes.
+// DispatchRemoteTaskWithNotes optionally prepares and streams forward CodeSync
+// (Direction="in") over the peer's hostCircuit without mutating parent
+// HEAD/.git/index, and delivers task instructions + rework notes.
 func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string, reworkNotes string) (retErr error) {
 	if f == nil || mem == nil || task == nil {
 		return nil
@@ -330,7 +329,7 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 	if err != nil {
 		return err
 	}
-	peerNum, callID, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.callID, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
+	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
 	normMem := normalizeMember(mem.Name)
 
 	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
@@ -408,30 +407,7 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		return err
 	}
 
-	dissentPolicy := task.DissentPolicy
-	if dissentPolicy == "" {
-		dissentPolicy = "block"
-	}
-	if len(witnessNames) > 1 && dissentPolicy == "block" {
-		dissentPolicy = "block_fast"
-	}
-	agreeArgs := map[string]any{
-		"call":    callID,
-		"purpose": task.Purpose,
-		"outcome": task.AcceptanceCriteria,
-		"scope":   task.Scope,
-		"nonce":   fmt.Sprintf("nectere-%s-%s-g%d", swarmID, task.Name, task.Generation),
-		"terms": map[string]any{
-			"version":           nex.ProtocolVersionV2,
-			"task_id":           task.TaskID,
-			"generation":        task.Generation,
-			"dissent_policy":    dissentPolicy,
-			"success_artifacts": task.Outputs,
-			"failure_artifacts": task.FailureOutputs,
-		},
-	}
-
-	return f.delivery.deliverOperation(ctx, route, op, payload, agreeArgs)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 func (f *RemoteOperations) prepareReviewForwardCodeSync(
@@ -846,7 +822,7 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 		}
 	}
 
-	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 // SendWorkReport transmits an OpWorkReport frame back to peer (auto-chunking
@@ -942,7 +918,7 @@ func (f *RemoteOperations) SendWorkReport(ctx context.Context, peer string, req 
 		}
 	}
 
-	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 // SendWitnessReview transmits an OpWitnessReview frame back to peer via sendFrameOrQueue.
@@ -992,7 +968,7 @@ func (f *RemoteOperations) SendWitnessReview(ctx context.Context, peer string, r
 		}
 	}
 
-	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+	return f.delivery.deliverOperation(ctx, route, op, payload)
 }
 
 // DispatchChildSwarmRaw implements swarm.FederationRawHookDispatcher (v2 only) and

@@ -743,36 +743,6 @@ func (f *PeerSessions) executeTaskBatchFlush(b *peerTaskBatch) {
 	}
 }
 
-// dispatchAgreementAsync runs best-effort openProtocolAgreement off the critical
-// task-dispatch path (and onto a striped data lane when available) so 70+ parallel
-// spawns never serialize on c.callID.
-func (f *PeerSessions) dispatchAgreementAsync(peerNum, fallbackCallID, taskName string, agreeArgs map[string]any) {
-	if f == nil || len(agreeArgs) == 0 {
-		return
-	}
-	f.mu.lockInternal()
-	client := f.client
-	closed := f.closed
-	f.mu.unlockInternal()
-	if closed || client == nil {
-		return
-	}
-	// Copy args so caller cannot race.
-	cp := make(map[string]any, len(agreeArgs))
-	for k, v := range agreeArgs {
-		cp[k] = v
-	}
-	go func() {
-		targetCall, release := f.acquireDataLaneCall(peerNum, fallbackCallID)
-		if release != nil {
-			defer release()
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		f.openProtocolAgreement(ctx, client, peerNum, targetCall, taskName, cp)
-	}()
-}
-
 // sendFrameViaDataLaneOrControl sends raw over a least-loaded striped data lane
 // when op is a data-plane verb and lanes are available, failing open to callID
 // and retrying once on callID if a data lane drops mid-send (except when the

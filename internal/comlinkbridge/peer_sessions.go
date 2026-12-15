@@ -619,7 +619,6 @@ func (f *PeerSessions) RegisterRemoteMember(ctx context.Context, swarmID string,
 				dialing:      true,
 				dialDone:     dialDone,
 				streams:      map[streamKey]*virtualStream{sk: {SwarmID: swarmID, MemberName: normMem, Role: mem.Role, RegisteredAt: now}},
-				protocols:    make(map[string]string),
 				lastActivity: now,
 			}
 			f.circuits[peerNum] = c

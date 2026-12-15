@@ -324,7 +324,6 @@ func TestCircuitDialingTimeout_SelfHealsAndRedials(t *testing.T) {
 		callID:       staleCall,
 		state:        CircuitDialing,
 		streams:      make(map[streamKey]*virtualStream),
-		protocols:    make(map[string]string),
 		lastActivity: time.Now().UTC().Add(-30 * time.Second),
 	}
 	brA.Federation.callToPeer[staleCall] = numB

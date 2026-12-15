@@ -115,7 +115,6 @@ func TestWakeRedialAll_ImmediateForNonRedialingAndGuards(t *testing.T) {
 		state:      CircuitReconnecting,
 		inbound:    true,
 		streams:    map[streamKey]*virtualStream{},
-		protocols:  map[string]string{},
 	}
 	fed.mu.Unlock()
 

@@ -54,32 +54,6 @@ func (f *PeerSessions) dropCompletedTransferIfOwned(peerNum, transferID, memberN
 	f.mu.Unlock()
 }
 
-func (f *PeerSessions) openProtocolAgreement(ctx context.Context, client *Client, peerNum, callID, taskName string, agreeArgs map[string]any) {
-	if client == nil || callID == "" || len(agreeArgs) == 0 {
-		return
-	}
-	argsCopy := make(map[string]any, len(agreeArgs))
-	for k, v := range agreeArgs {
-		argsCopy[k] = v
-	}
-	argsCopy["call"] = callID
-	raw, err := client.AgreementOpen(ctx, argsCopy)
-	if err == nil {
-		var openResp struct {
-			Agreement struct {
-				AgreementID string `json:"agreement_id"`
-			} `json:"agreement"`
-		}
-		if json.Unmarshal(raw, &openResp) == nil && openResp.Agreement.AgreementID != "" {
-			f.mu.Lock()
-			if cur := f.circuits[peerNum]; cur != nil {
-				cur.protocols[openResp.Agreement.AgreementID] = taskName
-			}
-			f.mu.Unlock()
-		}
-	}
-}
-
 // acquirePeerTransferSlot bounds concurrent outbound chunk transfers per peer so
 // high-fanout bursts (e.g. 64 concurrent dispatches) never overflow the receiver's
 // 128 MiB ChunkReassembler aggregate budget (preventing LRU thrashing livelocks)
@@ -895,9 +869,6 @@ func (f *PeerSessions) flushQueuedItems(ctx context.Context, client *Client, pee
 		targetCall := callID
 		if bulkCallID != "" && (q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck) {
 			targetCall = bulkCallID
-		}
-		if q.Op == OpTaskDispatch && len(q.AgreementArgs) > 0 {
-			f.openProtocolAgreement(ctx, client, peerNum, callID, q.TaskName, q.AgreementArgs)
 		}
 		var op remoteOpMessage
 		_ = json.Unmarshal([]byte(q.FrameJSON), &op)

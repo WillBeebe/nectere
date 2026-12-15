@@ -53,7 +53,7 @@ func (d *genSeedDelivery) returnRoute(context.Context, string, bool) (operationR
 	return operationRoute{}, nil, nil, errors.New("genSeedDelivery: returnRoute unsupported")
 }
 
-func (d *genSeedDelivery) deliverOperation(_ context.Context, _ operationRoute, op remoteOpMessage, _ []byte, _ map[string]any) error {
+func (d *genSeedDelivery) deliverOperation(_ context.Context, _ operationRoute, op remoteOpMessage, _ []byte) error {
 	d.mu.Lock()
 	d.delivered = append(d.delivered, op)
 	d.mu.Unlock()

@@ -389,15 +389,14 @@ type virtualStream struct {
 }
 
 type queuedOutbound struct {
-	MsgID         string         `json:"msg_id"`
-	Op            string         `json:"op"`
-	SwarmID       string         `json:"swarm_id,omitempty"`
-	MemberName    string         `json:"member_name,omitempty"`
-	TaskName      string         `json:"task_name,omitempty"`
-	FrameJSON     string         `json:"frame_json"`
-	EnqueuedAt    time.Time      `json:"enqueued_at"`
-	Ephemeral     bool           `json:"-"` // chunk frames live in outboundTransfers; excluded from comlink_federation.json
-	AgreementArgs map[string]any `json:"-"` // optional ProtocolV2 agreement_open args for queued task_dispatch
+	MsgID      string    `json:"msg_id"`
+	Op         string    `json:"op"`
+	SwarmID    string    `json:"swarm_id,omitempty"`
+	MemberName string    `json:"member_name,omitempty"`
+	TaskName   string    `json:"task_name,omitempty"`
+	FrameJSON  string    `json:"frame_json"`
+	EnqueuedAt time.Time `json:"enqueued_at"`
+	Ephemeral  bool      `json:"-"` // chunk frames live in outboundTransfers; excluded from comlink_federation.json
 }
 
 // RemoteDispatchRecord tracks an active remote task dispatch for persistence and lease reaping.
@@ -458,9 +457,8 @@ type hostCircuit struct {
 	boundClient                *Client
 	streams                    map[streamKey]*virtualStream
 	queuedOutbound             []queuedOutbound
-	transferSem                chan struct{}     // per-peer cap on concurrent outbound SendTransfer loops
-	seenArtifactAck            atomic.Bool       // true once peer has sent at least one OpArtifactAck (enables ACK-paced release)
-	protocols                  map[string]string // comlink agreement_id -> taskName
+	transferSem                chan struct{} // per-peer cap on concurrent outbound SendTransfer loops
+	seenArtifactAck            atomic.Bool   // true once peer has sent at least one OpArtifactAck (enables ACK-paced release)
 	lastActivity               time.Time
 	lastHeartbeat              time.Time
 	disconnectedAt             time.Time

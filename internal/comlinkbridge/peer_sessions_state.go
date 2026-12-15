@@ -100,7 +100,6 @@ func (f *PeerSessions) LoadState() error {
 			protoVersion:   pc.ProtoVersion,
 			streams:        make(map[streamKey]*virtualStream, len(pc.Streams)),
 			queuedOutbound: append([]queuedOutbound(nil), pc.QueuedOutbound...),
-			protocols:      make(map[string]string),
 			lastActivity:   pc.UpdatedAt,
 			disconnectedAt: pc.UpdatedAt,
 			lastDropReason: redialReasonRestored,

@@ -10,18 +10,14 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
-// operationRoute is an immutable delivery decision. The captured client handle
-// is opaque to RemoteOperations and preserves agreement/session selection while
+// operationRoute is an immutable delivery decision captured while
 // code-sync preparation runs without a session lock.
 type operationRoute struct {
 	peerNumber, callID         string
 	protoVersion               int
 	canSendNow, supportsGitRef bool
 	supportsROCommitSync       bool
-	supportsDataLanes          bool
 	supportsTaskBatch          bool
-	wantDataLanes              bool
-	client                     *Client
 }
 
 func (f *PeerSessions) memberRoute(swarmID string, mem *swarm.MemberRecord, review bool) (operationRoute, error) {
@@ -54,13 +50,10 @@ func (f *PeerSessions) memberRoute(swarmID string, mem *swarm.MemberRecord, revi
 	route := operationRoute{
 		peerNumber:           peerNum,
 		callID:               c.callID,
-		client:               f.client,
 		protoVersion:         c.protoVersion,
 		supportsGitRef:       c.capacity.SupportsGitRefRemote,
 		supportsROCommitSync: capabilitySliceContains(c.peerCapabilities, ComlinkCapROCommitSync),
-		supportsDataLanes:    capabilitySliceContains(c.peerCapabilities, ComlinkCapDataLanes) || capabilitySliceContains(c.capacity.Capabilities, ComlinkCapDataLanes),
 		supportsTaskBatch:    capabilitySliceContains(c.peerCapabilities, ComlinkCapTaskBatch) || capabilitySliceContains(c.capacity.Capabilities, ComlinkCapTaskBatch),
-		wantDataLanes:        f.desiredDataLaneCountLocked() > 0,
 		canSendNow:           c.answered && c.state == CircuitOnline && c.protoVersion != 0 && (c.protoVersion == ComlinkProtoV2 || len(c.streams) <= 1),
 	}
 	if route.protoVersion == 0 {
@@ -105,33 +98,21 @@ func (f *PeerSessions) returnRoute(ctx context.Context, peer string, includeCapa
 	return route, &localCap, &acceptsSelf, nil
 }
 
-func (f *PeerSessions) deliverOperation(ctx context.Context, route operationRoute, op remoteOpMessage, payload []byte, agreement map[string]any) error {
+func (f *PeerSessions) deliverOperation(ctx context.Context, route operationRoute, op remoteOpMessage, payload []byte) error {
 	var err error
 	op, payload, err = f.prepareDurableOutbound(route.peerNumber, op)
 	if err != nil {
 		return err
 	}
 	if !route.canSendNow {
-		return f.enqueueOutboundItem(route.peerNumber, queuedOutbound{MsgID: op.MsgID, Op: op.NectereOp, SwarmID: op.SwarmID, MemberName: op.MemberName, TaskName: op.TaskName, FrameJSON: string(payload), AgreementArgs: agreement})
+		return f.enqueueOutboundItem(route.peerNumber, queuedOutbound{MsgID: op.MsgID, Op: op.NectereOp, SwarmID: op.SwarmID, MemberName: op.MemberName, TaskName: op.TaskName, FrameJSON: string(payload)})
 	}
 	if op.NectereOp == OpTaskDispatch && route.protoVersion == ComlinkProtoV2 {
 		// Durable journaled operations track per-OperationID transitions inside sendDurableFrame,
 		// so only coalesce non-journaled frames into OpTaskDispatchBatch.
 		if route.supportsTaskBatch && f.effectiveTaskBatchWindow() > 0 && !(f.persistence.journalEnabled() && op.OperationID != "") {
-			if len(agreement) > 0 {
-				f.dispatchAgreementAsync(route.peerNumber, route.callID, op.TaskName, agreement)
-			}
 			return f.enqueueTaskDispatchBatch(ctx, route.peerNumber, route.callID, op, payload)
 		}
-		if route.wantDataLanes && route.supportsDataLanes {
-			if len(agreement) > 0 {
-				f.dispatchAgreementAsync(route.peerNumber, route.callID, op.TaskName, agreement)
-			}
-			return f.sendFrameOrQueue(ctx, route.peerNumber, route.callID, op, payload)
-		}
-	}
-	if len(agreement) > 0 {
-		f.openProtocolAgreement(ctx, route.client, route.peerNumber, route.callID, op.TaskName, agreement)
 	}
 	return f.sendFrameOrQueue(ctx, route.peerNumber, route.callID, op, payload)
 }
