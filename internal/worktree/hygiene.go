@@ -685,7 +685,7 @@ func AuditHygiene(ctx context.Context, m *Manager, opts HygieneOptions) (*Hygien
 
 	// Pass 3: optional safe auto-prune of eligible managed clean orphans and prunable admin metadata.
 	if opts.AutoPruneClean && ctx.Err() == nil {
-		if m != nil && report.ManagedClean+report.StaleMeta > 0 {
+		if m != nil && report.ManagedClean+report.StaleMeta+report.EmptyDirs > 0 {
 			skipSwarms := make(map[string]bool, len(activeSwarmSet)+len(lockedSwarms)+len(activePathSwarms))
 			for sid, ok := range activeSwarmSet {
 				if ok {

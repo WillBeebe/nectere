@@ -220,7 +220,7 @@ func handleHook(event string, in hookInput) map[string]any {
 		if in.codex {
 			host = hookFormatCodex
 		}
-		if adv := worktreeCleanupSessionAdvisory(in, host); adv != "" {
+		if adv := sessionAdvisories(in, host); adv != "" {
 			resp = appendSessionStartSystemMessage(resp, adv)
 		}
 		return resp

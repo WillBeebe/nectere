@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,10 +73,11 @@ var extractedPackagePolicies = map[string]packagePolicy{
 // package dependencies: an allowed value dependency must not hide a reverse
 // import or infrastructure handle behind a compatibility alias.
 func TestExtractedPackageBoundaries(t *testing.T) {
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate architecture test")
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
 	}
+	source := filepath.Join(wd, "_")
 	swarmRoot := filepath.Dir(filepath.Dir(source))
 	internalRoot := filepath.Dir(swarmRoot)
 

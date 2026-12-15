@@ -259,7 +259,7 @@ func handleCursorSessionStart(in hookInput) map[string]any {
 		resp := callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
 		ctxText = extractHookAdditionalContext(resp)
 	}
-	ctxText = joinContextText(ctxText, worktreeCleanupSessionAdvisory(in, hookFormatCursor))
+	ctxText = joinContextText(ctxText, sessionAdvisories(in, hookFormatCursor))
 	if strings.TrimSpace(ctxText) == "" {
 		return map[string]any{}
 	}

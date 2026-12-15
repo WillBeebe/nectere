@@ -115,6 +115,12 @@ The edit hook checks reported paths locally, including during solo work. It comp
 
 The check covers common source extensions and skips likely tests, generated files, dependencies, symlinks and files over 4 MiB. Multi-file edits check up to 20 paths on a best-effort basis. Set `NECTERE_FILE_LENGTH_ADVISORIES=0` in the host and daemon environments to disable the reminders and worker instruction.
 
+### Cleaning up after agents
+
+Nectere applies the same "leave no trace" pattern to the leftovers agents create on a host: the Go build cache, dead Go temp dirs in `/tmp`, and per-run scratch roots. Brokered runs (`nex_verify_run`) build with `-trimpath`, so worktrees share Go cache entries, and each run gets a private temp root under `/tmp/nx-<uid>/` that is removed however the run ends. Workers are asked at startup to remove what they created before they report.
+
+`dag-ctl hygiene status|scan|reclaim|report|doctor` measures and reclaims these leftovers. Every rule ships in `shadow` mode, which only logs what it would remove; set `NECTERE_ADV_GOCACHE=auto` or `NECTERE_ADV_GOTMP=auto` once you have read `dag-ctl hygiene report`. See [docs/hygiene.md](docs/hygiene.md) for the modes, budgets and safety rules. Set `NECTERE_HYGIENE_ADVISORIES=0` to turn off the reminders.
+
 ## Security & Network Boundary
 
 - **Zero outbound egress by default:** Default `sidecars/dag_runner/sidecar.json` ships with `"sandbox": {}`. Multi-machine [Comlink](https://comlink.fyi) mesh routing, terminal notifications (`notify.comlink_contact` / `NECTERE_COMLINK_*`), and OAuth relay features are dormant unless explicitly configured.
