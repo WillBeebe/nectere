@@ -201,6 +201,7 @@ const (
 	EnvComlinkClientKey        = "NECTERE_COMLINK_CLIENT_KEY"
 	EnvComlinkAuthHeaderCmd    = "NECTERE_COMLINK_AUTH_HEADER_CMD"
 	EnvComlinkAuthHeaderFile   = "NECTERE_COMLINK_AUTH_HEADER_FILE"
+	EnvComlinkAudience         = "NECTERE_COMLINK_AUDIENCE"
 )
 
 // EventRingCapFromEnv returns the inbound Comlink event ring capacity
@@ -271,6 +272,7 @@ type Config struct {
 	ClientKey               string
 	AuthHeaderCmd           string
 	AuthHeaderFile          string
+	Audience                string
 }
 
 // DefaultHostLabel returns NECTERE_HOST_LABEL when set, falling back to the
@@ -340,6 +342,7 @@ func ConfigFromEnv() (Config, bool) {
 		ClientKey:               strings.TrimSpace(os.Getenv(EnvComlinkClientKey)),
 		AuthHeaderCmd:           strings.TrimSpace(os.Getenv(EnvComlinkAuthHeaderCmd)),
 		AuthHeaderFile:          strings.TrimSpace(os.Getenv(EnvComlinkAuthHeaderFile)),
+		Audience:                strings.TrimSpace(os.Getenv(EnvComlinkAudience)),
 	}, true
 }
 
@@ -554,6 +557,7 @@ func mcpArgs(cfg Config) ([]string, error) {
 	clientKey := strings.TrimSpace(cfg.ClientKey)
 	authHeaderCmd := strings.TrimSpace(cfg.AuthHeaderCmd)
 	authHeaderFile := strings.TrimSpace(cfg.AuthHeaderFile)
+	audience := strings.TrimSpace(cfg.Audience)
 
 	if clientCert != "" && clientKey == "" {
 		return nil, errors.New("comlinkbridge: ClientCert requires ClientKey to be set")
@@ -602,6 +606,9 @@ func mcpArgs(cfg Config) ([]string, error) {
 	}
 	if authHeaderFile != "" {
 		args = append(args, "--auth-header-file", authHeaderFile)
+	}
+	if audience != "" {
+		args = append(args, "--audience", audience)
 	}
 	return args, nil
 }

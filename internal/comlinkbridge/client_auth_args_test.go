@@ -120,6 +120,7 @@ func TestClientSubprocessMCPArgsConditionalFlags(t *testing.T) {
 			"--max-calls", "128",
 			"--ca", "/etc/ssl/proxy-ca.pem",
 			"--auth-header-file", "/var/run/secrets/proxy-headers.txt",
+			"--audience", "https://relay.example/mcp",
 		}
 		if !slices.Equal(args, want) {
 			t.Fatalf("args = %v, want %v", args, want)
@@ -154,6 +155,7 @@ func TestClientSubprocessMCPArgsConditionalFlags(t *testing.T) {
 			"--client-key", "/etc/ssl/client.key",
 			"--auth-header-cmd", "auth-token-helper --audience proxy",
 			"--auth-header-file", "/var/run/secrets/proxy-headers.txt",
+			"--audience", "https://relay.example/mcp",
 		}
 		if !slices.Equal(args, want) {
 			t.Fatalf("args = %v, want %v", args, want)
@@ -288,6 +290,7 @@ while IFS= read -r _; do :; done
 		t.Setenv(EnvComlinkClientKey, "/etc/ssl/client.key")
 		t.Setenv(EnvComlinkAuthHeaderCmd, "auth-token-helper --audience proxy")
 		t.Setenv(EnvComlinkAuthHeaderFile, "/var/run/secrets/proxy-headers.txt")
+		t.Setenv(EnvComlinkAudience, "https://relay.example/mcp")
 
 		cfg, ok := ConfigFromEnv()
 		if !ok {
@@ -310,6 +313,7 @@ while IFS= read -r _; do :; done
 			"--client-key", "/etc/ssl/client.key",
 			"--auth-header-cmd", "auth-token-helper --audience proxy",
 			"--auth-header-file", "/var/run/secrets/proxy-headers.txt",
+			"--audience", "https://relay.example/mcp",
 		}
 		if len(got) < len(wantTail) || !slices.Equal(got[len(got)-len(wantTail):], wantTail) {
 			t.Fatalf("recorded args = %v, want tail %v", got, wantTail)
