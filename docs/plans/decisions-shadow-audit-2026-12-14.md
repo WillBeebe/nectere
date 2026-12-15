@@ -223,3 +223,71 @@ Earlier 3-task bursts (`06:12Z` and `09:27Z`) triggered `5/16 (31.2%)` `task_sta
 2. **Quality parity:** Treatment `Accept%` delta `>= -2.0pp` and `Gen1%` delta `>= -5.0pp` vs concurrent control (excluding infra-retry rollovers), with `0` `annealMinRank` floor violations.
 3. **Verified net savings:** `>= 15%` net USD cost reduction (or `>= 20%` weighted-token reduction) on priced split-token Comlink trials — verified strictly on `mode=ab` with zero `shadow` contamination and zero `$0.00` unpriced dilution.
 4. **Transport reliability:** Sync `task_start_router` error/timeout rate `< 2.0%` and `p95 < 1000ms` across multi-task swarm bursts.
+
+## Update (2026-12-15T18:26Z — Post-v1.9 / v1.10.2 Refresh)
+
+| Field | Value |
+| --- | --- |
+| Snapshot time | `2026-12-15T18:26Z` (consistent read-only WAL snapshot of `jev_shadow.db`; latest row `2026-12-15T18:26:45Z`) |
+| Audited revision | `a70c8ef3` (`main` / `v1.10.2`; includes `1714ca3c` hook pruning & rollback of `dissent_triage`, `50a14b8f` parent-driven mid-task Comlink tapering, `97cb1143` cost-truth gates, and `094675b5` worktree-hygiene shadow) |
+| Sample totals | 8,212 observations (`+4,024` vs `2026-12-14T16:45Z`), 7,991 outcomes (`+4,019`, 7,753 joined), 215 taper trials (`+151`: `+141` `ab`, `+10` `shadow`, `+0` `active`; total 194 `ab`, 18 `shadow`, 3 `active`) |
+| Corpus split | 2,863 live rows from the 6 legacy stress swarms (`34.9%`), 757 `replay-*` (`9.2%`; `612` added post-`16:45Z`, `581` errored), **4,592 live non-stress (`55.9%`; `3,414` strictly after `16:45Z`, `3,057` after `2026-12-15T00:15Z`)** |
+| Headline call | **Still HOLD on 100% `active` (`NECTERE_TAPER_MODE=active`).** Infrastructure and telemetry improved sharply (steady-state `p50` dropped to `103–115ms`, split-token proxy costing hit `98.8%` from `2026-12-15T04:00Z`, and the first 18 real step-downs accepted `18/18`), but two remaining measurement bugs (`CorrelateMidTaperOutcome` unacted self-crediting and `isTaperTrialCostValid` missing `remote_total_tokens_only`), weak `task_start_router` accuracy (`20.7%` vs `68.3%`), high proxy-cost variance, and small clean-epoch sample sizes prevent promotion. |
+
+### Updated Live Non-Stress Hook Metrics (`2026-12-15T18:26Z`)
+
+Excludes the 6 legacy December 13 stress swarms (2,863 live rows) and all 757 `replay-*` rows. Post-`00:15Z` reflects traffic after the `v1.9` / mid-task tapering rollout and two short burst outages (`00:13–00:14Z`, 95 errors; `23:28Z`, 22 errors).
+
+| Hook | Live all (`n`, `ok/err`, `lab`, `model` vs `base`, `p50/p95 ms`) | Post-`12-14 16:45Z` (`n`, `ok/err`, `lab`, `model` vs `base`, `p50/p95 ms`) | Post-`12-15 00:15Z` (`n`, `ok/err`, `lab`, `model` vs `base`, `p50/p95 ms`) |
+| --- | --- | --- | --- |
+| `cost_router` | `554` (`491/63`), `260`, `41.2%` vs `47.3%`, `147/6521` | `293` (`258/35`), `114`, `43.9%` vs `46.5%`, `111/545` | `212` (`188/24`), `90`, `46.7%` vs `47.8%`, `108/534` |
+| `dag_reflex` | `850` (`754/96`), `477`, `78.8%` vs `79.5%`, `161/935` | `385` (`341/44`), `242`, `91.7%` vs `90.9%`, `115/355` | `277` (`277/0`), `204`, `91.7%` vs `91.2%`, `113/301` |
+| `dissent_triage` | `351` (`264/87`), `223`, `36.8%` vs `50.2%`, `160/5606` | `153` (`101/52`), `101`, `34.7%` vs `50.5%`, `109/516` | `81` (`81/0`), `81`, `40.7%` vs `42.0%`, `103/216` |
+| `plan_lint` | `265` (`262/3`), `227`, `63.0%` vs `38.8%`, `152/7546` | `89` (`89/0`), `68`, `61.8%` vs `39.7%`, `109/267` | `55` (`55/0`), `43`, `51.2%` vs `48.8%`, `109/270` |
+| `task_start_router` | `375` (`327/48`), `112`, `25.0%` vs `60.7%`, `121/306` | `303` (`260/43`), `82`, `20.7%` vs `68.3%`, `112/198` | `245` (`217/28`), `70`, `21.4%` vs `62.9%`, `111/207` |
+| `model_taper` | `2182` (`2172/10`), `732`, `59.8%` vs `47.5%`, `111/296` | `2182` (`2172/10`), `732`, `59.8%` vs `47.5%`, `111/296` | `2182` (`2172/10`), `732`, `59.8%` vs `47.5%`, `111/296` |
+| `branch_prune` | `5` (`5/0`), `4`, `50.0%` vs `100.0%`, `102/506` | `5` (`5/0`), `4`, `50.0%` vs `100.0%`, `102/506` | `5` (`5/0`), `4`, `50.0%` vs `100.0%`, `102/506` |
+| `wake_router` | `10` (`10/0`), `10`, `60.0%` vs `100.0%`, `248/5824` | `4` (`4/0`), `4`, `25.0%` vs `100.0%`, `99/156` | — |
+
+Key hook observations:
+- **Latency & steady-state reliability:** Across `2026-12-15T00:15Z–18:26Z`, `p50` settled to `103–113ms` and `p95` to `207–534ms` across all active hooks (`62/3,057` errors, `2.0%`). Of those `62` errors, `38` occurred during `07:15–07:17Z` overlapping the overnight replay's circuit-breaker storm (`581/612 = 94.9%` replay errors between `07:16:39Z` and `07:18:33Z`: `10` HTTP `502`s + `571` open-breaker rejections), `20` during a brief `02:48–02:49Z` `502`/breaker window, `2` at `00:18Z`, and `2` around `14:55Z`. Earlier `16:45–00:15Z` errors (`122`) were dominated by two short bursts (`95` in `48s` at `00:13–00:14Z`; `22` in `20s` at `23:28Z`).
+- **`model_taper` (`0 -> 2,182` obs; apparent lead is inflated):** Started firing at `2026-12-15T00:20Z` with only `10/2,182` errors (`0.5%`). However, its `59.8%` vs `47.5%` lead (`90/0/51` disagreements — zero baseline wins) is a labeling artifact of `CorrelateMidTaperOutcome` ([outcomes.go](../../internal/swarm/routing/outcomes.go#L112-L143)), which initializes `actualAct := in.Action` without checking whether the switch actually executed (unlike `CorrelateStartOutcome`) and unconditionally sets `actualAct = ActionEscalate` whenever `in.Action == ActionEscalate` (`15/15`). Of the `90` labeled model wins, `59` (`65.6%`) are unacted self-credits (`50` on `control` with `switch_count=0` plus `9` on unswitched `treatment` trials).
+- **`task_start_router` (`72 -> 375` obs):** Fast (`p50=112ms`, `p95=198ms` post-`16:45Z`), but sharply trails the executed-rank baseline (`20.7%` vs `68.3%`, `n=82`; `3/42/14` disagreements). Dominant mismatches are downward predictions (`lite_mechanical` -> `fast_standard` `17`, -> `frontier_heavy` `9`) and mid-tier mismatches (`reasoning_high` -> `frontier_heavy` `15`, -> `fast_standard` `14`).
+- **`dag_reflex` & `dissent_triage`:** `DefaultConfig.ActiveHooks` now includes only `[cost_router, dag_reflex]` ([runner.go](../../internal/decisions/runner.go#L74)); `dissent_triage` is rolled back to shadow-only (`1714ca3c`) and still trails baseline (`34.7%` vs `50.5%` post-`16:45Z`). `dag_reflex` tracks baseline closely (`91.7%` vs `90.9%` post-`16:45Z`; `6/7` labeled high-confidence non-`none` advisories exact, all `rewire`).
+- **`plan_lint` flipped polarity after `1714ca3c`:** From `16:45–19:30Z`, `20/20` (`100%`) predicted `false` (`85.0%` vs `15.0%`); after `19:30Z`, only `1/48` (`2.1%`) predicted `false`, landing at `52.1% (25/48)` vs `50.0% (24/48)` — nearly identical to the baseline.
+- **`branch_prune` & `wake_router`:** `branch_prune` logged its first `5` observations during the overnight harvest (`2/4` labeled vs `4/4` constant-`keep` baseline, `INSUFFICIENT_DATA`). `wake_router` stopped emitting after `2026-12-14T18:48Z` (`4` post-`16:45Z` rows, `1/4` exact).
+
+### Taper A/B Experiment Update (`64 -> 215` Trials, `+151`)
+
+Split-token remote proxy pricing (`output_tokens > 0`) resumed at `2026-12-15T00:00Z` and reached **`98.8%` (`81/82` `mode=ab` trials)** from `2026-12-15T04:00Z` onward (the single `$0.00` row is explicitly tagged `remote_tokens_unavailable` with `total_tokens=0`). `taperCohortKey` now isolates `Mode` ([taper_store.go](../../internal/decisions/taper_store.go#L732-L737)), removing the legacy `shadow` mixing bug (though `dag-ctl jev experiments` omits `mode=` from its cohort header line).
+
+*Caveat:* All USD figures remain hardcoded proxy-table estimates (without `cache_write` pricing).
+
+| Clean `mode=ab` slice | `n` | Priced (`> $0`) | `start_decision_id` | Switched trials | `esc` | `Accept%` | `Gen1%` | Priced Mean `$` | Priced Median `$` | Median Tokens (`> 0`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Post-`16:45Z` — `model_tier` `control` | `49` | `36` | `24` | `0` | `8` | `83.7% (41/49)` | `61.2% (30/49)` | `$10.46` | `$2.86` | `5.82M` |
+| Post-`16:45Z` — `model_tier` `treatment` | `51` | `41` | `28` | `11` | `6` | `98.0% (50/51)` | `72.5% (37/51)` | `$11.07` | `$3.71` | `4.48M` |
+| Post-`16:45Z` — `thinking_effort` `control` | `21` | `16` | `13` | `0` | `8` | `85.7% (18/21)` | `47.6% (10/21)` | `$2.44` | `$0.96` | `2.15M` |
+| Post-`16:45Z` — `thinking_effort` `treatment` | `20` | `15` | `9` | `11` | `8` | `90.0% (18/20)` | `55.0% (11/20)` | `$3.00` | `$1.21` | `2.25M` |
+| **Post-`04:00Z` (98.8% split) — `model_tier` `control`** | `20` | `20` | `8` | `0` | `5` | `80.0% (16/20)` | `50.0% (10/20)` | `$11.49` | `$3.52` | `7.81M` |
+| **Post-`04:00Z` (98.8% split) — `model_tier` `treatment`** | `32` | `31` | `16` | `10` | `4` | `96.9% (31/32)` | `75.0% (24/32)` | `$10.71` (`-6.8%`) | `$2.79` (`-20.7%`) | `5.31M` (`-32.0%`) |
+| **Post-`04:00Z` (98.8% split) — `thinking_effort` `control`** | `16` | `16` | `10` | `0` | `7` | `87.5% (14/16)` | `43.8% (7/16)` | `$2.44` | `$0.96` | `2.03M` |
+| **Post-`04:00Z` (98.8% split) — `thinking_effort` `treatment`** | `14` | `14` | `8` | `11` | `7` | `92.9% (13/14)` | `57.1% (8/14)` | `$1.60` (`-34.5%`) | `$0.71` (`-26.0%`) | `1.17M` (`-42.4%`) |
+
+- **First live step-down wave (`22` switched treatment trials post-`16:45Z`):** `18` step-downs (`6` mid-task `taper_model`, `1` start-time `taper_start`, `11` mid-task `taper_thinking`) achieved **`18/18 (100.0%)` final acceptance** and **`12/18 (66.7%)` gen-1 acceptance**, with `7/18` escalating (`3` `model_tier`, `4` `thinking_effort`). The other `4` switched trials were `model_tier` `taper_start` step-ups (`4/4` gen-1 accepted, `0` escalations).
+- **Why results remain descriptive, not confirmatory:**
+  1. **Heavy tail variance & task-size skew:** Including `00:00–04:00Z` flips `thinking_effort` mean proxy cost from `-34.5%` to `+23.0%` because of a single unswitched `$22.67` treatment row (`01:17Z`), while `5` of the `11` switched `thinking_effort` trials were tiny `$0.04–$0.08` overnight tasks (`07:18–07:22Z`). In `model_tier`, arm counts post-`04:00Z` are skewed (`20` control vs `32` treatment) and `mean` sits at `-6.8%` (below the `>= 15%` gate) with single-task outliers up to `$88.24` / `$78.91`.
+  2. **Why raw `dag-ctl jev experiments` still marks `model_tier` `TOSS` (`-18.8%` saved):** `isTaperTrialCostValid` ([taper_store.go](../../internal/decisions/taper_store.go#L936-L944)) checks only `remote_aggregate_only` and `remote_tokens_unavailable`, **omitting `remote_total_tokens_only`** (`56` `$0.00` rows total, `44` in `mode=ab`, `22` post-`16:45Z`). In addition, `cost_valid` is `NULL` on **`215/215` rows** because no caller in `internal/swarm/` sets `TaperTrial.CostValid`.
+  3. **`start_decision_id` coverage slipped back:** `74/141` (`52.5%`) post-`16:45Z` and `42/82` (`51.2%`) post-`04:00Z` `ab` trials carry a `start_decision_id` (down from `74%` post-`b5afedd`).
+
+### Secondary Shadow Experiment: Leftover Worktree Hygiene (`094675b5`)
+
+- Running in `mode=shadow` since `2026-12-15T09:12Z` (`14` daemon log entries across boot and hourly periodic sweeps; `0` worktrees pruned).
+- Latest boot sweep (`17:45:30Z`): `repos=34`, `actionable=5` (`unmanaged_clean=3`, `unmerged=2`, `managed_clean=0`, `dirty=0`, `prunable=0`, `stale_meta=0`), `budget_exhausted=false`, `elapsed_ms=373`. Two brief daemon-boot entries (`15:09Z`, `17:24Z`) logged `repos=0`.
+
+### Updated Open Action Items (`HEAD a70c8ef3`)
+
+1. **Fix `isTaperTrialCostValid` and populate `CostValid` (P0):** Add `"remote_total_tokens_only"` to `hasExactTrialNoteToken` in [taper_store.go](../../internal/decisions/taper_store.go#L940) and set `TaperTrial.CostValid` explicitly when writing trials in `internal/swarm/`. Print `mode=` in the `dag-ctl jev experiments` cohort header.
+2. **Remove unacted self-credit in `CorrelateMidTaperOutcome` (P0):** Gate `actualAct = in.Action` in [outcomes.go](../../internal/swarm/routing/outcomes.go#L112-L143) on whether the switch was actually applied (matching `CorrelateStartOutcome`), and stop unconditionally setting `actualAct = ActionEscalate` when `in.Action == ActionEscalate`.
+3. **Isolate stress swarms & replay bursts from `--source live` and the shared breaker (P1):** Raw `dag-ctl jev report --source live` still pools the 2,863 legacy stress rows (`dag_reflex` `37.2%` err, `dissent_triage` `62.4%` err -> `TOSS`). The overnight replay's `07:16–07:18Z` `502` burst tripped the shared circuit breaker and caused `38` of the `62` live post-`00:15Z` errors; run offline replay against an isolated breaker/abort faster on `502` streaks.
+4. **Keep `mode=ab` accumulating & check `start_decision_id` gap (P2):** Wait until both categories reach `>= 20` clean split-token trials per arm *with* verified `CostValid=true` (and `>= 15` non-trivial step-downs each) before re-evaluating `100% active`. Also track why `start_decision_id` dropped to `51.2%` post-`04:00Z`.
