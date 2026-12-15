@@ -16,6 +16,7 @@ func resolveEnv(e Env) Env           { return e }
 func policyFromEnv() Policy          { return Policy{} }
 func protectedPaths(string) []string { return nil }
 func defaultRules() []Rule           { return nil }
+func registerRule(Rule)              {}
 
 func scanGoCacheStats(context.Context, string, TrimOptions) (GoCacheStats, error) {
 	return GoCacheStats{}, errNotImplemented

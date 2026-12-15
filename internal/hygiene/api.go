@@ -155,6 +155,14 @@ func RemoveTreeSafely(dir string, env SafetyEnv, killInside bool) (int64, error)
 	return removeTreeSafely(dir, env, killInside)
 }
 
+// SwarmActivity is a minimal view of a swarm for detectors and attribution.
+type SwarmActivity struct {
+	SwarmID   string
+	Status    string // active, completed, cancelled, pruned
+	UpdatedAt time.Time
+	StateDir  string // <dataDir>/swarms/<id>, when known
+}
+
 // RuleContext is passed to each rule.
 type RuleContext struct {
 	Env     Env
@@ -166,6 +174,10 @@ type RuleContext struct {
 	Busy func() bool
 	// Held lists paths active swarms still own; rules must skip them.
 	Held []activeconv.HeldPath
+	// Swarms is populated by the daemon (or by dag-ctl from the daemon API).
+	Swarms []SwarmActivity
+	// DataDir is the daemon data dir holding swarms/ (optional).
+	DataDir string
 }
 
 // ReclaimResult is one rule's reclaim outcome.
@@ -178,16 +190,21 @@ type ReclaimResult struct {
 	Partial bool
 }
 
-// Rule is one hygiene practice. New practices are new Rule values.
+// Rule is one hygiene practice. New practices are new Rule values that
+// register themselves from their own file with RegisterRule in init().
 type Rule struct {
 	Name    string // activeconv.HygieneClass* name
+	Order   int    // execution order (lower first)
 	ModeOf  func(Policy) Mode
 	Ceiling Mode // highest mode this rule may run at
 	Scan    func(ctx context.Context, rc *RuleContext) (activeconv.HygieneClass, error)
 	Reclaim func(ctx context.Context, rc *RuleContext, dryRun bool) (ReclaimResult, error) // nil = advisory only
 }
 
-// DefaultRules returns the built-in rules in execution order.
+// RegisterRule adds a rule to the default registry (call from init()).
+func RegisterRule(r Rule) { registerRule(r) }
+
+// DefaultRules returns the registered rules sorted by Order, then Name.
 func DefaultRules() []Rule { return defaultRules() }
 
 // RunOptions configures Run.
@@ -203,6 +220,8 @@ type RunOptions struct {
 	DryRun  bool
 	Busy    func() bool
 	Held    []activeconv.HeldPath
+	Swarms  []SwarmActivity
+	DataDir string
 	Budget  time.Duration // total time budget (default 30s)
 	// Signer, when non-nil, signs each ReclaimRecord before it is appended.
 	Signer func(rec *activeconv.ReclaimRecord) error
