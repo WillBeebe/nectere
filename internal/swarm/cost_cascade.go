@@ -847,7 +847,8 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 					fmt.Sprintf("Critical offload (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, critOffloadPct, best.Label, alias)), nil
 			}
 		}
-		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct && primBV.quotaPct <= DefaultWTUOpBFloorPct {
+		wtuOpBFloor := WTUOpBFloorPct()
+		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct && primBV.quotaPct <= wtuOpBFloor {
 			primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
 			enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
 			if e, ok := prof.lookupModelInfo(primModel); ok {
@@ -857,7 +858,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 				if cand, ok := eval.modelByEnum(candEnum); ok && !cand.Disabled && prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") <= primWeight {
 					alias := prof.canonicalAliasForModel(cand)
 					return stickDecision(eval, req, profile, cand, alias, "op_b", true, false,
-						fmt.Sprintf("Op B WTU soft throttle (%s at %.1f%% in 2%%..15%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, cand.Label, alias)), nil
+						fmt.Sprintf("Op B WTU soft throttle (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, wtuOpBFloor, cand.Label, alias)), nil
 				}
 			}
 		}

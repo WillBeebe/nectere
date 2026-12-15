@@ -28,8 +28,11 @@ const (
 	EnvLiteQuotaFloorPct                  = "NECTERE_LITE_QUOTA_FLOOR_PCT"
 	DefaultSoftQuotaFloorPct              = resources.DefaultSoftQuotaFloorPct
 	EnvSoftQuotaFloorPct                  = resources.EnvSoftQuotaFloorPct
-	DefaultWTUOpBFloorPct                 = 15.0
+	DefaultWTUOpBFloorPct                 = 35.0
+	EnvWTUOpBFloorPct                     = "NECTERE_WTU_OP_B_FLOOR_PCT"
 	DefaultHardQuotaFloorPct              = placement.DefaultHardQuotaFloorPct
+	Default3PVerifierFloorPct             = 15.0
+	Env3PVerifierFloorPct                 = "NECTERE_3P_VERIFIER_FLOOR_PCT"
 	DefaultVerifierReservePct             = 40.0
 	DefaultUpWeight3PFloorPct             = 40.0
 	EnvVerifierReservePct                 = "NECTERE_VERIFIER_RESERVE_PCT"
@@ -120,6 +123,10 @@ func parseEnvPct(envKey string, defaultPct float64) float64 {
 
 func LiteQuotaFloorPct() float64 { return parseEnvPct(EnvLiteQuotaFloorPct, DefaultLiteQuotaFloorPct) }
 func SoftQuotaFloorPct() float64 { return resources.SoftQuotaFloorPct() }
+func WTUOpBFloorPct() float64    { return parseEnvPct(EnvWTUOpBFloorPct, DefaultWTUOpBFloorPct) }
+func Verifier3PFloorPct() float64 {
+	return max(DefaultHardQuotaFloorPct, parseEnvPct(Env3PVerifierFloorPct, Default3PVerifierFloorPct))
+}
 func VerifierReservePct() float64 {
 	return parseEnvPct(EnvVerifierReservePct, DefaultVerifierReservePct)
 }
@@ -665,6 +672,7 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		}
 	}
 	reservePct := VerifierReservePct()
+	verifier3PFloor := Verifier3PFloorPct()
 	p := strings.TrimSpace(profile)
 	codexCatalog := !strings.EqualFold(p, "cursor") && !strings.EqualFold(p, "claude") && !strings.EqualFold(p, "opencode") && isCodexModelCatalogWithProfile(models, prof)
 	soleClaudeCatalog := IsClaudeModelCatalog(models, p) && len(liveEnabledByFamily) == 1 && liveEnabledByFamily["anthropic"] == 1
@@ -676,7 +684,11 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		if !bv.disabledAll && !bv.resetAt.IsZero() && !now.Before(bv.resetAt) {
 			bv.expired, bv.resetAt, bv.quotaKnown = true, time.Time{}, false
 		}
-		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= DefaultHardQuotaFloorPct)
+		freezeFloor := DefaultHardQuotaFloorPct
+		if strings.EqualFold(bv.meta.Family, "anthropic") && len(liveEnabledByFamily) > 1 && !soleClaudeCatalog {
+			freezeFloor = max(freezeFloor, verifier3PFloor)
+		}
+		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= freezeFloor)
 		if isSingleBucketReserveFamily(bv.meta.Family) &&
 			len(liveEnabledByFamily) > 1 &&
 			liveEnabledByFamily[bv.meta.Family] == 1 &&

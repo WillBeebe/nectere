@@ -592,7 +592,7 @@ func TestCascade3PExhaustedGoogleFallbackAndStrictCrossFamily(t *testing.T) {
 	if _, err := ResolveModelWithCascadeFromModels(exhModels, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, RequireStrictCrossFamily: true, Now: now}); !errors.Is(err, ErrStrictCrossFamilyExhausted) {
 		t.Fatalf("expected ErrStrictCrossFamilyExhausted, got %v", err)
 	}
-	if decRest := mustCascade(t, "ver_auto_restore", makeCatalogWith(now, map[string]float64{synthBucket3P: 25.0}), cascSpill("opus-high", RoleVerifier, now), synthCodeOpusHigh, "primary"); decRest.FallbackFrom3P || decRest.Cascaded {
+	if decRest := mustCascade(t, "ver_auto_restore", makeCatalogWith(now, map[string]float64{synthBucket3P: 45.0}), cascSpill("opus-high", RoleVerifier, now), synthCodeOpusHigh, "primary"); decRest.FallbackFrom3P || decRest.Cascaded {
 		t.Fatalf("expected clean restore: %+v", decRest)
 	}
 }
@@ -608,7 +608,7 @@ func TestCascadeOpBWTUSoftThrottleAndNoUpweight(t *testing.T) {
 	if d := mustCascade(t, "call_no_op_b", makeCatalogWith(now, map[string]float64{synthBucketAlpha: 10, synthBucketFlashNext: 10, synthBucketBetaWTU: 10}), cascSpill("alpha-high", RoleWorker, now), "", ""); d.Operator == "op_b" {
 		t.Fatalf("call bucket triggered op_b: %+v", d)
 	}
-	tpModels := makeCatalogWith(now, map[string]float64{synthBucket3P: 10})
+	tpModels := makeCatalogWith(now, map[string]float64{synthBucket3P: 20})
 	if d := mustCascade(t, "peer2_downweights_opus", tpModels, cascSpill("peer2-high", RoleVerifier, now), "", "op_b"); d.Checkpoint != "opus" {
 		t.Fatalf("expected opus, got %+v", d)
 	}
@@ -680,7 +680,8 @@ func TestCascadeOpCCongestionAndOverlapRejection(t *testing.T) {
 		{"skip_pro_pick_flash_next", synthCodeFlashNext, "op_c", "", nil, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, WorkerWidth: 3, Congestion: congPoolC, Now: now}},
 		{"stale_fails_open", "", "", "op_c", nil, CascadeRequest{Requested: "beta-xhigh", Role: RoleWorker, AllowSpillover: true, Congestion: staleCong, Now: now}},
 		{"opus_upweight_3p_60", synthCodePeer2High, "op_c", "", map[string]float64{synthBucket3P: 60}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
-		{"opus_no_upweight_3p_30", synthCodeOpusHigh, "", "op_c", map[string]float64{synthBucket3P: 30}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
+		{"opus_no_upweight_3p_38", synthCodeOpusHigh, "", "op_c", map[string]float64{synthBucket3P: 38}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
+		{"opus_no_upweight_op_b_3p_30", synthCodeOpusMed, "op_b", "op_c", map[string]float64{synthBucket3P: 30}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
 	} {
 		if d := mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, tc.enum, tc.wantOp); tc.notOp != "" && d.Operator == tc.notOp {
 			t.Fatalf("%s: unexpected operator %q", tc.name, d.Operator)
@@ -1191,7 +1192,7 @@ func TestNextFirstBurndownExhaustsNextWithSecondaryResidual(t *testing.T) {
 
 func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
-	if DefaultSoftQuotaFloorPct != 4.0 || DefaultWTUOpBFloorPct != 15.0 || DefaultCriticalOrchestratorOffloadPct != 3.0 ||
+	if DefaultSoftQuotaFloorPct != 4.0 || DefaultWTUOpBFloorPct != 35.0 || Default3PVerifierFloorPct != 15.0 || DefaultCriticalOrchestratorOffloadPct != 3.0 ||
 		DefaultNextLeadMarginPct != 2.0 || DefaultSecondaryScoreFloorPct != 2.0 || DefaultWTUSoftOffloadPct != 10.0 ||
 		DefaultProToFlashNextPenalty != 0.55 || DefaultFlashNextToProPenalty != 0.35 ||
 		DefaultExpiringUrgencyHours != 6.0 || DefaultExpiringPrimaryProtectHours != 3.0 {

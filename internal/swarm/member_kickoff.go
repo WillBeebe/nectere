@@ -140,6 +140,13 @@ func resolveAutoModelWithLatency(role string, effectiveWorkerWidth, verifierSlot
 // role fallback) while preserving standard flash routing orthogonally and honoring
 // zero_token executable agents without burning LLM model slots.
 func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, lt *LatencyTracker) string {
+	return resolveAutoModelWithQuotaClassAndFamily(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, "", lt)
+}
+
+// resolveAutoModelWithQuotaClassAndFamily routes model selection by quota_class and
+// optional explicit provider_family while honoring zero_token executable agents
+// without burning LLM model slots.
+func resolveAutoModelWithQuotaClassAndFamily(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier, providerFamily string, lt *LatencyTracker) string {
 	qc := EffectiveQuotaClass(quotaClass, role)
 	normTier := NormalizeCostTier(taskCostTier)
 	prof := currentCompiledProfile()
@@ -151,7 +158,9 @@ func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidt
 	case QuotaClassZeroToken:
 		return ""
 	case QuotaClassVerifier:
-		opusAlias := "opus-high"
+		// Untagged/parked verifier pools default to opus-low rather than opus-high
+		// so routine or pre-spawned verifiers do not drain 3P WTU quota.
+		opusAlias := "opus-low"
 		googleAlias := standardAlias
 		switch normTier {
 		case CostTierTrivial, CostTierStandard:
@@ -163,6 +172,12 @@ func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidt
 		case CostTierCritical:
 			opusAlias = "opus-high"
 			googleAlias = criticalAlias
+		}
+		switch NormalizeProviderFamily(providerFamily) {
+		case "google":
+			return googleAlias
+		case "anthropic":
+			return opusAlias
 		}
 		if lt != nil && lt.VerifierFamilyForSlot(verifierSlot, totalVerifiers) == "google" {
 			return googleAlias
@@ -217,6 +232,12 @@ func resolveAutoModelWithReadOnly(role, quotaClass string, effectiveWorkerWidth,
 // resolveAutoModelForTask routes auto model selection while keeping multi-file
 // concurrency workers at R3/R4 without width>=6 downgrade.
 func resolveAutoModelForTask(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, taskReadOnly, multiFileConcurrency bool, lt *LatencyTracker) string {
+	return resolveAutoModelForTaskWithFamily(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, taskReadOnly, multiFileConcurrency, "", lt)
+}
+
+// resolveAutoModelForTaskWithFamily extends resolveAutoModelForTask with an optional
+// explicit provider_family preference honored during auto verifier selection.
+func resolveAutoModelForTaskWithFamily(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, taskReadOnly, multiFileConcurrency bool, providerFamily string, lt *LatencyTracker) string {
 	qc := EffectiveQuotaClass(quotaClass, role)
 	normTier := NormalizeCostTier(taskCostTier)
 	if taskReadOnly && (normTier == "" || normTier == CostTierTrivial) && qc != QuotaClassZeroToken && qc != QuotaClassVerifier {
@@ -232,7 +253,7 @@ func resolveAutoModelForTask(role, quotaClass string, effectiveWorkerWidth, veri
 			return nonEmpty(prof.cascadePrimaryAlias("complex-deep"), criticalAlias)
 		}
 	}
-	return resolveAutoModelWithQuotaClass(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, normTier, lt)
+	return resolveAutoModelWithQuotaClassAndFamily(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, normTier, providerFamily, lt)
 }
 
 func resolveSwarmAnnealingConfig(autoSettle bool, rawMode string, autoDepthDecayPtr *bool, rawWTUCtx int, inheritMode string, hasInheritDepthDecay bool, inheritDepthDecay bool, inheritWTUCtx int) (mode string, autoDepthDecay bool, wtuCtx int, err error) {

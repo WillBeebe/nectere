@@ -108,7 +108,7 @@ func TestResolveAutoModel_TierMatchedVerifiersAndNarrowWorkers(t *testing.T) {
 		{RoleVerifier, QuotaClassVerifier, CostTierStandard, 2, 0, false, "opus-low"},
 		{RoleVerifier, QuotaClassVerifier, CostTierComplex, 2, 0, false, "opus-medium"},
 		{RoleVerifier, QuotaClassVerifier, CostTierCritical, 2, 0, false, "opus-high"},
-		{RoleVerifier, QuotaClassVerifier, "", 2, 0, false, "opus-high"},
+		{RoleVerifier, QuotaClassVerifier, "", 2, 0, false, "opus-low"},
 		{RoleWorker, QuotaClassWorker, CostTierTrivial, 2, 0, false, "flash-lite"},
 		{RoleWorker, QuotaClassWorker, CostTierStandard, 2, 0, false, "flash-next"},
 		{RoleWorker, QuotaClassWorker, CostTierCritical, 8, 0, false, "pro-next"},

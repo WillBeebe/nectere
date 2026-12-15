@@ -31,7 +31,7 @@ Delegate atomic read-only `<=3`-file / single-check `trivial` shards (`cost_tier
 | Operator | Trigger | Behavior |
 | --- | --- | --- |
 | **Op A — Cross-bucket spillover & primary pacing** | `DefaultNextLeadMarginPct = 2.0` (`DefaultUrgencyHorizonHours = 20.0` + Step-7 protection guard; `<=6h` TTR & `>=1.5x` burn pace bypasses Guard 1; `<=3h` TTR protects `pro-next` above critical offload); 1 rung per `bucketId` when depleted (`flash-lite <= 5%` via `NECTERE_LITE_QUOTA_FLOOR_PCT`; `DefaultSoftQuotaFloorPct = 4.0`) | `trivial`: `flash-lite` -> `flash` / `flash-next`; `standard`: `flash-next` -> `pro`; `complex-wide`: `[flash-next, pro, pro-high, opus-medium (overflowOnly)]`; `complex-deep`: `[pro-next, pro, flash-next, pro-max, opus-high (overflowOnly)]`; `critical`: `pro-max` / `pro-next` -> `pro` / `flash-next` at `<= 3%`; `google-verifier`: `[flash-next, pro, pro-next, pro-max]`. Mid-lease switches enforce KV-cache stickiness (`90s` cooldown, max `2` horizontal switches/lease). |
-| **Op B — WTU soft effort throttle** | `2%–15%` remaining in WTU buckets (`DefaultWTUOpBFloorPct = 15.0`) | Steps down thinking effort inside WTU buckets (`pro-max -> pro-high -> pro -> flash`; `opus-high -> opus-medium -> opus-low` on `1x` Opus first). |
+| **Op B — WTU soft effort throttle** | `<= 35%` remaining in WTU buckets (`DefaultWTUOpBFloorPct = 35.0` via `NECTERE_WTU_OP_B_FLOOR_PCT`) | Steps down thinking effort inside WTU buckets (`pro-max -> pro-high -> pro -> flash`; `opus-high -> opus-medium -> opus-low` on `1x` Opus first). |
 | **Op C — Fail-open congestion reroute** | Congestion telemetry file (`NECTERE_CONGESTION_PICKER_PATH` / `NECTERE_CONGESTION_RO_PATH`, `900s` staleness fail-open), `degradedArmShare >= 0.50` | Reroutes to a distinct serving pool (`poolOverlap < 0.50`) when the target bucket is `> 4%` (`DefaultSoftQuotaFloorPct = 4.0`). |
 | **Op D — Disabled-variant & Opus outage substitution** | Variant disabled or full `opus` outage | Steps to same/lower-weight enabled variant in the same canonical model; full `opus` outage falls back to enabled `sonnet` variants configured in the active `ModelProfile`. |
 
@@ -43,7 +43,7 @@ Delegate atomic read-only `<=3`-file / single-check `trivial` shards (`cost_tier
 - **Complex narrow (`effectiveWorkerWidth < 6`):** `pro` / `pro-next` (`Gemini Pro` — narrow complex primary; anneals down to `flash-next` at clean boundaries).
 - **Complex wide (`effectiveWorkerWidth >= 6`):** `flash-next` (`Gemini Flash` — wide parallel primary; spills to `pro` / `pro-next`).
 - **Tier-matched verifiers (`QuotaClassVerifier` in `resolveAutoModelWithQuotaClass`):**
-  - Anthropic slot: `trivial` | `standard` -> `opus-low`; `complex` -> `opus-medium`; `critical` | `""` -> `opus-high` (honoring `PreferTwoToOneAnthropic`).
+  - Anthropic slot: `trivial` | `standard` | `""` (untagged/parked) -> `opus-low`; `complex` -> `opus-medium`; `critical` -> `opus-high` (honoring explicit `provider_family` and gating `PreferTwoToOneAnthropic` under the 40% reserve).
   - Google slot: `trivial` | `standard` | `complex` | `""` -> `flash-next`; `critical` -> `pro-next` / `pro-max`. (`RoleVerifier`/`QuotaClassVerifier` with `model == ""` routes via `"auto"`.)
 
 ## 4-Stage Tapered Execution, Reversible Annealing & Spatial Depth Decay
@@ -61,7 +61,7 @@ Delegate atomic read-only `<=3`-file / single-check `trivial` shards (`cost_tier
 
 - Model weights inside `anthropic-3p` are configured declaratively via `ModelProfile` (`opus` primary `1x`; `sonnet` outage fallback carries higher configured weight — **never swap `opus` -> higher-weight `sonnet` for quota relief**).
 - **Hard `40%` worker reserve (`NECTERE_VERIFIER_RESERVE_PCT`, default `40`):** Workers treat `anthropic-3p` as `overflow-only` above `40%` (blocked `<= 40%`), preserving Anthropic quota for tier-matched `cross_family` verifiers (`opus-low` / `opus-medium` / `opus-high` + `flash-next` / `pro` / `pro-next`; `sonnet` only for Opus congestion or outage).
-- **Automatic 3P-exhausted fallback (`<= 2%` or all 3P `Disabled`):** Both workers and verifiers cascade to an equivalent-rank Google model (`pro-next` / `pro-max` / `pro`), with verifiers preferring a checkpoint distinct from the task's worker so `workers ∩ (reviewers ∪ deciders) = ∅` stays intact. Parked fallback verifiers auto-restore once `anthropic-3p > 2%`. Set `require_strict_cross_family: true` on `nex_swarm_init` to block instead.
+- **Automatic 3P-floor / exhausted fallback (`<= 15%` via `NECTERE_3P_VERIFIER_FLOOR_PCT` or all 3P `Disabled`):** Both workers and verifiers cascade to an equivalent-rank Google model (`pro-next` / `pro-max` / `pro`), with verifiers preferring a checkpoint distinct from the task's worker so `workers ∩ (reviewers ∪ deciders) = ∅` stays intact. Parked fallback verifiers auto-restore once `anthropic-3p` rises above `NECTERE_3P_VERIFIER_FLOOR_PCT`. Set `require_strict_cross_family: true` on `nex_swarm_init` to block instead.
 
 ## Cursor Multi-Vendor Routing (`HostCursor`, `ModelProfile: "cursor"`)
 

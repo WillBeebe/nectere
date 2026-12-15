@@ -13,6 +13,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -772,7 +773,14 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 
 	// Selective @coordinator wake: wake @coordinator ONLY when no independent witnesses exist,
 	// @coordinator is explicitly a required witness, or workOutcome != WorkCompleted.
+	// Skip waking LLM witnesses on deterministic infrastructure/remote/code_sync failed_safely
+	// reports: Nexum cannot accept a failed_safely report, and waking Opus/Gemini verifiers to
+	// reject a 1-line infra error burns quota without adding verification value.
+	skipWitnessWakeOnInfraFailure := workOutcome == nex.WorkFailedSafely && reviewpolicy.IsInfraFailure(rec, nil)
 	mentions := slices.Clone(rec.RequiredWitnesses)
+	if skipWitnessWakeOnInfraFailure {
+		mentions = []string{RoleCoordinator}
+	}
 	wakeCoord := len(rec.RequiredWitnesses) == 0 ||
 		slices.Contains(rec.RequiredWitnesses, RoleCoordinator) ||
 		workOutcome != nex.WorkCompleted
@@ -810,6 +818,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 
 	reportMeta := map[string]string{"outcome": string(workOutcome), "slot": slot, "size": fmt.Sprintf("%d", artRef.Size), "channel": "task:" + taskName}
+	if skipWitnessWakeOnInfraFailure {
+		reportMeta["infra_failure_skipped_witnesses"] = "true"
+	}
 	if journalReport != nil {
 		reportMeta["operation_id"] = journalReport.record.OperationID
 	}
@@ -857,6 +868,12 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				}
 				continue
 			}
+			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
+				cascadedRemote = true
+				if updated := ls.aggregate.Member(wn); updated != nil {
+					wm = updated
+				}
+			}
 			actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
 				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, taskName, swarmID, taskName)
 			if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
@@ -865,6 +882,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
 				if workOutcome == nex.WorkSpecDefect {
 					actionHint = fmt.Sprintf("- Task %q reported specification_defect_reported by @%s (sha256=%s, %d bytes): %s -> after witness confirmation, renegotiate via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`; AutoSettle will NOT blindly rework).",
+						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+				} else if skipWitnessWakeOnInfraFailure {
+					actionHint = fmt.Sprintf("- Task %q reported failed_safely (infra/remote/code_sync failure) by @%s (sha256=%s, %d bytes): %s -> skipped LLM witness wakes to save quota; resolve/reassign via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\"|\"incomplete\", reason=\"...\")`.",
 						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
 				} else {
 					actionHint = fmt.Sprintf("- Task %q reported %s by @%s (sha256=%s, %d bytes): %s -> inspect and decide via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=..., reason=\"...\")`.",

@@ -1407,7 +1407,8 @@ func (m *Manager) handleRemoteWitnessQuotaExhaustedLocked(ls *liveSwarm, memberN
 }
 
 // maybeCascadeRemoteVerifierForDispatchLocked spills a remote Comlink verifier off a bucket
-// with >=2 recent 429s before dispatching a new review, reusing cached models under ls.mu.
+// with >=2 recent 429s or a frozen/3P-floor-breached bucket before dispatching a new review,
+// reusing cached models under ls.mu.
 func (m *Manager) maybeCascadeRemoteVerifierForDispatchLocked(ls *liveSwarm, mem *MemberRecord, taskName string) bool {
 	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
 		return false
@@ -1416,7 +1417,24 @@ func (m *Manager) maybeCascadeRemoteVerifierForDispatchLocked(ls *liveSwarm, mem
 		return false
 	}
 	bid := m.memberBucketID(mem)
-	if bid == "" || m.bucketCtrl.Recent429Count(bid) < 2 {
+	if bid == "" || (m.bucketCtrl.Recent429Count(bid) < 2 && !m.bucketCtrl.IsBucketFrozen(bid)) {
+		return false
+	}
+	switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
+	return switched
+}
+
+// maybeCascadeLocalVerifierForDispatchLocked spills a local verifier off a frozen/3P-floor
+// or 429-degraded bucket before waking it for a review.
+func (m *Manager) maybeCascadeLocalVerifierForDispatchLocked(ls *liveSwarm, mem *MemberRecord, taskName string) bool {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	if mem == nil || mem.State == MemberStateKilled || mem.Transport == TransportComlink || mem.Transport == TransportExec || mem.Role != RoleVerifier {
+		return false
+	}
+	bid := m.memberBucketID(mem)
+	if bid == "" || (m.bucketCtrl.Recent429Count(bid) < 2 && !m.bucketCtrl.IsBucketFrozen(bid)) {
 		return false
 	}
 	switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())

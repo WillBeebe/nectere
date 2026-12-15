@@ -98,11 +98,11 @@ func TestNC1_QuotaClassRoutingAndVerifierReserve(t *testing.T) {
 		{RoleWorker, QuotaClassStandard, stdAlias},
 		{RoleBroker, "", stdAlias},
 		{RoleHealer, QuotaClassZeroToken, ""},
-		{RoleWorker, QuotaClassVerifier, "opus-high"},
+		{RoleWorker, QuotaClassVerifier, "opus-low"},
 	} {
 		wantEq(t, resolveAutoModelWithQuotaClass(tc.role, tc.qc, 2, 0, 0, "", nil), tc.want, tc.role+"/"+tc.qc)
 	}
-	wantEq(t, resolveAutoModelWithQuotaClass(RoleWorker, QuotaClassVerifier, 2, 0, 1, "", nil), "opus-high", "verifier parity")
+	wantEq(t, resolveAutoModelWithQuotaClass(RoleWorker, QuotaClassVerifier, 2, 0, 1, "", nil), "opus-low", "verifier parity")
 
 	// The pure cascade evaluator matches the enrolled registry enums. Keep
 	// the fixture on those IDs so this exercises reserve routing, not fallback

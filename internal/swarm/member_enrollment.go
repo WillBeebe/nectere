@@ -472,7 +472,13 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			}
 			if strings.EqualFold(requestedModel, "auto") {
 				isAuto = true
-				requestedModel = resolveAutoModelForTask(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, multiFileConc, m.latencyTracker)
+				ltForAuto := m.latencyTracker
+				if m.bucketCtrl != nil && m.bucketCtrl.IsFamilyUnavailable("anthropic", false) {
+					// When 3P quota is already inside the verifier reserve (<=40%), do not
+					// bias 2:1 toward Anthropic via latency asymmetry.
+					ltForAuto = nil
+				}
+				requestedModel = resolveAutoModelForTaskWithFamily(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, multiFileConc, reqProviderFamily, ltForAuto)
 			}
 			if isAuto && maxRankCapPre > 0 && requestedModel != "" {
 				requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
