@@ -612,8 +612,11 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	var reportArtifacts lifecycle.ReportArtifacts
 	if method.slot != "" && workOutcome == nex.WorkCompleted {
 		reportArtifacts, ioErr = method.report(arts, req.Content, m.nowForLineage())
-		if method.slot == aggregationSlot {
+		switch method.slot {
+		case aggregationSlot:
 			req.Summary = nonEmpty(req.Summary, "Verified signed Concordia summaries")
+		case counterexampleSlot:
+			req.Summary = nonEmpty(req.Summary, "Instantia found no counterexample in the pinned suite")
 		}
 	} else {
 		reportArtifacts, ioErr = reportAdapter.StoreArtifacts(lifecycle.ReportArtifactCommand{
