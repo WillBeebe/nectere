@@ -40,11 +40,12 @@ func handleOpenCodeHook(event, rawCLIEvent string, raw []byte) (map[string]any, 
 }
 
 func handleOpenCodeSessionStart(in hookInput) map[string]any {
-	if !hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) {
-		return map[string]any{}
+	var ctxText string
+	if hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) {
+		resp := callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
+		ctxText = extractHookAdditionalContext(resp)
 	}
-	resp := callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
-	ctxText := extractHookAdditionalContext(resp)
+	ctxText = joinContextText(ctxText, worktreeCleanupSessionAdvisory(in, hookFormatOpenCode))
 	if strings.TrimSpace(ctxText) == "" {
 		return map[string]any{}
 	}

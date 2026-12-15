@@ -212,10 +212,18 @@ func handleHook(event string, in hookInput) map[string]any {
 	case "pre-tool-use":
 		return handlePreToolUse(in)
 	case "session-start":
-		if !hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) {
-			return map[string]any{}
+		resp := map[string]any{}
+		if hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) {
+			resp = callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
 		}
-		return callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
+		host := hookFormatAntigravity
+		if in.codex {
+			host = hookFormatCodex
+		}
+		if adv := worktreeCleanupSessionAdvisory(in, host); adv != "" {
+			resp = appendSessionStartSystemMessage(resp, adv)
+		}
+		return resp
 	case "pre-invocation":
 		if !needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
 			return map[string]any{}

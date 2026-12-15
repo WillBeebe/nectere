@@ -601,6 +601,9 @@ func main() {
 	bootHygieneCtx, bootHygieneCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	runDaemonBootHygiene(bootHygieneCtx, dataDir, pluginDataDir, wtMgr, swarmMgr, comlinkbridge.DefaultStaleChunkDirMaxAge, 24*time.Hour)
 	bootHygieneCancel()
+	wtHygieneCtx, wtHygieneCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	runWorktreeHygienePass(wtHygieneCtx, pluginDataDir, wtMgr, swarmMgr, "daemon_boot")
+	wtHygieneCancel()
 
 	lc := newComlinkLifecycle()
 	defer lc.cancel()
@@ -608,6 +611,7 @@ func main() {
 	refSweepCtx, refSweepCancel := context.WithCancel(context.Background())
 	defer refSweepCancel()
 	startPeriodicGitRefSweep(refSweepCtx, swarmMgr, 6*time.Hour, 24*time.Hour)
+	startPeriodicWorktreeHygiene(refSweepCtx, pluginDataDir, wtMgr, swarmMgr, 60*time.Minute)
 
 	broker, brokerErr := initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc))
 	if brokerErr != nil {
