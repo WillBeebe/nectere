@@ -48,9 +48,9 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 
 	// 2. Verify exact default policy fields.
 	def := DefaultDynamicModelPolicy()
-	wantEq(t, def.Mode, TaperModeShadow, "Mode")
+	wantEq(t, def.Mode, TaperModeActive, "Mode")
 	wantEq(t, def.SafeStepGate, true, "SafeStepGate")
-	wantEq(t, def.StartRoutingEnabled, true, "StartRoutingEnabled")
+	wantEq(t, def.StartRoutingEnabled, false, "StartRoutingEnabled")
 	wantEq(t, def.GraphPropagationEnabled, true, "GraphPropagationEnabled")
 	wantEq(t, def.MinModelCallsBeforeTaper, 2, "MinModelCallsBeforeTaper")
 	wantEq(t, def.MinStepsBeforeTaper, 6, "MinStepsBeforeTaper")
@@ -59,7 +59,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, def.SwitchCooldownSec, 30, "SwitchCooldownSec")
 	wantEq(t, def.MaxSwitchesPerGen, 2, "MaxSwitchesPerGen")
 	wantEq(t, def.SyncDecisionTimeoutMs, 2500, "SyncDecisionTimeoutMs")
-	wantEq(t, def.TreatmentPct, 50, "TreatmentPct")
+	wantEq(t, def.TreatmentPct, 100, "TreatmentPct")
 	wantEq(t, def.MinConfThinking, 0.68, "MinConfThinking")
 	wantEq(t, def.MinConfModel, 0.75, "MinConfModel")
 	wantEq(t, def.MinConfEscalate, 0.75, "MinConfEscalate")
@@ -97,7 +97,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 		SyncDecisionTimeoutMs:    -100,
 		TreatmentPct:             150,
 	})
-	wantEq(t, normClamped.Mode, TaperModeShadow, "bogus mode -> shadow")
+	wantEq(t, normClamped.Mode, TaperModeActive, "bogus mode -> default active")
 	wantEq(t, normClamped.MinConfThinking, 0.68, "NaN conf -> default")
 	wantEq(t, normClamped.MinConfModel, 0.75, "+Inf conf -> default")
 	wantEq(t, normClamped.MinConfEscalate, 1.0, ">1.0 conf clamped to 1.0")
@@ -122,9 +122,9 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	if cloned == nil || cloned == &def || *cloned != def {
 		t.Fatalf("CloneDynamicModelPolicy mismatch: orig=%+v cloned=%+v", def, cloned)
 	}
-	cloned.Mode = TaperModeActive
+	cloned.Mode = TaperModeShadow
 	cloned.TreatmentPct = 90
-	if def.Mode != TaperModeShadow || def.TreatmentPct != 50 {
+	if def.Mode != TaperModeActive || def.TreatmentPct != 100 {
 		t.Fatalf("mutating clone affected original: %+v", def)
 	}
 	rawJSON, err := json.Marshal(cloned)
@@ -169,10 +169,13 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, envPol.SafeStepGate, false, "env SafeStepGate")
 
 	t.Setenv(EnvTaperMode, " ab ")
+	t.Setenv(EnvTaperTreatmentPct, "")
 	abPol := DynamicModelPolicyFromEnv()
 	wantEq(t, abPol.Mode, TaperModeAB, "env Mode ab must be preserved")
-	wantEq(t, NormalizeTaperMode("AB"), TaperModeAB, "NormalizeTaperMode accepts ab")
+	wantEq(t, abPol.TreatmentPct, 50, "env Mode ab without pct defaults to 50")
 	t.Setenv(EnvTaperMode, "active")
+	wantEq(t, DynamicModelPolicyFromEnv().TreatmentPct, 100, "env Mode active without pct defaults to 100")
+	wantEq(t, NormalizeTaperMode("AB"), TaperModeAB, "NormalizeTaperMode accepts ab")
 	wantEq(t, envPol.StartRoutingEnabled, false, "env StartRoutingEnabled")
 	wantEq(t, envPol.GraphPropagationEnabled, false, "env GraphPropagationEnabled")
 	wantEq(t, envPol.AllowLiteTail, true, "env AllowLiteTail")
@@ -199,7 +202,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	t.Setenv(EnvTaperMinConfModel, "2.5")
 	t.Setenv(EnvTaperMinConfEscalate, "bad")
 	badPol := DynamicModelPolicyFromEnv()
-	wantEq(t, badPol.Mode, TaperModeShadow, "bogus env Mode falls back to shadow")
+	wantEq(t, badPol.Mode, TaperModeActive, "bogus env Mode falls back to default active")
 	wantEq(t, badPol.SafeStepGate, true, "bogus env SafeStepGate falls back to true")
 	wantEq(t, badPol.ParentMidTaskComlinkEnabled, true, "bogus env ParentMidTaskComlinkEnabled falls back to true")
 	wantEq(t, badPol.MinModelCallsBeforeTaper, 2, "negative env calls falls back to 2")

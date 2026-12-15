@@ -36,6 +36,12 @@ const (
 	DefaultLocalProxyProbeCooldown = 30 * time.Second
 	// DefaultCostRouterTimeout bounds synchronous active cost_router evaluation before fail-open.
 	DefaultCostRouterTimeout = 1500 * time.Millisecond
+	// DefaultCostRouterGateWindow is the trailing live-outcome window checked before activating cost_router.
+	DefaultCostRouterGateWindow = 48 * time.Hour
+	// DefaultCostRouterMinAccuracyPct is the minimum trailing live accuracy (%) required to keep cost_router active.
+	DefaultCostRouterMinAccuracyPct = 75.0
+	// DefaultCostRouterMinSamples is the minimum labeled live outcomes in the gate window before holding cost_router in shadow.
+	DefaultCostRouterMinSamples = 20
 	// DefaultAdvisoryTimeout bounds asynchronous live dag_reflex and opt-in dissent_triage evaluations.
 	DefaultAdvisoryTimeout = 3 * time.Second
 	// DefaultDAGReflexMinConf gates live dag_reflex coordinator graph-edit advisories.
@@ -90,6 +96,12 @@ const (
 	EnvDAGReflexMinConf = "NECTERE_JEV_DAG_REFLEX_MIN_CONF"
 	// EnvDissentRejectMinConf overrides DefaultDissentRejectMinConf in (0, 1].
 	EnvDissentRejectMinConf = "NECTERE_JEV_DISSENT_REJECT_MIN_CONF"
+	// EnvCostRouterMinAccuracyPct overrides DefaultCostRouterMinAccuracyPct in [0, 100] (0 disables the gate).
+	EnvCostRouterMinAccuracyPct = "NECTERE_JEV_COST_ROUTER_MIN_ACCURACY_PCT"
+	// EnvCostRouterGateWindowHours overrides DefaultCostRouterGateWindow in positive hours.
+	EnvCostRouterGateWindowHours = "NECTERE_JEV_COST_ROUTER_GATE_WINDOW_HOURS"
+	// EnvCostRouterGateMinSamples overrides DefaultCostRouterMinSamples (positive int).
+	EnvCostRouterGateMinSamples = "NECTERE_JEV_COST_ROUTER_GATE_MIN_SAMPLES"
 
 	// Canonical hook names for all 7 prompt builders.
 	HookDAGReflex       = "dag_reflex"

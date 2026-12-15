@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 func TestDefaultQueueCap15_DropNewestAndEnvelope(t *testing.T) {
@@ -701,5 +703,76 @@ func TestScorecard_ExcludeRunIDsAndBaselineFallbackGate(t *testing.T) {
 	if math.Abs(mixedSC.Brier-0.81) > 1e-9 || mixedSC.HiConfCount != 2 || mixedSC.FalseAcceptCount != 2 {
 		t.Fatalf("baseline-only rows polluted mixed calibration: brier=%v hiConf=%d fa=%d",
 			mixedSC.Brier, mixedSC.HiConfCount, mixedSC.FalseAcceptCount)
+	}
+}
+
+func TestComputeTaperTrialCostValid_ClassifyABArm_AndProfileIsolation(t *testing.T) {
+	// 1. ComputeTaperTrialCostValid & remote_total_tokens_only.
+	if !ComputeTaperTrialCostValid(TaperTrial{CostEstimateUSD: 0.25}) {
+		t.Fatal("positive clean trial must be cost-valid")
+	}
+	if !ComputeTaperTrialCostValid(TaperTrial{CostEstimateUSD: 0.25, Notes: "not_remote_total_tokens_only"}) {
+		t.Fatal("non-token substring note must remain cost-valid")
+	}
+	for _, bad := range []TaperTrial{
+		{CostEstimateUSD: 0},
+		{CostEstimateUSD: -0.1},
+		{CostEstimateUSD: math.NaN()},
+		{CostEstimateUSD: 1.5, Notes: "remote_total_tokens_only"},
+		{CostEstimateUSD: 1.5, Notes: "ok; remote_aggregate_only"},
+		{CostEstimateUSD: 1.5, Notes: "remote_tokens_unavailable"},
+	} {
+		if ComputeTaperTrialCostValid(bad) {
+			t.Fatalf("expected cost-invalid for %+v", bad)
+		}
+	}
+	if isTaperTrialCostValid(TaperTrial{CostEstimateUSD: 1.0, Notes: "remote_total_tokens_only"}) {
+		t.Fatal("isTaperTrialCostValid must exclude exact remote_total_tokens_only token")
+	}
+
+	// 2. classifyABArm separates v4xs fallback from v5xs.
+	if got := classifyABArm(Observation{Model: FallbackModel, ABGroup: "v5xs", FallbackUsed: true}); got != "v4xs_fallback" {
+		t.Fatalf("classifyABArm(fallback) = %q, want v4xs_fallback", got)
+	}
+	if got := classifyABArm(Observation{Model: FallbackModel, ABGroup: "v5xs", FallbackUsed: false}); got != "v4xs" {
+		t.Fatalf("classifyABArm(v4xs model) = %q, want v4xs", got)
+	}
+	if got := classifyABArm(Observation{Model: DefaultModel, ABGroup: "v5xs"}); got != "v5xs" {
+		t.Fatalf("classifyABArm(v5xs model) = %q, want v5xs", got)
+	}
+
+	// 3. Profile-aware ValidateTaperTrialIsolation & off-ladder escalation allowance.
+	prof := modelprofile.Profile{
+		Name: "synth-test",
+		Buckets: []modelprofile.BucketSpec{
+			{BucketID: "b-next", Roles: []string{"next"}},
+			{BucketID: "b-zeta", Roles: []string{"secondary"}},
+		},
+		Models: []modelprofile.ModelSpec{
+			{Code: "MODEL_SYNTH_FN", Alias: "q-flash", Checkpoint: "zeta", Rank: 2, BucketID: "b-next"},
+			{Code: "MODEL_SYNTH_PN", Alias: "q-pro", Checkpoint: "q-pro", Rank: 4, BucketID: "b-next"},
+			{Code: "MODEL_SYNTH_ZLO", Alias: "zeta-low", Checkpoint: "zeta", Rank: 2, BucketID: "b-zeta"},
+			{Code: "MODEL_SYNTH_ZHI", Alias: "zeta-high", Checkpoint: "zeta", Rank: 3, BucketID: "b-zeta"},
+		},
+	}
+	defer modelprofile.SetActiveForTest(prof)()
+
+	if err := ValidateTaperTrialIsolation(TaperTrial{
+		Category: CategoryThinkingEffort, CheckpointGroup: "zeta",
+		InitialModel: "MODEL_SYNTH_ZHI", FinalModel: "MODEL_SYNTH_ZLO",
+	}); err != nil {
+		t.Fatalf("same-checkpoint zeta taper rejected: %v", err)
+	}
+	if err := ValidateTaperTrialIsolation(TaperTrial{
+		Category: CategoryThinkingEffort, CheckpointGroup: "zeta",
+		InitialModel: "MODEL_SYNTH_ZHI", FinalModel: "MODEL_SYNTH_PN", EscalationCount: 1,
+	}); err != nil {
+		t.Fatalf("escalated off-ladder final_model rejected: %v", err)
+	}
+	if err := ValidateTaperTrialIsolation(TaperTrial{
+		Category: CategoryModelTier, CheckpointGroup: "next-tier",
+		InitialModel: "MODEL_SYNTH_FN", FinalModel: "MODEL_SYNTH_ZHI", EscalationCount: 0,
+	}); err == nil {
+		t.Fatal("unescalated cross-category mix must be rejected")
 	}
 }

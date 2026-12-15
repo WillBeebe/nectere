@@ -168,8 +168,8 @@ func TestNexSwarmInit_DynamicModelPolicy_PartialPreservesDefaultsAndABMode(t *te
 	if dmp.TreatmentPct != 50 {
 		t.Fatalf("TreatmentPct = %d, want 50", dmp.TreatmentPct)
 	}
-	if !dmp.SafeStepGate || !dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled || !dmp.ParentMidTaskComlinkEnabled {
-		t.Fatalf("expected default-true bools preserved, got safe_step_gate=%t start_routing=%t graph_propagation=%t parent_mid_task_comlink=%t",
+	if !dmp.SafeStepGate || dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled || !dmp.ParentMidTaskComlinkEnabled {
+		t.Fatalf("expected default bools preserved, got safe_step_gate=%t start_routing=%t graph_propagation=%t parent_mid_task_comlink=%t",
 			dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.ParentMidTaskComlinkEnabled)
 	}
 	if dmp.AllowLiteTail {
@@ -278,7 +278,7 @@ func TestNexSwarmInit_DynamicModelPolicy_ValidModesCaseInsensitiveTrimmed(t *tes
 		{"shadow", " Shadow\t", swarm.TaperModeShadow},
 		{"ab", "  Ab ", swarm.TaperModeAB},
 		{"active", "ACTIVE", swarm.TaperModeActive},
-		{"empty_inherits_default_shadow", "   ", swarm.TaperModeShadow},
+		{"empty_inherits_default_active", "   ", swarm.TaperModeActive},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
