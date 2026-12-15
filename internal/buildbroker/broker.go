@@ -741,10 +741,17 @@ func (b *Broker) runFlight(
 	b.statsMu.Unlock()
 
 	writer := newBoundedTailHashWriter(MaxStdoutTailBytes)
+	env := append([]string(nil), norm.Env...)
+	if scratch, cleanup, sErr := newRunScratch(); sErr == nil {
+		// Go's work dir and t.TempDir() land here, so a killed run leaves nothing in /tmp.
+		// Neither variable is in the receipt env subset, so cache keys do not change.
+		env = append(env, "TMPDIR="+scratch, "GOTMPDIR="+scratch)
+		defer cleanup()
+	}
 	out, err := b.runner(execCtx, ExecSpec{
 		Dir:    norm.WorkspaceDir,
 		Argv:   append([]string(nil), norm.Argv...),
-		Env:    append([]string(nil), norm.Env...),
+		Env:    env,
 		Stdout: writer,
 	})
 	if err != nil {

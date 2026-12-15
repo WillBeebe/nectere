@@ -379,8 +379,12 @@ func validateAndNormalizeArgv(wsDir, homeDir string, argv []string) ([]string, e
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("%w: argv cannot be empty", ErrInvalidCommand)
 	}
+	argv = splitSingleTokenArgv(argv)
 	exe := argv[0]
 	if !IsAllowedCommand(exe) {
+		if exe == "git" || exe == "grep" || exe == "rg" {
+			return nil, fmt.Errorf("%w: executable %q is not in allowlist; the broker runs build and test tools only, so run %s in a shell", ErrInvalidCommand, exe, exe)
+		}
 		return nil, fmt.Errorf("%w: executable %q is not in allowlist", ErrInvalidCommand, exe)
 	}
 	for i, arg := range argv {
@@ -682,6 +686,12 @@ func (b *Broker) validateAndBuildEnv(wsDir string, reqEnv map[string]string) (ch
 	envMap["GOTOOLCHAIN"] = "local"
 	for k, v := range validatedCustom {
 		envMap[k] = v
+	}
+	if gf, changed := withTrimpath(envMap["GOFLAGS"]); changed {
+		envMap["GOFLAGS"] = gf
+		if _, ok := validatedCustom["GOFLAGS"]; ok {
+			validatedCustom["GOFLAGS"] = gf
+		}
 	}
 
 	envSubset = make(map[string]string, len(trackedSubsetEnvKeys)+len(validatedCustom))

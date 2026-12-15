@@ -45,7 +45,7 @@ func handleOpenCodeSessionStart(in hookInput) map[string]any {
 		resp := callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
 		ctxText = extractHookAdditionalContext(resp)
 	}
-	ctxText = joinContextText(ctxText, worktreeCleanupSessionAdvisory(in, hookFormatOpenCode))
+	ctxText = joinContextText(ctxText, sessionAdvisories(in, hookFormatOpenCode))
 	if strings.TrimSpace(ctxText) == "" {
 		return map[string]any{}
 	}

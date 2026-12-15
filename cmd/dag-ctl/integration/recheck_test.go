@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -226,10 +225,11 @@ func writeFixture(t *testing.T, path, text string) {
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("resolve integration test file")
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
 	}
+	file := filepath.Join(wd, "_")
 	root, err := filepath.Abs(filepath.Join(filepath.Dir(file), "../../.."))
 	if err != nil {
 		t.Fatal(err)

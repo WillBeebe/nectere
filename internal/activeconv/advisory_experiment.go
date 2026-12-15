@@ -339,7 +339,9 @@ func RemoveWorktreeHygieneShard(baseDir, commonGitDir string) error {
 
 // PruneWorktreeHygieneShards removes orphaned repo shard .json files (and temp files)
 // under <baseDir>/worktree_hygiene whose commonGitDir is not in keepCommonGitDirs,
-// leaving seen_*.json hook dedup files untouched.
+// and seen_*.json hook dedup files untouched for seenShardMaxAge (7 days).
+const seenShardMaxAge = 7 * 24 * time.Hour
+
 func PruneWorktreeHygieneShards(baseDir string, keepCommonGitDirs map[string]struct{}) error {
 	dir := WorktreeHygieneDir(baseDir)
 	if dir == "" {
@@ -356,7 +358,9 @@ func PruneWorktreeHygieneShards(baseDir string, keepCommonGitDirs map[string]str
 	}
 	return pruneJSONShards(dir, WorktreeHygieneDirName, "", func(name, _ string, isTmp bool) (bool, error) {
 		if strings.HasPrefix(name, "seen_") {
-			return false, nil
+			// Hook dedup files: drop ones untouched for seenShardMaxAge.
+			fi, err := os.Lstat(filepath.Join(dir, name))
+			return err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > seenShardMaxAge, nil
 		}
 		if isTmp {
 			return true, nil

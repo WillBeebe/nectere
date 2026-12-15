@@ -6,9 +6,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,10 +116,11 @@ func (b *routeTestRemoteBridge) lastRPC() swarm.RemoteSwarmRPCRequest {
 // pre-manager verify route and all primary switch case routes in (*Executor).dispatch.
 func inspectExecutorDispatchRoutes(t *testing.T) (preManagerTool string, switchCases []string) {
 	t.Helper()
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
 	}
+	thisFile := filepath.Join(wd, "_")
 	execPath := filepath.Join(filepath.Dir(thisFile), "executor.go")
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, execPath, nil, 0)

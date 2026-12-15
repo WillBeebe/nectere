@@ -140,6 +140,8 @@ func main() {
 		cmdExecTest(args)
 	case "worktree":
 		cmdWorktree(args)
+	case "hygiene":
+		cmdHygiene(args)
 	case "daemon":
 		cmdDaemon(args)
 	case "context-serve":
@@ -217,6 +219,12 @@ Commands:
   worktree list [--json]                 List managed git worktrees (GET /api/worktrees)
   worktree prune [--dry-run] [--force] [--max-age DUR] [--json]
                                          Prune orphan git worktrees (POST /api/worktrees/prune)
+  hygiene status [--json]                Print the host hygiene census (Go cache, Go temp dirs, scratch roots)
+  hygiene scan [--class C,..] [--json]   Run the census as you and write the shard
+  hygiene reclaim [--class C,..] [--dry-run]
+                                         Trim/reap under one lock with an audit line per action
+  hygiene report [--since 7d] [--json]   Scorecard of what each rule removed or would remove
+  hygiene doctor                         Check host settings and print fixes (changes nothing)
   workspace status [--ws <path>] [--json]              Inspect active Peer Workspace Bus sessions & leases
   workspace log [--ws <path>] [--since N] [--limit N]  Read Peer Workspace Bus events
   workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message

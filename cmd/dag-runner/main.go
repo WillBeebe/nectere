@@ -617,6 +617,7 @@ func main() {
 	if brokerErr != nil {
 		log.Printf("[dag-runner] warning: init Phase 0B buildbroker failed: %v (nex_verify_run / /api/verify/run disabled)", brokerErr)
 	}
+	startHostHygiene(refSweepCtx, pluginDataDir, dataDir, broker, 60*time.Minute)
 	jevRunner := wireJevShadowRunner(dataDir, swarmMgr, mgr)
 	wireDynamicModelPolicy(swarmMgr)
 

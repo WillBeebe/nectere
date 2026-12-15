@@ -66,6 +66,9 @@ func formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, w
 		if rule := activeconv.FileLengthAdvice(); role == RoleWorker && rule != "" {
 			rules += "\n- " + rule
 		}
+		if rule := activeconv.LeaveNoTraceAdvice(); role == RoleWorker && rule != "" {
+			rules += "\n- " + rule
+		}
 	}
 
 	if tpl := strings.TrimSpace(kickoffTemplate); tpl != "" {
