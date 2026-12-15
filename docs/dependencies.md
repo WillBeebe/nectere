@@ -17,7 +17,7 @@ The optional [Linux decision view](decisions.md#optional-linux-view) uses its ow
 
 ## Pinned Sibling Modules (Root `go.mod`)
 
-[go.mod](../go.mod) selects eleven sibling modules under `github.com/WillBeebe/`. Two use tagged releases (`fabrica v0.1.0` and `nectere-extensions v1.0.1`), and nine use pseudo-versions.
+[go.mod](../go.mod) selects eleven sibling modules under `github.com/WillBeebe/`. Three use tagged releases (`fabrica v0.1.0`, `instantia v0.1.0` and `nectere-extensions v1.0.1`), and eight use pseudo-versions.
 
 `scripts/check-dependencies.py` validates that every `github.com/WillBeebe/*` requirement in `go.mod` matches this table so schedule metadata cannot silently drift from the pinned build.
 
@@ -27,6 +27,7 @@ The optional [Linux decision view](decisions.md#optional-linux-view) uses its ow
 | `github.com/WillBeebe/concordia` | `v0.0.0-20261213220600-37f632836c2d` | `pseudo-version` | `37f632836c2d` | Quorum-checked sample-weighted numerical aggregation (`internal/aggregation`, `internal/swarm`) | `nexum/v3` | Release maintainer (cooperation) | `2026-12-21` |
 | `github.com/WillBeebe/fabrica` | `v0.1.0` | `tag` | `v0.1.0` | Compute inventory, admission control, and budget accounting (`cmd/nectere-compute`, `internal/compute`, `internal/engine`, `internal/exchange`, `internal/fabricaadmit`, `internal/comlinkbridge`) | `pactum`, `nexum/v3` | Release maintainer (compute) | `2026-12-21` |
 | `github.com/WillBeebe/forum` | `v0.0.0-20261213220523-8840e4b6371b` | `pseudo-version` | `8840e4b6371b` | Signed peer capability discovery and directory filtering (`internal/discovery`, `internal/mcp`) | None | Release maintainer (cooperation) | `2026-12-21` |
+| `github.com/WillBeebe/instantia` | `v0.1.0` | `tag` | `v0.1.0` | Signed behavioral evidence and approved calendar replay (`internal/swarm`) | `nexum/v3` | Release maintainer (cooperation) | `2026-12-21` |
 | `github.com/WillBeebe/nectere-extensions` | `v1.0.1` | `tag` | `v1.0.1` | Zero-token helper implementations (`helpers`) and signed extension packages (`internal/execagents`, `internal/mcp`, `internal/swarm`, `extensions.lock.json`) | `nectere` `[1.8.0, 2.0.0)`, `nexum/v3` `[3.4.0, 4.0.0)` | Release maintainer (extensions) | `2026-12-21` |
 | `github.com/WillBeebe/nexum/v3` | `v3.4.1-0.20261215150449-7a99ac6a7ac7` | `pseudo-version` | `7a99ac6a7ac7` | Cryptographic agreement, `session` package, TaskLeases, Accords, charge ledger, signed decision graphs, circuit types, and `VerifyRequiredMethod` post-`v3.4.0` (`internal/swarm`, `fides`, `internal/comlinkbridge`, `internal/compute`, `internal/exchange`, `internal/reproduction`, `internal/mcp`) | Kernel for `comlink`, `concordia`, `fabrica`, `nectere-extensions`, `pactum`, `speculum`, `testis`, `vestigium` | Release maintainer (protocol / swarm) | `2026-12-21` |
 | `github.com/WillBeebe/pactum` | `v0.0.0-20261213220523-05fb0e462670` | `pseudo-version` | `05fb0e462670` | Signed compute reservation contracts and approval keys (`cmd/nectere-compute`, `internal/compute`, `internal/exchange`) | `fabrica`, `nexum/v3` | Release maintainer (compute) | `2026-12-21` |

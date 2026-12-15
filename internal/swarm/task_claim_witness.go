@@ -365,31 +365,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 			}
 
 			computeLoads := func() map[string]int {
-				loads := make(map[string]int, len(verifiers))
-				for _, t := range ls.aggregate.Tasks() {
-					if t == nil {
-						continue
-					}
-					for _, rw := range t.RequiredWitnesses {
-						if !slices.Contains(verifiers, rw) {
-							continue
-						}
-						switch t.Status {
-						case TaskStatusActive, TaskStatusReported:
-							loads[rw]++
-						case TaskStatusReviewed:
-							if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == rw }) {
-								loads[rw]++
-							}
-						}
-					}
-				}
-				// Include in-flight provisional witness assignments so concurrent claims
-				// releasing ls.mu for Nexum I/O remain strictly load-balanced.
-				for witness, count := range ls.aggregate.ProvisionalWitnessLoads(ls.aggregate.Tasks(), verifiers) {
-					loads[witness] += count
-				}
-				return loads
+				return ls.aggregate.WitnessLoads(verifiers)
 			}
 			scoreLocalVerifier := func(name string, loads map[string]int) float64 {
 				mem := ls.aggregate.Member(name)
@@ -613,12 +589,13 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					ls.witnessRR++
 				}
 				pos := make(map[string]int, n)
+				scores := make(map[string]float64, n)
 				for i, v := range sorted {
 					pos[v] = (i - shift + n) % n
+					scores[v] = scoreLocalVerifier(v, loads)
 				}
 				sort.Slice(sorted, func(i, j int) bool {
-					si, sj := scoreLocalVerifier(sorted[i], loads), scoreLocalVerifier(sorted[j], loads)
-					if si != sj {
+					if si, sj := scores[sorted[i]], scores[sorted[j]]; si != sj {
 						return si < sj
 					}
 					return pos[sorted[i]] < pos[sorted[j]]
@@ -708,11 +685,18 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 
 func eligibleLocalVerifiersLocked(ls *liveSwarm, assignee string) []string {
 	assigneeMem := ls.aggregate.Member(assignee)
-	var verifiers []string
-	for _, mem := range ls.aggregate.Members() {
-		if mem.Role == RoleVerifier && mem.State != MemberStateKilled && mem.Name != assignee &&
-			ls.isCrossTreeWitnessDisjointLocked(mem.Name, mem.PublicID, mem.ConversationID, assigneeMem) {
-			verifiers = append(verifiers, mem.Name)
+	var forkTainted map[string]struct{}
+	var blockedAncestors map[string]struct{}
+	if assigneeMem != nil {
+		forkTainted = ls.aggregate.ForkTaintSet(assigneeMem.ConversationID)
+		blockedAncestors = ls.aggregate.AssigneeAncestorWorkerPubIDs(assigneeMem.Name)
+	}
+	refs := ls.aggregate.LiveVerifierRefs(assignee)
+	verifiers := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		forkFlag := nonEmpty(strings.TrimSpace(ref.ForkRootConvID), strings.TrimSpace(ref.ForkSourceConvID))
+		if ls.isCrossTreeWitnessDisjointPreparedLocked(ref.Name, ref.PublicID, ref.ConversationID, assigneeMem, forkTainted, blockedAncestors, true, RoleVerifier, forkFlag) {
+			verifiers = append(verifiers, ref.Name)
 		}
 	}
 	sort.Strings(verifiers)

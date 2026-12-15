@@ -137,13 +137,17 @@ type liveSwarm struct {
 	idxDirty             atomic.Bool
 	boardLoaded          bool
 	cachedEffValid       bool
+	cachedHasOwnedPaths  bool
 }
 
 type swarmLightView struct {
-	Summary     SwarmSummary
-	Lineage     *SwarmLineage
-	Budget      *TreeBudget
-	CoordConvID string
+	Summary            SwarmSummary
+	Lineage            *SwarmLineage
+	Budget             *TreeBudget
+	CoordConvID        string
+	WorkspaceKeys      []string
+	HasOwnedPaths      bool
+	HasOwnedPathsKnown bool
 }
 
 type archiveTranscriptJob struct {

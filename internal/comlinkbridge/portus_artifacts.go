@@ -1249,21 +1249,19 @@ func (f *PeerSessions) pullWorkReportArtifactBytes(
 // when forceAsync is true (required for Portus pulls so the caller's event-pump
 // goroutine never deadlocks waiting for OpArtifactRangeResp when
 // EnableAsyncInbound was not called).
-func (f *PeerSessions) runWorkReportInbound(ctx context.Context, forceAsync bool, timeout time.Duration, fn func(context.Context)) {
+func (f *PeerSessions) runWorkReportInbound(ctx context.Context, forceAsync bool, timeout time.Duration, fn func(context.Context)) bool {
 	if !forceAsync {
-		f.runAsyncInbound(ctx, asyncInboundWorkReport, timeout, fn)
-		return
+		return f.runAsyncInbound(ctx, asyncInboundWorkReport, timeout, fn)
 	}
 	f.mu.lockInternal()
 	hasPool := f.asyncInboundSem != nil
 	if hasPool {
 		f.mu.unlockInternal()
-		f.runAsyncInbound(ctx, asyncInboundWorkReport, timeout, fn)
-		return
+		return f.runAsyncInbound(ctx, asyncInboundWorkReport, timeout, fn)
 	}
 	if f.closed {
 		f.mu.unlockInternal()
-		return
+		return false
 	}
 	f.redialWG.Add(1)
 	f.mu.unlockInternal()
@@ -1281,8 +1279,10 @@ func (f *PeerSessions) runWorkReportInbound(ctx context.Context, forceAsync bool
 			defer cancel()
 			fn(runCtx)
 		}()
+		return true
 	default:
 		f.redialWG.Done()
 		log.Printf("[comlinkbridge/federation] inbound control semaphore full; rejecting async portus work_report pull")
+		return false
 	}
 }

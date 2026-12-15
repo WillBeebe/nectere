@@ -19,6 +19,7 @@ type completedTransferEntry struct {
 	memberName string
 	data       []byte
 	receivedAt time.Time
+	pinned     int
 }
 
 type pendingTransferOp struct {

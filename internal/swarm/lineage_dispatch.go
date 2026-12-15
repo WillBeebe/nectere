@@ -49,64 +49,52 @@ func attachLazyVerifierPoolLocked(parentLS, childLS *liveSwarm) {
 // rejects forked witnesses (non-empty ForkRootConvID / ForkSourceConvID), and
 // bans RolePlanner from serving as an independent witness.
 func (ls *liveSwarm) isCrossTreeWitnessDisjointLocked(witnessName, witnessPubID, witnessConvID string, assigneeMem *MemberRecord) bool {
-	var witnessMem *MemberRecord
-	if ls != nil && ls.aggregate.Hydrated() {
-		witnessMem = ls.aggregate.Member(witnessName)
-		if witnessMem == nil && (witnessConvID != "" || witnessPubID != "") {
-			for _, m := range ls.aggregate.Members() {
-				if m == nil {
-					continue
-				}
-				if (witnessConvID != "" && m.ConversationID == witnessConvID) ||
-					(witnessPubID != "" && m.PublicID == witnessPubID) {
-					witnessMem = m
-					break
-				}
+	var forkTainted map[string]struct{}
+	var blockedAncestors map[string]struct{}
+	if ls != nil && ls.aggregate.Hydrated() && assigneeMem != nil {
+		if witnessConvID != "" {
+			forkTainted = ls.aggregate.ForkTaintSet(assigneeMem.ConversationID)
+		}
+		if witnessPubID != "" {
+			blockedAncestors = ls.aggregate.AssigneeAncestorWorkerPubIDs(assigneeMem.Name)
+		}
+	}
+	return ls.isCrossTreeWitnessDisjointPreparedLocked(witnessName, witnessPubID, witnessConvID, assigneeMem, forkTainted, blockedAncestors, false, "", "")
+}
+
+func (ls *liveSwarm) isCrossTreeWitnessDisjointPreparedLocked(witnessName, witnessPubID, witnessConvID string, assigneeMem *MemberRecord, forkTainted, blockedAncestors map[string]struct{}, hasWitnessSummary bool, witnessRole, witnessForkFlag string) bool {
+	if !hasWitnessSummary && ls != nil && ls.aggregate.Hydrated() {
+		if ws, ok := ls.aggregate.LookupMemberIdentity(witnessName); ok {
+			witnessRole, witnessForkFlag = ws.Role, nonEmpty(strings.TrimSpace(ws.ForkRootConvID), strings.TrimSpace(ws.ForkSourceConvID))
+		} else if witnessConvID != "" || witnessPubID != "" {
+			if ws, ok := ls.aggregate.FindMemberIdentityByConvOrPub(witnessConvID, witnessPubID); ok {
+				witnessRole, witnessForkFlag = ws.Role, nonEmpty(strings.TrimSpace(ws.ForkRootConvID), strings.TrimSpace(ws.ForkSourceConvID))
 			}
 		}
 	}
-	if witnessMem != nil {
-		if strings.TrimSpace(witnessMem.ForkRootConvID) != "" || strings.TrimSpace(witnessMem.ForkSourceConvID) != "" {
-			return false
-		}
-		if witnessMem.Role == RolePlanner || IsAttenuatedSubRole(witnessMem.Role) {
-			return false
-		}
+	if witnessForkFlag != "" || witnessRole == RolePlanner || IsAttenuatedSubRole(witnessRole) {
+		return false
 	}
 	if assigneeMem != nil {
-		if witnessName == assigneeMem.Name {
+		if witnessName == assigneeMem.Name ||
+			(witnessPubID != "" && witnessPubID == assigneeMem.PublicID) ||
+			(witnessConvID != "" && (witnessConvID == assigneeMem.ConversationID || witnessConvID == assigneeMem.ForkRootConvID || witnessConvID == assigneeMem.ForkSourceConvID)) {
 			return false
 		}
-		if witnessPubID != "" && assigneeMem.PublicID != "" && witnessPubID == assigneeMem.PublicID {
-			return false
-		}
-		if witnessConvID != "" && assigneeMem.ConversationID != "" && witnessConvID == assigneeMem.ConversationID {
-			return false
-		}
-		if witnessConvID != "" {
-			if assigneeMem.ForkRootConvID != "" && witnessConvID == assigneeMem.ForkRootConvID {
-				return false
-			}
-			if assigneeMem.ForkSourceConvID != "" && witnessConvID == assigneeMem.ForkSourceConvID {
-				return false
-			}
-			if ls != nil && ls.aggregate.Hydrated() && areConversationsForkTainted(ls.aggregate.Members(), assigneeMem.ConversationID, witnessConvID) {
+		if witnessConvID != "" && len(forkTainted) > 0 {
+			if _, tainted := forkTainted[strings.TrimSpace(witnessConvID)]; tainted {
 				return false
 			}
 		}
-		if witnessPubID != "" && ls != nil && ls.aggregate.Hydrated() {
-			for _, t := range ls.aggregate.Tasks() {
-				if t != nil && t.Assignee == assigneeMem.Name && t.Lease != nil && t.Lease.ParentLease != nil {
-					if witnessPubID == t.Lease.ParentLease.ParentWorkerID || slices.Contains(t.Lease.ParentLease.AncestorWorkers, witnessPubID) {
-						return false
-					}
-				}
+		if witnessPubID != "" && len(blockedAncestors) > 0 {
+			if _, blocked := blockedAncestors[witnessPubID]; blocked {
+				return false
 			}
 		}
 	}
 	if ls.depth > 0 {
 		coordPubID := ""
-		if cm := ls.aggregate.Member(RoleCoordinator); cm != nil {
+		if cm, ok := ls.aggregate.LookupMemberIdentity(RoleCoordinator); ok {
 			coordPubID = cm.PublicID
 		}
 		if !lineage.IsLineageWitnessDisjoint(ls.depth, ls.aggregate.CoordinatorConvID(), coordPubID, ls.aggregate.Lineage(), witnessName, witnessPubID, witnessConvID) {

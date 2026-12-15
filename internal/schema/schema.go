@@ -486,6 +486,7 @@ func Validate(p Pipeline) (*ValidatedPlan, error) {
 			checkRule(n.SessionMode == SessionModeNew || strings.TrimSpace(n.SessionFrom) != "", "node %q uses session_mode=%q and must set session_from", n.ID, n.SessionMode),
 			checkRule((n.LeaseWorker != "" && n.PermissionPolicy == "") || slices.Contains(validPolicies, n.PermissionPolicy), "node %q has invalid permission_policy %q", n.ID, n.PermissionPolicy),
 			checkRule(slices.Contains(validSwarm, n.SwarmMode), "node %q has invalid swarm_mode %q (want native or nexum)", n.ID, n.SwarmMode),
+			validateConditionSyntax(n.ID, n.Condition),
 		); err != nil {
 			return nil, err
 		}
@@ -756,4 +757,40 @@ func EvaluateCondition(cond string, ctx NodeTemplateContext) (bool, error) {
 		return false, fmt.Errorf("unsupported condition syntax %q", cond)
 	}
 	return res != negate, nil
+}
+
+func validateConditionSyntax(nodeID, cond string) error {
+	c := strings.TrimSpace(cond)
+	if c == "" {
+		return nil
+	}
+	if strings.Contains(c, "&&") || strings.Contains(c, "||") {
+		return fmt.Errorf("node %q has unsupported compound condition %q (&& and || are not supported)", nodeID, cond)
+	}
+	c = strings.TrimSpace(strings.TrimPrefix(c, "!"))
+	if c == "" || strings.HasPrefix(c, "!") {
+		return fmt.Errorf("node %q has invalid condition %q", nodeID, cond)
+	}
+	switch {
+	case strings.HasPrefix(c, "contains("):
+		if !strings.HasSuffix(c, ")") {
+			return fmt.Errorf("node %q has malformed contains() condition %q", nodeID, cond)
+		}
+		parts := strings.SplitN(strings.TrimSuffix(strings.TrimPrefix(c, "contains("), ")"), ",", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			return fmt.Errorf("node %q has malformed contains() condition %q", nodeID, cond)
+		}
+	case strings.Contains(c, "=="), strings.Contains(c, "!="):
+		op := "!="
+		if strings.Contains(c, "==") {
+			op = "=="
+		}
+		parts := strings.SplitN(c, op, 2)
+		if strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			return fmt.Errorf("node %q has malformed comparison condition %q", nodeID, cond)
+		}
+	default:
+		return fmt.Errorf("node %q has unsupported condition syntax %q (expected single !, contains(a, b), a == b, or a != b)", nodeID, cond)
+	}
+	return nil
 }

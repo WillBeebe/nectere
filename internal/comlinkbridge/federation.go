@@ -40,9 +40,9 @@ const (
 	ComlinkCapMidTaskTaper  = "comlink/mid-task-taper-v1"
 	ComlinkCapDataChannelV2 = "comlink/data-channel-v2"
 
-	defaultSyncedCommitTTL = 15 * time.Minute
+	defaultSyncedCommitTTL = 45 * time.Minute
 	defaultBundleCacheTTL  = 2 * time.Minute
-	maxSyncedCommitEntries = 512
+	maxSyncedCommitEntries = 4096
 	maxBundleCacheEntries  = 32
 
 	EnvAllowedParents                = "NECTERE_COMLINK_ALLOWED_PARENTS"
@@ -1272,6 +1272,7 @@ type WitnessReviewRequest struct {
 	SwarmID     string
 	MemberName  string
 	TaskName    string
+	Generation  uint64
 	Dissent     bool
 	Assessment  string
 	Attestation *nex.ExecutionAttestation

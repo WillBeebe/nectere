@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 const taperTrialsSchema = `
@@ -345,8 +347,13 @@ func collectTrialModels(t TaperTrial) []string {
 	if s := strings.TrimSpace(t.InitialModel); s != "" {
 		models = append(models, s)
 	}
-	if s := strings.TrimSpace(t.FinalModel); s != "" {
-		models = append(models, s)
+	// Auto-escalation on blocking dissent can legitimately move a worker onto
+	// an off-ladder global rung (e.g. thinking_effort -> higher tier); only
+	// enforce isolation on final_model when no escalation occurred.
+	if t.EscalationCount == 0 {
+		if s := strings.TrimSpace(t.FinalModel); s != "" {
+			models = append(models, s)
+		}
 	}
 	for _, sw := range t.Switches {
 		if s := strings.TrimSpace(sw.FromModel); s != "" {
@@ -376,6 +383,70 @@ func isModelTierGroup(normGroup string) bool {
 	}
 }
 
+func activeProfileCheckpointSets() (thinkingCPs map[string]bool, thinkingByToken map[string]string, nextTokens map[string]bool) {
+	prof := modelprofile.Active()
+	if len(prof.Models) == 0 {
+		return nil, nil, nil
+	}
+	nextOrLiteBuckets := make(map[string]bool, len(prof.Buckets))
+	for _, b := range prof.Buckets {
+		if b.HasRole("next") || b.HasRole("lite") {
+			nextOrLiteBuckets[strings.ToLower(strings.TrimSpace(b.BucketID))] = true
+		}
+	}
+	cpCounts := make(map[string]int)
+	modelCP := make([]string, len(prof.Models))
+	modelIsNext := make([]bool, len(prof.Models))
+	for i, ms := range prof.Models {
+		bid := strings.ToLower(strings.TrimSpace(ms.BucketID))
+		if nextOrLiteBuckets[bid] {
+			modelIsNext[i] = true
+			continue
+		}
+		if cp := strings.ToLower(strings.TrimSpace(ms.Checkpoint)); cp != "" {
+			modelCP[i] = cp
+			cpCounts[cp]++
+		}
+	}
+	thinkingCPs = make(map[string]bool)
+	for cp, n := range cpCounts {
+		if n >= 2 {
+			thinkingCPs[cp] = true
+		}
+	}
+	thinkingByToken = make(map[string]string)
+	nextTokens = make(map[string]bool)
+	addKeys := func(ms modelprofile.ModelSpec, fn func(string)) {
+		if c := strings.ToLower(strings.TrimSpace(ms.Code)); c != "" {
+			fn(c)
+			if short, ok := strings.CutPrefix(c, "model_placeholder_"); ok && short != "" {
+				fn(short)
+			}
+		}
+		if a := strings.ToLower(strings.TrimSpace(ms.Alias)); a != "" {
+			fn(a)
+		}
+		for _, a := range ms.Aliases {
+			if al := strings.ToLower(strings.TrimSpace(a)); al != "" {
+				fn(al)
+			}
+		}
+		if l := strings.ToLower(strings.TrimSpace(ms.Label)); l != "" {
+			fn(l)
+		}
+	}
+	for i, ms := range prof.Models {
+		if modelIsNext[i] {
+			addKeys(ms, func(k string) { nextTokens[k] = true })
+			continue
+		}
+		if cp := modelCP[i]; thinkingCPs[cp] {
+			addKeys(ms, func(k string) { thinkingByToken[k] = cp })
+		}
+	}
+	return thinkingCPs, thinkingByToken, nextTokens
+}
+
 func normalizeThinkingCheckpoint(norm string) string {
 	if isModelTierGroup(norm) {
 		return ""
@@ -391,15 +462,22 @@ func normalizeThinkingCheckpoint(norm string) string {
 		return "pro"
 	case norm == "opus-5.5" || norm == "opus" || strings.HasPrefix(norm, "opus-") || strings.HasPrefix(norm, "opus_"):
 		return "opus"
-	default:
-		return ""
 	}
+	if thinkingCPs, _, _ := activeProfileCheckpointSets(); thinkingCPs[norm] {
+		return norm
+	}
+	return ""
 }
 
 func detectThinkingCheckpointFromModel(raw string) string {
 	m := strings.ToLower(strings.TrimSpace(raw))
 	if m == "" || isNextTierModelToken(m) {
 		return ""
+	}
+	if _, thinkingByToken, _ := activeProfileCheckpointSets(); len(thinkingByToken) > 0 {
+		if cp, ok := thinkingByToken[m]; ok {
+			return normalizeThinkingCheckpoint(cp)
+		}
 	}
 	if strings.Contains(m, "alpha") {
 		return "alpha"
@@ -425,10 +503,14 @@ func isNextTierModelToken(raw string) bool {
 	if m == "" {
 		return false
 	}
-	return strings.Contains(m, "pro-next") || strings.Contains(m, "pro_next") || strings.Contains(m, "pro next") ||
+	if strings.Contains(m, "pro-next") || strings.Contains(m, "pro_next") || strings.Contains(m, "pro next") ||
 		strings.Contains(m, "flash-next") || strings.Contains(m, "flash_next") || strings.Contains(m, "flash next") ||
 		strings.Contains(m, "flash-lite") || strings.Contains(m, "flash_lite") || strings.Contains(m, "flash lite") ||
-		strings.Contains(m, "model_synth_lite") || strings.Contains(m, "next-tier") || strings.Contains(m, "next_tier")
+		strings.Contains(m, "model_synth_lite") || strings.Contains(m, "next-tier") || strings.Contains(m, "next_tier") {
+		return true
+	}
+	_, _, nextTokens := activeProfileCheckpointSets()
+	return nextTokens[m]
 }
 
 // RecordTaperTrial validates category isolation and upserts a TaperTrial row
@@ -933,11 +1015,33 @@ func hasExactTrialNoteToken(notes string, targets ...string) bool {
 	return false
 }
 
+func hasInvalidCostTrialNote(notes string) bool {
+	return hasExactTrialNoteToken(notes, "remote_aggregate_only", "remote_total_tokens_only", "remote_tokens_unavailable")
+}
+
+// ComputeTaperTrialCostValid reports whether a freshly finalized trial carries
+// a usable, finite, positive cost estimate without aggregate/missing-token notes.
+func ComputeTaperTrialCostValid(t TaperTrial) bool {
+	if math.IsNaN(t.CostEstimateUSD) || math.IsInf(t.CostEstimateUSD, 0) || t.CostEstimateUSD <= 0 {
+		return false
+	}
+	return !hasInvalidCostTrialNote(t.Notes)
+}
+
+// ComputeTaperTrialCostValidPtr returns a heap pointer to ComputeTaperTrialCostValid(t).
+func ComputeTaperTrialCostValidPtr(t TaperTrial) *bool {
+	v := ComputeTaperTrialCostValid(t)
+	return &v
+}
+
 func isTaperTrialCostValid(t TaperTrial) bool {
 	if t.CostValid != nil && !*t.CostValid {
 		return false
 	}
-	if hasExactTrialNoteToken(t.Notes, "remote_aggregate_only", "remote_tokens_unavailable") {
+	if math.IsNaN(t.CostEstimateUSD) || math.IsInf(t.CostEstimateUSD, 0) || t.CostEstimateUSD < 0 {
+		return false
+	}
+	if hasInvalidCostTrialNote(t.Notes) {
 		return false
 	}
 	return true

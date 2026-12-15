@@ -351,11 +351,14 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	}
 	gitRefThreshold := GitRefThresholdBytesFromEnv()
 	preferBundle := isInteractiveAuthGitRemote(ctx, req.RepoDir, localRemote)
-	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold)
+	cooldownKey, localRemoteURL := resolveGitRemoteCooldownKey(ctx, req.RepoDir, localRemote)
+	remoteHealthy := isGitRefRemoteHealthyAt(cooldownKey, localRemote, time.Now())
+	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold && remoteHealthy)
 	if !isPacketMesh && !req.DisableGitRefFallback && canFallbackGitRef && promoteToGitRef {
 		releaseLock()
 		pushed, pushErr := pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
 		if pushErr == nil {
+			clearGitRefRemoteFailure(cooldownKey, localRemote, localRemoteURL)
 			return pushed, nil
 		}
 		// The git_ref promotion is only an optimization while the bundle still fits the Comlink
@@ -365,8 +368,10 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		if info.Size() > maxBytes || (ctx != nil && ctx.Err() != nil) {
 			return nil, pushErr
 		}
-		log.Printf("[comlinkbridge/git_sync] git_ref promotion push declined (swarm=%s task=%s gen=%d dir=%s remote=%s): %v; falling back to git_bundle over Comlink (%d bytes <= %d)",
-			req.SwarmID, req.TaskName, req.Generation, req.Direction, localRemote, pushErr, info.Size(), maxBytes)
+		if entered, cd := recordGitRefRemoteFailure(cooldownKey, localRemote, localRemoteURL, time.Now()); entered {
+			log.Printf("[comlinkbridge/git_sync] git_ref promotion push declined (swarm=%s task=%s gen=%d dir=%s remote=%s): %v; entering cooldown=%s and falling back to git_bundle over Comlink (%d bytes <= %d)",
+				req.SwarmID, req.TaskName, req.Generation, req.Direction, localRemote, pushErr, cd.Round(time.Second), info.Size(), maxBytes)
+		}
 	}
 	if info.Size() > maxBytes {
 		return nil, fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, info.Size(), maxBytes)
@@ -545,10 +550,15 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 				unlockDel()
 			}
 		}()
+		cooldownKey, localRemoteURL := resolveGitRemoteCooldownKey(ctx, req.RepoDir, localRemote)
 		refspec := fmt.Sprintf("+%s:%s", req.Spec.RefName, fetchRef)
 		if _, err := runHardenedGit(ctx, req.RepoDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", localRemote, refspec); err != nil {
+			if ctx == nil || ctx.Err() == nil {
+				recordGitRefRemoteFailure(cooldownKey, localRemote, localRemoteURL, time.Now())
+			}
 			return fmt.Errorf("git fetch remote ref %s: %w", req.Spec.RefName, err)
 		}
+		clearGitRefRemoteFailure(cooldownKey, localRemote, localRemoteURL)
 		verifiedSHA, err := resolveCommitSHA(ctx, req.RepoDir, fetchRef)
 		if err != nil {
 			return fmt.Errorf("verify fetched ref %s: %w", fetchRef, err)

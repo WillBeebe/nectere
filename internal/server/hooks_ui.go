@@ -4,13 +4,13 @@ import (
 	"cmp"
 	"container/list"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
@@ -20,7 +20,6 @@ const (
 	maxHookUIAttentionCards = 4
 	maxHookUITitleRunes     = 80
 	maxHookUISummaryRunes   = 140
-	nectereBoardAuxURI      = "sidecar://nectere/dag_runner/?view=aux"
 )
 
 type (
@@ -174,10 +173,7 @@ func isActivelyInvolvedSwarmMember(snap *swarm.SwarmSnapshot, memberName, convID
 }
 
 func swarmAuxLink(swarmID string) string {
-	if trimmed := strings.TrimSpace(swarmID); trimmed != "" {
-		return nectereBoardAuxURI + "&swarm=" + url.QueryEscape(trimmed)
-	}
-	return nectereBoardAuxURI
+	return mcp.AuxPaneURI(swarmID)
 }
 
 func hookBoardAction(swarmID, label string, native bool) string {

@@ -169,10 +169,19 @@ func filterEvaluations(evals []JoinedEvaluation, filter ScorecardFilter) []Joine
 func classifyABArm(obs Observation) string {
 	m := strings.ToLower(strings.TrimSpace(obs.Model))
 	g := strings.ToLower(strings.TrimSpace(obs.ABGroup))
+	// Inspect the actual serving model before ab_group so v5xs->v4xs fallback
+	// executions are never attributed to the v5xs arm.
 	switch {
-	case strings.Contains(m, "v5xs") || g == "v5xs":
+	case strings.Contains(m, "v4xs"):
+		if obs.FallbackUsed && g == "v5xs" {
+			return "v4xs_fallback"
+		}
+		return "v4xs"
+	case strings.Contains(m, "v5xs"):
 		return "v5xs"
-	case strings.Contains(m, "v4xs") || g == "v4xs":
+	case g == "v5xs":
+		return "v5xs"
+	case g == "v4xs":
 		return "v4xs"
 	default:
 		return ""

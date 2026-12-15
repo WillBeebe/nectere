@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -96,6 +97,12 @@ func makeDeterministicPayload(size int) ([]byte, string) {
 }
 
 func TestPacketSwarm_OneXSeed_FourNodeFanOut(t *testing.T) {
+	// The mesh is lossless. Host scheduling delays under -race must not
+	// consume the seed holdoff and trigger the separate fallback path.
+	synctest.Test(t, checkOneXSeedFourNodeFanOut)
+}
+
+func checkOneXSeedFourNodeFanOut(t *testing.T) {
 	const (
 		swarmID     = "swm-1x-fanout"
 		streamID    = "bundle-1x-seed"

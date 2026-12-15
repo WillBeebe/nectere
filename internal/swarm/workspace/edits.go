@@ -71,7 +71,24 @@ func (m *Coordinator) collectSoloExemptContext(callerConvID, callerRootConvID st
 		m.wsBus.mu.Unlock()
 	}
 
-	allLive := m.readSwarms()
+	allLive := m.readActiveTreeSwarms(ctxInfo.treeSwarmIDs, ctxInfo.rootSwarmIDs)
+	if len(ctxInfo.treeSwarmIDs) > 0 {
+		have := make(map[string]struct{}, len(allLive))
+		for _, ls := range allLive {
+			if ls != nil {
+				have[ls.ID] = struct{}{}
+			}
+		}
+		for sid := range ctxInfo.treeSwarmIDs {
+			if _, ok := have[sid]; ok {
+				continue
+			}
+			if v, err := m.readSwarm(sid); err == nil && v != nil {
+				allLive = append(allLive, v)
+				have[sid] = struct{}{}
+			}
+		}
+	}
 	for _, ls := range allLive {
 		if ls != nil && ctxInfo.treeSwarmIDs[ls.ID] && ls.Depth == 0 {
 			ctxInfo.rootSwarmIDs[ls.ID] = true

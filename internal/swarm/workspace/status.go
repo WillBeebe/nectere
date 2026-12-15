@@ -353,7 +353,7 @@ func (m *Coordinator) collectSettledPathTouches(wsKey string, now time.Time) []r
 		return nil
 	}
 	cutoff := now.Add(-defaultRecentTouchTTL)
-	candidates := m.readSwarms()
+	candidates := m.readSwarmsForSettledTouches(cutoff, wsKey)
 	var out []recentPathTouch
 	for _, ls := range candidates {
 		if ls == nil {

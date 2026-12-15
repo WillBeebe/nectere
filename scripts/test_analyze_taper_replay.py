@@ -763,6 +763,215 @@ class AnalyzeTaperReplayTests(unittest.TestCase):
             finally:
                 os.chmod(db_path, stat.S_IWUSR | stat.S_IRUSR)
 
+    def test_profile_index_fallback_arm_mode_isolation_and_strict_cost(self) -> None:
+        prof_idx = atr.ProfileModelIndex.from_dict(
+            {
+                "buckets": [
+                    {"bucket_id": "synth-lite", "roles": ["lite"]},
+                    {"bucket_id": "synth-next", "roles": ["next"]},
+                    {"bucket_id": "synth-zeta", "roles": ["secondary"]},
+                ],
+                "models": [
+                    {
+                        "code": "MODEL_SYNTH_Q1",
+                        "alias": "q-lite",
+                        "label": "Synth Q Lite",
+                        "checkpoint": "q-lite",
+                        "rank": 1,
+                        "bucket_id": "synth-lite",
+                    },
+                    {
+                        "code": "MODEL_SYNTH_Q2",
+                        "alias": "q-flash",
+                        "label": "Synth Q Flash",
+                        "checkpoint": "zeta",
+                        "rank": 2,
+                        "bucket_id": "synth-next",
+                    },
+                    {
+                        "code": "MODEL_SYNTH_Q4",
+                        "alias": "q-pro",
+                        "label": "Synth Q Pro",
+                        "checkpoint": "q-pro",
+                        "rank": 4,
+                        "bucket_id": "synth-next",
+                    },
+                    {
+                        "code": "MODEL_SYNTH_ZETA_LO",
+                        "alias": "zeta-low",
+                        "label": "Synth Zeta (Low)",
+                        "checkpoint": "zeta",
+                        "rank": 2,
+                        "bucket_id": "synth-zeta",
+                    },
+                    {
+                        "code": "MODEL_SYNTH_ZETA_HI",
+                        "alias": "zeta-high",
+                        "label": "Synth Zeta (High)",
+                        "checkpoint": "zeta",
+                        "rank": 3,
+                        "bucket_id": "synth-zeta",
+                    },
+                ],
+            },
+            source_path="memory:synth",
+        )
+        self.assertEqual(atr.classify_model_rank("MODEL_SYNTH_Q1", prof_idx), 1)
+        self.assertEqual(atr.classify_model_rank("MODEL_SYNTH_Q2", prof_idx), 2)
+        self.assertEqual(atr.classify_model_rank("MODEL_SYNTH_Q4", prof_idx), 4)
+        self.assertEqual(atr.classify_model_rank("MODEL_SYNTH_ZETA_HI", prof_idx), 3)
+        self.assertEqual(
+            atr.classify_obs_model_arm(
+                "models/gemini-v4xs-decisions", "v5xs", fallback_used=True
+            ),
+            "v4xs_fallback",
+        )
+        self.assertEqual(
+            atr.classify_obs_model_arm(
+                "models/gemini-v4xs-decisions", "v5xs", fallback_used=False
+            ),
+            "v4xs",
+        )
+
+        conn = sqlite3.connect(":memory:")
+        _create_exact_schema(conn, with_cost_valid=True)
+        # Mode=shadow huge outlier must NOT pool into mode=ab treatment.
+        _insert_trial(
+            conn,
+            trial_id="z-shadow",
+            category="thinking_effort",
+            checkpoint_group="zeta",
+            arm="treatment",
+            mode="shadow",
+            initial_model="MODEL_SYNTH_ZETA_HI",
+            final_model="MODEL_SYNTH_ZETA_HI",
+            cost_estimate_usd=280.0,
+            cost_valid=1,
+        )
+        # Mode=ab control & treatment with opaque IDs + escalated cross-tier final_model allowed.
+        _insert_trial(
+            conn,
+            trial_id="z-c1",
+            category="thinking_effort",
+            checkpoint_group="zeta",
+            arm="control",
+            mode="ab",
+            initial_model="MODEL_SYNTH_ZETA_HI",
+            final_model="MODEL_SYNTH_ZETA_HI",
+            cost_estimate_usd=2.0,
+            cost_valid=1,
+        )
+        _insert_trial(
+            conn,
+            trial_id="z-t1",
+            category="thinking_effort",
+            checkpoint_group="zeta",
+            arm="treatment",
+            mode="ab",
+            initial_model="MODEL_SYNTH_ZETA_HI",
+            final_model="MODEL_SYNTH_Q4",  # escalated off-ladder -> allowed
+            escalation_count=1,
+            cost_estimate_usd=1.0,
+            cost_valid=1,
+        )
+        # Zero-cost missing telemetry with NULL cost_valid -> excluded; non-token substring kept.
+        _insert_trial(
+            conn,
+            trial_id="z-t2-zero",
+            category="thinking_effort",
+            checkpoint_group="zeta",
+            arm="treatment",
+            mode="ab",
+            initial_model="MODEL_SYNTH_ZETA_HI",
+            final_model="MODEL_SYNTH_ZETA_HI",
+            cost_estimate_usd=0.0,
+            total_tokens=0,
+            thinking_tokens=0,
+            total_model_calls=0,
+            cost_valid=None,
+        )
+        _insert_trial(
+            conn,
+            trial_id="z-t3-null",
+            category="thinking_effort",
+            checkpoint_group="zeta",
+            arm="treatment",
+            mode="ab",
+            initial_model="MODEL_SYNTH_ZETA_LO",
+            final_model="MODEL_SYNTH_ZETA_LO",
+            notes="not_remote_total_tokens_only",
+            cost_estimate_usd=3.0,
+            cost_valid=None,
+        )
+        # Unescalated cross-category opaque model mix -> rejected!
+        _insert_trial(
+            conn,
+            trial_id="z-bad",
+            category="model_tier",
+            checkpoint_group="next-tier",
+            arm="treatment",
+            mode="ab",
+            initial_model="MODEL_SYNTH_Q2",
+            final_model="MODEL_SYNTH_ZETA_HI",
+            escalation_count=0,
+            cost_estimate_usd=1.0,
+            cost_valid=1,
+        )
+        # Rank-1 opaque model trial
+        _insert_trial(
+            conn,
+            trial_id="r1-q",
+            category="model_tier",
+            checkpoint_group="next-tier",
+            arm="control",
+            mode="ab",
+            initial_model="MODEL_SYNTH_Q1",
+            final_model="MODEL_SYNTH_Q1",
+            cost_estimate_usd=0.05,
+            cost_valid=1,
+        )
+        # v4xs fallback on v5xs-assigned row
+        conn.execute(
+            """INSERT INTO jev_observations (
+                decision_id, hook, question_id, question_type, model, ab_group,
+                fallback_used, swarm_id, task_name, run_id, node_id,
+                predicted_label, confidence, created_at_ns
+            ) VALUES ('fb-1', 'cost_router', 'q', 'choice', 'models/gemini-v4xs-decisions', 'v5xs',
+                      1, 'swm-fb', 't', 'swm-fb', 'n', 'standard', 0.8, 1765000000000000000)"""
+        )
+        conn.commit()
+
+        rep = atr.analyze_connection(conn, profile_index=prof_idx)
+        self.assertEqual(rep["totals"]["cross_category_rejected"], 1)
+        self.assertEqual(rep["taper_cohorts"]["rejected_trials"][0]["trial_id"], "z-bad")
+        zeta_ab = [
+            c
+            for c in rep["taper_cohorts"]["cohorts"]
+            if c["checkpoint_group"] == "zeta" and c["mode"] == "ab"
+        ][0]
+        tr = zeta_ab["treatments"][0]
+        self.assertEqual(tr["n_cost_valid"], 2)  # 1.0 and 3.0; 0.0 excluded; $280 shadow isolated
+        self.assertEqual(tr["n_cost_valid_null"], 2)
+        self.assertAlmostEqual(tr["mean_cost_usd"], 2.0)
+        self.assertAlmostEqual(tr["median_cost_usd"], 2.0)
+        self.assertEqual(tr["cost_excluded_reasons"].get("zero_cost_missing_telemetry"), 1)
+        self.assertEqual(rep["cheap_tier_baseline"]["buckets"]["rank_1_all"]["n"], 1)
+        self.assertEqual(rep["srm"]["observations_v4xs_fallback_count"], 1)
+        self.assertEqual(
+            rep["hook_calibration"]["by_swarm_and_model"][0]["model_arm"], "v4xs_fallback"
+        )
+
+        # strict_cost_valid=True excludes NULL rows too.
+        rep_strict = atr.analyze_connection(conn, profile_index=prof_idx, strict_cost_valid=True)
+        zeta_ab_s = [
+            c
+            for c in rep_strict["taper_cohorts"]["cohorts"]
+            if c["checkpoint_group"] == "zeta" and c["mode"] == "ab"
+        ][0]
+        self.assertEqual(zeta_ab_s["treatments"][0]["n_cost_valid"], 1)
+        self.assertAlmostEqual(zeta_ab_s["treatments"][0]["mean_cost_usd"], 1.0)
+        conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

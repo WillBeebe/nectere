@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 const (
@@ -30,9 +33,59 @@ const (
 	// MCPAppProofCardURI renders offline-verifiable Nexum proof bundles inline in chat.
 	MCPAppProofCardURI = "ui://nectere/proof-card.html"
 
-	// NectereAuxPaneURI opens the full Nectere Swarm Board in Antigravity AuxPane.
+	// NectereAuxPaneURI opens the full Nectere Swarm Board in Antigravity AuxPane
+	// using the default "nectere" sidecar plugin host.
 	NectereAuxPaneURI = "sidecar://nectere/dag_runner/?view=aux"
+
+	// EnvSidecarHost overrides the sidecar:// plugin host ID (for example
+	// "overlay-nectere" in overlay builds).
+	EnvSidecarHost = "NECTERE_SIDECAR_HOST"
+
+	// DefaultSidecarHost is the default sidecar:// plugin host ID when no env
+	// override or overlay plugin ID is active.
+	DefaultSidecarHost = "nectere"
 )
+
+func sanitizeSidecarHost(raw string) string {
+	host := strings.Trim(strings.TrimSpace(raw), "/")
+	if host == "" {
+		return ""
+	}
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return ""
+	}
+	return host
+}
+
+// SidecarHost resolves the active sidecar:// plugin host ID from
+// NECTERE_SIDECAR_HOST, then the active modelprofile's MCPServerName
+// (<plugin>_nectere), defaulting to DefaultSidecarHost ("nectere").
+func SidecarHost() string {
+	if host := sanitizeSidecarHost(os.Getenv(EnvSidecarHost)); host != "" {
+		return host
+	}
+	if srv := strings.TrimSpace(modelprofile.Active().MCPServerName); srv != "" {
+		if prefix, ok := strings.CutSuffix(srv, "_nectere"); ok {
+			if host := sanitizeSidecarHost(prefix); host != "" {
+				return host
+			}
+		}
+	}
+	return DefaultSidecarHost
+}
+
+// AuxPaneURI returns the sidecar AuxPane URI for the Nectere Swarm Board using
+// the resolved SidecarHost(), optionally scoped to swarmID.
+func AuxPaneURI(swarmID string) string {
+	base := "sidecar://" + SidecarHost() + "/dag_runner/?view=aux"
+	if trimmed := strings.TrimSpace(swarmID); trimmed != "" {
+		return base + "&swarm=" + url.QueryEscape(trimmed)
+	}
+	return base
+}
 
 // ErrResourceNotFound indicates a requested MCP resource URI is unknown.
 var ErrResourceNotFound = errors.New("resource not found")
@@ -243,7 +296,8 @@ func ReadMCPAppResource(uri string) (ResourceContent, error) {
 			continue
 		}
 		liveDir := liveMCPAssetsDir()
-		cacheKey := spec.URI + "|" + liveDir
+		sidecarHost := SidecarHost()
+		cacheKey := spec.URI + "|" + liveDir + "|" + sidecarHost
 		mainStamp := statMCPAppFile(liveDir, spec.AssetPath)
 		cssStamp := statMCPAppFile(liveDir, mcpAppBaseCSSPath)
 		jsStamp := statMCPAppFile(liveDir, mcpAppBaseJSPath)
@@ -261,7 +315,7 @@ func ReadMCPAppResource(uri string) (ResourceContent, error) {
 		if err != nil {
 			return ResourceContent{}, fmt.Errorf("read embedded resource %q: %w", spec.URI, err)
 		}
-		composed, err := composeMCPAppHTML(spec.URI, raw)
+		composed, err := composeMCPAppHTMLWithHost(spec.URI, raw, sidecarHost)
 		if err != nil {
 			return ResourceContent{}, err
 		}
@@ -288,6 +342,10 @@ func ReadMCPAppResource(uri string) (ResourceContent, error) {
 // validates size limits on the composed single-file output. Files without markers
 // are returned verbatim before size checks.
 func composeMCPAppHTML(uri string, raw []byte) ([]byte, error) {
+	return composeMCPAppHTMLWithHost(uri, raw, SidecarHost())
+}
+
+func composeMCPAppHTMLWithHost(uri string, raw []byte, sidecarHost string) ([]byte, error) {
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("embedded resource %q is empty", uri)
 	}
@@ -312,6 +370,9 @@ func composeMCPAppHTML(uri string, raw []byte) ([]byte, error) {
 			return nil, fmt.Errorf("read embedded base JS %q for %q: %w", mcpAppBaseJSPath, uri, err)
 		}
 		text = strings.ReplaceAll(text, mcpAppBaseJSMarker, string(jsBytes))
+	}
+	if sidecarHost != "" && sidecarHost != DefaultSidecarHost {
+		text = strings.ReplaceAll(text, NectereAuxPaneURI, "sidecar://"+sidecarHost+"/dag_runner/?view=aux")
 	}
 	out := []byte(text)
 	if len(out) > MCPAppMaxHTMLBytes {

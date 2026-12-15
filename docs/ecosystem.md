@@ -19,6 +19,11 @@ Install or configure a companion tool from the ContainerLabs stack only when you
   - **When to use:** Two independent operators (an owner and a witness) must build the same source and recipe digests separately and prove byte-identical output before a release task settles.
   - **Extra service needed?** No extra Nectere service. Operators run their own builds and exchange signed Testis/Speculum packets; Portus transfer runs locally through `dag-ctl reproduce`.
 
+## Replay a behavioral claim
+
+- **[Instantia](https://github.com/WillBeebe/instantia)** — [Require a behavioral check](COOPERATION_CLI.md#require-a-behavioral-check) with `counterexample_sha256` on a single task or batch entry. The embedded verifier reruns the approved calendar cases at submission and acceptance. Install the CLI to produce the signed evidence.
+- **[Decision history](decisions.md)** — Verify an exported Instantia observation graph offline with `nectere-decisions`. Pin the observer independently. A signature recorded during an import attests to that observation and cannot establish a historical author's intent.
+
 ## Combine signed measurements across labs or test runners
 
 - **Concordia** ([docs/COOPERATION_CLI.md](COOPERATION_CLI.md#combine-measurements)) — Quorum-checked, sample-count-weighted numerical aggregation verified at task acceptance.
@@ -46,5 +51,5 @@ Install or configure a companion tool from the ContainerLabs stack only when you
 
 ## Further reading
 
-- **[Ecosystem Roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — Covers the three Tier 0 projects, six established Tier 1 tools, and seven standalone experiments across ContainerLabs.
+- **[Ecosystem Roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — Tracks the core projects and experiments across ContainerLabs.
 - **[Five-project cooperation drill](https://github.com/WillBeebe/casus#run-the-five-project-exercise)** — End-to-end exercise checking a build with Testis and resuming delivery with Portus.

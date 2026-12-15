@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +34,7 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)",
 		snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget)
 	if driver, ok := e.LS.(interface{ DriverMeta() harness.Meta }); ok && driver.DriverMeta().Capabilities.SupportsAuxPane {
-		txt += "\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux&swarm=" + url.QueryEscape(snap.SwarmID) + ")"
+		txt += "\n- **Live UI:** [Open Nectere Board](" + AuxPaneURI(snap.SwarmID) + ")"
 	} else {
 		txt += "\n- **Live UI:** Select Open on the Nectere swarm card for the full board."
 	}
@@ -932,6 +931,7 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 		return nil, fmt.Errorf("dynamic_model_policy must be an object (got %T)", raw)
 	}
 	pol := swarm.DefaultDynamicModelPolicy()
+	treatmentPctSet := false
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -1006,6 +1006,7 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 				return nil, fmt.Errorf("dynamic_model_policy.treatment_pct must be in [0, 100] (got %d)", n)
 			}
 			pol.TreatmentPct = n
+			treatmentPctSet = true
 		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail", "parent_mid_task_comlink_enabled":
 			b, ok := v.(bool)
 			if !ok {
@@ -1026,6 +1027,9 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 		default:
 			return nil, fmt.Errorf("dynamic_model_policy contains unknown field %q", k)
 		}
+	}
+	if !treatmentPctSet {
+		pol.TreatmentPct = swarm.DefaultTreatmentPctForMode(pol.Mode)
 	}
 	return &pol, nil
 }

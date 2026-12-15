@@ -10,6 +10,18 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+// taskResultProtocolID returns the protocol ID that produced t.Result, which
+// differs from t.ProtocolID once a rejected task has been re-claimed for gen+1.
+func taskResultProtocolID(t *TaskRecord) string {
+	if t != nil && t.Result != nil && t.Result.Lease.ProtocolID != "" {
+		return t.Result.Lease.ProtocolID
+	}
+	if t == nil {
+		return ""
+	}
+	return t.ProtocolID
+}
+
 // VerifySwarmProofs replays every finalized TaskHandoff (+ artifact SHA-256 bytes)
 // and every terminal AccordBundle completely offline using zero private keys.
 // Uses ref-counted acquireSwarmStores so terminal child DBs lazily reopen and
@@ -75,7 +87,7 @@ func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*Swarm
 				Head:    t.Result.Head,
 				Outcome: string(t.Result.Outcome),
 			}
-			claimReq, claimSig, ok := vault.Claim(t.ProtocolID)
+			claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
 			if !ok {
 				item.Error = "missing claim signature in vault"
 				taskItems[idx] = item

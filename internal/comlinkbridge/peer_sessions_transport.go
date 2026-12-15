@@ -54,6 +54,22 @@ func (f *PeerSessions) dropCompletedTransferIfOwned(peerNum, transferID, memberN
 	f.mu.Unlock()
 }
 
+func (f *PeerSessions) releasePinnedCompletedTransfer(xferKey, memberName string) {
+	if f == nil || xferKey == "" {
+		return
+	}
+	f.mu.Lock()
+	if ent, ok := f.completedXfers[xferKey]; ok && ent != nil {
+		if ent.pinned > 0 {
+			ent.pinned--
+		}
+		if ent.pinned <= 0 {
+			f.dropCompletedTransferIfOwnedLocked(xferKey, memberName)
+		}
+	}
+	f.mu.Unlock()
+}
+
 // acquirePeerTransferSlot bounds concurrent outbound chunk transfers per peer so
 // high-fanout bursts (e.g. 64 concurrent dispatches) never overflow the receiver's
 // 128 MiB ChunkReassembler aggregate budget (preventing LRU thrashing livelocks)
@@ -1199,7 +1215,7 @@ func (f *PeerSessions) evictStaleTransfers() {
 	var expiredPending int
 	f.mu.Lock()
 	for id, entry := range f.completedXfers {
-		if now.Sub(entry.receivedAt) > DefaultTransferTTL {
+		if entry != nil && entry.pinned == 0 && now.Sub(entry.receivedAt) > DefaultTransferTTL {
 			delete(f.completedXfers, id)
 		}
 	}

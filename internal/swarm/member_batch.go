@@ -100,8 +100,8 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		}
 		return []*MemberRecord{mem}, nil
 	}
-	if count > 512 {
-		return nil, fmt.Errorf("batch spawn count %d exceeds max 512", count)
+	if count > MaxBatchSpawnMembers {
+		return nil, fmt.Errorf("batch spawn count %d exceeds max %d", count, MaxBatchSpawnMembers)
 	}
 	base := normalizeMemberName(req.Name)
 	if base == "" || base == RoleCoordinator || base == "all" {
@@ -125,18 +125,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may spawn members (caller=%q)", caller)
 	}
-	existingWorkers := 0
-	existingVerifiers := 0
-	for _, mem := range ls.aggregate.Members() {
-		if mem == nil || mem.State == MemberStateKilled {
-			continue
-		}
-		if mem.Role == RoleVerifier {
-			existingVerifiers++
-		} else if IsWorkerLikeRole(mem.Role) {
-			existingWorkers++
-		}
-	}
+	existingWorkers, existingVerifiers := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
 	slotMultiFileConc := make([]bool, count)
 	for i := 0; i < count; i++ {
 		tn := ""
@@ -191,8 +180,25 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			if err := ctx.Err(); err != nil {
+				errs[idx] = err
+				return
+			}
+			if !ls.active.Load() {
+				errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+				return
+			}
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				errs[idx] = ctx.Err()
+				return
+			}
+			if !ls.active.Load() {
+				errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+				return
+			}
 
 			memberName := names[idx]
 			taskName := ""
@@ -291,6 +297,46 @@ type SpawnMembersMixedRequest struct {
 	WitnessPool  []string             `json:"witness_pool,omitempty"`
 }
 
+// interleaveByComlinkPeer round-robins indices across distinct explicit remote
+// ComlinkPeer targets so bounded-semaphore spawns saturate all pinned peers in
+// parallel instead of draining one peer's pool before starting the next.
+func interleaveByComlinkPeer(idxs []int, members []SpawnMemberRequest) []int {
+	if len(idxs) <= 1 {
+		return idxs
+	}
+	var order []string
+	buckets := make(map[string][]int)
+	explicitPeers := 0
+	for _, idx := range idxs {
+		peer := strings.TrimSpace(members[idx].ComlinkPeer)
+		if strings.EqualFold(peer, "auto") {
+			peer = ""
+		}
+		if _, seen := buckets[peer]; !seen {
+			order = append(order, peer)
+			if peer != "" {
+				explicitPeers++
+			}
+		}
+		buckets[peer] = append(buckets[peer], idx)
+	}
+	if explicitPeers < 2 {
+		return idxs
+	}
+	out := make([]int, 0, len(idxs))
+	for len(out) < len(idxs) {
+		for _, peer := range order {
+			b := buckets[peer]
+			if len(b) == 0 {
+				continue
+			}
+			out = append(out, b[0])
+			buckets[peer] = b[1:]
+		}
+	}
+	return out
+}
+
 // SpawnMembersMixed enrolls all verifiers in req.Members first, then concurrently boots all
 // workers/planners (bounded sem=64, coalesced state write), returning members in original request order (preserving partial results on error).
 func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRequest) ([]*MemberRecord, error) {
@@ -298,8 +344,8 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	if len(req.Members) == 0 {
 		return nil, errors.New("at least one member is required in members[]")
 	}
-	if len(req.Members) > 512 {
-		return nil, fmt.Errorf("mixed spawn count %d exceeds max 512", len(req.Members))
+	if len(req.Members) > MaxBatchSpawnMembers {
+		return nil, fmt.Errorf("mixed spawn count %d exceeds max %d", len(req.Members), MaxBatchSpawnMembers)
 	}
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
@@ -377,19 +423,12 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 		}
 	}
 
+	verifierIdxs = interleaveByComlinkPeer(verifierIdxs, req.Members)
+	explicitWorkerIdxs = interleaveByComlinkPeer(explicitWorkerIdxs, req.Members)
+	poolWorkerIdxs = interleaveByComlinkPeer(poolWorkerIdxs, req.Members)
+
 	ls.mu.Lock()
-	existingWorkers := 0
-	existingVerifiers := 0
-	for _, mem := range ls.aggregate.Members() {
-		if mem == nil || mem.State == MemberStateKilled {
-			continue
-		}
-		if mem.Role == RoleVerifier {
-			existingVerifiers++
-		} else if IsWorkerLikeRole(mem.Role) {
-			existingWorkers++
-		}
-	}
+	existingWorkers, existingVerifiers := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
 	memberMultiFileConc := make([]bool, len(req.Members))
 	for i, mr := range req.Members {
 		_, _, memberMultiFileConc[i] = ls.inferSpawnTaskRoutingLocked(mr.TaskName, mr.TaskPrefix, mr.Name, mr.Brief, mr.CapabilityTags, mr.ScopedPaths)
@@ -404,8 +443,25 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	explicitDone := make(chan struct{})
 
 	runMemberSlot := func(p, idx int, applyPool bool, gate <-chan struct{}, phaseSem chan struct{}) {
-		phaseSem <- struct{}{}
-		defer func() { <-phaseSem }()
+		if err := ctx.Err(); err != nil {
+			errs[idx] = err
+			return
+		}
+		if !ls.active.Load() {
+			errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+			return
+		}
+		select {
+		case phaseSem <- struct{}{}:
+			defer func() { <-phaseSem }()
+		case <-ctx.Done():
+			errs[idx] = ctx.Err()
+			return
+		}
+		if !ls.active.Load() {
+			errs[idx] = fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+			return
+		}
 		sub := req.Members[idx]
 		sub.SwarmID = req.SwarmID
 		sub.CallerConvID = req.CallerConvID

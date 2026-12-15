@@ -91,10 +91,11 @@ const (
 	HardMaxChildrenPerNode                      = 20
 	DefaultMaxActiveSwarmsPerTree               = 250
 	HardMaxActiveSwarmsPerTree                  = 500
-	DefaultMaxTreeMembers                       = 1000
-	HardMaxTreeMembers                          = 1000
-	DefaultMaxConcurrentActive                  = 1000
-	HardMaxConcurrentActive                     = 1000
+	DefaultMaxTreeMembers                       = 2048
+	HardMaxTreeMembers                          = 4096
+	DefaultMaxConcurrentActive                  = 2048
+	HardMaxConcurrentActive                     = 4096
+	MaxBatchSpawnMembers                        = 2048
 	DefaultChildBudgetShareBps           uint16 = 0 // 0 = shared root pool (bps 0..10000)
 	DefaultIdleTTLSeconds                       = 900
 	DefaultChildTTLSeconds                      = 0
@@ -272,6 +273,8 @@ func (t *TaskRecord) VerificationInstructions() string {
 		return " Use exactly sha256:<owner digest> as content for Testis policy " + t.ReproductionSHA256 + ". Reporting publishes the verified binary and reproduction proof to this swarm."
 	case t.AggregationSHA256 != "":
 		return " Submit the complete approved Concordia input JSON as content for policy " + t.AggregationSHA256 + ". Reporting publishes the aggregate and signed summaries to this swarm."
+	case t.CounterexampleSHA256 != "":
+		return " Submit the complete signed Instantia evidence JSON as content for claim " + t.CounterexampleSHA256 + ". The installed calendar runner must find no counterexample in the approved suite. Reporting shares the proof and result with this swarm."
 	default:
 		return ""
 	}
@@ -284,6 +287,7 @@ type TaskRecord struct {
 	AcceptanceCriteria    string                     `json:"acceptance_criteria"`
 	ReproductionSHA256    string                     `json:"reproduction_sha256,omitempty"`
 	AggregationSHA256     string                     `json:"aggregation_sha256,omitempty"`
+	CounterexampleSHA256  string                     `json:"counterexample_sha256,omitempty"`
 	Scope                 string                     `json:"scope"`
 	CostTier              string                     `json:"cost_tier,omitempty"`
 	RequiredAgent         string                     `json:"required_agent,omitempty"`

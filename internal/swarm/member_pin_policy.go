@@ -81,7 +81,7 @@ func resolveSpawnAllowSpillover(in spawnCascadeSpillInput) bool {
 		in.IsAuto ||
 		(in.Policy.WasEmptyModelReq && !in.ReqExplicitModelPin) ||
 		(IsLiteCascadeQuery(in.RequestedModel) && !in.ReqExplicitModelPin) ||
-		UsesVerifierReserve(in.EffectiveQC, in.Role) ||
+		(UsesVerifierReserve(in.EffectiveQC, in.Role) && (!in.Policy.ExplicitPin || inferModelFamily("", "", in.RequestedModel) == "anthropic")) ||
 		in.IsFlashTrustWorker ||
 		(in.Policy.SoftWorkerPin && !in.CodexCatalog)
 	if !allowSpill && !in.ReqExplicitModelPin && inferModelFamily("", "", in.RequestedModel) == "anthropic" &&

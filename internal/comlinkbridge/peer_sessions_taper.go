@@ -409,9 +409,7 @@ func (f *PeerSessions) handleTaskProgress(ctx context.Context, peerNum, callID s
 	if prog.Generation == 0 {
 		prog.Generation = op.Generation
 	}
-	f.dispatchInboundControlAsync(ctx, defaultMidTaskTaperRPCTimeout+3*time.Second, func(runCtx context.Context) {
-		hook(runCtx, meta, prog)
-	})
+	f.enqueueTaskProgress(ctx, meta, prog, hook)
 }
 
 func (f *PeerSessions) handleMidTaskTaper(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
@@ -447,7 +445,7 @@ func (f *PeerSessions) handleMidTaskTaper(ctx context.Context, peerNum, callID s
 	f.mu.Unlock()
 
 	if hook != nil {
-		f.dispatchInboundControlAsync(ctx, defaultMidTaskTaperRPCTimeout+3*time.Second, func(runCtx context.Context) {
+		f.dispatchInboundControlAsync(ctx, op.NectereOp, defaultMidTaskTaperRPCTimeout+3*time.Second, func(runCtx context.Context) {
 			if err := hook(runCtx, meta, op); err != nil {
 				log.Printf("[comlinkbridge/federation] OnMidTaskTaper(peer=%.16s swarm=%s member=%s task=%s): %v",
 					peerNum, op.SwarmID, op.MemberName, op.TaskName, err)
@@ -466,7 +464,7 @@ func (f *PeerSessions) handleMidTaskTaper(ctx context.Context, peerNum, callID s
 			Skipped:    true,
 			Reason:     "no_handler",
 		}
-		f.dispatchInboundControlAsync(ctx, 5*time.Second, func(runCtx context.Context) {
+		f.dispatchInboundControlAsync(ctx, OpMidTaskTaperAck, 5*time.Second, func(runCtx context.Context) {
 			_ = f.SendMidTaskTaperAck(runCtx, peerNum, ack)
 		})
 	}

@@ -94,6 +94,7 @@ type PeerSessions struct {
 	closed                      bool
 
 	wsSendMu       sync.Mutex
+	taskProgress   taskProgressQueue
 	midTaskMu      sync.Mutex
 	midTaskPending map[string]pendingMidTaskTaper
 	operations     *RemoteOperations
@@ -435,7 +436,9 @@ func (f *PeerSessions) Close() {
 	f.failPendingArtifactRangeRPCsLocked("", "", ErrArtifactRangeCircuitClosed)
 	f.failPendingMidTaskTapers("", "circuit_closed")
 	f.publishPeerDirSnapshotLocked()
+	clear(f.completedXfers)
 	f.mu.unlockInternal()
+	f.closeTaskProgress()
 	f.closeTaskBatches()
 	for _, ch := range dialDoneChans {
 		close(ch)
@@ -608,6 +611,12 @@ func (f *PeerSessions) RegisterRemoteMember(ctx context.Context, swarmID string,
 		f.authorizedStreams[peerNum][sk] = struct{}{}
 		f.memberToPeer[mk] = peerNum
 		callID := existing.callID
+		if f.persistence.config.Load().hasSQL {
+			pc, seq := persistedCircuitLocked(existing), f.persistence.nextRevision()
+			f.mu.Unlock()
+			f.persistCircuitPointOrSnapshot(pc, false, persistedFederationState{}, seq)
+			return callID, nil
+		}
 		snap, seq := f.buildPersistSnapshotLocked()
 		f.mu.Unlock()
 		f.persistSnapshot(snap, seq)
@@ -682,6 +691,12 @@ func (f *PeerSessions) RegisterRemoteMember(ctx context.Context, swarmID string,
 		f.authorizedStreams[peerNum][sk] = struct{}{}
 		f.memberToPeer[mk] = peerNum
 		existingCall := existing.callID
+		if f.persistence.config.Load().hasSQL {
+			pc, seq := persistedCircuitLocked(existing), f.persistence.nextRevision()
+			f.mu.Unlock()
+			f.persistCircuitPointOrSnapshot(pc, false, persistedFederationState{}, seq)
+			return existingCall, nil
+		}
 		snap, seq := f.buildPersistSnapshotLocked()
 		f.mu.Unlock()
 		f.persistSnapshot(snap, seq)
@@ -932,6 +947,7 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 	var hangupCallID string
 	var hangupBulkCallID string
 	var hangupDataCalls []string
+	removedDispatches := f.operations.removeMemberDispatches(swarmID, normMem)
 	if peerNum != "" {
 		if authSet := f.authorizedStreams[peerNum]; authSet != nil {
 			delete(authSet, sk)
@@ -939,7 +955,6 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 				delete(f.authorizedStreams, peerNum)
 			}
 		}
-		f.operations.removeMemberDispatches(swarmID, normMem)
 		if c := f.circuits[peerNum]; c != nil {
 			delete(c.streams, sk)
 			if len(c.streams) == 0 && !c.inbound && !f.isWorkspacePeerLocked(peerNum) {
@@ -971,9 +986,27 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 		f.failPendingComputeRPCsLocked(peerNum, hangupCallID, ErrComputeCircuitClosed)
 		f.failPendingArtifactRangeRPCsLocked(peerNum, hangupCallID, ErrArtifactRangeCircuitClosed)
 	}
-	snap, seq := f.buildPersistSnapshotLocked()
-	f.mu.Unlock()
-	f.persistSnapshot(snap, seq)
+	if peerNum == "" && removedDispatches == 0 {
+		f.mu.Unlock()
+		return nil
+	}
+	if peerNum != "" && removedDispatches == 0 && f.persistence.config.Load().hasSQL {
+		var pc persistedCircuit
+		deleted := false
+		if c := f.circuits[peerNum]; c != nil && c.state != CircuitClosed {
+			pc = persistedCircuitLocked(c)
+		} else {
+			pc = persistedCircuit{PeerNumber: peerNum}
+			deleted = true
+		}
+		seq := f.persistence.nextRevision()
+		f.mu.Unlock()
+		f.persistCircuitPointOrSnapshot(pc, deleted, persistedFederationState{}, seq)
+	} else {
+		snap, seq := f.buildPersistSnapshotLocked()
+		f.mu.Unlock()
+		f.persistSnapshot(snap, seq)
+	}
 
 	if hangupCallID != "" && client != nil {
 		_ = client.Hangup(ctx, hangupCallID)

@@ -19,6 +19,7 @@ func TestNexumRequiredMethods(t *testing.T) {
 	}{
 		{"reproduction", "nectere/testis-speculum/v1", signedReproduction},
 		{"aggregation", "nectere/concordia/v1", signedAggregation},
+		{"counterexample", "nectere/instantia-gate/v1", signedInstantia},
 	} {
 		t.Run(tc.slot, func(t *testing.T) {
 			f := tc.signed(t)

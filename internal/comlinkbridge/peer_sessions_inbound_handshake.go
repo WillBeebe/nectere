@@ -434,9 +434,20 @@ func (f *PeerSessions) rejectCircuitOnAuthError(ctx context.Context, peerNum, ca
 			c.bulkInbound = false
 			c.bulkConfirmed = false
 		}
-		c.state = CircuitClosed
 		delete(f.callToPeer, callID)
-		delete(f.circuits, peerNum)
+		c.callID = ""
+		c.answered = false
+		resetHandshakeStateLocked(c)
+		if len(c.streams) > 0 || len(c.queuedOutbound) > 0 {
+			c.state = CircuitReconnecting
+			if c.disconnectedAt.IsZero() {
+				c.disconnectedAt = time.Now().UTC()
+			}
+			c.lastDropReason = disconnectReasonAuthError
+		} else {
+			c.state = CircuitClosed
+			delete(f.circuits, peerNum)
+		}
 	}
 	f.failPendingComputeRPCsLocked(peerNum, callID, ErrComputeCircuitClosed)
 	f.failPendingArtifactRangeRPCsLocked(peerNum, callID, ErrArtifactRangeCircuitClosed)

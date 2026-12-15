@@ -23,34 +23,38 @@ import (
 // Config configures ShadowRunner, Transport, and SQLite Store behavior.
 // Pointer-containing fields are grouped before scalar fields for GC efficiency.
 type Config struct {
-	Transport              Transport
-	FallbackDecider        FallbackDecider
-	Store                  *Store
-	ActiveHooks            []string
-	Mode                   string
-	Model                  string
-	FallbackModel          string
-	ABModel                string
-	QuotaBucket            string
-	TransportKind          string
-	LocalProxyURL          string
-	StubbyBin              string
-	StubbyTarget           string
-	HTTPBaseURL            string
-	HTTPAPIKey             string
-	HTTPBearerToken        string
-	DBPath                 string
-	ABSampleRate           float64
-	MaxQPS                 float64
-	DAGReflexMinConf       float64
-	DissentRejectMinConf   float64
-	CallTimeout            time.Duration
-	CostRouterTimeout      time.Duration
-	CircuitBreakerCooldown time.Duration
-	MaxConcurrency         int
-	QueueCap               int
-	CircuitBreakerFailures int
-	ActiveHooksSet         bool
+	Transport                Transport
+	FallbackDecider          FallbackDecider
+	Store                    *Store
+	ActiveHooks              []string
+	Mode                     string
+	Model                    string
+	FallbackModel            string
+	ABModel                  string
+	QuotaBucket              string
+	TransportKind            string
+	LocalProxyURL            string
+	StubbyBin                string
+	StubbyTarget             string
+	HTTPBaseURL              string
+	HTTPAPIKey               string
+	HTTPBearerToken          string
+	DBPath                   string
+	ABSampleRate             float64
+	MaxQPS                   float64
+	DAGReflexMinConf         float64
+	DissentRejectMinConf     float64
+	CostRouterMinAccuracyPct float64
+	CallTimeout              time.Duration
+	CostRouterTimeout        time.Duration
+	CostRouterGateWindow     time.Duration
+	CircuitBreakerCooldown   time.Duration
+	MaxConcurrency           int
+	QueueCap                 int
+	CircuitBreakerFailures   int
+	CostRouterGateMinSamples int
+	ActiveHooksSet           bool
+	CostRouterGateDisabled   bool
 }
 
 // DefaultConfig returns defaults for ShadowRunner seeded from the active ModelProfile.
@@ -59,29 +63,32 @@ type Config struct {
 func DefaultConfig(dataDir string) Config {
 	prof := modelprofile.Active()
 	return Config{
-		Mode:                   normalizeMode(prof.DecisionsDefaultMode),
-		Model:                  DefaultModel,
-		FallbackModel:          FallbackModel,
-		ABModel:                DefaultABModel,
-		ABSampleRate:           DefaultABSampleRate,
-		QuotaBucket:            prof.DecisionsQuotaBucket,
-		TransportKind:          TransportAuto,
-		LocalProxyURL:          prof.DecisionsLocalProxyURL,
-		StubbyBin:              "stubby",
-		StubbyTarget:           prof.DecisionsStubbyTarget,
-		HTTPBaseURL:            DefaultHTTPBaseURL,
-		DBPath:                 ResolveShadowDBPath(dataDir),
-		ActiveHooks:            []string{HookCostRouter, HookDAGReflex},
-		ActiveHooksSet:         true,
-		MaxQPS:                 DefaultMaxQPS,
-		DAGReflexMinConf:       DefaultDAGReflexMinConf,
-		DissentRejectMinConf:   DefaultDissentRejectMinConf,
-		MaxConcurrency:         DefaultMaxConcurrency,
-		QueueCap:               DefaultQueueCap,
-		CallTimeout:            DefaultCallTimeout,
-		CostRouterTimeout:      DefaultCostRouterTimeout,
-		CircuitBreakerFailures: DefaultCircuitBreakerFailures,
-		CircuitBreakerCooldown: DefaultCircuitBreakerCooldown,
+		Mode:                     normalizeMode(prof.DecisionsDefaultMode),
+		Model:                    DefaultModel,
+		FallbackModel:            FallbackModel,
+		ABModel:                  DefaultABModel,
+		ABSampleRate:             DefaultABSampleRate,
+		QuotaBucket:              prof.DecisionsQuotaBucket,
+		TransportKind:            TransportAuto,
+		LocalProxyURL:            prof.DecisionsLocalProxyURL,
+		StubbyBin:                "stubby",
+		StubbyTarget:             prof.DecisionsStubbyTarget,
+		HTTPBaseURL:              DefaultHTTPBaseURL,
+		DBPath:                   ResolveShadowDBPath(dataDir),
+		ActiveHooks:              []string{HookCostRouter, HookDAGReflex},
+		ActiveHooksSet:           true,
+		MaxQPS:                   DefaultMaxQPS,
+		DAGReflexMinConf:         DefaultDAGReflexMinConf,
+		DissentRejectMinConf:     DefaultDissentRejectMinConf,
+		CostRouterMinAccuracyPct: DefaultCostRouterMinAccuracyPct,
+		MaxConcurrency:           DefaultMaxConcurrency,
+		QueueCap:                 DefaultQueueCap,
+		CallTimeout:              DefaultCallTimeout,
+		CostRouterTimeout:        DefaultCostRouterTimeout,
+		CostRouterGateWindow:     DefaultCostRouterGateWindow,
+		CostRouterGateMinSamples: DefaultCostRouterMinSamples,
+		CircuitBreakerFailures:   DefaultCircuitBreakerFailures,
+		CircuitBreakerCooldown:   DefaultCircuitBreakerCooldown,
 	}
 }
 
@@ -220,6 +227,22 @@ func ConfigFromEnv(dataDir string) Config {
 			cfg.DissentRejectMinConf = c
 		}
 	}
+	if v := firstNonEmptyEnv(EnvCostRouterMinAccuracyPct); v != "" {
+		if pct, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(pct) && !math.IsInf(pct, 0) && pct >= 0 && pct <= 100 {
+			cfg.CostRouterMinAccuracyPct = pct
+			cfg.CostRouterGateDisabled = pct == 0
+		}
+	}
+	if v := firstNonEmptyEnv(EnvCostRouterGateWindowHours); v != "" {
+		if hrs, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(hrs) && !math.IsInf(hrs, 0) && hrs > 0 {
+			cfg.CostRouterGateWindow = time.Duration(hrs * float64(time.Hour))
+		}
+	}
+	if v := firstNonEmptyEnv(EnvCostRouterGateMinSamples); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.CostRouterGateMinSamples = n
+		}
+	}
 	if v := firstNonEmptyEnv("NECTERE_JEV_CB_FAILURES", "NECTERE_DECISIONS_CB_FAILURES"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.CircuitBreakerFailures = n
@@ -255,47 +278,56 @@ type RunnerStats struct {
 // decision evaluations and persists observations & outcomes to SQLite WAL.
 // Pointer-containing fields are grouped first to minimize GC ptrdata.
 type ShadowRunner struct {
-	transport            Transport
-	fallbackDecider      FallbackDecider
-	store                *Store
-	activeHooks          map[string]bool
-	queue                chan queuedShadowRequest
-	outcomeQueue         chan Outcome
-	stopCh               chan struct{}
-	doneNotify           chan struct{}
-	baseCtx              context.Context
-	baseCancel           context.CancelFunc
-	limiter              *qpsLimiter
-	baseCfg              *Config
-	ownStore             bool
-	ownTransport         bool
-	model                string
-	fallbackModel        string
-	abModel              string
-	quotaBucket          string
-	wg                   sync.WaitGroup
-	fallbackMu           sync.RWMutex
-	closeOnce            sync.Once
-	abSampleRate         float64
-	dagReflexMinConf     float64
-	dissentRejectMinConf float64
-	callTimeout          time.Duration
-	costRouterTimeout    time.Duration
-	maxConcurrency       int
-	queueCap             int
-	closed               atomic.Bool
-	inFlight             atomic.Int64
-	pendingWork          atomic.Int64
-	abSeq                atomic.Uint64
-	idSeq                atomic.Uint64
-	enqueued             atomic.Uint64
-	dropped              atomic.Uint64
-	completed            atomic.Uint64
-	errors               atomic.Uint64
-	fallbacks            atomic.Uint64
-	abSampled            atomic.Uint64
-	outcomesOK           atomic.Uint64
-	outcomesDrop         atomic.Uint64
+	transport                 Transport
+	fallbackDecider           FallbackDecider
+	store                     *Store
+	activeHooks               map[string]bool
+	queue                     chan queuedShadowRequest
+	outcomeQueue              chan Outcome
+	stopCh                    chan struct{}
+	doneNotify                chan struct{}
+	baseCtx                   context.Context
+	baseCancel                context.CancelFunc
+	limiter                   *qpsLimiter
+	baseCfg                   *Config
+	ownStore                  bool
+	ownTransport              bool
+	model                     string
+	fallbackModel             string
+	abModel                   string
+	quotaBucket               string
+	wg                        sync.WaitGroup
+	fallbackMu                sync.RWMutex
+	costRouterGateMu          sync.Mutex
+	closeOnce                 sync.Once
+	abSampleRate              float64
+	dagReflexMinConf          float64
+	dissentRejectMinConf      float64
+	costRouterMinAccPct       float64
+	costRouterGateAccPct      float64
+	callTimeout               time.Duration
+	costRouterTimeout         time.Duration
+	costRouterGateWindow      time.Duration
+	costRouterGateCheckedAtNs int64
+	costRouterGateMinSamples  int
+	costRouterGateMatched     int
+	costRouterGateDisabled    bool
+	costRouterGateOpen        bool
+	maxConcurrency            int
+	queueCap                  int
+	closed                    atomic.Bool
+	inFlight                  atomic.Int64
+	pendingWork               atomic.Int64
+	abSeq                     atomic.Uint64
+	idSeq                     atomic.Uint64
+	enqueued                  atomic.Uint64
+	dropped                   atomic.Uint64
+	completed                 atomic.Uint64
+	errors                    atomic.Uint64
+	fallbacks                 atomic.Uint64
+	abSampled                 atomic.Uint64
+	outcomesOK                atomic.Uint64
+	outcomesDrop              atomic.Uint64
 }
 
 type qpsLimiter struct {
@@ -421,6 +453,22 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 	if math.IsNaN(dissentRejectMinConf) || math.IsInf(dissentRejectMinConf, 0) || dissentRejectMinConf <= 0 || dissentRejectMinConf > 1 {
 		dissentRejectMinConf = DefaultDissentRejectMinConf
 	}
+	costRouterMinAccPct := cfg.CostRouterMinAccuracyPct
+	costRouterGateDisabled := cfg.CostRouterGateDisabled || costRouterMinAccPct < 0
+	if !costRouterGateDisabled && (math.IsNaN(costRouterMinAccPct) || math.IsInf(costRouterMinAccPct, 0) || costRouterMinAccPct == 0) {
+		costRouterMinAccPct = DefaultCostRouterMinAccuracyPct
+	}
+	if costRouterMinAccPct > 100 {
+		costRouterMinAccPct = 100
+	}
+	costRouterGateWindow := cfg.CostRouterGateWindow
+	if costRouterGateWindow <= 0 {
+		costRouterGateWindow = DefaultCostRouterGateWindow
+	}
+	costRouterGateMinSamples := cfg.CostRouterGateMinSamples
+	if costRouterGateMinSamples <= 0 {
+		costRouterGateMinSamples = DefaultCostRouterMinSamples
+	}
 	activeHooks := make(map[string]bool)
 	if !cfg.ActiveHooksSet && len(cfg.ActiveHooks) == 0 {
 		activeHooks[HookCostRouter] = true
@@ -496,31 +544,36 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	r := &ShadowRunner{
-		transport:            transport,
-		fallbackDecider:      cfg.FallbackDecider,
-		store:                store,
-		activeHooks:          activeHooks,
-		queue:                make(chan queuedShadowRequest, queueCap),
-		outcomeQueue:         make(chan Outcome, queueCap),
-		stopCh:               make(chan struct{}),
-		doneNotify:           make(chan struct{}, 1),
-		baseCtx:              baseCtx,
-		baseCancel:           baseCancel,
-		limiter:              newQPSLimiter(maxQPS),
-		baseCfg:              &baseCfg,
-		ownStore:             ownStore,
-		ownTransport:         ownTransport,
-		model:                model,
-		fallbackModel:        fallbackModel,
-		abModel:              abModel,
-		quotaBucket:          quotaBucket,
-		abSampleRate:         abRate,
-		dagReflexMinConf:     dagReflexMinConf,
-		dissentRejectMinConf: dissentRejectMinConf,
-		callTimeout:          callTimeout,
-		costRouterTimeout:    costRouterTimeout,
-		maxConcurrency:       maxConc,
-		queueCap:             queueCap,
+		transport:                transport,
+		fallbackDecider:          cfg.FallbackDecider,
+		store:                    store,
+		activeHooks:              activeHooks,
+		queue:                    make(chan queuedShadowRequest, queueCap),
+		outcomeQueue:             make(chan Outcome, queueCap),
+		stopCh:                   make(chan struct{}),
+		doneNotify:               make(chan struct{}, 1),
+		baseCtx:                  baseCtx,
+		baseCancel:               baseCancel,
+		limiter:                  newQPSLimiter(maxQPS),
+		baseCfg:                  &baseCfg,
+		ownStore:                 ownStore,
+		ownTransport:             ownTransport,
+		model:                    model,
+		fallbackModel:            fallbackModel,
+		abModel:                  abModel,
+		quotaBucket:              quotaBucket,
+		abSampleRate:             abRate,
+		dagReflexMinConf:         dagReflexMinConf,
+		dissentRejectMinConf:     dissentRejectMinConf,
+		costRouterMinAccPct:      costRouterMinAccPct,
+		callTimeout:              callTimeout,
+		costRouterTimeout:        costRouterTimeout,
+		costRouterGateWindow:     costRouterGateWindow,
+		costRouterGateMinSamples: costRouterGateMinSamples,
+		costRouterGateDisabled:   costRouterGateDisabled,
+		costRouterGateOpen:       true,
+		maxConcurrency:           maxConc,
+		queueCap:                 queueCap,
 	}
 
 	r.wg.Add(maxConc + 1)
@@ -673,6 +726,94 @@ func (r *ShadowRunner) IsFastTransport() bool {
 		return false
 	}
 	return transportIsFast(r.transport)
+}
+
+const (
+	costRouterGateCacheTTL     = 60 * time.Second
+	costRouterGateQueryTimeout = 500 * time.Millisecond
+)
+
+func isReplayJoinedEvaluation(ev JoinedEvaluation) bool {
+	runID := strings.ToLower(strings.TrimSpace(ev.Observation.RunID))
+	if runID == "replay" || strings.HasPrefix(runID, "replay:") {
+		return true
+	}
+	decID := strings.ToLower(strings.TrimSpace(ev.Observation.DecisionID))
+	if strings.HasPrefix(decID, "replay-") || strings.HasPrefix(decID, "jev-replay-") {
+		return true
+	}
+	if ev.Outcome != nil && strings.Contains(strings.ToLower(ev.Outcome.Notes), "source=replay") {
+		return true
+	}
+	return false
+}
+
+// CostRouterAccuracyGate reports whether live cost_router actuation is permitted
+// by the trailing rolling-window accuracy guardrail (default >= 75% over 48h
+// with >= 20 labeled live outcomes). Returns (true, 0, matched) when disabled,
+// when no store is attached, when the query fails, or when matched < minSamples
+// so callers fail open on cold starts and only hold cost_router in shadow on
+// measured drift. Results are cached for 60s.
+func (r *ShadowRunner) CostRouterAccuracyGate(ctx context.Context) (open bool, accuracyPct float64, matched int) {
+	if r == nil || r.costRouterGateDisabled || r.costRouterMinAccPct <= 0 || r.store == nil || r.closed.Load() {
+		return true, 0, 0
+	}
+	now := time.Now().UTC()
+	nowNs := now.UnixNano()
+	r.costRouterGateMu.Lock()
+	if r.costRouterGateCheckedAtNs > 0 && nowNs-r.costRouterGateCheckedAtNs < int64(costRouterGateCacheTTL) {
+		open, accuracyPct, matched = r.costRouterGateOpen, r.costRouterGateAccPct, r.costRouterGateMatched
+		r.costRouterGateMu.Unlock()
+		return open, accuracyPct, matched
+	}
+	r.costRouterGateMu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	qCtx, cancel := context.WithTimeout(ctx, costRouterGateQueryTimeout)
+	defer cancel()
+
+	since := now.Add(-r.costRouterGateWindow)
+	evals, err := r.store.ListJoinedEvaluations(qCtx, ScorecardFilter{
+		Hook:  HookCostRouter,
+		Since: since,
+	})
+	if err != nil {
+		return true, 0, 0
+	}
+	live := make([]JoinedEvaluation, 0, len(evals))
+	for _, ev := range evals {
+		if !isReplayJoinedEvaluation(ev) {
+			live = append(live, ev)
+		}
+	}
+	sc := ComputeScorecardFromEvaluations(live, ScorecardFilter{
+		Hook:  HookCostRouter,
+		Since: since,
+	}, DefaultScorecardThresholds())
+	matched = sc.MatchedOutcomeCount
+	accuracyPct = sc.OutcomeAccuracyPct
+	open = matched < r.costRouterGateMinSamples || accuracyPct >= r.costRouterMinAccPct
+
+	r.costRouterGateMu.Lock()
+	r.costRouterGateCheckedAtNs = nowNs
+	r.costRouterGateOpen = open
+	r.costRouterGateAccPct = accuracyPct
+	r.costRouterGateMatched = matched
+	r.costRouterGateMu.Unlock()
+	return open, accuracyPct, matched
+}
+
+// InvalidateCostRouterAccuracyGateCache clears the cached accuracy-gate check
+// (intended for deterministic tests after recording new outcomes).
+func (r *ShadowRunner) InvalidateCostRouterAccuracyGateCache() {
+	if r == nil {
+		return
+	}
+	r.costRouterGateMu.Lock()
+	r.costRouterGateCheckedAtNs = 0
+	r.costRouterGateMu.Unlock()
 }
 
 // CostRouterTimeout returns the bounded synchronous timeout for active cost_router evaluation.

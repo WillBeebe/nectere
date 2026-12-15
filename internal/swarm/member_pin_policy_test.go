@@ -179,6 +179,113 @@ func TestResolveMemberPinPolicy(t *testing.T) {
 			wantPersisted:  false,
 		},
 		{
+			name:           "verifier concrete google flash-next does not spill via reserve",
+			rawModel:       "flash-next",
+			resolvedModel:  "flash-next",
+			role:           RoleVerifier,
+			effectiveQC:    QuotaClassVerifier,
+			wantExplicit:   true,
+			wantSpawnSpill: false,
+			wantPersisted:  false,
+		},
+		{
+			name:           "verifier concrete google synthetic flash does not spill via reserve",
+			rawModel:       synthCodeFlashNext,
+			resolvedModel:  synthCodeFlashNext,
+			role:           RoleVerifier,
+			effectiveQC:    QuotaClassVerifier,
+			wantExplicit:   true,
+			wantSpawnSpill: false,
+			wantPersisted:  false,
+		},
+		{
+			name:           "verifier concrete google pro does not spill via reserve",
+			rawModel:       "pro",
+			resolvedModel:  "pro-high",
+			role:           RoleVerifier,
+			effectiveQC:    QuotaClassVerifier,
+			wantExplicit:   true,
+			wantSpawnSpill: false,
+			wantPersisted:  false,
+		},
+		{
+			name:           "verifier-reserve worker concrete google model does not spill",
+			rawModel:       "flash-next",
+			resolvedModel:  "flash-next",
+			role:           RoleWorker,
+			effectiveQC:    QuotaClassVerifier,
+			wantExplicit:   true,
+			wantSpawnSpill: false,
+			wantPersisted:  false,
+		},
+		{
+			name:           "verifier concrete google with explicit allow_spillover still spills",
+			rawModel:       "flash-next",
+			resolvedModel:  "flash-next",
+			role:           RoleVerifier,
+			effectiveQC:    QuotaClassVerifier,
+			allowSpillover: true,
+			wantExplicit:   true,
+			wantSpawnSpill: true,
+			wantPersisted:  true,
+		},
+		{
+			name:           "verifier concrete google with strict_model_pin stays unspilled",
+			rawModel:       "flash-next",
+			resolvedModel:  "flash-next",
+			role:           RoleVerifier,
+			effectiveQC:    QuotaClassVerifier,
+			strictModelPin: true,
+			wantExplicit:   true,
+			wantStrict:     true,
+			wantSpawnSpill: false,
+			wantPersisted:  false,
+		},
+		{
+			name:           "verifier auto model preserves reserve spill",
+			rawModel:       "auto",
+			resolvedModel:  "flash-next",
+			role:           RoleVerifier,
+			effectiveQC:    QuotaClassVerifier,
+			isAuto:         true,
+			wantSpawnSpill: true,
+			wantPersisted:  false,
+		},
+		{
+			name:           "verifier empty model preserves reserve spill",
+			rawModel:       "",
+			resolvedModel:  "flash-next",
+			role:           RoleVerifier,
+			effectiveQC:    QuotaClassVerifier,
+			isAuto:         true,
+			wantSpawnSpill: true,
+			wantPersisted:  false,
+		},
+		{
+			name:               "verifier anthropic exhausted preserves google fallback spill",
+			rawModel:           "opus-high",
+			resolvedModel:      "opus-high",
+			role:               RoleVerifier,
+			effectiveQC:        QuotaClassVerifier,
+			anthropicExhausted: true,
+			wantExplicit:       true,
+			wantSpawnSpill:     true,
+			wantPersisted:      false,
+		},
+		{
+			name:               "verifier anthropic exhausted with strict_model_pin stays unspilled",
+			rawModel:           "opus-high",
+			resolvedModel:      "opus-high",
+			role:               RoleVerifier,
+			effectiveQC:        QuotaClassVerifier,
+			strictModelPin:     true,
+			anthropicExhausted: true,
+			wantExplicit:       true,
+			wantStrict:         true,
+			wantSpawnSpill:     false,
+			wantPersisted:      false,
+		},
+		{
 			name:           "auto model unaffected even with strict_model_pin",
 			rawModel:       "auto",
 			resolvedModel:  "flash-next",
@@ -441,4 +548,28 @@ func TestSpawnMember_OfflineSoftPinAndCodexPersistenceUnchanged(t *testing.T) {
 	wCodex := fCodex.spawn("w-codex", RoleWorker, "gpt-6-luna:medium")
 	wantEq(t, wCodex.ExplicitModelPin, true, "w-codex.ExplicitModelPin")
 	wantEq(t, wCodex.AllowSpillover, false, "w-codex.AllowSpillover")
+}
+
+func TestSpawnMember_ExplicitGoogleVerifierNotPromotedToProNext(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	h := newCascadeHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h.ls.setModels(fullCascadeTestCatalog(80.0, false))
+	f := h.initSwarm("conv-coord-ver-pin", "Verifier Pin", "Verify explicit Google verifier is not promoted to pro-next")
+
+	vFlash := spawnParked(f, "v-flash-next", RoleVerifier, "flash-next")
+	wantEq(t, vFlash.ModelEnum, synthCodeFlashNext, "v-flash-next.ModelEnum")
+	wantEq(t, vFlash.ExplicitModelPin, true, "v-flash-next.ExplicitModelPin")
+	wantEq(t, vFlash.AllowSpillover, false, "v-flash-next.AllowSpillover")
+
+	vAuto := spawnParked(f, "v-auto", RoleVerifier, "auto")
+	wantEq(t, vAuto.ExplicitModelPin, false, "v-auto.ExplicitModelPin")
+
+	// Exhausted 3P family: Anthropic verifier falls back to Google when !RequireStrictCrossFamily,
+	// while strict_model_pin=true stays pinned on Anthropic.
+	h.ls.setModels(fullCascadeTestCatalog(1.0, false))
+	vOpusFallback := spawnParked(f, "v-opus-fallback", RoleVerifier, "opus-high")
+	wantEq(t, vOpusFallback.ModelFamily, "google", "v-opus-fallback.ModelFamily")
+	vOpusStrict := spawnParked(f, "v-opus-strict", RoleVerifier, "opus-high", func(r *SpawnMemberRequest) { r.StrictModelPin = true })
+	wantEq(t, vOpusStrict.ModelEnum, synthCodeOpusHigh, "v-opus-strict.ModelEnum")
+	wantEq(t, vOpusStrict.AllowSpillover, false, "v-opus-strict.AllowSpillover")
 }

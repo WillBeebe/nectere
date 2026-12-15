@@ -4,6 +4,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/workspace"
+	"slices"
 	"time"
 )
 
@@ -33,18 +34,76 @@ func (m *Manager) workspaceCoordinator() *workspace.Coordinator {
 type workspaceBridge struct{ manager *Manager }
 
 func (b workspaceBridge) Swarm(id string) (*workspace.SwarmView, error) {
-	ls, err := b.manager.getLiveShallow(id)
+	ls, err := b.manager.getLiveRaw(id)
 	if err != nil {
 		return nil, err
 	}
+	snap, ok := b.manager.GetSwarm(id)
+	if !ok {
+		return nil, nil
+	}
 	ls.mu.RLock()
-	defer ls.mu.RUnlock()
-	return &workspace.SwarmView{ID: ls.swarmID, Depth: ls.depth, Active: ls.active.Load(), State: ls.snapshotLocked()}, nil
+	depth := ls.depth
+	ls.mu.RUnlock()
+	return &workspace.SwarmView{ID: ls.swarmID, Depth: depth, Active: ls.active.Load(), State: snap}, nil
 }
 func (b workspaceBridge) Swarms() []*workspace.SwarmView {
+	return b.SwarmsForSettledTouches(time.Time{}, "")
+}
+func (b workspaceBridge) ActiveTreeSwarms(treeIDs, rootIDs map[string]bool) []*workspace.SwarmView {
+	if len(treeIDs) == 0 && len(rootIDs) == 0 {
+		return nil
+	}
 	b.manager.mu.RLock()
-	ids := make([]string, 0, len(b.manager.swarms))
-	for id := range b.manager.swarms {
+	ids := make([]string, 0, len(treeIDs)+2)
+	for id, ls := range b.manager.swarms {
+		if ls == nil || !ls.active.Load() {
+			continue
+		}
+		if treeIDs[id] || rootIDs[id] {
+			ids = append(ids, id)
+			continue
+		}
+		if lv := ls.lightView.Load(); lv != nil && lv.Lineage != nil && lv.Lineage.RootSwarmID != "" {
+			if treeIDs[lv.Lineage.RootSwarmID] || rootIDs[lv.Lineage.RootSwarmID] {
+				ids = append(ids, id)
+			}
+			continue
+		}
+		// Unknown lineage (e.g. cold or pre-lightView): include conservatively.
+		if ls.lightView.Load() == nil {
+			ids = append(ids, id)
+		}
+	}
+	b.manager.mu.RUnlock()
+	out := make([]*workspace.SwarmView, 0, len(ids))
+	for _, id := range ids {
+		if v, err := b.Swarm(id); err == nil && v != nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+func (b workspaceBridge) SwarmsForSettledTouches(cutoff time.Time, wsKey string) []*workspace.SwarmView {
+	b.manager.mu.RLock()
+	ids := make([]string, 0, 16)
+	for id, ls := range b.manager.swarms {
+		if ls == nil {
+			continue
+		}
+		isActive := ls.active.Load()
+		lv := ls.lightView.Load()
+		if lv != nil {
+			if !isActive && !cutoff.IsZero() && !lv.Summary.UpdatedAt.IsZero() && !lv.Summary.UpdatedAt.After(cutoff) {
+				continue
+			}
+			if wsKey != "" && len(lv.WorkspaceKeys) > 0 && !slices.Contains(lv.WorkspaceKeys, wsKey) {
+				continue
+			}
+			if !cutoff.IsZero() && lv.HasOwnedPathsKnown && !lv.HasOwnedPaths {
+				continue
+			}
+		}
 		ids = append(ids, id)
 	}
 	b.manager.mu.RUnlock()

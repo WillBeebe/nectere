@@ -124,7 +124,7 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 		if len(outputs) == 0 {
 			outputs = []string{"output"}
 		}
-		if sub.ReproductionSHA256 != "" || sub.AggregationSHA256 != "" {
+		if sub.methodCount() > 0 {
 			var err error
 			outputs, err = sub.methodOutputs(outputs, m.nowForLineage())
 			if err != nil {
@@ -186,6 +186,7 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 			if !slices.ContainsFunc(prepared, func(pt preparedSubtask) bool {
 				return pt.req.ReproductionSHA256 == parent.ReproductionSHA256 &&
 					pt.req.AggregationSHA256 == parent.AggregationSHA256 &&
+					pt.req.CounterexampleSHA256 == parent.CounterexampleSHA256 &&
 					(!rewireDownstream || slices.Contains(rewireTargets, pt.name))
 			}) {
 				return fmt.Errorf("split requires a replacement target with the original verification policy")
@@ -236,6 +237,7 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 			Purpose:               pt.req.Purpose,
 			ReproductionSHA256:    pt.req.ReproductionSHA256,
 			AggregationSHA256:     pt.req.AggregationSHA256,
+			CounterexampleSHA256:  pt.req.CounterexampleSHA256,
 			AcceptanceCriteria:    nonEmpty(pt.req.AcceptanceCriteria, "Satisfy task purpose with verifiable primary-source evidence"),
 			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
 			CostTier:              NormalizeCostTier(pt.req.CostTier),

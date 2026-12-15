@@ -30,9 +30,9 @@ const (
 	TaperArmTreatment = "treatment"
 
 	// Default DynamicModelPolicy values.
-	DefaultTaperMode                        = TaperModeShadow
+	DefaultTaperMode                        = TaperModeActive
 	DefaultTaperSafeStepGate                = true
-	DefaultTaperStartRoutingEnabled         = true
+	DefaultTaperStartRoutingEnabled         = false
 	DefaultTaperGraphPropagationEnabled     = true
 	DefaultTaperParentMidTaskComlinkEnabled = true
 	DefaultTaperMinModelCalls               = 2
@@ -43,6 +43,7 @@ const (
 	DefaultTaperMaxSwitchesPerGen           = 2
 	DefaultTaperSyncDecisionTimeoutMs       = 2500
 	DefaultTaperTreatmentPct                = 50
+	DefaultTaperActiveTreatmentPct          = 100
 	DefaultTaperMinConfThinking             = 0.68
 	DefaultTaperMinConfModel                = 0.75
 	DefaultTaperMinConfEscalate             = 0.75
@@ -70,7 +71,18 @@ const (
 	taperArmSaltedDomainPrefix = "nectere.taper.arm.v2\x00"
 )
 
-// DefaultDynamicModelPolicy returns the safe default shadow-mode taper policy.
+// DefaultTreatmentPctForMode returns the default treatment percentage when
+// treatment_pct is omitted: 100 for active mode, 50 for ab/shadow/off modes.
+func DefaultTreatmentPctForMode(mode string) int {
+	if NormalizeTaperMode(mode) == TaperModeActive {
+		return DefaultTaperActiveTreatmentPct
+	}
+	return DefaultTaperTreatmentPct
+}
+
+// DefaultDynamicModelPolicy returns the default auto-taper policy: active
+// mid-task tapering (100% treatment) with task_start_router disabled so
+// low-accuracy start routing stays off and cost_router is not suppressed.
 func DefaultDynamicModelPolicy() DynamicModelPolicy {
 	return DynamicModelPolicy{
 		Mode:                        DefaultTaperMode,
@@ -84,7 +96,7 @@ func DefaultDynamicModelPolicy() DynamicModelPolicy {
 		SwitchCooldownSec:           DefaultTaperSwitchCooldownSec,
 		MaxSwitchesPerGen:           DefaultTaperMaxSwitchesPerGen,
 		SyncDecisionTimeoutMs:       DefaultTaperSyncDecisionTimeoutMs,
-		TreatmentPct:                DefaultTaperTreatmentPct,
+		TreatmentPct:                DefaultTreatmentPctForMode(DefaultTaperMode),
 		SafeStepGate:                DefaultTaperSafeStepGate,
 		StartRoutingEnabled:         DefaultTaperStartRoutingEnabled,
 		GraphPropagationEnabled:     DefaultTaperGraphPropagationEnabled,
@@ -236,6 +248,7 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	if m := NormalizeTaperMode(lookupFirstEnv(EnvTaperMode)); m != "" {
 		p.Mode = m
 	}
+	p.TreatmentPct = DefaultTreatmentPctForMode(p.Mode)
 	p.SafeStepGate = parseTaperEnvBool(p.SafeStepGate, EnvTaperSafeStepGate)
 	p.StartRoutingEnabled = parseTaperEnvBool(p.StartRoutingEnabled, EnvTaperStartRoutingEnabled, "NECTERE_TAPER_START_ROUTING")
 	p.GraphPropagationEnabled = parseTaperEnvBool(p.GraphPropagationEnabled, EnvTaperGraphPropagationEnabled, "NECTERE_TAPER_GRAPH_PROPAGATION")

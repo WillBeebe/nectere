@@ -843,8 +843,12 @@ func (m *Manager) evaluateReadinessLocked(st *RunState, spec schema.NodeSpec) st
 		switch up.Status {
 		case NodeStatusPending, NodeStatusRunning:
 			return "waiting"
-		case NodeStatusSkipped, NodeStatusCancelled:
+		case NodeStatusCancelled:
 			return "impossible"
+		case NodeStatusSkipped:
+			if dep.Outcome != schema.OutcomeAny {
+				return "impossible"
+			}
 		case NodeStatusFailed:
 			matchesWorkerReceipt := up.LeaseWorker != "" && up.Finalized != nil && dep.Outcome == up.Outcome
 			if dep.Outcome != schema.OutcomeAny && !matchesWorkerReceipt {

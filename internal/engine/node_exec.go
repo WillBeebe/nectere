@@ -65,7 +65,15 @@ func (m *Manager) tryResolveGate(runID string, g schema.GateSpec, ledger *nexuml
 
 	votes := make([]nexumledger.AccordVote, 0, len(g.Voters))
 	for _, vID := range g.Voters {
-		opt, vetoOpt := extractAccordVote(voterOutputs[vID], g.Options)
+		opt, vetoOpt, err := extractAccordVote(voterOutputs[vID], g.Options)
+		if err != nil {
+			m.mu.Lock()
+			gs.Status = "failed"
+			gs.Error = fmt.Sprintf("voter %s: %v", vID, err)
+			m.persistLocked(st)
+			m.mu.Unlock()
+			return true
+		}
 		votes = append(votes, nexumledger.AccordVote{
 			VoterNodeID: vID,
 			OptionID:    opt,
@@ -547,46 +555,69 @@ func (m *Manager) buildTemplateContextLocked(st *RunState, inputs map[string]str
 }
 
 var (
-	accordVoteRe = regexp.MustCompile(`(?im)^\s*(?:\*\*)?ACCORD_VOTE(?:\*\*)?\s*:\s*([a-zA-Z0-9_-]+)`)
-	accordVetoRe = regexp.MustCompile(`(?im)^\s*(?:\*\*)?ACCORD_VETO(?:\*\*)?\s*:\s*([a-zA-Z0-9_-]+)`)
+	accordVotePresentRe = regexp.MustCompile(`(?i)^[ \t]*(?:\*\*)?ACCORD_VOTE(?:\*\*)?[ \t]*:`)
+	accordVoteRe        = regexp.MustCompile(`(?i)^[ \t]*(?:\*\*)?ACCORD_VOTE(?:\*\*)?[ \t]*:[ \t]*([a-zA-Z0-9_-]+)[ \t]*$`)
+	accordVetoPresentRe = regexp.MustCompile(`(?i)^[ \t]*(?:\*\*)?ACCORD_VETO(?:\*\*)?[ \t]*:`)
+	accordVetoRe        = regexp.MustCompile(`(?i)^[ \t]*(?:\*\*)?ACCORD_VETO(?:\*\*)?[ \t]*:[ \t]*([a-zA-Z0-9_-]+)[ \t]*$`)
 )
 
-func extractAccordVote(output string, options []string) (vote string, veto string) {
-	if m := accordVoteRe.FindStringSubmatch(output); len(m) >= 2 {
-		cand := strings.ToLower(strings.TrimSpace(m[1]))
+func parseAccordFieldLine(line, label string, presentRe, valueRe *regexp.Regexp, options []string, cur string) (string, error) {
+	if !presentRe.MatchString(line) {
+		return cur, nil
+	}
+	m := valueRe.FindStringSubmatch(line)
+	if len(m) < 2 {
+		return "", fmt.Errorf("malformed %s (allowed options: %v)", label, options)
+	}
+	cand := strings.TrimSpace(m[1])
+	matched := ""
+	for _, opt := range options {
+		if strings.EqualFold(opt, cand) {
+			matched = opt
+			break
+		}
+	}
+	if matched == "" {
+		return "", fmt.Errorf("invalid %s %q (allowed options: %v)", label, m[1], options)
+	}
+	if cur != "" && cur != matched {
+		return "", fmt.Errorf("conflicting %s %q and %q (allowed options: %v)", label, cur, matched, options)
+	}
+	return matched, nil
+}
+
+func extractAccordVote(output string, options []string) (vote string, veto string, err error) {
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if vote, err = parseAccordFieldLine(line, "ACCORD_VOTE", accordVotePresentRe, accordVoteRe, options, vote); err != nil {
+			return "", "", err
+		}
+		if veto, err = parseAccordFieldLine(line, "ACCORD_VETO", accordVetoPresentRe, accordVetoRe, options, veto); err != nil {
+			return "", "", err
+		}
+	}
+	if vote == "" {
+		// Fall back to VERDICT: PASS / NEEDS_REVISION when ACCORD_VOTE is omitted.
+		up := strings.ToUpper(output)
+		hasNeedsRevision := strings.Contains(up, "VERDICT: NEEDS_REVISION")
+		hasPass := strings.Contains(up, "VERDICT: PASS")
+		if hasNeedsRevision && hasPass {
+			return "", "", fmt.Errorf("ambiguous VERDICT fallback (allowed options: %v)", options)
+		}
 		for _, opt := range options {
-			if strings.EqualFold(opt, cand) {
+			lo := strings.ToLower(opt)
+			if hasNeedsRevision && (strings.Contains(lo, "revis") || strings.Contains(lo, "reject")) {
 				vote = opt
 				break
 			}
-		}
-	}
-	if m := accordVetoRe.FindStringSubmatch(output); len(m) >= 2 {
-		cand := strings.ToLower(strings.TrimSpace(m[1]))
-		for _, opt := range options {
-			if strings.EqualFold(opt, cand) {
-				veto = opt
+			if hasPass && (strings.Contains(lo, "approv") || strings.Contains(lo, "pass")) {
+				vote = opt
 				break
 			}
 		}
 	}
 	if vote == "" {
-		// Fall back to VERDICT: PASS / NEEDS_REVISION or first option.
-		up := strings.ToUpper(output)
-		for _, opt := range options {
-			lo := strings.ToLower(opt)
-			if strings.Contains(up, "VERDICT: NEEDS_REVISION") && (strings.Contains(lo, "revis") || strings.Contains(lo, "reject")) {
-				vote = opt
-				break
-			}
-			if strings.Contains(up, "VERDICT: PASS") && (strings.Contains(lo, "approv") || strings.Contains(lo, "pass")) {
-				vote = opt
-				break
-			}
-		}
+		return "", "", fmt.Errorf("missing ACCORD_VOTE (allowed options: %v)", options)
 	}
-	if vote == "" && len(options) > 0 {
-		vote = options[0]
-	}
-	return vote, veto
+	return vote, veto, nil
 }

@@ -90,9 +90,23 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 				c.bulkConfirmed = false
 			}
 			_ = f.clearAllDataLanesLocked(c)
-			c.state = CircuitClosed
 			delete(f.callToPeer, expectedCallID)
-			delete(f.circuits, peerNum)
+			c.callID = ""
+			c.answered = false
+			resetHandshakeStateLocked(c)
+			if len(c.streams) > 0 || len(c.queuedOutbound) > 0 {
+				c.state = CircuitReconnecting
+				if c.disconnectedAt.IsZero() {
+					c.disconnectedAt = time.Now().UTC()
+				}
+				c.lastDropReason = disconnectReasonHelloTimeout
+				if (wsPin != "" || wkPin != "" || f.isWorkspacePeerLocked(peerNum) || f.hasAllowedWorkerLocked(peerNum)) && !f.closed && !c.redialing {
+					f.startRedialLocked(c)
+				}
+			} else {
+				c.state = CircuitClosed
+				delete(f.circuits, peerNum)
+			}
 			f.failPendingComputeRPCsLocked(peerNum, expectedCallID, ErrComputeCircuitClosed)
 			f.failPendingArtifactRangeRPCsLocked(peerNum, expectedCallID, ErrArtifactRangeCircuitClosed)
 			snap, seq := f.buildPersistSnapshotLocked()

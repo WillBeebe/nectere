@@ -122,6 +122,7 @@ func TestRemoteJournalDispatchRestartDoesNotRetryOrExpire(t *testing.T) {
 	must(t, f.InitializationError())
 	f.mu.Lock()
 	f.circuits[peer] = &hostCircuit{peerNumber: peer, state: CircuitOnline, protoVersion: ComlinkProtoV2, streams: make(map[streamKey]*virtualStream)}
+	f.memberToPeer[memberKey("root", "worker")] = peer
 	f.mu.Unlock()
 	op := remoteOpMessage{NectereOp: OpTaskDispatch, MsgID: "attempt", SwarmID: "root", MemberName: "worker", TaskName: "task", Generation: 3}
 	op, _, err := f.prepareDurableOutbound(peer, op)

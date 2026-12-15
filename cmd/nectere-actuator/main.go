@@ -4,18 +4,23 @@
 package main
 
 import (
+	"io"
 	"os"
 
 	"github.com/WillBeebe/nectere/internal/execagents"
 )
 
 func main() {
-	os.Exit(execagents.RunCLI(
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return execagents.RunCLI(
 		"nectere-actuator",
 		execagents.NewActuatorEngine(),
-		os.Args[1:],
-		os.Stdin,
-		os.Stdout,
-		os.Stderr,
-	))
+		args,
+		stdin,
+		stdout,
+		stderr,
+	)
 }

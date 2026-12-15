@@ -1102,9 +1102,9 @@ func (w *Watchdog) snapshotComlinkPeerOnlineMap(peers []PeerObservation, now tim
 			out[peerNum] = true
 			continue
 		}
-		// Transient Comlink E2EE redials (dialing/reconnecting/connecting) get a 47s
-		// grace window so a brief circuit blip never cancels a healthy remote worker.
-		if state == "dialing" || state == "reconnecting" || state == "connecting" {
+		// Transient Comlink E2EE redials (dialing/handshaking/reconnecting/connecting) get a 47s
+		// grace window so a brief circuit blip or handshake never cancels a healthy remote worker.
+		if state == "dialing" || state == "handshaking" || state == "reconnecting" || state == "connecting" {
 			firstSeen, ok := w.peerDialingSince[peerNum]
 			if !ok {
 				w.peerDialingSince[peerNum] = now

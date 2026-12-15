@@ -51,7 +51,7 @@ func (f *PeerSessions) memberRoute(swarmID string, mem *swarm.MemberRecord, revi
 		peerNumber:           peerNum,
 		callID:               c.callID,
 		protoVersion:         c.protoVersion,
-		supportsGitRef:       c.capacity.SupportsGitRefRemote,
+		supportsGitRef:       c.capacity.SupportsGitRefRemote && isPeerGitRefHealthyAt(peerNum, time.Now()),
 		supportsROCommitSync: capabilitySliceContains(c.peerCapabilities, ComlinkCapROCommitSync),
 		supportsTaskBatch:    capabilitySliceContains(c.peerCapabilities, ComlinkCapTaskBatch) || capabilitySliceContains(c.capacity.Capabilities, ComlinkCapTaskBatch),
 		canSendNow:           c.answered && c.state == CircuitOnline && c.protoVersion != 0 && (c.protoVersion == ComlinkProtoV2 || len(c.streams) <= 1),
@@ -88,7 +88,7 @@ func (f *PeerSessions) returnRoute(ctx context.Context, peer string, includeCapa
 		return route, nil, nil, nil
 	}
 	localCap := cloneHostCapacity(localCapFn())
-	if !localCap.SupportsGitRefRemote && strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)) != "" {
+	if envRemote := strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)); !localCap.SupportsGitRefRemote && envRemote != "" && IsGitRefRemoteHealthy(envRemote) {
 		localCap.SupportsGitRefRemote = true
 	}
 	localCap.AcceptsSelf = acceptsSelf
@@ -119,15 +119,21 @@ func (f *PeerSessions) deliverOperation(ctx context.Context, route operationRout
 
 // recordDispatchAndReserve preserves the existing atomic in-memory dispatch/slot
 // update. The operation lock is only entered under the session lock; persistence
-// happens after both have been released.
-func (f *PeerSessions) recordDispatchAndReserve(rec RemoteDispatchRecord) {
+// happens after both have been released. Returns false if the session or member
+// stream was closed while code-sync preparation ran unlocked.
+func (f *PeerSessions) recordDispatchAndReserve(rec RemoteDispatchRecord) bool {
 	f.mu.lockInternal()
+	if f.closed || f.memberToPeer[memberKey(rec.SwarmID, rec.MemberName)] != rec.PeerNumber {
+		f.mu.unlockInternal()
+		return false
+	}
 	f.operations.recordDispatch(rec)
 	f.reserveVirtualSlotLocked(rec.PeerNumber, rec.SwarmID+":"+rec.MemberName, rec.DispatchedAt)
 	f.publishPeerDirSnapshotLocked()
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.unlockInternal()
 	f.persistence.persistDispatchPointOrSnapshot(rec, false, snap, seq)
+	return true
 }
 func (f *PeerSessions) reserveRemoteSlot(peer, key string, now time.Time) {
 	f.mu.Lock()
