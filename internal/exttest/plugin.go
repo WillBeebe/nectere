@@ -52,6 +52,9 @@ func Plugin(t *testing.T, host string) string {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v %s", pkg, err, out)
 		}
+		if err := os.Chmod(dest, 0755); err != nil {
+			t.Fatalf("chmod %s: %v", dest, err)
+		}
 	}
 	hostPath := filepath.Join(root, "bin", host)
 	if host == "dag-runner" {

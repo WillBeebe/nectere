@@ -252,9 +252,19 @@ func TestPackagedWitnessReview(t *testing.T) {
 	close()
 	h, close = open()
 	after := snapshot()
-	if after.BoardSeq != before.BoardSeq || !reflect.DeepEqual(before.Tasks["summary"].PinnedDeps, after.Tasks["summary"].PinnedDeps) ||
+	if !reflect.DeepEqual(before.Tasks["summary"].PinnedDeps, after.Tasks["summary"].PinnedDeps) ||
 		before.Tasks["candidate"].ReportHash != after.Tasks["candidate"].ReportHash {
 		t.Fatal("checkpoint changed across restart")
+	}
+	if after.BoardSeq != before.BoardSeq {
+		// ReconcileRestartedSwarms appends one system restart_recovery entry
+		// to wake the local assignee holding the active summary lease.
+		var board swarm.BoardWindowResult
+		h.request(t, http.MethodGet, fmt.Sprintf("/api/swarms/%s/board?since=%d&limit=10", sid, before.BoardSeq), nil, &board)
+		if after.BoardSeq != before.BoardSeq+1 || len(board.Entries) != 1 ||
+			board.Entries[0].Kind != swarm.BoardKindSystem || board.Entries[0].Action != "restart_recovery" {
+			t.Fatalf("unexpected board change across restart (before=%d after=%d entries=%+v)", before.BoardSeq, after.BoardSeq, board.Entries)
+		}
 	}
 	requireReview("candidate", 2, false)
 	report("summary", content, "Confirmed approved release")
