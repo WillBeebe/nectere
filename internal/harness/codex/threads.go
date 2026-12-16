@@ -231,13 +231,21 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 			}
 			if !hasRemoteOnlyTag(params.Tags) {
 				if swarmID, memberName := parseSwarmMemberTags(params.Tags); swarmID != "" && memberName != "" {
-					signKey := tok
-					if hk, ok := d.cfg.Options["hmac_key"].(string); ok && strings.TrimSpace(hk) != "" {
-						signKey = strings.TrimSpace(hk)
+					// SECURITY: the member-header signature MUST be made with the
+					// daemon HMAC key. Falling back to the sidecar token would let
+					// any holder of that bearer token sign a header for ANY member
+					// of the swarm (the sidecar token is distributed to every
+					// worker). The server no longer accepts the sidecar token as
+					// a member-header signing key, so omit the header entirely
+					// when no HMAC key is configured rather than sending a
+					// signature the server will reject.
+					signKey, _ := d.cfg.Options["hmac_key"].(string)
+					signKey = strings.TrimSpace(signKey)
+					if signKey != "" {
+						hdrs["X-Nectere-Swarm-ID"] = swarmID
+						hdrs["X-Nectere-Member"] = memberName
+						hdrs["X-Nectere-Member-Sig"] = activeconv.SignCaller(signKey, swarmID+":"+memberName, 0, "mcp_member_header")
 					}
-					hdrs["X-Nectere-Swarm-ID"] = swarmID
-					hdrs["X-Nectere-Member"] = memberName
-					hdrs["X-Nectere-Member-Sig"] = activeconv.SignCaller(signKey, swarmID+":"+memberName, 0, "mcp_member_header")
 				}
 			}
 			mcpSrv["http_headers"] = hdrs

@@ -448,8 +448,10 @@ func TestMCPHTTP_ExecAuthBearerIdentityScopingAndConcurrency(t *testing.T) {
 }
 
 func TestMCPHTTP_SignedMemberHeadersAuthenticateAndBindCaller(t *testing.T) {
+	const hmacKey = "test-hmac-key-for-member-header-auth"
 	h := newMCPTestServer(t, true, func(c *Config) {
-		c.MCP = &mcp.Executor{Token: c.Token}
+		c.HMACKey = hmacKey
+		c.MCP = &mcp.Executor{Token: c.Token, HMACKey: hmacKey}
 	})
 	ts := httptest.NewServer(h.Handler)
 	defer ts.Close()
@@ -474,13 +476,34 @@ func TestMCPHTTP_SignedMemberHeadersAuthenticateAndBindCaller(t *testing.T) {
 		t.Fatalf("SpawnMember: %v", err)
 	}
 
-	signKey := h.Token
+	// The member-header signature is made with the daemon HMAC key.
+	signKey := hmacKey
 	validSig := activeconv.SignCaller(signKey, snap.SwarmID+":codex-w1", 0, "mcp_member_header")
 	goodHdrs := map[string]string{
 		"X-Sidecar-Token":      h.Token,
 		"X-Nectere-Swarm-ID":   snap.SwarmID,
 		"X-Nectere-Member":     "codex-w1",
 		"X-Nectere-Member-Sig": validSig,
+	}
+
+	// SECURITY REGRESSION: the sidecar token must NOT be accepted as a
+	// member-header signing key. The sidecar token is a bearer credential
+	// handed to every worker, so accepting it here let any worker mint a
+	// valid signature for ANY member of the swarm -- the vector used to file
+	// 23 witness approvals under the coordinator's identity on swarm
+	// swm-20261214-031656-85cdbb24.
+	sidecarSig := activeconv.SignCaller(h.Token, snap.SwarmID+":codex-w1", 0, "mcp_member_header")
+	sidecarHdrs := map[string]string{
+		"X-Sidecar-Token":      h.Token,
+		"X-Nectere-Swarm-ID":   snap.SwarmID,
+		"X-Nectere-Member":     "codex-w1",
+		"X-Nectere-Member-Sig": sidecarSig,
+	}
+	sidecarResp, _ := doMCPReq(t, mcpURL, http.MethodPost, sidecarHdrs, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "ping",
+	})
+	if sidecarResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("sidecar-token-signed member header got %d, want 401", sidecarResp.StatusCode)
 	}
 
 	// Forged member signature must fail closed with 401.
