@@ -272,8 +272,11 @@ func TestOfflineJevReplayCLI_EmptyAndDryRunPopulated(t *testing.T) {
 	drReq(t, runOfflineJevCLI(context.Background(), optsEmpty, "", &emptyOut) == nil, "runOfflineJevCLI empty replay")
 	var emptyRes server.ReplayResult
 	drReq(t, json.Unmarshal(emptyOut.Bytes(), &emptyRes) == nil, "unmarshal empty replay")
-	drReq(t, emptyRes.DryRun && emptyRes.SwarmsScanned == 0 && len(emptyRes.Experiments) == len(server.DefaultReplayHooks) && len(server.DefaultReplayHooks) == 4,
-		"unexpected emptyRes: %+v", emptyRes)
+	drReq(t, emptyRes.DryRun && emptyRes.SwarmsScanned == 0 && len(emptyRes.Experiments) == len(server.DefaultReplayHooks),
+		"empty replay: dry-run=%t scanned=%d experiments=%d", emptyRes.DryRun, emptyRes.SwarmsScanned, len(emptyRes.Experiments))
+	for i, hook := range server.DefaultReplayHooks {
+		drReq(t, emptyRes.Experiments[i].Hook == hook, "experiment %d: got %q, want %q", i, emptyRes.Experiments[i].Hook, hook)
+	}
 	for _, pruned := range []string{"wake_router", "ask_question", "goal_gate", "perm_triage"} {
 		optsPruned, _, err := parseRunnerFlags([]string{"--jev-replay", "--experiments", pruned, "--dry-run", "--data-dir", dataDir})
 		drReq(t, err == nil, "parseRunnerFlags pruned %s: %v", pruned, err)
