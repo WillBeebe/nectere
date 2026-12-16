@@ -1,11 +1,9 @@
 version: 1
 name: swarm-fork-accord
 description: >-
-  Demonstrates Nectere Nexum Swarm discovery + parallel fork_session branching
-  + Nexum AccordGate consensus: Nectere swarm research -> parallel forks on
-  Gemini Pro and Claude Opus High -> Nexum AccordGate vote (approve vs
-  revise) -> conditionally unlocks either Pro Max executive synthesis or a
-  targeted Nectere remediation swarm.
+  Brainstorm Swarm produces a research brief. Gemini Pro and Claude Opus High
+  review it in parallel and vote on whether to approve it for executive
+  synthesis or request targeted follow-up research.
 
 inputs:
   topic:
@@ -37,16 +35,16 @@ gates:
 
 nodes:
   - id: swarm_research
-    name: Nectere Swarm Research
+    name: Brainstorm Swarm
     agent: swarm-researcher
     model: Gemini Flash Next
     session_mode: new_session
     swarm_mode: nexum
-    goal: Complete multi-worker Nectere Nexum Swarm research brief on {{inputs.topic}}.
+    goal: Produce a Brainstorm Swarm research brief on {{inputs.topic}}.
     acceptance_criteria: Structured, primary-source-cited brief with explicit risks and gaps.
     prompt: |
-      Run a Nectere Nexum Swarm research pass (`nex_*` MCP tools, never native
-      `swarm`) on: {{inputs.topic}}.
+      Run a Brainstorm Swarm on {{inputs.topic}} using the `nex_*` MCP tools,
+      never native `swarm`.
       Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)`, batch-declare cost-tiered tasks via `nex_task_create(tasks=[...])` (`micro-shard-scout` on `flash-lite` for `<=3`-file `trivial` shards; `flash-next` for `standard`/wide `complex`; `pro` + Reversible Annealing for narrow `complex`; `pro-max` / `pro-next` for `critical`, honoring `40%` `anthropic-3p` reserve + Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`), spawn tier-matched cross-family verifiers first (`opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, `start_parked: true`) then specialist workers, settle cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`, and write the complete research brief.
 
   - id: pro_review
@@ -59,7 +57,7 @@ nodes:
     acceptance_criteria: >-
       Must include ACCORD_VOTE approve or revise with evidence-backed rationale.
     prompt: |
-      Critically audit the entire Nectere swarm investigation above on "{{inputs.topic}}".
+      Critically audit the Brainstorm Swarm findings above on "{{inputs.topic}}".
       At the top of your reply, emit exactly one vote line:
       - `ACCORD_VOTE: approve` if evidence is solid and ready for executive synthesis, OR
       - `ACCORD_VOTE: revise` if critical gaps or unsupported claims block sign-off.
@@ -75,8 +73,8 @@ nodes:
     acceptance_criteria: >-
       Must include ACCORD_VOTE approve or revise with evidence-backed rationale.
     prompt: |
-      As an independent second model family, stress-test the Nectere swarm
-      investigation above on "{{inputs.topic}}" for blind spots, confirmation
+      As an independent second model family, stress-test the Brainstorm Swarm
+      findings above on "{{inputs.topic}}" for blind spots, confirmation
       bias, and risk.
       At the top of your reply, emit exactly one vote line:
       - `ACCORD_VOTE: approve` if ready for executive synthesis, OR
@@ -95,7 +93,7 @@ nodes:
     goal: Produce final executive brief incorporating both cross-family reviews.
     acceptance_criteria: Answer-first brief integrating swarm evidence and reviewer notes.
     prompt: |
-      Both cross-family reviewers approved the Nectere swarm brief on "{{inputs.topic}}"
+      Both cross-family reviewers approved the Brainstorm Swarm brief on "{{inputs.topic}}"
       via Nexum AccordGate (`review_accord`).
 
       --- SWARM BRIEF ---

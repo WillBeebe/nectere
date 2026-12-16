@@ -1,10 +1,9 @@
 version: 1
 name: swarm-then-continue
 description: >-
-  Run a first-class swarm-researcher using a Nectere Nexum Swarm (swarm_mode:
-  nexum) with cost-tiered workers, dual-family witnesses, and auto-settle, then
-  continue the EXACT same conversation on Gemini Pro Next to critically distill
-  and finalize the executive brief.
+  Brainstorm Swarm gathers evidence and investigates gaps. Gemini Pro Next
+  continues in the same conversation to challenge weak claims and write
+  the executive brief.
 
 inputs:
   topic:
@@ -32,7 +31,7 @@ defaults:
 
 nodes:
   - id: swarm_research
-    name: Nectere Nexum Swarm Research
+    name: Brainstorm Swarm
     agent: swarm-researcher
     model: Gemini Flash Next
     session_mode: new_session
@@ -46,7 +45,7 @@ nodes:
       Disconfirming Evidence & Risks, and Gaps & Open Uncertainties. All Nexum
       tasks settled cleanly with dual-family witness approvals.
     prompt: |
-      Investigate: {{inputs.topic}}
+      Run a Brainstorm Swarm on {{inputs.topic}}.
 
       Orchestrate a Nectere Nexum Swarm using `nex_*` MCP tools (never native
       `swarm`):
@@ -71,7 +70,7 @@ nodes:
     session_from: swarm_research
     model: Gemini Pro Next
     goal: >-
-      Critically audit the completed Nectere swarm research above and deliver a
+      Critically audit the Brainstorm Swarm findings above and deliver a
       crisp, answer-first executive brief tailored for {{inputs.audience}}.
     acceptance_criteria: >-
       Must flag any weak/unverified claims from Turn 1, present clear options
@@ -84,7 +83,7 @@ nodes:
 
       Audience: {{inputs.audience}}
 
-      1. Red-team every claim in the Nectere swarm research above and call out
+      1. Red-team every claim in the Brainstorm Swarm brief above and call out
          anything unverified, stale, or overstated.
       2. Distill the verified findings into an answer-first executive brief with
          clear recommendations, risks/mitigations, and concrete next steps.

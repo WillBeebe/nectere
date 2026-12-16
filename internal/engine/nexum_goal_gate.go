@@ -14,7 +14,7 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func nexumSwarmDirective(pipelineName, nodeID, goal string) string {
+func nexumSwarmDirective(pipelineName string, node schema.NodeSpec, goal string) string {
 	return fmt.Sprintf(`<nectere_nexum_swarm_mode pipeline=%q node=%q>
 Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_nectere`"+` MCP server tools (`+"`nex_*`"+`). Do NOT call Antigravity's built-in `+"`swarm`"+` tool.
 1. Initialize the Nexum Swarm via `+"`nex_swarm_init`"+` (`+"`title`"+`=%q, `+"`goal_purpose`"+`=%q, `+"`permission_policy: \"yolo\"`"+`, `+"`auto_settle: true`"+`, `+"`auto_dispatch: true`"+`, `+"`auto_escalate: true`"+`, `+"`annealing_mode: \"balanced\"`"+`, `+"`auto_depth_decay: true`"+`, `+"`default_witness_strategy: \"cross_family\"`"+`, `+"`default_witness_count: 2`"+`).
@@ -24,7 +24,7 @@ Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_n
    - Output budget: instruct workers to keep `+"`nex_work_report`"+` concise (`+"`<=200 lines`"+`, evidence-cited) and pass `+"`park: true`"+`. Instruct verifiers to use `+"`nex_artifact_read(task_names=[...])`"+` and `+"`nex_witness_review(reviews=[...], park=true)`"+`.
 4. Park cleanly with `+"`nex_wait(wake_mode=\"events\")`"+`; under `+"`auto_settle: true`"+` the engine settles unanimous approvals, dispatches downstream tasks, and handles `+"`gen+1`"+` escalations automatically without coordinator turns, waking you when all tasks are terminal or if a task exceeds `+"`max_auto_rework`"+`.
 5. Use `+"`nex_accord_open`"+` (`+"`public`"+` or `+"`sealed_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
-</nectere_nexum_swarm_mode>`, pipelineName, nodeID, pipelineName+" / "+nodeID, goal)
+</nectere_nexum_swarm_mode>`, pipelineName, node.ID, pipelineName+" / "+nonEmpty(node.Name, node.ID), goal)
 }
 
 func (m *Manager) waitForNexumSwarmSettled(ctx context.Context, runID, nodeID, convID string) (string, error) {

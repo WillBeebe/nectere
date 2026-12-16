@@ -186,7 +186,7 @@ func (m *Manager) runSingleNode(
 
 	isNexumSwarm := node.SwarmMode == schema.SwarmModeNexum
 	if isNexumSwarm {
-		renderedPrompt = nexumSwarmDirective(plan.Pipeline.Name, node.ID, renderedGoal) + "\n\n" + renderedPrompt
+		renderedPrompt = nexumSwarmDirective(plan.Pipeline.Name, node, renderedGoal) + "\n\n" + renderedPrompt
 	}
 
 	maxAttempts := node.MaxRetries + 1

@@ -5,7 +5,8 @@ description: >-
   codebase with independent cross-family verification, optional sealed or
   threshold Accords, Comlink multi-machine routing, and
   standalone browser dashboard & transcript visualization. Use when the user invokes
-  /nectere or for 3+ parallel tracks, cross-host Comlink execution, dirty
+  /nectere, requests a Brainstorm Swarm for deep research, or needs
+  3+ parallel tracks, cross-host Comlink execution, dirty
   multi-session repo contention via nex_workspace, or independent verifier-gated,
   Accord, or tournament work. Do NOT use for 1-2 file edits or single subagents.
 metadata:
@@ -22,6 +23,10 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 2. Use `nex_worker_spawn` for a `worker` and an independent verifier (role `verifier`, `start_parked: true`). For role defaults, leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned artifact digest with execution consent.
 3. Pin the verifier in `witnesses` with `nex_task_create` and state acceptance criteria. The worker calls `nex_task_claim`, then `nex_work_report`.
 4. Check `nex_swarm_status` for signed reviews. Keep missing reviews open. Never reduce quorum or substitute the coordinator. `NECTERE_GUIDED_REVIEW=1` guards all local swarms. Settle via `nex_task_resolve` or auto-settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
+
+### Brainstorm Swarm
+
+For deep research, follow the `swarm-researcher` pattern and title the run `Brainstorm Swarm — <topic>`. Have low-cost models gather evidence in parallel, then ask larger models to investigate gaps and contradictions. Cite verified findings and flag open questions.
 
 ### Core Architecture & References
 

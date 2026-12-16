@@ -48,6 +48,14 @@ Start with the standard worker and verifier. The [agent catalog](docs/agent-cata
 
 [Durable obligations](docs/obligations.md) let a swarm enforce a signed priority, reserve a repair for its performer and keep a capacity charge across worker restarts.
 
+### Brainstorm Swarm
+
+**Brainstorm Swarm** is Nectere’s deep research workflow. Low-cost models gather evidence in parallel across several questions. Larger models dig into missing evidence and conflicting claims that could change the answer. Independent verifiers check the findings, and you get a brief with citations and open questions.
+
+```text
+/nectere Run a Brainstorm Swarm on what slows down our CI builds and which fix would save the most time.
+```
+
 ## Quick Start
 
 ### Install in Antigravity (Prebuilt Release — macOS / Linux)
@@ -107,7 +115,7 @@ For a quick check while editing swarm policy, run `make test-swarm-fast`. It exe
 | **6 Core Profiles + Optional Catalog (`agents/`)** | Start with **Worker** (`nexum-worker`) and **Verifier** (`nexum-verifier`). The other core profiles cover pipeline supervision, research, adversarial review and synthesis. Add from **26 optional specialists/experimental subagents** and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) only when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
 | **Live-Catalog Model Routing** | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |
 | **31 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server, HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
-| **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, research-audit-synthesize, and fork-and-vote flows. |
+| **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, [Brainstorm Swarm with an independent audit](pipelines/research_audit_synthesize.yaml), and fork-and-vote flows. |
 
 ### Keeping source files manageable
 

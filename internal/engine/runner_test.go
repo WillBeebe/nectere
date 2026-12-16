@@ -317,14 +317,26 @@ func TestManager_NexumSwarmNodeSettlement(t *testing.T) {
 }
 
 func TestNexumSwarmDirective_Upgrades(t *testing.T) {
-	dir := nexumSwarmDirective("demo-pipe", "stage1", "Ship cleanly")
+	dir := nexumSwarmDirective("demo-pipe", schema.NodeSpec{ID: "stage1"}, "Ship cleanly")
 	engReq(t, !strings.Contains(dir, "required_witnesses") && !strings.Contains(dir, "%!"), "bad directive: %s", dir)
 	for _, want := range []string{
+		"`title`=\"demo-pipe / stage1\"",
 		"witnesses", "start_parked: true", "nex_task_create(tasks=[...])", `annealing_mode: "balanced"`, `auto_depth_decay: true`,
 		"pro", "pro-max", "opus-medium", "flash-lite -> flash -> pro -> pro-max",
 		"flash", "flash-lite", "<=200 lines",
 	} {
 		engReq(t, strings.Contains(dir, want), "nexumSwarmDirective missing %q", want)
+	}
+}
+
+func TestBrainstormSwarmTitle(t *testing.T) {
+	for _, id := range []string{"research_audit_synthesize", "swarm_then_continue", "swarm_fork_accord"} {
+		plan, err := schema.LoadFile("../../pipelines/" + id + ".yaml")
+		engReq(t, err == nil, "%s: %v", id, err)
+		node := plan.NodesByID["swarm_research"]
+		dir := nexumSwarmDirective(plan.Pipeline.Name, node, node.Goal)
+		engReq(t, strings.Contains(dir, `node="swarm_research"`), "%s lost its research node ID", id)
+		engReq(t, strings.Contains(dir, "`title`=\""+plan.Pipeline.Name+" / Brainstorm Swarm\""), "%s missing research title", id)
 	}
 }
 

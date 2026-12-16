@@ -173,6 +173,7 @@ func TestAgentCatalog_MatchesShippedRegistry(t *testing.T) {
 	wantEq(t, styleCounts["executable"], 10, "executable helper count")
 
 	wantEq(t, byID["constitutional-invariant-guardian"].Label, "Check project rules", "plan example display label")
+	wantEq(t, byID["swarm-researcher"].Label, "Brainstorm Swarm", "research workflow display label")
 }
 
 func TestDocsNavigation_FirstRunAndOptionalEcosystem(t *testing.T) {

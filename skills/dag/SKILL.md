@@ -53,19 +53,17 @@ DAG_CTL="$HOME/.gemini/config/plugins/nectere/bin/dag-ctl"
    tier-matched dual-family witnesses) culminating in a **Paillier Sealed
    Accord** (CDS94 ballots + GMR homomorphic tally) -> `synthesizer`
    (`Gemini Pro Max`) brief.
-2. **`swarm_then_continue`**: `swarm-researcher` running a Nectere Nexum Swarm
-   (`swarm_mode: nexum`, `Gemini Flash`) -> continues the **exact
-   same session** (`continue_session`) on **Gemini Pro Max** to red-team and
-   synthesize the final brief.
-3. **`research_audit_synthesize`**: `swarm-researcher` (`swarm_mode: nexum`,
-   `Gemini Flash`) -> composable
-   `uses: ./components/audit_and_synthesize.yaml` sub-DAG (`red-team-auditor`
-   read-only on Gemini Pro -> `synthesizer` on Gemini Pro) + automatic
-   `incomplete` recovery branch (`Gemini Flash Lite`).
-4. **`swarm_fork_accord`**: Nectere Nexum Swarm research (`Gemini Flash`) -> parallel `fork_session` into **Gemini Pro** and
-   **Claude Opus (High)** -> Nexum `AccordGate` consensus vote (`approve`
-   vs `revise`) -> unlocks **Gemini Pro Max** executive synthesis or targeted
-   Nectere remediation.
+2. **`swarm_then_continue`** runs **Brainstorm Swarm** (`swarm-researcher`)
+   and continues the same session (`continue_session`) on **Gemini Pro Next**
+   to challenge weak claims and synthesize the final brief.
+3. **`research_audit_synthesize`** sends the **Brainstorm Swarm** brief to
+   `./components/audit_and_synthesize.yaml` for an independent read-only audit
+   and synthesis on Gemini Pro. If research ends as `incomplete`, Gemini Flash
+   Lite summarizes the partial evidence and lists the gaps.
+4. **`swarm_fork_accord`** forks the **Brainstorm Swarm** session
+   (`fork_session`) for parallel reviews by **Gemini Pro** and **Claude Opus
+   (High)**. Their `AccordGate` vote selects **Gemini Pro Next** synthesis
+   (`approve`) or targeted follow-up research (`revise`).
 5. **`voice_and_ux`** (**Voice and UX**): Two-swarm Google Docs transformation
    pipeline backed by **Nectere Nexum Swarms** (`swarm_mode: nexum` for
    `voice_rewrite_swarm` and `ux_visual_rework_swarm`, using `micro-shard-scout`
