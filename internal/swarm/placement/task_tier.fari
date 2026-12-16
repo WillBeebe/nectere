@@ -1,0 +1,142 @@
+fari 2
+# Task tier, multi-file scope, and concurrency signal classification.
+# Go trims/lowercases, tokenizes (via TokenizeModelText), counts distinct
+# normalized paths, sanitizes non-printable-ASCII bytes to '|', and chunks
+# inputs past 2,048 bytes using the monotone-OR prior_* accumulators.
+# Every word list, phrase list, prefix, glob marker, threshold, and precedence
+# decision lives here.
+
+input name ""
+input name_tokens ""
+input purpose ""
+input purpose_tokens ""
+input conc_text ""
+input conc_tokens ""
+input path_items ""
+input path_raw ""
+input path_count 0
+input read_only 0
+
+input prior_complex 0
+input prior_mutating 0
+input prior_lite_match 0
+input prior_std_match 0
+input prior_conc 0
+input prior_glob 0
+
+set lite_bases "scout explore inv inventory sum summary extract lint index map triage catalog t0 r0 recon audit read check inspect scan search leaf probe"
+set lite_prefixes "scout_ explore_ inv_ inventory_ sum_ summary_ extract_ lint_ index_ map_ triage_ catalog_ t0_ r0_ recon_ audit_ read_ check_ inspect_ scan_ search_ leaf_ probe_ scout- explore- inv- inventory- sum- summary- extract- lint- index- map- triage- catalog- t0- r0- recon- audit- read- check- inspect- scan- search- leaf- probe-"
+set standard_bases "test tests unit doc docs readme fmt format gofmt chore clean cleanup config cfg yaml json schema typo rename helper util stub mock fixture validate verify"
+set standard_prefixes "test_ tests_ unit_ doc_ docs_ readme_ fmt_ format_ gofmt_ chore_ clean_ cleanup_ config_ cfg_ yaml_ json_ schema_ typo_ rename_ helper_ util_ stub_ mock_ fixture_ validate_ verify_ test- tests- unit- doc- docs- readme- fmt- format- gofmt- chore- clean- cleanup- config- cfg- yaml- json- schema- typo- rename- helper- util- stub- mock- fixture- validate- verify-"
+
+set lite_keywords "scout scouting explore exploratory inventory inv summarize summary extract extraction lint linting index indexing map mapping triage catalog recon reconnaissance audit auditing read check checking inspect inspecting inspection scan scanning search searching grep probe probing leaf boilerplate trivial mechanical lookup list"
+set standard_keywords "test tests testing unit doc docs documentation docstring comment comments markdown readme changelog typo typos format formatting gofmt cleanup chore rename renaming config configs yaml json schema fixture fixtures mock mocks stub stubs helper helpers validate validation verify verification standard routine straightforward minor"
+set mutating_keywords "implement implements implemented implementing impl fix fixes fixed fixing hotfix patch patches patched patching edit edits edited editing modify modifies modified modifying write writes writing update updates updating upgrade upgrades upgrading integrate integrates integrating integration deploy deploys deployed deploying debug debugging add adds adding create creates creating remove delete build builds building"
+set complex_keywords "architect architecture architectural design redesign refactor refactors refactored refactoring migrate migrates migrated migration rewrite rewrites rewriting security vulnerability auth oauth cryptographic crypto consensus accord concurrency concurrent race deadlock mutex distributed protocol compiler scheduler engine core kernel critical complex deep synthesize synthesis"
+set conc_keywords "concurrency concurrent concurrently lockfree waitfree race races racing racy mutex mutexes rwmutex rwlock spinlock deadlock deadlocks livelock semaphore semaphores waitgroup atomic atomics atomically ha failover quorum consensus replication replicate replicated federation federated federate comlink comlinkbridge comlinkd"
+
+phrases conc_phrases "lock-free, lock free, wait-free, wait free, race-condition, race condition, data-race, data race, high-availability, high availability, compare-and-swap, split-brain, split brain, comlink"
+phrases complex_phrases "root-cause, root cause, threat model"
+phrases lite_phrases "read-only, read only, readonly, flash-lite, flash lite, cost_tier=trivial, cost-tier=trivial, status check, health check, file list, symbol index"
+phrases standard_phrases "unit test, unit tests, smoke test, clean up, small fix, minor fix, simple fix, config update, doc update, update doc, update docs"
+
+set glob_exact "."
+phrases glob_parts "**"
+
+is_complex = match prior_complex | name_tokens | purpose_tokens | purpose
+    1 | _ | _ | _ -> "yes"
+    _ | any in complex_keywords | _ | _ -> "yes"
+    _ | _ | any in complex_keywords | _ -> "yes"
+    _ | _ | _ | contains complex_phrases -> "yes"
+    _ | _ | _ | _ -> "no"
+end
+
+is_mutating = match prior_mutating | name_tokens | purpose_tokens
+    1 | _ | _ -> "yes"
+    _ | any in mutating_keywords | _ -> "yes"
+    _ | _ | any in mutating_keywords -> "yes"
+    _ | _ | _ -> "no"
+end
+
+has_lite = match prior_lite_match | name | purpose | purpose_tokens
+    1 | _ | _ | _ -> "yes"
+    _ | in lite_bases | _ | _ -> "yes"
+    _ | starts lite_prefixes | _ | _ -> "yes"
+    _ | _ | contains lite_phrases | _ -> "yes"
+    _ | _ | _ | any in lite_keywords -> "yes"
+    _ | _ | _ | _ -> "no"
+end
+
+has_std = match prior_std_match | name | is_mutating | purpose_tokens | purpose
+    1 | _ | _ | _ | _ -> "yes"
+    _ | in standard_bases | _ | _ | _ -> "yes"
+    _ | starts standard_prefixes | _ | _ | _ -> "yes"
+    _ | _ | "yes" | _ | _ -> "yes"
+    _ | _ | _ | any in standard_keywords | _ -> "yes"
+    _ | _ | _ | _ | contains standard_phrases -> "yes"
+    _ | _ | _ | _ | _ -> "no"
+end
+
+has_conc = match prior_conc | conc_text | conc_tokens
+    1 | _ | _ -> "yes"
+    _ | contains conc_phrases | _ -> "yes"
+    _ | _ | any in conc_keywords -> "yes"
+    _ | _ | _ -> "no"
+end
+
+has_glob = match prior_glob | path_items | path_raw
+    1 | _ | _ -> "yes"
+    _ | any in glob_exact | _ -> "yes"
+    _ | _ | contains glob_parts -> "yes"
+    _ | _ | _ -> "no"
+end
+
+multi_file = match has_glob | path_count
+    "yes" | _ -> "yes"
+    _ | >= 3 -> "yes"
+    _ | _ -> "no"
+end
+
+multi_file_conc = match multi_file | has_conc
+    "yes" | "yes" -> "yes"
+    _ | _ -> "no"
+end
+
+lite_tier = match is_complex | is_mutating | has_lite
+    "yes" | _ | _ -> "no"
+    _ | "yes" | _ -> "no"
+    _ | _ | "yes" -> "yes"
+    _ | _ | _ -> "no"
+end
+
+# Sentinel "none" encodes Go's "" because `serve` requires a nonempty payload
+# (grant "" is Tier 2; docs/fari2.md section 11 item 9).
+auto_tier = match lite_tier | read_only | is_complex | has_conc | has_std
+    "yes" | _ | _ | _ | _ -> "trivial"
+    _ | 1 | _ | _ | _ -> "trivial"
+    _ | _ | "yes" | _ | _ -> "none"
+    _ | _ | _ | "yes" | _ -> "none"
+    _ | _ | _ | _ | "yes" -> "standard"
+    _ | _ | _ | _ | _ -> "none"
+end
+
+f_complex = a <say> $is_complex
+serve /complex $f_complex
+f_mutating = a <say> $is_mutating
+serve /mutating $f_mutating
+f_lite_match = a <say> $has_lite
+serve /lite_match $f_lite_match
+f_std_match = a <say> $has_std
+serve /std_match $f_std_match
+f_conc = a <say> $has_conc
+serve /conc $f_conc
+f_glob = a <say> $has_glob
+serve /glob $f_glob
+f_multi_file = a <say> $multi_file
+serve /multi_file $f_multi_file
+f_multi_file_conc = a <say> $multi_file_conc
+serve /multi_file_conc $f_multi_file_conc
+f_lite_tier = a <say> $lite_tier
+serve /lite_tier $f_lite_tier
+f_auto_tier = a <say> $auto_tier
+serve /auto_tier $f_auto_tier
