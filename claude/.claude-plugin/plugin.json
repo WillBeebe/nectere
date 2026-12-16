@@ -1,6 +1,6 @@
 {
   "name": "claude-nectere",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Run coordinated multi-agent swarms directly from Claude Code, Claude Desktop, or VS Code. Fan out parallel specialist agents in one shared codebase with exclusive file locks, share single-flight builds and tests, watch live progress in inline cards or the interactive terminal TUI, and gate work on independent reviewers.",
   "author": {
     "name": "Will Beebe"
