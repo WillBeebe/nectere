@@ -219,9 +219,8 @@ func (u *ComlinkUpstream) CallTool(ctx context.Context, call CallContext, toolNa
 	}
 	normalizedTool := mcp.NormalizeToolName(toolName)
 	// The general RPC transport can spill oversized replies to packet storage.
-	// Private Fari conversations must stay on the local daemon.
-	if normalizedTool == "nex_fari" {
-		return mcpErrorResult("nex_fari is local-only"), nil
+	if mcp.LocalMemberOnly(normalizedTool, args) {
+		return mcpErrorResult(normalizedTool + " operation is local-only"), nil
 	}
 	cleanArgs := StripCallerFields(args)
 

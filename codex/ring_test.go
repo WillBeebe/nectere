@@ -1,4 +1,4 @@
-package ring
+package codex
 
 import (
 	"context"

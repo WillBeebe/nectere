@@ -221,7 +221,7 @@ func openRelayTestStore(t *testing.T) *Store {
 	return st
 }
 
-func TestFariToolListingRequiresLocalCoordination(t *testing.T) {
+func TestPrivateToolListingRequiresLocalCoordination(t *testing.T) {
 	local := &DirectHTTPUpstream{isLoopback: true}
 	for _, tc := range []struct {
 		upstream Upstream
@@ -240,29 +240,39 @@ func TestFariToolListingRequiresLocalCoordination(t *testing.T) {
 		if rpcErr != nil || reject != nil {
 			t.Fatalf("tools/list: %v, %v", rpcErr, reject)
 		}
-		found := false
+		found := make(map[string]bool)
 		for _, def := range result.(map[string]any)["tools"].([]mcp.ToolDef) {
-			found = found || def.Name == "nex_fari"
+			found[def.Name] = true
 		}
-		if found != tc.want {
-			t.Fatalf("%T, scope=%q, peer=%q: listed Fari=%v, want %v", tc.upstream, tc.scope, tc.peer, found, tc.want)
+		if !found["nex_workspace"] || found["nex_fari"] != tc.want || found["nex_codex"] != tc.want {
+			t.Fatalf("%T, scope=%q, peer=%q: unexpected tools %v", tc.upstream, tc.scope, tc.peer, found)
 		}
 	}
 }
 
-func TestFariRejectsRemoteUpstreams(t *testing.T) {
+func TestPrivateToolsRejectRemoteUpstreams(t *testing.T) {
 	op := &fakeRemoteControlOperator{}
 	for _, upstream := range []Upstream{
 		NewComlinkUpstream(op, nil, []string{"alpha=012345"}, nil),
 		&DirectHTTPUpstream{isLoopback: false},
 	} {
-		res, err := upstream.CallTool(t.Context(), CallContext{}, "mcp_nectere_nex_fari", map[string]any{"action": "inbox"})
-		if err != nil || !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "local-only") {
-			t.Fatalf("%T must reject remote Fari calls: %+v, %v", upstream, res, err)
+		for _, tc := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{"mcp_nectere_nex_fari", map[string]any{"action": "inbox"}},
+			{"mcp_nectere_nex_codex", map[string]any{"action": "put", "value": "private record"}},
+			{"nex_workspace", map[string]any{"Action": " SCRIPTUM_OPEN ", "backend": "codex"}},
+			{"nex_workspace", map[string]any{"action": "scriptum_read"}},
+		} {
+			res, err := upstream.CallTool(t.Context(), CallContext{}, tc.tool, tc.args)
+			if err != nil || !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "local-only") {
+				t.Fatalf("%T must reject remote %s calls: %v", upstream, tc.tool, err)
+			}
 		}
 	}
 	if len(op.recorded()) != 0 {
-		t.Fatal("Fari call reached a remote peer")
+		t.Fatal("private call reached a remote peer")
 	}
 }
 
@@ -471,6 +481,12 @@ func TestComlinkUpstreamRoutingAndAttachments(t *testing.T) {
 	}
 	if _, hasCaller := calls[4].RawParams["_caller_conv_id"]; hasCaller {
 		t.Fatalf("expected _caller_* stripped before swarm RPC: %+v", calls[4].RawParams)
+	}
+
+	// The Scriptum restriction leaves ordinary workspace requests routable.
+	res, err = u.CallTool(ctx, call, "nex_workspace", map[string]any{"swarm_id": "swm-init-1", "action": "status"})
+	if got := op.recorded(); err != nil || res.IsError || len(got) != len(calls)+1 || got[len(calls)].RPCReq.Method != "nex_workspace" {
+		t.Fatal("ordinary workspace status did not reach the attached swarm")
 	}
 
 	// Verify formatWorkerAllowlist keeps valid 128-char peers while dropping non-128-char aliases.

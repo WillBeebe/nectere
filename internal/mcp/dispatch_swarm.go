@@ -476,6 +476,9 @@ func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRo
 		if verifiedSwarmID == "" || strArg(args, "task_name") == "" {
 			return nil, "", errors.New("scriptum requires explicit swarm_id and task_name")
 		}
+		if backend, ok := args["backend"]; ok && (action != "scriptum_open" || backend != "codex") {
+			return nil, "", errors.New("backend is only supported for scriptum_open with value codex")
+		}
 		if action == "scriptum_edit" || action == "scriptum_resolve" {
 			for _, field := range []string{"revision", "offset", "before", "after", "reason"} {
 				if args[field] == nil {

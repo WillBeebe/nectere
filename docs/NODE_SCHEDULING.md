@@ -9,6 +9,26 @@ Kubernetes-style **labels**, **taints**, **tolerations**, and **node
 selectors** on top of the existing scorer. The scorer keeps deciding
 *which* eligible host is best; labels decide *which hosts are eligible*.
 
+## Editing the MCP field descriptions
+
+Edit [node_sched_desc.fari](../internal/mcp/node_sched_desc.fari) for the
+descriptions of `node_selector`, `preferred_node_selector` and `tolerations`
+returned by `tools/list`. The scheduling algorithm stays in Go.
+
+Run `make build-mcp` to rebuild just the bridge. With `faric` on PATH,
+[schedgen](../internal/mcp/schedgen/main.go) compiles the program to Go,
+runs it with `-plan` and checks the three completed routes against the
+static reader. A mismatch fails the build. The generated constants live
+in `dist/.fari/`. A Go overlay gives them the original package filename
+so builds can reproduce the previous binary. Run `make generate-fari`
+to inspect just the generated file.
+
+Without `faric`, Make evaluates the same limited Fari syntax locally.
+Each route uses consecutive `<part>` frames from A, one `<end>` and a
+`serve` of that receipt. Keep each quoted fragment within 128 printable
+ASCII bytes. Plain `go build` and `go test` embed and read the source at
+startup. Use the Make targets for byte-identical builds.
+
 ## How a host is scored today
 
 1. **Hard rejects** (any one removes the host): offline, protocol too old,

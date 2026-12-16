@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
 // ToolDef matches the MCP 2025-03-26 tools/list Tool schema with optional
@@ -831,6 +832,19 @@ func buildToolDefinitions() []ToolDef {
 			}, "gate_id"),
 		},
 		{
+			Name:        "nex_codex",
+			Description: "Keep one signed record per writer in a local, in-memory Codex session. The coordinator opens and closes the session. Writers put their own records. Participants and the coordinator can get records. Use status to inspect the session. Only get returns a value.",
+			Meta:        map[string]any{"antigravity/alwaysLoad": true},
+			InputSchema: obj(map[string]any{
+				"swarm_id": str("Active local swarm ID"),
+				"action":   enumStr("Open, inspect, write, read or close a session", "open", "status", "put", "get", "close"),
+				"writers":  strArr("Exact swarm member names invited to write, required for open"),
+				"session":  str("Session ID returned by open or status, required for put, get and close"),
+				"writer":   str("Exact name of the member whose record to read, required for get"),
+				"value":    map[string]any{"type": "string", "minLength": 1, "maxLength": swarm.MaxCodexValueBytes, "description": "UTF-8 text of 1–8192 bytes, required for put. Retrying identical text is safe. A different value cannot replace it."},
+			}, "swarm_id", "action"),
+		},
+		{
 			Name:        "nex_fari",
 			Description: "Exchange signed, private Fari frames with another active swarm member in memory. Use inbox to discover your threads, read to fetch frames, or send to speak. A frame grants no approval or authority.",
 			Meta:        map[string]any{"antigravity/alwaysLoad": true},
@@ -985,6 +999,7 @@ func buildToolDefinitions() []ToolDef {
 				},
 				"task_name":      str("Scriptum integration task with an independent witness, owned_paths and outputs [patch, scriptum]"),
 				"contributors":   strArr("For scriptum_open: additional local worker names. The leased worker is included automatically."),
+				"backend":        enumStr("For scriptum_open, choose codex for one signed edit per writer against a common base", "codex"),
 				"replicated":     boolP("For scriptum_open, give the leased worker and exactly two invited local workers independent in-memory drafts. Use scriptum_sync to reconcile before reporting."),
 				"revision":       str("Scriptum revision returned by open, read, edit or sync. Required for edit, resolve, report and apply."),
 				"offset":         intP("Scriptum edit or resolution, zero-based UTF-8 byte offset in revision"),

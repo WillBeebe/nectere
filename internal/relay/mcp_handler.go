@@ -621,6 +621,11 @@ func (h *MCPHandler) preflightAuthz(requests []jsonRPCRequest, auth AuthContext)
 	return nil
 }
 
+func (h *MCPHandler) localUpstream(peer string) bool {
+	direct, ok := h.upstream.(*DirectHTTPUpstream)
+	return ok && direct != nil && direct.isLoopback && peer == ""
+}
+
 func (h *MCPHandler) dispatchSingleRequest(
 	ctx context.Context,
 	req jsonRPCRequest,
@@ -676,8 +681,8 @@ func (h *MCPHandler) dispatchSingleRequest(
 
 	case "tools/list":
 		filtered := FilterToolsForScopes(mcp.AppToolDefinitions(), auth.Scopes)
-		if direct, ok := h.upstream.(*DirectHTTPUpstream); !ok || direct == nil || !direct.isLoopback || peer != "" {
-			filtered = slices.DeleteFunc(filtered, func(d mcp.ToolDef) bool { return d.Name == "nex_fari" })
+		if !h.localUpstream(peer) {
+			filtered = slices.DeleteFunc(filtered, func(d mcp.ToolDef) bool { return mcp.LocalMemberOnly(d.Name, nil) })
 		}
 		h.logger.Log(AuditEvent{
 			Event:     "tools_list",
@@ -777,6 +782,9 @@ func (h *MCPHandler) dispatchSingleRequest(
 
 		if h.upstream == nil {
 			return nil, &jsonRPCErrorObj{Code: -32000, Message: ErrUpstreamUnavailable.Error()}, nil
+		}
+		if !h.localUpstream(peer) && mcp.LocalMemberOnly(normalizedName, cleanArgs) {
+			return mcpErrorResult(normalizedName + " operation is local-only"), nil, nil
 		}
 
 		sessionID := *sessionIDPtr

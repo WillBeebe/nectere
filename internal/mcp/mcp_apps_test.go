@@ -19,8 +19,8 @@ import (
 
 func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 	defs := ToolDefinitions()
-	if len(defs) != 33 {
-		t.Fatalf("expected 33 tools, got %d", len(defs))
+	if len(defs) != 34 {
+		t.Fatalf("expected 34 tools, got %d", len(defs))
 	}
 
 	wantEager := map[string]bool{
@@ -28,6 +28,7 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 		"nex_wait":         true,
 		"nex_work_report":  true,
 		"nex_board_read":   true,
+		"nex_codex":        true,
 		"nex_fari":         true,
 	}
 	wantUI := map[string]string{

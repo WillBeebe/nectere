@@ -2,6 +2,8 @@
 
 **You do not need any of these tools to run local Nectere swarms.** Nectere ships with embedded [Nexum](https://github.com/WillBeebe/nexum) and works offline inside a single checkout out of the box.
 
+Local swarms also include [Codex](codex.md) for signed shared memory, [Scriptum](scriptum.md) for file edits and [Fari](fari.md) for private conversations. All three work across supported agent hosts, including the [OpenAI Codex driver](CODEX_DRIVER.md).
+
 Install or configure a companion tool from the ContainerLabs stack only when your workflow needs one of the specific jobs below.
 
 ## Run work across multiple machines

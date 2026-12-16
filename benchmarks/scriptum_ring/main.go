@@ -22,8 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/codex"
 	"github.com/WillBeebe/nectere/internal/scriptum"
-	"github.com/WillBeebe/nectere/internal/scriptum/ring"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -195,7 +195,7 @@ func run(ctx context.Context, nodes, writers int, dir string) error {
 			return err
 		}
 		cfg.Pins = append(cfg.Pins, pin)
-		cfg.Plan.Hosts = append(cfg.Plan.Hosts, ring.Host{Key: m.Host, Domain: fmt.Sprintf("node-%d", i)})
+		cfg.Plan.Hosts = append(cfg.Plan.Hosts, codex.Host{Key: m.Host, Domain: fmt.Sprintf("node-%d", i)})
 		for j, pub := range m.Writers {
 			cfg.Plan.Writers[i+nodes*j] = pub
 		}

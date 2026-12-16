@@ -1,4 +1,4 @@
-package ring
+package codex
 
 import (
 	"context"
@@ -13,8 +13,6 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-type transport = func(context.Context, string, []byte) ([]byte, error)
-
 type batch struct {
 	owner   string
 	indexes []int
@@ -23,15 +21,15 @@ type batch struct {
 	err     error
 }
 
-// Replicate asks all three owners to retain each proposal, then asks them to
+// Replicate asks all three owners to retain each record, then asks them to
 // retain its two-owner certificate. Success requires two authenticated
-// confirmations for every proposal. An error can leave partial state. Retry
+// confirmations for every record. An error can leave partial state. Retry
 // with identical records. call may run concurrently for different peers.
-func (s *Store) Replicate(ctx context.Context, records []Record, call transport) ([]Entry, error) {
+func (s *Store) Replicate(ctx context.Context, records []Record, call Call) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(records) == 0 || len(records) > maxWriters || call == nil {
+	if len(records) == 0 || len(records) > MaxWriters || call == nil {
 		return nil, errInvalid
 	}
 	out := make([]Entry, len(records))
@@ -46,11 +44,11 @@ func (s *Store) Replicate(ctx context.Context, records []Record, call transport)
 		}
 		seen[v.Writer] = true
 		v.Body = slices.Clone(v.Body)
-		if err := s.verify(v); err != nil {
+		if err := s.checkRecord(v); err != nil {
 			return nil, err
 		}
 		out[i] = Entry{Record: v, Certificate: Certificate{Writer: v.Writer, Digest: v.digest()}}
-		// Reserve space for the larger of a proposal or a fixed-size
+		// Reserve space for the larger of a record or a fixed-size
 		// certificate, and one envelope. Both phases use the same batches.
 		cost := max(768, 128+base64.StdEncoding.EncodedLen(len(v.Body)))
 		for _, owner := range s.ring.Owners(s.session, v.Writer) {
@@ -82,9 +80,9 @@ func (s *Store) Replicate(ctx context.Context, records []Record, call transport)
 			return nil, err
 		}
 
-		var votes [][3]Receipt
+		var votes [][Replicas]Receipt
 		if !commit {
-			votes = make([][3]Receipt, len(out))
+			votes = make([][Replicas]Receipt, len(out))
 		}
 		counts := make([]int, len(out))
 		failures := make([]error, len(out))
@@ -103,19 +101,19 @@ func (s *Store) Replicate(ctx context.Context, records []Record, call transport)
 			}
 		}
 		for i, n := range counts {
-			if n < 2 {
-				return nil, fmt.Errorf("ring: no quorum for %s (%d of 3): %w", out[i].Record.Writer, n, failures[i])
+			if n < Quorum {
+				return nil, fmt.Errorf("codex: no quorum for %s (%d of 3): %w", out[i].Record.Writer, n, failures[i])
 			}
 			if !commit {
 				slices.SortFunc(votes[i][:n], func(a, b Receipt) int { return strings.Compare(a.Owner, b.Owner) })
-				copy(out[i].Certificate.Receipts[:], votes[i][:2])
+				copy(out[i].Certificate.Receipts[:], votes[i][:Quorum])
 			}
 		}
 	}
 	return out, nil
 }
 
-func (s *Store) exchange(ctx context.Context, b *batch, entries []Entry, commit bool, call transport) (response, error) {
+func (s *Store) exchange(ctx context.Context, b *batch, entries []Entry, commit bool, call Call) (response, error) {
 	req := request{Ring: s.ring.digest, Session: s.session, Sender: s.id, Target: b.owner}
 	for _, i := range b.indexes {
 		if commit {
@@ -141,19 +139,19 @@ func (s *Store) exchange(ctx context.Context, b *batch, entries []Entry, commit 
 
 	var reply response
 	if !canonical(raw, &reply) {
-		return response{}, errors.New("ring: invalid response")
+		return response{}, errors.New("codex: invalid response")
 	}
 	if commit {
 		if reply.Receipts != nil || nex.Verify(s.ring.keys[b.owner], protocol+"/installed", req, reply.Confirmation) != nil {
-			return response{}, errors.New("ring: invalid certificate confirmation")
+			return response{}, errors.New("codex: invalid certificate confirmation")
 		}
 	} else {
 		if reply.Confirmation != nil || len(reply.Receipts) != len(b.indexes) {
-			return response{}, errors.New("ring: missing receipts")
+			return response{}, errors.New("codex: missing receipts")
 		}
 		for j, v := range reply.Receipts {
 			if v.Owner != b.owner || s.ring.verifyReceipt(s.session, entries[b.indexes[j]].Certificate, v) != nil {
-				return response{}, errors.New("ring: invalid receipt")
+				return response{}, errors.New("codex: invalid receipt")
 			}
 		}
 	}

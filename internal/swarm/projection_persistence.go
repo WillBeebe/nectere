@@ -2,6 +2,8 @@ package swarm
 
 import (
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/state"
 )
 
 func (m *Manager) markDirtyLocked(ls *liveSwarm) {
@@ -220,6 +222,27 @@ func (ls *liveSwarm) readBoardLocked() ([]BoardEntry, error) {
 	ls.boardLoaded = true
 	ls.boardLoadedAtomic.Store(true)
 	return ls.boardCache, nil
+}
+
+//go:generate go run ./projectiongen
+
+// Each true fact raises its note by one octave in state_dirty_projection.fari.
+// Only an explicit "rows" response can omit unchanged records.
+func (ls *liveSwarm) dirtySnapshotLocked(store SwarmStateStore, dirty SwarmDirtySet) *SwarmSnapshot {
+	notes := []uint16{1, 3, 5}
+	if writer, ok := store.(state.SelectiveDirtySnapshotWriter); ok {
+		notes[0] = 8
+		if writer.SupportsSelectiveDirtySnapshot() {
+			notes[1] = 10
+		}
+	}
+	if dirty.All {
+		notes[2] = 12
+	}
+	if choice, err := DirtySnapshotChoice(notes); err == nil && choice == "rows" {
+		return ls.aggregate.DirtySnapshot(dirty)
+	}
+	return ls.snapshotLocked()
 }
 
 // flushDirtyLocked persists accumulated row-level dirty entities via SwarmStateStore.

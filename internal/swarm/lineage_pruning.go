@@ -214,6 +214,7 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	ls.aggregate.CloseSwarmAttention(status)
 	ls.active.Store(false)
 	ls.closeFariLocked("")
+	ls.closeCodexLocked()
 	draft := ls.detachScriptumLocked()
 	ls.idxDirty.Store(true)
 
@@ -482,6 +483,7 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 	node.aggregate.CloseSwarmAttention(SwarmStatusPruned)
 	node.active.Store(false)
 	node.closeFariLocked("")
+	node.closeCodexLocked()
 	draft := node.detachScriptumLocked()
 	node.idxDirty.Store(true)
 

@@ -65,20 +65,22 @@ func newComlinkSwarmRPCHandler(swarmMgr *swarm.Manager, mcpExec *mcp.Executor) c
 		if mcpExec == nil {
 			return swarm.RemoteSwarmRPCResult{}, errors.New("mcp executor unavailable")
 		}
-		switch mcp.NormalizeToolName(req.Method) {
-		case "nex_compute", "nex_fari":
+		method := mcp.NormalizeToolName(req.Method)
+		args := make(map[string]any)
+		localOnly := method == "nex_compute" || mcp.LocalMemberOnly(method, nil)
+		if !localOnly && len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &args); err != nil {
+				return swarm.RemoteSwarmRPCResult{}, fmt.Errorf("decode swarm RPC params: %w", err)
+			}
+			localOnly = mcp.LocalMemberOnly(method, args)
+		}
+		if localOnly {
 			return swarm.RemoteSwarmRPCResult{
 				SwarmID: req.SwarmID,
 				Method:  req.Method,
 				OK:      false,
 				Error:   fmt.Sprintf("swarm RPC denied: %s is local-only", req.Method),
 			}, nil
-		}
-		args := make(map[string]any)
-		if len(req.Params) > 0 {
-			if err := json.Unmarshal(req.Params, &args); err != nil {
-				return swarm.RemoteSwarmRPCResult{}, fmt.Errorf("decode swarm RPC params: %w", err)
-			}
 		}
 		if args == nil {
 			args = make(map[string]any)

@@ -770,16 +770,8 @@ func adaptSkillForClaude(raw string) string {
 		new string
 	}{
 		{
-			"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`33` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):",
-		},
-		{
-			"via the `nectere_nectere` MCP server (**`29` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`33` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):",
-		},
-		{
-			"via the `nectere_nectere` MCP server (**`33` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`33` `nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):",
+			"`nex_*` MCP tools**):",
+			"`nex_*` MCP tools** — stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=claude` and `NECTERE_AUTO_DAEMON=1` for interactive Claude Code / Desktop / VS Code sessions, `.mcpb` / `claude_desktop_config.json` for Claude Desktop Chat inline `ui://` cards, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` for spawned headless `claude -p` workers):",
 		},
 		{
 			"waking idle members via debounced Language Server notifications.",

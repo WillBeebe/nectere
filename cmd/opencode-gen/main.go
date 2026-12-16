@@ -468,16 +468,8 @@ func adaptSkillForOpenCode(raw string) string {
 		new string
 	}{
 		{
-			"via the `nectere_nectere` MCP server (**`31` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`33` `nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):",
-		},
-		{
-			"via the `nectere_nectere` MCP server (**`29` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`33` `nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):",
-		},
-		{
-			"via the `nectere_nectere` MCP server (**`33` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`33` `nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):",
+			"`nex_*` MCP tools**):",
+			"`nex_*` MCP tools** — local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=opencode` and `NECTERE_AUTO_DAEMON=1` configured via `opencode.json` / `plugins/nectere.ts` for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` for spawned headless `opencode run` / `opencode acp` workers):",
 		},
 		{
 			"waking idle members via debounced Language Server notifications.",

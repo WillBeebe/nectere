@@ -90,6 +90,7 @@ var toolPolicies = map[string]toolScopePolicy{
 	"nex_accord_vote":     toolScopeCoord,
 	"nex_accord_resolve":  toolScopeCoord,
 	"nex_accord_attest":   toolScopeCoord,
+	"nex_codex":           toolScopeCoord,
 	"nex_fari":            toolScopeCoord,
 	"nex_board_post":      toolScopeCoord,
 	"nex_wait":            toolScopeCoord,

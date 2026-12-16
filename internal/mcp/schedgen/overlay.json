@@ -1,0 +1,6 @@
+{
+  "Replace": {
+    "internal/mcp/fari_embed.go": "",
+    "internal/mcp/node_sched_desc.go": "dist/.fari/node_sched_desc.go"
+  }
+}

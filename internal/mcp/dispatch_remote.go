@@ -10,6 +10,30 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
+// LocalMemberOnly identifies operations that need a verified local caller
+// and must never be forwarded through generic remote swarm RPC.
+func LocalMemberOnly(tool string, args map[string]any) bool {
+	switch NormalizeToolName(tool) {
+	case "nex_fari", "nex_codex":
+		return true
+	case "nex_workspace":
+		// Check all spellings before normalization can discard a duplicate.
+		// Dotted paths and singleton arrays can also produce a scalar action.
+		for key, value := range args {
+			field, _, _ := strings.Cut(key, ".")
+			if !strings.EqualFold(strings.TrimSpace(field), "action") {
+				continue
+			}
+			var issues []ArgSchemaIssue
+			v, _, _ := coerceStringTracked("nex_workspace", "action", value, "action", func(string) {}, &issues)
+			if action, ok := v.(string); ok && strings.HasPrefix(strings.ToLower(action), "scriptum_") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (e *Executor) remoteControlBridge() swarm.RemoteControlBridge {
 	if e == nil || e.Swarms == nil {
 		return nil
@@ -18,11 +42,11 @@ func (e *Executor) remoteControlBridge() swarm.RemoteControlBridge {
 }
 
 func (e *Executor) resolveRemoteAttachment(callerConvID, explicitSwarmID, toolName, action, taskName, gateID string) (swarm.RemoteAttachment, bool) {
-	if e == nil || e.Swarms == nil {
+	if e == nil || e.Swarms == nil || LocalMemberOnly(toolName, nil) {
 		return swarm.RemoteAttachment{}, false
 	}
 	switch toolName {
-	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_federation_peers", "nex_workspace", "nex_verify_run", "nex_compute", "nex_fari", DashboardLinkTool:
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_federation_peers", "nex_workspace", "nex_verify_run", "nex_compute", DashboardLinkTool:
 		return swarm.RemoteAttachment{}, false
 	}
 	store, err := e.Swarms.RemoteAttachmentStore()

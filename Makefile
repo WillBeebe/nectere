@@ -15,17 +15,28 @@ DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz
 
 all: build
 
+# Keep Fari's Go output in the build directory. Go sees the original package
+# filename, which also keeps the package and executable build IDs stable.
+FARI_OVERLAY := -overlay=internal/mcp/schedgen/overlay.json
+.PHONY: generate-fari build-mcp
+generate-fari:
+	GOCACHE=$(GOCACHE) go run ./internal/mcp/schedgen
+	GOCACHE=$(abspath $(GOCACHE)) go -C internal/swarm run ./projectiongen -auto
+
+build-mcp: generate-fari
+	mkdir -p bin
+	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o bin/nectere-mcp ./cmd/nectere-mcp
+
 tidy:
 	GOCACHE=$(GOCACHE) go mod tidy
 
-build:
+build: build-mcp
 	mkdir -p sidecars/dag_runner bin
-	GOCACHE=$(GOCACHE) go build -o sidecars/dag_runner/dag-runner ./cmd/dag-runner
-	GOCACHE=$(GOCACHE) go build -o bin/dag-ctl ./cmd/dag-ctl
+	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o sidecars/dag_runner/dag-runner ./cmd/dag-runner
+	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o bin/dag-ctl ./cmd/dag-ctl
 	GOCACHE=$(GOCACHE) go build -o bin/fides ./cmd/fides
-	GOCACHE=$(GOCACHE) go build -o bin/nectere-mcp ./cmd/nectere-mcp
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-hook ./cmd/nectere-hook
-	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-ext ./cmd/nectere-ext
+	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -ldflags="-s -w" -o bin/nectere-ext ./cmd/nectere-ext
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
@@ -43,9 +54,9 @@ build-tui:
 	cd claude/tui && CGO_ENABLED=0 GOCACHE=$(abspath $(GOCACHE)) go build -trimpath -ldflags="-s -w -X main.Version=$$(tr -d '[:space:]' < ../../.runtime_version)" -o ../../bin/nectere-tui ./cmd/nectere-tui
 	chmod +x bin/nectere-tui
 
-build-relay:
+build-relay: generate-fari
 	mkdir -p bin
-	CGO_ENABLED=0 GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o bin/nectere-relay ./cmd/nectere-relay
+	CGO_ENABLED=0 GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -trimpath -ldflags="-s -w" -o bin/nectere-relay ./cmd/nectere-relay
 	chmod +x bin/nectere-relay
 
 .PHONY: test-swarm-fast
@@ -106,15 +117,15 @@ dist-checksums:
 verify-dist-platform:
 	python3 .github/scripts/verify-bundles.py "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
 
-dist:
+dist: generate-fari
 	rm -rf $(DIST_STAGE) $(DIST_TARBALL)
 	mkdir -p $(DIST_STAGE)/sidecars/dag_runner $(DIST_STAGE)/bin $(DIST_STAGE)/agents
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/sidecars/dag_runner/dag-runner ./cmd/dag-runner
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/sidecars/dag_runner/dag-runner ./cmd/dag-runner
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/fides ./cmd/fides
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-ext ./cmd/nectere-ext
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-ext ./cmd/nectere-ext
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
@@ -202,12 +213,12 @@ DIST_COMMON_TARGETS := $(addprefix $(DIST_COMMON_BIN_STAGE)/,$(DIST_COMMON_CMDS)
 dist-common-bins: $(DIST_COMMON_TARGETS)
 	chmod +x $(DIST_COMMON_BIN_STAGE)/*
 
-dist-common-stage:
+dist-common-stage: generate-fari
 	rm -rf $(DIST_COMMON_BIN_STAGE)
 	mkdir -p $(DIST_COMMON_BIN_STAGE)
 
 $(DIST_COMMON_TARGETS): $(DIST_COMMON_BIN_STAGE)/%: dist-common-stage
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(DIST_COMMON_GO_BUILD_FLAGS) -o $@ ./cmd/$*
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) $(DIST_COMMON_GO_BUILD_FLAGS) -o $@ ./cmd/$*
 
 CODEX_DIST_STAGE := $(DIST_DIR)/staging/codex-nectere
 CODEX_DIST_TARBALL := $(DIST_DIR)/codex-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
@@ -372,10 +383,10 @@ dist-claude-mcpb: claude-agents dist-common-bins
 RELAY_DIST_STAGE := $(DIST_DIR)/staging/nectere-relay
 RELAY_DIST_TARBALL := $(DIST_DIR)/nectere-relay-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 
-dist-relay:
+dist-relay: generate-fari
 	rm -rf $(RELAY_DIST_STAGE) $(RELAY_DIST_TARBALL)
 	mkdir -p $(RELAY_DIST_STAGE)/bin $(RELAY_DIST_STAGE)/deploy/relay $(RELAY_DIST_STAGE)/docs
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(RELAY_DIST_STAGE)/bin/nectere-relay ./cmd/nectere-relay
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -trimpath -ldflags="-s -w" -o $(RELAY_DIST_STAGE)/bin/nectere-relay ./cmd/nectere-relay
 	chmod +x $(RELAY_DIST_STAGE)/bin/nectere-relay
 	cp -R deploy/relay/. $(RELAY_DIST_STAGE)/deploy/relay/
 	cp docs/RELAY.md $(RELAY_DIST_STAGE)/docs/

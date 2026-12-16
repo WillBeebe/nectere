@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -93,6 +94,10 @@ func (r *Registry) Seal(revision string, signer func(string) (nex.Identity, erro
 func Replay(base, revision, proof string) (Snapshot, error) {
 	if len(proof) > 8<<20 || len(base) > maxFileBytes {
 		return Snapshot{}, ErrMismatch
+	}
+	// Canonical workspace proofs on Codex start with the signed session ID.
+	if strings.HasPrefix(proof, `{"Session":`) {
+		return replayRingEvidence(nil, base, revision, proof)
 	}
 	var ev evidence
 	if err := json.Unmarshal([]byte(proof), &ev); err != nil {

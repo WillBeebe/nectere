@@ -22,11 +22,13 @@ type ScriptumRequest struct {
 	Path         string   `json:"path"`
 	Contributors []string `json:"contributors"`
 	Replicated   bool     `json:"replicated"`
+	Backend      string   `json:"backend,omitempty"`
 	FariID       string   `json:"fari_id"`
 	scriptum.Edit
 }
 
 type ScriptumResponse struct {
+	Backend  string             `json:"backend,omitempty"`
 	Action   string             `json:"action"`
 	TaskName string             `json:"task_name"`
 	Revision string             `json:"revision,omitempty"`
@@ -59,7 +61,7 @@ func (s *scriptumSession) close() {
 	if s == nil {
 		return
 	}
-	if cluster, ok := s.registry.(*scriptum.Cluster); ok {
+	if cluster, ok := s.registry.(interface{ Close() error }); ok {
 		if err := cluster.Close(); err != nil {
 			log.Printf("[swarm] close Scriptum replicas: %v", err)
 		}
@@ -101,6 +103,12 @@ func scriptumRoot(uris []string) (string, error) {
 func (m *Manager) openScriptumLocked(ls *liveSwarm, t *TaskRecord, req ScriptumRequest) (*scriptumSession, error) {
 	if ls.scriptum != nil {
 		return nil, errors.New("scriptum: apply or discard the current draft first")
+	}
+	if req.Backend != "" && req.Backend != "codex" {
+		return nil, errors.New("scriptum: unknown backend")
+	}
+	if req.Backend == "codex" && req.Replicated {
+		return nil, errors.New("scriptum: choose backend=codex or replicated=true")
 	}
 	if req.Replicated && len(req.Contributors) != 2 {
 		return nil, errors.New("scriptum: replicated drafts require exactly two contributors in addition to the leased worker")
@@ -146,7 +154,17 @@ func (m *Manager) openScriptumLocked(ls *liveSwarm, t *TaskRecord, req ScriptumR
 		return nil, err
 	}
 	s.ownerID = pins[0].ID()
-	if req.Replicated {
+	if req.Backend == "codex" {
+		// RingPlan pins one specific independent approval. Nexum still
+		// enforces every additional witness required by the task.
+		name := t.RequiredWitnesses[0]
+		member := ls.aggregate.Member(name)
+		witness, ok, keyErr := ls.vault.PublicKey(name)
+		if keyErr != nil || !ok || member == nil || member.State == MemberStateKilled || witness.ID() != member.PublicID {
+			return nil, errors.New("scriptum: Codex needs a pinned independent witness")
+		}
+		s.registry, err = scriptum.NewCodexDraft(req.Path, base, t.TaskID, t.Generation, pins, witness)
+	} else if req.Replicated {
 		s.registry, err = scriptum.NewCluster(req.Path, base, t.TaskID, t.Generation, pins)
 	} else {
 		var registry *scriptum.Registry
@@ -241,6 +259,11 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 		return nil, errors.New("scriptum: coordinator required")
 	}
 	res := &ScriptumResponse{Action: action, TaskName: req.TaskName}
+	if s != nil {
+		if _, ok := s.registry.(*scriptum.CodexDraft); ok {
+			res.Backend = "codex"
+		}
+	}
 	if action != "scriptum_open" && (s == nil || s.task != req.TaskName) {
 		return nil, errors.New("scriptum: no open draft for this task")
 	}
@@ -263,6 +286,7 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 		if err != nil {
 			return nil, err
 		}
+		res.Backend = req.Backend
 	}
 	if t.TaskID != s.taskID || t.Generation != s.generation || t.Assignee != s.owner {
 		return nil, errors.New("scriptum: task generation changed, discard this draft")
@@ -325,7 +349,9 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 		if !coord && !invited {
 			return nil, errors.New("scriptum: only the coordinator or an invited worker can sync")
 		}
-		cluster, ok := s.registry.(*scriptum.Cluster)
+		cluster, ok := s.registry.(interface {
+			Sync(context.Context) (scriptum.Snapshot, error)
+		})
 		if !ok {
 			return nil, errors.New("scriptum: sync requires a replicated draft")
 		}

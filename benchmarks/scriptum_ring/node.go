@@ -14,9 +14,8 @@ import (
 	"sync/atomic"
 
 	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/nectere/codex"
 	"github.com/WillBeebe/nectere/internal/scriptum"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
-	"github.com/WillBeebe/nectere/internal/scriptum/ring"
 	"github.com/WillBeebe/nectere/internal/scriptum/ringtest"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -28,16 +27,16 @@ type worker struct {
 	keys     []nex.Identity
 	claim    *ringtest.Claim
 	draft    *scriptum.RingDraft
-	node     *scriptum.RingNode
-	rpc      *link.RPC
+	node     *codex.Node
+	rpc      *codex.RPC
 	phone    *handset.Phone
 	events   chan handset.Event
-	entries  []ring.Entry
+	entries  []codex.Entry
 	view     scriptum.Snapshot
 	seals    atomic.Pointer[map[string][]byte]
 	start    chan struct{}
 	done     sync.WaitGroup
-	records  []ring.Record
+	records  []codex.Record
 	signErrs []error
 }
 
@@ -177,7 +176,7 @@ func (w *worker) listen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w.rpc = link.NewRPC(w.phone, func(peer string, payload []byte) ([]byte, error) {
+	w.rpc = codex.NewRPC(w.phone, func(peer string, payload []byte) ([]byte, error) {
 		if string(payload) == "seals" && peer == w.Pins[0].Owner.ID() {
 			if s := w.seals.Load(); s != nil {
 				return json.Marshal(*s)
@@ -231,7 +230,7 @@ func (w *worker) arm(ctx context.Context) error {
 	if base != w.Base {
 		return scriptum.ErrMismatch
 	}
-	w.records = make([]ring.Record, len(w.keys))
+	w.records = make([]codex.Record, len(w.keys))
 	w.signErrs = make([]error, len(w.keys))
 	w.start = make(chan struct{})
 	var ready sync.WaitGroup

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/scriptum/ring"
+	"github.com/WillBeebe/nectere/codex"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -26,17 +26,16 @@ type RingPlan struct {
 	Generation uint64
 	Writers    []nex.Public
 	Witness    nex.Public
-	Hosts      []ring.Host
+	Hosts      []codex.Host
 }
 
 const ringDomain = "nectere/scriptum/ring/one-cut/v1"
 
 // RingDraft is an immutable verification context. It holds no signing keys.
 type RingDraft struct {
-	placement           *ring.Ring
+	placement           *codex.Ring
 	session, path, base string
 	pins                map[string]nex.Public
-	hosts               map[string]bool
 }
 
 func NewRingDraft(p RingPlan, base string) (*RingDraft, error) {
@@ -52,7 +51,7 @@ func NewRingDraft(p RingPlan, base string) (*RingDraft, error) {
 		len(p.Writers) == 0 || len(p.Writers) > decision.MaxAuthors || p.Witness.Validate() != nil {
 		return nil, ErrMismatch
 	}
-	placement, err := ring.New(p.Hosts)
+	placement, err := codex.New(p.Hosts)
 	if err != nil {
 		return nil, err
 	}
@@ -65,10 +64,6 @@ func NewRingDraft(p RingPlan, base string) (*RingDraft, error) {
 		return nil, err
 	}
 	d := &RingDraft{placement: placement, session: session, path: p.Path, base: base, pins: make(map[string]nex.Public, len(p.Writers))}
-	d.hosts = make(map[string]bool, len(p.Hosts))
-	for _, host := range p.Hosts {
-		d.hosts[host.Key.ID()] = true
-	}
 	for _, pub := range p.Writers {
 		if bytes.Equal(pub.Signing, p.Witness.Signing) {
 			return nil, errors.New("scriptum: witness cannot contribute")
@@ -78,52 +73,69 @@ func NewRingDraft(p RingPlan, base string) (*RingDraft, error) {
 	return d, nil
 }
 
-func (d *RingDraft) Session() string       { return d.session }
-func (d *RingDraft) Placement() *ring.Ring { return d.placement }
+func (d *RingDraft) Session() string        { return d.session }
+func (d *RingDraft) Placement() *codex.Ring { return d.placement }
 
 type ringEvent struct {
 	Edit Edit
 	Node decision.Node
+	Fari *Citation `json:"Fari,omitempty"`
 }
 
-func (d *RingDraft) statement(writer string, e Edit) (decision.Record, error) {
+func (d *RingDraft) statement(writer string, e Edit, ref *Citation) (decision.Record, error) {
 	if _, ok := d.pins[writer]; !ok || e.Revision != d.session || e.Before == e.After || e.Offset < 0 || e.Offset > len(d.base) ||
 		!strings.HasPrefix(d.base[e.Offset:], e.Before) || (e.Offset < len(d.base) && !utf8.RuneStart(d.base[e.Offset])) ||
 		validateText(e.Before) != nil || validateText(e.After) != nil || len(e.Reason) > 4096 ||
 		strings.TrimSpace(e.Reason) == "" || !utf8.ValidString(e.Reason) {
 		return decision.Record{}, ErrConflict
 	}
-	return decision.Record{Author: writer, Ledger: d.session, Scope: digest(d.path), Content: nex.Hash(e)}, nil
+	content := nex.Hash(e)
+	if ref != nil {
+		// All edits are against the original base. No proposal in this
+		// round can depend on another proposal from the same round.
+		if ref.Scope.Decision != "" || verifyFrame(ref, writer, d.session, func(id string) (nex.Public, bool) {
+			pub, ok := d.pins[id]
+			return pub, ok
+		}) != nil {
+			return decision.Record{}, ErrMismatch
+		}
+		content = nex.Hash([2]string{content, nex.Hash(ref)})
+	}
+	return decision.Record{Author: writer, Ledger: d.session, Scope: digest(d.path), Content: content}, nil
 }
 
-func (d *RingDraft) Sign(key nex.Identity, e Edit) (ring.Record, error) {
+func (d *RingDraft) Sign(key nex.Identity, e Edit) (codex.Record, error) {
+	return d.sign(key, e, nil)
+}
+
+func (d *RingDraft) sign(key nex.Identity, e Edit, ref *Citation) (codex.Record, error) {
 	pub, err := key.Public()
 	if err != nil {
-		return ring.Record{}, err
+		return codex.Record{}, err
 	}
-	r, err := d.statement(pub.ID(), e)
+	r, err := d.statement(pub.ID(), e, ref)
 	if err != nil {
-		return ring.Record{}, err
+		return codex.Record{}, err
 	}
 	node, err := decision.Sign(key, r)
 	if err != nil {
-		return ring.Record{}, err
+		return codex.Record{}, err
 	}
-	raw, err := json.Marshal(ringEvent{e, node})
-	if err != nil || len(raw) > ring.MaxBodyBytes {
-		return ring.Record{}, ErrMismatch
+	raw, err := json.Marshal(ringEvent{e, node, ref})
+	if err != nil || len(raw) > codex.MaxBodyBytes {
+		return codex.Record{}, ErrMismatch
 	}
-	return ring.Record{Writer: pub.ID(), Body: raw}, nil
+	return codex.Record{Writer: pub.ID(), Body: raw}, nil
 }
 
 // decode reconstructs the signed intent. This cut has no earlier author
 // heads or dependent edits, so even a correctly signed foreign edge fails.
-func (d *RingDraft) decode(r ring.Record) (ringEvent, error) {
+func (d *RingDraft) decode(r codex.Record) (ringEvent, error) {
 	var ev ringEvent
-	if len(r.Body) > ring.MaxBodyBytes || json.Unmarshal(r.Body, &ev) != nil {
+	if len(r.Body) > codex.MaxBodyBytes || json.Unmarshal(r.Body, &ev) != nil {
 		return ev, ErrMismatch
 	}
-	record, err := d.statement(r.Writer, ev.Edit)
+	record, err := d.statement(r.Writer, ev.Edit, ev.Fari)
 	if err != nil {
 		return ev, err
 	}
@@ -135,7 +147,7 @@ func (d *RingDraft) decode(r ring.Record) (ringEvent, error) {
 	return ev, nil
 }
 
-func (d *RingDraft) Verify(r ring.Record) error {
+func (d *RingDraft) Verify(r codex.Record) error {
 	_, err := d.decode(r)
 	return err
 }
@@ -149,7 +161,7 @@ type proposed struct {
 // Review verifies the storage certificates and every signed splice before
 // grouping overlapping ranges. Gaps have even coordinates, bytes have odd
 // coordinates. This keeps endpoint inserts separate from replacements.
-func (d *RingDraft) Review(entries []ring.Entry) (Snapshot, error) {
+func (d *RingDraft) Review(entries []codex.Entry) (Snapshot, error) {
 	if len(entries) != len(d.pins) {
 		return Snapshot{}, ErrMismatch
 	}
@@ -174,7 +186,11 @@ func (d *RingDraft) Review(entries []ring.Entry) (Snapshot, error) {
 		}
 		id := ev.Node.ID()
 		edits = append(edits, proposed{ev, id, lo, hi})
-		out.Decisions[id] = Decision{Author: writer, Reason: e.Reason}
+		info := Decision{Author: writer, Reason: e.Reason}
+		if ev.Fari != nil {
+			info.FariID = ev.Fari.Node.ID()
+		}
+		out.Decisions[id] = info
 	}
 	sort.Slice(edits, func(i, j int) bool {
 		a, b := edits[i], edits[j]
@@ -256,8 +272,9 @@ func (d *RingDraft) Confirm(key nex.Identity, revision string) ([]byte, error) {
 
 type ringEvidence struct {
 	Session, Revision string
-	Entries           []ring.Entry
+	Entries           []codex.Entry
 	Seals             map[string][]byte
+	Plan              *RingPlan `json:"Plan,omitempty"`
 }
 
 func (d *RingDraft) checkSeals(view Snapshot, seals map[string][]byte) error {
@@ -275,7 +292,11 @@ func (d *RingDraft) checkSeals(view Snapshot, seals map[string][]byte) error {
 	return nil
 }
 
-func (d *RingDraft) Seal(entries []ring.Entry, seals map[string][]byte) (Submission, error) {
+func (d *RingDraft) Seal(entries []codex.Entry, seals map[string][]byte) (Submission, error) {
+	return d.seal(entries, seals, nil)
+}
+
+func (d *RingDraft) seal(entries []codex.Entry, seals map[string][]byte, plan *RingPlan) (Submission, error) {
 	v, err := d.Review(entries)
 	if err != nil {
 		return Submission{}, err
@@ -285,7 +306,7 @@ func (d *RingDraft) Seal(entries []ring.Entry, seals map[string][]byte) (Submiss
 	}
 	ordered := slices.Clone(entries)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Record.Writer < ordered[j].Record.Writer })
-	proof, err := json.Marshal(ringEvidence{d.session, v.Revision, ordered, seals})
+	proof, err := json.Marshal(ringEvidence{d.session, v.Revision, ordered, seals, plan})
 	if err != nil || len(proof) > 8<<20 {
 		return Submission{}, ErrMismatch
 	}
@@ -295,13 +316,34 @@ func (d *RingDraft) Seal(entries []ring.Entry, seals map[string][]byte) (Submiss
 // ReplayRing uses a pinned plan and independently obtained review root.
 // Replay proves convergence and authorship. Publication also needs a handoff.
 func ReplayRing(p RingPlan, base, revision string, sub Submission) (Snapshot, error) {
-	d, err := NewRingDraft(p, base)
+	v, err := replayRingEvidence(&p, base, revision, sub.Evidence)
 	if err != nil {
 		return Snapshot{}, err
 	}
+	if v.Patch != sub.Patch {
+		return Snapshot{}, ErrMismatch
+	}
+	return v, nil
+}
+
+// The workspace artifact embeds its plan. The original process trial
+// supplies the plan separately. Both bind the plan to the pinned root.
+func replayRingEvidence(p *RingPlan, base, revision, proof string) (Snapshot, error) {
 	var ev ringEvidence
-	if len(sub.Evidence) > 8<<20 || json.Unmarshal([]byte(sub.Evidence), &ev) != nil ||
-		ev.Session != d.session || ev.Revision != revision || len(ev.Entries) != len(p.Writers) {
+	if len(proof) > 8<<20 || json.Unmarshal([]byte(proof), &ev) != nil || revision == "" || ev.Revision != revision {
+		return Snapshot{}, ErrMismatch
+	}
+	if p == nil {
+		p = ev.Plan
+	}
+	if p == nil || len(ev.Entries) != len(p.Writers) || (ev.Plan != nil && nex.Hash(*ev.Plan) != nex.Hash(*p)) {
+		return Snapshot{}, ErrMismatch
+	}
+	d, err := NewRingDraft(*p, base)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if ev.Session != d.session {
 		return Snapshot{}, ErrMismatch
 	}
 	for i := 1; i < len(ev.Entries); i++ {
@@ -310,14 +352,14 @@ func ReplayRing(p RingPlan, base, revision string, sub Submission) (Snapshot, er
 		}
 	}
 	raw, err := json.Marshal(ev)
-	if err != nil || string(raw) != sub.Evidence {
+	if err != nil || string(raw) != proof {
 		return Snapshot{}, ErrMismatch
 	}
 	v, err := d.Review(ev.Entries)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if v.Revision != revision || v.Patch != sub.Patch {
+	if v.Revision != revision {
 		return Snapshot{}, ErrMismatch
 	}
 	if err = d.checkSeals(v, ev.Seals); err != nil {

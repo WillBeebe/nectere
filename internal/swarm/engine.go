@@ -105,6 +105,7 @@ type liveSwarm struct {
 	blackboard *BlackboardStore
 	discussion *collaboration.Discussion
 	scriptum   *scriptumSession            // one optional in-memory edit session, guarded by mu
+	codex      *codexSession               // independent signed swarm memory, guarded by mu
 	fari       map[fariScope]*conversation // private pair streams, guarded by mu
 
 	// Nexum v3 runtime state: sharded store selection, authority cluster tracking,
@@ -871,6 +872,7 @@ func (m *Manager) Close() {
 	for _, ls := range allSwarms {
 		ls.mu.Lock()
 		ls.closeFariLocked("")
+		ls.closeCodexLocked()
 		draft := ls.detachScriptumLocked()
 		ls.mu.Unlock()
 		draft.close()

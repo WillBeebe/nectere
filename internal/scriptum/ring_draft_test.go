@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/scriptum/ring"
+	"github.com/WillBeebe/nectere/codex"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -18,13 +18,13 @@ type cutFixture struct {
 	plan    RingPlan
 	draft   *RingDraft
 	writers []nex.Identity
-	records []ring.Record
-	nodes   map[string]*RingNode
+	records []codex.Record
+	nodes   map[string]*codex.Node
 }
 
 func newCutFixture(t *testing.T, base string, edits ...Edit) *cutFixture {
 	t.Helper()
-	f := &cutFixture{nodes: make(map[string]*RingNode)}
+	f := &cutFixture{nodes: make(map[string]*codex.Node)}
 	f.plan = RingPlan{
 		Nonce: "round", Path: "policy.go", Base: digest(base), TaskID: nex.Hash("task"), Generation: 1,
 		Witness: draftPublic(t, draftKey(t)),
@@ -37,7 +37,7 @@ func newCutFixture(t *testing.T, base string, edits ...Edit) *cutFixture {
 	var hosts [5]nex.Identity
 	for i := range hosts {
 		hosts[i] = draftKey(t)
-		f.plan.Hosts = append(f.plan.Hosts, ring.Host{Key: draftPublic(t, hosts[i]), Domain: fmt.Sprintf("host%d", i)})
+		f.plan.Hosts = append(f.plan.Hosts, codex.Host{Key: draftPublic(t, hosts[i]), Domain: fmt.Sprintf("host%d", i)})
 	}
 	d, err := NewRingDraft(f.plan, base)
 	if err != nil {
@@ -49,7 +49,7 @@ func newCutFixture(t *testing.T, base string, edits ...Edit) *cutFixture {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.nodes[node.id] = node
+		f.nodes[node.ID()] = node
 	}
 	for i, e := range edits {
 		e.Revision, e.Reason = d.Session(), fmt.Sprintf("change %d", i)
@@ -63,13 +63,13 @@ func newCutFixture(t *testing.T, base string, edits ...Edit) *cutFixture {
 }
 
 // Exercise the actual storage and fetch handlers with a fixed transport identity.
-func (f *cutFixture) from(n *RingNode) RingCall {
+func (f *cutFixture) from(n *codex.Node) codex.Call {
 	return func(_ context.Context, peer string, raw []byte) ([]byte, error) {
-		return f.nodes[peer].Handle(n.id, raw)
+		return f.nodes[peer].Handle(n.ID(), raw)
 	}
 }
 
-func (f *cutFixture) replicate(t *testing.T) []ring.Entry {
+func (f *cutFixture) replicate(t *testing.T) []codex.Entry {
 	t.Helper()
 	n := f.nodes[f.plan.Hosts[0].Key.ID()]
 	entries, err := n.Replicate(t.Context(), f.records, f.from(n))
@@ -136,7 +136,7 @@ func TestRingDraftAdjacentEditsAndEndpointInserts(t *testing.T) {
 		}
 		other, err := f.draft.Seal(got, seals)
 		if err != nil || other != sub {
-			t.Fatalf("host %s did not converge: %v", n.id, err)
+			t.Fatalf("host %s did not converge: %v", n.ID(), err)
 		}
 	}
 	if total != 3*len(entries) {
@@ -196,7 +196,7 @@ func TestRingDraftRejectsTampering(t *testing.T) {
 	if f.draft.Verify(forged) == nil {
 		t.Fatal("accepted forged reason")
 	}
-	if _, err := f.draft.Review([]ring.Entry{entries[0], entries[0]}); err == nil {
+	if _, err := f.draft.Review([]codex.Entry{entries[0], entries[0]}); err == nil {
 		t.Fatal("counted the same writer twice")
 	}
 	seals := f.seals(t, view.Revision)
@@ -252,7 +252,7 @@ func TestRingGatherFallsBackAndRetries(t *testing.T) {
 	f := newCutFixture(t, "abc", Edit{Before: "a", After: "A"})
 	owners := f.draft.Placement().Owners(f.draft.Session(), f.records[0].Writer)
 	// Keep every owner remote so we can interrupt each step independently.
-	var reader *RingNode
+	var reader *codex.Node
 	for _, h := range f.plan.Hosts {
 		if !slices.Contains(owners[:], h.Key.ID()) {
 			reader = f.nodes[h.Key.ID()]
@@ -261,7 +261,7 @@ func TestRingGatherFallsBackAndRetries(t *testing.T) {
 	}
 	call := f.from(reader)
 	offline := errors.New("peer offline")
-	drop := func(peers ...string) RingCall {
+	drop := func(peers ...string) codex.Call {
 		return func(ctx context.Context, peer string, raw []byte) ([]byte, error) {
 			if slices.Contains(peers, peer) {
 				return nil, offline
@@ -273,7 +273,7 @@ func TestRingGatherFallsBackAndRetries(t *testing.T) {
 	if _, err := reader.Replicate(ctx, f.records, drop(owners[0], owners[1])); err == nil {
 		t.Fatal("replicated without quorum")
 	}
-	if entries, err := reader.Gather(ctx, call); !errors.Is(err, ErrMismatch) || len(entries) != 0 {
+	if entries, err := reader.Gather(ctx, call); !errors.Is(err, codex.ErrMissing) || len(entries) != 0 {
 		t.Fatalf("retrieved an uncertified proposal: %v, %v", entries, err)
 	}
 	// Retrying the identical proposal should reuse the third owner's pending copy.
@@ -301,7 +301,7 @@ func TestRingGatherFallsBackAndRetries(t *testing.T) {
 		if err != nil || peer != owners[1] {
 			return raw, err
 		}
-		var entries []ring.Entry
+		var entries []codex.Entry
 		if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 {
 			t.Errorf("unexpected fetch reply: %s, %v", raw, err)
 			return nil, ErrMismatch

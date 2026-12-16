@@ -410,7 +410,13 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		if bErr != nil {
 			return errResult(fmt.Errorf("exec token binding failed: %w", bErr))
 		}
-		if explicitSwarm := strings.TrimSpace(strArg(args, "swarm_id")); explicitSwarm != "" && explicitSwarm != claims.SwarmID {
+		explicitSwarm := strArg(args, "swarm_id")
+		if explicitSwarm == "" && LocalMemberOnly(name, args) {
+			// Require the same explicit field checked against the token below,
+			// before argument aliases or implicit swarm selection can supply it.
+			return errResult(fmt.Errorf("%s requires explicit swarm_id", name))
+		}
+		if explicitSwarm != "" && explicitSwarm != claims.SwarmID {
 			return errResult(fmt.Errorf("exec token scope mismatch: token is bound to swarm %q, cannot target %q", claims.SwarmID, explicitSwarm))
 		}
 		if childSwarm := strings.TrimSpace(strArg(args, "child_swarm_id")); childSwarm != "" && childSwarm != claims.SwarmID {
@@ -424,7 +430,7 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			if parentSwarm == "" || parentSwarm != claims.SwarmID {
 				return errResult(fmt.Errorf("exec token scope mismatch: nex_swarm_init requires parent_swarm_id=%q", claims.SwarmID))
 			}
-		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" && name != "nex_swarm_join" && name != "nex_compute" && name != "nex_fari" {
+		} else if explicitSwarm == "" && name != "nex_workspace" && name != "nex_federation_peers" && name != "nex_swarm_join" && name != "nex_compute" {
 			args["swarm_id"] = claims.SwarmID
 		}
 		callerConvID = mem.ConversationID
@@ -457,8 +463,8 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		}
 	}
 	if !verified && !hasExecTokField {
-		if name == "nex_fari" || (name == "nex_workspace" && strings.HasPrefix(unverifiedActionArg(args), "scriptum_")) {
-			return errResult(errors.New("unverified caller identity: Fari and Scriptum require a verified swarm member"))
+		if LocalMemberOnly(name, args) {
+			return errResult(errors.New("unverified caller identity: this operation requires a verified local swarm member"))
 		}
 		if e.AllowUnverified {
 			if fallback := strArg(args, "caller_conv_id"); fallback != "" {
@@ -701,6 +707,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchAccordResolve(swarmID, callerConvID, args)
 	case "nex_accord_attest":
 		return e.dispatchAccordAttest(swarmID, callerConvID, args)
+	case "nex_codex":
+		return e.dispatchCodex(ctx, swarmID, callerConvID, args)
 	case "nex_fari":
 		return e.dispatchFari(ctx, swarmID, callerConvID, args)
 	case "nex_board_post":

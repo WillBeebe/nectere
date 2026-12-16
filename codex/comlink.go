@@ -1,6 +1,6 @@
 //go:build !google3
 
-package link
+package codex
 
 import (
 	"bytes"
@@ -16,17 +16,18 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// One RPC handler per phone multiplexes all the ring's accepted calls.
 // A binary v2 message carries prefix | kind | 16-byte request ID | payload.
 // Both requests and replies are authenticated and encrypted by Comlink.
 const (
-	rpcPrefix        = "nectere/scriptum/rpc/v1\n"
-	rpcRequest  byte = 1
-	rpcSuccess  byte = 2
-	rpcFailure  byte = 3
-	rpcHeader        = len(rpcPrefix) + 1 + 16
-	rpcWindow        = 8
-	maxRPCError      = 4096
+	// Keep Scriptum's original v1 prefix so existing ring peers interoperate.
+	rpcPrefix          = "nectere/scriptum/rpc/v1\n"
+	rpcRequest    byte = 1
+	rpcSuccess    byte = 2
+	rpcFailure    byte = 3
+	rpcHeader          = len(rpcPrefix) + 1 + 16
+	rpcWindow          = 8
+	maxRPCPayload      = 8 << 20
+	maxRPCError        = 4096
 )
 
 type rpcPeer struct {
@@ -60,8 +61,11 @@ type RPC struct {
 	waiting map[rpcKey]chan rpcResult
 }
 
-// NewRPC registers the RPC prefix on a caller-owned phone. A handler can run
-// concurrently with other requests and must return errors safe for its peer.
+// NewRPC registers one RPC service on a caller-owned phone. Use one service
+// for all peers on that phone, and close it before registering a replacement.
+// A handler can run concurrently with other requests and must return errors
+// safe for its peer. The peer ID is the authenticated remote handset owner.
+// A nil handler permits outgoing calls and rejects incoming requests.
 func NewRPC(phone *handset.Phone, handler func(peerID string, payload []byte) ([]byte, error)) *RPC {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &RPC{phone: phone, handle: handler, ctx: ctx, cancel: cancel,
@@ -76,7 +80,7 @@ func NewRPC(phone *handset.Phone, handler func(peerID string, payload []byte) ([
 
 // Bind pins one call per peer and enables binary v2. Both endpoints must
 // complete Bind before starting requests. Supply the independently trusted
-// remote handset owner key, distinct from any Scriptum writer identity.
+// remote handset owner key, distinct from any writer identity.
 func (r *RPC) Bind(call string, peer nex.Public) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -89,7 +93,7 @@ func (r *RPC) Bind(call string, peer nex.Public) error {
 	}
 	id := peer.ID()
 	if old := r.peers[id]; old != nil && old.call != call {
-		return errors.New("scriptum rpc: peer already bound")
+		return errors.New("codex rpc: peer already bound")
 	}
 	r.phone.EnableBinaryDataChannel(call, true)
 	if !r.phone.BinaryDataChannelEnabled(call) {
@@ -103,10 +107,11 @@ func (r *RPC) Bind(call string, peer nex.Public) error {
 }
 
 // Call returns the handler's response, matching both the bound peer and the
-// request ID. Set a deadline for a silent or lost peer. Cancellation cannot
-// retract a request that was already delivered. No retry is implicit.
+// request ID. Requests and responses are each limited to 8 MiB. Set a
+// deadline for a silent or lost peer. Cancellation cannot retract a request
+// that was already delivered. No retry is implicit.
 func (r *RPC) Call(ctx context.Context, peerID string, payload []byte) ([]byte, error) {
-	if len(payload) > maxBatch {
+	if len(payload) > maxRPCPayload {
 		return nil, handset.ErrDataMessageTooLarge
 	}
 	r.mu.Lock()
@@ -193,7 +198,7 @@ func (r *RPC) send(ctx context.Context, key rpcKey, kind byte, payload []byte) e
 }
 
 func (r *RPC) receive(call string, sender nex.Public, wire []byte) (string, error) {
-	if len(wire) < rpcHeader || len(wire) > rpcHeader+maxBatch || !bytes.HasPrefix(wire, []byte(rpcPrefix)) {
+	if len(wire) < rpcHeader || len(wire) > rpcHeader+maxRPCPayload || !bytes.HasPrefix(wire, []byte(rpcPrefix)) {
 		return "", handset.ErrInvalidDataFrame
 	}
 	r.mu.Lock()
@@ -226,7 +231,7 @@ func (r *RPC) receive(call string, sender nex.Public, wire []byte) (string, erro
 			return "", nil // Late or duplicate reply.
 		}
 		if kind == rpcFailure {
-			ch <- rpcResult{err: fmt.Errorf("scriptum rpc: peer: %s", body)}
+			ch <- rpcResult{err: fmt.Errorf("codex rpc: peer: %s", body)}
 		} else {
 			ch <- rpcResult{body: bytes.Clone(body)}
 		}
@@ -249,7 +254,7 @@ func (r *RPC) serve(key rpcKey, body []byte) {
 		result, err = r.handle(key.peer.id, body)
 	}
 	kind := rpcSuccess
-	if len(result) > maxBatch {
+	if len(result) > maxRPCPayload {
 		err = handset.ErrDataMessageTooLarge
 	}
 	if err != nil {

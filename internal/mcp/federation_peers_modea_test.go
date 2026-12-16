@@ -127,8 +127,8 @@ func assertEnumProp(t *testing.T, props map[string]any, field string, wantEnum [
 
 func TestMCPToolsModeASchemas_PlacementPolicyAndHeavyCompute(t *testing.T) {
 	defs := mcp.ToolDefinitions()
-	if len(defs) != 33 {
-		t.Fatalf("ToolDefinitions count = %d, want 33", len(defs))
+	if len(defs) != 34 {
+		t.Fatalf("ToolDefinitions count = %d, want 34", len(defs))
 	}
 	wantPolicies := []string{"auto_resource", "prefer_mesh", "local_only", "mesh_only"}
 

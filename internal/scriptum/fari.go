@@ -34,10 +34,6 @@ type Citation struct {
 }
 
 func (d *draft) verifyCitation(c *Citation, writer string) error {
-	a, b := c.Scope.Writers[0], c.Scope.Writers[1]
-	if c.Swarm == "" || c.Call == "" || c.Scope.Draft != d.ledger || a >= b || (writer != a && writer != b) {
-		return ErrMismatch
-	}
 	if c.Scope.Decision != "" {
 		if _, ok := d.graph.Node(c.Scope.Decision); !ok {
 			return ErrMismatch
@@ -48,18 +44,32 @@ func (d *draft) verifyCitation(c *Citation, writer string) error {
 			return ErrMismatch
 		}
 	}
+	return verifyFrame(c, writer, d.ledger, func(id string) (nex.Public, bool) {
+		j := slices.IndexFunc(d.plan.Writers, func(p nex.Public) bool { return p.ID() == id })
+		if j < 0 {
+			return nex.Public{}, false
+		}
+		return d.plan.Writers[j], true
+	})
+}
+
+func verifyFrame(c *Citation, writer, ledger string, pin func(string) (nex.Public, bool)) error {
+	a, b := c.Scope.Writers[0], c.Scope.Writers[1]
+	if c.Swarm == "" || c.Call == "" || c.Scope.Draft != ledger || a >= b || (writer != a && writer != b) {
+		return ErrMismatch
+	}
 	rec := c.Node.Record
 	if rec.Ledger != nex.Hash([]string{fari.Protocol, c.Call, c.Scope.Bundle(c.Swarm), a, b}) {
 		return ErrMismatch
 	}
 	for i, id := range c.Scope.Writers {
-		j := slices.IndexFunc(d.plan.Writers, func(p nex.Public) bool { return p.ID() == id })
-		if j < 0 {
+		pub, ok := pin(id)
+		if !ok {
 			return ErrMismatch
 		}
 		if rec.Author == id {
 			want := nex.Hash([]string{fari.Protocol, []string{"a", "b"}[i]})
-			if rec.Scope != want || c.Node.Verify(d.plan.Writers[j]) != nil {
+			if rec.Scope != want || c.Node.Verify(pub) != nil {
 				return ErrMismatch
 			}
 		}

@@ -478,10 +478,17 @@ func TestDagRunner_ComlinkStartupHookAndSwarmRPCHandler(t *testing.T) {
 	// stripping any spoofed _caller_* fields from params.
 	rpcHandler := newComlinkSwarmRPCHandler(sm, mcpExec)
 	meta := comlinkbridge.InboundMessageContext{PeerNumber: "peer-rpc-1"}
-	private, err := rpcHandler(context.Background(), meta, swarm.RemoteSwarmRPCRequest{
-		SwarmID: snap.SwarmID, Method: "mcp_nectere_nex_fari", Params: json.RawMessage(`{"action":"inbox"}`),
-	})
-	drReq(t, err == nil && !private.OK && strings.Contains(private.Error, "local-only"), "Fari must stay local: %+v, %v", private, err)
+	for _, tc := range []struct{ method, params string }{
+		{"mcp_nectere_nex_fari", `{"action":"inbox"}`},
+		{"mcp_nectere_nex_codex", `{"action":"status"}`},
+		{"nex_workspace", `{"Action":"scriptum_open","backend":"codex"}`},
+		{"nex_workspace", `{"action":["scriptum_read"]}`},
+	} {
+		private, err := rpcHandler(context.Background(), meta, swarm.RemoteSwarmRPCRequest{
+			SwarmID: snap.SwarmID, Method: tc.method, Params: json.RawMessage(tc.params),
+		})
+		drReq(t, err == nil && !private.OK && strings.Contains(private.Error, "local-only"), "%s must stay local: %v", tc.method, err)
+	}
 	params, err := json.Marshal(map[string]any{
 		mcp.CallerSigField:  "spoofed-sig",
 		mcp.CallerConvField: "spoofed-conv",

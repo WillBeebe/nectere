@@ -207,8 +207,8 @@ func TestDispatchRoutes_MatchToolDefinitionsAndDashboardBoundary(t *testing.T) {
 	if preManagerTool != "nex_verify_run" {
 		t.Fatalf("pre-manager separate route = %q, want %q", preManagerTool, "nex_verify_run")
 	}
-	if len(switchCases) != 32 {
-		t.Fatalf("primary dispatch switch has %d cases, want 32", len(switchCases))
+	if len(switchCases) != 33 {
+		t.Fatalf("primary dispatch switch has %d cases, want 33", len(switchCases))
 	}
 
 	routed := append([]string{preManagerTool}, switchCases...)
@@ -275,6 +275,7 @@ func TestDispatchRoutes_EveryToolDefinitionIsRouted(t *testing.T) {
 		"nex_accord_vote":      {"swarm_id": sid, "gate_id": "g1", "option_id": "opt1"},
 		"nex_accord_resolve":   {"swarm_id": sid, "gate_id": "g1"},
 		"nex_accord_attest":    {"swarm_id": sid, "gate_id": "g1", "task_name": "t1"},
+		"nex_codex":            {"swarm_id": sid, "action": "status"},
 		"nex_fari":             {"swarm_id": sid, "action": "inbox"},
 		"nex_board_post":       {"swarm_id": sid, "text": "hello board"},
 		"nex_board_read":       {"swarm_id": sid},
@@ -636,6 +637,7 @@ func TestDispatchRoutes_LocalVsRemoteForwarding(t *testing.T) {
 		"nex_workspace",
 		"nex_verify_run",
 		"nex_compute",
+		"nex_codex",
 		"nex_fari",
 		DashboardLinkTool,
 	}
@@ -643,6 +645,14 @@ func TestDispatchRoutes_LocalVsRemoteForwarding(t *testing.T) {
 		if _, attached := h.Exec.resolveRemoteAttachment(remoteOnlyConv, remoteSID, tool, "", "", ""); attached {
 			t.Fatalf("resolveRemoteAttachment(%s) = true, want false (non-proxyable)", tool)
 		}
+	}
+
+	// A sole remote attachment must not receive private arguments from Execute.
+	beforePrivateRPC := rc.rpcCount()
+	h.assertErr(t, remoteOnlyConv, "nex_codex", map[string]any{"swarm_id": remoteSID, "action": "put", "value": "private record"}, "")
+	h.assertErr(t, remoteOnlyConv, "nex_workspace", map[string]any{"swarm_id": remoteSID, "action": "scriptum_open", "task_name": "draft", "backend": "codex"}, "")
+	if rc.rpcCount() != beforePrivateRPC {
+		t.Fatal("private arguments reached OpSwarmRPC")
 	}
 
 	// Live Execute of nex_compute with an attached remote swarm_id must stay local and never invoke OpSwarmRPC.

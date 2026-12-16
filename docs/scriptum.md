@@ -2,7 +2,7 @@
 
 Two workers can edit different parts of the same line while the checkout stays at its original contents. One task holds the file lease. The coordinator invites other workers to propose changes to that task in memory. The leased worker submits one unified diff and its signed history for normal Nexum review.
 
-The [Scriptum ring trial](../benchmarks/scriptum_ring/README.md) runs 1,000 synthetic writers in 20 node processes over Comlink and publishes one verified file in a temporary directory. It implements the first round of the [cross-host design](plans/scriptum-ring.md). The MCP actions below still use the single-daemon implementation.
+Scriptum is the edit protocol. [Codex](codex.md) is the in-memory ring database that can store its signed edits. All three MCP editing modes use one daemon. The [Codex and Scriptum trial](../benchmarks/scriptum_ring/README.md) uses the public Codex package to run 1,000 synthetic writers in 20 independent processes over Comlink.
 
 ## Enable a checkout
 
@@ -45,6 +45,26 @@ Both workers can call `nex_workspace` with `action="scriptum_read"`, `swarm_id="
 ```
 
 Scriptum translates offsets through intervening disjoint changes and checks the exact old text. Empty `before` inserts and empty `after` deletes. If ranges overlap or two inserts target the same gap, read again and decide how to edit the new revision. A conflict leaves the draft unchanged.
+
+## Edit with Codex
+
+Choose this mode when each writer will contribute one independent edit to the same original file. After the task claim above, the coordinator opens the draft with the following `nex_workspace` call. Leave `replicated` unset. This draft has its own Codex session, separate from general `nex_codex` memory.
+
+```json
+{"action":"scriptum_open","swarm_id":"S","task_name":"delay","path":"policy.go","contributors":["units"],"backend":"codex"}
+```
+
+1. Both workers use the opening revision for the two `scriptum_edit` calls above. The daemon signs each edit with that worker’s local key and replicates it to three in-process owners. An identical retry is safe. A second, different edit from the same worker fails.
+2. A worker can optionally cite a [Fari conversation](fari.md#talk-about-a-proposal) scoped to this task. Leave `decision` unset when sending the message. Pass the verified frame ID as `fari_id` on the edit. The proof contains the signed commitment and keeps the conversation text private.
+3. Once every writer has contributed, the coordinator or a writer calls `scriptum_sync`. Until then, reads show the original file.
+
+```json
+{"action":"scriptum_sync","swarm_id":"S","task_name":"delay"}
+```
+
+Sync verifies the certificates and signatures and shows `const delay = 250 * time.Millisecond` in the preview. If changes overlap, Scriptum withholds each conflicting group and previews independent edits. Any conflict blocks reporting. Discuss the changes, then have the coordinator call `scriptum_discard` and open a fresh round. The three-replica mode below supports in-place resolution and multiple rounds.
+
+For a clean round, the lease holder reports the synced revision. The daemon uses the pinned writer keys to confirm that revision. An independent witness must still review the submitted proof. Follow [review and publication](#review-and-publish) to write the file once.
 
 ## Three independent replicas
 
@@ -97,7 +117,8 @@ Acceptance releases the original lease and can unlock downstream tasks. Schedule
 
 ## Boundaries
 
-- One live draft per swarm, one existing UTF-8 regular file up to 2 MiB, 64 writers including the integrator, 1,024 edits and 4 MiB of encoded checkpoint payloads. Symlinks and Git metadata paths are refused.
+- One live draft per swarm, one existing UTF-8 regular file up to 2 MiB. Symlinks and Git metadata paths are refused.
+- A shared draft allows 64 writers including the integrator, 1,024 edits and 4 MiB of encoded checkpoint payloads. A Codex round allows up to 4,096 writers subject to swarm limits, 16 KiB per signed proposal and 8 MiB for the combined proof.
 - Each worker has a signed Nexum stream. Every edit binds its observed revision, the preceding local revision and a signed decision. The final revision commits to the task, generation, file, roster, original bytes and exact history. Equal final text can have different histories.
 - Drafts disappear on restart or swarm shutdown. Apply before finishing the swarm. For offline verification, retain the original bytes and a trusted revision. Call `scriptum.Replay(base, revision, evidence)` with the exact `scriptum` artifact. Replay alone grants no write permission.
 - Other editors must honor the lease during the final check and rename. A crash during publication can leave a `.scriptum-*.tmp` file that blocks a retry. Verify the checkout and that no publication is running before recovering it.
@@ -105,6 +126,6 @@ Acceptance releases the original lease and can unlock downstream tasks. Schedule
 Run the local tests from the repository root.
 
 ```sh
-go test -race ./internal/scriptum/... ./fari
-go test -race -run '^TestScriptum' ./internal/mcp
+go test -race ./codex ./internal/scriptum/... ./fari
+go test -race -run '^Test(Scriptum|Codex)' ./internal/mcp
 ```

@@ -255,8 +255,8 @@ func cmInitLocalSwarm(t *testing.T, h *mcpExtHarness, convID, title string) stri
 func TestComposableMeshMCP_ToolSchemas31AndArgs(t *testing.T) {
 	t.Parallel()
 	defs := mcp.ToolDefinitions()
-	if len(defs) != 33 {
-		t.Fatalf("ToolDefinitions() count = %d, want 33", len(defs))
+	if len(defs) != 34 {
+		t.Fatalf("ToolDefinitions() count = %d, want 34", len(defs))
 	}
 
 	assertExtToolProps(t, "nex_swarm_init", "host_peer")

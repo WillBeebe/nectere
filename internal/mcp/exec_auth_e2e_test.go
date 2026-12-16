@@ -346,6 +346,9 @@ func TestExecAuth_FailClosedOnForgedExpiredRevokedCrossSwarmAndCombined(t *testi
 	}{
 		{"nex_board_post", "invalid token signature", map[string]any{activeconv.CallerExecTokenField: forgedTok, "text": "forged"}},
 		{"nex_board_post", "scope mismatch", map[string]any{activeconv.CallerExecTokenField: envA.ExecToken, "swarm_id": sidB, "text": "cross"}},
+		{"nex_codex", "explicit swarm_id", map[string]any{activeconv.CallerExecTokenField: envA.ExecToken, "action": "status"}},
+		{"nex_codex", "explicit swarm_id", map[string]any{activeconv.CallerExecTokenField: envA.ExecToken, "action": "status", "SwarmID": sidB}},
+		{"nex_codex", "scope mismatch", map[string]any{activeconv.CallerExecTokenField: envA.ExecToken, "action": "status", "swarm_id": sidB}},
 		{"nex_witness_review", "scope mismatch", map[string]any{activeconv.CallerExecTokenField: envA.ExecToken, "reviews": []any{map[string]any{"swarm_id": sidB, "task_name": "t_foreign", "dissent": false, "assessment": "smuggled"}}}},
 		{"nex_board_post", "ambiguous authentication", map[string]any{mcp.CallerConvField: coordA, mcp.CallerStepField: 1, mcp.CallerSigField: mcp.SignCaller(h.HMACKey, coordA, 1, "nex_board_post"), activeconv.CallerExecTokenField: envA.ExecToken, "text": "dual"}},
 	} {

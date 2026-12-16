@@ -1,0 +1,18 @@
+fari 1
+# The three notes describe the store and the pending write.
+#                         no   yes
+# selective writer        01   08
+# writer opted in         03   10
+# replace everything      05   12
+input <08><10><05>
+
+request = a <say> $input
+eligible = b <echo><08><10><05> @request
+
+if request == eligible
+    choice = a <refer> "rows" @eligible
+    serve /snapshot $choice
+else
+    choice = a <refer> "full" @eligible
+    serve /snapshot $choice
+end

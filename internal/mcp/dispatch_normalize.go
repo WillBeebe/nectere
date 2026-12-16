@@ -85,11 +85,11 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		notes = append(notes, s)
 	}
 	normalizeMapKeysCase(args, note)
-	if name == "nex_fari" {
+	if name == "nex_fari" || name == "nex_codex" {
 		if strArg(args, "swarm_id") == "" {
-			return nil, fmt.Errorf("nex_fari requires swarm_id")
+			return nil, fmt.Errorf("%s requires swarm_id", name)
 		}
-		// Never coerce signed speech (for example, "1" into a token ID).
+		// Preserve exact signed values and token types.
 		return notes, nil
 	}
 	expandDottedArgPaths(args, note)

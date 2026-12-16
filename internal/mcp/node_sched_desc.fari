@@ -1,0 +1,16 @@
+fari 1
+# Source of the scheduling fields in tools/list. Run make generate-fari after editing.
+# A serve path names the Go constant bound to the completed message.
+
+syntax = a <part> "Optional hard node selector over merged host labels (Kubernetes label-selector syntax, comma = AND):"
+labels = a <part> " k=v, k!=v, k in (a,b), k notin (a,b), k, !k, k>N, k<N. System labels use the nectere.io/ prefix" @syntax
+hard = a <end> " (e.g. 'nectere.io/git-ref=true,nectere.io/size in (medium,large)'); hosts that do not match are rejected" @labels
+serve /nodeSelectorDesc $hard
+
+preference = a <part> "Optional soft node selector (same syntax as node_selector);"
+soft = a <end> " matching hosts get a score bonus but non-matching hosts stay eligible" @preference
+serve /preferredNodeSelectorDesc $soft
+
+taints = a <part> "Optional comma-separated taint tolerations: key=value:Effect, key:Effect, key (any value/effect), or '*' (tolerate all)."
+effects = a <end> " Effects: NoSchedule (hard) or PreferNoSchedule (soft penalty)" @taints
+serve /tolerationsDesc $effects

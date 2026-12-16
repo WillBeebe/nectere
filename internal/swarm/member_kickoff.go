@@ -72,8 +72,9 @@ func formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, w
 	}
 
 	rules += "\n- For a private exchange with a local peer use `nex_fari(swarm_id=\"" + swarmID + "\", action=\"send\", peer=\"...\", kind=\"say\", text=\"...\")`. Check `action=\"inbox\"` and `action=\"read\"`. A message grants no approval."
+	rules += "\n- Use `nex_codex` for shared signed memory. Check status for the session ID. Each invited writer can put one immutable value. The coordinator and invited writers can get it."
 	if role == RoleWorker {
-		rules += "\n- When assigned to Scriptum, edit in memory via nex_workspace. Sync replicated drafts with scriptum_sync. Discuss conflicts with nex_fari using task_name and decision. Only the leased worker resolves and reports via scriptum_resolve and scriptum_report."
+		rules += "\n- Edit through Scriptum with nex_workspace. For backend=codex, submit one edit each against the opening revision, then scriptum_sync. Ask the coordinator to reopen on conflict. For replicated=true, discuss conflicts with nex_fari before the leased worker uses scriptum_resolve. Only the leased worker can scriptum_report."
 	}
 
 	if tpl := strings.TrimSpace(kickoffTemplate); tpl != "" {

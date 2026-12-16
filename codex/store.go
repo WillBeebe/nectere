@@ -1,4 +1,4 @@
-package ring
+package codex
 
 import (
 	"bytes"
@@ -16,11 +16,14 @@ const (
 	maxBatch     = 32
 )
 
+// Store is a single host's lower-level storage and replication service.
+// Use [NewNode] to enforce a fixed roster and serve network reads.
 type Store struct {
 	ring        *Ring
 	key         nex.Identity
 	id, session string
 	verify      func(Record) error
+	writers     []string // sorted, pinned by NewNode
 
 	mu      sync.Mutex
 	entries map[string]Entry
@@ -28,20 +31,38 @@ type Store struct {
 
 // NewStore binds a member to one session. verify must be safe to call
 // concurrently and check writer admission and authorship for this session.
+// It must return an error for unauthorized or malformed records.
 func NewStore(r *Ring, key nex.Identity, session string, verify func(Record) error) (*Store, error) {
 	pub, err := key.Public()
 	if err != nil || r == nil || !validID(session) || verify == nil {
-		return nil, errors.New("ring: invalid store configuration")
+		return nil, errors.New("codex: invalid store configuration")
 	}
 	id := pub.ID()
 	if _, ok := r.keys[id]; !ok {
-		return nil, errors.New("ring: not a member")
+		return nil, errors.New("codex: not a member")
 	}
 	return &Store{ring: r, key: nex.Identity{Signing: slices.Clone(key.Signing)}, id: id, session: session, verify: verify, entries: make(map[string]Entry)}, nil
 }
 
+func (s *Store) allowed(writer string) bool {
+	if s.writers == nil {
+		return true
+	}
+	_, ok := slices.BinarySearch(s.writers, writer)
+	return ok
+}
+
+// Keep application callbacks isolated from immutable stored and signed bytes.
+func (s *Store) checkRecord(v Record) error {
+	if !v.valid() || !s.allowed(v.Writer) {
+		return errInvalid
+	}
+	v.Body = slices.Clone(v.Body)
+	return s.verify(v)
+}
+
 // Entries returns detached certified local copies, including any for which
-// an acknowledgment was lost. Uncertified proposals stay private.
+// an acknowledgment was lost. Uncertified records stay private.
 func (s *Store) Entries() []Entry {
 	return s.Lookup(nil)
 }
@@ -96,7 +117,7 @@ func canonical(raw []byte, v any) bool {
 	return err == nil && bytes.Equal(encoded, raw)
 }
 
-var errInvalid = errors.New("ring: invalid replication request")
+var errInvalid = errors.New("codex: invalid replication request")
 
 // Handle authenticates the gateway and signed request before checking
 // authorship or altering local state. peerID is the transport peer's key ID.
@@ -123,15 +144,15 @@ func (s *Store) Handle(peerID string, raw []byte) ([]byte, error) {
 		return true
 	}
 	for _, v := range req.Writes {
-		if !v.valid() || !check(v.Writer) {
+		if !check(v.Writer) {
 			return nil, errInvalid
 		}
-		if err := s.verify(v); err != nil {
+		if err := s.checkRecord(v); err != nil {
 			return nil, err
 		}
 	}
 	for _, c := range req.Commits {
-		if !check(c.Writer) {
+		if !s.allowed(c.Writer) || !check(c.Writer) {
 			return nil, errInvalid
 		}
 		if err := s.ring.verifyCertificate(s.session, c); err != nil {
@@ -153,7 +174,7 @@ func (s *Store) Handle(peerID string, raw []byte) ([]byte, error) {
 	return json.Marshal(resp)
 }
 
-// Check and install the entire batch atomically. A pending proposal already
+// Check and install the entire batch atomically. A pending record already
 // reserves its writer slot, even when no certificate was returned.
 func (s *Store) install(req request) error {
 	s.mu.Lock()
@@ -166,16 +187,16 @@ func (s *Store) install(req request) error {
 			continue
 		}
 		if !bytes.Equal(prev.Record.Body, v.Body) {
-			return errors.New("ring: conflicting writer proposal")
+			return errors.New("codex: conflicting writer record")
 		}
 	}
-	if len(s.entries)+added > maxWriters {
-		return errors.New("ring: writer limit")
+	if len(s.entries)+added > MaxWriters {
+		return errors.New("codex: writer limit")
 	}
 	for _, c := range req.Commits {
 		prev, ok := s.entries[c.Writer]
 		if !ok || prev.Record.digest() != c.Digest {
-			return errors.New("ring: missing or conflicting proposal")
+			return errors.New("codex: missing or conflicting record")
 		}
 	}
 	for _, v := range req.Writes {

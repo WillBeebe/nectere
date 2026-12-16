@@ -43,6 +43,8 @@ When the participants are both writers on an open Scriptum task, supply the same
 {"swarm_id":"S","action":"send","peer":"budget","task_name":"delay","decision":"D","kind":"say","text":"Keep the subsecond unit and use 250."}
 ```
 
+For a [Codex-backed Scriptum round](scriptum.md#edit-with-codex), send the message with the task name and leave `decision` unset. Each writer works against the same opening revision.
+
 A participant can cite a complete frame using `fari_id` on `scriptum_edit` or `scriptum_resolve`. Resolving requires a conversation about a currently withheld proposal when a citation is supplied. The edit still needs a reason and an exact splice. A message never approves, merges or publishes code.
 
 The citation shares a signed commitment with reviewers, including the signer, dependency links, scope and call identifier. The private tokens and salt stay in the conversation. Replay checks the writer pins, draft, proposal, ledger and signature. Understanding the message requires a separate disclosure from the participants.
@@ -54,3 +56,29 @@ The citation shares a signed commitment with reviewers, including the signer, de
 - The normal daemon runs two independent endpoints on a private, encrypted Comlink circuit in RAM. The daemon and participating hosts handle plaintext. Other members cannot read the conversation through this tool. No board post is created. Host transcripts can still contain tool arguments or replies.
 - Each swarm holds up to 128 threads and 4,096 frames in memory. Draft conversations close on apply or discard. Others end with the swarm. Shutdown loses live history. An uncertain delivery closes the affected pair's call. A new conversation gets a fresh ledger.
 - The public API supports caller-owned Comlink connections. The MCP path serves members on one daemon and excludes generic remote forwarding. The `google3` build has the stream API only, without the in-process handset transport.
+
+## Hear a storage decision
+
+[state_dirty_projection.fari](../internal/swarm/state_dirty_projection.fari)
+chooses which records to copy when a swarm saves changes. Its three input
+notes say whether the store implements selective writes, opts in to them,
+and needs a complete replacement. Each yes raises that note by one octave.
+The program compares the request with the eligible pattern and returns
+`rows` or `full` at `/snapshot`.
+
+With `faric` on PATH, play the two branches from the repository root.
+
+```sh
+out=$(mktemp -d)
+program=internal/swarm/state_dirty_projection.fari
+faric run "$program" -plan -input '<08><10><05>' -wav "$out/rows.wav"
+faric run "$program" -plan -input '<08><10><12>' -wav "$out/full.wav"
+```
+
+After editing the rule, run `go generate -run projectiongen ./internal/swarm`.
+The [generator](../internal/swarm/projectiongen/main.go) uses
+`faric build -target go` once and evaluates all eight inputs. It binds the
+responses to the two snapshot operations in a generated Go table. This keeps
+Fari execution outside the swarm lock. Keep the generated table with the
+source for standalone Go builds. `make generate-fari` verifies their digests
+when the compiler is unavailable.

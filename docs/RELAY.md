@@ -357,7 +357,7 @@ nectere-relay \
    - All client secrets, transaction cookies, auth codes, access tokens, and refresh tokens are stored strictly as SHA-256 hashes in SQLite (`0700` state directory, WAL mode).
 3. **Least-Privilege Tool Authorization & Hard Blocks (`internal/relay/scopes.go`):**
    - `mcp:read` grants only the 6 full read tools (`nex_swarm_status`, `nex_board_read`, `nex_artifact_read`, `nex_blackboard_query`, `nex_proof_export`, `nex_federation_peers`) plus read-only actions on the 2 action-aware tools (`nex_workspace(action="status")` and `nex_worker_manage(action="models")`).
-   - `mcp:coord` grants all `mcp:read` capabilities plus the 22 mutating coordination tools and remaining actions on `nex_workspace` / `nex_worker_manage`.
+   - `mcp:coord` includes `mcp:read` and permits coordination tools subject to the upstream transport policy. The Comlink proxy and non-loopback HTTP upstreams exclude `nex_codex`, `nex_fari` and `nex_workspace` actions beginning with `scriptum_`. Native [Codex](codex.md) replication uses authenticated database calls separately from MCP forwarding.
    - **2 tools are hard-blocked over relay** regardless of granted scopes: `nex_decision_eval` and `nex_dashboard_link`. Unknown tools fail closed.
    - Any caller-supplied `_caller_*` keys (including nested `arguments._caller_*`) are stripped before forwarding upstream.
 4. **Transport, Proxy, Origin, & Template Hardening:**

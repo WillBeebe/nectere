@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/scriptum/ring"
+	"github.com/WillBeebe/nectere/codex"
 	"github.com/WillBeebe/nectere/internal/scriptum/ringtest"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -64,20 +64,20 @@ func TestPrepareRingPublication(t *testing.T) {
 	}
 	hosts := []nex.Identity{draftKey(t), draftKey(t), draftKey(t)}
 	for i, domain := range []string{"a", "b", "c"} {
-		p.Hosts = append(p.Hosts, ring.Host{Key: draftPublic(t, hosts[i]), Domain: domain})
+		p.Hosts = append(p.Hosts, codex.Host{Key: draftPublic(t, hosts[i]), Domain: domain})
 	}
 	d, err := NewRingDraft(p, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stores := make(map[string]*ring.Store)
+	stores := make(map[string]*codex.Store)
 	for i, host := range p.Hosts {
-		stores[host.Key.ID()], err = ring.NewStore(d.Placement(), hosts[i], d.Session(), d.Verify)
+		stores[host.Key.ID()], err = codex.NewStore(d.Placement(), hosts[i], d.Session(), d.Verify)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	var records []ring.Record
+	var records []codex.Record
 	for i, edit := range []Edit{
 		{Revision: d.Session(), Before: "red", After: "green", Reason: "change first"},
 		{Revision: d.Session(), Offset: 4, Before: "blue", After: "gold", Reason: "change second"},

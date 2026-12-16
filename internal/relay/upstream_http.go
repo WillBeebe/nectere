@@ -244,8 +244,8 @@ func (u *DirectHTTPUpstream) CallTool(ctx context.Context, call CallContext, too
 	}
 
 	normalizedTool := mcp.NormalizeToolName(toolName)
-	if normalizedTool == "nex_fari" && !u.isLoopback {
-		return mcpErrorResult("nex_fari is local-only"), nil
+	if !u.isLoopback && mcp.LocalMemberOnly(normalizedTool, args) {
+		return mcpErrorResult(normalizedTool + " operation is local-only"), nil
 	}
 	cleanArgs := StripCallerFields(args)
 	if cleanArgs == nil {

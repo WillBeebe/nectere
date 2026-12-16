@@ -1,6 +1,6 @@
 //go:build !google3
 
-package link
+package codex
 
 import (
 	"bytes"
@@ -19,9 +19,11 @@ import (
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
-func localRPCs(t *testing.T, handler func(int, string, []byte) ([]byte, error)) ([nodes]*RPC, [nodes]string) {
+const rpcNodes = 3
+
+func localRPCs(t *testing.T, handler func(int, string, []byte) ([]byte, error)) ([rpcNodes]*RPC, [rpcNodes]string) {
 	t.Helper()
-	m := testMesh(t)
+	// Keep Unix socket names short enough for macOS.
 	dir, err := os.MkdirTemp("/tmp", "rpc-")
 	if err != nil {
 		t.Fatal(err)
@@ -29,25 +31,42 @@ func localRPCs(t *testing.T, handler func(int, string, []byte) ([]byte, error)) 
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	var services [nodes]*RPC
-	var events [nodes]chan handset.Event
-	var ids [nodes]string
-	for i := range nodes {
-		ids[i] = m.pins[i].Owner.ID()
+	issuer, err := circuit.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	number := func(i int) string { return fmt.Sprintf("codex000%0120d", i) }
+	var services [rpcNodes]*RPC
+	var events [rpcNodes]chan handset.Event
+	var ids [rpcNodes]string
+	for i := range rpcNodes {
+		key, err := circuit.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := key.Public()
+		if err != nil {
+			t.Fatal(err)
+		}
+		credential, err := circuit.Mint(issuer, number(i), pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = pub.ID()
 		var peers []string
-		for j := range nodes {
+		for j := range rpcNodes {
 			if i != j {
-				peers = append(peers, m.pins[j].Number)
+				peers = append(peers, number(j))
 			}
 		}
 		cfg := handset.Config{
-			Identity: m.phones[i], Credential: m.pins[i],
-			Roots: map[string]string{"scriptum": base64.StdEncoding.EncodeToString(m.pins[i].Mother)},
+			Identity: key, Credential: credential,
+			Roots: map[string]string{"codex000": base64.StdEncoding.EncodeToString(credential.Mother)},
 			Local: &handset.LocalConfig{Dir: dir, Peers: peers, Only: true},
 		}
 		events[i] = make(chan handset.Event, 16)
 		phone, err := handset.ConnectWithOptions(ctx, cfg, "", "", "",
-			func(e handset.Event) { events[i] <- e }, handset.ConnectOptions{MaxCalls: nodes - 1})
+			func(e handset.Event) { events[i] <- e }, handset.ConnectOptions{MaxCalls: rpcNodes - 1})
 		if errors.Is(err, syscall.EPERM) {
 			t.Skipf("private Unix sockets unavailable: %v", err)
 		}
@@ -71,28 +90,29 @@ func localRPCs(t *testing.T, handler func(int, string, []byte) ([]byte, error)) 
 			t.Fatal(ctx.Err())
 		}
 	}
-	for i := range nodes {
+	for i := range rpcNodes {
 		for j := range i {
 			a, b := services[i], services[j]
-			call, err := a.phone.Dial(ctx, m.pins[j].Number)
+			caller, callee := a.phone.Config.Credential, b.phone.Config.Credential
+			call, err := a.phone.Dial(ctx, callee.Number)
 			if err != nil {
 				t.Fatal(err)
 			}
 			wait(j, call, "ring")
-			if b.Bind(call, m.pins[i].Owner) == nil {
+			if b.Bind(call, caller.Owner) == nil {
 				t.Fatal("bound a ringing phone")
 			}
 			if err := b.phone.Act(ctx, call, "answer", ""); err != nil {
 				t.Fatal(err)
 			}
 			wait(i, call, "answer")
-			if a.Bind(call, m.pins[i].Owner) == nil {
+			if a.Bind(call, caller.Owner) == nil {
 				t.Fatal("bound an incorrect remote key")
 			}
-			if err := a.Bind(call, m.pins[j].Owner); err != nil {
+			if err := a.Bind(call, callee.Owner); err != nil {
 				t.Fatal(err)
 			}
-			if err := b.Bind(call, m.pins[i].Owner); err != nil {
+			if err := b.Bind(call, caller.Owner); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -108,8 +128,8 @@ func TestRPCFullDuplex(t *testing.T) {
 	defer cancel()
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for from := range nodes {
-		for to := range nodes {
+	for from := range rpcNodes {
+		for to := range rpcNodes {
 			if from == to {
 				continue
 			}
@@ -160,7 +180,7 @@ func TestRPCReplyScopeAndShutdown(t *testing.T) {
 	if _, err := a.Call(ctx, "unknown", nil); !errors.Is(err, circuit.ErrInvalid) {
 		t.Fatalf("unbound call: %v", err)
 	}
-	if _, err := a.Call(ctx, ids[1], make([]byte, maxBatch+1)); !errors.Is(err, handset.ErrDataMessageTooLarge) {
+	if _, err := a.Call(ctx, ids[1], make([]byte, maxRPCPayload+1)); !errors.Is(err, handset.ErrDataMessageTooLarge) {
 		t.Fatalf("oversized call: %v", err)
 	}
 	if _, err := a.Call(ctx, ids[1], []byte("refused")); err == nil || !strings.Contains(err.Error(), "generation mismatch") {
