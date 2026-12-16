@@ -24,11 +24,13 @@ A false confirmation costs the confirming creditor a slot when an independent re
 
 Use Linux or macOS with a private local data directory supporting locks and durable rename. Drain the existing manager before activating protection. Scope the ledger to work that this scheduler should honor. Leave both environment variables unset on data roots that have never used this feature to preserve normal scheduling.
 
-Build the tool from the Nectere checkout. Use the normalized task record from the swarm snapshot after task creation.
+Use the bundled `bin/nectere-obligations` or build it from the Nectere checkout. Use the normalized task record from the swarm snapshot after task creation.
 
 ```sh
 umask 077
+# For a source checkout
 go build -o bin/nectere-obligations ./cmd/nectere-obligations
+bin/nectere-obligations --version
 bin/nectere-obligations terms -swarm "$SWARM_ID" < task.json
 ```
 
@@ -79,10 +81,10 @@ encrypted in-process calls. It never contacts a model or an existing swarm.
 go test -race -count=1 -v -run 'TestInitiativeAcrossComlinkAndNectere|TestObligationClaimAfterRestart' ./cmd/nectere-obligations ./internal/swarm
 ```
 
-The [two-way example](../cmd/nectere-obligations/roundtrip_test.go) takes a
+The [two-way example](https://github.com/WillBeebe/nectere/blob/main/cmd/nectere-obligations/roundtrip_test.go) takes a
 private question through owner approval, delegated delivery, an incorrect
 confirmation, independent verification, an enforced capacity cost, a repair
-and the return call. The [manager test](../internal/swarm/obligations_test.go)
+and the return call. The [manager test](https://github.com/WillBeebe/nectere/blob/main/internal/swarm/obligations_test.go)
 exercises real claims, restart, retry and lease release. See the
 [Nexum rules](https://github.com/WillBeebe/nexum/tree/main/obligation) and
 [Comlink transfer protocol](https://github.com/WillBeebe/comlink/tree/main/obligations)

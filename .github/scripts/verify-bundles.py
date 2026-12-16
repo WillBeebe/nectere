@@ -15,7 +15,7 @@ import zipfile
 
 BUNDLE_DOCS = (
     "README.md", "docs/first-swarm.md", "docs/FIDES.md", "docs/EXTENSIONS.md",
-    "docs/agent-catalog.md", "docs/ecosystem.md",
+    "docs/agent-catalog.md", "docs/ecosystem.md", "docs/obligations.md",
     "docs/nectere-extension.schema.json", "extensions.lock.json",
     "fides/testdata/handoff.json", "fides/testdata/pins.json", "fides/testdata/standing.json",
     "fides/testdata/portable/proofs.json", "fides/testdata/portable/pins.json",
@@ -28,7 +28,7 @@ COMMANDS = (
     "nectere-ext", "dag-ctl", "fides", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
     "nectere-proof-verifier", "nectere-pacer", "nectere-budget-treasurer",
     "nectere-liveness-detector", "nectere-actuator", "nectere-mesh-broker",
-    "nectere-event-sentinel", "nectere-exec", "nectere-compute",
+    "nectere-event-sentinel", "nectere-exec", "nectere-compute", "nectere-obligations",
 )
 
 

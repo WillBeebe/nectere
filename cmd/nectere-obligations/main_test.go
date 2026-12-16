@@ -101,3 +101,11 @@ func TestStoreToAdmission(t *testing.T) {
 		t.Fatal("unprotected swarm reported as authorized")
 	}
 }
+
+func TestVersionWithoutPolicy(t *testing.T) {
+	t.Setenv(obligations.PathEnv, "unavailable")
+	var out bytes.Buffer
+	if err := run([]string{"--version"}, nil, &out); err != nil || !strings.HasPrefix(out.String(), "nectere-obligations ") {
+		t.Fatal(out.String(), err)
+	}
+}

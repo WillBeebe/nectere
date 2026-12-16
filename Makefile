@@ -6,7 +6,7 @@ TARGET_OS ?= darwin
 TARGET_ARCH ?= $(DARWIN_ARCH)
 DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
-BUNDLE_DOCS := docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json
+BUNDLE_DOCS := docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/obligations.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz)
@@ -33,6 +33,7 @@ build:
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-compute ./cmd/nectere-compute
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-obligations ./cmd/nectere-obligations
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-exec ./cmd/nectere-exec
 
 	GOCACHE=$(GOCACHE) go run ./cmd/nectere-ext stage --root . --out .
@@ -121,8 +122,9 @@ dist:
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-obligations ./cmd/nectere-obligations
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
-	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-ext $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute
+	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-ext $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute $(DIST_STAGE)/bin/nectere-obligations
 	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DIST_STAGE)/
 	printf '%s\n' \
 		'import json, sys' \
@@ -169,7 +171,7 @@ dist:
 
 clean:
 	rm -f bin/fides
-	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-ext bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-compute bin/nectere-relay bin/nectere-tui $(DIST_DIR)
+	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-ext bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-compute bin/nectere-obligations bin/nectere-relay bin/nectere-tui $(DIST_DIR)
 
 # Shared trimmed binaries for Codex, Cursor, Claude, Claude MCPB, and OpenCode.
 # Phony so each Make invocation builds once for its current revision, platform,
@@ -188,6 +190,7 @@ DIST_COMMON_CMDS := \
 	nectere-mesh-broker \
 	nectere-event-sentinel \
 	nectere-compute \
+	nectere-obligations \
 	nectere-exec
 DIST_COMMON_BIN_STAGE := $(DIST_DIR)/staging/common-bin-$(TARGET_OS)-$(TARGET_ARCH)
 DIST_COMMON_GO_BUILD_FLAGS := -trimpath -ldflags="-s -w"
@@ -471,7 +474,7 @@ smoke-package: validate
 	$(DIST_STAGE)/bin/fides --version
 	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackaged(Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$$'
 
-OVERLAY_BINS := dag-ctl fides nectere-ext nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute
+OVERLAY_BINS := dag-ctl fides nectere-ext nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute nectere-obligations
 
 overlay-dev: build
 	@test -n "$(OVERLAY_DIR)" || { echo "ERROR: OVERLAY_DIR is required (e.g. make overlay-dev OVERLAY_DIR=/path/to/overlay)" >&2; exit 1; }
