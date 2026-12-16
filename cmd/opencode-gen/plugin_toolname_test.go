@@ -1,9 +1,15 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func readGeneratedPluginSource(t *testing.T) string {
+	t.Helper()
+	return string(mustReadFile(t, filepath.Join(testRepoRoot(t), "opencode", "plugins", "nectere.ts")))
+}
 
 // TestIsNectereToolName_CodeModeDottedNames is a regression test for the
 // bug that stranded swarm swm-20261214-031656-85cdbb24.

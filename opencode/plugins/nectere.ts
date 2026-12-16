@@ -131,6 +131,14 @@ function isNectereToolName(toolName: string): boolean {
   if (n.startsWith("mcp__") && n.includes("nectere")) return true;
   if (n.startsWith("mcp_nectere_")) return true;
   if (n.startsWith("mcp:") && n.includes("nectere")) return true;
+  // Code Mode exposes MCP tools under a dotted namespace, e.g.
+  // "nectere.nex_work_report" and "tools.nectere.nex_work_report". Without
+  // these the PreToolUse hook never stamps caller identity for Code Mode
+  // sessions and every mutating nex_* call fails closed with
+  // "unverified caller identity".
+  if (n.startsWith("nectere.nex_")) return true;
+  if (n.includes(".nectere.nex_")) return true;
+  if (n.includes(":nex_") && n.includes("nectere")) return true;
   return false;
 }
 
