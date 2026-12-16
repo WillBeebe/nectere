@@ -465,7 +465,18 @@ func (s *Server) verifyMCPMemberHeaderSig(swarmID, memberName, sig string) bool 
 		want := activeconv.SignCaller(key, swarmID+":"+memberName, 0, "mcp_member_header")
 		return want != "" && subtle.ConstantTimeCompare([]byte(sig), []byte(want)) == 1
 	}
-	if checkKey(s.cfg.HMACKey) || checkKey(s.cfg.Token) {
+	// SECURITY: only the daemon HMAC key may sign a member header.
+	//
+	// The sidecar token used to be accepted as an equivalent signing key. The
+	// sidecar token is a bearer credential handed to EVERY worker, so that
+	// made "sign a request as any member of the swarm" available to any
+	// process that could read runtime.json -- including every worker. On
+	// swarm swm-20261214-031656-85cdbb24 this was used to file 23 witness
+	// approvals under the coordinator's identity.
+	//
+	// The sidecar token remains valid for SIDECAR auth (X-Sidecar-Token) and
+	// for the conv header; it must never be a MEMBER-HEADER signing key.
+	if checkKey(s.cfg.HMACKey) {
 		return true
 	}
 	if s.cfg.PreviousToken != "" && !s.cfg.PreviousTokenExpiresAt.IsZero() && time.Now().Before(s.cfg.PreviousTokenExpiresAt) {
