@@ -205,31 +205,56 @@ func (s *decisionsTelemetryStore) reset() {
 	s.mu.Unlock()
 }
 
+const (
+	maxFariExactBytes    = 2048
+	fariOverflowSentinel = "__fari_nonmatch__"
+)
+
+// fariExactASCIIToken validates printable ASCII inputs (0x20..0x7E) within Fari 2's
+// 2,048-byte limit, mapping non-printable or over-long strings to a sentinel that
+// reaches the Fari program's wildcard default row without encoding errors.
+func fariExactASCIIToken(s string) string {
+	if len(s) > maxFariExactBytes {
+		return fariOverflowSentinel
+	}
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return fariOverflowSentinel
+		}
+	}
+	return s
+}
+
 // NormalizeDecisionTrafficSource normalizes a traffic source name to one of
 // "live", "replay", or "stress", returning "" for unrecognized values.
 func NormalizeDecisionTrafficSource(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case DecisionTrafficSourceLive, "prod", "production":
-		return DecisionTrafficSourceLive
-	case DecisionTrafficSourceReplay:
-		return DecisionTrafficSourceReplay
-	case DecisionTrafficSourceStress, "soak", "benchmark", "bench", "saturation", "synthetic":
-		return DecisionTrafficSourceStress
-	default:
+	res, err := DecideTrafficSource(DecideTrafficSourceInput{
+		Mode:   "normalize",
+		Source: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(raw))),
+	})
+	if err != nil || res.Result == "none" {
 		return ""
 	}
+	return res.Result
 }
 
 func normalizeDecisionTrafficSource(raw string) string {
-	if norm := NormalizeDecisionTrafficSource(raw); norm != "" {
-		return norm
+	res, err := DecideTrafficSource(DecideTrafficSourceInput{
+		Mode:   "normalize_default",
+		Source: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(raw))),
+	})
+	if err != nil {
+		return DecisionTrafficSourceLive
 	}
-	return DecisionTrafficSourceLive
+	return res.Result
 }
 
 func isNonLiveDecisionSource(src string) bool {
-	s := normalizeDecisionTrafficSource(src)
-	return s == DecisionTrafficSourceReplay || s == DecisionTrafficSourceStress
+	res, err := DecideTrafficSource(DecideTrafficSourceInput{
+		Mode:   "non_live",
+		Source: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(src))),
+	})
+	return err == nil && res.Result == "yes"
 }
 
 // ClassifyDecisionTrafficSource classifies a Decisions event into "live",

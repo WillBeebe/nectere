@@ -359,43 +359,21 @@ func (m *Manager) isCoordinatorOrAncestor(ls *liveSwarm, callerConvID string) bo
 	return false
 }
 
+func evalLineageToolPolicy(mode, toolName, action string) bool {
+	res, err := DecideLineageToolPolicy(DecideLineageToolPolicyInput{
+		Mode:   mode,
+		Tool:   fariExactASCIIToken(strings.ToLower(strings.TrimSpace(toolName))),
+		Action: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(action))),
+	})
+	return err == nil && res.Verdict == "yes"
+}
+
 func isReadOnlyToolAction(toolName, action string) bool {
-	t := strings.ToLower(strings.TrimSpace(toolName))
-	a := strings.ToLower(strings.TrimSpace(action))
-	switch t {
-	case "nex_swarm_status", "nex_board_read", "nex_artifact_read", "nex_blackboard_query", "nex_proof_export", "nex_federation_peers":
-		return true
-	case "nex_worker_manage":
-		return a == "models"
-	default:
-		return false
-	}
+	return evalLineageToolPolicy("read_only", toolName, action)
 }
 
 func isCoordinatorOnlyToolAction(toolName, action string) bool {
-	t := strings.ToLower(strings.TrimSpace(toolName))
-	a := strings.ToLower(strings.TrimSpace(action))
-	switch t {
-	case "nex_task_create",
-		"nex_worker_spawn",
-		"nex_accord_open",
-		"nex_accord_resolve",
-		"nex_accord_promote",
-		"nex_task_resolve",
-		"nex_accord_attest",
-		"nex_external_effect",
-		"nex_budget_transfer",
-		"nex_steer":
-		return true
-	case "nex_accord_propose":
-		return a == "close_proposals" || a == "close"
-	case "nex_worker_manage":
-		switch a {
-		case "finish", "kill", "prune", "merge_child", "switch_model", "dismiss_attention", "swap_stalled_witness", "break_review_pin_livelock":
-			return true
-		}
-	}
-	return false
+	return evalLineageToolPolicy("coordinator_only", toolName, action)
 }
 
 // ResolveTargetSwarm deterministically resolves the target swarm ID for a tool call

@@ -1,0 +1,64 @@
+fari 2
+# Host model catalog markers and aliases: Antigravity, bare Claude CLI,
+# Cursor auto, and non-OpenCode internal markers.
+# Go trims, case-folds, sanitizes non-printable ASCII to '|', and chunks
+# inputs over 2,048 bytes with 64-byte overlap.
+
+input mode "antigravity"
+input text ""
+input upper ""
+input label ""
+input prior_match 0
+input allow_exact 1
+input allow_prefix 1
+
+phrases ag_upper_phrases "MODEL_PLACEHOLDER_, MODEL_CLAUDE_, MODEL_SYNTH_"
+set ag_exact_low "flash-lite opus-low opus-medium opus-med opus-high opus-xhigh opus-max"
+phrases ag_low_phrases "flash-next, flash next, pro-next, pro next, pro-orchestrator, pro orchestrator, 3.5-flash-lite, 3.5 flash lite, 4.0-flash-lite, 4.0 flash lite, 4-flash-lite, 4 flash lite, opus 5.5 ("
+
+set bare_claude_aliases "haiku sonnet opus sonnet[1m] opus[1m]"
+set composer_prefix "composer-"
+
+ag_hit = match prior_match | upper | allow_exact | text
+    1 | _ | _ | _ -> "yes"
+    _ | contains ag_upper_phrases | _ | _ -> "yes"
+    _ | _ | 1 | in ag_exact_low -> "yes"
+    _ | _ | _ | contains ag_low_phrases -> "yes"
+    _ | _ | _ | _ -> "no"
+end
+
+oc_hit = match ag_hit | allow_exact | allow_prefix | text
+    "yes" | _ | _ | _ -> "yes"
+    _ | 1 | _ | "composer" -> "yes"
+    _ | _ | 1 | starts composer_prefix -> "yes"
+    _ | _ | _ | _ -> "no"
+end
+
+claude_hit = match allow_exact | text
+    1 | in bare_claude_aliases -> "yes"
+    _ | _ -> "no"
+end
+
+cursor_hit = match text | label
+    "auto" | _ -> "yes"
+    "" | "auto" -> "yes"
+    _ | _ -> "no"
+end
+
+if mode == "antigravity"
+    choice = a <say> $ag_hit
+    serve /verdict $choice
+else
+    if mode == "non_opencode"
+        choice = a <say> $oc_hit
+        serve /verdict $choice
+    else
+        if mode == "bare_claude"
+            choice = a <say> $claude_hit
+            serve /verdict $choice
+        else
+            choice = a <say> $cursor_hit
+            serve /verdict $choice
+        end
+    end
+end

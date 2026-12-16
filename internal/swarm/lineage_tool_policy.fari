@@ -1,0 +1,35 @@
+fari 2
+# Read-only and coordinator-only MCP tool/action authorization tables.
+# Go trims and lowercases tool and action before calling this program.
+
+input mode "read_only"
+input tool ""
+input action ""
+
+set ro_tools "nex_swarm_status nex_board_read nex_artifact_read nex_blackboard_query nex_proof_export nex_federation_peers"
+set ro_worker_actions "models"
+
+set coord_tools "nex_task_create nex_worker_spawn nex_accord_open nex_accord_resolve nex_accord_promote nex_task_resolve nex_accord_attest nex_external_effect nex_budget_transfer nex_steer"
+set coord_propose_actions "close_proposals close"
+set coord_worker_actions "finish kill prune merge_child switch_model dismiss_attention swap_stalled_witness break_review_pin_livelock"
+
+read_only = match tool | action
+    in ro_tools | _ -> "yes"
+    "nex_worker_manage" | in ro_worker_actions -> "yes"
+    _ | _ -> "no"
+end
+
+coord_only = match tool | action
+    in coord_tools | _ -> "yes"
+    "nex_accord_propose" | in coord_propose_actions -> "yes"
+    "nex_worker_manage" | in coord_worker_actions -> "yes"
+    _ | _ -> "no"
+end
+
+if mode == "read_only"
+    choice = a <say> $read_only
+    serve /verdict $choice
+else
+    choice = a <say> $coord_only
+    serve /verdict $choice
+end
