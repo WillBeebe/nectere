@@ -125,7 +125,17 @@ func upwardCostTierOverride(baseline, predicted string) string {
 	return predicted
 }
 
-func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest) []string {
+// taskCostEvaluation is scoped to a single batch. Only the local runner that
+// made the prediction can join its observation to the eventual task outcome.
+type taskCostEvaluation struct {
+	runner     *decisions.ShadowRunner
+	source     string
+	decisionID string
+	baseline   string
+	upgrade    string
+}
+
+func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest) []taskCostEvaluation {
 	if m == nil || len(reqs) == 0 {
 		return nil
 	}
@@ -145,7 +155,7 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 	if len(untagged) == 0 {
 		return nil
 	}
-	tiers := make([]string, len(reqs))
+	tiers := make([]taskCostEvaluation, len(reqs))
 	evalOne := func(idx int) {
 		req := reqs[idx]
 		name := sanitizeName(req.Name)
@@ -157,7 +167,7 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 			HasConcurrencySignal(name, req.Purpose, "", req.CapabilityTags, req.OwnedPaths) {
 			baseline = CostTierComplex
 		}
-		dec := m.EvaluateCostTier(context.Background(), swarmID, decisions.CostRouterInput{
+		dec := m.evaluateCostTier(context.Background(), swarmID, decisions.CostRouterInput{
 			TaskName:           name,
 			Purpose:            req.Purpose,
 			AcceptanceCriteria: req.AcceptanceCriteria,
@@ -165,11 +175,9 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 			CurrentTier:        baseline,
 			OwnedPaths:         req.OwnedPaths,
 			ReadOnly:           req.ReadOnly,
-		})
+		}, &tiers[idx])
 		if dec.Applied {
-			if tier := upwardCostTierOverride(baseline, dec.CostTier); tier != "" {
-				tiers[idx] = tier
-			}
+			tiers[idx].upgrade = upwardCostTierOverride(baseline, dec.CostTier)
 		}
 	}
 	if len(untagged) == 1 {
@@ -321,9 +329,10 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			HasConcurrencySignal(name, req.Purpose, "", capTags, cleanOwned, req.OwnedPaths) {
 			costTier = CostTierComplex
 		}
-		if NormalizeCostTier(req.CostTier) == "" && idx < len(evaluatedTiers) && evaluatedTiers[idx] != "" {
-			if costTier == "" || CostTierRank(evaluatedTiers[idx]) > CostTierRank(costTier) {
-				costTier = evaluatedTiers[idx]
+		if NormalizeCostTier(req.CostTier) == "" && idx < len(evaluatedTiers) {
+			upgrade := evaluatedTiers[idx].upgrade
+			if upgrade != "" && (costTier == "" || CostTierRank(upgrade) > CostTierRank(costTier)) {
+				costTier = upgrade
 			}
 		}
 		batchNames[name] = true
@@ -569,7 +578,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	unlocked = true
 	m.syncActiveConvsIndex()
 	m.RecordMCPActivity(callerConvID)
-	m.jevOnCreateTasksBatch(jevBatchCtx, out)
+	m.jevOnCreateTasksBatch(jevBatchCtx, out, evaluatedTiers)
 	if m.routing != nil && m.AgentRegistry() != nil {
 		if snap, ok := m.GetSwarmReadOnly(swarmID); ok {
 			m.observeRouting(snap, out)

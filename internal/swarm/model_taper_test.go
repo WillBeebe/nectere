@@ -30,7 +30,10 @@ type taperTestLS struct {
 	waitEnteredCh     chan string
 	sessionStateErrFn func(cid string) error
 	waitIdleReturn    bool
+	compactDisabled   atomic.Bool
 }
+
+func (f *taperTestLS) SupportsContextCompact(string) bool { return !f.compactDisabled.Load() }
 
 func setThinkingCatalog(tls *taperTestLS) {
 	tls.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{

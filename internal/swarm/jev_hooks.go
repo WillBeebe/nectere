@@ -681,6 +681,8 @@ type jevInitSwarmPayload struct {
 }
 
 type jevTaskCreateItem struct {
+	costDecisionID    string
+	costBaseline      string
 	name              string
 	purpose           string
 	acceptance        string

@@ -233,6 +233,7 @@ type Manager struct {
 	jevState                  atomic.Pointer[jevHookState]
 	dynamicModel              *dynamicModelController
 	contextCompact            *contextCompactController
+	sessionEvaluations        sync.Map // convID -> struct{}; serialize taper and compact inspection through continuation
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
@@ -357,6 +358,21 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		prevEnum = strings.TrimSpace(req.FromModel)
 	}
 
+	// The peer owns the conversation and can use a different host from its
+	// parent. Preserve a real model change even if native compaction is absent.
+	compactSkipped := (req.Compact || req.CheckpointModel != "") && !lsclient.SupportsContextCompact(h.opts.LS, cascadeID)
+	if compactSkipped {
+		if req.Action == decisions.CompactActionCompactNow || strings.EqualFold(prevEnum, targetEnum) {
+			sendAck(MidTaskTaperAck{
+				Skipped: true, CompactSkipped: true, Reason: "compact_unsupported",
+				CascadeID: cascadeID, PreviousModelEnum: prevEnum,
+			})
+			return nil
+		}
+		req.Compact = false
+		req.CheckpointModel = ""
+	}
+
 	safeStepTimeout := defaultMidTaskSafeStepTimeout
 	if req.SafeStepTimeoutMs > 0 {
 		if d := time.Duration(req.SafeStepTimeoutMs) * time.Millisecond; d < safeStepTimeout {
@@ -616,6 +632,7 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 
 	sendAck(MidTaskTaperAck{
 		Switched:            true,
+		CompactSkipped:      compactSkipped,
 		CascadeID:           cascadeID,
 		PreviousModelEnum:   prevEnum,
 		AppliedModelEnum:    targetEnum,

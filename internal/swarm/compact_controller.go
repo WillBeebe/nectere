@@ -45,6 +45,10 @@ type compactTrialState struct {
 	LatestUsage      lsclient.TokenUsage
 	Generation       uint64
 	ModelRank        int
+	TaskTier         int
+	ReadOnly         bool
+	Claimed          bool
+	Reported         bool
 	PeakCtxTokens    int64
 	ReadSteps        int
 	ErrorSteps       int
@@ -69,6 +73,7 @@ type contextCompactController struct {
 	wg              sync.WaitGroup
 
 	mu              sync.Mutex
+	history         compactHistory
 	trials          map[taperTaskKey]*compactTrialState
 	evalInFlight    map[string]struct{}
 	compactInFlight map[string]time.Time
@@ -148,7 +153,13 @@ func (m *Manager) SetContextCompactPolicy(pol ContextCompactPolicy) {
 		return
 	}
 	norm := NormalizeContextCompactPolicy(pol)
-	m.contextCompact.policyPtr.Store(&norm)
+	c := m.contextCompact
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !norm.Adaptive || norm.Mode == TaperModeOff || c.history.experiment != norm.ExperimentID {
+		c.history = compactHistory{}
+	}
+	c.policyPtr.Store(&norm)
 }
 
 // ContextCompactPolicy returns the manager's active compaction experiment policy.
@@ -305,6 +316,9 @@ func (c *contextCompactController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskR
 			ModelLabel:     mem.ModelLabel,
 			ModelRequested: mem.ModelRequested,
 			StartedAt:      now,
+			Claimed:        true,
+			TaskTier:       CostTierRank(rec.CostTier),
+			ReadOnly:       rec.ReadOnly,
 			BaselineUsage:  hw,
 			LatestUsage:    hw,
 			Generation:     rec.Generation,
@@ -317,6 +331,7 @@ func (c *contextCompactController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskR
 			existing.Generation = rec.Generation
 			existing.CompactionsInGen = 0
 		}
+		existing.Reported = false
 		existing.MemberName = mem.Name
 		existing.ConvID = mem.ConversationID
 		existing.ModelID = nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
@@ -347,6 +362,7 @@ func (c *contextCompactController) onTaskReportedLocked(ls *liveSwarm, rec *Task
 	hw, _ := c.memberHighWater(swarmID, rec, mem)
 	c.mu.Lock()
 	if st := c.trials[key]; st != nil && !st.Finalized {
+		st.Reported = true
 		st.LatestUsage = clampMonotonicTokenUsage(hw, st.LatestUsage)
 		if st.LatestUsage.LastCallContextTokens > st.PeakCtxTokens {
 			st.PeakCtxTokens = st.LatestUsage.LastCallContextTokens
@@ -367,7 +383,7 @@ func (c *contextCompactController) onTaskFinalizedLocked(ls *liveSwarm, rec *Tas
 	}
 	swarmID := ls.aggregate.SwarmID()
 	key := taperTaskKey{swarmID: swarmID, taskName: rec.Name}
-	if autoReclaim {
+	if autoReclaim && outcome == "reject" {
 		c.mu.Lock()
 		if st := c.trials[key]; st != nil && !st.Finalized {
 			st.ReworkCount++
@@ -376,7 +392,6 @@ func (c *contextCompactController) onTaskFinalizedLocked(ls *liveSwarm, rec *Tas
 		c.mu.Unlock()
 		return
 	}
-	var hw lsclient.TokenUsage
 	c.mu.Lock()
 	st := c.trials[key]
 	if st == nil || st.Finalized {
@@ -390,34 +405,37 @@ func (c *contextCompactController) onTaskFinalizedLocked(ls *liveSwarm, rec *Tas
 	delete(c.trials, key)
 	c.mu.Unlock()
 
-	if cp.IsRemote || isComlinkConvID(convID) {
-		if c.mgr.dynamicModel != nil {
-			if ru, ok := c.mgr.dynamicModel.latestRemoteUsage(swarmID, cp.MemberName, convID, rec.Name, cp.Generation); ok {
-				cp.LatestUsage = clampMonotonicTokenUsage(ru, cp.LatestUsage)
+	// A worker can claim another task while its previous report is still
+	// under review. Freeze usage at report instead of billing the next lease.
+	if !cp.Reported {
+		if cp.IsRemote || isComlinkConvID(convID) {
+			if c.mgr.dynamicModel != nil {
+				if ru, ok := c.mgr.dynamicModel.latestRemoteUsage(swarmID, cp.MemberName, convID, rec.Name, cp.Generation); ok {
+					cp.LatestUsage = clampMonotonicTokenUsage(ru, cp.LatestUsage)
+				}
 			}
+		} else if c.mgr.usageTracker != nil && convID != "" {
+			cp.LatestUsage = clampMonotonicTokenUsage(c.mgr.usageTracker.HighWater(convID), cp.LatestUsage)
 		}
-	} else if c.mgr.usageTracker != nil && convID != "" {
-		hw = c.mgr.usageTracker.HighWater(convID)
-		cp.LatestUsage = clampMonotonicTokenUsage(hw, cp.LatestUsage)
 	}
-	runner, _ := c.mgr.taperRunnerLocked(ls)
+	runner, trafficSrc := c.mgr.taperRunnerLocked(ls)
 	if runner == nil {
 		return
 	}
+	accepted := strings.EqualFold(strings.TrimSpace(outcome), "accept")
+	gen1Accepted := accepted && cp.Generation == 1 && cp.ReworkCount == 0 &&
+		!slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Dissent })
+	c.learnCompactLength(&cp, trafficSrc, gen1Accepted)
 	// Only persist trials that had at least one evaluation or notable peak context.
 	if len(cp.Events) == 0 && cp.PeakCtxTokens < c.policy().minCtxForMetering(cp.MeteringClass) {
 		return
 	}
-	accepted := strings.EqualFold(strings.TrimSpace(outcome), "accept")
-	gen1Accepted := accepted && cp.Generation <= 1 && cp.ReworkCount == 0
 	now := c.nowUTC()
-	dIn := max(int64(0), cp.LatestUsage.InputTokens-cp.BaselineUsage.InputTokens)
-	dCache := max(int64(0), cp.LatestUsage.CacheReadTokens-cp.BaselineUsage.CacheReadTokens)
-	dCacheW := max(int64(0), cp.LatestUsage.CacheWriteTokens-cp.BaselineUsage.CacheWriteTokens)
-	dOut := max(int64(0), cp.LatestUsage.OutputTokens-cp.BaselineUsage.OutputTokens)
-	dThink := max(int64(0), cp.LatestUsage.ThinkingTokens-cp.BaselineUsage.ThinkingTokens)
-	dCalls := max(0, cp.LatestUsage.ModelCalls-cp.BaselineUsage.ModelCalls)
-	costUSD := routing.EstimateSegmentCostUSD(cp.ModelRank, dIn, dCache, dCacheW, dOut, dThink, dCalls)
+	usage := routing.ComputeUsageDelta(toRoutingTokenUsage(cp.BaselineUsage), toRoutingTokenUsage(cp.LatestUsage), cp.ModelRank, cp.IsRemote)
+	d := usage.Delta
+	dIn, dCache, dCacheW := d.InputTokens, d.CacheReadTokens, d.CacheWriteTokens
+	dOut, dThink, dCalls := d.OutputTokens, d.ThinkingTokens, d.ModelCalls
+	costUSD := usage.CostUSD
 
 	var (
 		shadowCompacts, shadowRotates, appliedCompacts, baselineCompacts int
@@ -427,6 +445,9 @@ func (c *contextCompactController) onTaskFinalizedLocked(ls *liveSwarm, rec *Tas
 		outcomes                                                         []decisions.Outcome
 	)
 	pol := c.policy()
+	// Cumulative call counts are comparable only within one uninterrupted
+	// generation. Rework can move the task to a different conversation.
+	comparable := cp.Generation == 1 && cp.ReworkCount == 0 && cp.CompactionsInGen == 0
 	for _, ev := range cp.Events {
 		if ev.BaselineAction == decisions.CompactActionCompactNow || ev.BaselineAction == decisions.CompactActionRotateSession {
 			baselineCompacts++
@@ -441,6 +462,9 @@ func (c *contextCompactController) onTaskFinalizedLocked(ls *liveSwarm, rec *Tas
 		case decisions.CompactActionRotateSession:
 			shadowRotates++
 		}
+		if !comparable {
+			continue
+		}
 		remCalls := max(0, cp.LatestUsage.ModelCalls-ev.CallsAtEval)
 		sTok, sUSD := EstimateCompactionCounterfactual(ev.CtxBeforeTokens, remCalls, cp.ModelRank, ev.CacheCold, cp.MeteringClass)
 		if ev.Action == decisions.CompactActionCompactNow && !countedShadowGen {
@@ -448,7 +472,7 @@ func (c *contextCompactController) onTaskFinalizedLocked(ls *liveSwarm, rec *Tas
 			cfSavedUSD += sUSD
 			countedShadowGen = true
 		}
-		if ev.DecisionID != "" {
+		if ev.DecisionID != "" && (remCalls > 0 || ev.TriggerPoint == "task_boundary") {
 			actual := decisions.CompactActionKeep
 			if ev.TriggerPoint == "task_boundary" && ev.CtxBeforeTokens >= pol.RotateBoundaryCtxTokens {
 				actual = decisions.CompactActionRotateSession
@@ -711,6 +735,15 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 	}
 	ls.mu.RUnlock()
 
+	// No native checkpoint capability means the recommendation could never
+	// be applied. Remote hosts check their own delivery path before acting.
+	if convID == "" || (!isRemote && !lsclient.SupportsContextCompact(c.mgr.ls, convID)) {
+		return false, "", nil
+	}
+	if _, busy := c.mgr.sessionEvaluations.LoadOrStore(convID, struct{}{}); busy {
+		return false, "", nil
+	}
+	defer c.mgr.sessionEvaluations.Delete(convID)
 	if isRemote && triggerPoint == "mid_task" && (c.mgr.dynamicModel == nil || !c.mgr.dynamicModel.isParentMidTaskComlinkEnabled(swarmID)) {
 		return false, "", nil
 	}
@@ -724,6 +757,12 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 	c.mu.Lock()
 	st := c.trials[key]
 	if st == nil {
+		if triggerPoint == "task_boundary" && canonTask != "" {
+			// An async boundary probe can outlive finalization. Do not
+			// recreate the deleted trial or interrupt the next task.
+			c.mu.Unlock()
+			return false, "", nil
+		}
 		st = &compactTrialState{
 			SwarmID:        swarmID,
 			TaskName:       key.taskName,
@@ -752,6 +791,12 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 		if isRemote {
 			st.IsRemote = true
 		}
+	}
+	if (st.Reported && triggerPoint == "mid_task") ||
+		(triggerPoint == "task_boundary" && canonTask != "" &&
+			(!st.Reported || st.ConvID != convID || st.MemberName != normMem || st.Generation != snapGen)) {
+		c.mu.Unlock()
+		return false, "", nil
 	}
 	if !st.LastCompactAt.IsZero() && now.Sub(st.LastCompactAt) < time.Duration(pol.CooldownSec)*time.Second {
 		c.mu.Unlock()
@@ -885,55 +930,63 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 		ReadOnly:            readOnly,
 	}
 	baseline := ComputeBaselineCompactAction(in, pol)
-	spec := decisions.BuildContextCompactPrompt(in)
-	c.mgr.recordTaperEvaluation(trafficSrc, spec.Hook)
-
-	evalCtx, cancel := context.WithTimeout(ctx, time.Duration(pol.SyncTimeoutMs)*time.Millisecond)
-	res, evalErr := runner.EvaluateSync(evalCtx, spec, decisions.ShadowMeta{
-		SwarmID:       swarmID,
-		TaskName:      canonTask,
-		RunID:         convID,
-		NodeID:        normMem,
-		BaselineLabel: baseline,
-	})
-	cancel()
-	if evalErr != nil || res.Blocked {
-		return false, "", evalErr
-	}
-	action, conf, hasAct := res.ChoiceAnswer("compact_action")
-	if !hasAct || action == "" {
-		action = decisions.CompactActionKeep
-	}
-	bloated, _, _, _ := res.NoulAnswer("context_bloated")
-	urgency, _, _, _ := res.ScoreAnswer("compaction_urgency")
-
 	ev := decisions.CompactEvalEvent{
 		At:              now,
 		TriggerPoint:    triggerPoint,
-		Action:          action,
+		Action:          decisions.CompactActionKeep,
 		BaselineAction:  baseline,
-		DecisionID:      res.DecisionID,
-		Confidence:      conf,
-		Urgency:         urgency,
 		CtxBeforeTokens: lastCtx,
 		CallsAtEval:     usage.ModelCalls,
 		StepCount:       ss.StepCount,
 		IdleSeconds:     idleSec,
 		CacheCold:       cacheCold,
-		ContextBloated:  bloated,
+	}
+	if pol.Adaptive && trafficSrc == DecisionTrafficSourceLive {
+		c.predictCompactTail(st, convID, pol, in, &ev)
+	}
+	if ev.WouldKeep && routing.ShouldActuate(pol.Mode, arm) {
+		ev.LocalKeep = true
+		ev.Reason = "short_warm_tail"
+	} else {
+		spec := decisions.BuildContextCompactPrompt(in)
+		c.mgr.recordTaperEvaluation(trafficSrc, spec.Hook)
+		evalCtx, cancel := context.WithTimeout(ctx, time.Duration(pol.SyncTimeoutMs)*time.Millisecond)
+		res, evalErr := runner.EvaluateSync(evalCtx, spec, decisions.ShadowMeta{
+			SwarmID:       swarmID,
+			TaskName:      canonTask,
+			RunID:         convID,
+			NodeID:        normMem,
+			BaselineLabel: baseline,
+		})
+		cancel()
+		if evalErr != nil || res.Blocked {
+			return false, "", evalErr
+		}
+		if action, conf, ok := res.ChoiceAnswer("compact_action"); ok && action != "" {
+			ev.Action, ev.Confidence = action, conf
+		}
+		ev.DecisionID = res.DecisionID
+		ev.ContextBloated, _, _, _ = res.NoulAnswer("context_bloated")
+		ev.Urgency, _, _, _ = res.ScoreAnswer("compaction_urgency")
 	}
 
+	action, conf := ev.Action, ev.Confidence
 	applied := false
-	if shouldActuateCompact(pol, role, arm, action, conf) && (isRemote || c.mgr.ls != nil) {
+	// A hot-reloaded policy or a report can invalidate an in-flight decision.
+	c.mu.Lock()
+	current := c.trials[key] == st && !st.Finalized && st.Generation == snapGen &&
+		(triggerPoint != "mid_task" || !st.Reported)
+	c.mu.Unlock()
+	if current && pol == c.policy() && shouldActuateCompact(pol, role, arm, action, conf) && (isRemote || c.mgr.ls != nil) {
 		var (
 			overheadMs int64
 			ok         bool
 		)
 		if isRemote {
 			effectiveEnum := nonEmpty(curEnum, nonEmpty(rSnapModel, curReq))
-			overheadMs, ok = c.applyRemoteCompaction(ctx, ls, swarmID, convID, comlinkPeer, normMem, canonTask, snapGen, effectiveEnum, curLabel, metering, rank, triggerPoint, priorCompactions+1, lastCtx, conf, res.DecisionID, pol)
+			overheadMs, ok = c.applyRemoteCompaction(ctx, ls, swarmID, convID, comlinkPeer, normMem, canonTask, snapGen, effectiveEnum, curLabel, metering, rank, triggerPoint, priorCompactions+1, lastCtx, conf, ev.DecisionID, pol)
 		} else {
-			overheadMs, ok = c.applyLocalCompaction(ctx, ls, swarmID, convID, normMem, canonTask, snapGen, curEnum, metering, rank, triggerPoint, priorCompactions+1, lastCtx, conf, res.DecisionID, pol)
+			overheadMs, ok = c.applyLocalCompaction(ctx, ls, swarmID, convID, normMem, canonTask, snapGen, curEnum, metering, rank, triggerPoint, priorCompactions+1, lastCtx, conf, ev.DecisionID, pol)
 		}
 		if ok {
 			applied = true
@@ -943,8 +996,10 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 	}
 
 	c.mu.Lock()
-	if cur := c.trials[key]; cur != nil && !cur.Finalized {
-		cur.LatestUsage = clampMonotonicTokenUsage(usage, cur.LatestUsage)
+	if cur := c.trials[key]; cur == st && !cur.Finalized && cur.Generation == snapGen {
+		if !cur.Reported {
+			cur.LatestUsage = clampMonotonicTokenUsage(usage, cur.LatestUsage)
+		}
 		if lastCtx > cur.PeakCtxTokens {
 			cur.PeakCtxTokens = lastCtx
 		}
@@ -963,6 +1018,23 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 	return applied, action, nil
 }
 
+// Model switches have their own opt-in, but share the worker's ordinary
+// cooldown and per-generation cap with standalone checkpoints.
+func (c *contextCompactController) canCompactOnSwitch(key taperTaskKey, gen uint64, pol ContextCompactPolicy) bool {
+	if c == nil || pol.Mode == TaperModeOff || !pol.CompactOnModelSwitch {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.trials[key]
+	if st == nil {
+		return true
+	}
+	return !st.Finalized && !st.Reported && st.Generation == gen &&
+		st.CompactionsInGen < pol.MaxCompactionsPerGen &&
+		(st.LastCompactAt.IsZero() || c.nowUTC().Sub(st.LastCompactAt) >= time.Duration(pol.CooldownSec)*time.Second)
+}
+
 func (c *contextCompactController) recordPiggybackCompact(swarmID, taskName string, gen uint64, ctxTokens int64) {
 	if c == nil || swarmID == "" || taskName == "" {
 		return
@@ -970,11 +1042,11 @@ func (c *contextCompactController) recordPiggybackCompact(swarmID, taskName stri
 	now := c.nowUTC()
 	key := taperTaskKey{swarmID: swarmID, taskName: taskName}
 	c.mu.Lock()
-	if st := c.trials[key]; st != nil && !st.Finalized {
-		if gen > st.Generation {
-			st.Generation = gen
-			st.CompactionsInGen = 0
-		}
+	if st := c.trials[key]; st != nil && !st.Finalized && gen == st.Generation {
+		st.Events = append(st.Events, decisions.CompactEvalEvent{
+			At: now, TriggerPoint: "model_switch", Action: decisions.CompactActionCompactNow,
+			CtxBeforeTokens: ctxTokens, Applied: true, Reason: "taper_checkpoint",
+		})
 		st.LastCompactAt = now
 		st.CompactionsInGen++
 		if ctxTokens > st.PeakCtxTokens {
@@ -1169,14 +1241,39 @@ func (c *contextCompactController) waitForSafeStep(
 	return true
 }
 
-func (c *contextCompactController) isActiveSameGen(ls *liveSwarm, canonTask, normMem string, snapGen uint64) bool {
+// An idle harness can already have a new lease queued. Recheck the board
+// after the idle probe so a delayed boundary decision cannot affect it.
+func compactBoundaryCurrent(ls *liveSwarm, task, worker, convID string, gen uint64) bool {
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
 		return false
 	}
-	rec := ls.aggregate.Task(canonTask)
-	return rec != nil && rec.Status == TaskStatusActive && rec.Generation == snapGen && rec.Assignee == normMem
+	mem := ls.aggregate.Member(worker)
+	if mem == nil || mem.State == MemberStateKilled || mem.ConversationID != convID {
+		return false
+	}
+	if task != "" {
+		t := ls.aggregate.Task(task)
+		if t == nil || t.Generation != gen || t.Assignee != worker || (t.Status != TaskStatusReported && t.Status != TaskStatusReviewed) {
+			return false
+		}
+	}
+	for _, name := range ls.aggregate.TaskOrder() {
+		if t := ls.aggregate.Task(name); t != nil && t.Assignee == worker && t.Status == TaskStatusActive {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *contextCompactController) safeIdle(ctx context.Context, convID string) bool {
+	ss, err := c.fetchSessionState(ctx, convID)
+	if err != nil || ss == nil || !strings.Contains(strings.ToUpper(ss.Status), "IDLE") {
+		return false
+	}
+	reporting, unsafe := sessionStateUnsafeToInterrupt(ss)
+	return !reporting && !unsafe
 }
 
 func (c *contextCompactController) recordCompactBoardEntry(
@@ -1234,8 +1331,18 @@ func (c *contextCompactController) applyLocalCompaction(
 	decisionID string,
 	pol ContextCompactPolicy,
 ) (int64, bool) {
+	if !lsclient.SupportsContextCompact(c.mgr.ls, convID) {
+		return 0, false
+	}
 	isMidTask := triggerPoint == "mid_task"
-	if isMidTask && !c.waitForSafeStep(ctx, swarmID, convID, normMem, canonTask, snapGen, pol, false) {
+	ckptModel := c.resolveCheckpointModel(ctx, pol, metering, rank, curEnum, nil, false)
+	if isMidTask {
+		if !c.waitForSafeStep(ctx, swarmID, convID, normMem, canonTask, snapGen, pol, false) ||
+			!activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
+			return 0, false
+		}
+	} else if !c.safeIdle(ctx, convID) || !compactBoundaryCurrent(ls, canonTask, normMem, convID, snapGen) {
+		// A queued boundary evaluation may outlive the worker's idle period.
 		return 0, false
 	}
 
@@ -1258,19 +1365,20 @@ func (c *contextCompactController) applyLocalCompaction(
 			return 0, false
 		}
 		// Re-check task is still active at the same generation to avoid compacting after report.
-		if !c.isActiveSameGen(ls, canonTask, normMem, snapGen) {
+		if !activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
 			return 0, false
 		}
 	}
 
-	var contPrompt string
+	var contPrompt, resumePrompt string
 	if isMidTask {
-		contPrompt = fmt.Sprintf(
-			"[Context Compaction #%d]\nContinue executing your leased task %q (gen %d) from the exact step where you left off without redoing finished work or re-reading unchanged files.\nSubmit your completed deliverable via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.",
-			seq, canonTask, snapGen, swarmID, canonTask,
+		resumePrompt = fmt.Sprintf(
+			"Continue executing your leased task %q (gen %d) from the exact step where you left off without redoing finished work or re-reading unchanged files.\nSubmit your completed deliverable via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.",
+			canonTask, snapGen, swarmID, canonTask,
 		)
+		contPrompt = fmt.Sprintf("[Context Compaction #%d]\n%s", seq, resumePrompt)
 	}
-	ckptModel := c.resolveCheckpointModel(ctx, pol, metering, rank, curEnum, nil, false)
+	msgID := fmt.Sprintf("nectere-compact-%s-%s-g%d-c%d", swarmID, sanitizeName(nonEmpty(canonTask, normMem)), snapGen, seq)
 	sCtx, sCancel := context.WithTimeout(ctx, c.actionRPCTime)
 	sendErr := c.mgr.ls.SendUserCascadeMessage(sCtx, lsclient.SendMessageParams{
 		CascadeID:       convID,
@@ -1278,10 +1386,20 @@ func (c *contextCompactController) applyLocalCompaction(
 		PlanModel:       curEnum,
 		CheckpointModel: ckptModel,
 		Compact:         true,
-		ClientMessageID: fmt.Sprintf("nectere-compact-%s-%s-g%d-c%d", swarmID, sanitizeName(nonEmpty(canonTask, normMem)), snapGen, seq),
+		ClientMessageID: msgID,
 	})
 	sCancel()
 	if sendErr != nil {
+		// The host might have accepted the turn before the error. Resume only
+		// a still-idle leased worker, without the rejected slash command or
+		// checkpoint override. A plain continuation never counts as a compact.
+		if isMidTask && ctx.Err() == nil && c.safeIdle(ctx, convID) && activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
+			fCtx, cancel := context.WithTimeout(ctx, c.actionRPCTime)
+			_ = c.mgr.ls.SendUserCascadeMessage(fCtx, lsclient.SendMessageParams{
+				CascadeID: convID, Prompt: resumePrompt, PlanModel: curEnum, ClientMessageID: msgID + "-fallback",
+			})
+			cancel()
+		}
 		return 0, false
 	}
 
@@ -1314,7 +1432,7 @@ func (c *contextCompactController) applyRemoteCompaction(
 	if !c.waitForSafeStep(ctx, swarmID, convID, normMem, canonTask, snapGen, pol, true) {
 		return 0, false
 	}
-	if !c.isActiveSameGen(ls, canonTask, normMem, snapGen) {
+	if !activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
 		return 0, false
 	}
 
@@ -1350,7 +1468,7 @@ func (c *contextCompactController) applyRemoteCompaction(
 		Compact:          true,
 	})
 	rCancel()
-	if remoteErr != nil || !remoteRes.Applied {
+	if remoteErr != nil || !remoteRes.Applied || remoteRes.CompactSkipped {
 		return 0, false
 	}
 

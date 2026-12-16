@@ -101,3 +101,14 @@ func TestCompactStore_RoundTripAndMeteringIsolation(t *testing.T) {
 		t.Fatalf("event JSON round-trip failed: err=%v rows=%+v", err, rows)
 	}
 }
+
+func TestCompactArmSkipsUnpricedTrials(t *testing.T) {
+	stats := summarizeCompactArm("control", []CompactTrial{
+		{CostEstimateUSD: 1.25, CacheReadTokens: 20000, Accepted: true, Events: []CompactEvalEvent{{TriggerPoint: "model_switch", Applied: true}}},
+		{CostEstimateUSD: 0},
+	})
+	if stats.N != 2 || stats.CostValidCount != 1 || stats.MeanCostUSD != 1.25 || stats.MeanCacheReadTokens != 20000 ||
+		stats.AcceptRatePct != 50 || stats.TotalSwitchCompacts != 1 {
+		t.Fatalf("unpriced trials should affect acceptance but never lower cost: %+v", stats)
+	}
+}

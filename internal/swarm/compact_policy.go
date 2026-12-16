@@ -36,8 +36,10 @@ const (
 	DefaultCompactAllowCoordinatorActuate = false
 	DefaultCompactOnModelSwitch           = true
 	DefaultCompactOffloadCheckpoint       = true
+	DefaultCompactAdaptive                = true
 
 	// Environment variable overrides for ContextCompactPolicyFromEnv.
+	EnvCompactAdaptive                = "NECTERE_COMPACT_ADAPTIVE"
 	EnvCompactMode                    = "NECTERE_COMPACT_MODE"
 	EnvCompactExperimentID            = "NECTERE_COMPACT_EXPERIMENT_ID"
 	EnvCompactMinWTUCtxTokens         = "NECTERE_COMPACT_MIN_WTU_CTX_TOKENS"
@@ -83,6 +85,7 @@ type ContextCompactPolicy struct {
 	AllowCoordinatorActuate bool    `json:"allow_coordinator_actuate"`
 	CompactOnModelSwitch    bool    `json:"compact_on_model_switch"`
 	OffloadCheckpointModel  bool    `json:"offload_checkpoint_model"`
+	Adaptive                bool    `json:"adaptive"`
 }
 
 // DefaultContextCompactPolicy returns the conservative shadow-only default policy.
@@ -107,6 +110,7 @@ func DefaultContextCompactPolicy() ContextCompactPolicy {
 		AllowCoordinatorActuate: DefaultCompactAllowCoordinatorActuate,
 		CompactOnModelSwitch:    DefaultCompactOnModelSwitch,
 		OffloadCheckpointModel:  DefaultCompactOffloadCheckpoint,
+		Adaptive:                DefaultCompactAdaptive,
 	}
 }
 
@@ -171,6 +175,7 @@ func ContextCompactPolicyFromEnv() ContextCompactPolicy {
 	p.AllowCoordinatorShadow = parseTaperEnvBool(p.AllowCoordinatorShadow, EnvCompactAllowCoordinatorShadow)
 	p.AllowCoordinatorActuate = parseTaperEnvBool(p.AllowCoordinatorActuate, EnvCompactAllowCoordinatorActuate)
 	p.CompactOnModelSwitch = parseTaperEnvBool(p.CompactOnModelSwitch, EnvCompactOnModelSwitch)
+	p.Adaptive = parseTaperEnvBool(p.Adaptive, EnvCompactAdaptive)
 	p.OffloadCheckpointModel = parseTaperEnvBool(p.OffloadCheckpointModel, EnvCompactOffloadCheckpoint)
 	if ckpt := lookupFirstEnv(EnvCompactCheckpointModel); ckpt != "" {
 		p.CheckpointModel = ckpt
@@ -236,36 +241,25 @@ func EstimateCompactionCounterfactual(ctxBeforeTokens int64, remainingCalls, ran
 	if assumedAfter >= ctxBeforeTokens {
 		return 0, 0
 	}
+	// Compare N full-prefix turns to one summary and N reduced-prefix turns.
+	// The first reduced prefix is a cache write, not a write plus a read.
+	// Both cache postures still consume the original prefix once to summarize.
 	summaryOut := DefaultCompactSummaryOutputTokens
-	avoidedPerCall := ctxBeforeTokens - assumedAfter
-	avoidedTotal := avoidedPerCall * int64(remainingCalls)
-
+	savedTokens = (ctxBeforeTokens-assumedAfter)*int64(remainingCalls) - ctxBeforeTokens - summaryOut
 	if decisions.NormalizeMeteringClass(meteringClass) == decisions.MeteringClassCall {
-		// Call-metered buckets pay 1 extra call for compaction unless compaction runs on a separate
-		// checkpoint bucket; still track token savings separately for latency/attention telemetry.
-		savedTokens = avoidedTotal - ctxBeforeTokens - summaryOut - assumedAfter
-		extraCallUSD := routing.EstimateSegmentCostUSD(rank, 0, 0, 0, 0, 0, 1)
-		return savedTokens, -extraCallUSD
+		return savedTokens, -routing.EstimateSegmentCostUSD(rank, 0, 0, 0, 0, 0, 1)
 	}
-
-	var compactCostUSD float64
+	prefixCost := func(tokens int64, cold bool) float64 {
+		if cold {
+			return routing.EstimateSegmentCostUSD(rank, 0, tokens*int64(remainingCalls-1), tokens, 0, 0, 0)
+		}
+		return routing.EstimateSegmentCostUSD(rank, 0, tokens*int64(remainingCalls), 0, 0, 0, 0)
+	}
+	summaryCost := routing.EstimateSegmentCostUSD(rank, 0, ctxBeforeTokens, 0, summaryOut, 0, 1)
 	if cacheCold {
-		// Without compaction, the next call pays a full cache write of ctxBeforeTokens.
-		// With compaction on a cold cache, we pay uncached read + summary output + small cache write.
-		compactCall := routing.EstimateSegmentCostUSD(rank, ctxBeforeTokens, 0, 0, summaryOut, 0, 1)
-		smallWrite := routing.EstimateSegmentCostUSD(rank, 0, 0, assumedAfter, 0, 0, 0)
-		avoidedColdWrite := routing.EstimateSegmentCostUSD(rank, 0, 0, ctxBeforeTokens, 0, 0, 0)
-		compactCostUSD = compactCall + smallWrite - avoidedColdWrite
-		savedTokens = avoidedTotal - summaryOut - assumedAfter
-	} else {
-		// Warm cache: pay cached read of ctxBefore + summary output + small cache rewrite.
-		compactCall := routing.EstimateSegmentCostUSD(rank, 0, ctxBeforeTokens, 0, summaryOut, 0, 1)
-		rewriteCost := routing.EstimateSegmentCostUSD(rank, 0, 0, assumedAfter, 0, 0, 0)
-		compactCostUSD = compactCall + rewriteCost
-		savedTokens = avoidedTotal - ctxBeforeTokens - summaryOut - assumedAfter
+		summaryCost = routing.EstimateSegmentCostUSD(rank, ctxBeforeTokens, 0, 0, summaryOut, 0, 1)
 	}
-	avoidedReadUSD := routing.EstimateSegmentCostUSD(rank, 0, avoidedTotal, 0, 0, 0, 0)
-	return savedTokens, avoidedReadUSD - compactCostUSD
+	return savedTokens, prefixCost(ctxBeforeTokens, cacheCold) - summaryCost - prefixCost(assumedAfter, true)
 }
 
 func shouldActuateCompact(pol ContextCompactPolicy, role, arm, action string, conf float64) bool {

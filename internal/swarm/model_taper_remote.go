@@ -95,6 +95,7 @@ type RemoteMidTaskTaperResult struct {
 	InterruptOverheadMs int64  `json:"interrupt_overhead_ms,omitempty"`
 	StepCount           uint32 `json:"step_count,omitempty"`
 	Applied             bool   `json:"applied"`
+	CompactSkipped      bool   `json:"compact_skipped,omitempty"`
 }
 
 // RemoteMidTaskTaperFunc dispatches a parent-driven mid-task taper switch to a

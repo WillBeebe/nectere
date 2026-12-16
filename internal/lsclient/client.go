@@ -224,6 +224,16 @@ type SessionStateProvider interface {
 	GetCascadeSessionState(ctx context.Context, cascadeID string) (*SessionState, error)
 }
 
+// SupportsContextCompact checks whether this conversation's delivery path
+// handles Compact and CheckpointModel. A plain API may silently ignore both.
+func SupportsContextCompact(ls API, cascadeID string) bool {
+	p, ok := ls.(interface{ SupportsContextCompact(string) bool })
+	return ok && strings.TrimSpace(cascadeID) != "" && p.SupportsContextCompact(cascadeID)
+}
+
+// SupportsContextCompact reports native Antigravity slash-command support.
+func (c *Client) SupportsContextCompact(string) bool { return c != nil }
+
 // FreshTrajectoriesProvider is an optional capability implemented by Client to
 // bypass the adaptive trajectory TTL cache (e.g., on wake retry) while still
 // coalescing concurrent fresh calls via singleflight.

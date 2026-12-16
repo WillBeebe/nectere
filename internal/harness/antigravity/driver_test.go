@@ -38,6 +38,9 @@ func TestInitRegistersAntigravityAndOpenVariants(t *testing.T) {
 	if !meta.Capabilities.SupportsAuxPane || !meta.Capabilities.SupportsProactiveQuota || meta.Capabilities.SupportsStreamableHTTPMCP || !meta.Capabilities.SupportsThreadFork || !meta.Capabilities.SupportsTranscriptRead || !meta.Capabilities.CrossFamilyNative || meta.Capabilities.ModelProfile != harness.HostAntigravity {
 		t.Fatalf("unexpected Antigravity capabilities: %+v", meta.Capabilities)
 	}
+	if lsclient.SupportsContextCompact(offDrv, "worker") {
+		t.Fatal("offline driver cannot compact")
+	}
 	_ = offDrv.Close()
 
 	// Built-in "agy" alias opens the Antigravity driver cleanly.
@@ -73,7 +76,13 @@ func TestInitRegistersAntigravityAndOpenVariants(t *testing.T) {
 	if !m.Connected || m.Endpoint != "http://127.0.0.1:5399" {
 		t.Fatalf("meta = %+v, want Connected=true Endpoint=http://127.0.0.1:5399", m)
 	}
+	if !lsclient.SupportsContextCompact(drv, "worker") {
+		t.Fatal("connected Antigravity driver must support native compaction")
+	}
 	_ = drv.Close()
+	if lsclient.SupportsContextCompact(drv, "worker") {
+		t.Fatal("closed driver cannot compact")
+	}
 
 	// Open via Config.ExtraEnv ANTIGRAVITY_* vars.
 	envDrv, err := Open(context.Background(), harness.Config{

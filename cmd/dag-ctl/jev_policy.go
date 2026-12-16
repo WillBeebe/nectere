@@ -53,6 +53,7 @@ type jevCompactPolicyDTO struct {
 	AllowCoordinatorActuate bool    `json:"allow_coordinator_actuate"`
 	CompactOnModelSwitch    bool    `json:"compact_on_model_switch"`
 	OffloadCheckpointModel  bool    `json:"offload_checkpoint_model"`
+	Adaptive                bool    `json:"adaptive"`
 }
 
 type jevPolicyOverrideMetaDTO struct {
@@ -212,6 +213,7 @@ func runJevPolicySet(args []string, stdout io.Writer, deps jevDeps) error {
 	compactCoordShadow := fs.Bool("compact-allow-coord-shadow", false, "allow coordinator compaction shadow logging")
 	compactCoordActuate := fs.Bool("compact-allow-coord-actuate", false, "allow coordinator compaction actuation")
 	compactOnSwitch := fs.Bool("compact-on-model-switch", false, "trigger compaction check on model switch")
+	compactAdaptive := fs.Bool("compact-adaptive", false, "learn from completed tasks to skip uneconomic warm compactions")
 	compactOffload := fs.Bool("compact-offload-checkpoint", false, "offload checkpoint summarization to smaller model")
 
 	applyActive := fs.Bool("apply-active", false, "propagate taper update to active swarms with explicit overrides")
@@ -325,6 +327,7 @@ func runJevPolicySet(args []string, stdout io.Writer, deps jevDeps) error {
 		{"compact-allow-coord-shadow", "allow_coordinator_shadow", *compactCoordShadow},
 		{"compact-allow-coord-actuate", "allow_coordinator_actuate", *compactCoordActuate},
 		{"compact-on-model-switch", "compact_on_model_switch", *compactOnSwitch},
+		{"compact-adaptive", "adaptive", *compactAdaptive},
 		{"compact-offload-checkpoint", "offload_checkpoint_model", *compactOffload},
 	} {
 		if flagWasSet(fs, bf.flag) {
@@ -416,8 +419,8 @@ func renderJevPolicy(w io.Writer, raw []byte) error {
 	fmt.Fprintln(w, "\n[ContextCompactPolicy (compact)]")
 	fmt.Fprintf(w, "  mode=%s (%d%% treatment)  env_baseline=%s (%d%%)  experiment_id=%s  ckpt_model=%q\n",
 		c.Mode, c.TreatmentPct, ec.Mode, ec.TreatmentPct, c.ExperimentID, c.CheckpointModel)
-	fmt.Fprintf(w, "  coord_shadow=%v  coord_actuate=%v  compact_on_switch=%v  offload_ckpt=%v  safe_step_gate=%v\n",
-		c.AllowCoordinatorShadow, c.AllowCoordinatorActuate, c.CompactOnModelSwitch, c.OffloadCheckpointModel, c.SafeStepGate)
+	fmt.Fprintf(w, "  coord_shadow=%v  coord_actuate=%v  compact_on_switch=%v  offload_ckpt=%v  adaptive=%v  safe_step_gate=%v\n",
+		c.AllowCoordinatorShadow, c.AllowCoordinatorActuate, c.CompactOnModelSwitch, c.OffloadCheckpointModel, c.Adaptive, c.SafeStepGate)
 	fmt.Fprintf(w, "  min_conf: compact=%.2f rotate=%.2f  wtu=%d call=%d rotate_boundary=%d min_steps=%d interval=%ds cooldown=%ds max=%d cold=%ds timeout=%dms\n",
 		c.MinConfCompact, c.MinConfRotate, c.MinWTUCtxTokens, c.MinCallCtxTokens, c.RotateBoundaryCtxTokens,
 		c.MinStepsSinceCheckpoint, c.CheckIntervalSteps, c.CooldownSec, c.MaxCompactionsPerGen, c.CacheColdIdleSec, c.SyncTimeoutMs)

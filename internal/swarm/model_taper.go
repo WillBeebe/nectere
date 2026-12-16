@@ -699,17 +699,19 @@ func (c *dynamicModelController) targetPassesCommitGuardsLocked(ls *liveSwarm, r
 	return true
 }
 
-func (c *dynamicModelController) isTaskStillActiveSameGen(ls *liveSwarm, taskName string, gen uint64, assignee string) bool {
+// activeWorkerSession pins both the lease and the delivery target. A worker can
+// rotate conversations while an asynchronous taper or compact check is pending.
+func activeWorkerSession(ls *liveSwarm, taskName, assignee, convID string, gen uint64) bool {
 	if ls == nil {
 		return false
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
 		return false
 	}
 	rec := ls.aggregate.Task(taskName)
 	mem := ls.aggregate.Member(assignee)
 	return rec != nil && rec.Status == TaskStatusActive && rec.Generation == gen && rec.Assignee == assignee &&
-		mem != nil && mem.State != MemberStateKilled && !mem.WaitingExplicit
+		mem != nil && mem.State != MemberStateKilled && !mem.WaitingExplicit && mem.ConversationID == convID
 }

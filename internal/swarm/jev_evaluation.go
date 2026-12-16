@@ -214,15 +214,29 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 		source:        trafficSrc,
 	})
 
-	// 2. cost_router for each created task, factoring SuggestAutoTaskCostTier & annealing boundaries.
+	// 2. Reuse a synchronous cost_router observation when it belongs to
+	// this runner. Compare against the pre-upgrade heuristic, but detect
+	// escalations from the actual assigned tier. Clamp both to the swarm cap.
 	for _, t := range p.tasks {
+		tier, clamped := resolveJevBaselineCostTier(t, bctx.maxCostTierRank)
+		key := jevTaskKey{swarmID: bctx.swarmID, taskName: t.name}
+		if t.costDecisionID != "" {
+			t.explicitCostTier = t.costBaseline
+			baseline, _ := resolveJevBaselineCostTier(t, bctx.maxCostTierRank)
+			st.costRouters[key] = &jevCostRouterEntry{
+				decisionID:   t.costDecisionID,
+				baselineTier: baseline,
+				source:       trafficSrc,
+				initialRank:  CostTierRank(tier),
+			}
+			continue
+		}
 		if st.mgr != nil {
 			st.mgr.recordDecisionEligible(trafficSrc, decisions.HookCostRouter, 1)
 			if isNonLiveDecisionSource(trafficSrc) {
 				st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookCostRouter, 1)
 			}
 		}
-		tier, clamped := resolveJevBaselineCostTier(t, bctx.maxCostTierRank)
 		costID := st.nextID(decisions.HookCostRouter, bctx.swarmID, t.name)
 		ctxSummary := fmt.Sprintf(
 			"swarm=%s depth=%d annealing=%s auto_depth_decay=%t max_cost_tier_rank=%d clamped=%t explicit_tier=%s suggested_tier=%s heavy_compute=%t witnesses=%d",
@@ -248,7 +262,7 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 			NodeID:        t.name,
 			BaselineLabel: tier,
 		})
-		st.costRouters[jevTaskKey{swarmID: bctx.swarmID, taskName: t.name}] = &jevCostRouterEntry{
+		st.costRouters[key] = &jevCostRouterEntry{
 			decisionID:   costID,
 			baselineTier: tier,
 			source:       trafficSrc,

@@ -91,6 +91,7 @@ type MidTaskTaperAck struct {
 	StepCount           int    `json:"step_count,omitempty"`
 	Switched            bool   `json:"switched"`
 	Skipped             bool   `json:"skipped,omitempty"`
+	CompactSkipped      bool   `json:"compact_skipped,omitempty"`
 }
 
 func cloneTokenUsage(u *lsclient.TokenUsage) *lsclient.TokenUsage {

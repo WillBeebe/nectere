@@ -369,6 +369,12 @@ func (h *InteractiveWakeHub) deliverWake(ctx context.Context, params lsclient.Se
 		h.mu.Unlock()
 		return false, nil
 	}
+	// The subscriber may have connected after the caller's capability check.
+	// Do not acknowledge a plain wake as a successful native compaction.
+	if params.Compact {
+		h.mu.Unlock()
+		return true, harness.ErrUnsupported
+	}
 
 	clientMsgID := strings.TrimSpace(params.ClientMessageID)
 	var entry *interactiveWakeEntry
@@ -719,6 +725,17 @@ func (c *interactiveWakeCore) ResolveModel(ctx context.Context, query string) (l
 
 func (c *interactiveWakeCore) StartCascade(ctx context.Context, params lsclient.StartCascadeParams) (string, error) {
 	return c.base.StartCascade(ctx, params)
+}
+
+func (c *interactiveWakeCore) SupportsContextCompact(cascadeID string) bool {
+	if !lsclient.SupportsContextCompact(c.base, cascadeID) {
+		return false
+	}
+	// Wake streams deliver a plain prompt, without slash-command scope items.
+	h := c.hub
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.sessions[strings.TrimSpace(cascadeID)].isActiveLocked(time.Now(), h.gracePeriod)
 }
 
 func (c *interactiveWakeCore) SendUserCascadeMessage(ctx context.Context, params lsclient.SendMessageParams) error {

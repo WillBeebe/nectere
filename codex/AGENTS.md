@@ -26,7 +26,7 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 ## Core Nexum Protocol Rules
 
 1. **Work Reports (`nex_work_report`):** Keep `content` `<= 200 lines` with cited `file:line` and test evidence; use `outcome="specification_defect_reported"` when criteria contradict repo reality.
-2. **Return results to the user.** In the chat that launched a swarm, follow its tasks with `nex_swarm_status`. While work is in flight, pass the last `swarm.board_seq` as `after_seq` and `wait_seconds=20`. Read the report artifacts, complete the configured reviews, and summarize findings, file changes, and verification in that chat. Background members may park with `nex_wait`.
+2. **Return results to the user.** In the chat that launched a swarm, call `nex_swarm_status(status_digest="start")`. While work is in flight, repeat with the latest `status_digest`, `after_seq` set to `swarm.board_seq` and `wait_seconds=20`. Read the report artifacts, complete the configured reviews, and summarize findings, file changes, and verification in that chat. Background members may park with `nex_wait`.
 3. **Dirty Workspace Etiquette (`nex_workspace`):** Never revert peer dirty files, run `git add -A`, or run `git checkout -- .` when sibling sessions are active.
 
 ## Bundled LLM Agent Profiles (`codex/agents/*.toml`, 32 Total)
