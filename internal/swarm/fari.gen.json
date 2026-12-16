@@ -1,0 +1,10 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "member_pin_policy.fari",
+      "func": "DecideMemberPinPolicy",
+      "output": "member_pin_policy_gen.go"
+    }
+  ]
+}
