@@ -589,25 +589,67 @@ func extractCommandString(raw any) string {
 	}
 }
 
-func approvalDecisionForMethod(method string, allow bool, scope string) string {
-	isLegacy := method == "execCommandApproval" || method == "applyPatchApproval"
-	session := strings.Contains(strings.ToUpper(scope), "SESSION") || strings.Contains(strings.ToUpper(scope), "ALWAYS")
-	if isLegacy {
-		if !allow {
-			return "denied"
+func isPrintableCodexFariASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
 		}
-		if session {
-			return "approved_for_session"
-		}
-		return "approved"
 	}
-	if !allow {
+	return true
+}
+
+func sanitizeCodexFariText(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+func approvalDecisionForMethod(method string, allow bool, scope string) string {
+	in := DefaultDecideCodexApprovalInput()
+	if len(method) <= 2048 && isPrintableCodexFariASCII(method) {
+		in.Method = method
+	}
+	if allow {
+		in.Allow = []uint16{1}
+	}
+	upScope := sanitizeCodexFariText(strings.ToUpper(scope))
+	if len(upScope) <= 2048 {
+		in.Scope = upScope
+		res, err := DecideCodexApproval(in)
+		if err != nil {
+			return "decline"
+		}
+		return res
+	}
+	const step = 2048 - 16
+	var res string
+	for off := 0; off < len(upScope); off += step {
+		end := min(off+2048, len(upScope))
+		in.Scope = upScope[off:end]
+		r, err := DecideCodexApproval(in)
+		if err == nil {
+			res = r
+			if r == "approved_for_session" || r == "acceptForSession" {
+				in.PriorSession = []uint16{1}
+			}
+		}
+		if end == len(upScope) {
+			break
+		}
+	}
+	if res == "" {
 		return "decline"
 	}
-	if session {
-		return "acceptForSession"
-	}
-	return "accept"
+	return res
 }
 
 func parseUserInputQuestions(raw any) ([]lsclient.AskQuestionEntry, []string) {

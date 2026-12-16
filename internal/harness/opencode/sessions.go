@@ -65,7 +65,15 @@ type sessionState struct {
 }
 
 func isDeferredCLISessionID(id string) bool {
-	return strings.HasPrefix(id, "oc-local-") || strings.HasPrefix(id, "oc-fork-")
+	if len(id) > 2048 {
+		id = id[:2048]
+	}
+	san := sanitizeOpenCodeFariText(id)
+	in := DefaultDecideOpenCodeInput()
+	in.Mode = "deferred_session"
+	in.SessionId = san
+	res, err := DecideOpenCode(in)
+	return err == nil && res == "yes"
 }
 
 func (d *Driver) resolveSessionLocked(id string) *sessionState {

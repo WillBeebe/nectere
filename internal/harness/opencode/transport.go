@@ -89,25 +89,43 @@ func canonicalLS429Sentinel() error {
 	return sentinel429Err
 }
 
-func isRateLimitText(msg string) bool {
-	low := strings.ToLower(strings.TrimSpace(msg))
-	if low == "" {
-		return false
+func sanitizeOpenCodeFariText(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
 	}
-	return strings.Contains(low, "rate limit") ||
-		strings.Contains(low, "rate_limit") ||
-		strings.Contains(low, "too many requests") ||
-		strings.Contains(low, "resource_exhausted") ||
-		strings.Contains(low, "quota exceeded") ||
-		strings.Contains(low, "http 429") ||
-		strings.Contains(low, "status 429") ||
-		strings.Contains(low, "status: 429") ||
-		strings.Contains(low, "statuscode 429") ||
-		strings.Contains(low, "statuscode: 429") ||
-		strings.Contains(low, "code 429") ||
-		strings.Contains(low, "code: 429") ||
-		strings.Contains(low, "(429)") ||
-		low == "429"
+	return s
+}
+
+func isRateLimitText(msg string) bool {
+	low := sanitizeOpenCodeFariText(strings.ToLower(strings.TrimSpace(msg)))
+	in := DefaultDecideOpenCodeInput()
+	in.Mode = "rate_limit"
+	if len(low) <= 2048 {
+		in.Msg = low
+		res, err := DecideOpenCode(in)
+		return err == nil && res == "yes"
+	}
+	in.CanExact = []uint16{0}
+	const step = 2048 - 64
+	for off := 0; off < len(low); off += step {
+		end := min(off+2048, len(low))
+		in.Msg = low[off:end]
+		if res, err := DecideOpenCode(in); err == nil && res == "yes" {
+			return true
+		}
+		if end == len(low) {
+			break
+		}
+	}
+	return false
 }
 
 func wrapRateLimitIfNeeded(method, details string, err error) error {

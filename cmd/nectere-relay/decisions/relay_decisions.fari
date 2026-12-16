@@ -1,0 +1,12 @@
+fari 2
+# Decision logic for cmd/nectere-relay (upstreamModeLabel).
+
+input is_direct_http <00>
+
+mode_label = match is_direct_http
+    <01> -> "direct_http"
+    _    -> "comlink_v3"
+end
+
+out = a <say> $mode_label
+serve /result $out

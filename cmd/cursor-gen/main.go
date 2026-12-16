@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/cmd/cursor-gen/decisions"
 	"gopkg.in/yaml.v3"
 )
 
@@ -564,34 +565,54 @@ func isMutatingBuiltinTool(name string) bool {
 	}
 }
 
+func sanitizeFariText(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
 func inferDefaultRole(a agentSpec) string {
-	switch {
-	case a.Name == "dag-coordinator":
-		return "coordinator"
-	case strings.Contains(a.Name, "verifier") || strings.Contains(a.Name, "witness") ||
-		a.Name == "red-team-auditor" || a.Name == "sealed-veto-councilor" ||
-		a.Name == "split-verdict-mediator" || a.Name == "constitutional-invariant-guardian":
-		return "verifier"
-	case strings.Contains(a.Name, "healer"):
-		return "healer"
-	case a.Name == "brokered-verify-worker" || strings.Contains(a.Name, "verify-worker"):
-		return "worker"
-	case strings.Contains(a.Name, "broker") || a.Name == "capability-auction-dispatcher":
-		return "broker"
-	case strings.Contains(a.Name, "actuator") || a.Name == "binding-actuation-executor":
-		return "actuator"
-	case strings.Contains(a.Name, "pacer") || strings.Contains(a.Name, "treasurer") ||
-		strings.Contains(a.Name, "sentinel") || strings.Contains(a.Name, "steering") ||
-		strings.Contains(a.Name, "authority") || strings.Contains(a.Name, "custodian") ||
-		strings.Contains(a.Name, "operator"):
-		return "operator"
-	case strings.Contains(a.Name, "planner") || a.Name == "accord-stage-architect" ||
-		a.Name == "workspace-conflict-arbiter" || a.Name == "topology-dag-refactorer" ||
-		a.Name == "spec-defect-renegotiator" || a.Name == "cross-repo-conductor":
-		return "planner"
-	default:
+	san := sanitizeFariText(a.Name)
+	in := decisions.DefaultDecideCursorGenRoleInput()
+	if len(san) <= 2048 {
+		in.Name = san
+		res, err := decisions.DecideCursorGenRole(in)
+		if err == nil {
+			if res == "verify_worker" || res == "none" {
+				return "worker"
+			}
+			return res
+		}
 		return "worker"
 	}
+	in.CanExact = []uint16{0}
+	prior := "none"
+	const step = 2048 - 64
+	for off := 0; off < len(san); off += step {
+		end := min(off+2048, len(san))
+		in.Name = san[off:end]
+		in.PriorRole = prior
+		res, err := decisions.DecideCursorGenRole(in)
+		if err == nil {
+			prior = res
+		}
+		if end == len(san) {
+			break
+		}
+	}
+	if prior == "verify_worker" || prior == "none" {
+		return "worker"
+	}
+	return prior
 }
 
 func cursorAgentModel(spec agentSpec) string {

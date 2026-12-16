@@ -1,0 +1,11 @@
+{
+  "package": "decisions",
+  "programs": [
+    {
+      "source": "relay_decisions.fari",
+      "func": "DecideUpstreamModeLabel",
+      "route": "/result",
+      "output": "relay_decisions_gen.go"
+    }
+  ]
+}

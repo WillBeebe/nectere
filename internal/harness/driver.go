@@ -570,20 +570,49 @@ func joinContentText(parts []any) string {
 	return b.String()
 }
 
+func sanitizeDriverFariText(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
 func inferRoleFromKind(kind string) string {
-	low := strings.ToLower(strings.TrimSpace(kind))
-	switch {
-	case low == "":
-		return ""
-	case strings.Contains(low, "user_input") || strings.Contains(low, "user_message") || low == "usermessage" || low == "user":
-		return "user"
-	case strings.Contains(low, "planner_response") || strings.Contains(low, "agent_message") || low == "agentmessage" || low == "assistant":
-		return "assistant"
-	case strings.Contains(low, "tool") || strings.Contains(low, "command") || strings.Contains(low, "function_call"):
-		return "tool"
-	case strings.Contains(low, "system") || strings.Contains(low, "error"):
-		return "system"
-	default:
+	low := sanitizeDriverFariText(strings.ToLower(strings.TrimSpace(kind)))
+	in := DefaultDecideDriverRoleFromKindInput()
+	if len(low) <= 2048 {
+		in.Kind = low
+		res, err := DecideDriverRoleFromKind(in)
+		if err != nil || res == "none" {
+			return ""
+		}
+		return res
+	}
+	in.CanExact = []uint16{0}
+	prior := "none"
+	const step = 2048 - 64
+	for off := 0; off < len(low); off += step {
+		end := min(off+2048, len(low))
+		in.Kind = low[off:end]
+		in.PriorRole = prior
+		res, err := DecideDriverRoleFromKind(in)
+		if err == nil {
+			prior = res
+		}
+		if end == len(low) {
+			break
+		}
+	}
+	if prior == "none" {
 		return ""
 	}
+	return prior
 }

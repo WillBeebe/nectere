@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/WillBeebe/nectere/cmd/nectere-relay/decisions"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/relay"
 )
@@ -399,10 +400,15 @@ func cfgSidecarToken(cfg *relay.Config) string {
 }
 
 func upstreamModeLabel(isDirectHTTP bool) string {
+	in := decisions.DefaultDecideUpstreamModeLabelInput()
 	if isDirectHTTP {
-		return "direct_http"
+		in.IsDirectHttp = []uint16{1}
 	}
-	return "comlink_v3"
+	res, err := decisions.DecideUpstreamModeLabel(in)
+	if err != nil {
+		return "comlink_v3"
+	}
+	return res
 }
 
 func firstNonEmptyStr(vals ...string) string {

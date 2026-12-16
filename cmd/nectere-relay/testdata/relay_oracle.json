@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "is_direct_http": false,
+      "want_label": "comlink_v3"
+    },
+    {
+      "is_direct_http": true,
+      "want_label": "direct_http"
+    }
+  ]
+}

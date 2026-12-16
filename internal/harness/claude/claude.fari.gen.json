@@ -1,0 +1,11 @@
+{
+  "package": "claude",
+  "programs": [
+    {
+      "source": "claude_decisions.fari",
+      "func": "DecideClaudeStrictPolicy",
+      "route": "/result",
+      "output": "claude_decisions_gen.go"
+    }
+  ]
+}

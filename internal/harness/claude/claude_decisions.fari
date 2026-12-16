@@ -1,0 +1,15 @@
+fari 2
+# Decision logic for internal/harness/claude (isStrictPolicy).
+# Go trims/lowercases policy and guards against >2048 bytes / non-printable ASCII.
+
+input policy ""
+
+set strict_policies "strict plan read-only readonly"
+
+strict = match policy
+    in strict_policies -> "yes"
+    _                  -> "no"
+end
+
+out = a <say> $strict
+serve /result $out

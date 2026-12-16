@@ -1,0 +1,11 @@
+{
+  "package": "decisions",
+  "programs": [
+    {
+      "source": "plugin_gen_decisions.fari",
+      "func": "DecidePluginGen",
+      "route": "/result",
+      "output": "plugin_gen_decisions_gen.go"
+    }
+  ]
+}
