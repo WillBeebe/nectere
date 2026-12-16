@@ -17,12 +17,35 @@
   const initialWorkspacePromise = new Promise((r) => { resolveInitialWorkspace = r; });
   const workspaceListeners = new Set();
   const artifactCommentRemovedListeners = new Set();
+  const hostVisibilityListeners = new Set();
+  let hostOccluded = false;
 
   const postParent = (type, payload) =>
     window.parent.postMessage(payload !== undefined ? { type, payload } : { type }, '*');
 
   const notifySafe = (fn, arg, label) => {
     try { fn(arg); } catch (err) { console.error(`${label} listener failed:`, err); }
+  };
+
+  const applyHostVisibility = (occluded) => {
+    const next = Boolean(occluded);
+    if (next === hostOccluded) return;
+    hostOccluded = next;
+    const html = typeof document !== 'undefined' ? document.documentElement : null;
+    if (html) {
+      if (hostOccluded) html.setAttribute?.('data-host-occluded', '1');
+      else html.removeAttribute?.('data-host-occluded');
+    }
+    const detail = { visible: !hostOccluded, hidden: hostOccluded, occluded: hostOccluded };
+    for (const fn of [...hostVisibilityListeners]) notifySafe(fn, { ...detail }, 'host-visibility');
+    if (typeof window.dispatchEvent === 'function') {
+      try {
+        const ev = typeof CustomEvent === 'function'
+          ? new CustomEvent('nectere:host-visibility', { detail })
+          : { type: 'nectere:host-visibility', detail };
+        window.dispatchEvent(ev);
+      } catch (_) {}
+    }
   };
 
   window.addEventListener('message', (event) => {
@@ -42,6 +65,11 @@
       }
     } else if (type === 'artifact-comment-removed' && event.source === window.parent && typeof payload?.id === 'string') {
       for (const fn of [...artifactCommentRemovedListeners]) notifySafe(fn, payload.id, 'artifact-comment-removed');
+    } else if ((type === 'aux-visibility' || type === 'sidecar-visibility')
+      && window.parent && window.parent !== window && event.source === window.parent
+      && payload && typeof payload === 'object'
+      && ('hidden' in payload || 'occluded' in payload || 'visible' in payload || 'visibilityState' in payload)) {
+      applyHostVisibility(payload.hidden || payload.occluded || payload.visible === false || payload.visibilityState === 'hidden');
     }
   });
 
@@ -187,6 +215,9 @@
     isHosted,
     conversationId,
     fetch: secureFetch,
+    isHostOccluded: () => hostOccluded,
+    isHostVisible: () => !hostOccluded,
+    onHostVisibilityChange: (listener) => subscribeSet(hostVisibilityListeners, listener),
     async getWorkspaceUris() {
       if (!isHosted && !hasInitialWorkspace) return [];
       await initialWorkspacePromise;

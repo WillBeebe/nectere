@@ -3,7 +3,8 @@
 
   const N = (root.__nectere = root.__nectere || {});
   const {
-    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, BOARD_MAX_ENTRIES, WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
+    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, CHILD_CACHE_MAX, TREE_ROOT_MAX,
+    BOARD_MAX_ENTRIES, WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
     VALID_SUBTABS, VALID_BOARD_KINDS, VALID_BB_KINDS, VALID_SWITCHER_FILTERS,
     GRAPH_BG_TEXTURE_STORAGE_KEY,
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS,
@@ -12,7 +13,7 @@
     normalizeProgressStyle, normalizeGraphBgTheme, normalizeGraphBgTexture,
     normalizePlasmaBrightness, normalizeUIScale,
     shallowEqual, TYPES, actions, createInitialState,
-    lruPutRecord, mergeBoardEntries, upsertBlackboardEntries, toggleArrayItem,
+    estimateSwarmBytes, lruPutRecord, lruPutObjectMap, mergeBoardEntries, upsertBlackboardEntries, toggleArrayItem,
     setSwarmBoardEntry, setSwarmBlackboardEntry, setSwarmProofEntry,
     extractSwarmId, currentActiveIdFromState, hydrateTargetSwarmId,
   } = N._storeInternals;
@@ -138,7 +139,7 @@
           delete nextChildById[cid];
           return { ...state, childById: nextChildById };
         }
-        return { ...state, childById: { ...state.childById, [cid]: action.entry } };
+        return { ...state, childById: lruPutObjectMap(state.childById, cid, action.entry, CHILD_CACHE_MAX) };
       }
       case TYPES.HYDRATE_LEGACY_STATE: {
         const raw = action.raw || {};
@@ -264,8 +265,11 @@
         if (!action.swarm || !action.swarm.swarm_id) return state;
         const sid = action.swarm.swarm_id;
         const ready = Array.isArray(action.readyTasks) ? action.readyTasks : [];
-        const { byId, order } = lruPutRecord(state.byId, state.order, sid, action.swarm, ACTIVE_CACHE_MAX);
+        const { byId, order } = lruPutRecord(state.byId, state.order, sid, action.swarm, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, estimateSwarmBytes);
         const readyById = { ...state.readyById, [sid]: ready };
+        for (const k in readyById) {
+          if (hasOwn(readyById, k) && !hasOwn(byId, k)) delete readyById[k];
+        }
         const shouldActivate = Boolean(action.follow || rootState?.selection?.autoFollowConv || !rootState?.selection?.selectedSwarmId || rootState?.selection?.selectedSwarmId === sid);
         return {
           ...state,
@@ -296,16 +300,14 @@
         ) {
           return state;
         }
-        const { byId, order } = lruPutRecord(state.byId, state.order, sid, sw, ACTIVE_CACHE_MAX);
+        const { byId, order } = lruPutRecord(state.byId, state.order, sid, sw, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, estimateSwarmBytes);
         const prevReadyForSid = state.readyById[sid];
         const nextReadyForSid = (prevReadyForSid && shallowEqual(prevReadyForSid, ready)) ? prevReadyForSid : ready;
         let readyById = state.readyById;
-        if (readyById[sid] !== nextReadyForSid || order.length >= ACTIVE_CACHE_MAX) {
+        if (readyById[sid] !== nextReadyForSid || order.length >= ACTIVE_CACHE_MAX || Object.keys(readyById).length > order.length) {
           readyById = { ...state.readyById, [sid]: nextReadyForSid };
-          if (order.length >= ACTIVE_CACHE_MAX) {
-            for (const k in readyById) {
-              if (hasOwn(readyById, k) && !hasOwn(byId, k)) delete readyById[k];
-            }
+          for (const k in readyById) {
+            if (hasOwn(readyById, k) && !hasOwn(byId, k)) delete readyById[k];
           }
         }
         return {
@@ -332,7 +334,7 @@
         let order = state.order;
         let readyById = state.readyById;
         if (sw && sw.swarm_id) {
-          ({ byId, order } = lruPutRecord(byId, order, sw.swarm_id, sw, ACTIVE_CACHE_MAX));
+          ({ byId, order } = lruPutRecord(byId, order, sw.swarm_id, sw, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, estimateSwarmBytes));
           readyById = { ...readyById, [sw.swarm_id]: ready };
         }
         return { ...state, swarm: sw, readyTasks: ready, byId, order, readyById };
@@ -685,7 +687,7 @@
           fetchedAt: Number(action.fetchedAt || Date.now()),
         };
         if (shallowEqual(state[rootId], nextEntry)) return state;
-        return { ...state, [rootId]: nextEntry };
+        return lruPutObjectMap(state, rootId, nextEntry, TREE_ROOT_MAX);
       }
       case TYPES.TREE_CLEARED: {
         const rootId = String(action.rootId || '').trim();
@@ -700,14 +702,11 @@
         if (!raw.swarmTree) return state;
         const rootId = String(raw.swarmTree.summary?.swarm_id || raw.activeSwarm?.lineage?.root_swarm_id || raw.activeSwarm?.swarm_id || '').trim();
         if (!rootId) return state;
-        return {
-          ...state,
-          [rootId]: {
-            tree: raw.swarmTree,
-            key: String(raw.swarmTreeKey || ''),
-            fetchedAt: Number(raw.swarmTreeAt || 0),
-          },
-        };
+        return lruPutObjectMap(state, rootId, {
+          tree: raw.swarmTree,
+          key: String(raw.swarmTreeKey || ''),
+          fetchedAt: Number(raw.swarmTreeAt || 0),
+        }, TREE_ROOT_MAX);
       }
       default:
         return state;

@@ -2,10 +2,12 @@
   const N = (root.__nectere = root.__nectere || {});
   const G = N._graphInternals;
   const {
-    HAS_CANVAS, LA_BINS, LA_CELL_H, LA_CELL_W, LA_CHANNEL_NAME, LA_RAMP, LA_STORAGE_KEY,
+    HAS_CANVAS, LA_CHANNEL_NAME, LA_STORAGE_KEY,
     LA_TEX_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_THEME_ALIASES, getPlasmaBrightnessFactor,
-    isGhostBucket, isLightMode, normalizeGraphBgTexture, normalizeGraphBgTheme,
-    prefersReducedMotion, getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
+    gyroSchedule, isGhostBucket, isLightMode, isPlanDetailOpen, isUiPaused,
+    normalizeGraphBgTexture, normalizeGraphBgTheme, prefersReducedMotion,
+    subscribeDetail, visibilityApi, getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
+    syncTextureButtons, createGlProgram, drawBackdropCanvas2D,
   } = G;
 
   const LA_VERT_SRC = `
@@ -16,14 +18,19 @@
   `;
 
   const LA_FRAG_SRC = `
-    precision highp float;
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+    #define HP highp
+    #else
+    #define HP mediump
+    #endif
+    precision mediump float;
     uniform sampler2D uAtlas;
-    uniform vec2 uRes;
-    uniform vec2 uOrigin;
+    uniform HP vec2 uRes;
+    uniform HP vec2 uOrigin;
     uniform vec2 uWind;
     uniform float uDpr;
     uniform float uZoom;
-    uniform float uTime;
+    uniform HP float uTime;
     uniform float uLight;
     uniform float uCalm;
     uniform float uBrightness;
@@ -33,12 +40,12 @@
     uniform vec3 uPriCol;
     uniform vec3 uSecCol;
     uniform vec3 uCoreCol;
-    uniform vec4 uMouse;
+    uniform HP vec4 uMouse;
     uniform float uMouseEnergy;
-    uniform vec4 uPulse;
+    uniform HP vec4 uPulse;
     uniform vec4 uSlosh;
     uniform vec4 uSloshMeta;
-    uniform vec4 uNodes[12];
+    uniform HP vec4 uNodes[12];
 
     const float PI = 3.14159265359;
     const float TAU = 6.28318530718;
@@ -83,33 +90,28 @@
     }
 
     void main() {
-      // Top-down pixel coordinates for crisp 5x7 glyph locking at glyph-native backing scale
-      vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+      HP vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
       float z = clamp(uZoom, 0.65, 2.0);
       float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
       vec2 cellPx = vec2(5.0, 7.0) * dotPx;
 
-      // Anchor cell grid to graph world origin so panning moves the meadow 1:1
-      vec2 originPx = uOrigin * uDpr;
-      vec2 relPx = fragTopPx - originPx;
-      vec2 cellId = floor(relPx / cellPx);
+      HP vec2 originPx = uOrigin * uDpr;
+      HP vec2 relPx = fragTopPx - originPx;
+      HP vec2 cellId = floor(relPx / cellPx);
       vec2 localTop = fract(relPx / cellPx);
-      // Flip Y inside cell so atlas row 0 is bottom (matching living-ascii theta convention)
       vec2 local = vec2(localTop.x, 1.0 - localTop.y);
 
-      vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
-      vec2 screenCss = cellCenterPx / max(uDpr, 0.25);
-      vec2 worldCss = (screenCss - uOrigin) / z;
+      HP vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
+      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.25);
+      HP vec2 worldCss = (screenCss - uOrigin) / z;
       vec2 screenNorm = (fragTopPx / max(uRes, vec2(1.0))) - 0.5;
 
-      // Viscous Mercury / Lava Drift: slow downhill advection + syrupy swell projection
-      vec2 q = worldCss / 460.0 - uSlosh.zw * 0.16;
+      HP vec2 q = worldCss / 460.0 - uSlosh.zw * 0.16;
       vec2 perpW = vec2(-uWind.y, uWind.x);
-      vec2 rq = vec2(dot(q, uWind), dot(q, perpW));
+      HP vec2 rq = vec2(dot(q, uWind), dot(q, perpW));
 
-      // Relaxing viscous plasma cadence (delicate, heavy, subtle)
       float speed = mix(0.155, 0.095, uCalm);
-      float t = uTime * speed;
+      HP float t = uTime * speed;
       float sub = fbm(rq * 1.95 - vec2(t * 1.25, 0.0)) * 2.0 - 1.0;
       float lean = 0.24 * sin(t * 1.85) + 0.09 * sin(t * 3.7 + 1.3);
       float gustWave = 0.5 + 0.5 * sin(TAU * 1.32 * rq.x - t * 5.2 + sub * 1.45);
@@ -134,47 +136,48 @@
         gust = clamp(gust + mercuryCrest * 0.42 + uSloshMeta.y * 0.14, 0.0, 1.0);
       }
 
-      // Interactive pointer breeze wake
-      vec2 dM = screenCss - uMouse.xy;
-      float distM = length(dM);
-      float mInf = uMouseEnergy * exp(-distM * distM / (148.0 * 148.0));
-      float velMag = length(uMouse.zw);
-      if (mInf > 0.01) {
-        vec2 pushDir = velMag > 0.25 ? normalize(uMouse.zw) : (distM > 1.0 ? normalize(dM) : uWind);
-        float pushAng = atan(pushDir.y, pushDir.x);
-        float da = mod(pushAng - heading + PI, TAU) - PI;
-        heading += da * clamp(mInf * 0.88, 0.0, 0.88);
-        gust = clamp(gust + mInf * 0.62, 0.0, 1.0);
+      float mInf = 0.0;
+      if (uMouseEnergy > 0.01) {
+        HP vec2 dM = (screenCss - uMouse.xy) * (1.0 / 148.0);
+        HP float md2 = dot(dM, dM);
+        if (md2 < 4.7) {
+          mInf = uMouseEnergy * exp(-float(md2));
+          if (mInf > 0.01) {
+            float velMag = length(uMouse.zw);
+            vec2 pushDir = velMag > 0.25 ? normalize(uMouse.zw) : (md2 > 0.00005 ? normalize(vec2(dM)) : uWind);
+            float pushAng = atan(pushDir.y, pushDir.x);
+            heading += (mod(pushAng - heading + PI, TAU) - PI) * clamp(mInf * 0.88, 0.0, 0.88);
+            gust = clamp(gust + mInf * 0.62, 0.0, 1.0);
+          }
+        }
       }
 
-      // Concentric node click/hover wind ripple
       float pulseBoost = 0.0;
       if (uPulse.w > 0.01) {
-        vec2 dP = screenCss - uPulse.xy;
-        float distP = length(dP);
-        float ring = exp(-pow((distP - uPulse.z) / 46.0, 2.0)) * uPulse.w;
-        vec2 radDir = distP > 1.0 ? dP / distP : uWind;
-        float radAng = atan(radDir.y, radDir.x);
-        float da = mod(radAng - heading + PI, TAU) - PI;
-        heading += da * ring * 0.78;
-        pulseBoost = ring * 0.72;
+        HP vec2 dP = screenCss - uPulse.xy;
+        HP float distP = length(dP);
+        float dp = float(distP - uPulse.z) * (1.0 / 46.0);
+        if (abs(dp) < 2.2) {
+          float ring = exp(-(dp * dp)) * uPulse.w;
+          vec2 radDir = distP > 1.0 ? vec2(dP / distP) : uWind;
+          heading += (mod(atan(radDir.y, radDir.x) - heading + PI, TAU) - PI) * ring * 0.78;
+          pulseBoost = ring * 0.72;
+        }
       }
 
-      // Live DAG node field emitters
       float nodeEnergy = 0.0;
       vec3 nodeTint = vec3(0.0);
       float nodeTintW = 0.0;
       for (int i = 0; i < 12; i++) {
-        vec4 nd = uNodes[i];
-        if (nd.z <= 0.5) continue;
-        vec2 dv = screenCss - nd.xy;
-        float d2 = dot(dv, dv);
-        float r2 = nd.z * nd.z;
-        float fall = exp(-d2 / max(r2, 1.0));
-        if (fall < 0.025) continue;
+        HP vec4 nd = uNodes[i];
+        if (nd.z <= 0.5) break;
+        HP vec2 ndv = (screenCss - nd.xy) / nd.z;
+        HP float nd2 = dot(ndv, ndv);
+        if (nd2 > 3.7) continue;
+        float fall = exp(-float(nd2));
         float kind = nd.w;
         if (kind > 1.5) {
-          float distN = sqrt(d2);
+          float distN = sqrt(float(nd2)) * float(nd.z);
           heading += sin(uTime * 2.4 - distN * 0.036) * 0.44 * fall;
           nodeEnergy += fall * (0.36 + 0.18 * sin(uTime * 2.9 + float(i)));
           nodeTint += uSecCol * fall;
@@ -323,39 +326,6 @@
     }
   `;
 
-  function compileGlShader(gl, type, src) {
-    const sh = gl.createShader(type);
-    if (!sh) return null;
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      gl.deleteShader(sh);
-      return null;
-    }
-    return sh;
-  }
-
-  function createGlProgram(gl, vsSrc, fsSrc) {
-    const vs = compileGlShader(gl, gl.VERTEX_SHADER, vsSrc);
-    const fs = compileGlShader(gl, gl.FRAGMENT_SHADER, fsSrc);
-    if (!vs || !fs) {
-      if (vs) gl.deleteShader(vs);
-      if (fs) gl.deleteShader(fs);
-      return null;
-    }
-    const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      gl.deleteProgram(prog);
-      return null;
-    }
-    return prog;
-  }
-
   function createLivingAsciiGrid(viewport, svg) {
     const noop = {
       syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
@@ -404,13 +374,20 @@
     canvas.setAttribute('aria-hidden', 'true');
     surface.insertBefore(canvas, surface.firstChild);
 
-    let activeAtlas = getLivingAsciiAtlas(texture);
+    let activeAtlas = null;
+    let uploadedTexture = '';
     let gl = null;
     let glState = null;
     let ctx2d = null;
+    let hasRenderer = false;
+    let rendererTried = false;
     let destroyed = false;
     let rafId = 0;
+    let rafTimer = 0;
     let hiddenReleaseTimer = 0;
+    let surfaceInViewport = true;
+    const HIDDEN_RELEASE_MS = 4000;
+    const OCCLUDED_RELEASE_MS = 2000;
     let simTime = 4.2;
     let lastTs = 0;
     let lastDrawTs = 0;
@@ -495,6 +472,7 @@
     const NODE_PRIO = Object.freeze({ running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 });
     const rankedScratch = [];
     const lut2d = new Array(16);
+    const strokeBins = Array.from({ length: 16 }, () => []);
     let activeGraphData = { nodes: [], pos: null };
 
     // Theme cache
@@ -541,7 +519,7 @@
     }
 
     function tryStartMobileTiltSensor() {
-      if (destroyed || theme === 'off' || document.hidden || prefersReducedMotion() || sensorCleanup) return;
+      if (destroyed || theme === 'off' || isUiPaused() || prefersReducedMotion() || sensorCleanup) return;
       if (!isCoarsePointer()) return;
       // Respect Permissions-Policy cleanly (zero exceptions/noise inside sandboxed iframes like SafeContentFrame)
       const fp = document.permissionsPolicy || document.featurePolicy;
@@ -618,7 +596,9 @@
         ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.NEAREST);
         ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
         ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
-        ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, activeAtlas.width, activeAtlas.height, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, activeAtlas.data);
+        const atlas = ensureAtlas();
+        ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, atlas.width, atlas.height, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, atlas.data);
+        uploadedTexture = atlas.texture;
 
         const u = (name) => ctx.getUniformLocation(prog, name);
         gl = ctx;
@@ -650,7 +630,33 @@
       }
     }
 
-    const hasRenderer = initWebGL() || initCanvas2D();
+    function ensureAtlas() {
+      return activeAtlas || (activeAtlas = getLivingAsciiAtlas(texture));
+    }
+
+    function uploadAtlas() {
+      const atlas = ensureAtlas();
+      if (gl && glState?.tex && uploadedTexture !== atlas.texture) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, atlas.width, atlas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, atlas.data);
+        uploadedTexture = atlas.texture;
+      }
+      return atlas;
+    }
+
+    function ensureRenderer() {
+      if (hasRenderer) {
+        uploadAtlas();
+        return true;
+      }
+      if (rendererTried || destroyed) return false;
+      rendererTried = true;
+      ensureAtlas();
+      hasRenderer = initWebGL() || initCanvas2D();
+      return hasRenderer;
+    }
 
     function releaseBackingStore() {
       if (canvas.width !== 0 || canvas.height !== 0) {
@@ -741,7 +747,7 @@
 
     function resize() {
       if (destroyed) return;
-      if (theme === 'off') {
+      if (theme === 'off' || !hasRenderer) {
         releaseBackingStore();
         return;
       }
@@ -773,8 +779,9 @@
     }
 
     function isSurfaceVisible() {
-      if (destroyed || theme === 'off' || !hasRenderer || document.hidden || !canvas.isConnected) return false;
-      if (typeof surface.closest === 'function' && surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden')) return false;
+      if (destroyed || theme === 'off' || !hasRenderer || !surfaceInViewport || isUiPaused() || !canvas.isConnected) return false;
+      if (isPlanDetailOpen() && (typeof surface.closest !== 'function' || !surface.closest('#plan-detail, dialog[open]'))) return false;
+      if (typeof surface.closest === 'function' && surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) return false;
       return cssW > 8 && cssH > 8;
     }
 
@@ -817,89 +824,13 @@
     function drawCanvas2D() {
       if (!ctx2d || cssW < 8 || cssH < 8 || theme === 'off' || canvas.width < 1 || canvas.height < 1) return;
       syncOriginAndNodes();
-      const [br, bg, bb] = themeCache.baseBg;
-      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx2d.fillStyle = `rgb(${Math.round(br * 255)},${Math.round(bg * 255)},${Math.round(bb * 255)})`;
-      ctx2d.fillRect(0, 0, cssW, cssH);
-      const stepX = Math.max(10, Math.round(12 * zoom));
-      const stepY = Math.max(13, Math.round(16 * zoom));
-      const wx = Math.cos(curWindAng);
-      const wy = Math.sin(curWindAng);
-      const t = simTime * 0.14;
-      const light = themeCache.light;
-      const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
-      const lMul = light ? 0.72 : 1;
-      // Precompute 16-bin quantized RGBA palette once per frame (zero per-cell string GC!)
-      for (let bi = 0; bi < 16; bi++) {
-        const fv = (bi + 0.5) / 16;
-        const mixS = Math.min(1, fv * 0.55);
-        const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * lMul * brGain) * 255));
-        const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * lMul * brGain) * 255));
-        const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * lMul * brGain) * 255));
-        const baseAlpha = light ? (0.14 + 0.32 * fv) : (0.18 + 0.46 * fv);
-        const alpha = Math.max(0.03, Math.min(1, baseAlpha * curBright)).toFixed(2);
-        lut2d[bi] = `rgba(${cr},${cg},${cb},${alpha})`;
-      }
-      const sloshMag = Math.hypot(sloshX, sloshY);
-      const sloshAng = sloshMag > 0.02 ? Math.atan2(sloshY, sloshX) : curWindAng;
-      const invW = 1 / Math.max(1, cssW);
-      const invH = 1 / Math.max(1, cssH);
-      ctx2d.lineCap = 'round';
-      for (let y = (originY % stepY) - stepY; y < cssH + stepY; y += stepY) {
-        const ny = y * invH - 0.5;
-        for (let x = (originX % stepX) - stepX; x < cssW + stepX; x += stepX) {
-          const nx = x * invW - 0.5;
-          const qx = (x - originX) / (440 * zoom) - sloshAdvX * 0.16;
-          const qy = (y - originY) / (440 * zoom) - sloshAdvY * 0.16;
-          const rqx = qx * wx + qy * wy;
-          const rqy = -qx * wy + qy * wx;
-          const sub = Math.sin(rqx * 6.0 - t * 1.9) * Math.cos(rqy * 5.2 + t * 0.8);
-          const wave = Math.sin(6.283 * (1.15 * rqx + 0.32 * rqy) - t * 5.0 + 1.7 * sub);
-          const gust = 0.5 + 0.5 * Math.sin(6.283 * 1.32 * rqx - t * 5.2 + sub);
-          let ang = curWindAng + (0.58 * wave + 0.35 * sub) * (0.9 + 0.48 * gust);
-          const downProj = nx * sloshX * 1.45 + ny * sloshY * 1.65;
-          const rebound = Math.sin(downProj * 8.5 - sloshWavePhase * 3.4) * (sloshSpeed * 0.075 + sloshSplash * 0.155);
-          if (sloshMag > 0.02) {
-            const ds = ((sloshAng - ang + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-            ang += ds * Math.min(0.55, sloshMag * 0.5) + rebound * 0.5;
-          }
-          const dxm = x - mouseX;
-          const dym = y - mouseY;
-          const dm2 = dxm * dxm + dym * dym;
-          const mInf = mouseEnergy > 0.01 && dm2 < 90000 ? mouseEnergy * Math.exp(-dm2 / (145 * 145)) : 0;
-          if (mInf > 0.02) ang += mInf * 0.85;
-          const pool = Math.max(-0.14, Math.min(0.32, downProj * 0.34));
-          const v = Math.max(0.08, Math.min(1, 0.34 + 0.40 * (0.5 + 0.5 * wave) + 0.24 * gust + 0.28 * mInf + pool + rebound * 0.45));
-          const colCss = lut2d[Math.min(15, (v * 16) | 0)];
-          if (texture === 'strokes' || !activeAtlas?.spans) {
-            const len = (2.2 + v * 3.6) * zoom;
-            const dx = Math.cos(ang) * len;
-            const dy = Math.sin(ang) * len;
-            ctx2d.strokeStyle = colCss;
-            ctx2d.lineWidth = Math.max(1, (0.9 + v * 1.1) * zoom);
-            ctx2d.beginPath();
-            ctx2d.moveTo(x - dx, y - dy);
-            ctx2d.lineTo(x + dx, y + dy);
-            ctx2d.stroke();
-          } else {
-            const theta = ((Math.atan2(-Math.sin(ang), Math.cos(ang)) % Math.PI) + Math.PI) % Math.PI;
-            const bin = Math.floor(theta / (Math.PI / LA_BINS) + 0.5) % LA_BINS;
-            const idx = v > 0.14
-              ? (LA_RAMP.length + (v < 0.28 ? 0 : v < 0.50 ? 1 : v < 0.74 ? 2 : 3) * LA_BINS + bin)
-              : Math.min(LA_RAMP.length - 1, Math.max(0, Math.floor(v * LA_RAMP.length)));
-            const glyphSpans = activeAtlas.spans[idx];
-            if (!glyphSpans || !glyphSpans.length) continue;
-            const dot = Math.max(1, 1.15 * zoom);
-            const bx = x - (LA_CELL_W * dot) * 0.5;
-            const by = y - (LA_CELL_H * dot) * 0.5;
-            ctx2d.fillStyle = colCss;
-            for (let si = 0; si < glyphSpans.length; si++) {
-              const sp = glyphSpans[si];
-              ctx2d.fillRect(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
-            }
-          }
-        }
-      }
+      drawBackdropCanvas2D(ctx2d, {
+        baseBg: themeCache.baseBg, light: themeCache.light,
+        cssW, cssH, dpr, zoom, curWindAng, simTime, curBright, curPri, curSec,
+        lut2d, strokeBins, originX, originY,
+        sloshX, sloshY, sloshAdvX, sloshAdvY, sloshWavePhase, sloshSpeed, sloshSplash,
+        mouseX, mouseY, mouseEnergy, texture, activeAtlas: ensureAtlas(),
+      });
       drawCount += 1;
       drawDirty = false;
     }
@@ -911,10 +842,37 @@
     }
 
     function stopLoop() {
-      if (rafId && typeof root.cancelAnimationFrame === 'function') {
-        root.cancelAnimationFrame(rafId);
-      }
+      if (rafId && typeof root.cancelAnimationFrame === 'function') root.cancelAnimationFrame(rafId);
+      if (rafTimer && typeof root.clearTimeout === 'function') root.clearTimeout(rafTimer);
       rafId = 0;
+      rafTimer = 0;
+    }
+
+    function pauseBackdrop(releaseDelayMs) {
+      stopLoop();
+      stopTiltSensor();
+      clearTimeout(hiddenReleaseTimer);
+      hiddenReleaseTimer = 0;
+      if (releaseDelayMs === 0) {
+        releaseBackingStore();
+      } else if (releaseDelayMs > 0 && typeof root.setTimeout === 'function') {
+        hiddenReleaseTimer = root.setTimeout(() => {
+          hiddenReleaseTimer = 0;
+          if (!destroyed && !isSurfaceVisible()) releaseBackingStore();
+        }, releaseDelayMs);
+      }
+    }
+
+    function resumeBackdrop(hydrate) {
+      clearTimeout(hiddenReleaseTimer);
+      hiddenReleaseTimer = 0;
+      if (destroyed || theme === 'off' || isUiPaused() || !ensureRenderer()) return;
+      refreshTheme();
+      resize();
+      if (!isSurfaceVisible()) return;
+      tryStartMobileTiltSensor();
+      schedule();
+      if (hydrate) hydrateFromServerPrefs(false);
     }
 
     function stepViscousPhysics(dt) {
@@ -966,11 +924,8 @@
       const ts = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
       const minInterval = targetFrameIntervalMs();
       lastTargetFps = Math.round(1000 / minInterval);
-      // Respect frame cadence cleanly; only immediate structural dirty flags (theme/texture/resize) fast-path
       if (!drawDirty && lastDrawTs && (ts - lastDrawTs) < minInterval) {
-        if (!prefersReducedMotion() && isSurfaceVisible() && typeof root.requestAnimationFrame === 'function') {
-          rafId = root.requestAnimationFrame(tick);
-        }
+        scheduleNext(minInterval - (ts - lastDrawTs));
         return;
       }
       const dt = lastTs ? Math.min(0.08, Math.max(0.004, (ts - lastTs) / 1000)) : 0.033;
@@ -998,19 +953,32 @@
       stepViscousPhysics(dt);
       if (gl) drawWebGL();
       else if (ctx2d) drawCanvas2D();
-      if (!prefersReducedMotion() && isSurfaceVisible() && typeof root.requestAnimationFrame === 'function') {
+      scheduleNext(minInterval > 20 ? minInterval - 2 : minInterval);
+    }
+
+    function scheduleNext(delayMs) {
+      if (prefersReducedMotion() || !isSurfaceVisible() || typeof root.requestAnimationFrame !== 'function') return;
+      const wait = Math.max(0, Math.round(delayMs));
+      if (wait > 0 && typeof root.setTimeout === 'function') {
+        if (rafTimer) return;
+        rafTimer = root.setTimeout(() => {
+          rafTimer = 0;
+          if (!rafId && isSurfaceVisible() && !prefersReducedMotion()) rafId = root.requestAnimationFrame(tick);
+        }, wait);
+      } else if (!rafId) {
         rafId = root.requestAnimationFrame(tick);
       }
     }
 
     function schedule() {
       if (rafId || !isSurfaceVisible()) return;
+      if (rafTimer) {
+        if (!drawDirty) return;
+        if (typeof root.clearTimeout === 'function') root.clearTimeout(rafTimer);
+        rafTimer = 0;
+      }
       if (prefersReducedMotion()) {
-        for (let i = 0; i < 3; i++) {
-          curPri[i] = tgtPri[i];
-          curSec[i] = tgtSec[i];
-          curCore[i] = tgtCore[i];
-        }
+        for (let i = 0; i < 3; i++) { curPri[i] = tgtPri[i]; curSec[i] = tgtSec[i]; curCore[i] = tgtCore[i]; }
         curBright = tgtBright;
         drawFrame();
         return;
@@ -1024,18 +992,6 @@
       if (typeof document.querySelectorAll !== 'function') return;
       document.querySelectorAll('[data-pref-graph-bg]').forEach((btn) => {
         const isOn = normalizeGraphBgTheme(btn.getAttribute('data-pref-graph-bg')) === activeTheme;
-        btn.classList.toggle('active', isOn);
-        btn.setAttribute('aria-pressed', String(isOn));
-      });
-    }
-
-    function syncTextureButtons(activeTexture) {
-      if (typeof document.querySelectorAll !== 'function') return;
-      document.querySelectorAll('[data-pref-graph-tex], [data-pref-graph-texture], [data-pref-graph-bg-texture]').forEach((btn) => {
-        const raw = btn.getAttribute('data-pref-graph-tex')
-          || btn.getAttribute('data-pref-graph-texture')
-          || btn.getAttribute('data-pref-graph-bg-texture');
-        const isOn = normalizeGraphBgTexture(raw) === activeTexture;
         btn.classList.toggle('active', isOn);
         btn.setAttribute('aria-pressed', String(isOn));
       });
@@ -1082,22 +1038,15 @@
 
     function setTexture(nextTex, opts = {}) {
       const next = normalizeGraphBgTexture(nextTex);
-      const changed = next !== texture || activeAtlas?.texture !== next;
       if (!opts.fromServer) texSetEpoch += 1;
       texture = next;
       G.currentGraphBgTexture = next;
       try { root.localStorage?.setItem(LA_TEX_STORAGE_KEY, next); } catch (_) {}
-      const nextAtlas = getLivingAsciiAtlas(next);
-      activeAtlas = nextAtlas;
       surface.setAttribute('data-living-texture', next);
       syncTextureButtons(next);
-      if (gl && glState?.tex && changed) {
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, glState.tex);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, nextAtlas.width, nextAtlas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, nextAtlas.data);
-      }
+      activeAtlas = null;
       if (theme !== 'off') {
+        uploadAtlas();
         drawDirty = true;
         if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
         else schedule();
@@ -1120,18 +1069,20 @@
       if (!opts.fromServer) userSetEpoch += 1;
       theme = next;
       try { root.localStorage?.setItem(LA_STORAGE_KEY, next); } catch (_) {}
-      applyThemeVisuals(Boolean(opts.instant || wasOff));
-      if (theme === 'off') {
-        stopLoop();
-        stopTiltSensor();
-        releaseBackingStore();
-      } else {
+      if (theme !== 'off') {
+        ensureRenderer();
+        applyThemeVisuals(Boolean(opts.instant || wasOff));
         refreshTheme();
         resize();
         drawDirty = true;
-        tryStartMobileTiltSensor();
-        if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
-        else schedule();
+        if (isSurfaceVisible()) {
+          tryStartMobileTiltSensor();
+          if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
+          else schedule();
+        }
+      } else {
+        applyThemeVisuals(true);
+        pauseBackdrop(0);
       }
       if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
         N.store.dispatch(N.actions.prefsUpdated({ graphBgTheme: next }, { fromServer: false }));
@@ -1212,11 +1163,15 @@
       stopLoop();
       gl = null;
       glState = null;
-      if (initCanvas2D()) schedule();
+      hasRenderer = initCanvas2D();
+      if (hasRenderer) schedule();
     });
     canvas.addEventListener('webglcontextrestored', () => {
       ctx2d = null;
-      if (initWebGL()) {
+      uploadedTexture = '';
+      ensureAtlas();
+      hasRenderer = initWebGL();
+      if (hasRenderer) {
         resize();
         schedule();
       }
@@ -1242,32 +1197,31 @@
       });
       mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
     }
-    const onVis = () => {
-      if (document.hidden) {
-        stopLoop();
-        stopTiltSensor();
-        clearTimeout(hiddenReleaseTimer);
-        hiddenReleaseTimer = setTimeout(() => {
-          if (document.hidden && !destroyed) releaseBackingStore();
-        }, 4000);
-      } else {
-        clearTimeout(hiddenReleaseTimer);
-        hiddenReleaseTimer = 0;
-        refreshTheme();
-        resize();
-        tryStartMobileTiltSensor();
-        schedule();
-        hydrateFromServerPrefs(false);
-      }
-    };
-    const onFocus = () => {
-      if (!document.hidden) hydrateFromServerPrefs(false);
-    };
-    const onPageHide = () => {
-      stopLoop();
-      stopTiltSensor();
-    };
-    document.addEventListener('visibilitychange', onVis);
+    let surfaceIO = null;
+    if (typeof root.IntersectionObserver === 'function') {
+      try {
+        surfaceIO = new root.IntersectionObserver((entries) => {
+          const ent = entries[entries.length - 1];
+          if (!ent) return;
+          const next = Boolean(ent.isIntersecting);
+          if (next === surfaceInViewport) return;
+          surfaceInViewport = next;
+          if (next) resumeBackdrop(false);
+          else pauseBackdrop(OCCLUDED_RELEASE_MS);
+        }, { threshold: 0 });
+        surfaceIO.observe(surface);
+      } catch (_) { surfaceIO = null; }
+    }
+    const unsubVis = visibilityApi.subscribe(({ paused, hidden }) => {
+      if (paused) pauseBackdrop(hidden ? HIDDEN_RELEASE_MS : OCCLUDED_RELEASE_MS);
+      else resumeBackdrop(true);
+    });
+    const unsubDetail = subscribeDetail((open) => {
+      if (open) pauseBackdrop(OCCLUDED_RELEASE_MS);
+      else resumeBackdrop(false);
+    });
+    const onFocus = () => { if (!isUiPaused()) hydrateFromServerPrefs(false); };
+    const onPageHide = () => pauseBackdrop(0);
     if (typeof root.addEventListener === 'function') {
       root.addEventListener('focus', onFocus);
       root.addEventListener('pagehide', onPageHide);
@@ -1278,23 +1232,26 @@
     if (subtabPanel && typeof root.MutationObserver === 'function') {
       subtabMo = new root.MutationObserver(() => {
         if (subtabPanel.classList.contains('active')) {
-          resize();
-          tryStartMobileTiltSensor();
-          schedule();
+          resumeBackdrop(false);
+          gyroSchedule?.();
         } else {
-          stopLoop();
-          stopTiltSensor();
+          pauseBackdrop(0);
         }
       });
       subtabMo.observe(subtabPanel, { attributes: true, attributeFilter: ['class'] });
     }
 
+    if (theme !== 'off') ensureRenderer();
     refreshTheme();
     bindSettingsControls();
     applyThemeVisuals(true);
-    resize();
-    tryStartMobileTiltSensor();
-    schedule();
+    if (theme !== 'off' && !isUiPaused()) {
+      resize();
+      if (isSurfaceVisible()) {
+        tryStartMobileTiltSensor();
+        schedule();
+      }
+    }
     hydrateFromServerPrefs(true);
 
     const api = {
@@ -1441,6 +1398,7 @@
         sensorMode,
         webgl: Boolean(gl),
         sampledNodes: activeGraphData.nodes.length,
+        paused: isUiPaused(),
       }),
       hydrateFromServerPrefs,
       destroy() {
@@ -1451,9 +1409,11 @@
         ro?.disconnect();
         mo?.disconnect();
         subtabMo?.disconnect();
+        surfaceIO?.disconnect();
+        unsubVis?.();
+        unsubDetail?.();
         try { bc?.close(); } catch (_) {}
         try { texBc?.close(); } catch (_) {}
-        document.removeEventListener('visibilitychange', onVis);
         if (typeof root.removeEventListener === 'function') {
           root.removeEventListener('focus', onFocus);
           root.removeEventListener('pagehide', onPageHide);
@@ -1471,6 +1431,8 @@
         ctx2d = null;
         activeGraphData = { nodes: [], pos: null };
         rankedScratch.length = 0;
+        strokeBins.forEach((b) => { b.length = 0; });
+        if (surface._laProbe) { surface._laProbe.remove?.(); delete surface._laProbe; }
         releaseBackingStore();
         canvas.remove();
       },

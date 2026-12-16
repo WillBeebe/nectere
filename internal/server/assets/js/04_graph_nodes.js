@@ -98,7 +98,29 @@
     }
     return [effectiveBucket === 'waiting' ? 'running' : effectiveBucket];
   }
-  function renderNodeCrownBar(crownHost, segs, boxW, elHex, skin, idSeed) {
+  function cleanDefKey(val) {
+    return String(val || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+  function ensureSharedDef(sharedDefs, key, tagName, attrs, buildFn) {
+    if (!sharedDefs?.rootDefs) return null;
+    if (sharedDefs.cache.has(key)) return sharedDefs.cache.get(key);
+    const id = `${sharedDefs.prefix}-${key}`;
+    const el = addSvg(sharedDefs.rootDefs, tagName, { ...attrs, id });
+    if (buildFn) buildFn(el);
+    sharedDefs.cache.set(key, id);
+    return id;
+  }
+  function ensureSharedClip(sharedDefs, w, h, rx, fallbackParent, fallbackId) {
+    if (sharedDefs?.rootDefs) {
+      return ensureSharedDef(sharedDefs, `clip-${w}x${h}-${rx}`, 'clipPath', {}, (cp) => {
+        addSvg(cp, 'rect', { width: w, height: h, rx });
+      });
+    }
+    const cp = addSvg(fallbackParent, 'clipPath', { id: fallbackId });
+    addSvg(cp, 'rect', { width: w, height: h, rx });
+    return fallbackId;
+  }
+  function renderNodeCrownBar(crownHost, segs, boxW, elHex, skin, idSeed, sharedDefs) {
     clearEl(crownHost);
     const isEq = skin === 'equalizer';
     const isBreakout = skin === 'breakout';
@@ -120,32 +142,69 @@
     let hatchPatId = '';
     let chargeGradId = '';
     if (isBreakout && hasRun) {
-      runGradId = `${idSeed}-crun`;
-      const g = addSvg(ensureDefs(), 'linearGradient', { id: runGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
-      addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
-      addSvg(g, 'stop', { offset: '100%', 'stop-color': elHex || '#4f8cff' });
+      const hex = elHex || '#4f8cff';
+      if (sharedDefs?.rootDefs) {
+        runGradId = ensureSharedDef(sharedDefs, `crun-${cleanDefKey(hex)}`, 'linearGradient',
+          { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
+            addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
+            addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
+            addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
+          });
+      } else {
+        runGradId = `${idSeed}-crun`;
+        const g = addSvg(ensureDefs(), 'linearGradient', { id: runGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+        addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
+        addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
+        addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
+      }
     }
     if (hasOk && !isEq) {
-      okGradId = `${idSeed}-cok`;
-      const g = addSvg(ensureDefs(), 'linearGradient', { id: okGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
-      addSvg(g, 'stop', { offset: '100%', 'stop-color': elHex || '#22c55e' });
+      const hex = elHex || '#22c55e';
+      if (sharedDefs?.rootDefs) {
+        okGradId = ensureSharedDef(sharedDefs, `cok-${cleanDefKey(hex)}`, 'linearGradient',
+          { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
+            addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
+            addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
+          });
+      } else {
+        okGradId = `${idSeed}-cok`;
+        const g = addSvg(ensureDefs(), 'linearGradient', { id: okGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+        addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
+        addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
+      }
     }
     if ((isHatch || isStudio) && hasRun) {
-      hatchPatId = `${idSeed}-chat`;
-      const pat = addSvg(ensureDefs(), 'pattern', {
-        id: hatchPatId, class: 'node-crown-hatch-pat', width: 8, height: 8,
-        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
-      });
-      addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
-      addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
+      if (sharedDefs?.rootDefs) {
+        hatchPatId = ensureSharedDef(sharedDefs, `chat-${isStudio ? 'st' : 'ht'}`, 'pattern', {
+          class: 'node-crown-hatch-pat', width: 8, height: 8,
+          patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+        }, (pat) => {
+          addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
+          addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
+        });
+      } else {
+        hatchPatId = `${idSeed}-chat`;
+        const pat = addSvg(ensureDefs(), 'pattern', {
+          id: hatchPatId, class: 'node-crown-hatch-pat', width: 8, height: 8,
+          patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+        });
+        addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
+        addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
+      }
     }
     if (isCharge && hasRun) {
-      chargeGradId = `${idSeed}-cchg`;
-      const g = addSvg(ensureDefs(), 'linearGradient', { id: chargeGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
-      addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+      if (sharedDefs?.rootDefs) {
+        chargeGradId = ensureSharedDef(sharedDefs, 'cchg', 'linearGradient',
+          { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
+            addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
+            addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+          });
+      } else {
+        chargeGradId = `${idSeed}-cchg`;
+        const g = addSvg(ensureDefs(), 'linearGradient', { id: chargeGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+        addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
+        addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+      }
     }
 
     const padX = 2;
@@ -356,59 +415,69 @@
     return w;
   }
 
-  function createNodeElement(node, box, markerPrefix) {
+  function createNodeElement(node, box, markerPrefix, sharedDefs) {
     const isDense = node.shape === 'rect' && Boolean(node.dense);
     const g = svgEl('g', {
       class: isDense ? 'g-node is-dense' : 'g-node', role: 'button', tabindex: '-1', 'aria-pressed': 'false',
       'data-lod': 'full', 'data-node-key': node.key, 'data-kind': node.kind, 'data-id': node.id, transform: tx(box.x, box.y),
     });
     const tip = addTip(g, '');
-    let [cp, stackEl, bgEl, accentEl, clusterRailEl, echoEl] = [null, null, null, null, null, null];
-    let [topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0] = [null, null, null, null, null, null, null];
+    let [cp, stackEl, bgEl, accentEl, clusterRailEl, echoEl, clipBodyEl] = [null, null, null, null, null, null, null];
+    let [topWashEl, mistEl, crownEl, mistStop0, topStop0] = [null, null, null, null, null];
     const safeKey = node.key.replace(/[^a-zA-Z0-9_-]/g, '_');
     const idSeed = `${markerPrefix}-n-${safeKey}`;
     if (node.shape === 'cluster') {
-      const cClipId = `${idSeed}-cclip`;
-      const cDefs = addSvg(g, 'defs', {});
-      cp = addSvg(cDefs, 'clipPath', { id: cClipId });
-      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
+      let cClipId = `${idSeed}-cclip`;
+      if (sharedDefs?.rootDefs) {
+        cClipId = ensureSharedClip(sharedDefs, box.w, box.h, 10, null, '');
+      } else {
+        const cDefs = addSvg(g, 'defs', {});
+        cp = addSvg(cDefs, 'clipPath', { id: cClipId });
+        addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
+      }
       stackEl = addSvg(g, 'rect', { class: 'node-stack', x: 5, y: 5, width: Math.max(20, box.w - 10), height: box.h, rx: 10 });
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
-      const clipBody = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${cClipId})` });
-      clusterRailEl = addSvg(clipBody, 'rect', { class: 'node-cluster-rail', x: 0, y: 0, width: 5, height: box.h });
+      clipBodyEl = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${cClipId})` });
+      clusterRailEl = addSvg(clipBodyEl, 'rect', { class: 'node-cluster-rail', x: 0, y: 0, width: 5, height: box.h });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
     } else if (node.shape === 'hex') {
       bgEl = addSvg(g, 'polygon', { class: 'node-bg', points: hexPoints(box.w, box.h, 0) });
       echoEl = addSvg(g, 'polygon', { class: 'node-echo', points: hexPoints(box.w, box.h, -2) });
     } else if (isDense) {
-      const clipId = `${idSeed}-clip`;
-      const leftGradId = `${idSeed}-lgrad`;
-      const mistGradId = `${idSeed}-mist`;
-      const topGradId = `${idSeed}-twash`;
-      const defs = addSvg(g, 'defs', {});
-      cp = addSvg(defs, 'clipPath', { id: clipId });
-      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
-      const lg = addSvg(defs, 'linearGradient', { id: leftGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
-      leftStop0 = addSvg(lg, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
-      leftStop1 = addSvg(lg, 'stop', { offset: '100%', 'stop-color': '#f59e0b' });
-      const mg = addSvg(defs, 'radialGradient', { id: mistGradId, cx: '94%', cy: '30%', r: '64%' });
-      mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#f59e0b', 'stop-opacity': '0.24' });
-      addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#f59e0b', 'stop-opacity': '0' });
-      const tg = addSvg(defs, 'linearGradient', { id: topGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
-      topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#4f8cff', 'stop-opacity': '0.12' });
-      addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#4f8cff', 'stop-opacity': '0' });
+      let clipId = `${idSeed}-clip`;
+      let mistGradId = '';
+      let topGradId = '';
+      if (sharedDefs?.rootDefs) {
+        clipId = ensureSharedClip(sharedDefs, box.w, box.h, 10, null, '');
+      } else {
+        mistGradId = `${idSeed}-mist`;
+        topGradId = `${idSeed}-twash`;
+        const defs = addSvg(g, 'defs', {});
+        cp = addSvg(defs, 'clipPath', { id: clipId });
+        addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
+        const mg = addSvg(defs, 'radialGradient', { id: mistGradId, cx: '94%', cy: '30%', r: '64%' });
+        mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#f59e0b', 'stop-opacity': '0.24' });
+        addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#f59e0b', 'stop-opacity': '0' });
+        const tg = addSvg(defs, 'linearGradient', { id: topGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
+        topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#4f8cff', 'stop-opacity': '0.12' });
+        addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#4f8cff', 'stop-opacity': '0' });
+      }
 
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
-      const clipBody = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${clipId})` });
-      topWashEl = addSvg(clipBody, 'rect', { class: 'node-top-wash', x: 0, y: 0, width: box.w, height: box.h, fill: `url(#${topGradId})` });
-      mistEl = addSvg(clipBody, 'rect', { class: 'node-mist', x: 0, y: 0, width: box.w, height: box.h, fill: `url(#${mistGradId})` });
-      accentEl = addSvg(clipBody, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: `url(#${leftGradId})` });
-      crownEl = addSvg(clipBody, 'g', { class: 'node-crown' });
+      clipBodyEl = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${clipId})` });
+      topWashEl = addSvg(clipBodyEl, 'rect', { class: 'node-top-wash', x: 0, y: 0, width: box.w, height: box.h, ...(topGradId ? { fill: `url(#${topGradId})` } : {}) });
+      mistEl = addSvg(clipBodyEl, 'rect', { class: 'node-mist', x: 0, y: 0, width: box.w, height: box.h, ...(mistGradId ? { fill: `url(#${mistGradId})` } : {}) });
+      accentEl = addSvg(clipBodyEl, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: '#4f8cff' });
+      crownEl = addSvg(clipBodyEl, 'g', { class: 'node-crown' });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
     } else {
-      const clipId = `${markerPrefix}-clip-${safeKey}`;
-      cp = addSvg(g, 'clipPath', { id: clipId });
-      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 7 });
+      let clipId = `${markerPrefix}-clip-${safeKey}`;
+      if (sharedDefs?.rootDefs) {
+        clipId = ensureSharedClip(sharedDefs, box.w, box.h, 7, null, '');
+      } else {
+        cp = addSvg(g, 'clipPath', { id: clipId });
+        addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 7 });
+      }
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 7 });
       accentEl = addSvg(g, 'rect', { class: 'node-accent', x: 0, y: 0, width: 3, height: box.h, 'clip-path': `url(#${clipId})` });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 9 });
@@ -416,9 +485,10 @@
     const leftPad = node.shape === 'hex' ? 17 : (node.shape === 'cluster' ? 16 : (isDense ? 14 : 12));
     const textX = (isDense || node.shape === 'cluster') ? leftPad : (leftPad + 18);
     const refs = {
-      isDense, shape: node.shape, leftPad, idSeed, tip, bgEl, stackEl, accentEl, clusterRailEl,
-      topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0,
-      clipRectEl: cp ? cp.firstChild : null, echoEl,
+      isDense, shape: node.shape, leftPad, idSeed, tip, bgEl, stackEl, accentEl, clusterRailEl, clipBodyEl,
+      sharedDefs: sharedDefs || null,
+      topWashEl, mistEl, crownEl, mistStop0, topStop0,
+      clipRectEl: (!sharedDefs?.rootDefs && cp) ? cp.firstChild : null, echoEl,
       glyphHost: addSvg(g, 'g', {
         class: 'node-glyph',
         transform: tx(leftPad, node.shape === 'cluster' ? 14 : (isDense ? 14 : 13)),
@@ -561,6 +631,15 @@
         refs.echoEl?.setAttribute('points', hexPoints(box.w, box.h, -2));
       } else {
         setAttrs(refs.echoEl, { width: box.w + 4, height: box.h + 4 });
+        if (refs.sharedDefs?.rootDefs) {
+          const rx = (refs.shape === 'cluster' || refs.isDense) ? 10 : 7;
+          const nextClipId = ensureSharedClip(refs.sharedDefs, box.w, box.h, rx, null, '');
+          if (refs.shape === 'cluster' || refs.isDense) {
+            refs.clipBodyEl?.setAttribute('clip-path', `url(#${nextClipId})`);
+          } else {
+            refs.accentEl?.setAttribute('clip-path', `url(#${nextClipId})`);
+          }
+        }
         [refs.clipRectEl, refs.bgEl, refs.topWashEl, refs.mistEl].forEach((el) => el && setAttrs(el, { width: box.w, height: box.h }));
         if (refs.shape === 'cluster') {
           setAttrs(refs.stackEl, { width: Math.max(20, box.w - 10), height: box.h });
@@ -1105,22 +1184,41 @@
     if (refs.isDense) {
       const stHex = NODE_STATUS_COLORS[effectiveBucket] || '#64748b';
       const elHex = isGhost ? stHex : resolveNodeElementHex(resolvedBadge, stHex);
-      const gradSig = `${stHex}|${elHex}|${isGhost ? 1 : 0}`;
+      const gradSig = `${stHex}|${elHex}|${isGhost ? 1 : 0}|${effectiveBucket === 'pending' ? 1 : 0}`;
       if (refs.gradSig !== gradSig) {
         refs.gradSig = gradSig;
-        refs.leftStop0?.setAttribute('stop-color', stHex);
-        refs.leftStop1?.setAttribute('stop-color', stHex);
-        refs.mistStop0?.setAttribute('stop-color', elHex);
-        refs.mistStop0?.setAttribute('stop-opacity', isGhost || effectiveBucket === 'pending' ? '0' : '0.24');
-        refs.topStop0?.setAttribute('stop-color', stHex);
-        refs.topStop0?.setAttribute('stop-opacity', isGhost || effectiveBucket === 'pending' ? '0' : '0.12');
+        refs.accentEl?.setAttribute('fill', stHex);
+        const showWash = !(isGhost || effectiveBucket === 'pending');
+        if (refs.sharedDefs?.rootDefs) {
+          showEl(refs.topWashEl, showWash);
+          showEl(refs.mistEl, showWash);
+          if (showWash) {
+            const mId = ensureSharedDef(refs.sharedDefs, `mist-${cleanDefKey(elHex)}`, 'radialGradient',
+              { cx: '94%', cy: '30%', r: '64%' }, (mg) => {
+                addSvg(mg, 'stop', { offset: '0%', 'stop-color': elHex, 'stop-opacity': '0.24' });
+                addSvg(mg, 'stop', { offset: '74%', 'stop-color': elHex, 'stop-opacity': '0' });
+              });
+            refs.mistEl?.setAttribute('fill', `url(#${mId})`);
+            const tId = ensureSharedDef(refs.sharedDefs, `twash-${cleanDefKey(stHex)}`, 'linearGradient',
+              { x1: '0%', y1: '0%', x2: '0%', y2: '100%' }, (tg) => {
+                addSvg(tg, 'stop', { offset: '0%', 'stop-color': stHex, 'stop-opacity': '0.12' });
+                addSvg(tg, 'stop', { offset: '48%', 'stop-color': stHex, 'stop-opacity': '0' });
+              });
+            refs.topWashEl?.setAttribute('fill', `url(#${tId})`);
+          }
+        } else {
+          refs.mistStop0?.setAttribute('stop-color', elHex);
+          refs.mistStop0?.setAttribute('stop-opacity', showWash ? '0.24' : '0');
+          refs.topStop0?.setAttribute('stop-color', stHex);
+          refs.topStop0?.setAttribute('stop-opacity', showWash ? '0.12' : '0');
+        }
       }
       if (refs.crownEl) {
         const cSegs = nodeCrownSegments(node, effectiveBucket, witSummary);
         const cSig = `${skin}|${cSegs.join(',')}|${stHex}|${refs.boxW}`;
         if (refs.crownSig !== cSig) {
           refs.crownSig = cSig;
-          const ch = renderNodeCrownBar(refs.crownEl, cSegs, refs.boxW, stHex, skin, refs.idSeed);
+          const ch = renderNodeCrownBar(refs.crownEl, cSegs, refs.boxW, stHex, skin, refs.idSeed, refs.sharedDefs);
           refs.accentEl?.setAttribute('y', String(ch));
           refs.accentEl?.setAttribute('height', String(Math.max(10, refs.boxH - ch)));
         }

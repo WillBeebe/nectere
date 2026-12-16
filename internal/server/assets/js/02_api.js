@@ -98,18 +98,72 @@
     };
   }
   const ETAG_CACHE_MAX = 64;
+  const ETAG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
   const DETAIL_CACHE_MAX = 32;
   const etagCache = new Map();
+  let etagCacheBytes = 0;
   const detailCache = new Map();
   const detailInFlight = new Map();
   const swarmBoardSeqs = new Map();
 
+  function estimatePayloadBytes(val, headers) {
+    const cl = headers ? Number(readRespHeader(headers, 'Content-Length')) : 0;
+    if (Number.isFinite(cl) && cl > 0) return cl;
+    if (val === null || val === undefined) return 8;
+    if (typeof val === 'string') return val.length * 2 + 16;
+    if (typeof val !== 'object') return 16;
+    let bytes = 0;
+    let visited = 0;
+    const stack = [val];
+    while (stack.length && visited < 2000) {
+      const cur = stack.pop();
+      visited += 1;
+      if (cur === null || cur === undefined) { bytes += 8; continue; }
+      if (typeof cur === 'string') { bytes += cur.length * 2 + 16; continue; }
+      if (typeof cur !== 'object') { bytes += 16; continue; }
+      if (Array.isArray(cur)) {
+        bytes += 32 + cur.length * 8;
+        const cap = Math.min(cur.length, 64);
+        for (let i = 0; i < cap; i += 1) stack.push(cur[i]);
+      } else {
+        const keys = Object.keys(cur);
+        bytes += 48 + keys.length * 24;
+        const cap = Math.min(keys.length, 64);
+        for (let i = 0; i < cap; i += 1) stack.push(cur[keys[i]]);
+      }
+    }
+    return bytes;
+  }
+  function etagCacheDelete(key) {
+    const prev = etagCache.get(key);
+    if (!prev) return false;
+    etagCacheBytes = Math.max(0, etagCacheBytes - (prev.bytes || 0));
+    return etagCache.delete(key);
+  }
+  function etagCacheSet(key, entry) {
+    if (!key || !entry) return entry;
+    etagCacheDelete(key);
+    const bytes = Number(entry.bytes || 0);
+    if (bytes > ETAG_CACHE_MAX_BYTES) return entry;
+    etagCache.set(key, entry);
+    etagCacheBytes += bytes;
+    while (etagCache.size > ETAG_CACHE_MAX || (etagCacheBytes > ETAG_CACHE_MAX_BYTES && etagCache.size > 1)) {
+      const oldestKey = etagCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      etagCacheDelete(oldestKey);
+    }
+    return entry;
+  }
   function lruMapGet(cacheMap, key) {
     if (!(cacheMap instanceof Map) || !key) return null;
     const entry = cacheMap.get(key);
     if (!entry) return null;
-    cacheMap.delete(key);
-    cacheMap.set(key, entry);
+    if (typeof cacheMap.touch === 'function') {
+      cacheMap.touch(key);
+    } else {
+      cacheMap.delete(key);
+      cacheMap.set(key, entry);
+    }
     return entry;
   }
   function lruMapSet(cacheMap, key, entry, maxEntries) {
@@ -187,7 +241,7 @@
           N.ui?.setAuthExpired?.(false);
           if (cachedEntry) {
             const respEtag = readRespHeader(resp.headers, 'ETag') || cachedEntry.etag;
-            lruMapSet(etagCache, urlKey, { etag: respEtag, data: cachedEntry.data }, ETAG_CACHE_MAX);
+            etagCacheSet(urlKey, { etag: respEtag, data: cachedEntry.data, bytes: cachedEntry.bytes || 0 });
             return { _notModified: true, data: cachedEntry.data };
           }
           return { _notModified: true, data: null };
@@ -202,8 +256,8 @@
         N.ui?.setAuthExpired?.(false);
         if (useEtag) {
           const respEtag = readRespHeader(resp.headers, 'ETag');
-          if (respEtag) lruMapSet(etagCache, urlKey, { etag: respEtag, data }, ETAG_CACHE_MAX);
-          else etagCache.delete(urlKey);
+          if (respEtag) etagCacheSet(urlKey, { etag: respEtag, data, bytes: estimatePayloadBytes(data, resp.headers) });
+          else etagCacheDelete(urlKey);
         }
         if (data?.swarm?.swarm_id && data.swarm.board_seq !== undefined) {
           noteSwarmBoardSeq(data.swarm.swarm_id, data.swarm.board_seq);
@@ -360,6 +414,10 @@
 
   function closeTranscriptViewer() {
     stopTranscriptPolling();
+    txState.data = null;
+    txState.error = '';
+    const bodyEl = typeof document !== 'undefined' ? document.getElementById('tx-viewer-body') : null;
+    if (bodyEl) bodyEl.innerHTML = '';
     const dlg = typeof document !== 'undefined' ? document.getElementById(TX_DIALOG_ID) : null;
     if (dlg) {
       if (dlg.open && typeof dlg.close === 'function') dlg.close();
@@ -570,7 +628,15 @@
     void loadTranscriptIntoViewer(clean, { manual: true });
     txState.pollTimer = setInterval(() => {
       if (!isTranscriptDialogOpen(dlg)) return stopTranscriptPolling();
-      if (!txState.autoRefresh || (typeof document !== 'undefined' && document.hidden) || txState.loading) return;
+      const paused = Boolean(
+        N.visibility?.isPaused?.() ||
+        (typeof document !== 'undefined' && (
+          document.hidden ||
+          document.documentElement?.getAttribute?.('data-ui-paused') === '1' ||
+          document.documentElement?.getAttribute?.('data-host-occluded') === '1'
+        ))
+      );
+      if (!txState.autoRefresh || paused || txState.loading) return;
       void loadTranscriptIntoViewer(txState.convId);
     }, 3000);
     return true;
@@ -1015,7 +1081,7 @@
     return s ? `?${s}` : '';
   }
 
-  const USAGE_MAX = 48;
+  const USAGE_MAX = N._storeInternals?.USAGE_CACHE_MAX || 64;
   const USAGE_INTERVAL_MS = 15_000;
   const usageTabId = genTabId('utab');
   const [usageInFlight, usageListeners] = [new Map(), new Set()];
@@ -1182,7 +1248,7 @@
     fetchSwarmTaskDetail,
     fetchSwarmMemberDetail,
     invalidateSwarmDetailCache: (swarmId, boardSeq) => invalidateDetailCacheForSwarm(String(swarmId || '').trim(), boardSeq),
-    clearEtagCache: () => etagCache.clear(),
+    clearEtagCache: () => { etagCache.clear(); etagCacheBytes = 0; },
     pruneSwarm: (id, { reason = '', keepPartial = true } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/prune`, { reason, keep_partial: keepPartial }),
     verifySwarm: (id, { raw = false, recursive = false } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/verify`, { raw, recursive }),
     skipTask: (swarmId, taskName, body = {}) => {

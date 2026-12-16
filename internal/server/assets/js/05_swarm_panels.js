@@ -24,6 +24,7 @@
   const detailUnavailable = new Set();
   const latestFlightSeq = new Map();
   const boundPanelEls = new WeakSet();
+  const membersRenderMeta = new WeakMap();
   const DETAIL_TRACK_MAX = 256;
   let detailReqSeq = 0;
   let detailCacheRev = 0;
@@ -1038,17 +1039,19 @@
       pendingSet.has(m.name) ? 1 : 0, doneByA[m.name] || 0, reviewsByW[m.name] || 0].join(':')).join(',');
     const iconPack = N.ui?.getModelIconPack?.() || 'elements';
     const usageSig = usagePayloadSig(v.swarmUsage);
-    const sig = `${sw.swarm_id}|${sw.board_seq || 0}|${allM.length}:${workingCount}:${filtered.length}:${visLimit}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}|${visSig}`;
+    const baseSig = `${sw.swarm_id}|${sw.board_seq || 0}|${allM.length}:${workingCount}:${filtered.length}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}`;
+    const sig = `${baseSig}|${visLimit}|${visSig}`;
     if (sameDomKey(list, 'members', sig)) {
       N.gyro?.scan?.(list);
       return;
     }
     if (!filtered.length) {
+      membersRenderMeta.delete(list);
       list.innerHTML = emptyHint('No members match this filter.');
       return;
     }
     const usageIdx = buildUsageIndex(v.swarmUsage);
-    const rowsHtml = visibleM.map((mRaw) => {
+    const renderMemberRow = (mRaw) => {
       const exp = hasFlag(v.expandedMembers, mRaw.name);
       const { member: m, loading: memLoading } = exp
         ? resolveMemberDetail(sw, mRaw, true, () => renderSwarmMembers())
@@ -1129,13 +1132,63 @@
             + `<span class="member-name">@${esc(m.name)}</span>${statePill}${!isCoord && m.role !== 'verifier' ? `<span class="member-role">${esc(sentenceCase(m.role))}</span>` : ''}${fbBadge}</div>`
             + `${hMetricsHtml(metricItems)}</div>`)
         + `${hopBtn}</div>${drawerHtml}</div>`;
-    }).join('');
+    };
     const footHtml = remainingM > 0
       ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${visibleM.length} of ${filtered.length} members (${workingCount} working)</span>`
         + `${btnHtml('btn-secondary btn-sm list-show-more-btn', `data-members-more="${remainingM}"`, `Show more (${remainingM} remaining)`)}</div>`
       : '';
+    const prevMeta = membersRenderMeta.get(list);
+    const canAppend = Boolean(
+      prevMeta &&
+      prevMeta.baseSig === baseSig &&
+      visibleM.length > prevMeta.renderedCount &&
+      list.children &&
+      list.children.length > 0 &&
+      typeof document?.createElement === 'function' &&
+      typeof list.appendChild === 'function' &&
+      visibleM.slice(0, prevMeta.renderedCount).every((m, idx) => m.name === prevMeta.renderedNames[idx])
+    );
+    if (canAppend) {
+      const sliceHtml = visibleM.slice(prevMeta.renderedCount).map(renderMemberRow).join('');
+      const oldFoot = list.querySelector?.('.list-window-foot');
+      if (oldFoot) oldFoot.parentNode?.removeChild?.(oldFoot);
+      const tmp = document.createElement('div');
+      tmp.innerHTML = `${sliceHtml}${footHtml}`;
+      const kids = Array.from(tmp.children || []);
+      if (kids.length > 0) {
+        for (let i = 0; i < kids.length; i += 1) {
+          list.appendChild(kids[i]);
+          N.gyro?.scan?.(kids[i]);
+        }
+        prevMeta.renderedCount = visibleM.length;
+        prevMeta.renderedNames = visibleM.map((m) => m.name);
+        return;
+      }
+    }
+    const rowsHtml = visibleM.map(renderMemberRow).join('');
     list.innerHTML = `${rowsHtml}${footHtml}`;
+    membersRenderMeta.set(list, {
+      baseSig,
+      renderedCount: visibleM.length,
+      renderedNames: visibleM.map((m) => m.name),
+    });
     N.gyro?.scan?.(list);
+  }
+
+  function resetDetailWindows() {
+    memWinState.clear();
+    boardWinState.clear();
+    const list = qs('members-list');
+    if (list) {
+      domKeyCache?.delete(list);
+      membersRenderMeta.delete(list);
+      list.innerHTML = '';
+    }
+    const feed = qs('board-feed');
+    if (feed) {
+      domKeyCache?.delete(feed);
+      feed.innerHTML = '';
+    }
   }
 
   async function handleModelChange(sel) {
@@ -1489,6 +1542,7 @@
 
 
   Object.assign(C, {
-    renderSwarmDetailInspector, closeSwarmInspector, renderSwarmBoard, renderSwarmMembers, handleModelChange, confirmWithEscalation, promptKillMember, runOfflineVerify, ensureProofRawJson, renderSwarmProofs, renderSwarmBlackboard,
+    renderSwarmDetailInspector, closeSwarmInspector, renderSwarmBoard, renderSwarmMembers, resetDetailWindows, handleModelChange, confirmWithEscalation, promptKillMember, runOfflineVerify, ensureProofRawJson, renderSwarmProofs, renderSwarmBlackboard,
   });
+  if (N.swarm) N.swarm.resetDetailWindows = resetDetailWindows;
 })(window);

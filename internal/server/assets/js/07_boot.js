@@ -436,7 +436,10 @@
   }
   N.ui.bindEscapeHandler(() => (N.swarm.closeInspector() || N.swarm.closeDetails()));
   qs('plan-detail')?.addEventListener('close', () => {
-    if (!qs('plan-detail').open) switchSubTab('overview');
+    if (!qs('plan-detail').open) {
+      switchSubTab('overview');
+      N.swarm.resetDetailWindows?.();
+    }
   });
   qs('btn-swarm-team')?.addEventListener('click', () => switchSubTab('members'));
   [
