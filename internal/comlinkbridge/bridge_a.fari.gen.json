@@ -1,0 +1,53 @@
+{
+  "package": "comlinkbridge",
+  "programs": [
+    {
+      "source": "bridge_a_chunker.fari",
+      "func": "DecideBridgeAChunkKind",
+      "route": "/valid",
+      "output": "bridge_a_chunker_gen.go"
+    },
+    {
+      "source": "bridge_a_client.fari",
+      "func": "DecideBridgeAClient",
+      "route": "/result",
+      "output": "bridge_a_client_gen.go"
+    },
+    {
+      "source": "bridge_a_client_event_ring.fari",
+      "func": "DecideBridgeATelemetryOp",
+      "route": "/telemetry",
+      "output": "bridge_a_client_event_ring_gen.go"
+    },
+    {
+      "source": "bridge_a_compute_ops.fari",
+      "func": "DecideBridgeAComputeOps",
+      "route": "/allowed",
+      "output": "bridge_a_compute_ops_gen.go"
+    },
+    {
+      "source": "bridge_a_data_lanes.fari",
+      "func": "DecideBridgeADataLaneOp",
+      "route": "/data_lane",
+      "output": "bridge_a_data_lanes_gen.go"
+    },
+    {
+      "source": "bridge_a_fabrica_ops.fari",
+      "func": "DecideBridgeAFabricaOp",
+      "route": "/fabrica",
+      "output": "bridge_a_fabrica_ops_gen.go"
+    },
+    {
+      "source": "bridge_a_federation.fari",
+      "func": "DecideBridgeAFederation",
+      "route": "/result",
+      "output": "bridge_a_federation_gen.go"
+    },
+    {
+      "source": "bridge_a_federation_scoring.fari",
+      "func": "DecideBridgeAPlacementPolicy",
+      "route": "/policy",
+      "output": "bridge_a_federation_scoring_gen.go"
+    }
+  ]
+}

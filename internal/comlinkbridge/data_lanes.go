@@ -101,31 +101,11 @@ func TaskBatchWindowFromEnv() time.Duration {
 // isDataLaneOp reports whether op should be striped across secondary data lanes
 // to isolate control/heartbeat frames on c.callID from bursty worker/review RPCs.
 func isDataLaneOp(op string) bool {
-	switch op {
-	case OpTaskDispatch,
-		OpTaskDispatchBatch,
-		OpReviewRequest,
-		OpWorkReport,
-		OpWitnessReview,
-		OpAccordVoteRequest,
-		OpAccordVoteSubmit,
-		OpBoardDelta,
-		OpBlackboardPromote,
-		OpChildSwarmDispatch,
-		OpChildSwarmPrune,
-		OpChildRollupReturn,
-		OpPacketManifest,
-		OpPacketData,
-		OpPacketHave,
-		OpPacketWant,
-		OpPacketAck,
-		OpPacketSeal,
-		OpArtifactRangeReq,
-		OpArtifactRangeResp:
-		return true
-	default:
+	if !bridgeAPrintableASCII(op) {
 		return false
 	}
+	out, err := DecideBridgeADataLaneOp(DecideBridgeADataLaneOpInput{Op: op})
+	return err == nil && out == "yes"
 }
 
 func (f *PeerSessions) desiredDataLaneCountLocked() int {

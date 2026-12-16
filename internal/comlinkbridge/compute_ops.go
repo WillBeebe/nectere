@@ -50,16 +50,19 @@ var (
 // IsComputeOp reports whether op is one of the paired-host compute exchange wire ops
 // (OpComputeReq / OpComputeResp).
 func IsComputeOp(op string) bool {
-	return op == OpComputeReq || op == OpComputeResp
+	if !bridgeAPrintableASCII(op) {
+		return false
+	}
+	out, err := DecideBridgeAComputeOps(DecideBridgeAComputeOpsInput{Mode: "compute", Op: op})
+	return err == nil && out == "yes"
 }
 
 func isComputeScopedAllowedOp(op string) bool {
-	switch op {
-	case OpHostHello, OpHostHeartbeat, OpHostCapacity, OpComputeReq, OpComputeResp:
-		return true
-	default:
+	if !bridgeAPrintableASCII(op) {
 		return false
 	}
+	out, err := DecideBridgeAComputeOps(DecideBridgeAComputeOpsInput{Mode: "scoped", Op: op})
+	return err == nil && out == "yes"
 }
 
 func (f *PeerSessions) isComputeScopedPeer(peerNum string) bool {

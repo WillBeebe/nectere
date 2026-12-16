@@ -110,7 +110,11 @@ func MaxTransferBytesFromEnv() int64 {
 func ShouldChunkFrame(marshaled []byte) bool { return len(marshaled) > FrameChunkTriggerBytes }
 
 func isValidChunkKind(kind string) bool {
-	return kind == ChunkKindArtifact || kind == ChunkKindGitBundle || kind == ChunkKindProofArchive
+	if !bridgeAPrintableASCII(kind) {
+		return false
+	}
+	out, err := DecideBridgeAChunkKind(DecideBridgeAChunkKindInput{Kind: kind})
+	return err == nil && out == "yes"
 }
 
 func observeChunkTransferTelemetry(direction, kind string, duration time.Duration, totalBytes int64, chunkCount, retransmitCount int, resumed, ok bool) {

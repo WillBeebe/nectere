@@ -115,60 +115,40 @@ func IsDecisionEvalOp(op string) bool {
 	return op == OpDecisionEval || op == OpDecisionEvalResp
 }
 
+// bridgeAMaxTextBytes matches limits.V1.LiteralBytes enforced by generated Fari 2
+// string-input encoders (2,048 printable ASCII bytes).
+const bridgeAMaxTextBytes = 2048
+
+func bridgeAPrintableASCII(s string) bool {
+	if len(s) > bridgeAMaxTextBytes {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // IsKnownFederationOp reports whether op is a registered Comlink wire op across
 // core execution, workspace bus, packet mesh, custody, remote control (Track 2),
 // or remote decision evaluation (Track 4).
 func IsKnownFederationOp(op string) bool {
-	switch op {
-	case OpHostHello,
-		OpHostHeartbeat,
-		OpHostCapacity,
-		OpRepoSyncProbe,
-		OpRepoSyncHeads,
-		OpTaskDispatch,
-		OpTaskDispatchBatch,
-		OpReviewRequest,
-		OpTaskCancel,
-		OpTaskProgress,
-		OpMidTaskTaper,
-		OpMidTaskTaperAck,
-		OpWorkReport,
-		OpWitnessReview,
-		OpAccordVoteRequest,
-		OpAccordVoteSubmit,
-		OpBoardDelta,
-		OpBlackboardPromote,
-		OpChildSwarmDispatch,
-		OpChildSwarmPrune,
-		OpChildRollupReturn,
-		OpArtifactChunk,
-		OpArtifactAck,
-		OpArtifactRangeReq,
-		OpArtifactRangeResp,
-		OpBackpressure,
-		OpWorkspaceAnnounce,
-		OpWorkspaceLeaseDelta,
-		OpWorkspaceMessage,
-		OpWorkspaceBlackboard,
-		OpWorkspaceDigest,
-		OpWorkspaceDigestReq,
-		OpCustodyApply,
-		OpCustodyApplyReply,
-		OpCustodyStatus,
-		OpCustodyStatusReply:
-		return true
-	default:
-		return IsRemoteControlOp(op) || IsDecisionEvalOp(op) || IsComputeOp(op) || IsFabricaOp(op) || IsPacketOp(op)
+	if !bridgeAPrintableASCII(op) {
+		return false
 	}
+	out, err := DecideBridgeAFederation(DecideBridgeAFederationInput{Mode: "known_op", Raw: op})
+	return err == nil && out == "yes"
 }
 
 func parseEnvTruthy(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if !bridgeAPrintableASCII(norm) {
 		return false
 	}
+	out, err := DecideBridgeAFederation(DecideBridgeAFederationInput{Mode: "env_truthy", Raw: norm})
+	return err == nil && out == "yes"
 }
 
 func comlinkDualLaneFromEnv() bool {

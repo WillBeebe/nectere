@@ -159,18 +159,15 @@ const (
 
 // NormalizePlacementPolicy canonicalizes placement policy names, defaulting to auto_resource.
 func NormalizePlacementPolicy(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case PlacementPolicyLocalOnly, "local":
-		return PlacementPolicyLocalOnly
-	case PlacementPolicyPreferMesh:
-		return PlacementPolicyPreferMesh
-	case PlacementPolicyMeshOnly, "mesh":
-		return PlacementPolicyMeshOnly
-	case "", PlacementPolicyAutoResource, "auto":
-		return PlacementPolicyAutoResource
-	default:
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if !bridgeAPrintableASCII(norm) {
 		return PlacementPolicyAutoResource
 	}
+	out, err := DecideBridgeAPlacementPolicy(DecideBridgeAPlacementPolicyInput{Raw: norm})
+	if err != nil {
+		return PlacementPolicyAutoResource
+	}
+	return out
 }
 
 // TaskProfile describes workload resource, quota, and locality demands for ScoreHost.

@@ -1,0 +1,26 @@
+fari 2
+# Client disconnect, redial, and wire-op normalization for client.go:
+#   mode = "disconnect" -> normalizeDisconnectReason (Go trims & lowercases raw)
+#   mode = "redial"     -> normalizeRedialReason     (Go trims & lowercases raw)
+#   mode = "nectere_op" -> normalizeNectereOp        (exact case-sensitive match)
+# Go guards length > 2048 or non-printable ASCII as "other".
+
+input mode "disconnect"
+input raw  ""
+
+set disconnect_reasons "reject hangup closed disconnected eof read_error malformed_json protocol_error auth_error hello_timeout"
+set nectere_ops "host_hello host_heartbeat host_capacity compute_req compute_resp repo_sync_probe repo_sync_heads lane_bind task_dispatch task_dispatch_batch review_request task_cancel task_progress mid_task_taper mid_task_taper_ack work_report witness_review accord_vote_request accord_vote_submit board_delta blackboard_promote child_swarm_dispatch child_swarm_prune child_rollup_return artifact_chunk artifact_ack artifact_range_req artifact_range_resp backpressure workspace_announce workspace_lease_delta workspace_message workspace_blackboard workspace_digest workspace_digest_req swarm_list swarm_list_resp swarm_init swarm_init_resp swarm_join swarm_join_resp swarm_rpc swarm_rpc_resp member_wake operator_read operator_read_resp decision_eval decision_eval_resp fabrica_reserve fabrica_extend fabrica_release fabrica_capacity fabrica_resp"
+
+out = match mode | raw
+    "nectere_op" | in nectere_ops        -> raw
+    "nectere_op" | _                     -> "other"
+    "disconnect" | in disconnect_reasons -> raw
+    "disconnect" | _                     -> "other"
+    "redial"     | "restored"            -> "restored"
+    "redial"     | in disconnect_reasons -> raw
+    "redial"     | _                     -> "other"
+    _            | _                     -> fail "unknown client op normalization mode"
+end
+
+res = a <say> $out
+serve /result $res

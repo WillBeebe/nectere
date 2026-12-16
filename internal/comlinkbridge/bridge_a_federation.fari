@@ -1,0 +1,23 @@
+fari 2
+# Federation op registry and env-truthy parsing for federation.go:
+#   mode = "known_op"   -> IsKnownFederationOp (exact case-sensitive match)
+#   mode = "env_truthy" -> parseEnvTruthy      (Go trims & lowercases raw)
+# Go guards length > 2048 or non-printable ASCII as "no".
+
+input mode "known_op"
+input raw  ""
+
+# All 62 known federation ops (36 core + 11 remote_control + 2 decision_eval + 2 compute + 5 fabrica + 6 packet):
+set federation_known_ops "host_hello host_heartbeat host_capacity repo_sync_probe repo_sync_heads task_dispatch task_dispatch_batch review_request task_cancel task_progress mid_task_taper mid_task_taper_ack work_report witness_review accord_vote_request accord_vote_submit board_delta blackboard_promote child_swarm_dispatch child_swarm_prune child_rollup_return artifact_chunk artifact_ack artifact_range_req artifact_range_resp backpressure workspace_announce workspace_lease_delta workspace_message workspace_blackboard workspace_digest workspace_digest_req custody_apply custody_apply_reply custody_status custody_status_reply swarm_list swarm_list_resp swarm_init swarm_init_resp swarm_join swarm_join_resp swarm_rpc swarm_rpc_resp member_wake operator_read operator_read_resp decision_eval decision_eval_resp compute_req compute_resp fabrica_reserve fabrica_extend fabrica_release fabrica_capacity fabrica_resp packet_manifest packet_data packet_have packet_want packet_ack packet_seal"
+set truthy_values "1 true yes on"
+
+out = match mode | raw
+    "known_op"   | in federation_known_ops -> "yes"
+    "known_op"   | _                       -> "no"
+    "env_truthy" | in truthy_values        -> "yes"
+    "env_truthy" | _                       -> "no"
+    _            | _                       -> fail "unknown federation mode"
+end
+
+res = a <say> $out
+serve /result $res

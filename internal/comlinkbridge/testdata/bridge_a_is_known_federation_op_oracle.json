@@ -1,0 +1,2614 @@
+{
+  "version": 1,
+  "site": "IsKnownFederationOp",
+  "cases": [
+    {
+      "input": "host_hello",
+      "want": true
+    },
+    {
+      "input": "HOST_HELLO",
+      "want": false
+    },
+    {
+      "input": "  host_hello\t\n",
+      "want": false
+    },
+    {
+      "input": " host_hello",
+      "want": false
+    },
+    {
+      "input": "host_hello ",
+      "want": false
+    },
+    {
+      "input": "host_hell",
+      "want": false
+    },
+    {
+      "input": "host_hello_extra",
+      "want": false
+    },
+    {
+      "input": "host_hello\u0000",
+      "want": false
+    },
+    {
+      "input": "host_hello�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    host_hello                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "host_heartbeat",
+      "want": true
+    },
+    {
+      "input": "HOST_HEARTBEAT",
+      "want": false
+    },
+    {
+      "input": "  host_heartbeat\t\n",
+      "want": false
+    },
+    {
+      "input": " host_heartbeat",
+      "want": false
+    },
+    {
+      "input": "host_heartbeat ",
+      "want": false
+    },
+    {
+      "input": "host_heartbea",
+      "want": false
+    },
+    {
+      "input": "host_heartbeat_extra",
+      "want": false
+    },
+    {
+      "input": "host_heartbeat\u0000",
+      "want": false
+    },
+    {
+      "input": "host_heartbeat�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    host_heartbeat                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "host_capacity",
+      "want": true
+    },
+    {
+      "input": "HOST_CAPACITY",
+      "want": false
+    },
+    {
+      "input": "  host_capacity\t\n",
+      "want": false
+    },
+    {
+      "input": " host_capacity",
+      "want": false
+    },
+    {
+      "input": "host_capacity ",
+      "want": false
+    },
+    {
+      "input": "host_capacit",
+      "want": false
+    },
+    {
+      "input": "host_capacity_extra",
+      "want": false
+    },
+    {
+      "input": "host_capacity\u0000",
+      "want": false
+    },
+    {
+      "input": "host_capacity�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    host_capacity                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "repo_sync_probe",
+      "want": true
+    },
+    {
+      "input": "REPO_SYNC_PROBE",
+      "want": false
+    },
+    {
+      "input": "  repo_sync_probe\t\n",
+      "want": false
+    },
+    {
+      "input": " repo_sync_probe",
+      "want": false
+    },
+    {
+      "input": "repo_sync_probe ",
+      "want": false
+    },
+    {
+      "input": "repo_sync_prob",
+      "want": false
+    },
+    {
+      "input": "repo_sync_probe_extra",
+      "want": false
+    },
+    {
+      "input": "repo_sync_probe\u0000",
+      "want": false
+    },
+    {
+      "input": "repo_sync_probe�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    repo_sync_probe                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "repo_sync_heads",
+      "want": true
+    },
+    {
+      "input": "REPO_SYNC_HEADS",
+      "want": false
+    },
+    {
+      "input": "  repo_sync_heads\t\n",
+      "want": false
+    },
+    {
+      "input": " repo_sync_heads",
+      "want": false
+    },
+    {
+      "input": "repo_sync_heads ",
+      "want": false
+    },
+    {
+      "input": "repo_sync_head",
+      "want": false
+    },
+    {
+      "input": "repo_sync_heads_extra",
+      "want": false
+    },
+    {
+      "input": "repo_sync_heads\u0000",
+      "want": false
+    },
+    {
+      "input": "repo_sync_heads�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    repo_sync_heads                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "lane_bind",
+      "want": false
+    },
+    {
+      "input": "LANE_BIND",
+      "want": false
+    },
+    {
+      "input": "  lane_bind\t\n",
+      "want": false
+    },
+    {
+      "input": " lane_bind",
+      "want": false
+    },
+    {
+      "input": "lane_bind ",
+      "want": false
+    },
+    {
+      "input": "lane_bin",
+      "want": false
+    },
+    {
+      "input": "lane_bind_extra",
+      "want": false
+    },
+    {
+      "input": "lane_bind\u0000",
+      "want": false
+    },
+    {
+      "input": "lane_bind�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    lane_bind                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "task_dispatch",
+      "want": true
+    },
+    {
+      "input": "TASK_DISPATCH",
+      "want": false
+    },
+    {
+      "input": "  task_dispatch\t\n",
+      "want": false
+    },
+    {
+      "input": " task_dispatch",
+      "want": false
+    },
+    {
+      "input": "task_dispatch ",
+      "want": false
+    },
+    {
+      "input": "task_dispatc",
+      "want": false
+    },
+    {
+      "input": "task_dispatch_extra",
+      "want": false
+    },
+    {
+      "input": "task_dispatch\u0000",
+      "want": false
+    },
+    {
+      "input": "task_dispatch�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_dispatch                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "task_dispatch_batch",
+      "want": true
+    },
+    {
+      "input": "TASK_DISPATCH_BATCH",
+      "want": false
+    },
+    {
+      "input": "  task_dispatch_batch\t\n",
+      "want": false
+    },
+    {
+      "input": " task_dispatch_batch",
+      "want": false
+    },
+    {
+      "input": "task_dispatch_batch ",
+      "want": false
+    },
+    {
+      "input": "task_dispatch_batc",
+      "want": false
+    },
+    {
+      "input": "task_dispatch_batch_extra",
+      "want": false
+    },
+    {
+      "input": "task_dispatch_batch\u0000",
+      "want": false
+    },
+    {
+      "input": "task_dispatch_batch�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_dispatch_batch                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "review_request",
+      "want": true
+    },
+    {
+      "input": "REVIEW_REQUEST",
+      "want": false
+    },
+    {
+      "input": "  review_request\t\n",
+      "want": false
+    },
+    {
+      "input": " review_request",
+      "want": false
+    },
+    {
+      "input": "review_request ",
+      "want": false
+    },
+    {
+      "input": "review_reques",
+      "want": false
+    },
+    {
+      "input": "review_request_extra",
+      "want": false
+    },
+    {
+      "input": "review_request\u0000",
+      "want": false
+    },
+    {
+      "input": "review_request�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    review_request                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "task_cancel",
+      "want": true
+    },
+    {
+      "input": "TASK_CANCEL",
+      "want": false
+    },
+    {
+      "input": "  task_cancel\t\n",
+      "want": false
+    },
+    {
+      "input": " task_cancel",
+      "want": false
+    },
+    {
+      "input": "task_cancel ",
+      "want": false
+    },
+    {
+      "input": "task_cance",
+      "want": false
+    },
+    {
+      "input": "task_cancel_extra",
+      "want": false
+    },
+    {
+      "input": "task_cancel\u0000",
+      "want": false
+    },
+    {
+      "input": "task_cancel�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_cancel                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "task_progress",
+      "want": true
+    },
+    {
+      "input": "TASK_PROGRESS",
+      "want": false
+    },
+    {
+      "input": "  task_progress\t\n",
+      "want": false
+    },
+    {
+      "input": " task_progress",
+      "want": false
+    },
+    {
+      "input": "task_progress ",
+      "want": false
+    },
+    {
+      "input": "task_progres",
+      "want": false
+    },
+    {
+      "input": "task_progress_extra",
+      "want": false
+    },
+    {
+      "input": "task_progress\u0000",
+      "want": false
+    },
+    {
+      "input": "task_progress�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_progress                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper",
+      "want": true
+    },
+    {
+      "input": "MID_TASK_TAPER",
+      "want": false
+    },
+    {
+      "input": "  mid_task_taper\t\n",
+      "want": false
+    },
+    {
+      "input": " mid_task_taper",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper ",
+      "want": false
+    },
+    {
+      "input": "mid_task_tape",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper_extra",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper\u0000",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    mid_task_taper                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper_ack",
+      "want": true
+    },
+    {
+      "input": "MID_TASK_TAPER_ACK",
+      "want": false
+    },
+    {
+      "input": "  mid_task_taper_ack\t\n",
+      "want": false
+    },
+    {
+      "input": " mid_task_taper_ack",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper_ack ",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper_ac",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper_ack_extra",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper_ack\u0000",
+      "want": false
+    },
+    {
+      "input": "mid_task_taper_ack�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    mid_task_taper_ack                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "work_report",
+      "want": true
+    },
+    {
+      "input": "WORK_REPORT",
+      "want": false
+    },
+    {
+      "input": "  work_report\t\n",
+      "want": false
+    },
+    {
+      "input": " work_report",
+      "want": false
+    },
+    {
+      "input": "work_report ",
+      "want": false
+    },
+    {
+      "input": "work_repor",
+      "want": false
+    },
+    {
+      "input": "work_report_extra",
+      "want": false
+    },
+    {
+      "input": "work_report\u0000",
+      "want": false
+    },
+    {
+      "input": "work_report�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    work_report                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "witness_review",
+      "want": true
+    },
+    {
+      "input": "WITNESS_REVIEW",
+      "want": false
+    },
+    {
+      "input": "  witness_review\t\n",
+      "want": false
+    },
+    {
+      "input": " witness_review",
+      "want": false
+    },
+    {
+      "input": "witness_review ",
+      "want": false
+    },
+    {
+      "input": "witness_revie",
+      "want": false
+    },
+    {
+      "input": "witness_review_extra",
+      "want": false
+    },
+    {
+      "input": "witness_review\u0000",
+      "want": false
+    },
+    {
+      "input": "witness_review�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    witness_review                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "accord_vote_request",
+      "want": true
+    },
+    {
+      "input": "ACCORD_VOTE_REQUEST",
+      "want": false
+    },
+    {
+      "input": "  accord_vote_request\t\n",
+      "want": false
+    },
+    {
+      "input": " accord_vote_request",
+      "want": false
+    },
+    {
+      "input": "accord_vote_request ",
+      "want": false
+    },
+    {
+      "input": "accord_vote_reques",
+      "want": false
+    },
+    {
+      "input": "accord_vote_request_extra",
+      "want": false
+    },
+    {
+      "input": "accord_vote_request\u0000",
+      "want": false
+    },
+    {
+      "input": "accord_vote_request�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    accord_vote_request                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "accord_vote_submit",
+      "want": true
+    },
+    {
+      "input": "ACCORD_VOTE_SUBMIT",
+      "want": false
+    },
+    {
+      "input": "  accord_vote_submit\t\n",
+      "want": false
+    },
+    {
+      "input": " accord_vote_submit",
+      "want": false
+    },
+    {
+      "input": "accord_vote_submit ",
+      "want": false
+    },
+    {
+      "input": "accord_vote_submi",
+      "want": false
+    },
+    {
+      "input": "accord_vote_submit_extra",
+      "want": false
+    },
+    {
+      "input": "accord_vote_submit\u0000",
+      "want": false
+    },
+    {
+      "input": "accord_vote_submit�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    accord_vote_submit                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "board_delta",
+      "want": true
+    },
+    {
+      "input": "BOARD_DELTA",
+      "want": false
+    },
+    {
+      "input": "  board_delta\t\n",
+      "want": false
+    },
+    {
+      "input": " board_delta",
+      "want": false
+    },
+    {
+      "input": "board_delta ",
+      "want": false
+    },
+    {
+      "input": "board_delt",
+      "want": false
+    },
+    {
+      "input": "board_delta_extra",
+      "want": false
+    },
+    {
+      "input": "board_delta\u0000",
+      "want": false
+    },
+    {
+      "input": "board_delta�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    board_delta                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "blackboard_promote",
+      "want": true
+    },
+    {
+      "input": "BLACKBOARD_PROMOTE",
+      "want": false
+    },
+    {
+      "input": "  blackboard_promote\t\n",
+      "want": false
+    },
+    {
+      "input": " blackboard_promote",
+      "want": false
+    },
+    {
+      "input": "blackboard_promote ",
+      "want": false
+    },
+    {
+      "input": "blackboard_promot",
+      "want": false
+    },
+    {
+      "input": "blackboard_promote_extra",
+      "want": false
+    },
+    {
+      "input": "blackboard_promote\u0000",
+      "want": false
+    },
+    {
+      "input": "blackboard_promote�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    blackboard_promote                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "child_swarm_dispatch",
+      "want": true
+    },
+    {
+      "input": "CHILD_SWARM_DISPATCH",
+      "want": false
+    },
+    {
+      "input": "  child_swarm_dispatch\t\n",
+      "want": false
+    },
+    {
+      "input": " child_swarm_dispatch",
+      "want": false
+    },
+    {
+      "input": "child_swarm_dispatch ",
+      "want": false
+    },
+    {
+      "input": "child_swarm_dispatc",
+      "want": false
+    },
+    {
+      "input": "child_swarm_dispatch_extra",
+      "want": false
+    },
+    {
+      "input": "child_swarm_dispatch\u0000",
+      "want": false
+    },
+    {
+      "input": "child_swarm_dispatch�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    child_swarm_dispatch                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "child_swarm_prune",
+      "want": true
+    },
+    {
+      "input": "CHILD_SWARM_PRUNE",
+      "want": false
+    },
+    {
+      "input": "  child_swarm_prune\t\n",
+      "want": false
+    },
+    {
+      "input": " child_swarm_prune",
+      "want": false
+    },
+    {
+      "input": "child_swarm_prune ",
+      "want": false
+    },
+    {
+      "input": "child_swarm_prun",
+      "want": false
+    },
+    {
+      "input": "child_swarm_prune_extra",
+      "want": false
+    },
+    {
+      "input": "child_swarm_prune\u0000",
+      "want": false
+    },
+    {
+      "input": "child_swarm_prune�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    child_swarm_prune                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "child_rollup_return",
+      "want": true
+    },
+    {
+      "input": "CHILD_ROLLUP_RETURN",
+      "want": false
+    },
+    {
+      "input": "  child_rollup_return\t\n",
+      "want": false
+    },
+    {
+      "input": " child_rollup_return",
+      "want": false
+    },
+    {
+      "input": "child_rollup_return ",
+      "want": false
+    },
+    {
+      "input": "child_rollup_retur",
+      "want": false
+    },
+    {
+      "input": "child_rollup_return_extra",
+      "want": false
+    },
+    {
+      "input": "child_rollup_return\u0000",
+      "want": false
+    },
+    {
+      "input": "child_rollup_return�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    child_rollup_return                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "artifact_chunk",
+      "want": true
+    },
+    {
+      "input": "ARTIFACT_CHUNK",
+      "want": false
+    },
+    {
+      "input": "  artifact_chunk\t\n",
+      "want": false
+    },
+    {
+      "input": " artifact_chunk",
+      "want": false
+    },
+    {
+      "input": "artifact_chunk ",
+      "want": false
+    },
+    {
+      "input": "artifact_chun",
+      "want": false
+    },
+    {
+      "input": "artifact_chunk_extra",
+      "want": false
+    },
+    {
+      "input": "artifact_chunk\u0000",
+      "want": false
+    },
+    {
+      "input": "artifact_chunk�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_chunk                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "artifact_ack",
+      "want": true
+    },
+    {
+      "input": "ARTIFACT_ACK",
+      "want": false
+    },
+    {
+      "input": "  artifact_ack\t\n",
+      "want": false
+    },
+    {
+      "input": " artifact_ack",
+      "want": false
+    },
+    {
+      "input": "artifact_ack ",
+      "want": false
+    },
+    {
+      "input": "artifact_ac",
+      "want": false
+    },
+    {
+      "input": "artifact_ack_extra",
+      "want": false
+    },
+    {
+      "input": "artifact_ack\u0000",
+      "want": false
+    },
+    {
+      "input": "artifact_ack�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_ack                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "artifact_range_req",
+      "want": true
+    },
+    {
+      "input": "ARTIFACT_RANGE_REQ",
+      "want": false
+    },
+    {
+      "input": "  artifact_range_req\t\n",
+      "want": false
+    },
+    {
+      "input": " artifact_range_req",
+      "want": false
+    },
+    {
+      "input": "artifact_range_req ",
+      "want": false
+    },
+    {
+      "input": "artifact_range_re",
+      "want": false
+    },
+    {
+      "input": "artifact_range_req_extra",
+      "want": false
+    },
+    {
+      "input": "artifact_range_req\u0000",
+      "want": false
+    },
+    {
+      "input": "artifact_range_req�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_range_req                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "artifact_range_resp",
+      "want": true
+    },
+    {
+      "input": "ARTIFACT_RANGE_RESP",
+      "want": false
+    },
+    {
+      "input": "  artifact_range_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " artifact_range_resp",
+      "want": false
+    },
+    {
+      "input": "artifact_range_resp ",
+      "want": false
+    },
+    {
+      "input": "artifact_range_res",
+      "want": false
+    },
+    {
+      "input": "artifact_range_resp_extra",
+      "want": false
+    },
+    {
+      "input": "artifact_range_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "artifact_range_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_range_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "backpressure",
+      "want": true
+    },
+    {
+      "input": "BACKPRESSURE",
+      "want": false
+    },
+    {
+      "input": "  backpressure\t\n",
+      "want": false
+    },
+    {
+      "input": " backpressure",
+      "want": false
+    },
+    {
+      "input": "backpressure ",
+      "want": false
+    },
+    {
+      "input": "backpressur",
+      "want": false
+    },
+    {
+      "input": "backpressure_extra",
+      "want": false
+    },
+    {
+      "input": "backpressure\u0000",
+      "want": false
+    },
+    {
+      "input": "backpressure�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    backpressure                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "workspace_announce",
+      "want": true
+    },
+    {
+      "input": "WORKSPACE_ANNOUNCE",
+      "want": false
+    },
+    {
+      "input": "  workspace_announce\t\n",
+      "want": false
+    },
+    {
+      "input": " workspace_announce",
+      "want": false
+    },
+    {
+      "input": "workspace_announce ",
+      "want": false
+    },
+    {
+      "input": "workspace_announc",
+      "want": false
+    },
+    {
+      "input": "workspace_announce_extra",
+      "want": false
+    },
+    {
+      "input": "workspace_announce\u0000",
+      "want": false
+    },
+    {
+      "input": "workspace_announce�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_announce                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "workspace_lease_delta",
+      "want": true
+    },
+    {
+      "input": "WORKSPACE_LEASE_DELTA",
+      "want": false
+    },
+    {
+      "input": "  workspace_lease_delta\t\n",
+      "want": false
+    },
+    {
+      "input": " workspace_lease_delta",
+      "want": false
+    },
+    {
+      "input": "workspace_lease_delta ",
+      "want": false
+    },
+    {
+      "input": "workspace_lease_delt",
+      "want": false
+    },
+    {
+      "input": "workspace_lease_delta_extra",
+      "want": false
+    },
+    {
+      "input": "workspace_lease_delta\u0000",
+      "want": false
+    },
+    {
+      "input": "workspace_lease_delta�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_lease_delta                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "workspace_message",
+      "want": true
+    },
+    {
+      "input": "WORKSPACE_MESSAGE",
+      "want": false
+    },
+    {
+      "input": "  workspace_message\t\n",
+      "want": false
+    },
+    {
+      "input": " workspace_message",
+      "want": false
+    },
+    {
+      "input": "workspace_message ",
+      "want": false
+    },
+    {
+      "input": "workspace_messag",
+      "want": false
+    },
+    {
+      "input": "workspace_message_extra",
+      "want": false
+    },
+    {
+      "input": "workspace_message\u0000",
+      "want": false
+    },
+    {
+      "input": "workspace_message�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_message                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "workspace_blackboard",
+      "want": true
+    },
+    {
+      "input": "WORKSPACE_BLACKBOARD",
+      "want": false
+    },
+    {
+      "input": "  workspace_blackboard\t\n",
+      "want": false
+    },
+    {
+      "input": " workspace_blackboard",
+      "want": false
+    },
+    {
+      "input": "workspace_blackboard ",
+      "want": false
+    },
+    {
+      "input": "workspace_blackboar",
+      "want": false
+    },
+    {
+      "input": "workspace_blackboard_extra",
+      "want": false
+    },
+    {
+      "input": "workspace_blackboard\u0000",
+      "want": false
+    },
+    {
+      "input": "workspace_blackboard�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_blackboard                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "workspace_digest",
+      "want": true
+    },
+    {
+      "input": "WORKSPACE_DIGEST",
+      "want": false
+    },
+    {
+      "input": "  workspace_digest\t\n",
+      "want": false
+    },
+    {
+      "input": " workspace_digest",
+      "want": false
+    },
+    {
+      "input": "workspace_digest ",
+      "want": false
+    },
+    {
+      "input": "workspace_diges",
+      "want": false
+    },
+    {
+      "input": "workspace_digest_extra",
+      "want": false
+    },
+    {
+      "input": "workspace_digest\u0000",
+      "want": false
+    },
+    {
+      "input": "workspace_digest�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_digest                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "workspace_digest_req",
+      "want": true
+    },
+    {
+      "input": "WORKSPACE_DIGEST_REQ",
+      "want": false
+    },
+    {
+      "input": "  workspace_digest_req\t\n",
+      "want": false
+    },
+    {
+      "input": " workspace_digest_req",
+      "want": false
+    },
+    {
+      "input": "workspace_digest_req ",
+      "want": false
+    },
+    {
+      "input": "workspace_digest_re",
+      "want": false
+    },
+    {
+      "input": "workspace_digest_req_extra",
+      "want": false
+    },
+    {
+      "input": "workspace_digest_req\u0000",
+      "want": false
+    },
+    {
+      "input": "workspace_digest_req�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_digest_req                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "custody_apply",
+      "want": true
+    },
+    {
+      "input": "CUSTODY_APPLY",
+      "want": false
+    },
+    {
+      "input": "  custody_apply\t\n",
+      "want": false
+    },
+    {
+      "input": " custody_apply",
+      "want": false
+    },
+    {
+      "input": "custody_apply ",
+      "want": false
+    },
+    {
+      "input": "custody_appl",
+      "want": false
+    },
+    {
+      "input": "custody_apply_extra",
+      "want": false
+    },
+    {
+      "input": "custody_apply\u0000",
+      "want": false
+    },
+    {
+      "input": "custody_apply�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_apply                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "custody_apply_reply",
+      "want": true
+    },
+    {
+      "input": "CUSTODY_APPLY_REPLY",
+      "want": false
+    },
+    {
+      "input": "  custody_apply_reply\t\n",
+      "want": false
+    },
+    {
+      "input": " custody_apply_reply",
+      "want": false
+    },
+    {
+      "input": "custody_apply_reply ",
+      "want": false
+    },
+    {
+      "input": "custody_apply_repl",
+      "want": false
+    },
+    {
+      "input": "custody_apply_reply_extra",
+      "want": false
+    },
+    {
+      "input": "custody_apply_reply\u0000",
+      "want": false
+    },
+    {
+      "input": "custody_apply_reply�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_apply_reply                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "custody_status",
+      "want": true
+    },
+    {
+      "input": "CUSTODY_STATUS",
+      "want": false
+    },
+    {
+      "input": "  custody_status\t\n",
+      "want": false
+    },
+    {
+      "input": " custody_status",
+      "want": false
+    },
+    {
+      "input": "custody_status ",
+      "want": false
+    },
+    {
+      "input": "custody_statu",
+      "want": false
+    },
+    {
+      "input": "custody_status_extra",
+      "want": false
+    },
+    {
+      "input": "custody_status\u0000",
+      "want": false
+    },
+    {
+      "input": "custody_status�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_status                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "custody_status_reply",
+      "want": true
+    },
+    {
+      "input": "CUSTODY_STATUS_REPLY",
+      "want": false
+    },
+    {
+      "input": "  custody_status_reply\t\n",
+      "want": false
+    },
+    {
+      "input": " custody_status_reply",
+      "want": false
+    },
+    {
+      "input": "custody_status_reply ",
+      "want": false
+    },
+    {
+      "input": "custody_status_repl",
+      "want": false
+    },
+    {
+      "input": "custody_status_reply_extra",
+      "want": false
+    },
+    {
+      "input": "custody_status_reply\u0000",
+      "want": false
+    },
+    {
+      "input": "custody_status_reply�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_status_reply                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_list",
+      "want": true
+    },
+    {
+      "input": "SWARM_LIST",
+      "want": false
+    },
+    {
+      "input": "  swarm_list\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_list",
+      "want": false
+    },
+    {
+      "input": "swarm_list ",
+      "want": false
+    },
+    {
+      "input": "swarm_lis",
+      "want": false
+    },
+    {
+      "input": "swarm_list_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_list\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_list�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_list                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_list_resp",
+      "want": true
+    },
+    {
+      "input": "SWARM_LIST_RESP",
+      "want": false
+    },
+    {
+      "input": "  swarm_list_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_list_resp",
+      "want": false
+    },
+    {
+      "input": "swarm_list_resp ",
+      "want": false
+    },
+    {
+      "input": "swarm_list_res",
+      "want": false
+    },
+    {
+      "input": "swarm_list_resp_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_list_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_list_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_list_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_init",
+      "want": true
+    },
+    {
+      "input": "SWARM_INIT",
+      "want": false
+    },
+    {
+      "input": "  swarm_init\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_init",
+      "want": false
+    },
+    {
+      "input": "swarm_init ",
+      "want": false
+    },
+    {
+      "input": "swarm_ini",
+      "want": false
+    },
+    {
+      "input": "swarm_init_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_init\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_init�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_init                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_init_resp",
+      "want": true
+    },
+    {
+      "input": "SWARM_INIT_RESP",
+      "want": false
+    },
+    {
+      "input": "  swarm_init_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_init_resp",
+      "want": false
+    },
+    {
+      "input": "swarm_init_resp ",
+      "want": false
+    },
+    {
+      "input": "swarm_init_res",
+      "want": false
+    },
+    {
+      "input": "swarm_init_resp_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_init_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_init_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_init_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_join",
+      "want": true
+    },
+    {
+      "input": "SWARM_JOIN",
+      "want": false
+    },
+    {
+      "input": "  swarm_join\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_join",
+      "want": false
+    },
+    {
+      "input": "swarm_join ",
+      "want": false
+    },
+    {
+      "input": "swarm_joi",
+      "want": false
+    },
+    {
+      "input": "swarm_join_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_join\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_join�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_join                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_join_resp",
+      "want": true
+    },
+    {
+      "input": "SWARM_JOIN_RESP",
+      "want": false
+    },
+    {
+      "input": "  swarm_join_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_join_resp",
+      "want": false
+    },
+    {
+      "input": "swarm_join_resp ",
+      "want": false
+    },
+    {
+      "input": "swarm_join_res",
+      "want": false
+    },
+    {
+      "input": "swarm_join_resp_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_join_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_join_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_join_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc",
+      "want": true
+    },
+    {
+      "input": "SWARM_RPC",
+      "want": false
+    },
+    {
+      "input": "  swarm_rpc\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_rpc",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc ",
+      "want": false
+    },
+    {
+      "input": "swarm_rp",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_rpc                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc_resp",
+      "want": true
+    },
+    {
+      "input": "SWARM_RPC_RESP",
+      "want": false
+    },
+    {
+      "input": "  swarm_rpc_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " swarm_rpc_resp",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc_resp ",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc_res",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc_resp_extra",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "swarm_rpc_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_rpc_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "member_wake",
+      "want": true
+    },
+    {
+      "input": "MEMBER_WAKE",
+      "want": false
+    },
+    {
+      "input": "  member_wake\t\n",
+      "want": false
+    },
+    {
+      "input": " member_wake",
+      "want": false
+    },
+    {
+      "input": "member_wake ",
+      "want": false
+    },
+    {
+      "input": "member_wak",
+      "want": false
+    },
+    {
+      "input": "member_wake_extra",
+      "want": false
+    },
+    {
+      "input": "member_wake\u0000",
+      "want": false
+    },
+    {
+      "input": "member_wake�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    member_wake                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "operator_read",
+      "want": true
+    },
+    {
+      "input": "OPERATOR_READ",
+      "want": false
+    },
+    {
+      "input": "  operator_read\t\n",
+      "want": false
+    },
+    {
+      "input": " operator_read",
+      "want": false
+    },
+    {
+      "input": "operator_read ",
+      "want": false
+    },
+    {
+      "input": "operator_rea",
+      "want": false
+    },
+    {
+      "input": "operator_read_extra",
+      "want": false
+    },
+    {
+      "input": "operator_read\u0000",
+      "want": false
+    },
+    {
+      "input": "operator_read�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    operator_read                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "operator_read_resp",
+      "want": true
+    },
+    {
+      "input": "OPERATOR_READ_RESP",
+      "want": false
+    },
+    {
+      "input": "  operator_read_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " operator_read_resp",
+      "want": false
+    },
+    {
+      "input": "operator_read_resp ",
+      "want": false
+    },
+    {
+      "input": "operator_read_res",
+      "want": false
+    },
+    {
+      "input": "operator_read_resp_extra",
+      "want": false
+    },
+    {
+      "input": "operator_read_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "operator_read_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    operator_read_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "decision_eval",
+      "want": true
+    },
+    {
+      "input": "DECISION_EVAL",
+      "want": false
+    },
+    {
+      "input": "  decision_eval\t\n",
+      "want": false
+    },
+    {
+      "input": " decision_eval",
+      "want": false
+    },
+    {
+      "input": "decision_eval ",
+      "want": false
+    },
+    {
+      "input": "decision_eva",
+      "want": false
+    },
+    {
+      "input": "decision_eval_extra",
+      "want": false
+    },
+    {
+      "input": "decision_eval\u0000",
+      "want": false
+    },
+    {
+      "input": "decision_eval�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    decision_eval                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "decision_eval_resp",
+      "want": true
+    },
+    {
+      "input": "DECISION_EVAL_RESP",
+      "want": false
+    },
+    {
+      "input": "  decision_eval_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " decision_eval_resp",
+      "want": false
+    },
+    {
+      "input": "decision_eval_resp ",
+      "want": false
+    },
+    {
+      "input": "decision_eval_res",
+      "want": false
+    },
+    {
+      "input": "decision_eval_resp_extra",
+      "want": false
+    },
+    {
+      "input": "decision_eval_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "decision_eval_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    decision_eval_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "compute_req",
+      "want": true
+    },
+    {
+      "input": "COMPUTE_REQ",
+      "want": false
+    },
+    {
+      "input": "  compute_req\t\n",
+      "want": false
+    },
+    {
+      "input": " compute_req",
+      "want": false
+    },
+    {
+      "input": "compute_req ",
+      "want": false
+    },
+    {
+      "input": "compute_re",
+      "want": false
+    },
+    {
+      "input": "compute_req_extra",
+      "want": false
+    },
+    {
+      "input": "compute_req\u0000",
+      "want": false
+    },
+    {
+      "input": "compute_req�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    compute_req                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "compute_resp",
+      "want": true
+    },
+    {
+      "input": "COMPUTE_RESP",
+      "want": false
+    },
+    {
+      "input": "  compute_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " compute_resp",
+      "want": false
+    },
+    {
+      "input": "compute_resp ",
+      "want": false
+    },
+    {
+      "input": "compute_res",
+      "want": false
+    },
+    {
+      "input": "compute_resp_extra",
+      "want": false
+    },
+    {
+      "input": "compute_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "compute_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    compute_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fabrica_reserve",
+      "want": true
+    },
+    {
+      "input": "FABRICA_RESERVE",
+      "want": false
+    },
+    {
+      "input": "  fabrica_reserve\t\n",
+      "want": false
+    },
+    {
+      "input": " fabrica_reserve",
+      "want": false
+    },
+    {
+      "input": "fabrica_reserve ",
+      "want": false
+    },
+    {
+      "input": "fabrica_reserv",
+      "want": false
+    },
+    {
+      "input": "fabrica_reserve_extra",
+      "want": false
+    },
+    {
+      "input": "fabrica_reserve\u0000",
+      "want": false
+    },
+    {
+      "input": "fabrica_reserve�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_reserve                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fabrica_extend",
+      "want": true
+    },
+    {
+      "input": "FABRICA_EXTEND",
+      "want": false
+    },
+    {
+      "input": "  fabrica_extend\t\n",
+      "want": false
+    },
+    {
+      "input": " fabrica_extend",
+      "want": false
+    },
+    {
+      "input": "fabrica_extend ",
+      "want": false
+    },
+    {
+      "input": "fabrica_exten",
+      "want": false
+    },
+    {
+      "input": "fabrica_extend_extra",
+      "want": false
+    },
+    {
+      "input": "fabrica_extend\u0000",
+      "want": false
+    },
+    {
+      "input": "fabrica_extend�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_extend                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fabrica_release",
+      "want": true
+    },
+    {
+      "input": "FABRICA_RELEASE",
+      "want": false
+    },
+    {
+      "input": "  fabrica_release\t\n",
+      "want": false
+    },
+    {
+      "input": " fabrica_release",
+      "want": false
+    },
+    {
+      "input": "fabrica_release ",
+      "want": false
+    },
+    {
+      "input": "fabrica_releas",
+      "want": false
+    },
+    {
+      "input": "fabrica_release_extra",
+      "want": false
+    },
+    {
+      "input": "fabrica_release\u0000",
+      "want": false
+    },
+    {
+      "input": "fabrica_release�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_release                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fabrica_capacity",
+      "want": true
+    },
+    {
+      "input": "FABRICA_CAPACITY",
+      "want": false
+    },
+    {
+      "input": "  fabrica_capacity\t\n",
+      "want": false
+    },
+    {
+      "input": " fabrica_capacity",
+      "want": false
+    },
+    {
+      "input": "fabrica_capacity ",
+      "want": false
+    },
+    {
+      "input": "fabrica_capacit",
+      "want": false
+    },
+    {
+      "input": "fabrica_capacity_extra",
+      "want": false
+    },
+    {
+      "input": "fabrica_capacity\u0000",
+      "want": false
+    },
+    {
+      "input": "fabrica_capacity�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_capacity                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fabrica_resp",
+      "want": true
+    },
+    {
+      "input": "FABRICA_RESP",
+      "want": false
+    },
+    {
+      "input": "  fabrica_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " fabrica_resp",
+      "want": false
+    },
+    {
+      "input": "fabrica_resp ",
+      "want": false
+    },
+    {
+      "input": "fabrica_res",
+      "want": false
+    },
+    {
+      "input": "fabrica_resp_extra",
+      "want": false
+    },
+    {
+      "input": "fabrica_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "fabrica_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "packet_manifest",
+      "want": true
+    },
+    {
+      "input": "PACKET_MANIFEST",
+      "want": false
+    },
+    {
+      "input": "  packet_manifest\t\n",
+      "want": false
+    },
+    {
+      "input": " packet_manifest",
+      "want": false
+    },
+    {
+      "input": "packet_manifest ",
+      "want": false
+    },
+    {
+      "input": "packet_manifes",
+      "want": false
+    },
+    {
+      "input": "packet_manifest_extra",
+      "want": false
+    },
+    {
+      "input": "packet_manifest\u0000",
+      "want": false
+    },
+    {
+      "input": "packet_manifest�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_manifest                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "packet_data",
+      "want": true
+    },
+    {
+      "input": "PACKET_DATA",
+      "want": false
+    },
+    {
+      "input": "  packet_data\t\n",
+      "want": false
+    },
+    {
+      "input": " packet_data",
+      "want": false
+    },
+    {
+      "input": "packet_data ",
+      "want": false
+    },
+    {
+      "input": "packet_dat",
+      "want": false
+    },
+    {
+      "input": "packet_data_extra",
+      "want": false
+    },
+    {
+      "input": "packet_data\u0000",
+      "want": false
+    },
+    {
+      "input": "packet_data�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_data                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "packet_have",
+      "want": true
+    },
+    {
+      "input": "PACKET_HAVE",
+      "want": false
+    },
+    {
+      "input": "  packet_have\t\n",
+      "want": false
+    },
+    {
+      "input": " packet_have",
+      "want": false
+    },
+    {
+      "input": "packet_have ",
+      "want": false
+    },
+    {
+      "input": "packet_hav",
+      "want": false
+    },
+    {
+      "input": "packet_have_extra",
+      "want": false
+    },
+    {
+      "input": "packet_have\u0000",
+      "want": false
+    },
+    {
+      "input": "packet_have�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_have                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "packet_want",
+      "want": true
+    },
+    {
+      "input": "PACKET_WANT",
+      "want": false
+    },
+    {
+      "input": "  packet_want\t\n",
+      "want": false
+    },
+    {
+      "input": " packet_want",
+      "want": false
+    },
+    {
+      "input": "packet_want ",
+      "want": false
+    },
+    {
+      "input": "packet_wan",
+      "want": false
+    },
+    {
+      "input": "packet_want_extra",
+      "want": false
+    },
+    {
+      "input": "packet_want\u0000",
+      "want": false
+    },
+    {
+      "input": "packet_want�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_want                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "packet_ack",
+      "want": true
+    },
+    {
+      "input": "PACKET_ACK",
+      "want": false
+    },
+    {
+      "input": "  packet_ack\t\n",
+      "want": false
+    },
+    {
+      "input": " packet_ack",
+      "want": false
+    },
+    {
+      "input": "packet_ack ",
+      "want": false
+    },
+    {
+      "input": "packet_ac",
+      "want": false
+    },
+    {
+      "input": "packet_ack_extra",
+      "want": false
+    },
+    {
+      "input": "packet_ack\u0000",
+      "want": false
+    },
+    {
+      "input": "packet_ack�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_ack                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "packet_seal",
+      "want": true
+    },
+    {
+      "input": "PACKET_SEAL",
+      "want": false
+    },
+    {
+      "input": "  packet_seal\t\n",
+      "want": false
+    },
+    {
+      "input": " packet_seal",
+      "want": false
+    },
+    {
+      "input": "packet_seal ",
+      "want": false
+    },
+    {
+      "input": "packet_sea",
+      "want": false
+    },
+    {
+      "input": "packet_seal_extra",
+      "want": false
+    },
+    {
+      "input": "packet_seal\u0000",
+      "want": false
+    },
+    {
+      "input": "packet_seal�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_seal                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "",
+      "want": false
+    },
+    {
+      "input": " ",
+      "want": false
+    },
+    {
+      "input": "\t\r\n",
+      "want": false
+    },
+    {
+      "input": "0",
+      "want": false
+    },
+    {
+      "input": "false",
+      "want": false
+    },
+    {
+      "input": "off",
+      "want": false
+    },
+    {
+      "input": "unknown",
+      "want": false
+    },
+    {
+      "input": "other",
+      "want": false
+    },
+    {
+      "input": "none",
+      "want": false
+    },
+    {
+      "input": "artifact git_bundle",
+      "want": false
+    },
+    {
+      "input": "host_hello host_heartbeat",
+      "want": false
+    },
+    {
+      "input": "locaK",
+      "want": false
+    },
+    {
+      "input": "LOCAL",
+      "want": false
+    },
+    {
+      "input": "true",
+      "want": false
+    },
+    {
+      "input": "TRİE",
+      "want": false
+    },
+    {
+      "input": "\u0000",
+      "want": false
+    },
+    {
+      "input": "�",
+      "want": false
+    },
+    {
+      "input": "��",
+      "want": false
+    },
+    {
+      "input": "invalid�(utf8",
+      "want": false
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "want": false
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "want": false
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "want": false
+    }
+  ]
+}

@@ -1,0 +1,2614 @@
+{
+  "version": 1,
+  "site": "normalizeNectereOp",
+  "cases": [
+    {
+      "input": "host_hello",
+      "want": "host_hello"
+    },
+    {
+      "input": "HOST_HELLO",
+      "want": "other"
+    },
+    {
+      "input": "  host_hello\t\n",
+      "want": "other"
+    },
+    {
+      "input": " host_hello",
+      "want": "other"
+    },
+    {
+      "input": "host_hello ",
+      "want": "other"
+    },
+    {
+      "input": "host_hell",
+      "want": "other"
+    },
+    {
+      "input": "host_hello_extra",
+      "want": "other"
+    },
+    {
+      "input": "host_hello\u0000",
+      "want": "other"
+    },
+    {
+      "input": "host_hello�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    host_hello                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "host_heartbeat",
+      "want": "host_heartbeat"
+    },
+    {
+      "input": "HOST_HEARTBEAT",
+      "want": "other"
+    },
+    {
+      "input": "  host_heartbeat\t\n",
+      "want": "other"
+    },
+    {
+      "input": " host_heartbeat",
+      "want": "other"
+    },
+    {
+      "input": "host_heartbeat ",
+      "want": "other"
+    },
+    {
+      "input": "host_heartbea",
+      "want": "other"
+    },
+    {
+      "input": "host_heartbeat_extra",
+      "want": "other"
+    },
+    {
+      "input": "host_heartbeat\u0000",
+      "want": "other"
+    },
+    {
+      "input": "host_heartbeat�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    host_heartbeat                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "host_capacity",
+      "want": "host_capacity"
+    },
+    {
+      "input": "HOST_CAPACITY",
+      "want": "other"
+    },
+    {
+      "input": "  host_capacity\t\n",
+      "want": "other"
+    },
+    {
+      "input": " host_capacity",
+      "want": "other"
+    },
+    {
+      "input": "host_capacity ",
+      "want": "other"
+    },
+    {
+      "input": "host_capacit",
+      "want": "other"
+    },
+    {
+      "input": "host_capacity_extra",
+      "want": "other"
+    },
+    {
+      "input": "host_capacity\u0000",
+      "want": "other"
+    },
+    {
+      "input": "host_capacity�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    host_capacity                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_probe",
+      "want": "repo_sync_probe"
+    },
+    {
+      "input": "REPO_SYNC_PROBE",
+      "want": "other"
+    },
+    {
+      "input": "  repo_sync_probe\t\n",
+      "want": "other"
+    },
+    {
+      "input": " repo_sync_probe",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_probe ",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_prob",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_probe_extra",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_probe\u0000",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_probe�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    repo_sync_probe                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_heads",
+      "want": "repo_sync_heads"
+    },
+    {
+      "input": "REPO_SYNC_HEADS",
+      "want": "other"
+    },
+    {
+      "input": "  repo_sync_heads\t\n",
+      "want": "other"
+    },
+    {
+      "input": " repo_sync_heads",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_heads ",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_head",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_heads_extra",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_heads\u0000",
+      "want": "other"
+    },
+    {
+      "input": "repo_sync_heads�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    repo_sync_heads                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "lane_bind",
+      "want": "lane_bind"
+    },
+    {
+      "input": "LANE_BIND",
+      "want": "other"
+    },
+    {
+      "input": "  lane_bind\t\n",
+      "want": "other"
+    },
+    {
+      "input": " lane_bind",
+      "want": "other"
+    },
+    {
+      "input": "lane_bind ",
+      "want": "other"
+    },
+    {
+      "input": "lane_bin",
+      "want": "other"
+    },
+    {
+      "input": "lane_bind_extra",
+      "want": "other"
+    },
+    {
+      "input": "lane_bind\u0000",
+      "want": "other"
+    },
+    {
+      "input": "lane_bind�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    lane_bind                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch",
+      "want": "task_dispatch"
+    },
+    {
+      "input": "TASK_DISPATCH",
+      "want": "other"
+    },
+    {
+      "input": "  task_dispatch\t\n",
+      "want": "other"
+    },
+    {
+      "input": " task_dispatch",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch ",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatc",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch_extra",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch\u0000",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_dispatch                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch_batch",
+      "want": "task_dispatch_batch"
+    },
+    {
+      "input": "TASK_DISPATCH_BATCH",
+      "want": "other"
+    },
+    {
+      "input": "  task_dispatch_batch\t\n",
+      "want": "other"
+    },
+    {
+      "input": " task_dispatch_batch",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch_batch ",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch_batc",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch_batch_extra",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch_batch\u0000",
+      "want": "other"
+    },
+    {
+      "input": "task_dispatch_batch�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_dispatch_batch                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "review_request",
+      "want": "review_request"
+    },
+    {
+      "input": "REVIEW_REQUEST",
+      "want": "other"
+    },
+    {
+      "input": "  review_request\t\n",
+      "want": "other"
+    },
+    {
+      "input": " review_request",
+      "want": "other"
+    },
+    {
+      "input": "review_request ",
+      "want": "other"
+    },
+    {
+      "input": "review_reques",
+      "want": "other"
+    },
+    {
+      "input": "review_request_extra",
+      "want": "other"
+    },
+    {
+      "input": "review_request\u0000",
+      "want": "other"
+    },
+    {
+      "input": "review_request�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    review_request                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "task_cancel",
+      "want": "task_cancel"
+    },
+    {
+      "input": "TASK_CANCEL",
+      "want": "other"
+    },
+    {
+      "input": "  task_cancel\t\n",
+      "want": "other"
+    },
+    {
+      "input": " task_cancel",
+      "want": "other"
+    },
+    {
+      "input": "task_cancel ",
+      "want": "other"
+    },
+    {
+      "input": "task_cance",
+      "want": "other"
+    },
+    {
+      "input": "task_cancel_extra",
+      "want": "other"
+    },
+    {
+      "input": "task_cancel\u0000",
+      "want": "other"
+    },
+    {
+      "input": "task_cancel�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_cancel                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "task_progress",
+      "want": "task_progress"
+    },
+    {
+      "input": "TASK_PROGRESS",
+      "want": "other"
+    },
+    {
+      "input": "  task_progress\t\n",
+      "want": "other"
+    },
+    {
+      "input": " task_progress",
+      "want": "other"
+    },
+    {
+      "input": "task_progress ",
+      "want": "other"
+    },
+    {
+      "input": "task_progres",
+      "want": "other"
+    },
+    {
+      "input": "task_progress_extra",
+      "want": "other"
+    },
+    {
+      "input": "task_progress\u0000",
+      "want": "other"
+    },
+    {
+      "input": "task_progress�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    task_progress                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper",
+      "want": "mid_task_taper"
+    },
+    {
+      "input": "MID_TASK_TAPER",
+      "want": "other"
+    },
+    {
+      "input": "  mid_task_taper\t\n",
+      "want": "other"
+    },
+    {
+      "input": " mid_task_taper",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper ",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_tape",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper_extra",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper\u0000",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    mid_task_taper                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper_ack",
+      "want": "mid_task_taper_ack"
+    },
+    {
+      "input": "MID_TASK_TAPER_ACK",
+      "want": "other"
+    },
+    {
+      "input": "  mid_task_taper_ack\t\n",
+      "want": "other"
+    },
+    {
+      "input": " mid_task_taper_ack",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper_ack ",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper_ac",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper_ack_extra",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper_ack\u0000",
+      "want": "other"
+    },
+    {
+      "input": "mid_task_taper_ack�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    mid_task_taper_ack                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "work_report",
+      "want": "work_report"
+    },
+    {
+      "input": "WORK_REPORT",
+      "want": "other"
+    },
+    {
+      "input": "  work_report\t\n",
+      "want": "other"
+    },
+    {
+      "input": " work_report",
+      "want": "other"
+    },
+    {
+      "input": "work_report ",
+      "want": "other"
+    },
+    {
+      "input": "work_repor",
+      "want": "other"
+    },
+    {
+      "input": "work_report_extra",
+      "want": "other"
+    },
+    {
+      "input": "work_report\u0000",
+      "want": "other"
+    },
+    {
+      "input": "work_report�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    work_report                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "witness_review",
+      "want": "witness_review"
+    },
+    {
+      "input": "WITNESS_REVIEW",
+      "want": "other"
+    },
+    {
+      "input": "  witness_review\t\n",
+      "want": "other"
+    },
+    {
+      "input": " witness_review",
+      "want": "other"
+    },
+    {
+      "input": "witness_review ",
+      "want": "other"
+    },
+    {
+      "input": "witness_revie",
+      "want": "other"
+    },
+    {
+      "input": "witness_review_extra",
+      "want": "other"
+    },
+    {
+      "input": "witness_review\u0000",
+      "want": "other"
+    },
+    {
+      "input": "witness_review�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    witness_review                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_request",
+      "want": "accord_vote_request"
+    },
+    {
+      "input": "ACCORD_VOTE_REQUEST",
+      "want": "other"
+    },
+    {
+      "input": "  accord_vote_request\t\n",
+      "want": "other"
+    },
+    {
+      "input": " accord_vote_request",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_request ",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_reques",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_request_extra",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_request\u0000",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_request�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    accord_vote_request                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_submit",
+      "want": "accord_vote_submit"
+    },
+    {
+      "input": "ACCORD_VOTE_SUBMIT",
+      "want": "other"
+    },
+    {
+      "input": "  accord_vote_submit\t\n",
+      "want": "other"
+    },
+    {
+      "input": " accord_vote_submit",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_submit ",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_submi",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_submit_extra",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_submit\u0000",
+      "want": "other"
+    },
+    {
+      "input": "accord_vote_submit�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    accord_vote_submit                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "board_delta",
+      "want": "board_delta"
+    },
+    {
+      "input": "BOARD_DELTA",
+      "want": "other"
+    },
+    {
+      "input": "  board_delta\t\n",
+      "want": "other"
+    },
+    {
+      "input": " board_delta",
+      "want": "other"
+    },
+    {
+      "input": "board_delta ",
+      "want": "other"
+    },
+    {
+      "input": "board_delt",
+      "want": "other"
+    },
+    {
+      "input": "board_delta_extra",
+      "want": "other"
+    },
+    {
+      "input": "board_delta\u0000",
+      "want": "other"
+    },
+    {
+      "input": "board_delta�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    board_delta                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "blackboard_promote",
+      "want": "blackboard_promote"
+    },
+    {
+      "input": "BLACKBOARD_PROMOTE",
+      "want": "other"
+    },
+    {
+      "input": "  blackboard_promote\t\n",
+      "want": "other"
+    },
+    {
+      "input": " blackboard_promote",
+      "want": "other"
+    },
+    {
+      "input": "blackboard_promote ",
+      "want": "other"
+    },
+    {
+      "input": "blackboard_promot",
+      "want": "other"
+    },
+    {
+      "input": "blackboard_promote_extra",
+      "want": "other"
+    },
+    {
+      "input": "blackboard_promote\u0000",
+      "want": "other"
+    },
+    {
+      "input": "blackboard_promote�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    blackboard_promote                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_dispatch",
+      "want": "child_swarm_dispatch"
+    },
+    {
+      "input": "CHILD_SWARM_DISPATCH",
+      "want": "other"
+    },
+    {
+      "input": "  child_swarm_dispatch\t\n",
+      "want": "other"
+    },
+    {
+      "input": " child_swarm_dispatch",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_dispatch ",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_dispatc",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_dispatch_extra",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_dispatch\u0000",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_dispatch�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    child_swarm_dispatch                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_prune",
+      "want": "child_swarm_prune"
+    },
+    {
+      "input": "CHILD_SWARM_PRUNE",
+      "want": "other"
+    },
+    {
+      "input": "  child_swarm_prune\t\n",
+      "want": "other"
+    },
+    {
+      "input": " child_swarm_prune",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_prune ",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_prun",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_prune_extra",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_prune\u0000",
+      "want": "other"
+    },
+    {
+      "input": "child_swarm_prune�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    child_swarm_prune                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "child_rollup_return",
+      "want": "child_rollup_return"
+    },
+    {
+      "input": "CHILD_ROLLUP_RETURN",
+      "want": "other"
+    },
+    {
+      "input": "  child_rollup_return\t\n",
+      "want": "other"
+    },
+    {
+      "input": " child_rollup_return",
+      "want": "other"
+    },
+    {
+      "input": "child_rollup_return ",
+      "want": "other"
+    },
+    {
+      "input": "child_rollup_retur",
+      "want": "other"
+    },
+    {
+      "input": "child_rollup_return_extra",
+      "want": "other"
+    },
+    {
+      "input": "child_rollup_return\u0000",
+      "want": "other"
+    },
+    {
+      "input": "child_rollup_return�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    child_rollup_return                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_chunk",
+      "want": "artifact_chunk"
+    },
+    {
+      "input": "ARTIFACT_CHUNK",
+      "want": "other"
+    },
+    {
+      "input": "  artifact_chunk\t\n",
+      "want": "other"
+    },
+    {
+      "input": " artifact_chunk",
+      "want": "other"
+    },
+    {
+      "input": "artifact_chunk ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_chun",
+      "want": "other"
+    },
+    {
+      "input": "artifact_chunk_extra",
+      "want": "other"
+    },
+    {
+      "input": "artifact_chunk\u0000",
+      "want": "other"
+    },
+    {
+      "input": "artifact_chunk�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_chunk                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_ack",
+      "want": "artifact_ack"
+    },
+    {
+      "input": "ARTIFACT_ACK",
+      "want": "other"
+    },
+    {
+      "input": "  artifact_ack\t\n",
+      "want": "other"
+    },
+    {
+      "input": " artifact_ack",
+      "want": "other"
+    },
+    {
+      "input": "artifact_ack ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_ac",
+      "want": "other"
+    },
+    {
+      "input": "artifact_ack_extra",
+      "want": "other"
+    },
+    {
+      "input": "artifact_ack\u0000",
+      "want": "other"
+    },
+    {
+      "input": "artifact_ack�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_ack                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_req",
+      "want": "artifact_range_req"
+    },
+    {
+      "input": "ARTIFACT_RANGE_REQ",
+      "want": "other"
+    },
+    {
+      "input": "  artifact_range_req\t\n",
+      "want": "other"
+    },
+    {
+      "input": " artifact_range_req",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_req ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_re",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_req_extra",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_req\u0000",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_req�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_range_req                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_resp",
+      "want": "artifact_range_resp"
+    },
+    {
+      "input": "ARTIFACT_RANGE_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  artifact_range_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " artifact_range_resp",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_resp ",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_res",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "artifact_range_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    artifact_range_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "backpressure",
+      "want": "backpressure"
+    },
+    {
+      "input": "BACKPRESSURE",
+      "want": "other"
+    },
+    {
+      "input": "  backpressure\t\n",
+      "want": "other"
+    },
+    {
+      "input": " backpressure",
+      "want": "other"
+    },
+    {
+      "input": "backpressure ",
+      "want": "other"
+    },
+    {
+      "input": "backpressur",
+      "want": "other"
+    },
+    {
+      "input": "backpressure_extra",
+      "want": "other"
+    },
+    {
+      "input": "backpressure\u0000",
+      "want": "other"
+    },
+    {
+      "input": "backpressure�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    backpressure                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_announce",
+      "want": "workspace_announce"
+    },
+    {
+      "input": "WORKSPACE_ANNOUNCE",
+      "want": "other"
+    },
+    {
+      "input": "  workspace_announce\t\n",
+      "want": "other"
+    },
+    {
+      "input": " workspace_announce",
+      "want": "other"
+    },
+    {
+      "input": "workspace_announce ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_announc",
+      "want": "other"
+    },
+    {
+      "input": "workspace_announce_extra",
+      "want": "other"
+    },
+    {
+      "input": "workspace_announce\u0000",
+      "want": "other"
+    },
+    {
+      "input": "workspace_announce�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_announce                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_lease_delta",
+      "want": "workspace_lease_delta"
+    },
+    {
+      "input": "WORKSPACE_LEASE_DELTA",
+      "want": "other"
+    },
+    {
+      "input": "  workspace_lease_delta\t\n",
+      "want": "other"
+    },
+    {
+      "input": " workspace_lease_delta",
+      "want": "other"
+    },
+    {
+      "input": "workspace_lease_delta ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_lease_delt",
+      "want": "other"
+    },
+    {
+      "input": "workspace_lease_delta_extra",
+      "want": "other"
+    },
+    {
+      "input": "workspace_lease_delta\u0000",
+      "want": "other"
+    },
+    {
+      "input": "workspace_lease_delta�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_lease_delta                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_message",
+      "want": "workspace_message"
+    },
+    {
+      "input": "WORKSPACE_MESSAGE",
+      "want": "other"
+    },
+    {
+      "input": "  workspace_message\t\n",
+      "want": "other"
+    },
+    {
+      "input": " workspace_message",
+      "want": "other"
+    },
+    {
+      "input": "workspace_message ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_messag",
+      "want": "other"
+    },
+    {
+      "input": "workspace_message_extra",
+      "want": "other"
+    },
+    {
+      "input": "workspace_message\u0000",
+      "want": "other"
+    },
+    {
+      "input": "workspace_message�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_message                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_blackboard",
+      "want": "workspace_blackboard"
+    },
+    {
+      "input": "WORKSPACE_BLACKBOARD",
+      "want": "other"
+    },
+    {
+      "input": "  workspace_blackboard\t\n",
+      "want": "other"
+    },
+    {
+      "input": " workspace_blackboard",
+      "want": "other"
+    },
+    {
+      "input": "workspace_blackboard ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_blackboar",
+      "want": "other"
+    },
+    {
+      "input": "workspace_blackboard_extra",
+      "want": "other"
+    },
+    {
+      "input": "workspace_blackboard\u0000",
+      "want": "other"
+    },
+    {
+      "input": "workspace_blackboard�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_blackboard                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest",
+      "want": "workspace_digest"
+    },
+    {
+      "input": "WORKSPACE_DIGEST",
+      "want": "other"
+    },
+    {
+      "input": "  workspace_digest\t\n",
+      "want": "other"
+    },
+    {
+      "input": " workspace_digest",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_diges",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest_extra",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest\u0000",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_digest                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest_req",
+      "want": "workspace_digest_req"
+    },
+    {
+      "input": "WORKSPACE_DIGEST_REQ",
+      "want": "other"
+    },
+    {
+      "input": "  workspace_digest_req\t\n",
+      "want": "other"
+    },
+    {
+      "input": " workspace_digest_req",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest_req ",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest_re",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest_req_extra",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest_req\u0000",
+      "want": "other"
+    },
+    {
+      "input": "workspace_digest_req�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    workspace_digest_req                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply",
+      "want": "other"
+    },
+    {
+      "input": "CUSTODY_APPLY",
+      "want": "other"
+    },
+    {
+      "input": "  custody_apply\t\n",
+      "want": "other"
+    },
+    {
+      "input": " custody_apply",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply ",
+      "want": "other"
+    },
+    {
+      "input": "custody_appl",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply_extra",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply\u0000",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_apply                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply_reply",
+      "want": "other"
+    },
+    {
+      "input": "CUSTODY_APPLY_REPLY",
+      "want": "other"
+    },
+    {
+      "input": "  custody_apply_reply\t\n",
+      "want": "other"
+    },
+    {
+      "input": " custody_apply_reply",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply_reply ",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply_repl",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply_reply_extra",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply_reply\u0000",
+      "want": "other"
+    },
+    {
+      "input": "custody_apply_reply�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_apply_reply                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "custody_status",
+      "want": "other"
+    },
+    {
+      "input": "CUSTODY_STATUS",
+      "want": "other"
+    },
+    {
+      "input": "  custody_status\t\n",
+      "want": "other"
+    },
+    {
+      "input": " custody_status",
+      "want": "other"
+    },
+    {
+      "input": "custody_status ",
+      "want": "other"
+    },
+    {
+      "input": "custody_statu",
+      "want": "other"
+    },
+    {
+      "input": "custody_status_extra",
+      "want": "other"
+    },
+    {
+      "input": "custody_status\u0000",
+      "want": "other"
+    },
+    {
+      "input": "custody_status�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_status                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "custody_status_reply",
+      "want": "other"
+    },
+    {
+      "input": "CUSTODY_STATUS_REPLY",
+      "want": "other"
+    },
+    {
+      "input": "  custody_status_reply\t\n",
+      "want": "other"
+    },
+    {
+      "input": " custody_status_reply",
+      "want": "other"
+    },
+    {
+      "input": "custody_status_reply ",
+      "want": "other"
+    },
+    {
+      "input": "custody_status_repl",
+      "want": "other"
+    },
+    {
+      "input": "custody_status_reply_extra",
+      "want": "other"
+    },
+    {
+      "input": "custody_status_reply\u0000",
+      "want": "other"
+    },
+    {
+      "input": "custody_status_reply�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    custody_status_reply                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list",
+      "want": "swarm_list"
+    },
+    {
+      "input": "SWARM_LIST",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_list\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_list",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_lis",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_list                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list_resp",
+      "want": "swarm_list_resp"
+    },
+    {
+      "input": "SWARM_LIST_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_list_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_list_resp",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list_resp ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list_res",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_list_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_list_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init",
+      "want": "swarm_init"
+    },
+    {
+      "input": "SWARM_INIT",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_init\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_init",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_ini",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_init                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init_resp",
+      "want": "swarm_init_resp"
+    },
+    {
+      "input": "SWARM_INIT_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_init_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_init_resp",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init_resp ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init_res",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_init_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_init_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join",
+      "want": "swarm_join"
+    },
+    {
+      "input": "SWARM_JOIN",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_join\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_join",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_joi",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_join                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join_resp",
+      "want": "swarm_join_resp"
+    },
+    {
+      "input": "SWARM_JOIN_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_join_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_join_resp",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join_resp ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join_res",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_join_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_join_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc",
+      "want": "swarm_rpc"
+    },
+    {
+      "input": "SWARM_RPC",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_rpc\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_rpc",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rp",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_rpc                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc_resp",
+      "want": "swarm_rpc_resp"
+    },
+    {
+      "input": "SWARM_RPC_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  swarm_rpc_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " swarm_rpc_resp",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc_resp ",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc_res",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "swarm_rpc_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    swarm_rpc_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "member_wake",
+      "want": "member_wake"
+    },
+    {
+      "input": "MEMBER_WAKE",
+      "want": "other"
+    },
+    {
+      "input": "  member_wake\t\n",
+      "want": "other"
+    },
+    {
+      "input": " member_wake",
+      "want": "other"
+    },
+    {
+      "input": "member_wake ",
+      "want": "other"
+    },
+    {
+      "input": "member_wak",
+      "want": "other"
+    },
+    {
+      "input": "member_wake_extra",
+      "want": "other"
+    },
+    {
+      "input": "member_wake\u0000",
+      "want": "other"
+    },
+    {
+      "input": "member_wake�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    member_wake                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "operator_read",
+      "want": "operator_read"
+    },
+    {
+      "input": "OPERATOR_READ",
+      "want": "other"
+    },
+    {
+      "input": "  operator_read\t\n",
+      "want": "other"
+    },
+    {
+      "input": " operator_read",
+      "want": "other"
+    },
+    {
+      "input": "operator_read ",
+      "want": "other"
+    },
+    {
+      "input": "operator_rea",
+      "want": "other"
+    },
+    {
+      "input": "operator_read_extra",
+      "want": "other"
+    },
+    {
+      "input": "operator_read\u0000",
+      "want": "other"
+    },
+    {
+      "input": "operator_read�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    operator_read                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "operator_read_resp",
+      "want": "operator_read_resp"
+    },
+    {
+      "input": "OPERATOR_READ_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  operator_read_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " operator_read_resp",
+      "want": "other"
+    },
+    {
+      "input": "operator_read_resp ",
+      "want": "other"
+    },
+    {
+      "input": "operator_read_res",
+      "want": "other"
+    },
+    {
+      "input": "operator_read_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "operator_read_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "operator_read_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    operator_read_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval",
+      "want": "decision_eval"
+    },
+    {
+      "input": "DECISION_EVAL",
+      "want": "other"
+    },
+    {
+      "input": "  decision_eval\t\n",
+      "want": "other"
+    },
+    {
+      "input": " decision_eval",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval ",
+      "want": "other"
+    },
+    {
+      "input": "decision_eva",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval_extra",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval\u0000",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    decision_eval                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval_resp",
+      "want": "decision_eval_resp"
+    },
+    {
+      "input": "DECISION_EVAL_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  decision_eval_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " decision_eval_resp",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval_resp ",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval_res",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "decision_eval_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    decision_eval_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "compute_req",
+      "want": "compute_req"
+    },
+    {
+      "input": "COMPUTE_REQ",
+      "want": "other"
+    },
+    {
+      "input": "  compute_req\t\n",
+      "want": "other"
+    },
+    {
+      "input": " compute_req",
+      "want": "other"
+    },
+    {
+      "input": "compute_req ",
+      "want": "other"
+    },
+    {
+      "input": "compute_re",
+      "want": "other"
+    },
+    {
+      "input": "compute_req_extra",
+      "want": "other"
+    },
+    {
+      "input": "compute_req\u0000",
+      "want": "other"
+    },
+    {
+      "input": "compute_req�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    compute_req                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "compute_resp",
+      "want": "compute_resp"
+    },
+    {
+      "input": "COMPUTE_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  compute_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " compute_resp",
+      "want": "other"
+    },
+    {
+      "input": "compute_resp ",
+      "want": "other"
+    },
+    {
+      "input": "compute_res",
+      "want": "other"
+    },
+    {
+      "input": "compute_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "compute_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "compute_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    compute_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_reserve",
+      "want": "fabrica_reserve"
+    },
+    {
+      "input": "FABRICA_RESERVE",
+      "want": "other"
+    },
+    {
+      "input": "  fabrica_reserve\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fabrica_reserve",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_reserve ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_reserv",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_reserve_extra",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_reserve\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_reserve�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_reserve                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_extend",
+      "want": "fabrica_extend"
+    },
+    {
+      "input": "FABRICA_EXTEND",
+      "want": "other"
+    },
+    {
+      "input": "  fabrica_extend\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fabrica_extend",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_extend ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_exten",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_extend_extra",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_extend\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_extend�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_extend                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_release",
+      "want": "fabrica_release"
+    },
+    {
+      "input": "FABRICA_RELEASE",
+      "want": "other"
+    },
+    {
+      "input": "  fabrica_release\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fabrica_release",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_release ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_releas",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_release_extra",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_release\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_release�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_release                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_capacity",
+      "want": "fabrica_capacity"
+    },
+    {
+      "input": "FABRICA_CAPACITY",
+      "want": "other"
+    },
+    {
+      "input": "  fabrica_capacity\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fabrica_capacity",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_capacity ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_capacit",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_capacity_extra",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_capacity\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_capacity�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_capacity                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_resp",
+      "want": "fabrica_resp"
+    },
+    {
+      "input": "FABRICA_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  fabrica_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fabrica_resp",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_resp ",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_res",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fabrica_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fabrica_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "packet_manifest",
+      "want": "other"
+    },
+    {
+      "input": "PACKET_MANIFEST",
+      "want": "other"
+    },
+    {
+      "input": "  packet_manifest\t\n",
+      "want": "other"
+    },
+    {
+      "input": " packet_manifest",
+      "want": "other"
+    },
+    {
+      "input": "packet_manifest ",
+      "want": "other"
+    },
+    {
+      "input": "packet_manifes",
+      "want": "other"
+    },
+    {
+      "input": "packet_manifest_extra",
+      "want": "other"
+    },
+    {
+      "input": "packet_manifest\u0000",
+      "want": "other"
+    },
+    {
+      "input": "packet_manifest�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_manifest                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "packet_data",
+      "want": "other"
+    },
+    {
+      "input": "PACKET_DATA",
+      "want": "other"
+    },
+    {
+      "input": "  packet_data\t\n",
+      "want": "other"
+    },
+    {
+      "input": " packet_data",
+      "want": "other"
+    },
+    {
+      "input": "packet_data ",
+      "want": "other"
+    },
+    {
+      "input": "packet_dat",
+      "want": "other"
+    },
+    {
+      "input": "packet_data_extra",
+      "want": "other"
+    },
+    {
+      "input": "packet_data\u0000",
+      "want": "other"
+    },
+    {
+      "input": "packet_data�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_data                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "packet_have",
+      "want": "other"
+    },
+    {
+      "input": "PACKET_HAVE",
+      "want": "other"
+    },
+    {
+      "input": "  packet_have\t\n",
+      "want": "other"
+    },
+    {
+      "input": " packet_have",
+      "want": "other"
+    },
+    {
+      "input": "packet_have ",
+      "want": "other"
+    },
+    {
+      "input": "packet_hav",
+      "want": "other"
+    },
+    {
+      "input": "packet_have_extra",
+      "want": "other"
+    },
+    {
+      "input": "packet_have\u0000",
+      "want": "other"
+    },
+    {
+      "input": "packet_have�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_have                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "packet_want",
+      "want": "other"
+    },
+    {
+      "input": "PACKET_WANT",
+      "want": "other"
+    },
+    {
+      "input": "  packet_want\t\n",
+      "want": "other"
+    },
+    {
+      "input": " packet_want",
+      "want": "other"
+    },
+    {
+      "input": "packet_want ",
+      "want": "other"
+    },
+    {
+      "input": "packet_wan",
+      "want": "other"
+    },
+    {
+      "input": "packet_want_extra",
+      "want": "other"
+    },
+    {
+      "input": "packet_want\u0000",
+      "want": "other"
+    },
+    {
+      "input": "packet_want�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_want                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "packet_ack",
+      "want": "other"
+    },
+    {
+      "input": "PACKET_ACK",
+      "want": "other"
+    },
+    {
+      "input": "  packet_ack\t\n",
+      "want": "other"
+    },
+    {
+      "input": " packet_ack",
+      "want": "other"
+    },
+    {
+      "input": "packet_ack ",
+      "want": "other"
+    },
+    {
+      "input": "packet_ac",
+      "want": "other"
+    },
+    {
+      "input": "packet_ack_extra",
+      "want": "other"
+    },
+    {
+      "input": "packet_ack\u0000",
+      "want": "other"
+    },
+    {
+      "input": "packet_ack�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_ack                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "packet_seal",
+      "want": "other"
+    },
+    {
+      "input": "PACKET_SEAL",
+      "want": "other"
+    },
+    {
+      "input": "  packet_seal\t\n",
+      "want": "other"
+    },
+    {
+      "input": " packet_seal",
+      "want": "other"
+    },
+    {
+      "input": "packet_seal ",
+      "want": "other"
+    },
+    {
+      "input": "packet_sea",
+      "want": "other"
+    },
+    {
+      "input": "packet_seal_extra",
+      "want": "other"
+    },
+    {
+      "input": "packet_seal\u0000",
+      "want": "other"
+    },
+    {
+      "input": "packet_seal�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    packet_seal                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "",
+      "want": "other"
+    },
+    {
+      "input": " ",
+      "want": "other"
+    },
+    {
+      "input": "\t\r\n",
+      "want": "other"
+    },
+    {
+      "input": "0",
+      "want": "other"
+    },
+    {
+      "input": "false",
+      "want": "other"
+    },
+    {
+      "input": "off",
+      "want": "other"
+    },
+    {
+      "input": "unknown",
+      "want": "other"
+    },
+    {
+      "input": "other",
+      "want": "other"
+    },
+    {
+      "input": "none",
+      "want": "other"
+    },
+    {
+      "input": "artifact git_bundle",
+      "want": "other"
+    },
+    {
+      "input": "host_hello host_heartbeat",
+      "want": "other"
+    },
+    {
+      "input": "locaK",
+      "want": "other"
+    },
+    {
+      "input": "LOCAL",
+      "want": "other"
+    },
+    {
+      "input": "true",
+      "want": "other"
+    },
+    {
+      "input": "TRİE",
+      "want": "other"
+    },
+    {
+      "input": "\u0000",
+      "want": "other"
+    },
+    {
+      "input": "�",
+      "want": "other"
+    },
+    {
+      "input": "��",
+      "want": "other"
+    },
+    {
+      "input": "invalid�(utf8",
+      "want": "other"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "want": "other"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "want": "other"
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "want": "other"
+    }
+  ]
+}
