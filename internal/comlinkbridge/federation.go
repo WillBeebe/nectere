@@ -320,6 +320,11 @@ type HostCapacity struct {
 	AuthExpiresAt             time.Time         `json:"auth_expires_at,omitempty,omitzero"`
 	AuthCheckedAt             time.Time         `json:"auth_checked_at,omitempty,omitzero"`
 	AuthOK                    bool              `json:"auth_ok,omitempty"`
+	// Labels / Taints are the host's self-advertised scheduling metadata
+	// (NECTERE_NODE_LABELS / NECTERE_NODE_TAINTS). Coordinators merge them with
+	// operator overrides and derived nectere.io/* system labels; see node_labels.go.
+	Labels map[string]string `json:"labels,omitempty"`
+	Taints []NodeTaint       `json:"taints,omitempty"`
 }
 
 // AuthProbeFunc performs a local-only authentication health check and returns
@@ -365,6 +370,15 @@ func cloneHostCapacity(c HostCapacity) HostCapacity {
 	if c.ComputeQuote != nil {
 		q := *c.ComputeQuote
 		out.ComputeQuote = &q
+	}
+	if len(c.Labels) > 0 {
+		out.Labels = make(map[string]string, len(c.Labels))
+		for k, v := range c.Labels {
+			out.Labels[k] = v
+		}
+	}
+	if len(c.Taints) > 0 {
+		out.Taints = append([]NodeTaint(nil), c.Taints...)
 	}
 	return out
 }

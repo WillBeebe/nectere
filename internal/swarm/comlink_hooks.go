@@ -98,6 +98,11 @@ type RemotePeerSelectionRequest struct {
 	MaxStaleness         time.Duration
 	ExcludePeers         map[string]bool
 	Now                  time.Time
+	// NodeSelector / PreferredNodeSelector / Tolerations schedule onto labeled
+	// and tainted Comlink nodes (Kubernetes-style selector syntax).
+	NodeSelector          string
+	PreferredNodeSelector string
+	Tolerations           string
 }
 
 // RemotePeerSelector is an optional extension of FederationDispatcher exposing SelectBestRemotePeerForTask.
@@ -133,7 +138,12 @@ type RemoteHostProfileRequest struct {
 	ReserveSlotKey       string         `json:"reserve_slot_key,omitempty"`
 	SpreadBatch          bool           `json:"spread_batch,omitempty"`
 	AvoidPeerCounts      map[string]int `json:"avoid_peer_counts,omitempty"`
-	Now                  time.Time      `json:"now,omitempty"`
+	// NodeSelector hard-filters hosts by merged node labels; PreferredNodeSelector
+	// boosts matching hosts; Tolerations admit tainted hosts.
+	NodeSelector          string    `json:"node_selector,omitempty"`
+	PreferredNodeSelector string    `json:"preferred_node_selector,omitempty"`
+	Tolerations           string    `json:"tolerations,omitempty"`
+	Now                   time.Time `json:"now,omitempty"`
 }
 
 // RemoteHostProfileSelection captures a unified ScoreHost placement outcome (local vs remote peer).
@@ -185,6 +195,11 @@ type FederationPeerQuery struct {
 	IncludeOffline         bool          `json:"include_offline,omitempty"`
 	RefreshProfiles        bool          `json:"refresh_profiles,omitempty"`
 	Limit                  int           `json:"limit,omitempty"`
+	// NodeSelector filters peers by merged node labels; ShowLabels includes the
+	// full merged label set (system + operator + self) in FederationPeerInfo.
+	NodeSelector string `json:"node_selector,omitempty"`
+	Tolerations  string `json:"tolerations,omitempty"`
+	ShowLabels   bool   `json:"show_labels,omitempty"`
 }
 
 // FederationPeerInfo describes one live Comlink peer combining capacity, profile, and DualLane status.
@@ -229,6 +244,9 @@ type FederationPeerInfo struct {
 	ProfileSelfDescribed bool           `json:"profile_self_described,omitempty"`
 	ProfileUpdatedAt     time.Time      `json:"profile_updated_at,omitempty"`
 	ProfileTags          []string       `json:"profile_tags,omitempty"`
+	// NodeLabels / NodeTaints are the merged scheduling labels and taints.
+	NodeLabels map[string]string `json:"node_labels,omitempty"`
+	NodeTaints []string          `json:"node_taints,omitempty"`
 
 	// 16 additive Mode A HostCapacity telemetry fields (mirroring comlinkbridge.HostCapacity).
 	HostLabel                 string   `json:"host_label,omitempty"`
@@ -569,6 +587,10 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 			errMsg := "mesh_only placement failed: Comlink federation dispatcher unavailable"
 			return RemoteHostProfileSelection{Reason: "mesh_only_no_federation_dispatcher", FailClosedError: errMsg}, errors.New(errMsg)
 		}
+		if strings.TrimSpace(req.NodeSelector) != "" {
+			errMsg := "node_selector placement failed: Comlink federation dispatcher unavailable"
+			return RemoteHostProfileSelection{Reason: "node_selector_no_federation_dispatcher", FailClosedError: errMsg}, errors.New(errMsg)
+		}
 		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "no_federation_dispatcher"}, nil
 	}
 
@@ -607,16 +629,19 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 	}
 	if sel, ok := disp.(RemotePeerSelector); ok {
 		peer, found := sel.SelectBestRemotePeerForTask(RemotePeerSelectionRequest{
-			TargetFamily:         req.ModelFamily,
-			TargetBucket:         req.ModelBucket,
-			PreferredRole:        req.PreferredRole,
-			PreferredHostKind:    req.PreferredHostKind,
-			RequiredHostKind:     req.RequiredHostKind,
-			RequiredCapabilities: req.RequiredCapabilities,
-			RequireGitRef:        req.RequireGitRef,
-			MinFreeSlots:         req.MinFreeSlots,
-			MaxStaleness:         req.MaxStaleness,
-			Now:                  req.Now,
+			TargetFamily:          req.ModelFamily,
+			TargetBucket:          req.ModelBucket,
+			PreferredRole:         req.PreferredRole,
+			PreferredHostKind:     req.PreferredHostKind,
+			RequiredHostKind:      req.RequiredHostKind,
+			RequiredCapabilities:  req.RequiredCapabilities,
+			RequireGitRef:         req.RequireGitRef,
+			MinFreeSlots:          req.MinFreeSlots,
+			MaxStaleness:          req.MaxStaleness,
+			Now:                   req.Now,
+			NodeSelector:          req.NodeSelector,
+			PreferredNodeSelector: req.PreferredNodeSelector,
+			Tolerations:           req.Tolerations,
 		})
 		if found && strings.TrimSpace(peer) != "" {
 			return RemoteHostProfileSelection{Local: false, Peer: strings.TrimSpace(peer), Reason: "legacy_remote_peer_selector"}, nil

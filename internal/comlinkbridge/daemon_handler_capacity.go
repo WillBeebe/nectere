@@ -291,6 +291,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		AvailableTools:            metricsSnap.AvailableTools,
 		UpdatedAt:                 time.Now().UTC(),
 	}
+	capInfo.Labels, capInfo.Taints = localNodeSelfConfig()
 	if checked, authOK, authExp, authCheckedAt := h.runLocalAuthProbe(); checked {
 		capInfo.AuthOK = authOK
 		capInfo.AuthCheckedAt = authCheckedAt

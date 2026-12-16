@@ -732,6 +732,9 @@ func main() {
 	// net.Listen / SetSidecarURL / writeRuntimeFile so the sidecar serves HTTP immediately
 	// while keeping Comlink fail-closed until connected.
 	go swarm.WarmPaillierKeyPool()
+	for _, cfgErr := range comlinkbridge.NodeConfigErrors() {
+		log.Printf("[dag-runner] warn: invalid node scheduling config (ignored): %v", cfgErr)
+	}
 	cbCfg, cbEnabled := comlinkbridge.ConfigFromEnv()
 	lc.startAsync(cbEnabled, cbCfg, swarmMgr, comlinkbridge.Start, func(cb *comlinkbridge.Bridge) {
 		wireComlinkBridgeHandlers(cb, swarmMgr, mcpExec, jevRunner)

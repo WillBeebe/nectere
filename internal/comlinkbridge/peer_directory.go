@@ -820,7 +820,10 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 	usePreScored := minFree == 0 && targetFamily == "" && targetBucket == "" && prefRole == "" && !req.RequireGitRef &&
 		strings.TrimSpace(req.PreferredHostKind) == "" &&
 		strings.TrimSpace(req.RequiredHostKind) == "" &&
-		len(req.RequiredCapabilities) == 0
+		len(req.RequiredCapabilities) == 0 &&
+		strings.TrimSpace(req.NodeSelector) == "" &&
+		strings.TrimSpace(req.Tolerations) == "" &&
+		!operatorNodeLabelsConfigured()
 	var scoreProfile TaskProfile
 	var scoreCfg scoreHostConfig
 	if !usePreScored {
@@ -835,6 +838,8 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			RequireGitRef:        req.RequireGitRef,
 			MinFreeSlots:         minFree,
 			MaxStaleness:         maxStale,
+			NodeSelector:         req.NodeSelector,
+			Tolerations:          req.Tolerations,
 			Now:                  now,
 		}
 		scoreCfg = prepareScoreHostConfig(&scoreProfile)
@@ -960,6 +965,28 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 				info.HostLabel = strings.TrimSpace(info.ProfileName)
 			}
 		}
+		nodeCap := capInfo
+		if nodeCap.HostLabel == "" {
+			nodeCap.HostLabel = info.HostLabel
+		}
+		if labels, taints := EffectiveNode(ent.peerNumber, &nodeCap, false, now); len(labels) > 0 || len(taints) > 0 {
+			if req.ShowLabels {
+				info.NodeLabels = labels
+			} else {
+				custom := make(map[string]string)
+				for k, v := range labels {
+					if !strings.HasPrefix(k, SystemLabelPrefix) {
+						custom[k] = v
+					}
+				}
+				if len(custom) > 0 {
+					info.NodeLabels = custom
+				}
+			}
+			if len(taints) > 0 {
+				info.NodeTaints = TaintStrings(taints)
+			}
+		}
 
 		// Evaluate routing eligibility & score aligned with SelectBestRemotePeer / ScoreHost.
 		// Reuse pre-scored values on standard default queries when staleness matches.
@@ -971,7 +998,7 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			(!ent.hasCircuit || ent.defaultEligible || ent.defaultReason != "stale_capacity" || capInfo.UpdatedAt.IsZero() || now.Sub(capInfo.UpdatedAt) > maxStale) {
 			eligible, reason, score = ent.defaultEligible, ent.defaultReason, ent.defaultScore
 		} else if !usePreScored {
-			eligible, reason, score = evaluateEntryEligibilityWithConfig(ent, capInfo, &scoreCfg, &scoreProfile)
+			eligible, reason, score = evaluateEntryEligibilityWithConfig(ent, nodeCap, &scoreCfg, &scoreProfile)
 		} else {
 			eligible, reason, score = evaluateEntryEligibility(ent, minFree, maxStale, targetFamily, targetBucket, prefRole, req.RequireGitRef, now)
 		}

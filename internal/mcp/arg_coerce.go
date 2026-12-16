@@ -86,6 +86,7 @@ func isTrimmedIdentifierKey(k string) bool {
 		"goal_store_mode", "consensus_mode", "review_severity", "challenge_digest",
 		"causal_stage_id", "speculative_group", "speculative_attempt_id",
 		"host_kind", "preferred_host_kind", "required_host_kind", "provider_family",
+		"node_selector", "preferred_node_selector", "tolerations",
 		"host_peer", "peer", "profile", "request_id", "out_dir", "hook", "status_filter", "primary_question_id",
 		"on_skip", "workspace_dir", "workspace_key", "base_commit_sha", "tree_sha256", "pkg_closure_hash",
 		// array element containers:

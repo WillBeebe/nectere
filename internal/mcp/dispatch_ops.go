@@ -9,12 +9,14 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/discovery"
+	"github.com/WillBeebe/nectere/internal/nodesched"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
@@ -236,6 +238,12 @@ func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]
 		IncludeOffline:         boolArg(args, "include_offline"),
 		RefreshProfiles:        boolArg(args, "refresh_profiles"),
 		Limit:                  intArg(args, "limit"),
+		NodeSelector:           strings.TrimSpace(strArg(args, "node_selector")),
+		Tolerations:            strings.TrimSpace(strArg(args, "tolerations")),
+		ShowLabels:             boolArg(args, "show_labels"),
+	}
+	if err := nodesched.ValidatePlacement(q.NodeSelector, "", q.Tolerations); err != nil {
+		return nil, "", err
 	}
 	forumEnabled := boolArg(args, "forum")
 	var forumInput []byte
@@ -454,6 +462,17 @@ func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]
 		}
 		if p.RTTMs > 0 {
 			fmt.Fprintf(&b, " rtt=%dms", p.RTTMs)
+		}
+		if len(p.NodeLabels) > 0 {
+			pairs := make([]string, 0, len(p.NodeLabels))
+			for k, v := range p.NodeLabels {
+				pairs = append(pairs, k+"="+v)
+			}
+			sort.Strings(pairs)
+			fmt.Fprintf(&b, " labels=[%s]", strings.Join(pairs, ","))
+		}
+		if len(p.NodeTaints) > 0 {
+			fmt.Fprintf(&b, " taints=[%s]", strings.Join(p.NodeTaints, ","))
 		}
 		b.WriteString("\n")
 	}

@@ -52,6 +52,9 @@ func buildLocalCapacitySnapshot(capFn func() HostCapacity, hostLabel string, dua
 	if capInfo.UpdatedAt.IsZero() {
 		capInfo.UpdatedAt = time.Now().UTC()
 	}
+	if len(capInfo.Labels) == 0 && len(capInfo.Taints) == 0 {
+		capInfo.Labels, capInfo.Taints = localNodeSelfConfig()
+	}
 	// Generic LocalCapacityFn snapshots never carry compute quotes; per-peer
 	// quotes are attached exclusively after circuit verification via SetCompute.
 	capInfo.ComputeQuote = nil
@@ -192,7 +195,13 @@ type TaskProfile struct {
 	SpreadBatch          bool           // when true (batch/pool/verifier spawns), bypass 45s sticky hold & apply per-slot load spreading
 	ReserveSlotKey       string         // optional virtual slot reservation key recorded atomically on selection
 	AvoidPeerCounts      map[string]int // optional soft per-peer anti-affinity counts ("local" or peer number)
-	Now                  time.Time
+	// NodeSelector hard-filters hosts by merged node labels (Kubernetes selector syntax).
+	NodeSelector string
+	// PreferredNodeSelector adds ScoreNodePreferredSelectorBonus to matching hosts.
+	PreferredNodeSelector string
+	// Tolerations lets the task land on hosts with matching taints ("k=v:NoSchedule,k,*").
+	Tolerations string
+	Now         time.Time
 }
 
 // HostCandidate represents the local host (IsLocal=true) or a candidate remote peer.
@@ -275,6 +284,7 @@ type scoreHostConfig struct {
 	ramCapGiB        int
 	slotCap          int
 	maxSpreadCores   int
+	placement        nodePlacement
 }
 
 func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
@@ -315,6 +325,7 @@ func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
 		coreCap:          coreCap,
 		ramCapGiB:        ramCapGiB,
 		slotCap:          slotCap,
+		placement:        parseNodePlacement(profile.NodeSelector, profile.PreferredNodeSelector, profile.Tolerations),
 	}
 }
 
@@ -401,6 +412,10 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 	}
 	if len(profile.RequiredCapabilities) > 0 && !hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities) {
 		return 0, false, "missing_required_capability"
+	}
+	nodeDelta, nodeReject := evaluateNodePlacement(h, &cfg.placement, cfg.now)
+	if nodeReject != "" {
+		return 0, false, nodeReject
 	}
 
 	legacyPreModeARemote := !h.IsLocal && len(capInfo.AvailableTools) == 0 && capInfo.CPUCores == 0 && !h.AcceptsSelfKnown
@@ -545,6 +560,7 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 			score -= int64(count) * ScoreHostAvoidPeerPenalty
 		}
 	}
+	score += nodeDelta
 	return score, degraded, ""
 }
 
@@ -784,6 +800,10 @@ type PeerSelectionRequest struct {
 	RepoFP               string
 	StickyPeer           string
 	MinAvailRAMBytes     uint64
+	// NodeSelector / PreferredNodeSelector / Tolerations: see TaskProfile.
+	NodeSelector          string
+	PreferredNodeSelector string
+	Tolerations           string
 }
 
 func collectRemoteCandidatesFromSnapshot(snap *peerDirectorySnapshot, exclude map[string]bool, now time.Time) []HostCandidate {

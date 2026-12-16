@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/nodesched"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
@@ -43,6 +44,12 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	topScopedPaths := strSliceArg(args, "scoped_paths")
 	topIncludeDirty := boolArg(args, "include_dirty_paths")
 	topAllowDisjoint := boolArg(args, "allow_disjoint_dirty")
+	topNodeSelector := strings.TrimSpace(strArg(args, "node_selector"))
+	topPreferredNodeSelector := strings.TrimSpace(strArg(args, "preferred_node_selector"))
+	topTolerations := strings.TrimSpace(strArg(args, "tolerations"))
+	if err := nodesched.ValidatePlacement(topNodeSelector, topPreferredNodeSelector, topTolerations); err != nil {
+		return nil, "", err
+	}
 	// Expand compact pools[] shorthand into heterogeneous members[] so coordinators can spawn
 	// multiple verifier + cost-tiered worker pools concurrently in ONE MCP RPC.
 	if rawPools, ok := args["pools"]; ok && rawPools != nil {
@@ -125,38 +132,41 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						wCnt = topCount
 					}
 					expanded = append(expanded, swarm.SpawnMemberRequest{
-						Name:               mName,
-						Role:               p.Role,
-						Agent:              p.Agent,
-						QuotaClass:         p.QuotaClass,
-						Permissions:        append([]string(nil), p.Permissions...),
-						CapabilityTags:     append([]string(nil), p.CapabilityTags...),
-						Model:              p.Model,
-						ProviderFamily:     pProvFam,
-						Workspace:          p.Workspace,
-						Transport:          poolTransport,
-						HostKind:           pReqHK,
-						PreferredHostKind:  pPrefHK,
-						ComlinkPeer:        poolPeer,
-						PlacementPolicy:    nonEmpty(p.PlacementPolicy, topPlacementPolicy),
-						ForkFrom:           p.ForkFrom,
-						PermissionPolicy:   p.PermissionPolicy,
-						Brief:              brief,
-						TaskPrefix:         p.TaskPrefix,
-						TaskName:           tName,
-						Witness:            p.Witness,
-						WitnessStrategy:    strat,
-						WitnessCount:       wCnt,
-						StartParked:        p.StartParked,
-						StartImmediate:     p.StartImmediate,
-						AllowSpillover:     pAllowSpillover,
-						AnnealingMode:      nonEmpty(p.AnnealingMode, topAnnealingMode),
-						ExplicitModelPin:   p.ExplicitModelPin,
-						StrictModelPin:     pStrictModelPin,
-						Subscriptions:      p.Subscriptions,
-						ScopedPaths:        scoped,
-						IncludeDirtyPaths:  incDirty,
-						AllowDisjointDirty: allowDisjoint,
+						Name:                  mName,
+						Role:                  p.Role,
+						Agent:                 p.Agent,
+						QuotaClass:            p.QuotaClass,
+						Permissions:           append([]string(nil), p.Permissions...),
+						CapabilityTags:        append([]string(nil), p.CapabilityTags...),
+						Model:                 p.Model,
+						ProviderFamily:        pProvFam,
+						Workspace:             p.Workspace,
+						Transport:             poolTransport,
+						HostKind:              pReqHK,
+						PreferredHostKind:     pPrefHK,
+						ComlinkPeer:           poolPeer,
+						PlacementPolicy:       nonEmpty(p.PlacementPolicy, topPlacementPolicy),
+						NodeSelector:          nonEmpty(strings.TrimSpace(p.NodeSelector), topNodeSelector),
+						PreferredNodeSelector: nonEmpty(strings.TrimSpace(p.PreferredNodeSelector), topPreferredNodeSelector),
+						Tolerations:           nonEmpty(strings.TrimSpace(p.Tolerations), topTolerations),
+						ForkFrom:              p.ForkFrom,
+						PermissionPolicy:      p.PermissionPolicy,
+						Brief:                 brief,
+						TaskPrefix:            p.TaskPrefix,
+						TaskName:              tName,
+						Witness:               p.Witness,
+						WitnessStrategy:       strat,
+						WitnessCount:          wCnt,
+						StartParked:           p.StartParked,
+						StartImmediate:        p.StartImmediate,
+						AllowSpillover:        pAllowSpillover,
+						AnnealingMode:         nonEmpty(p.AnnealingMode, topAnnealingMode),
+						ExplicitModelPin:      p.ExplicitModelPin,
+						StrictModelPin:        pStrictModelPin,
+						Subscriptions:         p.Subscriptions,
+						ScopedPaths:           scoped,
+						IncludeDirtyPaths:     incDirty,
+						AllowDisjointDirty:    allowDisjoint,
 					})
 				}
 			}
@@ -273,6 +283,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				if mixedReq.Members[i].PlacementPolicy == "" && topPlacementPolicy != "" {
 					mixedReq.Members[i].PlacementPolicy = topPlacementPolicy
 				}
+				mixedReq.Members[i].NodeSelector = nonEmpty(strings.TrimSpace(mixedReq.Members[i].NodeSelector), topNodeSelector)
+				mixedReq.Members[i].PreferredNodeSelector = nonEmpty(strings.TrimSpace(mixedReq.Members[i].PreferredNodeSelector), topPreferredNodeSelector)
+				mixedReq.Members[i].Tolerations = nonEmpty(strings.TrimSpace(mixedReq.Members[i].Tolerations), topTolerations)
 				if len(mixedReq.Members[i].ScopedPaths) == 0 && len(topScopedPaths) > 0 {
 					mixedReq.Members[i].ScopedPaths = topScopedPaths
 				}
@@ -401,39 +414,42 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 					wList = append([]string(nil), allVers...)
 				}
 				expanded = append(expanded, swarm.SpawnMemberRequest{
-					Name:               fmt.Sprintf("%s-%d", base, i+1),
-					Role:               batchReq.Role,
-					Agent:              batchReq.Agent,
-					QuotaClass:         batchReq.QuotaClass,
-					Permissions:        append([]string(nil), batchReq.Permissions...),
-					CapabilityTags:     append([]string(nil), batchReq.CapabilityTags...),
-					Model:              batchReq.Model,
-					ProviderFamily:     batchReq.ProviderFamily,
-					Workspace:          batchReq.Workspace,
-					Transport:          transport,
-					HostKind:           batchReq.HostKind,
-					PreferredHostKind:  batchReq.PreferredHostKind,
-					ComlinkPeer:        comlinkPeer,
-					PlacementPolicy:    nonEmpty(batchReq.PlacementPolicy, topPlacementPolicy),
-					ForkFrom:           batchReq.ForkFrom,
-					PermissionPolicy:   batchReq.PermissionPolicy,
-					Brief:              brief,
-					TaskPrefix:         batchReq.TaskPrefix,
-					TaskName:           tName,
-					Witness:            batchReq.Witness,
-					Witnesses:          wList,
-					WitnessStrategy:    strat,
-					WitnessCount:       wCnt,
-					StartParked:        batchReq.StartParked,
-					StartImmediate:     batchReq.StartImmediate,
-					AllowSpillover:     batchReq.AllowSpillover,
-					AnnealingMode:      nonEmpty(batchReq.AnnealingMode, topAnnealingMode),
-					ExplicitModelPin:   batchReq.ExplicitModelPin,
-					StrictModelPin:     batchReq.StrictModelPin,
-					Subscriptions:      append([]string(nil), batchReq.Subscriptions...),
-					ScopedPaths:        append([]string(nil), topScopedPaths...),
-					IncludeDirtyPaths:  topIncludeDirty,
-					AllowDisjointDirty: topAllowDisjoint,
+					Name:                  fmt.Sprintf("%s-%d", base, i+1),
+					Role:                  batchReq.Role,
+					Agent:                 batchReq.Agent,
+					QuotaClass:            batchReq.QuotaClass,
+					Permissions:           append([]string(nil), batchReq.Permissions...),
+					CapabilityTags:        append([]string(nil), batchReq.CapabilityTags...),
+					Model:                 batchReq.Model,
+					ProviderFamily:        batchReq.ProviderFamily,
+					Workspace:             batchReq.Workspace,
+					Transport:             transport,
+					HostKind:              batchReq.HostKind,
+					PreferredHostKind:     batchReq.PreferredHostKind,
+					ComlinkPeer:           comlinkPeer,
+					PlacementPolicy:       nonEmpty(batchReq.PlacementPolicy, topPlacementPolicy),
+					NodeSelector:          batchReq.NodeSelector,
+					PreferredNodeSelector: batchReq.PreferredNodeSelector,
+					Tolerations:           batchReq.Tolerations,
+					ForkFrom:              batchReq.ForkFrom,
+					PermissionPolicy:      batchReq.PermissionPolicy,
+					Brief:                 brief,
+					TaskPrefix:            batchReq.TaskPrefix,
+					TaskName:              tName,
+					Witness:               batchReq.Witness,
+					Witnesses:             wList,
+					WitnessStrategy:       strat,
+					WitnessCount:          wCnt,
+					StartParked:           batchReq.StartParked,
+					StartImmediate:        batchReq.StartImmediate,
+					AllowSpillover:        batchReq.AllowSpillover,
+					AnnealingMode:         nonEmpty(batchReq.AnnealingMode, topAnnealingMode),
+					ExplicitModelPin:      batchReq.ExplicitModelPin,
+					StrictModelPin:        batchReq.StrictModelPin,
+					Subscriptions:         append([]string(nil), batchReq.Subscriptions...),
+					ScopedPaths:           append([]string(nil), topScopedPaths...),
+					IncludeDirtyPaths:     topIncludeDirty,
+					AllowDisjointDirty:    topAllowDisjoint,
 				})
 			}
 			mems, err = e.Swarms.SpawnMembersMixed(ctx, swarm.SpawnMembersMixedRequest{

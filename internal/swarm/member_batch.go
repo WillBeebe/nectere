@@ -38,13 +38,17 @@ type SpawnMemberBatchRequest struct {
 	WitnessPool       []string `json:"witness_pool,omitempty"`
 	WitnessStrategy   string   `json:"witness_strategy,omitempty"`
 	WitnessCount      int      `json:"witness_count,omitempty"`
-	StartParked       bool     `json:"start_parked,omitempty"`
-	StartImmediate    bool     `json:"start_immediate,omitempty"`
-	AllowSpillover    bool     `json:"allow_spillover,omitempty"` // forwarded to SpawnMemberRequest; allow automatic spillover (implied and persisted true for soft concrete worker-like non-verifier-reserve pins on non-Codex hosts; mutually exclusive with strict_model_pin)
-	AnnealingMode     string   `json:"annealing_mode,omitempty"`
-	ExplicitModelPin  bool     `json:"explicit_model_pin,omitempty"` // forwarded to SpawnMemberRequest; stays a hard pin for legacy Go callers when allow_spillover=false
-	StrictModelPin    bool     `json:"strict_model_pin,omitempty"`   // forwarded to SpawnMemberRequest; force a hard pin for a concrete non-auto model (no effect on empty/auto models unless explicit_model_pin is also set; mutually exclusive with allow_spillover)
-	Subscriptions     []string `json:"subscriptions,omitempty"`
+	// NodeSelector / PreferredNodeSelector / Tolerations apply to every spawned member.
+	NodeSelector          string   `json:"node_selector,omitempty"`
+	PreferredNodeSelector string   `json:"preferred_node_selector,omitempty"`
+	Tolerations           string   `json:"tolerations,omitempty"`
+	StartParked           bool     `json:"start_parked,omitempty"`
+	StartImmediate        bool     `json:"start_immediate,omitempty"`
+	AllowSpillover        bool     `json:"allow_spillover,omitempty"` // forwarded to SpawnMemberRequest; allow automatic spillover (implied and persisted true for soft concrete worker-like non-verifier-reserve pins on non-Codex hosts; mutually exclusive with strict_model_pin)
+	AnnealingMode         string   `json:"annealing_mode,omitempty"`
+	ExplicitModelPin      bool     `json:"explicit_model_pin,omitempty"` // forwarded to SpawnMemberRequest; stays a hard pin for legacy Go callers when allow_spillover=false
+	StrictModelPin        bool     `json:"strict_model_pin,omitempty"`   // forwarded to SpawnMemberRequest; force a hard pin for a concrete non-auto model (no effect on empty/auto models unless explicit_model_pin is also set; mutually exclusive with allow_spillover)
+	Subscriptions         []string `json:"subscriptions,omitempty"`
 }
 
 // SpawnMemberBatch spawns N or len(Tasks) named members concurrently (max 64 in flight),
@@ -65,35 +69,38 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			wit = req.WitnessPool[0]
 		}
 		mem, err := m.SpawnMember(ctx, SpawnMemberRequest{
-			SwarmID:           req.SwarmID,
-			CallerConvID:      req.CallerConvID,
-			Name:              req.Name,
-			Role:              req.Role,
-			Agent:             req.Agent,
-			QuotaClass:        req.QuotaClass,
-			Permissions:       req.Permissions,
-			CapabilityTags:    req.CapabilityTags,
-			Model:             req.Model,
-			ProviderFamily:    req.ProviderFamily,
-			Workspace:         req.Workspace,
-			Transport:         req.Transport,
-			HostKind:          req.HostKind,
-			PreferredHostKind: req.PreferredHostKind,
-			ComlinkPeer:       req.ComlinkPeer,
-			PlacementPolicy:   req.PlacementPolicy,
-			ForkFrom:          req.ForkFrom,
-			PermissionPolicy:  req.PermissionPolicy,
-			Brief:             req.Brief,
-			TaskPrefix:        req.TaskPrefix,
-			TaskName:          taskName,
-			Witness:           wit,
-			StartParked:       req.StartParked,
-			StartImmediate:    req.StartImmediate,
-			AllowSpillover:    req.AllowSpillover,
-			AnnealingMode:     req.AnnealingMode,
-			ExplicitModelPin:  req.ExplicitModelPin,
-			StrictModelPin:    req.StrictModelPin,
-			Subscriptions:     req.Subscriptions,
+			SwarmID:               req.SwarmID,
+			CallerConvID:          req.CallerConvID,
+			Name:                  req.Name,
+			Role:                  req.Role,
+			Agent:                 req.Agent,
+			QuotaClass:            req.QuotaClass,
+			Permissions:           req.Permissions,
+			CapabilityTags:        req.CapabilityTags,
+			Model:                 req.Model,
+			ProviderFamily:        req.ProviderFamily,
+			Workspace:             req.Workspace,
+			Transport:             req.Transport,
+			HostKind:              req.HostKind,
+			PreferredHostKind:     req.PreferredHostKind,
+			ComlinkPeer:           req.ComlinkPeer,
+			PlacementPolicy:       req.PlacementPolicy,
+			NodeSelector:          req.NodeSelector,
+			PreferredNodeSelector: req.PreferredNodeSelector,
+			Tolerations:           req.Tolerations,
+			ForkFrom:              req.ForkFrom,
+			PermissionPolicy:      req.PermissionPolicy,
+			Brief:                 req.Brief,
+			TaskPrefix:            req.TaskPrefix,
+			TaskName:              taskName,
+			Witness:               wit,
+			StartParked:           req.StartParked,
+			StartImmediate:        req.StartImmediate,
+			AllowSpillover:        req.AllowSpillover,
+			AnnealingMode:         req.AnnealingMode,
+			ExplicitModelPin:      req.ExplicitModelPin,
+			StrictModelPin:        req.StrictModelPin,
+			Subscriptions:         req.Subscriptions,
 		})
 		if err != nil {
 			return nil, err
@@ -223,37 +230,40 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			}
 			routing := batchRouting{workerWidth: batchWidth, verifierSlot: existingVerifiers + idx, totalVerifiers: totalVer}
 			mem, err := m.spawnMemberInternalWithHints(ctx, SpawnMemberRequest{
-				SwarmID:           req.SwarmID,
-				CallerConvID:      req.CallerConvID,
-				Name:              memberName,
-				Role:              req.Role,
-				Agent:             req.Agent,
-				QuotaClass:        req.QuotaClass,
-				Permissions:       req.Permissions,
-				CapabilityTags:    req.CapabilityTags,
-				Model:             req.Model,
-				ProviderFamily:    req.ProviderFamily,
-				Workspace:         req.Workspace,
-				Transport:         req.Transport,
-				HostKind:          req.HostKind,
-				PreferredHostKind: req.PreferredHostKind,
-				ComlinkPeer:       req.ComlinkPeer,
-				PlacementPolicy:   req.PlacementPolicy,
-				ForkFrom:          req.ForkFrom,
-				PermissionPolicy:  req.PermissionPolicy,
-				Brief:             brief,
-				TaskPrefix:        req.TaskPrefix,
-				TaskName:          taskName,
-				Witness:           wit,
-				WitnessStrategy:   req.WitnessStrategy,
-				WitnessCount:      req.WitnessCount,
-				StartParked:       req.StartParked,
-				StartImmediate:    req.StartImmediate,
-				AllowSpillover:    req.AllowSpillover,
-				AnnealingMode:     req.AnnealingMode,
-				ExplicitModelPin:  req.ExplicitModelPin,
-				StrictModelPin:    req.StrictModelPin,
-				Subscriptions:     req.Subscriptions,
+				SwarmID:               req.SwarmID,
+				CallerConvID:          req.CallerConvID,
+				Name:                  memberName,
+				Role:                  req.Role,
+				Agent:                 req.Agent,
+				QuotaClass:            req.QuotaClass,
+				Permissions:           req.Permissions,
+				CapabilityTags:        req.CapabilityTags,
+				Model:                 req.Model,
+				ProviderFamily:        req.ProviderFamily,
+				Workspace:             req.Workspace,
+				Transport:             req.Transport,
+				HostKind:              req.HostKind,
+				PreferredHostKind:     req.PreferredHostKind,
+				ComlinkPeer:           req.ComlinkPeer,
+				PlacementPolicy:       req.PlacementPolicy,
+				NodeSelector:          req.NodeSelector,
+				PreferredNodeSelector: req.PreferredNodeSelector,
+				Tolerations:           req.Tolerations,
+				ForkFrom:              req.ForkFrom,
+				PermissionPolicy:      req.PermissionPolicy,
+				Brief:                 brief,
+				TaskPrefix:            req.TaskPrefix,
+				TaskName:              taskName,
+				Witness:               wit,
+				WitnessStrategy:       req.WitnessStrategy,
+				WitnessCount:          req.WitnessCount,
+				StartParked:           req.StartParked,
+				StartImmediate:        req.StartImmediate,
+				AllowSpillover:        req.AllowSpillover,
+				AnnealingMode:         req.AnnealingMode,
+				ExplicitModelPin:      req.ExplicitModelPin,
+				StrictModelPin:        req.StrictModelPin,
+				Subscriptions:         req.Subscriptions,
 			}, true, hoistedFork, &routing, nil, spawnModelHints{
 				workerWidth:      batchWidth,
 				hasWorkerWidth:   true,

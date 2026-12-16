@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/execagents"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/nodesched"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
@@ -56,6 +57,11 @@ type SpawnMemberRequest struct {
 	ScopedPaths         []string `json:"scoped_paths,omitempty"`        // optional relative paths for scoped dirty snapshot / disjoint worktree creation
 	IncludeDirtyPaths   bool     `json:"include_dirty_paths,omitempty"` // include matching dirty files in ScopedPaths via temporary GIT_INDEX_FILE snapshot
 	AllowDisjointDirty  bool     `json:"allow_disjoint_dirty,omitempty"`
+	// NodeSelector / PreferredNodeSelector / Tolerations steer Comlink host
+	// placement by merged node labels and taints (Kubernetes selector syntax).
+	NodeSelector          string `json:"node_selector,omitempty"`
+	PreferredNodeSelector string `json:"preferred_node_selector,omitempty"`
+	Tolerations           string `json:"tolerations,omitempty"`
 }
 
 // UnmarshalJSON detects explicit `"start_parked": false` in JSON payloads and sets StartImmediate=true
@@ -116,6 +122,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		return nil, fmt.Errorf("invalid annealing_mode %q (want off, balanced, or aggressive)", req.AnnealingMode)
 	}
 	if err := validateMemberModelPinFlags(req.StrictModelPin, req.AllowSpillover); err != nil {
+		return nil, err
+	}
+	if err := nodesched.ValidatePlacement(req.NodeSelector, req.PreferredNodeSelector, req.Tolerations); err != nil {
 		return nil, err
 	}
 	name := normalizeMemberName(req.Name)
@@ -601,7 +610,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	localUnderPressure := m.isLocalUnderPressure(modelFamily, bucketID, role, tracker)
 	explicitTransport := strings.ToLower(strings.TrimSpace(req.Transport))
 	explicitAutoPeer := strings.EqualFold(strings.TrimSpace(req.ComlinkPeer), "auto")
-	hasCrossHostHint := effectiveRequiredHostKind != "" || prefHostKind != "" || (foreignToLocal && !hasPeerDir)
+	hasCrossHostHint := effectiveRequiredHostKind != "" || prefHostKind != "" ||
+		strings.TrimSpace(req.NodeSelector) != "" || strings.TrimSpace(req.PreferredNodeSelector) != "" ||
+		(foreignToLocal && !hasPeerDir)
 	var transportFallback bool
 	_, hasProfileSel := disp.(RemoteHostProfileSelector)
 	_, hasTaskProfileSel := disp.(RemoteHostTaskProfileSelector)
@@ -638,19 +649,22 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		// and pass soft per-peer anti-affinity counts for verifiers so witness pairs
 		// spread across distinct hosts without failing closed when only one exists.
 		profileReq := RemoteHostProfileRequest{
-			SwarmID:            swarmID,
-			TaskName:           strings.TrimSpace(req.TaskName),
-			TaskKind:           taskKind,
-			HeavyCompute:       spawnHeavyCompute,
-			PlacementPolicy:    policyForProfile,
-			PreferredRole:      preferredRole,
-			PreferredHostKind:  prefHostKind,
-			RequiredHostKind:   effectiveRequiredHostKind,
-			ModelFamily:        routingFamily,
-			ModelBucket:        routingBucketID,
-			LocalUnderPressure: localUnderPressure,
-			SpreadBatch:        batch != nil || role == RoleVerifier,
-			ReserveSlotKey:     spawnSlotReservationKey(swarmID, name),
+			SwarmID:               swarmID,
+			TaskName:              strings.TrimSpace(req.TaskName),
+			TaskKind:              taskKind,
+			HeavyCompute:          spawnHeavyCompute,
+			PlacementPolicy:       policyForProfile,
+			PreferredRole:         preferredRole,
+			PreferredHostKind:     prefHostKind,
+			RequiredHostKind:      effectiveRequiredHostKind,
+			ModelFamily:           routingFamily,
+			ModelBucket:           routingBucketID,
+			LocalUnderPressure:    localUnderPressure,
+			SpreadBatch:           batch != nil || role == RoleVerifier,
+			ReserveSlotKey:        spawnSlotReservationKey(swarmID, name),
+			NodeSelector:          strings.TrimSpace(req.NodeSelector),
+			PreferredNodeSelector: strings.TrimSpace(req.PreferredNodeSelector),
+			Tolerations:           strings.TrimSpace(req.Tolerations),
 		}
 		var sel RemoteHostProfileSelection
 		var selErr error
@@ -687,6 +701,12 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			}
 			if policyForProfile == PlacementPolicyMeshOnly {
 				return nil, fmt.Errorf("placement_policy=mesh_only failed closed for @%s: %w", name, selErr)
+			}
+			if errMsg := selErr.Error(); profileReq.NodeSelector != "" ||
+				strings.Contains(errMsg, "untolerated_taint") ||
+				strings.Contains(errMsg, "node_selector_mismatch") ||
+				strings.Contains(errMsg, "invalid_node_placement") {
+				return nil, fmt.Errorf("node placement failed closed for @%s: %w", name, selErr)
 			}
 			// Fail-closed fallback to local scheduling when transport="auto" finds 0 qualifying remote peers.
 			transportMode = TransportLocal
