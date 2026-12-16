@@ -14,7 +14,28 @@ import (
 // Single-Goroutine FIFO Handlers (all map accesses are race-free & off-lock)
 // ---------------------------------------------------------------------------
 
+func (st *jevHookState) shouldSkipNonIsolatedBenchmark(swarmID, title, trafficSrc string) bool {
+	if st == nil || st.isolated {
+		return false
+	}
+	if isBenchmarkJevEnv() || isBenchmarkSoakTitle(title) || isNonLiveDecisionSource(trafficSrc) {
+		return true
+	}
+	if st.mgr != nil && strings.TrimSpace(swarmID) != "" {
+		if isNonLiveDecisionSource(st.mgr.SwarmDecisionSource(swarmID)) || st.mgr.isBenchmarkSwarm(swarmID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (st *jevHookState) handleInitSwarm(p *jevInitSwarmPayload, trafficSrc string) {
+	if p == nil {
+		return
+	}
+	if st.shouldSkipNonIsolatedBenchmark(p.swarmID, p.title, trafficSrc) {
+		return
+	}
 	if p.depth > 0 && p.parentSwarmID != "" {
 		st.childInfo[p.swarmID] = &jevChildMeta{
 			parentSwarmID: p.parentSwarmID,
@@ -156,10 +177,13 @@ func evaluatePlanLintBatchWarnings(bctx jevBatchContext, tasks []jevTaskCreateIt
 }
 
 func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc string) {
-	if st.runner == nil {
+	if st.runner == nil || p == nil || len(p.tasks) == 0 {
 		return
 	}
 	bctx := p.ctx
+	if st.shouldSkipNonIsolatedBenchmark(bctx.swarmID, bctx.title, trafficSrc) {
+		return
+	}
 
 	// Benign additive mid-flight task creation correlates open dag_reflex entries as add_followup
 	// without conflating organic follow-up additions with plan_lint failures.
@@ -283,6 +307,12 @@ func resolveJevBaselineCostTier(t jevTaskCreateItem, maxRank int) (tier string, 
 }
 
 func (st *jevHookState) handleReportWork(sig *jevReportSignal, trafficSrc string) {
+	if sig == nil {
+		return
+	}
+	if st.shouldSkipNonIsolatedBenchmark(sig.swarmID, "", trafficSrc) {
+		return
+	}
 	if sig.caller != "" {
 		st.memberTasks[sig.swarmID+"|"+sig.caller] = sig.taskName
 		st.taskAssignees[jevTaskKey{swarmID: sig.swarmID, taskName: sig.taskName}] = sig.caller
@@ -462,7 +492,10 @@ func (st *jevHookState) handleReportWork(sig *jevReportSignal, trafficSrc string
 }
 
 func (st *jevHookState) handleWitnessReview(sig *jevWitnessSignal, trafficSrc string) {
-	if st.runner == nil {
+	if st.runner == nil || sig == nil {
+		return
+	}
+	if st.shouldSkipNonIsolatedBenchmark(sig.swarmID, "", trafficSrc) {
 		return
 	}
 	tk := jevTaskKey{swarmID: sig.swarmID, taskName: sig.taskName}
@@ -563,6 +596,9 @@ func (st *jevHookState) handleWitnessReview(sig *jevWitnessSignal, trafficSrc st
 
 func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry, trafficSrc string) {
 	if st.runner == nil || e == nil {
+		return
+	}
+	if st.shouldSkipNonIsolatedBenchmark(e.SwarmID, "", trafficSrc) {
 		return
 	}
 	low := strings.ToLower(e.Title + " " + e.Body)

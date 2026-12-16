@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -16,14 +17,79 @@ import (
 // Manager / liveSwarm Hook Entry Points (called outside ls.mu/w.mu, or lock-free enqueue)
 // ---------------------------------------------------------------------------
 
+func isBenchmarkJevEnv() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("NECTERE_JEV_SOURCE")), "benchmark")
+}
+
+func isBenchmarkSoakTitle(title string) bool {
+	return strings.HasPrefix(strings.TrimSpace(title), "[BENCHMARK-SOAK]")
+}
+
+func (m *Manager) isBenchmarkSwarm(swarmID string) bool {
+	sid := strings.TrimSpace(swarmID)
+	if m == nil || sid == "" {
+		return false
+	}
+	m.mu.RLock()
+	ls := m.swarms[sid]
+	m.mu.RUnlock()
+	if ls == nil {
+		return false
+	}
+	ls.mu.RLock()
+	hydrated := ls.aggregate.Hydrated()
+	var title string
+	if hydrated {
+		title = ls.aggregate.Title()
+	}
+	ls.mu.RUnlock()
+	if hydrated && isBenchmarkSoakTitle(title) {
+		m.cacheDetectedSwarmSource(sid, DecisionTrafficSourceStress)
+		return true
+	}
+	return false
+}
+
+func (m *Manager) resolveJevTargetStateOrBenchmarkLocked(ls *liveSwarm) (*jevHookState, string) {
+	if ls != nil && ls.aggregate.Hydrated() && (isBenchmarkJevEnv() || isBenchmarkSoakTitle(ls.aggregate.Title())) {
+		m.cacheDetectedSwarmSource(ls.aggregate.SwarmID(), DecisionTrafficSourceStress)
+		_, isoJev := m.snapshotIsolatedDecisions()
+		return isoJev, DecisionTrafficSourceStress
+	}
+	if isBenchmarkJevEnv() {
+		_, isoJev := m.snapshotIsolatedDecisions()
+		return isoJev, DecisionTrafficSourceStress
+	}
+	return m.resolveJevTargetStateLocked(ls)
+}
+
+func (m *Manager) resolveJevTargetStateOrBenchmark(ctx DecisionTrafficContext) (*jevHookState, string) {
+	if isBenchmarkJevEnv() || isBenchmarkSoakTitle(ctx.Title) {
+		if sid := strings.TrimSpace(ctx.SwarmID); sid != "" {
+			m.cacheDetectedSwarmSource(sid, DecisionTrafficSourceStress)
+		}
+		_, isoJev := m.snapshotIsolatedDecisions()
+		return isoJev, DecisionTrafficSourceStress
+	}
+	target, src := m.resolveJevTargetState(ctx)
+	if !isNonLiveDecisionSource(src) && m.isBenchmarkSwarm(ctx.SwarmID) {
+		_, isoJev := m.snapshotIsolatedDecisions()
+		return isoJev, DecisionTrafficSourceStress
+	}
+	return target, src
+}
+
 func (m *Manager) jevOnInitSwarm(snap *SwarmSnapshot) {
 	if m == nil || snap == nil {
 		return
 	}
+	if (isBenchmarkJevEnv() || isBenchmarkSoakTitle(snap.Title)) && strings.TrimSpace(snap.SwarmID) != "" {
+		m.cacheDetectedSwarmSource(snap.SwarmID, DecisionTrafficSourceStress)
+	}
 	if !m.hasAnyJevHookState() {
 		return
 	}
-	target, src := m.resolveJevTargetState(DecisionTrafficContext{
+	target, src := m.resolveJevTargetStateOrBenchmark(DecisionTrafficContext{
 		SwarmID:     snap.SwarmID,
 		Title:       snap.Title,
 		GoalPurpose: snap.GoalPurpose,
@@ -106,6 +172,10 @@ func (m *Manager) snapshotJevBatchContextLocked(ls *liveSwarm, caller string, ad
 		}
 	}
 	src := m.classifySwarmDecisionTrafficLocked(ls)
+	if isBenchmarkJevEnv() || isBenchmarkSoakTitle(ls.aggregate.Title()) {
+		m.cacheDetectedSwarmSource(ls.aggregate.SwarmID(), DecisionTrafficSourceStress)
+		src = DecisionTrafficSourceStress
+	}
 	return &jevBatchContext{
 		swarmID:          ls.aggregate.SwarmID(),
 		title:            ls.aggregate.Title(),
@@ -134,7 +204,29 @@ func (m *Manager) CanJevRouteCostTier(swarmID string) bool {
 	if m == nil {
 		return false
 	}
-	trafficSrc := m.SwarmDecisionSource(swarmID)
+	m.mu.RLock()
+	ls := m.swarms[swarmID]
+	m.mu.RUnlock()
+	if ls == nil {
+		return false
+	}
+	ls.mu.Lock()
+	hydrated := ls.aggregate.Hydrated()
+	var title string
+	if hydrated {
+		title = ls.aggregate.Title()
+	}
+	ls.mu.Unlock()
+	if !hydrated {
+		return false
+	}
+	var trafficSrc string
+	if isBenchmarkJevEnv() || isBenchmarkSoakTitle(title) {
+		m.cacheDetectedSwarmSource(swarmID, DecisionTrafficSourceStress)
+		trafficSrc = DecisionTrafficSourceStress
+	} else {
+		trafficSrc = m.SwarmDecisionSource(swarmID)
+	}
 	var runner *decisions.ShadowRunner
 	if isNonLiveDecisionSource(trafficSrc) {
 		runner = m.IsolatedDecisionsRunner()
@@ -147,18 +239,6 @@ func (m *Manager) CanJevRouteCostTier(swarmID string) bool {
 	if !runner.IsFastTransport() && !runner.HasFallbackDecider() {
 		return false
 	}
-	m.mu.RLock()
-	ls := m.swarms[swarmID]
-	m.mu.RUnlock()
-	if ls == nil {
-		return false
-	}
-	ls.mu.Lock()
-	hydrated := ls.aggregate.Hydrated()
-	ls.mu.Unlock()
-	if !hydrated {
-		return false
-	}
 	return !m.costRouterSuppressedByTaper(swarmID)
 }
 
@@ -167,6 +247,12 @@ func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskReco
 		return
 	}
 	src := normalizeDecisionTrafficSource(bctx.trafficSource)
+	if isBenchmarkJevEnv() || isBenchmarkSoakTitle(bctx.title) || (!isNonLiveDecisionSource(src) && m.isBenchmarkSwarm(bctx.swarmID)) {
+		if bctx.swarmID != "" {
+			m.cacheDetectedSwarmSource(bctx.swarmID, DecisionTrafficSourceStress)
+		}
+		src = DecisionTrafficSourceStress
+	}
 	var target *jevHookState
 	if isNonLiveDecisionSource(src) {
 		_, isoJev := m.snapshotIsolatedDecisions()
@@ -231,7 +317,7 @@ func (m *Manager) snapshotJevReportSignalLocked(ls *liveSwarm, rec *TaskRecord, 
 	if ls == nil || m == nil || !m.hasAnyJevHookState() || !ls.aggregate.Hydrated() || rec == nil {
 		return nil
 	}
-	target, src := m.resolveJevTargetStateLocked(ls)
+	target, src := m.resolveJevTargetStateOrBenchmarkLocked(ls)
 	if target == nil {
 		if isNonLiveDecisionSource(src) && m.jevState.Load() != nil {
 			m.recordDecisionEligible(src, decisions.HookDAGReflex, 1)
@@ -334,6 +420,12 @@ func (m *Manager) jevOnReportWork(sig *jevReportSignal) {
 		return
 	}
 	src := normalizeDecisionTrafficSource(sig.trafficSource)
+	if isBenchmarkJevEnv() || (!isNonLiveDecisionSource(src) && m.isBenchmarkSwarm(sig.swarmID)) {
+		if sig.swarmID != "" {
+			m.cacheDetectedSwarmSource(sig.swarmID, DecisionTrafficSourceStress)
+		}
+		src = DecisionTrafficSourceStress
+	}
 	var target *jevHookState
 	if isNonLiveDecisionSource(src) {
 		_, isoJev := m.snapshotIsolatedDecisions()
@@ -365,12 +457,12 @@ func (m *Manager) jevEnqueueWitnessSignalLocked(
 	if ls == nil || m == nil || !m.hasAnyJevHookState() || !ls.aggregate.Hydrated() || rec == nil {
 		return
 	}
-	wantDissent := effectiveDissent && isBlockPolicy && m.jevState.Load() != nil
+	wantDissent := effectiveDissent && isBlockPolicy && m.hasAnyJevHookState()
 	wantAutoAccept := ls.aggregate.AutoSettle() && (allReviewed || fastRejectReady) && !anyBlockingDissent && rec.ReportOutcome != nex.WorkSpecDefect
 	if !wantDissent && !wantAutoAccept && !reworkExhausted {
 		return
 	}
-	target, src := m.resolveJevTargetStateLocked(ls)
+	target, src := m.resolveJevTargetStateOrBenchmarkLocked(ls)
 	if target == nil {
 		if wantDissent && isNonLiveDecisionSource(src) && m.jevState.Load() != nil {
 			m.recordDecisionEligible(src, decisions.HookDissentTriage, 1)
@@ -448,7 +540,7 @@ func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
 	if !m.hasAnyJevHookState() {
 		return
 	}
-	target, src := m.resolveJevTargetState(DecisionTrafficContext{SwarmID: entry.SwarmID})
+	target, src := m.resolveJevTargetStateOrBenchmark(DecisionTrafficContext{SwarmID: entry.SwarmID})
 	if target == nil {
 		if isNonLiveDecisionSource(src) && m.jevState.Load() != nil {
 			m.recordDecisionEligible(src, decisions.HookDAGReflex, 1)
@@ -477,7 +569,7 @@ func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string
 	if m == nil || swarmID == "" || eventID == "" || kind != EscalationKindReworkExhausted || taskName == "" || !m.hasAnyJevHookState() {
 		return
 	}
-	target, src := m.resolveJevTargetState(DecisionTrafficContext{SwarmID: swarmID, TaskName: taskName})
+	target, src := m.resolveJevTargetStateOrBenchmark(DecisionTrafficContext{SwarmID: swarmID, TaskName: taskName})
 	if target == nil {
 		return
 	}
@@ -499,7 +591,7 @@ func (m *Manager) jevEnqueueAttentionResolvedLocked(ls *liveSwarm, eventID, kind
 	if m == nil || ls == nil || !ls.aggregate.Hydrated() || eventID == "" || kind != EscalationKindReworkExhausted || taskName == "" || !m.hasAnyJevHookState() {
 		return
 	}
-	target, src := m.resolveJevTargetStateLocked(ls)
+	target, src := m.resolveJevTargetStateOrBenchmarkLocked(ls)
 	if target == nil {
 		return
 	}
@@ -521,7 +613,7 @@ func (m *Manager) jevEnqueueTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord, 
 	if ls == nil || m == nil || !m.hasAnyJevHookState() || !ls.aggregate.Hydrated() || rec == nil {
 		return
 	}
-	target, src := m.resolveJevTargetStateLocked(ls)
+	target, src := m.resolveJevTargetStateOrBenchmarkLocked(ls)
 	if target == nil {
 		return
 	}
@@ -557,7 +649,7 @@ func (m *Manager) jevEnqueueBypassedLocked(ls *liveSwarm, byTask string, bypasse
 	if ls == nil || m == nil || !m.hasAnyJevHookState() || !ls.aggregate.Hydrated() || len(bypassed) == 0 {
 		return
 	}
-	target, src := m.resolveJevTargetStateLocked(ls)
+	target, src := m.resolveJevTargetStateOrBenchmarkLocked(ls)
 	if target == nil {
 		return
 	}
@@ -585,7 +677,7 @@ func (m *Manager) jevEnqueueBoardLifecycleLocked(ls *liveSwarm, e BoardEntry) {
 	default:
 		return
 	}
-	target, src := m.resolveJevTargetStateLocked(ls)
+	target, src := m.resolveJevTargetStateOrBenchmarkLocked(ls)
 	if target == nil {
 		return
 	}

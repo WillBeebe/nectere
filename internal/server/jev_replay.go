@@ -15,6 +15,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
@@ -30,12 +31,13 @@ const (
 	maxReplayCasesPerHookPerSwarm = 6
 )
 
-// DefaultReplayHooks lists the 4 decision surfaces evaluated during historical swarm replay.
+// DefaultReplayHooks lists the 5 decision surfaces evaluated during historical swarm replay.
 var DefaultReplayHooks = []string{
 	decisions.HookCostRouter,
 	decisions.HookDissentTriage,
 	decisions.HookDAGReflex,
 	decisions.HookPlanLint,
+	decisions.HookBranchPrune,
 }
 
 var replayStrataOrder = []string{
@@ -145,9 +147,10 @@ func hasPersistedSwarmMarker(dir string) bool {
 
 // ReplayHistoricalSwarms scans persisted swarms in swarmsDir using swarm.LoadPersistedSwarmDir,
 // performs stratified sampling across real engineering, surgery/mutation, dissent-heavy, and
-// stress-test strata, evaluates cost_router, dissent_triage, dag_reflex, and plan_lint
+// stress-test strata, evaluates cost_router, dissent_triage, dag_reflex, plan_lint, and branch_prune
 // against historical ground truth, persists source='replay' observations and outcomes in
-// jev_shadow.db (unless DryRun is true), and returns the Scorecard report.
+// jev_shadow.db (unless DryRun is true), backfills missing outcome labels for prior replay
+// observations whose swarm/task has ground truth, and returns the Scorecard report.
 func ReplayHistoricalSwarms(
 	ctx context.Context,
 	swarmsDir string,
@@ -213,7 +216,11 @@ func ReplayHistoricalSwarms(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		perSwarmCases[i] = extractSwarmReplayCases(sw, wantHooks)
+		casesForSwarm := extractSwarmReplayCases(sw, wantHooks)
+		if wantHooks[decisions.HookBranchPrune] {
+			casesForSwarm = append(casesForSwarm, extractBranchPruneReplayCases(sw)...)
+		}
+		perSwarmCases[i] = casesForSwarm
 	}
 	cases := interleaveReplayCases(perSwarmCases, opts.MaxDecisions)
 
@@ -241,6 +248,9 @@ func ReplayHistoricalSwarms(
 	} else {
 		evals, err = executeRunnerReplayCases(ctx, runner, cases, model, abModel)
 		if err != nil {
+			return nil, err
+		}
+		if err := backfillReplayOutcomes(ctx, runner.Store(), loaded); err != nil {
 			return nil, err
 		}
 	}
@@ -638,4 +648,391 @@ func cloneBoolPtr(b *bool) *bool {
 	}
 	v := *b
 	return &v
+}
+
+func extractBranchPruneReplayCases(sw loadedReplaySwarm) []replayCase {
+	if sw.snap == nil {
+		return nil
+	}
+	tasks := orderedTasksForReplay(sw.snap)
+	tasksTotal := len(tasks)
+	tasksDone := 0
+	specWinners := make(map[string]bool)
+	for _, nt := range tasks {
+		t := nt.rec
+		if t == nil {
+			continue
+		}
+		if t.SpeculativeGroup != "" && t.SpeculativeWinner {
+			specWinners[t.SpeculativeGroup] = true
+		}
+		switch strings.ToLower(strings.TrimSpace(t.Status)) {
+		case swarm.TaskStatusAccepted, swarm.TaskStatusSkipped, swarm.TaskStatusBypassed,
+			swarm.TaskStatusSuperseded, swarm.TaskStatusRejected, swarm.TaskStatusIncomplete, swarm.TaskStatusCancelled:
+			tasksDone++
+		}
+	}
+
+	sortedBoard := sortBoardEntriesCopy(sw.board)
+	childPruned := make(map[string]string)
+	for _, e := range sortedBoard {
+		act := strings.ToLower(strings.TrimSpace(e.Action))
+		if act != "swarm_pruned" && act != "child_swarm_pruned" {
+			continue
+		}
+		cid := sw.snap.SwarmID
+		if act == "child_swarm_pruned" && e.Meta != nil && strings.TrimSpace(e.Meta["child_swarm_id"]) != "" {
+			cid = strings.TrimSpace(e.Meta["child_swarm_id"])
+		}
+		childPruned[cid] = classifyReplayPruneDisposition(e.Meta, e.Text)
+	}
+
+	var elapsedSec int64
+	if !sw.snap.CreatedAt.IsZero() && !sw.snap.UpdatedAt.IsZero() {
+		elapsedSec = max(int64(0), int64(sw.snap.UpdatedAt.Sub(sw.snap.CreatedAt).Seconds()))
+	}
+
+	var out []replayCase
+	isChildSwarm := sw.snap.Lineage != nil && sw.snap.Lineage.Depth > 0 && strings.TrimSpace(sw.snap.Lineage.ParentSwarmID) != ""
+	if isChildSwarm {
+		actual := childPruned[sw.snap.SwarmID]
+		if actual == "" {
+			actual = normalizeReplayPruneDisposition(sw.snap.PruneDisposition)
+		}
+		if actual == "" {
+			switch strings.ToLower(strings.TrimSpace(sw.snap.Status)) {
+			case swarm.SwarmStatusCompleted:
+				actual = "keep"
+			case swarm.SwarmStatusCancelled, swarm.SwarmStatusPruned:
+				if sw.snap.PrunedAt != nil || strings.TrimSpace(sw.snap.PruneReason) != "" {
+					actual = classifyReplayPruneDisposition(map[string]string{"reason": sw.snap.PruneReason}, "")
+				} else {
+					actual = "prune_stalled"
+				}
+			default:
+				if sw.snap.PrunedAt != nil || strings.TrimSpace(sw.snap.PruneReason) != "" {
+					actual = classifyReplayPruneDisposition(map[string]string{"reason": sw.snap.PruneReason}, "")
+				}
+			}
+		}
+		if actual != "" {
+			succ := actual == "keep" || actual == "prune_lost" || actual == "escalate"
+			hyp := cmp.Or(strings.TrimSpace(sw.snap.GoalPurpose), sw.snap.Title, sw.snap.SwarmID)
+			summary := fmt.Sprintf("swarm=%s status=%s tasks=%d/%d prune_reason=%s",
+				sw.snap.SwarmID, sw.snap.Status, tasksDone, tasksTotal, strings.TrimSpace(sw.snap.PruneReason))
+			spec := decisions.BuildBranchPrunePrompt(decisions.BranchPruneInput{
+				ParentSwarmID:  sw.snap.Lineage.ParentSwarmID,
+				ChildSwarmID:   sw.snap.SwarmID,
+				Hypothesis:     hyp,
+				LatestSummary:  summary,
+				Depth:          sw.snap.Lineage.Depth,
+				ElapsedSeconds: elapsedSec,
+				TasksDone:      tasksDone,
+				TasksTotal:     tasksTotal,
+			})
+			out = append(out, replayCase{
+				Hook:           decisions.HookBranchPrune,
+				SwarmID:        sw.snap.SwarmID,
+				TaskName:       sw.snap.Lineage.ParentTaskName,
+				NodeID:         sw.snap.SwarmID,
+				Spec:           spec,
+				BaselineLabel:  "keep",
+				ActualLabel:    actual,
+				OutcomeSuccess: &succ,
+				Notes:          fmt.Sprintf("source=replay; stratum=%s; kind=child_swarm; status=%s", sw.stratum, sw.snap.Status),
+			})
+		}
+	}
+
+	parentID := sw.snap.SwarmID
+	depth := 0
+	if sw.snap.Lineage != nil {
+		if strings.TrimSpace(sw.snap.Lineage.ParentSwarmID) != "" {
+			parentID = sw.snap.Lineage.ParentSwarmID
+		}
+		depth = sw.snap.Lineage.Depth
+	}
+	for _, nt := range tasks {
+		if len(out) >= maxReplayCasesPerHookPerSwarm {
+			break
+		}
+		t := nt.rec
+		if t == nil {
+			continue
+		}
+		hasSignal := strings.TrimSpace(t.SpeculativeGroup) != "" ||
+			t.StreamingChunks > 0 ||
+			strings.TrimSpace(t.DelegatedChildSwarmID) != "" ||
+			len(t.ChildSwarmIDs) > 0
+		if !hasSignal {
+			continue
+		}
+
+		childID := strings.TrimSpace(t.DelegatedChildSwarmID)
+		if childID == "" && len(t.ChildSwarmIDs) > 0 {
+			childID = strings.TrimSpace(t.ChildSwarmIDs[0])
+		}
+		if childID == "" {
+			childID = nt.name
+		}
+
+		var actual string
+		var succ bool
+		disp := childPruned[childID]
+		if disp == "" && isChildSwarm {
+			disp = childPruned[sw.snap.SwarmID]
+		}
+		if disp != "" {
+			actual = disp
+			succ = disp == "keep" || disp == "escalate" || disp == "prune_lost"
+		} else {
+			switch strings.ToLower(strings.TrimSpace(t.Status)) {
+			case swarm.TaskStatusAccepted:
+				actual = "keep"
+				succ = true
+			case swarm.TaskStatusSuperseded, swarm.TaskStatusBypassed:
+				actual = "prune_lost"
+				succ = true
+			case swarm.TaskStatusSkipped:
+				actual = "escalate"
+				succ = true
+			case swarm.TaskStatusRejected, swarm.TaskStatusIncomplete, swarm.TaskStatusCancelled:
+				actual = "prune_stalled"
+				succ = false
+			}
+		}
+		if actual == "" {
+			continue
+		}
+
+		siblingWinner := t.SpeculativeGroup != "" && specWinners[t.SpeculativeGroup] && !t.SpeculativeWinner
+		baseline := "keep"
+		switch {
+		case t.SpeculativeWinner:
+			baseline = "keep"
+		case siblingWinner:
+			baseline = "prune_lost"
+		case t.ReportOutcome == nex.WorkFailedSafely || t.ReportOutcome == nex.WorkSpecDefect:
+			baseline = "prune_stalled"
+		}
+
+		hyp := cmp.Or(strings.TrimSpace(t.Purpose), strings.TrimSpace(sw.snap.GoalPurpose), nt.name)
+		summary := fmt.Sprintf("task=%s gen=%d outcome=%s stream_chunks=%d spec_group=%s spec_attempt=%s: %s",
+			nt.name, t.Generation, t.ReportOutcome, t.StreamingChunks, t.SpeculativeGroup, t.SpeculativeAttemptID, t.ReportSummary)
+		spec := decisions.BuildBranchPrunePrompt(decisions.BranchPruneInput{
+			ParentSwarmID:      parentID,
+			ChildSwarmID:       childID,
+			Hypothesis:         hyp,
+			LatestSummary:      summary,
+			Depth:              depth,
+			ElapsedSeconds:     elapsedSec,
+			TasksDone:          tasksDone,
+			TasksTotal:         tasksTotal,
+			SiblingWinnerFound: siblingWinner,
+		})
+		out = append(out, replayCase{
+			Hook:           decisions.HookBranchPrune,
+			SwarmID:        sw.snap.SwarmID,
+			TaskName:       nt.name,
+			NodeID:         childID,
+			Spec:           spec,
+			BaselineLabel:  baseline,
+			ActualLabel:    actual,
+			OutcomeSuccess: &succ,
+			Notes:          fmt.Sprintf("source=replay; stratum=%s; status=%s; gen=%d", sw.stratum, t.Status, t.Generation),
+		})
+	}
+	return out
+}
+
+func normalizeReplayPruneDisposition(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "keep", "prune_lost", "prune_stalled", "escalate":
+		return strings.ToLower(strings.TrimSpace(raw))
+	case "keep_partial", "partial":
+		return "escalate"
+	case swarm.PruneDispositionTournamentEliminated:
+		return "prune_lost"
+	default:
+		return ""
+	}
+}
+
+func classifyReplayPruneDisposition(meta map[string]string, text string) string {
+	var parts []string
+	if meta != nil {
+		if strings.EqualFold(strings.TrimSpace(meta["keep_partial"]), "true") {
+			return "escalate"
+		}
+		if d := normalizeReplayPruneDisposition(meta["disposition"]); d != "" {
+			return d
+		}
+		if d := strings.ToLower(strings.TrimSpace(meta["disposition"])); d != "" {
+			parts = append(parts, d)
+		}
+		if r := strings.ToLower(strings.TrimSpace(meta["reason"])); r != "" {
+			parts = append(parts, r)
+		}
+	}
+	if lowText := strings.ToLower(strings.TrimSpace(text)); lowText != "" {
+		// Live swarm_pruned text embeds "keep_partial=false"; strip it so it does not trip "keep_partial"/"partial".
+		lowText = strings.ReplaceAll(lowText, "keep_partial=false", "")
+		if strings.TrimSpace(lowText) != "" {
+			parts = append(parts, lowText)
+		}
+	}
+	joined := strings.Join(parts, " ")
+	switch {
+	case containsAnyFold(joined, "keep_partial", "escalate", "partial"):
+		return "escalate"
+	case containsAnyFold(joined, "lost", "loser", "winner", "supersed", "competing", "parent_swarm_completed", swarm.PruneDispositionTournamentEliminated):
+		return "prune_lost"
+	default:
+		return "prune_stalled"
+	}
+}
+
+func backfillReplayOutcomes(ctx context.Context, store *decisions.Store, loaded []loadedReplaySwarm) error {
+	if store == nil || len(loaded) == 0 {
+		return nil
+	}
+	evals, err := store.ListJoinedEvaluations(ctx, decisions.ScorecardFilter{})
+	if err != nil {
+		return err
+	}
+
+	var missing []decisions.JoinedEvaluation
+	neededSwarms := make(map[string]bool)
+	for _, ev := range evals {
+		if !isReplayEvaluation(ev) {
+			continue
+		}
+		hasActual := ev.Outcome != nil && (strings.TrimSpace(ev.Outcome.ActualLabel) != "" || ev.Outcome.ActualBool != nil)
+		if hasActual {
+			continue
+		}
+		swID := strings.TrimSpace(ev.Observation.SwarmID)
+		if swID == "" {
+			continue
+		}
+		missing = append(missing, ev)
+		neededSwarms[swID] = true
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	allWant := make(map[string]bool, len(DefaultReplayHooks))
+	for _, h := range DefaultReplayHooks {
+		allWant[h] = true
+	}
+
+	byExact := make(map[string]replayCase)
+	byTask := make(map[string]replayCase)
+	byNode := make(map[string]replayCase)
+	bySwarm := make(map[string]replayCase)
+
+	for _, sw := range loaded {
+		if sw.snap == nil || !neededSwarms[sw.snap.SwarmID] {
+			continue
+		}
+		cases := extractSwarmReplayCases(sw, allWant)
+		cases = append(cases, extractBranchPruneReplayCases(sw)...)
+		for _, rc := range cases {
+			if strings.TrimSpace(rc.ActualLabel) == "" && rc.ActualBool == nil {
+				continue
+			}
+			h := strings.TrimSpace(rc.Hook)
+			swID := strings.TrimSpace(rc.SwarmID)
+			tn := strings.TrimSpace(rc.TaskName)
+			nid := strings.TrimSpace(rc.NodeID)
+
+			exactKey := h + "|" + swID + "|" + tn + "|" + nid
+			if _, ok := byExact[exactKey]; !ok {
+				byExact[exactKey] = rc
+			}
+			if tn != "" {
+				taskKey := h + "|" + swID + "|" + tn
+				if _, ok := byTask[taskKey]; !ok {
+					byTask[taskKey] = rc
+				}
+			}
+			if nid != "" {
+				nodeKey := h + "|" + swID + "|" + nid
+				if _, ok := byNode[nodeKey]; !ok {
+					byNode[nodeKey] = rc
+				}
+			}
+			if h == decisions.HookPlanLint || (h == decisions.HookBranchPrune && tn == "" && nid == swID) {
+				swarmKey := h + "|" + swID
+				if _, ok := bySwarm[swarmKey]; !ok {
+					bySwarm[swarmKey] = rc
+				}
+			}
+		}
+	}
+
+	for _, ev := range missing {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		obs := ev.Observation
+		h := strings.TrimSpace(obs.Hook)
+		swID := strings.TrimSpace(obs.SwarmID)
+		tn := strings.TrimSpace(obs.TaskName)
+		nid := strings.TrimSpace(obs.NodeID)
+
+		var (
+			rc    replayCase
+			found bool
+		)
+		if rc, found = byExact[h+"|"+swID+"|"+tn+"|"+nid]; !found && tn != "" {
+			rc, found = byTask[h+"|"+swID+"|"+tn]
+		}
+		if !found && nid != "" {
+			if cand, ok := byNode[h+"|"+swID+"|"+nid]; ok &&
+				(tn == "" || strings.TrimSpace(cand.TaskName) == "" || tn == strings.TrimSpace(cand.TaskName)) {
+				rc, found = cand, true
+			}
+		}
+		if !found && (h == decisions.HookPlanLint || (tn == "" && (nid == "" || nid == swID))) {
+			rc, found = bySwarm[h+"|"+swID]
+		}
+		if !found {
+			continue
+		}
+
+		baseLbl := rc.BaselineLabel
+		baseBool := cloneBoolPtr(rc.BaselineBool)
+		notes := rc.Notes
+		if ev.Outcome != nil {
+			if strings.TrimSpace(ev.Outcome.BaselineLabel) != "" {
+				baseLbl = ""
+			}
+			if ev.Outcome.BaselineBool != nil {
+				baseBool = nil
+			}
+			if strings.Contains(strings.ToLower(ev.Outcome.Notes), "source=replay") {
+				notes = ev.Outcome.Notes
+			}
+		}
+		createdAt := obs.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = time.Now().UTC()
+		}
+		if err := store.RecordOutcome(ctx, decisions.Outcome{
+			DecisionID:     obs.DecisionID,
+			Hook:           obs.Hook,
+			BaselineLabel:  baseLbl,
+			BaselineBool:   baseBool,
+			ActualLabel:    rc.ActualLabel,
+			ActualBool:     cloneBoolPtr(rc.ActualBool),
+			OutcomeSuccess: cloneBoolPtr(rc.OutcomeSuccess),
+			Notes:          notes,
+			CreatedAt:      createdAt,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
