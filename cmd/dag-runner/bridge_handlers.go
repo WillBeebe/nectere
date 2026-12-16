@@ -65,7 +65,8 @@ func newComlinkSwarmRPCHandler(swarmMgr *swarm.Manager, mcpExec *mcp.Executor) c
 		if mcpExec == nil {
 			return swarm.RemoteSwarmRPCResult{}, errors.New("mcp executor unavailable")
 		}
-		if mcp.NormalizeToolName(req.Method) == "nex_compute" {
+		switch mcp.NormalizeToolName(req.Method) {
+		case "nex_compute", "nex_fari":
 			return swarm.RemoteSwarmRPCResult{
 				SwarmID: req.SwarmID,
 				Method:  req.Method,

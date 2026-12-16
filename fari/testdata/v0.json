@@ -1,0 +1,64 @@
+{
+  "A": {
+    "signing_key": "UJv1/a2EMdTh13tBVBvD+ziEIz4xp5GkcREOPYZT97Y=",
+    "encryption_key": "Ar4zb8z6VdLNta4el2TYvRF92tyKTcwi0RPANihx6Ec="
+  },
+  "B": {
+    "signing_key": "GiocgN8MLZDZETpGVy42Xiw62z7Ij3I57vmqunO/kuE=",
+    "encryption_key": "CT1uPQk7pxyH5MfrndoDMJwn38Xhktm4F9vwkueJmW0="
+  },
+  "Bundle": "e4e03e024e08c1121951dafdf7a968513d5d767088d5a9825708742b755d582e",
+  "Packets": [
+    {
+      "from": "a",
+      "tokens": [
+        0,
+        1,
+        65535
+      ],
+      "kind": "say",
+      "salt": "00000000000000000000000000000001",
+      "seq": 1,
+      "sig": "QsCqmKFPezO1KFD7gfmqSPK6vgG5+mXhgOYcSGMWMVN0eptPxSCaxm4cQ1EVlt8lEHITNiWy+3Eg5HZsznb+DQ=="
+    },
+    {
+      "from": "b",
+      "tokens": [],
+      "kind": "which",
+      "reply_to": "4f658f62273074d01e8f775f1a72542e1719ff854846b96d3e3fb2111e60f44a",
+      "salt": "00000000000000000000000000000002",
+      "seq": 2,
+      "sig": "6M6ClvjHXSEjTTOyyZrgN4uXdWx2mlDUqhtB58CaPpywLXMl56ygaeFyar5kY+1VO9bG/cAoEttfHOjUHCeCDQ=="
+    },
+    {
+      "from": "b",
+      "tokens": [
+        9
+      ],
+      "kind": "echo",
+      "reply_to": "4f658f62273074d01e8f775f1a72542e1719ff854846b96d3e3fb2111e60f44a",
+      "salt": "00000000000000000000000000000003",
+      "seq": 3,
+      "sig": "+mX5cBdZzrcH/SZeciFl82D90XElYli/6mijlNcUXHU/yd8uAGNUx0h1Leiy47Vc2wMS+2mvuRTGG9457jOKBg=="
+    },
+    {
+      "from": "a",
+      "tokens": [
+        13,
+        22
+      ],
+      "kind": "clarify",
+      "reply_to": "46bd3282445714aa0ceba76ed2d0e09eee0cdcc8d5e9928d077ab29cc59c1bb3",
+      "salt": "00000000000000000000000000000004",
+      "seq": 4,
+      "sig": "um9JNH6Q1CjuAf0KwdLgqGaOGsrccyBX6DjXn8MDGJ18clOBLPxYLTvdqkku8uBltJJ0Wvr4FLWMHkIeuhsBAw=="
+    }
+  ],
+  "IDs": [
+    "4f658f62273074d01e8f775f1a72542e1719ff854846b96d3e3fb2111e60f44a",
+    "46bd3282445714aa0ceba76ed2d0e09eee0cdcc8d5e9928d077ab29cc59c1bb3",
+    "2d60456f24c8780a2df8a2d19996ae2b1198d5898c52706ac3c806feed112993",
+    "479f123fde2ebda81f5f0aa776dcc6cec91a592d500a3d3b525c8e30037655ec"
+  ],
+  "Root": "114e5d37d7a792ffc4eafbd98e0bb81d127d79b8aeb564cea44b0d6b9db2fab4"
+}

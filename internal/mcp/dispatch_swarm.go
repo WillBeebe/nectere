@@ -457,7 +457,7 @@ func formatSwarmStatus(snap *swarm.SwarmSnapshot, ready []string, disc *swarm.Sw
 func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRootConvID string, args map[string]any) (any, string, error) {
 	action := strings.ToLower(strArg(args, "action"))
 	if action == "" {
-		return nil, "", errors.New("action is required (status, join, claim, release, note, message, read, or leave)")
+		return nil, "", errors.New("action is required (workspace bus or scriptum action)")
 	}
 	explicitSwarmID := strArg(args, "swarm_id")
 	verifiedSwarmID := ""
@@ -472,6 +472,28 @@ func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRo
 	wsURIs := strSliceArg(args, "workspace_uris")
 
 	switch action {
+	case "scriptum_open", "scriptum_read", "scriptum_edit", "scriptum_sync", "scriptum_resolve", "scriptum_report", "scriptum_apply", "scriptum_discard":
+		if verifiedSwarmID == "" || strArg(args, "task_name") == "" {
+			return nil, "", errors.New("scriptum requires explicit swarm_id and task_name")
+		}
+		if action == "scriptum_edit" || action == "scriptum_resolve" {
+			for _, field := range []string{"revision", "offset", "before", "after", "reason"} {
+				if args[field] == nil {
+					return nil, "", fmt.Errorf("%s requires %s", action, field)
+				}
+			}
+		}
+		var req swarm.ScriptumRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		reply, err := e.Swarms.Scriptum(ctx, verifiedSwarmID, callerConvID, action, req)
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := json.Marshal(reply)
+		return reply, string(raw), err
+
 	case "status":
 		req := swarm.WorkspaceStatusRequest{
 			WSKey:         wsKey,

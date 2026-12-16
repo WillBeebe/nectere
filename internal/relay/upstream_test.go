@@ -221,6 +221,51 @@ func openRelayTestStore(t *testing.T) *Store {
 	return st
 }
 
+func TestFariToolListingRequiresLocalCoordination(t *testing.T) {
+	local := &DirectHTTPUpstream{isLoopback: true}
+	for _, tc := range []struct {
+		upstream Upstream
+		scope    string
+		peer     string
+		want     bool
+	}{
+		{local, ScopeCoord, "", true},
+		{local, ScopeRead, "", false},
+		{local, ScopeCoord, "remote", false},
+		{&DirectHTTPUpstream{}, ScopeCoord, "", false},
+		{&ComlinkUpstream{}, ScopeCoord, "", false},
+	} {
+		h := &MCPHandler{upstream: tc.upstream}
+		result, rpcErr, reject := h.dispatchSingleRequest(t.Context(), jsonRPCRequest{Method: "tools/list"}, nil, new(string), nil, AuthContext{Scopes: []string{tc.scope}}, "", "", tc.peer, "")
+		if rpcErr != nil || reject != nil {
+			t.Fatalf("tools/list: %v, %v", rpcErr, reject)
+		}
+		found := false
+		for _, def := range result.(map[string]any)["tools"].([]mcp.ToolDef) {
+			found = found || def.Name == "nex_fari"
+		}
+		if found != tc.want {
+			t.Fatalf("%T, scope=%q, peer=%q: listed Fari=%v, want %v", tc.upstream, tc.scope, tc.peer, found, tc.want)
+		}
+	}
+}
+
+func TestFariRejectsRemoteUpstreams(t *testing.T) {
+	op := &fakeRemoteControlOperator{}
+	for _, upstream := range []Upstream{
+		NewComlinkUpstream(op, nil, []string{"alpha=012345"}, nil),
+		&DirectHTTPUpstream{isLoopback: false},
+	} {
+		res, err := upstream.CallTool(t.Context(), CallContext{}, "mcp_nectere_nex_fari", map[string]any{"action": "inbox"})
+		if err != nil || !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "local-only") {
+			t.Fatalf("%T must reject remote Fari calls: %+v, %v", upstream, res, err)
+		}
+	}
+	if len(op.recorded()) != 0 {
+		t.Fatal("Fari call reached a remote peer")
+	}
+}
+
 func TestComlinkUpstreamPeerEnforcement(t *testing.T) {
 	ctx := context.Background()
 	store := openRelayTestStore(t)

@@ -19,8 +19,8 @@ import (
 
 func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 	defs := ToolDefinitions()
-	if len(defs) != 32 {
-		t.Fatalf("expected 32 tools, got %d", len(defs))
+	if len(defs) != 33 {
+		t.Fatalf("expected 33 tools, got %d", len(defs))
 	}
 
 	wantEager := map[string]bool{
@@ -28,6 +28,7 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 		"nex_wait":         true,
 		"nex_work_report":  true,
 		"nex_board_read":   true,
+		"nex_fari":         true,
 	}
 	wantUI := map[string]string{
 		"nex_swarm_init":       MCPAppSwarmCardURI,

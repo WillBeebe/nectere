@@ -15,7 +15,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `nectere` MCP server (**`31` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `nectere` MCP server (**`33` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):
 
 ## Quick Start — First Local Task (`docs/first-swarm.md`)
 
@@ -87,11 +87,11 @@ Coordinators spawn workers with `model` omitted, `model: "auto"`, or `model: "au
 ### 5. Output-Size Budget (`<=200 lines`)
 Cite evidence in `nex_work_report.content`. Exceed 200 lines only for explicitly requested long-form documents.
 
-### 6. Specialist Catalog (`42` Agents), `31` MCP Tools & Kernel Enforcement
+### 6. Specialist Catalog (`42` Agents), `33` MCP Tools & Kernel Enforcement
 Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).
 - Of 6 core profiles, start with `nexum-worker` and `nexum-verifier`. For the 26 specialists and 10 helpers, explain the match before naming an `agent` (`docs/agent-catalog.md`). Reserve `micro-shard-scout` for small read-only checks. `GET /api/agents/inventory` lists availability including flat prompts. `GET /api/agents` lists runtime descriptors. Neither grants authority. Block unmet `required_agent`, `capability_tags`, `witnesses` or `strict_model_pin`.
 - **Zero-Token Exec Agents (`10` Style #3):** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`, `brokered-verify-worker`, `threshold-decrypt-custodian`, and `bft-authority-node` run via `transport: "exec"` (`nexexec1.*` HMAC, `0` LLM tokens). Hybrid `liveness-deadlock-healer` pairs `bin/nectere-exec --role liveness-detector` with `swap_stalled_witness` and `break_review_pin_livelock`.
-- **Wave-2 Highlights (`NX-1..NX-6`, `CL-1..CL-4`, `31` MCP Tools):**
+- **Wave-2 Highlights (`NX-1..NX-6`, `CL-1..CL-4`, `33` MCP Tools):**
   - `NX-1`/`NX-2`: `auto_actuate_binding`, `evidence_protocols`, `allow_successors`/`successor_specs`, `EffectAdapter`, AEAD Outbox, and capability-gated **`nex_external_effect`**.
   - `NX-3`: Binary CDS94 OR-proofs (`3.78x` smaller), incremental Accord snapshots, pre-warmed Paillier key pool (`NECTERE_PAILLIER_KEY_POOL_SIZE`), raised scale caps (`256` participants / `4096` events / `2048` tasks / `128` gates), and read-only **`nex_proof_export`**.
   - `NX-4`..`NX-6`: Deterministic `chargeledger` (**`nex_budget_transfer`**), L1–L5 dynamic steering (**`nex_steer`**, immutable L0 `ErrConstitutionalLock`), attenuated `SubLease` (`NX-5`), PostgreSQL/SQLite WAL (`NX-6`).
@@ -125,6 +125,8 @@ Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exe
 ## Step 4 — Two-Plane Board Coordination & Zero-Token Parking
 
 1. **Board & Blackboard:**
+   - Use `nex_fari(swarm_id=..., action="send", peer="...", kind="say", text="...")` for a signed, private exchange between two local members. Discover threads with `action="inbox"` and fetch them with `action="read", peer="..."`. Ask `which` or answer `clarify` with `reply_to` set to a verified frame ID. A message grants no approval.
+   - For a shared Scriptum file, the coordinator can open `nex_workspace(action="scriptum_open", replicated=true, ...)` for the leased writer and two contributors. Sync via `scriptum_sync`. Tie a Fari thread to a proposal with `task_name` and `decision`. Only the leased writer can use `scriptum_resolve` and `scriptum_report`. The coordinator applies the reviewed revision after acceptance.
    - `nex_board_post(text=..., task_name=..., accord_gate_id=..., channel=..., thread_id=..., intent=..., ttl_hops=..., silent=..., notify=[...])` — channels (`contracts`, `hazards`, `task:<name>`, `domain:<name>`), intents (`fyi`, `contract`, `request_reply`, `critique`), monotonic `ttl_hops` (downgrades to `silent: true` at `0`).
    - `nex_board_read(unread_only=true, kinds=[...], actions=[...], channel=..., thread_id=..., intent=..., mention="me", format="compact", limit=50)` (`"compact"` | `"full"` | `"digest"`; filtered reads never advance `LastReadSeq`).
    - Typed blackboard: `nex_blackboard_put(kind=..., domain=..., title=..., body=..., promote_to_parent=..., notify_channel=...)` (`finding` | `contract` | `hazard` | `interface_reservation`) and `nex_blackboard_query(kind=..., domain=..., status=..., file=..., include_ancestors=true)` (defaults `include_ancestors=true` at `depth > 0`).

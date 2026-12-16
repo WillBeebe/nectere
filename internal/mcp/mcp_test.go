@@ -53,8 +53,8 @@ func TestCallerHMAC_AntiSpoofingAndExecution(t *testing.T) {
 	}
 
 	defs := ToolDefinitions()
-	if len(defs) != 32 {
-		t.Fatalf("expected 32 MCP tool definitions, got %d", len(defs))
+	if len(defs) != 33 {
+		t.Fatalf("expected 33 MCP tool definitions, got %d", len(defs))
 	}
 	found := make(map[string]bool, len(defs))
 	for _, d := range defs {
@@ -814,12 +814,14 @@ func TestBlackboardAndAccordPromoteMCPTools(t *testing.T) {
 
 func TestNexWorkspace_SchemaUnverifiedSwarmAndSoloFlows(t *testing.T) {
 	t.Parallel()
-	if len(ToolDefinitions()) != 32 {
-		t.Fatalf("expected 32 tools, got %d", len(ToolDefinitions()))
+	if len(ToolDefinitions()) != 33 {
+		t.Fatalf("expected 33 tools, got %d", len(ToolDefinitions()))
 	}
 	wsDef := assertToolProps(t, "nex_workspace", "action", "workspace_uris", "ws_key", "label", "goal", "paths", "ttl_seconds", "kind", "title", "body", "status", "supersedes_id", "id", "to", "to_member", "text", "intent", "thread_id", "ttl_hops", "silent", "wake", "artifact_ref", "branch", "commit_sha", "since_seq", "unread_only", "path", "from", "limit", "include_dirty")
-	if enumVals, ok := wsDef.InputSchema["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]string); !ok || len(enumVals) != 8 {
-		t.Fatalf("expected 8-action enum on nex_workspace.action")
+	actions := []string{"status", "join", "claim", "release", "note", "message", "read", "leave",
+		"scriptum_open", "scriptum_read", "scriptum_edit", "scriptum_sync", "scriptum_resolve", "scriptum_report", "scriptum_apply", "scriptum_discard"}
+	if enumVals, ok := wsDef.InputSchema["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]string); !ok || !slices.Equal(enumVals, actions) {
+		t.Fatalf("unexpected nex_workspace.action enum %v", enumVals)
 	}
 	for tool, prop := range map[string]string{"nex_blackboard_query": "include_workspace_peers", "nex_worker_spawn": "scoped_paths", "nex_worker_manage": "allow_disjoint_dirty"} {
 		assertToolProps(t, tool, prop)
@@ -832,7 +834,7 @@ func TestNexWorkspace_SchemaUnverifiedSwarmAndSoloFlows(t *testing.T) {
 	if res := h.Exec.Execute(context.Background(), "nex_workspace", wsArgs("status", nil)); res.IsError {
 		t.Fatalf("unverified status failed: %+v", res)
 	}
-	for _, act := range []string{"join", "claim", "release", "note", "message", "read", "leave"} {
+	for _, act := range actions[1:] {
 		if res := h.Exec.Execute(context.Background(), "nex_workspace", wsArgs(act, nil)); !res.IsError || !strings.Contains(res.Content[0].Text, "unverified caller identity") {
 			t.Fatalf("expected unverified nex_workspace(%s) rejected: %+v", act, res)
 		}

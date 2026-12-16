@@ -62,8 +62,7 @@ func (e *ScopeError) Unwrap() error {
 	return e.Err
 }
 
-// toolPolicies enumerates the exact access classification for all 32 canonical
-// Nectere MCP tools plus nex_dashboard_link (33 total).
+// toolPolicies classifies each canonical MCP tool plus nex_dashboard_link.
 var toolPolicies = map[string]toolScopePolicy{
 	// 6 full mcp:read tools
 	"nex_swarm_status":     toolScopeRead,
@@ -77,7 +76,7 @@ var toolPolicies = map[string]toolScopePolicy{
 	"nex_workspace":     toolScopeActionAware,
 	"nex_worker_manage": toolScopeActionAware,
 
-	// 22 mutating mcp:coord tools
+	// Mutating and private mcp:coord tools
 	"nex_swarm_init":      toolScopeCoord,
 	"nex_worker_spawn":    toolScopeCoord,
 	"nex_task_create":     toolScopeCoord,
@@ -91,6 +90,7 @@ var toolPolicies = map[string]toolScopePolicy{
 	"nex_accord_vote":     toolScopeCoord,
 	"nex_accord_resolve":  toolScopeCoord,
 	"nex_accord_attest":   toolScopeCoord,
+	"nex_fari":            toolScopeCoord,
 	"nex_board_post":      toolScopeCoord,
 	"nex_wait":            toolScopeCoord,
 	"nex_blackboard_put":  toolScopeCoord,

@@ -213,6 +213,8 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	acceptedTasks = ls.aggregate.FinishTaskReclaims(status, now)
 	ls.aggregate.CloseSwarmAttention(status)
 	ls.active.Store(false)
+	ls.closeFariLocked("")
+	draft := ls.detachScriptumLocked()
 	ls.idxDirty.Store(true)
 
 	tracker = ls.treeTracker
@@ -228,6 +230,7 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	isChild := ls.depth > 0
 	sid := ls.swarmID
 	ls.mu.Unlock()
+	draft.close()
 
 	var affectedSwarms []string
 	if m.pathIndex != nil {
@@ -478,6 +481,8 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 	node.aggregate.PruneQueuedTasks(now)
 	node.aggregate.CloseSwarmAttention(SwarmStatusPruned)
 	node.active.Store(false)
+	node.closeFariLocked("")
+	draft := node.detachScriptumLocked()
 	node.idxDirty.Store(true)
 
 	pruneMeta := map[string]string{
@@ -498,6 +503,7 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 	_ = node.flushDirtyLocked()
 	snap := node.snapshotLocked()
 	node.mu.Unlock()
+	draft.close()
 	for _, ch := range archChs {
 		<-ch
 	}

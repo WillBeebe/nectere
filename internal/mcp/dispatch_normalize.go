@@ -85,6 +85,13 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		notes = append(notes, s)
 	}
 	normalizeMapKeysCase(args, note)
+	if name == "nex_fari" {
+		if strArg(args, "swarm_id") == "" {
+			return nil, fmt.Errorf("nex_fari requires swarm_id")
+		}
+		// Never coerce signed speech (for example, "1" into a token ID).
+		return notes, nil
+	}
 	expandDottedArgPaths(args, note)
 	arrayContainerKeys := []string{"tasks", "subtasks", "members", "pools", "reviews", "claims", "depends_on", "gate_dependencies", "gate_deps", "options", "task_names", "digests", "context_refs", "streaming_checkpoints", "threshold_authorities", "authority_members"}
 	preCoerceArrayContainers(name, args, arrayContainerKeys, note)

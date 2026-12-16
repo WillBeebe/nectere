@@ -1,0 +1,56 @@
+# Fari
+
+Use `nex_fari` for a signed conversation between two local swarm members. A worker can ask exactly which proposal another worker meant, get a clarification, and cite the answer in a [Scriptum](scriptum.md) edit. Fari works in ordinary swarms too. It needs no language model, training set, external service or separate installation.
+
+For Go callers, the [public Fari package](../fari/README.md) implements the Fari v0 frame grammar, decision verification and a binding for accepted Comlink handset calls.
+
+## Ask for clarification
+
+Each call below uses `nex_fari`. Substitute the current swarm ID for `S`. The sender and recipient must be different active members. Each caller speaks under their own verified member identity. The examples use the names `budget` and `units`.
+
+First, `units` sends a statement to `budget`.
+
+```json
+{"swarm_id":"S","action":"send","peer":"budget","kind":"say","text":"Use a quarter-second retry interval."}
+```
+
+The result includes the verified frame in `frames[0]`. Its `id` identifies this exact signed turn. The thread's `root` commits to its history. On receipt, `budget` can discover the thread and read it.
+
+```json
+{"swarm_id":"S","action":"inbox"}
+{"swarm_id":"S","action":"read","peer":"units","after_seq":0,"limit":16}
+```
+
+With the original frame ID in place of `F1`, `budget` asks a question.
+
+```json
+{"swarm_id":"S","action":"send","peer":"units","kind":"which","reply_to":"F1","text":"Do you mean 250 ms per attempt or for all attempts?"}
+```
+
+After reading the question, `units` substitutes its ID for `F2`.
+
+```json
+{"swarm_id":"S","action":"send","peer":"budget","kind":"clarify","reply_to":"F2","text":"250 ms per attempt."}
+```
+
+Use `after_seq` to page from the last frame you received. The limit defaults to 16 and can be at most 64. A completed message can wake the recipient through the usual peer rate limiter. The wake carries no message text. Check the inbox even if a notification did not arrive.
+
+## Talk about a proposal
+
+When the participants are both writers on an open Scriptum task, supply the same `task_name` and optional `decision` on every send and read. Each combination opens a separate conversation tied to the current draft. For a contested round, use an ID from `draft.conflicts`. Both replicas must already know the decision.
+
+```json
+{"swarm_id":"S","action":"send","peer":"budget","task_name":"delay","decision":"D","kind":"say","text":"Keep the subsecond unit and use 250."}
+```
+
+A participant can cite a complete frame using `fari_id` on `scriptum_edit` or `scriptum_resolve`. Resolving requires a conversation about a currently withheld proposal when a citation is supplied. The edit still needs a reason and an exact splice. A message never approves, merges or publishes code.
+
+The citation shares a signed commitment with reviewers, including the signer, dependency links, scope and call identifier. The private tokens and salt stay in the conversation. Replay checks the writer pins, draft, proposal, ledger and signature. Understanding the message requires a separate disclosure from the participants.
+
+## Tokens and lifetime
+
+- Supply `text` or `tokens`. Text uses one token per UTF-8 byte in the range `0xfd00` through `0xfdff`. A sequence of those tokens decodes to text when the bytes form valid UTF-8. Other vocabularies remain arrays of unsigned 16-bit integers.
+- A frame carries up to 256 tokens. For longer messages use `part`, successive `part` frames referencing the last part and a final `end`. The assembled limit is 4,096 tokens. Use `cancel` to abandon a stream. The [protocol guide](../fari/README.md#conversation-rules) covers `echo`, `refer` and `teach` too.
+- The normal daemon runs two independent endpoints on a private, encrypted Comlink circuit in RAM. The daemon and participating hosts handle plaintext. Other members cannot read the conversation through this tool. No board post is created. Host transcripts can still contain tool arguments or replies.
+- Each swarm holds up to 128 threads and 4,096 frames in memory. Draft conversations close on apply or discard. Others end with the swarm. Shutdown loses live history. An uncertain delivery closes the affected pair's call. A new conversation gets a fresh ledger.
+- The public API supports caller-owned Comlink connections. The MCP path serves members on one daemon and excludes generic remote forwarding. The `google3` build has the stream API only, without the in-process handset transport.

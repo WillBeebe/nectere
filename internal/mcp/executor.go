@@ -424,7 +424,7 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			if parentSwarm == "" || parentSwarm != claims.SwarmID {
 				return errResult(fmt.Errorf("exec token scope mismatch: nex_swarm_init requires parent_swarm_id=%q", claims.SwarmID))
 			}
-		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" && name != "nex_swarm_join" && name != "nex_compute" {
+		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" && name != "nex_swarm_join" && name != "nex_compute" && name != "nex_fari" {
 			args["swarm_id"] = claims.SwarmID
 		}
 		callerConvID = mem.ConversationID
@@ -457,6 +457,9 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		}
 	}
 	if !verified && !hasExecTokField {
+		if name == "nex_fari" || (name == "nex_workspace" && strings.HasPrefix(unverifiedActionArg(args), "scriptum_")) {
+			return errResult(errors.New("unverified caller identity: Fari and Scriptum require a verified swarm member"))
+		}
 		if e.AllowUnverified {
 			if fallback := strArg(args, "caller_conv_id"); fallback != "" {
 				callerConvID = fallback
@@ -698,6 +701,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchAccordResolve(swarmID, callerConvID, args)
 	case "nex_accord_attest":
 		return e.dispatchAccordAttest(swarmID, callerConvID, args)
+	case "nex_fari":
+		return e.dispatchFari(ctx, swarmID, callerConvID, args)
 	case "nex_board_post":
 		return e.dispatchBoardPost(swarmID, callerConvID, args)
 	case "nex_board_read":

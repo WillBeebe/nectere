@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -675,6 +676,9 @@ func (h *MCPHandler) dispatchSingleRequest(
 
 	case "tools/list":
 		filtered := FilterToolsForScopes(mcp.AppToolDefinitions(), auth.Scopes)
+		if direct, ok := h.upstream.(*DirectHTTPUpstream); !ok || direct == nil || !direct.isLoopback || peer != "" {
+			filtered = slices.DeleteFunc(filtered, func(d mcp.ToolDef) bool { return d.Name == "nex_fari" })
+		}
 		h.logger.Log(AuditEvent{
 			Event:     "tools_list",
 			Status:    "ok",

@@ -3,6 +3,8 @@ package mcp
 import (
 	"encoding/json"
 	"sync"
+
+	"github.com/WillBeebe/nectere/fari"
 )
 
 // ToolDef matches the MCP 2025-03-26 tools/list Tool schema with optional
@@ -27,7 +29,7 @@ var (
 	})
 )
 
-// ToolDefinitions returns all 32 Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
+// ToolDefinitions returns the Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
 func ToolDefinitions() []ToolDef {
 	return cachedToolDefinitions()
 }
@@ -829,6 +831,28 @@ func buildToolDefinitions() []ToolDef {
 			}, "gate_id"),
 		},
 		{
+			Name:        "nex_fari",
+			Description: "Exchange signed, private Fari frames with another active swarm member in memory. Use inbox to discover your threads, read to fetch frames, or send to speak. A frame grants no approval or authority.",
+			Meta:        map[string]any{"antigravity/alwaysLoad": true},
+			InputSchema: obj(map[string]any{
+				"swarm_id": str("Active local swarm ID"),
+				"action":   enumStr("List threads, read a thread, or send a frame", "inbox", "read", "send"),
+				"peer":     str("Other member's name, required for read and send"),
+				"kind":     enumStr("Required for send. Use say for a statement, which to ask about a peer's frame, or clarify to answer", "say", "part", "end", "cancel", "which", "clarify", "echo", "teach", "refer"),
+				"text":     str("Plain UTF-8 text, up to 256 bytes per frame. Omit when using tokens"),
+				"tokens": map[string]any{
+					"type": "array", "maxItems": fari.MaxTokens,
+					"items":       map[string]any{"type": "integer", "minimum": 0, "maximum": 65535},
+					"description": "Fari vocabulary tokens in place of text",
+				},
+				"reply_to":  str("Frame ID to cite, including the previous part for a continuation or a which frame for clarify"),
+				"task_name": str("Optional Scriptum task shared by both participants"),
+				"decision":  str("Optional signed Scriptum proposal ID to discuss. Requires task_name"),
+				"after_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Read frames strictly after this sequence number"},
+				"limit":     map[string]any{"type": "integer", "minimum": 0, "maximum": 64, "description": "Maximum frames to read (default 16)"},
+			}, "swarm_id", "action"),
+		},
+		{
 			Name:        "nex_board_post",
 			Description: "Post a Discussion Plane message with optional @mentions, scoped channel/thread_id/intent/ttl_hops routing, silent=true (zero wakes for crisp 1-line check-ins), explicit notify[] targets, and optional task/accord links.",
 			InputSchema: obj(map[string]any{
@@ -952,13 +976,22 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_workspace",
-			Description: "Inspect and coordinate across autonomous peer swarms, solo sessions, linked worktrees, and Comlink v2 remote hosts sharing a repository workspace (status, join, soft path claim/release, durable notes, peer messages, bus read, leave).",
+			Description: "Coordinate workspace peers, claims, notes and messages. Scriptum lets local workers edit one shared file in memory and publish a reviewed patch. Scriptum actions require swarm_id and task_name.",
 			InputSchema: obj(map[string]any{
 				"action": map[string]any{
 					"type":        "string",
-					"enum":        []string{"status", "join", "claim", "release", "note", "message", "read", "leave"},
-					"description": "Workspace bus action: status | join | claim | release | note | message | read | leave",
+					"enum":        []string{"status", "join", "claim", "release", "note", "message", "read", "leave", "scriptum_open", "scriptum_read", "scriptum_edit", "scriptum_sync", "scriptum_resolve", "scriptum_report", "scriptum_apply", "scriptum_discard"},
+					"description": "Coordinator opens, applies or discards. Invited workers edit. Coordinator or writers sync replicas. If conflicts arise, the leased worker uses scriptum_resolve to replace the entire pending round with one edit on the last common text, then syncs again before reporting. Read replays submitted evidence. Apply only after task acceptance.",
 				},
+				"task_name":      str("Scriptum integration task with an independent witness, owned_paths and outputs [patch, scriptum]"),
+				"contributors":   strArr("For scriptum_open: additional local worker names. The leased worker is included automatically."),
+				"replicated":     boolP("For scriptum_open, give the leased worker and exactly two invited local workers independent in-memory drafts. Use scriptum_sync to reconcile before reporting."),
+				"revision":       str("Scriptum revision returned by open, read, edit or sync. Required for edit, resolve, report and apply."),
+				"offset":         intP("Scriptum edit or resolution, zero-based UTF-8 byte offset in revision"),
+				"before":         str("Scriptum edit or resolution, exact text at offset, empty for insertion"),
+				"after":          str("Scriptum edit or resolution, replacement text, empty for deletion"),
+				"reason":         str("Decision to sign with the Scriptum edit or resolution"),
+				"fari_id":        str("Optional verified nex_fari frame ID to cite in a Scriptum decision. Resolution must cite a conversation about a currently withheld proposal."),
 				"workspace_uris": strArr("Optional workspace path or file:// URI overrides (auto-attached by PreToolUse hook)"),
 				"ws_key":         str("Optional canonical workspace path key override"),
 				"swarm_id":       str("Optional enrolled swarm ID when acting on behalf of a swarm (verified against caller membership)"),
@@ -995,7 +1028,7 @@ func buildToolDefinitions() []ToolDef {
 				"commit_sha":    str("Optional git commit SHA attached to note or message"),
 				"since_seq":     intP("For read: return events strictly after this workspace sequence number"),
 				"unread_only":   boolP("For read: return only events strictly after caller's LastReadSeq"),
-				"path":          str("For read: optional path/prefix filter (filtered reads never advance LastReadSeq)"),
+				"path":          str("For read: optional path/prefix filter (filtered reads never advance LastReadSeq). For scriptum_open: one existing workspace-relative file."),
 				"from":          str("For read: optional sender session/label filter (filtered reads never advance LastReadSeq)"),
 				"limit":         intP("For read: max events to return (default 50, max 500)"),
 				"include_dirty": boolP("For status: run hardened git status to attribute dirty working-tree files to owners (default true)"),

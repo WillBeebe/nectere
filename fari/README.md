@@ -1,0 +1,76 @@
+# Fari for Go
+
+Import `github.com/WillBeebe/nectere/fari` to exchange signed Fari v0 messages. A Stream tracks one side of a two-party conversation in memory. It accepts opaque unsigned 16-bit tokens. The application chooses the vocabulary and determines what the tokens mean. No model or training data is required.
+
+## Connect two agents
+
+The handset adapter is included in standard builds. Builds with the `google3` tag expose the signed stream API for caller-provided transports.
+
+Give each agent the same fresh Comlink call ID, prebound SHA-256 bundle digest, and ordered pair of Nexum decision public keys. Each agent also needs the other handset's public key. Obtain these pins before accepting any speech. Keep the decision keys separate from the handset keys.
+
+On the first agent, with `phone` already on an answered Comlink call, install a receiver. The callback runs inline and should return promptly.
+
+```go
+stream, err := fari.New(callID, bundle, authorA, authorB)
+if err != nil {
+    return err
+}
+phone.EnableBinaryDataChannel(callID, true)
+endpoint, err := stream.Bind(phone, phoneB, authorB)
+if err != nil {
+    return err
+}
+phone.HandleData(fari.Prefix, endpoint.Handler(receive))
+```
+
+On the second agent, keep the author order in `New` and pass `phoneA, authorA` to `Bind`. After both receivers are ready, the first agent can send a turn.
+
+```go
+sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")
+if err != nil {
+    return err
+}
+return recordID(sent.ID)
+```
+
+The other agent receives a verified `fari.Frame`. It can send `"which"` with no tokens and the received frame's ID as `replyTo`. The first agent can then send `"clarify"` with a nonempty payload and the question's ID. See the [paired handset test](comlink_test.go) for a complete exchange.
+
+## Conversation rules
+
+| Kind | Required content |
+| --- | --- |
+| `say`, `teach` | A nonempty message or teaching example |
+| `refer`, `echo` | A prior frame ID and optional tokens |
+| `which` | A peer message ID, excluding another question, and optional tokens |
+| `clarify` | An unanswered peer question ID and a nonempty answer |
+| `part` | A nonempty fragment, citing the previous part when continuing |
+| `end`, `cancel` | The sender's latest part ID. Only `end` may carry more tokens |
+
+Every frame holds up to 256 tokens. Each sender may have one unfinished utterance of up to 4,096 tokens. Consume the assembled `end` frame. Only continuations and terminals may cite provisional parts. A cancelled utterance cannot be referenced.
+
+## Cite a signed decision
+
+Use `node, ok := stream.Decision(frame.ID)` to attach the author's signed commitment to an edit without disclosing the tokens or their private salt. The v0 decision binds the ordered sequence and salted turn. It also cites the author's predecessor, the latest turn and any older explicit reference. Duplicate edges appear once.
+
+An offline verifier derives the ledger from its own trusted call ID, bundle and ordered author keys with `fari.New`. To check a citation attributed to the first speaker, require all of the following.
+
+```go
+if node.ID() != citedID || node.Record.Ledger != trustedStream.Ledger() ||
+    node.Record.Author != authorA.ID() ||
+    node.Record.Scope != nex.Hash([]string{fari.Protocol, "a"}) ||
+    node.Verify(authorA) != nil {
+    return errors.New("invalid Fari citation")
+}
+```
+
+For the second speaker, check `authorB` and `"b"`. A detached citation exposes dependency links. It proves authorship of the commitment. Verifying ancestry or recovering the original meaning requires more evidence. To verify a disclosed transcript, replay its ordered signed envelopes through `Open` on a fresh pinned stream and compare the result to an independently trusted root.
+
+## Verification and recovery
+
+- Serialize turns across both endpoints. A successful `Send` means the local endpoint submitted the frame. If it returns an error with a nonempty frame ID, delivery is uncertain. Retire that call and use a fresh stream.
+- `Read` and `Last` return detached copies. `Root` commits to the admitted frame history. Equal roots establish a shared transcript. Each side still checks meaning and authorization locally.
+- For another private transport, use `Stream.Sign` and `Stream.Open` directly. Supply the expected sender's Nexum public ID to `Open`. The signed v0 envelopes contain plaintext. The Comlink binding uses binary v2 and the `fari/stream/v0\n` prefix.
+- For compatibility with the original Python driver, its ordered seat binding is the bundle argument to `New`. The driver hashes the concatenation of `fari/pair/v0` followed by a NUL byte, the raw 32-byte vocabulary digest, and the compact ASCII-escaped JSON array of both seat labels.
+- Keep private conversation data in the admitted group. Timing, token IDs and correlations can reveal sensitive context.
+
+Run `go test -race ./fari` from the repository root. The [reference fixture](testdata/v0.json) contains public keys, signed synthetic frames, and expected decision IDs and root from the original Fari bridge. The paired test uses only disposable private Unix sockets and skips if the host denies binding them.

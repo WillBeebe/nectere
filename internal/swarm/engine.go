@@ -104,6 +104,8 @@ type liveSwarm struct {
 	// Leaf-locked typed blackboard store and Track 4.2 thread/rate-limit state.
 	blackboard *BlackboardStore
 	discussion *collaboration.Discussion
+	scriptum   *scriptumSession            // one optional in-memory edit session, guarded by mu
+	fari       map[fariScope]*conversation // private pair streams, guarded by mu
 
 	// Nexum v3 runtime state: sharded store selection, authority cluster tracking,
 	// CausalSoD graph, ProtocolSpecV3 sessions, and sealed StreamingWorkReports.
@@ -866,6 +868,13 @@ func (m *Manager) Close() {
 		allSwarms = append(allSwarms, ls)
 	}
 	m.mu.RUnlock()
+	for _, ls := range allSwarms {
+		ls.mu.Lock()
+		ls.closeFariLocked("")
+		draft := ls.detachScriptumLocked()
+		ls.mu.Unlock()
+		draft.close()
+	}
 	if len(allSwarms) > 0 {
 		workers := min(8, len(allSwarms))
 		if workers <= 1 {

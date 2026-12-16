@@ -28,6 +28,7 @@ type ReportStreamingChunkInput struct {
 // ReportWorkRequest commits a leased worker's deliverable into the content-addressed
 // ArtifactStore and signs a ProtocolVersionV2 WorkReport with SHA-256 EvidenceManifest.
 type ReportWorkRequest struct {
+	scriptum              *scriptumSession            // only set by the in-process Scriptum report path
 	SwarmID               string                      `json:"swarm_id"`
 	CallerConvID          string                      `json:"caller_conv_id"`
 	TaskName              string                      `json:"task_name"`
@@ -271,6 +272,10 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if preWorkOutcome == "" {
 		preWorkOutcome = nex.WorkCompleted
 	}
+	if preWorkOutcome == nex.WorkCompleted && !ls.matchesScriptumLocked(preRec, req.scriptum) {
+		ls.mu.RUnlock()
+		return nil, errors.New("active Scriptum draft requires nex_workspace action scriptum_report")
+	}
 	preSlot := sanitizeName(req.Slot)
 	if mth := taskMethod(preRec); mth.slot != "" {
 		if preSlot == mth.slot {
@@ -443,6 +448,10 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if rec.TaskID != parentTaskID || rec.Generation != parentGen {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("task %q generation changed concurrently during report preparation; retry", taskName)
+	}
+	if preWorkOutcome == nex.WorkCompleted && !ls.matchesScriptumLocked(rec, req.scriptum) {
+		ls.mu.Unlock()
+		return nil, errors.New("Scriptum session changed during report preparation")
 	}
 	if expectedGen > 0 && rec.Generation != expectedGen {
 		ls.mu.Unlock()
@@ -904,6 +913,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			}
 			actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
 				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, taskName, swarmID, taskName)
+			if req.scriptum != nil {
+				actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", swarmID, taskName)
+			}
 			if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
 				actionHint += cal
 			}
