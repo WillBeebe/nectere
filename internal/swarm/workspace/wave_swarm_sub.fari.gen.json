@@ -1,0 +1,11 @@
+{
+  "package": "workspace",
+  "programs": [
+    {
+      "source": "events.fari",
+      "func": "DecideWorkspaceNotePolicy",
+      "route": "/match",
+      "output": "events_gen.go"
+    }
+  ]
+}

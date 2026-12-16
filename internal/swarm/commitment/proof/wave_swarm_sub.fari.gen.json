@@ -1,0 +1,10 @@
+{
+  "package": "proof",
+  "programs": [
+    {
+      "source": "v3_assembly.fari",
+      "func": "DecideV3Assembly",
+      "output": "v3_assembly_gen.go"
+    }
+  ]
+}

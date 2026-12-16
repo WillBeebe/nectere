@@ -1,0 +1,13 @@
+fari 2
+# SQLite cache page profile selection by swarm depth for backend.sqliteCachePagesForDepth.
+# Go clamps negative depth to 0 and maps "child"/"root" back to SQLiteChildCachePages/SQLiteRootCachePages.
+
+input swarm_depth 0
+
+tier = match swarm_depth
+    > 0 -> "child"
+    _   -> "root"
+end
+
+choice = a <say> $tier
+serve /tier $choice

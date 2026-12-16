@@ -1,0 +1,62 @@
+fari 2
+# Model provider family inference for model.InferModelFamily.
+# Go joins lowercase/trimmed label+enum+requested, sanitizes non-printable
+# ASCII to '|', and chunks past 2,048 bytes with prior_* accumulators.
+
+input text ""
+input prior_anth 0
+input prior_google 0
+input prior_openai 0
+input prior_composer 0
+
+phrases anth_phrases "anthropic, claude, opus, sonnet, haiku"
+phrases google_phrases "gemini, google, flash, pro-next, pro next, pro-max, pro max, pro-high, pro high, pro-orchestrator, pro orchestrator"
+phrases openai_phrases "openai, gpt, o1-, o3-, o4-, codex"
+phrases composer_phrases "composer"
+
+has_anth = match prior_anth | text
+    1 | _                     -> "yes"
+    _ | contains anth_phrases -> "yes"
+    _ | _                     -> "no"
+end
+
+has_google = match prior_google | text
+    1 | _                       -> "yes"
+    _ | contains google_phrases -> "yes"
+    _ | _                       -> "no"
+end
+
+has_openai = match prior_openai | text
+    1 | _                       -> "yes"
+    _ | contains openai_phrases -> "yes"
+    _ | _                       -> "no"
+end
+
+has_composer = match prior_composer | text
+    1 | _                         -> "yes"
+    _ | contains composer_phrases -> "yes"
+    _ | _                         -> "no"
+end
+
+family = match has_anth | has_google | has_openai | has_composer
+    "yes" | _     | _     | _     -> "anthropic"
+    _     | "yes" | _     | _     -> "google"
+    _     | _     | "yes" | _     -> "openai"
+    _     | _     | _     | "yes" -> "composer"
+    _     | _     | _     | _     -> "other"
+end
+
+f_a = a <say> $has_anth
+serve /anth $f_a
+
+f_g = a <say> $has_google
+serve /google $f_g
+
+f_o = a <say> $has_openai
+serve /openai $f_o
+
+f_c = a <say> $has_composer
+serve /composer $f_c
+
+f_fam = a <say> $family
+serve /family $f_fam

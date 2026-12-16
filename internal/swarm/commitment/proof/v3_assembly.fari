@@ -1,0 +1,27 @@
+fari 2
+# Nexum v3 Accord privacy mode and witness review severity normalization.
+# For severity, non-empty caller values are preserved by returning "keep".
+
+input mode "privacy"
+input privacy ""
+input severity ""
+input dissent 0
+
+set v3_privacy_modes "two_phase_sealed threshold_paillier"
+
+is_v3 = match mode | privacy
+    "privacy" | in v3_privacy_modes -> "yes"
+    _         | _                   -> "no"
+end
+
+normalized_severity = match mode | severity | dissent
+    "severity" | empty | 1 -> "blocking"
+    "severity" | empty | _ -> "advisory"
+    _          | _     | _ -> "keep"
+end
+
+f_v3 = a <say> $is_v3
+serve /is_v3 $f_v3
+
+f_sev = a <say> $normalized_severity
+serve /severity $f_sev

@@ -1,0 +1,11 @@
+{
+  "package": "collaboration",
+  "programs": [
+    {
+      "source": "blackboard.fari",
+      "func": "DecideBlackboardPolicy",
+      "route": "/valid",
+      "output": "blackboard_gen.go"
+    }
+  ]
+}

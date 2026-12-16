@@ -34,10 +34,46 @@ func compactOutcome(stats model.EffectiveTaskStats, pending, open int) string {
 // coordinator and are not surfaced as UI blockers.
 func IsUserActionableAttentionKind(kind string) bool {
 	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == "question_answered" {
-		return false
+	san := sanitizeAttentionASCII(k)
+	in := DefaultDecideUserActionableAttentionInput()
+	if len(san) <= 2048 {
+		in.Exact = san
+	} else {
+		in.Exact = "__chunked__"
 	}
-	return k == "pending_permission" || strings.Contains(k, "question")
+	var res DecideUserActionableAttentionResult
+	for pos := 0; ; {
+		end := min(pos+2048, len(san))
+		in.Text = san[pos:end]
+		if pos > 0 && res.HasQuestion == "yes" {
+			in.PriorQuestion = 1
+		}
+		var err error
+		res, err = DecideUserActionableAttention(in)
+		if err != nil {
+			return false
+		}
+		if end == len(san) {
+			break
+		}
+		pos += 2048 - 16
+	}
+	return res.Actionable == "yes"
+}
+
+func sanitizeAttentionASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			buf := []byte(s)
+			for j := i; j < len(buf); j++ {
+				if buf[j] < 0x20 || buf[j] > 0x7E {
+					buf[j] = '|'
+				}
+			}
+			return string(buf)
+		}
+	}
+	return s
 }
 
 func countPendingActions(attention []model.AttentionEvent) int {

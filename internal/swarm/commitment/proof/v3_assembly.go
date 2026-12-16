@@ -26,7 +26,27 @@ const (
 
 // IsV3AccordPrivacy reports whether p uses a Nexum v3 two-phase or threshold privacy mode.
 func IsV3AccordPrivacy(p nex.BallotPrivacy) bool {
-	return p == BallotPrivacyTwoPhaseSealed || p == BallotPrivacyThresholdPaillier
+	in := DefaultDecideV3AssemblyInput()
+	in.Mode = "privacy"
+	s := string(p)
+	if len(s) <= 2048 {
+		ok := true
+		for i := 0; i < len(s); i++ {
+			if s[i] < 0x20 || s[i] > 0x7E {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			in.Privacy = s
+		} else {
+			in.Privacy = "__invalid__"
+		}
+	} else {
+		in.Privacy = "__invalid__"
+	}
+	res, err := DecideV3Assembly(in)
+	return err == nil && res.IsV3 == "yes"
 }
 
 // NormalizeConsensusMode validates and canonicalizes a swarm consensus_mode setting.
@@ -70,13 +90,26 @@ func SnapshotHasV3Artifacts(snap *model.SwarmSnapshot) bool {
 
 // NormalizeReviewSeverity applies the default v3 severity when callers omit it.
 func NormalizeReviewSeverity(severity nex.ReviewSeverity, dissent bool) nex.ReviewSeverity {
+	in := DefaultDecideV3AssemblyInput()
+	in.Mode = "severity"
 	if severity != "" {
-		return severity
+		in.Severity = "nonempty"
 	}
 	if dissent {
-		return nex.SeverityBlocking
+		in.Dissent = 1
 	}
-	return nex.SeverityAdvisory
+	res, err := DecideV3Assembly(in)
+	if err != nil {
+		return severity
+	}
+	switch res.Severity {
+	case "blocking":
+		return nex.SeverityBlocking
+	case "advisory":
+		return nex.SeverityAdvisory
+	default:
+		return severity
+	}
 }
 
 // CausalSoDReviewInput captures a detached review outcome to replay into CausalSoDGraph.

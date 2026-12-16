@@ -1,0 +1,14 @@
+fari 2
+# Surgery board action classification for views.isSurgeryBoardAction.
+
+input action ""
+
+set surgery_actions "task_skipped task_superseded task_cancelled task_split task_rewired task_updated task_held task_resumed swarm_paused swarm_resumed"
+
+surgery = match action
+    in surgery_actions -> "yes"
+    _                  -> "no"
+end
+
+choice = a <say> $surgery
+serve /surgery $choice

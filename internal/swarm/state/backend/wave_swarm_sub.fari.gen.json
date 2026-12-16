@@ -1,0 +1,11 @@
+{
+  "package": "backend",
+  "programs": [
+    {
+      "source": "sql_backend_cache.fari",
+      "func": "DecideSQLiteCacheTier",
+      "route": "/tier",
+      "output": "sql_backend_cache_gen.go"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+fari 2
+# User-actionable attention kind predicate for progress.IsUserActionableAttentionKind.
+# Exact "question_answered" is suppressed; "pending_permission" or any substring "question" is actionable.
+
+input exact ""
+input text ""
+input prior_question 0
+
+phrases question_phrases "question"
+
+has_question = match prior_question | text
+    1 | _                         -> "yes"
+    _ | contains question_phrases -> "yes"
+    _ | _                         -> "no"
+end
+
+actionable = match exact | has_question
+    "question_answered"  | _     -> "no"
+    "pending_permission" | _     -> "yes"
+    _                    | "yes" -> "yes"
+    _                    | _     -> "no"
+end
+
+f_q = a <say> $has_question
+serve /has_question $f_q
+
+f_act = a <say> $actionable
+serve /actionable $f_act

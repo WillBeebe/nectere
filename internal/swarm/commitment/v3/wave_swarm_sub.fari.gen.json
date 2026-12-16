@@ -1,0 +1,11 @@
+{
+  "package": "v3",
+  "programs": [
+    {
+      "source": "paillier.fari",
+      "func": "DecidePaillierPoolSize",
+      "route": "/size",
+      "output": "paillier_gen.go"
+    }
+  ]
+}

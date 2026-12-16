@@ -1,0 +1,19 @@
+fari 2
+# Task lifecycle status predicates for lifecycle.IsTaskTerminalStatus and
+# lifecycle.IsTaskOmittedFromActiveTotal.
+# Go calls strings.ToLower(strings.TrimSpace(status)) before encoding.
+
+input mode "terminal"
+input status ""
+
+set terminal_statuses "accepted incomplete blocked skipped cancelled superseded bypassed"
+set omitted_statuses "skipped cancelled superseded bypassed"
+
+res = match mode | status | status
+    "terminal" | in terminal_statuses | _                  -> "yes"
+    "omitted"  | _                    | in omitted_statuses -> "yes"
+    _          | _                    | _                  -> "no"
+end
+
+choice = a <say> $res
+serve /match $choice

@@ -63,7 +63,25 @@ func NormalizeSubscriptions(in []string) []string {
 }
 
 func IsTerminalTaskStatus(status string) bool {
-	return status == model.TaskStatusAccepted || status == model.TaskStatusIncomplete || status == model.TaskStatusBlocked
+	in := DefaultDecideChannelTerminalStatusInput()
+	if len(status) <= 2048 {
+		validASCII := true
+		for i := 0; i < len(status); i++ {
+			if status[i] < 0x20 || status[i] > 0x7E {
+				validASCII = false
+				break
+			}
+		}
+		if validASCII {
+			in.Status = status
+		} else {
+			in.Status = "__invalid__"
+		}
+	} else {
+		in.Status = "__invalid__"
+	}
+	res, err := DecideChannelTerminalStatus(in)
+	return err == nil && res == "yes"
 }
 
 func TaskRefsName(t *model.TaskRecord, target string) bool {

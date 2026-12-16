@@ -144,18 +144,10 @@ func NormalizeEffectNamespace(ns string) string { return strings.ToLower(strings
 
 // IsValidEffectNamespace reports whether ns names a recognized external effect namespace.
 func IsValidEffectNamespace(ns string) bool {
-	switch NormalizeEffectNamespace(ns) {
-	case EffectNamespaceBlackboard,
-		EffectNamespaceAccordActuation,
-		EffectNamespaceComlinkDispatch,
-		EffectNamespaceWebhook,
-		EffectNamespaceCI,
-		EffectNamespaceRelease,
-		EffectNamespaceGitPush:
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideEffectNamespaceInput()
+	in.Namespace = safeLifecycleText(NormalizeEffectNamespace(ns))
+	res, err := DecideEffectNamespace(in)
+	return err == nil && res == "yes"
 }
 
 // IsValidLowerHex64 reports whether s is a 64-character lowercase hexadecimal string.

@@ -1,0 +1,10 @@
+{
+  "package": "resources",
+  "programs": [
+    {
+      "source": "admission.fari",
+      "func": "DecideAdmissionPolicy",
+      "output": "admission_gen.go"
+    }
+  ]
+}

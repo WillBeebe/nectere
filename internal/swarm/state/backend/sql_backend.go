@@ -162,7 +162,12 @@ func detectRegisteredDriver(candidates []string) string {
 }
 
 func sqliteCachePagesForDepth(depth int) int {
+	in := DefaultDecideSQLiteCacheTierInput()
 	if depth > 0 {
+		in.SwarmDepth = uint64(depth)
+	}
+	res, err := DecideSQLiteCacheTier(in)
+	if err == nil && res == "child" {
 		return sqliteChildCachePages
 	}
 	return sqliteRootCachePages

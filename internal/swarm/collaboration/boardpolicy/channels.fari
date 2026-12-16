@@ -1,0 +1,15 @@
+fari 2
+# Terminal task status classification for boardpolicy.IsTerminalTaskStatus.
+# Exact case-sensitive table match; Go passes "__invalid__" for over-long/non-ASCII strings.
+
+input status ""
+
+set terminal_statuses "accepted incomplete blocked"
+
+terminal = match status
+    in terminal_statuses -> "yes"
+    _                    -> "no"
+end
+
+choice = a <say> $terminal
+serve /terminal $choice

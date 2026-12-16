@@ -20,21 +20,31 @@ import (
 // --- Workspace Notes, Messages, Delivery & Reads ---
 
 func isTerminalNoteResolveStatus(finalStatus string) bool {
-	switch strings.ToLower(strings.TrimSpace(finalStatus)) {
-	case model.SwarmStatusCompleted, model.SwarmStatusCancelled, "canceled":
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideWorkspaceNotePolicyInput()
+	in.Mode = "terminal_status"
+	in.Status = safeWorkspaceExactText(strings.ToLower(strings.TrimSpace(finalStatus)))
+	res, err := DecideWorkspaceNotePolicy(in)
+	return err == nil && res == "yes"
 }
 
 func isArchivableWorkspaceNoteKind(intent string) bool {
-	switch strings.ToLower(strings.TrimSpace(intent)) {
-	case "", "contract", "handoff":
-		return true
-	default:
-		return false
+	in := DefaultDecideWorkspaceNotePolicyInput()
+	in.Mode = "archivable_kind"
+	in.Intent = safeWorkspaceExactText(strings.ToLower(strings.TrimSpace(intent)))
+	res, err := DecideWorkspaceNotePolicy(in)
+	return err == nil && res == "yes"
+}
+
+func safeWorkspaceExactText(s string) string {
+	if len(s) > 2048 {
+		return "__invalid__"
 	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			return "__invalid__"
+		}
+	}
+	return s
 }
 
 func workspaceNoteCanonicalID(ev WorkspaceEvent) string {
