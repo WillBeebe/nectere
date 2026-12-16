@@ -98,38 +98,59 @@ type MidTaskActionResult struct {
 	ShouldSwitch    bool
 }
 
+// maxFariTextBytes matches limits.V1.LiteralBytes enforced by generated
+// Fari 2 Go string-input encoders (2,048 printable ASCII bytes).
+const maxFariTextBytes = 2048
+
+var (
+	fariBoolFalse = []uint16{0}
+	fariBoolTrue  = []uint16{1}
+)
+
+func fariBoolGlyph(b bool) []uint16 {
+	if b {
+		return fariBoolTrue
+	}
+	return fariBoolFalse
+}
+
+func evalRoutingGate(gate, val, arm, fallback string) string {
+	if len(val) > maxFariTextBytes || len(arm) > maxFariTextBytes {
+		return fallback
+	}
+	res, err := DecideRoutingGate(DecideRoutingGateInput{
+		Gate: gate,
+		Val:  val,
+		Arm:  arm,
+	})
+	if err != nil {
+		return fallback
+	}
+	return res
+}
+
 // IsEnabledMode reports whether dynamic tapering observation or actuation is enabled.
 func IsEnabledMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case ModeShadow, ModeAB, ModeActive:
-		return true
-	default:
-		return false
-	}
+	return evalRoutingGate("enabled", strings.ToLower(strings.TrimSpace(mode)), "", "no") == "yes"
 }
 
 // IsActuatingMode reports whether mode permits model switches (subject to arm gating).
 func IsActuatingMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case ModeAB, ModeActive:
-		return true
-	default:
-		return false
-	}
+	return evalRoutingGate("actuating", strings.ToLower(strings.TrimSpace(mode)), "", "no") == "yes"
 }
 
 // ShouldActuate reports whether a decision in the given mode and experiment arm
 // may actuate a model switch.
 func ShouldActuate(mode, arm string) bool {
-	return IsActuatingMode(mode) && arm == ArmTreatment
+	return evalRoutingGate("actuate", strings.ToLower(strings.TrimSpace(mode)), arm, "no") == "yes"
 }
 
 // StrategyForCategory maps an isolated experiment category to its telemetry strategy label.
 func StrategyForCategory(cat string) string {
-	switch cat {
-	case CategoryThinkingEffort:
+	switch evalRoutingGate("strategy", cat, "", "auto") {
+	case StrategyThinkingOnly:
 		return StrategyThinkingOnly
-	case CategoryModelTier:
+	case StrategyModelTier:
 		return StrategyModelTier
 	default:
 		return StrategyAuto
@@ -139,12 +160,7 @@ func StrategyForCategory(cat string) string {
 // IsStartEvalClaimableStatus reports whether a task status is eligible for
 // task_start_router pre-evaluation.
 func IsStartEvalClaimableStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case StatusUnclaimed, StatusWaitingPaths:
-		return true
-	default:
-		return false
-	}
+	return evalRoutingGate("claimable", strings.ToLower(strings.TrimSpace(status)), "", "no") == "yes"
 }
 
 // BaselineStartProfile maps a model's category, ladder position, and fallback
@@ -347,18 +363,40 @@ func AllowsThinkingTransition(curIdx, targetIdx int, noTaperDown bool) bool {
 // IsMidTaskTaperDownBlocked reports whether mid-task downward tapering is
 // forbidden by generation, escalation block, or hard model pin.
 func IsMidTaskTaperDownBlocked(generation, annealBlockedGen uint64, explicitModelPin, allowSpillover bool) bool {
-	return generation >= 2 ||
-		(annealBlockedGen > 0 && generation <= annealBlockedGen) ||
-		(explicitModelPin && !allowSpillover)
+	res, err := DecideTaperCommit(DecideTaperCommitInput{
+		Op:               "blocked",
+		Action:           "",
+		Generation:       generation,
+		AnnealBlockedGen: annealBlockedGen,
+		ExplicitPin:      fariBoolGlyph(explicitModelPin),
+		AllowSpill:       fariBoolGlyph(allowSpillover),
+	})
+	return err == nil && res == "yes"
 }
 
 // CanCommitMidTaskAction re-checks whether a mid-task action may commit under
 // current generation and pin constraints.
 func CanCommitMidTaskAction(action string, generation, annealBlockedGen uint64, explicitModelPin, allowSpillover bool) bool {
-	if action == ActionEscalate {
-		return !(explicitModelPin && !allowSpillover)
+	act := action
+	if len(act) > maxFariTextBytes {
+		// Over-long action cannot equal ActionEscalate ("escalate").
+		act = ""
 	}
-	return !IsMidTaskTaperDownBlocked(generation, annealBlockedGen, explicitModelPin, allowSpillover)
+	in := DecideTaperCommitInput{
+		Op:               "commit",
+		Action:           act,
+		Generation:       generation,
+		AnnealBlockedGen: annealBlockedGen,
+		ExplicitPin:      fariBoolGlyph(explicitModelPin),
+		AllowSpill:       fariBoolGlyph(allowSpillover),
+	}
+	res, err := DecideTaperCommit(in)
+	if err != nil {
+		// Non-printable ASCII / invalid UTF-8 cannot equal ActionEscalate.
+		in.Action = ""
+		res, err = DecideTaperCommit(in)
+	}
+	return err == nil && res == "yes"
 }
 
 // EvaluateMidTaskAction applies category, rung-availability, and confidence

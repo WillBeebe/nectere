@@ -1,0 +1,15 @@
+fari 2
+# Non-work terminal outcome classification for routing.IsNonWorkTerminalOutcome.
+# Exact case-sensitive comparison; Go guards over-long/non-ASCII inputs to wildcard "yes".
+
+input outcome ""
+
+res = match outcome
+    "accept"     -> "no"
+    "reject"     -> "no"
+    "incomplete" -> "no"
+    _            -> "yes"
+end
+
+msg = a <say> $res
+serve /non_work_terminal $msg
