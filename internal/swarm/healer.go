@@ -282,6 +282,10 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	if assigneeMem == nil {
 		return nil, fmt.Errorf("assignee @%s for task %q missing", rec.Assignee, taskName)
 	}
+	// A witness swap issues a fresh lease to the existing assignee.
+	if err := m.checkObligationLocked(ls, assigneeMem, rec); err != nil {
+		return nil, err
+	}
 	oldFam, assigneeFam := memberEffectiveFamily(ls.aggregate.Member(stalledWitness)), memberEffectiveFamily(assigneeMem)
 	otherFams := make(map[string]bool)
 	for _, wn := range rec.RequiredWitnesses {
@@ -346,6 +350,9 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	workerID, workerPub, ok, err := ls.vault.Identity(rec.Assignee)
 	if err != nil || !ok {
 		return abort(fmt.Errorf("worker @%s identity missing", rec.Assignee))
+	}
+	if m.hasObligationsLocked(ls) && workerPub.ID() != assigneeMem.PublicID {
+		return abort(errors.New("obligation worker identity does not match vault"))
 	}
 	participants := []nex.Public{coordPub, workerPub}
 	admitActors := []healerActorPair{{RoleCoordinator, ls.vault, coordPub}, {rec.Assignee, ls.vault, workerPub}}

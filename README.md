@@ -46,6 +46,8 @@ Use parallel workers when changes can proceed independently, such as updating a 
 
 Start with the standard worker and verifier. The [agent catalog](docs/agent-catalog.md) explains when a specialist or executable helper is useful. [Companion tools](docs/ecosystem.md) cover optional tasks such as sharing builds with another machine.
 
+[Durable obligations](docs/obligations.md) let a swarm enforce a signed priority, reserve a repair for its performer and keep a capacity charge across worker restarts.
+
 ## Quick Start
 
 ### Install in Antigravity (Prebuilt Release — macOS / Linux)

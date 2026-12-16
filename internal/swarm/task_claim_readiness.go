@@ -220,6 +220,9 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 		if !ls.taskDepsAndGatesReadyLocked(t) {
 			continue
 		}
+		if m.checkObligationLocked(ls, assigneeMem, t) != nil {
+			continue
+		}
 		if m.findOwnedPathConflictForMemberLocked(ls, t, assigneeMem, assigneeWorkspaceMode) != nil {
 			if m != nil && m.pathIndex != nil {
 				m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(t, ""))
@@ -279,4 +282,19 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 		return firstStolen, stolenCount
 	}
 	return nil, 0
+}
+
+func (m *Manager) hasObligationsLocked(ls *liveSwarm) bool {
+	return m != nil && m.obligations != nil && m.obligations.Protects(ls.aggregate.SwarmID())
+}
+
+func (m *Manager) checkObligationLocked(ls *liveSwarm, mem *MemberRecord, task *TaskRecord) error {
+	if m == nil || m.obligations == nil {
+		return nil
+	}
+	var worker string
+	if mem != nil {
+		worker = mem.PublicID
+	}
+	return m.obligations.Check(ls.aggregate.SwarmID(), worker, task)
 }

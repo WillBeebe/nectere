@@ -21,6 +21,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/obligations"
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/internal/swarm/runtime/host"
@@ -174,6 +175,8 @@ type Manager struct {
 	vaultKey                  []byte
 	backend                   StoreBackend
 	operationJournal          *statebackend.OperationJournal
+	obligations               *obligations.Policy
+	releasePolicy             func()
 	wt                        *worktree.Manager
 	waker                     *wakeRouter
 	watchdog                  *swarmWatchdog
@@ -569,6 +572,16 @@ func (m *Manager) notifyChange(swarmID string, boardSeq uint64) {
 // pluginDataDir may equal dataDir; sharded active_convs/<sha256>.json files are written there for fast-path hooks.
 // When backend is nil, DefaultStoreBackendFromEnv selects sqlite (default), local, or postgres via NECTERE_STORE_BACKEND.
 func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBackend) (*Manager, error) {
+	policy, releasePolicy, err := obligations.Activate(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	journalStarted := false
+	defer func() {
+		if !journalStarted {
+			releasePolicy()
+		}
+	}()
 	journalPermit, err := statebackend.ConfiguredJournal(context.Background(), dataDir)
 	if err != nil {
 		return nil, err
@@ -588,7 +601,6 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		return nil, err
 	}
 	var operationJournal *statebackend.OperationJournal
-	journalStarted := false
 	if journalPermit != nil {
 		operationJournal, err = statebackend.OpenOperationJournal(dataDir, key, journalPermit)
 		if err != nil {
@@ -625,6 +637,8 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		vaultKey:          key,
 		backend:           backend,
 		operationJournal:  operationJournal,
+		obligations:       policy,
+		releasePolicy:     releasePolicy,
 		wt:                worktree.NewManager(filepath.Join(pluginDataDir, "worktrees")),
 		pathIndex:         newPathLeaseIndex(),
 		usageTracker:      NewUsageTracker(),
@@ -808,6 +822,9 @@ func (m *Manager) FlushDirty() {
 // flushes all pending dirty state, releases resident store leases, and closes any
 // closeable StoreBackend (such as SQLStoreBackend).
 func (m *Manager) Close() {
+	if m.releasePolicy != nil {
+		defer m.releasePolicy()
+	}
 	m.asyncMu.Lock()
 	m.closing.Store(true)
 	m.asyncMu.Unlock()

@@ -178,6 +178,11 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if assignee != caller && callerRec.Role != RoleCoordinator && callerRec.Role != RolePlanner {
 		return nil, nil, fmt.Errorf("only coordinator or planner can assign task %q to @%s", taskName, assignee)
 	}
+	// Recheck even directed assignments and stale queue candidates before
+	// reserving capacity or invoking a model switch.
+	if err := m.checkObligationLocked(ls, assigneeMem, rec); err != nil {
+		return nil, nil, err
+	}
 	if err := taskRequirementMismatchErr(assigneeMem, rec); err != nil {
 		return nil, nil, err
 	}
@@ -339,6 +344,11 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if err != nil || !ok {
 		rollbackLeaseOnErr()
 		return nil, nil, fmt.Errorf("worker @%s identity missing", assignee)
+	}
+
+	if m.hasObligationsLocked(ls) && workerPub.ID() != assigneeMem.PublicID {
+		rollbackLeaseOnErr()
+		return nil, nil, errors.New("obligation worker identity does not match vault")
 	}
 
 	claimParentLease, claimEnvelope, subLeaseErr := buildTaskSubLeaseForClaim(ls.aggregate.Metadata(), rec)

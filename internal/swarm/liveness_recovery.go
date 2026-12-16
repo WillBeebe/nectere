@@ -283,7 +283,7 @@ func (m *Manager) collectLivenessRecoverySnapshot(ghostWorkingTimeout time.Durat
 						if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
 							continue
 						}
-						if !memberMatchesTaskRequirements(mem, t) || ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) {
+						if !memberMatchesTaskRequirements(mem, t) || ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) || m.checkObligationLocked(ls, mem, t) != nil {
 							continue
 						}
 						if mem.TaskPrefix != "" {

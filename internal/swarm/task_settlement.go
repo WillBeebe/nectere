@@ -186,7 +186,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		if autoReclaimAssignee == "" {
 			autoReclaimAssignee = priorAssignee
 		}
-		if ls.memberHasActiveTaskLeaseLocked(autoReclaimAssignee, taskName) {
+		if ls.memberHasActiveTaskLeaseLocked(autoReclaimAssignee, taskName) || m.checkObligationLocked(ls, ls.aggregate.Member(autoReclaimAssignee), rec) != nil {
 			if req.AutoSettled || !explicitReassign {
 				if idle := m.findIdleReworkWorkerLocked(ls, rec, autoReclaimAssignee); idle != nil {
 					autoReclaimAssignee = idle.Name
@@ -491,7 +491,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 
 		// Re-check dual-active-lease invariant after re-acquiring ls.mu.Lock().
-		if !deferRework && ls.memberHasActiveTaskLeaseLocked(autoReclaimAssignee, taskName) {
+		if !deferRework && (ls.memberHasActiveTaskLeaseLocked(autoReclaimAssignee, taskName) || m.checkObligationLocked(ls, ls.aggregate.Member(autoReclaimAssignee), rec) != nil) {
 			if req.AutoSettled || strings.TrimSpace(req.ReassignTo) == "" {
 				if idle := m.findIdleReworkWorkerLocked(ls, rec, autoReclaimAssignee); idle != nil {
 					if wits, wOK := m.selectIndependentReworkWitnessesLocked(ls, rec, idle.Name); wOK {
@@ -827,6 +827,9 @@ func (manager *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecor
 		if m == nil || !IsDispatchableWorkerRole(m.Role) || m.State == MemberStateKilled || m.State == MemberStateMCPDetached {
 			continue
 		}
+		if manager.checkObligationLocked(ls, m, rec) != nil {
+			continue
+		}
 		if m.TaskPrefix != "" && strings.HasPrefix(rec.Name, m.TaskPrefix) {
 			hasDedicatedPool = true
 		}
@@ -844,7 +847,7 @@ func (manager *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecor
 		if ls.memberHasActiveTaskLeaseLocked(m.Name, rec.Name) {
 			continue
 		}
-		if !memberMatchesTaskRequirements(m, rec) {
+		if !memberMatchesTaskRequirements(m, rec) || manager.checkObligationLocked(ls, m, rec) != nil {
 			continue
 		}
 		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(m, rec) {
@@ -908,13 +911,17 @@ func (m *Manager) deferRejectedTaskReadyLocked(ls *liveSwarm, rec *TaskRecord, c
 	if ls.aggregate.AutoDispatch() && m != nil && m.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
 		m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
 	}
+	deferReason := "avoided stacking dual active lease"
+	if m.hasObligationsLocked(ls) {
+		deferReason = "no eligible worker for immediate rework"
+	}
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "task_rework_deferred",
 		Author:   nonEmpty(caller, RoleCoordinator),
 		TaskName: rec.Name,
 		Channel:  "task:" + rec.Name,
-		Text:     fmt.Sprintf("Deferred gen %d rework for %q to ready queue (avoided stacking dual active lease): %s", rec.Generation+1, rec.Name, truncateText(reason, 220)),
+		Text:     fmt.Sprintf("Deferred gen %d rework for %q to ready queue (%s): %s", rec.Generation+1, rec.Name, deferReason, truncateText(reason, 220)),
 		Head:     rec.ProtocolHead,
 		Meta: map[string]string{
 			"status":     TaskStatusUnclaimed,

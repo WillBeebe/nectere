@@ -27,7 +27,7 @@ func (c *dynamicModelController) needsStartEvalLocked(ls *liveSwarm, rec *TaskRe
 	if isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
 		return false
 	}
-	if !isStartEvalClaimableStatus(rec.Status) {
+	if !isStartEvalClaimableStatus(rec.Status) || c.mgr.checkObligationLocked(ls, mem, rec) != nil {
 		return false
 	}
 	cat, _ := classifyTaperCategoryAndGroup(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested, rec.ReadOnly, pol.AllowLiteTail)
@@ -253,7 +253,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		ls.mu.RUnlock()
 		return nil, nil
 	}
-	if !isStartEvalClaimableStatus(rec.Status) {
+	if !isStartEvalClaimableStatus(rec.Status) || c.mgr.checkObligationLocked(ls, mem, rec) != nil {
 		ls.mu.RUnlock()
 		return nil, nil
 	}
