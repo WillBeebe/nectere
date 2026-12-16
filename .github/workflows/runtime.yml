@@ -1,0 +1,27 @@
+name: Portable runtime
+on:
+  pull_request:
+    paths:
+      - 'runtime/**'
+      - '.github/workflows/runtime.yml'
+      - 'Makefile'
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/**'
+      - '.github/workflows/runtime.yml'
+      - 'Makefile'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: runtime/go.mod
+          cache: false
+      - run: make test-runtime
+      - run: GOWORK=off go -C runtime test -mod=readonly -count=1 -race ./...

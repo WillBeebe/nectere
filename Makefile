@@ -53,10 +53,16 @@ test-swarm-fast:
 		./internal/swarm/reviewpolicy ./internal/swarm/lifecycle ./internal/swarm/resources \
 		./internal/swarm/routing ./internal/swarm/lineage ./internal/swarm/views
 
-test:
+.PHONY: test-runtime
+test-runtime:
+	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime vet -mod=readonly ./...
+	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime test -mod=readonly -count=1 ./...
+
+test: test-runtime
 	GOCACHE=$(GOCACHE) go test -timeout 45m -v ./...
 
 test-race:
+	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime test -race -mod=readonly -count=1 ./...
 	GOCACHE=$(GOCACHE) go test -race -timeout 45m -v ./...
 
 NECTERE_VERTEX_MAAS_LIVE_ITEST ?= 1

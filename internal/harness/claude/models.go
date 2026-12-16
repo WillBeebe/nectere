@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -397,6 +398,13 @@ func cloneModelSlice(in []lsclient.ModelInfo) []lsclient.ModelInfo {
 	return out
 }
 
+// claudeAliasDiscoverer is implemented by CLITransport. Aliases discovered
+// from `claude --help` are merged into the catalog so a Comlink peer
+// advertises the CLI's current latest-model alias.
+type claudeAliasDiscoverer interface {
+	ListModelAliases(ctx context.Context) ([]string, error)
+}
+
 func (d *Driver) fetchModels(ctx context.Context, tr Transport) ([]lsclient.ModelInfo, error) {
 	d.modelsMu.Lock()
 	startEpoch := d.modelsEpoch
@@ -417,6 +425,11 @@ func (d *Driver) fetchModels(ctx context.Context, tr Transport) ([]lsclient.Mode
 	}
 	if len(models) == 0 {
 		models = staticClaudeCatalog(d.cfg)
+	}
+	if discoverer, ok := tr.(claudeAliasDiscoverer); ok {
+		if aliases, err := discoverer.ListModelAliases(ctx); err == nil && len(aliases) > 0 {
+			models = mergeClaudeHelpAliases(models, aliases)
+		}
 	}
 
 	d.modelsMu.Lock()
@@ -564,7 +577,108 @@ func resolveClaudeModelFromCatalog(query string, models []lsclient.ModelInfo) (l
 		}, nil
 	}
 
+	// 5. Single-token aliases the CLI documents (and rotates) that this
+	// catalog has not enumerated yet. The CLI rejects an unknown name itself.
+	if isPassThroughClaudeAlias(baseLow) {
+		return lsclient.ResolvedModel{
+			Enum:    formatModelWithEffort(baseQuery, effort),
+			Label:   "Claude " + baseQuery,
+			Warning: "model alias forwarded to Claude CLI",
+		}, nil
+	}
+
 	return lsclient.ResolvedModel{}, fmt.Errorf("unknown Claude model %q", query)
+}
+
+// isPassThroughClaudeAlias reports a single-token alias that should be handed
+// to `claude --model` even when the static catalog does not list it yet.
+// Hyphenated ladder names and known cross-host aliases stay rejected.
+func isPassThroughClaudeAlias(low string) bool {
+	if len(low) < 3 || len(low) > 32 {
+		return false
+	}
+	for i, r := range low {
+		if i == 0 {
+			if r < 'a' || r > 'z' {
+				return false
+			}
+			continue
+		}
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	switch low {
+	case "pro", "flash", "composer", "codex", "gemini", "gpt", "auto", "default", "inherit", "fast", "lite", "mini", "grok", "openai", "google", "cursor", "opencode", "haiku", "sonnet", "opus":
+		return false
+	default:
+		return true
+	}
+}
+
+var claudeHelpAliasRe = regexp.MustCompile(`'([A-Za-z][A-Za-z0-9]*)'`)
+
+// parseClaudeHelpModelAliases reads the quoted examples in the --model help
+// block. The CLI publishes the current latest-model alias there.
+func parseClaudeHelpModelAliases(help string) []string {
+	low := strings.ToLower(help)
+	idx := strings.Index(low, "--model")
+	if idx < 0 {
+		return nil
+	}
+	block := help[idx:]
+	if i := strings.Index(block, "\n  -"); i > 0 {
+		block = block[:i]
+	}
+	if eg := strings.Index(strings.ToLower(block), "e.g."); eg >= 0 {
+		block = block[eg:]
+		if end := strings.Index(block, ")"); end > 0 {
+			block = block[:end]
+		}
+	}
+	matches := claudeHelpAliasRe.FindAllStringSubmatch(block, -1)
+	var out []string
+	seen := make(map[string]bool, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		alias := strings.ToLower(strings.TrimSpace(m[1]))
+		if alias == "" || seen[alias] {
+			continue
+		}
+		seen[alias] = true
+		out = append(out, alias)
+	}
+	return out
+}
+
+// mergeClaudeHelpAliases appends CLI-documented aliases that the static
+// catalog does not already contain.
+func mergeClaudeHelpAliases(models []lsclient.ModelInfo, aliases []string) []lsclient.ModelInfo {
+	if len(aliases) == 0 {
+		return models
+	}
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		if id := strings.ToLower(strings.TrimSpace(m.ModelEnum)); id != "" {
+			seen[id] = true
+		}
+	}
+	out := models
+	for _, alias := range aliases {
+		low := strings.ToLower(strings.TrimSpace(alias))
+		if low == "" || seen[low] || !isPassThroughClaudeAlias(low) {
+			continue
+		}
+		seen[low] = true
+		out = append(out, lsclient.ModelInfo{
+			ModelEnum:  low,
+			Label:      "Claude " + low,
+			AliasHints: []string{low, "latest"},
+		})
+	}
+	return out
 }
 
 // resolveClaudeAutoTier resolves "auto" and "auto:*" tiers from the catalog.

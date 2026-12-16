@@ -247,8 +247,45 @@ func TestInitRegistersClaudeAndOfflineSafety(t *testing.T) {
 	if _, err := off.ResolveModel(ctx, "nonexistent-bogus-model"); err == nil {
 		t.Fatal("expected error for unknown model")
 	}
+	if rm, err := off.ResolveModel(ctx, "cedar"); err != nil || rm.Enum != "cedar" || rm.Label != "Claude cedar" {
+		t.Fatalf("offline ResolveModel(cedar) = %+v err=%v, want forwarded alias", rm, err)
+	}
+	if rm, err := off.ResolveModel(ctx, "cedar:high"); err != nil || rm.Enum != "cedar:high" {
+		t.Fatalf("offline ResolveModel(cedar:high) = %+v err=%v", rm, err)
+	}
+	if _, err := off.ResolveModel(ctx, "pro"); err == nil {
+		t.Fatal("expected pro to stay unresolved on the Claude catalog")
+	}
 	if _, err := off.GetCascadeTokenUsage(ctx, "unknown-sess"); !errors.Is(err, ErrOffline) {
 		t.Fatalf("offline GetCascadeTokenUsage err = %v, want ErrOffline", err)
+	}
+}
+
+func TestParseClaudeHelpModelAliases(t *testing.T) {
+	help := `
+  --model <model>                       Model for the current session. Use an
+                                        alias for the latest model (e.g.
+                                        'cedar', 'opus', or 'sonnet') or a
+                                        model's full name.
+  -n, --name <name>                     Set a display name
+`
+	got := parseClaudeHelpModelAliases(help)
+	want := []string{"cedar", "opus", "sonnet"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("parseClaudeHelpModelAliases = %v, want %v", got, want)
+	}
+	merged := mergeClaudeHelpAliases(staticClaudeCatalog(harness.Config{}), got)
+	var found bool
+	for _, m := range merged {
+		if m.ModelEnum == "cedar" && m.Label == "Claude cedar" {
+			found = true
+		}
+		if m.ModelEnum == "opus" && m.Label == "Claude cedar" {
+			t.Fatal("opus catalog entry was replaced")
+		}
+	}
+	if !found {
+		t.Fatalf("merged catalog missing cedar: %+v", merged)
 	}
 }
 

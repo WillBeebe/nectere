@@ -555,6 +555,57 @@ func TestCrossHostRouting_CursorToAntigravityAndFailClosed(t *testing.T) {
 	wantTrue(t, wFallback.ModelEnum != "", "expected local model resolution on fallback")
 }
 
+func TestCrossHostRouting_CursorForwardsLatestClaudeAliasToClaudePeer(t *testing.T) {
+	ctx := context.Background()
+	cursorModels := []lsclient.ModelInfo{
+		{ModelEnum: "composer-2-fast", Label: "Composer 2 Fast", QuotaKnown: true, QuotaPct: 90, IsDefault: true},
+		{ModelEnum: "claude-4.6-sonnet", Label: "Claude 4.6 Sonnet", QuotaKnown: true, QuotaPct: 85},
+	}
+	peers := []FederationPeerInfo{
+		{
+			PeerNumber:     "peer-claude-1",
+			Online:         true,
+			Eligible:       true,
+			FreeSlots:      4,
+			HostKinds:      []string{harness.HostClaude},
+			Models:         []string{"haiku", "sonnet", "opus"},
+			FamilyQuotaPct: map[string]int{"anthropic": 93},
+		},
+	}
+	mgr, ls, fed, swID := newCrossHostEnv(t, harness.HostCursor, cursorModels, peers)
+	coord := "conv-coord-" + harness.HostCursor
+
+	// A single-token alias the local catalog does not contain is the Claude
+	// CLI's rotating latest-model alias. It must land on the Claude peer
+	// instead of being resolved (and dropped) on Cursor.
+	w, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID:      swID,
+		CallerConvID: coord,
+		Name:         "w-claude-alias",
+		Model:        "cedar",
+		Brief:        "Run the latest Claude alias on the Claude pool",
+	})
+	noErr(t, err, "SpawnMember(cedar)")
+	pReq, ok := fed.lastProfileReq()
+	wantTrue(t, ok, "expected selectSpawnHostForProfile call")
+	wantEq(t, pReq.RequiredHostKind, harness.HostClaude, "RequiredHostKind")
+	wantEq(t, w.Transport, TransportComlink, "Transport")
+	wantEq(t, w.ComlinkPeer, "peer-claude-1", "ComlinkPeer")
+	wantEq(t, w.HostKind, harness.HostClaude, "HostKind")
+	wantEq(t, w.ModelRequested, "cedar", "ModelRequested")
+	wantEq(t, w.ModelEnum, "", "ModelEnum must stay deferred")
+	wantEq(t, w.ModelLabel, "", "ModelLabel must stay deferred")
+	wantEq(t, len(ls.resolveCalls()), 0, "local ResolveModel must not run")
+
+	// Shared ladder names and hyphenated aliases stay put.
+	wantEq(t, strictHostKindForModel("opus"), "", "opus")
+	wantEq(t, strictHostKindForModel("opus-high"), "", "opus-high")
+	wantEq(t, strictHostKindForModel("cedar"), harness.HostClaude, "cedar")
+	wantEq(t, strictHostKindForModel("cedar:high"), harness.HostClaude, "cedar:high")
+	wantEq(t, strictHostKindForModel("claude-opus-4-6"), harness.HostClaude, "claude slug")
+	wantTrue(t, !IsClaudeHostNativeModel("opus") && IsClaudeHostNativeModel("cedar") && !IsClaudeHostNativeModel("gpt-5.4"), "native alias classification")
+}
+
 func TestCrossHostRouting_SelectSpawnHostNormalizesExplicitLightOverride(t *testing.T) {
 	mgr, _, fed, swID := newCrossHostEnv(t, harness.HostCodex, nil, nil)
 	_, err := mgr.selectSpawnHostForProfile(fed, RemoteHostProfileRequest{

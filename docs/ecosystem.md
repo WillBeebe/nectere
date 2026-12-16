@@ -22,6 +22,7 @@ Install or configure a companion tool from the ContainerLabs stack only when you
 ## Replay a behavioral claim
 
 - **[Instantia](https://github.com/WillBeebe/instantia)** — [Require a behavioral check](COOPERATION_CLI.md#require-a-behavioral-check) with `counterexample_sha256` on a single task or batch entry. The embedded verifier reruns the approved calendar cases at submission and acceptance. Install the CLI to produce the signed evidence.
+  - The [standalone Nectere example](https://github.com/WillBeebe/instantia/tree/main/examples/nectere) shows how two matching builds can return the same wrong date. A second reviewer can reproduce the failure and keep it as a regression case. The example includes a Linux lease worker profile and DAG, a signed study for `dag-ctl aggregate` and a dependency graph for `dag-ctl recheck --plan`.
 - **[Decision history](decisions.md)** — Verify an exported Instantia observation graph offline with `nectere-decisions`. Pin the observer independently. A signature recorded during an import attests to that observation and cannot establish a historical author's intent.
 
 ## Combine signed measurements across labs or test runners
@@ -51,5 +52,5 @@ Install or configure a companion tool from the ContainerLabs stack only when you
 
 ## Further reading
 
-- **[Ecosystem Roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — Tracks the core projects and experiments across ContainerLabs.
+- **[Ecosystem Roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — Find the core components, established tools and experiments, including the [Instantia replay pilot](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md#instantia-behavioral-replay).
 - **[Five-project cooperation drill](https://github.com/WillBeebe/casus#run-the-five-project-exercise)** — End-to-end exercise checking a build with Testis and resuming delivery with Portus.
