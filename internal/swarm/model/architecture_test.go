@@ -56,6 +56,7 @@ var extractedPackagePolicies = map[string]packagePolicy{
 	"swarm/modelprofile":              makePackagePolicy(ioEnvOrFile),
 	"swarm/obligations":               makePackagePolicy(ioAllowed, "swarm/model", "swarm/state/backend"),
 	"swarm/placement":                 makePackagePolicy(ioNone, "swarm/model"),
+	"swarm/projectiongen":             makePackagePolicy(ioAllowed, "faribuild"),
 	"swarm/resources":                 makePackagePolicy(ioAllowed, "activeconv", "lsclient", "swarm/model"),
 	"swarm/reviewpolicy":              makePackagePolicy(ioNone, "swarm/model"),
 	"swarm/routing":                   makePackagePolicy(ioNone, "swarm/model", "swarm/placement"),

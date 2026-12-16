@@ -75,10 +75,22 @@ faric run "$program" -plan -input '<08><10><05>' -wav "$out/rows.wav"
 faric run "$program" -plan -input '<08><10><12>' -wav "$out/full.wav"
 ```
 
+On each save, [the persistence code](../internal/swarm/projection_persistence.go)
+passes those notes to [`DirtySnapshotChoice`](../internal/swarm/state_dirty_projection_gen.go).
+The compiled function evaluates the comparison in the caller's process.
+Only a successful `rows` response selects individual records. Any other
+response or error falls back to a full snapshot. Saving stays silent.
+
 After editing the rule, run `go generate -run projectiongen ./internal/swarm`.
-The [generator](../internal/swarm/projectiongen/main.go) uses
-`faric build -target go` once and evaluates all eight inputs. It binds the
-responses to the two snapshot operations in a generated Go table. This keeps
-Fari execution outside the swarm lock. Keep the generated table with the
-source for standalone Go builds. `make generate-fari` verifies their digests
-when the compiler is unavailable.
+The [generator](../internal/swarm/projectiongen/main.go) saves the output of
+this command unchanged.
+
+```sh
+faric go -package swarm -func DirtySnapshotChoice -route /snapshot \
+  internal/swarm/state_dirty_projection.fari
+```
+
+Keep the generated Go file alongside its source for standalone Go builds.
+When `faric` is unavailable, `make generate-fari` checks the source digest in
+the generated file. With `faric` installed, `go test ./internal/swarm/projectiongen`
+also compares all eight decisions with the full Fari program.
