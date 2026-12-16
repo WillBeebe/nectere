@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -224,8 +225,10 @@ func (r *Registry) ReplaySubmission(sub Submission) (Snapshot, error) {
 // replay separate from the rename lets the caller reacquire its path lease
 // after verification, without holding the swarm lock across proof work.
 type Publication struct {
-	registry *Registry
-	text     string
+	// All preparations from one registry share its one-shot landing guard.
+	mu               *sync.Mutex
+	landed           *bool
+	path, base, text string
 }
 
 func (r *Registry) Prepare(revision string, sub Submission, h nex.TaskHandoff, resultHash string) (*Publication, error) {
@@ -237,46 +240,62 @@ func (r *Registry) Prepare(revision string, sub Submission, h nex.TaskHandoff, r
 		return nil, ErrMismatch
 	}
 	p := r.d.plan // immutable for the lifetime of the registry
+	if err := verifyApproval(p, "", sub, h, resultHash); err != nil {
+		return nil, err
+	}
+	return &Publication{mu: &r.mu, landed: &r.landed, path: p.Path, base: r.d.base, text: v.Text}, nil
+}
+
+// A ring requires the witness pinned in its plan. A shared registry accepts
+// an independent reviewer from the verified protocol.
+func verifyApproval(p plan, witness string, sub Submission, h nex.TaskHandoff, resultHash string) error {
 	res, err := nex.VerifyTaskHandoff(h, p.TaskID, resultHash)
 	if err != nil {
-		return nil, fmt.Errorf("scriptum: verify handoff: %w", err)
+		return fmt.Errorf("scriptum: verify handoff: %w", err)
 	}
 	if res.Outcome != nex.TaskAccepted || res.Lease.Generation != p.Generation ||
-		res.Lease.WorkerID != p.Writers[0].ID() ||
+		len(p.Writers) == 0 || res.Lease.WorkerID != p.Writers[0].ID() || len(res.Artifacts) != 2 ||
 		!slices.Contains(res.Artifacts, nex.TaskArtifact{Slot: "patch", Digest: digest(sub.Patch)}) ||
 		!slices.Contains(res.Artifacts, nex.TaskArtifact{Slot: "scriptum", Digest: digest(sub.Evidence)}) {
-		return nil, ErrMismatch
+		return ErrMismatch
 	}
+	participants := h.Protocol.Spec.Participants
 	reviewed := false
 	for _, ev := range h.Protocol.Events {
 		if review := ev.Command.Review; review != nil && !review.Dissent {
-			if slices.ContainsFunc(p.Writers, func(p nex.Public) bool { return p.ID() == ev.Command.Actor }) {
-				return nil, errors.New("scriptum: a contributor cannot approve the patch")
+			// Public IDs also include encryption keys. A writer must not be
+			// able to review under a second ID with the same signing key.
+			i := slices.IndexFunc(participants, func(pub nex.Public) bool { return pub.ID() == ev.Command.Actor })
+			if i < 0 || slices.ContainsFunc(p.Writers, func(pub nex.Public) bool {
+				return bytes.Equal(pub.Signing, participants[i].Signing)
+			}) {
+				return errors.New("scriptum: a contributor cannot approve the patch")
 			}
-			reviewed = true
+			if witness == "" || witness == ev.Command.Actor {
+				reviewed = true
+			}
 		}
 	}
 	if !reviewed {
-		return nil, errors.New("scriptum: independent approval required")
+		return errors.New("scriptum: independent approval required")
 	}
-	return &Publication{registry: r, text: v.Text}, nil
+	return nil
 }
 
 // Materialize publishes the verified bytes once without parsing a patch or
 // doing a fuzzy context match. The caller must hold the checkout write lease.
 func (p *Publication) Materialize(root string) error {
-	if p == nil || p.registry == nil {
+	if p == nil || p.mu == nil || p.landed == nil {
 		return ErrMismatch
 	}
-	r := p.registry
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.landed {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if *p.landed {
 		return errors.New("scriptum: already materialized")
 	}
-	if err := replaceBase(root, r.d.plan.Path, r.d.base, p.text); err != nil {
+	if err := replaceBase(root, p.path, p.base, p.text); err != nil {
 		return err
 	}
-	r.landed = true
+	*p.landed = true
 	return nil
 }

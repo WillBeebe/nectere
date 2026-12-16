@@ -2,6 +2,8 @@
 
 Two workers can edit different parts of the same line while the checkout stays at its original contents. One task holds the file lease. The coordinator invites other workers to propose changes to that task in memory. The leased worker submits one unified diff and its signed history for normal Nexum review.
 
+The [Scriptum ring trial](../benchmarks/scriptum_ring/README.md) runs 1,000 synthetic writers in 20 node processes over Comlink and publishes one verified file in a temporary directory. It implements the first round of the [cross-host design](plans/scriptum-ring.md). The MCP actions below still use the single-daemon implementation.
+
 ## Enable a checkout
 
 Set `NECTERE_SCRIPTUM_ROOT` to the absolute path of a trusted checkout in the **dag-runner environment** before starting the daemon. Include the same directory in the swarm's `workspace_uris`. The daemon uses the configured root even if a later tool call supplies a different directory. Leave the variable unset to disable Scriptum.
