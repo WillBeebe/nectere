@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"gopkg.in/yaml.v3"
 )
@@ -55,35 +56,6 @@ func generateAntigravity(repoRoot, version string, agents []canonicalAgent, prof
 	return files, nil
 }
 
-type codexPluginManifest struct {
-	Name         string                        `json:"name"`
-	DisplayName  string                        `json:"displayName"`
-	Version      string                        `json:"version"`
-	Category     string                        `json:"category"`
-	Author       string                        `json:"author"`
-	Homepage     string                        `json:"homepage"`
-	Repository   string                        `json:"repository"`
-	Description  string                        `json:"description"`
-	Keywords     []string                      `json:"keywords"`
-	Skills       string                        `json:"skills"`
-	MCPServers   string                        `json:"mcpServers"`
-	Hooks        string                        `json:"hooks"`
-	Agents       string                        `json:"agents"`
-	Instructions string                        `json:"instructions"`
-	Extensions   map[string]openAIPluginExtend `json:"extensions"`
-}
-
-type openAIPluginExtend struct {
-	Schema        string   `json:"schema"`
-	Category      string   `json:"category"`
-	Skills        string   `json:"skills"`
-	MCPServers    string   `json:"mcpServers"`
-	Hooks         string   `json:"hooks"`
-	Agents        string   `json:"agents"`
-	Instructions  string   `json:"instructions"`
-	DefaultPrompt []string `json:"defaultPrompt"`
-}
-
 type hostMCPConfig struct {
 	MCPServers map[string]hostMCPServer `json:"mcpServers"`
 }
@@ -95,21 +67,6 @@ type hostMCPServer struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-type codexHooksConfig struct {
-	Hooks map[string][]codexHookMatcherGroup `json:"hooks"`
-}
-
-type codexHookMatcherGroup struct {
-	Matcher string             `json:"matcher"`
-	Hooks   []codexHookCommand `json:"hooks"`
-}
-
-type codexHookCommand struct {
-	Type    string `json:"type"`
-	Command string `json:"command"`
-	Timeout int    `json:"timeout"`
-}
-
 // generateCodex renders the Codex Agent Plugins 1.0.0 bundle.
 func generateCodex(repoRoot, version string, meta rootPluginMeta, agents []canonicalAgent, profile modelprofile.Profile) (map[string][]byte, error) {
 	rawSkill, err := os.ReadFile(filepath.Join(repoRoot, "skills", "nectere", "SKILL.md"))
@@ -117,70 +74,10 @@ func generateCodex(repoRoot, version string, meta rootPluginMeta, agents []canon
 		return nil, fmt.Errorf("read skills/nectere/SKILL.md: %w", err)
 	}
 
-	files := make(map[string][]byte, 5+len(agents))
-
-	pm := codexPluginManifest{
-		Name:         "codex-nectere",
-		DisplayName:  "Nectere",
-		Version:      version,
-		Category:     "agents",
-		Author:       meta.Author,
-		Homepage:     meta.Homepage,
-		Repository:   meta.Repository,
-		Description:  "Run coordinated multi-agent swarms and dynamic workflows in OpenAI Codex. Fan out parallel specialist agents on one shared codebase, share single-flight builds and tests, gate merges on independent reviewers, connect locally to sibling hosts, and inspect live graphs in your browser.",
-		Keywords:     []string{"codex", "swarm", "multi-agent", "nexum", "dag", "accords", "verification", "orchestration", "mcp"},
-		Skills:       "./skills/",
-		MCPServers:   "./.mcp.json",
-		Hooks:        "./hooks.json",
-		Agents:       "./agents/",
-		Instructions: "./AGENTS.md",
-		Extensions: map[string]openAIPluginExtend{
-			"com.openai": {
-				Schema:       "agent-plugins/1.0.0",
-				Category:     "Developer Tools",
-				Skills:       "./skills/",
-				MCPServers:   "./.mcp.json",
-				Hooks:        "./hooks.json",
-				Agents:       "./agents/",
-				Instructions: "./AGENTS.md",
-				DefaultPrompt: []string{
-					"/nectere — spin up a coordinated multi-agent swarm with parallel workers and independent review",
-					"Inspect live Nectere swarm graphs, board updates, and verified handoffs",
-				},
-			},
-		},
-	}
-	if files["plugin.json"], err = marshalCanonicalJSON(pm); err != nil {
-		return nil, err
-	}
-
-	mcpCfg := hostMCPConfig{
-		MCPServers: map[string]hostMCPServer{
-			"nectere": {
-				Type:    "stdio",
-				Command: "${PLUGIN_ROOT}/bin/nectere-mcp",
-				Args:    []string{},
-				Env: map[string]string{
-					"NECTERE_AUTO_DAEMON": "1",
-					"NECTERE_HOST":        "codex",
-				},
-			},
-		},
-	}
-	if files[".mcp.json"], err = marshalCanonicalJSON(mcpCfg); err != nil {
-		return nil, err
-	}
-
-	hooksCfg := codexHooksConfig{
-		Hooks: map[string][]codexHookMatcherGroup{
-			"SessionStart":     {{Matcher: "", Hooks: []codexHookCommand{{Type: "command", Command: "./bin/nectere-hook --format=codex session-start", Timeout: 5}}}},
-			"UserPromptSubmit": {{Matcher: "", Hooks: []codexHookCommand{{Type: "command", Command: "./bin/nectere-hook --format=codex user-prompt-submit", Timeout: 5}}}},
-			"PreToolUse":       {{Matcher: ".*nectere.*|nex_.*|call_mcp_tool", Hooks: []codexHookCommand{{Type: "command", Command: "./bin/nectere-hook --format=codex pre-tool-use", Timeout: 5}}}},
-			"PostToolUse":      {{Matcher: "apply_patch|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|Edit|Write", Hooks: []codexHookCommand{{Type: "command", Command: "./bin/nectere-hook --format=codex post-tool-use", Timeout: 3}}}},
-			"Stop":             {{Matcher: "", Hooks: []codexHookCommand{{Type: "command", Command: "./bin/nectere-hook --format=codex stop", Timeout: 5}}}},
-		},
-	}
-	if files["hooks.json"], err = marshalCanonicalJSON(hooksCfg); err != nil {
+	files, err := plugingen.CodexManifests(plugingen.RootPluginMeta{
+		Version: version, Author: meta.Author, Homepage: meta.Homepage, Repository: meta.Repository,
+	})
+	if err != nil {
 		return nil, err
 	}
 

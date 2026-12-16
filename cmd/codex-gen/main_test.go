@@ -13,6 +13,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"gopkg.in/yaml.v3"
 )
@@ -144,7 +145,14 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if bytes.Contains(pluginRaw, []byte(`\u0026`)) {
 		t.Fatalf("codex/plugin.json should not HTML-escape '&'")
 	}
-	var pm codexPluginManifest
+	native, err := os.ReadFile(filepath.Join(codexDir, ".codex-plugin", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(native, pluginRaw) {
+		t.Fatal("Codex and Agent Plugins manifests differ")
+	}
+	var pm plugingen.CodexPluginManifest
 	if err := json.Unmarshal(pluginRaw, &pm); err != nil {
 		t.Fatalf("parse codex/plugin.json: %v", err)
 	}
@@ -174,12 +182,16 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 		t.Fatalf("plugin.json missing valid extensions.com.openai block: %+v", pm.Extensions)
 	}
 
+	if pm.Hooks != "./hooks.json" {
+		t.Fatalf("native Codex manifest hooks = %q, want ./hooks.json", pm.Hooks)
+	}
+
 	// 2. Validate codex/.mcp.json.
 	mcpRaw, err := os.ReadFile(filepath.Join(codexDir, ".mcp.json"))
 	if err != nil {
 		t.Fatalf("read codex/.mcp.json: %v", err)
 	}
-	var mc codexMCPConfig
+	var mc plugingen.CodexMCPConfig
 	if err := json.Unmarshal(mcpRaw, &mc); err != nil {
 		t.Fatalf("parse codex/.mcp.json: %v", err)
 	}
@@ -197,7 +209,7 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read codex/hooks.json: %v", err)
 	}
-	var hc codexHooksConfig
+	var hc plugingen.CodexHooksConfig
 	if err := json.Unmarshal(hooksRaw, &hc); err != nil {
 		t.Fatalf("parse codex/hooks.json: %v", err)
 	}

@@ -1,0 +1,41 @@
+{
+  "name": "codex-nectere",
+  "displayName": "Nectere",
+  "version": "1.12.1",
+  "category": "agents",
+  "author": "Will Beebe",
+  "homepage": "https://nectere.fyi",
+  "repository": "https://github.com/WillBeebe/nectere",
+  "description": "Run coordinated multi-agent swarms and dynamic workflows in OpenAI Codex. Fan out parallel specialist agents on one shared codebase, share single-flight builds and tests, gate merges on independent reviewers, connect locally to sibling hosts, and inspect live graphs in your browser.",
+  "keywords": [
+    "codex",
+    "swarm",
+    "multi-agent",
+    "nexum",
+    "dag",
+    "accords",
+    "verification",
+    "orchestration",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks.json",
+  "agents": "./agents/",
+  "instructions": "./AGENTS.md",
+  "extensions": {
+    "com.openai": {
+      "schema": "agent-plugins/1.0.0",
+      "category": "Developer Tools",
+      "skills": "./skills/",
+      "mcpServers": "./.mcp.json",
+      "hooks": "./hooks.json",
+      "agents": "./agents/",
+      "instructions": "./AGENTS.md",
+      "defaultPrompt": [
+        "/nectere — spin up a coordinated multi-agent swarm with parallel workers and independent review",
+        "Inspect live Nectere swarm graphs, board updates, and verified handoffs"
+      ]
+    }
+  }
+}

@@ -123,7 +123,7 @@ def verify_archive(dist_dir, host, target_os, arch, revision):
         required.update({"opencode.json", "AGENTS.md", "plugins/nectere.ts", "commands/nectere.md", "docs/OPENCODE_DRIVER.md"})
     else:
         binaries["bin/dag-runner"] = "dag-runner"
-        required.update({"plugin.json", "hooks.json", ".mcp.json", "AGENTS.md", "docs/CODEX_DRIVER.md"})
+        required.update({"plugin.json", ".codex-plugin/plugin.json", "hooks.json", ".mcp.json", "AGENTS.md", "docs/CODEX_DRIVER.md"})
 
     required.update(binaries)
     seen = set()
@@ -147,6 +147,10 @@ def verify_archive(dist_dir, host, target_os, arch, revision):
                 if member in seen or not entry.isfile() or entry.size == 0:
                     raise ValueError(f"invalid or duplicate archive member: {entry.name}")
                 seen.add(member)
+                if member == ".codex-plugin/plugin.json":
+                    with bundle.extractfile(entry) as reader:
+                        if json.load(reader).get("hooks") != "./hooks.json":
+                            raise ValueError(f"{entry.name} must declare ./hooks.json")
                 if member in binaries:
                     if not entry.mode & 0o100:
                         raise ValueError(f"{entry.name} lacks execute permission")
