@@ -5,6 +5,12 @@
 
   const USAGE_CACHE_MAX = 64;
   const ACTIVE_CACHE_MAX = 64;
+  const ACTIVE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+  const CHILD_CACHE_MAX = 64;
+  const BOARD_SWARM_MAX = 24;
+  const BLACKBOARD_SWARM_MAX = 24;
+  const PROOFS_SWARM_MAX = 16;
+  const TREE_ROOT_MAX = 24;
   const BOARD_MAX_ENTRIES = 600;
   const WS_EVENTS_MAX = 200;
   const MAX_REENTRANT_PASSES = 64;
@@ -575,16 +581,48 @@
 
   // --- Pure Helpers for Reducers ---
 
-  function lruPutRecord(byId, order, id, value, maxEntries) {
+  function estimateSwarmBytes(sw) {
+    if (!sw || typeof sw !== 'object') return 0;
+    const tCount = sw.tasks ? Object.keys(sw.tasks).length : 0;
+    const mCount = sw.members ? Object.keys(sw.members).length : 0;
+    const aCount = Array.isArray(sw.accords) ? sw.accords.length : (sw.accords ? Object.keys(sw.accords).length : 0);
+    const attnCount = Array.isArray(sw.attention) ? sw.attention.length : 0;
+    return 4096 + tCount * 1024 + mCount * 512 + aCount * 512 + attnCount * 512;
+  }
+
+  function lruPutRecord(byId, order, id, value, maxEntries, maxBytes = 0, sizeFn = null) {
     if (!id) return { byId, order };
     const nextOrder = order.filter((k) => k !== id);
     nextOrder.push(id);
     const nextById = { ...byId, [id]: value };
-    while (nextOrder.length > maxEntries) {
+    let totalBytes = 0;
+    const useBytes = maxBytes > 0 && typeof sizeFn === 'function';
+    if (useBytes) {
+      for (let i = 0; i < nextOrder.length; i += 1) totalBytes += sizeFn(nextById[nextOrder[i]]);
+    }
+    while (nextOrder.length > maxEntries || (useBytes && totalBytes > maxBytes && nextOrder.length > 1)) {
       const evicted = nextOrder.shift();
-      if (evicted !== undefined) delete nextById[evicted];
+      if (evicted !== undefined) {
+        if (useBytes) totalBytes -= sizeFn(nextById[evicted]);
+        delete nextById[evicted];
+      }
     }
     return { byId: nextById, order: nextOrder };
+  }
+
+  function lruPutObjectMap(slice, key, value, maxEntries) {
+    const next = { ...slice };
+    if (hasOwn(next, key)) delete next[key];
+    next[key] = value;
+    const keys = Object.keys(next);
+    let remaining = keys.length;
+    for (let i = 0; i < keys.length && remaining > maxEntries; i += 1) {
+      if (keys[i] !== key) {
+        delete next[keys[i]];
+        remaining -= 1;
+      }
+    }
+    return next;
   }
 
   function attentionVersionSig(sw) {
@@ -698,7 +736,7 @@
     const prev = slice[sid] || EMPTY_BOARD;
     const next = { ...prev, ...patch };
     if (shallowEqual(prev, next)) return slice;
-    return { ...slice, [sid]: next };
+    return lruPutObjectMap(slice, sid, next, BOARD_SWARM_MAX);
   }
 
   function setSwarmBlackboardEntry(slice, sid, patch) {
@@ -706,7 +744,7 @@
     const prev = slice[sid] || EMPTY_BLACKBOARD;
     const next = { ...prev, ...patch };
     if (shallowEqual(prev, next)) return slice;
-    return { ...slice, [sid]: next };
+    return lruPutObjectMap(slice, sid, next, BLACKBOARD_SWARM_MAX);
   }
 
   function setSwarmProofEntry(slice, sid, patch) {
@@ -714,7 +752,7 @@
     const prev = slice[sid] || EMPTY_PROOFS;
     const next = { ...prev, ...patch };
     if (shallowEqual(prev, next)) return slice;
-    return { ...slice, [sid]: next };
+    return lruPutObjectMap(slice, sid, next, PROOFS_SWARM_MAX);
   }
 
   function extractSwarmId(payload) {
@@ -733,7 +771,8 @@
 
 
   N._storeInternals = {
-    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, BOARD_MAX_ENTRIES, WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
+    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, CHILD_CACHE_MAX, TREE_ROOT_MAX,
+    BOARD_MAX_ENTRIES, WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
     VALID_SUBTABS, VALID_BOARD_KINDS, VALID_BB_KINDS, VALID_SWITCHER_FILTERS,
     GRAPH_BG_TEXTURE_STORAGE_KEY,
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS, ZERO_SUBTAB_COUNTS,
@@ -742,7 +781,7 @@
     normalizeProgressStyle, normalizeGraphBgTheme, normalizeGraphBgTexture,
     normalizePlasmaBrightness, normalizeUIScale,
     shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createInitialState,
-    lruPutRecord, mergeBoardEntries, upsertBlackboardEntries, toggleArrayItem,
+    estimateSwarmBytes, lruPutRecord, lruPutObjectMap, mergeBoardEntries, upsertBlackboardEntries, toggleArrayItem,
     setSwarmBoardEntry, setSwarmBlackboardEntry, setSwarmProofEntry,
     extractSwarmId, currentActiveIdFromState, hydrateTargetSwarmId,
   };

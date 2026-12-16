@@ -14,8 +14,9 @@
   } = G;
 
   const VIRTUAL_NODE_THRESHOLD = 48;
-  const LOD_PROXY_ZOOM = 0.48;
-  const LOD_PROXY_VISIBLE_MAX = 120;
+  const LOD_PROXY_ZOOM = 0.80;
+  const LOD_PROXY_VISIBLE_MAX = 64;
+  const MANY_EDGES_THRESHOLD = 20;
   const LAYOUT_CACHE_MAX = 8;
   const CRIT_FLUSH_MIN_MS = 500;
   const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
@@ -76,6 +77,8 @@
     let coalesceTimer = null;
     let coalesceDueAt = 0;
     let suppressClickTimer = null;
+    let wheelInteractingTimer = null;
+    let cachedVpRect = null;
     let virtRaf = 0;
     let pendingRaw = null;
     let pendingCrit = false;
@@ -89,6 +92,7 @@
     let cachedPadTop = 52;
     let isVirtualized = false;
     let useProxyLod = false;
+    let lastManyEdges = false;
     let hasRunning = false;
     let firstRunningKey = '';
     let mountedEpoch = 0;
@@ -102,6 +106,7 @@
 
     svg.innerHTML = '';
     const defs = addSvg(svg, 'defs', {});
+    const sharedDefs = { rootDefs: defs, cache: new Map(), prefix };
     const marker = addSvg(defs, 'marker', {
       id: markerId, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 9, markerHeight: 9, orient: 'auto', markerUnits: 'userSpaceOnUse',
     });
@@ -560,7 +565,7 @@
             gyroUnregisterSubtree(ex);
             removeEl(ex);
           }
-          const el = wantLod === 'proxy' ? createProxyNodeElement(n, box) : createNodeElement(n, box, markerId);
+          const el = wantLod === 'proxy' ? createProxyNodeElement(n, box) : createNodeElement(n, box, markerId, sharedDefs);
           el._refs.kindSig = kindSig;
           nodeEls.set(nk, el);
           nodesTarget.appendChild(el);
@@ -598,6 +603,12 @@
       if (nodesFrag && hasNewNodes) nodesLayer.appendChild(nodesFrag);
       if (docksFrag && hasNewDocks) docksLayer.appendChild(docksFrag);
 
+      const nextManyEdges = edgeEls.size > MANY_EDGES_THRESHOLD;
+      if (nextManyEdges !== lastManyEdges) {
+        lastManyEdges = nextManyEdges;
+        if (nextManyEdges) svg.setAttribute('data-many-edges', '1');
+        else svg.removeAttribute('data-many-edges');
+      }
       if (membershipChanged) mountedEpoch += 1;
       useProxyLod = nextUseProxy;
       patchStates(allowEcho, inVisKeys);
@@ -695,6 +706,10 @@
       lastHighlightSig = '';
       lastTabindexSig = '';
       useProxyLod = false;
+      if (lastManyEdges) {
+        lastManyEdges = false;
+        svg.removeAttribute('data-many-edges');
+      }
       mountedEpoch += 1;
       gyroPrune();
     }
@@ -1047,7 +1062,15 @@
     const onWheel = (e) => {
       if ((!e.ctrlKey && !e.metaKey) || !viewModel.nodes.length) return;
       e.preventDefault();
-      const r = viewport.getBoundingClientRect();
+      if (!cachedVpRect) cachedVpRect = viewport.getBoundingClientRect();
+      const r = cachedVpRect;
+      viewport.setAttribute?.('data-interacting', '1');
+      if (wheelInteractingTimer) clearTimeout(wheelInteractingTimer);
+      wheelInteractingTimer = setTimeout(() => {
+        wheelInteractingTimer = null;
+        cachedVpRect = null;
+        if (!destroyed) viewport.removeAttribute?.('data-interacting');
+      }, 160);
       zoomAt(Math.min(2.2, Math.max(minZoom(), vp.k * (e.deltaY < 0 ? 1.12 : 0.89))), e.clientX - r.left, e.clientY - r.top);
     };
     viewport.addEventListener('wheel', onWheel, { passive: false });
@@ -1291,6 +1314,9 @@
         if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
         coalesceDueAt = 0;
         if (suppressClickTimer) { clearTimeout(suppressClickTimer); suppressClickTimer = null; }
+        if (wheelInteractingTimer) { clearTimeout(wheelInteractingTimer); wheelInteractingTimer = null; }
+        cachedVpRect = null;
+        viewport.removeAttribute?.('data-interacting');
         if (virtRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(virtRaf); virtRaf = 0; }
         if (syncingScrollRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(syncingScrollRaf); syncingScrollRaf = 0; }
         pendingRaw = null;
@@ -1309,6 +1335,7 @@
         svg.removeEventListener?.('pointerleave', onSvgPointerLeave);
         svg.removeEventListener?.('keydown', onSvgKeyDown);
         clearLayers();
+        sharedDefs.cache.clear();
         layoutCache.clear();
         expandedClusters.clear();
         prevBuckets.clear();

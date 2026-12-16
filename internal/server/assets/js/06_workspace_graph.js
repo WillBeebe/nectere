@@ -516,6 +516,43 @@
     return { hasFocus: true, focusId: cleanFocus, activeSwarms, activeLinks };
   }
 
+  const MINI_DAG_TASK_CAP = 24;
+  const MINI_DAG_EMPTY_H = 52;
+  const MINI_DAG_SUMMARY_H = 106;
+  const MINI_DAG_HEADER_H = 22;
+  const MINI_DAG_CARD_H = 44;
+  const MINI_DAG_ROW_GAP = 10;
+
+  function groupNodesByWave(nodes) {
+    const byWave = new Map();
+    for (const node of nodes) {
+      const w = node.wave;
+      let list = byWave.get(w);
+      if (!list) {
+        list = [];
+        byWave.set(w, list);
+      }
+      list.push(node);
+    }
+    const waves = Array.from(byWave.keys()).sort((a, b) => a - b);
+    return { byWave, waves };
+  }
+
+  function measureMiniDagHeight(swarm) {
+    const nodes = swarm?.nodes || [];
+    if (!nodes.length) return MINI_DAG_EMPTY_H;
+    if (nodes.length > MINI_DAG_TASK_CAP) return MINI_DAG_SUMMARY_H;
+    const waveCounts = new Map();
+    let maxRows = 1;
+    for (const node of nodes) {
+      const w = node.wave;
+      const c = (waveCounts.get(w) || 0) + 1;
+      waveCounts.set(w, c);
+      if (c > maxRows) maxRows = c;
+    }
+    return MINI_DAG_HEADER_H + maxRows * MINI_DAG_CARD_H + Math.max(0, maxRows - 1) * MINI_DAG_ROW_GAP;
+  }
+
   function renderNestedMiniDag(swarm, originX, originY, innerW) {
     const g = svgNode('g', { class: 'ws-mini-dag' });
     if (!swarm.nodes.length) {
@@ -534,22 +571,136 @@
         class: 'ws-svg-muted',
         'font-size': 12,
       }, hint));
-      return { group: g, height: 52 };
+      return { group: g, height: MINI_DAG_EMPTY_H };
     }
 
-    const byWave = new Map();
-    for (const node of swarm.nodes) {
-      const w = node.wave;
-      if (!byWave.has(w)) byWave.set(w, []);
-      byWave.get(w).push(node);
-    }
-    const waves = Array.from(byWave.keys()).sort((a, b) => a - b);
+    const { byWave, waves } = groupNodesByWave(swarm.nodes);
     const waveCount = waves.length;
+
+    if (swarm.nodes.length > MINI_DAG_TASK_CAP) {
+      const boxH = MINI_DAG_SUMMARY_H - 6;
+      g.appendChild(svgNode('rect', {
+        x: originX,
+        y: originY,
+        width: innerW,
+        height: boxH,
+        rx: 10,
+        class: 'ws-mini-empty-box',
+      }));
+      const counts = { done: 0, active: 0, blocked: 0, failed: 0, waiting: 0, pending: 0 };
+      for (const n of swarm.nodes) {
+        const k = resolveStatusStyle(n.status).key;
+        if (k === 'done') counts.done += 1;
+        else if (k === 'active') counts.active += 1;
+        else if (k === 'blocked') counts.blocked += 1;
+        else if (k === 'failed') counts.failed += 1;
+        else if (k === 'waiting' || k === 'waiting_hold') counts.waiting += 1;
+        else counts.pending += 1;
+      }
+      const headLine = `${swarm.nodes.length} tasks · ${waveCount} wave${waveCount === 1 ? '' : 's'} · Open ↗ for full DAG`;
+      g.appendChild(svgNode('text', {
+        x: originX + 12,
+        y: originY + 20,
+        class: 'ws-task-title',
+        'font-size': 12,
+        'font-weight': 600,
+      }, trimText(headLine, Math.max(20, Math.floor((innerW - 24) / 6.8)))));
+
+      const pillGap = 8;
+      const pillW = 92;
+      const pillH = 26;
+      const maxSlots = Math.max(1, Math.min(6, Math.floor((innerW - 24 + pillGap) / (pillW + pillGap))));
+      const needOverflow = waveCount > maxSlots;
+      const shownWaves = needOverflow ? waves.slice(0, Math.max(1, maxSlots - 1)) : waves;
+      let px = originX + 12;
+      const py = originY + 32;
+      for (const w of shownWaves) {
+        const wNodes = byWave.get(w) || [];
+        let wDone = 0;
+        let wFailed = 0;
+        let wBlocked = 0;
+        let wActive = 0;
+        for (const n of wNodes) {
+          const sk = resolveStatusStyle(n.status).key;
+          if (sk === 'done') wDone += 1;
+          else if (sk === 'failed') wFailed += 1;
+          else if (sk === 'blocked') wBlocked += 1;
+          else if (sk === 'active') wActive += 1;
+        }
+        const stColor = wFailed ? '#f87171' : (wBlocked ? '#f59e0b' : (wActive ? '#60a5fa' : (wDone === wNodes.length ? '#34d399' : '#94a3b8')));
+        g.appendChild(svgNode('rect', {
+          x: px,
+          y: py,
+          width: pillW,
+          height: pillH,
+          rx: 7,
+          fill: 'rgba(13, 19, 30, 0.72)',
+          stroke: stColor,
+          'stroke-opacity': 0.55,
+          'stroke-width': 1.1,
+        }));
+        g.appendChild(svgNode('circle', {
+          cx: px + 11,
+          cy: py + pillH / 2,
+          r: 3.5,
+          fill: stColor,
+        }));
+        g.appendChild(svgNode('text', {
+          x: px + 19,
+          y: py + 17,
+          class: 'ws-task-title',
+          'font-size': 12,
+          'font-weight': 600,
+        }, trimText(`W${w} ${wDone}/${wNodes.length}`, 10)));
+        px += pillW + pillGap;
+      }
+      if (needOverflow) {
+        const rem = waveCount - shownWaves.length;
+        const remW = Math.max(68, Math.min(pillW, originX + innerW - 12 - px));
+        if (remW >= 54) {
+          g.appendChild(svgNode('rect', {
+            x: px,
+            y: py,
+            width: remW,
+            height: pillH,
+            rx: 7,
+            fill: 'rgba(148, 163, 184, 0.12)',
+            stroke: 'rgba(148, 163, 184, 0.35)',
+            'stroke-width': 1,
+          }));
+          g.appendChild(svgNode('text', {
+            x: px + remW / 2,
+            y: py + 17,
+            'text-anchor': 'middle',
+            class: 'ws-svg-muted',
+            'font-size': 12,
+          }, `+${rem}W`));
+        }
+      }
+
+      const statusParts = [
+        `${counts.done} done`,
+        counts.active ? `${counts.active} active` : '',
+        counts.waiting ? `${counts.waiting} waiting` : '',
+        counts.blocked ? `${counts.blocked} blocked` : '',
+        counts.failed ? `${counts.failed} failed` : '',
+        counts.pending ? `${counts.pending} pending` : '',
+      ].filter(Boolean);
+      g.appendChild(svgNode('text', {
+        x: originX + 12,
+        y: originY + 80,
+        class: 'ws-svg-muted',
+        'font-size': 12,
+      }, trimText(statusParts.join(' · '), Math.max(20, Math.floor((innerW - 24) / 6.7)))));
+
+      return { group: g, height: MINI_DAG_SUMMARY_H };
+    }
+
     const colGap = 24;
     const colW = Math.max(148, Math.floor((innerW - Math.max(0, waveCount - 1) * colGap) / waveCount));
-    const cardH = 44;
-    const rowGap = 10;
-    const headerH = 22;
+    const cardH = MINI_DAG_CARD_H;
+    const rowGap = MINI_DAG_ROW_GAP;
+    const headerH = MINI_DAG_HEADER_H;
 
     const nodeRects = new Map();
     let maxRows = 1;
@@ -877,22 +1028,24 @@
     const d = `M ${x1.toFixed(1)},${y1.toFixed(1)} C ${cx1.toFixed(1)},${cy1.toFixed(1)} ${cx2.toFixed(1)},${cy2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`;
     const group = svgNode('g', {
       class: `ws-link-arc is-${kind}${active ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`,
+      'data-ws-link-idx': String(idx),
       'data-ws-link-kind': kind,
       'data-ws-from': link.from,
       'data-ws-to': link.to,
     });
 
-    group.appendChild(svgNode('path', {
+    const haloEl = svgNode('path', {
       d,
       fill: 'none',
       stroke: color,
       'stroke-opacity': dimmed ? 0.12 : 0.22,
       'stroke-width': active ? 7 : 5,
       class: 'ws-link-halo',
-    }));
+    });
+    group.appendChild(haloEl);
 
     const markerUrl = markerIds[kind] ? `url(#${markerIds[kind]})` : null;
-    group.appendChild(svgNode('path', {
+    const flowEl = svgNode('path', {
       d,
       fill: 'none',
       stroke: color,
@@ -901,7 +1054,8 @@
       'stroke-dasharray': kind === 'lineage' ? 'none' : '8 6',
       'marker-end': markerUrl,
       class: kind === 'lineage' ? 'ws-arc-lineage' : 'ws-arc-flow',
-    }));
+    });
+    group.appendChild(flowEl);
 
     const badgeRaw = link.kind === 'overlap'
       ? (link.paths.length ? `overlap: ${trimText(link.paths[0], 18)}${link.paths.length > 1 ? ` +${link.paths.length - 1}` : ''}` : (link.label || 'overlap'))
@@ -909,7 +1063,7 @@
     const badgeLabel = trimText(badgeRaw, 26);
     const badgeW = clamp(badgeLabel.length * 7.2 + 20, 64, 210);
     const pill = svgNode('g', { class: 'ws-link-pill' });
-    pill.appendChild(svgNode('rect', {
+    const pillBgEl = svgNode('rect', {
       x: (midX - badgeW / 2).toFixed(1),
       y: (midY - 12).toFixed(1),
       width: badgeW.toFixed(1),
@@ -920,7 +1074,8 @@
       'stroke-opacity': dimmed ? 0.28 : 0.78,
       'stroke-width': 1.2,
       class: 'ws-link-pill-bg',
-    }));
+    });
+    pill.appendChild(pillBgEl);
     pill.appendChild(svgNode('text', {
       x: midX.toFixed(1),
       y: (midY + 4).toFixed(1),
@@ -931,6 +1086,7 @@
       class: 'ws-link-pill-text',
     }, badgeLabel));
     group.appendChild(pill);
+    group._wsLinkRefs = { idx, haloEl, flowEl, pillBgEl };
 
     return group;
   }
@@ -968,10 +1124,11 @@
   }
 
   N._wsGraphInternals = {
+    MINI_DAG_TASK_CAP,
     safeNum, clamp, trimText, formatTok, formatPct,
     svgNode, htmlNode, clearChildren,
     resolveStatusStyle, buildOrbGroup, buildDiveButton, buildProgressCrown,
     normalizeWorkspaceGraph, computeFocusState,
-    renderNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
+    measureMiniDagHeight, renderNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

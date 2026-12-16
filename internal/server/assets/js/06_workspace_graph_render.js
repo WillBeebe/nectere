@@ -4,13 +4,16 @@
 
   const N = (root.__nectere = root.__nectere || {});
   const {
+    MINI_DAG_TASK_CAP,
     safeNum, clamp, trimText, formatTok, formatPct,
     svgNode, htmlNode, clearChildren,
     resolveStatusStyle, buildOrbGroup, buildDiveButton, buildProgressCrown,
     normalizeWorkspaceGraph, computeFocusState,
-    renderNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
+    measureMiniDagHeight, renderNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
   } = N._wsGraphInternals;
 
+  const METRO_WAVE_PILL_CAP = 5;
+  const WS_MANY_EDGES_THRESHOLD = 20;
   const mountMap = new WeakMap();
   let mountSeq = 0;
   let lastContainer = null;
@@ -27,13 +30,14 @@
 
     const prepared = swarms.map((sw, idx) => {
       const waveSet = new Set(sw.nodes.map((n) => n.wave));
-      const waveCount = Math.max(1, waveSet.size);
-      const minForWaves = padX * 2 + waveCount * 156 + Math.max(0, waveCount - 1) * 24;
+      const rawWaveCount = Math.max(1, waveSet.size);
+      const effWaveCount = sw.nodes.length > MINI_DAG_TASK_CAP ? Math.min(rawWaveCount, 4) : rawWaveCount;
+      const minForWaves = padX * 2 + effWaveCount * 156 + Math.max(0, effWaveCount - 1) * 24;
       const baseW = cols === 1 ? clamp(viewportW - margin * 2, 460, 740) : 480;
       const cardW = Math.max(baseW, minForWaves);
-      const mini = renderNestedMiniDag(sw, 0, 0, cardW - padX * 2);
-      const cardH = headerH + mini.height + padBottom;
-      return { sw, idx, cardW, cardH, mini };
+      const miniH = measureMiniDagHeight(sw);
+      const cardH = headerH + miniH + padBottom;
+      return { sw, idx, cardW, cardH };
     });
 
     const colWidths = new Array(cols).fill(480);
@@ -64,6 +68,7 @@
 
     const anchors = new Map();
     const portalLayer = svgNode('g', { class: 'ws-portals-layer' });
+    const portalRefs = [];
 
     prepared.forEach((item, idx) => {
       const sw = item.sw;
@@ -94,7 +99,7 @@
         'data-ws-portal-swarm': sw.swarm_id,
       });
 
-      portal.appendChild(svgNode('rect', {
+      const glassEl = svgNode('rect', {
         x,
         y,
         width: w,
@@ -103,7 +108,9 @@
         class: 'ws-portal-glass',
         stroke: isFocused ? sw.element.colors[0] : 'rgba(148, 163, 184, 0.28)',
         'stroke-width': isFocused ? 2 : 1.2,
-      }));
+      });
+      portal.appendChild(glassEl);
+      portalRefs.push({ swarmId: sw.swarm_id, color: sw.element.colors[0], portalEl: portal, glassEl });
 
       portal.appendChild(buildProgressCrown(x + 12, y + 8, w - 24, 6, sw, `${uid}-crown-${idx}`));
       portal.appendChild(buildOrbGroup(x + 36, y + 40, 18, sw.element));
@@ -146,6 +153,7 @@
 
     const linksLayer = svgNode('g', { class: 'ws-links-layer' });
     const pairSlots = new Map();
+    const linkArcs = [];
     model.links.forEach((lnk, idx) => {
       const src = anchors.get(lnk.from);
       const dst = anchors.get(lnk.to);
@@ -153,7 +161,9 @@
       const pairKey = [lnk.from, lnk.to].sort().join('\0');
       const slot = pairSlots.get(pairKey) || 0;
       pairSlots.set(pairKey, slot + 1);
-      linksLayer.appendChild(buildCrossLinkArc(lnk, idx, src, dst, focus, 'portals', slot, markerIds));
+      const arcEl = buildCrossLinkArc(lnk, idx, src, dst, focus, 'portals', slot, markerIds);
+      linkArcs.push({ idx, el: arcEl });
+      linksLayer.appendChild(arcEl);
     });
 
     world.appendChild(linksLayer);
@@ -163,6 +173,9 @@
     return {
       width: Math.max(totalGridW + margin * 2, dock.width + margin * 2),
       height: dockStartY + dock.height + margin,
+      portalRefs,
+      metroRefs: null,
+      linkArcs,
     };
   }
 
@@ -221,15 +234,18 @@
     let curY = margin + headerH + 14;
     for (const sw of swarms) {
       const byWave = new Map();
+      const capWavePills = sw.nodes.length > MINI_DAG_TASK_CAP;
       let maxInWave = 1;
       for (const n of sw.nodes) {
         if (!byWave.has(n.wave)) byWave.set(n.wave, []);
-        const list = byWave.get(n.wave);
-        list.push(n);
-        maxInWave = Math.max(maxInWave, list.length);
+        byWave.get(n.wave).push(n);
+      }
+      for (const list of byWave.values()) {
+        const visCount = capWavePills && list.length > METRO_WAVE_PILL_CAP ? (METRO_WAVE_PILL_CAP + 1) : list.length;
+        maxInWave = Math.max(maxInWave, visCount);
       }
       const laneH = Math.max(106, lanePadY * 2 + maxInWave * pillH + Math.max(0, maxInWave - 1) * pillGap);
-      rowLayouts.push({ sw, y: curY, h: laneH, byWave });
+      rowLayouts.push({ sw, y: curY, h: laneH, byWave, capWavePills });
       curY += laneH + rowGap;
     }
 
@@ -251,6 +267,7 @@
 
     const anchors = new Map();
     const lanesLayer = svgNode('g', { class: 'ws-metro-lanes' });
+    const metroRefs = [];
 
     rowLayouts.forEach((row, idx) => {
       const sw = row.sw;
@@ -272,9 +289,10 @@
 
       const lane = svgNode('g', {
         class: `ws-metro-lane${isFocused ? ' is-focused' : ''}${isDimmed ? ' is-dimmed' : ''}`,
+        'data-ws-swarm-id': sw.swarm_id,
       });
 
-      lane.appendChild(svgNode('rect', {
+      const laneBg = svgNode('rect', {
         x: margin,
         y: row.y,
         width: laneTotalW,
@@ -283,7 +301,8 @@
         class: 'ws-metro-lane-bg',
         stroke: isFocused ? sw.element.colors[0] : 'rgba(148, 163, 184, 0.22)',
         'stroke-width': isFocused ? 2 : 1.1,
-      }));
+      });
+      lane.appendChild(laneBg);
 
       lane.appendChild(svgNode('line', {
         x1: matrixLeft,
@@ -299,6 +318,7 @@
         class: `ws-portal-card ws-metro-rail${isFocused ? ' is-focused' : ''}`,
         'data-ws-portal-swarm': sw.swarm_id,
       });
+      metroRefs.push({ swarmId: sw.swarm_id, color: sw.element.colors[0], laneEl: lane, bgEl: laneBg, railEl: rail });
       rail.appendChild(svgNode('rect', {
         x: margin + 2,
         y: row.y + 2,
@@ -334,12 +354,16 @@
       lane.appendChild(rail);
 
       for (let w = 0; w < waveCols; w += 1) {
-        const list = row.byWave.get(w) || [];
-        if (!list.length) continue;
+        const fullList = row.byWave.get(w) || [];
+        if (!fullList.length) continue;
+        const overflow = row.capWavePills && fullList.length > METRO_WAVE_PILL_CAP
+          ? (fullList.length - METRO_WAVE_PILL_CAP) : 0;
+        const visList = overflow ? fullList.slice(0, METRO_WAVE_PILL_CAP) : fullList;
+        const totalItems = visList.length + (overflow ? 1 : 0);
         const px = matrixLeft + w * (colW + colGap) + 6;
-        const totalStackH = list.length * pillH + Math.max(0, list.length - 1) * pillGap;
+        const totalStackH = totalItems * pillH + Math.max(0, totalItems - 1) * pillGap;
         const startPillY = row.y + Math.max(lanePadY, (row.h - totalStackH) / 2);
-        list.forEach((node, nIdx) => {
+        visList.forEach((node, nIdx) => {
           const py = startPillY + nIdx * (pillH + pillGap);
           const st = resolveStatusStyle(node.status);
           const pill = svgNode('g', { class: 'ws-metro-pill', 'data-ws-task': node.name });
@@ -370,6 +394,28 @@
           }, trimText(node.label || node.name, 19)));
           lane.appendChild(pill);
         });
+        if (overflow > 0) {
+          const py = startPillY + visList.length * (pillH + pillGap);
+          const morePill = svgNode('g', { class: 'ws-metro-pill is-summary' });
+          morePill.appendChild(svgNode('rect', {
+            x: px,
+            y: py,
+            width: colW - 12,
+            height: pillH,
+            rx: 9,
+            fill: 'rgba(148, 163, 184, 0.12)',
+            stroke: 'rgba(148, 163, 184, 0.35)',
+            'stroke-width': 1.1,
+          }));
+          morePill.appendChild(svgNode('text', {
+            x: px + (colW - 12) / 2,
+            y: py + 21,
+            'text-anchor': 'middle',
+            class: 'ws-svg-muted',
+            'font-size': 12,
+          }, `+${overflow} more tasks`));
+          lane.appendChild(morePill);
+        }
       }
       lanesLayer.appendChild(lane);
     });
@@ -380,11 +426,14 @@
     const linksLayer = svgNode('g', { class: 'ws-links-layer' });
     let rightBowMax = 0;
     let jumpIdx = 0;
+    const linkArcs = [];
     model.links.forEach((lnk, idx) => {
       const src = anchors.get(lnk.from);
       const dst = anchors.get(lnk.to);
       if (!src || !dst || lnk.from === lnk.to) return;
-      linksLayer.appendChild(buildCrossLinkArc(lnk, idx, src, dst, focus, 'metro', jumpIdx, markerIds));
+      const arcEl = buildCrossLinkArc(lnk, idx, src, dst, focus, 'metro', jumpIdx, markerIds);
+      linkArcs.push({ idx, el: arcEl });
+      linksLayer.appendChild(arcEl);
       rightBowMax = Math.max(rightBowMax, 130 + (jumpIdx % 5) * 28);
       jumpIdx += 1;
     });
@@ -397,7 +446,142 @@
 
     const contentW = Math.max(margin * 2 + laneTotalW + rightBowMax, margin * 2 + dock.width + rightBowMax);
     const contentH = dockY + dock.height + margin;
-    return { width: contentW, height: Math.max(contentH, 240) };
+    return {
+      width: contentW,
+      height: Math.max(contentH, 240),
+      portalRefs: null,
+      metroRefs,
+      linkArcs,
+    };
+  }
+
+  function getCachedRect(mount) {
+    const el = mount?.el;
+    if (!el || typeof el.getBoundingClientRect !== 'function') {
+      return { left: 0, top: 0, width: 960, height: 560 };
+    }
+    if (!mount.cachedRect) {
+      const r = el.getBoundingClientRect();
+      if (r && r.width > 40 && r.height > 40) {
+        mount.cachedRect = r;
+      } else {
+        return { left: safeNum(r?.left, 0), top: safeNum(r?.top, 0), width: 960, height: 560 };
+      }
+    }
+    return mount.cachedRect;
+  }
+
+  function scheduleTransformApply(mount) {
+    if (!mount || mount.transformRaf) return;
+    if (typeof root.requestAnimationFrame !== 'function') {
+      applyWorldTransform(mount);
+      return;
+    }
+    mount.transformRaf = root.requestAnimationFrame(() => {
+      mount.transformRaf = 0;
+      applyWorldTransform(mount);
+    });
+  }
+
+  function computeSceneSig(model, layout, rectW) {
+    const F = '\x1f';
+    const R = '\x1e';
+    const swarmParts = model.swarms.map((sw) => {
+      const nodeSig = (sw.nodes || []).map((n) => [
+        n.name, n.label, n.status, n.assignee, n.host, n.wave,
+        (n.depends_on || []).join(','), n.generation, (n.owned_paths || []).join(','),
+      ].join(F)).join(';');
+      const edgeSig = (sw.edges || []).map((e) => `${e.from}>${e.to}`).join(';');
+      return [
+        sw.swarm_id, sw.parent_swarm_id, sw.title, sw.goal, sw.status, sw.branch,
+        sw.isolated_worktree ? 1 : 0, sw.active_agents, sw.total_agents,
+        sw.effective_pct, sw.done_tasks, sw.total_tasks, sw.total_tokens,
+        sw.dominant_model, sw.element_key, sw.element?.id || '', nodeSig, edgeSig,
+      ].join(F);
+    }).join(R);
+    const soloSig = model.solos.map((s) => [
+      s.session_id, s.conv_id, s.label, s.branch, s.goal, (s.claimed_paths || []).join(','),
+    ].join(F)).join(R);
+    const remSig = model.remotes.map((r) => [
+      r.session_id, r.full_session_id, r.peer_prefix, r.host_label, r.title, r.branch, r.kind,
+    ].join(F)).join(R);
+    const ovSig = model.overlaps.map((o) => [
+      o.path, o.seq, (o.owners || []).join(','), o.body,
+    ].join(F)).join(R);
+    const lnkSig = model.links.map((l) => [
+      `${l.from}>${l.to}`, l.kind, l.intent, l.label, (l.paths || []).join(','), l.seq, l.body,
+    ].join(F)).join(R);
+    return [
+      layout, Math.round(rectW), model.wsKey, model.repoName, model.branch, model.headSha,
+      model.dirtyUnmerged ? 1 : 0, swarmParts, soloSig, remSig, ovSig, lnkSig,
+    ].join('||');
+  }
+
+  function patchFocusInPlace(mount, focus) {
+    if (!mount) return;
+    const refs = mount.focusRefs;
+    if (refs?.portalRefs) {
+      for (let i = 0; i < refs.portalRefs.length; i += 1) {
+        const ref = refs.portalRefs[i];
+        const isFocused = focus.focusId === ref.swarmId;
+        const isDimmed = focus.hasFocus && !focus.activeSwarms.has(ref.swarmId);
+        ref.portalEl.classList?.toggle('is-focused', isFocused);
+        ref.portalEl.classList?.toggle('is-dimmed', isDimmed);
+        ref.glassEl.setAttribute('stroke', isFocused ? ref.color : 'rgba(148, 163, 184, 0.28)');
+        ref.glassEl.setAttribute('stroke-width', String(isFocused ? 2 : 1.2));
+      }
+    }
+    if (refs?.metroRefs) {
+      for (let i = 0; i < refs.metroRefs.length; i += 1) {
+        const ref = refs.metroRefs[i];
+        const isFocused = focus.focusId === ref.swarmId;
+        const isDimmed = focus.hasFocus && !focus.activeSwarms.has(ref.swarmId);
+        ref.laneEl.classList?.toggle('is-focused', isFocused);
+        ref.laneEl.classList?.toggle('is-dimmed', isDimmed);
+        ref.bgEl.setAttribute('stroke', isFocused ? ref.color : 'rgba(148, 163, 184, 0.22)');
+        ref.bgEl.setAttribute('stroke-width', String(isFocused ? 2 : 1.1));
+        ref.railEl.classList?.toggle('is-focused', isFocused);
+      }
+    }
+    if (refs?.linkArcs) {
+      for (let i = 0; i < refs.linkArcs.length; i += 1) {
+        const entry = refs.linkArcs[i];
+        const dimmed = focus.hasFocus && !focus.activeLinks.has(entry.idx);
+        const active = focus.hasFocus && focus.activeLinks.has(entry.idx);
+        entry.el.classList?.toggle('is-focused', active);
+        entry.el.classList?.toggle('is-dimmed', dimmed);
+        const lr = entry.el._wsLinkRefs;
+        if (lr) {
+          lr.haloEl?.setAttribute('stroke-opacity', String(dimmed ? 0.12 : 0.22));
+          lr.haloEl?.setAttribute('stroke-width', String(active ? 7 : 5));
+          lr.flowEl?.setAttribute('stroke-opacity', String(dimmed ? 0.28 : 0.92));
+          lr.flowEl?.setAttribute('stroke-width', String(active ? 2.6 : 2));
+          lr.pillBgEl?.setAttribute('stroke-opacity', String(dimmed ? 0.28 : 0.78));
+        }
+      }
+    }
+    if (focus.hasFocus) {
+      const focusedSwarm = mount.model?.swarms?.find((s) => s.swarm_id === focus.focusId);
+      const label = `Focus: ${trimText(focusedSwarm?.title || focus.focusId, 20)} ×`;
+      if (!mount.focusClearBtn && mount.hudStatsEl) {
+        const clearBtn = htmlNode('button', {
+          type: 'button',
+          class: 'ws-graph-hud-btn is-focus',
+          'data-ws-hud-action': 'clear-focus',
+        }, label);
+        mount.hudStatsEl.appendChild(clearBtn);
+        mount.focusClearBtn = clearBtn;
+      } else if (mount.focusClearBtn) {
+        mount.focusClearBtn.textContent = label;
+      }
+    } else if (mount.focusClearBtn) {
+      if (mount.focusClearBtn.parentNode && typeof mount.focusClearBtn.parentNode.removeChild === 'function') {
+        mount.focusClearBtn.parentNode.removeChild(mount.focusClearBtn);
+      } else {
+        mount.focusClearBtn.remove?.();
+      }
+      mount.focusClearBtn = null;
+    }
   }
 
   function applyWorldTransform(mount) {
@@ -417,11 +601,8 @@
 
   function fitViewToContainer(mount) {
     if (!mount) return;
-    let rect = { width: 960, height: 560 };
-    if (typeof mount.el?.getBoundingClientRect === 'function') {
-      const r = mount.el.getBoundingClientRect();
-      if (r && r.width > 40 && r.height > 40) rect = r;
-    }
+    mount.cachedRect = null;
+    const rect = getCachedRect(mount);
     const cw = Math.max(320, safeNum(mount.view.contentW, 760));
     const ch = Math.max(200, safeNum(mount.view.contentH, 420));
     const availW = Math.max(240, rect.width - 36);
@@ -445,7 +626,7 @@
     mount.view.tx = cx - wx * next;
     mount.view.ty = cy - wy * next;
     mount.userAdjusted = true;
-    applyWorldTransform(mount);
+    scheduleTransformApply(mount);
   }
 
   function resolveDiveHandler(mount, swarmId) {
@@ -476,6 +657,13 @@
     const opts = mount.opts || {};
     if (typeof opts.onFocusChange === 'function') opts.onFocusChange(clean);
     else if (typeof opts.onSelectSwarm === 'function') opts.onSelectSwarm(clean);
+    if (mount.model && (mount.svgEl || mount.isEmpty)) {
+      const nextState = computeFocusState(mount.model, clean);
+      mount.focusId = nextState.focusId;
+      mount.appliedFocusId = nextState.focusId;
+      patchFocusInPlace(mount, nextState);
+      return;
+    }
     render(mount.el, mount.rawData, { ...opts, focusId: clean, preserveView: true });
   }
 
@@ -488,6 +676,7 @@
       if (ev.button !== undefined && ev.button !== 0) return;
       const target = ev.target;
       if (target?.closest?.('[data-ws-dive-swarm], [data-ws-hud-action], button')) return;
+      mount.cachedRect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
       mount.view.dragging = true;
       mount.view.moved = false;
       mount.view.startX = safeNum(ev.clientX, 0);
@@ -495,6 +684,7 @@
       mount.view.startTx = mount.view.tx;
       mount.view.startTy = mount.view.ty;
       el.classList?.add('is-panning');
+      el.setAttribute?.('data-interacting', '1');
     };
 
     const onPointerMove = (ev) => {
@@ -505,24 +695,27 @@
       mount.view.tx = mount.view.startTx + dx;
       mount.view.ty = mount.view.startTy + dy;
       mount.userAdjusted = true;
-      applyWorldTransform(mount);
+      scheduleTransformApply(mount);
     };
 
     const endDrag = () => {
       if (!mount.view.dragging) return;
       mount.view.dragging = false;
       el.classList?.remove('is-panning');
+      if (!mount.wheelInteractingTimer) el.removeAttribute?.('data-interacting');
     };
 
     const onWheel = (ev) => {
       if (typeof ev.preventDefault === 'function') ev.preventDefault();
-      let cx = 420;
-      let cy = 240;
-      if (typeof el.getBoundingClientRect === 'function') {
-        const rect = el.getBoundingClientRect();
-        cx = safeNum(ev.clientX, rect.width / 2) - rect.left;
-        cy = safeNum(ev.clientY, rect.height / 2) - rect.top;
-      }
+      const rect = getCachedRect(mount);
+      const cx = safeNum(ev.clientX, rect.width / 2) - safeNum(rect.left, 0);
+      const cy = safeNum(ev.clientY, rect.height / 2) - safeNum(rect.top, 0);
+      el.setAttribute?.('data-interacting', '1');
+      if (mount.wheelInteractingTimer) root.clearTimeout?.(mount.wheelInteractingTimer);
+      mount.wheelInteractingTimer = root.setTimeout?.(() => {
+        mount.wheelInteractingTimer = 0;
+        if (!mount.view.dragging) el.removeAttribute?.('data-interacting');
+      }, 160) || 0;
       const factor = ev.deltaY < 0 ? 1.12 : 0.89;
       zoomAroundPoint(mount, factor, cx, cy);
     };
@@ -618,12 +811,20 @@
 
     if (typeof root.ResizeObserver === 'function') {
       mount.resizeObserver = new root.ResizeObserver(() => {
+        mount.cachedRect = null;
         if (!mount.userAdjusted) fitViewToContainer(mount);
       });
       mount.resizeObserver.observe(el);
     }
 
     mount.cleanupListeners = () => {
+      if (mount.transformRaf && typeof root.cancelAnimationFrame === 'function') {
+        root.cancelAnimationFrame(mount.transformRaf);
+      }
+      mount.transformRaf = 0;
+      if (mount.wheelInteractingTimer) root.clearTimeout?.(mount.wheelInteractingTimer);
+      mount.wheelInteractingTimer = 0;
+      el.removeAttribute?.('data-interacting');
       el.removeEventListener('pointerdown', onPointerDown);
       el.removeEventListener('pointermove', onPointerMove);
       el.removeEventListener('pointerup', endDrag);
@@ -661,7 +862,11 @@
         'data-ws-hud-action': 'clear-focus',
       }, `Focus: ${trimText(focusedSwarm?.title || focus.focusId, 20)} ×`);
       stats.appendChild(clearBtn);
+      mount.focusClearBtn = clearBtn;
+    } else {
+      mount.focusClearBtn = null;
     }
+    mount.hudStatsEl = stats;
 
     const controls = htmlNode('div', { class: 'ws-graph-hud-controls' });
     controls.appendChild(htmlNode('button', {
@@ -776,32 +981,52 @@
 
     el.classList?.add('ws-graph-viewport');
     el.setAttribute?.('data-ws-layout', layout);
-    clearChildren(el);
 
-    let rectW = 960;
-    if (typeof el.getBoundingClientRect === 'function') {
-      const rect = el.getBoundingClientRect();
-      if (rect && rect.width > 60) rectW = rect.width;
+    mount.cachedRect = null;
+    const rectW = Math.max(60, safeNum(getCachedRect(mount).width, 960));
+    const isEmpty = model.swarms.length === 0 && model.solos.length === 0 && model.remotes.length === 0 && model.overlaps.length === 0;
+    const sceneSig = computeSceneSig(model, layout, rectW);
+
+    if (mount.sceneSig === sceneSig && ((isEmpty && mount.isEmpty) || (!isEmpty && mount.svgEl))) {
+      if (mount.appliedFocusId !== focus.focusId) {
+        mount.appliedFocusId = focus.focusId;
+        patchFocusInPlace(mount, focus);
+      }
+      bindViewportInteractions(mount);
+      if (!isEmpty) {
+        if (parsed.opts.preserveView || mount.userAdjusted) applyWorldTransform(mount);
+        else fitViewToContainer(mount);
+      }
+      return mount;
     }
 
-    const isEmpty = model.swarms.length === 0 && model.solos.length === 0 && model.remotes.length === 0 && model.overlaps.length === 0;
+    clearChildren(el);
+    mount.sceneSig = sceneSig;
+    mount.appliedFocusId = focus.focusId;
+    mount.isEmpty = isEmpty;
+
     if (isEmpty) {
       renderEmptyScene(el, model);
       mount.svgEl = null;
       mount.worldEl = null;
+      mount.focusRefs = null;
       el.appendChild(buildHud(mount, model, focus, layout));
       bindViewportInteractions(mount);
       return mount;
     }
 
-    const svg = svgNode('svg', {
+    const svgAttrs = {
       class: 'ws-graph-svg',
       width: '100%',
       height: '100%',
       'data-ws-layout': layout,
       role: 'img',
       'aria-label': `Workspace graph for ${model.repoName} in ${layout} layout`,
-    });
+    };
+    if (model.links.length > WS_MANY_EDGES_THRESHOLD) {
+      svgAttrs['data-many-edges'] = '1';
+    }
+    const svg = svgNode('svg', svgAttrs);
     const markerIds = appendArrowMarkers(svg, mount.uid);
     const world = svgNode('g', { class: 'ws-graph-world' });
 
@@ -813,6 +1038,11 @@
     mount.view.contentH = dims.height;
     mount.svgEl = svg;
     mount.worldEl = world;
+    mount.focusRefs = {
+      portalRefs: dims.portalRefs || null,
+      metroRefs: dims.metroRefs || null,
+      linkArcs: dims.linkArcs || [],
+    };
 
     svg.appendChild(world);
     el.appendChild(svg);
@@ -837,9 +1067,21 @@
       mount.worldEl = null;
       mount.zoomLabelEl = null;
       mount.model = null;
+      mount.rawData = null;
+      mount.opts = null;
+      mount.focusRefs = null;
+      mount.hudStatsEl = null;
+      mount.focusClearBtn = null;
+      mount.cachedRect = null;
+      mount.sceneSig = '';
+      mount.appliedFocusId = '';
+      mount.isEmpty = false;
+      mountMap.delete(el);
     }
+    if (lastContainer === el) lastContainer = null;
     clearChildren(el);
     el.classList?.remove('is-panning');
+    el.removeAttribute?.('data-interacting');
   }
 
   function resetView(containerEl) {

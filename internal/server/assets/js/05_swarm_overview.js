@@ -228,12 +228,18 @@
       const prog = det ? computeEffectiveProgress(det) : null;
       const tasksObj = det?.tasks || {};
       const taskOrder = det?.task_order?.length ? det.task_order : Object.keys(tasksObj);
+      const taskById = det ? new Map() : null;
+      if (det) {
+        for (const t of Object.values(tasksObj)) {
+          if (t?.task_id && t?.name) taskById.set(t.task_id, t.name);
+        }
+      }
       const nodes = det ? taskOrder.map((name) => {
         const t = tasksObj[name];
         return {
           name, label: humanizeTaskTitle(name), status: t?.status || 'pending',
           assignee: t?.assignee || '', host: t?.host || '', wave: 0,
-          depends_on: taskUpstreamDeps(t, tasksObj), generation: t?.generation || 1,
+          depends_on: taskUpstreamDeps(t, taskById), generation: t?.generation || 1,
           owned_paths: Array.isArray(t?.owned_paths) ? t.owned_paths : [],
         };
       }) : [];

@@ -3,7 +3,7 @@
   const G = N._graphInternals;
   const {
     LA_BINS, LA_CELL_H, LA_CELL_W, LA_FONT5X7, LA_RAMP, LA_TEX_STORAGE_KEY,
-    LA_THEMES, LA_WEIGHTS, cachedLivingAtlases, normalizeGraphBgTexture, normalizeGraphBgTheme,
+    LA_THEMES, LA_WEIGHTS, cachedLivingAtlases, normalizeGraphBgTexture, normalizeGraphBgTheme, rgbA,
   } = G;
 
   const LA_EXTRA_ASCII = {
@@ -411,9 +411,15 @@
     return best || laStrokeGlyph(theta, halfLen, 0.55);
   }
 
+  const LA_ATLAS_MAX = 4;
   function getLivingAsciiAtlas(texture = 'strokes') {
     const normTex = normalizeGraphBgTexture(texture);
-    if (cachedLivingAtlases.has(normTex)) return cachedLivingAtlases.get(normTex);
+    if (cachedLivingAtlases.has(normTex)) {
+      const hit = cachedLivingAtlases.get(normTex);
+      cachedLivingAtlases.delete(normTex);
+      cachedLivingAtlases.set(normTex, hit);
+      return hit;
+    }
     let glyphs = normTex === 'strokes' ? null : laBuildGlyphRows(normTex);
     if (!glyphs) {
       glyphs = [];
@@ -450,6 +456,9 @@
       }
     }
     const atlas = { texture: normTex, data, width, height: LA_CELL_H, count, strokes: LA_RAMP.length, glyphs, covers, spans };
+    if (cachedLivingAtlases.size >= LA_ATLAS_MAX) {
+      cachedLivingAtlases.delete(cachedLivingAtlases.keys().next().value);
+    }
     cachedLivingAtlases.set(normTex, atlas);
     return atlas;
   }
@@ -463,6 +472,19 @@
     return G.currentGraphBgTexture;
   }
 
+  const TEX_BTN_SEL = '[data-pref-graph-tex], [data-pref-graph-texture], [data-pref-graph-bg-texture]';
+  function syncTextureButtons(activeTexture) {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    document.querySelectorAll(TEX_BTN_SEL).forEach((btn) => {
+      const raw = btn.getAttribute('data-pref-graph-tex')
+        || btn.getAttribute('data-pref-graph-texture')
+        || btn.getAttribute('data-pref-graph-bg-texture');
+      const isOn = normalizeGraphBgTexture(raw) === activeTexture;
+      btn.classList.toggle('active', isOn);
+      btn.setAttribute('aria-pressed', String(isOn));
+    });
+  }
+
   function setGraphBgTexture(tex, opts = {}) {
     const next = normalizeGraphBgTexture(tex);
     G.currentGraphBgTexture = next;
@@ -470,16 +492,7 @@
     if (N.livingGrid && typeof N.livingGrid.setTexture === 'function') {
       return N.livingGrid.setTexture(next, opts);
     }
-    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-      document.querySelectorAll('[data-pref-graph-tex], [data-pref-graph-texture], [data-pref-graph-bg-texture]').forEach((btn) => {
-        const raw = btn.getAttribute('data-pref-graph-tex')
-          || btn.getAttribute('data-pref-graph-texture')
-          || btn.getAttribute('data-pref-graph-bg-texture');
-        const isOn = normalizeGraphBgTexture(raw) === next;
-        btn.classList.toggle('active', isOn);
-        btn.setAttribute('aria-pressed', String(isOn));
-      });
-    }
+    syncTextureButtons(next);
     if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
       N.store.dispatch(N.actions.prefsUpdated({ graphBgTexture: next }, { fromServer: false }));
     }
@@ -509,6 +522,11 @@
   function resolveThemeRgb(el, varName, fallback) {
     try {
       if (typeof root.getComputedStyle !== 'function' || !el) return fallback;
+      const cs = root.getComputedStyle(el);
+      const raw = typeof cs?.getPropertyValue === 'function' ? cs.getPropertyValue(varName) : '';
+      const direct = raw ? parseCssRgb(raw, null) : null;
+      if (direct) return direct;
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function' || typeof el.appendChild !== 'function') return fallback;
       const probe = el._laProbe || (() => {
         const d = document.createElement('span');
         d.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none;';
@@ -517,16 +535,195 @@
         return d;
       })();
       probe.style.color = `var(${varName})`;
-      const col = root.getComputedStyle(probe).color;
-      return parseCssRgb(col, fallback);
+      return parseCssRgb(root.getComputedStyle(probe)?.color, fallback);
     } catch (_) {
       return fallback;
     }
   }
 
 
+  function compileGlShader(gl, type, src) {
+    const sh = gl.createShader(type);
+    if (!sh) return null;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { gl.deleteShader(sh); return null; }
+    return sh;
+  }
+
+  function createGlProgram(gl, vsSrc, fsSrc) {
+    const vs = compileGlShader(gl, gl.VERTEX_SHADER, vsSrc);
+    const fs = compileGlShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) { if (vs) gl.deleteShader(vs); if (fs) gl.deleteShader(fs); return null; }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { gl.deleteProgram(prog); return null; }
+    return prog;
+  }
+
+  function drawBackdropCanvas2D(ctx2d, st) {
+    const {
+      baseBg, cssW, cssH, dpr, zoom, curWindAng, simTime, light, curBright,
+      curPri, curSec, lut2d, strokeBins, originX, originY,
+      sloshX, sloshY, sloshAdvX, sloshAdvY, sloshWavePhase, sloshSpeed, sloshSplash,
+      mouseX, mouseY, mouseEnergy, texture, activeAtlas,
+    } = st;
+    ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx2d.fillStyle = `rgb(${Math.round(baseBg[0] * 255)},${Math.round(baseBg[1] * 255)},${Math.round(baseBg[2] * 255)})`;
+    ctx2d.fillRect(0, 0, cssW, cssH);
+    const stepX = Math.max(10, Math.round(12 * zoom));
+    const stepY = Math.max(13, Math.round(16 * zoom));
+    const wx = Math.cos(curWindAng);
+    const wy = Math.sin(curWindAng);
+    const t = simTime * 0.14;
+    const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
+    const lMul = light ? 0.72 : 1;
+    for (let bi = 0; bi < 16; bi++) {
+      const fv = (bi + 0.5) / 16;
+      const mixS = Math.min(1, fv * 0.55);
+      const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * lMul * brGain) * 255));
+      const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * lMul * brGain) * 255));
+      const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * lMul * brGain) * 255));
+      const alpha = Math.max(0.03, Math.min(1, (light ? (0.14 + 0.32 * fv) : (0.18 + 0.46 * fv)) * curBright)).toFixed(2);
+      lut2d[bi] = `rgba(${cr},${cg},${cb},${alpha})`;
+    }
+    const sloshMag = Math.hypot(sloshX, sloshY);
+    const sloshAng = sloshMag > 0.02 ? Math.atan2(sloshY, sloshX) : curWindAng;
+    const invW = 1 / Math.max(1, cssW);
+    const invH = 1 / Math.max(1, cssH);
+    ctx2d.lineCap = 'round';
+    const isStrokes = texture === 'strokes' || !activeAtlas?.spans;
+    if (isStrokes) for (let bi = 0; bi < 16; bi++) strokeBins[bi].length = 0;
+    let lastFill = '';
+    for (let y = (originY % stepY) - stepY; y < cssH + stepY; y += stepY) {
+      const ny = y * invH - 0.5;
+      for (let x = (originX % stepX) - stepX; x < cssW + stepX; x += stepX) {
+        const nx = x * invW - 0.5;
+        const qx = (x - originX) / (440 * zoom) - sloshAdvX * 0.16;
+        const qy = (y - originY) / (440 * zoom) - sloshAdvY * 0.16;
+        const rqx = qx * wx + qy * wy;
+        const rqy = -qx * wy + qy * wx;
+        const sub = Math.sin(rqx * 6.0 - t * 1.9) * Math.cos(rqy * 5.2 + t * 0.8);
+        const wave = Math.sin(6.283 * (1.15 * rqx + 0.32 * rqy) - t * 5.0 + 1.7 * sub);
+        const gust = 0.5 + 0.5 * Math.sin(6.283 * 1.32 * rqx - t * 5.2 + sub);
+        let ang = curWindAng + (0.58 * wave + 0.35 * sub) * (0.9 + 0.48 * gust);
+        const downProj = nx * sloshX * 1.45 + ny * sloshY * 1.65;
+        const rebound = Math.sin(downProj * 8.5 - sloshWavePhase * 3.4) * (sloshSpeed * 0.075 + sloshSplash * 0.155);
+        if (sloshMag > 0.02) {
+          const ds = ((sloshAng - ang + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+          ang += ds * Math.min(0.55, sloshMag * 0.5) + rebound * 0.5;
+        }
+        const dxm = x - mouseX;
+        const dym = y - mouseY;
+        const dm2 = dxm * dxm + dym * dym;
+        const mInf = mouseEnergy > 0.01 && dm2 < 90000 ? mouseEnergy * Math.exp(-dm2 / (145 * 145)) : 0;
+        if (mInf > 0.02) ang += mInf * 0.85;
+        const pool = Math.max(-0.14, Math.min(0.32, downProj * 0.34));
+        const v = Math.max(0.08, Math.min(1, 0.34 + 0.40 * (0.5 + 0.5 * wave) + 0.24 * gust + 0.28 * mInf + pool + rebound * 0.45));
+        const bi = Math.min(15, (v * 16) | 0);
+        if (isStrokes) {
+          const len = (2.2 + v * 3.6) * zoom;
+          const dx = Math.cos(ang) * len;
+          const dy = Math.sin(ang) * len;
+          strokeBins[bi].push(x - dx, y - dy, x + dx, y + dy);
+        } else {
+          const colCss = lut2d[bi];
+          const theta = ((Math.atan2(-Math.sin(ang), Math.cos(ang)) % Math.PI) + Math.PI) % Math.PI;
+          const bin = Math.floor(theta / (Math.PI / LA_BINS) + 0.5) % LA_BINS;
+          const idx = v > 0.14
+            ? (LA_RAMP.length + (v < 0.28 ? 0 : v < 0.50 ? 1 : v < 0.74 ? 2 : 3) * LA_BINS + bin)
+            : Math.min(LA_RAMP.length - 1, Math.max(0, Math.floor(v * LA_RAMP.length)));
+          const glyphSpans = activeAtlas.spans[idx];
+          if (!glyphSpans || !glyphSpans.length) continue;
+          const dot = Math.max(1, 1.15 * zoom);
+          const bx = x - (LA_CELL_W * dot) * 0.5;
+          const by = y - (LA_CELL_H * dot) * 0.5;
+          if (colCss !== lastFill) { ctx2d.fillStyle = colCss; lastFill = colCss; }
+          for (let si = 0; si < glyphSpans.length; si++) {
+            const sp = glyphSpans[si];
+            ctx2d.fillRect(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
+          }
+        }
+      }
+    }
+    if (isStrokes) {
+      for (let bi = 0; bi < 16; bi++) {
+        const segs = strokeBins[bi];
+        if (!segs.length) continue;
+        ctx2d.strokeStyle = lut2d[bi];
+        ctx2d.lineWidth = Math.max(1, (0.9 + ((bi + 0.5) / 16) * 1.1) * zoom);
+        ctx2d.beginPath();
+        for (let i = 0; i < segs.length; i += 4) { ctx2d.moveTo(segs[i], segs[i + 1]); ctx2d.lineTo(segs[i + 2], segs[i + 3]); }
+        ctx2d.stroke();
+      }
+    }
+  }
+
+  function fillRadialHalo(ctx, cx, cy, r, stops) {
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawGyroCore(ctx, spec, cx, cy, s, c1, c2, core, coreHex, t) {
+    ctx.save();
+    if (spec.coreType === 'nova') {
+      const r = s * (0.21 + 0.012 * Math.sin(t * 2.4));
+      fillRadialHalo(ctx, cx, cy, r * 2.15, [[0, rgbA(core, 0.94)], [0.35, rgbA(c2, 0.56)], [0.7, rgbA(c1, 0.22)], [1, rgbA(c1, 0)]]);
+      const d = r * 0.27 * Math.SQRT1_2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r); ctx.lineTo(cx + d, cy - d); ctx.lineTo(cx + r, cy); ctx.lineTo(cx + d, cy + d);
+      ctx.lineTo(cx, cy + r); ctx.lineTo(cx - d, cy + d); ctx.lineTo(cx - r, cy); ctx.lineTo(cx - d, cy - d);
+      ctx.closePath();
+      const body = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      body.addColorStop(0, coreHex); body.addColorStop(0.48, rgbA(c2, 0.98)); body.addColorStop(1, rgbA(c1, 0.92));
+      ctx.fillStyle = body; ctx.fill();
+    } else if (spec.coreType === 'bolt') {
+      fillRadialHalo(ctx, cx, cy, s * 0.36, [[0, rgbA(core, 0.9)], [0.42, rgbA(c2, 0.52)], [0.75, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]]);
+      const [w, h] = [s * 0.36, s * 0.56];
+      const [x0, y0] = [cx - w * 0.5, cy - h * 0.5];
+      ctx.beginPath();
+      ctx.moveTo(x0 + 0.58 * w, y0); ctx.lineTo(x0, y0 + 0.56 * h); ctx.lineTo(x0 + 0.45 * w, y0 + 0.56 * h);
+      ctx.lineTo(x0 + 0.36 * w, y0 + h); ctx.lineTo(x0 + w, y0 + 0.42 * h); ctx.lineTo(x0 + 0.54 * w, y0 + 0.42 * h);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(cx, y0, cx, y0 + h);
+      grad.addColorStop(0, coreHex); grad.addColorStop(0.5, rgbA(c2, 0.98)); grad.addColorStop(1, rgbA(c1, 0.94));
+      ctx.fillStyle = grad; ctx.fill();
+      ctx.lineWidth = Math.max(0.5, s * 0.018); ctx.strokeStyle = rgbA(core, 0.82); ctx.stroke();
+    } else if (spec.coreType === 'starburst') {
+      const r = s * 0.2;
+      fillRadialHalo(ctx, cx, cy, r * 2.0, [[0, rgbA(core, 0.88)], [0.38, rgbA(c2, 0.5)], [0.74, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]]);
+      const rot = t * 0.32;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) {
+        const a = rot + (i * Math.PI) / 3;
+        const dx = Math.cos(a) * r;
+        const dy = Math.sin(a) * r;
+        ctx.beginPath(); ctx.moveTo(cx - dx, cy - dy); ctx.lineTo(cx + dx, cy + dy);
+        ctx.lineWidth = Math.max(1.5, s * 0.072); ctx.strokeStyle = rgbA(c1, 0.88); ctx.stroke();
+        ctx.lineWidth = Math.max(0.85, s * 0.036); ctx.strokeStyle = coreHex; ctx.stroke();
+      }
+      ctx.fillStyle = coreHex; ctx.beginPath(); ctx.arc(cx, cy, Math.max(1.3, s * 0.056), 0, Math.PI * 2); ctx.fill();
+    } else {
+      const r = Math.max(2.2, s * (spec.z >= 36 ? 0.072 : 0.07));
+      fillRadialHalo(ctx, cx, cy, r * 3.3, [[0, rgbA(core, 0.94)], [0.36, rgbA(c1, 0.56)], [1, rgbA(c1, 0)]]);
+      const body = ctx.createRadialGradient(cx - r * 0.28, cy - r * 0.28, r * 0.1, cx, cy, r);
+      body.addColorStop(0, coreHex); body.addColorStop(0.55, rgbA(c1, 1)); body.addColorStop(1, rgbA(c1, 0.85));
+      ctx.fillStyle = body; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
   Object.assign(G, {
     getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
-    getGraphBgTexture, setGraphBgTexture,
+    getGraphBgTexture, setGraphBgTexture, syncTextureButtons,
+    createGlProgram, drawBackdropCanvas2D, drawGyroCore,
   });
 })(window);

@@ -541,6 +541,19 @@
       this._ops.set(String(k), v);
       return this;
     }
+    touch(k) {
+      const key = String(k);
+      if (!this.has(key)) return false;
+      if (this._ops.readOrder) {
+        const order = this._ops.readOrder();
+        if (Array.isArray(order) && order[order.length - 1] === key) return true;
+      }
+      if (typeof this._ops.touch === 'function') {
+        this._ops.touch(key);
+        return true;
+      }
+      return false;
+    }
     delete(k) {
       const key = String(k);
       if (!this.has(key)) return false;
@@ -651,6 +664,7 @@
       readObj: () => st().usageBySwarm.byId,
       readOrder: () => st().usageBySwarm.order,
       set: (k, v) => storeInstance.dispatch(actions.usageCacheSet(k, v)),
+      touch: (k) => storeInstance.dispatch(actions.usageCacheTouch(k)),
       del: (k) => storeInstance.dispatch(actions.usageCacheDelete(k)),
       clear: () => storeInstance.dispatch(actions.usageCacheClear()),
     });
