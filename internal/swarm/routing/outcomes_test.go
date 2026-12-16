@@ -103,7 +103,7 @@ func TestCorrelateMidTaperOutcome(t *testing.T) {
 			},
 			want: routing.DecisionOutcome{
 				DecisionID: "m1", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionKeep,
-				Success: true, Notes: "outcome=accept gen=1 PRO->PRO",
+				Success: true, Notes: "outcome=accept gen=1 PRO->PRO actuated=false",
 			},
 		},
 		{
@@ -114,40 +114,97 @@ func TestCorrelateMidTaperOutcome(t *testing.T) {
 			},
 			want: routing.DecisionOutcome{
 				DecisionID: "m2", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionEscalate,
-				Success: false, Notes: "outcome=reject gen=1 PRO->PRO",
+				Success: false, Notes: "outcome=reject gen=1 PRO->PRO actuated=false",
 			},
 		},
 		{
-			name: "taper_model clean accept succeeds",
+			name: "keep before later actuated step-down and escalation stays unlabeled",
+			in: routing.MidTaperOutcomeInput{
+				DecisionID: "m2b", Action: routing.ActionKeep, FromModel: "HIGH", ToModel: "HIGH",
+				Outcome: "accept", Generation: 1, EscalationCount: 1, SubsequentActuatedTaper: true,
+				Accepted: true, Gen1Accepted: true,
+			},
+			want: routing.DecisionOutcome{
+				DecisionID: "m2b", BaselineLabel: routing.ActionKeep, ActualLabel: "",
+				Success: false, Notes: "outcome=accept gen=1 HIGH->HIGH actuated=false subsequent_taper=true",
+			},
+		},
+		{
+			name: "keep before later actuated step-down with clean gen-1 stays keep",
+			in: routing.MidTaperOutcomeInput{
+				DecisionID: "m2c", Action: routing.ActionKeep, FromModel: "HIGH", ToModel: "HIGH",
+				Outcome: "accept", Generation: 1, SubsequentActuatedTaper: true,
+				Accepted: true, Gen1Accepted: true,
+			},
+			want: routing.DecisionOutcome{
+				DecisionID: "m2c", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionKeep,
+				Success: true, Notes: "outcome=accept gen=1 HIGH->HIGH actuated=false subsequent_taper=true",
+			},
+		},
+		{
+			name: "actuated taper_model clean accept succeeds",
 			in: routing.MidTaperOutcomeInput{
 				DecisionID: "m3", Action: routing.ActionTaperModel, FromModel: "PRO", ToModel: "FLASH",
-				Outcome: "accept", Generation: 1, Accepted: true, Gen1Accepted: true,
+				Outcome: "accept", Generation: 1, Actuated: true, Accepted: true, Gen1Accepted: true,
 			},
 			want: routing.DecisionOutcome{
 				DecisionID: "m3", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionTaperModel,
-				Success: true, Notes: "outcome=accept gen=1 PRO->FLASH",
+				Success: true, Notes: "outcome=accept gen=1 PRO->FLASH actuated=true",
+			},
+		},
+		{
+			name: "unacted taper_model clean accept does not self-credit",
+			in: routing.MidTaperOutcomeInput{
+				DecisionID: "m3b", Action: routing.ActionTaperModel, FromModel: "PRO", ToModel: "FLASH",
+				Outcome: "accept", Generation: 1, Actuated: false, Accepted: true, Gen1Accepted: true,
+			},
+			want: routing.DecisionOutcome{
+				DecisionID: "m3b", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionKeep,
+				Success: true, Notes: "outcome=accept gen=1 PRO->FLASH actuated=false",
 			},
 		},
 		{
 			name: "taper_thinking followed by escalation becomes escalate failure",
 			in: routing.MidTaperOutcomeInput{
 				DecisionID: "m4", Action: routing.ActionTaperThinking, FromModel: "HIGH", ToModel: "MED",
-				Outcome: "accept", Generation: 1, EscalationCount: 1, Accepted: true, Gen1Accepted: true,
+				Outcome: "accept", Generation: 1, EscalationCount: 1, Actuated: true, Accepted: true, Gen1Accepted: true,
 			},
 			want: routing.DecisionOutcome{
 				DecisionID: "m4", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionEscalate,
-				Success: false, Notes: "outcome=accept gen=1 HIGH->MED",
+				Success: false, Notes: "outcome=accept gen=1 HIGH->MED actuated=true",
 			},
 		},
 		{
-			name: "escalate accepted succeeds",
+			name: "actuated escalate accepted succeeds",
 			in: routing.MidTaperOutcomeInput{
 				DecisionID: "m5", Action: routing.ActionEscalate, FromModel: "FLASH", ToModel: "PRO",
-				Outcome: "accept", Generation: 2, EscalationCount: 1, Accepted: true, Gen1Accepted: false,
+				Outcome: "accept", Generation: 2, EscalationCount: 1, Actuated: true, Accepted: true, Gen1Accepted: false,
 			},
 			want: routing.DecisionOutcome{
 				DecisionID: "m5", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionEscalate,
-				Success: true, Notes: "outcome=accept gen=2 FLASH->PRO",
+				Success: true, Notes: "outcome=accept gen=2 FLASH->PRO actuated=true",
+			},
+		},
+		{
+			name: "unacted escalate on clean gen-1 does not self-credit",
+			in: routing.MidTaperOutcomeInput{
+				DecisionID: "m5b", Action: routing.ActionEscalate, FromModel: "FLASH", ToModel: "PRO",
+				Outcome: "accept", Generation: 1, Actuated: false, Accepted: true, Gen1Accepted: true,
+			},
+			want: routing.DecisionOutcome{
+				DecisionID: "m5b", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionKeep,
+				Success: true, Notes: "outcome=accept gen=1 FLASH->PRO actuated=false",
+			},
+		},
+		{
+			name: "unacted escalate on later failure confirms escalate",
+			in: routing.MidTaperOutcomeInput{
+				DecisionID: "m5c", Action: routing.ActionEscalate, FromModel: "FLASH", ToModel: "PRO",
+				Outcome: "accept", Generation: 2, EscalationCount: 1, Actuated: false, Accepted: true, Gen1Accepted: false,
+			},
+			want: routing.DecisionOutcome{
+				DecisionID: "m5c", BaselineLabel: routing.ActionKeep, ActualLabel: routing.ActionEscalate,
+				Success: false, Notes: "outcome=accept gen=2 FLASH->PRO actuated=false",
 			},
 		},
 		{
@@ -158,7 +215,7 @@ func TestCorrelateMidTaperOutcome(t *testing.T) {
 			},
 			want: routing.DecisionOutcome{
 				DecisionID: "m6", BaselineLabel: routing.ActionKeep, ActualLabel: "",
-				Success: false, Notes: "outcome=skip gen=1 PRO->FLASH",
+				Success: false, Notes: "outcome=skip gen=1 PRO->FLASH actuated=false",
 			},
 		},
 	}

@@ -518,12 +518,23 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 				st.EscalationCount, midSwitches, rec.Generation,
 			))
 		}
-		for _, dr := range st.TaperDecisionIDs {
+		var lastActuatedStepDownByGen map[uint64]int
+		for i, dr := range st.TaperDecisionIDs {
+			if dr.Actuated && (dr.Action == routing.ActionTaperThinking || dr.Action == routing.ActionTaperModel) {
+				if lastActuatedStepDownByGen == nil {
+					lastActuatedStepDownByGen = make(map[uint64]int)
+				}
+				lastActuatedStepDownByGen[dr.Generation] = i
+			}
+		}
+		for i, dr := range st.TaperDecisionIDs {
 			if dr.DecisionID == "" {
 				continue
 			}
+			lastIdx, hasStepDown := lastActuatedStepDownByGen[dr.Generation]
+			subsequentTaper := hasStepDown && lastIdx > i
 			outcomes = append(outcomes, correlateMidTaperOutcome(
-				dr, outcome, accepted, gen1Accepted, isNonWorkTerminal, st.EscalationCount, rec.Generation,
+				dr, subsequentTaper, outcome, accepted, gen1Accepted, isNonWorkTerminal, st.EscalationCount, rec.Generation,
 			))
 		}
 
@@ -579,23 +590,26 @@ func correlateStartDecisionOutcome(
 
 func correlateMidTaperOutcome(
 	dr taperDecisionRecord,
+	subsequentActuatedTaper bool,
 	outcome string,
 	accepted, gen1Accepted, isNonWorkTerminal bool,
 	escalationCount int,
 	gen uint64,
 ) taperDecisionOutcome {
 	res := routing.CorrelateMidTaperOutcome(routing.MidTaperOutcomeInput{
-		DecisionID:        dr.DecisionID,
-		Action:            dr.Action,
-		BaselineAction:    dr.BaselineAction,
-		FromModel:         dr.FromModel,
-		ToModel:           dr.ToModel,
-		Outcome:           outcome,
-		Generation:        gen,
-		EscalationCount:   escalationCount,
-		Accepted:          accepted,
-		Gen1Accepted:      gen1Accepted,
-		IsNonWorkTerminal: isNonWorkTerminal,
+		DecisionID:              dr.DecisionID,
+		Action:                  dr.Action,
+		BaselineAction:          dr.BaselineAction,
+		FromModel:               dr.FromModel,
+		ToModel:                 dr.ToModel,
+		Outcome:                 outcome,
+		Generation:              gen,
+		EscalationCount:         escalationCount,
+		Actuated:                dr.Actuated,
+		SubsequentActuatedTaper: subsequentActuatedTaper,
+		Accepted:                accepted,
+		Gen1Accepted:            gen1Accepted,
+		IsNonWorkTerminal:       isNonWorkTerminal,
 	})
 	return taperDecisionOutcome{
 		DecisionID:    res.DecisionID,

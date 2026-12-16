@@ -43,11 +43,13 @@ type MidTaperOutcomeInput struct {
 	ToModel        string
 	Outcome        string
 
-	Generation        uint64
-	EscalationCount   int
-	Accepted          bool
-	Gen1Accepted      bool
-	IsNonWorkTerminal bool
+	Generation              uint64
+	EscalationCount         int
+	Actuated                bool
+	SubsequentActuatedTaper bool
+	Accepted                bool
+	Gen1Accepted            bool
+	IsNonWorkTerminal       bool
 }
 
 // TokenUsage is a pure value snapshot of cumulative token and call counters.
@@ -108,37 +110,67 @@ func CorrelateStartOutcome(in StartOutcomeInput) DecisionOutcome {
 }
 
 // CorrelateMidTaperOutcome calculates the actual label and success bit for a
-// mid-task model_taper decision.
+// mid-task model_taper decision. Unapplied predictions (shadow, control, or
+// blocked/low-confidence decisions with Actuated=false) never self-credit on
+// clean gen-1 acceptance (matching CorrelateStartOutcome), and keep decisions
+// made before a later actuated step-down in the same generation leave
+// ActualLabel empty when the task later fails or escalates because the
+// pre-taper counterfactual is unobserved.
 func CorrelateMidTaperOutcome(in MidTaperOutcomeInput) DecisionOutcome {
-	actualAct := in.Action
+	baseAct := firstNonEmpty(in.BaselineAction, ActionKeep)
+	actualAct := baseAct
 	okAct := in.Accepted
+	failedOrEscalated := !in.Accepted || !in.Gen1Accepted || in.EscalationCount > 0
+
 	switch {
 	case in.IsNonWorkTerminal:
 		actualAct = ""
 		okAct = false
 	case in.Action == ActionKeep:
-		if !in.Accepted || !in.Gen1Accepted || in.EscalationCount > 0 {
+		if !failedOrEscalated {
+			actualAct = ActionKeep
+			okAct = true
+		} else if in.SubsequentActuatedTaper {
+			actualAct = ""
+			okAct = false
+		} else {
+			actualAct = ActionEscalate
+			okAct = false
+		}
+	case in.Action == ActionTaperThinking || in.Action == ActionTaperModel:
+		if failedOrEscalated {
+			actualAct = ActionEscalate
+			okAct = false
+		} else if in.Actuated {
+			actualAct = in.Action
+			okAct = true
+		} else {
+			actualAct = baseAct
+			okAct = true
+		}
+	case in.Action == ActionEscalate:
+		if in.Actuated {
+			actualAct = ActionEscalate
+			okAct = in.Accepted
+		} else if failedOrEscalated {
 			actualAct = ActionEscalate
 			okAct = false
 		} else {
-			actualAct = ActionKeep
+			actualAct = baseAct
 			okAct = true
 		}
-	case in.Action == ActionTaperThinking || in.Action == ActionTaperModel:
-		if !in.Accepted || !in.Gen1Accepted || in.EscalationCount > 0 {
-			actualAct = ActionEscalate
-			okAct = false
-		}
-	case in.Action == ActionEscalate:
-		actualAct = ActionEscalate
-		okAct = in.Accepted
+	}
+
+	notes := fmt.Sprintf("outcome=%s gen=%d %s->%s actuated=%t", in.Outcome, in.Generation, in.FromModel, in.ToModel, in.Actuated)
+	if in.SubsequentActuatedTaper {
+		notes += " subsequent_taper=true"
 	}
 	return DecisionOutcome{
 		DecisionID:    in.DecisionID,
-		BaselineLabel: firstNonEmpty(in.BaselineAction, ActionKeep),
+		BaselineLabel: baseAct,
 		ActualLabel:   actualAct,
 		Success:       okAct,
-		Notes:         fmt.Sprintf("outcome=%s gen=%d %s->%s", in.Outcome, in.Generation, in.FromModel, in.ToModel),
+		Notes:         notes,
 	}
 }
 

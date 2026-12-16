@@ -1667,6 +1667,16 @@ func TestModelTaper_WarmWorkerUsageIsolation_OutcomesAndShadowSwitches(t *testin
 	seedWatchdogTaperBaseline(t, h, tls, fEsc.id, wEsc.Name, fEsc.conv(wEsc.Name), 3)
 	tls.setSessionState(fEsc.conv(wEsc.Name), lsclient.SessionState{
 		Status:    "CASCADE_RUN_STATUS_RUNNING",
+		StepCount: 4,
+		Usage:     &lsclient.TokenUsage{ModelCalls: 2, InputTokens: 600, OutputTokens: 120},
+	})
+	setMid("keep", 0.90)
+	swPreKeep, actPreKeep, errPreKeep := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, fEsc.id, "t_taper_then_esc", wEsc.Name)
+	noErr(t, errPreKeep, "keep before down-taper")
+	wantTrue(t, !swPreKeep && actPreKeep == "keep", "pre-taper keep recorded")
+
+	tls.setSessionState(fEsc.conv(wEsc.Name), lsclient.SessionState{
+		Status:    "CASCADE_RUN_STATUS_RUNNING",
 		StepCount: 5,
 		Usage:     &lsclient.TokenUsage{ModelCalls: 3, InputTokens: 1000, OutputTokens: 200},
 	})
@@ -1718,7 +1728,7 @@ func TestModelTaper_WarmWorkerUsageIsolation_OutcomesAndShadowSwitches(t *testin
 
 	allTaper, jErr := runner.Store().ListJoinedEvaluations(h.ctx, decisions.ScorecardFilter{Hook: decisions.HookModelTaper})
 	noErr(t, jErr, "ListJoinedEvaluations model_taper")
-	var foundWarmKeepOK, foundDownThenEscFail, foundEscRecoveredOK, foundKeepRejectFail bool
+	var foundWarmKeepOK, foundShadowNoSelfCredit, foundPreTaperKeepUnlabeled, foundDownThenEscFail, foundEscRecoveredOK, foundKeepRejectFail bool
 	for _, je := range allTaper {
 		if je.Outcome == nil || je.Outcome.OutcomeSuccess == nil {
 			continue
@@ -1728,8 +1738,14 @@ func TestModelTaper_WarmWorkerUsageIsolation_OutcomesAndShadowSwitches(t *testin
 			if je.Observation.PredictedLabel == "keep" {
 				foundWarmKeepOK = *je.Outcome.OutcomeSuccess && je.Outcome.ActualLabel == "keep"
 			}
-		case "t_taper_then_esc":
+		case "t_sh":
 			if je.Observation.PredictedLabel == "taper_model" {
+				foundShadowNoSelfCredit = *je.Outcome.OutcomeSuccess && je.Outcome.ActualLabel == "keep"
+			}
+		case "t_taper_then_esc":
+			if je.Observation.PredictedLabel == "keep" {
+				foundPreTaperKeepUnlabeled = !*je.Outcome.OutcomeSuccess && je.Outcome.ActualLabel == ""
+			} else if je.Observation.PredictedLabel == "taper_model" {
 				foundDownThenEscFail = !*je.Outcome.OutcomeSuccess && je.Outcome.ActualLabel == "escalate"
 			} else if je.Observation.PredictedLabel == "escalate" {
 				foundEscRecoveredOK = *je.Outcome.OutcomeSuccess && je.Outcome.ActualLabel == "escalate"
@@ -1741,6 +1757,8 @@ func TestModelTaper_WarmWorkerUsageIsolation_OutcomesAndShadowSwitches(t *testin
 		}
 	}
 	wantTrue(t, foundWarmKeepOK, "clean keep decision must correlate to jev_outcomes (ActualLabel=keep, OutcomeSuccess=true)")
+	wantTrue(t, foundShadowNoSelfCredit, "unacted shadow taper_model on clean accept must NOT self-credit (ActualLabel=keep, OutcomeSuccess=true)")
+	wantTrue(t, foundPreTaperKeepUnlabeled, "keep before later actuated step-down and escalation must leave ActualLabel empty (unlabeled)")
 	wantTrue(t, foundDownThenEscFail, "taper_model followed by mid-task escalate must correlate as failed (ActualLabel=escalate, OutcomeSuccess=false)")
 	wantTrue(t, foundEscRecoveredOK, "escalate followed by accept must correlate as OutcomeSuccess=true")
 	wantTrue(t, foundKeepRejectFail, "keep prediction on rejected task must correlate as OutcomeSuccess=false, ActualLabel=escalate")
