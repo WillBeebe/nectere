@@ -181,7 +181,13 @@ func (m *Manager) validateGuidedStrictCrossFamilyLocked(ls *liveSwarm, taskName 
 // witnessMinimum also feeds the read-only outcome and inherited review
 // requirements. An explicit count takes precedence over the strategy default.
 func witnessMinimum(count int, strategy string, strict bool) int {
-	if count <= 0 && (strict || strings.EqualFold(strings.TrimSpace(strategy), "cross_family")) {
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "witness_min"
+	in.N1 = uint64(max(0, count))
+	in.S1 = fariStr(strategy, true)
+	in.B1 = fariBool(strict)
+	out, err := DecideWaveSwarmD(in)
+	if err == nil && out == "two" {
 		return 2
 	}
 	return count

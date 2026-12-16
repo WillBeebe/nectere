@@ -115,14 +115,15 @@ func (m *Manager) costRouterSuppressedByTaper(swarmID string) bool {
 // upwardCostTierOverride returns predicted only when it is a canonical cost tier
 // strictly higher than the untagged task's baseline floor (never routing down to trivial).
 func upwardCostTierOverride(baseline, predicted string) string {
-	if !isCanonicalCostTier(predicted) {
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "upward_tier"
+	in.S1 = fariStr(baseline, true)
+	in.S2 = fariStr(predicted, false)
+	out, err := DecideWaveSwarmD(in)
+	if err != nil || out == "none" {
 		return ""
 	}
-	floorRank := max(CostTierRank(baseline), CostTierRank(CostTierTrivial))
-	if CostTierRank(predicted) <= floorRank {
-		return ""
-	}
-	return predicted
+	return out
 }
 
 // taskCostEvaluation is scoped to a single batch. Only the local runner that

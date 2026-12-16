@@ -15,14 +15,14 @@ import (
 )
 
 func normalizePolicy(p string) string {
-	switch strings.ToLower(strings.TrimSpace(p)) {
-	case schema.PermissionPolicyBoundedResearch:
-		return schema.PermissionPolicyBoundedResearch
-	case schema.PermissionPolicyStrict:
-		return schema.PermissionPolicyStrict
-	default:
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "norm_policy"
+	in.S1 = fariStr(p, true)
+	out, err := DecideWaveSwarmD(in)
+	if err != nil {
 		return schema.PermissionPolicyYOLO
 	}
+	return out
 }
 
 func normalizeMemberName(s string) string { return model.NormalizeMemberName(s) }

@@ -7,7 +7,11 @@ import (
 )
 
 func isTerminalTelemetryPhase(status string) bool {
-	return status == TaskStatusAccepted || status == TaskStatusRejected || status == TaskStatusIncomplete
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "telemetry_terminal"
+	in.S1 = fariStr(status, false)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 func clampElapsedMs(from, to time.Time) int64 {

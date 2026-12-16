@@ -18,12 +18,11 @@ const (
 )
 
 func isActionableSystemHazardAction(action string) bool {
-	switch action {
-	case boardActionRemoteDispatchFailed, boardActionRemoteDispatchInterrupted, boardActionRestartRecovery:
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "hazard_action"
+	in.S1 = fariStr(action, false)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 // Snapshots passed to the transport belong to this delivery. Every retry is
