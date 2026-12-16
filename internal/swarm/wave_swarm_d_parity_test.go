@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/WillBeebe/nectere/internal/schema"
 )
@@ -176,6 +177,42 @@ func encodeWaveSwarmDOracleJSON(f waveSwarmDOracleFixture) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func encodeWaveSwarmDMember(m *MemberRecord) string {
+	if m == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%v|%d",
+		m.Name, m.Role, m.State, m.ConversationID, m.Transport, m.WorkspaceMode,
+		m.QuotaClass, m.Agent, m.WaitingExplicit, m.StartParked, m.KickoffDelivered, m.PendingWakeSeq)
+}
+
+func decodeWaveSwarmDMember(t *testing.T, s string) *MemberRecord {
+	t.Helper()
+	if s == "nil" {
+		return nil
+	}
+	parts := strings.Split(s, "|")
+	if len(parts) != 12 {
+		t.Fatalf("malformed member oracle input %q", s)
+	}
+	var pending uint64
+	fmt.Sscanf(parts[11], "%d", &pending)
+	return &MemberRecord{
+		Name:             parts[0],
+		Role:             parts[1],
+		State:            parts[2],
+		ConversationID:   parts[3],
+		Transport:        parts[4],
+		WorkspaceMode:    parts[5],
+		QuotaClass:       parts[6],
+		Agent:            parts[7],
+		WaitingExplicit:  parts[8] == "true",
+		StartParked:      parts[9] == "true",
+		KickoffDelivered: parts[10] == "true",
+		PendingWakeSeq:   pending,
+	}
+}
+
 func buildWaveSwarmDOracleCases() []waveSwarmDOracleCase {
 	var cases []waveSwarmDOracleCase
 	add := func(site, in, want string) {
@@ -183,43 +220,68 @@ func buildWaveSwarmDOracleCases() []waveSwarmDOracleCase {
 	}
 
 	for _, s := range []string{"", "remote_dispatch_failed", "remote_dispatch_interrupted", "restart_recovery", "REMOTE_DISPATCH_FAILED", "other", strings.Repeat("a", 2100)} {
-		add("isActionableSystemHazardAction", s, fmt.Sprintf("%v", isActionableSystemHazardAction(s)))
+		add("isActionableSystemHazardAction", s, fmt.Sprintf("%v", origIsActionableSystemHazardAction(s)))
 	}
 	for _, s := range []string{"", "unclaimed", "waiting_deps", "waiting_paths", "reported", "claimed", "accepted", "UNCLAIMED"} {
-		add("routingOpen", s, fmt.Sprintf("%v", routingOpen(&TaskRecord{Status: s})))
+		add("routingOpen", s, fmt.Sprintf("%v", origRoutingOpen(&TaskRecord{Status: s})))
 	}
-	for _, s := range []string{"", "coordinator", " broker ", "OPERATOR", "worker", "verifier", "\xff\xfe"} {
-		add("canOperateBudgetTransfer", s, fmt.Sprintf("%v", canOperateBudgetTransfer(s)))
+	for _, s := range []string{"", "coordinator", " broker ", "OPERATOR", "worker", "verifier", "\xff\xfe", "coord\u0130nator", "coord\u0131nator"} {
+		add("canOperateBudgetTransfer", s, fmt.Sprintf("%v", origCanOperateBudgetTransfer(s)))
 	}
-	for _, s := range []string{"", "bounded_research", " STRICT ", "yolo", "unknown", strings.Repeat("x", 2100)} {
-		add("normalizePolicy", s, normalizePolicy(s))
+	for _, s := range []string{"", "bounded_research", " STRICT ", "yolo", "unknown", strings.Repeat("x", 2100), "str\u0130ct", "str\u0131ct"} {
+		add("normalizePolicy", s, origNormalizePolicy(s))
 	}
 	for _, s := range []string{"", "accepted", "rejected", "incomplete", "skipped", "ACCEPTED"} {
-		add("isTerminalTelemetryPhase", s, fmt.Sprintf("%v", isTerminalTelemetryPhase(s)))
+		add("isTerminalTelemetryPhase", s, fmt.Sprintf("%v", origIsTerminalTelemetryPhase(s)))
 	}
 	for _, s := range []string{"", "accepted", " REJECTED ", "incomplete", "skipped", "cancelled", "superseded", "bypassed", "blocked", "claimed", "running"} {
-		add("isWaitForTerminalTaskStatus", s, fmt.Sprintf("%v", isWaitForTerminalTaskStatus(s)))
+		add("isWaitForTerminalTaskStatus", s, fmt.Sprintf("%v", origIsWaitForTerminalTaskStatus(s)))
 	}
 	for _, s := range []string{"", "zero_token", "lite", " STD ", "complex", "critical", "verifier", "worker", "unknown", "\xff"} {
-		add("NormalizeQuotaClass", s, NormalizeQuotaClass(s))
+		add("NormalizeQuotaClass", s, origNormalizeQuotaClass(s))
 	}
 	for _, qc := range []string{"", "verifier", "worker", "unknown"} {
 		for _, role := range []string{"", "verifier", "broker", "accord_compiler", "worker"} {
-			add("EffectiveQuotaClass", qc+"|"+role, EffectiveQuotaClass(qc, role))
-			add("UsesVerifierReserve", qc+"|"+role, fmt.Sprintf("%v", UsesVerifierReserve(qc, role)))
+			add("EffectiveQuotaClass", qc+"|"+role, origEffectiveQuotaClass(qc, role))
+			add("UsesVerifierReserve", qc+"|"+role, fmt.Sprintf("%v", origUsesVerifierReserve(qc, role)))
 		}
 	}
-	for _, b := range []string{"", "trivial", "standard", "complex", "critical", "unknown"} {
-		for _, p := range []string{"", "trivial", "standard", "complex", "critical", "unknown"} {
-			add("upwardCostTierOverride", b+"|"+p, upwardCostTierOverride(b, p))
+	for _, b := range []string{"", "trivial", "standard", "complex", "critical", "unknown", "low", "med", "high", "pro", "auto", "tier2", "tier3", "tier4", " HIGH "} {
+		for _, p := range []string{"", "trivial", "standard", "complex", "critical", "unknown", "high"} {
+			add("upwardCostTierOverride", b+"|"+p, origUpwardCostTierOverride(b, p))
 		}
 	}
 	for _, c := range []int{-1, 0, 1, 2, 5} {
-		for _, st := range []string{"", "cross_family", " CROSS_FAMILY ", "croſs_family", "\u212Aeep", "majority"} {
+		for _, st := range []string{"", "cross_family", " CROSS_FAMILY ", "croſs_family", "\u212Aeep", "cross_fam\u0131ly", "cross_fam\u0130ly", "majority"} {
 			for _, strict := range []bool{false, true} {
 				add("witnessMinimum", fmt.Sprintf("%d|%s|%v", c, st, strict), fmt.Sprintf("%d", origWitnessMinimum(c, st, strict)))
 			}
 		}
+	}
+	oracleMembers := []*MemberRecord{
+		nil,
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1"},
+		{Name: RoleCoordinator, Role: RoleCoordinator, State: "active", ConversationID: "c1"},
+		{Name: "w1", Role: RoleWorker, State: MemberStateKilled, ConversationID: "c1"},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: ""},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "comlink:peer:1", Transport: TransportComlink},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", PendingWakeSeq: 1},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", WaitingExplicit: true},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", WaitingExplicit: true, StartParked: true, KickoffDelivered: false},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", WaitingExplicit: true, StartParked: true, KickoffDelivered: true},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", WorkspaceMode: WorkspaceWorktree},
+		{Name: "w1", Role: RoleVerifier, State: "active", ConversationID: "c1"},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", Transport: " EXEC "},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", QuotaClass: "executable"},
+		{Name: "w1", Role: RoleWorker, State: "active", ConversationID: "c1", Agent: "bash"},
+	}
+	for _, m := range oracleMembers {
+		enc := encodeWaveSwarmDMember(m)
+		add("isRestartWakeableLocalBase", enc, fmt.Sprintf("%v", origIsRestartWakeableLocalBase(m)))
+		add("isRestartWakeableLocalAssignee", enc, fmt.Sprintf("%v", origIsRestartWakeableLocalAssignee(m)))
+		add("memberBypassesLocalPathIndex", enc, fmt.Sprintf("%v", origMemberBypassesLocalPathIndex(m)))
+		add("memberUsesLocalAIMDQuota", enc, fmt.Sprintf("%v", origMemberUsesLocalAIMDQuota(m)))
+		add("isZeroTokenExecMember", enc, fmt.Sprintf("%v", origIsZeroTokenExecMember(m)))
 	}
 	return cases
 }
@@ -286,6 +348,16 @@ func TestWaveSwarmDOracle(t *testing.T) {
 			st = parts[1]
 			strict = parts[2] == "true"
 			got = fmt.Sprintf("%d", witnessMinimum(c, st, strict))
+		case "isRestartWakeableLocalBase":
+			got = fmt.Sprintf("%v", isRestartWakeableLocalBase(decodeWaveSwarmDMember(t, tc.In)))
+		case "isRestartWakeableLocalAssignee":
+			got = fmt.Sprintf("%v", isRestartWakeableLocalAssignee(decodeWaveSwarmDMember(t, tc.In)))
+		case "memberBypassesLocalPathIndex":
+			got = fmt.Sprintf("%v", memberBypassesLocalPathIndex(decodeWaveSwarmDMember(t, tc.In)))
+		case "memberUsesLocalAIMDQuota":
+			got = fmt.Sprintf("%v", memberUsesLocalAIMDQuota(decodeWaveSwarmDMember(t, tc.In)))
+		case "isZeroTokenExecMember":
+			got = fmt.Sprintf("%v", isZeroTokenExecMember(decodeWaveSwarmDMember(t, tc.In)))
 		default:
 			t.Fatalf("case %d: unknown site %q", i, tc.Site)
 		}
@@ -316,10 +388,10 @@ func TestWaveSwarmDParity(t *testing.T) {
 
 	hazardPool := []string{boardActionRemoteDispatchFailed, boardActionRemoteDispatchInterrupted, boardActionRestartRecovery, "post", "claim"}
 	statusPool := []string{TaskStatusUnclaimed, TaskStatusWaitingDeps, TaskStatusWaitingPaths, TaskStatusReported, "claimed", TaskStatusAccepted, TaskStatusRejected, TaskStatusIncomplete, TaskStatusSkipped, TaskStatusCancelled, TaskStatusSuperseded, TaskStatusBypassed, TaskStatusBlocked}
-	rolePool := []string{RoleCoordinator, RoleBroker, RoleOperator, RoleVerifier, RoleHealer, RoleActuator, RoleAccordCompiler, RoleWorker}
-	policyPool := []string{schema.PermissionPolicyBoundedResearch, schema.PermissionPolicyStrict, schema.PermissionPolicyYOLO, "unknown"}
-	qcPool := []string{"zero_token", "trivial", "standard", "complex", "critical", "verifier", "worker", "lite", "std", "witness", "default", ""}
-	tierPool := []string{CostTierTrivial, CostTierStandard, CostTierComplex, CostTierCritical, "unknown", ""}
+	rolePool := []string{RoleCoordinator, RoleBroker, RoleOperator, RoleVerifier, RoleHealer, RoleActuator, RoleAccordCompiler, RoleWorker, "coord\u0130nator", "coord\u0131nator"}
+	policyPool := []string{schema.PermissionPolicyBoundedResearch, schema.PermissionPolicyStrict, schema.PermissionPolicyYOLO, "str\u0130ct", "str\u0131ct", "unknown"}
+	qcPool := []string{"zero_token", "trivial", "standard", "complex", "critical", "verifier", "worker", "lite", "std", "witness", "default", "ver\u0130fier", "ver\u0131fier", ""}
+	tierPool := []string{CostTierTrivial, CostTierStandard, CostTierComplex, CostTierCritical, "low", "med", "medium", "high", "hard", "pro", "max", "auto", "t0", "t1", "t2", "t3", "tier1", "tier2", "tier3", "tier4", "unknown", ""}
 
 	for i := range 2500 {
 		s := randStr(hazardPool)
@@ -364,7 +436,7 @@ func TestWaveSwarmDParity(t *testing.T) {
 		} else if i == 1 {
 			cnt = math.MaxInt
 		}
-		strat := randStr([]string{"cross_family", "croſs_family", "\u212Aeep", "majority", "none"})
+		strat := randStr([]string{"cross_family", "croſs_family", "\u212Aeep", "cross_fam\u0131ly", "cross_fam\u0130ly", "majority", "none"})
 		strict := rng.IntN(2) == 1
 		if got, want := witnessMinimum(cnt, strat, strict), origWitnessMinimum(cnt, strat, strict); got != want {
 			t.Fatalf("witnessMinimum[%d](%d,%q,%v): got %d want %d", i, cnt, strat, strict, got, want)
@@ -402,6 +474,7 @@ func TestWaveSwarmDParity(t *testing.T) {
 			WaitingExplicit:  rng.IntN(2) == 1,
 			StartParked:      rng.IntN(2) == 1,
 			KickoffDelivered: rng.IntN(2) == 1,
+			PendingWakeSeq:   uint64(rng.IntN(2)),
 		}
 		if got, want := isRestartWakeableLocalBase(mem), origIsRestartWakeableLocalBase(mem); got != want {
 			t.Fatalf("isRestartWakeableLocalBase[%d]: got %v want %v", i, got, want)
@@ -417,6 +490,58 @@ func TestWaveSwarmDParity(t *testing.T) {
 		}
 		if got, want := isZeroTokenExecMember(mem), origIsZeroTokenExecMember(mem); got != want {
 			t.Fatalf("isZeroTokenExecMember[%d]: got %v want %v", i, got, want)
+		}
+	}
+
+	// Exhaustive Unicode SimpleFold orbit check over all 0..unicode.MaxRune:
+	// waveSwarmDFoldASCII(string(r)) must yield ASCII byte c iff strings.EqualFold(string(r), string(c)).
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		rs := string(r)
+		folded := waveSwarmDFoldASCII(rs)
+		var wantASCII byte
+		for c := byte(0); c < 0x80; c++ {
+			if strings.EqualFold(rs, string(c)) {
+				if c >= 'A' && c <= 'Z' {
+					continue
+				}
+				wantASCII = c
+				break
+			}
+		}
+		gotIsASCII := len(folded) == 1 && folded[0] < 0x80
+		wantIsASCII := r == 0 || wantASCII != 0
+		if gotIsASCII != wantIsASCII || (wantIsASCII && folded[0] != wantASCII) {
+			t.Fatalf("waveSwarmDFoldASCII(%U): got %q, wantASCII=%v (%q)", r, folded, wantIsASCII, string(wantASCII))
+		}
+		if r >= 0x80 && (unicode.ToLower(r) < 0x80 || unicode.ToUpper(r) < 0x80 || unicode.ToTitle(r) < 0x80 || wantIsASCII) {
+			for _, s := range []string{"cro" + rs + "s_family", "cross_fam" + rs + "ly", rs + "eep"} {
+				if got, want := witnessMinimum(0, s, false), origWitnessMinimum(0, s, false); got != want {
+					t.Fatalf("witnessMinimum(0, %q, false) [%U]: got %d want %d", s, r, got, want)
+				}
+			}
+		}
+	}
+	// Single-byte substitution (including all invalid UTF-8 0x80..0xFF and control bytes) and long-whitespace padding.
+	for b := range 256 {
+		s := "cro" + string([]byte{byte(b)}) + "s_family"
+		if got, want := witnessMinimum(0, s, false), origWitnessMinimum(0, s, false); got != want {
+			t.Fatalf("witnessMinimum(0, %q, false) [byte 0x%02x]: got %d want %d", s, b, got, want)
+		}
+	}
+	pad := strings.Repeat(" ", 3000)
+	for _, s := range []string{pad + "croſs_family", pad + "cross_fam\u0131ly", pad + "cross_fam\u0130ly", "cross_family\x00"} {
+		if got, want := witnessMinimum(0, s, false), origWitnessMinimum(0, s, false); got != want {
+			t.Fatalf("witnessMinimum(0, len=%d, false): got %d want %d", len(s), got, want)
+		}
+	}
+	for _, b := range []string{pad + "pro", pad + "high", "cr\u0130tical", "cr\u0131tical"} {
+		for _, p := range []string{"standard", "complex", "critical"} {
+			if got, want := upwardCostTierOverride(b, p), origUpwardCostTierOverride(b, p); got != want {
+				t.Fatalf("upwardCostTierOverride(%q, %q): got %q want %q", b, p, got, want)
+			}
 		}
 	}
 }

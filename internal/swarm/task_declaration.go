@@ -117,7 +117,9 @@ func (m *Manager) costRouterSuppressedByTaper(swarmID string) bool {
 func upwardCostTierOverride(baseline, predicted string) string {
 	in := DefaultDecideWaveSwarmDInput()
 	in.Mode = "upward_tier"
-	in.S1 = fariStr(baseline, true)
+	// Gather the canonical baseline tier via NormalizeCostTier to match
+	// CostTierRank(baseline) on aliases (e.g. "med", "high", "pro", "tier3").
+	in.S1 = fariStr(NormalizeCostTier(baseline), false)
 	in.S2 = fariStr(predicted, false)
 	out, err := DecideWaveSwarmD(in)
 	if err != nil || out == "none" {
