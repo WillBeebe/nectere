@@ -168,11 +168,25 @@ func (ut *UsageTracker) PutCachedReport(key string, rep UsageReport, terminal bo
 }
 
 func clampMonotonicTokenUsage(cur, hw lsclient.TokenUsage) lsclient.TokenUsage {
-	return lsclient.TokenUsage{
+	out := lsclient.TokenUsage{
 		InputTokens: max(cur.InputTokens, hw.InputTokens), CacheReadTokens: max(cur.CacheReadTokens, hw.CacheReadTokens),
 		CacheWriteTokens: max(cur.CacheWriteTokens, hw.CacheWriteTokens), OutputTokens: max(cur.OutputTokens, hw.OutputTokens),
 		ThinkingTokens: max(cur.ThinkingTokens, hw.ThinkingTokens), ModelCalls: max(cur.ModelCalls, hw.ModelCalls),
+		LastCallInputTokens: hw.LastCallInputTokens, LastCallCacheReadTokens: hw.LastCallCacheReadTokens,
+		LastCallCacheWriteTokens: hw.LastCallCacheWriteTokens, LastCallOutputTokens: hw.LastCallOutputTokens,
+		LastCallContextTokens: hw.LastCallContextTokens,
 	}
+	// LastCall* counters are point-in-time and legitimately drop after compaction;
+	// take cur's values whenever cur is at least as recent and carries a reading.
+	hasCurLast := cur.LastCallContextTokens > 0 || cur.LastCallInputTokens > 0 || cur.LastCallOutputTokens > 0
+	if cur.ModelCalls > hw.ModelCalls || (cur.ModelCalls == hw.ModelCalls && hasCurLast) {
+		out.LastCallInputTokens = cur.LastCallInputTokens
+		out.LastCallCacheReadTokens = cur.LastCallCacheReadTokens
+		out.LastCallCacheWriteTokens = cur.LastCallCacheWriteTokens
+		out.LastCallOutputTokens = cur.LastCallOutputTokens
+		out.LastCallContextTokens = cur.LastCallContextTokens
+	}
+	return out
 }
 
 func convTotalTokens(hw lsclient.TokenUsage) uint64 {

@@ -151,11 +151,50 @@ func (c *Client) setConversationTitle(ctx context.Context, cascadeID, title stri
 	return c.postJSON(ctx, c.httpClient, productServicePrefix+"UpdateConversation", reqBody, nil)
 }
 
-// SendUserCascadeMessage submits a turn prompt to cascadeID, optionally switching planModel
-// and attaching the native /swarm SlashCommandScopeItem.
+// stripLeadingSlashDirective reports whether text starts with /<cmd> followed by
+// end-of-string or ASCII whitespace, and returns the trimmed remainder.
+func stripLeadingSlashDirective(text, cmd string) (rest string, matched bool) {
+	trimmed := strings.TrimSpace(text)
+	prefix := "/" + cmd
+	if !strings.HasPrefix(trimmed, prefix) {
+		return trimmed, false
+	}
+	after := trimmed[len(prefix):]
+	if after != "" && after[0] != ' ' && after[0] != '\t' && after[0] != '\n' && after[0] != '\r' {
+		return trimmed, false
+	}
+	return strings.TrimSpace(after), true
+}
+
+// SendUserCascadeMessage submits a turn prompt to cascadeID, optionally switching planModel,
+// configuring checkpointConfig (checkpointModel / useLastPlannerModel), and attaching native
+// /compact and /swarm SlashCommandScopeItems. When Compact is set, the /compact scope item
+// is placed first (required by host request parsing); an empty prompt yields CompactOnly
+// (compact and end turn), while a non-empty prompt yields CompactThenContinue.
 func (c *Client) SendUserCascadeMessage(ctx context.Context, params SendMessageParams) error {
 	var items []map[string]any
 	promptText := params.Prompt
+	restAfterCompact, hasCompactPrefix := stripLeadingSlashDirective(promptText, "compact")
+	wantsCompact := params.Compact || hasCompactPrefix
+	if hasCompactPrefix {
+		promptText = restAfterCompact
+	}
+	if wantsCompact {
+		info, err := c.GetSlashCommand(ctx, params.CascadeID, "compact")
+		if err != nil || info == nil {
+			info = &SlashCommandInfo{
+				Name: "compact",
+				Type: "SLASH_COMMAND_TYPE_SYSTEM",
+			}
+		}
+		items = append(items, map[string]any{
+			"item": map[string]any{
+				"slashCommand": map[string]any{
+					"info": info,
+				},
+			},
+		})
+	}
 	wantsSwarm := params.Swarm || strings.HasPrefix(strings.TrimSpace(promptText), "/swarm")
 	if wantsSwarm {
 		trimmed := strings.TrimSpace(promptText)
@@ -175,6 +214,10 @@ func (c *Client) SendUserCascadeMessage(ctx context.Context, params SendMessageP
 			// Fallback if GetSlashCommands did not return swarm info: keep explicit /swarm directive.
 			items = append(items, map[string]any{"text": "/swarm " + promptText})
 		}
+	} else if wantsCompact {
+		if strings.TrimSpace(promptText) != "" {
+			items = append(items, map[string]any{"text": " " + strings.TrimSpace(promptText)})
+		}
 	} else {
 		items = append(items, map[string]any{"text": promptText})
 	}
@@ -187,12 +230,26 @@ func (c *Client) SendUserCascadeMessage(ctx context.Context, params SendMessageP
 	if params.ClientMessageID != "" {
 		reqBody["clientMessageId"] = params.ClientMessageID
 	}
+	cascadeCfg := make(map[string]any, 2)
 	if params.PlanModel != "" {
-		reqBody["cascadeConfig"] = map[string]any{
-			"plannerConfig": map[string]any{
-				"planModel": params.PlanModel,
-			},
+		cascadeCfg["plannerConfig"] = map[string]any{
+			"planModel": params.PlanModel,
 		}
+	}
+	cpModel := strings.TrimSpace(params.CheckpointModel)
+	if cpModel != "" || params.CheckpointUseLastPlanner != nil {
+		ckptCfg := make(map[string]any, 2)
+		if cpModel != "" {
+			ckptCfg["checkpointModel"] = cpModel
+			ckptCfg["useLastPlannerModel"] = false
+		}
+		if params.CheckpointUseLastPlanner != nil {
+			ckptCfg["useLastPlannerModel"] = *params.CheckpointUseLastPlanner
+		}
+		cascadeCfg["checkpointConfig"] = ckptCfg
+	}
+	if len(cascadeCfg) > 0 {
+		reqBody["cascadeConfig"] = cascadeCfg
 	}
 	var err error
 	if params.ClientMessageID != "" {
@@ -536,11 +593,21 @@ func (c *Client) GetCascadeTokenUsage(ctx context.Context, cascadeID string) (*T
 			if len(u) == 0 {
 				continue
 			}
-			total.InputTokens += parseUsageInt(u, "inputTokens", "input_tokens")
-			total.OutputTokens += parseUsageInt(u, "outputTokens", "output_tokens")
-			total.CacheReadTokens += parseUsageInt(u, "cacheReadTokens", "cache_read_tokens")
-			total.CacheWriteTokens += parseUsageInt(u, "cacheWriteTokens", "cache_write_tokens")
-			total.ThinkingTokens += parseUsageInt(u, "thinkingOutputTokens", "thinking_output_tokens")
+			callIn := parseUsageInt(u, "inputTokens", "input_tokens")
+			callOut := parseUsageInt(u, "outputTokens", "output_tokens")
+			callCacheRead := parseUsageInt(u, "cacheReadTokens", "cache_read_tokens")
+			callCacheWrite := parseUsageInt(u, "cacheWriteTokens", "cache_write_tokens")
+			callThink := parseUsageInt(u, "thinkingOutputTokens", "thinking_output_tokens")
+			total.InputTokens += callIn
+			total.OutputTokens += callOut
+			total.CacheReadTokens += callCacheRead
+			total.CacheWriteTokens += callCacheWrite
+			total.ThinkingTokens += callThink
+			total.LastCallInputTokens = callIn
+			total.LastCallOutputTokens = callOut
+			total.LastCallCacheReadTokens = callCacheRead
+			total.LastCallCacheWriteTokens = callCacheWrite
+			total.LastCallContextTokens = callIn + callCacheRead + callCacheWrite
 			total.ModelCalls++
 		}
 		offset += len(resp.GeneratorMetadata)

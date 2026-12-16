@@ -84,6 +84,12 @@ func (h *InboundDaemonHandler) buildRemoteTaskProgress(
 		if snap != nil && len(snap.WaitingSteps) > prog.WaitingStepCount {
 			prog.WaitingStepCount = len(snap.WaitingSteps)
 		}
+		prog.CheckpointCount = ss.CheckpointCount
+		prog.LastCheckpointStep = ss.LastCheckpointStep
+		prog.StepsSinceCheckpoint = ss.StepsSinceCheckpoint
+		if prog.StepsSinceCheckpoint <= 0 && prog.CheckpointCount == 0 {
+			prog.StepsSinceCheckpoint = prog.StepCount
+		}
 		prog.ActiveMutatingTool = ss.ActiveMutatingTool
 		prog.ReportingWork = ss.ReportingWork
 		prog.ContractToolCalled = ss.ContractToolCalled
@@ -108,6 +114,7 @@ func (h *InboundDaemonHandler) buildRemoteTaskProgress(
 		if prog.WaitingStepCount == 0 && strings.Contains(strings.ToUpper(strings.TrimSpace(snap.Status)), "WAITING") {
 			prog.WaitingStepCount = 1
 		}
+		prog.StepsSinceCheckpoint = prog.StepCount
 		prog.LastReplyExcerpt = truncateRunes(strings.TrimSpace(snap.LastReply), maxProgressReplyExcerpt)
 		prog.LastError = truncateRunes(strings.TrimSpace(snap.LastError), maxProgressErrorExcerpt)
 		if prog.LastError != "" {
@@ -139,13 +146,14 @@ func fetchInboundSessionState(ctx context.Context, ls lsclient.API, cascadeID st
 		return nil, err
 	}
 	ss := &lsclient.SessionState{
-		CascadeID:        cascadeID,
-		TrajectoryID:     traj.TrajectoryID,
-		Status:           traj.Status,
-		LastReplyExcerpt: truncateRunes(strings.TrimSpace(traj.LastReply), maxProgressReplyExcerpt),
-		LastError:        truncateRunes(strings.TrimSpace(traj.LastError), maxProgressErrorExcerpt),
-		StepCount:        int(traj.StepCount),
-		WaitingStepCount: len(traj.WaitingSteps),
+		CascadeID:            cascadeID,
+		TrajectoryID:         traj.TrajectoryID,
+		Status:               traj.Status,
+		LastReplyExcerpt:     truncateRunes(strings.TrimSpace(traj.LastReply), maxProgressReplyExcerpt),
+		LastError:            truncateRunes(strings.TrimSpace(traj.LastError), maxProgressErrorExcerpt),
+		StepCount:            int(traj.StepCount),
+		WaitingStepCount:     len(traj.WaitingSteps),
+		StepsSinceCheckpoint: int(traj.StepCount),
 	}
 	if ss.WaitingStepCount == 0 && strings.Contains(strings.ToUpper(strings.TrimSpace(traj.Status)), "WAITING") {
 		ss.WaitingStepCount = 1
@@ -196,7 +204,13 @@ func confirmInboundCascadeIdle(ctx context.Context, ls lsclient.API, cascadeID s
 	return st != "" && strings.Contains(st, "IDLE")
 }
 
-func buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName string, gen uint64) string {
+func buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName string, gen uint64, compact bool) string {
+	if compact && prevEnum != "" && strings.EqualFold(prevEnum, targetEnum) {
+		return fmt.Sprintf(
+			"[Context Compaction (%s)]\nContinue executing your remote task %q (gen %d) from the exact step where you left off without redoing finished work.\nDo NOT call nex_* MCP tools; return your final deliverable as your final message.",
+			nonEmptyString(targetLabel, targetEnum), taskName, gen,
+		)
+	}
 	fromStr := nonEmptyString(prevLabel, nonEmptyString(prevEnum, "previous"))
 	toStr := nonEmptyString(targetLabel, targetEnum)
 	return fmt.Sprintf(
@@ -515,7 +529,7 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 
 	contPrompt := strings.TrimSpace(req.ContinuationPrompt)
 	if contPrompt == "" {
-		contPrompt = buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName, gen)
+		contPrompt = buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName, gen, req.Compact)
 	}
 	msgID := strings.TrimSpace(req.ClientMessageID)
 	if msgID == "" {
@@ -528,17 +542,20 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		CascadeID:       cascadeID,
 		Prompt:          contPrompt,
 		PlanModel:       targetEnum,
+		CheckpointModel: strings.TrimSpace(req.CheckpointModel),
+		Compact:         req.Compact,
 		ClientMessageID: msgID,
 	})
 	sCancel()
 	if sendErr != nil {
-		// Best-effort fallback resume on previous model so the paused cascade is not left stranded.
+		// Best-effort fallback resume on previous model (without Compact/CheckpointModel)
+		// so the paused cascade is not left stranded.
 		var fallbackErr error
-		if prevEnum != "" && !strings.EqualFold(prevEnum, targetEnum) && h.isRunActiveForTaper(key, run) {
+		if prevEnum != "" && (!strings.EqualFold(prevEnum, targetEnum) || req.Compact || strings.TrimSpace(req.CheckpointModel) != "") && h.isRunActiveForTaper(key, run) {
 			fCtx, fCancel := context.WithTimeout(taperCtx, defaultMidTaskActionTimeout)
 			fallbackErr = h.opts.LS.SendUserCascadeMessage(fCtx, lsclient.SendMessageParams{
 				CascadeID:       cascadeID,
-				Prompt:          buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, prevLabel, prevEnum, taskName, gen),
+				Prompt:          buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, prevLabel, prevEnum, taskName, gen, false),
 				PlanModel:       prevEnum,
 				ClientMessageID: msgID + "-fallback",
 			})

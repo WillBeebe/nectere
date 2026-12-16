@@ -573,6 +573,75 @@ func (s *Server) handleTelemetryJevExperiments(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, rep)
 }
 
+func emptyCompactExperimentReport() decisions.CompactExperimentReport {
+	return decisions.CompactExperimentReport{
+		Cohorts:          []decisions.CompactCohortReport{},
+		MeteringCounts:   map[string]int{},
+		GeneratedAt:      time.Now().UTC(),
+		MeteringIsolated: true,
+	}
+}
+
+func (s *Server) handleTelemetryJevCompaction(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var since time.Time
+	if rawSince := strings.TrimSpace(q.Get("since")); rawSince != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, rawSince)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "since must be a valid RFC3339 timestamp")
+			return
+		}
+		since = parsed.UTC()
+	}
+	limit := 0
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "limit must be a non-negative integer")
+			return
+		}
+		limit = n
+	}
+	filter := decisions.CompactExperimentFilter{
+		Since:         since,
+		ExperimentID:  queryFirst(q, "experiment_id", "experiment"),
+		MeteringClass: strings.ToLower(strings.TrimSpace(q.Get("metering_class"))),
+		Role:          strings.TrimSpace(q.Get("role")),
+		Arm:           strings.TrimSpace(q.Get("arm")),
+		SwarmID:       strings.TrimSpace(q.Get("swarm_id")),
+		Mode:          strings.TrimSpace(q.Get("mode")),
+		Limit:         limit,
+	}
+	rep := emptyCompactExperimentReport()
+	var err error
+	if s.cfg.Swarms != nil && s.cfg.Swarms.JevRunner() != nil {
+		rep, err = s.cfg.Swarms.CompactExperimentReport(r.Context(), filter)
+	} else if runner := s.getJev(); runner != nil {
+		rep, err = runner.CompactExperimentReport(r.Context(), filter)
+	} else if strings.TrimSpace(s.cfg.DataDir) != "" {
+		dbPath := decisions.ResolveShadowDBPath(s.cfg.DataDir)
+		if fi, sErr := os.Stat(dbPath); sErr == nil && !fi.IsDir() {
+			if st, oErr := decisions.OpenStore(dbPath); oErr == nil {
+				defer func() { _ = st.Close() }()
+				rep, err = decisions.ComputeCompactExperimentReport(r.Context(), st, filter)
+			}
+		}
+	}
+	if err != nil {
+		logIfDiskError("telemetry_jev_compaction", err)
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if rep.Cohorts == nil {
+		rep.Cohorts = []decisions.CompactCohortReport{}
+	}
+	if rep.MeteringCounts == nil {
+		rep.MeteringCounts = map[string]int{}
+	}
+	rep.MeteringIsolated = true
+	writeJSON(w, http.StatusOK, rep)
+}
+
 type telemetryJevReplayReq struct {
 	SwarmsDir    string   `json:"swarms_dir"`
 	Experiments  []string `json:"experiments"`

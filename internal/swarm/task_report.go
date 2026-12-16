@@ -939,6 +939,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)
 	}
+	if m.contextCompact != nil {
+		m.contextCompact.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)
+	}
 	ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 	ls.mu.Unlock()
 

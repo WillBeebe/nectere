@@ -81,12 +81,19 @@ type StartCascadeParams struct {
 }
 
 // SendMessageParams sends a user turn into an existing conversation with explicit model control.
+// Setting Compact prepends the native /compact SlashCommandScopeItem so the host compacts
+// prior history before ending the turn (empty Prompt) or continuing with Prompt.
+// CheckpointModel offloads checkpoint/compaction summarization onto a designated model and
+// defaults checkpointConfig.useLastPlannerModel to false unless CheckpointUseLastPlanner is set.
 type SendMessageParams struct {
-	CascadeID       string
-	Prompt          string
-	PlanModel       string
-	Swarm           bool
-	ClientMessageID string
+	CascadeID                string
+	Prompt                   string
+	PlanModel                string
+	CheckpointModel          string
+	CheckpointUseLastPlanner *bool
+	ClientMessageID          string
+	Swarm                    bool
+	Compact                  bool
 }
 
 // AskQuestionOption mirrors cortex_pb.AskQuestionOption.
@@ -131,15 +138,22 @@ type TrajectorySnapshot struct {
 	WaitingSteps []WaitingStep
 }
 
-// TokenUsage holds aggregated per-call token counters reported by the Language Server's
-// GetCascadeTrajectoryGeneratorMetadata RPC.
+// TokenUsage holds aggregated per-call token counters plus latest-call context
+// counters reported by the Language Server's GetCascadeTrajectoryGeneratorMetadata RPC.
+// Cumulative counters are monotonically non-decreasing; LastCall* counters reflect the
+// newest model invocation and drop immediately after compaction.
 type TokenUsage struct {
-	InputTokens      int64 `json:"input_tokens"`
-	CacheReadTokens  int64 `json:"cache_read_tokens"`
-	CacheWriteTokens int64 `json:"cache_write_tokens,omitempty"`
-	OutputTokens     int64 `json:"output_tokens"`
-	ThinkingTokens   int64 `json:"thinking_tokens,omitempty"`
-	ModelCalls       int   `json:"model_calls"`
+	InputTokens              int64 `json:"input_tokens"`
+	CacheReadTokens          int64 `json:"cache_read_tokens"`
+	CacheWriteTokens         int64 `json:"cache_write_tokens,omitempty"`
+	OutputTokens             int64 `json:"output_tokens"`
+	ThinkingTokens           int64 `json:"thinking_tokens,omitempty"`
+	LastCallInputTokens      int64 `json:"last_call_input_tokens,omitempty"`
+	LastCallCacheReadTokens  int64 `json:"last_call_cache_read_tokens,omitempty"`
+	LastCallCacheWriteTokens int64 `json:"last_call_cache_write_tokens,omitempty"`
+	LastCallOutputTokens     int64 `json:"last_call_output_tokens,omitempty"`
+	LastCallContextTokens    int64 `json:"last_call_context_tokens,omitempty"`
+	ModelCalls               int   `json:"model_calls"`
 }
 
 // Add accumulates other's counters into u.
@@ -180,19 +194,22 @@ type SessionState struct {
 	Usage            *TokenUsage          `json:"usage,omitempty"`
 
 	// Pointer-free scalar tail.
-	StepCount          int  `json:"step_count"`
-	UserTurns          int  `json:"user_turns"`
-	PlannerResponses   int  `json:"planner_responses"`
-	ReadSteps          int  `json:"read_steps"`
-	EditSteps          int  `json:"edit_steps"`
-	CommandSteps       int  `json:"command_steps"`
-	MCPSteps           int  `json:"mcp_steps"`
-	ErrorSteps         int  `json:"error_steps"`
-	RecentErrors       int  `json:"recent_errors"`
-	WaitingStepCount   int  `json:"waiting_step_count"`
-	ActiveMutatingTool bool `json:"active_mutating_tool,omitempty"`
-	ReportingWork      bool `json:"reporting_work,omitempty"`
-	ContractToolCalled bool `json:"contract_tool_called,omitempty"`
+	StepCount            int  `json:"step_count"`
+	UserTurns            int  `json:"user_turns"`
+	PlannerResponses     int  `json:"planner_responses"`
+	ReadSteps            int  `json:"read_steps"`
+	EditSteps            int  `json:"edit_steps"`
+	CommandSteps         int  `json:"command_steps"`
+	MCPSteps             int  `json:"mcp_steps"`
+	ErrorSteps           int  `json:"error_steps"`
+	RecentErrors         int  `json:"recent_errors"`
+	WaitingStepCount     int  `json:"waiting_step_count"`
+	CheckpointCount      int  `json:"checkpoint_count,omitempty"`
+	LastCheckpointStep   int  `json:"last_checkpoint_step,omitempty"`
+	StepsSinceCheckpoint int  `json:"steps_since_checkpoint,omitempty"`
+	ActiveMutatingTool   bool `json:"active_mutating_tool,omitempty"`
+	ReportingWork        bool `json:"reporting_work,omitempty"`
+	ContractToolCalled   bool `json:"contract_tool_called,omitempty"`
 }
 
 // TokenUsageProvider is an optional capability implemented by Client (and test doubles)

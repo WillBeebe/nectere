@@ -1,13 +1,19 @@
 package swarm
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -318,16 +324,249 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 }
 
 // BuildPreInvocationDeltaWithWorkspace returns the standard swarm PreInvocation
-// delta plus any version-gated Peer Workspace Bus delta for wsPaths.
+// delta plus any coordinator context-bloat advisory and version-gated Peer Workspace Bus delta for wsPaths.
 func (m *Manager) BuildPreInvocationDeltaWithWorkspace(convID, rootConvID string, wsPaths []string, invocationNum int) string {
 	var parts []string
 	if s := m.BuildPreInvocationDelta(convID); s != "" {
 		parts = append(parts, s)
 	}
+	if adv := m.buildCoordinatorContextAdvisory(convID); adv != "" {
+		parts = append(parts, adv)
+	}
 	if ws := m.BuildWorkspaceContextForHook(convID, rootConvID, wsPaths, "pre-invocation", invocationNum); ws != "" {
 		parts = append(parts, ws)
 	}
 	return strings.Join(parts, "\n")
+}
+
+const (
+	// EnvCompactCoordNudgeCtxTokens configures the coordinator context-bloat advisory threshold (0 disables).
+	EnvCompactCoordNudgeCtxTokens     = "NECTERE_COMPACT_COORD_NUDGE_CTX_TOKENS"
+	DefaultCompactCoordNudgeCtxTokens = int64(150_000)
+	coordNudgeTier2CtxTokens          = int64(300_000)
+	coordNudgeTier3CtxTokens          = int64(500_000)
+	coordNudgeResetCtxTokens          = int64(100_000)
+	coordNudgeCooldown                = 15 * time.Minute
+	coordNudgeUsageRefreshStale       = 2 * time.Minute
+)
+
+type coordNudgeEntry struct {
+	lastTier        int
+	lastNotifiedAt  time.Time
+	lastRefreshAt   time.Time
+	refreshInFlight bool
+}
+
+type coordContextNudgeState struct {
+	mu     sync.Mutex
+	byConv map[string]*coordNudgeEntry
+}
+
+var (
+	coordNudgeStatesMu sync.Mutex
+	coordNudgeStates   = make(map[weak.Pointer[Manager]]*coordContextNudgeState)
+)
+
+func cleanupCoordNudgeState(wp weak.Pointer[Manager]) {
+	coordNudgeStatesMu.Lock()
+	delete(coordNudgeStates, wp)
+	coordNudgeStatesMu.Unlock()
+}
+
+func (m *Manager) getOrCreateCoordNudgeState() *coordContextNudgeState {
+	defer runtime.KeepAlive(m)
+	wp := weak.Make(m)
+	coordNudgeStatesMu.Lock()
+	st := coordNudgeStates[wp]
+	existed := st != nil
+	if !existed {
+		st = &coordContextNudgeState{byConv: make(map[string]*coordNudgeEntry)}
+		coordNudgeStates[wp] = st
+	}
+	coordNudgeStatesMu.Unlock()
+	if !existed {
+		runtime.AddCleanup(m, cleanupCoordNudgeState, wp)
+	}
+	return st
+}
+
+func compactCoordNudgeCtxThreshold() int64 {
+	raw := strings.TrimSpace(os.Getenv(EnvCompactCoordNudgeCtxTokens))
+	if raw == "" {
+		return DefaultCompactCoordNudgeCtxTokens
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return DefaultCompactCoordNudgeCtxTokens
+	}
+	if v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func coordNudgeResetThreshold(threshold int64) int64 {
+	if threshold >= DefaultCompactCoordNudgeCtxTokens {
+		return coordNudgeResetCtxTokens
+	}
+	resetBelow := (threshold * 2) / 3
+	if resetBelow < 1 {
+		return 1
+	}
+	return resetBelow
+}
+
+func coordNudgeTier(ctxTok, threshold int64) int {
+	if threshold <= 0 || ctxTok < threshold {
+		return 0
+	}
+	t2 := max(coordNudgeTier2CtxTokens, threshold*2)
+	t3 := max(coordNudgeTier3CtxTokens, (threshold*10)/3)
+	switch {
+	case ctxTok >= t3:
+		return 3
+	case ctxTok >= t2:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func (m *Manager) isActiveCoordinatorConv(convID string) bool {
+	mems := m.MembershipsForConversation(convID)
+	if len(mems) == 0 {
+		return false
+	}
+	for _, cm := range mems {
+		if cm.Role != RoleCoordinator {
+			continue
+		}
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil || ls == nil || !ls.active.Load() {
+			continue
+		}
+		ls.mu.RLock()
+		ok := ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive
+		if ok {
+			mem := ls.aggregate.Member(cm.MemberName)
+			if mem == nil || mem.State == MemberStateKilled || mem.Role != RoleCoordinator {
+				ok = false
+			}
+		}
+		ls.mu.RUnlock()
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) isCoordUsageStale(convID string) bool {
+	if m == nil || m.usageTracker == nil || convID == "" {
+		return false
+	}
+	ut := m.usageTracker
+	utNow := ut.now().UTC()
+	ut.mu.Lock()
+	entry, hasEntry := ut.cache["conv:"+convID]
+	ut.mu.Unlock()
+	if !hasEntry || entry.lastAccess.IsZero() {
+		return true
+	}
+	return utNow.Sub(entry.lastAccess) > coordNudgeUsageRefreshStale
+}
+
+func (m *Manager) scheduleCoordUsageRefresh(nudgeState *coordContextNudgeState, convID string) {
+	if m == nil || nudgeState == nil || convID == "" {
+		return
+	}
+	provider, ok := m.ls.(lsclient.TokenUsageProvider)
+	if !ok {
+		nudgeState.mu.Lock()
+		if cur := nudgeState.byConv[convID]; cur != nil {
+			cur.refreshInFlight = false
+		}
+		nudgeState.mu.Unlock()
+		return
+	}
+	started := m.launchAsync(func() {
+		defer func() {
+			nudgeState.mu.Lock()
+			if cur := nudgeState.byConv[convID]; cur != nil {
+				cur.refreshInFlight = false
+			}
+			nudgeState.mu.Unlock()
+		}()
+		rCtx, cancel := context.WithTimeout(context.Background(), UsagePerConvTimeout)
+		u, uErr := provider.GetCascadeTokenUsage(rCtx, convID)
+		cancel()
+		if uErr == nil && u != nil && m.usageTracker != nil {
+			m.usageTracker.ApplyMonotonicUsage(convID, *u)
+		}
+	})
+	if !started {
+		nudgeState.mu.Lock()
+		if cur := nudgeState.byConv[convID]; cur != nil {
+			cur.refreshInFlight = false
+		}
+		nudgeState.mu.Unlock()
+	}
+}
+
+func (m *Manager) buildCoordinatorContextAdvisory(convID string) string {
+	cid := strings.TrimSpace(convID)
+	if m == nil || cid == "" || m.usageTracker == nil {
+		return ""
+	}
+	threshold := compactCoordNudgeCtxThreshold()
+	if threshold <= 0 || !m.isActiveCoordinatorConv(cid) {
+		return ""
+	}
+	now := m.nowForLineage().UTC()
+	ctxTok := m.usageTracker.HighWater(cid).LastCallContextTokens
+	stale := m.isCoordUsageStale(cid)
+	nudgeState := m.getOrCreateCoordNudgeState()
+
+	shouldRefresh := false
+	emitAdvisory := false
+	nudgeState.mu.Lock()
+	st := nudgeState.byConv[cid]
+	if st == nil {
+		st = &coordNudgeEntry{}
+		nudgeState.byConv[cid] = st
+	}
+	if stale && !st.refreshInFlight && (st.lastRefreshAt.IsZero() || now.Sub(st.lastRefreshAt) > coordNudgeUsageRefreshStale) {
+		if _, ok := m.ls.(lsclient.TokenUsageProvider); ok && !m.closing.Load() {
+			st.refreshInFlight = true
+			st.lastRefreshAt = now
+			shouldRefresh = true
+		}
+	}
+	if ctxTok < coordNudgeResetThreshold(threshold) {
+		st.lastTier = 0
+		st.lastNotifiedAt = time.Time{}
+	} else if ctxTok >= threshold {
+		tier := coordNudgeTier(ctxTok, threshold)
+		crossedTier := tier > st.lastTier
+		cooldownElapsed := !st.lastNotifiedAt.IsZero() && now.Sub(st.lastNotifiedAt) >= coordNudgeCooldown
+		if crossedTier || cooldownElapsed {
+			if tier > st.lastTier {
+				st.lastTier = tier
+			}
+			st.lastNotifiedAt = now
+			emitAdvisory = true
+		}
+	}
+	nudgeState.mu.Unlock()
+
+	if shouldRefresh {
+		m.scheduleCoordUsageRefresh(nudgeState, cid)
+	}
+	if !emitAdvisory {
+		return ""
+	}
+	return fmt.Sprintf("<nectere_context_advisory ctx_tokens=%d threshold=%d>Coordinator context is high (%dk tokens); delegate sub-tasks cleanly or compact/rotate at the next boundary.</nectere_context_advisory>",
+		ctxTok, threshold, ctxTok/1000)
 }
 
 // CheckStopGuard implements the swarm_park_guard equivalent for Nexum Swarms across

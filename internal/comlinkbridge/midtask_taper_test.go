@@ -94,17 +94,20 @@ func TestKnownFederationOpMidTaskTaperAndStructLayout(t *testing.T) {
 			ModelCalls:      4,
 		},
 		TaskProgress: &RemoteTaskProgress{
-			SwarmID:            "swm-rt",
-			MemberName:         "w1",
-			TaskName:           "t1",
-			Status:             "CORTEX_STEP_STATUS_RUNNING",
-			CurrentModel:       "MODEL_GEMINI_PRO",
-			Generation:         2,
-			StepCount:          6,
-			ReadSteps:          3,
-			EditSteps:          2,
-			CommandSteps:       1,
-			ActiveMutatingTool: true,
+			SwarmID:              "swm-rt",
+			MemberName:           "w1",
+			TaskName:             "t1",
+			Status:               "CORTEX_STEP_STATUS_RUNNING",
+			CurrentModel:         "MODEL_GEMINI_PRO",
+			Generation:           2,
+			StepCount:            6,
+			ReadSteps:            3,
+			EditSteps:            2,
+			CommandSteps:         1,
+			CheckpointCount:      2,
+			LastCheckpointStep:   3,
+			StepsSinceCheckpoint: 2,
+			ActiveMutatingTool:   true,
 			Usage: &lsclient.TokenUsage{
 				InputTokens:    800,
 				OutputTokens:   200,
@@ -119,6 +122,8 @@ func TestKnownFederationOpMidTaskTaperAndStructLayout(t *testing.T) {
 			TaskName:        "t1",
 			Generation:      2,
 			TargetModelEnum: "MODEL_GEMINI_FLASH_NEXT",
+			CheckpointModel: "MODEL_GEMINI_FLASH_LITE",
+			Compact:         true,
 		},
 		MidTaskTaperAck: &MidTaskTaperAck{
 			RequestID:        "taper-abc",
@@ -133,9 +138,11 @@ func TestKnownFederationOpMidTaskTaperAndStructLayout(t *testing.T) {
 	must(t, json.Unmarshal(raw, &decoded))
 	check(t, decoded.UsageDetail != nil && decoded.UsageDetail.InputTokens == 1000 && decoded.UsageDetail.ThinkingTokens == 150 && decoded.UsageDetail.ModelCalls == 4,
 		"UsageDetail round-trip mismatch: %+v", decoded.UsageDetail)
-	check(t, decoded.TaskProgress != nil && decoded.TaskProgress.StepCount == 6 && decoded.TaskProgress.EditSteps == 2 && decoded.TaskProgress.ActiveMutatingTool,
+	check(t, decoded.TaskProgress != nil && decoded.TaskProgress.StepCount == 6 && decoded.TaskProgress.EditSteps == 2 && decoded.TaskProgress.ActiveMutatingTool &&
+		decoded.TaskProgress.CheckpointCount == 2 && decoded.TaskProgress.LastCheckpointStep == 3 && decoded.TaskProgress.StepsSinceCheckpoint == 2,
 		"TaskProgress round-trip mismatch: %+v", decoded.TaskProgress)
-	check(t, decoded.MidTaskTaper != nil && decoded.MidTaskTaper.TargetModelEnum == "MODEL_GEMINI_FLASH_NEXT",
+	check(t, decoded.MidTaskTaper != nil && decoded.MidTaskTaper.TargetModelEnum == "MODEL_GEMINI_FLASH_NEXT" &&
+		decoded.MidTaskTaper.CheckpointModel == "MODEL_GEMINI_FLASH_LITE" && decoded.MidTaskTaper.Compact,
 		"MidTaskTaper round-trip mismatch: %+v", decoded.MidTaskTaper)
 	check(t, decoded.MidTaskTaperAck != nil && decoded.MidTaskTaperAck.Switched && decoded.MidTaskTaperAck.AppliedModelEnum == "MODEL_GEMINI_FLASH_NEXT",
 		"MidTaskTaperAck round-trip mismatch: %+v", decoded.MidTaskTaperAck)
@@ -147,24 +154,27 @@ type recordedCancelCall struct {
 }
 
 type midTaskCascadeState struct {
-	status             string
-	stepCount          int
-	readSteps          int
-	editSteps          int
-	commandSteps       int
-	mcpSteps           int
-	errorSteps         int
-	recentErrors       int
-	waitingStepCount   int
-	activeMutatingTool bool
-	reportingWork      bool
-	lastReply          string
-	lastError          string
-	recentSteps        []lsclient.SessionStepSummary
-	usage              lsclient.TokenUsage
-	waitCh             chan struct{}
-	waitClosed         bool
-	turn               int
+	status               string
+	stepCount            int
+	readSteps            int
+	editSteps            int
+	commandSteps         int
+	mcpSteps             int
+	errorSteps           int
+	recentErrors         int
+	waitingStepCount     int
+	checkpointCount      int
+	lastCheckpointStep   int
+	stepsSinceCheckpoint int
+	activeMutatingTool   bool
+	reportingWork        bool
+	lastReply            string
+	lastError            string
+	recentSteps          []lsclient.SessionStepSummary
+	usage                lsclient.TokenUsage
+	waitCh               chan struct{}
+	waitClosed           bool
+	turn                 int
 }
 
 // midTaskMockLS implements lsclient.API, lsclient.SessionStateProvider, and lsclient.TokenUsageProvider
@@ -342,22 +352,25 @@ func (m *midTaskMockLS) GetCascadeSessionState(_ context.Context, cascadeID stri
 	}
 	u := st.usage
 	return &lsclient.SessionState{
-		CascadeID:          cascadeID,
-		Status:             st.status,
-		LastReplyExcerpt:   st.lastReply,
-		LastError:          st.lastError,
-		RecentSteps:        slices.Clone(st.recentSteps),
-		Usage:              &u,
-		StepCount:          st.stepCount,
-		ReadSteps:          st.readSteps,
-		EditSteps:          st.editSteps,
-		CommandSteps:       st.commandSteps,
-		MCPSteps:           st.mcpSteps,
-		ErrorSteps:         st.errorSteps,
-		RecentErrors:       st.recentErrors,
-		WaitingStepCount:   st.waitingStepCount,
-		ActiveMutatingTool: st.activeMutatingTool,
-		ReportingWork:      st.reportingWork,
+		CascadeID:            cascadeID,
+		Status:               st.status,
+		LastReplyExcerpt:     st.lastReply,
+		LastError:            st.lastError,
+		RecentSteps:          slices.Clone(st.recentSteps),
+		Usage:                &u,
+		StepCount:            st.stepCount,
+		ReadSteps:            st.readSteps,
+		EditSteps:            st.editSteps,
+		CommandSteps:         st.commandSteps,
+		MCPSteps:             st.mcpSteps,
+		ErrorSteps:           st.errorSteps,
+		RecentErrors:         st.recentErrors,
+		WaitingStepCount:     st.waitingStepCount,
+		CheckpointCount:      st.checkpointCount,
+		LastCheckpointStep:   st.lastCheckpointStep,
+		StepsSinceCheckpoint: st.stepsSinceCheckpoint,
+		ActiveMutatingTool:   st.activeMutatingTool,
+		ReportingWork:        st.reportingWork,
 	}, nil
 }
 
@@ -629,6 +642,9 @@ func TestTaskProgressPeriodicAndStepDeltaAndWorkReportUsageDetail(t *testing.T) 
 		st.mcpSteps = 1
 		st.errorSteps = 1
 		st.waitingStepCount = 0
+		st.checkpointCount = 1
+		st.lastCheckpointStep = 2
+		st.stepsSinceCheckpoint = 1
 		st.activeMutatingTool = true
 		st.lastReply = strings.Repeat("r", 320)
 		st.lastError = "lint failed once"
@@ -708,8 +724,9 @@ func TestTaskProgressPeriodicAndStepDeltaAndWorkReportUsageDetail(t *testing.T) 
 	check(t, step4.SwarmID == swarmID && step4.MemberName == "rem-worker" && step4.TaskName == "prog_task" && step4.Generation == 1,
 		"progress identity mismatch: %+v", step4)
 	check(t, step4.Status == "CASCADE_RUN_STATUS_RUNNING" && step4.ReadSteps == 2 && step4.EditSteps == 1 &&
-		step4.CommandSteps == 1 && step4.MCPSteps == 1 && step4.ErrorSteps == 1 && step4.ActiveMutatingTool,
-		"progress counters/flags mismatch: %+v", step4)
+		step4.CommandSteps == 1 && step4.MCPSteps == 1 && step4.ErrorSteps == 1 && step4.ActiveMutatingTool &&
+		step4.CheckpointCount == 1 && step4.LastCheckpointStep == 2 && step4.StepsSinceCheckpoint == 1,
+		"progress counters/flags/checkpoints mismatch: %+v", step4)
 	check(t, step4.CurrentModel == "MODEL_GEMINI_PRO", "unexpected CurrentModel: %q", step4.CurrentModel)
 	check(t, len(step4.RecentSteps) == maxProgressRecentSteps && len(step4.RecentSteps[0].Target) <= maxProgressStepDetail,
 		"RecentSteps not compacted: len=%d targetLen=%d", len(step4.RecentSteps), len(step4.RecentSteps[0].Target))
@@ -1495,4 +1512,148 @@ func TestMidTaskTaperParentSwarmGlueEndToEnd(t *testing.T) {
 		tree, err := rig.parentMgr.BuildSwarmTreeSummary(swarmID)
 		return err == nil && tree != nil && tree.Budget != nil && tree.Budget.UsedTokens >= 13000
 	})
+}
+
+func TestMidTaskTaperCheckpointAndCompactForwardingAndFallback(t *testing.T) {
+	t.Run("checkpoint_telemetry_forwarding_and_compact_primary_resume", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		rig := setupTwoPeerMidTaskRig(t, 25*time.Millisecond)
+		taperFn := NewRemoteMidTaskTaperFunc(rig.parentBridge.Federation)
+		check(t, taperFn != nil, "expected non-nil RemoteMidTaskTaperFunc")
+
+		var (
+			progMu   sync.Mutex
+			lastProg *RemoteTaskProgress
+		)
+		rig.parentHandler.SetOnTaskProgress(func(_ context.Context, _ InboundMessageContext, p RemoteTaskProgress) {
+			progMu.Lock()
+			cp := cloneRemoteTaskProgress(p)
+			lastProg = &cp
+			progMu.Unlock()
+		})
+
+		swarmID := rig.dispatchTask(t, ctx, "ckpt_compact_task")
+		_ = mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 1")
+		cid := rig.workerLS.firstCascadeID()
+
+		rig.workerLS.updateCascade(cid, func(st *midTaskCascadeState) {
+			st.stepCount = 10
+			st.checkpointCount = 2
+			st.lastCheckpointStep = 5
+			st.stepsSinceCheckpoint = 4
+			st.usage = lsclient.TokenUsage{InputTokens: 3000, OutputTokens: 800, ModelCalls: 3}
+		})
+
+		var captured RemoteTaskProgress
+		waitUntil(t, 5*time.Second, "receive checkpoint telemetry in OpTaskProgress", func() bool {
+			progMu.Lock()
+			defer progMu.Unlock()
+			if lastProg == nil || lastProg.CheckpointCount != 2 || lastProg.LastCheckpointStep != 5 || lastProg.StepsSinceCheckpoint != 4 {
+				return false
+			}
+			captured = *lastProg
+			return true
+		})
+
+		snap := remoteTaskProgressToSwarmSnapshot(rig.workerNum, captured)
+		check(t, snap.CheckpointCount == 2 && snap.LastCheckpointStep == 5 && snap.StepsSinceCheckpoint == 4,
+			"remoteTaskProgressToSwarmSnapshot checkpoint mismatch: %+v", snap)
+
+		res, err := taperFn(ctx, swarm.RemoteMidTaskTaperRequest{
+			SwarmID:          swarmID,
+			Peer:             "worker-host",
+			MemberName:       "rem-worker",
+			TaskName:         "ckpt_compact_task",
+			Action:           "taper_model",
+			FromModelEnum:    "MODEL_GEMINI_PRO",
+			TargetModelEnum:  "MODEL_GEMINI_FLASH_NEXT",
+			TargetModelLabel: "Gemini Flash Next",
+			CheckpointModel:  "MODEL_GEMINI_FLASH_LITE",
+			Compact:          true,
+			Generation:       1,
+		})
+		must(t, err)
+		check(t, res.Applied, "expected Applied=true with CheckpointModel+Compact, got %+v", res)
+
+		sends := rig.workerLS.sendCalls()
+		check(t, len(sends) == 2 &&
+			sends[1].PlanModel == "MODEL_GEMINI_FLASH_NEXT" &&
+			sends[1].CheckpointModel == "MODEL_GEMINI_FLASH_LITE" &&
+			sends[1].Compact,
+			"primary resume must forward CheckpointModel and Compact, got %+v", sends)
+
+		_ = mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 2")
+		rig.workerLS.finishCascade(cid, `{"summary":"Compacted","outcome":"completed","content":"ok"}`)
+		waitUntil(t, 5*time.Second, "ckpt_compact_task reported", func() bool {
+			st, found := rig.parentMgr.GetSwarm(swarmID)
+			return found && st.Tasks["ckpt_compact_task"] != nil && st.Tasks["ckpt_compact_task"].ReportOutcome == nex.WorkCompleted
+		})
+	})
+
+	for _, tc := range []struct {
+		name            string
+		targetModelEnum string
+		wantBanner      string
+	}{
+		{name: "cross_model_fallback_omits_compact_and_checkpoint_model", targetModelEnum: "MODEL_GEMINI_FLASH_NEXT", wantBanner: "Dynamic Model Transition"},
+		{name: "same_model_fallback_omits_compact_and_checkpoint_model", targetModelEnum: "MODEL_GEMINI_PRO", wantBanner: "Context Compaction"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			rig := setupTwoPeerMidTaskRig(t, 2*time.Second)
+			swarmID := rig.dispatchTask(t, ctx, "fallback_strip_task")
+			_ = mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 1")
+			cid := rig.workerLS.firstCascadeID()
+
+			var (
+				attemptsMu sync.Mutex
+				attempts   []lsclient.SendMessageParams
+			)
+			rig.workerLS.mu.Lock()
+			rig.workerLS.sendResumeErrFn = func(_ string, params lsclient.SendMessageParams) error {
+				attemptsMu.Lock()
+				attempts = append(attempts, params)
+				attemptsMu.Unlock()
+				if params.Compact || params.CheckpointModel != "" {
+					return errors.New("compact/checkpoint offload rejected")
+				}
+				return nil
+			}
+			rig.workerLS.mu.Unlock()
+
+			ack, err := rig.parentHandler.SendMidTaskTaper(ctx, rig.workerNum, MidTaskTaperRequest{
+				SwarmID:         swarmID,
+				MemberName:      "rem-worker",
+				TaskName:        "fallback_strip_task",
+				Generation:      1,
+				TargetModelEnum: tc.targetModelEnum,
+				CheckpointModel: "MODEL_GEMINI_FLASH_LITE",
+				Compact:         true,
+			})
+			must(t, err)
+			check(t, !ack.Switched && !ack.Skipped && ack.Reason == "resume_send_failed",
+				"expected resume_send_failed ack, got %+v", ack)
+
+			turn2 := mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 2 after fallback")
+			check(t, turn2 == 2, "expected turn 2 after fallback, got %d", turn2)
+
+			attemptsMu.Lock()
+			check(t, len(attempts) == 2, "expected primary + fallback attempts, got %+v", attempts)
+			check(t, attempts[0].Compact && attempts[0].CheckpointModel == "MODEL_GEMINI_FLASH_LITE" && strings.Contains(attempts[0].Prompt, tc.wantBanner),
+				"primary attempt mismatch: %+v", attempts[0])
+			check(t, !attempts[1].Compact && attempts[1].CheckpointModel == "" && attempts[1].PlanModel == "MODEL_GEMINI_PRO",
+				"fallback attempt must NOT carry Compact or CheckpointModel: %+v", attempts[1])
+			attemptsMu.Unlock()
+
+			rig.workerLS.finishCascade(cid, `{"summary":"Fallback ok","outcome":"completed","content":"ok"}`)
+			waitUntil(t, 5*time.Second, "task completes after fallback", func() bool {
+				st, found := rig.parentMgr.GetSwarm(swarmID)
+				return found && st.Tasks["fallback_strip_task"] != nil && st.Tasks["fallback_strip_task"].ReportOutcome == nex.WorkCompleted
+			})
+		})
+	}
 }

@@ -229,6 +229,7 @@ type Manager struct {
 	jevRunner                 atomic.Pointer[decisions.ShadowRunner]
 	jevState                  atomic.Pointer[jevHookState]
 	dynamicModel              *dynamicModelController
+	contextCompact            *contextCompactController
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex
@@ -653,6 +654,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		}
 	}()
 	m.dynamicModel = newDynamicModelController(m)
+	m.contextCompact = newContextCompactController(m)
 	m.maxLocalActive.Store(int64(maxLocal))
 	m.bucketCtrl.SetModelProfile(driverModelProfile(ls))
 	m.congestion.Store(DefaultCongestionLoader())
@@ -835,6 +837,7 @@ func (m *Manager) Close() {
 	}
 	m.asyncWG.Wait()
 	m.dynamicModel.close()
+	m.contextCompact.close()
 	m.stopJevHooks()
 	m.stopArchivePool()
 	m.FlushDirty()

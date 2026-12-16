@@ -165,7 +165,8 @@ func (b watchdogBridge) Observe(ctx context.Context, req swarmruntime.WatchReque
 	}
 	for _, v := range active {
 		out.StalledActive = append(out.StalledActive, v.runtimeValue())
-		if m.dynamicModel != nil && m.dynamicModel.isTaperInFlight(v.swarmID, v.taskName, v.generation, v.assignee) {
+		if (m.dynamicModel != nil && m.dynamicModel.isTaperInFlight(v.swarmID, v.taskName, v.generation, v.assignee)) ||
+			(m.contextCompact != nil && m.contextCompact.isCompactInFlight(v.swarmID, v.taskName, v.generation, v.assignee)) {
 			if out.TaperInFlightKeys == nil {
 				out.TaperInFlightKeys = make(map[string]bool)
 			}
@@ -231,8 +232,14 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 		m.triggerDeferredDispatches(ctx)
 		m.reapWorkspaceBus(c.Now)
 	case swarmruntime.TriggerWatchdogTaper:
-		if m != nil && m.dynamicModel != nil {
-			m.dynamicModel.maybeTriggerWatchdogTaper(m.watchdog, watchedMemberFromRuntime(c.Watched), c.Trajectory)
+		if m != nil && (m.dynamicModel != nil || m.contextCompact != nil) {
+			wm := watchedMemberFromRuntime(c.Watched)
+			if m.dynamicModel != nil {
+				m.dynamicModel.maybeTriggerWatchdogTaper(m.watchdog, wm, c.Trajectory)
+			}
+			if m.contextCompact != nil {
+				m.contextCompact.maybeTriggerWatchdogCompact(m.watchdog, wm, c.Trajectory)
+			}
 		}
 	case swarmruntime.JevPermissionEval:
 		if m != nil {

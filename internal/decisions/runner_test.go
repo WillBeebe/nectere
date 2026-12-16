@@ -664,7 +664,7 @@ func TestCircuitBreakerAndFallbackDecider(t *testing.T) {
 	if !r.IsHookActive(HookCostRouter) || !r.IsHookActive(HookDAGReflex) {
 		t.Fatalf("expected cost_router and dag_reflex active by default")
 	}
-	for _, shadowHook := range []string{HookPlanLint, HookDissentTriage, HookBranchPrune, HookTaskStartRouter, HookModelTaper} {
+	for _, shadowHook := range []string{HookPlanLint, HookDissentTriage, HookBranchPrune, HookTaskStartRouter, HookModelTaper, HookContextCompact} {
 		if r.IsHookActive(shadowHook) {
 			t.Fatalf("expected %s to remain shadow-only by default", shadowHook)
 		}
