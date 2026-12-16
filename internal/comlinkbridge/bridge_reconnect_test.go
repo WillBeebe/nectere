@@ -233,9 +233,12 @@ func TestBridgeReconnect_PermanentErrorParksUnavailableUntilWakeOrClose(t *testi
 	if n := mustRecv(t, attemptCh, 2*time.Second, "permanent attempt 2 after wake"); n != 2 {
 		t.Fatalf("attempt = %d, want 2", n)
 	}
-	waitCondition(t, 2*time.Second, "unavailable state attempt 2", func() bool {
+	// The manager publishes status under the lock, then logs after unlocking.
+	// Observing the new state alone doesn't mean the log entry is visible.
+	waitCondition(t, 2*time.Second, "unavailable state and log for attempt 2", func() bool {
 		st := b.ReconnectStatus()
-		return st.State == "unavailable" && st.Attempt == 2 && st.NextRetryAt == ""
+		return st.State == "unavailable" && st.Attempt == 2 && st.NextRetryAt == "" &&
+			strings.Count(logs.String(), "handset reconnect permanently unavailable") >= 2
 	})
 	if count := strings.Count(logs.String(), "handset reconnect permanently unavailable"); count != 2 {
 		t.Fatalf("unavailable log count after wake transition = %d, want 2", count)

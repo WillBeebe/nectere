@@ -140,9 +140,8 @@ type SafetyEnv struct {
 // not in use by any process (cwd, exe or open-file prefix under /proc).
 func CheckDeletable(path string, env SafetyEnv) error { return checkDeletable(path, env) }
 
-// ProtectedPaths returns the paths that are never deleted (mirrors
-// cloudtop-disk-guard: ~/memory, Jetski brain/conversations/memory/
-// sidecar_data, conversation_summaries.db, ~/repos, ~/Downloads, ...).
+// ProtectedPaths returns the fixed roots that are never deleted.
+// CheckDeletable also protects each host's persistent state below ~/.gemini.
 func ProtectedPaths(home string) []string { return protectedPaths(home) }
 
 // ProcessesUsing lists PIDs whose cwd or exe is inside dir.

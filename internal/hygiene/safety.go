@@ -16,7 +16,6 @@ func protectedPaths(home string) []string {
 	if home == "" {
 		return nil
 	}
-	jetski := filepath.Join(home, ".gemini", "jetski")
 	return []string{
 		home,
 		filepath.Join(home, "memory"),
@@ -28,13 +27,6 @@ func protectedPaths(home string) []string {
 		filepath.Join(home, ".config"),
 		filepath.Join(home, ".gemini"),
 		filepath.Join(home, ".cache"),
-		jetski,
-		filepath.Join(jetski, "brain"),
-		filepath.Join(jetski, "conversations"),
-		filepath.Join(jetski, "memory"),
-		filepath.Join(jetski, "sidecar_data"),
-		filepath.Join(jetski, "plugin_data"),
-		filepath.Join(jetski, "conversation_summaries.db"),
 		"/", "/tmp", "/var/tmp", "/usr", "/etc", "/proc", "/sys", "/dev",
 	}
 }
@@ -82,7 +74,7 @@ func checkPathShape(path string, env SafetyEnv) error {
 		if p == path || strictlyInside(p, path) {
 			return fmt.Errorf("%w: %q is or contains protected path %q", ErrUnsafePath, path, p)
 		}
-		if p != env.Home && p != "/" && p != "/tmp" && p != "/var/tmp" && strictlyInside(path, p) && !isCacheProtect(p) {
+		if p != env.Home && p != "/" && p != "/tmp" && p != "/var/tmp" && strictlyInside(path, p) && !allowsDescendant(p, path) {
 			return fmt.Errorf("%w: %q is inside protected path %q", ErrUnsafePath, path, p)
 		}
 	}
@@ -99,11 +91,20 @@ func checkPathShape(path string, env SafetyEnv) error {
 	return nil
 }
 
-// isCacheProtect reports protected parents whose children may still be
-// deleted when they are inside an allowed root (for example ~/.cache/go-build
-// entries). The parent itself is never deletable.
-func isCacheProtect(p string) bool {
-	return strings.HasSuffix(p, "/.cache") || strings.HasSuffix(p, "/.gemini") || strings.HasSuffix(p, "/plugin_data") || strings.HasSuffix(p, "/.gemini/jetski")
+// The caller already verified a clean path strictly inside an allowed root.
+// Apply the same state protections to every host, including older installations.
+func allowsDescendant(parent, path string) bool {
+	switch filepath.Base(parent) {
+	case ".cache":
+		return true
+	case ".gemini":
+		// Protect the host directory itself and its persistent state. Only
+		// children of plugin_data may be reclaimed, never the directory.
+		rel := strings.TrimPrefix(path, parent+string(filepath.Separator))
+		parts := strings.SplitN(rel, string(filepath.Separator), 3)
+		return len(parts) == 3 && parts[1] == "plugin_data"
+	}
+	return false
 }
 
 func strictlyInside(path, root string) bool {

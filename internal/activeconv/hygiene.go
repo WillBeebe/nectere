@@ -152,7 +152,7 @@ func WriteHostHygieneShard(baseDir string, shard HostHygieneShard) error {
 }
 
 // HeldPath is a path an active swarm or run still owns. External cleaners
-// (for example cloudtop-disk-guard) must never delete a held path.
+// must never delete a held path.
 type HeldPath struct {
 	Path    string `json:"path"`
 	Kind    string `json:"kind"` // worktree, member_tmp, run_tmp, swarm_state

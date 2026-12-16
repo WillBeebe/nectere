@@ -166,6 +166,30 @@ func TestCheckDeletableRules(t *testing.T) {
 	}
 }
 
+func TestCheckDeletableProtectsEveryHost(t *testing.T) {
+	home := t.TempDir()
+	env := SafetyEnv{Home: home, UID: os.Getuid(), AllowedRoots: []string{home}, ProcRoot: t.TempDir()}
+	for _, host := range []string{"current", "older-install"} {
+		base := filepath.Join(home, ".gemini", host)
+		for _, name := range []string{".", "brain/work", "conversations/one", "memory", "sidecar_data", "conversation_summaries.db", "plugin_data", "memory/plugin_data/work"} {
+			path := filepath.Join(base, name)
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckDeletable(path, env); !errors.Is(err, ErrUnsafePath) {
+				t.Errorf("protected host path %q accepted: %v", path, err)
+			}
+		}
+		scratch := filepath.Join(base, "plugin_data", "scratch", "run")
+		if err := os.MkdirAll(scratch, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckDeletable(scratch, env); err != nil {
+			t.Errorf("allow-listed plugin scratch rejected: %v", err)
+		}
+	}
+}
+
 func TestRunWritesShardAndAuditsReclaim(t *testing.T) {
 	base := t.TempDir()
 	cache := t.TempDir()

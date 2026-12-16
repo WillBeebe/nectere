@@ -218,8 +218,14 @@ func runHygieneDoctor(out io.Writer, base string) error {
 	if _, ok2, _ := activeconv.ReadHostHygieneShard(base); !ok2 {
 		fix("no host hygiene census yet", "dag-ctl hygiene scan")
 	}
-	if b, err := os.ReadFile(filepath.Join(env.Home, "repos", "cloudtop-disk-guard", "internal", "tier1", "tier1.go")); err == nil && strings.Contains(string(b), "clean\", \"-cache") {
-		fix("cloudtop-disk-guard still purges the whole Go cache under pressure", "have the guard call `dag-ctl hygiene reclaim --class go_cache,go_tmp` first")
+	if src := os.Getenv("NECTERE_DISK_GUARD_SOURCE"); src != "" {
+		if !filepath.IsAbs(src) {
+			fix("relative disk guard source", "set NECTERE_DISK_GUARD_SOURCE to an absolute file path")
+		} else if b, err := os.ReadFile(src); err != nil {
+			fix("cannot read disk guard source", "check NECTERE_DISK_GUARD_SOURCE")
+		} else if strings.Contains(string(b), "clean\", \"-cache") {
+			fix("disk guard purges the whole Go cache under pressure", "have the guard call `dag-ctl hygiene reclaim --class go_cache,go_tmp` first")
+		}
 	}
 	return nil
 }

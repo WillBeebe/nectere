@@ -39,10 +39,13 @@ Modes are `off`, `shadow` (log what `auto` would remove), `advisory` (also show 
 
 `dag-runner` runs a census at boot and every hour. It reclaims only for rules in `auto`, and waits while the build broker has work in flight.
 
+To have `dag-ctl hygiene doctor` check a local disk guard for whole-cache purges, set `NECTERE_DISK_GUARD_SOURCE` to the absolute path of its Go source file. The check is optional and reads only the file you select.
+
 ## Safety rules
 
 - Delete only what can be regenerated (caches, temp dirs) or what Nectere created and still owns.
-- A path must be absolute, clean, strictly inside an allow-listed root, owned by the current user, not a symlink and free of symlink components, and not on the protected list (home, `~/repos`, `~/memory`, the Jetski `brain`, `conversations`, `memory`, `sidecar_data` and `plugin_data` directories, and system roots).
+- A path must be absolute, clean, strictly inside an allow-listed root, owned by the current user and free of symlinks. Protected roots include home, `~/repos`, `~/memory` and system directories.
+- Host state under `~/.gemini` is protected. Only descendants of `~/.gemini/<host>/plugin_data` inside an allowed scratch root qualify for cleanup. The `plugin_data` directory itself stays protected.
 - Nothing in use: an age floor, plus a `/proc` scan for any process whose working directory, executable or open files are inside the path.
 - Never kill by name. The only processes ever signalled are ones whose working directory is inside a per-run temp root being removed.
 - Every reclaim appends one line to `<plugin data>/hygiene/reclaims.jsonl`: class, mode, items, bytes, cutoff and who ran it.
