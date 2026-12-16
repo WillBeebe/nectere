@@ -184,7 +184,9 @@ func witnessMinimum(count int, strategy string, strict bool) int {
 	in := DefaultDecideWaveSwarmDInput()
 	in.Mode = "witness_min"
 	in.N1 = uint64(max(0, count))
-	in.S1 = fariStr(strategy, true)
+	// EqualFold applies Unicode simple case folding (e.g. U+017F 'ſ' -> 's',
+	// U+212A 'K' -> 'k'); ToLower(ToUpper(...)) reproduces that before the ASCII guard.
+	in.S1 = fariStr(strings.ToLower(strings.ToUpper(strings.TrimSpace(strategy))), false)
 	in.B1 = fariBool(strict)
 	out, err := DecideWaveSwarmD(in)
 	if err == nil && out == "two" {

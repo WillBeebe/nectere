@@ -215,9 +215,9 @@ func buildWaveSwarmDOracleCases() []waveSwarmDOracleCase {
 		}
 	}
 	for _, c := range []int{-1, 0, 1, 2, 5} {
-		for _, st := range []string{"", "cross_family", " CROSS_FAMILY ", "majority"} {
+		for _, st := range []string{"", "cross_family", " CROSS_FAMILY ", "croſs_family", "\u212Aeep", "majority"} {
 			for _, strict := range []bool{false, true} {
-				add("witnessMinimum", fmt.Sprintf("%d|%s|%v", c, st, strict), fmt.Sprintf("%d", witnessMinimum(c, st, strict)))
+				add("witnessMinimum", fmt.Sprintf("%d|%s|%v", c, st, strict), fmt.Sprintf("%d", origWitnessMinimum(c, st, strict)))
 			}
 		}
 	}
@@ -364,7 +364,7 @@ func TestWaveSwarmDParity(t *testing.T) {
 		} else if i == 1 {
 			cnt = math.MaxInt
 		}
-		strat := randStr([]string{"cross_family", "majority", "none"})
+		strat := randStr([]string{"cross_family", "croſs_family", "\u212Aeep", "majority", "none"})
 		strict := rng.IntN(2) == 1
 		if got, want := witnessMinimum(cnt, strat, strict), origWitnessMinimum(cnt, strat, strict); got != want {
 			t.Fatalf("witnessMinimum[%d](%d,%q,%v): got %d want %d", i, cnt, strat, strict, got, want)
