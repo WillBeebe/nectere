@@ -421,12 +421,26 @@ func initConfigWithKeygen(opts InitOptions, keygenFn func(string, string) (Pins,
 	if _, err := ensurePrivateDirNoSymlink(filepath.Dir(configPath)); err != nil {
 		return zero, fmt.Errorf("prepare config parent: %w", err)
 	}
+	// The macOS default is a random keychain reference. Reinitializing a
+	// configuration must keep that reference unless a replacement is explicit.
+	reuseKeychain := false
 	if st, err := os.Lstat(configPath); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 			return zero, fmt.Errorf("config path %q must be a regular non-symlink file", configPath)
 		}
 		if !opts.Force {
 			return zero, fmt.Errorf("config file %q already exists (pass force to overwrite)", configPath)
+		}
+		if runtime.GOOS == "darwin" && strings.TrimSpace(opts.Credential) == "" {
+			prev, err := Load(configPath)
+			if err != nil {
+				return zero, fmt.Errorf("load existing provider for identity reuse: %w", err)
+			}
+			if !strings.HasPrefix(prev.Credential, "keychain:") {
+				return zero, errors.New("expected an existing keychain credential")
+			}
+			opts.Credential = prev.Credential
+			reuseKeychain = true
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return zero, err
@@ -580,6 +594,8 @@ func initConfigWithKeygen(opts InitOptions, keygenFn func(string, string) (Pins,
 				return zero, fmt.Errorf("existing credential party_id %q does not match machine_id %q", existing.Party.PartyID, machineID)
 			}
 			pins = existing
+		} else if reuseKeychain {
+			return zero, fmt.Errorf("load previous provider identity: %w", err)
 		} else {
 			pins, err = keygenFn(machineID, credential)
 			if err != nil {

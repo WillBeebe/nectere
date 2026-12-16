@@ -11,10 +11,12 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/portus"
 	"github.com/WillBeebe/speculum"
@@ -185,7 +187,7 @@ func BuildEvidenceManifest(j Job, workspace string, builder *nex.Identity, artif
 		deliveryDeps = append(deliveryDeps, cid)
 	}
 
-	return finalizeEvidenceEnvelope(
+	wire, err := finalizeEvidenceEnvelope(
 		j,
 		builder,
 		builderPub,
@@ -199,6 +201,10 @@ func BuildEvidenceManifest(j Job, workspace string, builder *nex.Identity, artif
 		receiptFiles,
 		deliveryDeps,
 	)
+	if err == nil {
+		telemetry.RecordUsage("compute_detached_ok", 1)
+	}
+	return wire, err
 }
 
 // BuildEvidenceAuto uses inline BuildEvidence when the encoded evidence fits
@@ -397,9 +403,13 @@ func VerifyDetachedEvidence(j Job, rawEvidence []byte, builder nex.Public, artif
 		}
 	}
 
-	return buildLegatusReport(j, builder, v, len(rawEvidence), fmt.Sprintf(
+	report, err := buildLegatusReport(j, builder, v, len(rawEvidence), fmt.Sprintf(
 		"Verified detached compute evidence for task %q gen %d (%d output file(s), %d wire bytes) signed by %s.",
 		j.TaskID, j.Generation, len(v.fileSummaries), len(rawEvidence), builder.ID()))
+	if err == nil {
+		telemetry.RecordUsage("speculum_verified", 1)
+	}
+	return report, err
 }
 
 func openArtifactDirFD(artifactDir string, createLeaf bool) (int, string, error) {
@@ -545,7 +555,16 @@ func openAndHashConfinedFile(workspaceFD int, rel string, maxBytes int64) (*os.F
 	return f, st.Size, hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// Coalesce local publishers before they race to reopen an already unlinked
+// Portus partial. Fixed stripes keep memory bounded across job generations.
+// Independent processes still rely on Portus locks and digest verification.
+var stagingLocks [256]sync.Mutex
+
 func stageContentAddressedArtifact(artifactFD int, destPath string, src *os.File, fileSHA string, fileSize int64) error {
+	lock := &stagingLocks[sha256.Sum256([]byte(destPath))[0]]
+	lock.Lock()
+	defer lock.Unlock()
+
 	const maxBusyRetries = 200
 	for attempt := 0; attempt <= maxBusyRetries; attempt++ {
 		var st unix.Stat_t
@@ -567,7 +586,10 @@ func stageContentAddressedArtifact(artifactFD int, destPath string, src *os.File
 		if errors.Is(err, os.ErrExist) {
 			return verifyStagedArtifactFD(artifactFD, fileSHA, fileSize)
 		}
-		if errors.Is(err, portus.ErrBusy) && attempt < maxBusyRetries {
+		// Another writer may unlink the partial file between our stat and
+		// Portus opening it. Recheck the winner through the pinned directory
+		// on the next iteration and still verify its complete size and digest.
+		if (errors.Is(err, portus.ErrBusy) || errors.Is(err, os.ErrNotExist)) && attempt < maxBusyRetries {
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/portus"
 	"github.com/WillBeebe/speculum"
@@ -122,24 +123,38 @@ func publish(ctx context.Context, src, dst string, approval speculum.FileDigest,
 		return err
 	}
 	defer f.Close()
-	_, err = portus.Transfer(ctx, f, dst, portus.Approval{SHA256: approval.SHA256, Size: approval.Size}, opts)
+	result, err := portus.Transfer(ctx, f, dst, portus.Approval{SHA256: approval.SHA256, Size: approval.Size}, opts)
 	if errors.Is(err, os.ErrExist) {
 		actual, hashErr := speculum.HashFile(dst)
 		if hashErr != nil {
+			telemetry.RecordUsage("portus_publish_error", 1)
 			return hashErr
 		}
 		if actual != approval {
+			telemetry.RecordUsage("portus_publish_error", 1)
 			return errors.New("reproduction: existing staged artifact differs")
 		}
 		return nil
 	}
-	return err
+	if err != nil {
+		telemetry.RecordUsage("portus_publish_error", 1)
+		return err
+	}
+	telemetry.RecordUsage("portus_publish_ok", 1)
+	if result.ResumedBytes > 0 {
+		telemetry.RecordUsage("portus_resumed_ok", 1)
+		telemetry.RecordUsage("portus_resumed_bytes", uint64(result.ResumedBytes))
+	}
+	return nil
 }
 
 // Stage stores a validated policy and, when supplied, verifies and publishes
 // its evidence and local artifacts. Repeating an interrupted stage is safe.
-func Stage(ctx context.Context, dir string, p Policy, e *Evidence, ownerPath, witnessPath string, now time.Time, opts portus.Options) (StageResult, error) {
-	var out StageResult
+func Stage(ctx context.Context, dir string, p Policy, e *Evidence, ownerPath, witnessPath string, now time.Time, opts portus.Options) (out StageResult, err error) {
+	// Count the caller's request once, across both checks of the bytes.
+	if e != nil {
+		defer func() { recordVerification(err == nil) }()
+	}
 	if err := ValidatePolicy(p, now); err != nil {
 		return out, err
 	}
@@ -161,7 +176,7 @@ func Stage(ctx context.Context, dir string, p Policy, e *Evidence, ownerPath, wi
 	if e == nil {
 		return out, nil
 	}
-	result, err := Verify(p, *e, ownerPath, witnessPath, now)
+	result, err := verify(p, *e, ownerPath, witnessPath, now)
 	out.Result = &result
 	if err != nil {
 		return out, err
@@ -187,7 +202,7 @@ func Stage(ctx context.Context, dir string, p Policy, e *Evidence, ownerPath, wi
 		}
 	}
 	// Verify again against the published bytes, not just the supplied source paths.
-	result, err = Verify(p, *e, filepath.Join(path, "owner"), filepath.Join(path, "witness"), now)
+	result, err = verify(p, *e, filepath.Join(path, "owner"), filepath.Join(path, "witness"), now)
 	out.Result = &result
 	if err != nil {
 		return out, err
@@ -244,7 +259,8 @@ func PublishOutput(ctx context.Context, dir, pin, store string, proof []byte, co
 }
 
 // Proof returns a deterministic receipt only after rechecking all stored bytes.
-func Proof(dir, digest string, now time.Time) ([]byte, error) {
+func Proof(dir, digest string, now time.Time) (proof []byte, err error) {
+	defer func() { recordVerification(err == nil) }()
 	p, path, err := loadPolicy(dir, digest, now)
 	if err != nil {
 		return nil, err
@@ -264,7 +280,7 @@ func Proof(dir, digest string, now time.Time) ([]byte, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("reproduction: trailing evidence content")
 	}
-	r, err := Verify(p, e, filepath.Join(path, "owner"), filepath.Join(path, "witness"), now)
+	r, err := verify(p, e, filepath.Join(path, "owner"), filepath.Join(path, "witness"), now)
 	if err != nil {
 		return nil, err
 	}

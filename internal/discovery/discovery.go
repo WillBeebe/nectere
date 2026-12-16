@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/forum"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 // Input combines separate local trust and untrusted signed directory documents.
@@ -35,7 +36,14 @@ type result struct {
 
 // Discover verifies listings at now and returns a Legatus-compatible Forum
 // report. Current local availability must be supplied anew by the caller.
-func Discover(input []byte, now time.Time) ([]byte, error) {
+func Discover(input []byte, now time.Time) (_ []byte, err error) {
+	defer func() {
+		if err != nil {
+			telemetry.RecordUsage("forum_error", 1)
+			return
+		}
+		telemetry.RecordUsage("forum_ok", 1)
+	}()
 	in, err := decodeInput(input)
 	if err != nil {
 		return nil, err
@@ -150,7 +158,14 @@ func rank(in *Input, now time.Time) (*result, error) {
 // LiveCandidates returns Forum-ranked, explicitly mapped full Comlink numbers
 // intersected with the caller's current eligible live snapshot. The input is
 // operator-owned; neither the listing nor a short ID can choose the mapping.
-func LiveCandidates(input []byte, live map[string]bool, now time.Time) ([]string, error) {
+func LiveCandidates(input []byte, live map[string]bool, now time.Time) (_ []string, err error) {
+	defer func() {
+		if err != nil {
+			telemetry.RecordUsage("forum_error", 1)
+			return
+		}
+		telemetry.RecordUsage("forum_ok", 1)
+	}()
 	in, err := decodeInput(input)
 	if err != nil {
 		return nil, err

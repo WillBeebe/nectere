@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/portus"
 	"github.com/WillBeebe/speculum"
@@ -51,6 +52,20 @@ func ValidatePolicy(p Policy, now time.Time) error { _, err := open(p, now); ret
 // Verify checks both signed responses and the actual local files. Only an absent
 // witness response yields unavailable; malformed evidence or artifacts are errors.
 func Verify(p Policy, e Evidence, ownerPath, witnessPath string, now time.Time) (testis.Result, error) {
+	result, err := verify(p, e, ownerPath, witnessPath, now)
+	recordVerification(err == nil && result.Verdict == "reproduced")
+	return result, err
+}
+
+func recordVerification(ok bool) {
+	if ok {
+		telemetry.RecordUsage("testis_ok", 1)
+		return
+	}
+	telemetry.RecordUsage("testis_error", 1)
+}
+
+func verify(p Policy, e Evidence, ownerPath, witnessPath string, now time.Time) (testis.Result, error) {
 	job, err := open(p, now)
 	if err != nil {
 		return testis.Result{Verdict: "unverifiable"}, err
@@ -65,9 +80,11 @@ func Verify(p Policy, e Evidence, ownerPath, witnessPath string, now time.Time) 
 func Deliver(ctx context.Context, p Policy, witness *speculum.AttestationEnvelope, src io.ReaderAt, dest string, now time.Time, opts portus.Options) (portus.Result, error) {
 	job, err := open(p, now)
 	if err != nil {
+		recordVerification(false)
 		return portus.Result{}, err
 	}
 	digest, err := job.Verify(testis.Witness, witness, now)
+	recordVerification(err == nil)
 	if err != nil {
 		return portus.Result{}, fmt.Errorf("reproduction: invalid witness reply: %w", err)
 	}

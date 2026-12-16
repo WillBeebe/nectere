@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/concordia"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 const InputSchema = "nectere.concordia-input/v1"
@@ -57,7 +58,14 @@ type inputWire struct {
 // Concordia against the separately pinned keyring, and returns an agent report.
 // A valid but incomplete participant set is reported with status "attention";
 // malformed, untrusted, or integrity-failing input returns an error.
-func Aggregate(input []byte) ([]byte, error) {
+func Aggregate(input []byte) (_ []byte, err error) {
+	defer func() {
+		if err != nil {
+			telemetry.RecordUsage("concordia_error", 1)
+			return
+		}
+		telemetry.RecordUsage("concordia_ok", 1)
+	}()
 	report, err := evaluate(input)
 	if err != nil {
 		return nil, err
@@ -192,7 +200,14 @@ func evaluate(input []byte) (*agentReport, error) {
 
 // Verified returns the exact Aggregate report only when the approved policy
 // digest matches and the verified participant threshold has been met.
-func Verified(input []byte, policySHA256 string) ([]byte, error) {
+func Verified(input []byte, policySHA256 string) (_ []byte, err error) {
+	defer func() {
+		if err != nil {
+			telemetry.RecordUsage("concordia_error", 1)
+			return
+		}
+		telemetry.RecordUsage("concordia_ok", 1)
+	}()
 	report, err := evaluate(input)
 	if err != nil {
 		return nil, err

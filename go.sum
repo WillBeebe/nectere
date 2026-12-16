@@ -18,8 +18,8 @@ github.com/WillBeebe/portus v0.0.0-20261214044438-2d7834092dca h1:55893UQ8YMKsvx
 github.com/WillBeebe/portus v0.0.0-20261214044438-2d7834092dca/go.mod h1:6AdS+SEsqwTpHI9SMHa6NCt6WCP4F/xybaQuSpDtMK0=
 github.com/WillBeebe/speculum v0.0.0-20261213220600-e4cc3eb2921b h1:TjPFWE0AjBc4oMWJ0KEP5FiCBYQpcPQeGyWASPXb0+0=
 github.com/WillBeebe/speculum v0.0.0-20261213220600-e4cc3eb2921b/go.mod h1:V2aJmBTNeZBXK6hK8SG0GX17lxFQ7coA0Ts0mC28pUc=
-github.com/WillBeebe/testis v0.0.0-20261214044438-ae8679c79e72 h1:/P5MCar26ek8/uPzfXyNdIAsvDqtw2n7FsSVMKzrAo0=
-github.com/WillBeebe/testis v0.0.0-20261214044438-ae8679c79e72/go.mod h1:Vdsip7mfSbZShMubIfo+xP6Q4aNa6S5rVgMUgxUXPxg=
+github.com/WillBeebe/testis v0.0.0-20261216065754-a7be5b86d00f h1:MDAWBs+fRWMMCZi5cT5Xtvcrq5/9hKCNRuYnGV0LC1M=
+github.com/WillBeebe/testis v0.0.0-20261216065754-a7be5b86d00f/go.mod h1:Vdsip7mfSbZShMubIfo+xP6Q4aNa6S5rVgMUgxUXPxg=
 github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd h1:UtYBFlQJ2SomEXFatp2d8dgLcOnaGxlmX3SZqIO4sNw=
 github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd/go.mod h1:3N4DaOIcXxFQ2Ys0d5L+0936xaNo9h0O27RIm+gtIdk=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=

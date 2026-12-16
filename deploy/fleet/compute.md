@@ -327,3 +327,45 @@ reopen SQLite, replay both grants and denials, expire the lease and reject stale
 starts. The two-handset test runs on private local sockets with ephemeral
 identities. Verify the `paired`, `availability`, `profiles`, and `balances`
 checks again on the live hosts.
+
+## Measuring cooperation during a release
+
+The authenticated daemon endpoint `GET /api/telemetry` includes process-local
+`usage` counters. Each CLI has its own process. To include both in a release
+review, create a private directory outside the checkout and worker workspaces
+and set these variables in the provider service and any participating CLI.
+
+```sh
+install -d -m 700 "$HOME/.local/share/nectere-compute/usage"
+export NECTERE_USAGE_DIR="$HOME/.local/share/nectere-compute/usage"
+export NECTERE_USAGE_SCOPE=live
+```
+
+Set `NECTERE_USAGE_SCOPE=exercise` for drills on **both** endpoints. The scope
+describes the local process. A remote caller cannot choose the provider label.
+Unlabelled processes use `unclassified`. Standard Go test binaries always
+write `exercise`. A mixed-use provider should use `unclassified` until drills
+are separated. Without a directory, only memory counters are collected.
+`NECTERE_TELEMETRY_DISABLED=1` disables both paths.
+
+Each optional local `usage.jsonl` line contains only a build revision, scope,
+fixed event name and integer increment. No endpoint IDs, file paths, content
+or peer labels are recorded. Rotate the file each release. At 8 MiB the
+writer stops accepting new records. Check `usage_write_errors` for dropped
+writes. A gap in coverage makes traffic estimates incomplete.
+
+```sh
+jq -s 'group_by([.build,.scope,.event]) | map({build:.[0].build,scope:.[0].scope,event:.[0].event,total:map(.value)|add})' "$NECTERE_USAGE_DIR/usage.jsonl"
+```
+
+- `compute_inline_ok` and `compute_detached_ok` count completed evidence bundles.
+  `speculum_outputs` counts their files, `speculum_receipts` their signed receipts
+  and `speculum_verified` completed verifications. Inspecting a detached manifest
+  alone does not count as a successful fetch.
+- Portus events distinguish compute artifact downloads, federated report pulls
+  and local publication with `portus_compute_*`, `portus_report_*` and
+  `portus_publish_*`. Successful resumptions add to `portus_resumed_ok` and
+  `portus_resumed_bytes`. Several files can belong to a single task.
+- `testis_*`, `forum_*` and `concordia_*` distinguish successful calls from errors.
+  Verification can run at submission and again at acceptance. Count these as
+  operations. They are unsuitable as a count of unique decisions.

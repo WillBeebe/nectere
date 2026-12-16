@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/concordia"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 func TestAggregateUsesConcordiaAndReportsMissingParticipants(t *testing.T) {
@@ -234,5 +235,53 @@ func TestAggregationPolicyDigestAndVerified(t *testing.T) {
 	changedStudy.Title = "changed"
 	if got, _ := report(encodeInput(t, changedStudy, keyring, []concordia.LabSummary{}, 2)); got == pin {
 		t.Fatal("changed study ignored")
+	}
+}
+
+func TestConcordiaUsage(t *testing.T) {
+	t.Setenv("NECTERE_TELEMETRY_DISABLED", "0")
+	t.Setenv("ANTIGRAVITY_TELEMETRY_DISABLED", "0")
+	t.Setenv("NECTERE_USAGE_DIR", "")
+	study := testStudy()
+	keyring, summaries := fixture(t, study)
+	complete := encodeInput(t, study, keyring, summaries[:2], 2)
+	partial := encodeInput(t, study, keyring, summaries[:1], 2)
+	report, err := evaluate(complete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := report.Result.AggregationSHA256
+	summaries[0].SumScaled++
+	tampered := encodeInput(t, study, keyring, summaries[:2], 2)
+	for _, tc := range []struct {
+		name string
+		run  func() ([]byte, error)
+		ok   bool
+	}{
+		{"valid aggregate", func() ([]byte, error) { return Aggregate(complete) }, true},
+		{"valid partial report", func() ([]byte, error) { return Aggregate(partial) }, true},
+		{"tampered aggregate", func() ([]byte, error) { return Aggregate(tampered) }, false},
+		{"verified aggregate", func() ([]byte, error) { return Verified(complete, pin) }, true},
+		{"threshold not met", func() ([]byte, error) { return Verified(partial, pin) }, false},
+		{"pin mismatch", func() ([]byte, error) { return Verified(complete, strings.Repeat("0", 64)) }, false},
+		{"tampered proof", func() ([]byte, error) { return Verified(tampered, pin) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := telemetry.Default().Snapshot().Usage
+			out, err := tc.run()
+			if (err == nil) != tc.ok || (len(out) > 0) != tc.ok {
+				t.Fatalf("output length = %d, error = %v, want success %t", len(out), err, tc.ok)
+			}
+			after := telemetry.Default().Snapshot().Usage
+			wantOK, wantError := uint64(0), uint64(1)
+			if tc.ok {
+				wantOK, wantError = 1, 0
+			}
+			ok := after["concordia_ok"] - before["concordia_ok"]
+			failed := after["concordia_error"] - before["concordia_error"]
+			if ok != wantOK || failed != wantError {
+				t.Fatalf("Concordia usage delta = (%d, %d), want (%d, %d)", ok, failed, wantOK, wantError)
+			}
+		})
 	}
 }

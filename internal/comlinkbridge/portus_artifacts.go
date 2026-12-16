@@ -24,6 +24,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/portusfetch"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/portus"
 	"golang.org/x/sys/unix"
@@ -1225,22 +1226,26 @@ func (f *PeerSessions) pullWorkReportArtifactBytes(
 		st.mu.Unlock()
 	}
 	destPath := filepath.Join(recvDir, wantSHA)
-	existed := false
-	if _, err := f.pullPinnedArtifact(ctx, peerNum, swarmID, taskName, slot, wantSHA, wantSize, destPath, opts); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			existed = true
-		} else {
-			return nil, err
-		}
+	result, err := f.pullPinnedArtifact(ctx, peerNum, swarmID, taskName, slot, wantSHA, wantSize, destPath, opts)
+	existed := errors.Is(err, os.ErrExist)
+	if err != nil && !existed {
+		telemetry.RecordUsage("portus_report_error", 1)
+		return nil, err
 	}
 	data, err := portusfetch.ReadVerifiedRegularFile(recvDir, wantSHA, wantSHA, wantSize)
 	if err != nil {
+		telemetry.RecordUsage("portus_report_error", 1)
 		return nil, err
 	}
 	if !existed {
 		// Remove freshly published staging copy once verified into memory so
 		// recvDir does not grow without bound; leave pre-existing files untouched.
 		removeUnreferencedStagedFiles(recvDir, []string{wantSHA})
+		telemetry.RecordUsage("portus_report_ok", 1)
+		if result.ResumedBytes > 0 {
+			telemetry.RecordUsage("portus_resumed_ok", 1)
+			telemetry.RecordUsage("portus_resumed_bytes", uint64(result.ResumedBytes))
+		}
 	}
 	return data, nil
 }

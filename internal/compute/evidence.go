@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/speculum"
 	"github.com/WillBeebe/vestigium"
@@ -293,7 +294,7 @@ func BuildEvidence(j Job, workspace string, builder *nex.Identity) ([]byte, erro
 		deliveryDeps = append(deliveryDeps, cid)
 	}
 
-	return finalizeEvidenceEnvelope(
+	wire, err := finalizeEvidenceEnvelope(
 		j,
 		builder,
 		builderPub,
@@ -307,6 +308,10 @@ func BuildEvidence(j Job, workspace string, builder *nex.Identity) ([]byte, erro
 		receiptFiles,
 		deliveryDeps,
 	)
+	if err == nil {
+		telemetry.RecordUsage("compute_inline_ok", 1)
+	}
+	return wire, err
 }
 
 func finalizeEvidenceEnvelope(
@@ -398,6 +403,8 @@ func finalizeEvidenceEnvelope(
 	if len(wire) > MaxEvidenceBytes {
 		return nil, fmt.Errorf("%w: encoded wire size %d bytes exceeds %d bytes", ErrEvidenceTooLarge, len(wire), MaxEvidenceBytes)
 	}
+	telemetry.RecordUsage("speculum_outputs", uint64(len(evidenceFiles)))
+	telemetry.RecordUsage("speculum_receipts", 1)
 	return wire, nil
 }
 
@@ -421,9 +428,13 @@ func VerifyEvidence(j Job, evidence []byte, builder nex.Public) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return buildLegatusReport(j, builder, v, len(evidence), fmt.Sprintf(
+	report, err := buildLegatusReport(j, builder, v, len(evidence), fmt.Sprintf(
 		"Verified compute evidence for task %q gen %d (%d output file(s), %d wire bytes) signed by %s.",
 		j.TaskID, j.Generation, len(v.fileSummaries), len(evidence), builder.ID()))
+	if err == nil {
+		telemetry.RecordUsage("speculum_verified", 1)
+	}
+	return report, err
 }
 
 func verifyEvidenceEnvelope(j Job, evidence []byte, builder nex.Public, wantSchema string) (verifiedEvidenceEnvelope, error) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/portusfetch"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/portus"
 )
 
@@ -171,11 +172,19 @@ func fetchJobArtifactsWithCall(ctx context.Context, c Config, peer, requestID, d
 			}
 			return resp.Data, resp.EOF, resp.TotalSize, nil
 		}
-		if _, err := portusfetch.Receive(ctx, fetchFn, destPath, ref.SHA256, ref.Size, chunkSize, opts); err != nil {
+		result, err := portusfetch.Receive(ctx, fetchFn, destPath, ref.SHA256, ref.Size, chunkSize, opts)
+		if err != nil {
+			telemetry.RecordUsage("portus_compute_error", 1)
 			return nil, fmt.Errorf("assemble artifact %q: %w", ref.Path, err)
+		}
+		telemetry.RecordUsage("portus_compute_ok", 1)
+		if result.ResumedBytes > 0 {
+			telemetry.RecordUsage("portus_resumed_ok", 1)
+			telemetry.RecordUsage("portus_resumed_bytes", uint64(result.ResumedBytes))
 		}
 		written = append(written, destPath)
 	}
+	telemetry.RecordUsage("speculum_verified", 1)
 	return written, nil
 }
 

@@ -9,9 +9,23 @@ import (
 	"time"
 
 	"github.com/WillBeebe/forum"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 func TestDiscover(t *testing.T) {
+	t.Setenv("NECTERE_TELEMETRY_DISABLED", "0")
+	t.Setenv("ANTIGRAVITY_TELEMETRY_DISABLED", "0")
+	t.Setenv("NECTERE_USAGE_DIR", "")
+	before := telemetry.Default().Snapshot().Usage
+	checkUsage := func(wantOK, wantError uint64) {
+		t.Helper()
+		after := telemetry.Default().Snapshot().Usage
+		ok := after["forum_ok"] - before["forum_ok"]
+		failed := after["forum_error"] - before["forum_error"]
+		if ok != wantOK || failed != wantError {
+			t.Fatalf("Forum usage delta = (%d, %d), want (%d, %d)", ok, failed, wantOK, wantError)
+		}
+	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	seed := sha256.Sum256([]byte("test issuer"))
 	priv := ed25519.NewKeyFromSeed(seed[:])
@@ -68,6 +82,7 @@ func TestDiscover(t *testing.T) {
 	if err != nil || string(again) != string(data) {
 		t.Fatalf("nondeterministic: %v", err)
 	}
+	checkUsage(2, 0)
 	// The lowest-cost peer has no live mapping. It must not consume the only slot.
 	live := input
 	live.AllowedPeers = []string{"cheap", "allowed"}
@@ -81,6 +96,7 @@ func TestDiscover(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0] != number {
 		t.Fatalf("live intersection before limit: %v (%v)", got, err)
 	}
+	checkUsage(3, 0)
 	input.AllowedPeers = nil
 	data, err = call(input)
 	if err != nil {
@@ -116,11 +132,22 @@ func TestDiscover(t *testing.T) {
 	if len(report.Result.Search.Candidates) != 0 {
 		t.Fatal("watermark replay accepted")
 	}
+	checkUsage(6, 0)
 	input.Watermarks = nil
 	input.Directory.Listings[0].Signature = strings.Repeat("A", 88)
 	if _, err := call(input); err == nil {
 		t.Fatal("invalid signature accepted")
 	}
+	checkUsage(6, 1)
+	live.Directory = input.Directory
+	payload, err = json.Marshal(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LiveCandidates(payload, map[string]bool{number: true}, now); err == nil {
+		t.Fatal("invalid signature accepted in live search")
+	}
+	checkUsage(6, 2)
 	input.Directory.Listings[0] = listing("cheap", 1, forum.AvailabilityAvailable, now.Add(time.Hour), 1)
 	other := sha256.Sum256([]byte("replaced issuer"))
 	replacement := ed25519.NewKeyFromSeed(other[:])
@@ -134,4 +161,5 @@ func TestDiscover(t *testing.T) {
 	if _, err := Discover([]byte(`{} {}`), now); err == nil {
 		t.Fatal("trailing input accepted")
 	}
+	checkUsage(6, 5)
 }

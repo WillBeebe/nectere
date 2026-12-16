@@ -28,6 +28,7 @@ type Metrics struct {
 	Watchdog *WatchdogMetrics
 	Nexum    *NexumMetrics
 	Comlink  *ComlinkMetrics
+	usage    sync.Map // fixed operation names to *atomic.Uint64
 	sinkMu   sync.RWMutex
 	sink     Sink
 }
@@ -80,20 +81,21 @@ func (m *Metrics) Emit(ev Event) {
 }
 
 type Snapshot struct {
-	CollectedAt time.Time        `json:"collected_at"`
-	Disabled    bool             `json:"disabled"`
-	MCP         MCPSnapshot      `json:"mcp"`
-	Wake        WakeSnapshot     `json:"wake"`
-	Watchdog    WatchdogSnapshot `json:"watchdog"`
-	Nexum       NexumSnapshot    `json:"nexum"`
-	Comlink     ComlinkSnapshot  `json:"comlink"`
+	CollectedAt time.Time         `json:"collected_at"`
+	Disabled    bool              `json:"disabled"`
+	MCP         MCPSnapshot       `json:"mcp"`
+	Wake        WakeSnapshot      `json:"wake"`
+	Watchdog    WatchdogSnapshot  `json:"watchdog"`
+	Nexum       NexumSnapshot     `json:"nexum"`
+	Comlink     ComlinkSnapshot   `json:"comlink"`
+	Usage       map[string]uint64 `json:"usage,omitempty"`
 }
 
 func (m *Metrics) Snapshot() Snapshot {
 	if m == nil {
 		return Snapshot{}
 	}
-	return Snapshot{time.Now().UTC(), IsDisabled(), m.MCP.Snapshot(), m.Wake.Snapshot(), m.Watchdog.Snapshot(), m.Nexum.Snapshot(), m.Comlink.Snapshot()}
+	return Snapshot{time.Now().UTC(), IsDisabled(), m.MCP.Snapshot(), m.Wake.Snapshot(), m.Watchdog.Snapshot(), m.Nexum.Snapshot(), m.Comlink.Snapshot(), m.usageSnapshot()}
 }
 
 type cappedMap[V any] struct {

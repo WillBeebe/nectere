@@ -287,9 +287,11 @@ func TestCarrierTypedNilAndCustomReconnect(t *testing.T) {
 		defer b.mu.Unlock()
 		return b.Client == stub && b.events == nil && b.MaxCalls == 32
 	})
-	if !b.Federation.FederationStatus().OutcomesNegotiated {
-		t.Fatal("expected OutcomesNegotiated == true from swapped stub Carrier")
-	}
+	// Reconnect publishes b.Client before swapping the federation carrier.
+	// Observe both steps, without holding the bridge mutex across the swap.
+	waitCondition(t, 2*time.Second, "federation negotiated outcomes on the swapped carrier", func() bool {
+		return b.Federation.FederationStatus().OutcomesNegotiated
+	})
 }
 
 func TestCarrierBinaryDataChannelNegotiationAndSubprocessOmission(t *testing.T) {
