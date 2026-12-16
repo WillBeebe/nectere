@@ -1089,12 +1089,12 @@ func modelSearchText(m lsclient.ModelInfo, includeAliases bool) string {
 }
 
 func isLiteralLiteToken(label, enum, requested string) bool {
-	for _, s := range []string{requested, label, enum} {
-		if strings.EqualFold(strings.TrimSpace(s), "lite") {
-			return true
-		}
-	}
-	return false
+	out, err := DecideCostLiteralLite(DecideCostLiteralLiteInput{
+		Label:     waveAFoldASCIIExact(strings.TrimSpace(label)),
+		EnumName:  waveAFoldASCIIExact(strings.TrimSpace(enum)),
+		Requested: waveAFoldASCIIExact(strings.TrimSpace(requested)),
+	})
+	return err == nil && out == "yes"
 }
 
 func resolveModelOrInfer(q string) (enum, label, fam string, rank int, known bool) {

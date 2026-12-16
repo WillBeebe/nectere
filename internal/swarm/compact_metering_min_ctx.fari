@@ -1,0 +1,14 @@
+fari 2
+# Metering-class minimum-context selector for swarm.(ContextCompactPolicy).minCtxForMetering.
+# Go trims/lowercases and maps over-long (>2,048 bytes) or non-printable-ASCII
+# inputs to sentinel "!", then selects MinCallCtxTokens ("call") or MinWTUCtxTokens ("wtu").
+
+input metering_class ""
+
+out = match metering_class
+    "call" -> "call"
+    _      -> "wtu"
+end
+
+choice = a <say> $out
+serve /out $choice

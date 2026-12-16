@@ -894,7 +894,11 @@ func normalizeRecipe(s string) string {
 	return strings.TrimSuffix(normalizePoolName(s), recipeLaunchPrepSuffix)
 }
 func isDegradedStatus(bucket, rerollMode string) bool {
-	return strings.EqualFold(strings.TrimSpace(bucket), "degraded") || strings.EqualFold(strings.TrimSpace(rerollMode), "switch")
+	out, err := DecideCongestionDegraded(DecideCongestionDegradedInput{
+		Bucket:     waveAFoldASCIIExact(strings.TrimSpace(bucket)),
+		RerollMode: waveAFoldASCIIExact(strings.TrimSpace(rerollMode)),
+	})
+	return err == nil && out == "yes"
 }
 func isPosFinite(p *float64) bool { return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) && *p > 0 }
 

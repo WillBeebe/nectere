@@ -1,0 +1,65 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "accords_disposition.fari",
+      "func": "DecideAccordDisposition",
+      "route": "/out",
+      "output": "accords_disposition_gen.go"
+    },
+    {
+      "source": "accords_reanchor_status.fari",
+      "func": "DecideFallbackReanchorStatus",
+      "route": "/out",
+      "output": "accords_reanchor_status_gen.go"
+    },
+    {
+      "source": "agent_default_role.fari",
+      "func": "DecideAgentDefaultRole",
+      "route": "/out",
+      "output": "agent_default_role_gen.go"
+    },
+    {
+      "source": "comlink_hooks_policy.fari",
+      "func": "DecideAttentionKindPolicy",
+      "route": "/out",
+      "output": "comlink_hooks_policy_gen.go"
+    },
+    {
+      "source": "compact_can_learn.fari",
+      "func": "DecideCompactCanLearn",
+      "route": "/out",
+      "output": "compact_can_learn_gen.go"
+    },
+    {
+      "source": "compact_metering_min_ctx.fari",
+      "func": "DecideCompactMeteringMinCtx",
+      "route": "/out",
+      "output": "compact_metering_min_ctx_gen.go"
+    },
+    {
+      "source": "congestion_degraded.fari",
+      "func": "DecideCongestionDegraded",
+      "route": "/out",
+      "output": "congestion_degraded_gen.go"
+    },
+    {
+      "source": "cost_bucket_unit.fari",
+      "func": "DecideCostBucketUnit",
+      "route": "/out",
+      "output": "cost_bucket_unit_gen.go"
+    },
+    {
+      "source": "cost_reserve_family.fari",
+      "func": "DecideCostReserveFamily",
+      "route": "/out",
+      "output": "cost_reserve_family_gen.go"
+    },
+    {
+      "source": "cost_literal_lite.fari",
+      "func": "DecideCostLiteralLite",
+      "route": "/out",
+      "output": "cost_literal_lite_gen.go"
+    }
+  ]
+}

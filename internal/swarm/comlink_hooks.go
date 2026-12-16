@@ -34,34 +34,22 @@ const (
 // IsCoordinatorOnlyAttentionKind reports whether an AttentionEvent kind represents
 // an autonomous coordinator-handled outcome rather than a human-actionable blocker.
 func IsCoordinatorOnlyAttentionKind(kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case EscalationKindReworkExhausted,
-		EscalationKindAccordDeadlocked,
-		EscalationKindSpecDefect,
-		EscalationKindSpecDefectReported,
-		EscalationKindSpecDefectRenegotiate,
-		EscalationKindAccordRefused,
-		EscalationKindAccordHold,
-		EscalationKindAccordRenegotiate:
-		return true
-	default:
-		return false
-	}
+	out, err := DecideAttentionKindPolicy(DecideAttentionKindPolicyInput{
+		Mode: "coordinator_only",
+		Kind: waveAExactASCII(strings.ToLower(strings.TrimSpace(kind))),
+	})
+	return err == nil && out == "yes"
 }
 
 // IsEscalatableAttentionKind reports whether a pending AttentionEvent kind represents
 // a genuine human-actionable escalation (filtering out routine autonomous and
 // coordinator-only events).
 func IsEscalatableAttentionKind(kind string) bool {
-	if IsCoordinatorOnlyAttentionKind(kind) {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "", "wake", "system", "info", "permission_resolved", "question_answered", "model_escalated", "model_cascaded":
-		return false
-	default:
-		return true
-	}
+	out, err := DecideAttentionKindPolicy(DecideAttentionKindPolicyInput{
+		Mode: "escalatable",
+		Kind: waveAExactASCII(strings.ToLower(strings.TrimSpace(kind))),
+	})
+	return err == nil && out == "yes"
 }
 
 // EscalationEvent describes a genuine human-required blocker surfaced to an escalation bridge.

@@ -1,0 +1,19 @@
+fari 2
+# Literal "lite" token check for swarm.isLiteralLiteToken.
+# Go trims whitespace and applies Unicode SimpleFold-to-ASCII normalization
+# (preserving strings.EqualFold semantics), mapping non-ASCII or over-long
+# (>2,048 bytes) values to sentinel "!".
+
+input label ""
+input enum_name ""
+input requested ""
+
+out = match label | enum_name | requested
+    "lite" | _      | _      -> "yes"
+    _      | "lite" | _      -> "yes"
+    _      | _      | "lite" -> "yes"
+    _      | _      | _      -> "no"
+end
+
+choice = a <say> $out
+serve /out $choice

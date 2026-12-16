@@ -75,9 +75,27 @@ func (st *compactTrialState) workload() compactWorkload {
 }
 
 func (st *compactTrialState) canLearn() bool {
-	return st.Claimed && st.Generation == 1 && st.Role == RoleWorker &&
-		st.ModelRank >= 1 && st.ModelRank <= 4 && st.ReworkCount == 0 &&
-		st.CompactionsInGen == 0 && (st.MeteringClass == decisions.MeteringClassWTU || st.MeteringClass == decisions.MeteringClassCall)
+	in := DecideCompactCanLearnInput{
+		Generation:    st.Generation,
+		Role:          waveAExactASCII(st.Role),
+		ModelRank:     uint64(max(0, st.ModelRank)),
+		MeteringClass: waveAExactASCII(st.MeteringClass),
+	}
+	if st.Claimed {
+		in.Claimed = 1
+	}
+	if st.ReworkCount < 0 {
+		in.ReworkNeg = 1
+	} else {
+		in.ReworkCount = uint64(st.ReworkCount)
+	}
+	if st.CompactionsInGen < 0 {
+		in.CompactionsNeg = 1
+	} else {
+		in.CompactionsInGen = uint64(st.CompactionsInGen)
+	}
+	out, err := DecideCompactCanLearn(in)
+	return err == nil && out == "yes"
 }
 
 // A skipped Jev evaluation cannot authorize a switch or a compaction. During

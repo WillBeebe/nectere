@@ -530,31 +530,36 @@ func hasMutatingTool(tools []string) bool {
 
 // InferDefaultRoleForAgent maps an agent archetype name to its canonical default swarm role.
 func InferDefaultRoleForAgent(agentName string, _ []string) string {
-	ag := normalizeAgentArchetype(agentName)
-	if ag == "" {
-		return RoleWorker
+	clean := waveASanitizeSub(normalizeAgentArchetype(agentName))
+	res := "worker"
+	if len(clean) <= waveAMaxFariTextBytes {
+		if out, err := DecideAgentDefaultRole(DecideAgentDefaultRoleInput{Prior: "worker", IsFull: 1, Text: clean}); err == nil {
+			res = out
+		}
+	} else {
+		waveAForEachChunk(clean, func(chunk string) bool {
+			if out, err := DecideAgentDefaultRole(DecideAgentDefaultRoleInput{Prior: res, IsFull: 0, Text: chunk}); err == nil {
+				res = out
+			}
+			return true
+		})
 	}
-	containsAny := func(subs ...string) bool {
-		return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(ag, sub) })
-	}
-	switch {
-	case ag == "dag-coordinator" || containsAny("coordinator"):
+	switch res {
+	case "coordinator":
 		return RoleCoordinator
-	case ag == "nexum-verifier" || ag == "red-team-auditor" || containsAny("verifier", "witness", "auditor", "mediator", "councilor", "guardian"):
+	case "verifier":
 		return RoleVerifier
-	case containsAny("planner"):
+	case "planner":
 		return RolePlanner
-	case ag == "brokered-verify-worker" || containsAny("verify-worker"):
-		return RoleWorker
-	case containsAny("broker", "arbiter", "renegotiator", "auction", "dispatcher"):
+	case "broker":
 		return RoleBroker
-	case containsAny("healer", "salvager", "liveness"):
+	case "healer":
 		return RoleHealer
-	case ag == "accord-stage-architect" || containsAny("accord-compiler", "accord_compiler"):
+	case "accord_compiler":
 		return RoleAccordCompiler
-	case containsAny("actuator", "actuation", "sandbox-hw"):
+	case "actuator":
 		return RoleActuator
-	case containsAny("operator", "pacer", "treasurer", "merge-train", "conductor", "refactorer", "sentinel", "steering", "authority", "custodian"):
+	case "operator":
 		return RoleOperator
 	default:
 		return RoleWorker

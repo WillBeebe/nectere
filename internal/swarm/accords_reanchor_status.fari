@@ -1,0 +1,15 @@
+fari 2
+# Fallback re-anchor candidate task status check for swarm.isFallbackReanchorCandidateStatus.
+# Go passes exact printable ASCII up to 2,048 bytes (or sentinel "!" otherwise).
+
+input status ""
+
+set candidates "waiting_deps waiting_gate unclaimed waiting_hold"
+
+out = match status
+    in candidates -> "yes"
+    _             -> "no"
+end
+
+choice = a <say> $out
+serve /out $choice

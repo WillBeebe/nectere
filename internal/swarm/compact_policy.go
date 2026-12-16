@@ -184,7 +184,10 @@ func ContextCompactPolicyFromEnv() ContextCompactPolicy {
 }
 
 func (p ContextCompactPolicy) minCtxForMetering(meteringClass string) int64 {
-	if decisions.NormalizeMeteringClass(meteringClass) == decisions.MeteringClassCall {
+	out, err := DecideCompactMeteringMinCtx(DecideCompactMeteringMinCtxInput{
+		MeteringClass: waveAExactASCII(strings.ToLower(strings.TrimSpace(meteringClass))),
+	})
+	if err == nil && out == "call" {
 		return p.MinCallCtxTokens
 	}
 	return p.MinWTUCtxTokens

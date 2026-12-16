@@ -1,0 +1,18 @@
+fari 2
+# Bucket quota unit inference for swarm.inferUnitFromBucketID.
+# Go trims/lowercases, maps non-printable-ASCII bytes to '|', and chunks inputs
+# past 2,048 bytes with 32-byte overlap carrying the prior result.
+
+input prior "calls"
+input bucket_id ""
+
+phrases kw_wtu "wtu"
+
+out = match prior | bucket_id
+    "WTU" | _               -> "WTU"
+    _     | contains kw_wtu -> "WTU"
+    _     | _               -> "calls"
+end
+
+choice = a <say> $out
+serve /out $choice
