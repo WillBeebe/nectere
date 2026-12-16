@@ -1,0 +1,80 @@
+fari 2
+# Annealing mode normalization, lite-cascade query classification, strict-pin gating,
+# and cross-family pairing decisions.
+# Go trims/lowercases and maps non-ASCII/over-2,048-byte strings to a non-empty wildcard sentinel,
+# encodes booleans as <00>/<01>, and maps "none" back to "".
+
+input mode "anneal"
+input text ""
+input is_auto <00>
+input strict_pin <00>
+input allow_spillover <00>
+
+set annealing_off "off disabled none false 0"
+set annealing_balanced "balanced default normal standard"
+set annealing_aggressive "aggressive fast"
+
+set lite_cascade_queries "flash-lite flash-lite-highest flash-lite-high lite"
+
+set family_google "google gemini"
+set family_anthropic "anthropic claude"
+set family_xai "xai grok"
+set family_openai "openai gpt codex"
+
+if mode == "anneal"
+    am = match text
+        in annealing_off        -> "off"
+        in annealing_balanced   -> "balanced"
+        in annealing_aggressive -> "aggressive"
+        _                       -> "none"
+    end
+    f_am = a <say> $am
+    serve /out $f_am
+else
+    if mode == "lite_cascade"
+        lc = match text
+            in lite_cascade_queries -> "yes"
+            _                       -> "no"
+        end
+        f_lc = a <say> $lc
+        serve /out $f_lc
+    else
+        if mode == "strict_pin"
+            sp = match text | is_auto | strict_pin | allow_spillover
+                _                       | <01> | _    | _    -> "no"
+                _                       | _    | _    | <01> -> "no"
+                in lite_cascade_queries | _    | <00> | _    -> "no"
+                _                       | _    | _    | _    -> "yes"
+            end
+            f_sp = a <say> $sp
+            serve /out $f_sp
+        else
+            norm_cf = match text
+                in family_google    -> "google"
+                in family_anthropic -> "anthropic"
+                in family_xai       -> "xai"
+                in family_openai    -> "openai"
+                _                   -> "none"
+            end
+            if mode == "cross_family"
+                f_cf = a <say> $norm_cf
+                serve /out $f_cf
+            else
+                if mode == "cross_family_opposite"
+                    opp = match norm_cf
+                        "google"    -> "anthropic"
+                        "anthropic" -> "google"
+                        "xai"       -> "google"
+                        "openai"    -> "google"
+                        _           -> "none"
+                    end
+                    f_opp = a <say> $opp
+                    serve /out $f_opp
+                else
+                    f_d = a <say> "none"
+                    serve /out $f_d
+                end
+            end
+        end
+    end
+end
