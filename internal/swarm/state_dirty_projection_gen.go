@@ -3,8 +3,10 @@
 
 package swarm
 
-import "errors"
-import "slices"
+import (
+	"errors"
+	"slices"
+)
 
 // DirtySnapshotChoice evaluates a Fari program locally. A nil input uses the source default.
 func DirtySnapshotChoice(input []uint16) (string, error) {
@@ -19,20 +21,9 @@ func DirtySnapshotChoice(input []uint16) (string, error) {
 			return "", errors.New("input symbol outside 00-15")
 		}
 	}
-	var route0 string
 	if slices.Equal(input, []uint16{8, 10, 5}) {
-		if route0 != "" {
-			return "", errors.New("line 14: duplicate route /snapshot")
-		}
-		route0 = "rows"
+		return "rows", nil
 	} else {
-		if route0 != "" {
-			return "", errors.New("line 17: duplicate route /snapshot")
-		}
-		route0 = "full"
+		return "full", nil
 	}
-	if route0 == "" {
-		return "", errors.New("missing route /snapshot")
-	}
-	return route0, nil
 }
