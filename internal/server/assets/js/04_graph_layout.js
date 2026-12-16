@@ -420,7 +420,7 @@
     if (tasks.length) {
       return tasks.map((t) => ({
         bucket: normalizeDockProgBucket(t.bucket),
-        label: `${humanizeTaskTitle(t.title || t.name || '') || t.name || 'Task'} · ${t.bucket || 'pending'}`,
+        label: `${t.title || humanizeTaskTitle(t.name) || 'Task'} · ${t.subtitle || t.bucket || 'pending'}`,
       }));
     }
     const total = Number(br?.taskCount || br?.subtreeTaskCount || 0);
@@ -674,6 +674,13 @@
         row.forEach((n, idx) => {
           const [sw, nw] = [slotW[idx], nwOf(n)];
           rowMaxH = Math.max(rowMaxH, placeBox(n, curX + Math.floor((sw - nw) / 2), curY, nw, curX, curY, sw, lIdx));
+          // A narrow screen wraps siblings, but it must not imply a dependency
+          // between them. Reserve side routes around the intervening cards.
+          if (rows.length > 1 && maxPerRow === 1) {
+            const box = pos.get(n.key);
+            box.aboveSibling = rIdx > 0;
+            box.belowSibling = rIdx < rows.length - 1;
+          }
           curX += sw + gapX;
         });
         curY += rowMaxH + (rIdx < rows.length - 1 ? subRowGap : 0);
@@ -702,6 +709,20 @@
       return { d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2 - 8 };
     }
     const [x1, y1, x2, y2] = [src.x + src.w / 2, src.y + (src.fh || src.h), dst.x + dst.w / 2, dst.y - 1];
+    if (dst.aboveSibling || src.belowSibling) {
+      // Enter later siblings on the right, exit earlier siblings on the left.
+      const right = dst.aboveSibling;
+      const lane = right ? Math.max(src.x + src.w, dst.x + dst.w) + 10 : Math.min(src.x, dst.x) - 10;
+      const sx = src.belowSibling ? (right ? src.x + src.w : src.x) : x1;
+      const sy = src.belowSibling ? src.y + src.h * 0.65 : y1;
+      const tx = dst.aboveSibling ? dst.x + dst.w + 1 : x2;
+      const ty = dst.aboveSibling ? dst.y + dst.h * 0.35 : y2;
+      const start = src.belowSibling ? `M ${sx} ${sy} Q ${lane} ${sy} ${lane} ${sy + 10}`
+        : `M ${sx} ${sy} C ${sx} ${sy + 26}, ${lane} ${sy + 6}, ${lane} ${sy + 30}`;
+      const end = dst.aboveSibling ? `V ${ty - 10} Q ${lane} ${ty} ${tx} ${ty}`
+        : `V ${ty - 30} C ${lane} ${ty - 6}, ${tx} ${ty - 26}, ${tx} ${ty}`;
+      return { d: start + ' ' + end, lx: lane, ly: (sy + ty) / 2 };
+    }
     const dy = Math.max(14, Math.abs(y2 - y1) * 0.48);
     return { d: `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2 };
   }

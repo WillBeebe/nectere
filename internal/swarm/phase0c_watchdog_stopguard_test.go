@@ -43,6 +43,13 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		f.claim("t_parked", "wparked")
 		f.claim("t_idle", "widle")
 
+		// Finish the asynchronous claim wakes before measuring watchdog traffic.
+		// Otherwise a late lease notice can look like a recovery prompt or
+		// update the simulated idle worker's activity after it has been aged.
+		for _, member := range []string{"wparked", "widle"} {
+			waitWakerIdle(t, h.mgr, f.id, member, 2*time.Second)
+		}
+
 		// Explicitly park wParked even while holding t_parked.
 		wr, err := h.mgr.MarkWait(f.id, wParked.ConversationID, WakeModeMentions)
 		noErr(t, err, "MarkWait wParked")
@@ -73,12 +80,11 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		wd.tick()
 		wd.Join()
 
-		// Wait for async waker (10ms) to flush queued recovery message.
-		deadline := time.Now().Add(time.Second)
-		for time.Now().Before(deadline) && len(h.ls.sentFor(wIdle.ConversationID)) == beforeIdle {
-			time.Sleep(10 * time.Millisecond)
-		}
-		time.Sleep(30 * time.Millisecond)
+		waitUntil(t, 2*time.Second, "idle worker recovery", func() bool {
+			sent := h.ls.sentFor(wIdle.ConversationID)
+			return len(sent) > beforeIdle && strings.Contains(sent[len(sent)-1].Prompt, "[ACTIVE LEASE RECOVERY")
+		})
+		waitWakerIdle(t, h.mgr, f.id, "wparked", 2*time.Second)
 
 		// 1) Parked worker MUST receive 0 recovery nudges.
 		afterParked := h.ls.sentFor(wParked.ConversationID)

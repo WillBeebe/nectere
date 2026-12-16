@@ -47,9 +47,9 @@
     svg.innerHTML = '';
     const defs = addSvg(svg, 'defs', {});
     const marker = addSvg(defs, 'marker', {
-      id: markerId, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 5.5, markerHeight: 5.5, orient: 'auto', markerUnits: 'userSpaceOnUse',
+      id: markerId, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 9, markerHeight: 9, orient: 'auto', markerUnits: 'userSpaceOnUse',
     });
-    addSvg(marker, 'path', { d: 'M 0.5 1 L 7.2 4 L 0.5 7 z', fill: 'color-mix(in srgb, var(--ink-muted, #9aa0a6) 62%, var(--line, #2a303d))' });
+    addSvg(marker, 'path', { d: 'M 0.5 1 L 7.2 4 L 0.5 7 z', fill: 'var(--ink-fg, #e6edf3)' });
     const vpGroup = addSvg(svg, 'g', { class: 'g-viewport' });
     const [edgesLayer, docksLayer, nodesLayer, labelsLayer] = ['g-edges', 'g-docks', 'g-nodes', 'g-edge-labels']
       .map((c) => addSvg(vpGroup, 'g', { class: c }));
@@ -92,12 +92,19 @@
       vp.tx = vp.ty = 0;
       setAttrs(svg, { width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
       vpGroup.setAttribute('transform', `scale(${vp.k.toFixed(3)})`);
+      // Controls can wrap when the workspace selector or issue action appears.
+      const controls = viewport.parentElement?.querySelector?.('.graph-float-bar');
+      if (controls && viewport.style) {
+        const height = controls.getBoundingClientRect().bottom - viewport.getBoundingClientRect().top;
+        const inset = Math.max(0, Math.ceil(height + 6)) + 'px';
+        if (viewport.style.paddingTop !== inset) viewport.style.paddingTop = inset;
+      }
       let padTop = 52;
       try {
         const pt = typeof root.getComputedStyle === 'function' ? parseFloat(root.getComputedStyle(viewport).paddingTop) : NaN;
-        if (Number.isFinite(pt) && pt > 0) padTop = Math.ceil(pt);
+        if (Number.isFinite(pt) && pt >= 0) padTop = Math.ceil(pt);
       } catch (_) {}
-      const topGuard = Math.max(56, padTop + 4);
+      const topGuard = padTop + 4;
       const mt = (viewH > topGuard && svgH < viewH - topGuard) ? Math.max(0, Math.round(0.38 * (viewH - topGuard - svgH))) : 0;
       if (svg.style) svg.style.marginTop = mt > 0 ? `${mt}px` : '0px';
       syncPannable();
@@ -132,7 +139,7 @@
       const r = viewModel.nodes.find((n) => n.bucket === 'running');
       if (r) centerOnBox(layout.pos.get(r.key));
     };
-    const pickOrientation = () => manualOrientation || N.ui?.getGraphOrientation?.() || N.store?.getState?.()?.prefs?.graphOrientation || 'TD';
+    const pickOrientation = (width) => width < 452 ? 'TD' : manualOrientation || N.ui?.getGraphOrientation?.() || N.store?.getState?.()?.prefs?.graphOrientation || 'TD';
     const clearHoverAttrs = () => {
       for (const el of [hoveredNodeEl, hoveredDockEl, hoveredEdgeEl, hoveredEdgeLabelEl]) el?.removeAttribute('data-hover');
       hoveredNodeEl = hoveredDockEl = hoveredEdgeEl = hoveredEdgeLabelEl = null;
@@ -231,7 +238,8 @@
         if (node.accordType) el.setAttribute('data-accord', node.accordType);
         else el.removeAttribute('data-accord');
         el.setAttribute('aria-label', node.shape === 'cluster'
-          ? `${node.title}, ${node.subtitle}. Press Enter to expand group.` : `${node.title}, ${node.subtitle}`);
+          ? `${node.title}, ${node.subtitle}. Press Enter to expand group.`
+          : [node.title, node.subtitle, node.modelBadge?.fullLabel || node.modelTag].filter(Boolean).join(', '));
         refs.tip.textContent = node.tooltip || `${node.title} — ${node.subtitle}`;
         let [reservedRight, subBadgeReserve, modelRightReserve] = [0, 0, 0];
         const dm = refs.isDense ? (refs.dm || denseCardMetrics({ w: refs.boxW, h: refs.boxH, wideInfo: refs.wideInfo })) : null;
@@ -256,7 +264,12 @@
           }
         }
         refs.titleEl?.setAttribute('x', String(ghostTextStart));
-        refs.subEl?.setAttribute('x', String(ghostTextStart));
+        const subStart = refs.isDense && !isGhost ? ghostTextStart + 16 : ghostTextStart;
+        refs.subEl?.setAttribute('x', String(subStart));
+        if (refs.isDense && refs.glyphHost) {
+          refs.glyphHost.setAttribute('transform', tx(ghostTextStart, dm.subY - 10));
+          showEl(refs.glyphHost, !isGhost);
+        }
         const resolvedBadge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null);
         const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
         if (refs.isDense) {
@@ -266,7 +279,7 @@
           if (refs.gradSig !== gradSig) {
             refs.gradSig = gradSig;
             refs.leftStop0?.setAttribute('stop-color', stHex);
-            refs.leftStop1?.setAttribute('stop-color', elHex);
+            refs.leftStop1?.setAttribute('stop-color', stHex);
             refs.mistStop0?.setAttribute('stop-color', elHex);
             refs.mistStop0?.setAttribute('stop-opacity', isGhost || effectiveBucket === 'pending' ? '0' : '0.24');
             refs.topStop0?.setAttribute('stop-color', stHex);
@@ -275,10 +288,10 @@
           if (refs.crownEl) {
             const skin = getDockProgressStyle();
             const cSegs = nodeCrownSegments(node, effectiveBucket, witSummary);
-            const cSig = `${skin}|${cSegs.join(',')}|${elHex}|${refs.boxW}`;
+            const cSig = `${skin}|${cSegs.join(',')}|${stHex}|${refs.boxW}`;
             if (refs.crownSig !== cSig) {
               refs.crownSig = cSig;
-              const ch = renderNodeCrownBar(refs.crownEl, cSegs, refs.boxW, elHex, skin, refs.idSeed);
+              const ch = renderNodeCrownBar(refs.crownEl, cSegs, refs.boxW, stHex, skin, refs.idSeed);
               refs.accentEl?.setAttribute('y', String(ch));
               refs.accentEl?.setAttribute('height', String(Math.max(10, refs.boxH - ch)));
             }
@@ -407,11 +420,6 @@
               showEl(refs.hostPillEl, false);
             }
           }
-          // Row 3: Tokens (left) ↔ Duration + Retry Pill (g2+ only) + Shield/Dissent (right)
-          if (refs.footerTokEl) {
-            const tokStr = node.tokenLabel || '—';
-            if (refs.footerTokEl.textContent !== tokStr) refs.footerTokEl.textContent = tokStr;
-          }
           let footRightX = refs.boxW - 11;
           if (refs.witBadgeEl) {
             const wbW = populateWitnessBadge(refs.witBadgeEl, witSummary, effectiveBucket, footRightX, dm.footerY, dm.metaFont);
@@ -430,9 +438,19 @@
               showEl(refs.retryPillEl, false);
             }
           }
+          // Reserve review and retry badges first. Constrain both lines of
+          // telemetry to the available space on a narrow or crowded card.
+          const cols = Math.max(0, Math.floor((footRightX - dm.padX) / (dm.metaFont * .65)));
+          const duration = node.durationLabel || (effectiveBucket === 'pending' ? 'queued' : '');
+          const durStr = duration.length <= cols ? duration : '';
+          if (refs.footerTokEl) {
+            const label = node.tokenLabel || (resolvedBadge?.kind === 'pill' ? '' : resolvedBadge?.text || node.modelTag || '');
+            const remaining = cols - (durStr ? durStr.length + 2 : 0);
+            const text = remaining >= 3 ? trim(label, remaining) : '';
+            if (refs.footerTokEl.textContent !== text) refs.footerTokEl.textContent = text;
+          }
           if (refs.footerMetaEl) {
-            const durStr = node.durationLabel || (effectiveBucket === 'pending' ? 'queued' : '');
-            refs.footerMetaEl.setAttribute('x', String(Math.max(58, Math.round(footRightX))));
+            refs.footerMetaEl.setAttribute('x', String(Math.round(footRightX)));
             if (refs.footerMetaEl.textContent !== durStr) refs.footerMetaEl.textContent = durStr;
           }
         } else {
@@ -493,13 +511,13 @@
           const rawSub = node.subtitle || (isHold ? 'On hold' : '');
           const subCharPx = refs.isDense ? (6.6 + dm.hT * 0.3) : 6.7;
           const subRightMargin = refs.shape === 'hex' ? 14 : (subRightReserve > 0 ? subRightReserve + 2 : 12);
-          const subAvailPx = refs.boxW - ghostTextStart - subRightMargin;
+          const subAvailPx = refs.boxW - subStart - subRightMargin;
           const nextSub = subAvailPx < 22
             ? ''
             : trim(rawSub, Math.max(isGhost || subRightReserve > 0 ? 3 : 8, Math.floor(subAvailPx / subCharPx)));
           if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
           if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
-          if (!refs.isDense && !isGhost) {
+          if (!isGhost) {
             const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: false, sealed: node.accordType === 'sealed' });
             if (refs.glyphId !== nextGlyph) {
               refs.glyphId = nextGlyph;
@@ -629,7 +647,7 @@
       const layoutW = containerW >= 500 ? containerW - 20 : containerW;
       const hadPrev = topoSig !== '' && topoSig !== 'empty';
       const prevOrientation = orientation;
-      orientation = pickOrientation(clustered.nodes, clustered.edges, layoutW);
+      orientation = model.orientation || pickOrientation(layoutW);
       const orientationChanged = hadPrev && prevOrientation !== orientation;
       if (orientationChanged) vp.userControlled = false;
 
@@ -750,7 +768,7 @@
       }
     }, { passive: true });
     viewport.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.pointerType === 'touch' || e.button !== 0) return;
       const r = viewport.getBoundingClientRect();
       if (e.clientX - r.left > viewport.clientWidth || e.clientY - r.top > viewport.clientHeight) return;
       if (viewport.scrollWidth <= viewport.clientWidth + 2 && viewport.scrollHeight <= viewport.clientHeight + 2 && Math.abs(vp.k - vp.autoFitK) <= 0.01) return;
@@ -867,7 +885,8 @@
       const n = findNode(g.getAttribute('data-node-key'));
       if (n && n.shape !== 'cluster' && n.convId) onOpenChat?.(n.convId);
     });
-    svg.addEventListener('mouseover', (e) => {
+    svg.addEventListener('pointerover', (e) => {
+      if (e.pointerType === 'touch') return;
       const g = e.target.closest('[data-node-key]');
       const dockG = !g ? e.target.closest('[data-dock-for]') : null;
       const edgeG = (!g && !dockG) ? e.target.closest('[data-edge-key]') : null;
@@ -895,7 +914,7 @@
         hoveredEdgeLabelEl?.setAttribute('data-hover', 'true');
       }
     });
-    svg.addEventListener('mouseleave', clearHoverAttrs);
+    svg.addEventListener('pointerleave', clearHoverAttrs);
     svg.addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const key = e.target.closest('[data-node-key]')?.getAttribute('data-node-key');

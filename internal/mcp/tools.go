@@ -271,6 +271,7 @@ func buildToolDefinitions() []ToolDef {
 				"default_witness_strategy":        str("Swarm-wide default witness strategy when tasks omit explicit witnesses: least_loaded (default), cross_family (guarantees >=1 Anthropic + >=1 Google), round_robin, or all_verifiers"),
 				"default_witness_count":           intP("Swarm-wide default number of independent witnesses per task (default 2 when default_witness_strategy=cross_family, 1 otherwise)"),
 				"require_strict_cross_family":     boolP("Opt-in strict cross-family enforcement: block/error instead of automatically cascading 3P-exhausted verifiers to equivalent-rank checkpoint-diverse Google models (default false)"),
+				"guided_review":                   boolP("Opt-in per-swarm guided review safeguards: refuse implicit @coordinator witness fallback, silent witness count clipping, strict cross-family/quorum weakening, pre-claim pinned verifier rotation, and partial-pin rework for this swarm independent of NECTERE_GUIDED_REVIEW (default false; NECTERE_GUIDED_REVIEW=1 always wins; unsupported with host_peer)"),
 				"allow_prefix_steal_after_sec":    intP("Seconds a prefix-dedicated ready task may wait before idle capable workers outside its TaskPrefix pool may steal it (default 0 = disabled)"),
 				"auto_pause_policy": func() map[string]any {
 					s := obj(map[string]any{

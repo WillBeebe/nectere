@@ -651,6 +651,7 @@ type SwarmSnapshot struct {
 	AutoEscalate             bool   `json:"auto_escalate,omitempty"`
 	AutoDepthDecay           bool   `json:"auto_depth_decay,omitempty"`
 	RequireStrictCrossFamily bool   `json:"require_strict_cross_family,omitempty"`
+	GuidedReview             bool   `json:"guided_review,omitempty"`
 	Archived                 bool   `json:"archived,omitempty"`
 	Paused                   bool   `json:"paused,omitempty"`
 }

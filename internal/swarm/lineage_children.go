@@ -297,6 +297,12 @@ func (m *Manager) createNestedChild(_ context.Context, req InitSwarmRequest, par
 		defaultWitCount = parentLS.aggregate.DefaultWitnessCount()
 	}
 	requireStrictCrossFamily := req.RequireStrictCrossFamily || parentLS.aggregate.RequireStrictCrossFamily()
+	// Inherit the guard before the initial durable write and child receipt.
+	guided := req.GuidedReview || parentLS.aggregate.GuidedReview()
+	if guided || guidedReviewEnabled() {
+		parentMin := witnessMinimum(parentLS.aggregate.DefaultWitnessCount(), parentLS.aggregate.DefaultWitnessStrategy(), parentLS.aggregate.RequireStrictCrossFamily())
+		defaultWitCount = max(defaultWitCount, parentMin)
+	}
 	allowPrefixStealAfterSec := req.AllowPrefixStealAfterSec
 	if allowPrefixStealAfterSec <= 0 {
 		allowPrefixStealAfterSec = parentLS.aggregate.AllowPrefixStealAfterSec()
@@ -488,6 +494,7 @@ func (m *Manager) createNestedChild(_ context.Context, req InitSwarmRequest, par
 		DefaultWitnessStrategy:   defaultWitStrategy,
 		DefaultWitnessCount:      defaultWitCount,
 		RequireStrictCrossFamily: requireStrictCrossFamily,
+		GuidedReview:             guided,
 		AllowPrefixStealAfterSec: allowPrefixStealAfterSec,
 		PathLeaseMode:            pathLeaseMode,
 		ConstitutionalL0:         childL0,

@@ -173,3 +173,7 @@ func (a *Aggregate) HeldTaskOperation(task string) string { return a.operations.
 func (a *Aggregate) ProvisionalWitnessLoads(tasks map[string]*model.TaskRecord, eligible []string) map[string]int {
 	return a.operations.ProvisionalWitnessLoads(tasks, eligible)
 }
+
+func (a *Aggregate) GuidedReview() bool {
+	return a != nil && a.meta != nil && a.meta.GuidedReview
+}

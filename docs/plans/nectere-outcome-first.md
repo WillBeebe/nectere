@@ -1,6 +1,6 @@
 # Nectere · Give every specialist a chance to help
 
-[Read the implementation and pilot guide](../outcomes-and-specialists.md) for current behavior. The mockups below illustrate the design, including experiments that still need evaluation.
+The live graph and chat now open together. The outcome-first screens below document an earlier design. See the [current interface](../graph-preview.png) and [implementation and pilot guide](../outcomes-and-specialists.md) for the shipped workflow and the specialist experiments.
 
 **Implementation proposal · 14 December 2026 · Baseline `b35e380`**
 

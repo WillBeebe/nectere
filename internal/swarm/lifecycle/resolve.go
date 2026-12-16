@@ -128,7 +128,7 @@ func QueueRework(current *model.TaskRecord, caller, assignee string, witnesses [
 
 // DeferRework makes a rejected task available for a later claim. The retained
 // result and generation remain the last finalized attempt until that claim.
-func DeferRework(current *model.TaskRecord, reason string, now time.Time) *model.TaskRecord {
+func DeferRework(current *model.TaskRecord, reason string, now time.Time, preserveWitnesses bool) *model.TaskRecord {
 	rec := model.CloneTask(current)
 	if rec == nil {
 		return nil
@@ -136,7 +136,9 @@ func DeferRework(current *model.TaskRecord, reason string, now time.Time) *model
 	rec.Lease = nil
 	rec.Assignee = ""
 	rec.PendingReclaim = nil
-	rec.RequiredWitnesses = nil
+	if !preserveWitnesses {
+		rec.RequiredWitnesses = nil
+	}
 	rec.ResolutionReason = reason
 	SetTaskStatus(rec, model.TaskStatusUnclaimed, now)
 	rec.UpdatedAt = now

@@ -134,6 +134,36 @@ func TestResolveInboundModel_CodexToAgyRejectsOpenAISlug(t *testing.T) {
 	}
 }
 
+func TestResolveInboundModel_ClaudeAcceptsLatestAlias(t *testing.T) {
+	claudeModels := []lsclient.ModelInfo{
+		{ModelEnum: "haiku", Label: "Claude Haiku"},
+		{ModelEnum: "sonnet", Label: "Claude Sonnet"},
+		{ModelEnum: "opus", Label: "Claude Opus", IsDefault: true},
+	}
+	ls := newInboundHostFakeLS(harness.HostClaude, claudeModels, func(q string) (lsclient.ResolvedModel, error) {
+		if q == "cedar" || q == "cedar:high" {
+			return lsclient.ResolvedModel{Enum: q, Label: "Claude cedar"}, nil
+		}
+		if q == "auto:critical" || q == "auto" {
+			return lsclient.ResolvedModel{Enum: "opus", Label: "Claude Opus"}, nil
+		}
+		return lsclient.ResolvedModel{}, errors.New("missing " + q)
+	})
+	got := resolveInboundModel(context.Background(), ls, remoteOpMessage{ModelRequested: "cedar", CostTier: swarm.CostTierCritical}, false)
+	if got.Enum != "cedar" {
+		t.Fatalf("resolveInboundModel(cedar) = %+v, want cedar (not an opus fallback)", got)
+	}
+	gotEffort := resolveInboundModel(context.Background(), ls, remoteOpMessage{ModelRequested: "cedar:high"}, false)
+	if gotEffort.Enum != "cedar:high" {
+		t.Fatalf("resolveInboundModel(cedar:high) = %+v, want cedar:high", gotEffort)
+	}
+	// A Codex slug must still not be executed on the Claude host.
+	gotForeign := resolveInboundModel(context.Background(), ls, remoteOpMessage{ModelRequested: "gpt-5.4", CostTier: swarm.CostTierCritical}, false)
+	if gotForeign.Enum == "gpt-5.4" {
+		t.Fatalf("Claude host accepted foreign model %+v", gotForeign)
+	}
+}
+
 func TestResolveInboundModel_CursorToAgyAndForeignHosts(t *testing.T) {
 	agyModels := []lsclient.ModelInfo{
 		{ModelEnum: "MODEL_GEMINI_PRO", Label: "Gemini Pro", IsDefault: true},

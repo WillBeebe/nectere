@@ -153,44 +153,75 @@ func (f *PeerSessions) handleInboundWorkspaceOp(ctx context.Context, peerNum, ca
 		}
 		f.mu.Lock()
 		known := f.lastPeerWSDigest[peerNum]
-		matched := true
-		for fp, want := range op.WorkspaceDigests {
-			if known == nil || known[fp] != want {
-				matched = false
+		// Echo only the sender's mismatched entries. A legacy responder
+		// ignores the selector and still returns its full allowed snapshot.
+		var missing map[string]string
+		full := false
+		for rawFP, rawWant := range op.WorkspaceDigests {
+			fp, want := strings.TrimSpace(rawFP), strings.TrimSpace(rawWant)
+			if fp == "" {
+				full = true
+				missing = nil
 				break
+			}
+			if want == "" || known[fp] != want {
+				if missing == nil {
+					missing = make(map[string]string)
+				}
+				missing[fp] = want
 			}
 		}
 		f.mu.Unlock()
-		if !matched {
+		if full || len(missing) != 0 {
 			reqMsg := remoteOpMessage{
 				NectereOp:         OpWorkspaceDigestReq,
 				ProtoVersion:      ComlinkProtoV2,
 				MsgID:             newMsgID(),
 				WorkspacePrefixes: cachedWorkspacePrefixes(),
+				WorkspaceDigests:  missing,
 			}
-			if raw, err := json.Marshal(reqMsg); err == nil {
+			raw, err := json.Marshal(reqMsg)
+			if err == nil && len(raw) > FrameChunkTriggerBytes {
+				reqMsg.WorkspaceDigests = nil
+				raw, err = json.Marshal(reqMsg)
+			}
+			if err == nil && len(raw) <= MaxEventTextBytes {
 				_ = f.sendWorkspaceOrderedFrame(ctx, client, callID, string(raw))
 			}
 		}
 
 	case OpWorkspaceDigestReq:
 		f.mu.Lock()
-		cached := make([]swarm.RemoteWorkspaceAnnounce, 0, len(f.localWSAnnounces))
-		for _, ann := range f.localWSAnnounces {
-			cached = append(cached, cloneWorkspaceAnnounce(ann))
+		emptyCache := len(f.localWSAnnounces) == 0
+		var cached []swarm.RemoteWorkspaceAnnounce
+		if len(op.WorkspaceDigests) == 0 {
+			for _, ann := range f.localWSAnnounces {
+				cached = append(cached, cloneWorkspaceAnnounce(ann))
+			}
+		} else {
+			for fp := range op.WorkspaceDigests {
+				if ann, ok := f.localWSAnnounces[fp]; ok {
+					cached = append(cached, cloneWorkspaceAnnounce(ann))
+				}
+			}
 		}
 		f.mu.Unlock()
-		if len(cached) == 0 {
+		if emptyCache {
 			if hooks.OnWorkspacePeerOnline != nil {
 				hooks.OnWorkspacePeerOnline(ctx, peerNum, meta.PeerPubID)
 			}
 			return
 		}
+		sort.Slice(cached, func(i, j int) bool {
+			return cached[i].RepoFingerprint < cached[j].RepoFingerprint
+		})
 		for _, ann := range cached {
+			updateLocalCache := true
 			if len(op.WorkspacePrefixes) > 0 {
 				ann = FilterWorkspaceAnnounceByPrefixes(ann, op.WorkspacePrefixes)
+				updateLocalCache = false
 			}
-			_ = f.SendWorkspaceAnnounceToPeer(ctx, peerNum, ann)
+			_, _ = f.sendWorkspaceAnnounceToPeer(ctx, peerNum, ann, updateLocalCache)
 		}
 
 	case OpWorkspaceLeaseDelta:
@@ -296,14 +327,32 @@ func (f *PeerSessions) signWorkspaceEvent(ev swarm.WorkspaceEvent) (swarm.Worksp
 	return out, nil
 }
 
+func (f *PeerSessions) workspacePeerCircuitLocked(peerNum string) (client *Client, callID, hostLabel string, explicitHost bool, allowed bool, online bool, pinMismatch bool) {
+	wsPin, ok := f.workspacePeers[peerNum]
+	if !ok {
+		return nil, "", "", false, false, false, false
+	}
+	c := f.circuits[peerNum]
+	if f.closed || f.client == nil || c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
+		return nil, "", "", false, true, false, false
+	}
+	if wsPin != "" && c.peerPubID != wsPin {
+		return nil, "", "", false, true, false, true
+	}
+	return f.client, c.callID, f.hostLabel, f.explicitHostLabel, true, true, false
+}
+
 func (f *PeerSessions) onlineWorkspaceTargetsLocked() (*Client, []workspaceTarget) {
 	if f.closed || f.client == nil || len(f.workspacePeers) == 0 {
 		return nil, nil
 	}
 	var targets []workspaceTarget
-	for peerNum := range f.workspacePeers {
+	for peerNum, wsPin := range f.workspacePeers {
 		c := f.circuits[peerNum]
 		if c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
+			continue
+		}
+		if wsPin != "" && c.peerPubID != wsPin {
 			continue
 		}
 		targets = append(targets, workspaceTarget{peerNum: peerNum, callID: c.callID})
@@ -345,38 +394,43 @@ func (f *PeerSessions) resolveWorkspacePeerByPrefixLocked(peerPrefix string) (st
 // SendWorkspaceAnnounceToPeer transmits a sized workspace_announce frame to a single
 // online verified v2 workspace peer on the ordered workspace circuit send path.
 func (f *PeerSessions) SendWorkspaceAnnounceToPeer(ctx context.Context, peerNum string, announce swarm.RemoteWorkspaceAnnounce) error {
+	_, err := f.sendWorkspaceAnnounceToPeer(ctx, peerNum, announce, true)
+	return err
+}
+
+func (f *PeerSessions) sendWorkspaceAnnounceToPeer(ctx context.Context, peerNum string, announce swarm.RemoteWorkspaceAnnounce, updateLocalCache bool) (bool, error) {
 	if f == nil {
-		return nil
+		return false, nil
 	}
 	f.mu.Lock()
-	if !f.isWorkspacePeerLocked(peerNum) {
+	client, callID, hostLabel, explicitHost, allowed, online, pinMismatch := f.workspacePeerCircuitLocked(peerNum)
+	if !allowed {
 		f.mu.Unlock()
-		return fmt.Errorf("%w: peer %.16s", ErrWorkspacePeerNotAllowed, peerNum)
+		return false, fmt.Errorf("%w: peer %.16s", ErrWorkspacePeerNotAllowed, peerNum)
 	}
-	c := f.circuits[peerNum]
-	if f.closed || f.client == nil || c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified || c.callID == "" {
+	if pinMismatch {
 		f.mu.Unlock()
-		return nil
+		return false, fmt.Errorf("%w: peer %.16s", ErrPeerKeyPinMismatch, peerNum)
 	}
-	client := f.client
-	callID := c.callID
-	hostLabel := f.hostLabel
-	explicitHost := f.explicitHostLabel
+	if !online {
+		f.mu.Unlock()
+		return false, nil
+	}
 	f.mu.Unlock()
 
 	announce = FilterWorkspaceAnnounceByPrefixes(announce, cachedWorkspacePrefixes())
 	announce = applyHostLabelToAnnounce(announce, hostLabel, explicitHost)
 	raw, err := fitWorkspaceAnnounceFrame(announce, FrameChunkTriggerBytes)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := f.sendWorkspaceOrderedFrame(ctx, client, callID, string(raw)); err != nil {
-		return err
+		return false, err
 	}
 	f.mu.lockInternal()
-	f.recordSentWorkspaceAnnounceLocked(peerNum, announce)
+	f.recordSentWorkspaceAnnounceWithCacheLocked(peerNum, announce, updateLocalCache)
 	f.mu.unlockInternal()
-	return nil
+	return true, nil
 }
 
 // HasOnlineWorkspacePeers reports lock-free whether at least one verified v2
@@ -393,22 +447,7 @@ func (f *PeerSessions) HasOnlineWorkspacePeers() bool {
 // unchanged (or a full workspace_announce on first send / change) to every online verified
 // v2 workspace peer, avoiding redundant full-announce broadcasts on 30s periodic ticks.
 func (f *PeerSessions) BroadcastWorkspaceDigestIfChanged(ctx context.Context, announce swarm.RemoteWorkspaceAnnounce) error {
-	if f == nil || !f.HasOnlineWorkspacePeers() {
-		return nil
-	}
-	f.mu.lockInternal()
-	client, targets := f.onlineWorkspaceTargetsLocked()
-	f.mu.unlockInternal()
-	if client == nil || len(targets) == 0 {
-		return nil
-	}
-	var firstErr error
-	for _, t := range targets {
-		if _, _, err := f.SendWorkspaceDigestIfChanged(ctx, t.peerNum, announce); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return f.BroadcastWorkspaceDigestsIfChanged(ctx, []swarm.RemoteWorkspaceAnnounce{announce})
 }
 
 // BroadcastWorkspaceAnnounce implements swarm.WorkspaceMeshDispatcher, sending a sized
@@ -622,7 +661,7 @@ func (f *PeerSessions) BroadcastWorkspaceBlackboard(ctx context.Context, ev swar
 	return firstErr
 }
 
-// RefreshWorkspaceAnnounces triggers a periodic full workspace_announce refresh across
+// RefreshWorkspaceAnnounces triggers a periodic workspace digest refresh across
 // all online verified v2 workspace peers (no-op when no workspace peers are online).
 func (f *PeerSessions) RefreshWorkspaceAnnounces(ctx context.Context) {
 	if f == nil || !f.HasOnlineWorkspacePeers() {

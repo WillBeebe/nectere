@@ -201,20 +201,20 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 
 	indexHTML, stylesCSS, appJS := fetchLiveText(t, ts.URL, "/"), fetchLiveText(t, ts.URL, "/styles.css"), fetchLiveText(t, ts.URL, "/app.js")
 	assertContainsAll(t, "index.html", indexHTML,
-		"<title>Nectere — nectere</title>", `role="tablist"`, `role="tab"`,
-		`data-subtab="overview"`, `data-subtab="board"`, `data-subtab="members"`, `data-subtab="proofs"`, `data-subtab="blackboard"`,
+		"<title>Nectere — nectere</title>", `id="example-graph"`, `id="plan-chat"`, `id="chat-form"`,
+		`id="subtab-overview" class="subtab-panel active"`, `id="plan-detail"`, `id="swarm-graph-box"`,
 		`id="freshness-btn"`, `id="swarm-loading"`, `id="swarm-blockers"`, `id="swarm-title"`, `id="btn-swarm-switcher"`,
 		`id="swarm-lineage-bar"`, `id="swarm-breadcrumb"`, `id="btn-prune-branch"`, `id="menu-swarm-prune"`, `id="subtab-blackboard"`,
 		`id="board-channel-pills"`, `id="board-thread-pills"`, `id="btn-verify-tree"`, `id="blackboard-list"`,
 		`id="confirm-dialog"`, `id="graph-live-region"`, `id="toast-region"`,
 		`data-pref-icon-pack="elements"`, `data-pref-icon-pack="physics"`, `data-pref-icon-pack="text"`,
 		`data-pref-progress-style="breakout"`, `id="swarm-switcher-bar"`,
-		`id="btn-ov-orient-td"`, `>TD</button>`, `id="btn-ov-orient-lr"`, `>LR</button>`,
+		`id="btn-ov-orient-td"`, `aria-label="Top to bottom"`, `id="btn-ov-orient-lr"`, `aria-label="Left to right"`,
 	)
 	for _, removed := range []string{
 		`data-tab="compose"`, `data-tab="history"`, `data-tab="run"`, `data-tab="swarm"`, `id="tab-run"`,
 		`id="pipeline-pills"`, `id="dag-launcher"`, `id="btn-empty-browse-dags"`,
-		`data-subtab="graph"`, `class="brand-title"`,
+		`data-subtab="graph"`, `class="brand-title"`, `role="tablist"`, `id="menu-swarm-proofs"`, `id="subtab-btn-board"`,
 		`id="btn-swarm-verify-primary"`, `id="menu-swarm-verify"`, `id="btn-follow-chat"`, `id="btn-dag-clear-run"`,
 		`id="menu-dag-new-run"`, `id="dag-composer-view"`, `id="board-filter-author"`, `id="board-include-system"`,
 		`id="mem-filter-role"`, `id="proofs-include-raw"`, `id="board-autofollow"`, `id="swarm-select"`, `id="pipeline-select"`,

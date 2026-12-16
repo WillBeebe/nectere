@@ -678,21 +678,48 @@ func TestInboundRunnerLSErrorReportsFailedSafely(t *testing.T) {
 		})
 	})
 
-	t.Run("worker_send_message_error_and_verifier_error", func(t *testing.T) {
+	t.Run("worker_send_failure_only_notifies_coordinator", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		rig := setupThreePeerInboundRig(t, schema.PermissionPolicyBoundedResearch, schema.PermissionPolicyBoundedResearch)
 		rig.workerLS.sendErr = errors.New("boom: send user message rejected")
-		rig.verifierLS.sendErr = errors.New("boom: verifier send user message rejected")
 		snap := rig.initAndClaimE2E(t, ctx, "conv-err-send", "LS Send Error", "Verify WorkFailedSafely on SendUserCascadeMessage error", "err_send_task", "", "", false, true)
-		waitUntil(t, 5*time.Second, "parent receives WorkFailedSafely and fail-closed verifier dissent", func() bool {
+		waitUntil(t, 5*time.Second, "parent receives failed worker report", func() bool {
 			cur, ok := rig.parentMgr.GetSwarm(snap.SwarmID)
-			if !ok || cur.Tasks["err_send_task"] == nil {
+			return ok && cur.Tasks["err_send_task"] != nil && cur.Tasks["err_send_task"].ReportOutcome == nex.WorkFailedSafely
+		})
+		entries, _, err := rig.parentMgr.ReadBoard(snap.SwarmID, "conv-err-send", 0, "", "err_send_task", "", 50)
+		must(t, err)
+		check(t, slices.ContainsFunc(entries, func(e swarm.BoardEntry) bool {
+			return e.Action == "work_reported" && e.Meta["infra_failure_skipped_witnesses"] == "true" &&
+				slices.Equal(e.Mentions, []string{swarm.RoleCoordinator})
+		}), "infrastructure failure must remain visible to the coordinator")
+		cur, _ := rig.parentMgr.GetSwarm(snap.SwarmID)
+		task := cur.Tasks["err_send_task"]
+		check(t, task.Status != swarm.TaskStatusAccepted && len(task.Reviews) == 0, "failed worker output cannot pass review")
+		check(t, rig.countWireOps(rig.parentNum, rig.verNum, OpReviewRequest) == 0 && rig.verifierLS.startCount() == 0,
+			"an infrastructure failure must not start a remote review")
+	})
+
+	t.Run("verifier_send_failure_dissents_on_completed_work", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rig := setupThreePeerInboundRig(t, schema.PermissionPolicyBoundedResearch, schema.PermissionPolicyBoundedResearch)
+		rig.workerLS.replyFn = func(string, lsclient.StartCascadeParams, lsclient.SendMessageParams) string {
+			return `{"summary":"work ready","outcome":"completed","content":"output for independent review"}`
+		}
+		rig.verifierLS.sendErr = errors.New("boom: verifier send user message rejected")
+		snap := rig.initAndClaimE2E(t, ctx, "conv-review-send", "Review send error", "Check verifier failure", "review_send", "", "", false, true)
+		waitUntil(t, 5*time.Second, "verifier delivery failure must produce a dissent", func() bool {
+			cur, ok := rig.parentMgr.GetSwarm(snap.SwarmID)
+			if !ok || cur.Tasks["review_send"] == nil {
 				return false
 			}
-			task := cur.Tasks["err_send_task"]
-			return task.ReportOutcome == nex.WorkFailedSafely && len(task.Reviews) == 1 && task.Reviews[0].Dissent
+			task := cur.Tasks["review_send"]
+			return task.ReportOutcome == nex.WorkCompleted && task.Status != swarm.TaskStatusAccepted &&
+				len(task.Reviews) == 1 && task.Reviews[0].Witness == "rem-verifier" && task.Reviews[0].Dissent
 		})
+		check(t, rig.verifierLS.startCount() == 1, "expected one independent verifier attempt")
 	})
 }
 

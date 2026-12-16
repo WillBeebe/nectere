@@ -69,6 +69,8 @@ var appJSManifest = []appJSFamily{
 			"assets/js/05_swarm.js",
 			"assets/js/05_swarm_chrome.js",
 			"assets/js/05_swarm_outcome.js",
+			"assets/js/05_example_plan.js",
+			"assets/js/05_plan_chat.js",
 			"assets/js/05_swarm_overview.js",
 			"assets/js/05_swarm_panels.js",
 			"assets/js/05_swarm_peers.js",
@@ -208,6 +210,13 @@ func buildStaticAssets(appJS []byte) map[string]cachedStaticAsset {
 		{"assets/logo.svg", "image/svg+xml"},
 	} {
 		if raw, err := fs.ReadFile(embeddedAssets, spec[0]); err == nil {
+			if spec[0] == "assets/styles.css" {
+				plan, err := fs.ReadFile(embeddedAssets, "assets/plan.css")
+				if err != nil {
+					log.Printf("[nectere/error] missing embedded plan stylesheet: %v", err)
+				}
+				raw = append(append(raw, '\n'), plan...)
+			}
 			assets[spec[0]] = buildStaticAsset(raw, spec[1])
 		}
 	}

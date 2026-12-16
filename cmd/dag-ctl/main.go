@@ -103,6 +103,10 @@ func main() {
 		mustPrintJSON(apiRequest("GET", "/api/health", nil))
 	case "models":
 		mustPrintJSON(apiRequest("GET", "/api/models", nil))
+	case "agents":
+		if err := cmdAgents(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fatalf("%v", err)
+		}
 	case "list":
 		cmdList(args)
 	case "standing":
@@ -153,6 +157,7 @@ func usage() {
 Commands:
   health                                 Check dag-runner sidecar & LS health
   models                                 List models available from the active host
+  agents [--all] [--json] [--search term]  Show defaults or search installed profiles
   list [--json]                          List available DAG pipelines
   validate <file.yaml>                   Validate DAG topology, sub-DAGs & models
   run <pipeline_id_or_path> [flags]      Start a DAG run
@@ -183,6 +188,8 @@ Commands:
   swarm list [--json]                    List interactive Nexum Swarms
   swarm status <swarm_id> [--json]       Inspect members, Nexum tasks, Accords, and store stats
   swarm quota <swarm_id> [--json]        Inspect shared model quotas and resets (--since earlier.json)
+  swarm routing <swarm_id> [--json] [--decline <decision_id>]
+                                         Inspect routing candidates, requirements, blockers & observations
   swarm stats <swarm_id> [--json]        Inspect Nexum Store.Stats(), ShardedGoalStore, Consensus & DiscoverGoal telemetry
   swarm board <swarm_id> [--since N]     Read the unified Two-Plane Swarm Board
   swarm tree <swarm_id> [--json]         Inspect nested swarm hierarchy & budget

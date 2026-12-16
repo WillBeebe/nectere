@@ -1129,7 +1129,7 @@ window.addEventListener = (ev, fn) => { if (ev === "message") msgHandler = fn; }
 `+swarmJS+"\n"+body)
 	}
 
-	swarmPayload := `outcome: {version:1, work:"active", summary:"Waiting for <review>", acceptance:"in_progress",verification:"reported",deliveries:[{target:"release",state:"unknown"}]}, swarm: {
+	swarmPayload := `outcome: {version:1, work:"active", summary:"Waiting for <review>", attention_count:1, attention:[{summary:"Choose <target>"}], acceptance:"in_progress",verification:"reported",deliveries:[{target:"release",state:"unknown"}]}, swarm: {
   swarm_id: "swm-sup-1",
   title: "Supersede Test Swarm",
   status: "active",
@@ -1152,10 +1152,10 @@ msgHandler({
   }
 });
 assert(activeIntervals.size === 1, "expected 1 active polling interval after init");
-assert(!elMap.content.innerHTML.includes('id="graph-viewport"'), "initial graph should be folded");
-assert(elMap.content.innerHTML.includes("Waiting for &lt;review&gt;") && elMap.content.innerHTML.includes("release · unknown"), "escaped outcome and delivery before expansion");
-clickHooks["toggle-fold"]();
-assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "user can expand the graph");
+const initial = elMap.content.innerHTML, graph = initial.indexOf('id="graph-viewport"');
+assert(graph > 0 && !initial.includes('data-act="toggle-fold"'), "current plan appears immediately with no reveal button");
+assert(initial.indexOf("Choose &lt;target&gt;") > graph && initial.indexOf("Choose &lt;target&gt;") < initial.indexOf("<details"), "attention remains visible outside details");
+assert(initial.indexOf("Waiting for &lt;review&gt;") > graph && initial.includes("release · unknown"), "escaped outcome and delivery follow graph");
 assert(elMap.content.innerHTML.includes('>Live<'), "initial active card should show Live");
 
 // Same generation refresh stays Live and expanded.
@@ -1300,7 +1300,6 @@ const mkNode = (tag) => {
     getBoundingClientRect: () => ({ height: 320 }),
     querySelector: () => null,
     querySelectorAll(sel) {
-      if (sel === '[data-act="toggle-fold"]') return [{addEventListener: (_, fn) => { node.toggleFold = fn; }}];
       const out = [];
       const walk = (n) => {
         if (!n || !n.children) return;
@@ -1315,6 +1314,7 @@ const mkNode = (tag) => {
       return out;
     },
   };
+  Object.defineProperty(node, "innerHTML", {get() {return node.html || "";}, set(v) {node.html = v; children.length = 0;}});
   return node;
 };
 const findAll = (root, pred, out = []) => {
@@ -1349,7 +1349,7 @@ for (let i = 1; i <= 8; i++) {
   tasks13[k] = { name: k, status: "accepted", assignee: "w1" };
 }
 order13.push("t_run", "t_hold", "t_skip", "t_cancel", "t_super");
-tasks13.t_run = { name: "t_run", status: "active", assignee: "w2" };
+tasks13.t_run = { name: "t_run", status: "active", assignee: "w2", purpose: "Check <layout>", pending_deps:[{task_name:"t_done_1"}] };
 tasks13.t_hold = { name: "t_hold", status: "waiting_hold" };
 tasks13.t_skip = { name: "t_skip", status: "skipped" };
 tasks13.t_cancel = { name: "t_cancel", status: "cancelled" };
@@ -1368,7 +1368,7 @@ msgHandler({
           status: "active",
           task_order: order13,
           tasks: tasks13,
-          members: { w1: { name: "w1", role: "worker" }, w2: { name: "w2", role: "worker" } },
+          members: { w1: { name: "w1", role: "worker" }, w2: { name: "w2", role: "worker", model_label:"Gemini Flash Next" } },
         },
         ready_tasks: [],
         effective_stats: {
@@ -1385,6 +1385,15 @@ msgHandler({
   }
 });
 const h1 = elMap.content.innerHTML;
+const viewport = elMap["graph-viewport"];
+const running = viewport.querySelectorAll("[data-key]").find(n => n.getAttribute("data-key") === "task:t_run");
+assert(h1.includes('id="graph-viewport"') && running, "raw snapshot draws tasks on the first result");
+assert(viewport.querySelectorAll("[data-edge-key]").some(e => e.getAttribute("data-edge-key") === "task:t_done_1->task:t_run:dep"), "dependency is in the initial graph");
+assert(running.getAttribute("aria-label").includes("Active · @w2 · Gemini Flash Next"), "assigned step names status, worker and model");
+assert(findAll(running, n => n.getAttribute("class") === "node-model-pill").length === 1, "inline model icon");
+assert(findAll(running, n => n.textContent === "Check <layout>").length === 1, "purpose is text on the step");
+running.listeners.keydown[0]({key:"Enter",preventDefault(){}});
+assert(elMap["graph-inspector"].innerHTML.includes("Check &lt;layout&gt;"), "keyboard opens escaped step detail");
 assert(h1.includes("8/10 · 3 skipped"), "expected '8/10 · 3 skipped' metric in: " + h1);
 assert(h1.includes('aria-valuenow="80"'), "expected 80% progress (8/10) not 62% (8/13) in: " + h1);
 assert(h1.includes("⏸ 1 On hold"), "expected '⏸ 1 On hold' metric in: " + h1);
@@ -1438,8 +1447,7 @@ assert(!h2.includes("<img src=x>") && h2.includes("&lt;img src=x&gt;"), "dynamic
 const segKeys2 = [...h2.matchAll(/data-step-key="([^"]+)"/g)].map((m) => m[1]);
 assert(segKeys2.length === 2, "expected 2 effective segments (omitting all 4 ghosts), got " + segKeys2.length);
 
-assert(!elMap.content.innerHTML.includes('id="graph-viewport"'), "graph stays folded during refresh");
-elMap.content.toggleFold();
+assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "graph stays visible during refresh");
 // Verify rendered SVG nodes for all 4 ghost statuses and waiting_hold pause indicator.
 const svgNodes = findAll(elMap["graph-viewport"], (n) => n.tagName === "g" && n.getAttribute("data-key"));
 const byKey = new Map(svgNodes.map((n) => [n.getAttribute("data-key"), n]));
@@ -1504,6 +1512,27 @@ assert(h3.includes("⏸ On hold"), "swarm-wide paused should show '⏸ On hold' 
 assert(h3.includes("⏸ 1 On hold"), "local fallback should count held task");
 const segKeys3 = [...h3.matchAll(/data-step-key="([^"]+)"/g)].map((m) => m[1]);
 assert(segKeys3.length === 4, "local fallback must omit all 4 ghost segments, got " + segKeys3.length);
+
+// Independent branches must still read as parallel steps on a phone, even
+// when the task map contains more entries than the display order.
+viewport.clientWidth = 373;
+const plan = {swarm_id:"swm-mobile", status:"completed", task_order:["schema","api","results"], tasks:{
+  schema:{status:"accepted", purpose:"Choose schema", report_summary:"Query format agreed"},
+  api:{status:"accepted", depends_on:["schema"]},
+  results:{status:"accepted", depends_on:["schema"]},
+  verify:{status:"accepted", depends_on:["api","results"]},
+}};
+const showPlan = () => msgHandler({source: window.parent, data:{
+  jsonrpc:"2.0", method:"ui/notifications/tool-result", params:{structuredContent:plan},
+}});
+showPlan();
+const positions = new Map(viewport.querySelectorAll("[data-key]").map(n =>
+  [n.getAttribute("data-key"), n.getAttribute("transform").match(/\d+/g).map(Number)]));
+const [apiX, apiY] = positions.get("task:api"), [resultsX, resultsY] = positions.get("task:results");
+assert(apiY === resultsY && apiX < resultsX && positions.get("task:verify")[1] > apiY, "parallel steps share a row before their join");
+assert(Number(viewport.children[0].getAttribute("width")) <= viewport.clientWidth - 12, "two branches fit the phone viewport");
+assert(findAll(viewport, n => n.textContent === "Query format agreed").length === 1, "reported message replaces the task prompt");
+assert(!elMap.content.innerHTML.includes('class="inspector"'), "new swarm clears the old inspector");
 `)
 }
 
@@ -1770,7 +1799,7 @@ runPromise((async () => {
     assert(posted.some((m) => m.method === "ui/request-display-mode" && m.params.mode === "fullscreen"), "sent ui/request-display-mode fullscreen");
     assert(attrs["data-display-mode"] === "fullscreen" && elMap["btn-board"].textContent === "Collapse", "entered fullscreen Collapse");
 
-    // Local re-renders (toggle-fold, data-view TD/LR) replace content.innerHTML with fresh Open HTML;
+    // Local re-renders (data-view TD/LR) replace content.innerHTML with fresh Open HTML;
     // sr() must re-apply su() so dynamic [data-act="open-board"] retains Collapse/Expand and does not revert to Open.
     sendNotif("ui/notifications/tool-result", {
       structuredContent: {
@@ -1787,10 +1816,7 @@ runPromise((async () => {
     assert(Boolean(lrBtn), "expected LR view toggle button when graphOpen=true");
     await lrBtn.click();
     assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse" && elMap.content._openBoards[0].hidden === false, "data-view LR re-render preserves Collapse");
-    await elMap.content._folds[0].click();
-    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse" && elMap.content._openBoards[0].hidden === false, "toggle-fold collapse re-render preserves Collapse (not Open)");
-    await elMap.content._folds[0].click();
-    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse" && elMap.content._openBoards[0].hidden === false, "toggle-fold expand re-render preserves Collapse (not Open)");
+    assert(!elMap.content._folds.length && elMap.content.innerHTML.includes('id="graph-viewport"'), "orientation changes keep the graph visible");
 
     // Stripped Antigravity _meta on non-Antigravity ui/update-model-context.
     posted.length = 0;
@@ -1811,6 +1837,7 @@ runPromise((async () => {
     });
     await Promise.resolve();
     assert(elMap["btn-board"].hidden === false && elMap["btn-board"].textContent === "Open", "openLinks keeps btn-board visible");
+    assert(elMap["btn-board"].getAttribute("aria-label") === "Open Nectere graph", "host uses the swarm graph label");
     assert(elMap["btn-attach"].hidden === false, "attach button enabled via message capability");
 
     // Without an external dashboard_url, fallback URL is sidecar://... which MUST be blocked on non-Antigravity hosts.
@@ -1829,6 +1856,8 @@ runPromise((async () => {
     });
     posted.length = 0;
     const pBoard = elMap["btn-board"].click();
+    replyRPC("tools/call", {isError:true});
+    await Promise.resolve();
     replyAll((m) => m.method === "ui/open-link" ? {} : undefined);
     await pBoard;
     assert(posted.some((m) => m.method === "ui/open-link" && m.params.url === "https://nectere.local/board"), "fallback to ui/open-link for https dashboard_url");
@@ -1839,6 +1868,19 @@ runPromise((async () => {
     await pMsg;
     const msgReq = posted.find((m) => m.method === "ui/message");
     assert(msgReq && msgReq.params.role === "user" && msgReq.params.content[0].text.includes("swm-link-1"), "fallback to ui/message");
+
+    sendNotif("ui/notifications/tool-result", {
+      structuredContent: {swarm: {swarm_id:"swm-link-2", status:"completed", tasks:{}}},
+      _meta: {dashboard_url:"http://127.0.0.1:9000/?swarm=swm-link-2"}
+    });
+    posted.length = 0;
+    const pGraph = elMap["btn-board"].click();
+    const request = replyRPC("tools/call", {_meta:{dashboard_url:"http://127.0.0.1:9000/dashboard/open/example"}});
+    assert(request && request.params.name === "nex_dashboard_link" && request.params.arguments.swarm_id === "swm-link-2", "Open requests the current graph through the host");
+    await Promise.resolve();
+    const link = replyRPC("ui/open-link", {});
+    assert(link && link.params.url.endsWith("/dashboard/open/example"), "Open uses the link returned by the host");
+    await pGraph;
   });
 
   // 3. Minimal host (no aux, no fullscreen/pip, no openLinks): hides btnBoard and keeps it hidden across local re-renders.
@@ -1861,8 +1903,7 @@ runPromise((async () => {
       },
     });
     assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].hidden === true && elMap.content._openBoards[0].getAttribute("hidden") !== null, "minimal host hides dynamic open-board after tool-result");
-    await elMap.content._folds[0].click();
-    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].hidden === true && elMap.content._openBoards[0].getAttribute("hidden") !== null, "minimal host keeps dynamic open-board hidden after toggle-fold re-render");
+    assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "minimal host displays plan without external navigation");
   });
 
   // 4. Antigravity host keeps toggle-aux-pane & _meta["com.google.antigravity/ui"].

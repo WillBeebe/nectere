@@ -16,6 +16,12 @@ An eligible message declares `intent=fyi`, targets all sessions, has no member t
 
 Inspect `wake.workspace_decisions` in the telemetry snapshot. The shadow counters `shadow.broadcast_fyi.routed` and `shadow.broadcast_fyi.already_suppressed` measure routing eligibility. Compare them with `quiet.broadcast_fyi.board_only` during a pilot. Use existing dispatch outcomes and wake-to-step timings to measure actual delivery. Roll back to `legacy` if required work goes missing or the time to progress worsens.
 
+## Dashboard and workspace refresh
+
+When a swarm supplies its shared note count, the dashboard can update the badge without downloading the blackboard. Open the tab to load the notes. Reopening a question retains the draft only for the same swarm, decision and revision. A revised question starts empty.
+
+Periodic workspace refresh batches unchanged repository fingerprints for each eligible peer. A new or changed repository still sends a full announcement. These refreshes do not request a model turn. See the [local measurement and scale proposal](scaling-cooperation.md).
+
 ## Answer a pending decision
 
 Use the authenticated dashboard or a current client. A notification can be hidden while the underlying decision remains pending. An explicit acknowledgement of a non-permission escalation closes that escalation. A permission can only be granted for the observed host step and input. Verification runs again immediately before reserving the action.

@@ -123,3 +123,67 @@ func TestRoutingBoundedAndOff(t *testing.T) {
 		t.Fatal("ledger did not evict oldest")
 	}
 }
+
+func TestRoutingOncePerOpportunity(t *testing.T) {
+	m, s, task := routingFixture(t, "suggest")
+	// Simulate a poll racing a newly published generation.
+	task.Generation++
+	ch := make(chan string, 12)
+	for range cap(ch) {
+		go func() { ch <- RoutingAdvice(m, s) }()
+	}
+	offers := 0
+	for range cap(ch) {
+		if <-ch != "" {
+			offers++
+		}
+	}
+	if offers != 1 || len(RoutingSummary(m, s).Decisions) != 1 {
+		t.Fatal("expected one coordinator prompt and a persistent card", offers)
+	}
+	m.routing.flush(time.Now())
+	m.routing = newRoutingLedger(filepath.Dir(m.routing.path))
+	if RoutingAdvice(m, s) != "" {
+		t.Fatal("restarting reoffered the same decision")
+	}
+	task.Generation++
+	if RoutingAdvice(m, s) == "" {
+		t.Fatal("a new generation was suppressed")
+	}
+}
+
+func TestRoutingReleasePlanningBeforeDependenciesResolve(t *testing.T) {
+	m, s, task := routingFixture(t, "suggest")
+	task.Status = TaskStatusWaitingDeps
+	task.PendingDeps = []PendingTaskDep{{TaskName: "build"}}
+	if RoutingAdvice(m, s) != "" {
+		t.Fatal("unrelated blocked work generated advice")
+	}
+	task.Purpose = "Plan a cross-repo release handoff"
+	s.WorkspaceURIs = []string{"/a", "/b"}
+	if got := RoutingAdvice(m, s); !strings.Contains(got, "cross-repo-conductor") || task.RequiredAgent != "" || task.Status != TaskStatusWaitingDeps {
+		t.Fatalf("expected optional planning advice only, got %q", got)
+	}
+	task.Status = TaskStatusUnclaimed
+	if RoutingAdvice(m, s) != "" {
+		t.Fatal("the same release plan was suggested twice")
+	}
+}
+
+func TestRoutingDeclineSpecificDecision(t *testing.T) {
+	m, s, first := routingFixture(t, "suggest")
+	next := *first
+	next.Name = "second"
+	s.Tasks[next.Name] = &next
+	choices := RoutingDetail(m, s).Decisions
+	if len(choices) != 2 || !DeclineRouting(m, s, choices[1].ID) || DeclineRouting(m, s, choices[1].ID) {
+		t.Fatal("decline should address one current optional choice")
+	}
+	if got := RoutingSummary(m, s).Decisions; len(got) != 1 || got[0].Task != first.Name {
+		t.Fatal("decline changed the wrong suggestion")
+	}
+	next.RequiredAgent = choices[1].SuggestedID
+	if DeclineRouting(m, s, RoutingDetail(m, s).Decisions[1].ID) {
+		t.Fatal("a pin was dismissible")
+	}
+}

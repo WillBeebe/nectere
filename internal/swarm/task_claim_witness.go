@@ -57,6 +57,20 @@ func guidedReviewEnabled() bool {
 	}
 }
 
+func guidedReviewEnabledForSwarm(ls *liveSwarm) bool {
+	return guidedReviewEnabled() || (ls != nil && ls.aggregate.GuidedReview())
+}
+
+func guidedReviewSource(ls *liveSwarm) string {
+	if guidedReviewEnabled() {
+		return EnvGuidedReview + "=1"
+	}
+	if ls != nil && ls.aggregate.GuidedReview() {
+		return "guided_review=true"
+	}
+	return EnvGuidedReview + "=1"
+}
+
 func witnessModelFamily(mem *MemberRecord) string {
 	fam := ""
 	if mem != nil {
@@ -88,13 +102,16 @@ func guidedUnblockHint(needed int, strategy string, strictCF bool) string {
 	return fmt.Sprintf(`enroll at least %d eligible independent verifier(s) via nex_worker_spawn(role="verifier") and retry claim`, needed)
 }
 
-func (m *Manager) strictCrossFamilyBlockedError(taskName string, anthExhausted, hasHealthyNonFallbackAnth, allAnthFallback bool, families []string, wantCount int) error {
+func (m *Manager) strictCrossFamilyBlockedError(guidedSource, taskName string, anthExhausted, hasHealthyNonFallbackAnth, allAnthFallback bool, families []string, wantCount int) error {
+	if guidedSource == "" {
+		guidedSource = EnvGuidedReview + "=1"
+	}
 	switch {
 	case anthExhausted:
 		return &GuidedVerificationBlockedError{
 			TaskName:       taskName,
 			ReasonCode:     "strict_cross_family_unsatisfied",
-			Reason:         fmt.Sprintf("require_strict_cross_family is active and Anthropic family quota is exhausted (silent fallback is disabled under %s=1)", EnvGuidedReview),
+			Reason:         fmt.Sprintf("require_strict_cross_family is active and Anthropic family quota is exhausted (silent fallback is disabled under %s)", guidedSource),
 			ActionRequired: "wait for Anthropic quota recovery or enroll/restore a healthy non-fallback Anthropic verifier before retrying claim",
 		}
 	case !hasHealthyNonFallbackAnth:
@@ -105,7 +122,7 @@ func (m *Manager) strictCrossFamilyBlockedError(taskName string, anthExhausted, 
 		return &GuidedVerificationBlockedError{
 			TaskName:       taskName,
 			ReasonCode:     "strict_cross_family_unsatisfied",
-			Reason:         fmt.Sprintf("require_strict_cross_family is active and %s (strict family rules cannot be weakened under %s=1)", detail, EnvGuidedReview),
+			Reason:         fmt.Sprintf("require_strict_cross_family is active and %s (strict family rules cannot be weakened under %s)", detail, guidedSource),
 			ActionRequired: guidedUnblockHint(wantCount, "cross_family", true),
 		}
 	default:
@@ -123,9 +140,10 @@ func (m *Manager) strictCrossFamilyBlockedError(taskName string, anthExhausted, 
 }
 
 func (m *Manager) validateGuidedStrictCrossFamilyLocked(ls *liveSwarm, taskName string, witnessNames []string, requiredQuorum int) error {
+	guidedSource := guidedReviewSource(ls)
 	anthExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic")
 	if anthExhausted {
-		return m.strictCrossFamilyBlockedError(taskName, true, false, false, nil, requiredQuorum)
+		return m.strictCrossFamilyBlockedError(guidedSource, taskName, true, false, false, nil, requiredQuorum)
 	}
 	hasHealthyNonFallbackAnth := false
 	hasFallback3P := false
@@ -152,12 +170,21 @@ func (m *Manager) validateGuidedStrictCrossFamilyLocked(ls *liveSwarm, taskName 
 	}
 	sort.Strings(families)
 	if !hasHealthyNonFallbackAnth {
-		return m.strictCrossFamilyBlockedError(taskName, false, false, hasFallback3P, families, requiredQuorum)
+		return m.strictCrossFamilyBlockedError(guidedSource, taskName, false, false, hasFallback3P, families, requiredQuorum)
 	}
 	if (requiredQuorum >= 2 || len(witnessNames) >= 2) && (hasAuto || len(families) < 2) {
-		return m.strictCrossFamilyBlockedError(taskName, false, true, false, families, max(requiredQuorum, len(witnessNames)))
+		return m.strictCrossFamilyBlockedError(guidedSource, taskName, false, true, false, families, max(requiredQuorum, len(witnessNames)))
 	}
 	return nil
+}
+
+// witnessMinimum also feeds the read-only outcome and inherited review
+// requirements. An explicit count takes precedence over the strategy default.
+func witnessMinimum(count int, strategy string, strict bool) int {
+	if count <= 0 && (strict || strings.EqualFold(strings.TrimSpace(strategy), "cross_family")) {
+		return 2
+	}
+	return count
 }
 
 // selectWitnessesLocked keeps the slice-only contract for legacy callers and
@@ -172,11 +199,13 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 }
 
 // selectWitnessesWithPolicyLocked resolves required witnesses and, when
-// NECTERE_GUIDED_REVIEW=1 is active, returns a structured actionable
-// GuidedVerificationBlockedError whenever implicit fallback, count clipping, or
-// strict family/quorum weakening would otherwise occur.
+// NECTERE_GUIDED_REVIEW=1 or swarm guided_review=true is active, returns a
+// structured actionable GuidedVerificationBlockedError whenever implicit
+// fallback, count clipping, or strict family/quorum weakening would otherwise
+// occur.
 func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord, assignee string, req ClaimTaskRequest) ([]string, error) {
-	guided := guidedReviewEnabled()
+	guided := guidedReviewEnabledForSwarm(ls)
+	guidedSource := guidedReviewSource(ls)
 	taskName := ""
 	var pinnedWitnesses []string
 	if rec != nil {
@@ -190,10 +219,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 	swarmDefaultStrategy := strings.ToLower(strings.TrimSpace(ls.aggregate.DefaultWitnessStrategy()))
 	swarmDefaultCount := ls.aggregate.DefaultWitnessCount()
 	strictCF := ls.aggregate.RequireStrictCrossFamily()
-	swarmMinCount := swarmDefaultCount
-	if swarmMinCount <= 0 && (swarmDefaultStrategy == "cross_family" || strictCF) {
-		swarmMinCount = 2
-	}
+	swarmMinCount := witnessMinimum(swarmDefaultCount, swarmDefaultStrategy, strictCF)
 
 	var witnessNames []string
 	var explicitPlural []string
@@ -234,7 +260,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return nil, &GuidedVerificationBlockedError{
 					TaskName:       taskName,
 					ReasonCode:     "policy_weakening_blocked",
-					Reason:         fmt.Sprintf("witness_strategy=%q cannot weaken swarm require_strict_cross_family policy under %s=1", reqStrategy, EnvGuidedReview),
+					Reason:         fmt.Sprintf("witness_strategy=%q cannot weaken swarm require_strict_cross_family policy under %s", reqStrategy, guidedSource),
 					ActionRequired: `omit witness_strategy or use witness_strategy="cross_family" with eligible cross-family verifiers including a healthy non-fallback Anthropic verifier`,
 				}
 			}
@@ -242,7 +268,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return nil, &GuidedVerificationBlockedError{
 					TaskName:       taskName,
 					ReasonCode:     "policy_weakening_blocked",
-					Reason:         fmt.Sprintf("witness_strategy=%q is incompatible with require_strict_cross_family under %s=1", strategy, EnvGuidedReview),
+					Reason:         fmt.Sprintf("witness_strategy=%q is incompatible with require_strict_cross_family under %s", strategy, guidedSource),
 					ActionRequired: `use witness_strategy="cross_family" with eligible cross-family verifiers including a healthy non-fallback Anthropic verifier`,
 				}
 			}
@@ -253,7 +279,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return nil, &GuidedVerificationBlockedError{
 					TaskName:       taskName,
 					ReasonCode:     "policy_weakening_blocked",
-					Reason:         fmt.Sprintf("witness_strategy=%q cannot weaken swarm default_witness_strategy=\"cross_family\" under %s=1", reqStrategy, EnvGuidedReview),
+					Reason:         fmt.Sprintf("witness_strategy=%q cannot weaken swarm default_witness_strategy=\"cross_family\" under %s", reqStrategy, guidedSource),
 					ActionRequired: `omit witness_strategy or use witness_strategy="cross_family" with at least 2 eligible independent verifiers`,
 				}
 			}
@@ -261,7 +287,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return nil, &GuidedVerificationBlockedError{
 					TaskName:       taskName,
 					ReasonCode:     "policy_weakening_blocked",
-					Reason:         fmt.Sprintf("witness_strategy=%q cannot weaken swarm default_witness_strategy=\"all_verifiers\" under %s=1", reqStrategy, EnvGuidedReview),
+					Reason:         fmt.Sprintf("witness_strategy=%q cannot weaken swarm default_witness_strategy=\"all_verifiers\" under %s", reqStrategy, guidedSource),
 					ActionRequired: `omit witness_strategy or use witness_strategy="all_verifiers" so all eligible independent verifiers review the task`,
 				}
 			}
@@ -269,7 +295,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return nil, &GuidedVerificationBlockedError{
 					TaskName:       taskName,
 					ReasonCode:     "policy_weakening_blocked",
-					Reason:         fmt.Sprintf("witness_count=%d cannot weaken swarm required witness quorum (%d) under %s=1", req.WitnessCount, swarmMinCount, EnvGuidedReview),
+					Reason:         fmt.Sprintf("witness_count=%d cannot weaken swarm required witness quorum (%d) under %s", req.WitnessCount, swarmMinCount, guidedSource),
 					ActionRequired: fmt.Sprintf("omit witness_count or request at least %d eligible independent verifiers", swarmMinCount),
 				}
 			}
@@ -297,7 +323,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 						return nil, &GuidedVerificationBlockedError{
 							TaskName:       taskName,
 							ReasonCode:     "insufficient_verifiers",
-							Reason:         fmt.Sprintf("only %d inherited pool verifier(s) available (%s), fewer than required %d (silent witness count clipping is disabled under %s=1)", len(witnessNames), strings.Join(witnessNames, ", "), wantCount, EnvGuidedReview),
+							Reason:         fmt.Sprintf("only %d inherited pool verifier(s) available (%s), fewer than required %d (silent witness count clipping is disabled under %s)", len(witnessNames), strings.Join(witnessNames, ", "), wantCount, guidedSource),
 							ActionRequired: guidedUnblockHint(wantCount-len(witnessNames), strategy, strictCF),
 						}
 					}
@@ -312,7 +338,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					return nil, &GuidedVerificationBlockedError{
 						TaskName:       taskName,
 						ReasonCode:     "coordinator_fallback_blocked",
-						Reason:         fmt.Sprintf("no eligible independent verifier is enrolled (implicit fallback to @%s is disabled under %s=1; required_witnesses=%d)", RoleCoordinator, EnvGuidedReview, wantCount),
+						Reason:         fmt.Sprintf("no eligible independent verifier is enrolled (implicit fallback to @%s is disabled under %s; required_witnesses=%d)", RoleCoordinator, guidedSource, wantCount),
 						ActionRequired: guidedUnblockHint(wantCount, strategy, strictCF),
 					}
 				}
@@ -331,7 +357,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					return nil, &GuidedVerificationBlockedError{
 						TaskName:       taskName,
 						ReasonCode:     "insufficient_verifiers",
-						Reason:         fmt.Sprintf("only %d eligible independent verifier(s) available (%s), fewer than required %d (silent witness count clipping is disabled under %s=1)", len(verifiers), strings.Join(verifiers, ", "), wantCount, EnvGuidedReview),
+						Reason:         fmt.Sprintf("only %d eligible independent verifier(s) available (%s), fewer than required %d (silent witness count clipping is disabled under %s)", len(verifiers), strings.Join(verifiers, ", "), wantCount, guidedSource),
 						ActionRequired: guidedUnblockHint(wantCount-len(verifiers), strategy, strictCF),
 					}
 				}
@@ -418,7 +444,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					return nil, &GuidedVerificationBlockedError{
 						TaskName:       taskName,
 						ReasonCode:     "insufficient_verifiers",
-						Reason:         fmt.Sprintf("only %d concrete (non-auto) eligible independent verifier(s) available (%s), fewer than required %d for cross_family (silent witness count clipping is disabled under %s=1)", len(nonAutoVerifiers), strings.Join(nonAutoVerifiers, ", "), wantCount, EnvGuidedReview),
+						Reason:         fmt.Sprintf("only %d concrete (non-auto) eligible independent verifier(s) available (%s), fewer than required %d for cross_family (silent witness count clipping is disabled under %s)", len(nonAutoVerifiers), strings.Join(nonAutoVerifiers, ", "), wantCount, guidedSource),
 						ActionRequired: guidedUnblockHint(wantCount-len(nonAutoVerifiers), strategy, strictCF),
 					}
 				}
@@ -464,7 +490,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				if anthExhausted || allAnthFallback {
 					if strictCF && (anthExhausted || !hasHealthyNonFallbackAnth) {
 						if guided {
-							return nil, m.strictCrossFamilyBlockedError(taskName, anthExhausted, hasHealthyNonFallbackAnth, allAnthFallback, nil, wantCount)
+							return nil, m.strictCrossFamilyBlockedError(guidedSource, taskName, anthExhausted, hasHealthyNonFallbackAnth, allAnthFallback, nil, wantCount)
 						}
 						return nil, nil
 					}
@@ -545,7 +571,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				} else {
 					if strictCF && !hasHealthyNonFallbackAnth {
 						if guided {
-							return nil, m.strictCrossFamilyBlockedError(taskName, false, false, false, nil, wantCount)
+							return nil, m.strictCrossFamilyBlockedError(guidedSource, taskName, false, false, false, nil, wantCount)
 						}
 						return nil, nil
 					}
@@ -605,7 +631,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					return nil, &GuidedVerificationBlockedError{
 						TaskName:       taskName,
 						ReasonCode:     "insufficient_verifiers",
-						Reason:         fmt.Sprintf("selected only %d eligible independent verifier(s), fewer than required %d (silent witness count clipping is disabled under %s=1)", len(witnessNames), wantCount, EnvGuidedReview),
+						Reason:         fmt.Sprintf("selected only %d eligible independent verifier(s), fewer than required %d (silent witness count clipping is disabled under %s)", len(witnessNames), wantCount, guidedSource),
 						ActionRequired: guidedUnblockHint(wantCount-len(witnessNames), strategy, strictCF),
 					}
 				}

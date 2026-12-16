@@ -90,15 +90,21 @@
   const getHealth = () => (N.store ? N.store.getState().health : S);
   const getMesh = () => (N.store ? N.store.getState().mesh : { snap: S.federationMesh, error: S.federationError, updatedAt: S.federationUpdatedAt });
 
-  function toggleTabSet(btnSel, dataAttr, panelSel, idPrefix, activeName) {
+  // Historical section URLs open secondary records over the live plan.
+  // The graph keeps its position and continues to receive updates.
+  const detailTitles = {members:'Team', proofs:'Review records', blackboard:'Shared notes'};
+  function showDetail(name) {
     N.ui.closeAllPopovers();
-    document.querySelectorAll(btnSel).forEach((b) => {
-      const on = b.dataset[dataAttr] === activeName;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-selected', String(on));
-      b.tabIndex = on ? 0 : -1;
+    document.querySelectorAll('.subtab-panel').forEach(p => {
+      p.classList.toggle('active', p.id === 'subtab-overview' || p.id === 'subtab-' + name);
     });
-    document.querySelectorAll(panelSel).forEach((p) => p.classList.toggle('active', p.id === `${idPrefix}${activeName}`));
+    const dialog = qs('plan-detail');
+    if (name === 'overview') {
+      if (dialog?.open) dialog.close();
+    } else if (dialog?.showModal) {
+      qs('plan-detail-title').textContent = detailTitles[name];
+      if (!dialog.open) dialog.showModal();
+    }
     N.ui.syncSheetBodyPadding();
   }
   function isProofVerifyNeeded() {
@@ -111,24 +117,19 @@
   }
   function switchSubTab(name) {
     const clean = String(name || '').trim().toLowerCase();
-    const next = VALID_SUBTABS.has(clean) ? clean : 'overview';
+    const next = VALID_SUBTABS.has(clean) && clean !== 'board' ? clean : 'overview';
     if (N.store && N.actions?.uiSubtabSet) {
       N.store.dispatch(N.actions.uiSubtabSet(next));
     }
-    toggleTabSet('.subtab', 'subtab', '.subtab-panel', 'subtab-', next);
+    showDetail(next);
+    if (clean === 'board') N.planChat?.expand?.();
     N.swarm.renderSubTab?.(next);
     const activeSw = N.store ? N.selectors?.selectActiveSwarm?.(N.store.getState()) : S.activeSwarm;
     if (next === 'overview') requestAnimationFrame(() => N.swarm.reflow());
     else if (next === 'proofs' && isProofVerifyNeeded()) {
       N.swarm.runVerify(false);
     } else if (next === 'blackboard' && activeSw) N.swarm.refreshBlackboard?.(false);
-    else if (next === 'board') {
-      const autoScroll = N.store ? N.selectors?.selectActiveBoard?.(N.store.getState()).autoScroll : S.boardAutoScroll;
-      if (autoScroll) {
-        const feed = qs('board-feed');
-        if (feed) feed.scrollTop = feed.scrollHeight;
-      }
-    }
+
   }
 
   let [healthInFlight, lastHealthAt, fedInFlight, fedPendingForce, fedReqSeq, lastFedAt] = [false, 0, false, false, 0, 0];
@@ -300,7 +301,11 @@
         S.health = null;
       }
       if (body) body.innerHTML = `<div><strong>Sidecar unreachable</strong></div><div class="muted-text">${esc(redactPaths(err.message))}</div>`;
-    } finally { healthInFlight = false; }
+    } finally {
+      healthInFlight = false;
+      N.outcome?.refreshStart?.();
+      N.planChat?.onHealth?.();
+    }
     // Evaluated after health lands so an additive health signal can apply.
     if (!explicitMesh) maybeRefreshFederationPeers(force);
     if (!N.store) {
@@ -432,8 +437,10 @@
     }).observe(swPop, { attributes: true, attributeFilter: ['class'] });
   }
   N.ui.bindEscapeHandler(() => (N.swarm.closeInspector() || N.swarm.closeDetails()));
-  document.querySelectorAll('.subtab').forEach((b) => b.addEventListener('click', () => switchSubTab(b.dataset.subtab)));
-  N.ui.bindTablistKeyboard('.subtabs', (b) => switchSubTab(b.dataset.subtab));
+  qs('plan-detail')?.addEventListener('close', () => {
+    if (!qs('plan-detail').open) switchSubTab('overview');
+  });
+  qs('chat-team')?.addEventListener('click', () => switchSubTab('members'));
   [
     ['btn-manual-sync', () => syncNow(true, { mesh: 'explicit' })],
     ['btn-retry-connection', () => syncNow(true, { mesh: 'explicit' })], ['btn-refresh-creds', () => N.api.requestCredentialRefresh()],
@@ -672,12 +679,10 @@
   refreshHealth(true);
   loadModels();
   loadPrefs();
-  if (deepLinkSubTab && deepLinkSubTab !== 'overview') switchSubTab(deepLinkSubTab);
+  if (deepLinkSubTab === 'board') switchSubTab('board');
   N.swarm.refresh({ priority: 'high' }).then(() => {
     void hydrateWorkspaceUrisFallback();
-    if (deepLinkSubTab === 'proofs' && isProofVerifyNeeded()) {
-      N.swarm.runVerify(false);
-    }
+    if (detailTitles[deepLinkSubTab]) switchSubTab(deepLinkSubTab);
     eventStream.start();
   });
   let pollTicks = 0;

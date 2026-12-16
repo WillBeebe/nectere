@@ -15,7 +15,7 @@ import (
 
 func cmdSwarm(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|quota|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review> ...")
+		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|quota|routing|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review> ...")
 		os.Exit(1)
 	}
 	sub := args[0]
@@ -95,6 +95,10 @@ func cmdSwarm(args []string) {
 		}
 	case "quota":
 		if err := cmdSwarmQuota(rest, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fatalf("%v", err)
+		}
+	case "routing":
+		if err := cmdSwarmRouting(rest, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fatalf("%v", err)
 		}
 	case "stats":
@@ -243,7 +247,7 @@ func cmdSwarm(args []string) {
 			fatalf("%v", err)
 		}
 	default:
-		fatalf("unknown swarm subcommand %q (want list|status|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review)", sub)
+		fatalf("unknown swarm subcommand %q (want list|status|quota|routing|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review)", sub)
 	}
 }
 

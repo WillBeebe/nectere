@@ -102,6 +102,9 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 	if payload.Grant == nil {
 		return errors.New("comlinkbridge: delegation grant is required")
 	}
+	if err := h.swarms.ValidateRemoteChildReview(parentSwarmID); err != nil {
+		return err
+	}
 	if childSwarmID == "" {
 		childSwarmID = payload.Grant.ChildSwarmID
 	}

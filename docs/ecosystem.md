@@ -19,6 +19,13 @@ Install or configure a companion tool from the ContainerLabs stack only when you
   - **When to use:** Two independent operators (an owner and a witness) must build the same source and recipe digests separately and prove byte-identical output before a release task settles.
   - **Extra service needed?** No extra Nectere service. Operators run their own builds and exchange signed Testis/Speculum packets; Portus transfer runs locally through `dag-ctl reproduce`.
 
+## Replay a behavioral counterexample
+
+- **[Instantia](https://github.com/WillBeebe/instantia)** is an experimental Go library and offline CLI. Its calendar example shows how two matching builds can both return the wrong date.
+  - **When to use it** — You want a second reviewer to reproduce a failure, retain the input as a regression case and check the correction against every prior failure.
+  - **How it connects** — The [Nectere example](https://github.com/WillBeebe/instantia/tree/main/examples/nectere) supplies a Linux lease worker profile and DAG. The operator pins the expected claim outside the workspace. A confirmed failure, an inconclusive replay or an invalid proof blocks the gate. The drill also produces a signed study for `dag-ctl aggregate` and a dependency graph for `dag-ctl recheck --plan`.
+  - **What to install** — Build the separate Instantia CLI for the gate. Run the standalone rehearsal without a daemon. A local Nectere swarm needs no changes.
+
 ## Combine signed measurements across labs or test runners
 
 - **Concordia** ([docs/COOPERATION_CLI.md](COOPERATION_CLI.md#combine-measurements)) — Quorum-checked, sample-count-weighted numerical aggregation verified at task acceptance.
@@ -46,5 +53,5 @@ Install or configure a companion tool from the ContainerLabs stack only when you
 
 ## Further reading
 
-- **[Ecosystem Roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — Covers the three Tier 0 projects, six established Tier 1 tools, and seven standalone experiments across ContainerLabs.
+- **[Ecosystem Roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md)** — Find the core components, established tools and experiments, including the [Instantia replay pilot](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md#instantia-behavioral-replay).
 - **[Five-project cooperation drill](https://github.com/WillBeebe/casus#run-the-five-project-exercise)** — End-to-end exercise checking a build with Testis and resuming delivery with Portus.

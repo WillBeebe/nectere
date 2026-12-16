@@ -502,6 +502,9 @@ func strictHostKindForModel(rawModel string) string {
 	if isComposerModelID(trimmed) {
 		return harness.HostCursor
 	}
+	if IsClaudeHostNativeModel(trimmed) {
+		return harness.HostClaude
+	}
 	return ""
 }
 

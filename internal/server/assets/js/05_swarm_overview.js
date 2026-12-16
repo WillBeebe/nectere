@@ -403,7 +403,7 @@
     const activeCount = activeWorkspaceSwarmCount(v);
     const countEl = qs('ws-scope-count');
     if (countEl) countEl.textContent = String(activeCount);
-    hide('sw-ov-scope-pill', !(activeCount >= 1 || Boolean(v.activeSwarm)));
+    hide('sw-ov-scope-pill', scope !== 'workspace' && activeCount < 2);
     hide('sw-ov-orient-pill', scope === 'workspace');
     hide('sw-ov-ws-layout-pill', scope !== 'workspace');
   }
@@ -510,10 +510,7 @@
     const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
     if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) return;
     if (sw) syncGoalCaption(sw);
-    if (N.outcome?.render(sw, v, scope)) {
-      if (sw) renderBoardHeaderBar(sw);
-      return;
-    }
+    N.outcome?.render(sw, v, scope);
     const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = sw
       ? filteredSwarmItems(sw)
       : { tasks: [], accords: [], allTasks: [], allAccords: [], pendingSet: new Set(), lineage: { supersededBy: new Map(), bypassedBy: new Map() } };
@@ -836,6 +833,18 @@
     return compactElapsed(startTs, endTs);
   }
 
+  function graphTaskTitle(task) {
+    // A short sentence describes the work. Keep long instructions in the tooltip.
+    const purpose = String(task.purpose || '').slice(0, 64).split(/\r?\n|\.\s/, 1)[0].trim().replace(/\.$/, '');
+    if (purpose.length <= 42 && /^[\p{L}\p{N}].*\s\S/u.test(purpose) && !/[<>`]|:\/\//.test(purpose)) return purpose;
+    return N.graph?.humanizeTaskTitle?.(task.name) || humanizeTaskTitle(task.name);
+  }
+
+  function graphTaskSubtitle(task, state) {
+    // Narrow cards truncate from the right. Keep approvals and review states visible.
+    return [state, task.assignee && `@${task.assignee}`].filter(Boolean).join(' · ');
+  }
+
   function taskTelemetry(t, swStatus, member) {
     const models = view().models;
     const genNum = t.generation || 1;
@@ -919,8 +928,8 @@
           const gk = collectTaskChildSwarmIds(childSnap, ct, childNode);
           gk.forEach((id) => claimedChildIds.add(id));
           br.tasks.push({
-            name: ct.name, title: ct.name, bucket: cb,
-            subtitle: (sup || byp) ? stWord : (ct.assignee ? `@${ct.assignee} · ${stWord}` : stWord),
+            name: ct.name, title: graphTaskTitle(ct), bucket: cb,
+            subtitle: (sup || byp) ? stWord : graphTaskSubtitle(ct, stWord),
             modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull,
             witnessPips: tel.witnessPips, tokenLabel: mTok > 0 ? formatTokens(mTok) : '',
             durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry,
@@ -945,7 +954,7 @@
       b.swarmId, b.expanded ? 1 : 0, b.loading ? 1 : 0, b.bucket, b.statLabel, b.tokenLabel,
       b.durationLabel || '', b.witnessSummary || '',
       (b.tasks || []).map((t) => [
-        t.name, t.bucket, t.modelBadge?.sig || t.modelTag || '', t.hostTag || '', t.tokenLabel || '',
+        t.name, t.title, t.subtitle, t.bucket, t.modelBadge?.sig || t.modelTag || '', t.hostTag || '', t.tokenLabel || '',
         t.durationLabel || '', t.genLabel || '', t.isRetry ? 1 : 0,
         (t.witnessPips || []).map((p) => `${p.name}=${p.state}`).join(';'), buildDockSig(t.dock),
       ].join(':')).join(','),
@@ -1018,7 +1027,7 @@
       const subtitle = (sup || (bucket === 'superseded' && supTargets.length)) ? stWord
         : (byp || bucket === 'bypassed') ? (bypGate ? `Bypassed · ${bypGate}` : bypTask ? `Bypassed · ${bypTask}` : 'Bypassed')
         : isGhost ? stWord
-        : (t.assignee ? `@${t.assignee}` : stWord);
+        : graphTaskSubtitle(t, stWord);
       const lineageTip = sup
         ? `\nRecovered by ${sup.name} (${formatStatusLabel(sup.status).toLowerCase()}); not blocking progress.`
           + (t.assignee ? `\nOriginal assignee: @${t.assignee}` : '')
@@ -1038,7 +1047,7 @@
         tel.convId ? '\nDouble-click to open chat' : '',
       ].join('');
       nodes.push({
-        key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: humanizeTaskTitle(t.name), subtitle, tooltip, bucket, status: t.status || '', isGhost,
+        key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, tooltip, bucket, status: t.status || '', isGhost,
         convId: tel.convId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull,
         witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry,
         subSwarmId: dock ? '' : childId, subSwarmBadge, dock,
@@ -1078,10 +1087,21 @@
       (hasGate || accords.length) && { swatch: '<span class="leg-hex"></span>', label: 'Accord gate' },
       hasSubSwarmDock && { swatch: '<span class="leg-line dot"></span>', label: 'Child swarm dock' },
     ].filter(Boolean);
+    // Use the real goal while planning, without inventing a task or assignment.
+    if (!nodes.length && sw.status === 'active' && !Object.keys(sw.tasks || {}).length && !Object.keys(sw.accords || {}).length) {
+      const coord = Object.values(sw.members || {}).find(m => m?.role === 'coordinator');
+      const badge = coord ? resolveModelBadge(coord, v.models) : null;
+      nodes.push({
+        key:'goal:' + sw.swarm_id, kind:'goal', id:sw.swarm_id, shape:'rect', dense:true,
+        title:sw.title || sw.goal_purpose || 'New plan', subtitle:'Waiting for the first step',
+        tooltip:sw.goal_purpose || sw.title || 'Message the coordinator', status:'pending', bucket:'pending',
+        convId:sw.coordinator_conversation_id, modelBadge:badge, modelTag:badge?.text,
+      });
+    }
     const selKey = v.selectedSwarmItem ? `${v.selectedSwarmItem.kind}:${v.selectedSwarmItem.id}` : null;
     ensureGraph().update({
       graphId: `swarm:${sw.swarm_id}`, nodes, edges, legend, selectedKey: selKey,
-      emptyText: 'No tasks or Accords declared yet.',
+      emptyText: 'No steps to display.',
     }, { immediate });
   }
 

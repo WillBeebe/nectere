@@ -98,12 +98,12 @@ func (a *Aggregate) QueueTaskRework(name string, expected TaskVersion, token uin
 	return model.CloneTask(next), nil
 }
 
-func (a *Aggregate) DeferTaskRework(name string, expected TaskVersion, token uint64, reason string, now time.Time) (*model.TaskRecord, error) {
+func (a *Aggregate) DeferTaskRework(name string, expected TaskVersion, token uint64, reason string, now time.Time, preserveWitnesses bool) (*model.TaskRecord, error) {
 	current, err := a.requireTaskVersion(name, expected, token)
 	if err != nil {
 		return nil, err
 	}
-	next := DeferRework(current, reason, now)
+	next := DeferRework(current, reason, now, preserveWitnesses)
 	a.tasks[name] = next
 	return model.CloneTask(next), nil
 }

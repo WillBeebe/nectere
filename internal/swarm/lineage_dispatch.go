@@ -1143,7 +1143,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 					}
 					// Check if bloated verifier has 0 in-flight reviews on this swarm before retiring.
 					inFlight := false
-					guided := guidedReviewEnabled()
+					guided := guidedReviewEnabledForSwarm(ls)
 					for _, t := range ls.aggregate.Tasks() {
 						// Guided pins apply before a claim as well. Postpone rotation
 						// until the named verifier is no longer needed.

@@ -6,14 +6,16 @@ Specialists are optional. All shipped profiles are listed in the [agent catalog]
 
 ## Guided first task: consolidate a date formatter
 
-This walkthrough follows the request from the README. The worker finds a midnight regression during review, corrects it, and the verifier accepts the second attempt.
+Open the plan graph from the swarm card. Before you have a swarm, you can select steps on the example graph without running anything. During a run, check the status on each step and use chat to steer the coordinator. Select a step for details, or open **Progress** for the review record.
+
+This walkthrough follows the request from the README. The verifier finds a midnight regression. The worker corrects it and the verifier approves the second attempt.
 
 ```text
 /nectere Find a repeated date formatter, consolidate it and add tests for the current output.
 ```
 
-1. **Start the two roles.** The coordinator calls `nex_swarm_init`, then `nex_worker_spawn` with one `worker` (`nexum-worker`) and one `verifier` (`nexum-verifier`, read-only, `start_parked: true`). Leave `agent` omitted to use the role defaults. Enroll the verifier independently. Follow any stronger witness count and cross-family requirements.
-2. **Pin the review.** The coordinator calls `nex_task_create` for a task named `format`. The acceptance criteria say that invoice and export use one formatter, existing printed output stays the same (including times at midnight), and tests capture the current output first. `witnesses` is set to `["verifier"]`. This pins the reviewer. For stricter projects, name the full required set. The optional `NECTERE_GUIDED_REVIEW=1` guard blocks implicit coordinator fallback and silent quorum reductions.
+1. **Start the two roles.** The coordinator calls `nex_swarm_init` with `guided_review: true` for this local swarm, then `nex_worker_spawn` with one `worker` (`nexum-worker`) and one `verifier` (`nexum-verifier`, read-only, `start_parked: true`). Leave `agent` omitted to use the role defaults. Enroll the verifier independently. Follow any stronger witness count and cross-family requirements.
+2. **Pin the review.** The coordinator calls `nex_task_create` for a task named `format`. The acceptance criteria say that invoice and export use one formatter, existing printed output stays the same (including times at midnight), and tests capture the current output first. `witnesses` is set to `["verifier"]`. This pins the reviewer. For stricter projects, name the full required set. Guided review blocks implicit coordinator fallback and silent quorum reductions. Set `NECTERE_GUIDED_REVIEW=1` to apply it across the daemon.
 3. **Capture, then change.** The worker claims `format`. It adds tests for the output that exists today, consolidates the two formatters, and calls `nex_work_report` with the patch summary and the test output.
 4. **Review finds a regression.** The verifier reads the report with `nex_artifact_read`. A timestamp at local midnight now prints the previous day, because the shared formatter converts to UTC. The verifier submits `nex_witness_review` with `dissent: true` and an assessment naming the case.
 5. **Correct on a new generation.** With `auto_settle` the dissent opens generation 2 automatically. Otherwise the coordinator calls `nex_task_resolve` with `outcome: "reject"`, a reason and `auto_reclaim: true`. The worker restores the original time zone, adds a midnight test, and reports again.

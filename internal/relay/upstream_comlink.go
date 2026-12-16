@@ -323,6 +323,10 @@ func (u *ComlinkUpstream) callSwarmInit(ctx context.Context, call CallContext, p
 	if err != nil {
 		return mcpErrorResult(err.Error()), nil
 	}
+	// A route or the only allowed peer can supply the host without host_peer.
+	if err := swarm.ValidateRemoteGuidedReview(initReq.GuidedReview); err != nil {
+		return mcpErrorResult(err.Error()), nil
+	}
 	res, err := u.op.InitRemoteSwarm(ctx, peer, swarm.RemoteSwarmInitRequest{
 		InitRequest: initReq,
 		LocalConvID: convID,

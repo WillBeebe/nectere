@@ -252,9 +252,28 @@ func TestPackagedWitnessReview(t *testing.T) {
 	close()
 	h, close = open()
 	after := snapshot()
-	if after.BoardSeq != before.BoardSeq || !reflect.DeepEqual(before.Tasks["summary"].PinnedDeps, after.Tasks["summary"].PinnedDeps) ||
+	// A still-active worker can receive one recovery notice when the daemon
+	// reopens. No new claim, review, or change to the signed work is valid.
+	if after.BoardSeq != before.BoardSeq {
+		var tail struct {
+			Entries []swarm.BoardEntry `json:"entries"`
+		}
+		h.request(t, http.MethodGet, "/api/swarms/"+sid+"/board?tail=true&limit=1", nil, &tail)
+		if after.BoardSeq != before.BoardSeq+1 || len(tail.Entries) != 1 {
+			t.Fatalf("unexpected board movement across restart: %d to %d", before.BoardSeq, after.BoardSeq)
+		}
+		last := tail.Entries[0]
+		if last.Seq != after.BoardSeq || last.Action != "restart_recovery" || last.Author != "system" ||
+			!reflect.DeepEqual(last.Mentions, []string{"worker"}) || !strings.Contains(last.Text, "summary") {
+			t.Fatalf("unexpected restart entry: #%d %s from %s to %v", last.Seq, last.Action, last.Author, last.Mentions)
+		}
+	}
+	old, resumed := before.Tasks["summary"], after.Tasks["summary"]
+	if resumed == nil || resumed.Status != swarm.TaskStatusActive || old.Generation != resumed.Generation ||
+		!reflect.DeepEqual(old.Lease, resumed.Lease) || !reflect.DeepEqual(old.RequiredWitnesses, resumed.RequiredWitnesses) ||
+		!reflect.DeepEqual(old.PinnedDeps, resumed.PinnedDeps) || after.Tasks["candidate"] == nil ||
 		before.Tasks["candidate"].ReportHash != after.Tasks["candidate"].ReportHash {
-		t.Fatal("checkpoint changed across restart")
+		t.Fatal("task checkpoint changed across restart")
 	}
 	requireReview("candidate", 2, false)
 	report("summary", content, "Confirmed approved release")

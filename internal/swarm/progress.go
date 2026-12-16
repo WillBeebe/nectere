@@ -41,6 +41,7 @@ func BuildOutcome(s *SwarmSnapshot, stats EffectiveTaskStats) Outcome {
 
 func buildOutcome(s *SwarmSnapshot, stats EffectiveTaskStats, deliveries []progress.OutcomeDelivery) Outcome {
 	return progress.BuildOutcome(s, stats, progress.OutcomeInputs{
+		AssignmentGap:       assignmentGap(s),
 		Escalatable:         IsEscalatableAttentionKind,
 		DependenciesCurrent: outcomeDependenciesCurrent,
 		Deliveries:          deliveries,

@@ -1,0 +1,185 @@
+/* Graph and conversation share a single workspace. */
+#swarm-status-glyph .swarm-progress-ring {
+  background: url('/logo.svg') center / 56% no-repeat;
+}
+.board-header-shell { padding-block: 6px 9px; gap: 6px; }
+.board-subtab-row { border: none; gap: 5px; }
+.board-metrics { padding: 0; }
+#sw-outcome-toggle { padding: 0 6px; color: var(--ink-muted); }
+#sw-outcome-toggle::after { content: ' ›'; margin-left: 4px; }
+#sw-ov-orient-pill button { font-size: var(--text-lg); min-width: 36px; }
+#sw-ov-graph-view { min-height: 0; container-type: inline-size; }
+@container (width < 452px) {
+  #sw-ov-orient-pill { display: none; }
+}
+/* Keep dependencies legible above moving, high-contrast backgrounds. */
+.graph-surface[data-living-grid] .g-node.is-dense:not(.is-selected,:hover,.is-ghost) .node-bg {
+  fill: color-mix(in srgb, var(--surface-card) 94%, transparent);
+}
+.graph-surface .dag-svg .g-edge path { stroke-width: 2; }
+.graph-surface .dag-svg .g-edge:not(.is-blocked,.is-issue,.is-bypassed,.is-recovery,.is-feeding) path {
+  stroke: var(--ink-fg); stroke-opacity: .84;
+}
+.graph-surface .dag-svg .g-edge.is-feeding path { stroke: var(--info-fg); stroke-width: 2.5; }
+.graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-edge {
+  filter: drop-shadow(0 1px 1px var(--surface-bg)) drop-shadow(0 -1px 1px var(--surface-bg));
+}
+#swarm-workspace { min-height: min(420px, 86vh); }
+.plan-dialog {
+  width: min(680px, 95vw); max-height: 85dvh; box-sizing: border-box;
+  padding: 16px; background: var(--surface-content); color: var(--ink-fg);
+  border-radius: var(--radius-lg); border: 1px solid var(--line-card);
+}
+.plan-dialog::backdrop { background: rgb(0 0 0 / .42); }
+.plan-dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.plan-dialog-head form { margin: 0 0 0 auto; }
+#plan-detail[open] { display: flex; flex-direction: column; height: min(720px, 85dvh); }
+#plan-detail .subtab-panel { overflow: auto; }
+#plan-chat {
+  display: flex; flex-direction: column; flex: none; min-width: 0; min-height: 0;
+  background: var(--surface-content); border-top: 1px solid var(--line-card);
+  padding: 0 12px 10px; height: min(45%, 330px); box-sizing: border-box;
+}
+.chat-toolbar, #chat-form, .chat-message header { display: flex; align-items: center; gap: 8px; }
+.chat-toolbar { min-height: 38px; flex: none; }
+#chat-toggle { background: transparent; border: none; cursor: pointer; padding: 0; color: var(--ink-fg); font-weight: 600; min-height: 34px; }
+#chat-toggle::after { content: '⌄'; display: inline-block; margin-left: 6px; color: var(--ink-muted); }
+#chat-toggle[aria-expanded="false"]::after { transform: rotate(180deg); }
+#chat-target, .chat-message time, #chat-note, .chat-idle { color: var(--ink-muted); font-size: var(--text-xs); }
+#chat-team { margin-left: auto; color: var(--info-fg); }
+#chat-log {
+  overflow-y: auto; overflow-wrap: anywhere; flex: 1; min-height: 0;
+  scrollbar-width: thin; overscroll-behavior: contain; padding: 4px 2px;
+}
+.chat-message { line-height: 1.48; margin: 0 0 13px; }
+.chat-message strong { font-size: var(--text-xs); color: var(--info-fg); }
+.chat-message.mine strong { color: var(--ink-muted); }
+.chat-message p { white-space: pre-wrap; margin: 3px 0; }
+.chat-message.mine {
+  background: color-mix(in srgb, var(--accent-primary) 11%, var(--surface-card));
+  padding: 8px 12px; margin-left: 14%; border-radius: 12px 12px 3px 12px;
+}
+.chat-message .btn-link { text-align: left; max-width: 100%; padding-left: 0; overflow-wrap: anywhere; white-space: normal; }
+#chat-form { flex: none; margin: 4px 0 0; }
+#chat-draft, #swarm-empty :is(textarea, input) {
+  border: 1px solid var(--line-card); border-radius: 10px; background: var(--surface-bg);
+  box-sizing: border-box; color: var(--ink-fg); line-height: 1.5; font-family: inherit;
+  padding: 9px 11px; width: 100%; font-size: var(--text-base);
+}
+#chat-draft { flex: 1; min-width: 0; field-sizing: content; resize: none; max-height: 96px; }
+#chat-form button, #btn-empty-start-swarm { min-height: 38px; padding-inline: 14px; }
+#chat-note:not(:empty) { margin-top: 6px; }
+#plan-chat.compact { height: auto; }
+.compact #chat-log { flex: none; cursor: pointer; overflow: hidden; padding: 0; }
+.compact #chat-log > :not(:last-child), .compact #chat-log :is(.chat-idle, time, button) { display: none; }
+.compact .chat-message {
+  padding: 0 0 4px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: transparent; line-height: 1.4;
+}
+.compact .chat-message :is(header,p) { display: inline; white-space: nowrap; }
+.compact .chat-message header { margin-right: 6px; }
+@media (min-width: 940px) {
+  #sw-workspace-split:not(.has-inspector):has(#plan-chat:not(.compact)) { flex-direction: row; }
+  #plan-chat:not(.compact) {
+    width: clamp(294px, 28vw, 388px); height: auto; padding: 0 15px 15px;
+    border-top: none; border-left: 1px solid var(--line-card);
+  }
+  #plan-chat:not(.compact) .chat-toolbar { min-height: 50px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+  #plan-chat:not(.compact) .chat-message { margin-bottom: 18px; }
+  .has-inspector #plan-chat { display: none; }
+}
+@media (max-width: 939px) {
+  #chat-form button, #chat-toggle, #chat-team { min-height: 40px; }
+  #sw-workspace-split:has(#plan-chat:not(.compact)) .workspace-main { min-height: 155px; }
+}
+@media (pointer: coarse) {
+  #chat-draft, #swarm-empty :is(textarea,input) { font-size: 16px; }
+}
+@media (max-width: 540px) {
+  .board-subtab-row .board-metrics { width: auto; padding: 0; gap: 4px; }
+  #swarm-workspace .board-subtab-row { gap: 0 4px; }
+  #swarm-workspace .board-header-shell { padding: 4px 8px 8px; }
+  #sw-summary-agents { display: none; }
+  #sw-outcome-toggle { padding: 0; }
+  #chat-form { margin-top: 0; }
+  .graph-float-bar { left: 8px; right: 8px; top: 8px; }
+}
+
+/* A first visit should teach the graph before a user sends anything. */
+#swarm-empty {
+  display: flex; flex-direction: column; flex: 1; min-height: 0;
+  color: var(--ink-fg); font-size: var(--text-base); gap: 10px;
+}
+.example-heading, .start-options, #swarm-empty .empty-actions {
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+}
+#swarm-empty h1 { font-size: var(--text-lg); margin: 0; font-weight: 600; }
+.example-heading { gap: 8px; }
+.example-heading span { color: var(--ink-muted); font-size: var(--text-xs); }
+.example-surface { min-height: min(444px, 62dvh); border: 1px solid var(--line-card); }
+#example-graph-box { padding-top: 0; }
+#example-graph { margin-inline: auto; }
+/* Selecting the example should keep both branches visible over bright art. */
+#example-graph .is-dimmed { opacity: 1; }
+#swarm-svg .g-node.is-dimmed:not(.is-ghost) { opacity: .72; }
+.start-composer {
+  width: min(700px, 100%); margin-inline: auto; position: relative; flex: none;
+  display: flex; flex-direction: column; gap: 8px; padding: 0 0 4px;
+}
+.example-note { line-height: 1.45; padding-block: 2px 7px; color: var(--ink-muted); }
+.example-note strong { color: var(--info-fg); margin-right: 5px; }
+.start-composer label { font-weight: 600; }
+#swarm-empty textarea { resize: vertical; min-height: 52px; }
+#swarm-empty :is(summary, .btn-link) { cursor: pointer; color: var(--info-fg); font-weight: 500; }
+#start-example { padding: 0; }
+#start-example:disabled { display: none; }
+#swarm-empty .empty-actions { justify-content: space-between; }
+#swarm-empty small { color: var(--ink-muted); font-size: var(--text-xs); line-height: 1.45; }
+#start-note { flex: 1 1 120px; }
+#start-text, #start-inventory {
+  position: absolute; z-index: 12; inset: auto 0 95px; margin: 0; padding: 15px; max-height: 48dvh;
+  overflow: auto; border-radius: var(--radius-md); background: var(--surface-card); border: 1px solid var(--line-card);
+  box-shadow: 0 10px 24px #0003; font: inherit; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#start-inventory { white-space: normal; }
+#start-inventory :is(small, code) { display: block; margin: 6px 0; }
+#start-inventory :is(input, .work-profile button) { margin-block: 8px; }
+@media (max-width: 480px) {
+  #swarm-empty .start-options { gap: 6px 10px; font-size: var(--text-xs); }
+  #swarm-empty h1 { font-size: var(--text-base); }
+  .example-heading img { width: 20px; height: 20px; }
+}
+#sw-outcome {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: clamp(14px, 3vw, 30px);
+  color: var(--ink-fg);
+  background: var(--surface-content);
+  font-size: var(--text-base);
+  line-height: 1.55;
+}
+#sw-outcome > * { max-width: 740px; margin-inline: auto; }
+#sw-outcome h2 { margin: 6px 0 12px; font-size: clamp(18px, 2.6vw, 24px); line-height: 1.25; letter-spacing: -.025em; }
+#sw-outcome h3 { margin: 16px 0 10px; font-size: var(--text-lg); }
+#sw-outcome p { margin: 8px 0 16px; white-space: pre-wrap; }
+#sw-outcome .work-label { color: var(--info-fg); font-weight: 600; text-transform: capitalize; }
+#sw-outcome small, #sw-outcome code { display: block; font-size: var(--text-xs); color: var(--ink-muted); white-space: normal; }
+#sw-outcome button { max-width: 100%; white-space: normal; margin: 5px 8px 5px 0; }
+.work-row, .outcome-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.work-row, .work-profile { border-top: 1px solid var(--line); padding: 11px 0; }
+.work-row { justify-content: space-between; }
+.work-row strong { font-weight: 550; }
+.work-profile summary { cursor: pointer; color: var(--info-fg); font-weight: 550; }
+.work-profile[open] summary { margin-bottom: 10px; }
+.work-advice { background: var(--surface-secondary); padding: 14px; border-radius: var(--radius-lg); margin-top: 16px; }
+.work-search { display: block; margin-block: 16px; }
+.work-search input { display: block; width: 100%; margin-top: 8px; color: inherit; background: var(--surface-card); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px; }
+@media (pointer: coarse) {
+  #sw-outcome button, .work-profile summary { min-height: 44px; }
+  .work-search input { font-size: 16px; }
+}
+
+#sw-outcome [data-patch] { padding: 10px; max-height: 45vh; overflow: auto; font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); }
+#sw-outcome :is(code, .work-row > *) { min-width: 0; overflow-wrap: anywhere; }

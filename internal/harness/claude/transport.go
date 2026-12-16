@@ -194,6 +194,30 @@ type ModelLister interface {
 	ListModels(ctx context.Context) ([]lsclient.ModelInfo, error)
 }
 
+// ListModelAliases reads the current Claude CLI model aliases from --help.
+// A short timeout keeps catalog refresh from stalling Comlink capacity.
+func (c *CLITransport) ListModelAliases(ctx context.Context) ([]string, error) {
+	if c == nil || c.closed.Load() {
+		return nil, ErrClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	bin := strings.TrimSpace(c.cfg.Binary)
+	if bin == "" {
+		bin = "claude"
+	}
+	cmd := exec.CommandContext(qctx, bin, "--help")
+	cmd.Env = c.buildEnv(nil, "")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	return parseClaudeHelpModelAliases(string(out)), nil
+}
+
 // CLIConfig configures CLITransport spawning headless `claude -p`.
 type CLIConfig struct {
 	Binary        string

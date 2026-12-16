@@ -18,10 +18,10 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 
 ## Quick Start — First Local Task (`docs/first-swarm.md`)
 
-1. Call `nex_swarm_init` with a title and goal. Share the board link.
-2. Enroll a worker and an independent verifier via `nex_worker_spawn` (`start_parked: true`). Set roles and leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned artifact digest with execution consent.
+1. Call `nex_swarm_init` with a title, goal and `guided_review: true` for local work. Share the live graph link.
+2. Use `nex_worker_spawn` for a `worker` and an independent verifier (role `verifier`, `start_parked: true`). For role defaults, leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned artifact digest with execution consent.
 3. Pin the verifier in `witnesses` with `nex_task_create` and state acceptance criteria. The worker calls `nex_task_claim`, then `nex_work_report`.
-4. Check signed reviews in `nex_swarm_status`. Report missing reviewers and keep the task open. `NECTERE_GUIDED_REVIEW=1` blocks quorum reductions and implicit coordinator fallback. Settle via `nex_task_resolve` or auto-settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
+4. Check `nex_swarm_status` for signed reviews. Keep missing reviews open. Never reduce quorum or substitute the coordinator. `NECTERE_GUIDED_REVIEW=1` guards all local swarms. Settle via `nex_task_resolve` or auto-settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
 
 ### Core Architecture & References
 
@@ -34,7 +34,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 
 ---
 
-## Step 1 — Initialize the Swarm & Surface the Live Board
+## Step 1 — Initialize the Swarm & Show the Live Graph
 
 1. Call `nex_swarm_init`:
    - `title` (3–6 words), `goal_purpose`, optional `constraints`, optional `permission_policy` (default `"yolo"`).
@@ -43,8 +43,8 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
    - **Nested, path-lease & Wave-2 options:** `path_lease_mode` (`"downgrade_to_read_on_report"` default | `"hold_through_review"` | `"release_on_report"`), `parent_swarm_id`, `parent_task_name`, `budget_share`, `inherit_verifiers` (default `true` for children), `idle_ttl_seconds` (`900`), `ttl_seconds`, `path_envelope` (NX-5 attenuated `SubLease`), `recursion_policy`, `tree_budget` (NX-4 `chargeledger`), `allow_prefix_steal_after_sec` (`0` = disabled), and `constitutional_l0` (immutable Layer-0 root locked by `ErrConstitutionalLock`).
    - **Storage/caches & scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
    - `PreToolUse` (`./bin/nectere-hook --format=codex pre-tool-use`) automatically signs stdio caller identity and attaches `workspace_uris`; spawned `codex app-server` workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp`.
-2. **Open the standalone board.**
-   - Select **Open** on the swarm card to view this swarm, its proofs, and worker transcripts. For CLI sessions, run `dag-ctl daemon url --host codex` locally.
+2. **Open the live graph.**
+   - Select **Open** on the swarm card to view the live plan and chat. For CLI sessions, run `dag-ctl daemon url --host codex` locally.
 3. Optional: inspect live availability/quota via `nex_worker_manage(action="models")`.
 
 ---

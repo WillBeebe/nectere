@@ -850,6 +850,9 @@ func (f *PeerSessions) ListRemoteSwarms(ctx context.Context, peer string, req sw
 
 // InitRemoteSwarm sends OpSwarmInit to peer and correlates OpSwarmInitResp.
 func (f *PeerSessions) InitRemoteSwarm(ctx context.Context, peer string, req swarm.RemoteSwarmInitRequest) (swarm.RemoteSwarmInitResult, error) {
+	if err := swarm.ValidateRemoteGuidedReview(req.InitRequest.GuidedReview); err != nil {
+		return swarm.RemoteSwarmInitResult{}, err
+	}
 	reqID := "rc-init-" + generateRandomHex(12)
 	msg, err := encodeRemoteControlOp(OpSwarmInit, reqID, reqID, "", "", req.LocalConvID, SwarmInitOpPayload{
 		RequestID: reqID,

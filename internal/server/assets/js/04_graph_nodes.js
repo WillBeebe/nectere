@@ -738,7 +738,7 @@
 
   function renderDockTaskCard(g, br, t, tx, bodyY) {
     const rawName = String(t.name || t.title || '').trim();
-    const displayTitle = humanizeTaskTitle(t.title || t.name || '');
+    const displayTitle = t.title || humanizeTaskTitle(rawName);
     const dockGhost = isGhostBucket(t.bucket) || isGhostBucket(t.status);
     const dockHold = t.bucket === 'waiting_hold' || String(t.status || '').trim().toLowerCase() === 'waiting_hold';
     const tg = addSvg(g, 'g', {
@@ -793,7 +793,7 @@
     const dLeft = Math.max(5, Math.floor((DOCK.TASK_W - 24 - metaCh * 6.5) / 7.0));
     const tkTxt = t.tokenLabel
       ? (t.hostTag && (t.tokenLabel.length + 3 + t.hostTag.length <= dLeft) ? `${t.tokenLabel} · ${t.hostTag}` : t.tokenLabel)
-      : (t.hostTag ? trim(t.hostTag, dLeft) : '—');
+      : trim(t.hostTag || (badge?.kind === 'pill' ? '' : badge?.text || t.modelTag), dLeft);
     addSvg(tg, 'text', { class: t.hostTag && !t.tokenLabel ? 'dock-task-tok is-host' : 'dock-task-tok', x: 10, y: 57 }, tkTxt);
     if (t.durationLabel || t.genLabel) {
       populateMetaLine(addSvg(tg, 'text', { class: 'dock-task-meta', x: DOCK.TASK_W - 10, y: 57, 'text-anchor': 'end' }),

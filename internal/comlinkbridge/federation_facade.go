@@ -259,6 +259,10 @@ func (f *FederationBridge) BroadcastWorkspaceDigestIfChanged(ctx context.Context
 	return f.sessionOwner().BroadcastWorkspaceDigestIfChanged(ctx, announce)
 }
 
+func (f *FederationBridge) BroadcastWorkspaceDigestsIfChanged(ctx context.Context, announces []swarm.RemoteWorkspaceAnnounce) error {
+	return f.sessionOwner().BroadcastWorkspaceDigestsIfChanged(ctx, announces)
+}
+
 func (f *FederationBridge) BroadcastWorkspaceAnnounce(ctx context.Context, announce swarm.RemoteWorkspaceAnnounce) error {
 	return f.sessionOwner().BroadcastWorkspaceAnnounce(ctx, announce)
 }
@@ -349,6 +353,10 @@ func (f *FederationBridge) ListFederationPeers(ctx context.Context, req swarm.Fe
 
 func (f *FederationBridge) SendWorkspaceDigestIfChanged(ctx context.Context, peerNum string, announce swarm.RemoteWorkspaceAnnounce) (sentAnnounce bool, sentDigest bool, err error) {
 	return f.sessionOwner().SendWorkspaceDigestIfChanged(ctx, peerNum, announce)
+}
+
+func (f *FederationBridge) SendWorkspaceDigestsIfChanged(ctx context.Context, peerNum string, announces []swarm.RemoteWorkspaceAnnounce) (sentAnnounces int, sentDigestFrames int, err error) {
+	return f.sessionOwner().SendWorkspaceDigestsIfChanged(ctx, peerNum, announces)
 }
 
 func (f *FederationBridge) SendTransferPipelined(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {

@@ -260,6 +260,8 @@
   const accordOutcomeHash = (a) => a?.gate_resolution?.outcome_hash || a?.head || '';
   const isSealedAccordPrivacy = (p) => ['sealed_paillier', 'two_phase_sealed', 'threshold_paillier'].includes(p);
   const isMemberApprovalAttention = (ev) => ['pending_permission', 'pending_question'].includes(String(ev?.kind || ''));
+  // A replacement question may reuse both the event ID and its option IDs.
+  C.attentionKey = (sid, ev) => JSON.stringify([sid, ev.id, ev.revision || '']);
   const normalizeWsKey = (raw) => (N.api?.normalizeWorkspaceKey ? N.api.normalizeWorkspaceKey(raw) : String(raw || '').trim());
   const computeSwarmLineage = (sw) => (N.graph?.computeTaskRecoveryLineage
     ? N.graph.computeTaskRecoveryLineage(sw) : { supersededBy: new Map(), bypassedBy: new Map() });
@@ -381,6 +383,11 @@
       svg: qs('swarm-svg'), viewport: qs('swarm-graph-box'), emptyEl: qs('swarm-graph-empty'),
       controlsEl: null, legendEl: null, prefix: 'sw',
       onSelect: (node) => {
+        if (node.kind === 'goal') {
+          N.planChat?.expand?.();
+          qs('chat-draft')?.focus?.();
+          return;
+        }
         const nextSel = { kind: node.kind, id: node.id };
         if (hasStore()) {
           dispatch(N.actions.itemSelected(nextSel));
@@ -622,14 +629,14 @@
       seenPendingAttn = new Set();
       seenSwarmStatus = sw.status || 'active';
     }
+    const pending = new Set();
     for (const a of (sw.attention || [])) {
       if (!a.pending) continue;
-      if (!seed && !seenPendingAttn.has(a.id)) N.ui.announceMilestone(attentionMilestoneText(a));
-      seenPendingAttn.add(a.id);
+      const key = C.attentionKey(sw.swarm_id, a);
+      if (!seed && !seenPendingAttn.has(key) && !pending.has(key)) N.ui.announceMilestone(attentionMilestoneText(a));
+      pending.add(key);
     }
-    for (const id of Array.from(seenPendingAttn)) {
-      if (!(sw.attention || []).some((a) => a.pending && a.id === id)) seenPendingAttn.delete(id);
-    }
+    seenPendingAttn = pending;
     const lineage = computeSwarmLineage(sw);
     for (const name of (sw.task_order || [])) {
       const t = sw.tasks?.[name];
@@ -889,7 +896,9 @@
         N.ui.setOutage('');
       }
     };
+    let hasBlackboardCount = false;
     const setActive = (sw, ready = [], bbCount = undefined, effectiveStats = undefined, orphanHints = undefined) => {
+      hasBlackboardCount = Number.isFinite(bbCount);
       if (sw) cacheSwarmSurgeryMeta(sw, effectiveStats, orphanHints);
       else if (!hasStore()) {
         C.S.activeEffectiveStats = null;
@@ -910,7 +919,7 @@
           dispatch(N.actions.activeSwarmCleared());
         }
       } else {
-        C.S.activeSwarm = sw || null;
+        C.S.activeSwarm = sw && hasBlackboardCount ? { ...sw, blackboard_count: bbCount } : sw || null;
         C.S.activeSwarmReady = ready || [];
         if (Array.isArray(sw?.workspace_uris) && sw.workspace_uris.length && !(C.S.workspaceUris || []).length) {
           C.S.workspaceUris = [...sw.workspace_uris];
@@ -959,6 +968,7 @@
               ...(typeof convBbCount === 'number' ? { blackboardCount: convBbCount } : {}),
             }));
             if (followNow) {
+              hasBlackboardCount = Number.isFinite(convBbCount);
               markSynced();
               matchedConv = true;
             }
@@ -1022,7 +1032,8 @@
       if (seq !== refreshSeq) return;
       const v1 = view();
       if (hasStore() && v1.activeSwarm) {
-        const pendingIds = (v1.activeSwarm.attention || []).filter((a) => a.pending).map((a) => a.id);
+        const pendingIds = (v1.activeSwarm.attention || []).filter((a) => a.pending)
+          .map((a) => C.attentionKey(v1.activeSwarm.swarm_id, a));
         dispatch(N.actions.attentionDraftsPruned(pendingIds));
         if (v1.wsWorkspaces.length) {
           const rep = C.resolveActiveWorkspaceReport(v1.activeSwarm, v1.wsWorkspaces);
@@ -1059,7 +1070,9 @@
       refreshSwarmTree(false);
       refreshSwarmUsage(false);
       C.refreshWorkspacePeers(false);
-      refreshSwarmBlackboard(false);
+      // Modern details already include the badge count. Read the full notes on
+      // demand, preserving the old fallback for servers without counts.
+      if (!hasBlackboardCount || isSubTabVisible('subtab-blackboard')) refreshSwarmBlackboard(false);
     } catch (err) {
       if (seq !== refreshSeq || err?.name === 'AbortError') return;
       if (hasStore()) {

@@ -143,7 +143,7 @@ func isModelCandidateCompatibleWithHost(hostKind, cand string, models []lsclient
 		if swarm.IsOpenCodeModelID(trimmed) || isComposerHostModelID(trimmed) || swarm.IsCodexModelID(trimmed) {
 			return false
 		}
-		if catalogContainsModel(models, trimmed) {
+		if catalogContainsModel(models, trimmed) || swarm.IsClaudeHostNativeModel(trimmed) {
 			return true
 		}
 		if _, _, fam, _, ok := swarm.CanonicalModelSpec(trimmed); ok && swarm.NormalizeProviderFamily(fam) != "anthropic" {

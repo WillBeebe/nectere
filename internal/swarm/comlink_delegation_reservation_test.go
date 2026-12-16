@@ -1,10 +1,33 @@
 package swarm
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestRemoteDelegatedChildPreservesGuidedReview(t *testing.T) {
+	t.Setenv(EnvGuidedReview, "")
+	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	f := h.initSwarm("coord-guided", "guided", "review locally", func(r *InitSwarmRequest) {
+		r.GuidedReview = true
+		r.AutoDispatch = dagBoolPtr(false)
+	})
+	f.task("task", "parent", func(r *CreateTaskRequest) { r.ReadOnly = true })
+	for _, task := range []string{"task", ""} {
+		err := h.mgr.DispatchRemoteChildSwarm(context.Background(), "peer", f.id, task, "child", DelegationGrant{}, nil)
+		if err == nil || !strings.Contains(err.Error(), "guided_review") {
+			t.Fatalf("task %q dispatch reached the transport: %v", task, err)
+		}
+	}
+	if err := h.mgr.RegisterRemoteDelegatedChild(f.id, "task", "child"); err == nil || !strings.Contains(err.Error(), "guided_review") {
+		t.Fatalf("remote child registration: %v", err)
+	}
+	if task := f.state().Tasks["task"]; task.DelegatedChildSwarmID != "" || len(task.ChildSwarmIDs) != 0 {
+		t.Fatalf("blocked remote child was attached: %+v", task)
+	}
+}
 
 func TestRemoteDelegatedChildMutationRespectsTaskReservation(t *testing.T) {
 	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())

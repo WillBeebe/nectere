@@ -108,7 +108,7 @@ func inspectWork(s *model.SwarmSnapshot, stats model.EffectiveTaskStats, in Outc
 	r := workState{work: "active", acceptance: "pending", verification: "unknown"}
 	best := -1
 	var accepted, reviewed, reported int
-	var dissent, stale, failed, openGate, failedGate bool
+	var dissent, stale, failed, openGate, failedGate, missingAssignment bool
 	var children []string
 	if s.Lineage != nil {
 		children = s.Lineage.ChildSwarmIDs
@@ -132,6 +132,12 @@ func inspectWork(s *model.SwarmSnapshot, stats model.EffectiveTaskStats, in Outc
 			continue
 		}
 		state := inspectReport(s, t, in)
+		if in.AssignmentGap != nil && state.problem == "" {
+			if gap := in.AssignmentGap(t); gap != "" {
+				state.problem = excerpt(t.Name, 128) + " " + excerpt(gap, 180)
+				missingAssignment = true
+			}
+		}
 		if state.accepted {
 			accepted++
 			if len(t.ChildRollupDigests) == len(t.ChildSwarmIDs) {
@@ -227,7 +233,7 @@ func inspectWork(s *model.SwarmSnapshot, stats model.EffectiveTaskStats, in Outc
 		r.work = "unknown"
 	case s.Paused:
 		r.work = "paused"
-	case stats.IssueCount > 0 || failed:
+	case stats.IssueCount > 0 || failed || missingAssignment:
 		r.work = "blocked"
 	case stats.EffectiveTotal == 0 && !openGate:
 		r.work = "empty"

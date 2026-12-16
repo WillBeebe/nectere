@@ -74,6 +74,70 @@ func IsClaudeModelID(s string) bool {
 	return tok["haiku"] || tok["sonnet"] || tok["opus"]
 }
 
+// claudeAliasBase strips an effort suffix (`:high`, `@max`, `(medium)`) from a
+// model query. Slash-form and MODEL_* ids are not Claude CLI aliases.
+func claudeAliasBase(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.Contains(trimmed, "/") || strings.ContainsAny(trimmed, " \t") || strings.Contains(strings.ToUpper(trimmed), "MODEL_") {
+		return ""
+	}
+	low := strings.ToLower(trimmed)
+	if idx := strings.IndexAny(low, ":@["); idx > 0 {
+		low = strings.TrimSpace(low[:idx])
+	}
+	return low
+}
+
+// isUnscopedClaudeAliasToken reports a single-token Claude CLI alias that is
+// not already a known cross-host ladder name. Hyphenated aliases such as
+// opus-high stay on the host that owns that ladder.
+func isUnscopedClaudeAliasToken(low string) bool {
+	if len(low) < 3 || len(low) > 32 {
+		return false
+	}
+	for i, r := range low {
+		if i == 0 {
+			if r < 'a' || r > 'z' {
+				return false
+			}
+			continue
+		}
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	if _, _, fam, _, ok := CanonicalModelSpec(low); ok && NormalizeProviderFamily(fam) != "anthropic" {
+		return false
+	}
+	switch low {
+	case "haiku", "sonnet", "opus", "claude", "pro", "flash", "composer", "codex", "gemini", "gpt", "auto", "default", "inherit", "fast", "lite", "mini", "grok", "openai", "google", "cursor", "opencode":
+		return false
+	default:
+		return true
+	}
+}
+
+// IsClaudeHostNativeModel reports queries that belong on a Claude Code Comlink
+// peer when the local catalog does not contain them: claude-* slugs and
+// single-token aliases the CLI documents beyond the shared haiku/sonnet/opus
+// ladder. Bare haiku, sonnet, and opus stay on the calling host's own ladder
+// so an Antigravity or Cursor swarm is not pulled off its local Claude quota.
+func IsClaudeHostNativeModel(s string) bool {
+	low := claudeAliasBase(s)
+	if low == "" {
+		return false
+	}
+	if strings.HasPrefix(low, "claude-") {
+		return true
+	}
+	switch low {
+	case "haiku", "sonnet", "opus", "claude", "sonnet[1m]", "opus[1m]":
+		return false
+	default:
+		return isUnscopedClaudeAliasToken(low)
+	}
+}
+
 // IsClaudeModelCatalog reports whether models represents a Claude Code model catalog.
 func IsClaudeModelCatalog(models []lsclient.ModelInfo, profile string) bool {
 	if len(models) == 0 {
@@ -351,6 +415,20 @@ func resolveClaudeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 				return claudeDecisionFromModel(eval, m, m.ModelEnum, "primary", false, false, "", ""), nil
 			}
 		}
+	}
+
+	// A single-token CLI alias that is not in this catalog (the latest model
+	// alias is published by the CLI and changes) must be forwarded as-is.
+	// Spilling it onto opus drops the pool request on the floor.
+	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && isUnscopedClaudeAliasToken(strings.ToLower(stripClaudeEffortSuffix(requestedTrim))) {
+		if m, ok := matchClaudeModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
+			return claudeDecisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
+		}
+		base := stripClaudeEffortSuffix(requestedTrim)
+		return claudeDecisionFromModel(eval, lsclient.ModelInfo{
+			ModelEnum: requestedTrim,
+			Label:     "Claude " + base,
+		}, requestedTrim, "pinned", false, false, "model alias forwarded to Claude CLI", ""), nil
 	}
 
 	targetTier := inferClaudeTargetTier(requestedTrim, req)

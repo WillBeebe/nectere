@@ -65,6 +65,9 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	if snap.RequireStrictCrossFamily {
 		txt += "\n- **Strict Cross-Family:** `true`"
 	}
+	if snap.GuidedReview {
+		txt += "\n- **Guided Review:** `true`"
+	}
 	if ap := snap.AutoPausePolicy; ap != nil && (ap.MaxFailedTasks > 0 || ap.MaxIssueRatio > 0 || ap.PauseOnTamperedRationale) {
 		txt += fmt.Sprintf("\n- **Auto-Pause Policy:** max_failed_tasks=%d, max_issue_ratio=%.2f, pause_on_tampered_rationale=%t",
 			ap.MaxFailedTasks, ap.MaxIssueRatio, ap.PauseOnTamperedRationale)
@@ -896,6 +899,11 @@ func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID s
 		}
 	}
 	req.PlacementPolicy = placementPolicy
+	if strArg(work, "host_peer") != "" {
+		if err := swarm.ValidateRemoteGuidedReview(req.GuidedReview); err != nil {
+			return swarm.InitSwarmRequest{}, err
+		}
+	}
 	if strings.TrimSpace(req.GoalPurpose) == "" {
 		req.GoalPurpose = strArg(work, "goal")
 	}
