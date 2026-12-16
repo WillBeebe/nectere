@@ -15,6 +15,7 @@ bin/nectere-mesh-broker
 bin/nectere-event-sentinel
 bin/nectere-exec
 bin/nectere-compute
+bin/nectere-obligations
 bin/nectere-decisions
 bin/decisionfs
 dist/

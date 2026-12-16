@@ -21,9 +21,10 @@ import (
 const usage = `usage: nectere-obligations terms -swarm ID < task.json
        nectere-obligations build -store DIR -trust FILE -out FILE
        nectere-obligations verify
+       nectere-obligations due -swarm ID -worker PUBLIC_ID
        nectere-obligations check -swarm ID -worker PUBLIC_ID < task.json
 
-verify and check read NECTERE_OBLIGATIONS and NECTERE_OBLIGATIONS_SHA256.
+verify, due and check read NECTERE_OBLIGATIONS and NECTERE_OBLIGATIONS_SHA256.
 Refresh with a new file, new pin and manager restart after signed ledger changes.`
 
 type report struct {
@@ -52,9 +53,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		f.StringVar(&store, "store", "", "existing Nexum obligation directory")
 		f.StringVar(&trust, "trust", "", "expected spec, head and bindings")
 		f.StringVar(&path, "out", "", "new manifest path")
-	case "terms", "check":
+	case "terms", "check", "due":
 		f.StringVar(&swarm, "swarm", "", "swarm ID")
-		if args[0] == "check" {
+		if args[0] != "terms" {
 			f.StringVar(&worker, "worker", "", "worker public ID")
 		}
 	case "verify":
@@ -81,7 +82,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	}
 	var task model.TaskRecord
 	var result report
-	if args[0] != "verify" {
+	if args[0] == "terms" || args[0] == "check" {
 		if strings.TrimSpace(swarm) == "" || args[0] == "check" && worker == "" {
 			return errors.New(usage)
 		}
@@ -107,6 +108,13 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	p, err := obligations.Verify(m)
 	if err != nil {
 		return err
+	}
+	if args[0] == "due" {
+		b, err := p.Due(swarm, worker)
+		if err != nil {
+			return err
+		}
+		return write(b)
 	}
 	result.Head, result.Entries, result.Bindings = p.Head(), len(m.Entries), len(m.Bindings)
 	if args[0] == "check" {

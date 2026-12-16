@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -57,7 +58,7 @@ type Policy struct {
 	workers  map[string]map[string]string
 	reserved map[string]obligation.Duty
 	priority map[string]int
-	costs    map[string]int
+	charges  map[string][]string
 	head     string
 }
 
@@ -72,7 +73,12 @@ func Verify(m Manifest) (*Policy, error) {
 	}
 	p := &Policy{
 		workers: make(map[string]map[string]string), reserved: make(map[string]obligation.Duty),
-		priority: make(map[string]int), costs: state.Costs, head: state.Head,
+		priority: make(map[string]int), charges: make(map[string][]string), head: state.Head,
+	}
+	for ruling, c := range state.Charges {
+		if c.Spent == "" {
+			p.charges[c.Debtor] = append(p.charges[c.Debtor], ruling)
+		}
 	}
 	members := make(map[string]bool)
 	for _, pub := range m.Spec.Members {
@@ -129,7 +135,7 @@ func (p *Policy) Check(swarm, worker string, task *model.TaskRecord) error {
 	if member == "" || task == nil {
 		return errors.New("obligation policy requires a bound worker and task")
 	}
-	if p.costs[member] != 0 {
+	if len(p.charges[member]) != 0 {
 		return fmt.Errorf("obligation policy: %w", obligation.ErrCapacity)
 	}
 	d, reserved := p.reserved[Terms(swarm, task)]
@@ -140,4 +146,58 @@ func (p *Policy) Check(swarm, worker string, task *model.TaskRecord) error {
 		return errors.New("obligation policy requires the highest priority duty first")
 	}
 	return nil
+}
+
+// Balance describes one bound member across this ledger. A receipt for a
+// lost slot must cite its exact unpaid ruling, even after the duty closes.
+type Balance struct {
+	Head     string           `json:"head"`
+	Priority int              `json:"priority"`
+	Unpaid   []string         `json:"unpaid"`
+	Active   []Responsibility `json:"active"`
+}
+
+type Responsibility struct {
+	Duty     string   `json:"duty"`
+	Terms    string   `json:"terms"`
+	Status   string   `json:"status"`
+	Proposal string   `json:"proposal,omitempty"`
+	Priority int      `json:"priority"`
+	Roles    []string `json:"roles"`
+}
+
+// Due returns commitments and roles, excluding other members' identities
+// and evidence. It describes the admitted snapshot without granting a lease.
+func (p *Policy) Due(swarm, worker string) (Balance, error) {
+	if !p.Protects(swarm) || p.workers[swarm][worker] == "" {
+		return Balance{}, errors.New("expected a bound worker in a protected swarm")
+	}
+	member := p.workers[swarm][worker]
+	b := Balance{Head: p.head, Priority: p.priority[member], Unpaid: append([]string{}, p.charges[member]...), Active: []Responsibility{}}
+	slices.Sort(b.Unpaid)
+	for _, d := range p.reserved {
+		var roles []string
+		if d.Creditor == member {
+			roles = append(roles, "creditor")
+		}
+		if d.Owner == member {
+			roles = append(roles, "owner")
+		}
+		if d.Performer == member {
+			roles = append(roles, "performer")
+		}
+		if d.Candidate == member {
+			roles = append(roles, "candidate")
+		}
+		if len(roles) > 0 {
+			b.Active = append(b.Active, Responsibility{Duty: d.ID, Terms: d.Terms, Status: d.Status, Proposal: d.Proposal, Priority: d.Priority, Roles: roles})
+		}
+	}
+	slices.SortFunc(b.Active, func(a, b Responsibility) int {
+		if a.Priority != b.Priority {
+			return b.Priority - a.Priority
+		}
+		return strings.Compare(a.Duty, b.Duty)
+	})
+	return b, nil
 }

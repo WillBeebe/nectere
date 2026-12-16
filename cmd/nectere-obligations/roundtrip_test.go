@@ -129,7 +129,24 @@ func TestInitiativeAcrossComlinkAndNectere(t *testing.T) {
 		}
 		check(p)
 	}
+	due := func(worker string) obligations.Balance {
+		t.Helper()
+		var buf bytes.Buffer
+		requireRoundTrip(t, run([]string{"due", "-swarm", swarm, "-worker", worker}, nil, &buf))
+		if strings.Contains(buf.String(), score) || strings.Contains(buf.String(), performerID) || strings.Contains(buf.String(), ownerID) {
+			t.Fatal("operator balance disclosed identities or task text")
+		}
+		var b obligations.Balance
+		requireRoundTrip(t, json.Unmarshal(buf.Bytes(), &b))
+		return b
+	}
 	admit(charge, func(p *obligations.Policy) {
+		if b := due(ownerWorker); b.Head != charge || len(b.Unpaid) != 1 || b.Unpaid[0] != charge || len(b.Active) != 1 || strings.Join(b.Active[0].Roles, ",") != "creditor,owner" {
+			t.Fatal(b)
+		}
+		if b := due(replacement); len(b.Unpaid) != 0 || b.Priority != 90 || len(b.Active) != 1 || b.Active[0].Status != obligation.Broken || b.Active[0].Duty != duty || strings.Join(b.Active[0].Roles, ",") != "performer" {
+			t.Fatal(b)
+		}
 		if err := p.Check(swarm, ownerWorker, other); !errors.Is(err, obligation.ErrCapacity) {
 			t.Fatalf("charge lost on handoff: %v", err)
 		}
@@ -146,6 +163,9 @@ func TestInitiativeAcrossComlinkAndNectere(t *testing.T) {
 	paid := appendAt(remote, charge, referee, obligation.Action{Kind: obligation.Forfeit, Duty: charge, Evidence: slot})
 	settled := review(remote, paid, obligation.Repair, "5")
 	admit(settled, func(p *obligations.Policy) {
+		if b := due(ownerWorker); b.Head != settled || len(b.Unpaid) != 0 || len(b.Active) != 0 {
+			t.Fatal(b)
+		}
 		requireRoundTrip(t, p.Check(swarm, ownerWorker, other))
 		requireRoundTrip(t, p.Check(swarm, replacement, other))
 	})

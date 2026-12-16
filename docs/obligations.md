@@ -60,10 +60,13 @@ Use the independently approved pin with the absolute manifest path.
 export NECTERE_OBLIGATIONS="$PWD/admission-001.json"
 export NECTERE_OBLIGATIONS_SHA256="$APPROVED_PIN"
 bin/nectere-obligations verify
+bin/nectere-obligations due -swarm "$SWARM_ID" -worker "$WORKER_PUBLIC_ID"
 bin/nectere-obligations check -swarm "$SWARM_ID" -worker "$WORKER_PUBLIC_ID" < task.json
 ```
 
-Inspect the JSON `eligible` boolean and any `reason`. A successful command means the check ran. The offline commands neither consult nor advance the manager's admitted head. They can explain a candidate snapshot before a restart.
+Use `due` when a new worker arrives or a claim is blocked. It selects the member through the named swarm and reports that member's ledger-wide priorities, open roles and exact unpaid ruling IDs. Each ID in `unpaid` names the ruling a referee must cite in `Forfeit` after independently verifying a lost slot. A closed or forgiven duty can still leave a cost. The output excludes other identities, task descriptions and evidence. Keep this metadata private.
+
+For `check`, inspect the JSON `eligible` boolean and any `reason`. A successful command means the check ran. The offline commands neither consult nor advance the manager's admitted head. They can explain a candidate snapshot before a restart.
 
 Set both variables on the actual `dag-runner` process and start it with the intended `NECTERE_DATA_DIR`. First admission durably records the count, head and bindings under `obligations.v1/frontier.json` in that root. One manager holds the directory lock for its lifetime. A missing pin, invalid history, missing frontier, fork, rollback or removed or reassigned binding stops startup. New bindings may be added. Keep the same public worker identity across model changes.
 
