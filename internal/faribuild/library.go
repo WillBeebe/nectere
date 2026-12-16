@@ -17,7 +17,8 @@ import (
 	"strings"
 )
 
-// ManifestName is the filename packages use to declare compiled Fari programs.
+// ManifestName is the filename suffix packages use to declare compiled Fari
+// programs (`fari.gen.json` or `<name>.fari.gen.json`).
 const ManifestName = "fari.gen.json"
 
 // ErrCompilerNotFound is returned by ResolveCompiler(optional=true) when neither
@@ -290,8 +291,9 @@ func relativizeCwd(absPath string) string {
 	return filepath.ToSlash(absPath)
 }
 
-// Discover finds every fari.gen.json manifest under roots (including testdata
-// directories), validates targets, and assigns root-relative display paths.
+// Discover finds every fari.gen.json and <name>.fari.gen.json manifest under
+// roots (including testdata directories), validates targets, and assigns
+// root-relative display paths.
 func Discover(roots ...string) ([]ResolvedTarget, error) {
 	if len(roots) == 0 {
 		roots = []string{"."}
@@ -318,7 +320,7 @@ func Discover(roots ...string) ([]ResolvedTarget, error) {
 				}
 				return nil
 			}
-			if entry.Name() != ManifestName {
+			if !isManifestFile(entry.Name()) {
 				return nil
 			}
 			realManifest := path
@@ -359,6 +361,14 @@ func Discover(roots ...string) ([]ResolvedTarget, error) {
 		return strings.Compare(a.OutputPath, b.OutputPath)
 	})
 	return all, nil
+}
+
+func isManifestFile(name string) bool {
+	if name == ManifestName {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(name, "."+ManifestName)
+	return ok && prefix != ""
 }
 
 func relativize(root, target string) string {

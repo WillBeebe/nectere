@@ -81,8 +81,14 @@ The compiled function evaluates the comparison in the caller's process.
 Only a successful `rows` response selects individual records. Any other
 response or error falls back to a full snapshot. Saving stays silent.
 
-After editing a compiled rule, regenerate or verify every declared Fari Go
-library from its package manifest (`fari.gen.json`). For example,
+### Declaring a Fari port
+
+A package declares each compiled Fari port in `fari.gen.json` or
+`<name>.fari.gen.json`, using named manifests so multiple ports in one package
+do not collide. Each manifest sets an optional `package` name and a `programs`
+list whose entries give `source` (the `.fari` file), `func` (the exported Go
+function, defaulting to `Run`), optional `route`, and `output` (the committed
+`*_gen.go` file carrying its `Source SHA256` header). For example,
 [projectiongen/fari.gen.json](../internal/swarm/projectiongen/fari.gen.json)
 declares `state_dirty_projection.fari`, function `DirtySnapshotChoice`,
 route `/snapshot`, and committed output `state_dirty_projection_gen.go`:
@@ -93,9 +99,9 @@ faric go -package swarm -func DirtySnapshotChoice -route /snapshot \
 ```
 
 The shared runner in [internal/faribuild](../internal/faribuild/library.go)
-discovers every `fari.gen.json` manifest under the repository (runnable via
-`go run ./internal/faribuild/cmd/farigen`, or `go generate -run projectiongen ./internal/swarm`
-for the snapshot policy alone). Keep each committed `*_gen.go` file alongside
+discovers every `fari.gen.json` and `<name>.fari.gen.json` manifest under the
+repository (runnable via `go run ./internal/faribuild/cmd/farigen`, or
+`go generate -run projectiongen ./internal/swarm` for the snapshot policy alone). Keep each committed `*_gen.go` file alongside
 its source so plain `go build` works without `faric`. When `faric` is absent
 from `PATH` (and `FARIC` is unset), `make generate-fari` runs
 [schedgen](../internal/mcp/schedgen/main.go) for the MCP schema overlay and

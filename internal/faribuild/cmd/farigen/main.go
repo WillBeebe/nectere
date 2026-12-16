@@ -1,5 +1,5 @@
-// Command farigen discovers fari.gen.json manifests and regenerates or verifies
-// their declared *_gen.go Go libraries.
+// Command farigen discovers fari.gen.json and <name>.fari.gen.json manifests
+// and regenerates or verifies their declared *_gen.go Go libraries.
 package main
 
 import (
