@@ -1,0 +1,408 @@
+{
+  "version": 1,
+  "site": "isInfraCodeSyncOrWorktreeText",
+  "cases": [
+    {
+      "id": "index_dot_lock_false",
+      "text": "stale index.lock file",
+      "is_failed_safely": false,
+      "want": false
+    },
+    {
+      "id": "index_dot_lock_true",
+      "text": "stale index.lock file",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "index_space_lock_false",
+      "text": "acquire index lock",
+      "is_failed_safely": false,
+      "want": false
+    },
+    {
+      "id": "index_space_lock_true",
+      "text": "acquire index lock",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "index_lock_quote_file_exists",
+      "text": "fatal: 'a/index.lock': file exists",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "index_lock_colon_file_exists",
+      "text": "index.lock: file exists.",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_00",
+      "text": "err: commit not materialized",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_01",
+      "text": "err: commit-not-materialized",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_02",
+      "text": "err: commits not materialized",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_03",
+      "text": "err: changes not materialized",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_04",
+      "text": "err: worktree not materialized",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_05",
+      "text": "err: not materialized",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_06",
+      "text": "err: code_sync unpack fail",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_07",
+      "text": "err: code_sync unpack error",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_08",
+      "text": "err: code_sync unpack err",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_09",
+      "text": "err: code_sync unpack timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_10",
+      "text": "err: code_sync unpack timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_11",
+      "text": "err: code_sync unpack mismatch",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_12",
+      "text": "err: code_sync unpack:",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_13",
+      "text": "err: code_sync worktree unpack",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_14",
+      "text": "err: unpacking code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_15",
+      "text": "err: failed to unpack code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_16",
+      "text": "err: worktree unpack failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_17",
+      "text": "err: isolated git worktree setup failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_18",
+      "text": "err: reverse code_sync failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_19",
+      "text": "err: task_dispatch code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_20",
+      "text": "err: preparecodesync failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_21",
+      "text": "err: apply incoming code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_22",
+      "text": "err: apply reverse work_report code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_23",
+      "text": "err: code_sync transfer failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_24",
+      "text": "err: review_request code_sync failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_25",
+      "text": "err: refusing to queue review without code",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_26",
+      "text": "err: refusing to dispatch review without code",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_27",
+      "text": "err: no matching local git repository",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_28",
+      "text": "err: repo fingerprint mismatch",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_29",
+      "text": "err: missing code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_30",
+      "text": "err: code_sync missing",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_31",
+      "text": "err: without code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_32",
+      "text": "err: no code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_33",
+      "text": "err: code_sync failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_34",
+      "text": "err: code_sync error",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_35",
+      "text": "err: code_sync timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_36",
+      "text": "err: code_sync timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_37",
+      "text": "err: code_sync mismatch",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "cs_38",
+      "text": "err: code_sync unavailable",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "dgw_bare",
+      "text": "deliverable git worktree exists",
+      "is_failed_safely": false,
+      "want": false
+    },
+    {
+      "id": "dgw_cue_00",
+      "text": "deliverable git worktree is missing",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_01",
+      "text": "deliverable git worktree is absent",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_02",
+      "text": "deliverable git worktree is without",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_03",
+      "text": "deliverable git worktree is empty",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_04",
+      "text": "deliverable git worktree is lacks",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_05",
+      "text": "deliverable git worktree is unavailable",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_06",
+      "text": "deliverable git worktree is not found",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_07",
+      "text": "deliverable git worktree is not present",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_08",
+      "text": "deliverable git worktree is not provided",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_09",
+      "text": "deliverable git worktree is not attached",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_10",
+      "text": "deliverable git worktree is not unpacked",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_11",
+      "text": "deliverable git worktree is not materialized",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_12",
+      "text": "deliverable git worktree is stale",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_13",
+      "text": "deliverable git worktree is failed",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_14",
+      "text": "deliverable git worktree is error",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_15",
+      "text": "deliverable git worktree is mismatch",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "dgw_cue_16",
+      "text": "deliverable git worktree is no deliverable git worktree",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "long_dgw_cue_far",
+      "text": "deliverable git worktree yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy unavailable",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "boundary_2048_cross",
+      "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyapply reverse work_report code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "invalid_utf8_broken",
+      "text": "code_sync�failed",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "empty",
+      "text": "",
+      "is_failed_safely": true,
+      "want": false
+    }
+  ]
+}

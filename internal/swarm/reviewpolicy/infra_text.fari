@@ -1,0 +1,221 @@
+fari 2
+# Deterministic infrastructure and quota-exhaustion text classifiers for reviewpolicy:
+#   isInfraFailureText, isInfraCredentialText, isInfraTimeoutText,
+#   isInfraCodeSyncOrWorktreeText, isInfraRemoteExecutionText, hasQuotaExhaustedText.
+# Go trims/lowercases only in isInfraFailureText (Fari 2 at 335b47e lacks lower/trim),
+# sanitizes bytes outside printable ASCII (0x20..0x7E) to '|', and chunks strings
+# past 2,048 bytes using overlapping 2,048-byte windows (64-byte overlap >= max phrase
+# length 42 bytes) with monotone-OR prior_* accumulators.
+
+input text ""
+input is_failed_safely 0
+
+input prior_cred 0
+input prior_to_direct 0
+input prior_wfci 0
+input prior_wfci_cue 0
+input prior_timed_out 0
+input prior_test_excl 0
+input prior_cs_direct 0
+input prior_idx_soft 0
+input prior_dgw 0
+input prior_dgw_cue 0
+input prior_rem_direct 0
+input prior_rv 0
+input prior_rv_cue 0
+input prior_rw 0
+input prior_rw_cue 0
+input prior_quota 0
+
+phrases cred_phrases "sso credential, credential expired, credentials expired, certificate expired, auth token expired"
+
+phrases timeout_phrases "context deadline exceeded, deadline exceeded, rpc timeout, rpc timed out, command timeout, command timed out, execution timeout, execution timed out, connection timed out, i/o timeout, dial tcp, timed out waiting, transport is closing, connection reset by peer, no comlink circuit, comlink peer offline"
+set wfci_marker "waitforconversationfullyidle"
+phrases wfci_cues "fail, timeout, timed out, deadline, rpc, stalled, hang, hung, unavailable, aborted, cancel, waitforconversationfullyidle:, waitforconversationfullyidle err, in waitforconversationfullyidle, remote verifier, fail-closed"
+phrases timed_out_marker "timed out"
+phrases test_excl_phrases "unit test, go test"
+
+phrases idx_lock_soft_phrases "index.lock, index lock"
+phrases cs_direct_a "index.lock': file exists, index.lock: file exists, commit not materialized, commit-not-materialized, commits not materialized, changes not materialized, worktree not materialized, not materialized, code_sync unpack fail, code_sync unpack error, code_sync unpack err, code_sync unpack timeout, code_sync unpack timed out, code_sync unpack mismatch, code_sync unpack:, code_sync worktree unpack, unpacking code_sync, failed to unpack code_sync, worktree unpack failed, isolated git worktree setup failed, reverse code_sync failed"
+phrases cs_direct_b "task_dispatch code_sync, preparecodesync failed, apply incoming code_sync, apply reverse work_report code_sync, code_sync transfer failed, review_request code_sync failed, refusing to queue review without code, refusing to dispatch review without code, no matching local git repository, repo fingerprint mismatch, missing code_sync, code_sync missing, without code_sync, no code_sync, code_sync failed, code_sync error, code_sync timeout, code_sync timed out, code_sync mismatch, code_sync unavailable"
+phrases dgw_marker "deliverable git worktree"
+phrases dgw_cues "missing, absent, without, empty, lacks, unavailable, not found, not present, not provided, not attached, not unpacked, not materialized, stale, failed, error, mismatch, no deliverable git worktree"
+
+phrases rem_direct_phrases "fail-closed dissent: remote verifier, remote verifier execution failed, remote verifier dispatch failed, remote verifier startcascade failed, remote verifier sendusercascademessage failed, remote verifier executor error, remote verifier code_sync, remote verifier returned empty reply, remote verifier provided no assessment, dispatchremotereview, review dispatch failed, review_request failed"
+phrases rv_marker "remote verifier"
+phrases rv_cues "failed, failure, error, timeout, timed out, offline, unavailable, unreachable, dispatch fail, dispatch error, dispatch timeout, dispatch timed out, failed to dispatch, unable to dispatch, cannot dispatch, could not dispatch, empty reply, no assessment, not found, disconnected, crashed, panicked"
+phrases rw_marker "remote worker"
+phrases rw_cues "execution failed, dispatch failed, startcascade failed, sendusercascademessage failed, reverse code_sync failed, worktree setup failed, executor error, empty reply, timed out, timeout"
+
+phrases quota_phrases "resourceexhausted, resource_exhausted, http 429, status 429, too many requests, individual quota reached, quota exceeded, quota exhausted, rate limit exceeded"
+
+# Raw monotone-OR latches across chunks.
+has_cred = match prior_cred | text
+    1 | _                     -> "yes"
+    _ | contains cred_phrases -> "yes"
+    _ | _                     -> "no"
+end
+
+has_to_direct = match prior_to_direct | text
+    1 | _                        -> "yes"
+    _ | contains timeout_phrases -> "yes"
+    _ | _                        -> "no"
+end
+
+has_wfci = match prior_wfci | text
+    1 | _                    -> "yes"
+    _ | contains wfci_marker -> "yes"
+    _ | _                    -> "no"
+end
+
+has_wfci_cue = match prior_wfci_cue | text
+    1 | _                  -> "yes"
+    _ | contains wfci_cues -> "yes"
+    _ | _                  -> "no"
+end
+
+has_timed_out = match prior_timed_out | is_failed_safely | text
+    1 | _ | _                         -> "yes"
+    _ | 1 | contains timed_out_marker -> "yes"
+    _ | _ | _                         -> "no"
+end
+
+has_test_excl = match prior_test_excl | is_failed_safely | text
+    1 | _ | _                          -> "yes"
+    _ | 1 | contains test_excl_phrases -> "yes"
+    _ | _ | _                          -> "no"
+end
+
+has_cs_direct = match prior_cs_direct | text
+    1 | _                    -> "yes"
+    _ | contains cs_direct_a -> "yes"
+    _ | contains cs_direct_b -> "yes"
+    _ | _                    -> "no"
+end
+
+has_idx_soft = match prior_idx_soft | is_failed_safely | text
+    1 | _ | _                              -> "yes"
+    _ | 1 | contains idx_lock_soft_phrases -> "yes"
+    _ | _ | _                              -> "no"
+end
+
+has_dgw = match prior_dgw | text
+    1 | _                   -> "yes"
+    _ | contains dgw_marker -> "yes"
+    _ | _                   -> "no"
+end
+
+has_dgw_cue = match prior_dgw_cue | text
+    1 | _                 -> "yes"
+    _ | contains dgw_cues -> "yes"
+    _ | _                 -> "no"
+end
+
+has_rem_direct = match prior_rem_direct | text
+    1 | _                           -> "yes"
+    _ | contains rem_direct_phrases -> "yes"
+    _ | _                           -> "no"
+end
+
+has_rv = match prior_rv | text
+    1 | _                  -> "yes"
+    _ | contains rv_marker -> "yes"
+    _ | _                  -> "no"
+end
+
+has_rv_cue = match prior_rv_cue | text
+    1 | _                -> "yes"
+    _ | contains rv_cues -> "yes"
+    _ | _                -> "no"
+end
+
+has_rw = match prior_rw | is_failed_safely | text
+    1 | _ | _                  -> "yes"
+    _ | 1 | contains rw_marker -> "yes"
+    _ | _ | _                  -> "no"
+end
+
+has_rw_cue = match prior_rw_cue | is_failed_safely | text
+    1 | _ | _                -> "yes"
+    _ | 1 | contains rw_cues -> "yes"
+    _ | _ | _                -> "no"
+end
+
+has_quota = match prior_quota | text
+    1 | _                      -> "yes"
+    _ | contains quota_phrases -> "yes"
+    _ | _                      -> "no"
+end
+
+# Final site decisions.
+res_timeout = match has_to_direct | is_failed_safely | has_wfci | has_wfci_cue | has_timed_out | has_test_excl
+    "yes" | _ | _     | _     | _     | _    -> "yes"
+    _     | 1 | "yes" | _     | _     | _    -> "yes"
+    _     | _ | "yes" | "yes" | _     | _    -> "yes"
+    _     | 1 | _     | _     | "yes" | "no" -> "yes"
+    _     | _ | _     | _     | _     | _    -> "no"
+end
+
+res_codesync = match has_cs_direct | is_failed_safely | has_idx_soft | has_dgw | has_dgw_cue
+    "yes" | _ | _     | _     | _     -> "yes"
+    _     | 1 | "yes" | _     | _     -> "yes"
+    _     | _ | _     | "yes" | "yes" -> "yes"
+    _     | _ | _     | _     | _     -> "no"
+end
+
+res_remote = match has_rem_direct | has_rv | has_rv_cue | is_failed_safely | has_rw | has_rw_cue
+    "yes" | _     | _     | _ | _     | _     -> "yes"
+    _     | "yes" | "yes" | _ | _     | _     -> "yes"
+    _     | _     | _     | 1 | "yes" | "yes" -> "yes"
+    _     | _     | _     | _ | _     | _     -> "no"
+end
+
+res_infra = match has_cred | res_timeout | res_codesync | res_remote
+    "yes" | _     | _     | _     -> "yes"
+    _     | "yes" | _     | _     -> "yes"
+    _     | _     | "yes" | _     -> "yes"
+    _     | _     | _     | "yes" -> "yes"
+    _     | _     | _     | _     -> "no"
+end
+
+f_cred = a <say> $has_cred
+serve /cred $f_cred
+f_to_direct = a <say> $has_to_direct
+serve /to_direct $f_to_direct
+f_wfci = a <say> $has_wfci
+serve /wfci $f_wfci
+f_wfci_cue = a <say> $has_wfci_cue
+serve /wfci_cue $f_wfci_cue
+f_timed_out = a <say> $has_timed_out
+serve /timed_out $f_timed_out
+f_test_excl = a <say> $has_test_excl
+serve /test_excl $f_test_excl
+f_cs_direct = a <say> $has_cs_direct
+serve /cs_direct $f_cs_direct
+f_idx_soft = a <say> $has_idx_soft
+serve /idx_soft $f_idx_soft
+f_dgw = a <say> $has_dgw
+serve /dgw $f_dgw
+f_dgw_cue = a <say> $has_dgw_cue
+serve /dgw_cue $f_dgw_cue
+f_rem_direct = a <say> $has_rem_direct
+serve /rem_direct $f_rem_direct
+f_rv = a <say> $has_rv
+serve /rv $f_rv
+f_rv_cue = a <say> $has_rv_cue
+serve /rv_cue $f_rv_cue
+f_rw = a <say> $has_rw
+serve /rw $f_rw
+f_rw_cue = a <say> $has_rw_cue
+serve /rw_cue $f_rw_cue
+
+f_timeout = a <say> $res_timeout
+serve /timeout $f_timeout
+f_codesync = a <say> $res_codesync
+serve /codesync $f_codesync
+f_remote = a <say> $res_remote
+serve /remote $f_remote
+f_quota = a <say> $has_quota
+serve /quota $f_quota
+f_infra = a <say> $res_infra
+serve /infra $f_infra

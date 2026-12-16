@@ -1,0 +1,360 @@
+{
+  "version": 1,
+  "site": "isInfraTimeoutText",
+  "cases": [
+    {
+      "id": "direct_00_false",
+      "text": "err: context deadline exceeded",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_00_true",
+      "text": "err: context deadline exceeded",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_01_false",
+      "text": "err: deadline exceeded",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_01_true",
+      "text": "err: deadline exceeded",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_02_false",
+      "text": "err: rpc timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_02_true",
+      "text": "err: rpc timeout",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_03_false",
+      "text": "err: rpc timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_03_true",
+      "text": "err: rpc timed out",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_04_false",
+      "text": "err: command timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_04_true",
+      "text": "err: command timeout",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_05_false",
+      "text": "err: command timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_05_true",
+      "text": "err: command timed out",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_06_false",
+      "text": "err: execution timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_06_true",
+      "text": "err: execution timeout",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_07_false",
+      "text": "err: execution timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_07_true",
+      "text": "err: execution timed out",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_08_false",
+      "text": "err: connection timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_08_true",
+      "text": "err: connection timed out",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_09_false",
+      "text": "err: i/o timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_09_true",
+      "text": "err: i/o timeout",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_10_false",
+      "text": "err: dial tcp",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_10_true",
+      "text": "err: dial tcp",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_11_false",
+      "text": "err: timed out waiting",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_11_true",
+      "text": "err: timed out waiting",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_12_false",
+      "text": "err: transport is closing",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_12_true",
+      "text": "err: transport is closing",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_13_false",
+      "text": "err: connection reset by peer",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_13_true",
+      "text": "err: connection reset by peer",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_14_false",
+      "text": "err: no comlink circuit",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_14_true",
+      "text": "err: no comlink circuit",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "direct_15_false",
+      "text": "err: comlink peer offline",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_15_true",
+      "text": "err: comlink peer offline",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "wfci_bare_false",
+      "text": "waitforconversationfullyidle ignores err",
+      "is_failed_safely": false,
+      "want": false
+    },
+    {
+      "id": "wfci_bare_true",
+      "text": "waitforconversationfullyidle ignores err",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_00",
+      "text": "step waitforconversationfullyidle status fail",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_01",
+      "text": "step waitforconversationfullyidle status timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_02",
+      "text": "step waitforconversationfullyidle status timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_03",
+      "text": "step waitforconversationfullyidle status deadline",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_04",
+      "text": "step waitforconversationfullyidle status rpc",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_05",
+      "text": "step waitforconversationfullyidle status stalled",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_06",
+      "text": "step waitforconversationfullyidle status hang",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_07",
+      "text": "step waitforconversationfullyidle status hung",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_08",
+      "text": "step waitforconversationfullyidle status unavailable",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_09",
+      "text": "step waitforconversationfullyidle status aborted",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_10",
+      "text": "step waitforconversationfullyidle status cancel",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_11",
+      "text": "step waitforconversationfullyidle status waitforconversationfullyidle:",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_12",
+      "text": "step waitforconversationfullyidle status waitforconversationfullyidle err",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_13",
+      "text": "step waitforconversationfullyidle status in waitforconversationfullyidle",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_14",
+      "text": "step waitforconversationfullyidle status remote verifier",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "wfci_cue_15",
+      "text": "step waitforconversationfullyidle status fail-closed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "timed_out_false",
+      "text": "step timed out",
+      "is_failed_safely": false,
+      "want": false
+    },
+    {
+      "id": "timed_out_true",
+      "text": "step timed out",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "timed_out_unit_test_true",
+      "text": "unit test timed out",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "timed_out_go_test_true",
+      "text": "go test timed out",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "long_wfci_split",
+      "text": "waitforconversationfullyidle xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx cancelled",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "long_timed_out_excl_far",
+      "text": "timed out xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx go test failed",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "boundary_2048_cross",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxconnection reset by peer",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "invalid_utf8_and_nul",
+      "text": "rpc�\u0000timeout",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "empty",
+      "text": "",
+      "is_failed_safely": true,
+      "want": false
+    }
+  ]
+}

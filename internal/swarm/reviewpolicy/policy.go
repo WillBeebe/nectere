@@ -13,7 +13,7 @@ import (
 )
 
 func BlockingDissentPolicy(policy string) bool {
-	return policy == "" || policy == "block" || policy == "block_fast"
+	return evalBlockingDissent(policy)
 }
 
 func AllReviewed(task *model.TaskRecord) bool {
@@ -132,255 +132,35 @@ func IsInfraFailure(task *model.TaskRecord, reviews []model.ReviewRecord) bool {
 
 func isInfraFailureText(raw string, isFailedSafely bool) bool {
 	low := strings.ToLower(strings.TrimSpace(raw))
-	if low == "" {
-		return false
-	}
-	return isInfraCredentialText(low) ||
-		isInfraTimeoutText(low, isFailedSafely) ||
-		isInfraCodeSyncOrWorktreeText(low, isFailedSafely) ||
-		isInfraRemoteExecutionText(low, isFailedSafely)
+	res, err := evalInfraText(low, isFailedSafely)
+	return err == nil && res.Infra == "yes"
 }
 
 func isInfraCredentialText(low string) bool {
-	for _, needle := range []string{
-		"sso credential",
-		"credential expired",
-		"credentials expired",
-		"certificate expired",
-		"auth token expired",
-	} {
-		if strings.Contains(low, needle) {
-			return true
-		}
-	}
-	return false
+	res, err := evalInfraText(low, false)
+	return err == nil && res.Cred == "yes"
 }
 
 func isInfraTimeoutText(low string, isFailedSafely bool) bool {
-	for _, needle := range []string{
-		"context deadline exceeded",
-		"deadline exceeded",
-		"rpc timeout",
-		"rpc timed out",
-		"command timeout",
-		"command timed out",
-		"execution timeout",
-		"execution timed out",
-		"connection timed out",
-		"i/o timeout",
-		"dial tcp",
-		"timed out waiting",
-		"transport is closing",
-		"connection reset by peer",
-		"no comlink circuit",
-		"comlink peer offline",
-	} {
-		if strings.Contains(low, needle) {
-			return true
-		}
-	}
-	if strings.Contains(low, "waitforconversationfullyidle") {
-		if isFailedSafely {
-			return true
-		}
-		for _, ctxCue := range []string{
-			"fail",
-			"timeout",
-			"timed out",
-			"deadline",
-			"rpc",
-			"stalled",
-			"hang",
-			"hung",
-			"unavailable",
-			"aborted",
-			"cancel",
-			"waitforconversationfullyidle:",
-			"waitforconversationfullyidle err",
-			"in waitforconversationfullyidle",
-			"remote verifier",
-			"fail-closed",
-		} {
-			if strings.Contains(low, ctxCue) {
-				return true
-			}
-		}
-	}
-	if isFailedSafely && strings.Contains(low, "timed out") &&
-		!strings.Contains(low, "unit test") && !strings.Contains(low, "go test") {
-		return true
-	}
-	return false
+	res, err := evalInfraText(low, isFailedSafely)
+	return err == nil && res.Timeout == "yes"
 }
 
 func isInfraCodeSyncOrWorktreeText(low string, isFailedSafely bool) bool {
-	if (isFailedSafely && (strings.Contains(low, "index.lock") || strings.Contains(low, "index lock"))) ||
-		strings.Contains(low, "index.lock': file exists") ||
-		strings.Contains(low, "index.lock: file exists") {
-		return true
-	}
-	for _, needle := range []string{
-		"commit not materialized",
-		"commit-not-materialized",
-		"commits not materialized",
-		"changes not materialized",
-		"worktree not materialized",
-		"not materialized",
-		"code_sync unpack fail",
-		"code_sync unpack error",
-		"code_sync unpack err",
-		"code_sync unpack timeout",
-		"code_sync unpack timed out",
-		"code_sync unpack mismatch",
-		"code_sync unpack:",
-		"code_sync worktree unpack",
-		"unpacking code_sync",
-		"failed to unpack code_sync",
-		"worktree unpack failed",
-		"isolated git worktree setup failed",
-		"reverse code_sync failed",
-		"task_dispatch code_sync",
-		"preparecodesync failed",
-		"apply incoming code_sync",
-		"apply reverse work_report code_sync",
-		"code_sync transfer failed",
-		"review_request code_sync failed",
-		"refusing to queue review without code",
-		"refusing to dispatch review without code",
-		"no matching local git repository",
-		"repo fingerprint mismatch",
-		"missing code_sync",
-		"code_sync missing",
-		"without code_sync",
-		"no code_sync",
-		"code_sync failed",
-		"code_sync error",
-		"code_sync timeout",
-		"code_sync timed out",
-		"code_sync mismatch",
-		"code_sync unavailable",
-	} {
-		if strings.Contains(low, needle) {
-			return true
-		}
-	}
-	if strings.Contains(low, "deliverable git worktree") {
-		for _, missCue := range []string{
-			"missing",
-			"absent",
-			"without",
-			"empty",
-			"lacks",
-			"unavailable",
-			"not found",
-			"not present",
-			"not provided",
-			"not attached",
-			"not unpacked",
-			"not materialized",
-			"stale",
-			"failed",
-			"error",
-			"mismatch",
-			"no deliverable git worktree",
-		} {
-			if strings.Contains(low, missCue) {
-				return true
-			}
-		}
-	}
-	return false
+	res, err := evalInfraText(low, isFailedSafely)
+	return err == nil && res.Codesync == "yes"
 }
 
 func isInfraRemoteExecutionText(low string, isFailedSafely bool) bool {
-	for _, needle := range []string{
-		"fail-closed dissent: remote verifier",
-		"remote verifier execution failed",
-		"remote verifier dispatch failed",
-		"remote verifier startcascade failed",
-		"remote verifier sendusercascademessage failed",
-		"remote verifier executor error",
-		"remote verifier code_sync",
-		"remote verifier returned empty reply",
-		"remote verifier provided no assessment",
-		"dispatchremotereview",
-		"review dispatch failed",
-		"review_request failed",
-	} {
-		if strings.Contains(low, needle) {
-			return true
-		}
-	}
-	if strings.Contains(low, "remote verifier") {
-		for _, errCue := range []string{
-			"failed",
-			"failure",
-			"error",
-			"timeout",
-			"timed out",
-			"offline",
-			"unavailable",
-			"unreachable",
-			"dispatch fail",
-			"dispatch error",
-			"dispatch timeout",
-			"dispatch timed out",
-			"failed to dispatch",
-			"unable to dispatch",
-			"cannot dispatch",
-			"could not dispatch",
-			"empty reply",
-			"no assessment",
-			"not found",
-			"disconnected",
-			"crashed",
-			"panicked",
-		} {
-			if strings.Contains(low, errCue) {
-				return true
-			}
-		}
-	}
-	if isFailedSafely && strings.Contains(low, "remote worker") {
-		for _, errCue := range []string{
-			"execution failed",
-			"dispatch failed",
-			"startcascade failed",
-			"sendusercascademessage failed",
-			"reverse code_sync failed",
-			"worktree setup failed",
-			"executor error",
-			"empty reply",
-			"timed out",
-			"timeout",
-		} {
-			if strings.Contains(low, errCue) {
-				return true
-			}
-		}
-	}
-	return false
+	res, err := evalInfraText(low, isFailedSafely)
+	return err == nil && res.Remote == "yes"
 }
 
 // hasQuotaExhaustedText reports whether normalized lowercase text contains an
 // explicit quota-exhaustion or HTTP 429 marker.
 func hasQuotaExhaustedText(low string) bool {
-	for _, needle := range []string{
-		"resourceexhausted",
-		"resource_exhausted",
-		"http 429",
-		"status 429",
-		"too many requests",
-		"individual quota reached",
-		"quota exceeded",
-		"quota exhausted",
-		"rate limit exceeded",
-	} {
-		if strings.Contains(low, needle) {
-			return true
-		}
-	}
-	return false
+	res, err := evalInfraText(low, false)
+	return err == nil && res.Quota == "yes"
 }
 
 // IsQuotaExhaustedReview reports whether a witness dissent is a synthetic
