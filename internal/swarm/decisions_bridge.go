@@ -227,66 +227,71 @@ func (m *Manager) RemoteDecisionEvaluator() RemoteDecisionEvaluator {
 // to a remote decisions_api peer on error or unavailability. Always fails open and
 // preserves NormalizeCostTier(in.CurrentTier) when Applied is false.
 func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decisions.CostRouterInput) CostTierDecision {
+	return m.evaluateCostTier(ctx, swarmID, in, nil)
+}
+
+func (m *Manager) evaluateCostTier(ctx context.Context, swarmID string, in decisions.CostRouterInput, task *taskCostEvaluation) CostTierDecision {
 	baseline := NormalizeCostTier(in.CurrentTier)
+	unavailable := CostTierDecision{CostTier: baseline, Source: "fail_open", Error: decisions.ErrDecisionsUnavailable.Error()}
 	if m == nil {
-		return CostTierDecision{
-			CostTier: baseline,
-			Source:   "fail_open",
-			Error:    decisions.ErrDecisionsUnavailable.Error(),
-		}
+		return unavailable
 	}
 	sid := strings.TrimSpace(swarmID)
 	taskName := strings.TrimSpace(in.TaskName)
-	trafficSrc := m.resolveDecisionTrafficSource(DecisionTrafficContext{
-		SwarmID:  sid,
-		TaskName: taskName,
-	})
+	trafficSrc := m.resolveDecisionTrafficSource(DecisionTrafficContext{SwarmID: sid, TaskName: taskName})
+	isolated := isNonLiveDecisionSource(trafficSrc)
+	var runner *decisions.ShadowRunner
+	var remote RemoteDecisionEvaluator
+	var hooks *jevHookState
+	if isolated {
+		runner, hooks = m.snapshotIsolatedDecisions()
+	} else {
+		runner, remote, _ = m.snapshotDecisions()
+		hooks = m.jevState.Load()
+	}
+
+	// A shared hook can submit a richer shadow prompt after validation.
+	// Keep standalone callers and independent observers on their own queues.
+	shared := task != nil && hooks != nil && hooks.runner == runner
+	shadowOnly, slow := false, false
+	if runner != nil {
+		shadowOnly = !runner.IsHookActive(decisions.HookCostRouter)
+		if !shadowOnly && !isolated {
+			open, _, _ := runner.CostRouterAccuracyGate(ctx)
+			shadowOnly = !open
+		}
+		slow = !shadowOnly && !runner.IsFastTransport() && !(isolated && runner.HasFallbackDecider())
+	}
+	shadowOnly = shadowOnly || (slow && remote == nil)
+	if shared && shadowOnly {
+		return CostTierDecision{CostTier: baseline, Source: "shadow_only"}
+	}
 	m.recordDecisionEligible(trafficSrc, decisions.HookCostRouter, 1)
+	if isolated {
+		m.recordDecisionIsolated(trafficSrc, decisions.HookCostRouter, 1)
+		if runner == nil {
+			if task != nil {
+				task.source = trafficSrc // the skipped attempt already counted toward isolation
+			}
+			return CostTierDecision{CostTier: baseline, Source: "isolated:" + trafficSrc, Error: fmt.Sprintf("decisions: isolated %s traffic", trafficSrc)}
+		}
+	}
+	if runner == nil && remote == nil {
+		return unavailable
+	}
 
 	spec := decisions.BuildCostRouterPrompt(in)
-	meta := decisions.ShadowMeta{
-		SwarmID:       sid,
-		TaskName:      taskName,
-		BaselineLabel: baseline,
+	meta := decisions.ShadowMeta{SwarmID: sid, TaskName: taskName, BaselineLabel: baseline}
+	if shared {
+		meta.RunID, meta.NodeID = sid, taskName
 	}
-
-	if isNonLiveDecisionSource(trafficSrc) {
-		m.recordDecisionIsolated(trafficSrc, decisions.HookCostRouter, 1)
-		isoRunner := m.IsolatedDecisionsRunner()
-		if isoRunner == nil {
-			return CostTierDecision{
-				CostTier: baseline,
-				Source:   "isolated:" + trafficSrc,
-				Error:    fmt.Sprintf("decisions: isolated %s traffic", trafficSrc),
-			}
-		}
-		return m.evaluateCostTierOnRunner(ctx, isoRunner, trafficSrc, baseline, spec, meta)
-	}
-
-	runner, remote, _ := m.snapshotDecisions()
-	if runner == nil && remote == nil {
-		return CostTierDecision{
-			CostTier: baseline,
-			Source:   "fail_open",
-			Error:    decisions.ErrDecisionsUnavailable.Error(),
-		}
-	}
-
-	if runner != nil && !runner.IsHookActive(decisions.HookCostRouter) {
+	if shadowOnly {
 		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
-		return CostTierDecision{
-			CostTier: baseline,
-			Source:   "shadow_only",
+		dec := CostTierDecision{CostTier: baseline, Source: "shadow_only"}
+		if slow {
+			dec.Error = decisions.ErrDecisionsUnavailable.Error()
 		}
-	}
-	if runner != nil {
-		if open, _, _ := runner.CostRouterAccuracyGate(ctx); !open {
-			m.submitDecisionShadow(runner, trafficSrc, spec, meta)
-			return CostTierDecision{
-				CostTier: baseline,
-				Source:   "shadow_only",
-			}
-		}
+		return dec
 	}
 
 	timeout := decisions.DefaultCostRouterTimeout
@@ -299,15 +304,27 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	res, source, usedPeer, err := m.evalLocalThenRemote(callCtx, "", false, true, spec, meta)
-	if source != "shadow_only" {
-		m.recordDecisionSubmitted(trafficSrc, decisions.HookCostRouter, false)
+	var res decisions.SyncDecisionResult
+	var source, usedPeer string
+	var err error
+	m.recordDecisionSubmitted(trafficSrc, decisions.HookCostRouter, false)
+	if isolated {
+		m.recordDecisionEvaluationCalls(trafficSrc, spec.Hook, 1)
+		res, source, err = runner.EvaluateWithFallback(callCtx, spec, meta)
+		if err == nil && res.Blocked {
+			err = fmt.Errorf("decisions: prompt blocked (%s)", res.Observation.BlockReason)
+		}
+	} else {
+		if slow {
+			runner = nil // use the remote evaluator without blocking on a slow local transport
+		}
+		res, source, usedPeer, err = m.evalWithRunners(callCtx, "", false, runner, remote, spec, meta)
 	}
-	if err != nil || source == "fail_open" || source == "shadow_only" {
+	if err != nil || res.Blocked || source == "fail_open" {
 		return CostTierDecision{
 			Result:     res,
 			CostTier:   baseline,
-			Source:     source,
+			Source:     "fail_open",
 			Peer:       usedPeer,
 			DecisionID: res.DecisionID,
 			UsedModel:  res.UsedModel,
@@ -315,57 +332,13 @@ func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decis
 			LatencyMs:  res.LatencyMs,
 		}
 	}
-
+	if shared && (source == "decisions" || strings.HasPrefix(source, "fallback:")) {
+		task.runner = runner
+		task.source = trafficSrc
+		task.decisionID = res.DecisionID
+		task.baseline = baseline
+	}
 	return m.buildAppliedCostTierDecision(trafficSrc, baseline, res, source, usedPeer)
-}
-
-func (m *Manager) evaluateCostTierOnRunner(
-	ctx context.Context,
-	runner *decisions.ShadowRunner,
-	trafficSrc, baseline string,
-	spec decisions.PromptSpec,
-	meta decisions.ShadowMeta,
-) CostTierDecision {
-	if !runner.IsHookActive(decisions.HookCostRouter) {
-		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
-		return CostTierDecision{
-			CostTier: baseline,
-			Source:   "shadow_only",
-		}
-	}
-	if !runner.IsFastTransport() && !runner.HasFallbackDecider() {
-		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
-		return CostTierDecision{
-			CostTier: baseline,
-			Source:   "shadow_only",
-			Error:    decisions.ErrDecisionsUnavailable.Error(),
-		}
-	}
-	timeout := runner.CostRouterTimeout()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	m.recordDecisionSubmitted(trafficSrc, decisions.HookCostRouter, false)
-	m.recordDecisionEvaluationCalls(trafficSrc, spec.Hook, 1)
-	res, source, err := runner.EvaluateWithFallback(callCtx, spec, meta)
-	if err != nil || res.Blocked || source == "fail_open" {
-		if err == nil && res.Blocked {
-			err = fmt.Errorf("decisions: prompt blocked (%s)", res.Observation.BlockReason)
-		}
-		return CostTierDecision{
-			Result:     res,
-			CostTier:   baseline,
-			Source:     "fail_open",
-			DecisionID: res.DecisionID,
-			UsedModel:  res.UsedModel,
-			Error:      errString(err),
-			LatencyMs:  res.LatencyMs,
-		}
-	}
-	return m.buildAppliedCostTierDecision(trafficSrc, baseline, res, source, "")
 }
 
 func (m *Manager) buildAppliedCostTierDecision(
@@ -467,7 +440,7 @@ func (m *Manager) TriggerDAGReflexAsync(swarmID string, in decisions.DAGReflexIn
 		defer cancel()
 
 		m.recordDecisionSubmitted(trafficSrc, decisions.HookDAGReflex, false)
-		res, source, usedPeer, err := m.evalLocalThenRemote(ctx, "", false, false, spec, meta)
+		res, source, usedPeer, err := m.evalLocalThenRemote(ctx, "", false, spec, meta)
 		if err != nil || res.Blocked || source == "fail_open" || source == "shadow_only" {
 			return
 		}
@@ -585,7 +558,7 @@ func (m *Manager) TriggerDissentTriageAsync(swarmID string, in decisions.Dissent
 			defer cancel()
 
 			m.recordDecisionSubmitted(trafficSrc, decisions.HookDissentTriage, true)
-			_, _, _, _ = m.evalLocalThenRemote(ctx, "", false, false, spec, meta)
+			_, _, _, _ = m.evalLocalThenRemote(ctx, "", false, spec, meta)
 			m.recordDecisionNoticeSuppressed(trafficSrc, decisions.HookDissentTriage, dissentAdvisorySuppressNonActionable, shadowFromTrial)
 		})
 		if !started {
@@ -610,7 +583,7 @@ func (m *Manager) TriggerDissentTriageAsync(swarmID string, in decisions.Dissent
 		defer cancel()
 
 		m.recordDecisionSubmitted(trafficSrc, decisions.HookDissentTriage, false)
-		res, source, usedPeer, err := m.evalLocalThenRemote(ctx, "", false, false, spec, meta)
+		res, source, usedPeer, err := m.evalLocalThenRemote(ctx, "", false, spec, meta)
 		if err != nil || res.Blocked || source == "fail_open" || source == "shadow_only" {
 			return
 		}
@@ -765,7 +738,7 @@ func (m *Manager) EvaluateDecision(ctx context.Context, req DecisionEvalRequest)
 	runner, remote, _ := m.snapshotDecisions()
 	willAttempt := (peer != "" && !req.LocalOnly && remote != nil) ||
 		(peer == "" && (runner != nil || (!req.LocalOnly && remote != nil)))
-	res, source, usedPeer, evalErr := m.evalLocalThenRemote(callCtx, peer, req.LocalOnly, false, spec, meta)
+	res, source, usedPeer, evalErr := m.evalLocalThenRemote(callCtx, peer, req.LocalOnly, spec, meta)
 	if willAttempt {
 		m.recordDecisionSubmitted(trafficSrc, spec.Hook, false)
 	}
@@ -798,11 +771,23 @@ func (m *Manager) evalLocalThenRemote(
 	ctx context.Context,
 	peer string,
 	localOnly bool,
-	requireFastLocal bool,
 	spec decisions.PromptSpec,
 	meta decisions.ShadowMeta,
 ) (decisions.SyncDecisionResult, string, string, error) {
 	runner, remote, _ := m.snapshotDecisions()
+	return m.evalWithRunners(ctx, peer, localOnly, runner, remote, spec, meta)
+}
+
+// Keep the runner snapshot stable when correlating a local observation.
+func (m *Manager) evalWithRunners(
+	ctx context.Context,
+	peer string,
+	localOnly bool,
+	runner *decisions.ShadowRunner,
+	remote RemoteDecisionEvaluator,
+	spec decisions.PromptSpec,
+	meta decisions.ShadowMeta,
+) (decisions.SyncDecisionResult, string, string, error) {
 	if peer != "" {
 		if localOnly {
 			return decisions.SyncDecisionResult{}, "fail_open", "", errors.New("decisions: local_only conflicts with explicit peer")
@@ -824,13 +809,9 @@ func (m *Manager) evalLocalThenRemote(
 		return remRes, "remote:" + usedPeer, usedPeer, nil
 	}
 
-	var (
-		localRes   decisions.SyncDecisionResult
-		localErr   error
-		triedLocal bool
-	)
-	if runner != nil && (!requireFastLocal || runner.IsFastTransport()) {
-		triedLocal = true
+	var localRes decisions.SyncDecisionResult
+	var localErr error
+	if runner != nil {
 		var localSrc string
 		m.recordDecisionEvaluationCalls(DecisionTrafficSourceLive, spec.Hook, 1)
 		localRes, localSrc, localErr = runner.EvaluateWithFallback(ctx, spec, meta)
@@ -861,12 +842,8 @@ func (m *Manager) evalLocalThenRemote(
 		return remRes, "fail_open", usedPeer, remErr
 	}
 
-	if triedLocal {
+	if runner != nil {
 		return localRes, "fail_open", "", localErr
-	}
-	if runner != nil && requireFastLocal && !runner.IsFastTransport() {
-		m.submitDecisionShadow(runner, DecisionTrafficSourceLive, spec, meta)
-		return decisions.SyncDecisionResult{}, "shadow_only", "", decisions.ErrDecisionsUnavailable
 	}
 	return decisions.SyncDecisionResult{}, "fail_open", "", decisions.ErrDecisionsUnavailable
 }

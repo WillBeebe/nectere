@@ -101,7 +101,9 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 		)
 		if m.dynamicModel != nil && m.JevRunner() != nil {
 			taperPol = m.dynamicModel.effectivePolicyLocked(ls)
-			if isTaperEnabledMode(taperPol.Mode) {
+			// The watchdog dispatches both controllers. Compact has its own
+			// mode and still needs an active task when taper is disabled.
+			if isTaperEnabledMode(taperPol.Mode) || (m.contextCompact != nil && isTaperEnabledMode(m.contextCompact.policy().Mode)) {
 				for _, tn := range ls.aggregate.TaskOrder() {
 					t := ls.aggregate.Task(tn)
 					if t != nil && t.Status == TaskStatusActive && t.Assignee != "" && t.Assignee != RoleCoordinator {

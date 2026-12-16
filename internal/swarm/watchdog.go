@@ -234,10 +234,8 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 	case swarmruntime.TriggerWatchdogTaper:
 		if m != nil && (m.dynamicModel != nil || m.contextCompact != nil) {
 			wm := watchedMemberFromRuntime(c.Watched)
-			if m.dynamicModel != nil {
-				m.dynamicModel.maybeTriggerWatchdogTaper(m.watchdog, wm, c.Trajectory)
-			}
-			if m.contextCompact != nil {
+			taperScheduled := m.dynamicModel != nil && m.dynamicModel.maybeTriggerWatchdogTaper(m.watchdog, wm, c.Trajectory)
+			if !taperScheduled && m.contextCompact != nil {
 				m.contextCompact.maybeTriggerWatchdogCompact(m.watchdog, wm, c.Trajectory)
 			}
 		}

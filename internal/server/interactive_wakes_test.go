@@ -497,6 +497,26 @@ func TestInteractiveWakes_RingBufferCap64(t *testing.T) {
 	}
 }
 
+func TestInteractiveWakesContextCompactCapability(t *testing.T) {
+	hub := NewInteractiveWakeHub()
+	defer hub.Close()
+	if lsclient.SupportsContextCompact(hub.WrapLS(&bareWakeMockLS{}), "plain") {
+		t.Fatal("plain driver cannot compact")
+	}
+	ls := hub.WrapLS(lsclient.New("http://localhost", "test"))
+	if !lsclient.SupportsContextCompact(ls, "worker") {
+		t.Fatal("native driver must retain compaction support")
+	}
+	_, _, ok := hub.subscribe("worker", 0, false)
+	if !ok || lsclient.SupportsContextCompact(ls, "worker") || !lsclient.SupportsContextCompact(ls, "other") {
+		t.Fatal("only the intercepted conversation should lose native compaction support")
+	}
+	err := ls.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{CascadeID: "worker", Compact: true})
+	if !errors.Is(err, harness.ErrUnsupported) {
+		t.Fatalf("wake stream must reject native compaction, got %v", err)
+	}
+}
+
 func TestWrapLSWithInteractiveWakes_PreservesOptionalInterfaces(t *testing.T) {
 	srv := newMCPTestServer(t, true).Srv
 

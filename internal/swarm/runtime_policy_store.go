@@ -70,6 +70,7 @@ type ContextCompactPolicyPatch struct {
 	AllowCoordinatorActuate *bool    `json:"allow_coordinator_actuate,omitempty"`
 	CompactOnModelSwitch    *bool    `json:"compact_on_model_switch,omitempty"`
 	OffloadCheckpointModel  *bool    `json:"offload_checkpoint_model,omitempty"`
+	Adaptive                *bool    `json:"adaptive,omitempty"`
 }
 
 // RuntimePolicyOverride persists live runtime overrides for Jev taper and
@@ -175,6 +176,7 @@ func (p *ContextCompactPolicyPatch) Clone() *ContextCompactPolicyPatch {
 		AllowCoordinatorActuate: clonePtr(p.AllowCoordinatorActuate),
 		CompactOnModelSwitch:    clonePtr(p.CompactOnModelSwitch),
 		OffloadCheckpointModel:  clonePtr(p.OffloadCheckpointModel),
+		Adaptive:                clonePtr(p.Adaptive),
 	}
 }
 
@@ -202,7 +204,7 @@ func (p *ContextCompactPolicyPatch) IsEmpty() bool {
 		p.AllowCoordinatorShadow == nil &&
 		p.AllowCoordinatorActuate == nil &&
 		p.CompactOnModelSwitch == nil &&
-		p.OffloadCheckpointModel == nil
+		p.OffloadCheckpointModel == nil && p.Adaptive == nil
 }
 
 // Clone returns a deep copy of o (nil stays nil).
@@ -507,6 +509,7 @@ func MergeRuntimePolicyOverride(curTaper DynamicModelPolicy, curCompact ContextC
 		mergeField(&dst.AllowCoordinatorActuate, in.AllowCoordinatorActuate)
 		mergeField(&dst.CompactOnModelSwitch, in.CompactOnModelSwitch)
 		mergeField(&dst.OffloadCheckpointModel, in.OffloadCheckpointModel)
+		mergeField(&dst.Adaptive, in.Adaptive)
 	}
 
 	if strings.TrimSpace(normIncoming.UpdatedBy) != "" {
@@ -641,6 +644,9 @@ func ApplyContextCompactPolicyPatch(base ContextCompactPolicy, patch *ContextCom
 		}
 		if patch.CompactOnModelSwitch != nil {
 			out.CompactOnModelSwitch = *patch.CompactOnModelSwitch
+		}
+		if patch.Adaptive != nil {
+			out.Adaptive = *patch.Adaptive
 		}
 		if patch.OffloadCheckpointModel != nil {
 			out.OffloadCheckpointModel = *patch.OffloadCheckpointModel

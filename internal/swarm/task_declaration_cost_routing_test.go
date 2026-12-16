@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -303,4 +304,122 @@ func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAP
 		wantTrue(t, dec.Applied && dec.CostTier == CostTierTrivial && dec.Source == "decisions",
 			"EvaluateCostTier API must remain unchanged, got %+v", dec)
 	})
+}
+
+func TestCreateTasksBatch_SharedCostRouterCorrelatesOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, source  string
+		shadow, gated bool
+	}{
+		{"active", DecisionTrafficSourceLive, false, false},
+		{"shadow", DecisionTrafficSourceLive, true, false},
+		{"accuracy_gate", DecisionTrafficSourceLive, false, true},
+		{"isolated", DecisionTrafficSourceStress, false, false},
+		{"isolated_shadow", DecisionTrafficSourceReplay, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, liveCalls atomic.Int32
+			runner := newTestDecisionRunner(t, &mockDecisionTransport{
+				fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+					if _, ok := req.Questions["cost_tier"]; ok {
+						calls.Add(1)
+						return choiceResp("cost_tier", CostTierComplex, 0.91, nil), nil
+					}
+					return defaultJevAnswerTransport(nil, nil).CreateDecision(ctx, req)
+				},
+			}, func(cfg *decisions.Config) {
+				cfg.DBPath = filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+				cfg.ActiveHooksSet = true
+				cfg.CostRouterGateMinSamples = 1
+				if tc.shadow {
+					cfg.ActiveHooks = []string{decisions.HookDAGReflex}
+				} else {
+					cfg.ActiveHooks = []string{decisions.HookCostRouter}
+				}
+			})
+			if tc.gated {
+				// One historical miss closes the configured one-sample accuracy gate.
+				noErr(t, runner.Store().RecordObservation(t.Context(), decisions.Observation{
+					DecisionID: "miss", Hook: decisions.HookCostRouter, QuestionID: "cost_tier",
+					QuestionType: string(decisions.QuestionTypeChoice), Model: decisions.DefaultModel,
+					PredictedLabel: CostTierTrivial, CreatedAt: time.Now().Add(-time.Hour),
+				}), "seed cost observation")
+				noErr(t, runner.RecordOutcome(t.Context(), decisions.Outcome{
+					DecisionID: "miss", Hook: decisions.HookCostRouter, ActualLabel: CostTierCritical,
+				}), "seed cost outcome")
+			}
+			h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+			defer h.mgr.Close()
+			live := runner
+			if isNonLiveDecisionSource(tc.source) {
+				h.mgr.SetIsolatedDecisionsRunner(runner)
+				live = newTestDecisionRunner(t, &mockDecisionTransport{
+					fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+						liveCalls.Add(1)
+						return decisions.CreateDecisionResponse{}, nil
+					},
+				}, nil)
+			}
+			h.mgr.SetDecisionsRunner(live)
+			h.mgr.SetJevRunner(live)
+			pol := DefaultDynamicModelPolicy()
+			pol.Mode = TaperModeOff
+			h.mgr.SetDynamicModelPolicy(&pol)
+			f := h.initSwarm("conv-coord-shared", "["+tc.source+"] shared cost test", "Route each task once", func(r *InitSwarmRequest) {
+				r.Recursion = &RecursionPolicy{MaxDepth: 3, MaxChildrenPerNode: 4, MaxActiveSwarms: 8, MaxTreeMembers: 24, MaxConcurrentActive: 6, MaxCostTierRank: 3}
+			})
+			w := f.spawn("w1", RoleWorker, "pro")
+			v := f.spawn("v1", RoleVerifier, "flash-next")
+			tasks := f.tasks(
+				CreateTaskRequest{Name: "t_auto", Purpose: "Small helper update"},
+				CreateTaskRequest{Name: "t_explicit", Purpose: "Small helper update", CostTier: CostTierCritical},
+				CreateTaskRequest{Name: "scan_files", Purpose: "List files in repo", ReadOnly: true},
+			)
+			wantTier := CostTierComplex
+			wantShadow := uint64(1) // explicit tier only
+			if tc.shadow || tc.gated {
+				wantTier = ""
+				wantShadow = 3
+			}
+			wantEq(t, tasks[0].CostTier, wantTier, "automatic tier")
+			wantEq(t, tasks[1].CostTier, CostTierCritical, "explicit tier")
+			wantEq(t, tasks[2].CostTier, wantTier, "automatic scout tier")
+			f.claim("t_auto", w.Name)
+			f.complete("t_auto", w.Name, v.Name, "verified change")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			noErr(t, h.mgr.flushJevHooks(ctx), "flush hooks")
+			noErr(t, runner.Flush(ctx), "flush runner")
+			noErr(t, live.Flush(ctx), "flush live runner")
+			wantEq(t, liveCalls.Load(), int32(0), "isolated task stayed off live runner")
+			wantEq(t, calls.Load(), int32(3), "one cost request per task")
+			counters := h.mgr.DecisionsTelemetry().BySourceHook[tc.source][decisions.HookCostRouter]
+			wantEq(t, counters.Eligible, uint64(3), "eligible")
+			wantEq(t, counters.Submitted, uint64(3), "submitted")
+			wantEq(t, counters.Evaluated, uint64(3), "evaluated")
+			wantEq(t, counters.ShadowOnly, wantShadow, "shadow-only")
+			wantEq(t, counters.Applied, 3-wantShadow, "applied")
+			wantEq(t, counters.Labeled, uint64(1), "accepted task labeled once")
+			if isNonLiveDecisionSource(tc.source) {
+				wantEq(t, counters.Isolated, uint64(3), "isolated")
+			}
+			rows, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookCostRouter, Since: time.Now().Add(-time.Minute)})
+			noErr(t, err, "joined costs")
+			wantEq(t, len(rows), 3, "one observation per task")
+			baselines := map[string]string{"t_auto": CostTierStandard, "t_explicit": CostTierComplex, "scan_files": CostTierTrivial}
+			for _, row := range rows {
+				name := row.Observation.TaskName
+				wantEq(t, row.Observation.NodeID, name, "node id")
+				wantEq(t, row.Observation.RunID, f.id, "run id")
+				wantTrue(t, row.Outcome != nil, "missing outcome for %s", name)
+				wantEq(t, row.Outcome.BaselineLabel, baselines[name], "clamped pre-upgrade baseline for "+name)
+				delete(baselines, name)
+				if name == "t_auto" {
+					wantTrue(t, row.Outcome.OutcomeSuccess != nil && *row.Outcome.OutcomeSuccess && row.Outcome.ActualLabel != "", "missing finalized outcome: %+v", row.Outcome)
+				}
+			}
+			wantEq(t, len(baselines), 0, "all tasks joined")
+		})
+	}
 }

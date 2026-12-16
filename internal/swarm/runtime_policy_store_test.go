@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func rpStrPtr(s string) *string  { return &s }
+func rpStrPtr(s string) *string { return &s }
 func rpInt64Ptr(v int64) *int64 { return &v }
 
 func TestValidateRuntimePolicyOverride(t *testing.T) {
@@ -118,6 +118,7 @@ func TestRuntimePolicyOverride_PersistApplyClearAndGuards(t *testing.T) {
 	t.Setenv(EnvTaperTreatmentPct, "50")
 	t.Setenv(EnvTaperStartRoutingEnabled, "true")
 	t.Setenv(EnvCompactMode, TaperModeOff)
+	t.Setenv(EnvCompactAdaptive, "true")
 
 	mgr, err := NewManager(nil, dataDir, dataDir, nil)
 	noErr(t, err, "NewManager")
@@ -140,6 +141,7 @@ func TestRuntimePolicyOverride_PersistApplyClearAndGuards(t *testing.T) {
 		},
 		Compact: &ContextCompactPolicyPatch{
 			Mode:         rpStrPtr(TaperModeShadow),
+			Adaptive:     boolPtr(false),
 			TreatmentPct: intPtr(0),
 		},
 	}
@@ -159,6 +161,7 @@ func TestRuntimePolicyOverride_PersistApplyClearAndGuards(t *testing.T) {
 	wantEq(t, taper2.TreatmentPct, 100, "mgr2 treatment pct 100")
 	wantTrue(t, !taper2.StartRoutingEnabled, "mgr2 start_routing_enabled false")
 	wantEq(t, mgr2.DynamicModelPolicy().Mode, TaperModeActive, "Manager DynamicModelPolicy reflects override")
+	wantTrue(t, !compact2.Adaptive, "explicit false adaptive override")
 	wantEq(t, compact2.Mode, TaperModeShadow, "mgr2 compact mode shadow")
 	wantEq(t, mgr2.ContextCompactPolicy().Mode, TaperModeShadow, "Manager ContextCompactPolicy reflects override")
 
@@ -168,6 +171,7 @@ func TestRuntimePolicyOverride_PersistApplyClearAndGuards(t *testing.T) {
 	noErr(t, err, "ApplyRuntimePolicyOverride after clear")
 	wantTrue(t, !exists3, "override cleared")
 	wantEq(t, taper3.Mode, TaperModeAB, "reverted taper mode")
+	wantTrue(t, compact3.Adaptive, "reverted adaptive mode")
 	wantEq(t, compact3.Mode, TaperModeOff, "reverted compact mode")
 
 	// Symlink guard rejects symlink targets.

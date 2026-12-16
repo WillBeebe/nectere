@@ -395,6 +395,44 @@ func TestContextCompactController_LifecycleOffloadAndTrialFlush(t *testing.T) {
 	wantEq(t, rep.Cohorts[0].Treatments[0].AcceptedCount, 1, "AcceptedCount=1")
 }
 
+func TestLocalCompactionCapabilityAndSafeResume(t *testing.T) {
+	h, tls, _ := newTaperTestHarness(t, nil)
+	h.mgr.watchdog.Stop()
+	f := h.initSwarm("compact-coord", "Compact guards", "Resume only interrupted workers", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	worker := spawnTaperable(f, "worker", "pro-next")
+	spawnParked(f, "verifier", RoleVerifier, "opus-high")
+	f.task("compact", "Test compaction", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"compact.go"} })
+	rec := claimAndWake(f, "compact", worker.Name)
+	cid := f.conv(worker.Name)
+	tls.setSessionState(cid, lsclient.SessionState{Status: "CASCADE_RUN_STATUS_RUNNING", StepCount: 20})
+	before := len(tls.sentFor(cid))
+	apply := func(trigger string, gen uint64) bool {
+		_, ok := h.mgr.contextCompact.applyLocalCompaction(h.ctx, f.live(), f.id, cid, worker.Name, rec.Name, gen,
+			synthCodeProNext, decisions.MeteringClassWTU, 3, trigger, 1, 180_000, .99, "decision", DefaultContextCompactPolicy())
+		return ok
+	}
+	tls.compactDisabled.Store(true)
+	wantTrue(t, !apply("mid_task", rec.Generation), "plain prompts cannot compact")
+	tls.compactDisabled.Store(false)
+	wantTrue(t, !apply("mid_task", rec.Generation+1), "a stale generation must not be interrupted")
+	wantTrue(t, !apply("task_boundary", rec.Generation), "a running worker is no longer idle at the boundary")
+	wantEq(t, len(tls.cancelledList()), 0, "no cancellations for ineligible workers")
+	wantEq(t, len(tls.sentFor(cid)), before, "no unsupported or stale compaction turn")
+
+	tls.locked(func() { tls.failNextSend[cid] = 1 })
+	wantTrue(t, !apply("mid_task", rec.Generation), "fallback must not count as applied compaction")
+	wantEq(t, len(tls.cancelledList()), 1, "one pause")
+	sent := tls.sentFor(cid)
+	wantEq(t, len(sent), before+1, "one successful fallback")
+	fallback := sent[len(sent)-1]
+	wantTrue(t, !fallback.Compact && fallback.CheckpointModel == "" && fallback.PlanModel == synthCodeProNext,
+		"fallback must continue on the original model without compaction: %+v", fallback)
+	wantContains(t, fallback.Prompt, "nex_work_report", "fallback must retain the report instruction")
+	wantContains(t, fallback.ClientMessageID, "-fallback", "fallback must be independently idempotent")
+}
+
 func TestContextCompactController_RemoteComlinkProgressAndCompaction(t *testing.T) {
 	tr := &compactTestTransport{}
 	h, tls, runner := newTaperTestHarness(t, tr)
@@ -601,7 +639,24 @@ func TestModelTaper_CrossCheckpointCompactPiggyback(t *testing.T) {
 	wantTrue(t, lastLocal.Compact, "local model_tier switch >= 48k must set Compact=true")
 	wantEq(t, lastLocal.CheckpointModel, synthCodeLite, "local model_tier switch must offload CheckpointModel to Flash Lite")
 
-	// 2. Remote Comlink model_tier cross-checkpoint switch (pro-next -> flash-next) at 55k.
+	// The same switch must still work on a driver with no native compaction.
+	tls.compactDisabled.Store(true)
+	wPlain := spawnTaperable(f, "w-plain", "pro-next")
+	f.task("plain", "Switch models only", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"plain.go"} })
+	claimAndWake(f, "plain", wPlain.Name)
+	plainConv := f.conv(wPlain.Name)
+	tls.setSessionState(plainConv, lsclient.SessionState{
+		Status: "CASCADE_RUN_STATUS_RUNNING", StepCount: 10,
+		Usage: &lsclient.TokenUsage{LastCallContextTokens: 55_000, InputTokens: 5_000, CacheReadTokens: 50_000, ModelCalls: 3},
+	})
+	sw, _, err = h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "plain", wPlain.Name)
+	noErr(t, err, "plain local taper")
+	sentPlain := tls.sentFor(plainConv)
+	wantTrue(t, sw && len(sentPlain) > 0, "expected a local model change")
+	plain := sentPlain[len(sentPlain)-1]
+	wantTrue(t, !plain.Compact && plain.CheckpointModel == "" && plain.PlanModel == synthCodeFlashNext,
+		"expected a model change without compaction: %+v", plain)
+	// 2. A remote peer can compact even when the parent driver cannot.
 	remConv := "comlink:peer-sw:rem-sw"
 	wRem := attachComlinkMemberForTest(f, "w-rem-sw", "pro-next", "peer-sw", remConv)
 	f.task("t_rem_sw", "Remote model_tier switch", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"b.go"} })
@@ -633,6 +688,7 @@ func TestModelTaper_CrossCheckpointCompactPiggyback(t *testing.T) {
 	wantEq(t, remReqs[0].TargetModelEnum, synthCodeFlashNext, "remote TargetModelEnum=flash-next")
 	wantTrue(t, remReqs[0].Compact, "remote model_tier switch >= 48k must set Compact=true")
 	wantEq(t, remReqs[0].CheckpointModel, synthCodeLite, "remote model_tier switch must set CheckpointModel=lite")
+	tls.compactDisabled.Store(false)
 
 	// 3. Same-checkpoint thinking_effort switch (opus-high -> opus-medium, WTU) at 120k must NOT compact, yet still offloads CheckpointModel.
 	wOpus := spawnTaperable(f, "w-opus", "opus-high")

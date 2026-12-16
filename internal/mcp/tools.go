@@ -361,6 +361,7 @@ func buildToolDefinitions() []ToolDef {
 			InputSchema: obj(map[string]any{
 				"swarm_id":      str("Optional swarm ID (inferred from current conversation when omitted)"),
 				"after_seq":     intP("Previous swarm.board_seq returned by status. Pair with wait_seconds to keep the current conversation waiting for board activity."),
+				"status_digest": str("Pass 'start' for a full status with a digest. Echo it with after_seq for a short unchanged reply when coordination is unchanged. Ignores heartbeat and sampling counters. Omit for a full refresh."),
 				"include_quota": boolP("Include owning harness quota pools, remaining percentages, resets, member assignments and observed tree tokens. Shared readings can include concurrent work."),
 				"wait_seconds":  intP("Wait for a change from after_seq for up to 1–20 seconds. Default 0 returns immediately. Paused or finished swarms return immediately."),
 			}),

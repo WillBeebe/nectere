@@ -260,6 +260,11 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	return c.StartCascade(normalizeCtx(ctx), params)
 }
 
+func (d *Driver) SupportsContextCompact(cascadeID string) bool {
+	c, err := d.liveClient()
+	return err == nil && c.SupportsContextCompact(cascadeID)
+}
+
 func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.SendMessageParams) error {
 	c, err := d.liveClient()
 	if err != nil {

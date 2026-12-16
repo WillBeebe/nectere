@@ -2,9 +2,12 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -182,7 +185,67 @@ func (e *Executor) dispatchSwarmStatus(ctx context.Context, swarmID, callerConvI
 		txt += footer
 		out["workspace_peers"] = peers
 	}
-	return out, txt, nil
+	prior := strArg(args, "status_digest")
+	if prior == "" {
+		return out, txt, nil
+	}
+	digest := coordinationDigest(snap, out, txt)
+	if digest == "" {
+		return out, txt, nil
+	}
+	if digest == prior && args["after_seq"] != nil && uint64(afterSeq) == snap.BoardSeq &&
+		snap.Status == swarm.SwarmStatusActive && !snap.Paused && !snap.Archived &&
+		!boolArg(args, "include_quota") && args["set_ui_prefs"] == nil && !hasPendingAttention(snap) {
+		out = map[string]any{
+			"unchanged":       true,
+			"swarm":           map[string]any{"swarm_id": snap.SwarmID, "board_seq": snap.BoardSeq, "status": snap.Status},
+			"latest_card_gen": latestCardGen,
+		}
+		if totalTokens > 0 {
+			out["total_tokens"] = totalTokens
+		}
+		txt = fmt.Sprintf("Coordination unchanged at board #%d.", snap.BoardSeq)
+	}
+	out["status_digest"] = digest
+	return out, txt + "\nstatus_digest=" + digest, nil
+}
+
+// Receipts, review state and peer activity can change without advancing the
+// board. Compare the caller's full view, ignoring only sampling noise. Known
+// token totals are sent even on a match. The digest is a cache validator,
+// never an authorization or proof. A serialization failure forces a full read.
+func coordinationDigest(snap *swarm.SwarmSnapshot, out map[string]any, text string) string {
+	view := maps.Clone(out)
+	delete(view, "total_tokens")
+	s := *snap
+	s.RuntimeMetrics = nil
+	s.Members = maps.Clone(snap.Members)
+	for name, member := range s.Members {
+		m := *member
+		m.LastActiveAt = time.Time{}
+		s.Members[name] = &m
+	}
+	view["swarm"] = &s
+	if disc, ok := view["discovery"].(*swarm.SwarmGoalDiscovery); ok {
+		d := *disc
+		d.CacheMissValidations = 0
+		view["discovery"] = &d
+	}
+	h := sha256.New()
+	if err := json.NewEncoder(h).Encode(view); err != nil {
+		return ""
+	}
+	h.Write([]byte(text))
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:16])
+}
+
+func hasPendingAttention(snap *swarm.SwarmSnapshot) bool {
+	for _, event := range snap.Attention {
+		if event.Pending {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Executor) dispatchWait(explicitSwarmID, swarmID, callerConvID string, args map[string]any) (any, string, error) {
@@ -202,7 +265,7 @@ func (e *Executor) dispatchWait(explicitSwarmID, swarmID, callerConvID string, a
 		e.Swarms.RecordMCPActivity(callerConvID)
 		out := formatWaitStructured(res)
 		out["swarm_id"], out["board_seq"] = sid, seq
-		txt := fmt.Sprintf("Stay in this chat to deliver the swarm results. Read nex_swarm_status(swarm_id=%q) now. Review the reported artifacts and resolve authorized tasks. While waiting for workers or reviewers, call nex_swarm_status with this swarm_id, after_seq set to the latest status swarm.board_seq (currently %d), and wait_seconds=20. Finish the swarm once its tasks are settled, then reply here with the findings, files changed, and checks run.", sid, seq)
+		txt := fmt.Sprintf("Stay in this chat. Call nex_swarm_status(swarm_id=%q, status_digest=\"start\"). Review artifacts and resolve authorized tasks. While waiting, repeat with the latest status_digest, after_seq=swarm.board_seq (currently %d) and wait_seconds=20. Omit status_digest for a full refresh. When settled, finish the swarm and reply here with findings, files changed and checks run.", sid, seq)
 		return out, txt, nil
 	}
 	res, err := e.Swarms.MarkWaitMulti(callerConvID, waitScope, wakeMode)

@@ -242,7 +242,7 @@ func (m *Manager) CanJevRouteCostTier(swarmID string) bool {
 	return !m.costRouterSuppressedByTaper(swarmID)
 }
 
-func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskRecord) {
+func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskRecord, costs []taskCostEvaluation) {
 	if m == nil || bctx == nil || len(tasks) == 0 {
 		return
 	}
@@ -262,23 +262,21 @@ func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskReco
 	}
 	if target == nil {
 		if isNonLiveDecisionSource(src) && m.jevState.Load() != nil {
-			var nonNil uint64
-			for _, rec := range tasks {
-				if rec != nil {
-					nonNil++
+			m.recordDecisionEligible(src, decisions.HookPlanLint, 1)
+			m.recordDecisionIsolated(src, decisions.HookPlanLint, 1)
+			var uncounted uint64
+			for i, rec := range tasks {
+				if rec != nil && (i >= len(costs) || costs[i].source != src) {
+					uncounted++
 				}
 			}
-			if nonNil > 0 {
-				m.recordDecisionEligible(src, decisions.HookPlanLint, 1)
-				m.recordDecisionIsolated(src, decisions.HookPlanLint, 1)
-				m.recordDecisionEligible(src, decisions.HookCostRouter, nonNil)
-				m.recordDecisionIsolated(src, decisions.HookCostRouter, nonNil)
-			}
+			m.recordDecisionEligible(src, decisions.HookCostRouter, uncounted)
+			m.recordDecisionIsolated(src, decisions.HookCostRouter, uncounted)
 		}
 		return
 	}
 	items := make([]jevTaskCreateItem, 0, len(tasks))
-	for _, rec := range tasks {
+	for i, rec := range tasks {
 		if rec == nil {
 			continue
 		}
@@ -296,6 +294,10 @@ func (m *Manager) jevOnCreateTasksBatch(bctx *jevBatchContext, tasks []*TaskReco
 			witnessCount:      len(rec.RequiredWitnesses),
 			heavyCompute:      rec.HeavyCompute,
 			readOnly:          rec.ReadOnly,
+		}
+		if i < len(costs) && costs[i].runner == target.runner && costs[i].source == src {
+			item.costDecisionID = costs[i].decisionID
+			item.costBaseline = costs[i].baseline
 		}
 		items = append(items, item)
 	}

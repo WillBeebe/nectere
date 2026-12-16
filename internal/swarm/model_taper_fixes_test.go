@@ -532,6 +532,7 @@ func TestModelTaper_Fixes_P0MidTaskAnnealMinRankFloorAndCommitGuard(t *testing.T
 	noErr(t, err, "mid-task critical floor")
 	wantTrue(t, !swCrit && actCrit == "keep", "CostTierCritical must block mid-task taper_model (got sw=%v act=%q)", swCrit, actCrit)
 	wantEq(t, f.state().Members[wCrit.Name].ModelEnum, synthCodeProNext, "CostTierCritical keeps pro-next")
+	wantEq(t, len(tr.snapshotReqs(decisions.HookModelTaper)), 0, "no Jev call when no legal rung or possible split hint")
 
 	// 2. CostTierStandard (floor=2) with AllowLiteTail=true: flash-next MUST NOT taper down to flash-lite.
 	wStd := spawnTaperable(f, "w-std", "flash-next")

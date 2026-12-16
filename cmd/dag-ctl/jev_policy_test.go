@@ -147,6 +147,7 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 		"--treatment-pct", "100",
 		"--start-routing=false",
 		"--compact-mode", "ab",
+		"--compact-adaptive=false",
 		"--apply-active",
 	}, &out, deps); err != nil {
 		t.Fatalf("runJev policy set: %v", err)
@@ -165,7 +166,7 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 	if _, leaked := taperReq["allow_lite_tail"]; leaked {
 		t.Fatalf("unset flag allow_lite_tail leaked into taper patch: %+v", taperReq)
 	}
-	if compactReq["mode"] != "ab" || gotBodies[0]["apply_to_active_swarms"] != true {
+	if compactReq["mode"] != "ab" || compactReq["adaptive"] != false || gotBodies[0]["apply_to_active_swarms"] != true {
 		t.Fatalf("unexpected compact/apply payload: %+v", gotBodies[0])
 	}
 

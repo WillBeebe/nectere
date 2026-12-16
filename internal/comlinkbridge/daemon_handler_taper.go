@@ -65,6 +65,7 @@ func NewRemoteMidTaskTaperFunc(fed *FederationBridge) swarm.RemoteMidTaskTaperFu
 			InterruptOverheadMs: ack.InterruptOverheadMs,
 			StepCount:           stepCount,
 			Applied:             ack.Switched && err == nil,
+			CompactSkipped:      ack.CompactSkipped,
 		}, err
 	}
 }

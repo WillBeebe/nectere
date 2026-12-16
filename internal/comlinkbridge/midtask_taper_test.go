@@ -194,7 +194,10 @@ type midTaskMockLS struct {
 	waitEnterCh            chan int
 	cancelCh               chan recordedCancelCall
 	sendCh                 chan lsclient.SendMessageParams
+	compactDisabled        atomic.Bool
 }
+
+func (m *midTaskMockLS) SupportsContextCompact(string) bool { return !m.compactDisabled.Load() }
 
 var (
 	_ lsclient.API                  = (*midTaskMockLS)(nil)
@@ -1515,6 +1518,42 @@ func TestMidTaskTaperParentSwarmGlueEndToEnd(t *testing.T) {
 }
 
 func TestMidTaskTaperCheckpointAndCompactForwardingAndFallback(t *testing.T) {
+	t.Run("unsupported_host_keeps_model_switch_only", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rig := setupTwoPeerMidTaskRig(t, 2*time.Second)
+		rig.workerLS.compactDisabled.Store(true)
+		swarmID := rig.dispatchTask(t, ctx, "plain_switch")
+		_ = mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 1")
+		taperFn := NewRemoteMidTaskTaperFunc(rig.parentBridge.Federation)
+		req := swarm.RemoteMidTaskTaperRequest{
+			SwarmID: swarmID, MemberName: "rem-worker", Peer: "worker-host", TaskName: "plain_switch",
+			Generation: 1, Action: "compact_now", TargetModelEnum: "MODEL_GEMINI_PRO",
+			Compact: true, CheckpointModel: "MODEL_GEMINI_FLASH_LITE",
+		}
+		res, err := taperFn(ctx, req)
+		must(t, err)
+		check(t, !res.Applied && res.CompactSkipped && res.Reason == "compact_unsupported",
+			"expected explicit compact skip, got %+v", res)
+		check(t, len(rig.workerLS.cancelCalls()) == 0 && len(rig.workerLS.sendCalls()) == 1,
+			"unsupported standalone compaction must not interrupt the worker")
+
+		req.Action = "taper_model"
+		req.TargetModelEnum = "MODEL_GEMINI_FLASH_NEXT"
+		res, err = taperFn(ctx, req)
+		must(t, err)
+		check(t, res.Applied && res.CompactSkipped, "expected plain model switch, got %+v", res)
+		sends := rig.workerLS.sendCalls()
+		check(t, len(sends) == 2 && sends[1].PlanModel == req.TargetModelEnum && !sends[1].Compact &&
+			sends[1].CheckpointModel == "", "expected model switch without compaction, got %+v", sends)
+		_ = mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 2")
+		rig.workerLS.finishCascade(rig.workerLS.firstCascadeID(), `{"summary":"Switched","outcome":"completed","content":"ok"}`)
+		waitUntil(t, 5*time.Second, "plain_switch reported", func() bool {
+			st, found := rig.parentMgr.GetSwarm(swarmID)
+			return found && st.Tasks["plain_switch"] != nil && st.Tasks["plain_switch"].ReportOutcome == nex.WorkCompleted
+		})
+	})
+
 	t.Run("checkpoint_telemetry_forwarding_and_compact_primary_resume", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

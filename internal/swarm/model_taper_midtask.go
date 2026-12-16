@@ -18,33 +18,33 @@ import (
 // maybeTriggerWatchdogTaper is called non-blockingly from swarmWatchdog.tick on
 // step milestones for active local RUNNING workers and eligible remote Comlink
 // workers with fresh cached progress.
-func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, target watchedMember, sum lsclient.TrajectorySummary) {
+func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, target watchedMember, sum lsclient.TrajectorySummary) bool {
 	if c == nil || c.mgr == nil || c.closed.Load() || !target.taperEligible || target.activeTaskName == "" {
-		return
+		return false
 	}
 	if c.mgr.JevRunner() == nil {
-		return
+		return false
 	}
 	if activeconv.IsExecConvID(target.convID) {
-		return
+		return false
 	}
 
 	var stepCount uint32
 	if isComlinkConvID(target.convID) {
 		if !c.isParentMidTaskComlinkEnabled(target.swarmID) {
-			return
+			return false
 		}
 		rSnap, ok := c.latestFreshRemoteProgressForTask(target.swarmID, target.memberName, target.activeTaskName, 0)
 		if !ok || !remoteProgressRunnableForTaper(rSnap) {
-			return
+			return false
 		}
 		stepCount = uint32(max(0, rSnap.StepCount))
 	} else {
 		if sum.Killed || len(sum.WaitingSteps) > 0 {
-			return
+			return false
 		}
 		if !strings.Contains(strings.ToUpper(sum.Status), "RUNNING") {
-			return
+			return false
 		}
 		stepCount = sum.StepCount
 	}
@@ -54,14 +54,14 @@ func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, tar
 		pol.Mode = target.swarmPolicyMode
 	}
 	if !isTaperEnabledMode(pol.Mode) {
-		return
+		return false
 	}
 	minSteps := pol.MinStepsBeforeTaper
 	if target.taperMinSteps > 0 {
 		minSteps = target.taperMinSteps
 	}
 	if int(stepCount) < minSteps {
-		return
+		return false
 	}
 	checkInterval := pol.CheckIntervalSteps
 	if target.taperCheckIntervalSteps > 0 {
@@ -72,12 +72,12 @@ func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, tar
 	c.mu.Lock()
 	if _, busy := c.evalInFlight[scKey]; busy {
 		c.mu.Unlock()
-		return
+		return true // let the ongoing check schedule any follow-up
 	}
 	prevStep := c.lastEvalStep[scKey]
 	if prevStep > 0 && stepCount >= prevStep && stepCount < prevStep+uint32(max(1, checkInterval)) {
 		c.mu.Unlock()
-		return
+		return false
 	}
 	c.evalInFlight[scKey] = struct{}{}
 	c.lastEvalStep[scKey] = stepCount
@@ -96,13 +96,19 @@ func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, tar
 		}
 		evalCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
 		defer cancel()
-		_, _, _ = c.evaluateMidTaskTaperCore(evalCtx, target.swarmID, target.activeTaskName, target.memberName, stepCount, true)
+		switched, _, _ := c.evaluateMidTaskTaperCore(evalCtx, target.swarmID, target.activeTaskName, target.memberName, stepCount, true)
+		// A checkpoint change can already include /compact. Never issue two
+		// competing cancellations or a second interruption on the same tick.
+		if !switched && baseCtx.Err() == nil && c.mgr.contextCompact != nil {
+			c.mgr.contextCompact.maybeTriggerWatchdogCompact(w, target, sum)
+		}
 	}
 	if w != nil && w.Watchdog != nil {
 		w.Go(run)
 	} else {
 		go run(context.Background())
 	}
+	return true
 }
 
 // MaybeEvaluateMidTaskTaper inspects live Antigravity LS SessionState for an active
@@ -273,6 +279,10 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	}
 	ls.mu.RUnlock()
 
+	if _, busy := c.mgr.sessionEvaluations.LoadOrStore(convID, struct{}{}); busy {
+		return false, "", nil
+	}
+	defer c.mgr.sessionEvaluations.Delete(convID)
 	if !lastSwitchAt.IsZero() && now.Sub(lastSwitchAt) < time.Duration(pol.SwitchCooldownSec)*time.Second {
 		return false, "", nil
 	}
@@ -466,6 +476,11 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		}
 	}
 
+	// With neither direction available, only a possible graph advisory
+	// justifies spending a model call. Preserve churn history for large tasks.
+	if !hasDown && !hasUp && (!pol.GraphPropagationEnabled || len(ownedPaths) < defaultGraphSplitMinOwnedPaths) {
+		return false, routing.ActionKeep, nil
+	}
 	canTaperThinking := cat == ModelExpCategoryThinkingEffort && hasDown
 	canTaperModel := cat == ModelExpCategoryModelTier && hasDown
 	canEscalate := hasUp
@@ -661,7 +676,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 				if reporting {
 					return false, "", nil
 				}
-				if !c.isTaskStillActiveSameGen(ls, canonTask, snapGen, normMem) {
+				if !activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
 					return false, "", nil
 				}
 				rem := time.Until(deadline)
@@ -688,13 +703,12 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		if rep2, unsafe2 := sessionStateUnsafeToInterrupt(ss); rep2 || unsafe2 {
 			return false, "", nil
 		}
-		if !c.isTaskStillActiveSameGen(ls, canonTask, snapGen, normMem) {
+		remoteCompactNow, remoteCkptModel = c.resolveMidTaskSwitchCompact(
+			ctx, key, snapGen, cat, cpGroup, tgtGroup, curLabel, curEnum, curRequested, target, ss.Usage, modelsSnap,
+		)
+		if !activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
 			return false, "", nil
 		}
-
-		remoteCompactNow, remoteCkptModel = c.resolveMidTaskSwitchCompact(
-			ctx, cat, cpGroup, tgtGroup, curLabel, curEnum, curRequested, target, ss.Usage, modelsSnap,
-		)
 
 		c.setTaperInFlight(flightKey)
 		defer c.clearTaperInFlight(flightKey)
@@ -737,6 +751,9 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		if !remoteRes.Applied {
 			return false, "", nil
 		}
+		if remoteRes.CompactSkipped {
+			remoteCompactNow, remoteCkptModel = false, ""
+		}
 	} else {
 		// SafeStepGate: re-inspect live SessionState right before interrupt (fail closed on fetch error/nil)
 		// and NEVER interrupt WaitingStepCount>0, WAITING status, ActiveMutatingTool, or ReportingWork.
@@ -766,7 +783,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 				if reporting {
 					return false, "", nil
 				}
-				if !c.isTaskStillActiveSameGen(ls, canonTask, snapGen, normMem) {
+				if !activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
 					return false, "", nil
 				}
 				rem := time.Until(deadline)
@@ -794,7 +811,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			return false, "", nil
 		}
 
-		if !c.isTaskStillActiveSameGen(ls, canonTask, snapGen, normMem) {
+		if !activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
 			return false, "", nil
 		}
 
@@ -827,9 +844,10 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 
 	localCompactNow := false
 	localCkptModel := ""
-	if !isRemote {
+	canCompactLocal := !isRemote && lsclient.SupportsContextCompact(c.mgr.ls, convID)
+	if canCompactLocal {
 		localCompactNow, localCkptModel = c.resolveMidTaskSwitchCompact(
-			ctx, cat, cpGroup, tgtGroup, curLabel, curEnum, curRequested, target, ss.Usage, modelsSnap,
+			ctx, key, snapGen, cat, cpGroup, tgtGroup, curLabel, curEnum, curRequested, target, ss.Usage, modelsSnap,
 		)
 	}
 
@@ -850,7 +868,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		curTask := ls.aggregate.Task(canonTask)
 		curMem := ls.aggregate.Member(normMem)
 		if curTask != nil && curTask.Status == TaskStatusActive && curTask.Generation == snapGen && curTask.Assignee == normMem &&
-			curMem != nil && curMem.State != MemberStateKilled && !curMem.WaitingExplicit && !isMemberProtectedFromTaper(curMem, curPol) {
+			curMem != nil && curMem.ConversationID == convID && curMem.State != MemberStateKilled && !curMem.WaitingExplicit && !isMemberProtectedFromTaper(curMem, curPol) {
 			if routing.CanCommitMidTaskAction(taperAction, curTask.Generation, curMem.AnnealBlockedGen, curMem.ExplicitModelPin, curMem.AllowSpillover) &&
 				c.targetPassesCommitGuardsLocked(ls, curTask, curMem, target) {
 				prevLabel = nonEmpty(curMem.ModelLabel, nonEmpty(curMem.ModelRequested, nonEmpty(curMem.ModelEnum, "default")))
@@ -979,13 +997,17 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		} else {
 			latestUsage = ss.Usage
 		}
-		compactNow, ckptModel := c.resolveMidTaskSwitchCompact(
-			ctx, cat, cpGroup, tgtGroup, prevRawLabel, prevEnum, prevRequested, target, latestUsage, modelsSnap,
-		)
-		if compactNow && c.mgr.contextCompact != nil {
-			c.mgr.contextCompact.recordPiggybackCompact(swarmID, canonTask, snapGen, sessionContextTokens(latestUsage))
+		compactNow, ckptModel := localCompactNow, localCkptModel
+		if canCompactLocal && sessionContextTokens(latestUsage) != sessionContextTokens(ss.Usage) {
+			compactNow, ckptModel = c.resolveMidTaskSwitchCompact(
+				ctx, key, snapGen, cat, cpGroup, tgtGroup, prevRawLabel, prevEnum, prevRequested, target, latestUsage, modelsSnap,
+			)
 		}
 
+		// The usage and checkpoint lookups above can outlive the lease.
+		if !activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
+			return false, "", nil
+		}
 		// Send idempotent continuation prompt outside ls.mu with new PlanModel.
 		msgID := fmt.Sprintf("nectere-taper-%s-%s-g%d-s%d-%s", swarmID, sanitizeName(canonTask), snapGen, newTaperSwitches, sanitizeName(target.Enum))
 		contPrompt := fmt.Sprintf(
@@ -1002,6 +1024,20 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			ClientMessageID: msgID,
 		})
 		sCancel()
+		if sendErr == nil && compactNow && c.mgr.contextCompact != nil {
+			c.mgr.contextCompact.recordPiggybackCompact(swarmID, canonTask, snapGen, sessionContextTokens(latestUsage))
+		}
+		if sendErr != nil && !lsclient.IsRateLimitErr(sendErr) && (compactNow || ckptModel != "") &&
+			ctx.Err() == nil && c.mgr.contextCompact != nil && c.mgr.contextCompact.safeIdle(ctx, convID) &&
+			activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
+			// The switch is already committed. A rejected checkpoint must
+			// not leave an idle worker stranded on the new model.
+			fCtx, cancel := context.WithTimeout(ctx, c.actionRPCTimeout)
+			sendErr = c.mgr.ls.SendUserCascadeMessage(fCtx, lsclient.SendMessageParams{
+				CascadeID: convID, Prompt: contPrompt, PlanModel: target.Enum, ClientMessageID: msgID + "-fallback",
+			})
+			cancel()
+		}
 		if sendErr != nil && lsclient.IsRateLimitErr(sendErr) {
 			c.mgr.handleMemberRateLimit(swarmID, normMem, target.Enum)
 		}
@@ -1207,6 +1243,8 @@ func (c *dynamicModelController) fetchSessionState(ctx context.Context, convID s
 
 func (c *dynamicModelController) resolveMidTaskSwitchCompact(
 	ctx context.Context,
+	key taperTaskKey,
+	gen uint64,
 	cat, cpGroup, tgtGroup string,
 	fromLabel, fromEnum, fromReq string,
 	target TaperRungDecision,
@@ -1217,12 +1255,15 @@ func (c *dynamicModelController) resolveMidTaskSwitchCompact(
 		return false, ""
 	}
 	compactPol := c.mgr.ContextCompactPolicy()
+	if compactPol.Mode == TaperModeOff {
+		return false, ""
+	}
 	fromCkpt := InferModelCheckpoint(fromLabel, fromEnum, fromReq)
 	toCkpt := nonEmpty(target.Checkpoint, InferModelCheckpoint(target.Label, target.Enum, target.Alias))
 	crossCheckpoint := cat == ModelExpCategoryModelTier ||
 		(fromCkpt != "" && toCkpt != "" && !strings.EqualFold(fromCkpt, toCkpt)) ||
 		(tgtGroup != "" && cpGroup != "" && !strings.EqualFold(tgtGroup, cpGroup))
-	if crossCheckpoint && compactPol.CompactOnModelSwitch {
+	if crossCheckpoint && c.mgr.contextCompact.canCompactOnSwitch(key, gen, compactPol) {
 		minCtx := compactPol.MinWTUCtxTokens
 		if cat == ModelExpCategoryModelTier && compactPol.RotateBoundaryCtxTokens > 0 &&
 			(minCtx <= 0 || compactPol.RotateBoundaryCtxTokens < minCtx) {

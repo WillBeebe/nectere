@@ -67,23 +67,29 @@ var compactSchemaReady sync.Map
 // CompactEvalEvent captures one context_compact decision evaluation or applied compaction.
 // Pointer-containing fields precede scalar fields.
 type CompactEvalEvent struct {
-	At              time.Time `json:"at"`
-	TriggerPoint    string    `json:"trigger_point"`
-	Action          string    `json:"action"`
-	BaselineAction  string    `json:"baseline_action"`
-	DecisionID      string    `json:"decision_id,omitempty"`
-	Reason          string    `json:"reason,omitempty"`
-	Confidence      float64   `json:"confidence"`
-	Urgency         float64   `json:"urgency,omitempty"`
-	CtxBeforeTokens int64     `json:"ctx_before_tokens"`
-	CtxAfterTokens  int64     `json:"ctx_after_tokens,omitempty"`
-	CallsAtEval     int       `json:"calls_at_eval"`
-	StepCount       int       `json:"step_count"`
-	IdleSeconds     int64     `json:"idle_seconds,omitempty"`
-	OverheadMs      int64     `json:"overhead_ms,omitempty"`
-	CacheCold       bool      `json:"cache_cold,omitempty"`
-	Applied         bool      `json:"applied,omitempty"`
-	ContextBloated  bool      `json:"context_bloated,omitempty"`
+	At                   time.Time `json:"at"`
+	TriggerPoint         string    `json:"trigger_point"`
+	Action               string    `json:"action"`
+	BaselineAction       string    `json:"baseline_action"`
+	DecisionID           string    `json:"decision_id,omitempty"`
+	Reason               string    `json:"reason,omitempty"`
+	Confidence           float64   `json:"confidence"`
+	Urgency              float64   `json:"urgency,omitempty"`
+	CtxBeforeTokens      int64     `json:"ctx_before_tokens"`
+	CtxAfterTokens       int64     `json:"ctx_after_tokens,omitempty"`
+	CallsAtEval          int       `json:"calls_at_eval"`
+	StepCount            int       `json:"step_count"`
+	IdleSeconds          int64     `json:"idle_seconds,omitempty"`
+	OverheadMs           int64     `json:"overhead_ms,omitempty"`
+	CacheCold            bool      `json:"cache_cold,omitempty"`
+	Applied              bool      `json:"applied,omitempty"`
+	ContextBloated       bool      `json:"context_bloated,omitempty"`
+	HistorySamples       int       `json:"history_samples,omitempty"`
+	RemainingCallsP90    int       `json:"remaining_calls_p90,omitempty"`
+	PredictedTokensSaved int64     `json:"predicted_tokens_saved,omitempty"`
+	PredictedUSDSaved    float64   `json:"predicted_usd_saved,omitempty"`
+	WouldKeep            bool      `json:"would_keep,omitempty"`
+	LocalKeep            bool      `json:"local_keep,omitempty"`
 }
 
 // CompactTrial persists one task-level (or session-level) compaction trial row.
@@ -156,6 +162,10 @@ type CompactArmStats struct {
 	AcceptRatePct                  float64 `json:"accept_rate_pct"`
 	Gen1AcceptRatePct              float64 `json:"gen1_accept_rate_pct"`
 	TotalEvals                     int     `json:"total_evals"`
+	CostValidCount                 int     `json:"cost_valid_count"`
+	TotalSwitchCompacts            int     `json:"total_switch_compacts"`
+	TotalPredictedKeeps            int     `json:"total_predicted_keeps"`
+	TotalSkippedDecisionCalls      int     `json:"total_skipped_decision_calls"`
 	TotalShadowCompacts            int     `json:"total_shadow_compacts"`
 	TotalShadowRotates             int     `json:"total_shadow_rotates"`
 	TotalAppliedCompacts           int     `json:"total_applied_compacts"`
@@ -393,14 +403,30 @@ func summarizeCompactArm(arm string, trials []CompactTrial) CompactArmStats {
 			st.Gen1AcceptedCount++
 		}
 		st.TotalEvals += tr.EvalCount
+		for _, ev := range tr.Events {
+			if ev.TriggerPoint == "model_switch" && ev.Applied {
+				st.TotalSwitchCompacts++
+			}
+			if ev.WouldKeep {
+				st.TotalPredictedKeeps++
+			}
+			if ev.LocalKeep {
+				st.TotalSkippedDecisionCalls++
+			}
+		}
 		st.TotalShadowCompacts += tr.ShadowCompactCount
 		st.TotalShadowRotates += tr.ShadowRotateCount
 		st.TotalAppliedCompacts += tr.AppliedCompactCount
 		st.TotalBaselineCompacts += tr.BaselineCompactCount
 		sumPeak += float64(tr.PeakCtxTokens)
-		sumCache += float64(tr.CacheReadTokens)
+		// A remote aggregate without token splits is unpriced. Counting
+		// it as a free trial biases both cost and cache-read comparisons.
+		if tr.CostEstimateUSD > 0 {
+			st.CostValidCount++
+			st.TotalCostUSD += tr.CostEstimateUSD
+			sumCache += float64(tr.CacheReadTokens)
+		}
 		sumReads += float64(tr.ReadSteps)
-		st.TotalCostUSD += tr.CostEstimateUSD
 		st.TotalCounterfactualSavedUSD += tr.CounterfactualSavedUSD
 		st.TotalCounterfactualSavedTokens += tr.CounterfactualSavedTokens
 		sumOver += float64(tr.InterruptOverheadMs)
@@ -409,9 +435,11 @@ func summarizeCompactArm(arm string, trials []CompactTrial) CompactArmStats {
 	st.AcceptRatePct = 100.0 * float64(st.AcceptedCount) / fn
 	st.Gen1AcceptRatePct = 100.0 * float64(st.Gen1AcceptedCount) / fn
 	st.MeanPeakCtxTokens = sumPeak / fn
-	st.MeanCacheReadTokens = sumCache / fn
+	if st.CostValidCount > 0 {
+		st.MeanCacheReadTokens = sumCache / float64(st.CostValidCount)
+		st.MeanCostUSD = st.TotalCostUSD / float64(st.CostValidCount)
+	}
 	st.MeanReadSteps = sumReads / fn
-	st.MeanCostUSD = st.TotalCostUSD / fn
 	st.MeanOverheadMs = sumOver / fn
 	return st
 }
@@ -475,7 +503,9 @@ func ComputeCompactExperimentReport(ctx context.Context, store *Store, filter Co
 		treatments := make([]CompactArmStats, 0, len(armNames))
 		for _, a := range armNames {
 			ts := summarizeCompactArm(a, arms[a])
-			if ctrl.N >= minTrialsPerArm && ts.N >= minTrialsPerArm {
+			if ck.mode == "shadow" || ck.mode == "off" {
+				ts.VerdictReason = "observational mode"
+			} else if ctrl.CostValidCount >= minTrialsPerArm && ts.CostValidCount >= minTrialsPerArm {
 				ts.Gen1AcceptDeltaPct = ts.Gen1AcceptRatePct - ctrl.Gen1AcceptRatePct
 				if ctrl.MeanCostUSD > 0 {
 					ts.CostSavedPct = 100.0 * (ctrl.MeanCostUSD - ts.MeanCostUSD) / ctrl.MeanCostUSD
@@ -495,7 +525,7 @@ func ComputeCompactExperimentReport(ctx context.Context, store *Store, filter Co
 					ts.VerdictReason = fmt.Sprintf("cost_saved=%.1f%% cache_saved=%.1f%% gen1_delta=%.1f%%", ts.CostSavedPct, ts.CacheReadSavedPct, ts.Gen1AcceptDeltaPct)
 				}
 			} else {
-				ts.VerdictReason = fmt.Sprintf("need >=%d trials per arm (ctrl=%d, %s=%d)", minTrialsPerArm, ctrl.N, a, ts.N)
+				ts.VerdictReason = fmt.Sprintf("need >=%d priced trials per arm (ctrl=%d, %s=%d)", minTrialsPerArm, ctrl.CostValidCount, a, ts.CostValidCount)
 			}
 			treatments = append(treatments, ts)
 		}
