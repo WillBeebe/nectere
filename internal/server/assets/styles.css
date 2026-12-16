@@ -2125,6 +2125,8 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 .g-edge[data-edge-kind="fork"] path { stroke-dasharray: 2 3.5; }
 .g-edge[data-edge-kind="evidence"] path { stroke-dasharray: 2 3; }
 .g-edge[data-edge-kind="gate"] path { stroke-dasharray: 4 3; }
+.g-edge[data-edge-kind="dispatch"] path { stroke-dasharray: 5 4; stroke-opacity: .68; }
+.g-edge[data-edge-kind="origin"] path { stroke-dasharray: 2 3.5; stroke-opacity: .72; }
 .g-edge.is-feeding path {
   stroke: color-mix(in srgb, var(--accent-primary) 72%, var(--line));
   stroke-width: 1.45;
@@ -2707,7 +2709,8 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
 
 .g-node .node-hop { opacity: 0; transition: opacity 120ms ease; }
 .g-node[data-has-hop="true"]:hover .node-hop, .g-node[data-has-hop="true"]:focus-within .node-hop,
-.g-node[data-has-hop="true"].is-selected .node-hop {
+.g-node[data-has-hop="true"].is-selected .node-hop,
+.g-node[data-has-hop="true"][data-hop-always="true"] .node-hop {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2732,11 +2735,12 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
   transition: fill 120ms ease, stroke 120ms ease;
 }
 .g-node .node-token { transition: opacity 120ms ease; }
-.g-node[data-has-hop="true"]:hover .node-token, .g-node[data-has-hop="true"]:focus-within .node-token,
-.g-node[data-has-hop="true"].is-selected .node-token,
-.g-node[data-has-hop="true"]:hover .node-model-pill,
-.g-node[data-has-hop="true"]:focus-within .node-model-pill,
-.g-node[data-has-hop="true"].is-selected .node-model-pill {
+.g-node[data-has-hop="true"]:not([data-hop-always="true"]):hover .node-token,
+.g-node[data-has-hop="true"]:not([data-hop-always="true"]):focus-within .node-token,
+.g-node[data-has-hop="true"]:not([data-hop-always="true"]).is-selected .node-token,
+.g-node[data-has-hop="true"]:not([data-hop-always="true"]):hover .node-model-pill,
+.g-node[data-has-hop="true"]:not([data-hop-always="true"]):focus-within .node-model-pill,
+.g-node[data-has-hop="true"]:not([data-hop-always="true"]).is-selected .node-model-pill {
   opacity: 0;
 }
 

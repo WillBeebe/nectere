@@ -270,7 +270,6 @@ func swarmScaleAssets() []string {
 		"assets/js/05_swarm_chrome.js",
 		"assets/js/05_swarm_outcome.js",
 		"assets/js/05_example_plan.js",
-		"assets/js/05_plan_chat.js",
 		"assets/js/05_swarm_overview.js",
 		"assets/js/05_swarm_panels.js",
 		"assets/js/05_swarm_peers.js",

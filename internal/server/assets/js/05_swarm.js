@@ -398,9 +398,8 @@
       svg: qs('swarm-svg'), viewport: qs('swarm-graph-box'), emptyEl: qs('swarm-graph-empty'),
       controlsEl: null, legendEl: null, prefix: 'sw',
       onSelect: (node) => {
-        if (node.kind === 'goal') {
-          N.planChat?.expand?.();
-          qs('chat-draft')?.focus?.();
+        if (node.openChatOnSelect || node.kind === 'goal' || node.kind === 'coordinator' || node.kind === 'origin') {
+          if (node.convId) N.api.openConversation(node.convId);
           return;
         }
         const nextSel = { kind: node.kind, id: node.id };
@@ -1456,7 +1455,46 @@
   }
 
 
+  function resolveRootOrigin(sw, v) {
+    if (!sw) return null;
+    const coordConv = String(sw.coordinator_conversation_id || '').trim();
+    const isChild = (sw.lineage?.depth || 0) > 0 && Boolean(sw.lineage?.parent_swarm_id || sw.lineage?.root_swarm_id);
+    if (!isChild) return null;
+    const rootId = String(sw.lineage?.root_swarm_id || '').trim();
+    const list = Array.isArray(v?.swarms) ? v.swarms : [];
+    let rootSum = null;
+    if (v?.swarmTree?.summary?.swarm_id) {
+      rootSum = (!rootId || v.swarmTree.summary.swarm_id === rootId)
+        ? v.swarmTree.summary
+        : (findTreeNode(v.swarmTree, rootId)?.summary || null);
+    }
+    if (!rootSum && rootId) {
+      rootSum = list.find((s) => s?.swarm_id === rootId) || null;
+    }
+    if (!rootSum && list.length) {
+      const byId = new Map(list.map((s) => [s?.swarm_id, s]));
+      const seen = new Set([sw.swarm_id]);
+      let pid = sw.lineage?.parent_swarm_id || '';
+      while (pid && !seen.has(pid)) {
+        seen.add(pid);
+        const cur = byId.get(pid);
+        if (!cur) break;
+        rootSum = cur;
+        pid = cur.parent_swarm_id || '';
+      }
+    }
+    if (!rootSum || rootSum.swarm_id === sw.swarm_id) return null;
+    const rootConv = String(rootSum.coordinator_conversation_id || '').trim();
+    if (!rootConv || rootConv === coordConv) return null;
+    return {
+      swarmId: rootSum.swarm_id || rootId,
+      title: rootSum.title || rootSum.swarm_id || 'Originating swarm',
+      convId: rootConv,
+      status: rootSum.status || '',
+    };
+  }
+
   Object.assign(C, {
-    WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
+    WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, resolveRootOrigin, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
   });
 })(window);

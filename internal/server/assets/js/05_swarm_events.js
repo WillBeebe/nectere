@@ -8,7 +8,7 @@
   const { qs, redactPaths, hasBlockingDissent, renderTokenPopover } = N.fmt;
   const { hide, delegateClick, bindSeg } = N.dom || {};
   const C = N._swarmInternals;
-  const { domKeyCache, isGhostStatus, hasStore, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, subscribeKeyed, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, computeSwarmLineage, usagePayloadSig, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, computeEffectiveProgress, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, promptPruneSwarm, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, renderSwarmDetailInspector, closeSwarmInspector, renderSwarmBoard, renderSwarmMembers, handleModelChange, confirmWithEscalation, promptKillMember, runOfflineVerify, ensureProofRawJson, renderSwarmProofs, renderSwarmBlackboard, resolveActiveWorkspaceReport, partitionWorkspacePeers, closeWorkspacePeersDrawer, renderWorkspacePeersChip, renderWorkspacePeersDrawer, refreshWorkspacePeers } = C;
+  const { domKeyCache, isGhostStatus, hasStore, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, subscribeKeyed, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, computeSwarmLineage, usagePayloadSig, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, computeEffectiveProgress, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, resolveRootOrigin, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, promptPruneSwarm, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, renderSwarmDetailInspector, closeSwarmInspector, renderSwarmBoard, renderSwarmMembers, handleModelChange, confirmWithEscalation, promptKillMember, runOfflineVerify, ensureProofRawJson, renderSwarmProofs, renderSwarmBlackboard, resolveActiveWorkspaceReport, partitionWorkspacePeers, closeWorkspacePeersDrawer, renderWorkspacePeersChip, renderWorkspacePeersDrawer, refreshWorkspacePeers } = C;
 
   function promptFinishActiveSwarm() {
     N.ui.closeAllPopovers();
@@ -97,12 +97,14 @@
         const swSig = selectSwarmChromeSig(st);
         const listChromeSig = selectSwarmListChromeSig(st);
         const selKey = sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '';
+        const origin = resolveRootOrigin?.(sw, { swarmTree: selectActiveTree(st), swarms: sws.list }) || null;
+        const originSig = origin ? `${origin.swarmId}:${origin.convId}:${origin.title}:${origin.status}` : '';
         return {
           key: [
             sws.loaded ? 1 : 0, (sws.list || []).length > 1 ? 1 : 0, listChromeSig,
             sel.selectedSwarmId || '', sel.chatSwarmId || '', sel.autoFollowConv ? 1 : 0,
             ui.swarmDetailsOpen ? 1 : 0, style, selKey, (brd?.entries || []).length,
-            treeKey, (selectWorkspaceUris(st) || []).join(','), peersTot, swSig,
+            treeKey, originSig, (selectWorkspaceUris(st) || []).join(','), peersTot, swSig,
           ].join('#'),
         };
       }, () => renderSwarmChrome()),
@@ -175,12 +177,14 @@
         const wsScopeSig = `${(ws.workspaces || []).map((r) => `${r.ws_key}:${(r.swarms || []).length}:${r.version || 0}`).join(';')}|${wsRep?.ws_key || ''}:${(wsRep?.swarms || []).length}|${selectSwarmActiveCount(st)}`;
         const wsGraphSig = `${ws.graphAt || 0}:${ws.graphWsKey || ''}:${ws.graphLoading ? 1 : 0}:${ws.graphError || ''}:${(ws.graph?.swarms || []).length}`;
         const swKey = selectSwarmOverviewSig(st);
+        const origin = resolveRootOrigin?.(sw, { swarmTree: selectActiveTree(st), swarms: sws.list }) || null;
+        const originSig = origin ? `${origin.swarmId}:${origin.convId}:${origin.title}:${origin.status}` : '';
         return {
           key: [
             ui.activeSubTab || '', ui.overviewMode || 'graph', scope, wsLayout, wsFocus, wsScopeSig, wsGraphSig, ui.goalExpanded ? 1 : 0,
             sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '',
             (selectActiveSwarmReady(st) || []).join(','), proofs?.report ? sw?.swarm_id || '' : '', proofs?.report?.verified_at_utc || '',
-            treeKey, usagePayloadSig(usage), childSig, subExpSig, foldExpSig,
+            treeKey, originSig, usagePayloadSig(usage), childSig, subExpSig, foldExpSig,
             N.ui?.getModelIconPack?.() || 'elements',
             st.prefs?.graphOrientation || N.ui?.getGraphOrientation?.() || 'TD',
             st.prefs?.uiScale || N.ui?.getUIScale?.() || 'auto',
@@ -243,7 +247,7 @@
       }, () => renderSwarmDetailInspector()),
       subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
-        if (!sw) return { key: 'hidden' };
+        if (!sw || !isSubTabVisible('subtab-board')) return { key: 'hidden' };
         const brd = selectActiveBoard(st);
         const ui = selectUI(st);
         const entries = brd?.entries || [];
@@ -251,14 +255,13 @@
         const memberNames = selectSortedMemberNamesKey(st);
         return {
           key: [
-            ui.activeSubTab || '', sw.swarm_id, sw.coordinator_conversation_id || '', brd?.headSeq || 0, entries.length, lastSeq,
+            ui.activeSubTab || '', sw.swarm_id, brd?.headSeq || 0, entries.length, lastSeq,
             brd?.kind || ui.boardKind || 'all', brd?.channel || '', brd?.thread || '',
             brd?.filterText ?? ui.boardFilterText ?? '', brd?.showAll ? 1 : 0, memberNames,
           ].join('|'),
         };
       }, ({ key }) => {
-        N.planChat?.render?.(view());
-        if (key !== 'hidden' && isSubTabVisible('subtab-board')) renderSwarmBoard();
+        if (key !== 'hidden') renderSwarmBoard();
       }),
       subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
@@ -415,6 +418,11 @@
         refreshSwarmView({ abortInFlight: true, priority: 'high', fastSwitch: true });
       }],
       ['btn-swarm-peek-coord', 'click', () => N.api.openConversation(view().activeSwarm?.coordinator_conversation_id)],
+      ['btn-swarm-peek-origin', 'click', () => {
+        const v = view();
+        const origin = resolveRootOrigin?.(v.activeSwarm, v) || null;
+        if (origin?.convId) N.api.openConversation(origin.convId);
+      }],
       ['menu-swarm-details', 'click', () => {
         N.ui.closeAllPopovers();
         const nextOpen = !view().swarmDetailsOpen;

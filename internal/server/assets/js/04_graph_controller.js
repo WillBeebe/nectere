@@ -1103,10 +1103,12 @@
       }
       const key = e.target.closest('[data-node-key]')?.getAttribute('data-node-key');
       if (!key) return;
+      const node = findNode(key);
+      if (node?.openChatOnSelect && (e.detail || 0) > 1) return;
       livingGrid.emitPulse(e.clientX, e.clientY, 0.92, false);
       focusedKey = key;
       syncRovingTabindex();
-      activateNode(findNode(key), e.shiftKey);
+      activateNode(node, e.shiftKey);
     };
     svg.addEventListener('click', onSvgClick);
     const onSvgDblClick = (e) => {
@@ -1117,7 +1119,7 @@
         return;
       }
       const n = findNode(g.getAttribute('data-node-key'));
-      if (n && n.shape !== 'cluster' && n.convId) onOpenChat?.(n.convId);
+      if (n && n.shape !== 'cluster' && !n.openChatOnSelect && n.convId) onOpenChat?.(n.convId);
     };
     svg.addEventListener('dblclick', onSvgDblClick);
     const onSvgPointerOver = (e) => {

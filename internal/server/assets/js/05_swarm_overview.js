@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag } = N.fmt;
   const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
-  const { WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, syncGoalCaption } = C;
+  const { WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
   let wsGraphReqSeq = 0;
   let wsGraphTimer = null;
 
@@ -1189,9 +1189,14 @@
     const treeKey = v.swarmTreeKey || (v.swarmTree ? `${v.swarmTreeRootId || ''}:${(parentTreeNode?.children || []).length}` : '');
     const modelsSig = (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}`).join(',');
     const liveHash = buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady);
+    const coordConv = String(sw.coordinator_conversation_id || '').trim();
+    const coordMember = Object.values(sw.members || {}).find((m) => m?.role === 'coordinator') || null;
+    const origin = resolveRootOrigin?.(sw, v) || null;
+    const coordSig = `${coordConv}:${coordMember?.name || ''}:${coordMember?.state || ''}:${coordMember?.model_enum || ''}:${coordMember?.model_label || ''}:${sw.lineage?.depth || 0}:${sw.lineage?.parent_swarm_id || ''}:${sw.lineage?.root_swarm_id || ''}:${sw.lineage?.parent_member || ''}`;
+    const originSig = origin ? `${origin.swarmId}:${origin.convId}:${origin.title}:${origin.status}` : '';
     const graphKey = [
       sw.swarm_id, sw.board_seq || 0, sw.updated_at || '', sw.status || '', sw.title || '', sw.goal_purpose || '',
-      sw.coordinator_conversation_id || '', progressStyle, scope, orientation, iconPack, uiScale,
+      coordSig, originSig, progressStyle, scope, orientation, iconPack, uiScale,
       usageSig, readyKey, attnKey, treeKey, childSig, subExpSig, foldExpSig, tasks.length, accords.length,
       modelsSig, liveHash,
     ].join('#');
@@ -1310,16 +1315,77 @@
       (hasGate || accords.length) && { swatch: '<span class="leg-hex"></span>', label: 'Accord gate' },
       hasSubSwarmDock && { swatch: '<span class="leg-line dot"></span>', label: 'Child swarm dock' },
     ].filter(Boolean);
-    // Use the real goal while planning, without inventing a task or assignment.
-    if (!nodes.length && sw.status === 'active' && !Object.keys(sw.tasks || {}).length && !Object.keys(sw.accords || {}).length) {
-      const coord = Object.values(sw.members || {}).find(m => m?.role === 'coordinator');
-      const badge = coord ? resolveModelBadge(coord, v.models) : null;
-      nodes.push({
-        key:'goal:' + sw.swarm_id, kind:'goal', id:sw.swarm_id, shape:'rect', dense:true,
-        title:sw.title || sw.goal_purpose || 'New plan', subtitle:'Waiting for the first step',
-        tooltip:sw.goal_purpose || sw.title || 'Message the coordinator', status:'pending', bucket:'pending',
-        convId:sw.coordinator_conversation_id, modelBadge:badge, modelTag:badge?.text,
-      });
+    const coordBadge = coordMember ? resolveModelTelemetryCached(coordMember, v.models).modelBadge : null;
+    const coordTok = coordMember?.name ? (usageIdx.byMember.get(coordMember.name) || 0) : (usageIdx.byMember.get('coordinator') || 0);
+    const coordTokLabel = coordTok > 0 ? formatTokens(coordTok) : '';
+    const isChild = (sw.lineage?.depth || 0) > 0 && Boolean(sw.lineage?.parent_swarm_id || sw.lineage?.root_swarm_id);
+    const buildOriginNode = () => ({
+      key: `origin:${origin.swarmId}`, kind: 'origin', id: origin.swarmId, shape: 'rect', dense: true,
+      title: 'Originating', subtitle: trim(origin.title, 28),
+      tooltip: `Open originating conversation\n${origin.title}`,
+      bucket: origin.status === 'completed' ? 'ok' : (origin.status === 'active' ? 'waiting' : 'pending'),
+      status: origin.status === 'completed' ? 'accepted' : 'waiting',
+      convId: origin.convId, openChatOnSelect: true, alwaysShowHop: true, noCluster: true,
+      hopLabel: `Open originating conversation (${origin.title})`,
+      tokenLabel: 'Root swarm', durationLabel: 'Open chat',
+    });
+    const buildCoordNode = () => {
+      const bucket = sw.status === 'completed' ? 'ok'
+        : (sw.status === 'cancelled' || sw.status === 'pruned') ? 'pending'
+        : coordMember?.state === 'working' ? 'running' : 'waiting';
+      return {
+        key: `coordinator:${sw.swarm_id}`, kind: 'coordinator', id: sw.swarm_id, shape: 'rect', dense: true,
+        title: 'Coordinator',
+        subtitle: isChild && sw.lineage?.parent_member ? `@${sw.lineage.parent_member}` : 'Orchestrator',
+        tooltip: [
+          `Open coordinator conversation${coordMember?.name ? ` (@${coordMember.name})` : ''}`,
+          sw.title || '',
+          sw.goal_purpose ? trim(sw.goal_purpose, 140) : '',
+        ].filter(Boolean).join('\n'),
+        bucket,
+        status: bucket === 'ok' ? 'accepted' : (bucket === 'running' ? 'active' : 'waiting'),
+        convId: coordConv, openChatOnSelect: true, alwaysShowHop: true, noCluster: true,
+        hopLabel: 'Open coordinator conversation',
+        modelBadge: coordBadge, modelTag: coordBadge?.text, tokenLabel: coordTokLabel, durationLabel: 'Open chat',
+      };
+    };
+    let anchorKey = '';
+    if (nodes.length > 0 && coordConv) {
+      const nodeKeys = new Set(nodes.map((n) => n.key));
+      const hasIncoming = new Set();
+      for (const e of edges) {
+        if (nodeKeys.has(e.from) && nodeKeys.has(e.to)) hasIncoming.add(e.to);
+      }
+      const rootTargets = nodes.filter((n) => !hasIncoming.has(n.key));
+      const coordNode = buildCoordNode();
+      nodes.unshift(coordNode);
+      for (const rt of rootTargets) pushEdge(coordNode.key, rt.key, 'dispatch', '');
+      anchorKey = coordNode.key;
+    } else if (!nodes.length && sw.status === 'active' && !Object.keys(sw.tasks || {}).length && !Object.keys(sw.accords || {}).length) {
+      // Use the real goal while planning, without inventing a task or assignment.
+      const goalNode = {
+        key: `goal:${sw.swarm_id}`, kind: 'goal', id: sw.swarm_id, shape: 'rect', dense: true,
+        title: sw.title || sw.goal_purpose || 'New plan', subtitle: 'Waiting for the first step',
+        tooltip: [
+          coordConv ? 'Open coordinator conversation' : (sw.title || 'Waiting for the first step'),
+          sw.goal_purpose ? trim(sw.goal_purpose, 140) : '',
+        ].filter(Boolean).join('\n'),
+        status: 'pending', bucket: 'pending',
+        convId: coordConv, openChatOnSelect: Boolean(coordConv), alwaysShowHop: Boolean(coordConv), noCluster: true,
+        hopLabel: coordConv ? 'Open coordinator conversation' : '',
+        modelBadge: coordBadge, modelTag: coordBadge?.text, durationLabel: coordConv ? 'Open chat' : '',
+      };
+      nodes.push(goalNode);
+      anchorKey = goalNode.key;
+    } else if (!nodes.length && coordConv) {
+      const coordNode = buildCoordNode();
+      nodes.push(coordNode);
+      anchorKey = coordNode.key;
+    }
+    if (anchorKey && origin?.convId) {
+      const originNode = buildOriginNode();
+      nodes.unshift(originNode);
+      pushEdge(originNode.key, anchorKey, 'origin', '');
     }
     const model = { graphId, nodes, edges, legend, emptyText: 'No steps to display.' };
     graphModelCache = { graphKey, graphId, selKey, hasUpdated: true, model };

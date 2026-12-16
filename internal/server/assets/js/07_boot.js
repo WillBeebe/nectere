@@ -122,7 +122,6 @@
       N.store.dispatch(N.actions.uiSubtabSet(next));
     }
     showDetail(next);
-    if (clean === 'board') N.planChat?.expand?.();
     N.swarm.renderSubTab?.(next);
     const activeSw = N.store ? N.selectors?.selectActiveSwarm?.(N.store.getState()) : S.activeSwarm;
     if (next === 'overview') requestAnimationFrame(() => N.swarm.reflow());
@@ -304,7 +303,6 @@
     } finally {
       healthInFlight = false;
       N.outcome?.refreshStart?.();
-      N.planChat?.onHealth?.();
     }
     // Evaluated after health lands so an additive health signal can apply.
     if (!explicitMesh) maybeRefreshFederationPeers(force);
@@ -440,7 +438,7 @@
   qs('plan-detail')?.addEventListener('close', () => {
     if (!qs('plan-detail').open) switchSubTab('overview');
   });
-  qs('chat-team')?.addEventListener('click', () => switchSubTab('members'));
+  qs('btn-swarm-team')?.addEventListener('click', () => switchSubTab('members'));
   [
     ['btn-manual-sync', () => syncNow(true, { mesh: 'explicit' })],
     ['btn-retry-connection', () => syncNow(true, { mesh: 'explicit' })], ['btn-refresh-creds', () => N.api.requestCredentialRefresh()],

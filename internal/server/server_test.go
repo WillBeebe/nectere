@@ -201,7 +201,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 
 	indexHTML, stylesCSS, appJS := fetchLiveText(t, ts.URL, "/"), fetchLiveText(t, ts.URL, "/styles.css"), fetchLiveText(t, ts.URL, "/app.js")
 	assertContainsAll(t, "index.html", indexHTML,
-		"<title>Nectere — nectere</title>", `id="example-graph"`, `id="plan-chat"`, `id="chat-form"`,
+		"<title>Nectere — nectere</title>", `id="example-graph"`, `id="btn-swarm-peek-coord"`, `id="btn-swarm-peek-origin"`, `id="btn-swarm-team"`,
 		`id="subtab-overview" class="subtab-panel active"`, `id="plan-detail"`, `id="swarm-graph-box"`,
 		`id="freshness-btn"`, `id="swarm-loading"`, `id="swarm-blockers"`, `id="swarm-title"`, `id="btn-swarm-switcher"`,
 		`id="swarm-lineage-bar"`, `id="swarm-breadcrumb"`, `id="btn-prune-branch"`, `id="menu-swarm-prune"`, `id="subtab-blackboard"`,
@@ -220,6 +220,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		`id="mem-filter-role"`, `id="proofs-include-raw"`, `id="board-autofollow"`, `id="swarm-select"`, `id="pipeline-select"`,
 		`id="btn-ov-scope-all"`, `id="btn-ov-scope-issues"`, `data-ov-scope=`, `>Graph TD</button>`, `>Graph LR</button>`,
 		`<div class="popover-head"><span>Swarms</span></div>`,
+		`id="plan-chat"`, `id="chat-form"`, `id="chat-draft"`, `id="chat-log"`, `id="chat-team"`,
 	} {
 		if strings.Contains(indexHTML, removed) {
 			t.Errorf("index.html contains removed clutter %q", removed)

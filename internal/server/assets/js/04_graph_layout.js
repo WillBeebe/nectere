@@ -411,7 +411,7 @@
     };
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
-      if (n.shape !== 'rect' || n.dock || n.bucket === 'waiting_hold') continue;
+      if (n.shape !== 'rect' || n.dock || n.noCluster || n.bucket === 'waiting_hold') continue;
       if (isGhostBucket(n.bucket)) {
         if (!isLarge) continue;
         const gs = `g:${n.bucket}|${buildSig(n)}`;
@@ -506,7 +506,7 @@
       return makeFanCluster(ck, sub, b);
     });
     const { byKey, inM: cIn, outM: cOut } = pass1Changed ? buildAdj(nodes, edges) : adj1;
-    const isSettled = (n) => n && n.shape === 'rect' && n.bucket === 'ok' && !n.dock;
+    const isSettled = (n) => n && n.shape === 'rect' && n.bucket === 'ok' && !n.dock && !n.noCluster;
     applyPass((n, visited) => {
       const preds = cIn.get(n.key) || [];
       const succs = cOut.get(n.key) || [];

@@ -533,6 +533,7 @@
       node.title || '', node.subtitle || '', node.tooltip || '',
       node.modelTag || '', badgePart, pipsPart, skin || '',
       node.subSwarmId || '', node.subSwarmBadge || '', node.convId || '',
+      node.alwaysShowHop ? 1 : 0, node.hopLabel || '',
       node.tokenLabel || '', node.statusPillLabel || '',
       node.hostTag || '', node.hostFull || '',
       node.isRetry ? 1 : 0, node.genLabel || '', node.durationLabel || '',
@@ -1015,9 +1016,10 @@
       'svg[data-hovering="true"]:not([data-selected="true"]) .g-dock[data-hover="true"],',
       'svg[data-hovering="true"]:not([data-selected="true"]) .g-edge[data-hover="true"]{opacity:1}',
       '.g-node[data-hover="true"] .node-bg{stroke:var(--accent-primary)}',
-      '.g-node[data-has-hop="true"][data-hover="true"] .node-hop{opacity:1;pointer-events:auto}',
-      '.g-node[data-has-hop="true"][data-hover="true"] .node-token,',
-      '.g-node[data-has-hop="true"][data-hover="true"] .node-model-pill{opacity:0}',
+      '.g-node[data-has-hop="true"][data-hover="true"] .node-hop,',
+      '.g-node[data-has-hop="true"][data-hop-always="true"] .node-hop{opacity:1;pointer-events:auto}',
+      '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-token,',
+      '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-model-pill{opacity:0}',
       '.g-edge[data-hover="true"] path{stroke:var(--ink-fg);stroke-opacity:.78;stroke-width:1.6}',
       '.edge-label-group[data-hover="true"]{opacity:1}',
       '.g-node.is-proxy .node-proxy-title{font-size:12px;pointer-events:none}',
@@ -1165,7 +1167,8 @@
           });
         }
         const [bw, bh] = [refs.modelBadgeW || iconSize, refs.modelBadgeH || 24];
-        const rOff = subBadgeReserve ? (subBadgeReserve + 10) : (refs.isDense ? 10 : (badge.kind === 'pill' ? 8 : 5));
+        const hopReserve = (node.alwaysShowHop && node.convId) ? (refs.isDense ? ((dm?.hopXOff || 36) + 6) : 34) : 0;
+        const rOff = subBadgeReserve ? (subBadgeReserve + 10) : (hopReserve || (refs.isDense ? 10 : (badge.kind === 'pill' ? 8 : 5)));
         const topY = refs.isDense ? (bh >= 24 ? dm.iconTopY : dm.iconTopYSmall) : (bh >= 24 ? 5 : bh >= 20 ? 6 : 7);
         refs.modelPillEl.setAttribute('transform', `translate(${Math.max(24, refs.boxW - bw - rOff)},${topY})`);
         showEl(refs.modelPillEl, true);
@@ -1179,7 +1182,7 @@
           Object.assign(refs, { modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, hasGyro: false });
         }
         showEl(refs.modelPillEl, false);
-        if (node.convId) reservedRight = Math.max(reservedRight, 30);
+        if (node.convId) reservedRight = Math.max(reservedRight, (node.alwaysShowHop && refs.isDense) ? ((dm?.hopXOff || 36) + 2) : 30);
       }
     }
     if (refs.tokenEl) {
@@ -1364,8 +1367,10 @@
     }
     if (refs.hopEl) {
       const cid = node.convId || '';
+      const alwaysHop = Boolean(cid && node.alwaysShowHop);
       el.setAttribute('data-has-hop', cid ? 'true' : 'false');
-      setAttrs(refs.hopEl, { 'data-hop-conv': cid, 'aria-label': cid ? `Open chat for ${node.title}` : '' });
+      el.setAttribute('data-hop-always', alwaysHop ? 'true' : 'false');
+      setAttrs(refs.hopEl, { 'data-hop-conv': cid, 'aria-label': cid ? (node.hopLabel || `Open chat for ${node.title}`) : '' });
       showEl(refs.hopEl, Boolean(cid));
     }
     return true;

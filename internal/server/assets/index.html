@@ -118,6 +118,7 @@
 
             <div id="swarm-hero-actions" class="header-actions">
               <button id="btn-swarm-peek-coord" type="button" class="btn-ghost btn-sm hidden">Coordinator ↗</button>
+              <button id="btn-swarm-peek-origin" type="button" class="btn-ghost btn-sm hidden">Originating ↗</button>
               <div class="popover-anchor">
                 <button id="btn-swarm-more" type="button" class="btn-ghost btn-icon" aria-haspopup="menu" aria-expanded="false" aria-controls="swarm-more-menu" aria-label="More swarm actions">⋯</button>
                 <div id="swarm-more-menu" class="popover menu-popover hidden" role="menu">
@@ -209,7 +210,10 @@
         <div id="swarm-workspace" class="board-surface hidden">
           <div class="board-header-shell">
             <div class="board-subtab-row">
-              <button id="sw-outcome-toggle" type="button" class="btn-ghost btn-sm hidden" aria-haspopup="dialog" aria-controls="sw-outcome">Progress</button>
+              <div class="board-subtab-actions">
+                <button id="sw-outcome-toggle" type="button" class="btn-ghost btn-sm hidden" aria-haspopup="dialog" aria-controls="sw-outcome">Progress</button>
+                <button id="btn-swarm-team" type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="plan-detail">Team <span id="subtab-members-badge" class="tnum"></span></button>
+              </div>
               <div class="summary-meta board-metrics tnum" aria-label="Swarm progress metrics">
                 <span id="sw-summary-text" class="summary-text"></span>
                 <span id="sw-summary-elapsed" class="summary-elapsed hidden" data-elapsed-since=""></span>
@@ -224,7 +228,7 @@
             <div id="sw-step-bar" class="board-step-bar hidden" role="progressbar" aria-label="Swarm task progress" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
           </div>
 
-          <div id="subtab-overview" class="subtab-panel active" role="region" aria-label="Plan and chat">
+          <div id="subtab-overview" class="subtab-panel active" role="region" aria-label="Plan graph">
             <button id="sw-ov-goal" type="button" class="goal-caption hidden" aria-expanded="false"></button>
             <div id="sw-ov-goal-expanded" class="goal-expanded hidden"></div>
 
@@ -275,19 +279,6 @@
                 <div id="sw-ov-list-view" class="flat-list hidden"></div>
               </div>
 
-              <aside id="plan-chat" aria-label="Plan chat">
-                <div class="chat-toolbar">
-                  <button id="chat-toggle" type="button" aria-controls="chat-log" aria-expanded="true">Chat</button>
-                  <span id="chat-target"></span>
-                  <button id="chat-team" type="button" class="btn-link" aria-haspopup="dialog">Team <span id="subtab-members-badge"></span></button>
-                </div>
-                <div id="chat-log" role="log" aria-label="Recent messages" aria-live="polite"></div>
-                <form id="chat-form">
-                  <textarea id="chat-draft" aria-label="Message coordinator" rows="1" maxlength="12000" placeholder="Message the coordinator…"></textarea>
-                  <button id="chat-send" type="submit" class="btn-primary" disabled>Send</button>
-                </form>
-                <small id="chat-note" role="status"></small>
-              </aside>
               <aside id="sw-inspector-panel" class="inspector-surface hidden" aria-label="Selected item details">
                 <div class="sheet-handle" aria-hidden="true"></div>
                 <div id="sw-inspector-head" class="inspector-head">

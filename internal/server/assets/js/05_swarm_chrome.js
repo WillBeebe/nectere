@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
-  const { domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
+  const { domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
   const SWITCHER_BUCKET_CAP = 48;
   const SWITCHER_INIT_WIN = 60;
@@ -845,9 +845,11 @@
     hide('swarm-workspace', !loaded || !has);
     hide('swarm-hero-header', !loaded || !has);
     N.examplePlan?.show?.(firstVisit);
-    N.planChat?.render?.(v);
     hide('swarm-detached-bar', !(v.chatSwarmId && v.selectedSwarmId && v.selectedSwarmId !== v.chatSwarmId));
     if (!loaded || !has) {
+      if (loaded && !v.selectedSwarmId) {
+        for (const id of ['sw-outcome', 'plan-detail']) if (qs(id)?.open) qs(id).close();
+      }
       hide('swarm-blockers');
       hide('swarm-details-drawer');
       C.hideWorkspacePeersUI();
@@ -890,8 +892,14 @@
       }
     }
     hide('menu-swarm-finish', sw.status !== 'active');
-    const coordConv = sw.coordinator_conversation_id;
-    hide('btn-swarm-peek-coord', !coordConv || Boolean(N.api.isAuxView && coordConv === N.api.currentConvId()));
+    const coordConv = String(sw.coordinator_conversation_id || '').trim();
+    const coordBtn = qs('btn-swarm-peek-coord');
+    hide('btn-swarm-peek-coord', !coordConv);
+    if (coordBtn && coordConv) coordBtn.title = `Open coordinator conversation (${titleText})`;
+    const origin = resolveRootOrigin?.(sw, v) || null;
+    const originBtn = qs('btn-swarm-peek-origin');
+    hide('btn-swarm-peek-origin', !origin?.convId);
+    if (originBtn && origin?.convId) originBtn.title = `Open originating conversation (${origin.title})`;
     C.renderWorkspacePeersChip();
     renderSubtabBadges();
     syncFilterControlsDom(v);
