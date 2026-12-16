@@ -466,6 +466,11 @@ func ClampDDPPrior(current, delta int) (next int, changed bool) {
 // ShouldEmitGraphSplitHint reports whether sustained still_hard churn on an
 // oversized, erroring task warrants an advisory graph_split_hint.
 func ShouldEmitGraphSplitHint(churnCount, priorSwitches, ownedPathCount, recentErrors int) bool {
-	sustained := churnCount >= DefaultGraphSplitMinStillHardRuns || (priorSwitches >= 1 && churnCount >= 1)
-	return sustained && ownedPathCount >= DefaultGraphSplitMinOwnedPaths && recentErrors >= DefaultGraphSplitMinRecentErrors
+	in := DefaultDecideGraphSplitHintInput()
+	in.ChurnCount = uint64(max(0, churnCount))
+	in.PriorSwitches = uint64(max(0, priorSwitches))
+	in.OwnedPathCount = uint64(max(0, ownedPathCount))
+	in.RecentErrors = uint64(max(0, recentErrors))
+	emit, err := DecideGraphSplitHint(in)
+	return err == nil && emit == "yes"
 }
