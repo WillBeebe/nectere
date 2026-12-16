@@ -1,0 +1,14 @@
+fari 2
+# BuiltinRole.Valid membership table for execruntime.
+
+input role ""
+
+set builtin_roles "actuator bft-authority budget-treasurer custody-gate event-sentinel liveness-detector mesh-broker proof-verifier threshold-custodian verify-worker"
+
+res = match role
+    in builtin_roles -> "yes"
+    _                -> "no"
+end
+
+f = a <say> $res
+serve /valid $f

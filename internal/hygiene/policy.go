@@ -142,14 +142,33 @@ func capMode(m, ceiling Mode) Mode {
 }
 
 func modeRank(m Mode) int {
-	switch m {
-	case activeconv.AdvisoryShadow:
+	s := string(m)
+	if len(s) > 2048 || !isPrintableASCIIMode(s) {
+		return 0
+	}
+	in := DefaultDecideHygieneModeRankInput()
+	in.Mode = s
+	res, err := DecideHygieneModeRank(in)
+	if err != nil {
+		return 0
+	}
+	switch res {
+	case "1":
 		return 1
-	case activeconv.AdvisoryWarn:
+	case "2":
 		return 2
-	case activeconv.AdvisoryAuto:
+	case "3":
 		return 3
 	default:
 		return 0
 	}
+}
+
+func isPrintableASCIIMode(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

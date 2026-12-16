@@ -1,0 +1,14 @@
+fari 2
+# Read-only MCP step type classification for lsclient.isReadOnlyMCPStepType.
+
+input step_type ""
+
+set readonly_mcp_steps "READ_MCP_RESOURCE LIST_MCP_RESOURCES"
+
+res = match step_type
+    in readonly_mcp_steps -> "yes"
+    _                     -> "no"
+end
+
+f = a <say> $res
+serve /readonly $f

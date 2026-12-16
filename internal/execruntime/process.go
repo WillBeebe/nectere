@@ -47,21 +47,23 @@ const (
 // Valid reports whether r is a supported in-tree multicall role.
 // Signed extension helpers launch as verified standalone binaries, not via BuiltinRole.
 func (r BuiltinRole) Valid() bool {
-	switch r {
-	case RoleActuator,
-		RoleBFTAuthority,
-		RoleBudgetTreasurer,
-		RoleCustodyGate,
-		RoleEventSentinel,
-		RoleLivenessDetector,
-		RoleMeshBroker,
-		RoleProofVerifier,
-		RoleThresholdCustodian,
-		RoleVerifyWorker:
-		return true
-	default:
+	s := string(r)
+	if len(s) > 2048 || !isPrintableASCIIRole(s) {
 		return false
 	}
+	in := DefaultDecideBuiltinRoleValidInput()
+	in.Role = s
+	res, err := DecideBuiltinRoleValid(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIIRole(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // LaunchSpec describes a strictly validated packaged executable launch.

@@ -1,0 +1,14 @@
+fari 2
+# Terminal swarm status check for server.isTerminalStatus (conv_meta_cache.go).
+
+input status ""
+
+set terminal_statuses "completed cancelled pruned"
+
+res = match status
+    in terminal_statuses -> "yes"
+    _                    -> "no"
+end
+
+f = a <say> $res
+serve /terminal $f

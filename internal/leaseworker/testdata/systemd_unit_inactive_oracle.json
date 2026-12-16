@@ -1,0 +1,893 @@
+[
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": true
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": true
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": true
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "0",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "1",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "not-found",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "inactive",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "failed",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "dead",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "failed",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  },
+  {
+    "status": {
+      "LoadState": "masked",
+      "ActiveState": "active",
+      "SubState": "running",
+      "ControlGroup": "",
+      "MainPID": "",
+      "ExecMainPID": ""
+    },
+    "want": false
+  }
+]

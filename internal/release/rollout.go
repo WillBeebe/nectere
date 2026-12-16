@@ -453,14 +453,12 @@ func (c *RolloutController) effectiveWavesLocked() []int {
 }
 
 func eligibleForWave(bucket int, isCanary bool, wavePct int) bool {
+	in := DefaultDecideWaveEligibilityInput()
+	in.Bucket = uint64(max(0, bucket))
 	if isCanary {
-		return true
+		in.IsCanary = []uint16{1}
 	}
-	if wavePct >= 100 {
-		return true
-	}
-	if wavePct <= 0 {
-		return false
-	}
-	return bucket < wavePct
+	in.WavePct = uint64(max(0, wavePct))
+	res, err := DecideWaveEligibility(in)
+	return err == nil && res == "yes"
 }

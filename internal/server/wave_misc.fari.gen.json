@@ -1,0 +1,23 @@
+{
+  "package": "server",
+  "programs": [
+    {
+      "source": "conv_terminal_status.fari",
+      "func": "DecideConvTerminalStatus",
+      "route": "/terminal",
+      "output": "conv_terminal_status_gen.go"
+    },
+    {
+      "source": "escalate_cost_tier.fari",
+      "func": "DecideEscalateCostTier",
+      "route": "/tier",
+      "output": "escalate_cost_tier_gen.go"
+    },
+    {
+      "source": "terminal_swarm_status.fari",
+      "func": "DecideTerminalSwarmStatus",
+      "route": "/terminal",
+      "output": "terminal_swarm_status_gen.go"
+    }
+  ]
+}

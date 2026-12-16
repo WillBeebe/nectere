@@ -1,0 +1,14 @@
+fari 2
+# Hygiene advisory mode rank table for hygiene.modeRank.
+
+input mode ""
+
+res = match mode
+    "shadow"   -> "1"
+    "advisory" -> "2"
+    "auto"     -> "3"
+    _          -> "0"
+end
+
+f = a <say> $res
+serve /rank $f

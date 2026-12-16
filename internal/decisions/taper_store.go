@@ -367,20 +367,43 @@ func collectTrialModels(t TaperTrial) []string {
 }
 
 func isModelTierGroup(normGroup string) bool {
-	switch normGroup {
-	case "next-tier", "next_tier", "next tier", "next", "pro-next", "pro next", "flash-next", "flash next", "flash-lite", "flash lite", "lite":
-		return true
-	default:
-		return strings.Contains(normGroup, "next-tier") ||
-			strings.Contains(normGroup, "next_tier") ||
-			strings.Contains(normGroup, "next tier") ||
-			strings.Contains(normGroup, "pro-next") ||
-			strings.Contains(normGroup, "pro next") ||
-			strings.Contains(normGroup, "flash-next") ||
-			strings.Contains(normGroup, "flash next") ||
-			strings.Contains(normGroup, "flash-lite") ||
-			strings.Contains(normGroup, "flash lite")
+	san := sanitizeASCIISubstring(normGroup)
+	if len(san) <= 2048 {
+		in := DefaultDecideModelTierGroupInput()
+		in.AllowExact = []uint16{1}
+		in.Group = san
+		res, err := DecideModelTierGroup(in)
+		return err == nil && res == "yes"
 	}
+	const step = 2048 - 16
+	for off := 0; off < len(san); off += step {
+		end := min(off+2048, len(san))
+		in := DefaultDecideModelTierGroupInput()
+		in.AllowExact = []uint16{0}
+		in.Group = san[off:end]
+		if res, err := DecideModelTierGroup(in); err == nil && res == "yes" {
+			return true
+		}
+		if end == len(san) {
+			break
+		}
+	}
+	return false
+}
+
+func sanitizeASCIISubstring(s string) string {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
 }
 
 func activeProfileCheckpointSets() (thinkingCPs map[string]bool, thinkingByToken map[string]string, nextTokens map[string]bool) {

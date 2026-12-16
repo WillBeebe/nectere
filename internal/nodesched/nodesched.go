@@ -409,14 +409,33 @@ func parseNodeTaint(s string) (NodeTaint, error) {
 }
 
 func NormalizeTaintEffect(e string) string {
-	switch strings.ToLower(strings.TrimSpace(e)) {
-	case "noschedule":
+	s := strings.ToLower(strings.TrimSpace(e))
+	if len(s) > 2048 || !isPrintableASCIITaint(s) {
+		return ""
+	}
+	in := DefaultDecideTaintEffectInput()
+	in.Effect = s
+	res, err := DecideTaintEffect(in)
+	if err != nil {
+		return ""
+	}
+	switch res {
+	case "NoSchedule":
 		return TaintEffectNoSchedule
-	case "prefernoschedule":
+	case "PreferNoSchedule":
 		return TaintEffectPreferNoSchedule
 	default:
 		return ""
 	}
+}
+
+func isPrintableASCIITaint(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseNodeTolerations parses "k=v:NoSchedule,k:PreferNoSchedule,k,*".

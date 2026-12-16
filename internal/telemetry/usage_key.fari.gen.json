@@ -1,0 +1,11 @@
+{
+  "package": "telemetry",
+  "programs": [
+    {
+      "source": "usage_key.fari",
+      "func": "DecideUsageKey",
+      "route": "/allowed",
+      "output": "usage_key_gen.go"
+    }
+  ]
+}

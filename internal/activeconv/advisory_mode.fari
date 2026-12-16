@@ -1,0 +1,15 @@
+fari 2
+# AdvisoryMode.EmitsAdvisory and AdvisoryMode.AllowsAuto policy.
+
+input op "emits"
+input mode_val ""
+
+res = match op | mode_val
+    "emits"       | "advisory" -> "yes"
+    "emits"       | "auto"     -> "yes"
+    "allows_auto" | "auto"     -> "yes"
+    _             | _          -> "no"
+end
+
+f = a <say> $res
+serve /allow $f

@@ -1,0 +1,11 @@
+{
+  "package": "nodesched",
+  "programs": [
+    {
+      "source": "taint_effect.fari",
+      "func": "DecideTaintEffect",
+      "route": "/effect",
+      "output": "taint_effect_gen.go"
+    }
+  ]
+}

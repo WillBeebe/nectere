@@ -1,0 +1,14 @@
+fari 2
+# NormalizeTaintEffect table for nodesched.
+# Go trims whitespace and lowercases before calling.
+
+input effect ""
+
+res = match effect
+    "noschedule"       -> "NoSchedule"
+    "prefernoschedule" -> "PreferNoSchedule"
+    _                  -> "none"
+end
+
+f = a <say> $res
+serve /effect $f

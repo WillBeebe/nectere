@@ -1,0 +1,17 @@
+fari 2
+# Systemd unit inactive/dead/failed state table for leaseworker.systemdUnitInactive.
+
+input main_pid ""
+input load_state ""
+input active_state ""
+input sub_state ""
+
+res = match main_pid | load_state | active_state | sub_state
+    "0" | "not-found" | "inactive" | "dead"   -> "yes"
+    "0" | "loaded"    | "inactive" | "dead"   -> "yes"
+    "0" | "loaded"    | "failed"   | "failed" -> "yes"
+    _   | _           | _          | _        -> "no"
+end
+
+f = a <say> $res
+serve /inactive $f

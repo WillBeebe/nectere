@@ -1,0 +1,11 @@
+{
+  "package": "activeconv",
+  "programs": [
+    {
+      "source": "advisory_mode.fari",
+      "func": "DecideAdvisoryMode",
+      "route": "/allow",
+      "output": "advisory_mode_gen.go"
+    }
+  ]
+}

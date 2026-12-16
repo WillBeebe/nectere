@@ -560,16 +560,34 @@ func inferBaselineCostTier(nt namedTaskPair, snap *swarm.SwarmSnapshot) string {
 }
 
 func escalateCostTier(tier string) string {
-	switch tier {
-	case swarm.CostTierTrivial:
-		return swarm.CostTierStandard
-	case swarm.CostTierStandard:
+	if len(tier) > 2048 || !isPrintableASCIICostTier(tier) {
 		return swarm.CostTierComplex
-	case swarm.CostTierComplex, swarm.CostTierCritical:
+	}
+	in := DefaultDecideEscalateCostTierInput()
+	in.Tier = tier
+	res, err := DecideEscalateCostTier(in)
+	if err != nil {
+		return swarm.CostTierComplex
+	}
+	switch res {
+	case "standard":
+		return swarm.CostTierStandard
+	case "complex":
+		return swarm.CostTierComplex
+	case "critical":
 		return swarm.CostTierCritical
 	default:
 		return swarm.CostTierComplex
 	}
+}
+
+func isPrintableASCIICostTier(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func extractCostRouterCases(

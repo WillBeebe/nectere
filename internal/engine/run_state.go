@@ -279,7 +279,22 @@ func (c *coldRunLRU) moveToFront(n *coldCacheNode) {
 }
 
 func isTerminalRunStatus(status string) bool {
-	return status == RunStatusCompleted || status == RunStatusFailed || status == RunStatusCancelled
+	if len(status) > 2048 || !isPrintableASCIIStatus(status) {
+		return false
+	}
+	in := DefaultDecideTerminalRunStatusInput()
+	in.Status = status
+	res, err := DecideTerminalRunStatus(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIIStatus(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeInterruptedRun(st *RunState) bool {

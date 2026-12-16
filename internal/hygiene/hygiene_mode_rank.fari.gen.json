@@ -1,0 +1,11 @@
+{
+  "package": "hygiene",
+  "programs": [
+    {
+      "source": "hygiene_mode_rank.fari",
+      "func": "DecideHygieneModeRank",
+      "route": "/rank",
+      "output": "hygiene_mode_rank_gen.go"
+    }
+  ]
+}

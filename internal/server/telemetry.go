@@ -807,7 +807,22 @@ func (s *Server) readAllBoardEntries(swarmID string) []swarm.BoardEntry {
 }
 
 func isTerminalSwarmStatus(status string) bool {
-	return status != "" && status != swarm.SwarmStatusActive
+	if len(status) > 2048 || !isPrintableASCIISwarmStatus(status) {
+		return true
+	}
+	in := DefaultDecideTerminalSwarmStatusInput()
+	in.Status = status
+	res, err := DecideTerminalSwarmStatus(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIISwarmStatus(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func swarmTerminalEndTime(snap *swarm.SwarmSnapshot) (time.Time, bool) {
