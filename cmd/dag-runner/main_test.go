@@ -109,6 +109,54 @@ func TestWireDynamicModelPolicy_FromEnv(t *testing.T) {
 	drReq(t, nilPol.Mode == swarm.TaperModeActive, "nil manager policy mode=%q", nilPol.Mode)
 }
 
+func TestWireRuntimePolicies_PersistedOverrideAndCorruptFallback(t *testing.T) {
+	dataDir := t.TempDir()
+	swarmMgr, err := swarm.NewManager(nil, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	defer swarmMgr.Close()
+
+	t.Setenv(swarm.EnvTaperMode, swarm.TaperModeAB)
+	t.Setenv(swarm.EnvTaperTreatmentPct, "50")
+	t.Setenv(swarm.EnvTaperStartRoutingEnabled, "true")
+	t.Setenv(swarm.EnvCompactMode, swarm.TaperModeOff)
+
+	modeActive := swarm.TaperModeActive
+	pct100 := 100
+	startFalse := false
+	compactShadow := swarm.TaperModeShadow
+	pctZero := 0
+	err = swarm.SaveRuntimePolicyOverride(dataDir, &swarm.RuntimePolicyOverride{
+		Taper: &swarm.DynamicModelPolicyPatch{
+			Mode:                &modeActive,
+			TreatmentPct:        &pct100,
+			StartRoutingEnabled: &startFalse,
+		},
+		Compact: &swarm.ContextCompactPolicyPatch{
+			Mode:         &compactShadow,
+			TreatmentPct: &pctZero,
+		},
+	})
+	drReq(t, err == nil, "SaveRuntimePolicyOverride: %v", err)
+
+	taper, compact := wireRuntimePolicies(swarmMgr, dataDir)
+	drReq(t, taper.Mode == swarm.TaperModeActive && taper.TreatmentPct == 100 && !taper.StartRoutingEnabled, "unexpected taper=%+v", taper)
+	drReq(t, compact.Mode == swarm.TaperModeShadow && compact.TreatmentPct == 0, "unexpected compact=%+v", compact)
+	drReq(t, swarmMgr.DynamicModelPolicy().Mode == swarm.TaperModeActive && !swarmMgr.DynamicModelPolicy().StartRoutingEnabled, "swarmMgr taper not updated")
+	drReq(t, swarmMgr.ContextCompactPolicy().Mode == swarm.TaperModeShadow, "swarmMgr compact not updated")
+
+	// Corrupt file must warn and safely fall back to env defaults.
+	drReq(t, os.WriteFile(swarm.RuntimePolicyOverridePath(dataDir), []byte("{corrupt"), 0o600) == nil, "write corrupt policy")
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	taperFallback, compactFallback := wireRuntimePolicies(swarmMgr, dataDir)
+	drReq(t, taperFallback.Mode == swarm.TaperModeAB && taperFallback.TreatmentPct == 50 && taperFallback.StartRoutingEnabled, "corrupt fallback taper=%+v", taperFallback)
+	drReq(t, compactFallback.Mode == swarm.TaperModeOff, "corrupt fallback compact=%+v", compactFallback)
+	drReq(t, strings.Contains(logBuf.String(), "warning: load runtime policy override"), "expected warning log, got: %s", logBuf.String())
+}
+
 func TestParseRunnerFlags_JevExperimentsMutualExclusionAndValidation(t *testing.T) {
 	sinceStr := "2026-12-13T01:02:03Z"
 	opts, ver, err := parseRunnerFlags([]string{

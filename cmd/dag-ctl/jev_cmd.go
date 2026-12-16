@@ -433,7 +433,7 @@ func runSwarmGraphsWithDeps(args []string, stdout io.Writer, deps jevDeps) error
 
 func runJev(args []string, stdout io.Writer, deps jevDeps) error {
 	if len(args) < 1 {
-		return errors.New("usage: dag-ctl jev <report|replay|experiments> [flags]")
+		return errors.New("usage: dag-ctl jev <report|replay|experiments|policy> [flags]")
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
 	rest := args[1:]
@@ -444,8 +444,10 @@ func runJev(args []string, stdout io.Writer, deps jevDeps) error {
 		return runJevReplayWithDeps(rest, stdout, deps)
 	case "experiments":
 		return runJevExperimentsWithDeps(rest, stdout, deps)
+	case "policy":
+		return runJevPolicyWithDeps(rest, stdout, deps)
 	default:
-		return fmt.Errorf("unknown jev subcommand %q (want report|replay|experiments)", sub)
+		return fmt.Errorf("unknown jev subcommand %q (want report|replay|experiments|policy)", sub)
 	}
 }
 

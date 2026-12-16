@@ -619,7 +619,7 @@ func main() {
 	}
 	startHostHygiene(refSweepCtx, pluginDataDir, dataDir, broker, 60*time.Minute)
 	jevRunner := wireJevShadowRunner(dataDir, swarmMgr, mgr)
-	wireDynamicModelPolicy(swarmMgr)
+	wireRuntimePolicies(swarmMgr, dataDir)
 
 	var closeOnce sync.Once
 	shutdownSwarms := func(reason string) {
@@ -798,7 +798,9 @@ func main() {
 	hupCh := make(chan os.Signal, 4)
 	signal.Notify(hupCh, syscall.SIGHUP)
 	defer signal.Stop(hupCh)
-	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, lc.triggerReconnect)
+	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, lc.triggerReconnect, func() {
+		wireRuntimePolicies(swarmMgr, dataDir)
+	})
 
 	bootMS := time.Since(bootStart).Milliseconds()
 	prevPID := 0
@@ -826,10 +828,15 @@ func main() {
 	<-shutdownDone
 }
 
-func runComlinkSIGHUPWatcher(hupCh <-chan os.Signal, shutdownDone <-chan struct{}, trigger func() swarm.FederationLifecycleStatus) {
+func runComlinkSIGHUPWatcher(hupCh <-chan os.Signal, shutdownDone <-chan struct{}, trigger func() swarm.FederationLifecycleStatus, onHUP ...func()) {
 	for {
 		select {
 		case <-hupCh:
+			for _, fn := range onHUP {
+				if fn != nil {
+					fn()
+				}
+			}
 			if trigger != nil {
 				st := trigger()
 				log.Printf("[dag-runner] sighup_comlink_reconnect configured=%v state=%s", st.Configured, st.State)

@@ -1,0 +1,220 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/WillBeebe/nectere/internal/mcp"
+)
+
+func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
+	var (
+		gotMethods []string
+		gotTokens  []string
+		gotBodies  []map[string]any
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/telemetry/jev/policy" {
+			http.NotFound(w, r)
+			return
+		}
+		gotMethods = append(gotMethods, r.Method)
+		gotTokens = append(gotTokens, r.Header.Get("X-Sidecar-Token"))
+
+		raw, _ := io.ReadAll(r.Body)
+		if len(bytes.TrimSpace(raw)) > 0 {
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			gotBodies = append(gotBodies, decoded)
+		}
+
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"has_override": false,
+				"persisted":    true,
+				"policy_path":  "/tmp/nectere/jev_runtime_policy.json",
+				"taper": map[string]any{
+					"mode":                  "ab",
+					"treatment_pct":         50,
+					"start_routing_enabled": true,
+				},
+				"env_taper": map[string]any{
+					"mode":                  "ab",
+					"treatment_pct":         50,
+					"start_routing_enabled": true,
+				},
+				"compact": map[string]any{
+					"mode":          "shadow",
+					"treatment_pct": 0,
+					"experiment_id": "context-compact-v1",
+				},
+				"env_compact": map[string]any{
+					"mode":          "shadow",
+					"treatment_pct": 0,
+					"experiment_id": "context-compact-v1",
+				},
+			})
+		case http.MethodPost:
+			last := gotBodies[len(gotBodies)-1]
+			isReset, _ := last["reset"].(bool)
+			mode := "active"
+			pct := 100
+			startRouting := false
+			compactMode := "ab"
+			if isReset {
+				mode = "ab"
+				pct = 50
+				startRouting = true
+				compactMode = "shadow"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"has_override":           !isReset,
+				"reset":                  isReset,
+				"persisted":              true,
+				"policy_path":            "/tmp/nectere/jev_runtime_policy.json",
+				"apply_to_active_swarms": true,
+				"applied_active_swarms":  1,
+				"updated_swarm_ids":      []string{"swm-1"},
+				"override": map[string]any{
+					"updated_by":     "dag-ctl",
+					"updated_at_utc": "2026-12-16T07:45:00Z",
+				},
+				"taper": map[string]any{
+					"mode":                  mode,
+					"treatment_pct":         pct,
+					"start_routing_enabled": startRouting,
+				},
+				"env_taper": map[string]any{
+					"mode":                  "ab",
+					"treatment_pct":         50,
+					"start_routing_enabled": true,
+				},
+				"compact": map[string]any{
+					"mode":          compactMode,
+					"treatment_pct": 50,
+					"experiment_id": "context-compact-v1",
+				},
+				"env_compact": map[string]any{
+					"mode":          "shadow",
+					"treatment_pct": 0,
+					"experiment_id": "context-compact-v1",
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	rt := runtimeForTestServer(t, srv, "tok-jev-policy")
+	deps := jevDeps{
+		loadRuntime: func() (*mcp.RuntimeInfo, error) { return rt, nil },
+		httpClient:  srv.Client(),
+	}
+
+	// 1. Default show (no extra sub-arg).
+	var out bytes.Buffer
+	if err := runJev([]string{"policy"}, &out, deps); err != nil {
+		t.Fatalf("runJev policy: %v", err)
+	}
+	if !strings.Contains(out.String(), "mode=ab (50% treatment)") || !strings.Contains(out.String(), "start_routing=true") {
+		t.Fatalf("unexpected rendered show output:\n%s", out.String())
+	}
+
+	// 2. Explicit show --json.
+	out.Reset()
+	if err := runJev([]string{"policy", "show", "--json"}, &out, deps); err != nil {
+		t.Fatalf("runJev policy show --json: %v", err)
+	}
+	if !strings.Contains(out.String(), `"has_override": false`) {
+		t.Fatalf("expected show --json output, got:\n%s", out.String())
+	}
+
+	// 3. set submits ONLY explicitly provided flags.
+	out.Reset()
+	if err := runJev([]string{
+		"policy", "set",
+		"--taper-mode", "active",
+		"--treatment-pct", "100",
+		"--start-routing=false",
+		"--compact-mode", "ab",
+		"--apply-active",
+	}, &out, deps); err != nil {
+		t.Fatalf("runJev policy set: %v", err)
+	}
+	if !strings.Contains(out.String(), "override_active") || !strings.Contains(out.String(), "updated_explicit=1 (swm-1)") {
+		t.Fatalf("unexpected rendered set output:\n%s", out.String())
+	}
+	if len(gotBodies) != 1 {
+		t.Fatalf("expected 1 POST body after set, got %d", len(gotBodies))
+	}
+	taperReq, _ := gotBodies[0]["taper"].(map[string]any)
+	compactReq, _ := gotBodies[0]["compact"].(map[string]any)
+	if taperReq["mode"] != "active" || taperReq["treatment_pct"] != float64(100) || taperReq["start_routing_enabled"] != false {
+		t.Fatalf("unexpected taper payload: %+v", taperReq)
+	}
+	if _, leaked := taperReq["allow_lite_tail"]; leaked {
+		t.Fatalf("unset flag allow_lite_tail leaked into taper patch: %+v", taperReq)
+	}
+	if compactReq["mode"] != "ab" || gotBodies[0]["apply_to_active_swarms"] != true {
+		t.Fatalf("unexpected compact/apply payload: %+v", gotBodies[0])
+	}
+
+	// 4. reset sends reset=true.
+	out.Reset()
+	if err := runJev([]string{"policy", "reset", "--apply-active", "--json"}, &out, deps); err != nil {
+		t.Fatalf("runJev policy reset: %v", err)
+	}
+	if !strings.Contains(out.String(), `"reset": true`) {
+		t.Fatalf("expected reset --json output, got:\n%s", out.String())
+	}
+	if gotBodies[1]["reset"] != true || gotBodies[1]["apply_to_active_swarms"] != true {
+		t.Fatalf("unexpected reset payload: %+v", gotBodies[1])
+	}
+
+	if len(gotMethods) != 4 || gotMethods[0] != "GET" || gotMethods[1] != "GET" || gotMethods[2] != "POST" || gotMethods[3] != "POST" {
+		t.Fatalf("unexpected HTTP methods: %v", gotMethods)
+	}
+	for _, tok := range gotTokens {
+		if tok != "tok-jev-policy" {
+			t.Fatalf("expected X-Sidecar-Token tok-jev-policy, got %q", tok)
+		}
+	}
+
+	// 5. Validation & offline errors.
+	badArgs := [][]string{
+		{"policy", "bogus"},
+		{"policy", "show", "extra"},
+		{"policy", "reset", "extra"},
+		{"policy", "set"},
+		{"policy", "set", "--taper-mode", "turbo"},
+		{"policy", "set", "--treatment-pct", "105"},
+		{"policy", "set", "--compact-mode", "bad"},
+		{"policy", "set", "--min-conf-thinking", "0"},
+		{"policy", "set", "--min-model-calls", "0"},
+		{"policy", "set", "--compact-experiment-id", "  "},
+	}
+	for _, args := range badArgs {
+		out.Reset()
+		if err := runJev(args, &out, deps); err == nil {
+			t.Fatalf("expected error for runJev(%v)", args)
+		}
+	}
+
+	offlineDeps := jevDeps{
+		loadRuntime: func() (*mcp.RuntimeInfo, error) { return nil, errors.New("no runtime.json") },
+	}
+	out.Reset()
+	if err := runJev([]string{"policy"}, &out, offlineDeps); err == nil || !strings.Contains(err.Error(), "dag-ctl daemon start") {
+		t.Fatalf("expected offline actionable error, got %v", err)
+	}
+}

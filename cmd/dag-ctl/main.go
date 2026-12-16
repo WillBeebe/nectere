@@ -214,6 +214,8 @@ Commands:
                                          Print Jev Beyond Decisions Keep/Tune/Toss scorecard
   jev replay [--swarms-dir DIR] [--experiments CSV] [--limit N] [--model M] [--ab-model M] [--dry-run] [--json]
                                          Replay historical swarms through Jev shadow decision hooks
+  jev policy [show|set|reset] [flags] [--json]
+                                         Inspect or hot-reload live dag-runner taper & compact policies
   exec-test [--workspace DIR] [--timeout S] [--bypass-cache] [--env K=V] [--json] -- <cmd...>
                                          Run a fail-closed BuildBroker verification command (POST /api/verify/run)
   worktree list [--json]                 List managed git worktrees (GET /api/worktrees)

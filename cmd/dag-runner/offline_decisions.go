@@ -52,6 +52,19 @@ func wireDynamicModelPolicy(swarmMgr *swarm.Manager) swarm.DynamicModelPolicy {
 	return pol
 }
 
+func wireRuntimePolicies(swarmMgr *swarm.Manager, dataDir string) (swarm.DynamicModelPolicy, swarm.ContextCompactPolicy) {
+	taper, compact, ov, exists, err := swarm.ApplyRuntimePolicyOverride(swarmMgr, dataDir)
+	if err != nil {
+		log.Printf("[dag-runner] warning: load runtime policy override %q failed (using env defaults): %v", swarm.RuntimePolicyOverridePath(dataDir), err)
+		return taper, compact
+	}
+	if exists && ov != nil {
+		log.Printf("[dag-runner] loaded runtime policy override from %s (taper=%s/%d%% compact=%s/%d%%)",
+			swarm.RuntimePolicyOverridePath(dataDir), taper.Mode, taper.TreatmentPct, compact.Mode, compact.TreatmentPct)
+	}
+	return taper, compact
+}
+
 func closeJevShadowRunner(jevRunner *decisions.ShadowRunner) {
 	if jevRunner == nil {
 		return
