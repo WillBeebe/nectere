@@ -69,14 +69,18 @@ func TestNexSwarmInitSchema_DynamicModelPolicy(t *testing.T) {
 		"graph_propagation_enabled":       "boolean",
 		"allow_lite_tail":                 "boolean",
 		"parent_mid_task_comlink_enabled": "boolean",
+		"cache_break_even_gate":           "boolean",
+		"single_jump_on_cache_bust":       "boolean",
+		"cross_tier_escalation":           "boolean",
+		"escalation_all_roles":            "boolean",
 	}
 
 	policyProps, ok := rawPolicy["properties"].(map[string]any)
 	if !ok {
 		t.Fatal("dynamic_model_policy missing properties map")
 	}
-	if len(policyProps) != 17 {
-		t.Fatalf("dynamic_model_policy property count = %d, want 17", len(policyProps))
+	if len(policyProps) != 21 {
+		t.Fatalf("dynamic_model_policy property count = %d, want 21", len(policyProps))
 	}
 	// Verify schema properties match exact JSON tags of swarm.DynamicModelPolicy.
 	rt := reflect.TypeOf(swarm.DynamicModelPolicy{})
@@ -168,9 +172,11 @@ func TestNexSwarmInit_DynamicModelPolicy_PartialPreservesDefaultsAndABMode(t *te
 	if dmp.TreatmentPct != 50 {
 		t.Fatalf("TreatmentPct = %d, want 50", dmp.TreatmentPct)
 	}
-	if !dmp.SafeStepGate || dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled || !dmp.ParentMidTaskComlinkEnabled {
-		t.Fatalf("expected default bools preserved, got safe_step_gate=%t start_routing=%t graph_propagation=%t parent_mid_task_comlink=%t",
-			dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.ParentMidTaskComlinkEnabled)
+	if !dmp.SafeStepGate || dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled || !dmp.ParentMidTaskComlinkEnabled ||
+		!dmp.CacheBreakEvenGate || !dmp.SingleJumpOnCacheBust || !dmp.CrossTierEscalation || dmp.EscalationAllRoles {
+		t.Fatalf("expected default bools preserved, got safe_step_gate=%t start_routing=%t graph_propagation=%t parent_mid_task_comlink=%t cache_break_even=%t single_jump=%t cross_tier=%t escalation_all_roles=%t",
+			dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.ParentMidTaskComlinkEnabled,
+			dmp.CacheBreakEvenGate, dmp.SingleJumpOnCacheBust, dmp.CrossTierEscalation, dmp.EscalationAllRoles)
 	}
 	if dmp.AllowLiteTail {
 		t.Fatalf("expected allow_lite_tail=false by default, got true")
@@ -226,6 +232,10 @@ func TestNexSwarmInit_DynamicModelPolicy_ExplicitBoolFalseAndBoundaryValues(t *t
 				"graph_propagation_enabled":       false,
 				"allow_lite_tail":                 true,
 				"parent_mid_task_comlink_enabled": false,
+				"cache_break_even_gate":           false,
+				"single_jump_on_cache_bust":       false,
+				"cross_tier_escalation":           false,
+				"escalation_all_roles":            true,
 			},
 		})
 		sid, _ := h.Mgr.SwarmIDForConversation(coordConv)
@@ -236,6 +246,7 @@ func TestNexSwarmInit_DynamicModelPolicy_ExplicitBoolFalseAndBoundaryValues(t *t
 		}
 		if dmp.Mode != swarm.TaperModeActive || dmp.TreatmentPct != 0 ||
 			dmp.SafeStepGate || dmp.StartRoutingEnabled || dmp.GraphPropagationEnabled || !dmp.AllowLiteTail || dmp.ParentMidTaskComlinkEnabled ||
+			dmp.CacheBreakEvenGate || dmp.SingleJumpOnCacheBust || dmp.CrossTierEscalation || !dmp.EscalationAllRoles ||
 			dmp.MinConfThinking != 0.55 || dmp.MinConfModel != 0.8 || dmp.MinConfEscalate != 1.0 ||
 			dmp.MinModelCallsBeforeTaper != 1 || dmp.MinStepsBeforeTaper != 3 ||
 			dmp.CheckIntervalCalls != 1 || dmp.CheckIntervalSteps != 4 ||
@@ -349,6 +360,10 @@ func TestNexSwarmInit_DynamicModelPolicy_Rejections(t *testing.T) {
 		{"bool_field_wrong_type_obj", map[string]any{"graph_propagation_enabled": map[string]any{}}},
 		{"allow_lite_tail_wrong_type", map[string]any{"allow_lite_tail": "nope"}},
 		{"parent_mid_task_comlink_wrong_type", map[string]any{"parent_mid_task_comlink_enabled": "maybe"}},
+		{"cache_break_even_wrong_type", map[string]any{"cache_break_even_gate": "maybe"}},
+		{"single_jump_wrong_type", map[string]any{"single_jump_on_cache_bust": 2}},
+		{"cross_tier_wrong_type", map[string]any{"cross_tier_escalation": "nope"}},
+		{"escalation_all_roles_wrong_type", map[string]any{"escalation_all_roles": 2}},
 	}
 
 	h := newMCPTestHarness(t)
@@ -402,6 +417,10 @@ func TestParseDynamicModelPolicyArg_StrictDirectValidation(t *testing.T) {
 		{"non_int_json_number", map[string]any{"treatment_pct": json.Number("12.5")}},
 		{"string_for_bool", map[string]any{"safe_step_gate": "true"}},
 		{"string_for_parent_mid_task_comlink", map[string]any{"parent_mid_task_comlink_enabled": "false"}},
+		{"string_for_cache_break_even", map[string]any{"cache_break_even_gate": "false"}},
+		{"string_for_single_jump", map[string]any{"single_jump_on_cache_bust": "false"}},
+		{"string_for_cross_tier", map[string]any{"cross_tier_escalation": "false"}},
+		{"string_for_escalation_all_roles", map[string]any{"escalation_all_roles": "true"}},
 		{"int_for_bool", map[string]any{"start_routing_enabled": 1}},
 		{"string_for_int", map[string]any{"treatment_pct": "50"}},
 		{"int_for_mode", map[string]any{"mode": 1}},

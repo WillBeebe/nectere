@@ -94,20 +94,21 @@ func TestKnownFederationOpMidTaskTaperAndStructLayout(t *testing.T) {
 			ModelCalls:      4,
 		},
 		TaskProgress: &RemoteTaskProgress{
-			SwarmID:              "swm-rt",
-			MemberName:           "w1",
-			TaskName:             "t1",
-			Status:               "CORTEX_STEP_STATUS_RUNNING",
-			CurrentModel:         "MODEL_GEMINI_PRO",
-			Generation:           2,
-			StepCount:            6,
-			ReadSteps:            3,
-			EditSteps:            2,
-			CommandSteps:         1,
-			CheckpointCount:      2,
-			LastCheckpointStep:   3,
-			StepsSinceCheckpoint: 2,
-			ActiveMutatingTool:   true,
+			SwarmID:               "swm-rt",
+			MemberName:            "w1",
+			TaskName:              "t1",
+			Status:                "CORTEX_STEP_STATUS_RUNNING",
+			CurrentModel:          "MODEL_GEMINI_PRO",
+			Generation:            2,
+			StepCount:             6,
+			ReadSteps:             3,
+			EditSteps:             2,
+			CommandSteps:          1,
+			CheckpointCount:       2,
+			LastCheckpointStep:    3,
+			StepsSinceCheckpoint:  2,
+			ActiveMutatingTool:    true,
+			ActivePlannerResponse: true,
 			Usage: &lsclient.TokenUsage{
 				InputTokens:    800,
 				OutputTokens:   200,
@@ -139,8 +140,10 @@ func TestKnownFederationOpMidTaskTaperAndStructLayout(t *testing.T) {
 	check(t, decoded.UsageDetail != nil && decoded.UsageDetail.InputTokens == 1000 && decoded.UsageDetail.ThinkingTokens == 150 && decoded.UsageDetail.ModelCalls == 4,
 		"UsageDetail round-trip mismatch: %+v", decoded.UsageDetail)
 	check(t, decoded.TaskProgress != nil && decoded.TaskProgress.StepCount == 6 && decoded.TaskProgress.EditSteps == 2 && decoded.TaskProgress.ActiveMutatingTool &&
-		decoded.TaskProgress.CheckpointCount == 2 && decoded.TaskProgress.LastCheckpointStep == 3 && decoded.TaskProgress.StepsSinceCheckpoint == 2,
+		decoded.TaskProgress.ActivePlannerResponse && decoded.TaskProgress.CheckpointCount == 2 && decoded.TaskProgress.LastCheckpointStep == 3 && decoded.TaskProgress.StepsSinceCheckpoint == 2,
 		"TaskProgress round-trip mismatch: %+v", decoded.TaskProgress)
+	snap := remoteTaskProgressToSwarmSnapshot("peer-1", *decoded.TaskProgress)
+	check(t, snap.ActivePlannerResponse && snap.ActiveMutatingTool, "remoteTaskProgressToSwarmSnapshot must propagate ActivePlannerResponse: %+v", snap)
 	check(t, decoded.MidTaskTaper != nil && decoded.MidTaskTaper.TargetModelEnum == "MODEL_GEMINI_FLASH_NEXT" &&
 		decoded.MidTaskTaper.CheckpointModel == "MODEL_GEMINI_FLASH_LITE" && decoded.MidTaskTaper.Compact,
 		"MidTaskTaper round-trip mismatch: %+v", decoded.MidTaskTaper)
@@ -154,27 +157,28 @@ type recordedCancelCall struct {
 }
 
 type midTaskCascadeState struct {
-	status               string
-	stepCount            int
-	readSteps            int
-	editSteps            int
-	commandSteps         int
-	mcpSteps             int
-	errorSteps           int
-	recentErrors         int
-	waitingStepCount     int
-	checkpointCount      int
-	lastCheckpointStep   int
-	stepsSinceCheckpoint int
-	activeMutatingTool   bool
-	reportingWork        bool
-	lastReply            string
-	lastError            string
-	recentSteps          []lsclient.SessionStepSummary
-	usage                lsclient.TokenUsage
-	waitCh               chan struct{}
-	waitClosed           bool
-	turn                 int
+	status                string
+	stepCount             int
+	readSteps             int
+	editSteps             int
+	commandSteps          int
+	mcpSteps              int
+	errorSteps            int
+	recentErrors          int
+	waitingStepCount      int
+	checkpointCount       int
+	lastCheckpointStep    int
+	stepsSinceCheckpoint  int
+	activeMutatingTool    bool
+	activePlannerResponse bool
+	reportingWork         bool
+	lastReply             string
+	lastError             string
+	recentSteps           []lsclient.SessionStepSummary
+	usage                 lsclient.TokenUsage
+	waitCh                chan struct{}
+	waitClosed            bool
+	turn                  int
 }
 
 // midTaskMockLS implements lsclient.API, lsclient.SessionStateProvider, and lsclient.TokenUsageProvider
@@ -355,25 +359,26 @@ func (m *midTaskMockLS) GetCascadeSessionState(_ context.Context, cascadeID stri
 	}
 	u := st.usage
 	return &lsclient.SessionState{
-		CascadeID:            cascadeID,
-		Status:               st.status,
-		LastReplyExcerpt:     st.lastReply,
-		LastError:            st.lastError,
-		RecentSteps:          slices.Clone(st.recentSteps),
-		Usage:                &u,
-		StepCount:            st.stepCount,
-		ReadSteps:            st.readSteps,
-		EditSteps:            st.editSteps,
-		CommandSteps:         st.commandSteps,
-		MCPSteps:             st.mcpSteps,
-		ErrorSteps:           st.errorSteps,
-		RecentErrors:         st.recentErrors,
-		WaitingStepCount:     st.waitingStepCount,
-		CheckpointCount:      st.checkpointCount,
-		LastCheckpointStep:   st.lastCheckpointStep,
-		StepsSinceCheckpoint: st.stepsSinceCheckpoint,
-		ActiveMutatingTool:   st.activeMutatingTool,
-		ReportingWork:        st.reportingWork,
+		CascadeID:             cascadeID,
+		Status:                st.status,
+		LastReplyExcerpt:      st.lastReply,
+		LastError:             st.lastError,
+		RecentSteps:           slices.Clone(st.recentSteps),
+		Usage:                 &u,
+		StepCount:             st.stepCount,
+		ReadSteps:             st.readSteps,
+		EditSteps:             st.editSteps,
+		CommandSteps:          st.commandSteps,
+		MCPSteps:              st.mcpSteps,
+		ErrorSteps:            st.errorSteps,
+		RecentErrors:          st.recentErrors,
+		WaitingStepCount:      st.waitingStepCount,
+		CheckpointCount:       st.checkpointCount,
+		LastCheckpointStep:    st.lastCheckpointStep,
+		StepsSinceCheckpoint:  st.stepsSinceCheckpoint,
+		ActiveMutatingTool:    st.activeMutatingTool,
+		ActivePlannerResponse: st.activePlannerResponse,
+		ReportingWork:         st.reportingWork,
 	}, nil
 }
 
@@ -969,6 +974,67 @@ func TestMidTaskTaperSafeStepWaitAndFailClosedGuards(t *testing.T) {
 		check(t, !ack.Switched && ack.Skipped && ack.Reason == "reporting_work",
 			"expected reporting_work skip, got %+v", ack)
 		check(t, len(rig.workerLS.cancelCalls()) == 0, "must not cancel while reporting work, got %+v", rig.workerLS.cancelCalls())
+		rig.workerLS.finishCascade(cid, "done")
+	})
+
+	t.Run("waits_for_active_planner_response_then_switches", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rig := setupTwoPeerMidTaskRig(t, 2*time.Second)
+		swarmID := rig.dispatchTask(t, ctx, "planner_wait_task")
+		_ = mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 1")
+		cid := rig.workerLS.firstCascadeID()
+
+		rig.workerLS.updateCascade(cid, func(st *midTaskCascadeState) {
+			st.stepCount = 3
+			st.activePlannerResponse = true
+		})
+
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			rig.workerLS.updateCascade(cid, func(st *midTaskCascadeState) {
+				st.activePlannerResponse = false
+			})
+		}()
+
+		ack, err := rig.parentHandler.SendMidTaskTaper(ctx, rig.workerNum, MidTaskTaperRequest{
+			SwarmID:           swarmID,
+			MemberName:        "rem-worker",
+			TaskName:          "planner_wait_task",
+			Generation:        1,
+			TargetModelEnum:   "MODEL_GEMINI_FLASH_NEXT",
+			SafeStepTimeoutMs: 1000,
+		})
+		must(t, err)
+		check(t, ack.Switched && ack.AppliedModelEnum == "MODEL_GEMINI_FLASH_NEXT", "expected switch after ActivePlannerResponse cleared, got %+v", ack)
+		rig.workerLS.finishCascade(cid, "done")
+	})
+
+	t.Run("active_planner_response_timeout_skips_without_cancel", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rig := setupTwoPeerMidTaskRig(t, 2*time.Second)
+		swarmID := rig.dispatchTask(t, ctx, "planner_timeout_task")
+		_ = mustRecv(t, rig.workerLS.waitEnterCh, 5*time.Second, "turn 1")
+		cid := rig.workerLS.firstCascadeID()
+
+		rig.workerLS.updateCascade(cid, func(st *midTaskCascadeState) {
+			st.stepCount = 3
+			st.activePlannerResponse = true
+		})
+
+		ack, err := rig.parentHandler.SendMidTaskTaper(ctx, rig.workerNum, MidTaskTaperRequest{
+			SwarmID:           swarmID,
+			MemberName:        "rem-worker",
+			TaskName:          "planner_timeout_task",
+			Generation:        1,
+			TargetModelEnum:   "MODEL_GEMINI_FLASH_NEXT",
+			SafeStepTimeoutMs: 80,
+		})
+		must(t, err)
+		check(t, !ack.Switched && ack.Skipped && ack.Reason == "unsafe_step_timeout",
+			"expected unsafe_step_timeout skip while ActivePlannerResponse=true, got %+v", ack)
+		check(t, len(rig.workerLS.cancelCalls()) == 0, "must not cancel during ActivePlannerResponse, got %+v", rig.workerLS.cancelCalls())
 		rig.workerLS.finishCascade(cid, "done")
 	})
 

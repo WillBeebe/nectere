@@ -303,8 +303,9 @@ func (s *Server) handleWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHookPostToolUse(w http.ResponseWriter, r *http.Request) {
 	var req hookPostToolReq
+	decoded := s.cfg.Swarms != nil && decodeJSON(r, &req) == nil
 	editedPath := ""
-	if s.cfg.Swarms != nil && decodeJSON(r, &req) == nil && req.ToolCall != nil && strings.TrimSpace(req.Error) == "" {
+	if decoded && req.ToolCall != nil && strings.TrimSpace(req.Error) == "" {
 		for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {
 			if v, ok := req.ToolCall.Args[key].(string); ok {
 				if editedPath = strings.TrimSpace(v); editedPath != "" {
@@ -314,6 +315,9 @@ func (s *Server) handleHookPostToolUse(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if editedPath == "" {
+		if decoded && strings.TrimSpace(req.ConversationID) != "" {
+			s.cfg.Swarms.NotifyPostToolUse(req.ConversationID)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}

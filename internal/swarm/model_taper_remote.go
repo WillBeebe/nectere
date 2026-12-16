@@ -35,22 +35,23 @@ type RemoteTaskProgressSnapshot struct {
 	ReceivedAt       time.Time                     `json:"received_at,omitempty"`
 
 	// Pointer-free scalar tail.
-	Generation           uint64 `json:"generation,omitempty"`
-	StepCount            int    `json:"step_count,omitempty"`
-	ReadSteps            int    `json:"read_steps,omitempty"`
-	EditSteps            int    `json:"edit_steps,omitempty"`
-	CommandSteps         int    `json:"command_steps,omitempty"`
-	MCPSteps             int    `json:"mcp_steps,omitempty"`
-	ErrorSteps           int    `json:"error_steps,omitempty"`
-	RecentErrors         int    `json:"recent_errors,omitempty"`
-	WaitingStepCount     int    `json:"waiting_step_count,omitempty"`
-	CheckpointCount      int    `json:"checkpoint_count,omitempty"`
-	LastCheckpointStep   int    `json:"last_checkpoint_step,omitempty"`
-	StepsSinceCheckpoint int    `json:"steps_since_checkpoint,omitempty"`
-	ActiveMutatingTool   bool   `json:"active_mutating_tool,omitempty"`
-	ReportingWork        bool   `json:"reporting_work,omitempty"`
-	ContractToolCalled   bool   `json:"contract_tool_called,omitempty"`
-	Killed               bool   `json:"killed,omitempty"`
+	Generation            uint64 `json:"generation,omitempty"`
+	StepCount             int    `json:"step_count,omitempty"`
+	ReadSteps             int    `json:"read_steps,omitempty"`
+	EditSteps             int    `json:"edit_steps,omitempty"`
+	CommandSteps          int    `json:"command_steps,omitempty"`
+	MCPSteps              int    `json:"mcp_steps,omitempty"`
+	ErrorSteps            int    `json:"error_steps,omitempty"`
+	RecentErrors          int    `json:"recent_errors,omitempty"`
+	WaitingStepCount      int    `json:"waiting_step_count,omitempty"`
+	CheckpointCount       int    `json:"checkpoint_count,omitempty"`
+	LastCheckpointStep    int    `json:"last_checkpoint_step,omitempty"`
+	StepsSinceCheckpoint  int    `json:"steps_since_checkpoint,omitempty"`
+	ActiveMutatingTool    bool   `json:"active_mutating_tool,omitempty"`
+	ActivePlannerResponse bool   `json:"active_planner_response,omitempty"`
+	ReportingWork         bool   `json:"reporting_work,omitempty"`
+	ContractToolCalled    bool   `json:"contract_tool_called,omitempty"`
+	Killed                bool   `json:"killed,omitempty"`
 }
 
 // RemoteMidTaskTaperRequest carries a parent-initiated mid-task model/thinking
@@ -264,6 +265,7 @@ func (c *dynamicModelController) recordRemoteTaskProgress(snap RemoteTaskProgres
 			cp.LastCheckpointStep = prev.snap.LastCheckpointStep
 			cp.StepsSinceCheckpoint = prev.snap.StepsSinceCheckpoint
 			cp.ActiveMutatingTool = prev.snap.ActiveMutatingTool
+			cp.ActivePlannerResponse = prev.snap.ActivePlannerResponse
 			cp.ReportingWork = prev.snap.ReportingWork
 			cp.ContractToolCalled = prev.snap.ContractToolCalled
 		}
@@ -301,6 +303,12 @@ func (c *dynamicModelController) recordRemoteTaskProgress(snap RemoteTaskProgres
 		if !cp.Killed && cp.StepCount > prevStep {
 			c.mgr.touchMemberActivityAtomic(swarmID, normMem, convID, now)
 			c.mgr.touchSubtreeActivity(swarmID, now)
+		}
+	}
+	if !cp.Killed && !cp.ReportingWork && !cp.ActiveMutatingTool && !cp.ActivePlannerResponse && cp.WaitingStepCount == 0 {
+		scKey := swarmID + ":" + normMem
+		if c.hasPendingSwitch(scKey) {
+			c.maybeFlushPendingSwitch(nil, scKey)
 		}
 	}
 }
@@ -430,24 +438,25 @@ func (c *dynamicModelController) isParentMidTaskComlinkEnabled(swarmID string) b
 
 func remoteProgressToSessionState(snap RemoteTaskProgressSnapshot, fallbackConvID string) *lsclient.SessionState {
 	ss := &lsclient.SessionState{
-		CascadeID:            nonEmpty(snap.ConvID, fallbackConvID),
-		Status:               nonEmpty(snap.Status, "CASCADE_RUN_STATUS_RUNNING"),
-		LastReplyExcerpt:     snap.LastReplyExcerpt,
-		LastError:            snap.LastError,
-		StepCount:            snap.StepCount,
-		ReadSteps:            snap.ReadSteps,
-		EditSteps:            snap.EditSteps,
-		CommandSteps:         snap.CommandSteps,
-		MCPSteps:             snap.MCPSteps,
-		ErrorSteps:           snap.ErrorSteps,
-		RecentErrors:         snap.RecentErrors,
-		WaitingStepCount:     snap.WaitingStepCount,
-		CheckpointCount:      snap.CheckpointCount,
-		LastCheckpointStep:   snap.LastCheckpointStep,
-		StepsSinceCheckpoint: snap.StepsSinceCheckpoint,
-		ActiveMutatingTool:   snap.ActiveMutatingTool,
-		ReportingWork:        snap.ReportingWork,
-		ContractToolCalled:   snap.ContractToolCalled,
+		CascadeID:             nonEmpty(snap.ConvID, fallbackConvID),
+		Status:                nonEmpty(snap.Status, "CASCADE_RUN_STATUS_RUNNING"),
+		LastReplyExcerpt:      snap.LastReplyExcerpt,
+		LastError:             snap.LastError,
+		StepCount:             snap.StepCount,
+		ReadSteps:             snap.ReadSteps,
+		EditSteps:             snap.EditSteps,
+		CommandSteps:          snap.CommandSteps,
+		MCPSteps:              snap.MCPSteps,
+		ErrorSteps:            snap.ErrorSteps,
+		RecentErrors:          snap.RecentErrors,
+		WaitingStepCount:      snap.WaitingStepCount,
+		CheckpointCount:       snap.CheckpointCount,
+		LastCheckpointStep:    snap.LastCheckpointStep,
+		StepsSinceCheckpoint:  snap.StepsSinceCheckpoint,
+		ActiveMutatingTool:    snap.ActiveMutatingTool,
+		ActivePlannerResponse: snap.ActivePlannerResponse,
+		ReportingWork:         snap.ReportingWork,
+		ContractToolCalled:    snap.ContractToolCalled,
 	}
 	if snap.Usage != nil {
 		u := *snap.Usage

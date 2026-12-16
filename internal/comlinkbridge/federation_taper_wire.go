@@ -22,24 +22,25 @@ type RemoteTaskProgress struct {
 	Usage             *lsclient.TokenUsage          `json:"usage,omitempty"`
 
 	// Pointer-free scalar tail.
-	Generation           uint64 `json:"generation,omitempty"`
-	ObservedAtUnixMs     int64  `json:"observed_at_unix_ms,omitempty"`
-	StepCount            int    `json:"step_count"`
-	UserTurns            int    `json:"user_turns,omitempty"`
-	PlannerResponses     int    `json:"planner_responses,omitempty"`
-	ReadSteps            int    `json:"read_steps,omitempty"`
-	EditSteps            int    `json:"edit_steps,omitempty"`
-	CommandSteps         int    `json:"command_steps,omitempty"`
-	MCPSteps             int    `json:"mcp_steps,omitempty"`
-	ErrorSteps           int    `json:"error_steps,omitempty"`
-	RecentErrors         int    `json:"recent_errors,omitempty"`
-	WaitingStepCount     int    `json:"waiting_step_count,omitempty"`
-	CheckpointCount      int    `json:"checkpoint_count,omitempty"`
-	LastCheckpointStep   int    `json:"last_checkpoint_step,omitempty"`
-	StepsSinceCheckpoint int    `json:"steps_since_checkpoint,omitempty"`
-	ActiveMutatingTool   bool   `json:"active_mutating_tool,omitempty"`
-	ReportingWork        bool   `json:"reporting_work,omitempty"`
-	ContractToolCalled   bool   `json:"contract_tool_called,omitempty"`
+	Generation            uint64 `json:"generation,omitempty"`
+	ObservedAtUnixMs      int64  `json:"observed_at_unix_ms,omitempty"`
+	StepCount             int    `json:"step_count"`
+	UserTurns             int    `json:"user_turns,omitempty"`
+	PlannerResponses      int    `json:"planner_responses,omitempty"`
+	ReadSteps             int    `json:"read_steps,omitempty"`
+	EditSteps             int    `json:"edit_steps,omitempty"`
+	CommandSteps          int    `json:"command_steps,omitempty"`
+	MCPSteps              int    `json:"mcp_steps,omitempty"`
+	ErrorSteps            int    `json:"error_steps,omitempty"`
+	RecentErrors          int    `json:"recent_errors,omitempty"`
+	WaitingStepCount      int    `json:"waiting_step_count,omitempty"`
+	CheckpointCount       int    `json:"checkpoint_count,omitempty"`
+	LastCheckpointStep    int    `json:"last_checkpoint_step,omitempty"`
+	StepsSinceCheckpoint  int    `json:"steps_since_checkpoint,omitempty"`
+	ActiveMutatingTool    bool   `json:"active_mutating_tool,omitempty"`
+	ActivePlannerResponse bool   `json:"active_planner_response,omitempty"`
+	ReportingWork         bool   `json:"reporting_work,omitempty"`
+	ContractToolCalled    bool   `json:"contract_tool_called,omitempty"`
 }
 
 // MidTaskTaperRequest commands a remote worker daemon to perform a safe-step

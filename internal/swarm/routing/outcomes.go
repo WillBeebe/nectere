@@ -64,13 +64,15 @@ type TokenUsage struct {
 
 // UsageDelta captures the monotonic delta and cost estimate for one accounting step.
 type UsageDelta struct {
-	Delta               TokenUsage
-	NextLastAccounted   TokenUsage
-	CostUSD             float64
-	HeavyCalls          int
-	LightCalls          int
-	AggregateOnlyRemote bool
-	HasDelta            bool
+	Delta                TokenUsage
+	NextLastAccounted    TokenUsage
+	CostUSD              float64
+	BillableOutputTokens int64
+	PricingRank          int
+	HeavyCalls           int
+	LightCalls           int
+	AggregateOnlyRemote  bool
+	HasDelta             bool
 }
 
 func firstNonEmpty(a, b string) string {
@@ -221,24 +223,11 @@ func ClampMonotonicTokenUsage(cur, prev TokenUsage) TokenUsage {
 }
 
 // EstimateSegmentCostUSD uses approximate per-rank prices. Cache writes cost
-// 1.25 times the input rate.
+// 1.25 times the input rate. Output and thinking tokens are treated as disjoint;
+// use EstimateModelSegmentCostUSD for checkpoint-aware pricing or when
+// OutputTokens already includes ThinkingTokens.
 func EstimateSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int) float64 {
-	var inPerM, cachePerM, outPerM, perCallFloor float64
-	switch rank {
-	case 4:
-		inPerM, cachePerM, outPerM, perCallFloor = 10.0, 1.0, 30.0, 0.002
-	case 3:
-		inPerM, cachePerM, outPerM, perCallFloor = 3.0, 0.30, 12.0, 0.001
-	case 1:
-		inPerM, cachePerM, outPerM, perCallFloor = 0.10, 0.01, 0.40, 0.0001
-	default: // rank 2
-		inPerM, cachePerM, outPerM, perCallFloor = 0.50, 0.05, 2.50, 0.0003
-	}
-	tokCost := (float64(dIn)*inPerM + float64(dCache)*cachePerM + float64(dCacheWrite)*1.25*inPerM + float64(dOut+dThink)*outPerM) / 1_000_000.0
-	if tokCost <= 0 && dCalls > 0 {
-		return float64(dCalls) * perCallFloor
-	}
-	return tokCost
+	return estimateSegmentCostForRank(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls, false)
 }
 
 // ComputeUsageDelta computes the monotonic token delta, heavy/light call split,
@@ -246,6 +235,18 @@ func EstimateSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int
 // token reports (input tokens only, zero split fields) contribute 0 USD so cost
 // comparisons are never inflated by unsplit peer totals.
 func ComputeUsageDelta(prev, cur TokenUsage, rank int, isRemote bool) UsageDelta {
+	return computeUsageDeltaForRank(prev, cur, rank, isRemote, false)
+}
+
+// ComputeModelUsageDelta computes the monotonic token delta, heavy/light call
+// split, and checkpoint-aware cost estimate between prev and cur snapshots.
+// When thinkIncludedInOutput is true, ThinkingTokens are not added on top of
+// OutputTokens.
+func ComputeModelUsageDelta(prev, cur TokenUsage, pricing CheckpointPricingInput, isRemote, thinkIncludedInOutput bool) UsageDelta {
+	return computeUsageDeltaForRank(prev, cur, CheckpointPricingRank(pricing), isRemote, thinkIncludedInOutput)
+}
+
+func computeUsageDeltaForRank(prev, cur TokenUsage, rank int, isRemote, thinkIncludedInOutput bool) UsageDelta {
 	dIn := max(int64(0), cur.InputTokens-prev.InputTokens)
 	dCache := max(int64(0), cur.CacheReadTokens-prev.CacheReadTokens)
 	dCacheWrite := max(int64(0), cur.CacheWriteTokens-prev.CacheWriteTokens)
@@ -266,8 +267,10 @@ func ComputeUsageDelta(prev, cur TokenUsage, rank int, isRemote bool) UsageDelta
 			ThinkingTokens:   dThink,
 			ModelCalls:       dCalls,
 		},
-		NextLastAccounted: ClampMonotonicTokenUsage(cur, prev),
-		HasDelta:          true,
+		NextLastAccounted:    ClampMonotonicTokenUsage(cur, prev),
+		BillableOutputTokens: BillableOutputTokens(dOut, dThink, thinkIncludedInOutput),
+		PricingRank:          normalizePricingRank(rank),
+		HasDelta:             true,
 	}
 	if rank >= 3 {
 		out.HeavyCalls = dCalls
@@ -276,7 +279,7 @@ func ComputeUsageDelta(prev, cur TokenUsage, rank int, isRemote bool) UsageDelta
 	}
 	out.AggregateOnlyRemote = isRemote && dIn > 0 && dCache == 0 && dCacheWrite == 0 && dOut == 0 && dThink == 0
 	if !out.AggregateOnlyRemote {
-		out.CostUSD = EstimateSegmentCostUSD(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls)
+		out.CostUSD = estimateSegmentCostForRank(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls, thinkIncludedInOutput)
 	}
 	return out
 }

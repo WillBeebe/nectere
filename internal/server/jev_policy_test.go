@@ -56,6 +56,24 @@ func TestTelemetryJevPolicy_AuthMethodValidationAndLifecycle(t *testing.T) {
 	if initial.Taper.Mode != swarm.TaperModeAB || initial.Taper.TreatmentPct != 50 || !initial.Taper.StartRoutingEnabled {
 		t.Fatalf("unexpected initial taper policy: %+v", initial.Taper)
 	}
+	if !initial.Taper.CacheBreakEvenGate || !initial.Taper.SingleJumpOnCacheBust || !initial.Taper.CrossTierEscalation || initial.Taper.EscalationAllRoles {
+		t.Fatalf("unexpected initial taper v2 defaults: %+v", initial.Taper)
+	}
+	// Verify raw GET JSON explicitly includes false booleans (such as escalation_all_roles=false).
+	rawGet := h.doRec(http.MethodGet, "/api/telemetry/jev/policy", nil)
+	if rawGet.Code != http.StatusOK {
+		t.Fatalf("raw GET /api/telemetry/jev/policy status=%d", rawGet.Code)
+	}
+	for _, wantJSON := range []string{
+		`"cache_break_even_gate":true`,
+		`"single_jump_on_cache_bust":true`,
+		`"cross_tier_escalation":true`,
+		`"escalation_all_roles":false`,
+	} {
+		if !strings.Contains(rawGet.Body.String(), wantJSON) {
+			t.Fatalf("GET /api/telemetry/jev/policy missing %s in body: %s", wantJSON, rawGet.Body.String())
+		}
+	}
 	if initial.Compact.Mode != swarm.TaperModeShadow {
 		t.Fatalf("unexpected initial compact policy: %+v", initial.Compact)
 	}
@@ -73,6 +91,10 @@ func TestTelemetryJevPolicy_AuthMethodValidationAndLifecycle(t *testing.T) {
 		`{"taper":{"min_conf_thinking":0}}`,
 		`{"compact":{"mode":"bad"}}`,
 		`{"compact":{"experiment_id":"  "}}`,
+		`{"taper":{"cache_break_even_gate":"false"}}`,
+		`{"taper":{"single_jump_on_cache_bust":1}}`,
+		`{"taper":{"cross_tier_escalation":"true"}}`,
+		`{"taper":{"escalation_all_roles":0}}`,
 		`{"reset":true}{"reset":true}`,
 	}
 	for i, raw := range badBodies {
@@ -100,16 +122,25 @@ func TestTelemetryJevPolicy_AuthMethodValidationAndLifecycle(t *testing.T) {
 		t.Fatalf("live Manager DynamicModelPolicy not updated: %+v", gotMgr)
 	}
 
-	// Step 5b: patch start_routing_enabled=false + compact.mode=ab in a separate POST.
+	// Step 5b: patch start_routing_enabled=false + taper v2 flags + compact.mode=ab in a separate POST.
 	var step2 JevRuntimePolicyResponse
 	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/jev/policy", map[string]any{
-		"taper":   map[string]any{"start_routing_enabled": false},
+		"taper": map[string]any{
+			"start_routing_enabled":     false,
+			"cache_break_even_gate":     false,
+			"single_jump_on_cache_bust": false,
+			"cross_tier_escalation":     false,
+			"escalation_all_roles":      true,
+		},
 		"compact": map[string]any{"mode": "ab"},
 	}, &step2); code != http.StatusOK {
 		t.Fatalf("POST step2 status=%d", code)
 	}
 	if step2.Taper.Mode != swarm.TaperModeActive || step2.Taper.TreatmentPct != 100 || step2.Taper.StartRoutingEnabled {
 		t.Fatalf("step2 dropped prior taper override or failed patch: %+v", step2.Taper)
+	}
+	if step2.Taper.CacheBreakEvenGate || step2.Taper.SingleJumpOnCacheBust || step2.Taper.CrossTierEscalation || !step2.Taper.EscalationAllRoles {
+		t.Fatalf("step2 failed taper v2 flag patch: %+v", step2.Taper)
 	}
 	if step2.Compact.Mode != swarm.TaperModeAB || step2.Compact.TreatmentPct != 50 {
 		t.Fatalf("step2 compact unexpected: %+v", step2.Compact)
@@ -138,8 +169,25 @@ func TestTelemetryJevPolicy_AuthMethodValidationAndLifecycle(t *testing.T) {
 	}
 	if !afterRestart.HasOverride || afterRestart.Taper.Mode != swarm.TaperModeActive ||
 		afterRestart.Taper.TreatmentPct != 100 || afterRestart.Taper.StartRoutingEnabled ||
+		afterRestart.Taper.CacheBreakEvenGate || afterRestart.Taper.SingleJumpOnCacheBust ||
+		afterRestart.Taper.CrossTierEscalation || !afterRestart.Taper.EscalationAllRoles ||
 		afterRestart.Compact.Mode != swarm.TaperModeAB || afterRestart.Compact.TreatmentPct != 50 {
 		t.Fatalf("restarted daemon lost runtime override: %+v", afterRestart)
+	}
+	// Verify raw JSON on restart explicitly reports false booleans on Taper.
+	rawRestart := hRestarted.doRec(http.MethodGet, "/api/telemetry/jev/policy", nil)
+	if rawRestart.Code != http.StatusOK {
+		t.Fatalf("restarted raw GET status=%d", rawRestart.Code)
+	}
+	for _, wantJSON := range []string{
+		`"cache_break_even_gate":false`,
+		`"single_jump_on_cache_bust":false`,
+		`"cross_tier_escalation":false`,
+		`"escalation_all_roles":true`,
+	} {
+		if !strings.Contains(rawRestart.Body.String(), wantJSON) {
+			t.Fatalf("restarted GET JSON missing %s in body: %s", wantJSON, rawRestart.Body.String())
+		}
 	}
 	if afterRestart.EnvTaper.Mode != swarm.TaperModeAB || afterRestart.EnvTaper.TreatmentPct != 50 {
 		t.Fatalf("env baseline altered unexpectedly: %+v", afterRestart.EnvTaper)
@@ -153,7 +201,8 @@ func TestTelemetryJevPolicy_AuthMethodValidationAndLifecycle(t *testing.T) {
 	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/jev/policy", map[string]any{"reset": true}, &resetResp); code != http.StatusOK {
 		t.Fatalf("POST reset status=%d", code)
 	}
-	if !resetResp.Reset || resetResp.HasOverride || resetResp.Taper.Mode != swarm.TaperModeAB || resetResp.Taper.TreatmentPct != 50 || !resetResp.Taper.StartRoutingEnabled {
+	if !resetResp.Reset || resetResp.HasOverride || resetResp.Taper.Mode != swarm.TaperModeAB || resetResp.Taper.TreatmentPct != 50 || !resetResp.Taper.StartRoutingEnabled ||
+		!resetResp.Taper.CacheBreakEvenGate || !resetResp.Taper.SingleJumpOnCacheBust || !resetResp.Taper.CrossTierEscalation || resetResp.Taper.EscalationAllRoles {
 		t.Fatalf("unexpected reset response: %+v", resetResp)
 	}
 	if _, err := os.Stat(swarm.RuntimePolicyOverridePath(dataDir)); !os.IsNotExist(err) {
@@ -194,9 +243,13 @@ func TestTelemetryJevPolicy_ApplyActiveSwarmsAndRace(t *testing.T) {
 	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/jev/policy", map[string]any{
 		"apply_to_active_swarms": true,
 		"taper": map[string]any{
-			"mode":                  "active",
-			"treatment_pct":         100,
-			"start_routing_enabled": false,
+			"mode":                      "active",
+			"treatment_pct":             100,
+			"start_routing_enabled":     false,
+			"cache_break_even_gate":     false,
+			"single_jump_on_cache_bust": false,
+			"cross_tier_escalation":     false,
+			"escalation_all_roles":      true,
 		},
 	}, &resp); code != http.StatusOK {
 		t.Fatalf("POST apply_to_active_swarms status=%d", code)
@@ -206,7 +259,9 @@ func TestTelemetryJevPolicy_ApplyActiveSwarmsAndRace(t *testing.T) {
 	}
 
 	gotExp, _ := h.Swarms.GetSwarm(explicitSnap.SwarmID)
-	if gotExp.DynamicModelPolicy == nil || gotExp.DynamicModelPolicy.Mode != swarm.TaperModeActive || gotExp.DynamicModelPolicy.StartRoutingEnabled {
+	if gotExp.DynamicModelPolicy == nil || gotExp.DynamicModelPolicy.Mode != swarm.TaperModeActive || gotExp.DynamicModelPolicy.StartRoutingEnabled ||
+		gotExp.DynamicModelPolicy.CacheBreakEvenGate || gotExp.DynamicModelPolicy.SingleJumpOnCacheBust ||
+		gotExp.DynamicModelPolicy.CrossTierEscalation || !gotExp.DynamicModelPolicy.EscalationAllRoles {
 		t.Fatalf("explicit swarm not updated: %+v", gotExp.DynamicModelPolicy)
 	}
 	gotInh, _ := h.Swarms.GetSwarm(inheritedSnap.SwarmID)

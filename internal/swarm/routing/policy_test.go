@@ -403,6 +403,15 @@ func TestCadenceInterruptSafetyDDPAndSplitHint(t *testing.T) {
 	if rep, unsafe := routing.ClassifySessionInterruptSafety(false, false, 0, "CASCADE_RUN_STATUS_RUNNING"); rep || unsafe {
 		t.Errorf("safe running step must return (false, false), got (%t, %t)", rep, unsafe)
 	}
+	if rep, unsafe := routing.ClassifySessionInterruptSafetyWithPlanner(false, false, true, 0, "CASCADE_RUN_STATUS_RUNNING"); rep || !unsafe {
+		t.Errorf("activePlanner must return (false, true), got (%t, %t)", rep, unsafe)
+	}
+	if rep, unsafe := routing.ClassifySessionInterruptSafetyWithPlanner(true, false, true, 0, "RUNNING"); !rep || !unsafe {
+		t.Errorf("reportingWork with activePlanner must return (true, true), got (%t, %t)", rep, unsafe)
+	}
+	if rep, unsafe := routing.ClassifySessionInterruptSafetyWithPlanner(false, false, false, 0, "CASCADE_RUN_STATUS_RUNNING"); rep || unsafe {
+		t.Errorf("inactive planner and safe running step must return (false, false), got (%t, %t)", rep, unsafe)
+	}
 
 	if next, changed := routing.ClampDDPPrior(2, +1); next != 2 || changed {
 		t.Errorf("ClampDDPPrior(2,+1) = (%d,%t), want (2,false)", next, changed)

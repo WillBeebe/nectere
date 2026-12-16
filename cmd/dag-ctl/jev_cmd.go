@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -314,18 +314,23 @@ type taperArmStatsDTO struct {
 	Verdict                 string  `json:"verdict"`
 	VerdictReason           string  `json:"verdict_reason,omitempty"`
 	N                       int     `json:"n"`
+	CostValidCount          int     `json:"cost_valid_count"`
 	AcceptedCount           int     `json:"accepted_count"`
 	Gen1AcceptedCount       int     `json:"gen1_accepted_count"`
 	AcceptRatePct           float64 `json:"accept_rate_pct"`
 	Gen1AcceptRatePct       float64 `json:"gen1_accept_rate_pct"`
 	TotalCostUSD            float64 `json:"total_cost_usd"`
 	MeanCostUSD             float64 `json:"mean_cost_usd"`
+	MedianCostUSD           float64 `json:"median_cost_usd"`
+	TrimmedMeanCostUSD      float64 `json:"trimmed_mean_cost_usd"`
 	MeanHeavyCalls          float64 `json:"mean_heavy_calls"`
 	MeanTotalCalls          float64 `json:"mean_total_calls"`
 	HeavyCallSharePct       float64 `json:"heavy_call_share_pct"`
 	MeanThinkingTokens      float64 `json:"mean_thinking_tokens"`
 	MeanTotalTokens         float64 `json:"mean_total_tokens"`
+	MedianInputTokens       float64 `json:"median_input_tokens"`
 	MeanDurationMs          float64 `json:"mean_duration_ms"`
+	MedianDurationMs        float64 `json:"median_duration_ms"`
 	P50DurationMs           float64 `json:"p50_duration_ms"`
 	P95DurationMs           float64 `json:"p95_duration_ms"`
 	MeanSwitches            float64 `json:"mean_switches"`
@@ -334,10 +339,18 @@ type taperArmStatsDTO struct {
 	MeanReworks             float64 `json:"mean_reworks"`
 	EscalationRatePct       float64 `json:"escalation_rate_pct"`
 	CostSavedPct            float64 `json:"cost_saved_pct"`
+	MedianCostSavedPct      float64 `json:"median_cost_saved_pct"`
+	TrimmedCostSavedPct     float64 `json:"trimmed_cost_saved_pct"`
 	HeavyCallReductionPct   float64 `json:"heavy_call_reduction_pct"`
 	ThinkingTokenSavedPct   float64 `json:"thinking_token_saved_pct"`
 	Gen1AcceptDeltaPct      float64 `json:"gen1_accept_delta_pct"`
 	DurationDeltaPct        float64 `json:"duration_delta_pct"`
+	CacheHitPct             float64 `json:"cache_hit_pct"`
+	TotalCacheBustTokens    int64   `json:"total_cache_bust_tokens"`
+	CachePreservedCount     int     `json:"cache_preserved_count"`
+	CacheObservedCount      int     `json:"cache_observed_count"`
+	DeferredSwitchCount     int     `json:"deferred_switch_count"`
+	CanceledCallCount       int     `json:"canceled_call_count"`
 }
 
 type taperCohortReportDTO struct {
@@ -346,6 +359,7 @@ type taperCohortReportDTO struct {
 	ExperimentID    string             `json:"experiment_id"`
 	Category        string             `json:"category"`
 	CheckpointGroup string             `json:"checkpoint_group"`
+	Mode            string             `json:"mode,omitempty"`
 	Verdict         string             `json:"verdict"`
 	VerdictReason   string             `json:"verdict_reason,omitempty"`
 	TotalTrials     int                `json:"total_trials"`
@@ -558,41 +572,25 @@ func runJevReplayWithDeps(args []string, stdout io.Writer, deps jevDeps) error {
 	modelArg := strings.TrimSpace(*model)
 	abModelArg := strings.TrimSpace(*abModel)
 
-	reqPayload := map[string]any{
-		"dry_run": *dryRun,
+	reqPayload := map[string]any{"dry_run": *dryRun}
+	offlineArgs := []string{"--jev-replay"}
+	addStrOpt := func(key, flagName, val string) {
+		if val != "" {
+			reqPayload[key] = val
+			offlineArgs = append(offlineArgs, flagName, val)
+		}
 	}
-	if dirArg != "" {
-		reqPayload["swarms_dir"] = dirArg
-	}
+	addStrOpt("swarms_dir", "--swarms-dir", dirArg)
 	if len(expList) > 0 {
 		reqPayload["experiments"] = expList
-	}
-	if *limit > 0 {
-		reqPayload["limit"] = *limit
-	}
-	if modelArg != "" {
-		reqPayload["model"] = modelArg
-	}
-	if abModelArg != "" {
-		reqPayload["ab_model"] = abModelArg
-	}
-
-	offlineArgs := []string{"--jev-replay"}
-	if dirArg != "" {
-		offlineArgs = append(offlineArgs, "--swarms-dir", dirArg)
-	}
-	if len(expList) > 0 {
 		offlineArgs = append(offlineArgs, "--experiments", strings.Join(expList, ","))
 	}
 	if *limit > 0 {
+		reqPayload["limit"] = *limit
 		offlineArgs = append(offlineArgs, "--limit", strconv.Itoa(*limit))
 	}
-	if modelArg != "" {
-		offlineArgs = append(offlineArgs, "--model", modelArg)
-	}
-	if abModelArg != "" {
-		offlineArgs = append(offlineArgs, "--ab-model", abModelArg)
-	}
+	addStrOpt("model", "--model", modelArg)
+	addStrOpt("ab_model", "--ab-model", abModelArg)
 	if *dryRun {
 		offlineArgs = append(offlineArgs, "--dry-run")
 	}
@@ -648,35 +646,25 @@ func runJevExperimentsWithDeps(args []string, stdout io.Writer, deps jevDeps) er
 	}
 
 	q := url.Values{}
-	if expID != "" {
-		q.Set("experiment_id", expID)
-	}
-	if normCat != "" {
-		q.Set("category", normCat)
-	}
-	if normGroup != "" {
-		q.Set("checkpoint_group", normGroup)
-	}
-	if sinceStr != "" {
-		q.Set("since", sinceStr)
+	offlineArgs := []string{"--jev-experiments"}
+	for _, f := range []struct {
+		queryKey string
+		flagName string
+		val      string
+	}{
+		{"experiment_id", "--experiment", expID},
+		{"category", "--category", normCat},
+		{"checkpoint_group", "--checkpoint-group", normGroup},
+		{"since", "--since", sinceStr},
+	} {
+		if f.val != "" {
+			q.Set(f.queryKey, f.val)
+			offlineArgs = append(offlineArgs, f.flagName, f.val)
+		}
 	}
 	apiPath := "/api/telemetry/jev/experiments"
 	if enc := q.Encode(); enc != "" {
 		apiPath += "?" + enc
-	}
-
-	offlineArgs := []string{"--jev-experiments"}
-	if expID != "" {
-		offlineArgs = append(offlineArgs, "--experiment", expID)
-	}
-	if normCat != "" {
-		offlineArgs = append(offlineArgs, "--category", normCat)
-	}
-	if normGroup != "" {
-		offlineArgs = append(offlineArgs, "--checkpoint-group", normGroup)
-	}
-	if sinceStr != "" {
-		offlineArgs = append(offlineArgs, "--since", sinceStr)
 	}
 
 	raw, viaOffline, err := fetchJSONWithFallback(deps, deps.httpClient, defaultJevReportTimeout, http.MethodGet, apiPath, nil, offlineArgs)
@@ -1213,25 +1201,25 @@ func renderGraphMetricsLeaderboard(w io.Writer, lb graphMetricsLeaderboardDTO, t
 	fmt.Fprintln(w)
 	renderASCIITable(w, pCols, pTableRows)
 
-	if s := formatIntHistogram(lb.DepthHistogram); s != "" {
+	if s := formatSortedCounts(lb.DepthHistogram); s != "" {
 		fmt.Fprintf(w, "\nDepth Histogram: %s\n", s)
 	}
-	if s := formatIntHistogram(lb.LineageDepthHistogram); s != "" {
+	if s := formatSortedCounts(lb.LineageDepthHistogram); s != "" {
 		fmt.Fprintf(w, "Lineage Depth:   %s\n", s)
 	}
-	if s := formatStringCounts(lb.SwarmStatusCounts); s != "" {
+	if s := formatSortedCounts(lb.SwarmStatusCounts); s != "" {
 		fmt.Fprintf(w, "Swarm Statuses:  %s\n", s)
 	}
-	if s := formatStringCounts(lb.TaskStatusCounts); s != "" {
+	if s := formatSortedCounts(lb.TaskStatusCounts); s != "" {
 		fmt.Fprintf(w, "Task Statuses:   %s\n", s)
 	}
-	if s := formatStringCounts(lb.BackendCounts); s != "" {
+	if s := formatSortedCounts(lb.BackendCounts); s != "" {
 		fmt.Fprintf(w, "Backends:        %s\n", s)
 	}
-	if s := formatStringCounts(lb.SurgeryActionCounts); s != "" {
+	if s := formatSortedCounts(lb.SurgeryActionCounts); s != "" {
 		fmt.Fprintf(w, "Surgery Actions: %s\n", s)
 	}
-	if s := formatStringCounts(lb.RemovedStatusCounts); s != "" {
+	if s := formatSortedCounts(lb.RemovedStatusCounts); s != "" {
 		fmt.Fprintf(w, "Removed Status:  %s\n", s)
 	}
 
@@ -1304,7 +1292,7 @@ func renderJevExperimentsReport(w io.Writer, rep taperExperimentReportDTO, viaOf
 	if rep.CrossCategoryRejected > 0 {
 		fmt.Fprintf(w, " cross_category_rejected=%d", rep.CrossCategoryRejected)
 	}
-	if s := formatStringCounts(rep.CategoryCounts); s != "" {
+	if s := formatSortedCounts(rep.CategoryCounts); s != "" {
 		fmt.Fprintf(w, " categories=(%s)", s)
 	}
 	fmt.Fprintln(w)
@@ -1332,10 +1320,17 @@ func renderJevExperimentsReport(w io.Writer, rep taperExperimentReportDTO, viaOf
 		{header: "Accept%", rightAlign: true},
 		{header: "Gen1%", rightAlign: true},
 		{header: "Cost$", rightAlign: true},
+		{header: "MedCost$", rightAlign: true},
 		{header: "Saved%", rightAlign: true},
+		{header: "TrimSaved%", rightAlign: true},
 		{header: "HeavyCut%", rightAlign: true},
 		{header: "ThinkCut%", rightAlign: true},
 		{header: "Switches", rightAlign: true},
+		{header: "Defer", rightAlign: true},
+		{header: "CacheHit%", rightAlign: true},
+		{header: "CacheKeep", rightAlign: true},
+		{header: "BustTok", rightAlign: true},
+		{header: "Esc%", rightAlign: true},
 		{header: "Verdict"},
 	}
 
@@ -1369,8 +1364,12 @@ func renderJevExperimentsReport(w io.Writer, rep taperExperimentReportDTO, viaOf
 
 		fmt.Fprintf(w, "\n%s\n", catSpec.banner)
 		for _, cohort := range cohorts {
-			fmt.Fprintf(w, "\nCohort: category=%s checkpoint_group=%s experiment=%s trials=%d verdict=%s\n",
-				catSpec.key, nonEmptyStr(cohort.CheckpointGroup, "-"), nonEmptyStr(cohort.ExperimentID, "default"),
+			fmt.Fprintf(w, "\nCohort: category=%s checkpoint_group=%s experiment=%s",
+				catSpec.key, nonEmptyStr(cohort.CheckpointGroup, "-"), nonEmptyStr(cohort.ExperimentID, "default"))
+			if mode := strings.TrimSpace(cohort.Mode); mode != "" {
+				fmt.Fprintf(w, " mode=%s", mode)
+			}
+			fmt.Fprintf(w, " trials=%d verdict=%s\n",
 				cohort.TotalTrials, nonEmptyStr(cohort.Verdict, "-"))
 			if strings.TrimSpace(cohort.VerdictReason) != "" {
 				fmt.Fprintf(w, "  Summary: %s\n", cohort.VerdictReason)
@@ -1422,13 +1421,27 @@ func formatTaperArmRow(st taperArmStatsDTO, isControl bool) []string {
 		if verdict == "" {
 			verdict = "INSUFFICIENT_DATA"
 		}
-		return []string{armName, "0", "-", "-", "-", "-", "-", "-", "-", verdict}
+		return []string{armName, "0", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", verdict}
 	}
 	acceptStr := fmt.Sprintf("%.1f%%", st.AcceptRatePct)
 	gen1Str := fmt.Sprintf("%.1f%%", st.Gen1AcceptRatePct)
 	costStr := fmt.Sprintf("$%.4f", st.MeanCostUSD)
+	medCostStr := "-"
+	if st.MedianCostUSD > 0 || st.CostValidCount > 0 {
+		medCostStr = fmt.Sprintf("$%.4f", st.MedianCostUSD)
+	}
 	switchesStr := fmt.Sprintf("%.2f", st.MeanSwitches)
+	deferStr := strconv.Itoa(st.DeferredSwitchCount)
+	cacheHitStr := "-"
+	if st.CacheObservedCount > 0 {
+		cacheHitStr = fmt.Sprintf("%.1f%%", st.CacheHitPct)
+	}
+	cacheKeepStr := fmt.Sprintf("%d/%d", st.CachePreservedCount, st.CacheObservedCount)
+	bustTokStr := strconv.FormatInt(st.TotalCacheBustTokens, 10)
+	escStr := fmt.Sprintf("%.1f%%", st.EscalationRatePct)
+
 	savedStr := "-"
+	trimSavedStr := "-"
 	heavyCutStr := "-"
 	thinkCutStr := "-"
 	if isControl {
@@ -1437,6 +1450,9 @@ func formatTaperArmRow(st taperArmStatsDTO, isControl bool) []string {
 		}
 	} else {
 		savedStr = fmt.Sprintf("%+.1f%%", st.CostSavedPct)
+		if st.TrimmedCostSavedPct != 0 || st.MedianCostSavedPct != 0 || st.CostValidCount > 0 || st.MedianCostUSD > 0 {
+			trimSavedStr = fmt.Sprintf("%+.1f%%", st.TrimmedCostSavedPct)
+		}
 		heavyCutStr = fmt.Sprintf("%+.1f%%", st.HeavyCallReductionPct)
 		thinkCutStr = fmt.Sprintf("%+.1f%%", st.ThinkingTokenSavedPct)
 		if verdict == "" {
@@ -1449,42 +1465,33 @@ func formatTaperArmRow(st taperArmStatsDTO, isControl bool) []string {
 		acceptStr,
 		gen1Str,
 		costStr,
+		medCostStr,
 		savedStr,
+		trimSavedStr,
 		heavyCutStr,
 		thinkCutStr,
 		switchesStr,
+		deferStr,
+		cacheHitStr,
+		cacheKeepStr,
+		bustTokStr,
+		escStr,
 		verdict,
 	}
 }
 
-func formatIntHistogram(m map[int]int) string {
+func formatSortedCounts[K cmp.Ordered](m map[K]int) string {
 	if len(m) == 0 {
 		return ""
 	}
-	keys := make([]int, 0, len(m))
+	keys := make([]K, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Ints(keys)
+	slices.Sort(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%d=%d", k, m[k]))
-	}
-	return strings.Join(parts, ", ")
-}
-
-func formatStringCounts(m map[string]int) string {
-	if len(m) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%d", k, m[k]))
+		parts = append(parts, fmt.Sprintf("%v=%d", k, m[k]))
 	}
 	return strings.Join(parts, ", ")
 }

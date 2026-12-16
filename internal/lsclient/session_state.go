@@ -18,7 +18,8 @@ const (
 )
 
 // GetCascadeSessionState extracts structured step counts, active mutating tool
-// state, recent errors, compact step tail, and token usage for cascadeID.
+// and planner response state, recent errors, compact step tail, and token usage
+// for cascadeID.
 func (c *Client) GetCascadeSessionState(ctx context.Context, cascadeID string) (*SessionState, error) {
 	if c == nil {
 		return nil, errors.New("lsclient: nil client")
@@ -136,6 +137,12 @@ func buildSessionState(cascadeID string, resp *cascadeTrajectoryResp) *SessionSt
 		if idx >= recentStepStart {
 			recent = append(recent, cs.summary)
 		}
+		// Any active planner response step keeps ActivePlannerResponse set so
+		// callers can defer switching to a planner-completion boundary rather
+		// than cancelling in-flight generation.
+		if cs.summary.Category == "planner" && cs.isActive {
+			state.ActivePlannerResponse = true
+		}
 		// Any active mutating step (not only the tail step) keeps the gate
 		// engaged across parallel tool calls, while a subsequent completed
 		// planner turn clears stale active tool state from earlier turns.
@@ -191,7 +198,7 @@ func classifySessionStep(idx int, step map[string]any) classifiedSessionStep {
 	case shortType == "USER_INPUT" || shortType == "USER_MESSAGE" || shortType == "USER":
 		cs.summary.Category = "user"
 
-	case shortType == "PLANNER_RESPONSE" || shortType == "AGENT_MESSAGE":
+	case strings.Contains(shortType, "PLANNER_RESPONSE") || shortType == "AGENT_MESSAGE":
 		cs.summary.Category = "planner"
 		if pr := jMap(step["plannerResponse"]); pr != nil {
 			cs.reply = firstNonEmpty(strVal(pr["modifiedResponse"]), strVal(pr["response"]), strVal(pr["text"]))
@@ -273,13 +280,19 @@ func isActiveStepStatus(status string) bool {
 	s := strings.ToUpper(strings.TrimSpace(status))
 	return s == "CORTEX_STEP_STATUS_RUNNING" ||
 		s == "CORTEX_STEP_STATUS_PENDING" ||
+		s == "CORTEX_STEP_STATUS_GENERATING" ||
 		s == "RUNNING" ||
 		s == "PENDING" ||
+		s == "GENERATING" ||
+		s == "ACTIVE" ||
 		s == "IN_PROGRESS" ||
+		s == "IN-PROGRESS" ||
 		s == "EXECUTING" ||
 		s == "QUEUED" ||
 		strings.HasSuffix(s, "_RUNNING") ||
 		strings.HasSuffix(s, "_PENDING") ||
+		strings.HasSuffix(s, "_GENERATING") ||
+		strings.HasSuffix(s, "_ACTIVE") ||
 		strings.HasSuffix(s, "_IN_PROGRESS")
 }
 

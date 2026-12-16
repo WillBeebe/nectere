@@ -1599,6 +1599,10 @@ func TestClient_SessionStructLayoutsPtrData(t *testing.T) {
 	}
 	assertScalarsLast("SessionStepSummary", SessionStepSummary{})
 	assertScalarsLast("SessionState", SessionState{})
+
+	f, ok := reflect.TypeOf(SessionState{}).FieldByName("ActivePlannerResponse")
+	reqTrue(t, ok && f.Type.Kind() == reflect.Bool && !typeContainsPtr(f.Type), "SessionState.ActivePlannerResponse must be a scalar bool, got ok=%v field=%+v", ok, f)
+	reqTrue(t, f.Tag.Get("json") == "active_planner_response,omitempty", "unexpected json tag on ActivePlannerResponse: %q", f.Tag.Get("json"))
 }
 
 func TestClient_GetCascadeSessionStateClassificationAndUsage(t *testing.T) {
@@ -1641,7 +1645,7 @@ func TestClient_GetCascadeSessionStateClassificationAndUsage(t *testing.T) {
 	reqTrue(t, st.StepCount == 12 && st.UserTurns == 1 && st.PlannerResponses == 1, "turns/steps mismatch: %+v", st)
 	reqTrue(t, st.ReadSteps == 4 && st.EditSteps == 2 && st.CommandSteps == 1 && st.MCPSteps == 2, "tool step counts mismatch: %+v", st)
 	reqTrue(t, st.ErrorSteps == 2 && st.RecentErrors == 1 && st.LastError == "compile failed", "error counts mismatch: %+v", st)
-	reqTrue(t, st.WaitingStepCount == 1 && !st.ActiveMutatingTool && st.ReportingWork && st.ContractToolCalled, "flags mismatch: %+v", st)
+	reqTrue(t, st.WaitingStepCount == 1 && !st.ActiveMutatingTool && !st.ActivePlannerResponse && st.ReportingWork && st.ContractToolCalled, "flags mismatch: %+v", st)
 	reqTrue(t, len(st.LastReplyExcerpt) <= maxSessionReplyExcerpt && strings.HasPrefix(st.LastReplyExcerpt, "Verified final summary: ") && strings.HasSuffix(st.LastReplyExcerpt, "..."), "LastReplyExcerpt mismatch: %q", st.LastReplyExcerpt)
 	reqTrue(t, len(st.RecentSteps) == maxSessionRecentSteps && st.RecentSteps[0].StepIndex == 4 && st.RecentSteps[len(st.RecentSteps)-1].StepIndex == 11, "RecentSteps tail mismatch: %+v", st.RecentSteps)
 	reqTrue(t, st.RecentSteps[5].ToolName == "nex_blackboard_put" && st.RecentSteps[5].Mutating && st.RecentSteps[6].ToolName == "nex_work_report", "MCP step extraction mismatch: %+v", st.RecentSteps)

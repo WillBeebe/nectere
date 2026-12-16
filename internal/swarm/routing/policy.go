@@ -475,11 +475,19 @@ func ShouldCheckMidTask(
 // ClassifySessionInterruptSafety classifies whether a live session state is
 // actively reporting work or in a step that must not be interrupted.
 func ClassifySessionInterruptSafety(reportingWork, activeMutatingTool bool, waitingStepCount int, status string) (reporting, unsafeStep bool) {
-	if reportingWork {
+	return ClassifySessionInterruptSafetyWithPlanner(reportingWork, activeMutatingTool, false, waitingStepCount, status)
+}
+
+// ClassifySessionInterruptSafetyWithPlanner classifies whether a live session
+// state is actively reporting work or in a step that must not be interrupted,
+// additionally treating an active planner response as unsafe so mid-task
+// switches defer to a planner boundary instead of cancelling in-flight output.
+func ClassifySessionInterruptSafetyWithPlanner(reporting, activeMutating, activePlanner bool, waitingSteps int, status string) (reportingOut, unsafeStep bool) {
+	if reporting {
 		return true, true
 	}
 	upper := strings.ToUpper(strings.TrimSpace(status))
-	unsafeStep = waitingStepCount > 0 || activeMutatingTool || strings.Contains(upper, "WAITING")
+	unsafeStep = waitingSteps > 0 || activeMutating || activePlanner || strings.Contains(upper, "WAITING")
 	return false, unsafeStep
 }
 

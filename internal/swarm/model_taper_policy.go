@@ -36,6 +36,10 @@ const (
 	DefaultTaperStartRoutingEnabled         = false
 	DefaultTaperGraphPropagationEnabled     = true
 	DefaultTaperParentMidTaskComlinkEnabled = true
+	DefaultTaperCacheBreakEvenGate          = true
+	DefaultTaperSingleJumpOnCacheBust       = true
+	DefaultTaperCrossTierEscalation         = true
+	DefaultTaperEscalationAllRoles          = false
 	DefaultTaperMinModelCalls               = 2
 	DefaultTaperMinSteps                    = 6
 	DefaultTaperCheckIntervalCalls          = 2
@@ -67,6 +71,10 @@ const (
 	EnvTaperMinConfEscalate         = "NECTERE_TAPER_MIN_CONF_ESCALATE"
 	EnvTaperAllowLiteTail           = "NECTERE_TAPER_ALLOW_LITE_TAIL"
 	EnvTaperParentMidTaskComlink    = "NECTERE_TAPER_PARENT_MIDTASK_COMLINK"
+	EnvTaperCacheBreakEvenGate      = "NECTERE_TAPER_CACHE_BREAK_EVEN_GATE"
+	EnvTaperSingleJumpOnCacheBust   = "NECTERE_TAPER_SINGLE_JUMP_ON_CACHE_BUST"
+	EnvTaperCrossTierEscalation     = "NECTERE_TAPER_CROSS_TIER_ESCALATION"
+	EnvTaperEscalationAllRoles      = "NECTERE_TAPER_ESCALATION_ALL_ROLES"
 
 	taperArmDomainPrefix       = "nectere.taper.arm.v1\x00"
 	taperArmSaltedDomainPrefix = "nectere.taper.arm.v2\x00"
@@ -106,6 +114,10 @@ func DefaultDynamicModelPolicy() DynamicModelPolicy {
 		GraphPropagationEnabled:     DefaultTaperGraphPropagationEnabled,
 		AllowLiteTail:               false,
 		ParentMidTaskComlinkEnabled: DefaultTaperParentMidTaskComlinkEnabled,
+		CacheBreakEvenGate:          DefaultTaperCacheBreakEvenGate,
+		SingleJumpOnCacheBust:       DefaultTaperSingleJumpOnCacheBust,
+		CrossTierEscalation:         DefaultTaperCrossTierEscalation,
+		EscalationAllRoles:          DefaultTaperEscalationAllRoles,
 	}
 }
 
@@ -251,6 +263,10 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	p.GraphPropagationEnabled = parseTaperEnvBool(p.GraphPropagationEnabled, EnvTaperGraphPropagationEnabled, "NECTERE_TAPER_GRAPH_PROPAGATION")
 	p.AllowLiteTail = parseTaperEnvBool(p.AllowLiteTail, EnvTaperAllowLiteTail)
 	p.ParentMidTaskComlinkEnabled = parseTaperEnvBool(p.ParentMidTaskComlinkEnabled, EnvTaperParentMidTaskComlink)
+	p.CacheBreakEvenGate = parseTaperEnvBool(p.CacheBreakEvenGate, EnvTaperCacheBreakEvenGate)
+	p.SingleJumpOnCacheBust = parseTaperEnvBool(p.SingleJumpOnCacheBust, EnvTaperSingleJumpOnCacheBust)
+	p.CrossTierEscalation = parseTaperEnvBool(p.CrossTierEscalation, EnvTaperCrossTierEscalation)
+	p.EscalationAllRoles = parseTaperEnvBool(p.EscalationAllRoles, EnvTaperEscalationAllRoles)
 	p.MinModelCallsBeforeTaper = parseTaperEnvPositiveInt(p.MinModelCallsBeforeTaper, EnvTaperMinModelCalls, "NECTERE_TAPER_MIN_CALLS")
 	p.MinStepsBeforeTaper = parseTaperEnvPositiveInt(p.MinStepsBeforeTaper, EnvTaperMinSteps, "NECTERE_TAPER_MIN_STEPS")
 	p.CheckIntervalCalls = parseTaperEnvPositiveInt(p.CheckIntervalCalls, EnvTaperCheckIntervalCalls)

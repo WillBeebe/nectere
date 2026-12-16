@@ -309,6 +309,10 @@ func buildToolDefinitions() []ToolDef {
 						"graph_propagation_enabled":       boolP("Propagate dynamic model policy signals across dependent swarm graph tasks (default true)"),
 						"allow_lite_tail":                 boolP("Allow tapering into lite-tier models during tail execution (default false)"),
 						"parent_mid_task_comlink_enabled": boolP("Enable parent-driven mid-task tapering for remote Comlink workers using cached remote progress and safe-step remote switches (default true)"),
+						"cache_break_even_gate":           boolP("Block downward mid-task switches whose immediate KV-cache re-prefill bust cost exceeds expected remaining savings (default true; never blocks escalations)"),
+						"single_jump_on_cache_bust":       boolP("When a warm cache-busting downward switch is allowed, jump directly to the lowest eligible rung above the task rank floor in one switch instead of staircasing (default true)"),
+						"cross_tier_escalation":           boolP("Allow upward escalation to cross from the top rung of a cheaper checkpoint onto a higher-tier model when stuck (default true; never crosses provider family for verifiers)"),
+						"escalation_all_roles":            boolP("Allow opt-in same-family upward-only mid-task escalation for verifiers in addition to worker-like roles (default false; never downgrades verifiers or interrupts coordinators)"),
 					})
 					s["additionalProperties"] = false
 					s["description"] = "Optional per-swarm dynamic thinking-effort and model-tier tapering policy with confidence/cooldown gates and deterministic A/B splits. Parent-driven mid-task tapering is enabled by default for both local and remote Comlink workers (parent_mid_task_comlink_enabled=true) and is recommended to maximize quality-safe cost savings across federated swarms. Note: thinking_effort vs model_tier experiment categories remain strictly isolated automatically by model classification."

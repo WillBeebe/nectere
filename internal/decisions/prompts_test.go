@@ -353,3 +353,65 @@ func TestBuildDAGReflexPrompt_KahnDepthAndGraphDifficultyPrior(t *testing.T) {
 		t.Fatalf("expected ddp_prior: +0 in prompt, got:\n%s", zeroTxt)
 	}
 }
+
+func TestBuildModelTaperPrompt_CacheBustAndEscalationGuidance(t *testing.T) {
+	spec := BuildModelTaperPrompt(ModelTaperInput{
+		SwarmID:              "swm-v2",
+		TaskName:             "t_cache",
+		Purpose:              "Fix subtle race condition",
+		AcceptanceCriteria:   "go test -race passes",
+		CurrentModel:         "MODEL_SYNTH_ALPHA_XHIGH",
+		CurrentModelLabel:    "Gemini Alpha (XHigh)",
+		ExperimentCategory:   CategoryThinkingEffort,
+		CheckpointGroup:      "alpha",
+		Strategy:             "thinking_only",
+		PhaseSummary:         "reads=4 edits=2 cmds=3",
+		RecentErrors:         "WARNING: DATA RACE in controller.go",
+		CacheBustWarning:     "WARM KV-CACHE BUST: ctx=120000 est_bust=$0.0540 vs est_savings=$0.0050",
+		ThinkingTokens:       300,
+		TotalTokens:          900,
+		ContextTokens:        120000,
+		ModelCalls:           5,
+		StepCount:            12,
+		ErrorCount:           2,
+		RecentErrorCount:     2,
+		CanTaperThinking:     true,
+		CanEscalate:          true,
+		CanCrossTierEscalate: true,
+	})
+	txt := spec.Request.Input[0].Text.Text
+	if len(txt) > DefaultCompactInputBytes {
+		t.Fatalf("prompt length %d exceeds DefaultCompactInputBytes %d", len(txt), DefaultCompactInputBytes)
+	}
+	for _, want := range []string{
+		"can_escalate: true",
+		"cross_tier_escalate=true",
+		"tokens: thinking=300 total=900",
+		"ctx_tokens: 120000",
+		"cache_bust_warning: WARM KV-CACHE BUST",
+		"recent_errors: count=2; WARNING: DATA RACE",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("missing %q in ModelTaperPrompt:\n%s", want, txt)
+		}
+	}
+	escDesc := spec.Request.Questions["taper_action"].Choice.Criteria["escalate"]
+	if !strings.Contains(escDesc, "low->medium->high->xhigh") || !strings.Contains(escDesc, "cross-tier") {
+		t.Fatalf("expected bidirectional upward-climb guidance in escalate criteria, got %q", escDesc)
+	}
+	if _, err := MarshalCreateDecisionTextproto(spec.Request); err != nil {
+		t.Fatalf("MarshalCreateDecisionTextproto failed: %v", err)
+	}
+
+	coldSpec := BuildModelTaperPrompt(ModelTaperInput{
+		SwarmID:       "swm-v2",
+		TaskName:      "t_cold",
+		ContextTokens: 80000,
+		CacheCold:     true,
+		CanEscalate:   false,
+	})
+	coldTxt := coldSpec.Request.Input[0].Text.Text
+	if !strings.Contains(coldTxt, "ctx_tokens: 80000 (cache_cold)") || !strings.Contains(coldTxt, "can_escalate: false") {
+		t.Fatalf("expected cold ctx_tokens and can_escalate=false, got:\n%s", coldTxt)
+	}
+}

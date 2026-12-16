@@ -92,6 +92,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 	curUsage, _, isRemote := c.currentMemberTokenUsageForTask(ls, mem, rec.Name, rec.Generation)
 
 	c.mu.Lock()
+	c.clearPendingSwitchForTaskLocked(swarmID, rec.Name)
 	startKey := taperStartKey{swarmID: swarmID, taskName: rec.Name, memberName: mem.Name}
 	prep := c.preparedStarts[startKey]
 	for k := range c.preparedStarts {
@@ -208,6 +209,8 @@ func (c *dynamicModelController) onTaskReportedLocked(ls *liveSwarm, rec *TaskRe
 	curUsage, hasUsage, isRemote := c.currentMemberTokenUsageForTask(ls, mem, rec.Name, rec.Generation)
 
 	c.mu.Lock()
+	c.clearPendingSwitchForTaskLocked(key.swarmID, key.taskName)
+	var refreshConvID string
 	st := c.trials[key]
 	if st != nil {
 		st.Reported = true
@@ -228,13 +231,50 @@ func (c *dynamicModelController) onTaskReportedLocked(ls *liveSwarm, rec *TaskRe
 			st.IsRemote = true
 		}
 		if hasUsage {
-			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
+			delta := accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
+			c.observeSwitchCacheLocked(st, curUsage, delta)
 			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && st.TaskUsage.CacheWriteTokens == 0 && st.TaskUsage.ThinkingTokens == 0 {
 				appendUniqueTrialNote(st, "remote_total_tokens_only")
 			}
 		}
+		if st.HasPendingCacheObservation && !effectiveRemote && st.ConvID != "" && !activeconv.IsExecConvID(st.ConvID) {
+			refreshConvID = st.ConvID
+		}
 	}
 	c.mu.Unlock()
+	if refreshConvID != "" {
+		c.schedulePendingCacheObservationRefresh(key, refreshConvID)
+	}
+}
+
+func (c *dynamicModelController) schedulePendingCacheObservationRefresh(key taperTaskKey, convID string) {
+	if c == nil || c.mgr == nil || c.mgr.ls == nil || convID == "" || c.closed.Load() {
+		return
+	}
+	up, ok := c.mgr.ls.(lsclient.TokenUsageProvider)
+	if !ok {
+		return
+	}
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		uCtx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		defer cancel()
+		u, err := up.GetCascadeTokenUsage(uCtx, convID)
+		if err != nil || u == nil {
+			return
+		}
+		if c.mgr.usageTracker != nil {
+			clamped := c.mgr.usageTracker.ApplyMonotonicUsage(convID, *u)
+			u = &clamped
+		}
+		c.mu.Lock()
+		if st := c.trials[key]; st != nil && !st.Finalized && st.HasPendingCacheObservation {
+			delta := accountUsageDeltaLocked(st, *u, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, st.IsRemote)
+			c.observeSwitchCacheLocked(st, *u, delta)
+		}
+		c.mu.Unlock()
+	}()
 }
 
 func (c *dynamicModelController) onWitnessReviewLocked(ls *liveSwarm, rec *TaskRecord, witnessName string, effectiveDissent, isBlockPolicy, _ bool) {
@@ -412,6 +452,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 	var payload *taperTrialFlushPayload
 
 	c.mu.Lock()
+	c.clearPendingSwitchForTaskLocked(swarmID, rec.Name)
 	st := c.trials[key]
 	if st != nil && !st.Finalized {
 		st.Finalized = true
@@ -430,7 +471,8 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 			st.IsRemote = true
 		}
 		if hasUsage {
-			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
+			delta := accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested, effectiveRemote)
+			c.observeSwitchCacheLocked(st, curUsage, delta)
 			if effectiveRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && st.TaskUsage.CacheWriteTokens == 0 && st.TaskUsage.ThinkingTokens == 0 {
 				appendUniqueTrialNote(st, "remote_total_tokens_only")
 			}
@@ -664,7 +706,9 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 						}
 						c.mu.Lock()
 						if st := c.trials[taperTaskKey{swarmID: trial.SwarmID, taskName: trial.TaskName}]; st != nil {
-							accountUsageDeltaLocked(st, *u, payload.CurEnum, payload.CurLabel, payload.CurReq, st.IsRemote || payload.IsRemote)
+							delta := accountUsageDeltaLocked(st, *u, payload.CurEnum, payload.CurLabel, payload.CurReq, st.IsRemote || payload.IsRemote)
+							c.observeSwitchCacheLocked(st, *u, delta)
+							trial.Switches = slices.Clone(st.Switches)
 							trial.CostEstimateUSD = st.CostEstimateUSD
 							trial.Notes = st.Notes
 							trial.InputTokens = st.TaskUsage.InputTokens
@@ -724,14 +768,14 @@ func fromRoutingTokenUsage(u routing.TokenUsage) lsclient.TokenUsage {
 	}
 }
 
-func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum, label, requested string, isRemote bool) {
+func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum, label, requested string, isRemote bool) routing.UsageDelta {
 	if st == nil {
-		return
+		return routing.UsageDelta{}
 	}
-	rank := InferModelCostRank(label, enum, requested)
-	delta := routing.ComputeUsageDelta(toRoutingTokenUsage(st.LastAccountedUsage), toRoutingTokenUsage(cur), rank, isRemote)
+	pricing := checkpointPricingInputForModel(nil, st.Category, st.CheckpointGroup, enum, label, requested)
+	delta := routing.ComputeModelUsageDelta(toRoutingTokenUsage(st.LastAccountedUsage), toRoutingTokenUsage(cur), pricing, isRemote, false)
 	if !delta.HasDelta {
-		return
+		return delta
 	}
 	st.HeavyModelCalls += delta.HeavyCalls
 	st.LightModelCalls += delta.LightCalls
@@ -747,6 +791,20 @@ func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum,
 	}
 	st.CostEstimateUSD += delta.CostUSD
 	st.LastAccountedUsage = fromRoutingTokenUsage(delta.NextLastAccounted)
+	return delta
+}
+
+func estimateModelTaperSegmentCostUSD(cat, cpGroup, enum, label, requested string, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int, thinkIncluded bool) float64 {
+	return routing.EstimateModelSegmentCostUSD(routing.SegmentCostInput{
+		Pricing:               checkpointPricingInputForModel(nil, cat, cpGroup, enum, label, requested),
+		InputTokens:           dIn,
+		CacheReadTokens:       dCache,
+		CacheWriteTokens:      dCacheWrite,
+		OutputTokens:          dOut,
+		ThinkingTokens:        dThink,
+		Calls:                 dCalls,
+		ThinkIncludedInOutput: thinkIncluded,
+	})
 }
 
 func estimateTaperSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int) float64 {

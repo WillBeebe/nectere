@@ -78,6 +78,68 @@ func TestCostTruth_CacheWritePricingAndProxyRates(t *testing.T) {
 	wantTrue(t, math.Abs(st.CostEstimateUSD-want2) < 1e-9, "CostEstimateUSD after u2 = %v, want %v", st.CostEstimateUSD, want2)
 }
 
+func TestCostTruth_CheckpointAwareTrialPricing(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+
+	// Same-checkpoint thinking-effort rungs must share a single base pricing rate
+	// (no fake 12x/20x per-token discount on effort step-down).
+	sameUsage := lsclient.TokenUsage{
+		InputTokens:     100_000,
+		CacheReadTokens: 200_000,
+		OutputTokens:    10_000,
+		ThinkingTokens:  5_000,
+		ModelCalls:      2,
+	}
+	assertSharedRate := func(name, cpGroup string, wantRank int, models [][3]string) {
+		t.Helper()
+		wantCost := estimateTaperSegmentCostUSD(wantRank, sameUsage.InputTokens, sameUsage.CacheReadTokens, 0, sameUsage.OutputTokens, sameUsage.ThinkingTokens, sameUsage.ModelCalls)
+		for _, m := range models {
+			st := &taperTrialState{Category: ModelExpCategoryThinkingEffort, CheckpointGroup: cpGroup}
+			delta := accountUsageDeltaLocked(st, sameUsage, m[0], m[1], m[2], false)
+			wantEq(t, delta.PricingRank, wantRank, "%s (%s) pricing rank", name, m[2])
+			wantTrue(t, math.Abs(st.CostEstimateUSD-wantCost) < 1e-9, "%s (%s) cost = %v, want %v", name, m[2], st.CostEstimateUSD, wantCost)
+		}
+	}
+	assertSharedRate("alpha", "alpha", 2, [][3]string{
+		{synthCodeAlphaXHigh, "Gemini Alpha (XHigh)", "alpha-xhigh"},
+		{synthCodeAlphaHigh, "Gemini Alpha (High)", "alpha-high"},
+		{synthCodeAlphaMed, "Gemini Alpha (Medium)", "alpha-medium"},
+		{synthCodeAlphaLow, "Gemini Alpha (Low)", "alpha-low"},
+	})
+	assertSharedRate("beta", "beta", 3, [][3]string{
+		{synthCodeBetaXHigh, "Gemini Beta (XHigh)", "beta-xhigh"},
+		{synthCodeBetaLow, "Gemini Beta (Low)", "beta-low"},
+	})
+	assertSharedRate("opus", "opus", 4, [][3]string{
+		{synthCodeOpusHigh, "Claude Opus (High)", "opus-high"},
+		{synthCodeOpusLow, "Claude Opus (Low)", "opus-low"},
+	})
+
+	// Cross-tier model_tier rungs keep their distinct per-tier rates even when a
+	// trial switches across tiers (pro-next=4, flash-next=2, lite=1).
+	tierCases := []struct {
+		enum, label, alias string
+		wantRank           int
+	}{
+		{synthCodeProNext, "Gemini Pro Next", "pro-next", 4},
+		{synthCodeFlashNext, "Gemini Flash Next", "flash-next", 2},
+		{synthCodeLite, "Gemini Flash Lite", "flash-lite", 1},
+	}
+	for _, tc := range tierCases {
+		st := &taperTrialState{Category: ModelExpCategoryModelTier, CheckpointGroup: "next-tier"}
+		delta := accountUsageDeltaLocked(st, sameUsage, tc.enum, tc.label, tc.alias, false)
+		wantEq(t, delta.PricingRank, tc.wantRank, "model_tier %s pricing rank", tc.alias)
+	}
+
+	// ThinkIncludedInOutput prevents double-counting thinking tokens.
+	disjoint := estimateModelTaperSegmentCostUSD(ModelExpCategoryThinkingEffort, "alpha", synthCodeAlphaHigh, "Gemini Alpha (High)", "alpha-high", 0, 0, 0, 10_000, 6_000, 1, false)
+	included := estimateModelTaperSegmentCostUSD(ModelExpCategoryThinkingEffort, "alpha", synthCodeAlphaHigh, "Gemini Alpha (High)", "alpha-high", 0, 0, 0, 10_000, 6_000, 1, true)
+	wantDisjoint := estimateTaperSegmentCostUSD(2, 0, 0, 0, 16_000, 0, 1)
+	wantIncluded := estimateTaperSegmentCostUSD(2, 0, 0, 0, 10_000, 0, 1)
+	wantTrue(t, math.Abs(disjoint-wantDisjoint) < 1e-9, "disjoint cost = %v, want %v", disjoint, wantDisjoint)
+	wantTrue(t, math.Abs(included-wantIncluded) < 1e-9, "included cost = %v, want %v", included, wantIncluded)
+}
+
 func TestCostTruth_RemoteAggregateOnlyNoteTagging(t *testing.T) {
 	// 1. Direct unit check on accountUsageDeltaLocked: aggregate-only remote skips cost and tags remote_aggregate_only once.
 	stAgg := &taperTrialState{IsRemote: true}

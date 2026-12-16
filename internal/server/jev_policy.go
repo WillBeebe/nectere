@@ -36,6 +36,91 @@ type JevRuntimePolicyResponse struct {
 	UpdatedSwarmIDs     []string                     `json:"updated_swarm_ids,omitempty"`
 }
 
+// jevDynamicModelPolicyWire mirrors swarm.DynamicModelPolicy without omitempty
+// on boolean/scalar toggles so HTTP JSON callers and CLI --json output observe
+// explicit false values (e.g. cache_break_even_gate=false, escalation_all_roles=false).
+type jevDynamicModelPolicyWire struct {
+	Mode                        string  `json:"mode"`
+	MinConfThinking             float64 `json:"min_conf_thinking"`
+	MinConfModel                float64 `json:"min_conf_model"`
+	MinConfEscalate             float64 `json:"min_conf_escalate"`
+	MinModelCallsBeforeTaper    int     `json:"min_model_calls_before_taper"`
+	MinStepsBeforeTaper         int     `json:"min_steps_before_taper"`
+	CheckIntervalCalls          int     `json:"check_interval_calls"`
+	CheckIntervalSteps          int     `json:"check_interval_steps"`
+	SwitchCooldownSec           int     `json:"switch_cooldown_sec"`
+	MaxSwitchesPerGen           int     `json:"max_switches_per_gen"`
+	SyncDecisionTimeoutMs       int     `json:"sync_decision_timeout_ms"`
+	TreatmentPct                int     `json:"treatment_pct"`
+	SafeStepGate                bool    `json:"safe_step_gate"`
+	StartRoutingEnabled         bool    `json:"start_routing_enabled"`
+	GraphPropagationEnabled     bool    `json:"graph_propagation_enabled"`
+	AllowLiteTail               bool    `json:"allow_lite_tail"`
+	ParentMidTaskComlinkEnabled bool    `json:"parent_mid_task_comlink_enabled"`
+	CacheBreakEvenGate          bool    `json:"cache_break_even_gate"`
+	SingleJumpOnCacheBust       bool    `json:"single_jump_on_cache_bust"`
+	CrossTierEscalation         bool    `json:"cross_tier_escalation"`
+	EscalationAllRoles          bool    `json:"escalation_all_roles"`
+}
+
+func toJevDynamicModelPolicyWire(p swarm.DynamicModelPolicy) jevDynamicModelPolicyWire {
+	return jevDynamicModelPolicyWire{
+		Mode:                        p.Mode,
+		MinConfThinking:             p.MinConfThinking,
+		MinConfModel:                p.MinConfModel,
+		MinConfEscalate:             p.MinConfEscalate,
+		MinModelCallsBeforeTaper:    p.MinModelCallsBeforeTaper,
+		MinStepsBeforeTaper:         p.MinStepsBeforeTaper,
+		CheckIntervalCalls:          p.CheckIntervalCalls,
+		CheckIntervalSteps:          p.CheckIntervalSteps,
+		SwitchCooldownSec:           p.SwitchCooldownSec,
+		MaxSwitchesPerGen:           p.MaxSwitchesPerGen,
+		SyncDecisionTimeoutMs:       p.SyncDecisionTimeoutMs,
+		TreatmentPct:                p.TreatmentPct,
+		SafeStepGate:                p.SafeStepGate,
+		StartRoutingEnabled:         p.StartRoutingEnabled,
+		GraphPropagationEnabled:     p.GraphPropagationEnabled,
+		AllowLiteTail:               p.AllowLiteTail,
+		ParentMidTaskComlinkEnabled: p.ParentMidTaskComlinkEnabled,
+		CacheBreakEvenGate:          p.CacheBreakEvenGate,
+		SingleJumpOnCacheBust:       p.SingleJumpOnCacheBust,
+		CrossTierEscalation:         p.CrossTierEscalation,
+		EscalationAllRoles:          p.EscalationAllRoles,
+	}
+}
+
+// MarshalJSON ensures Taper and EnvTaper emit all policy booleans explicitly.
+func (r JevRuntimePolicyResponse) MarshalJSON() ([]byte, error) {
+	type wire struct {
+		Taper               jevDynamicModelPolicyWire    `json:"taper"`
+		Compact             swarm.ContextCompactPolicy   `json:"compact"`
+		EnvTaper            jevDynamicModelPolicyWire    `json:"env_taper"`
+		EnvCompact          swarm.ContextCompactPolicy   `json:"env_compact"`
+		Override            *swarm.RuntimePolicyOverride `json:"override,omitempty"`
+		HasOverride         bool                         `json:"has_override"`
+		Persisted           bool                         `json:"persisted"`
+		PolicyPath          string                       `json:"policy_path,omitempty"`
+		Reset               bool                         `json:"reset,omitempty"`
+		ApplyToActiveSwarms bool                         `json:"apply_to_active_swarms,omitempty"`
+		AppliedActiveSwarms int                          `json:"applied_active_swarms,omitempty"`
+		UpdatedSwarmIDs     []string                     `json:"updated_swarm_ids,omitempty"`
+	}
+	return json.Marshal(wire{
+		Taper:               toJevDynamicModelPolicyWire(r.Taper),
+		Compact:             r.Compact,
+		EnvTaper:            toJevDynamicModelPolicyWire(r.EnvTaper),
+		EnvCompact:          r.EnvCompact,
+		Override:            r.Override,
+		HasOverride:         r.HasOverride,
+		Persisted:           r.Persisted,
+		PolicyPath:          r.PolicyPath,
+		Reset:               r.Reset,
+		ApplyToActiveSwarms: r.ApplyToActiveSwarms,
+		AppliedActiveSwarms: r.AppliedActiveSwarms,
+		UpdatedSwarmIDs:     r.UpdatedSwarmIDs,
+	})
+}
+
 func decodeStrictJSONBody(r *http.Request, dst any) error {
 	if r == nil || r.Body == nil {
 		return errors.New("request body is required")

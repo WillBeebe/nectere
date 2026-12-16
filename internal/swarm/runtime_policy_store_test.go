@@ -110,6 +110,31 @@ func TestMergeRuntimePolicyOverride_PartialAndModeTransitions(t *testing.T) {
 	taper4 := ApplyDynamicModelPolicyPatch(DynamicModelPolicyFromEnv(), ov4.Taper)
 	wantEq(t, taper4.TreatmentPct, 25, "same mode preserves custom treatment_pct=25")
 	wantTrue(t, taper4.AllowLiteTail, "allow_lite_tail=true applied")
+
+	// Step 4: Verify taper v2 bool knobs clone, non-empty check, merge, and apply cleanly.
+	v2Patch := &DynamicModelPolicyPatch{
+		CacheBreakEvenGate:    boolPtr(false),
+		SingleJumpOnCacheBust: boolPtr(false),
+		CrossTierEscalation:   boolPtr(false),
+		EscalationAllRoles:    boolPtr(true),
+	}
+	wantTrue(t, !v2Patch.IsEmpty(), "v2Patch must not report empty")
+	v2Clone := v2Patch.Clone()
+	*v2Clone.EscalationAllRoles = false
+	wantTrue(t, *v2Patch.EscalationAllRoles, "Clone must deep-copy EscalationAllRoles")
+	wantTrue(t, !(&DynamicModelPolicyPatch{CacheBreakEvenGate: boolPtr(true)}).IsEmpty(), "CacheBreakEvenGate counts toward IsEmpty")
+	wantTrue(t, !(&DynamicModelPolicyPatch{SingleJumpOnCacheBust: boolPtr(true)}).IsEmpty(), "SingleJumpOnCacheBust counts toward IsEmpty")
+	wantTrue(t, !(&DynamicModelPolicyPatch{CrossTierEscalation: boolPtr(true)}).IsEmpty(), "CrossTierEscalation counts toward IsEmpty")
+	wantTrue(t, !(&DynamicModelPolicyPatch{EscalationAllRoles: boolPtr(false)}).IsEmpty(), "EscalationAllRoles counts toward IsEmpty")
+
+	ov5, err := MergeRuntimePolicyOverride(taper4, compact2, ov4, &RuntimePolicyOverride{Taper: v2Patch})
+	noErr(t, err, "merge step 5 v2 bools")
+	taper5 := ApplyDynamicModelPolicyPatch(DynamicModelPolicyFromEnv(), ov5.Taper)
+	wantTrue(t, !taper5.CacheBreakEvenGate, "cache_break_even_gate=false applied")
+	wantTrue(t, !taper5.SingleJumpOnCacheBust, "single_jump_on_cache_bust=false applied")
+	wantTrue(t, !taper5.CrossTierEscalation, "cross_tier_escalation=false applied")
+	wantTrue(t, taper5.EscalationAllRoles, "escalation_all_roles=true applied")
+	wantTrue(t, taper5.AllowLiteTail, "prior allow_lite_tail=true preserved")
 }
 
 func TestRuntimePolicyOverride_PersistApplyClearAndGuards(t *testing.T) {

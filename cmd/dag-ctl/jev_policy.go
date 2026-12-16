@@ -30,6 +30,10 @@ type jevTaperPolicyDTO struct {
 	GraphPropagationEnabled     bool    `json:"graph_propagation_enabled"`
 	AllowLiteTail               bool    `json:"allow_lite_tail"`
 	ParentMidTaskComlinkEnabled bool    `json:"parent_mid_task_comlink_enabled"`
+	CacheBreakEvenGate          bool    `json:"cache_break_even_gate"`
+	SingleJumpOnCacheBust       bool    `json:"single_jump_on_cache_bust"`
+	CrossTierEscalation         bool    `json:"cross_tier_escalation"`
+	EscalationAllRoles          bool    `json:"escalation_all_roles"`
 }
 
 type jevCompactPolicyDTO struct {
@@ -195,6 +199,10 @@ func runJevPolicySet(args []string, stdout io.Writer, deps jevDeps) error {
 	allowLiteTail := fs.Bool("allow-lite-tail", false, "allow flash-lite tail switches on trivial steps")
 	safeStepGate := fs.Bool("safe-step-gate", false, "enforce safe-step gate before mid-task taper")
 	parentComlink := fs.Bool("parent-comlink", false, "enable parent mid-task Comlink taper")
+	cacheBreakEven := fs.Bool("cache-break-even", false, "block downward switches when KV-cache bust exceeds expected remaining savings")
+	singleJumpCacheBust := fs.Bool("single-jump-cache-bust", false, "jump directly to lowest eligible rung above rank floor on warm cache bust")
+	crossTierEscalation := fs.Bool("cross-tier-escalation", false, "allow upward escalation to cross tiers when stuck")
+	escalationAllRoles := fs.Bool("escalation-all-roles", false, "allow upward-only same-family mid-task escalation for verifiers")
 	minConfThinking := fs.Float64("min-conf-thinking", 0, "minimum confidence for thinking-effort taper (0, 1]")
 	minConfModel := fs.Float64("min-conf-model", 0, "minimum confidence for model-tier taper (0, 1]")
 	minConfEscalate := fs.Float64("min-conf-escalate", 0, "minimum confidence for upward escalation (0, 1]")
@@ -254,6 +262,10 @@ func runJevPolicySet(args []string, stdout io.Writer, deps jevDeps) error {
 		{"allow-lite-tail", "allow_lite_tail", *allowLiteTail},
 		{"safe-step-gate", "safe_step_gate", *safeStepGate},
 		{"parent-comlink", "parent_mid_task_comlink_enabled", *parentComlink},
+		{"cache-break-even", "cache_break_even_gate", *cacheBreakEven},
+		{"single-jump-cache-bust", "single_jump_on_cache_bust", *singleJumpCacheBust},
+		{"cross-tier-escalation", "cross_tier_escalation", *crossTierEscalation},
+		{"escalation-all-roles", "escalation_all_roles", *escalationAllRoles},
 	} {
 		if flagWasSet(fs, bf.flag) {
 			taperPatch[bf.key] = bf.val
@@ -408,6 +420,9 @@ func renderJevPolicy(w io.Writer, raw []byte) error {
 	fmt.Fprintf(w, "  mode=%s (%d%% treatment)  env_baseline=%s (%d%%)\n", t.Mode, t.TreatmentPct, et.Mode, et.TreatmentPct)
 	fmt.Fprintf(w, "  start_routing=%v (env=%v)  graph_prop=%v  allow_lite_tail=%v  safe_step_gate=%v  parent_comlink=%v\n",
 		t.StartRoutingEnabled, et.StartRoutingEnabled, t.GraphPropagationEnabled, t.AllowLiteTail, t.SafeStepGate, t.ParentMidTaskComlinkEnabled)
+	fmt.Fprintf(w, "  cache_break_even_gate=%v (env=%v)  single_jump_on_cache_bust=%v (env=%v)  cross_tier_escalation=%v (env=%v)  escalation_all_roles=%v (env=%v)\n",
+		t.CacheBreakEvenGate, et.CacheBreakEvenGate, t.SingleJumpOnCacheBust, et.SingleJumpOnCacheBust,
+		t.CrossTierEscalation, et.CrossTierEscalation, t.EscalationAllRoles, et.EscalationAllRoles)
 	fmt.Fprintf(w, "  min_conf: thinking=%.2f model=%.2f escalate=%.2f  min_calls=%d min_steps=%d interval=%dc/%ds cooldown=%ds max_switches=%d timeout=%dms\n",
 		t.MinConfThinking, t.MinConfModel, t.MinConfEscalate,
 		t.MinModelCallsBeforeTaper, t.MinStepsBeforeTaper,

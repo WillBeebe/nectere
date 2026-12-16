@@ -106,11 +106,27 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 			if isTaperEnabledMode(taperPol.Mode) || (m.contextCompact != nil && isTaperEnabledMode(m.contextCompact.policy().Mode)) {
 				for _, tn := range ls.aggregate.TaskOrder() {
 					t := ls.aggregate.Task(tn)
-					if t != nil && t.Status == TaskStatusActive && t.Assignee != "" && t.Assignee != RoleCoordinator {
+					if t == nil {
+						continue
+					}
+					if t.Status == TaskStatusActive && t.Assignee != "" && t.Assignee != RoleCoordinator {
 						if activeTaskByMember == nil {
 							activeTaskByMember = make(map[string]string, 4)
 						}
 						activeTaskByMember[t.Assignee] = t.Name
+					} else if isTaperEnabledMode(taperPol.Mode) && taperPol.EscalationAllRoles && (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) {
+						for _, wn := range t.RequiredWitnesses {
+							normW := normalizeMemberName(wn)
+							if normW == "" || normW == RoleCoordinator || hasMemberReviewedTask(t, normW) {
+								continue
+							}
+							if activeTaskByMember == nil {
+								activeTaskByMember = make(map[string]string, 4)
+							}
+							if _, exists := activeTaskByMember[normW]; !exists {
+								activeTaskByMember[normW] = t.Name
+							}
+						}
 					}
 				}
 			}

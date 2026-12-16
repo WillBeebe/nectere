@@ -120,7 +120,9 @@ func (m *Manager) MemberLastActivityAt(swarmID, memberName string) time.Time {
 	return m.workspaceCoordinator().MemberLastActivityAt(swarmID, memberName)
 }
 func (m *Manager) RecordFileEdit(req FileEditHookRequest) (*FileEditAdvisory, error) {
-	return m.workspaceCoordinator().RecordFileEdit(req)
+	adv, err := m.workspaceCoordinator().RecordFileEdit(req)
+	m.NotifyPostToolUse(req.ConversationID)
+	return adv, err
 }
 func hookPathDir(raw string) string       { return workspace.HookPathDir(raw) }
 func pathsOverlapDirPkg(a, b string) bool { return workspace.PathsOverlapDirPkg(a, b) }

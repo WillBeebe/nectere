@@ -140,8 +140,15 @@ func historicalWireFixture(t *testing.T) []byte {
 						if typ == reflect.TypeFor[MemberRecord]() && (field.Name == "ActualTransport" || field.Name == "TransportFallback" || field.Name == "PinDecision") {
 							continue
 						}
-						if typ == reflect.TypeFor[DynamicModelPolicy]() && field.Name == "ParentMidTaskComlinkEnabled" {
-							continue
+						if typ == reflect.TypeFor[DynamicModelPolicy]() {
+							switch field.Name {
+							case "ParentMidTaskComlinkEnabled",
+								"CacheBreakEvenGate",
+								"SingleJumpOnCacheBust",
+								"CrossTierEscalation",
+								"EscalationAllRoles":
+								continue
+							}
 						}
 						if field.IsExported() {
 							schema[name] = append(schema[name], historicalWireField{field.Name, describe(field.Type), string(field.Tag), field.Anonymous})

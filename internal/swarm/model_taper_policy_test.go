@@ -65,6 +65,10 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, def.MinConfEscalate, 0.75, "MinConfEscalate")
 	wantEq(t, def.AllowLiteTail, false, "AllowLiteTail")
 	wantEq(t, def.ParentMidTaskComlinkEnabled, true, "ParentMidTaskComlinkEnabled")
+	wantEq(t, def.CacheBreakEvenGate, true, "CacheBreakEvenGate")
+	wantEq(t, def.SingleJumpOnCacheBust, true, "SingleJumpOnCacheBust")
+	wantEq(t, def.CrossTierEscalation, true, "CrossTierEscalation")
+	wantEq(t, def.EscalationAllRoles, false, "EscalationAllRoles")
 
 	// 3. Verify NormalizeDynamicModelPolicy & NormalizeDynamicModelPolicyPtr.
 	normZero := NormalizeDynamicModelPolicy(DynamicModelPolicy{Mode: " ACTIVE ", TreatmentPct: 0})
@@ -82,6 +86,10 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, normZero.MinConfEscalate, 0.75, "zero MinConfEscalate -> default")
 	wantEq(t, normZero.SafeStepGate, false, "explicit false bool preserved")
 	wantEq(t, normZero.ParentMidTaskComlinkEnabled, false, "explicit false ParentMidTaskComlinkEnabled preserved")
+	wantEq(t, normZero.CacheBreakEvenGate, false, "explicit false CacheBreakEvenGate preserved")
+	wantEq(t, normZero.SingleJumpOnCacheBust, false, "explicit false SingleJumpOnCacheBust preserved")
+	wantEq(t, normZero.CrossTierEscalation, false, "explicit false CrossTierEscalation preserved")
+	wantEq(t, normZero.EscalationAllRoles, false, "explicit false EscalationAllRoles preserved")
 
 	normClamped := NormalizeDynamicModelPolicy(DynamicModelPolicy{
 		Mode:                     "bogus-mode",
@@ -140,7 +148,8 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 		EnvTaperCheckIntervalCalls, EnvTaperCheckIntervalSteps, EnvTaperSwitchCooldownSec,
 		EnvTaperMaxSwitchesPerGen, EnvTaperSyncDecisionTimeoutMs, EnvTaperTreatmentPct,
 		EnvTaperMinConfThinking, EnvTaperMinConfModel, EnvTaperMinConfEscalate, EnvTaperAllowLiteTail,
-		EnvTaperParentMidTaskComlink,
+		EnvTaperParentMidTaskComlink, EnvTaperCacheBreakEvenGate, EnvTaperSingleJumpOnCacheBust,
+		EnvTaperCrossTierEscalation, EnvTaperEscalationAllRoles,
 	} {
 		t.Setenv(k, "")
 	}
@@ -152,6 +161,10 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	t.Setenv(EnvTaperGraphPropagationEnabled, "no")
 	t.Setenv(EnvTaperAllowLiteTail, "true")
 	t.Setenv(EnvTaperParentMidTaskComlink, "false")
+	t.Setenv(EnvTaperCacheBreakEvenGate, "false")
+	t.Setenv(EnvTaperSingleJumpOnCacheBust, "0")
+	t.Setenv(EnvTaperCrossTierEscalation, "no")
+	t.Setenv(EnvTaperEscalationAllRoles, "true")
 	t.Setenv(EnvTaperMinModelCalls, "4")
 	t.Setenv(EnvTaperMinSteps, "10")
 	t.Setenv(EnvTaperCheckIntervalCalls, "3")
@@ -180,6 +193,10 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, envPol.GraphPropagationEnabled, false, "env GraphPropagationEnabled")
 	wantEq(t, envPol.AllowLiteTail, true, "env AllowLiteTail")
 	wantEq(t, envPol.ParentMidTaskComlinkEnabled, false, "env ParentMidTaskComlinkEnabled")
+	wantEq(t, envPol.CacheBreakEvenGate, false, "env CacheBreakEvenGate")
+	wantEq(t, envPol.SingleJumpOnCacheBust, false, "env SingleJumpOnCacheBust")
+	wantEq(t, envPol.CrossTierEscalation, false, "env CrossTierEscalation")
+	wantEq(t, envPol.EscalationAllRoles, true, "env EscalationAllRoles")
 	wantEq(t, envPol.MinModelCallsBeforeTaper, 4, "env MinModelCalls")
 	wantEq(t, envPol.MinStepsBeforeTaper, 10, "env MinSteps")
 	wantEq(t, envPol.CheckIntervalCalls, 3, "env CheckIntervalCalls")
@@ -196,6 +213,10 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	t.Setenv(EnvTaperMode, "bogus")
 	t.Setenv(EnvTaperSafeStepGate, "maybe")
 	t.Setenv(EnvTaperParentMidTaskComlink, "maybe")
+	t.Setenv(EnvTaperCacheBreakEvenGate, "maybe")
+	t.Setenv(EnvTaperSingleJumpOnCacheBust, "maybe")
+	t.Setenv(EnvTaperCrossTierEscalation, "maybe")
+	t.Setenv(EnvTaperEscalationAllRoles, "maybe")
 	t.Setenv(EnvTaperMinModelCalls, "-5")
 	t.Setenv(EnvTaperTreatmentPct, "180")
 	t.Setenv(EnvTaperMinConfThinking, "NaN")
@@ -205,6 +226,10 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	wantEq(t, badPol.Mode, TaperModeActive, "bogus env Mode falls back to default active")
 	wantEq(t, badPol.SafeStepGate, true, "bogus env SafeStepGate falls back to true")
 	wantEq(t, badPol.ParentMidTaskComlinkEnabled, true, "bogus env ParentMidTaskComlinkEnabled falls back to true")
+	wantEq(t, badPol.CacheBreakEvenGate, true, "bogus env CacheBreakEvenGate falls back to true")
+	wantEq(t, badPol.SingleJumpOnCacheBust, true, "bogus env SingleJumpOnCacheBust falls back to true")
+	wantEq(t, badPol.CrossTierEscalation, true, "bogus env CrossTierEscalation falls back to true")
+	wantEq(t, badPol.EscalationAllRoles, false, "bogus env EscalationAllRoles falls back to false")
 	wantEq(t, badPol.MinModelCallsBeforeTaper, 2, "negative env calls falls back to 2")
 	wantEq(t, badPol.TreatmentPct, 100, "180 TreatmentPct clamps to 100")
 	wantEq(t, badPol.MinConfThinking, 0.68, "NaN env MinConfThinking falls back to 0.68")

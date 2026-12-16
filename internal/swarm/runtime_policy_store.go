@@ -45,6 +45,10 @@ type DynamicModelPolicyPatch struct {
 	GraphPropagationEnabled     *bool    `json:"graph_propagation_enabled,omitempty"`
 	AllowLiteTail               *bool    `json:"allow_lite_tail,omitempty"`
 	ParentMidTaskComlinkEnabled *bool    `json:"parent_mid_task_comlink_enabled,omitempty"`
+	CacheBreakEvenGate          *bool    `json:"cache_break_even_gate,omitempty"`
+	SingleJumpOnCacheBust       *bool    `json:"single_jump_on_cache_bust,omitempty"`
+	CrossTierEscalation         *bool    `json:"cross_tier_escalation,omitempty"`
+	EscalationAllRoles          *bool    `json:"escalation_all_roles,omitempty"`
 }
 
 // ContextCompactPolicyPatch holds partial runtime overrides for ContextCompactPolicy.
@@ -123,6 +127,10 @@ func (p *DynamicModelPolicyPatch) Clone() *DynamicModelPolicyPatch {
 		GraphPropagationEnabled:     clonePtr(p.GraphPropagationEnabled),
 		AllowLiteTail:               clonePtr(p.AllowLiteTail),
 		ParentMidTaskComlinkEnabled: clonePtr(p.ParentMidTaskComlinkEnabled),
+		CacheBreakEvenGate:          clonePtr(p.CacheBreakEvenGate),
+		SingleJumpOnCacheBust:       clonePtr(p.SingleJumpOnCacheBust),
+		CrossTierEscalation:         clonePtr(p.CrossTierEscalation),
+		EscalationAllRoles:          clonePtr(p.EscalationAllRoles),
 	}
 }
 
@@ -147,7 +155,11 @@ func (p *DynamicModelPolicyPatch) IsEmpty() bool {
 		p.StartRoutingEnabled == nil &&
 		p.GraphPropagationEnabled == nil &&
 		p.AllowLiteTail == nil &&
-		p.ParentMidTaskComlinkEnabled == nil
+		p.ParentMidTaskComlinkEnabled == nil &&
+		p.CacheBreakEvenGate == nil &&
+		p.SingleJumpOnCacheBust == nil &&
+		p.CrossTierEscalation == nil &&
+		p.EscalationAllRoles == nil
 }
 
 // Clone returns a deep copy of p (nil stays nil).
@@ -474,6 +486,10 @@ func MergeRuntimePolicyOverride(curTaper DynamicModelPolicy, curCompact ContextC
 		mergeField(&dst.GraphPropagationEnabled, in.GraphPropagationEnabled)
 		mergeField(&dst.AllowLiteTail, in.AllowLiteTail)
 		mergeField(&dst.ParentMidTaskComlinkEnabled, in.ParentMidTaskComlinkEnabled)
+		mergeField(&dst.CacheBreakEvenGate, in.CacheBreakEvenGate)
+		mergeField(&dst.SingleJumpOnCacheBust, in.SingleJumpOnCacheBust)
+		mergeField(&dst.CrossTierEscalation, in.CrossTierEscalation)
+		mergeField(&dst.EscalationAllRoles, in.EscalationAllRoles)
 	}
 
 	if normIncoming.Compact != nil && !normIncoming.Compact.IsEmpty() {
@@ -578,6 +594,18 @@ func ApplyDynamicModelPolicyPatch(base DynamicModelPolicy, patch *DynamicModelPo
 		}
 		if patch.ParentMidTaskComlinkEnabled != nil {
 			out.ParentMidTaskComlinkEnabled = *patch.ParentMidTaskComlinkEnabled
+		}
+		if patch.CacheBreakEvenGate != nil {
+			out.CacheBreakEvenGate = *patch.CacheBreakEvenGate
+		}
+		if patch.SingleJumpOnCacheBust != nil {
+			out.SingleJumpOnCacheBust = *patch.SingleJumpOnCacheBust
+		}
+		if patch.CrossTierEscalation != nil {
+			out.CrossTierEscalation = *patch.CrossTierEscalation
+		}
+		if patch.EscalationAllRoles != nil {
+			out.EscalationAllRoles = *patch.EscalationAllRoles
 		}
 	}
 	return NormalizeDynamicModelPolicy(out)

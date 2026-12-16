@@ -776,3 +776,157 @@ func TestComputeTaperTrialCostValid_ClassifyABArm_AndProfileIsolation(t *testing
 		t.Fatal("unescalated cross-category mix must be rejected")
 	}
 }
+
+func TestTaperReport_OutlierRobustVerdictsAndSwitchTelemetry(t *testing.T) {
+	base := time.Now().UTC().Add(-time.Hour)
+	mk := func(exp, arm string, idx int, cost float64, inputTok, durMs int64, switches []TaperSwitchEvent) TaperTrial {
+		return TaperTrial{
+			TrialID:         fmt.Sprintf("%s-%s-%02d", exp, arm, idx),
+			ExperimentID:    exp,
+			Category:        CategoryModelTier,
+			CheckpointGroup: "next-tier",
+			Arm:             arm,
+			Mode:            "ab",
+			InitialModel:    "MODEL_SYNTH_PRO_NEXT",
+			FinalModel:      "MODEL_SYNTH_PRO_NEXT",
+			CostEstimateUSD: cost,
+			InputTokens:     inputTok,
+			DurationMs:      durMs,
+			Switches:        switches,
+			HeavyModelCalls: 5,
+			TotalModelCalls: 5,
+			ThinkingTokens:  1000,
+			Generation:      1,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			CreatedAt:       base.Add(time.Duration(idx) * time.Second),
+		}
+	}
+
+	// 1. N=10 control with a single $75.59 outlier MUST NOT flip verdict to KEEP.
+	var trials []TaperTrial
+	for i := 0; i < 10; i++ {
+		cCost := 1.00
+		if i == 9 {
+			cCost = 75.59
+		}
+		trials = append(trials,
+			mk("exp-outlier-ctrl-10", "control", i, cCost, 1000, 10000, nil),
+			mk("exp-outlier-ctrl-10", "treatment", i, 1.00, 1000, 10000, nil),
+		)
+	}
+	rep10 := ComputeTaperExperimentReportFromTrials(trials, TaperExperimentFilter{}, DefaultTaperReportThresholds())
+	c10 := rep10.Cohorts[0]
+	if math.Abs(c10.Control.MeanCostUSD-8.459) > 1e-6 || math.Abs(c10.Control.MedianCostUSD-1.00) > 1e-9 ||
+		math.Abs(c10.Control.TrimmedMeanCostUSD-1.00) > 1e-9 {
+		t.Fatalf("unexpected N=10 control stats: %+v", c10.Control)
+	}
+	tr10 := c10.Treatments[0]
+	if tr10.CostSavedPct < 88.0 || math.Abs(tr10.MedianCostSavedPct) > 1e-9 || math.Abs(tr10.TrimmedCostSavedPct) > 1e-9 {
+		t.Fatalf("unexpected N=10 treatment savings: mean=%.2f med=%.2f trim=%.2f", tr10.CostSavedPct, tr10.MedianCostSavedPct, tr10.TrimmedCostSavedPct)
+	}
+	if tr10.Verdict != VerdictTune {
+		t.Fatalf("single $75.59 control outlier must NOT promote KEEP: got %q (%s)", tr10.Verdict, tr10.VerdictReason)
+	}
+
+	// 2. N=10 treatment with a single $75.59 outlier MUST NOT flip verdict to TOSS.
+	trials = nil
+	for i := 0; i < 10; i++ {
+		tCost := 1.00
+		if i == 0 {
+			tCost = 75.59
+		}
+		trials = append(trials,
+			mk("exp-outlier-treat-10", "control", i, 1.00, 1000, 10000, nil),
+			mk("exp-outlier-treat-10", "treatment", i, tCost, 1000, 10000, nil),
+		)
+	}
+	repRev := ComputeTaperExperimentReportFromTrials(trials, TaperExperimentFilter{}, DefaultTaperReportThresholds())
+	if got := repRev.Cohorts[0].Treatments[0]; got.CostSavedPct > -700 || got.Verdict != VerdictTune {
+		t.Fatalf("single $75.59 treatment outlier must NOT trigger TOSS: %+v", got)
+	}
+
+	// 3. N=10 genuine 20% trimmed savings promotes KEEP, and genuine 20% trimmed regression triggers TOSS.
+	trials = nil
+	ctrlVals := []float64{0.10, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 75.59}  // trimmed mean = 1.0
+	treatVals := []float64{0.10, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 99.00} // trimmed mean = 0.8 (mean higher than ctrl!)
+	worseVals := []float64{0.01, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.20}  // trimmed mean = 1.2
+	for i := 0; i < 10; i++ {
+		trials = append(trials,
+			mk("exp-trim-real", "control", i, ctrlVals[i], 1000, 10000, nil),
+			mk("exp-trim-real", "treat-good", i, treatVals[i], 1000, 10000, nil),
+			mk("exp-trim-real", "treat-worse", i, worseVals[i], 1000, 10000, nil),
+		)
+	}
+	repReal := ComputeTaperExperimentReportFromTrials(trials, TaperExperimentFilter{}, DefaultTaperReportThresholds())
+	for _, tr := range repReal.Cohorts[0].Treatments {
+		switch tr.Arm {
+		case "treat-good":
+			if math.Abs(tr.TrimmedCostSavedPct-20.0) > 1e-6 || tr.Verdict != VerdictKeep {
+				t.Fatalf("treat-good expected KEEP at 20%% trimmed savings, got %+v", tr)
+			}
+		case "treat-worse":
+			if math.Abs(tr.TrimmedCostSavedPct-(-20.0)) > 1e-6 || tr.Verdict != VerdictToss {
+				t.Fatalf("treat-worse expected TOSS at -20%% trimmed savings, got %+v", tr)
+			}
+		}
+	}
+
+	// 4. Small cohort N=6 (<10) falls back to median so a $75.59 outlier cannot flip KEEP.
+	trials = nil
+	for i := 0; i < 6; i++ {
+		cCost := 1.00
+		if i == 5 {
+			cCost = 75.59
+		}
+		trials = append(trials,
+			mk("exp-small-6", "control", i, cCost, int64((i+1)*1000), int64((i+1)*100), nil),
+			mk("exp-small-6", "treatment", i, 1.00, int64((i+1)*500), int64((i+1)*200), nil),
+		)
+	}
+	rep6 := ComputeTaperExperimentReportFromTrials(trials, TaperExperimentFilter{}, DefaultTaperReportThresholds())
+	c6 := rep6.Cohorts[0]
+	if c6.Control.TrimmedMeanCostUSD != c6.Control.MedianCostUSD || math.Abs(c6.Control.MedianCostUSD-1.00) > 1e-9 {
+		t.Fatalf("N=6 TrimmedMeanCostUSD must mirror median: %+v", c6.Control)
+	}
+	if math.Abs(c6.Control.MedianInputTokens-3500) > 1e-9 || math.Abs(c6.Control.MedianDurationMs-350) > 1e-9 ||
+		c6.Control.MedianDurationMs != c6.Control.P50DurationMs {
+		t.Fatalf("unexpected N=6 medians: input=%v dur=%v p50=%v", c6.Control.MedianInputTokens, c6.Control.MedianDurationMs, c6.Control.P50DurationMs)
+	}
+	if tr6 := c6.Treatments[0]; tr6.CostSavedPct < 90.0 || tr6.TrimmedCostSavedPct != 0 || tr6.Verdict != VerdictTune {
+		t.Fatalf("N=6 outlier must NOT promote KEEP: %+v", tr6)
+	}
+
+	// 5. Asymmetric arms (10 control vs 6 treatment) do not mix trimmed mean with median.
+	trials = nil
+	asymCtrl := []float64{1, 1, 1, 1, 1, 1, 1, 1, 5, 100} // median=1.0, trimmed=1.5
+	for i, v := range asymCtrl {
+		trials = append(trials, mk("exp-asym", "control", i, v, 1000, 1000, nil))
+	}
+	for i := 0; i < 6; i++ {
+		trials = append(trials, mk("exp-asym", "treatment", i, 1.0, 1000, 1000, nil))
+	}
+	repAsym := ComputeTaperExperimentReportFromTrials(trials, TaperExperimentFilter{}, DefaultTaperReportThresholds())
+	if trAsym := repAsym.Cohorts[0].Treatments[0]; math.Abs(trAsym.TrimmedCostSavedPct) > 1e-9 || trAsym.Verdict != VerdictTune {
+		t.Fatalf("asymmetric arms must compare median vs median (0%%, TUNE), got %+v", trAsym)
+	}
+
+	// 6. Switch KV/defer/cancel telemetry aggregation ignores nil CachePreserved in CacheObservedCount.
+	swTrials := []TaperTrial{
+		mk("exp-kv", "treatment", 0, 0.5, 1000, 500, []TaperSwitchEvent{
+			{CachePreserved: boolPtr(true), DeferredForPlanner: true},
+			{CachePreserved: boolPtr(false), CacheBustTokens: 50_000, CanceledCalls: 2},
+			{CachePreserved: nil, DeferredForPlanner: true, CanceledCalls: 1},
+		}),
+		mk("exp-kv", "treatment", 1, 0.5, 2000, 700, []TaperSwitchEvent{
+			{CachePreserved: boolPtr(true), CacheBustTokens: 10_000},
+		}),
+	}
+	repKV := ComputeTaperExperimentReportFromTrials(swTrials, TaperExperimentFilter{}, DefaultTaperReportThresholds())
+	kv := repKV.Cohorts[0].Treatments[0]
+	wantHit := 200.0 / 3.0
+	if kv.CacheObservedCount != 3 || kv.CachePreservedCount != 2 || math.Abs(kv.CacheHitPct-wantHit) > 1e-9 ||
+		kv.TotalCacheBustTokens != 60_000 || kv.DeferredSwitchCount != 2 || kv.CanceledCallCount != 3 {
+		t.Fatalf("unexpected switch KV telemetry: %+v", kv)
+	}
+}

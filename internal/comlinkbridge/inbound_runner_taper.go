@@ -92,6 +92,7 @@ func (h *InboundDaemonHandler) buildRemoteTaskProgress(
 			prog.StepsSinceCheckpoint = prog.StepCount
 		}
 		prog.ActiveMutatingTool = ss.ActiveMutatingTool
+		prog.ActivePlannerResponse = ss.ActivePlannerResponse
 		prog.ReportingWork = ss.ReportingWork
 		prog.ContractToolCalled = ss.ContractToolCalled
 		reply := strings.TrimSpace(ss.LastReplyExcerpt)
@@ -177,7 +178,7 @@ func isInboundSessionUnsafeToInterrupt(ss *lsclient.SessionState) (reporting, un
 		return true, true
 	}
 	upper := strings.ToUpper(strings.TrimSpace(ss.Status))
-	unsafe = ss.WaitingStepCount > 0 || ss.ActiveMutatingTool || strings.Contains(upper, "WAITING")
+	unsafe = ss.WaitingStepCount > 0 || ss.ActiveMutatingTool || ss.ActivePlannerResponse || strings.Contains(upper, "WAITING")
 	return false, unsafe
 }
 
@@ -396,7 +397,7 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		pollEvery = h.waitPollInterval
 	}
 
-	// 1. Wait <= 5s for a safe step boundary (never interrupt WaitingSteps, ActiveMutatingTool, or ReportingWork).
+	// 1. Wait <= 5s for a safe step boundary (never interrupt WaitingSteps, ActiveMutatingTool, ActivePlannerResponse, or ReportingWork).
 	safeDeadline := time.Now().Add(safeStepTimeout)
 	var ss *lsclient.SessionState
 	for {

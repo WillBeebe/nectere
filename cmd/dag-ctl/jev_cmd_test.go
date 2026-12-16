@@ -41,6 +41,10 @@ func TestDagCtlHasZeroModerncSQLiteImports(t *testing.T) {
 			if strings.Contains(p, "modernc.org/sqlite") || p == "database/sql" {
 				t.Fatalf("cmd/dag-ctl/%s MUST NOT import %q", name, p)
 			}
+			if (name == "jev_cmd.go" || name == "jev_policy.go" || name == "jev_cmd_test.go" || name == "jev_policy_test.go") &&
+				strings.Contains(p, "internal/swarm") {
+				t.Fatalf("cmd/dag-ctl/%s MUST NOT import %q", name, p)
+			}
 		}
 	}
 
@@ -762,10 +766,14 @@ func sampleJevExperimentsJSON() string {
         "arm": "control",
         "verdict": "BASELINE",
         "n": 5,
+        "cost_valid_count": 5,
         "accept_rate_pct": 100.0,
         "gen1_accept_rate_pct": 80.0,
         "mean_cost_usd": 0.0800,
-        "mean_switches": 0.00
+        "median_cost_usd": 0.0800,
+        "trimmed_mean_cost_usd": 0.0800,
+        "mean_switches": 0.00,
+        "escalation_rate_pct": 20.0
       },
       "treatments": [
         {
@@ -773,13 +781,25 @@ func sampleJevExperimentsJSON() string {
           "verdict": "TUNE",
           "verdict_reason": "savings below keep bar (cost=8.0%, heavy=12.5%, think=5.0%)",
           "n": 5,
+          "cost_valid_count": 5,
           "accept_rate_pct": 100.0,
           "gen1_accept_rate_pct": 80.0,
           "mean_cost_usd": 0.0736,
+          "median_cost_usd": 0.0720,
+          "trimmed_mean_cost_usd": 0.0720,
           "mean_switches": 0.80,
+          "escalation_rate_pct": 0.0,
           "cost_saved_pct": 8.0,
+          "median_cost_saved_pct": 10.0,
+          "trimmed_cost_saved_pct": 9.5,
           "heavy_call_reduction_pct": 12.5,
-          "thinking_token_saved_pct": 5.0
+          "thinking_token_saved_pct": 5.0,
+          "cache_hit_pct": 50.0,
+          "total_cache_bust_tokens": 42000,
+          "cache_preserved_count": 1,
+          "cache_observed_count": 2,
+          "deferred_switch_count": 1,
+          "canceled_call_count": 1
         }
       ]
     },
@@ -787,6 +807,7 @@ func sampleJevExperimentsJSON() string {
       "experiment_id": "exp-hydro-1",
       "category": "thinking_effort",
       "checkpoint_group": "alpha",
+      "mode": "ab",
       "verdict": "KEEP",
       "verdict_reason": "arm \"treatment-think\": promoted (cost_saved=38.0%, heavy_cut=60.0%, think_saved=55.0%, gen1_delta=+0.0pp)",
       "total_trials": 10,
@@ -794,10 +815,14 @@ func sampleJevExperimentsJSON() string {
         "arm": "control",
         "verdict": "BASELINE",
         "n": 5,
+        "cost_valid_count": 5,
         "accept_rate_pct": 100.0,
         "gen1_accept_rate_pct": 100.0,
         "mean_cost_usd": 0.1000,
-        "mean_switches": 0.00
+        "median_cost_usd": 0.0980,
+        "trimmed_mean_cost_usd": 0.0980,
+        "mean_switches": 0.00,
+        "escalation_rate_pct": 0.0
       },
       "treatments": [
         {
@@ -805,13 +830,25 @@ func sampleJevExperimentsJSON() string {
           "verdict": "KEEP",
           "verdict_reason": "promoted (cost_saved=38.0%, heavy_cut=60.0%, think_saved=55.0%, gen1_delta=+0.0pp)",
           "n": 5,
+          "cost_valid_count": 5,
           "accept_rate_pct": 100.0,
           "gen1_accept_rate_pct": 100.0,
           "mean_cost_usd": 0.0620,
+          "median_cost_usd": 0.0590,
+          "trimmed_mean_cost_usd": 0.0590,
           "mean_switches": 1.20,
+          "escalation_rate_pct": 10.0,
           "cost_saved_pct": 38.0,
+          "median_cost_saved_pct": 39.8,
+          "trimmed_cost_saved_pct": 39.8,
           "heavy_call_reduction_pct": 60.0,
-          "thinking_token_saved_pct": 55.0
+          "thinking_token_saved_pct": 55.0,
+          "cache_hit_pct": 75.0,
+          "total_cache_bust_tokens": 84000,
+          "cache_preserved_count": 3,
+          "cache_observed_count": 4,
+          "deferred_switch_count": 2,
+          "canceled_call_count": 0
         }
       ]
     }
@@ -868,12 +905,12 @@ func TestJevExperiments_LiveHTTPTableIsolationAndJSON(t *testing.T) {
 		"Jev Taper Experiments (live-http): total_trials=20 cohorts=2 category_isolated=true",
 		"=== Category: thinking_effort (isolated; never mixed with model_tier) ===",
 		"=== Category: model_tier (isolated; never mixed with thinking_effort) ===",
-		"Cohort: category=thinking_effort checkpoint_group=alpha experiment=exp-hydro-1 trials=10 verdict=KEEP",
+		"Cohort: category=thinking_effort checkpoint_group=alpha experiment=exp-hydro-1 mode=ab trials=10 verdict=KEEP",
 		"Cohort: category=model_tier checkpoint_group=next-tier experiment=exp-next-1 trials=10 verdict=TUNE",
-		"Arm", "N", "Accept%", "Gen1%", "Cost$", "Saved%", "HeavyCut%", "ThinkCut%", "Switches", "Verdict",
-		"control", "BASELINE",
-		"treatment-think", "$0.0620", "+38.0%", "+60.0%", "+55.0%", "1.20", "KEEP",
-		"treatment-tier", "$0.0736", "+8.0%", "+12.5%", "+5.0%", "0.80", "TUNE",
+		"Arm", "N", "Accept%", "Gen1%", "Cost$", "MedCost$", "Saved%", "TrimSaved%", "HeavyCut%", "ThinkCut%", "Switches", "Defer", "CacheHit%", "CacheKeep", "BustTok", "Esc%", "Verdict",
+		"control", "0/0", "20.0%", "BASELINE",
+		"treatment-think", "$0.0620", "$0.0590", "+38.0%", "+39.8%", "+60.0%", "+55.0%", "1.20", "75.0%", "3/4", "84000", "10.0%", "KEEP",
+		"treatment-tier", "$0.0736", "$0.0720", "+8.0%", "+9.5%", "+12.5%", "+5.0%", "0.80", "50.0%", "1/2", "42000", "0.0%", "TUNE",
 	} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("jev experiments ASCII output missing %q:\n%s", want, txt)
@@ -907,6 +944,13 @@ func TestJevExperiments_LiveHTTPTableIsolationAndJSON(t *testing.T) {
 	if !decoded.CategoryIsolated || decoded.TotalTrials != 20 || len(decoded.Cohorts) != 2 {
 		t.Fatalf("unexpected decoded experiments DTO: %+v", decoded)
 	}
+	if decoded.Cohorts[1].Mode != "ab" || decoded.Cohorts[1].Treatments[0].MedianCostUSD != 0.0590 ||
+		decoded.Cohorts[1].Treatments[0].TrimmedCostSavedPct != 39.8 || decoded.Cohorts[1].Treatments[0].CacheHitPct != 75.0 ||
+		decoded.Cohorts[1].Treatments[0].TotalCacheBustTokens != 84000 || decoded.Cohorts[1].Treatments[0].CachePreservedCount != 3 ||
+		decoded.Cohorts[1].Treatments[0].CacheObservedCount != 4 || decoded.Cohorts[1].Treatments[0].DeferredSwitchCount != 2 ||
+		decoded.Cohorts[1].Treatments[0].EscalationRatePct != 10.0 {
+		t.Fatalf("unexpected decoded v2 fields on experiments DTO: %+v", decoded.Cohorts[1])
+	}
 
 	// Empty cohorts report renders cleanly.
 	srvEmpty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -924,6 +968,39 @@ func TestJevExperiments_LiveHTTPTableIsolationAndJSON(t *testing.T) {
 	}
 	if !strings.Contains(emptyOut.String(), "(no taper experiment trials recorded)") {
 		t.Fatalf("expected empty experiments message, got:\n%s", emptyOut.String())
+	}
+
+	// Zero-trial control arm + zero-valid-cost treatment arm align cleanly across all 17 columns.
+	srvPartial := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"category_isolated": true,
+			"total_trials": 2,
+			"cohorts": [{
+				"experiment_id": "exp-partial",
+				"category": "model_tier",
+				"checkpoint_group": "next-tier",
+				"verdict": "INSUFFICIENT_DATA",
+				"total_trials": 2,
+				"control": {"arm": "control", "n": 0, "verdict": "INSUFFICIENT_DATA"},
+				"treatments": [{"arm": "treatment", "n": 2, "cost_valid_count": 0, "verdict": "INSUFFICIENT_DATA"}]
+			}]
+		}`))
+	}))
+	defer srvPartial.Close()
+	var partialOut bytes.Buffer
+	if err := runJev([]string{"experiments"}, &partialOut, jevDeps{
+		loadRuntime: func() (*mcp.RuntimeInfo, error) { return runtimeForTestServer(t, srvPartial, "tok-part"), nil },
+		httpClient:  srvPartial.Client(),
+	}); err != nil {
+		t.Fatalf("partial experiments render failed: %v", err)
+	}
+	for _, line := range strings.Split(partialOut.String(), "\n") {
+		if strings.Contains(line, " | ") && !strings.Contains(line, "Verdict") {
+			if cols := strings.Split(line, " | "); len(cols) != 17 {
+				t.Fatalf("expected 17 aligned columns in row %q, got %d", line, len(cols))
+			}
+		}
 	}
 }
 

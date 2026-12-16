@@ -31,6 +31,7 @@ const (
 	defaultTaperActionRPCTimeout      = 3 * time.Second
 	defaultRemoteProgressFreshTTL     = 45 * time.Second
 	defaultRemoteTaperRPCTimeout      = 10 * time.Second
+	defaultPendingTaperSwitchTTL      = 60 * time.Second
 	defaultDDPMinPrior                = routing.DefaultDDPMinPrior
 	defaultDDPMaxPrior                = routing.DefaultDDPMaxPrior
 	defaultGraphSplitMinOwnedPaths    = routing.DefaultGraphSplitMinOwnedPaths
@@ -80,30 +81,34 @@ type taperTrialState struct {
 	LastSwitchAt        time.Time
 
 	// Pointer-free scalar tail.
-	LastAccountedUsage   lsclient.TokenUsage
-	TaskUsage            lsclient.TokenUsage
-	Generation           uint64
-	InitialDifficulty    float64
-	CostEstimateUSD      float64
-	InterruptOverheadMs  int64
-	HeavyModelCalls      int
-	LightModelCalls      int
-	TotalModelCalls      int
-	ShadowSwitchCount    int
-	EscalationCount      int
-	DissentCount         int
-	MaxCostTierRank      int
-	GraphDifficultyPrior int
-	LastCheckCalls       int
-	SwitchesThisGen      int
-	StillHardChurn       int
-	LastCheckStep        uint32
-	ReadOnly             bool
-	ContractPosted       bool
-	Reported             bool
-	Finalized            bool
-	StartSwitched        bool
-	IsRemote             bool
+	LastAccountedUsage         lsclient.TokenUsage
+	TaskUsage                  lsclient.TokenUsage
+	Generation                 uint64
+	InitialDifficulty          float64
+	CostEstimateUSD            float64
+	InterruptOverheadMs        int64
+	LastSwitchPreContextTokens int64
+	HeavyModelCalls            int
+	LightModelCalls            int
+	TotalModelCalls            int
+	ShadowSwitchCount          int
+	EscalationCount            int
+	DissentCount               int
+	MaxCostTierRank            int
+	GraphDifficultyPrior       int
+	LastCheckCalls             int
+	SwitchesThisGen            int
+	StillHardChurn             int
+	LastSwitchAccountedCalls   int
+	LastSwitchIndex            int
+	LastCheckStep              uint32
+	ReadOnly                   bool
+	ContractPosted             bool
+	Reported                   bool
+	Finalized                  bool
+	StartSwitched              bool
+	IsRemote                   bool
+	HasPendingCacheObservation bool
 }
 
 type taperStartDecisionRecord struct {
@@ -183,6 +188,45 @@ type taperTrialFlushPayload struct {
 	IsRemote bool
 }
 
+// pendingTaperSwitch queues a deferred mid-task switch when ActivePlannerResponse
+// or another unsafe step prevents immediate actuation without cancelling in-flight
+// generation. Pointer-containing fields precede the scalar tail.
+type pendingTaperSwitch struct {
+	SwarmID         string
+	TaskName        string
+	MemberName      string
+	ConvID          string
+	ComlinkPeer     string
+	Action          string
+	Category        string
+	CheckpointGroup string
+	TargetCategory  string
+	TargetGroup     string
+	Arm             string
+	DecisionID      string
+	FromEnum        string
+	FromLabel       string
+	FromRequested   string
+	Target          TaperRungDecision
+	BreakEven       routing.CacheBreakEvenResult
+	QueuedAt        time.Time
+	ExpiresAt       time.Time
+
+	// Pointer-free scalar tail.
+	Generation         uint64
+	Confidence         float64
+	ContextTokens      int64
+	ModelCalls         int
+	StepCount          uint32
+	IsRemote           bool
+	IsEscalation       bool
+	CrossTier          bool
+	VerifierOnly       bool
+	CacheColdBefore    bool
+	DeferredForPlanner bool
+	IsSingleJump       bool
+}
+
 // dynamicModelController orchestrates task_start_router evaluation, safe-step
 // mid-task interrupt-switch-continue tapering, watchdog taperInFlight suppression,
 // autonomous kernel DDP, and jev_taper_trials / jev_outcomes correlation.
@@ -199,6 +243,10 @@ type dynamicModelController struct {
 	ddpSeen              map[string]bool
 	splitHinted          map[string]bool
 	remoteProgress       map[remoteMemberKey]*remoteProgressState
+	kvCachePreserved     map[string]bool
+	pendingSwitches      map[string]*pendingTaperSwitch
+	pendingFlushDone     map[string]chan struct{}
+	verifierSwitches     map[string]int
 	remoteMidTaskTaperFn RemoteMidTaskTaperFunc
 
 	// Pointer-free scalar / synchronization tail.
@@ -209,6 +257,7 @@ type dynamicModelController struct {
 	waitIdleTimeout      time.Duration
 	actionRPCTimeout     time.Duration
 	remoteProgressTTL    time.Duration
+	pendingSwitchCount   atomic.Int32
 	closed               atomic.Bool
 }
 
@@ -224,6 +273,10 @@ func newDynamicModelController(mgr *Manager) *dynamicModelController {
 		ddpSeen:              make(map[string]bool),
 		splitHinted:          make(map[string]bool),
 		remoteProgress:       make(map[remoteMemberKey]*remoteProgressState),
+		kvCachePreserved:     make(map[string]bool),
+		pendingSwitches:      make(map[string]*pendingTaperSwitch),
+		pendingFlushDone:     make(map[string]chan struct{}),
+		verifierSwitches:     make(map[string]int),
 		safeStepGraceTimeout: defaultSafeStepGraceTimeout,
 		safeStepPollInterval: defaultSafeStepPollInterval,
 		waitIdleTimeout:      defaultTaperWaitIdleTimeout,
@@ -383,6 +436,25 @@ func resolveInitDynamicModelPolicy(override *DynamicModelPolicy, parentMidTaskCo
 	return &norm
 }
 
+// NotifyPostToolUse triggers a non-blocking flush of any deferred mid-task taper
+// switch queued for convID once a tool boundary completes. Zero-alloc when no
+// deferred switches are pending.
+func (m *Manager) NotifyPostToolUse(convID string) {
+	if m == nil || m.dynamicModel == nil || convID == "" || !m.dynamicModel.hasPendingSwitches() {
+		return
+	}
+	m.dynamicModel.maybeFlushPendingForConv(convID)
+}
+
+// FlushDeferredTaperSwitches synchronously attempts to flush all queued deferred
+// mid-task taper switches that are now at a safe boundary, returning the number applied.
+func (m *Manager) FlushDeferredTaperSwitches(ctx context.Context) int {
+	if m == nil || m.dynamicModel == nil || !m.dynamicModel.hasPendingSwitches() {
+		return 0
+	}
+	return m.dynamicModel.flushAllPendingSwitchesSync(ctx)
+}
+
 func (c *dynamicModelController) close() {
 	if c == nil {
 		return
@@ -494,12 +566,26 @@ func isMemberProtectedFromStartTaper(mem *MemberRecord) bool {
 	return err != nil || res.Ruling != "grant" || res.Value
 }
 
-// isMemberProtectedFromTaper excludes coordinators, verifiers, and zero-token/exec
-// members from mid-task tapering, and excludes remote Comlink workers whenever
+func isVerifierTaperMember(mem *MemberRecord) bool {
+	return mem != nil && (mem.Role == RoleVerifier || UsesVerifierReserve(mem.QuotaClass, mem.Role))
+}
+
+// isMemberProtectedFromTaper excludes coordinators and zero-token/exec members
+// from mid-task tapering, excludes verifiers unless pol.EscalationAllRoles is
+// enabled (in which case mid-task evaluation is restricted strictly to upward,
+// same-family escalation), and excludes remote Comlink members whenever
 // pol.ParentMidTaskComlinkEnabled is false.
 func isMemberProtectedFromTaper(mem *MemberRecord, pol DynamicModelPolicy) bool {
+	startProt := isMemberProtectedFromStartTaper(mem)
+	if startProt && pol.EscalationAllRoles && isVerifierTaperMember(mem) &&
+		mem.State != MemberStateKilled &&
+		mem.Name != RoleCoordinator && mem.Role != RoleCoordinator &&
+		mem.Transport != TransportExec && !activeconv.IsExecConvID(mem.ConversationID) &&
+		EffectiveQuotaClass(mem.QuotaClass, mem.Role) != QuotaClassZeroToken {
+		startProt = false
+	}
 	res, err := ModelTaperMidProtected(ModelTaperMidProtectedInput{
-		StartProtected:   isMemberProtectedFromStartTaper(mem),
+		StartProtected:   startProt,
 		IsComlink:        isComlinkMember(mem),
 		ParentMidComlink: pol.ParentMidTaskComlinkEnabled,
 	})

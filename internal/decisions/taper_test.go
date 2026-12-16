@@ -2,6 +2,7 @@ package decisions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/parser"
@@ -865,5 +866,93 @@ func TestTaperTypes_PointerGroupingAndZeroSQLiteDriverImports(t *testing.T) {
 				t.Fatalf("struct %s has pointer-containing field %s (%s) after scalar field", tc.name, f.Name, f.Type)
 			}
 		}
+	}
+}
+
+func TestTaperStore_SwitchTelemetryRoundTripAndOmitEmpty(t *testing.T) {
+	st, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Zero optional telemetry fields (including nil CachePreserved) are omitted from JSON.
+	emptyEv := TaperSwitchEvent{Action: "taper_thinking", FromModel: "a", ToModel: "b"}
+	rawEmpty, err := json.Marshal(emptyEv)
+	if err != nil {
+		t.Fatalf("marshal empty switch: %v", err)
+	}
+	for _, omitted := range []string{
+		"cache_preserved", "context_tokens", "cache_bust_tokens", "canceled_calls",
+		"cache_cold_before", "deferred_for_planner", "is_single_jump",
+		"estimated_bust_usd", "estimated_savings_usd",
+	} {
+		if strings.Contains(string(rawEmpty), `"`+omitted+`"`) {
+			t.Fatalf("expected %q to be omitted from empty switch JSON: %s", omitted, rawEmpty)
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	trial := TaperTrial{
+		TrialID:         "sw-telemetry-1",
+		ExperimentID:    "exp-sw",
+		Category:        CategoryThinkingEffort,
+		CheckpointGroup: "alpha",
+		Arm:             "treatment",
+		InitialModel:    "MODEL_SYNTH_ALPHA_XHIGH",
+		FinalModel:      "MODEL_SYNTH_ALPHA_LOW",
+		Switches: []TaperSwitchEvent{
+			{
+				CachePreserved:      boolPtr(false),
+				At:                  now,
+				Action:              "taper_thinking",
+				FromModel:           "MODEL_SYNTH_ALPHA_XHIGH",
+				ToModel:             "MODEL_SYNTH_ALPHA_MED",
+				ContextTokens:       84_000,
+				CacheBustTokens:     84_000,
+				CanceledCalls:       1,
+				CacheColdBefore:     true,
+				DeferredForPlanner:  true,
+				IsSingleJump:        true,
+				EstimatedBustUSD:    0.0378,
+				EstimatedSavingsUSD: 0.125,
+			},
+			{
+				CachePreserved: boolPtr(true),
+				At:             now.Add(time.Second),
+				Action:         "taper_thinking",
+				FromModel:      "MODEL_SYNTH_ALPHA_MED",
+				ToModel:        "MODEL_SYNTH_ALPHA_LOW",
+				ContextTokens:  92_000,
+			},
+			{
+				At:        now.Add(2 * time.Second),
+				Action:    "escalate",
+				FromModel: "MODEL_SYNTH_ALPHA_LOW",
+				ToModel:   "MODEL_SYNTH_ALPHA_MED",
+			},
+		},
+		CreatedAt: now,
+	}
+	ctx := context.Background()
+	if err := st.RecordTaperTrial(ctx, trial); err != nil {
+		t.Fatalf("RecordTaperTrial: %v", err)
+	}
+	rows, err := st.ListTaperTrials(ctx, TaperExperimentFilter{ExperimentID: "exp-sw"})
+	if err != nil || len(rows) != 1 || len(rows[0].Switches) != 3 {
+		t.Fatalf("ListTaperTrials = %+v, err=%v", rows, err)
+	}
+	sw0 := rows[0].Switches[0]
+	if sw0.CachePreserved == nil || *sw0.CachePreserved ||
+		sw0.ContextTokens != 84_000 || sw0.CacheBustTokens != 84_000 || sw0.CanceledCalls != 1 ||
+		!sw0.CacheColdBefore || !sw0.DeferredForPlanner || !sw0.IsSingleJump ||
+		math.Abs(sw0.EstimatedBustUSD-0.0378) > 1e-9 || math.Abs(sw0.EstimatedSavingsUSD-0.125) > 1e-9 {
+		t.Fatalf("sw0 round-trip mismatch: %+v", sw0)
+	}
+	if rows[0].Switches[1].CachePreserved == nil || !*rows[0].Switches[1].CachePreserved {
+		t.Fatalf("sw1 expected CachePreserved=true, got %+v", rows[0].Switches[1])
+	}
+	if rows[0].Switches[2].CachePreserved != nil {
+		t.Fatalf("sw2 expected CachePreserved=nil, got %v", *rows[0].Switches[2].CachePreserved)
 	}
 }

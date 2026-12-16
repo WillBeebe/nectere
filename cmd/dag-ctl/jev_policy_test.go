@@ -45,14 +45,22 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 				"persisted":    true,
 				"policy_path":  "/tmp/nectere/jev_runtime_policy.json",
 				"taper": map[string]any{
-					"mode":                  "ab",
-					"treatment_pct":         50,
-					"start_routing_enabled": true,
+					"mode":                      "ab",
+					"treatment_pct":             50,
+					"start_routing_enabled":     true,
+					"cache_break_even_gate":     true,
+					"single_jump_on_cache_bust": true,
+					"cross_tier_escalation":     true,
+					"escalation_all_roles":      false,
 				},
 				"env_taper": map[string]any{
-					"mode":                  "ab",
-					"treatment_pct":         50,
-					"start_routing_enabled": true,
+					"mode":                      "ab",
+					"treatment_pct":             50,
+					"start_routing_enabled":     true,
+					"cache_break_even_gate":     true,
+					"single_jump_on_cache_bust": true,
+					"cross_tier_escalation":     true,
+					"escalation_all_roles":      false,
 				},
 				"compact": map[string]any{
 					"mode":          "shadow",
@@ -91,14 +99,22 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 					"updated_at_utc": "2026-12-16T07:45:00Z",
 				},
 				"taper": map[string]any{
-					"mode":                  mode,
-					"treatment_pct":         pct,
-					"start_routing_enabled": startRouting,
+					"mode":                      mode,
+					"treatment_pct":             pct,
+					"start_routing_enabled":     startRouting,
+					"cache_break_even_gate":     isReset,
+					"single_jump_on_cache_bust": isReset,
+					"cross_tier_escalation":     isReset,
+					"escalation_all_roles":      !isReset,
 				},
 				"env_taper": map[string]any{
-					"mode":                  "ab",
-					"treatment_pct":         50,
-					"start_routing_enabled": true,
+					"mode":                      "ab",
+					"treatment_pct":             50,
+					"start_routing_enabled":     true,
+					"cache_break_even_gate":     true,
+					"single_jump_on_cache_bust": true,
+					"cross_tier_escalation":     true,
+					"escalation_all_roles":      false,
 				},
 				"compact": map[string]any{
 					"mode":          compactMode,
@@ -126,7 +142,9 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 	if err := runJev([]string{"policy"}, &out, deps); err != nil {
 		t.Fatalf("runJev policy: %v", err)
 	}
-	if !strings.Contains(out.String(), "mode=ab (50% treatment)") || !strings.Contains(out.String(), "start_routing=true") {
+	if !strings.Contains(out.String(), "mode=ab (50% treatment)") || !strings.Contains(out.String(), "start_routing=true") ||
+		!strings.Contains(out.String(), "cache_break_even_gate=true") || !strings.Contains(out.String(), "single_jump_on_cache_bust=true") ||
+		!strings.Contains(out.String(), "cross_tier_escalation=true") || !strings.Contains(out.String(), "escalation_all_roles=false") {
 		t.Fatalf("unexpected rendered show output:\n%s", out.String())
 	}
 
@@ -146,13 +164,21 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 		"--taper-mode", "active",
 		"--treatment-pct", "100",
 		"--start-routing=false",
+		"--cache-break-even=false",
+		"--single-jump-cache-bust=false",
+		"--cross-tier-escalation=false",
+		"--escalation-all-roles=true",
 		"--compact-mode", "ab",
 		"--compact-adaptive=false",
 		"--apply-active",
 	}, &out, deps); err != nil {
 		t.Fatalf("runJev policy set: %v", err)
 	}
-	if !strings.Contains(out.String(), "override_active") || !strings.Contains(out.String(), "updated_explicit=1 (swm-1)") {
+	if !strings.Contains(out.String(), "override_active") || !strings.Contains(out.String(), "updated_explicit=1 (swm-1)") ||
+		!strings.Contains(out.String(), "cache_break_even_gate=false (env=true)") ||
+		!strings.Contains(out.String(), "single_jump_on_cache_bust=false (env=true)") ||
+		!strings.Contains(out.String(), "cross_tier_escalation=false (env=true)") ||
+		!strings.Contains(out.String(), "escalation_all_roles=true (env=false)") {
 		t.Fatalf("unexpected rendered set output:\n%s", out.String())
 	}
 	if len(gotBodies) != 1 {
@@ -160,7 +186,9 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 	}
 	taperReq, _ := gotBodies[0]["taper"].(map[string]any)
 	compactReq, _ := gotBodies[0]["compact"].(map[string]any)
-	if taperReq["mode"] != "active" || taperReq["treatment_pct"] != float64(100) || taperReq["start_routing_enabled"] != false {
+	if taperReq["mode"] != "active" || taperReq["treatment_pct"] != float64(100) || taperReq["start_routing_enabled"] != false ||
+		taperReq["cache_break_even_gate"] != false || taperReq["single_jump_on_cache_bust"] != false ||
+		taperReq["cross_tier_escalation"] != false || taperReq["escalation_all_roles"] != true {
 		t.Fatalf("unexpected taper payload: %+v", taperReq)
 	}
 	if _, leaked := taperReq["allow_lite_tail"]; leaked {

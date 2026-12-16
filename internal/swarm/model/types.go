@@ -729,6 +729,10 @@ type DynamicModelPolicy struct {
 	GraphPropagationEnabled     bool    `json:"graph_propagation_enabled,omitempty"`
 	AllowLiteTail               bool    `json:"allow_lite_tail,omitempty"`
 	ParentMidTaskComlinkEnabled bool    `json:"parent_mid_task_comlink_enabled,omitempty"`
+	CacheBreakEvenGate          bool    `json:"cache_break_even_gate,omitempty"`
+	SingleJumpOnCacheBust       bool    `json:"single_jump_on_cache_bust,omitempty"`
+	CrossTierEscalation         bool    `json:"cross_tier_escalation,omitempty"`
+	EscalationAllRoles          bool    `json:"escalation_all_roles,omitempty"`
 }
 
 type ProofVerificationItem struct {

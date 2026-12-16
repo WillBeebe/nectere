@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -283,4 +284,123 @@ func TestTelemetryJevExperimentsEndpoint_SwarmsRunnerFiltersAndIsolation(t *test
 		}()
 	}
 	wg.Wait()
+}
+
+func TestTelemetryJevExperimentsEndpoint_V2MetricsAndOutlierRobustness(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := decisions.OpenStore(dataDir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	ctx := context.Background()
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	boolP := func(v bool) *bool { return &v }
+
+	// Seed 10 control + 10 treatment trials with one $75.59 control outlier and KV/defer switch telemetry.
+	for i := 0; i < 10; i++ {
+		ctrlCost := 0.10
+		if i == 9 {
+			ctrlCost = 75.59
+		}
+		if err := st.RecordTaperTrial(ctx, decisions.TaperTrial{
+			TrialID:         fmt.Sprintf("v2-ctrl-%02d", i),
+			ExperimentID:    "exp-v2-robust",
+			Category:        decisions.CategoryThinkingEffort,
+			CheckpointGroup: "alpha",
+			Arm:             "control",
+			Mode:            "ab",
+			InitialModel:    "MODEL_SYNTH_ALPHA_XHIGH",
+			FinalModel:      "MODEL_SYNTH_ALPHA_XHIGH",
+			CostEstimateUSD: ctrlCost,
+			InputTokens:     20000,
+			ThinkingTokens:  4000,
+			TotalTokens:     26000,
+			TotalModelCalls: 8,
+			HeavyModelCalls: 8,
+			DurationMs:      30000,
+			Generation:      1,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			CreatedAt:       base.Add(time.Duration(i) * time.Minute),
+		}); err != nil {
+			t.Fatalf("record v2 ctrl %d: %v", i, err)
+		}
+
+		esc := 0
+		if i == 0 || i == 1 {
+			esc = 1
+		}
+		if err := st.RecordTaperTrial(ctx, decisions.TaperTrial{
+			TrialID:         fmt.Sprintf("v2-treat-%02d", i),
+			ExperimentID:    "exp-v2-robust",
+			Category:        decisions.CategoryThinkingEffort,
+			CheckpointGroup: "alpha",
+			Arm:             "treatment",
+			Mode:            "ab",
+			InitialModel:    "MODEL_SYNTH_ALPHA_XHIGH",
+			FinalModel:      "MODEL_SYNTH_ALPHA_MED",
+			CostEstimateUSD: 0.10,
+			InputTokens:     18000,
+			ThinkingTokens:  3800,
+			TotalTokens:     23800,
+			TotalModelCalls: 8,
+			HeavyModelCalls: 4,
+			LightModelCalls: 4,
+			SwitchCount:     1,
+			EscalationCount: esc,
+			Switches: []decisions.TaperSwitchEvent{
+				{
+					CachePreserved:      boolP(i%2 == 0),
+					At:                  base.Add(time.Duration(20+i) * time.Minute),
+					Action:              "taper_thinking",
+					FromModel:           "MODEL_SYNTH_ALPHA_XHIGH",
+					ToModel:             "MODEL_SYNTH_ALPHA_MED",
+					ContextTokens:       16000,
+					CacheBustTokens:     16000,
+					DeferredForPlanner:  i < 4,
+					IsSingleJump:        true,
+					CanceledCalls:       0,
+					EstimatedBustUSD:    0.0072,
+					EstimatedSavingsUSD: 0.025,
+				},
+			},
+			DurationMs:   25000,
+			Generation:   1,
+			Accepted:     true,
+			Gen1Accepted: true,
+			CreatedAt:    base.Add(time.Duration(20+i) * time.Minute),
+		}); err != nil {
+			t.Fatalf("record v2 treat %d: %v", i, err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+
+	h := newServerTestHarness(t, false, func(c *Config) {
+		c.Token = "v2-tok"
+		c.DataDir = dataDir
+	})
+	var rep decisions.TaperExperimentReport
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/jev/experiments?experiment_id=exp-v2-robust", nil, &rep); code != http.StatusOK {
+		t.Fatalf("GET /api/telemetry/jev/experiments status=%d", code)
+	}
+	if len(rep.Cohorts) != 1 {
+		t.Fatalf("expected 1 cohort, got %d", len(rep.Cohorts))
+	}
+	c := rep.Cohorts[0]
+	if c.Mode != "ab" || c.Verdict != decisions.VerdictTune {
+		t.Fatalf("expected mode=ab and verdict=TUNE (outlier must not promote KEEP), got mode=%q verdict=%q (%s)", c.Mode, c.Verdict, c.VerdictReason)
+	}
+	if math.Abs(c.Control.MedianCostUSD-0.10) > 1e-9 || math.Abs(c.Control.TrimmedMeanCostUSD-0.10) > 1e-9 || c.Control.MeanCostUSD < 7.0 {
+		t.Fatalf("unexpected v2 control cost metrics: %+v", c.Control)
+	}
+	tr := c.Treatments[0]
+	if math.Abs(tr.TrimmedCostSavedPct) > 1e-6 || math.Abs(tr.MedianCostSavedPct) > 1e-6 || tr.CostSavedPct < 90.0 {
+		t.Fatalf("unexpected v2 treatment cost savings: %+v", tr)
+	}
+	if tr.CacheObservedCount != 10 || tr.CachePreservedCount != 5 || math.Abs(tr.CacheHitPct-50.0) > 1e-9 ||
+		tr.TotalCacheBustTokens != 160000 || tr.DeferredSwitchCount != 4 || math.Abs(tr.EscalationRatePct-20.0) > 1e-9 {
+		t.Fatalf("unexpected v2 treatment KV/defer/esc telemetry: %+v", tr)
+	}
 }

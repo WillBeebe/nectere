@@ -194,22 +194,23 @@ type SessionState struct {
 	Usage            *TokenUsage          `json:"usage,omitempty"`
 
 	// Pointer-free scalar tail.
-	StepCount            int  `json:"step_count"`
-	UserTurns            int  `json:"user_turns"`
-	PlannerResponses     int  `json:"planner_responses"`
-	ReadSteps            int  `json:"read_steps"`
-	EditSteps            int  `json:"edit_steps"`
-	CommandSteps         int  `json:"command_steps"`
-	MCPSteps             int  `json:"mcp_steps"`
-	ErrorSteps           int  `json:"error_steps"`
-	RecentErrors         int  `json:"recent_errors"`
-	WaitingStepCount     int  `json:"waiting_step_count"`
-	CheckpointCount      int  `json:"checkpoint_count,omitempty"`
-	LastCheckpointStep   int  `json:"last_checkpoint_step,omitempty"`
-	StepsSinceCheckpoint int  `json:"steps_since_checkpoint,omitempty"`
-	ActiveMutatingTool   bool `json:"active_mutating_tool,omitempty"`
-	ReportingWork        bool `json:"reporting_work,omitempty"`
-	ContractToolCalled   bool `json:"contract_tool_called,omitempty"`
+	StepCount             int  `json:"step_count"`
+	UserTurns             int  `json:"user_turns"`
+	PlannerResponses      int  `json:"planner_responses"`
+	ReadSteps             int  `json:"read_steps"`
+	EditSteps             int  `json:"edit_steps"`
+	CommandSteps          int  `json:"command_steps"`
+	MCPSteps              int  `json:"mcp_steps"`
+	ErrorSteps            int  `json:"error_steps"`
+	RecentErrors          int  `json:"recent_errors"`
+	WaitingStepCount      int  `json:"waiting_step_count"`
+	CheckpointCount       int  `json:"checkpoint_count,omitempty"`
+	LastCheckpointStep    int  `json:"last_checkpoint_step,omitempty"`
+	StepsSinceCheckpoint  int  `json:"steps_since_checkpoint,omitempty"`
+	ActiveMutatingTool    bool `json:"active_mutating_tool,omitempty"`
+	ActivePlannerResponse bool `json:"active_planner_response,omitempty"`
+	ReportingWork         bool `json:"reporting_work,omitempty"`
+	ContractToolCalled    bool `json:"contract_tool_called,omitempty"`
 }
 
 // TokenUsageProvider is an optional capability implemented by Client (and test doubles)

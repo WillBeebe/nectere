@@ -121,6 +121,7 @@ type ModelTaperInput struct {
 	Strategy             string // auto | thinking_only | model_tier | start_only
 	PhaseSummary         string
 	RecentErrors         string
+	CacheBustWarning     string
 	OwnedPaths           []string
 	RecentTools          []string
 	BudgetRemainingPct   float64
@@ -128,11 +129,13 @@ type ModelTaperInput struct {
 	ElapsedSeconds       int64
 	ThinkingTokens       int64
 	TotalTokens          int64
+	ContextTokens        int64
 	GraphDifficultyPrior int
 	ModelCalls           int
 	EditCount            int
 	TestRunCount         int
 	ErrorCount           int
+	RecentErrorCount     int
 	PriorSwitches        int
 	MaxInputBytes        int
 	StepCount            uint32
@@ -140,6 +143,8 @@ type ModelTaperInput struct {
 	CanTaperModel        bool
 	CanEscalate          bool
 	ReadOnly             bool
+	CacheCold            bool
+	CanCrossTierEscalate bool
 }
 
 // BuildModelTaperPrompt builds the contrastive model_taper decision request.
@@ -155,11 +160,28 @@ func BuildModelTaperPrompt(in ModelTaperInput) PromptSpec {
 		budgetStr = fmt.Sprintf("%.1f%%", in.BudgetRemainingPct)
 	}
 	transitions := fmt.Sprintf(
-		"taper_thinking=%t, taper_model=%t, escalate=%t",
+		"taper_thinking=%t, taper_model=%t, escalate=%t, cross_tier_escalate=%t",
 		in.CanTaperThinking,
 		in.CanTaperModel,
 		in.CanEscalate,
+		in.CanCrossTierEscalate,
 	)
+	var ctxTokStr string
+	if in.ContextTokens > 0 {
+		if in.CacheCold {
+			ctxTokStr = fmt.Sprintf("%d (cache_cold)", in.ContextTokens)
+		} else {
+			ctxTokStr = strconv.FormatInt(in.ContextTokens, 10)
+		}
+	}
+	recentErrStr := strings.TrimSpace(in.RecentErrors)
+	if in.RecentErrorCount > 0 {
+		if recentErrStr != "" {
+			recentErrStr = fmt.Sprintf("count=%d; %s", in.RecentErrorCount, recentErrStr)
+		} else {
+			recentErrStr = fmt.Sprintf("count=%d", in.RecentErrorCount)
+		}
+	}
 
 	compact, digest := buildCompactInput(HookModelTaper, in.MaxInputBytes, []promptField{
 		{Key: "swarm_id", Value: in.SwarmID, Limit: 96},
@@ -169,7 +191,8 @@ func BuildModelTaperPrompt(in ModelTaperInput) PromptSpec {
 		{Key: "experiment_category", Value: in.ExperimentCategory, Limit: 48},
 		{Key: "checkpoint_group", Value: in.CheckpointGroup, Limit: 48},
 		{Key: "strategy", Value: in.Strategy, Limit: 32},
-		{Key: "allowed_transitions", Value: transitions, Limit: 96},
+		{Key: "allowed_transitions", Value: transitions, Limit: 128},
+		{Key: "can_escalate", Value: strconv.FormatBool(in.CanEscalate), Limit: 16},
 		{Key: "ddp_prior", Value: fmt.Sprintf("%+d", in.GraphDifficultyPrior), Limit: 16},
 		{Key: "generation", Value: genStr, Limit: 24},
 		{Key: "read_only", Value: strconv.FormatBool(in.ReadOnly), Limit: 16},
@@ -179,23 +202,25 @@ func BuildModelTaperPrompt(in ModelTaperInput) PromptSpec {
 		{Key: "prior_switches", Value: strconv.Itoa(in.PriorSwitches), Limit: 24},
 		{Key: "elapsed_seconds", Value: strconv.FormatInt(in.ElapsedSeconds, 10), Limit: 24},
 		{Key: "tokens", Value: fmt.Sprintf("thinking=%d total=%d", in.ThinkingTokens, in.TotalTokens), Limit: 64},
+		{Key: "ctx_tokens", Value: ctxTokStr, Limit: 48},
+		{Key: "cache_bust_warning", Value: in.CacheBustWarning, Limit: 220},
 		{Key: "budget_remaining", Value: budgetStr, Limit: 24},
 		{Key: "owned_paths", Value: strings.Join(in.OwnedPaths, ", "), Limit: 320},
 		{Key: "recent_tools", Value: strings.Join(in.RecentTools, ", "), Limit: 256},
 		{Key: "purpose", Value: in.Purpose, Limit: 700},
 		{Key: "acceptance_criteria", Value: in.AcceptanceCriteria, Limit: 600},
 		{Key: "phase_summary", Value: in.PhaseSummary, Limit: 1000},
-		{Key: "recent_errors", Value: in.RecentErrors, Limit: 700},
+		{Key: "recent_errors", Value: recentErrStr, Limit: 700},
 	})
 
 	questions := map[string]Question{
 		"taper_action": choiceQ(
 			"At this safe step boundary, which mid-task model or thinking-level action should apply?",
 			map[string]string{
-				"keep":           "Worker is actively solving core design, concurrency, or root-cause reasoning at the right capability tier, OR nearly done reporting where switching adds interrupt overhead without net savings; NOT already in mechanical tail work and NOT stuck/failing.",
-				"taper_thinking": "Architecture/diagnosis is settled (edits and tests progressing cleanly with low errors) in a thinking_effort experiment where stepping down thinking budget within the SAME model checkpoint cuts thinking tokens without losing fidelity; NOT when errors are rising and NEVER for model_tier-only experiments.",
-				"taper_model":    "Core reasoning is settled and remaining steps are mechanical edits, boilerplate, or test/report wrap-up in a model_tier experiment where stepping down model tier (e.g. pro-next to flash-next) preserves quality while cutting cost and latency; NOT when hard bugs remain and NEVER for thinking_effort-only experiments.",
-				"escalate":       "Worker is looping on repeated tool/test failures, encountering unexpected cross-file race or invariant complexity, or stalled at an under-powered rung where upgrading thinking level or model tier is required to unblock; NOT normal steady progress.",
+				"keep":           "Worker is actively solving core design, concurrency, or root-cause reasoning at the right capability tier, OR nearly done reporting where switching adds interrupt or warm KV-cache re-prefill overhead without net savings; NOT already in long mechanical tail work and NOT stuck/failing.",
+				"taper_thinking": "Architecture/diagnosis is settled (edits and tests progressing cleanly with low errors) in a thinking_effort experiment where stepping down thinking budget within the SAME model checkpoint cuts enough thinking tokens to outweigh any warm KV-cache bust cost; NOT when errors are rising, NOT when cache_bust_warning shows bust exceeds remaining savings, and NEVER for model_tier-only experiments.",
+				"taper_model":    "Core reasoning is settled and remaining steps are mechanical edits, boilerplate, or test/report wrap-up in a model_tier experiment where stepping down model tier (e.g. pro-next to flash-next) preserves quality and outweighs any warm KV-cache bust cost; NOT when hard bugs remain and NEVER for thinking_effort-only experiments.",
+				"escalate":       "Climb upward whenever can_escalate=true and the agent is stuck or under-powered: repeated tool/test failures, rising recent_errors, circular edits, or unexpected cross-file race/invariant complexity. Climbs low->medium->high->xhigh within a checkpoint, flash-lite->flash-next->pro-next within model_tier, or cross-tier to a stronger model when already at the top rung of a cheaper checkpoint (never blocked by KV-cache bust cost); NOT normal steady progress.",
 			},
 			[]string{"keep", "taper_thinking", "taper_model", "escalate"},
 			false,

@@ -75,8 +75,8 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 			ap.MaxFailedTasks, ap.MaxIssueRatio, ap.PauseOnTamperedRationale)
 	}
 	if dmp := snap.DynamicModelPolicy; dmp != nil {
-		txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`, parent_mid_task_comlink=`%t`",
-			dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail, dmp.ParentMidTaskComlinkEnabled)
+		txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`, parent_mid_task_comlink=`%t`, cache_break_even_gate=`%t`, single_jump_on_cache_bust=`%t`, cross_tier_escalation=`%t`, escalation_all_roles=`%t`",
+			dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail, dmp.ParentMidTaskComlinkEnabled, dmp.CacheBreakEvenGate, dmp.SingleJumpOnCacheBust, dmp.CrossTierEscalation, dmp.EscalationAllRoles)
 	}
 	if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 		(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
@@ -1095,7 +1095,8 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 			}
 			pol.TreatmentPct = n
 			treatmentPctSet = true
-		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail", "parent_mid_task_comlink_enabled":
+		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail", "parent_mid_task_comlink_enabled",
+			"cache_break_even_gate", "single_jump_on_cache_bust", "cross_tier_escalation", "escalation_all_roles":
 			b, ok := v.(bool)
 			if !ok {
 				return nil, fmt.Errorf("dynamic_model_policy.%s must be a boolean (got %T)", k, v)
@@ -1111,6 +1112,14 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 				pol.AllowLiteTail = b
 			case "parent_mid_task_comlink_enabled":
 				pol.ParentMidTaskComlinkEnabled = b
+			case "cache_break_even_gate":
+				pol.CacheBreakEvenGate = b
+			case "single_jump_on_cache_bust":
+				pol.SingleJumpOnCacheBust = b
+			case "cross_tier_escalation":
+				pol.CrossTierEscalation = b
+			case "escalation_all_roles":
+				pol.EscalationAllRoles = b
 			}
 		default:
 			return nil, fmt.Errorf("dynamic_model_policy contains unknown field %q", k)

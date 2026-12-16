@@ -133,6 +133,9 @@ type watchdogBridge struct{ mgr *Manager }
 
 func (b watchdogBridge) Observe(ctx context.Context, req swarmruntime.WatchRequest) swarmruntime.WatchSnapshot {
 	m := b.mgr
+	if m != nil && m.dynamicModel != nil && m.dynamicModel.hasPendingSwitches() {
+		m.dynamicModel.maybeFlushPendingSwitches(m.watchdog)
+	}
 	out := swarmruntime.WatchSnapshot{Now: m.nowForLineage(), HasActive: m.hasAnyActiveSwarmForWatchdog(), HasActiveChildren: m.hasActiveChildSwarmsForWatchdog(), RemoteTargets: make(map[string]swarmruntime.RemoteObservation)}
 	members, pending, reviews, active, keys := m.collectWatchdogSnapshot(req.WitnessStall, req.ActiveStall)
 	out.ActiveLeaseKeys = keys
