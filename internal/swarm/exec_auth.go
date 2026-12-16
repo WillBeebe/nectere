@@ -167,6 +167,16 @@ func (m *Manager) buildAndStoreExecEnvelope(req execauth.MintRequest, rotate boo
 }
 
 // LookupExecTokenByConv returns the active minted bearer exec token bound to convID.
+//
+// If the stored envelope has expired, it is RENEWED in place (same member,
+// same conversation, same generation semantics) before being returned. Before
+// this renewal existed, a swarm longer than execauth.DefaultTTL (15 minutes)
+// lost every worker's bearer token: LookupExecTokenByConv returned "" for an
+// expired envelope, internal/harness/opencode/transport.go buildEnv then set
+// no NECTERE_EXEC_TOKEN, OpenCode sent an empty bearer, and the server
+// answered auth_rejected -- so workers could read the board but could never
+// report work. On swarm swm-20261214-031656-85cdbb24 that stranded 34 tasks
+// for hours.
 func (m *Manager) LookupExecTokenByConv(convID string) (string, bool) {
 	if m == nil {
 		return "", false
@@ -182,9 +192,49 @@ func (m *Manager) LookupExecTokenByConv(convID string) (string, bool) {
 		return "", false
 	}
 	if !env.ExpiresAt.IsZero() && time.Now().UTC().After(env.ExpiresAt) {
+		// Expired: try to renew rather than stranding the member.
+		if renewed, ok := m.renewExecTokenForConv(env); ok {
+			return renewed, true
+		}
 		return "", false
 	}
 	return env.ExecToken, true
+}
+
+// renewExecTokenForConv re-mints the exec token for an expired envelope,
+// preserving the member's identity (swarm, member, role, public id, conv).
+func (m *Manager) renewExecTokenForConv(env activeconv.ExecAuthEnvelope) (string, bool) {
+	swarmID := strings.TrimSpace(env.SwarmID)
+	memberName := strings.TrimSpace(env.MemberName)
+	convID := strings.TrimSpace(env.ConversationID)
+	if swarmID == "" || memberName == "" || convID == "" {
+		return "", false
+	}
+	ls, err := m.getLive(swarmID)
+	if err != nil {
+		return "", false
+	}
+	ls.mu.Lock()
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || mem.State == MemberStateKilled {
+		ls.mu.Unlock()
+		return "", false
+	}
+	role := mem.Role
+	pubID := strings.TrimSpace(mem.PublicID)
+	wsRoot := strings.TrimSpace(env.WorkspaceRoot)
+	prevGeneration := mem.ExecTokenGeneration
+	ls.mu.Unlock()
+
+	newEnv, _, err := m.mintExecAuthForMember(swarmID, memberName, role, pubID,
+		convID, wsRoot, 0, prevGeneration, true)
+	if err != nil {
+		return "", false
+	}
+	if tok := strings.TrimSpace(newEnv.ExecToken); tok != "" {
+		return tok, true
+	}
+	return "", false
 }
 
 func (m *Manager) mintExecAuthForMember(swarmID, memberName, role, pubID, convID, wsRoot string, ttl time.Duration, previousGeneration uint64, replacement bool) (activeconv.ExecAuthEnvelope, execauth.Claims, error) {

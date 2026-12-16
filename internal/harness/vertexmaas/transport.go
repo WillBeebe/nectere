@@ -312,10 +312,18 @@ func (s *mcpHTTPSession) applyAuthHeaders(req *http.Request) {
 	if s.authToken != "" {
 		req.Header.Set("X-Sidecar-Token", s.authToken)
 		if s.swarmID != "" && s.memberName != "" {
-			signKey := firstNonEmpty(s.hmacKey, s.authToken)
-			req.Header.Set("X-Nectere-Swarm-ID", s.swarmID)
-			req.Header.Set("X-Nectere-Member", s.memberName)
-			req.Header.Set("X-Nectere-Member-Sig", activeconv.SignCaller(signKey, s.swarmID+":"+s.memberName, 0, "mcp_member_header"))
+			// SECURITY: sign with the daemon HMAC key only. The sidecar token
+			// is a bearer credential held by every worker, so accepting it as
+			// a member-header signing key would let any worker mint a valid
+			// signature for any member of the swarm. The server rejects the
+			// sidecar token as a member-header key, so omit the header when no
+			// HMAC key is configured.
+			signKey := strings.TrimSpace(s.hmacKey)
+			if signKey != "" {
+				req.Header.Set("X-Nectere-Swarm-ID", s.swarmID)
+				req.Header.Set("X-Nectere-Member", s.memberName)
+				req.Header.Set("X-Nectere-Member-Sig", activeconv.SignCaller(signKey, s.swarmID+":"+s.memberName, 0, "mcp_member_header"))
+			}
 		}
 	}
 }
