@@ -1,0 +1,35 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "member_model_selection_decisions.fari",
+      "func": "DecideMemberModelSelection",
+      "route": "/result",
+      "output": "member_model_selection_decisions_gen.go"
+    },
+    {
+      "source": "member_placement_composer.fari",
+      "func": "DecideComposerModelID",
+      "route": "/is_composer",
+      "output": "member_placement_composer_gen.go"
+    },
+    {
+      "source": "model_taper_decisions.fari",
+      "func": "DecideModelTaper",
+      "route": "/result",
+      "output": "model_taper_decisions_gen.go"
+    },
+    {
+      "source": "model_taper_policy_decisions.fari",
+      "func": "DecideModelTaperPolicy",
+      "route": "/result",
+      "output": "model_taper_policy_decisions_gen.go"
+    },
+    {
+      "source": "model_taper_remote_decisions.fari",
+      "func": "DecideRemoteProgressRunnable",
+      "route": "/runnable",
+      "output": "model_taper_remote_decisions_gen.go"
+    }
+  ]
+}

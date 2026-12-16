@@ -1,0 +1,31 @@
+fari 2
+# Model taper policy decisions:
+#   mode="normalize_mode": NormalizeTaperMode
+#   mode="default_treatment_pct": DefaultTreatmentPctForMode
+
+input mode "normalize_mode"
+input raw  ""
+
+set off_modes "off disabled none false 0"
+set shadow_modes "shadow dry_run dry-run observe default"
+set ab_modes "ab"
+set active_modes "active on enabled enable live enforce true 1"
+
+if mode == "normalize_mode"
+    res = match raw
+        in off_modes    -> "off"
+        in shadow_modes -> "shadow"
+        in ab_modes     -> "ab"
+        in active_modes -> "active"
+        _               -> "none"
+    end
+    f = a <say> $res
+    serve /result $f
+else
+    res = match raw
+        in active_modes -> "100"
+        _               -> "50"
+    end
+    f = a <say> $res
+    serve /result $f
+end
