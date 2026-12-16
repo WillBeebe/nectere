@@ -857,8 +857,8 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 			if sameI != sameJ {
 				return sameI
 			}
-			rotI := eligible[i].ReviewsCompleted >= VerifierRotationThreshold
-			rotJ := eligible[j].ReviewsCompleted >= VerifierRotationThreshold
+			rotI := eligible[i].ReviewsCompleted >= verifierRotationThresholdForModel(eligible[i].ModelLabel, eligible[i].ModelEnum, eligible[i].ModelRequested)
+			rotJ := eligible[j].ReviewsCompleted >= verifierRotationThresholdForModel(eligible[j].ModelLabel, eligible[j].ModelEnum, eligible[j].ModelRequested)
 			if rotI != rotJ {
 				return !rotI
 			}
@@ -901,7 +901,7 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 				KickoffDelivered:  true,
 				Inherited:         true,
 				ReviewsCompleted:  pv.ReviewsCompleted,
-				NeedsRotation:     pv.ReviewsCompleted >= VerifierRotationThreshold,
+				NeedsRotation:     pv.ReviewsCompleted >= verifierRotationThresholdForModel(pv.ModelLabel, pv.ModelEnum, pv.ModelRequested),
 				LastReadSeq:       ls.aggregate.BoardSeq(),
 				LastSeenPromptSeq: ls.aggregate.BoardSeq(),
 				CreatedAt:         now,

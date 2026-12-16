@@ -103,7 +103,7 @@ const (
 	// EnvCostRouterGateMinSamples overrides DefaultCostRouterMinSamples (positive int).
 	EnvCostRouterGateMinSamples = "NECTERE_JEV_COST_ROUTER_GATE_MIN_SAMPLES"
 
-	// Canonical hook names for all 7 prompt builders.
+	// Canonical hook names for all 8 prompt builders.
 	HookDAGReflex       = "dag_reflex"
 	HookPlanLint        = "plan_lint"
 	HookCostRouter      = "cost_router"
@@ -111,6 +111,7 @@ const (
 	HookBranchPrune     = "branch_prune"
 	HookTaskStartRouter = "task_start_router"
 	HookModelTaper      = "model_taper"
+	HookContextCompact  = "context_compact"
 
 	// Strictly isolated dynamic model tapering experiment categories.
 	// thinking_effort and model_tier trials MUST NEVER be mixed or compared across categories.
@@ -127,7 +128,7 @@ const (
 	ShadowDBFileName = "jev_shadow.db"
 )
 
-// AllHooks lists all 7 supported Jev shadow decision hooks in canonical order.
+// AllHooks lists all 8 supported Jev shadow decision hooks in canonical order.
 var AllHooks = []string{
 	HookDAGReflex,
 	HookPlanLint,
@@ -136,6 +137,7 @@ var AllHooks = []string{
 	HookBranchPrune,
 	HookTaskStartRouter,
 	HookModelTaper,
+	HookContextCompact,
 }
 
 // QuestionType identifies the Beyond Decisions question primitive.

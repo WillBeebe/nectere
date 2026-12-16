@@ -264,7 +264,7 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 		}
 		task = result.Task
 		member := ls.aggregate.Member(cp.Member.Name)
-		member, err = ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(member), task.Name, lifecycle.VersionOf(task), VerifierRotationThreshold, maxTime(member.LastActiveAt, op.saved.ProjectedAt))
+		member, err = ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(member), task.Name, lifecycle.VersionOf(task), verifierRotationThresholdForMember(member), maxTime(member.LastActiveAt, op.saved.ProjectedAt))
 		if err != nil {
 			return ls.retainReviewLocked(op, token, err)
 		}

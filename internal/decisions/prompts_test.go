@@ -7,8 +7,8 @@ import (
 )
 
 func TestAll7PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
-	if len(AllHooks) != 7 {
-		t.Fatalf("expected 7 canonical hooks in AllHooks, got %d (%v)", len(AllHooks), AllHooks)
+	if len(AllHooks) != 8 {
+		t.Fatalf("expected 8 canonical hooks in AllHooks, got %d (%v)", len(AllHooks), AllHooks)
 	}
 
 	secretBlob := strings.Join([]string{
@@ -118,6 +118,30 @@ func TestAll7PromptBuilders_ContrastiveCriteriaAndValidTextproto(t *testing.T) {
 			TotalTokens:        18500,
 			CanTaperThinking:   true,
 			CanEscalate:        false,
+		}),
+		BuildContextCompactPrompt(ContextCompactInput{
+			SwarmID:             "swm-compact-1",
+			TaskName:            "t2_compact",
+			MemberName:          "w1",
+			Role:                "worker",
+			CurrentModel:        "MODEL_SYNTH_ALPHA_HIGH",
+			CurrentModelLabel:   "Synth Alpha High",
+			MeteringClass:       MeteringClassWTU,
+			TriggerPoint:        "mid_task",
+			Purpose:             "Evaluate compaction timing " + secretBlob,
+			AcceptanceCriteria:  "go test -race passes",
+			PhaseSummary:        strings.Repeat("phase detail ", 120),
+			RecentTools:         []string{"read_file", "run_command"},
+			ModelRank:           4,
+			LastCallCtxTokens:   180000,
+			CumulativeInTokens:  40000,
+			CumulativeCacheRead: 1600000,
+			ModelCalls:          14,
+			StepCount:           36,
+			StepsSinceCheckpt:   36,
+			CacheHitRatioPct:    91.2,
+			IdleSeconds:         420,
+			CacheCold:           true,
 		}),
 	}
 

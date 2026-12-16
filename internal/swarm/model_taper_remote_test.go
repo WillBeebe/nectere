@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -33,13 +34,17 @@ func TestModelTaper_RemoteStructsPointerBeforeScalarLayout(t *testing.T) {
 	checkStruct := func(name string, rt reflect.Type) {
 		t.Helper()
 		seenScalar := false
+		prevAlign := 0
 		for i := 0; i < rt.NumField(); i++ {
 			f := rt.Field(i)
 			if containsPointer(f.Type) {
 				wantTrue(t, !seenScalar, "%s field %s (%s) contains pointer after scalar tail", name, f.Name, f.Type)
-			} else {
-				seenScalar = true
+				continue
 			}
+			seenScalar = true
+			align := f.Type.Align()
+			wantTrue(t, prevAlign == 0 || align <= prevAlign, "%s scalar tail alignment increases at %s (%s align=%d > prev=%d)", name, f.Name, f.Type, align, prevAlign)
+			prevAlign = align
 		}
 	}
 	checkStruct("RemoteTaskProgressSnapshot", reflect.TypeOf(RemoteTaskProgressSnapshot{}))
@@ -431,4 +436,117 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 	noErr(t, err, "disabled parent mid-task comlink")
 	wantTrue(t, !swOff && actOff == "", "ParentMidTaskComlinkEnabled=false must skip remote mid-task taper")
 	wantEq(t, rpcCalls.Load(), callsBeforeOff, "0 remote taper RPCs when ParentMidTaskComlinkEnabled=false")
+}
+
+func TestModelTaper_RemoteCheckpointTelemetryForwardingAndPreservation(t *testing.T) {
+	tr := &taperTestTransport{}
+	h, _, _ := newTaperTestHarness(t, tr)
+	h.mgr.watchdog.Stop()
+
+	req := RemoteMidTaskTaperRequest{
+		SwarmID:         "swm-ckpt-rt",
+		MemberName:      "w-rem",
+		TaskName:        "t-ckpt",
+		TargetModelEnum: "MODEL_GEMINI_FLASH_NEXT",
+		CheckpointModel: "MODEL_GEMINI_FLASH_LITE",
+		Generation:      2,
+		Compact:         true,
+	}
+	raw, err := json.Marshal(req)
+	noErr(t, err, "marshal RemoteMidTaskTaperRequest")
+	var decoded RemoteMidTaskTaperRequest
+	noErr(t, json.Unmarshal(raw, &decoded), "unmarshal RemoteMidTaskTaperRequest")
+	wantEq(t, decoded.CheckpointModel, "MODEL_GEMINI_FLASH_LITE", "CheckpointModel round-trip")
+	wantTrue(t, decoded.Compact, "Compact round-trip")
+
+	const (
+		swarmID = "swm-ckpt-rem"
+		member  = "w-rem"
+		task    = "t_ckpt"
+		convID  = "comlink:peer-1:ckpt-1"
+	)
+
+	// 1. Progress snapshot with checkpoint telemetry forwards through latestFreshRemoteProgressForTask -> remoteProgressToSessionState.
+	h.mgr.RecordRemoteTaskProgress(RemoteTaskProgressSnapshot{
+		SwarmID:              swarmID,
+		MemberName:           member,
+		TaskName:             task,
+		ConvID:               convID,
+		Peer:                 "peer-1",
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		Generation:           1,
+		StepCount:            14,
+		CheckpointCount:      2,
+		LastCheckpointStep:   9,
+		StepsSinceCheckpoint: 4,
+		Usage:                &lsclient.TokenUsage{InputTokens: 4000, OutputTokens: 1000, ModelCalls: 3},
+	})
+	snap1, ok := h.mgr.dynamicModel.latestFreshRemoteProgressForTask(swarmID, member, task, 1)
+	wantTrue(t, ok, "expected fresh remote progress snapshot")
+	wantEq(t, snap1.CheckpointCount, 2, "snap1 CheckpointCount")
+	wantEq(t, snap1.LastCheckpointStep, 9, "snap1 LastCheckpointStep")
+	wantEq(t, snap1.StepsSinceCheckpoint, 4, "snap1 StepsSinceCheckpoint")
+
+	ss1 := remoteProgressToSessionState(snap1, convID)
+	wantEq(t, ss1.CheckpointCount, 2, "ss1 CheckpointCount")
+	wantEq(t, ss1.LastCheckpointStep, 9, "ss1 LastCheckpointStep")
+	wantEq(t, ss1.StepsSinceCheckpoint, 4, "ss1 StepsSinceCheckpoint")
+
+	// 2. Usage-only update (StepCount==0, Status=="") in sameRun must preserve checkpoint telemetry.
+	h.mgr.RecordRemoteTaskProgress(RemoteTaskProgressSnapshot{
+		SwarmID:    swarmID,
+		MemberName: member,
+		TaskName:   task,
+		Peer:       "peer-1",
+		Generation: 1,
+		Usage:      &lsclient.TokenUsage{InputTokens: 5200, OutputTokens: 1400, ModelCalls: 4},
+	})
+	snap2, ok := h.mgr.dynamicModel.latestFreshRemoteProgressForTask(swarmID, member, task, 1)
+	wantTrue(t, ok, "expected fresh snapshot after usage-only update")
+	wantEq(t, snap2.StepCount, 14, "StepCount preserved across usage-only update")
+	wantEq(t, snap2.CheckpointCount, 2, "CheckpointCount preserved across usage-only update")
+	wantEq(t, snap2.LastCheckpointStep, 9, "LastCheckpointStep preserved across usage-only update")
+	wantEq(t, snap2.StepsSinceCheckpoint, 4, "StepsSinceCheckpoint preserved across usage-only update")
+
+	// 3. Subsequent step progress in sameRun updates CheckpointCount/LastCheckpointStep and resets StepsSinceCheckpoint.
+	h.mgr.RecordRemoteTaskProgress(RemoteTaskProgressSnapshot{
+		SwarmID:              swarmID,
+		MemberName:           member,
+		TaskName:             task,
+		ConvID:               convID,
+		Peer:                 "peer-1",
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		Generation:           1,
+		StepCount:            18,
+		CheckpointCount:      3,
+		LastCheckpointStep:   17,
+		StepsSinceCheckpoint: 0,
+		Usage:                &lsclient.TokenUsage{InputTokens: 6000, OutputTokens: 1600, ModelCalls: 5},
+	})
+	snap3, ok := h.mgr.dynamicModel.latestFreshRemoteProgressForTask(swarmID, member, task, 1)
+	wantTrue(t, ok, "expected fresh snapshot after checkpoint advance")
+	wantEq(t, snap3.CheckpointCount, 3, "snap3 CheckpointCount")
+	wantEq(t, snap3.LastCheckpointStep, 17, "snap3 LastCheckpointStep")
+	wantEq(t, snap3.StepsSinceCheckpoint, 0, "snap3 StepsSinceCheckpoint reset to 0")
+
+	// 4. New generation starts a fresh run without leaking prior generation checkpoint counters.
+	h.mgr.RecordRemoteTaskProgress(RemoteTaskProgressSnapshot{
+		SwarmID:              swarmID,
+		MemberName:           member,
+		TaskName:             task,
+		ConvID:               convID,
+		Peer:                 "peer-1",
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		Generation:           2,
+		StepCount:            3,
+		CheckpointCount:      0,
+		LastCheckpointStep:   0,
+		StepsSinceCheckpoint: 3,
+		Usage:                &lsclient.TokenUsage{InputTokens: 7000, OutputTokens: 1800, ModelCalls: 6},
+	})
+	snap4, ok := h.mgr.dynamicModel.latestFreshRemoteProgressForTask(swarmID, member, task, 2)
+	wantTrue(t, ok, "expected fresh snapshot for generation 2")
+	wantEq(t, snap4.CheckpointCount, 0, "gen 2 CheckpointCount")
+	wantEq(t, snap4.LastCheckpointStep, 0, "gen 2 LastCheckpointStep")
+	wantEq(t, snap4.StepsSinceCheckpoint, 3, "gen 2 StepsSinceCheckpoint")
 }

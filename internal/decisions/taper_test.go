@@ -25,11 +25,11 @@ func TestTaperHooks_AppendedToAllHooksAndPromptRubrics(t *testing.T) {
 	if HookModelTaper != "model_taper" {
 		t.Fatalf("HookModelTaper=%q want %q", HookModelTaper, "model_taper")
 	}
-	if n := len(AllHooks); n != 7 {
-		t.Fatalf("expected 7 hooks in AllHooks, got %d (%v)", n, AllHooks)
+	if n := len(AllHooks); n != 8 {
+		t.Fatalf("expected 8 hooks in AllHooks, got %d (%v)", n, AllHooks)
 	}
-	if AllHooks[len(AllHooks)-2] != HookTaskStartRouter || AllHooks[len(AllHooks)-1] != HookModelTaper {
-		t.Fatalf("expected HookTaskStartRouter & HookModelTaper appended to AllHooks, got tail %v", AllHooks[len(AllHooks)-2:])
+	if !slices.Contains(AllHooks, HookTaskStartRouter) || !slices.Contains(AllHooks, HookModelTaper) || AllHooks[len(AllHooks)-1] != HookContextCompact {
+		t.Fatalf("expected HookTaskStartRouter, HookModelTaper, and trailing HookContextCompact in AllHooks, got %v", AllHooks)
 	}
 
 	secret := "Authorization: Bearer super_secret_taper_tok_99999\napi_key=AIzaSyTaperSecretKey1234567890\nnexexec1.secret_exec_sig_xyz"

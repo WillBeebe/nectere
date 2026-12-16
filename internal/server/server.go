@@ -440,6 +440,7 @@ func (s *Server) routes() {
 		{"GET /api/telemetry/graphs", s.handleTelemetryGraphs},
 		{"GET /api/telemetry/jev", s.handleTelemetryJev},
 		{"GET /api/telemetry/jev/experiments", s.handleTelemetryJevExperiments},
+		{"GET /api/telemetry/jev/compaction", s.handleTelemetryJevCompaction},
 		{"POST /api/telemetry/jev/replay", s.handleTelemetryJevReplay},
 		{"GET /api/debug/memory", s.handleDebugMemory},
 		{"GET /api/models", s.handleModels},

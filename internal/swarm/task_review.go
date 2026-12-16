@@ -454,7 +454,11 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	firstBlockFastDissent := decision.FirstBlockFastDissent
 
 	ls.aggregate.Touch(now)
-	if mem, activityErr := ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(callerMem), taskName, lifecycle.VersionOf(rec), VerifierRotationThreshold, now); activityErr == nil {
+	rotTarget := ls.aggregate.Member(caller)
+	if rotTarget == nil {
+		rotTarget = callerMem
+	}
+	if mem, activityErr := ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(callerMem), taskName, lifecycle.VersionOf(rec), verifierRotationThresholdForMember(rotTarget), now); activityErr == nil {
 		if m != nil && m.latencyTracker != nil && rec.ReportedAt != nil && !rec.ReportedAt.IsZero() {
 			if dur := now.Sub(*rec.ReportedAt); dur > 0 {
 				fam := nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))

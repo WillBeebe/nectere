@@ -72,14 +72,16 @@ const (
 	DefaultExpiringUrgencyHours        = placement.DefaultExpiringUrgencyHours
 	DefaultExpiringPrimaryProtectHours = placement.DefaultExpiringPrimaryProtectHours
 
-	bucketRecent429Window     = 60 * time.Second
-	aimdMinWindow             = 2
-	aimdMaxInitWindow         = 16
-	aimdDecreaseCooldown      = 2 * time.Second
-	aimdSuccessThreshold      = 4
-	aimdLowQuotaPct           = resources.DefaultSoftQuotaFloorPct
-	aimdFreezeQuotaPct        = 2.0
-	VerifierRotationThreshold = 10
+	bucketRecent429Window           = 60 * time.Second
+	aimdMinWindow                   = 2
+	aimdMaxInitWindow               = 16
+	aimdDecreaseCooldown            = 2 * time.Second
+	aimdSuccessThreshold            = 4
+	aimdLowQuotaPct                 = resources.DefaultSoftQuotaFloorPct
+	aimdFreezeQuotaPct              = 2.0
+	VerifierRotationThreshold       = 10
+	WTUVerifierRotationThreshold    = 4
+	EnvWTUVerifierRotationThreshold = "NECTERE_WTU_VERIFIER_ROTATION_THRESHOLD"
 )
 
 // ErrStrictCrossFamilyExhausted is returned when RequireStrictCrossFamily is set
@@ -135,6 +137,73 @@ func CriticalOffloadPct() float64 {
 	return parseEnvPct(EnvCriticalOffloadPct, DefaultCriticalOrchestratorOffloadPct)
 }
 func NextLeadMarginPct() float64 { return parseEnvPct(EnvNextLeadMarginPct, DefaultNextLeadMarginPct) }
+
+func wtuVerifierRotationThreshold() int {
+	return parseTaperEnvPositiveInt(WTUVerifierRotationThreshold, EnvWTUVerifierRotationThreshold)
+}
+
+func isWTUBucketID(prof *compiledProfile, bid string) bool {
+	bid = strings.TrimSpace(bid)
+	if bid == "" {
+		return false
+	}
+	if strings.Contains(strings.ToLower(bid), "wtu") {
+		return true
+	}
+	if prof == nil {
+		prof = currentCompiledProfile()
+	}
+	return prof.isWTUOffloadBucket(bid) || prof.isBucketWTU(bid)
+}
+
+func isAntigravityModelRef(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	return hasAntigravityModelMarker(trimmed) || strings.HasPrefix(strings.ToUpper(trimmed), "MODEL_")
+}
+
+func isWTUModelQuery(label, enum, req string) bool {
+	prof := currentCompiledProfile()
+	if entry, ok := prof.lookupAny(enum, req, label); ok && entry.bucketID != "" {
+		return isWTUBucketID(prof, entry.bucketID)
+	}
+	if bid := strings.TrimSpace(prof.enumBucketHints[strings.ToUpper(strings.TrimSpace(enum))]); bid != "" {
+		return isWTUBucketID(prof, bid)
+	}
+	if inferModelFamilyWithProfile(label, enum, req, prof) == "anthropic" &&
+		(isAntigravityModelRef(enum) || isAntigravityModelRef(label) || isAntigravityModelRef(req)) {
+		for _, b := range prof.raw.Buckets {
+			if strings.EqualFold(strings.TrimSpace(b.Family), "anthropic") && isWTUBucketID(prof, b.BucketID) {
+				return true
+			}
+		}
+		for _, s := range prof.models {
+			if strings.EqualFold(strings.TrimSpace(s.Family), "anthropic") && isWTUBucketID(prof, s.BucketID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func verifierRotationThresholdForModel(label, enum, req string) int {
+	if isWTUModelQuery(label, enum, req) {
+		return wtuVerifierRotationThreshold()
+	}
+	return VerifierRotationThreshold
+}
+
+func verifierRotationThresholdForMember(mem *MemberRecord) int {
+	if mem == nil {
+		return VerifierRotationThreshold
+	}
+	if isWTUMemberModel(mem) || isWTUModelQuery(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested) {
+		return wtuVerifierRotationThreshold()
+	}
+	return VerifierRotationThreshold
+}
 
 // IsFlashTrustBucket reports whether bid carries the "flash_trust" bucket role
 // in the active ModelProfile.

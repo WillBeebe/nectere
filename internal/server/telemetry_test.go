@@ -613,3 +613,154 @@ func TestJevAndReplayEndpoints_ScorecardSourceFilterAndReplay(t *testing.T) {
 	wg.Wait()
 	_ = slices.Contains(decisions.AllHooks, decisions.HookCostRouter)
 }
+
+func TestJevCompactionEndpoint_FiltersMeteringIsolationAndFallback(t *testing.T) {
+	// 1. Auth, method, validation, and nil-Jev behavior.
+	hNil := newServerTestHarness(t, false, func(c *Config) { c.Token = "cmp-tok" })
+	if rec := hNil.doRec(http.MethodGet, "/api/telemetry/jev/compaction", nil, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET /api/telemetry/jev/compaction want 401, got %d", rec.Code)
+	}
+	if rec := hNil.doRec(http.MethodPost, "/api/telemetry/jev/compaction", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/telemetry/jev/compaction want 405, got %d", rec.Code)
+	}
+	if rec := hNil.doRec(http.MethodGet, "/api/telemetry/jev/compaction?since=not-a-timestamp", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad since want 400, got %d", rec.Code)
+	}
+	if rec := hNil.doRec(http.MethodGet, "/api/telemetry/jev/compaction?limit=-1", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative limit want 400, got %d", rec.Code)
+	}
+	var emptyRep decisions.CompactExperimentReport
+	if code := hNil.recJSON(t, http.MethodGet, "/api/telemetry/jev/compaction", nil, &emptyRep); code != http.StatusOK ||
+		!emptyRep.MeteringIsolated || emptyRep.TotalTrials != 0 || emptyRep.Cohorts == nil || len(emptyRep.MeteringCounts) != 0 {
+		t.Fatalf("nil Jev GET /api/telemetry/jev/compaction code=%d rep=%+v", code, emptyRep)
+	}
+	if _, statErr := os.Stat(decisions.ResolveShadowDBPath(hNil.DataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("nil Jev GET /api/telemetry/jev/compaction must not create jev_shadow.db, statErr=%v", statErr)
+	}
+
+	// 2. Seed ShadowRunner with WTU (control + treatment) and Call (treatment) trials.
+	dataDir := t.TempDir()
+	cfg := decisions.DefaultConfig(dataDir)
+	cfg.Mode = decisions.ModeShadow
+	cfg.Transport = &telMockDecisionTransport{}
+	cfg.MaxQPS = -1
+	runner, err := decisions.NewShadowRunner(cfg)
+	if err != nil {
+		t.Fatalf("NewShadowRunner: %v", err)
+	}
+	defer func() { _ = runner.Close() }()
+
+	ctx := context.Background()
+	tOld := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	tNew := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	seedTrials := []decisions.CompactTrial{
+		{
+			TrialID:         "cmp-wtu-ctrl",
+			ExperimentID:    swarm.DefaultCompactExperimentID,
+			MeteringClass:   decisions.MeteringClassWTU,
+			Role:            swarm.RoleWorker,
+			Arm:             swarm.TaperArmControl,
+			Mode:            swarm.TaperModeAB,
+			SwarmID:         "swm-cmp-1",
+			TaskName:        "t_ctrl",
+			PeakCtxTokens:   140_000,
+			CostEstimateUSD: 1.20,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			CreatedAt:       tOld,
+		},
+		{
+			TrialID:                   "cmp-wtu-treat",
+			ExperimentID:              swarm.DefaultCompactExperimentID,
+			MeteringClass:             decisions.MeteringClassWTU,
+			Role:                      swarm.RoleWorker,
+			Arm:                       swarm.TaperArmTreatment,
+			Mode:                      swarm.TaperModeAB,
+			SwarmID:                   "swm-cmp-1",
+			TaskName:                  "t_treat",
+			AppliedCompactCount:       1,
+			PeakCtxTokens:             180_000,
+			CostEstimateUSD:           0.85,
+			CounterfactualSavedUSD:    0.35,
+			CounterfactualSavedTokens: 90_000,
+			Accepted:                  true,
+			Gen1Accepted:              true,
+			CreatedAt:                 tNew,
+		},
+		{
+			TrialID:            "cmp-call-treat",
+			ExperimentID:       swarm.DefaultCompactExperimentID,
+			MeteringClass:      decisions.MeteringClassCall,
+			Role:               swarm.RoleCoordinator,
+			Arm:                swarm.TaperArmTreatment,
+			Mode:               swarm.TaperModeShadow,
+			SwarmID:            "swm-cmp-2",
+			TaskName:           "t_call",
+			ShadowCompactCount: 1,
+			PeakCtxTokens:      220_000,
+			CostEstimateUSD:    0.40,
+			Accepted:           true,
+			Gen1Accepted:       true,
+			CreatedAt:          tNew,
+		},
+	}
+	for _, tr := range seedTrials {
+		if err := runner.RecordCompactTrial(ctx, tr); err != nil {
+			t.Fatalf("RecordCompactTrial(%s): %v", tr.TrialID, err)
+		}
+	}
+
+	// 3. Test via Config.Swarms (attached JevRunner) as well as filter combinations.
+	hSwarm := newServerTestHarness(t, true, func(c *Config) {
+		c.Token = "cmp-tok"
+		c.DataDir = dataDir
+		c.Jev = runner
+	})
+	hSwarm.Swarms.SetJevRunner(runner)
+
+	var fullRep decisions.CompactExperimentReport
+	if code := hSwarm.recJSON(t, http.MethodGet, "/api/telemetry/jev/compaction", nil, &fullRep); code != http.StatusOK ||
+		!fullRep.MeteringIsolated || fullRep.TotalTrials != 3 ||
+		fullRep.MeteringCounts[decisions.MeteringClassWTU] != 2 ||
+		fullRep.MeteringCounts[decisions.MeteringClassCall] != 1 ||
+		len(fullRep.Cohorts) != 2 {
+		t.Fatalf("unfiltered compaction report code=%d rep=%+v", code, fullRep)
+	}
+
+	var wtuRep decisions.CompactExperimentReport
+	if code := hSwarm.recJSON(t, http.MethodGet, "/api/telemetry/jev/compaction?metering_class=WTU&swarm_id=swm-cmp-1&mode=ab", nil, &wtuRep); code != http.StatusOK ||
+		wtuRep.TotalTrials != 2 || len(wtuRep.Cohorts) != 1 ||
+		wtuRep.Cohorts[0].Control.N != 1 || len(wtuRep.Cohorts[0].Treatments) != 1 ||
+		wtuRep.Cohorts[0].Treatments[0].TotalAppliedCompacts != 1 {
+		t.Fatalf("filtered WTU compaction report code=%d rep=%+v", code, wtuRep)
+	}
+
+	var sinceRep decisions.CompactExperimentReport
+	if code := hSwarm.recJSON(t, http.MethodGet, "/api/telemetry/jev/compaction?arm=treatment&role=worker&since="+tNew.Format(time.RFC3339Nano)+"&limit=1", nil, &sinceRep); code != http.StatusOK ||
+		sinceRep.TotalTrials != 1 || len(sinceRep.Cohorts) != 1 || sinceRep.Cohorts[0].MeteringClass != decisions.MeteringClassWTU {
+		t.Fatalf("since+arm+role+limit compaction report code=%d rep=%+v", code, sinceRep)
+	}
+
+	// 4. Test DataDir SQLite fallback when both Swarms and Jev are nil, plus concurrent GET under -race.
+	hDisk := newServerTestHarness(t, false, func(c *Config) {
+		c.Token = "cmp-tok"
+		c.DataDir = dataDir
+	})
+	var diskRep decisions.CompactExperimentReport
+	if code := hDisk.recJSON(t, http.MethodGet, "/api/telemetry/jev/compaction?experiment_id="+swarm.DefaultCompactExperimentID, nil, &diskRep); code != http.StatusOK ||
+		diskRep.TotalTrials != 3 || !diskRep.MeteringIsolated {
+		t.Fatalf("disk fallback compaction report code=%d rep=%+v", code, diskRep)
+	}
+
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r := hSwarm.doRec(http.MethodGet, "/api/telemetry/jev/compaction?metering_class=call", nil); r.Code != http.StatusOK {
+				t.Errorf("concurrent GET /api/telemetry/jev/compaction code=%d", r.Code)
+			}
+		}()
+	}
+	wg.Wait()
+}

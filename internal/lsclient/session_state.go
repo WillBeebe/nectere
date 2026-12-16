@@ -108,6 +108,9 @@ func buildSessionState(cascadeID string, resp *cascadeTrajectoryResp) *SessionSt
 			state.CommandSteps++
 		case "mcp":
 			state.MCPSteps++
+		case "checkpoint":
+			state.CheckpointCount++
+			state.LastCheckpointStep = idx
 		}
 		if cs.isWaiting {
 			state.WaitingStepCount++
@@ -142,6 +145,11 @@ func buildSessionState(cascadeID string, resp *cascadeTrajectoryResp) *SessionSt
 		} else if cs.summary.Category == "planner" && cs.isDone {
 			state.ActiveMutatingTool = false
 		}
+	}
+	if state.CheckpointCount > 0 {
+		state.StepsSinceCheckpoint = max(0, state.StepCount-1-state.LastCheckpointStep)
+	} else {
+		state.StepsSinceCheckpoint = state.StepCount
 	}
 	if len(recent) > 0 {
 		state.RecentSteps = recent
@@ -230,6 +238,9 @@ func classifySessionStep(idx int, step map[string]any) classifiedSessionStep {
 		cs.summary.Category = "read"
 		cs.summary.ToolName = truncateSessionText(firstNonEmpty(extractDirectToolName(step), strings.ToLower(shortType), "read"), maxSessionStepDetail)
 		rawTarget = extractReadStepTarget(step)
+
+	case shortType == "CHECKPOINT":
+		cs.summary.Category = "checkpoint"
 
 	case shortType == "ERROR_MESSAGE" || shortType == "ERROR" || step["errorMessage"] != nil:
 		cs.summary.Category = "error"

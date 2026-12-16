@@ -476,6 +476,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
 	}
+	if m.contextCompact != nil {
+		m.contextCompact.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
+	}
 
 	// AutoReclaim on reject: atomically drop own review_pin first and either claim gen+1
 	// immediately, reroute to an idle pool worker / defer to ready queue (preventing dual active

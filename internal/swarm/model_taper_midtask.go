@@ -624,9 +624,11 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	}
 
 	var (
-		remoteRes      RemoteMidTaskTaperResult
-		interruptStart time.Time
-		flightKey      = watchdogActiveTaskKey(swarmID, canonTask, snapGen, normMem)
+		remoteRes        RemoteMidTaskTaperResult
+		interruptStart   time.Time
+		flightKey        = watchdogActiveTaskKey(swarmID, canonTask, snapGen, normMem)
+		remoteCompactNow bool
+		remoteCkptModel  string
 	)
 	if isRemote {
 		remoteFn := c.remoteMidTaskTaperFunc()
@@ -690,6 +692,10 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			return false, "", nil
 		}
 
+		remoteCompactNow, remoteCkptModel = c.resolveMidTaskSwitchCompact(
+			ctx, cat, cpGroup, tgtGroup, curLabel, curEnum, curRequested, target, ss.Usage, modelsSnap,
+		)
+
 		c.setTaperInFlight(flightKey)
 		defer c.clearTaperInFlight(flightKey)
 
@@ -712,6 +718,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			TargetModelEnum:  target.Enum,
 			TargetModelAlias: target.Alias,
 			TargetModelLabel: target.Label,
+			CheckpointModel:  remoteCkptModel,
 			Category:         cat,
 			CheckpointGroup:  cpGroup,
 			DecisionID:       res.DecisionID,
@@ -720,6 +727,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			Generation:       snapGen,
 			Confidence:       conf,
 			SafeStepGate:     pol.SafeStepGate,
+			Compact:          remoteCompactNow,
 		})
 		rCancel()
 		// Fail-open on remote error or Applied==false: never commit AdaptMemberModel or TaperSwitchEvent.
@@ -817,6 +825,14 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		}
 	}
 
+	localCompactNow := false
+	localCkptModel := ""
+	if !isRemote {
+		localCompactNow, localCkptModel = c.resolveMidTaskSwitchCompact(
+			ctx, cat, cpGroup, tgtGroup, curLabel, curEnum, curRequested, target, ss.Usage, modelsSnap,
+		)
+	}
+
 	// TOCTOU report-race guard: re-verify task is still Active & same Generation
 	// under ls.mu.Lock() before committing MemberRecord, board entry, and prompt.
 	commitNow := c.nowUTC()
@@ -899,6 +915,18 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 					if curMem.AnnealBlockedGen > 0 {
 						meta["anneal_blocked_gen"] = strconv.FormatUint(curMem.AnnealBlockedGen, 10)
 					}
+					boardCompact := localCompactNow
+					boardCkpt := localCkptModel
+					if isRemote {
+						boardCompact = remoteCompactNow
+						boardCkpt = remoteCkptModel
+					}
+					if boardCompact {
+						meta["compact"] = "true"
+					}
+					if boardCkpt != "" {
+						meta["checkpoint_model"] = boardCkpt
+					}
 					_, _ = c.mgr.appendBoardLocked(ls, BoardEntry{
 						Kind:     BoardKindSystem,
 						Action:   boardAction,
@@ -944,6 +972,20 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		}
 		c.mu.Unlock()
 
+		// Re-evaluate cross-checkpoint compaction against freshest preSwitchUsage before sending.
+		var latestUsage *lsclient.TokenUsage
+		if hasPreSwitchUsage {
+			latestUsage = &preSwitchUsage
+		} else {
+			latestUsage = ss.Usage
+		}
+		compactNow, ckptModel := c.resolveMidTaskSwitchCompact(
+			ctx, cat, cpGroup, tgtGroup, prevRawLabel, prevEnum, prevRequested, target, latestUsage, modelsSnap,
+		)
+		if compactNow && c.mgr.contextCompact != nil {
+			c.mgr.contextCompact.recordPiggybackCompact(swarmID, canonTask, snapGen, sessionContextTokens(latestUsage))
+		}
+
 		// Send idempotent continuation prompt outside ls.mu with new PlanModel.
 		msgID := fmt.Sprintf("nectere-taper-%s-%s-g%d-s%d-%s", swarmID, sanitizeName(canonTask), snapGen, newTaperSwitches, sanitizeName(target.Enum))
 		contPrompt := fmt.Sprintf(
@@ -955,12 +997,16 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			CascadeID:       convID,
 			Prompt:          contPrompt,
 			PlanModel:       target.Enum,
+			CheckpointModel: ckptModel,
+			Compact:         compactNow,
 			ClientMessageID: msgID,
 		})
 		sCancel()
 		if sendErr != nil && lsclient.IsRateLimitErr(sendErr) {
 			c.mgr.handleMemberRateLimit(swarmID, normMem, target.Enum)
 		}
+	} else if remoteCompactNow && c.mgr.contextCompact != nil {
+		c.mgr.contextCompact.recordPiggybackCompact(swarmID, canonTask, snapGen, sessionContextTokens(ss.Usage))
 	}
 
 	postNow := c.nowUTC()
@@ -1157,6 +1203,46 @@ func (c *dynamicModelController) fetchSessionState(ctx context.Context, convID s
 		}
 	}
 	return ss, nil
+}
+
+func (c *dynamicModelController) resolveMidTaskSwitchCompact(
+	ctx context.Context,
+	cat, cpGroup, tgtGroup string,
+	fromLabel, fromEnum, fromReq string,
+	target TaperRungDecision,
+	usage *lsclient.TokenUsage,
+	models []lsclient.ModelInfo,
+) (compact bool, checkpointModel string) {
+	if c == nil || c.mgr == nil {
+		return false, ""
+	}
+	compactPol := c.mgr.ContextCompactPolicy()
+	fromCkpt := InferModelCheckpoint(fromLabel, fromEnum, fromReq)
+	toCkpt := nonEmpty(target.Checkpoint, InferModelCheckpoint(target.Label, target.Enum, target.Alias))
+	crossCheckpoint := cat == ModelExpCategoryModelTier ||
+		(fromCkpt != "" && toCkpt != "" && !strings.EqualFold(fromCkpt, toCkpt)) ||
+		(tgtGroup != "" && cpGroup != "" && !strings.EqualFold(tgtGroup, cpGroup))
+	if crossCheckpoint && compactPol.CompactOnModelSwitch {
+		minCtx := compactPol.MinWTUCtxTokens
+		if cat == ModelExpCategoryModelTier && compactPol.RotateBoundaryCtxTokens > 0 &&
+			(minCtx <= 0 || compactPol.RotateBoundaryCtxTokens < minCtx) {
+			minCtx = compactPol.RotateBoundaryCtxTokens
+		}
+		if minCtx > 0 && sessionContextTokens(usage) >= minCtx {
+			compact = true
+		}
+	}
+	targetRank := target.CostRank
+	if targetRank <= 0 {
+		targetRank = InferModelCostRank(target.Label, target.Enum, target.Alias)
+	}
+	targetMetering := classifyModelMetering(target.BucketID, target.Enum, target.Alias, target.Label)
+	if c.mgr.contextCompact != nil && (compact || targetMetering == decisions.MeteringClassWTU || targetRank >= 3) {
+		checkpointModel = c.mgr.contextCompact.resolveCheckpointModel(
+			ctx, compactPol, targetMetering, targetRank, target.Enum, models, compact,
+		)
+	}
+	return compact, checkpointModel
 }
 
 func (c *dynamicModelController) confirmConversationIdle(ctx context.Context, convID string) bool {

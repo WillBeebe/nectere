@@ -411,12 +411,15 @@ func estimateConvCtxTokens(ut *UsageTracker, convID string) int {
 		return 0
 	}
 	hw := ut.HighWater(convID)
-	total := hw.InputTokens + hw.CacheReadTokens
-	if total == 0 {
-		total = hw.OutputTokens
-	}
-	if hw.ModelCalls > 1 {
-		total /= int64(hw.ModelCalls)
+	total := hw.LastCallContextTokens
+	if total <= 0 {
+		total = hw.InputTokens + hw.CacheReadTokens + hw.CacheWriteTokens
+		if total == 0 {
+			total = hw.OutputTokens
+		}
+		if hw.ModelCalls > 1 {
+			total /= int64(hw.ModelCalls)
+		}
 	}
 	if total <= 0 {
 		return 0

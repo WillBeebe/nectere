@@ -556,6 +556,9 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if m != nil && m.dynamicModel != nil {
 		m.dynamicModel.onTaskClaimedLocked(ls, rec, ls.aggregate.Member(assignee))
 	}
+	if m != nil && m.contextCompact != nil {
+		m.contextCompact.onTaskClaimedLocked(ls, rec, ls.aggregate.Member(assignee))
+	}
 
 	claimBoardMeta := map[string]string{
 		"generation": fmt.Sprintf("%d", nextGen), "protocol_id": shortStr(lease.ProtocolID, 16), "witnesses": strings.Join(witnessNames, ","),
