@@ -56,6 +56,7 @@ var appJSManifest = []appJSFamily{
 		name: "graph",
 		modules: []string{
 			"assets/js/04_graph.js",
+			"assets/js/04_graph_celestial.js",
 			"assets/js/04_graph_layout.js",
 			"assets/js/04_graph_nodes.js",
 			"assets/js/04_graph_atlas.js",

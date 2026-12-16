@@ -1615,6 +1615,18 @@ const bPro = fmt.resolveModelBadge('Gemini Pro Max', [], 'elements');
 assert(bPro.kind === 'pro-next' && bPro.tone === 'pro' && bPro.text === 'pro-max', 'pro-max badge');
 const bOpus = fmt.resolveModelBadge('Claude Opus (High)', [], 'elements');
 assert(bOpus.kind === '3p' && bOpus.tone === '3p' && bOpus.symbol === 'Op', 'opus 3p badge');
+const bAstra = fmt.resolveModelBadge('gpt-6.3-astra', [], 'physics');
+assert(bAstra.kind === 'celestial' && bAstra.key === 'astra' && bAstra.tone === 'astra' && bAstra.text === 'astra' && bAstra.symbol === '✧', 'astra celestial badge');
+const bSol = fmt.resolveModelBadge('OpenAI GPT-6.2 Sol (High)', [], 'elements');
+assert(bSol.kind === 'celestial' && bSol.key === 'sol' && bSol.tone === 'sol' && bSol.text === 'sol' && bSol.symbol === '☉', 'sol celestial badge');
+const bTerra = fmt.resolveModelBadge('gpt-6.1-terra', [], 'physics');
+assert(bTerra.kind === 'celestial' && bTerra.key === 'terra' && bTerra.tone === 'terra' && bTerra.text === 'terra' && bTerra.symbol === '⊕', 'terra celestial badge');
+const bLuna = fmt.resolveModelBadge('gpt-6-luna', [], 'physics');
+assert(bLuna.kind === 'celestial' && bLuna.key === 'luna' && bLuna.tone === 'luna' && bLuna.text === 'luna' && bLuna.symbol === '☾', 'luna celestial badge');
+const bAstraText = fmt.resolveModelBadge('gpt-6.3-astra', [], 'text');
+assert(bAstraText.kind === 'pill' && bAstraText.text === 'astra', 'astra text pill');
+const bGpt5 = fmt.resolveModelBadge('gpt-5.4', [], 'physics');
+assert(bGpt5.kind === '3p' && bGpt5.symbol === 'GP', 'non-celestial gpt stays 3p');
 const bCustom = fmt.resolveModelBadge('Aurora (XHigh)', [], 'elements');
 const bCustomLow = fmt.resolveModelBadge('Aurora (Low)', [], 'elements');
 assert(bCustom.kind === 'element' && bCustom.symbol === 'Au' && bCustom.tone === bCustomLow.tone, 'custom family deterministic tone & symbol');
@@ -1629,4 +1641,26 @@ assert(fmt.redactPaths('/home/user/repo/a.go') === '…/repo/a.go', 'redactPaths
 	runJSHarness(t, "model_formatting_generic",
 		appJSFamilyModules("format"),
 		false, jsDOMShim+"\nglobalThis.window = globalThis;\n", body)
+}
+
+func TestCelestialBadges_LazyInitAndStaticFallback(t *testing.T) {
+	body := `
+const N = window.__nectere;
+assert(N._graphCelestial && typeof N._graphCelestial.draw === 'function', 'celestial module exported');
+assert(N._graphCelestial.isInitialized() === false, 'celestial atlases stay uninitialized until first draw');
+for (const name of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']) {
+  const badge = N.fmt.resolveModelBadge(name, [], 'elements');
+  assert(badge.kind === 'celestial', name + ' resolves to celestial');
+  const host = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  const dims = N.graph.populateModelBadge(host, badge, { variant: 'node' });
+  assert(dims.w === 24 && dims.h === 24, name + ' static badge stays 24x24');
+  assert(host.getAttribute('data-model-tone') === badge.key, name + ' sets tone');
+  assert((host.children || []).length >= 4, name + ' draws bespoke celestial SVG glyph');
+}
+assert(N._graphCelestial.isInitialized() === false, 'static elements pack must not initialize raster atlases');
+assert(N._graphCelestial.draw({}, 24, 'terra', 0, 0, false, 1) === false, 'draw returns false cleanly without 2d canvas imageData');
+`
+	runJSHarness(t, "celestial_badges_lazy_fallback",
+		appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"),
+		false, graphDOMShim, body)
 }

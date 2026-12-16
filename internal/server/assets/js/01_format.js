@@ -89,6 +89,10 @@
     'flash-next': Object.freeze({ z: 5, shells: [5], core: 'bolt',      colors: ['#fb923c', '#fde047', '#fffbeb'] }),
     'flash-lite': Object.freeze({ z: 4, shells: [4], core: 'bolt',      colors: ['#14b8a6', '#5eead4', '#f0fdfa'] }),
     '3p':         Object.freeze({ z: 6, shells: [6], core: 'starburst', colors: ['#e07a5f', '#f4a261', '#fff5eb'] }),
+    astra:        Object.freeze({ z: 0, shells: [7], celestial: true,   colors: ['#38bdf8', '#818cf8', '#e0f2fe'] }),
+    sol:          Object.freeze({ z: 0, shells: [4], celestial: true,   colors: ['#fbbf24', '#f97316', '#fef9c3'] }),
+    terra:        Object.freeze({ z: 0, shells: [1], celestial: true,   colors: ['#3b82f6', '#2dd4bf', '#e0f2fe'] }),
+    luna:         Object.freeze({ z: 0, shells: [1], celestial: true,   colors: ['#94a3b8', '#7dd3fc', '#f8fafc'] }),
   });
   const ELEMENT_MODEL_MAP = Object.freeze(Object.assign(
     Object.fromEntries(
@@ -103,6 +107,10 @@
       'pro-next':   Object.freeze({ key: 'pro-next',   tone: 'pro',   symbol: '✦', atomicNum: '' }),
       'pro-max':    Object.freeze({ key: 'pro-next',   tone: 'pro',   symbol: '✦', atomicNum: '' }),
       pro:          Object.freeze({ key: 'pro-next',   tone: 'pro',   symbol: '✦', atomicNum: '' }),
+      astra:        Object.freeze({ key: 'astra',      tone: 'astra', symbol: '✧', atomicNum: '' }),
+      sol:          Object.freeze({ key: 'sol',        tone: 'sol',   symbol: '☉', atomicNum: '' }),
+      terra:        Object.freeze({ key: 'terra',      tone: 'terra', symbol: '⊕', atomicNum: '' }),
+      luna:         Object.freeze({ key: 'luna',       tone: 'luna',  symbol: '☾', atomicNum: '' }),
     }
   ));
   const TIER_TOKEN_RE = /^(?:low|medium|med|high|xhigh|max|highest)$/i;
@@ -126,8 +134,15 @@
     return `${body.join(' ')} (${tierLabel})`;
   }
   const COMPACT_TAG_RULES = [
+    [/\bastra\b/, 'astra'], [/\bsol\b/, 'sol'], [/\bterra\b/, 'terra'], [/\bluna\b/, 'luna'],
     [/\b(?:flash\s*)?lite\b/, 'lite'], [/\bflash\b/, 'flash'], [/\bpro\s*max\b/, 'pro-max'],
     [/\bpro\b/, 'pro'], [/\bopus\b/, 'opus'], [/\bsonnet\b/, 'sonnet'], [/\bhaiku\b/, 'haiku'], [/\bcodex\b/, 'codex'],
+  ];
+  const CELESTIAL_MATCH_RULES = [
+    [/\bastra\b/, 'astra'],
+    [/\bsol\b/, 'sol'],
+    [/\bterra\b/, 'terra'],
+    [/\bluna\b/, 'luna'],
   ];
   const TIER_MATCH_RULES = [
     [/\b(?:flash\s*)?lite\b|\btrivial\b/, 'flash-lite'],
@@ -212,6 +227,7 @@
     const norm = normTokens(fullLabel);
     const hay = `${norm} ${normTokens(enumHint)}`.trim();
     if (!hay) return null;
+    for (const [re, id] of CELESTIAL_MATCH_RULES) if (re.test(hay)) return ELEMENT_MODEL_MAP[id];
     if (/\b(?:claude|opus|sonnet|haiku|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b|\b(?:o1|o3|o4)(?:-|\b)/.test(hay)) {
       return threePill(hay);
     }
@@ -234,6 +250,7 @@
     const tone = spec.tone ?? (fullLabel ? '3p' : '');
     const text = fullLabel ? (compactModelTag(fullLabel, modelList) || trim(shortModelLabel(fullLabel), 7)) : '';
     const kind = (resolvedPack === 'text' || !key) ? 'pill'
+      : ELEMENT_PLASMA[key]?.celestial ? 'celestial'
       : (key === 'pro-next' || key === 'flash-next' || key === '3p') ? key : 'element';
     return { sig: `${resolvedPack}:${key}:${tone}:${text}`, pack: resolvedPack, kind, key, tone,
       symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };

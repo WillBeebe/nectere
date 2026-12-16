@@ -246,7 +246,7 @@
       || { z: 10, shells: [2, 8], colors: ['#ff5722', '#ff9800', '#fff3c4'] };
     const [c1Hex, c2Hex, coreHex] = plasma.colors;
     const spec = {
-      key, z: plasma.z || 10, coreType: plasma.core || 'nucleus',
+      key, z: plasma.z || 10, coreType: plasma.core || 'nucleus', celestial: Boolean(plasma.celestial),
       c1: hexRgb(c1Hex), c2: hexRgb(c2Hex), core: hexRgb(coreHex), coreHex,
       planes: GYRO_PLANES_PRESET[key] || buildGyroPlanes(plasma.shells),
     };
@@ -530,8 +530,11 @@
 
   // Reusable scratch pool to keep drawGyroElement virtually zero-allocation per frame
   const gyroPtPool = [];
-  function drawGyroElement(ctx, s, spec, t, isLight, brightArg) {
+  function drawGyroElement(ctx, s, spec, t, isLight, brightArg, sharedT) {
     const b = Math.max(0.2, Math.min(2.0, Number(brightArg) > 0 ? Number(brightArg) : getPlasmaBrightnessFactor()));
+    if (spec.celestial && N._graphCelestial?.draw?.(ctx, s, spec.key, sharedT !== undefined ? sharedT : t, t, isLight, b)) {
+      return;
+    }
     const hi = Math.max(0, b - 1);
     const bKey = Math.round(b * 20);
     const c1 = liftPlasmaRgb(spec.c1, b);
@@ -912,12 +915,50 @@
         svg.style.borderRadius = '5px';
         svg.style.pointerEvents = 'none';
       }
-      addSpecs(svg, [
-        ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: isLightMode() ? '#0f131d' : '#090c14', stroke: c1, 'stroke-width': 1.1 }],
-        ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c2, 'stroke-width': 0.9, transform: 'rotate(-32 12 12)' }],
-        ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c1, 'stroke-width': 0.9, transform: 'rotate(32 12 12)' }],
-        ['circle', { cx: 12, cy: 12, r: 2.5, fill: spec.coreHex || '#fff3c4' }],
-      ]);
+      if (spec.celestial) {
+        const bg = isLightMode() ? '#0d1220' : '#060911';
+        const rim = rgbA(spec.c1, 0.30);
+        const core = spec.coreHex || '#e0f2fe';
+        const shapes = [['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: bg, stroke: rim, 'stroke-width': 0.9 }]];
+        if (key === 'astra') {
+          shapes.push(
+            ['circle', { cx: 11.6, cy: 13.0, r: 2.0, fill: core }],
+            ['circle', { cx: 6.2, cy: 12.2, r: 1.25, fill: c1 }],
+            ['circle', { cx: 14.8, cy: 16.0, r: 1.2, fill: c1 }],
+            ['circle', { cx: 15.6, cy: 10.2, r: 1.25, fill: core }],
+            ['circle', { cx: 17.8, cy: 12.6, r: 1.15, fill: c2 }],
+            ['circle', { cx: 17.4, cy: 8.2, r: 1.0, fill: c2 }],
+          );
+        } else if (key === 'sol') {
+          shapes.push(
+            ['ellipse', { cx: 12, cy: 12, rx: 9.2, ry: 3.1, fill: 'none', stroke: c2, 'stroke-width': 0.8, transform: 'rotate(-20 12 12)' }],
+            ['circle', { cx: 12, cy: 12, r: 5.8, fill: c1 }],
+            ['circle', { cx: 12, cy: 12, r: 3.8, fill: core }],
+            ['circle', { cx: 18.8, cy: 10.0, r: 1.1, fill: '#38bdf8' }],
+          );
+        } else if (key === 'terra') {
+          shapes.push(
+            ['ellipse', { cx: 12, cy: 12, rx: 9.2, ry: 3.0, fill: 'none', stroke: c2, 'stroke-width': 0.85, transform: 'rotate(-25 12 12)' }],
+            ['circle', { cx: 12, cy: 12, r: 6.0, fill: c1 }],
+            ['circle', { cx: 10.6, cy: 11.0, r: 2.2, fill: '#2dd4bf', opacity: 0.78 }],
+            ['circle', { cx: 18.4, cy: 9.2, r: 1.5, fill: '#cbd5e1' }],
+          );
+        } else {
+          shapes.push(
+            ['circle', { cx: 18.6, cy: 5.4, r: 1.8, fill: '#38bdf8' }],
+            ['circle', { cx: 11.2, cy: 12.8, r: 6.4, fill: '#334155' }],
+            ['path', { d: 'M11.2,6.4 A6.4,6.4 0 1,1 11.2,19.2 A4.0,6.4 0 1,0 11.2,6.4 Z', fill: core }],
+          );
+        }
+        addSpecs(svg, shapes);
+      } else {
+        addSpecs(svg, [
+          ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: isLightMode() ? '#0f131d' : '#090c14', stroke: c1, 'stroke-width': 1.1 }],
+          ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c2, 'stroke-width': 0.9, transform: 'rotate(-32 12 12)' }],
+          ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c1, 'stroke-width': 0.9, transform: 'rotate(32 12 12)' }],
+          ['circle', { cx: 12, cy: 12, r: 2.5, fill: spec.coreHex || '#fff3c4' }],
+        ]);
+      }
       parent.insertBefore(svg, cv);
       if (typeof cv.remove === 'function') cv.remove();
       else parent.removeChild?.(cv);
@@ -1035,7 +1076,7 @@
         if (visCount >= GYRO_MAX_ACTIVE) continue;
         visCount += 1;
         item.ctx.clearRect(0, 0, item.size, item.size);
-        drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright);
+        drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright, gyroSimTime);
       }
       gyroVisibleCount = visCount;
       if (visCount > 0) gyroDrawCount += 1;
@@ -1091,7 +1132,7 @@
       try { gyroIO.observe(cv); } catch (_) {}
     }
     ctx.clearRect(0, 0, s, s);
-    drawGyroElement(ctx, s, spec, gyroSimTime * item.speedMul + item.tOffset, isLightMode());
+    drawGyroElement(ctx, s, spec, gyroSimTime * item.speedMul + item.tOffset, isLightMode(), undefined, gyroSimTime);
     gyroSchedule();
     return true;
   }
@@ -1186,7 +1227,7 @@
     for (const [cv, item] of gyroItems.entries()) {
       if (!cv.isConnected || isGyroHidden(cv)) continue;
       item.ctx.clearRect(0, 0, item.size, item.size);
-      drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright);
+      drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright, gyroSimTime);
     }
   }
 
@@ -1294,6 +1335,26 @@
           class: `${pfx}orbit`, x1, y1: y, x2, y2: y, 'stroke-width': 1.35, 'stroke-linecap': 'round', opacity: op,
         }));
         add('path', { class: `${pfx}glyph`, d: boltPath(10.6, 3.6, 10.2, 14.8) });
+      }
+    } else if (kind === 'celestial') {
+      add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });
+      if (!isPhys) add('rect', { class: `${pfx}sheen`, x: 2.2, y: 2.2, width: 19.6, height: 19.6, rx: 3.5, opacity: 0.24 });
+      if (badge.key === 'astra') {
+        [[11.4, 13.0, 2.0], [6.2, 12.2, 1.3], [14.8, 16.0, 1.25], [15.4, 10.2, 1.3], [17.8, 12.6, 1.15], [17.4, 8.2, 0.95]]
+          .forEach(([x, y, r]) => dot(x, y, r));
+      } else if (badge.key === 'sol') {
+        ell(9.2, 3.0, -20);
+        dot(12, 12, 4.8);
+        dot(19.0, 9.8, 1.25);
+      } else if (badge.key === 'terra') {
+        ell(9.2, 3.0, -25);
+        dot(12, 12, 5.2);
+        add('circle', { class: `${pfx}orbit`, cx: 12, cy: 12, r: 5.2, fill: 'none', 'stroke-width': 0.9, opacity: 0.85 });
+        dot(18.6, 9.0, 1.5);
+      } else {
+        dot(18.4, 5.6, 1.6);
+        add('path', { class: `${pfx}glyph`, d: 'M11.2,6.4 A6.2,6.2 0 1,1 11.2,18.8 A3.8,6.2 0 1,0 11.2,6.4 Z' });
+        add('circle', { class: `${pfx}orbit`, cx: 11.2, cy: 12.6, r: 6.2, fill: 'none', 'stroke-width': 0.85, opacity: 0.55 });
       }
     } else if (kind === '3p') {
       if (isPhys) {
