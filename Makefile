@@ -200,7 +200,6 @@ dist-common-stage:
 $(DIST_COMMON_TARGETS): $(DIST_COMMON_BIN_STAGE)/%: dist-common-stage
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(DIST_COMMON_GO_BUILD_FLAGS) -o $@ ./cmd/$*
 
-CODEX_PLUGIN_LINK ?= $(if $(CODEX_HOME),$(CODEX_HOME)/plugins/codex-nectere,$(HOME)/.codex/plugins/codex-nectere)
 CODEX_DIST_STAGE := $(DIST_DIR)/staging/codex-nectere
 CODEX_DIST_TARBALL := $(DIST_DIR)/codex-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 
@@ -217,7 +216,7 @@ dist-codex: codex-agents dist-common-bins
 	done
 	chmod +x $(CODEX_DIST_STAGE)/bin/*
 	cp codex/plugin.json codex/.mcp.json codex/hooks.json codex/AGENTS.md .runtime_version README.md $(CODEX_DIST_STAGE)/
-	cp -R codex/skills codex/agents $(CODEX_DIST_STAGE)/
+	cp -R codex/.codex-plugin codex/skills codex/agents $(CODEX_DIST_STAGE)/
 	mkdir -p $(CODEX_DIST_STAGE)/docs
 	cp -R $(BUNDLE_DOCS) docs/CODEX_DRIVER.md $(CODEX_DIST_STAGE)/docs/
 	mkdir -p $(CODEX_DIST_STAGE)/fides && cp -R fides/testdata $(CODEX_DIST_STAGE)/fides/
@@ -227,10 +226,7 @@ dist-codex: codex-agents dist-common-bins
 
 install-codex:
 	$(MAKE) dist-codex TARGET_OS=$$(go env GOOS) TARGET_ARCH=$$(go env GOARCH)
-	mkdir -p $(dir $(CODEX_PLUGIN_LINK))
-	rm -rf $(CODEX_PLUGIN_LINK)
-	cp -RP $(CODEX_DIST_STAGE) $(CODEX_PLUGIN_LINK)
-	@echo "Installed Codex plugin bundle: $(CODEX_PLUGIN_LINK)"
+	python3 scripts/install-codex.py "$(CODEX_DIST_STAGE)" "$(CODEX_PLUGIN_LINK)"
 
 CURSOR_PLUGIN_LINK ?= $(if $(CURSOR_CONFIG_DIR),$(CURSOR_CONFIG_DIR)/plugins/local/cursor-nectere,$(HOME)/.cursor/plugins/local/cursor-nectere)
 CURSOR_DIST_STAGE := $(DIST_DIR)/staging/cursor-nectere

@@ -1,0 +1,20 @@
+{
+  "name": "nectere-local",
+  "interface": {
+    "displayName": "Nectere Local"
+  },
+  "plugins": [
+    {
+      "name": "codex-nectere",
+      "source": {
+        "source": "local",
+        "path": "./codex-nectere"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -339,7 +339,7 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 			case TargetCodex:
 				staleNexumRe := regexp.MustCompile(`\bNexum\s+v[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`)
 				for _, want := range []string{
-					"plugin.json", ".mcp.json", "hooks.json", "AGENTS.md", "skills/nectere/SKILL.md",
+					"plugin.json", ".codex-plugin/plugin.json", ".mcp.json", "hooks.json", "AGENTS.md", "skills/nectere/SKILL.md",
 					"agents/nexum-worker.toml", "agents/dynamic-steering-controller.toml",
 					"agents/zero-token-gate-witness/agent.json",
 					"agents/bft-authority-node/agent.json",

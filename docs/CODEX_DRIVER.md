@@ -149,6 +149,8 @@ The `codex/` directory packages Nectere as a self-contained **Agent Plugins 1.0.
 ```text
 codex/
 ├── plugin.json                     # Agent Plugins 1.0.0 manifest + extensions.com.openai
+├── .codex-plugin/plugin.json       # Native Codex manifest declaring ./hooks.json
+├── marketplace.json                # Local marketplace template for make install-codex
 ├── .mcp.json                       # Stdio ./bin/nectere-mcp (NECTERE_HOST=codex, NECTERE_AUTO_DAEMON=1)
 ├── hooks.json                      # Codex hooks calling ./bin/nectere-hook --format=codex
 ├── AGENTS.md                       # Codex Nectere swarm instructions & 42-agent catalog
@@ -176,18 +178,16 @@ go test -race -count=1 ./cmd/codex-gen/...
 ### Packaging & Installing (`dist-codex` / `install-codex`)
 
 ```bash
-# Package Codex plugin tarball under dist/ (reusing bin/nectere-exec + 11 EXEC_ROLES symlinks)
+# Package the plugin under dist/
 make dist-codex
 
-# Build binaries and install/symlink ~/.codex/plugins/codex-nectere
+# Build for this host and install through the Codex CLI
 make install-codex
-
-# Start the daemon manually and open the browser dashboard
-bin/dag-ctl daemon start --host codex
-bin/dag-ctl daemon url --host codex
+codex plugin list --marketplace nectere-local
 ```
 
-Installation checklist for Codex CLI/Desktop:
-1. Run `make install-codex` (or extract the `make dist-codex` tarball into `~/.codex/plugins/codex-nectere`) so `bin/dag-runner`, `bin/dag-ctl`, `bin/nectere-mcp`, `bin/nectere-hook`, `bin/nectere-exec`, and the `11` `EXEC_ROLES` symlinks sit alongside `codex/` assets.
-2. In Codex desktop, select **Review hooks** in the composer or open **Settings > Hooks**. In the CLI, open `/hooks`. Review and trust the Nectere hooks so `PreToolUse` can sign the caller identity. The first Nectere tool call starts the local daemon if needed.
-3. Verify health with `bin/dag-ctl daemon status --host codex --json` and `GET /api/driver`.
+The default install registers the local marketplace under `$CODEX_HOME/plugins/nectere-local` (default `~/.codex/plugins/nectere-local`). It refreshes the installed copy of `codex-nectere@nectere-local` on each run. To copy the bundle to a separate directory without changing Codex settings, set `CODEX_PLUGIN_LINK` to that directory.
+
+1. If the tools appear but hooks are missing, run `make install-codex` again. Codex reads `.codex-plugin/plugin.json` to locate the top-level `hooks.json`. Copying files outside the registered marketplace leaves the active plugin cache unchanged.
+2. Open **Settings > Hooks** in Codex desktop or `/hooks` in the CLI. Review the commands for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop`. Trust the hooks you approve. The installer leaves hook trust to you. Start a new session to pick up the changes.
+3. The first Nectere tool call starts the local daemon if needed. From the installed bundle, verify health with `bin/dag-ctl daemon status --host codex --json`.

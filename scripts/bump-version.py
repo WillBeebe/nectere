@@ -28,6 +28,7 @@ TRACKED_JSON_MANIFESTS: tuple[tuple[str, bool], ...] = (
     ("claude/.claude-plugin/plugin.json", False),
     ("claude/mcpb/manifest.json", False),
     ("codex/plugin.json", False),
+    ("codex/.codex-plugin/plugin.json", False),
     ("cursor/.cursor-plugin/plugin.json", False),
 )
 
