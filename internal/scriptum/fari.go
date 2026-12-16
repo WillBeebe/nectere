@@ -26,11 +26,13 @@ func (s FariScope) Bundle(swarmID string) string {
 // Citation discloses the signed, salted commitment and its links. The actual
 // utterance and salt stay with the two participants. A signature alone says
 // nothing about the meaning of the turn or agreement with the resulting edit.
+// An empty Protocol identifies a legacy fari/stream/v0 citation.
 type Citation struct {
-	Scope FariScope     `json:"scope"`
-	Swarm string        `json:"swarm"`
-	Call  string        `json:"call"`
-	Node  decision.Node `json:"node"`
+	Protocol string        `json:"protocol,omitempty"`
+	Scope    FariScope     `json:"scope"`
+	Swarm    string        `json:"swarm"`
+	Call     string        `json:"call"`
+	Node     decision.Node `json:"node"`
 }
 
 func (d *draft) verifyCitation(c *Citation, writer string) error {
@@ -58,8 +60,14 @@ func verifyFrame(c *Citation, writer, ledger string, pin func(string) (nex.Publi
 	if c.Swarm == "" || c.Call == "" || c.Scope.Draft != ledger || a >= b || (writer != a && writer != b) {
 		return ErrMismatch
 	}
+	proto := c.Protocol
+	if proto == "" {
+		proto = fari.ProtocolV0
+	} else if proto != fari.ProtocolV0 && proto != fari.ProtocolV1 {
+		return ErrMismatch
+	}
 	rec := c.Node.Record
-	if rec.Ledger != nex.Hash([]string{fari.Protocol, c.Call, c.Scope.Bundle(c.Swarm), a, b}) {
+	if rec.Ledger != nex.Hash([]string{proto, c.Call, c.Scope.Bundle(c.Swarm), a, b}) {
 		return ErrMismatch
 	}
 	for i, id := range c.Scope.Writers {
@@ -68,7 +76,7 @@ func verifyFrame(c *Citation, writer, ledger string, pin func(string) (nex.Publi
 			return ErrMismatch
 		}
 		if rec.Author == id {
-			want := nex.Hash([]string{fari.Protocol, []string{"a", "b"}[i]})
+			want := nex.Hash([]string{proto, []string{"a", "b"}[i]})
 			if rec.Scope != want || c.Node.Verify(pub) != nil {
 				return ErrMismatch
 			}

@@ -59,19 +59,25 @@ type conversation struct {
 }
 
 const (
-	maxFariThreads = 128
-	maxFariFrames  = 4096 // across all pairs in one swarm
+	// MaxFariThreads limits concurrent private Fari threads per swarm (16x v0).
+	MaxFariThreads = 2048
+	// MaxFariFrames limits total Fari frames across all pairs in one swarm (16x v0).
+	MaxFariFrames = 65536
+	// DefaultFariReadLimit is the default page size for Fari read actions (16x v0).
+	DefaultFariReadLimit = 256
+	// MaxFariReadLimit is the maximum page size for Fari read actions (16x v0).
+	MaxFariReadLimit = 1024
 )
 
 func newConversation(swarmID string, scope fariScope, names [2]string, pubs [2]nex.Public) (*conversation, error) {
-	wire, call, err := link.NewPair(fari.Prefix)
+	wire, call, err := link.NewPair(fari.PrefixV1)
 	if err != nil {
 		return nil, err
 	}
 	c := &conversation{names: names, wire: wire}
 	bundle := scope.Bundle(swarmID)
 	for i := range c.stream {
-		c.stream[i], err = fari.New(call, bundle, pubs[0], pubs[1])
+		c.stream[i], err = fari.NewV1(call, bundle, pubs[0], pubs[1])
 		if err != nil {
 			wire.Close()
 			return nil, err
@@ -84,10 +90,13 @@ func newConversation(swarmID string, scope fariScope, names [2]string, pubs [2]n
 // All other sequences stay literal tokens. Multipart text composes directly.
 func fariTokens(req FariRequest) ([]uint16, error) {
 	if req.Text == "" {
+		if len(req.Tokens) > fari.MaxTokensV1 {
+			return nil, fmt.Errorf("fari: frame exceeds %d tokens", fari.MaxTokensV1)
+		}
 		return req.Tokens, nil
 	}
-	if req.Tokens != nil || len(req.Text) > fari.MaxTokens || !utf8.ValidString(req.Text) {
-		return nil, errors.New("fari: send tokens or up to 256 UTF-8 bytes of text")
+	if req.Tokens != nil || len(req.Text) > fari.MaxTokensV1 || !utf8.ValidString(req.Text) {
+		return nil, fmt.Errorf("fari: send tokens or up to %d UTF-8 bytes of text", fari.MaxTokensV1)
 	}
 	tokens := make([]uint16, len(req.Text))
 	for i, b := range []byte(req.Text) {
@@ -214,8 +223,8 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	}
 	res := &FariResponse{FariThread: FariThread{Peer: peer.Name, TaskName: req.TaskName, Decision: req.Decision}}
 	if req.Action == "read" {
-		if req.AfterSeq < 0 || req.Limit < 0 || req.Limit > 64 {
-			return nil, errors.New("fari: expected nonnegative after_seq and limit up to 64")
+		if req.AfterSeq < 0 || req.Limit < 0 || req.Limit > MaxFariReadLimit {
+			return nil, fmt.Errorf("fari: expected nonnegative after_seq and limit up to %d", MaxFariReadLimit)
 		}
 		if c == nil {
 			return res, nil
@@ -223,7 +232,7 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		res.Root, res.Count = c.stream[side].Root(), len(c.ids)
 		start, limit := min(req.AfterSeq, len(c.ids)), req.Limit
 		if limit == 0 {
-			limit = 16
+			limit = DefaultFariReadLimit
 		}
 		for _, id := range c.ids[start:min(start+limit, len(c.ids))] {
 			f, ok := c.stream[side].Read(id)
@@ -243,8 +252,11 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	for _, th := range ls.fari {
 		total += len(th.ids)
 	}
-	if total >= maxFariFrames || (c == nil && len(ls.fari) >= maxFariThreads) {
-		return nil, errors.New("fari: swarm conversation limit")
+	if total >= MaxFariFrames {
+		return nil, fmt.Errorf("fari: swarm conversation frame limit (%d)", MaxFariFrames)
+	}
+	if c == nil && len(ls.fari) >= MaxFariThreads {
+		return nil, fmt.Errorf("fari: swarm conversation thread limit (%d)", MaxFariThreads)
 	}
 	key, pub, ok, err := ls.vault.Identity(caller)
 	if err != nil || !ok || pub.ID() != me.PublicID {
@@ -322,7 +334,7 @@ func (ls *liveSwarm) citeFariLocked(s *scriptumSession, author string, req *Scri
 		if !ok {
 			continue
 		}
-		return &scriptum.Citation{Scope: scope, Swarm: ls.swarmID, Call: c.stream[i].CallID(), Node: node}, nil
+		return &scriptum.Citation{Protocol: c.stream[i].Protocol(), Scope: scope, Swarm: ls.swarmID, Call: c.stream[i].CallID(), Node: node}, nil
 	}
 	return nil, errors.New("fari: expected a verified frame for this draft and decision")
 }
