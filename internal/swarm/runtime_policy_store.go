@@ -17,7 +17,7 @@ import (
 
 // RuntimePolicyOverrideFileName is the DataDir file holding live hot-reloaded
 // Jev taper and context compaction policy overrides that outlive stale process
-// env inherited from long-lived parent hosts (such as jetski-hub.service).
+// environment settings inherited from long-lived parent processes.
 const RuntimePolicyOverrideFileName = "jev_runtime_policy.json"
 
 var (
