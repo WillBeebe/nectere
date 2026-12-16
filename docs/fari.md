@@ -81,16 +81,25 @@ The compiled function evaluates the comparison in the caller's process.
 Only a successful `rows` response selects individual records. Any other
 response or error falls back to a full snapshot. Saving stays silent.
 
-After editing the rule, run `go generate -run projectiongen ./internal/swarm`.
-The [generator](../internal/swarm/projectiongen/main.go) saves the output of
-this command unchanged.
+After editing a compiled rule, regenerate or verify every declared Fari Go
+library from its package manifest (`fari.gen.json`). For example,
+[projectiongen/fari.gen.json](../internal/swarm/projectiongen/fari.gen.json)
+declares `state_dirty_projection.fari`, function `DirtySnapshotChoice`,
+route `/snapshot`, and committed output `state_dirty_projection_gen.go`:
 
 ```sh
 faric go -package swarm -func DirtySnapshotChoice -route /snapshot \
   internal/swarm/state_dirty_projection.fari
 ```
 
-Keep the generated Go file alongside its source for standalone Go builds.
-When `faric` is unavailable, `make generate-fari` checks the source digest in
-the generated file. With `faric` installed, `go test ./internal/swarm/projectiongen`
-also compares all eight decisions with the full Fari program.
+The shared runner in [internal/faribuild](../internal/faribuild/library.go)
+discovers every `fari.gen.json` manifest under the repository (runnable via
+`go run ./internal/faribuild/cmd/farigen`, or `go generate -run projectiongen ./internal/swarm`
+for the snapshot policy alone). Keep each committed `*_gen.go` file alongside
+its source so plain `go build` works without `faric`. When `faric` is absent
+from `PATH` (and `FARIC` is unset), `make generate-fari` runs
+[schedgen](../internal/mcp/schedgen/main.go) for the MCP schema overlay and
+verifies the `Source SHA256` header in every declared `*_gen.go` file, failing
+if any source digest is stale or missing. Pass `FARIC=/path/to/faric` (or put
+`faric` on `PATH`) to regenerate changed outputs or run the native compiler
+parity checks in `go test ./internal/faribuild ./internal/swarm/projectiongen ./internal/mcp/schedgen`.

@@ -3,13 +3,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"go/format"
 	"log"
 	"maps"
 	"os"
-	"os/exec"
 
 	"github.com/WillBeebe/nectere/internal/faribuild"
 	"github.com/WillBeebe/nectere/internal/mcp/internal/schedtext"
@@ -48,14 +48,32 @@ func generate(file, faric string) ([]byte, error) {
 
 func main() {
 	log.SetFlags(0)
-	defaultCompiler, _ := exec.LookPath("faric")
-	faric := flag.String("faric", defaultCompiler, "faric executable (empty uses only the static subset)")
+	faricFlag := flag.String("faric", "", "explicit faric executable (overrides FARIC and PATH; when absent uses static subset)")
+	check := flag.Bool("check", false, "verify existing overlay output matches generated source without writing")
 	flag.Parse()
-	data, err := generate(source, *faric)
+
+	compilerPath, err := faribuild.ResolveCompiler(*faricFlag, true)
+	if err != nil {
+		if !errors.Is(err, faribuild.ErrCompilerNotFound) {
+			log.Fatal(err)
+		}
+		compilerPath = ""
+	}
+	data, err := generate(source, compilerPath)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := faribuild.Publish(output, data); err != nil {
+	if *check {
+		current, err := os.ReadFile(output)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if !bytes.Equal(current, data) {
+			log.Fatalf("%s is out of date for %s; run make generate-fari", output, source)
+		}
+		return
+	}
+	if _, err := faribuild.PublishIfChanged(output, data); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -1,0 +1,532 @@
+package faribuild
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/token"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// ManifestName is the filename packages use to declare compiled Fari programs.
+const ManifestName = "fari.gen.json"
+
+// ErrCompilerNotFound is returned by ResolveCompiler(optional=true) when neither
+// an explicit compiler path nor a PATH lookup locates faric.
+var ErrCompilerNotFound = errors.New("faric compiler not found on PATH")
+
+// Manifest declares one or more Fari-to-Go library targets in a directory.
+// Source and Output paths in each Target are relative to the manifest directory.
+type Manifest struct {
+	Package  string   `json:"package,omitempty"`
+	Programs []Target `json:"programs"`
+}
+
+// Target declares a single .fari source and the Go file/function to generate.
+type Target struct {
+	Source  string `json:"source"`
+	Package string `json:"package,omitempty"`
+	Func    string `json:"func,omitempty"`
+	Route   string `json:"route,omitempty"`
+	Output  string `json:"output"`
+}
+
+// ResolvedTarget is a validated Target with resolved filesystem paths.
+type ResolvedTarget struct {
+	Target
+	ManifestPath string
+	SourcePath   string
+	OutputPath   string
+	DisplaySrc   string
+	DisplayOut   string
+}
+
+// Options controls library generation and Source SHA256 digest verification.
+type Options struct {
+	// Faric sets an explicit faric executable path, overriding FARIC and PATH.
+	Faric string
+	// Auto verifies committed Source SHA256 digests when faric is unavailable.
+	Auto bool
+	// Check verifies outputs without modifying any files on disk.
+	Check bool
+	// Out receives concise per-target status lines when non-nil.
+	Out io.Writer
+}
+
+// Result describes what SyncTarget / SyncManifest / SyncTree did for one target.
+type Result struct {
+	Target       ResolvedTarget
+	Action       string // "generated", "unchanged", "verified", or "verified-digest"
+	CompilerUsed bool
+}
+
+// ResolveCompiler locates the faric binary. An explicit path (via argument or
+// FARIC env var) is always required to succeed and never falls back to optional.
+// When optional is true and faric is not on PATH, it returns "", ErrCompilerNotFound.
+func ResolveCompiler(explicit string, optional bool) (string, error) {
+	if explicit != "" {
+		return resolveExplicitCompiler(explicit)
+	}
+	if env := strings.TrimSpace(os.Getenv("FARIC")); env != "" {
+		return resolveExplicitCompiler(env)
+	}
+	path, err := exec.LookPath("faric")
+	if err == nil {
+		return path, nil
+	}
+	if optional && errors.Is(err, exec.ErrNotFound) {
+		return "", ErrCompilerNotFound
+	}
+	return "", err
+}
+
+func resolveExplicitCompiler(candidate string) (string, error) {
+	if strings.ContainsRune(candidate, 0) {
+		return "", fmt.Errorf("invalid faric path %q", candidate)
+	}
+	if strings.ContainsRune(candidate, filepath.Separator) {
+		info, err := os.Stat(candidate)
+		if err != nil {
+			return "", fmt.Errorf("faric %q: %w", candidate, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("faric %q is a directory", candidate)
+		}
+		if info.Mode()&0111 == 0 {
+			return "", fmt.Errorf("faric %q is not executable", candidate)
+		}
+		return filepath.Abs(candidate)
+	}
+	path, err := exec.LookPath(candidate)
+	if err != nil {
+		return "", fmt.Errorf("faric %q: %w", candidate, err)
+	}
+	return path, nil
+}
+
+// CheckGenerated verifies that data starts with the faric generated header,
+// carries the exact SHA-256 hex digest of src, and declares package pkg.
+func CheckGenerated(pkg string, src, data []byte) error {
+	if !token.IsIdentifier(pkg) || pkg == "_" || pkg == "main" {
+		return fmt.Errorf("invalid Go package name %q", pkg)
+	}
+	if len(data) == 0 {
+		return errors.New("missing generated Go output")
+	}
+	wantSum := fmt.Sprintf("%x", sha256.Sum256(src))
+
+	line1, rest, ok1 := cutHeaderLine(data)
+	if !ok1 || !validGeneratedBanner(line1) {
+		return errors.New("missing faric generated-code banner")
+	}
+	line2, body, ok2 := cutHeaderLine(rest)
+	if !ok2 {
+		return fmt.Errorf("missing Source SHA256 header (want %s)", wantSum)
+	}
+	gotHex, hasPrefix := strings.CutPrefix(string(line2), "// Source SHA256: ")
+	if !hasPrefix || !isLowerHexSHA256(gotHex) {
+		return fmt.Errorf("missing or malformed Source SHA256 header (want %s)", wantSum)
+	}
+	if gotHex != wantSum {
+		return fmt.Errorf("stale Source SHA256 (file has %s, source is %s)", gotHex, wantSum)
+	}
+	trimmed := bytes.TrimSpace(body)
+	pkgPrefix := []byte("package " + pkg)
+	if !bytes.HasPrefix(trimmed, pkgPrefix) {
+		return fmt.Errorf("expected package %s declaration after generated header", pkg)
+	}
+	afterPkg := trimmed[len(pkgPrefix):]
+	if len(afterPkg) > 0 && afterPkg[0] != '\n' && afterPkg[0] != '\r' && afterPkg[0] != ' ' && afterPkg[0] != '\t' && afterPkg[0] != ';' {
+		return fmt.Errorf("expected package %s declaration after generated header", pkg)
+	}
+	return nil
+}
+
+func cutHeaderLine(data []byte) ([]byte, []byte, bool) {
+	idx := bytes.IndexByte(data, '\n')
+	if idx < 0 {
+		return nil, nil, false
+	}
+	line := bytes.TrimSuffix(data[:idx], []byte("\r"))
+	return line, data[idx+1:], true
+}
+
+func validGeneratedBanner(line []byte) bool {
+	const prefix = "// Code generated by faric from Fari source "
+	const suffix = ". DO NOT EDIT."
+	if !bytes.HasPrefix(line, []byte(prefix)) || !bytes.HasSuffix(line, []byte(suffix)) {
+		return false
+	}
+	ver := line[len(prefix) : len(line)-len(suffix)]
+	if len(ver) == 0 {
+		return false
+	}
+	for _, b := range ver {
+		if b < '0' || b > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerHexSHA256(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	if err != nil {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// LoadManifest reads, validates, and resolves a fari.gen.json manifest file.
+func LoadManifest(manifestPath string) ([]ResolvedTarget, error) {
+	absManifest, err := filepath.Abs(manifestPath)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(absManifest)
+	if err != nil {
+		return nil, err
+	}
+	var m Manifest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
+		return nil, fmt.Errorf("%s: decode manifest: %w", manifestPath, err)
+	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: trailing data after manifest JSON", manifestPath)
+	}
+	if len(m.Programs) == 0 {
+		return nil, fmt.Errorf("%s: manifest declares 0 programs", manifestPath)
+	}
+
+	dir := filepath.Dir(absManifest)
+	targets := make([]ResolvedTarget, 0, len(m.Programs))
+	for i, prog := range m.Programs {
+		rt, err := resolveTarget(manifestPath, dir, m.Package, i, prog)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, rt)
+	}
+	return targets, nil
+}
+
+func resolveTarget(manifestDisplay, manifestDir, defaultPkg string, idx int, prog Target) (ResolvedTarget, error) {
+	if strings.TrimSpace(prog.Source) == "" || filepath.Ext(prog.Source) != ".fari" {
+		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] source %q must be a .fari path", manifestDisplay, idx, prog.Source)
+	}
+	if strings.TrimSpace(prog.Output) == "" || !strings.HasSuffix(prog.Output, "_gen.go") {
+		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] output %q must end with _gen.go", manifestDisplay, idx, prog.Output)
+	}
+	srcAbs := filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(prog.Source)))
+	outAbs := filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(prog.Output)))
+
+	pkg := strings.TrimSpace(prog.Package)
+	if pkg == "" {
+		pkg = strings.TrimSpace(defaultPkg)
+	}
+	if pkg == "" {
+		pkg = filepath.Base(filepath.Dir(outAbs))
+	}
+	if !token.IsIdentifier(pkg) || pkg == "_" || pkg == "main" {
+		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] invalid Go package %q", manifestDisplay, idx, pkg)
+	}
+
+	fn := strings.TrimSpace(prog.Func)
+	if fn == "" {
+		fn = "Run"
+	}
+	if !token.IsIdentifier(fn) || !token.IsExported(fn) {
+		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] Go func %q must be an exported identifier", manifestDisplay, idx, fn)
+	}
+
+	route := strings.TrimSpace(prog.Route)
+	if route != "" && (!strings.HasPrefix(route, "/") || strings.ContainsAny(route, " \t\r\n")) {
+		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] invalid route %q", manifestDisplay, idx, route)
+	}
+
+	return ResolvedTarget{
+		Target: Target{
+			Source:  prog.Source,
+			Package: pkg,
+			Func:    fn,
+			Route:   route,
+			Output:  prog.Output,
+		},
+		ManifestPath: filepath.Clean(manifestDisplay),
+		SourcePath:   srcAbs,
+		OutputPath:   outAbs,
+		DisplaySrc:   relativizeCwd(srcAbs),
+		DisplayOut:   relativizeCwd(outAbs),
+	}, nil
+}
+
+func relativizeCwd(absPath string) string {
+	wd, err := os.Getwd()
+	if err == nil {
+		if rel, err := filepath.Rel(wd, absPath); err == nil && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.ToSlash(absPath)
+}
+
+// Discover finds every fari.gen.json manifest under roots (including testdata
+// directories), validates targets, and assigns root-relative display paths.
+func Discover(roots ...string) ([]ResolvedTarget, error) {
+	if len(roots) == 0 {
+		roots = []string{"."}
+	}
+	seenManifests := make(map[string]bool)
+	seenOutputs := make(map[string]string)
+	var all []ResolvedTarget
+
+	for _, root := range roots {
+		absRoot, err := filepath.Abs(root)
+		if err != nil {
+			return nil, err
+		}
+		err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() {
+				if path != absRoot {
+					switch entry.Name() {
+					case ".git", ".snapshot", ".gemini", "dist", "node_modules", "vendor":
+						return fs.SkipDir
+					}
+				}
+				return nil
+			}
+			if entry.Name() != ManifestName {
+				return nil
+			}
+			realManifest := path
+			if eval, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
+				realManifest = eval
+			}
+			if seenManifests[realManifest] {
+				return nil
+			}
+			seenManifests[realManifest] = true
+
+			displayManifest := relativize(absRoot, path)
+			targets, err := LoadManifest(path)
+			if err != nil {
+				return err
+			}
+			for _, t := range targets {
+				t.ManifestPath = displayManifest
+				t.DisplaySrc = relativize(absRoot, t.SourcePath)
+				t.DisplayOut = relativize(absRoot, t.OutputPath)
+				if prev, dup := seenOutputs[t.OutputPath]; dup {
+					return fmt.Errorf("duplicate generated output %s declared in %s and %s", t.DisplayOut, prev, displayManifest)
+				}
+				seenOutputs[t.OutputPath] = displayManifest
+				all = append(all, t)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	slices.SortFunc(all, func(a, b ResolvedTarget) int {
+		if c := strings.Compare(a.ManifestPath, b.ManifestPath); c != 0 {
+			return c
+		}
+		return strings.Compare(a.OutputPath, b.OutputPath)
+	})
+	return all, nil
+}
+
+func relativize(root, target string) string {
+	if rel, err := filepath.Rel(root, target); err == nil {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(target)
+}
+
+// Generate compiles t using faric go and validates the emitted Go source.
+func Generate(faric string, t ResolvedTarget) ([]byte, error) {
+	if faric == "" {
+		return nil, ErrCompilerNotFound
+	}
+	src, err := os.ReadFile(t.SourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", t.DisplaySrc, err)
+	}
+	args := []string{"go", "-package", t.Package, "-func", t.Func}
+	if t.Route != "" {
+		args = append(args, "-route", t.Route)
+	}
+	args = append(args, t.SourcePath)
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(faric, args...)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return nil, fmt.Errorf("faric %s: %w: %s", strings.Join(args, " "), err, msg)
+		}
+		return nil, fmt.Errorf("faric %s: %w", strings.Join(args, " "), err)
+	}
+	data := stdout.Bytes()
+	if err := CheckGenerated(t.Package, src, data); err != nil {
+		return nil, fmt.Errorf("faric output for %s invalid: %w", t.DisplaySrc, err)
+	}
+	return data, nil
+}
+
+// VerifyDigest checks that t.OutputPath exists and matches the current Source
+// SHA256 digest and Go package of t.SourcePath.
+func VerifyDigest(t ResolvedTarget) error {
+	src, err := os.ReadFile(t.SourcePath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", t.DisplaySrc, err)
+	}
+	current, err := os.ReadFile(t.OutputPath)
+	if os.IsNotExist(err) {
+		return fmt.Errorf("%s: missing generated Go file for %s; run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc)
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", t.DisplayOut, err)
+	}
+	if err := CheckGenerated(t.Package, src, current); err != nil {
+		return fmt.Errorf("%s for %s: %w; run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc, err)
+	}
+	return nil
+}
+
+// SyncTarget regenerates or digest-verifies one declared target using faric if
+// already resolved, or digest verification when compilerPath is empty.
+func syncTargetWithCompiler(t ResolvedTarget, compilerPath string, opts Options) (Result, error) {
+	res := Result{Target: t}
+	if compilerPath == "" {
+		if err := VerifyDigest(t); err != nil {
+			return res, err
+		}
+		res.Action = "verified-digest"
+		logResult(opts.Out, res)
+		return res, nil
+	}
+
+	data, err := Generate(compilerPath, t)
+	if err != nil {
+		return res, err
+	}
+	res.CompilerUsed = true
+
+	if opts.Check {
+		current, err := os.ReadFile(t.OutputPath)
+		if err != nil {
+			return res, fmt.Errorf("%s: %w", t.DisplayOut, err)
+		}
+		if !bytes.Equal(current, data) {
+			return res, fmt.Errorf("%s is out of date for %s; run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc)
+		}
+		res.Action = "verified"
+		logResult(opts.Out, res)
+		return res, nil
+	}
+
+	changed, err := PublishIfChanged(t.OutputPath, data)
+	if err != nil {
+		return res, fmt.Errorf("publish %s: %w", t.DisplayOut, err)
+	}
+	if changed {
+		res.Action = "generated"
+	} else {
+		res.Action = "unchanged"
+	}
+	logResult(opts.Out, res)
+	return res, nil
+}
+
+// SyncTarget runs or verifies a single ResolvedTarget according to opts.
+func SyncTarget(t ResolvedTarget, opts Options) (Result, error) {
+	compilerPath, err := resolveCompilerForSync(opts)
+	if err != nil {
+		return Result{Target: t}, err
+	}
+	return syncTargetWithCompiler(t, compilerPath, opts)
+}
+
+// SyncManifest loads manifestPath and synchronizes every target declared in it.
+func SyncManifest(manifestPath string, opts Options) ([]Result, error) {
+	targets, err := LoadManifest(manifestPath)
+	if err != nil {
+		return nil, err
+	}
+	return syncTargets(targets, opts)
+}
+
+// SyncTree discovers all fari.gen.json manifests under roots and synchronizes every target.
+func SyncTree(roots []string, opts Options) ([]Result, error) {
+	targets, err := Discover(roots...)
+	if err != nil {
+		return nil, err
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no %s manifests found", ManifestName)
+	}
+	return syncTargets(targets, opts)
+}
+
+func resolveCompilerForSync(opts Options) (string, error) {
+	compilerPath, err := ResolveCompiler(opts.Faric, opts.Auto)
+	if err != nil {
+		if opts.Auto && errors.Is(err, ErrCompilerNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return compilerPath, nil
+}
+
+func syncTargets(targets []ResolvedTarget, opts Options) ([]Result, error) {
+	compilerPath, err := resolveCompilerForSync(opts)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]Result, 0, len(targets))
+	var errs []error
+	for _, t := range targets {
+		res, terr := syncTargetWithCompiler(t, compilerPath, opts)
+		results = append(results, res)
+		if terr != nil {
+			errs = append(errs, terr)
+		}
+	}
+	return results, errors.Join(errs...)
+}
+
+func logResult(out io.Writer, res Result) {
+	if out == nil {
+		return
+	}
+	fmt.Fprintf(out, "faribuild: %s %s (%s -> %s.%s)\n", res.Action, res.Target.DisplayOut, res.Target.DisplaySrc, res.Target.Package, res.Target.Func)
+}

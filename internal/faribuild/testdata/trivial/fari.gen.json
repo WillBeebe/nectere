@@ -1,0 +1,11 @@
+{
+  "package": "trivial",
+  "programs": [
+    {
+      "source": "trivial.fari",
+      "func": "Decide",
+      "route": "/decide",
+      "output": "trivial_gen.go"
+    }
+  ]
+}

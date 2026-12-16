@@ -63,6 +63,20 @@ func planFor(program, input string) (map[string]string, error) {
 	return values, nil
 }
 
+// PublishIfChanged atomically writes data to path only when its contents differ,
+// returning true if the file was updated.
+func PublishIfChanged(path string, data []byte) (bool, error) {
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
+		return false, nil
+	} else if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	if err := Publish(path, data); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Publish atomically replaces a build output, creating its directory as needed.
 func Publish(path string, data []byte) error {
 	dir := filepath.Dir(path)
