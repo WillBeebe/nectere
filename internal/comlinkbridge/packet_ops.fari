@@ -1,0 +1,15 @@
+fari 2
+# Comlink packet transport operation allowlist for packet_ops.
+# Go passes exact ASCII ops or a non-matching sentinel for non-ASCII/over-long inputs.
+
+input op ""
+
+set packet_ops "packet_manifest packet_data packet_have packet_want packet_ack packet_seal"
+
+allowed = match op
+    in packet_ops -> "yes"
+    _             -> "no"
+end
+
+out = a <say> $allowed
+serve /allowed $out

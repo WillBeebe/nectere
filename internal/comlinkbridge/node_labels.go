@@ -269,16 +269,16 @@ func boolLabel(b bool) string {
 
 // nodeSizeClass buckets CPU cores into small (<16), medium (<48), large.
 func nodeSizeClass(cores int) string {
-	switch {
-	case cores <= 0:
-		return "unknown"
-	case cores < 16:
-		return "small"
-	case cores < 48:
-		return "medium"
-	default:
-		return "large"
+	if cores < 0 {
+		cores = 0
 	}
+	res, err := DecideNodeSizeClass(DecideNodeSizeClassInput{
+		Cores: uint64(cores),
+	})
+	if err != nil {
+		return "unknown"
+	}
+	return res
 }
 
 // SystemNodeLabels derives coordinator-trusted labels from HostCapacity telemetry.

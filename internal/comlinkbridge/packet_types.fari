@@ -1,0 +1,23 @@
+fari 2
+# Comlink packet kind validity and dark-packet classification for packet_types.
+# Go passes exact ASCII packet kinds or a non-matching sentinel for non-ASCII/over-long inputs.
+
+input kind ""
+
+set valid_kinds "work review audit artifact bundle repl_log transcript release"
+set dark_kinds "repl_log transcript"
+
+is_valid = match kind
+    in valid_kinds -> "yes"
+    _              -> "no"
+end
+
+is_dark = match kind
+    in dark_kinds -> "yes"
+    _             -> "no"
+end
+
+f_valid = a <say> $is_valid
+serve /valid $f_valid
+f_dark = a <say> $is_dark
+serve /dark $f_dark

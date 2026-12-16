@@ -49,18 +49,74 @@ func AllPacketOps() []string {
 }
 
 // IsPacketOp reports whether op is one of the 6 OpPacket* wire ops.
-func IsPacketOp(op string) bool {
-	switch op {
-	case OpPacketManifest,
-		OpPacketData,
-		OpPacketHave,
-		OpPacketWant,
-		OpPacketAck,
-		OpPacketSeal:
-		return true
-	default:
-		return false
+const (
+	fariMaxTextBytes        = 2048
+	fariNonMatchingSentinel = "__non_matching__"
+)
+
+func fariIsPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
 	}
+	return true
+}
+
+func fariSanitizeASCII(s string, repl byte) string {
+	if fariIsPrintableASCII(s) {
+		return s
+	}
+	buf := []byte(s)
+	for i, b := range buf {
+		if b < 0x20 || b > 0x7e {
+			buf[i] = repl
+		}
+	}
+	return string(buf)
+}
+
+func fariExactASCII(s string) string {
+	if len(s) > fariMaxTextBytes || !fariIsPrintableASCII(s) {
+		return fariNonMatchingSentinel
+	}
+	return s
+}
+
+func fariPrefixASCII(s string, maxBytes int) string {
+	if len(s) > maxBytes {
+		s = s[:maxBytes]
+	}
+	return fariSanitizeASCII(s, '?')
+}
+
+func fariVisitASCIIChunks(s string, overlap int, fn func(chunk string) bool) {
+	if len(s) <= fariMaxTextBytes {
+		fn(fariSanitizeASCII(s, '|'))
+		return
+	}
+	if overlap <= 0 || overlap >= fariMaxTextBytes {
+		overlap = 64
+	}
+	for start := 0; ; {
+		end := start + fariMaxTextBytes
+		if end > len(s) {
+			end = len(s)
+		}
+		if fn(fariSanitizeASCII(s[start:end], '|')) || end == len(s) {
+			return
+		}
+		start = end - overlap
+	}
+}
+
+func fariEncodeSignedInt(v int) uint64 {
+	return uint64(int64(v)) ^ (uint64(1) << 63)
+}
+
+func IsPacketOp(op string) bool {
+	res, err := DecidePacketOp(DecidePacketOpInput{Op: fariExactASCII(op)})
+	return err == nil && res == "yes"
 }
 
 // PacketBitsetEncoding selects the wire encoding for bitset payloads.

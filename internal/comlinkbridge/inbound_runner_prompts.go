@@ -306,17 +306,10 @@ func escapeControlCharsInJSONStrings(s string) string {
 }
 
 func isStructuralNoiseLine(line string) bool {
-	if line == "" {
-		return true
-	}
-	if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-		return true
-	}
-	switch line {
-	case "{", "}", "[", "]", "},", "],", "---", "===", "***":
-		return true
-	}
-	return false
+	res, err := DecideStructuralNoiseLine(DecideStructuralNoiseLineInput{
+		Line: fariPrefixASCII(line, 16),
+	})
+	return err == nil && res == "yes"
 }
 
 func cleanWorkerFallbackSummary(s string, maxRunes int) string {

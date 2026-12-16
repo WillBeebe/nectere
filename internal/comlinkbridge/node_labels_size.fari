@@ -1,0 +1,15 @@
+fari 2
+# Node hardware core-count size classification for node_labels.
+# Go clamps negative core counts to 0 before calling Fari.
+
+input cores 0
+
+size = match cores
+    0    -> "unknown"
+    < 16 -> "small"
+    < 48 -> "medium"
+    _    -> "large"
+end
+
+out = a <say> $size
+serve /size $out

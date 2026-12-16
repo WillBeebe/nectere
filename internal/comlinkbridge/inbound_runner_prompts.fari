@@ -1,0 +1,18 @@
+fari 2
+# Prompt output structural-noise line classification for inbound_runner_prompts.
+# Go sanitizes non-printable-ASCII bytes and truncates past 2,048 bytes while preserving prefixes.
+
+input line ""
+
+set fence_prefixes "``` ~~~"
+set exact_tokens "{ } [ ] }, ], --- === ***"
+
+noise = match line
+    empty                 -> "yes"
+    starts fence_prefixes -> "yes"
+    in exact_tokens       -> "yes"
+    _                     -> "no"
+end
+
+out = a <say> $noise
+serve /noise $out

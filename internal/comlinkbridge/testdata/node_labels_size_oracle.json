@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "cores": -9223372036854775808,
+      "want": "unknown"
+    },
+    {
+      "cores": -100,
+      "want": "unknown"
+    },
+    {
+      "cores": -1,
+      "want": "unknown"
+    },
+    {
+      "cores": 0,
+      "want": "unknown"
+    },
+    {
+      "cores": 1,
+      "want": "small"
+    },
+    {
+      "cores": 15,
+      "want": "small"
+    },
+    {
+      "cores": 16,
+      "want": "medium"
+    },
+    {
+      "cores": 17,
+      "want": "medium"
+    },
+    {
+      "cores": 47,
+      "want": "medium"
+    },
+    {
+      "cores": 48,
+      "want": "large"
+    },
+    {
+      "cores": 49,
+      "want": "large"
+    },
+    {
+      "cores": 64,
+      "want": "large"
+    },
+    {
+      "cores": 1024,
+      "want": "large"
+    },
+    {
+      "cores": 9223372036854775807,
+      "want": "large"
+    }
+  ]
+}

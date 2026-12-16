@@ -85,25 +85,19 @@ func AllPacketKinds() []PacketKind {
 
 // Valid reports whether k is one of the 8 recognized PacketKind values.
 func (k PacketKind) Valid() bool {
-	switch k {
-	case PacketKindWork,
-		PacketKindReview,
-		PacketKindAudit,
-		PacketKindArtifact,
-		PacketKindBundle,
-		PacketKindReplLog,
-		PacketKindTranscript,
-		PacketKindRelease:
-		return true
-	default:
-		return false
-	}
+	res, err := ClassifyPacketKind(ClassifyPacketKindInput{
+		Kind: fariExactASCII(string(k)),
+	})
+	return err == nil && res.Valid == "yes"
 }
 
 // IsDarkPacketKind reports whether k is a sensitive dark-plane packet kind
 // (transcript or repl_log) that must never be exposed to custody or witness peers.
 func IsDarkPacketKind(k PacketKind) bool {
-	return k == PacketKindTranscript || k == PacketKindReplLog
+	res, err := ClassifyPacketKind(ClassifyPacketKindInput{
+		Kind: fariExactASCII(string(k)),
+	})
+	return err == nil && res.Dark == "yes"
 }
 
 // DefaultCustodyAllowedKinds returns the default PacketKind allowlist for

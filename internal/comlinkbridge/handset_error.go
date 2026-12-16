@@ -71,7 +71,10 @@ func (e *HandsetError) IsLiveHandsetConflict() bool {
 	if e == nil {
 		return false
 	}
-	return strings.ToLower(strings.TrimSpace(e.Code)) == HandsetErrLiveHandsetConflict
+	res, err := ClassifyHandsetError(ClassifyHandsetErrorInput{
+		Code: fariExactASCII(strings.ToLower(strings.TrimSpace(e.Code))),
+	})
+	return err == nil && res.LiveConflict == "yes"
 }
 
 // IsPermanent reports whether the error code indicates a non-retryable configuration,
@@ -80,16 +83,10 @@ func (e *HandsetError) IsPermanent() bool {
 	if e == nil {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(e.Code)) {
-	case HandsetErrUnauthorized,
-		HandsetErrForbidden,
-		HandsetErrRevoked,
-		HandsetErrInvalidConfig,
-		HandsetErrInvalidRequest:
-		return true
-	default:
-		return false
-	}
+	res, err := ClassifyHandsetError(ClassifyHandsetErrorInput{
+		Code: fariExactASCII(strings.ToLower(strings.TrimSpace(e.Code))),
+	})
+	return err == nil && res.Permanent == "yes"
 }
 
 // IsTransient reports whether the error code indicates a temporary connectivity or
@@ -98,15 +95,10 @@ func (e *HandsetError) IsTransient() bool {
 	if e == nil {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(e.Code)) {
-	case HandsetErrUnreachable,
-		HandsetErrTimeout,
-		HandsetErrRateLimited,
-		HandsetErrUnavailable:
-		return true
-	default:
-		return false
-	}
+	res, err := ClassifyHandsetError(ClassifyHandsetErrorInput{
+		Code: fariExactASCII(strings.ToLower(strings.TrimSpace(e.Code))),
+	})
+	return err == nil && res.Transient == "yes"
 }
 
 // SanitizeStatusError normalizes err into a single-line status string with control

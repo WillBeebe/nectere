@@ -1,0 +1,90 @@
+fari 2
+# Inbound runner model-ID marker and permission-policy clamping rules.
+# Go trims/cases strings, sanitizes non-printable-ASCII bytes, and chunks marker text past 2,048 bytes.
+
+input mode        "marker"
+input text        ""
+input prior_match 0
+input policy      ""
+input rank        0
+input requested   ""
+input host_policy ""
+input read_only   0
+input is_verifier 0
+
+phrases model_marker "MODEL_"
+set composer_prefix "composer-"
+
+if mode == "marker"
+    m_res = match prior_match | text
+        1 | _                     -> "yes"
+        _ | contains model_marker -> "yes"
+        _ | _                     -> "no"
+    end
+    f_marker = a <say> $m_res
+    serve /has_marker $f_marker
+else
+    if mode == "composer"
+        c_res = match text
+            "composer"             -> "yes"
+            starts composer_prefix -> "yes"
+            _                      -> "no"
+        end
+        f_comp = a <say> $c_res
+        serve /is_composer $f_comp
+    else
+        if mode == "rank"
+            r_res = match policy
+                ""                 -> "default"
+                "strict"           -> "0"
+                "bounded_research" -> "1"
+                "yolo"             -> "2"
+                _                  -> "0"
+            end
+            f_rank = a <say> $r_res
+            serve /rank $f_rank
+        else
+            if mode == "from_rank"
+                fr_res = match rank
+                    0 -> "strict"
+                    1 -> "bounded_research"
+                    _ -> "yolo"
+                end
+                f_fr = a <say> $fr_res
+                serve /policy $f_fr
+            else
+                if mode == "clamp"
+                    req_r = match requested
+                        ""                 -> 1
+                        "strict"           -> 0
+                        "bounded_research" -> 1
+                        "yolo"             -> 2
+                        _                  -> 0
+                    end
+                    host_r = match host_policy
+                        ""                 -> 1
+                        "strict"           -> 0
+                        "bounded_research" -> 1
+                        "yolo"             -> 2
+                        _                  -> 0
+                    end
+                    eff0 = min(req_r, host_r)
+                    eff = match read_only | is_verifier | eff0
+                        1 | _ | > 1 -> 1
+                        _ | 1 | > 1 -> 1
+                        _ | _ | _   -> eff0
+                    end
+                    clamped = match eff
+                        0 -> "strict"
+                        1 -> "bounded_research"
+                        _ -> "yolo"
+                    end
+                    f_clamped = a <say> $clamped
+                    serve /policy $f_clamped
+                else
+                    fail "unknown inbound_runner_model mode"
+                end
+            end
+        end
+    end
+end
