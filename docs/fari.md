@@ -1,6 +1,6 @@
 # Fari
 
-Use `nex_fari` for a signed conversation between two local swarm members. A worker can ask exactly which proposal another worker meant, get a clarification, and cite the answer in a [Scriptum](scriptum.md) edit. Fari works in ordinary swarms too. It needs no language model, training set, external service or separate installation.
+Use `nex_fari` for a signed conversation between two local swarm members (see [fari.fyi](https://fari.fyi) for the protocol overview). A worker can ask exactly which proposal another worker meant, get a clarification, and cite the answer in a [Scriptum](scriptum.md) edit. Fari works in ordinary swarms too. It needs no language model, training set, external service or separate installation.
 
 For Go callers, the [public Fari package](../fari/README.md) implements the Fari v0 (`fari/stream/v0`) and v1 (`fari/stream/v1`) frame grammar, decision verification and a binding for accepted Comlink handset calls. `nex_fari` uses `fari/stream/v1` by default; `fari/stream/v0` remains supported for Go callers (`fari.New`) and legacy citations.
 
@@ -66,7 +66,7 @@ and needs a complete replacement. Each yes raises that note by one octave.
 The program compares the request with the eligible pattern and returns
 `rows` or `full` at `/snapshot`.
 
-With `faric` on PATH (the compiler is kept private while undergoing cryptographic review before publication), play the two branches from the repository root.
+With `faric` on PATH (built from `wire/cmd/faric` in [`WillBeebe/fari`](https://github.com/WillBeebe/fari); experimental and not yet independently audited), play the two branches from the repository root.
 
 ```sh
 out=$(mktemp -d)
