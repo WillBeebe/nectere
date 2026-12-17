@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "claude-nectere",
   "display_name": "Nectere",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "description": "Run coordinated multi-agent swarms in Claude Desktop with inline swarm cards, shared-codebase coordination, independent verification, and opt-in multi-machine routing.",
   "author": {
     "name": "Will Beebe"
