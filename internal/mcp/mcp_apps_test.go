@@ -1697,6 +1697,38 @@ const runHostHarness = async (setupFn, bodyFn) => {
   globalThis.__mockAppHeight = 320;
   delete globalThis.openai;
   globalThis.window = globalThis;
+  if (typeof globalThis.URL !== "function") {
+    globalThis.URL = function(raw) {
+      const s = String(raw || "");
+      const hi = s.indexOf("#");
+      const hash = hi >= 0 ? s.slice(hi) : "";
+      const noHash = hi >= 0 ? s.slice(0, hi) : s;
+      const qi = noHash.indexOf("?");
+      const base = qi >= 0 ? noHash.slice(0, qi) : noHash;
+      const map = new Map();
+      if (qi >= 0) {
+        for (const kv of noHash.slice(qi + 1).split("&")) {
+          if (!kv) continue;
+          const eq = kv.indexOf("=");
+          const k = decodeURIComponent((eq >= 0 ? kv.slice(0, eq) : kv).replace(/\+/g, " "));
+          const v = decodeURIComponent((eq >= 0 ? kv.slice(eq + 1) : "").replace(/\+/g, " "));
+          map.set(k, v);
+        }
+      }
+      this.searchParams = {
+        get: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
+        set: (k, v) => { map.set(String(k), String(v)); },
+        delete: (k) => { map.delete(String(k)); },
+        toString: () => Array.from(map.entries()).map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(v)).join("&"),
+      };
+      Object.defineProperty(this, "href", {
+        get: () => {
+          const qs = this.searchParams.toString();
+          return base + (qs ? "?" + qs : "") + hash;
+        },
+      });
+    };
+  }
   globalThis.parent = { postMessage: (msg) => posted.push(msg) };
   globalThis.ResizeObserver = undefined;
   globalThis.setTimeout = () => 1;

@@ -1426,6 +1426,7 @@ func TestComputeOps_DropAndReconnectRecovery(t *testing.T) {
 }
 
 func TestComputeOps_RingReplacementFailsInFlightRPCAndClearsStaleQuote(t *testing.T) {
+	isolateComlinkEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -1898,6 +1899,7 @@ func (mockComputeWRSwarmAPI) AuthorizeRemoteWorkReportCodeSync(_, _, taskName st
 }
 
 func TestComputeOps_DelayedWorkReportCannotPopulateReplacedOrHandshakingCircuit(t *testing.T) {
+	isolateComlinkEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

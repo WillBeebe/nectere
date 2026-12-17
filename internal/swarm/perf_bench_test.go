@@ -833,6 +833,7 @@ func TestPerf_ConcurrentLRUEvictionRaceWithReadBoardEnsureHydrated(t *testing.T)
 
 func TestPerf_SpawnMembersMixed_Over64WorkersNoDeadlock(t *testing.T) {
 	t.Setenv(EnvStoreBackend, StoreBackendSQLite)
+	t.Setenv(EnvMaxLocalActive, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ls := newFakeSwarmLS()

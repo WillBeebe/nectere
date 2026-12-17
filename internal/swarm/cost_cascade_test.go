@@ -168,6 +168,8 @@ func syntheticMultiBucketProfile() modelprofile.Profile {
 
 func withSyntheticMultiBucketProfile(t *testing.T) {
 	t.Helper()
+	t.Setenv(Env3PVerifierFloorPct, "")
+	t.Setenv(EnvWTUOpBFloorPct, "")
 	t.Cleanup(modelprofile.SetActiveForTest(syntheticMultiBucketProfile()))
 }
 

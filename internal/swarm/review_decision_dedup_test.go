@@ -191,6 +191,7 @@ func TestReviewDecisionDedup_RemoteOnlyFallbackWhenJevRunnerNil(t *testing.T) {
 }
 
 func TestReviewDecisionDedup_LocalDecisionsFallbackWhenJevRunnerNil(t *testing.T) {
+	t.Setenv(decisions.EnvActiveHooks, "cost_router,dag_reflex,dissent_triage")
 	var dissentCalls atomic.Int32
 	var reflexCalls atomic.Int32
 
@@ -337,6 +338,7 @@ func TestReviewDecisionDedup_BatchSuppressesDuplicateDissentTriage(t *testing.T)
 }
 
 func TestReviewDecisionDedup_BatchFallbackWhenJevRunnerNil(t *testing.T) {
+	t.Setenv(decisions.EnvActiveHooks, "cost_router,dag_reflex,dissent_triage")
 	var dissentCalls atomic.Int32
 	var reflexCalls atomic.Int32
 

@@ -93,6 +93,8 @@ func TestNC1_AttenuatedSubRolesAndStrictRequiredWitnessesBan(t *testing.T) {
 }
 
 func TestNC1_QuotaClassRoutingAndVerifierReserve(t *testing.T) {
+	t.Setenv(Env3PVerifierFloorPct, "")
+	t.Setenv(EnvWTUOpBFloorPct, "")
 	stdAlias := ModelForCostTier(CostTierStandard)
 	for _, tc := range []struct{ role, qc, want string }{
 		{RoleWorker, QuotaClassStandard, stdAlias},

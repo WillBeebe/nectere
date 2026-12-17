@@ -538,7 +538,7 @@ N.api.clearEtagCache();
 }
 
 func TestScaleTighten_BackdropAndGyroOcclusionBackoff(t *testing.T) {
-	prelude := `
+	prelude := jsDOMShim + `
 let fakeNow = 1000;
 let nextTimerId = 1;
 let nextRafId = 1;
