@@ -4,10 +4,12 @@
   const {
     HAS_CANVAS, LA_CHANNEL_NAME, LA_STORAGE_KEY,
     LA_TEX_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_THEME_ALIASES, getPlasmaBrightnessFactor,
-    gyroSchedule, isGhostBucket, isLightMode, isPlanDetailOpen, isUiPaused,
+    gyroSchedule, isLightMode, isPlanDetailOpen, isUiPaused,
     normalizeGraphBgTexture, normalizeGraphBgTheme, prefersReducedMotion,
     subscribeDetail, visibilityApi, getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
-    syncTextureButtons, createGlProgram, drawBackdropCanvas2D,
+    syncTextureButtons, syncBackdropSettingsButtons, bindBackdropPrefControls,
+    startBackdropTiltSensor, sampleBackdropNodes, BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES,
+    createGlProgram, drawBackdropCanvas2D, resetStrokeBins,
   } = G;
 
   const LA_VERT_SRC = `
@@ -102,7 +104,7 @@
       vec2 local = vec2(localTop.x, 1.0 - localTop.y);
 
       HP vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
-      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.25);
+      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.05);
       HP vec2 worldCss = (screenCss - uOrigin) / z;
       vec2 screenNorm = (fragTopPx / max(uRes, vec2(1.0))) - 0.5;
 
@@ -330,7 +332,7 @@
     const noop = {
       syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
       emitPulse() {}, injectSlosh() {}, setGravityTarget() {}, recalibrateTilt() {},
-      resize() {}, setTheme() {}, getTheme: () => 'off',
+      resize() {}, releaseNow() {}, setTheme() {}, getTheme: () => 'off',
       setTexture(tex) {
         const next = normalizeGraphBgTexture(tex);
         G.currentGraphBgTexture = next;
@@ -369,10 +371,47 @@
     }
 
     // Create backing canvas positioned cleanly beneath viewport SVG (no graph toolbar controls; settings-only)
-    const canvas = document.createElement('canvas');
-    canvas.className = 'living-grid-canvas';
-    canvas.setAttribute('aria-hidden', 'true');
-    surface.insertBefore(canvas, surface.firstChild);
+    let canvas = null;
+    let needsCanvasSwap = false;
+    let releasingGl = false;
+    const boundPrefListeners = [];
+    const clearStrokeBins = () => {
+      if (typeof resetStrokeBins === 'function') resetStrokeBins(strokeBins);
+      else for (let i = 0; i < strokeBins.length; i++) if (strokeBins[i].length) strokeBins[i] = [];
+    };
+
+    function createCanvasEl() {
+      const cv = document.createElement('canvas');
+      cv.className = 'living-grid-canvas';
+      cv.setAttribute('aria-hidden', 'true');
+      cv.style.display = 'none';
+      cv.addEventListener?.('webglcontextlost', onCtxLost);
+      cv.addEventListener?.('webglcontextrestored', onCtxRestored);
+      return cv;
+    }
+
+    function unmountCanvas(cv) {
+      if (!cv) return;
+      cv.removeEventListener?.('webglcontextlost', onCtxLost);
+      cv.removeEventListener?.('webglcontextrestored', onCtxRestored);
+      try { if (cv.width !== 0) cv.width = 0; if (cv.height !== 0) cv.height = 0; } catch (_) {}
+      if (typeof cv.remove === 'function') cv.remove();
+      else cv.parentNode?.removeChild?.(cv);
+    }
+
+    function swapCanvas() {
+      const prev = canvas;
+      const next = createCanvasEl();
+      if (prev?.parentNode?.insertBefore) prev.parentNode.insertBefore(next, prev);
+      else surface.insertBefore(next, surface.firstChild || null);
+      canvas = next;
+      needsCanvasSwap = false;
+      unmountCanvas(prev);
+      return next;
+    }
+
+    canvas = createCanvasEl();
+    surface.insertBefore(canvas, surface.firstChild || null);
 
     let activeAtlas = null;
     let uploadedTexture = '';
@@ -467,9 +506,9 @@
     let neutralX = null;
     let neutralY = null;
 
-    const MAX_SYNC_NODES = 128;
+    const MAX_SYNC_NODES = BACKDROP_MAX_SYNC_NODES;
     const nodeUniform = new Float32Array(12 * 4);
-    const NODE_PRIO = Object.freeze({ running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 });
+    const NODE_PRIO = BACKDROP_NODE_PRIO;
     const rankedScratch = [];
     const lut2d = new Array(16);
     const strokeBins = Array.from({ length: 16 }, () => []);
@@ -519,76 +558,59 @@
     }
 
     function tryStartMobileTiltSensor() {
-      if (destroyed || theme === 'off' || isUiPaused() || prefersReducedMotion() || sensorCleanup) return;
-      if (!isCoarsePointer()) return;
-      // Respect Permissions-Policy cleanly (zero exceptions/noise inside sandboxed iframes like SafeContentFrame)
-      const fp = document.permissionsPolicy || document.featurePolicy;
-      if (fp && typeof fp.allowsFeature === 'function' && fp.allowsFeature('accelerometer') === false) {
-        sensorMode = 'touch';
-        return;
-      }
-      // Prefer low-power 20Hz GravitySensor on Android Chrome (matches slow Viscous Mercury rhythm)
-      if (typeof root.GravitySensor === 'function') {
-        try {
-          const gs = new root.GravitySensor({ frequency: 20 });
-          const onRead = () => {
-            liveSensorOn = true;
-            sensorMode = 'gravity';
-            applyGravitySample(-gs.x / 9.81, gs.y / 9.81);
-          };
-          const onErr = () => {
-            try { gs.stop(); } catch (_) {}
-            sensorCleanup = null;
-            liveSensorOn = false;
-            sensorMode = 'touch';
-          };
-          gs.addEventListener('reading', onRead);
-          gs.addEventListener('error', onErr);
-          sensorCleanup = () => {
-            gs.removeEventListener?.('reading', onRead);
-            gs.removeEventListener?.('error', onErr);
-            try { gs.stop(); } catch (_) {}
-          };
-          gs.start();
-          return;
-        } catch (_) {
-          sensorCleanup = null;
-        }
-      }
-      // Fallback: DeviceOrientationEvent (works on standalone HTTPS tabs; iOS requires explicit gesture permission)
-      if (typeof root.DeviceOrientationEvent !== 'undefined'
-          && typeof root.DeviceOrientationEvent.requestPermission !== 'function'
-          && typeof root.addEventListener === 'function') {
-        let lastOrientTs = 0;
-        const onOrient = (ev) => {
-          if (ev.gamma == null || ev.beta == null) return;
-          const now = Date.now();
-          if (now - lastOrientTs < 45) return; // cap at ~22Hz
-          lastOrientTs = now;
-          liveSensorOn = true;
-          sensorMode = 'orientation';
-          applyGravitySample(ev.gamma / 55, (ev.beta - 45) / 55);
-        };
-        root.addEventListener('deviceorientation', onOrient, { passive: true });
-        sensorCleanup = () => root.removeEventListener?.('deviceorientation', onOrient);
+      if (destroyed || theme === 'off' || isUiPaused() || prefersReducedMotion() || sensorCleanup || !isCoarsePointer()) return;
+      sensorCleanup = startBackdropTiltSensor(applyGravitySample, (mode, live, clearCleanup) => {
+        sensorMode = mode;
+        liveSensorOn = live;
+        if (clearCleanup) sensorCleanup = null;
+      });
+    }
+
+    function destroyGlHandles(ctx, tex, buf, prog) {
+      if (!ctx) return;
+      if (canvas) canvas._laReleased = true;
+      needsCanvasSwap = true;
+      releasingGl = true;
+      try {
+        if (tex) ctx.deleteTexture?.(tex);
+        if (buf) ctx.deleteBuffer?.(buf);
+        if (prog) ctx.deleteProgram?.(prog);
+        ctx.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+      } catch (_) {
+      } finally {
+        releasingGl = false;
       }
     }
 
+    function releaseGlResources() {
+      const curGl = gl;
+      const curState = glState;
+      gl = null;
+      glState = null;
+      uploadedTexture = '';
+      destroyGlHandles(curGl, curState?.tex, curState?.buf, curState?.prog);
+    }
+
     function initWebGL() {
+      let ctx = null;
+      let prog = null;
+      let buf = null;
+      let tex = null;
       try {
+        if (!canvas) return false;
         const opts = { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power', preserveDrawingBuffer: false };
-        const ctx = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
+        ctx = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
         if (!ctx) return false;
-        const prog = createGlProgram(ctx, LA_VERT_SRC, LA_FRAG_SRC);
-        if (!prog) return false;
-        const buf = ctx.createBuffer();
+        prog = createGlProgram(ctx, LA_VERT_SRC, LA_FRAG_SRC);
+        if (!prog) throw new Error('gl program');
+        buf = ctx.createBuffer();
         ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
         ctx.bufferData(ctx.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), ctx.STATIC_DRAW);
         const aPos = ctx.getAttribLocation(prog, 'aPos');
         ctx.enableVertexAttribArray(aPos);
         ctx.vertexAttribPointer(aPos, 2, ctx.FLOAT, false, 0, 0);
 
-        const tex = ctx.createTexture();
+        tex = ctx.createTexture();
         ctx.activeTexture(ctx.TEXTURE0);
         ctx.bindTexture(ctx.TEXTURE_2D, tex);
         ctx.pixelStorei(ctx.UNPACK_ALIGNMENT, 1);
@@ -613,15 +635,19 @@
         };
         return true;
       } catch (_) {
+        destroyGlHandles(ctx, tex, buf, prog);
         gl = null;
         glState = null;
+        uploadedTexture = '';
         return false;
       }
     }
 
     function initCanvas2D() {
-      if (gl) return false;
+      if (gl || destroyed) return false;
       try {
+        if (needsCanvasSwap) swapCanvas();
+        if (!canvas) return false;
         ctx2d = canvas.getContext('2d', { alpha: false });
         return Boolean(ctx2d);
       } catch (_) {
@@ -651,15 +677,27 @@
         uploadAtlas();
         return true;
       }
-      if (rendererTried || destroyed) return false;
+      if (rendererTried || destroyed || theme === 'off' || isUiPaused() || !isSurfaceDomVisible(true)) return false;
       rendererTried = true;
+      if (!canvas || needsCanvasSwap) swapCanvas();
       ensureAtlas();
       hasRenderer = initWebGL() || initCanvas2D();
+      if (!hasRenderer && needsCanvasSwap && !destroyed) swapCanvas();
       return hasRenderer;
     }
 
     function releaseBackingStore() {
-      if (canvas.width !== 0 || canvas.height !== 0) {
+      if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
+      hiddenReleaseTimer = 0;
+      const hadCtx = Boolean(gl || ctx2d || hasRenderer);
+      releaseGlResources();
+      ctx2d = null;
+      hasRenderer = false;
+      rendererTried = false;
+      if (hadCtx) needsCanvasSwap = true;
+      activeAtlas = null;
+      clearStrokeBins();
+      if (canvas && (canvas.width !== 0 || canvas.height !== 0)) {
         canvas.width = 0;
         canvas.height = 0;
       }
@@ -667,13 +705,23 @@
       cssH = 0;
     }
 
-    function computeRenderScale(w, h) {
-      const area = Math.max(1, w * h);
-      const budget = (isCoarsePointer() || Math.max(w, h) <= 920)
+    function releaseNow() {
+      stopLoop();
+      stopTiltSensor();
+      releaseBackingStore();
+      if (canvas) canvas.style.display = 'none';
+    }
+
+    function backdropPixelBudget(w, h) {
+      return (isCoarsePointer() || Math.max(w, h) <= 920)
         ? MAX_BACKDROP_PIXELS_MOBILE
         : MAX_BACKDROP_PIXELS_DESKTOP;
-      const budgetScale = Math.sqrt(budget / area);
-      return Math.max(0.28, Math.min(NATIVE_GLYPH_SCALE, budgetScale));
+    }
+
+    function computeRenderScale(w, h) {
+      const area = Math.max(1, w * h);
+      const budgetScale = Math.sqrt(backdropPixelBudget(w, h) / area);
+      return Math.min(NATIVE_GLYPH_SCALE, budgetScale);
     }
 
     function measureOriginBase() {
@@ -745,21 +793,55 @@
       }
     }
 
-    function resize() {
-      if (destroyed) return;
-      if (theme === 'off' || !hasRenderer) {
-        releaseBackingStore();
-        return;
-      }
+    function measureSurfaceBox() {
       const r = surface.getBoundingClientRect();
       surfLeft = r.left || 0;
       surfTop = r.top || 0;
-      const w = Math.floor(r.width || surface.clientWidth || 0);
-      const h = Math.floor(r.height || surface.clientHeight || 0);
-      if (w < 8 || h < 8) return;
+      return {
+        w: Math.floor(r.width || surface.clientWidth || 0),
+        h: Math.floor(r.height || surface.clientHeight || 0),
+      };
+    }
+
+    function isSurfaceDomVisible(remeasure = false) {
+      if (destroyed || theme === 'off' || !surfaceInViewport || isUiPaused() || surface.isConnected === false || !canvas?.isConnected) return false;
+      if (isPlanDetailOpen() && (typeof surface.closest !== 'function' || !surface.closest('#plan-detail, #sw-outcome, #confirm-dialog, dialog[open]'))) return false;
+      if (typeof surface.closest === 'function' && surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) return false;
+      if (remeasure || cssW < 8 || cssH < 8) {
+        const box = measureSurfaceBox();
+        return box.w >= 8 && box.h >= 8;
+      }
+      return true;
+    }
+
+    function resize() {
+      if (destroyed) return;
+      if (theme === 'off') {
+        releaseBackingStore();
+        return;
+      }
+      const { w, h } = measureSurfaceBox();
+      if (w < 8 || h < 8) {
+        releaseBackingStore();
+        return;
+      }
+      if (isUiPaused() || !isSurfaceDomVisible(false)) return;
+      if (!hasRenderer) {
+        if (!ensureRenderer()) {
+          releaseBackingStore();
+          return;
+        }
+        applyThemeVisuals(false);
+        tryStartMobileTiltSensor();
+      }
+      const budget = backdropPixelBudget(w, h);
       const nextScale = computeRenderScale(w, h);
-      const pw = Math.max(1, Math.round(w * nextScale));
-      const ph = Math.max(1, Math.round(h * nextScale));
+      let pw = Math.max(1, Math.round(w * nextScale));
+      let ph = Math.max(1, Math.round(h * nextScale));
+      if (pw * ph > budget) {
+        pw = Math.max(1, Math.floor(w * nextScale));
+        ph = Math.max(1, Math.floor(h * nextScale));
+      }
       if (w !== cssW || h !== cssH || Math.abs(nextScale - dpr) > 0.002 || canvas.width !== pw || canvas.height !== ph) {
         cssW = w;
         cssH = h;
@@ -779,10 +861,7 @@
     }
 
     function isSurfaceVisible() {
-      if (destroyed || theme === 'off' || !hasRenderer || !surfaceInViewport || isUiPaused() || !canvas.isConnected) return false;
-      if (isPlanDetailOpen() && (typeof surface.closest !== 'function' || !surface.closest('#plan-detail, dialog[open]'))) return false;
-      if (typeof surface.closest === 'function' && surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) return false;
-      return cssW > 8 && cssH > 8;
+      return Boolean(hasRenderer && isSurfaceDomVisible(false) && cssW >= 8 && cssH >= 8);
     }
 
     function drawWebGL() {
@@ -851,8 +930,9 @@
     function pauseBackdrop(releaseDelayMs) {
       stopLoop();
       stopTiltSensor();
-      clearTimeout(hiddenReleaseTimer);
+      if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
       hiddenReleaseTimer = 0;
+      clearStrokeBins();
       if (releaseDelayMs === 0) {
         releaseBackingStore();
       } else if (releaseDelayMs > 0 && typeof root.setTimeout === 'function') {
@@ -864,9 +944,10 @@
     }
 
     function resumeBackdrop(hydrate) {
-      clearTimeout(hiddenReleaseTimer);
+      if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
       hiddenReleaseTimer = 0;
       if (destroyed || theme === 'off' || isUiPaused() || !ensureRenderer()) return;
+      applyThemeVisuals(false);
       refreshTheme();
       resize();
       if (!isSurfaceVisible()) return;
@@ -988,19 +1069,12 @@
       rafId = root.requestAnimationFrame(tick);
     }
 
-    function syncSettingsButtons(activeTheme) {
-      if (typeof document.querySelectorAll !== 'function') return;
-      document.querySelectorAll('[data-pref-graph-bg]').forEach((btn) => {
-        const isOn = normalizeGraphBgTheme(btn.getAttribute('data-pref-graph-bg')) === activeTheme;
-        btn.classList.toggle('active', isOn);
-        btn.setAttribute('aria-pressed', String(isOn));
-      });
-    }
+    const syncSettingsButtons = syncBackdropSettingsButtons;
 
     function applyThemeVisuals(instant = false) {
       surface.setAttribute('data-living-grid', theme);
       surface.setAttribute('data-living-texture', texture);
-      canvas.style.display = theme === 'off' || !hasRenderer ? 'none' : '';
+      if (canvas) canvas.style.display = theme === 'off' || !hasRenderer ? 'none' : '';
       syncSettingsButtons(theme);
       syncTextureButtons(texture);
       N.ui?.setPlasmaSliderHue?.(theme);
@@ -1045,7 +1119,8 @@
       surface.setAttribute('data-living-texture', next);
       syncTextureButtons(next);
       activeAtlas = null;
-      if (theme !== 'off') {
+      clearStrokeBins();
+      if (theme !== 'off' && hasRenderer) {
         uploadAtlas();
         drawDirty = true;
         if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
@@ -1110,26 +1185,11 @@
     }
 
     function bindSettingsControls() {
-      if (typeof document.querySelectorAll !== 'function') return;
-      document.querySelectorAll('[data-pref-graph-bg]').forEach((btn) => {
-        if (btn.dataset.prefGraphBgBound === '1') return;
-        btn.dataset.prefGraphBgBound = '1';
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          setTheme(btn.getAttribute('data-pref-graph-bg'), { persist: true });
-        });
-      });
-      document.querySelectorAll('[data-pref-graph-tex], [data-pref-graph-texture], [data-pref-graph-bg-texture]').forEach((btn) => {
-        if (btn.dataset.prefGraphTexBound === '1') return;
-        btn.dataset.prefGraphTexBound = '1';
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const raw = btn.getAttribute('data-pref-graph-tex')
-            || btn.getAttribute('data-pref-graph-texture')
-            || btn.getAttribute('data-pref-graph-bg-texture');
-          setTexture(raw, { persist: true });
-        });
-      });
+      bindBackdropPrefControls(
+        boundPrefListeners,
+        (raw) => setTheme(raw, { persist: true }),
+        (raw) => setTexture(raw, { persist: true })
+      );
       syncSettingsButtons(theme);
       syncTextureButtons(texture);
     }
@@ -1157,25 +1217,38 @@
         .catch(() => {});
     }
 
-    // Handle WebGL context loss/restore cleanly
-    canvas.addEventListener('webglcontextlost', (e) => {
-      e.preventDefault();
+    // Handle WebGL context loss/restore cleanly (swap <canvas> before 2D fallback so getContext('2d') never returns null)
+    function onCtxLost(e) {
+      const target = e?.currentTarget || e?.target;
+      if (destroyed || releasingGl || (target && (target !== canvas || target._laReleased))) return;
+      e?.preventDefault?.();
       stopLoop();
+      stopTiltSensor();
       gl = null;
       glState = null;
+      uploadedTexture = '';
+      clearStrokeBins();
+      swapCanvas();
       hasRenderer = initCanvas2D();
-      if (hasRenderer) schedule();
-    });
-    canvas.addEventListener('webglcontextrestored', () => {
+      if (hasRenderer && !isUiPaused() && theme !== 'off') {
+        applyThemeVisuals(true);
+        resize();
+        schedule();
+      }
+    }
+    function onCtxRestored(e) {
+      const target = e?.currentTarget || e?.target;
+      if (destroyed || (target && target !== canvas) || theme === 'off' || isUiPaused()) return;
       ctx2d = null;
       uploadedTexture = '';
       ensureAtlas();
       hasRenderer = initWebGL();
       if (hasRenderer) {
+        applyThemeVisuals(false);
         resize();
         schedule();
       }
-    });
+    }
 
     // Observe surface resizes, theme mutations, and tab visibility
     let ro = null;
@@ -1227,25 +1300,37 @@
       root.addEventListener('pagehide', onPageHide);
     }
 
-    let subtabMo = null;
-    const subtabPanel = typeof surface.closest === 'function' ? surface.closest('.subtab-panel') : null;
-    if (subtabPanel && typeof root.MutationObserver === 'function') {
-      subtabMo = new root.MutationObserver(() => {
-        if (subtabPanel.classList.contains('active')) {
-          resumeBackdrop(false);
-          gyroSchedule?.();
-        } else {
-          pauseBackdrop(0);
-        }
-      });
-      subtabMo.observe(subtabPanel, { attributes: true, attributeFilter: ['class'] });
+    let visDomMo = null;
+    if (typeof root.MutationObserver === 'function' && typeof surface.closest === 'function') {
+      const targets = new Set();
+      for (const el of [
+        surface,
+        surface.closest('.tab-panel'),
+        surface.closest('.subtab-panel'),
+        surface.closest('#sw-ov-graph-view'),
+        surface.closest('#swarm-workspace'),
+        surface.closest('#swarm-empty'),
+      ]) {
+        if (el) targets.add(el);
+      }
+      if (targets.size > 0) {
+        visDomMo = new root.MutationObserver(() => {
+          if (surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) {
+            pauseBackdrop(0);
+          } else {
+            resumeBackdrop(false);
+            gyroSchedule?.();
+          }
+        });
+        targets.forEach((el) => visDomMo.observe(el, { attributes: true, attributeFilter: ['class', 'hidden'] }));
+      }
     }
 
-    if (theme !== 'off') ensureRenderer();
+    if (theme !== 'off' && !isUiPaused() && isSurfaceDomVisible(true)) ensureRenderer();
     refreshTheme();
     bindSettingsControls();
     applyThemeVisuals(true);
-    if (theme !== 'off' && !isUiPaused()) {
+    if (theme !== 'off' && hasRenderer && !isUiPaused()) {
       resize();
       if (isSurfaceVisible()) {
         tryStartMobileTiltSensor();
@@ -1258,36 +1343,7 @@
       syncGraph({ orientation: orient, zoom: z, nodes, pos }) {
         zoom = Math.max(0.65, Math.min(2.0, Number(z) || 1));
         targetWindAng = orient === 'LR' ? 0.24 : 0.62;
-        const list = Array.isArray(nodes) ? nodes : [];
-        let hasRunning = false;
-        let allDone = list.length > 0;
-        let sampled = list;
-        if (list.length > MAX_SYNC_NODES) {
-          const hot = [];
-          for (let i = 0; i < list.length; i++) {
-            const n = list[i];
-            if (n.bucket === 'running') hasRunning = true;
-            if (allDone && n.bucket !== 'ok' && !isGhostBucket(n.bucket)) allDone = false;
-            if ((NODE_PRIO[n.bucket] || 0) >= 3 && (!pos || pos.has(n.key))) hot.push(n);
-          }
-          if (hot.length >= MAX_SYNC_NODES) {
-            sampled = new Array(MAX_SYNC_NODES);
-            for (let i = 0; i < MAX_SYNC_NODES; i++) sampled[i] = hot[Math.floor((i * hot.length) / MAX_SYNC_NODES)];
-          } else {
-            sampled = hot;
-            for (let i = 0; i < MAX_SYNC_NODES && sampled.length < MAX_SYNC_NODES; i++) {
-              const cand = list[Math.floor((i * list.length) / MAX_SYNC_NODES)];
-              const p = NODE_PRIO[cand.bucket] || 0;
-              if (p > 0 && p < 3 && (!pos || pos.has(cand.key))) sampled.push(cand);
-            }
-          }
-        } else {
-          for (let i = 0; i < list.length; i++) {
-            const b = list[i].bucket;
-            if (b === 'running') hasRunning = true;
-            if (allDone && b !== 'ok' && !isGhostBucket(b)) allDone = false;
-          }
-        }
+        const { sampled, hasRunning, allDone } = sampleBackdropNodes(nodes, pos);
         activeGraphData = { nodes: sampled, pos: pos || null };
         calmTarget = hasRunning ? 0.08 : (allDone ? 0.82 : 0.35);
         hasSvgBase = false;
@@ -1295,7 +1351,7 @@
         nodesDirty = true;
         drawDirty = true;
         if (theme !== 'off') {
-          if (cssW < 8 || cssH < 8) resize();
+          if (!hasRenderer || cssW < 8 || cssH < 8) resize();
           if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') {
             syncOriginAndNodes();
             drawFrame();
@@ -1305,9 +1361,12 @@
         }
       },
       syncViewport(nextZoom) {
-        if (typeof nextZoom === 'number' && nextZoom > 0 && nextZoom !== zoom) {
-          zoom = nextZoom;
-          hasSvgBase = false;
+        if (typeof nextZoom === 'number' && Number.isFinite(nextZoom) && nextZoom > 0) {
+          const clamped = Math.max(0.65, Math.min(2.0, nextZoom));
+          if (clamped !== zoom) {
+            zoom = clamped;
+            hasSvgBase = false;
+          }
         }
         originDirty = true;
         nodesDirty = true;
@@ -1381,6 +1440,7 @@
         schedule();
       },
       resize,
+      releaseNow,
       setTheme,
       getTheme: () => theme,
       setTexture,
@@ -1389,8 +1449,8 @@
       getBrightness: () => Math.round(tgtBright * 100),
       getPerfStats: () => ({
         draws: drawCount,
-        backingW: canvas.width,
-        backingH: canvas.height,
+        backingW: canvas?.width || 0,
+        backingH: canvas?.height || 0,
         renderScale: Number(dpr.toFixed(3)),
         targetFps: lastTargetFps,
         sloshSpeed: Number(sloshSpeed.toFixed(3)),
@@ -1402,13 +1462,18 @@
       }),
       hydrateFromServerPrefs,
       destroy() {
+        if (destroyed) return;
         destroyed = true;
-        stopLoop();
-        stopTiltSensor();
-        clearTimeout(hiddenReleaseTimer);
+        releaseNow();
+        for (let i = 0; i < boundPrefListeners.length; i++) {
+          const { el, handler, key } = boundPrefListeners[i];
+          el?.removeEventListener?.('click', handler);
+          if (el?.dataset) delete el.dataset[key];
+        }
+        boundPrefListeners.length = 0;
         ro?.disconnect();
         mo?.disconnect();
-        subtabMo?.disconnect();
+        visDomMo?.disconnect();
         surfaceIO?.disconnect();
         unsubVis?.();
         unsubDetail?.();
@@ -1418,29 +1483,17 @@
           root.removeEventListener('focus', onFocus);
           root.removeEventListener('pagehide', onPageHide);
         }
-        if (gl && glState) {
-          try {
-            if (glState.tex) gl.deleteTexture(glState.tex);
-            if (glState.buf) gl.deleteBuffer(glState.buf);
-            if (glState.prog) gl.deleteProgram(glState.prog);
-            gl.getExtension('WEBGL_lose_context')?.loseContext?.();
-          } catch (_) {}
-        }
-        gl = null;
-        glState = null;
-        ctx2d = null;
         activeGraphData = { nodes: [], pos: null };
         rankedScratch.length = 0;
-        strokeBins.forEach((b) => { b.length = 0; });
+        clearStrokeBins();
         if (surface._laProbe) { surface._laProbe.remove?.(); delete surface._laProbe; }
-        releaseBackingStore();
-        canvas.remove();
+        unmountCanvas(canvas);
+        canvas = null;
+        if (N.livingGrid === api) N.livingGrid = null;
       },
     };
     N.livingGrid = api;
     return api;
   }
-
-
   G.createLivingAsciiGrid = createLivingAsciiGrid;
 })(window);

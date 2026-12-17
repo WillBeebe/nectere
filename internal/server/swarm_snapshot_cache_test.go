@@ -106,16 +106,25 @@ func makeRichSyntheticSnapshot() *swarm.SwarmSnapshot {
 				Name:               "t-heavy",
 				Purpose:            longASCII,
 				AcceptanceCriteria: longAC,
-				Scope:              "swarm/t-heavy",
-				Status:             swarm.TaskStatusAccepted,
-				Assignee:           "w-heavy",
-				TaskID:             "tid-1",
-				Outputs:            []string{"output"},
-				FailureOutputs:     []string{"partial"},
-				RequiredWitnesses:  []string{"v1", "v2"},
-				DissentPolicy:      "block_fast",
-				PendingDeps:        []swarm.PendingTaskDep{{Input: "in", TaskName: "t-clean", Slot: "output"}},
-				Lease:              &nex.TaskLease{GoalID: "goal-1", TaskID: "tid-1", Generation: 1},
+				Scope:                 "swarm/t-heavy",
+				Status:                swarm.TaskStatusAccepted,
+				Assignee:              "w-heavy",
+				TaskID:                "tid-1",
+				Outputs:               []string{"output"},
+				FailureOutputs:        []string{"partial"},
+				RequiredWitnesses:     []string{"v1", "v2"},
+				DissentPolicy:         "block_fast",
+				PendingDeps:           []swarm.PendingTaskDep{{Input: "in", TaskName: "t-clean", Slot: "output"}},
+				OwnedPaths:            []string{"a.go", "b.go", "c.go", "d.go", "e.go"},
+				ReadPaths:             []string{"r1.go", "r2.go"},
+				ContextRefs:           []swarm.ContextRef{{TaskName: "t-clean", Slot: "output"}},
+				ResolutionReason:      "all checks passed",
+				HoldReason:            "waiting for review",
+				PriorSplitCalibration: "prior split note",
+				SuccessorSpecs:        []string{"spec-1"},
+				MissingObligations:    []string{"ob-1"},
+				LifecycleReceipt:      &swarm.TaskLifecycleReceipt{Version: 1, SwarmID: "swm-synth-1", TaskName: "t-heavy", FromStatus: "active", ToStatus: "accepted", Actor: "coordinator"},
+				Lease:                 &nex.TaskLease{GoalID: "goal-1", TaskID: "tid-1", Generation: 1},
 				Result:             &nex.TaskResult{Outcome: nex.TaskAccepted},
 				ReportAttestation:  &nex.ExecutionAttestation{ProviderFamily: "test"},
 				ReportHash:         "rhash-1",
@@ -157,12 +166,12 @@ func makeRichSyntheticSnapshot() *swarm.SwarmSnapshot {
 				Name:               "t-clean",
 				Purpose:            exact160,
 				AcceptanceCriteria: exact160,
-				Scope:              "swarm/t-clean",
 				Status:             swarm.TaskStatusUnclaimed,
 				Outputs:            []string{"output"},
 				FailureOutputs:     []string{},
 				DissentPolicy:      "block",
 				ReportSummary:      exact160,
+				OwnedPaths:         []string{"p1.go", "p2.go"},
 				Generation:         1,
 				CreatedAt:          now,
 				UpdatedAt:          now,
@@ -191,6 +200,40 @@ func makeRichSyntheticSnapshot() *swarm.SwarmSnapshot {
 				CreatedAt:  now,
 				UpdatedAt:  now,
 			},
+		},
+		Accords: map[string]*swarm.AccordRecord{
+			"gate-1": {
+				GateID:   "gate-1",
+				AccordID: "acc-1",
+				Purpose:  "Choose architecture",
+				Privacy:  nex.BallotPrivacyPublic,
+				Phase:    nex.AccordPhaseDecided,
+				Voters:   []string{"w-heavy", "w-light"},
+				Ballots: []swarm.AccordBallotRecord{
+					{Voter: "w-heavy", OptionID: "opt-a", Rationale: "detailed rationale", ReceiptHash: "br1", Timestamp: now},
+				},
+				Vetoes: []swarm.AccordVetoRecord{
+					{Voter: "w-light", OptionID: "opt-b", Reason: "veto reason", ReceiptHash: "vr1", Timestamp: now},
+				},
+				ReleasedRationales: []swarm.ReleasedRationale{
+					{Author: "w-heavy", Text: "released text", Verified: true},
+				},
+				Outcome:        &nex.AccordOutcome{WinningOptionID: "opt-a"},
+				GateResolution: &nex.GateResolution{WinningOptionID: "opt-a", OutcomeHash: "ohash-1"},
+				SuccessorSpecs: []nex.ProtocolSpec{{}},
+				GuardStatuses:  []nex.OptionGuardStatus{{}},
+				ActuatedResults: []swarm.AccordActuationResult{
+					{GateID: "gate-1", WinningOptionID: "opt-a", Actuated: true},
+				},
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		},
+		AccordOrder:      []string{"gate-1"},
+		SeededBlackboard: []swarm.BlackboardEntry{{ID: "bb-seed-1", SwarmID: "swm-parent", Kind: swarm.BlackboardKindContract, Title: "Seeded"}},
+		ConstitutionalL0: "L0 policy text",
+		SteeringDirectives: []swarm.PersistedSteerDirective{
+			{Content: "steer directive", Author: "operator", CreatedAt: now},
 		},
 		Attention: attn,
 	}
@@ -258,13 +301,32 @@ func TestSwarmSnapshotCache_UIProjectionAndNonMutation(t *testing.T) {
 		t.Fatalf("w-light subscriptions_omitted should not be set for 8 subs")
 	}
 
+	// Top-level omissions.
+	for _, forbidden := range []string{"seeded_blackboard", "constitutional_l0", "steering_directives"} {
+		if _, has := got[forbidden]; has {
+			t.Fatalf("uiSwarmSnapshot must omit %q", forbidden)
+		}
+	}
+	for _, flag := range []string{"seeded_blackboard_omitted", "constitutional_l0_omitted", "steering_directives_omitted"} {
+		if got[flag] != true {
+			t.Fatalf("uiSwarmSnapshot %s = %v, want true", flag, got[flag])
+		}
+	}
+
 	// Tasks.
 	tasks := got["tasks"].(map[string]any)
 	tHeavy := tasks["t-heavy"].(map[string]any)
-	for _, forbidden := range []string{"lease", "result", "report_attestation", "artifacts", "phase_durations_ms"} {
+	for _, forbidden := range []string{
+		"lease", "result", "report_attestation", "artifacts", "phase_durations_ms",
+		"lifecycle_receipt", "scope", "context_refs", "read_paths", "resolution_reason",
+		"hold_reason", "prior_split_calibration", "successor_specs", "missing_obligations", "owned_paths",
+	} {
 		if _, has := tHeavy[forbidden]; has {
 			t.Fatalf("t-heavy must omit %q", forbidden)
 		}
+	}
+	if tHeavy["owned_paths_count"] != float64(5) {
+		t.Fatalf("t-heavy owned_paths_count = %v, want 5", tHeavy["owned_paths_count"])
 	}
 	for _, field := range []string{"report_summary", "purpose", "acceptance_criteria"} {
 		val, _ := tHeavy[field].(string)
@@ -309,6 +371,28 @@ func TestSwarmSnapshotCache_UIProjectionAndNonMutation(t *testing.T) {
 	tClean := tasks["t-clean"].(map[string]any)
 	if _, has := tClean["detail_omitted"]; has {
 		t.Fatalf("t-clean must not set detail_omitted: %v", tClean)
+	}
+	if op, ok := tClean["owned_paths"].([]any); !ok || len(op) != 2 {
+		t.Fatalf("t-clean owned_paths (<=4) must be preserved, got %v", tClean["owned_paths"])
+	}
+
+	// Accords.
+	accords := got["accords"].(map[string]any)
+	g1 := accords["gate-1"].(map[string]any)
+	for _, forbidden := range []string{"outcome", "gate_resolution", "released_rationales", "successor_specs", "guard_statuses", "actuated_results"} {
+		if _, has := g1[forbidden]; has {
+			t.Fatalf("gate-1 must omit %q", forbidden)
+		}
+	}
+	if g1["detail_omitted"] != true || g1["winning_option_id"] != "opt-a" || g1["outcome_hash"] != "ohash-1" ||
+		g1["ballot_count"] != float64(1) || g1["veto_count"] != float64(1) || g1["released_rationale_count"] != float64(1) {
+		t.Fatalf("gate-1 summary metadata mismatch: %v", g1)
+	}
+	if b0 := g1["ballots"].([]any)[0].(map[string]any); b0["voter"] != "w-heavy" || b0["rationale"] != nil {
+		t.Fatalf("gate-1 ballot[0] must omit rationale and keep voter: %v", b0)
+	}
+	if v0 := g1["vetoes"].([]any)[0].(map[string]any); v0["voter"] != "w-light" || v0["reason"] != nil {
+		t.Fatalf("gate-1 veto[0] must omit reason and keep voter: %v", v0)
 	}
 	tAttOnly := tasks["t-attest-only"].(map[string]any)
 	if tAttOnly["detail_omitted"] != true {
@@ -917,6 +1001,192 @@ func TestSwarmSnapshotCache_LRUEvictionAndConcurrency(t *testing.T) {
 	wg.Wait()
 	if c.len() > 64 {
 		t.Fatalf("cache exceeded bound: %d", c.len())
+	}
+}
+
+func TestSwarmSnapshotCache_ByteCapVariantDedupSingleflightAndStats(t *testing.T) {
+	t.Parallel()
+	// 1. Default 16 MiB cap.
+	defCache := newSwarmSnapshotCache(0)
+	if st := defCache.Stats(); st.MaxBytes != defaultSwarmSnapshotCacheMaxBytes || st.Entries != 0 || st.Bytes != 0 || st.DeltaEntries != 0 {
+		t.Fatalf("unexpected default stats: %+v", st)
+	}
+
+	// 2. Byte cap enforcement including lazy gzip accounting.
+	raw := bytes.Repeat([]byte(`{"k":"value-payload-1234567890"},`), 80) // ~2.5 KB raw
+	c := newSwarmSnapshotCacheWithMaxBytes(16, int64(len(raw)*2))
+	k1 := swarmSnapshotCacheKey{swarmID: "s1", view: swarmViewUI, boardSeq: 1}
+	k2 := swarmSnapshotCacheKey{swarmID: "s2", view: swarmViewUI, boardSeq: 1}
+	k3 := swarmSnapshotCacheKey{swarmID: "s3", view: swarmViewUI, boardSeq: 1}
+	p1 := c.put(k1, &cachedSwarmPayload{raw: raw, etag: k1.etag()})
+	p2 := c.put(k2, &cachedSwarmPayload{raw: raw, etag: k2.etag()})
+	if st := c.Stats(); st.Entries != 2 || st.Bytes != int64(len(raw)*2) {
+		t.Fatalf("after 2 puts stats=%+v", st)
+	}
+	// Trigger lazy gzip on p2 -> totalBytes grows and evicts LRU (s1) to stay <= maxBytes.
+	gz := p2.gzipBytes()
+	if len(gz) == 0 {
+		t.Fatal("expected non-empty gzip bytes")
+	}
+	if st := c.Stats(); st.Bytes > st.MaxBytes || st.Entries != 1 {
+		t.Fatalf("lazy gzip should enforce byte cap and evict LRU: stats=%+v", st)
+	}
+	if c.get(k1) != nil || c.get(k2) == nil {
+		t.Fatal("expected k1 evicted and k2 retained after lazy gzip")
+	}
+	_ = p1
+	c.put(k3, &cachedSwarmPayload{raw: raw, etag: k3.etag()})
+	if st := c.Stats(); st.Bytes > st.MaxBytes {
+		t.Fatalf("cache exceeded maxBytes: %+v", st)
+	}
+
+	// 3. Variant deduplication: same (swarmID, view, operator) at same boardSeq evicts older variant.
+	vc := newSwarmSnapshotCache(16)
+	v1 := swarmSnapshotCacheKey{swarmID: "sv", view: swarmViewUI, operator: true, boardSeq: 5, blackboardCount: 1}
+	v2 := swarmSnapshotCacheKey{swarmID: "sv", view: swarmViewUI, operator: true, boardSeq: 5, blackboardCount: 2}
+	vFull := swarmSnapshotCacheKey{swarmID: "sv", view: swarmViewFull, operator: true, boardSeq: 5, blackboardCount: 2}
+	vScoped := swarmSnapshotCacheKey{swarmID: "sv", view: swarmViewUI, operator: false, boardSeq: 5, blackboardCount: 2}
+	vc.put(v1, &cachedSwarmPayload{raw: raw, etag: v1.etag()})
+	vc.put(v2, &cachedSwarmPayload{raw: raw, etag: v2.etag()})
+	if vc.get(v1) != nil || vc.get(v2) == nil {
+		t.Fatal("expected same-board_seq variant v1 to be evicted by v2")
+	}
+	vc.put(vFull, &cachedSwarmPayload{raw: raw, etag: vFull.etag()})
+	vc.put(vScoped, &cachedSwarmPayload{raw: raw, etag: vScoped.etag()})
+	if vc.Stats().Entries != 3 {
+		t.Fatalf("distinct (view, operator) variants must coexist, got entries=%d", vc.Stats().Entries)
+	}
+
+	// 4. Singleflight cold-key build deduplication.
+	sf := newSwarmSnapshotCache(16)
+	sfKey := swarmSnapshotCacheKey{swarmID: "sf-1", view: swarmViewUI, boardSeq: 1}
+	var builds int
+	var buildMu sync.Mutex
+	gate := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]*cachedSwarmPayload, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			p, err := sf.getOrBuild(sfKey, func() (*cachedSwarmPayload, error) {
+				<-gate
+				buildMu.Lock()
+				builds++
+				buildMu.Unlock()
+				return &cachedSwarmPayload{raw: raw, etag: sfKey.etag()}, nil
+			})
+			if err != nil {
+				t.Errorf("getOrBuild[%d]: %v", idx, err)
+			}
+			results[idx] = p
+		}(i)
+	}
+	time.Sleep(15 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	if builds != 1 {
+		t.Fatalf("singleflight builds = %d, want 1", builds)
+	}
+	for i := 1; i < len(results); i++ {
+		if results[i] != results[0] {
+			t.Fatalf("singleflight returned distinct payloads for goroutine %d", i)
+		}
+	}
+}
+
+func TestSwarmSnapshotCache_BaselineRingAndUIDelta(t *testing.T) {
+	t.Parallel()
+	c := newSwarmSnapshotCache(16)
+	for seq := uint64(1); seq <= 10; seq++ {
+		s := makeRichSyntheticSnapshot()
+		s.BoardSeq = seq
+		c.putUIBaseline(projectSwarmForUI(s), 0, 1024)
+	}
+	if st := c.Stats(); st.DeltaEntries != defaultSwarmDeltaRingSize {
+		t.Fatalf("DeltaEntries = %d, want %d", st.DeltaEntries, defaultSwarmDeltaRingSize)
+	}
+	if c.getUIBaseline("swm-synth-1", 1, 0) != nil || c.getUIBaseline("swm-synth-1", 2, 0) != nil {
+		t.Fatal("oldest 2 baselines should have been evicted from 8-entry ring")
+	}
+	prev := c.getUIBaseline("swm-synth-1", 9, 0)
+	if prev == nil {
+		t.Fatal("expected baseline for seq 9")
+	}
+
+	// Build a modified seq 10 snapshot.
+	curSnap := makeRichSyntheticSnapshot()
+	curSnap.BoardSeq = 10
+	curSnap.Status = swarm.SwarmStatusCompleted
+	curSnap.Tasks["t-clean"].Status = swarm.TaskStatusAccepted
+	delete(curSnap.Tasks, "t-attest-only")
+	delete(curSnap.Members, "w-light")
+	curSnap.Accords["gate-1"].Phase = nex.AccordPhaseOpen
+	cur := projectSwarmForUI(curSnap)
+
+	delta, ok := buildSwarmUIDelta(prev, cur)
+	if !ok || delta == nil || !delta.Delta || delta.FromSeq != 9 || delta.BoardSeq != 10 {
+		t.Fatalf("unexpected delta: ok=%v delta=%+v", ok, delta)
+	}
+	if delta.Patch["status"] != swarm.SwarmStatusCompleted {
+		t.Fatalf("delta.Patch missing status change: %+v", delta.Patch)
+	}
+	if _, has := delta.TasksUpsert["t-clean"]; !has {
+		t.Fatalf("delta.TasksUpsert missing t-clean: %+v", delta.TasksUpsert)
+	}
+	if len(delta.TasksDelete) != 1 || delta.TasksDelete[0] != "t-attest-only" {
+		t.Fatalf("delta.TasksDelete = %v, want [t-attest-only]", delta.TasksDelete)
+	}
+	if len(delta.MembersDelete) != 1 || delta.MembersDelete[0] != "w-light" {
+		t.Fatalf("delta.MembersDelete = %v, want [w-light]", delta.MembersDelete)
+	}
+	if _, has := delta.AccordsUpsert["gate-1"]; !has {
+		t.Fatalf("delta.AccordsUpsert missing gate-1: %+v", delta.AccordsUpsert)
+	}
+
+	// Invalid inputs fall back cleanly to false.
+	if _, ok := buildSwarmUIDelta(nil, cur); ok {
+		t.Fatal("expected false for nil prev")
+	}
+	if _, ok := buildSwarmUIDelta(cur, prev); ok {
+		t.Fatal("expected false when cur.BoardSeq < prev.BoardSeq")
+	}
+	other := *cur
+	other.SwarmID = "swm-other"
+	if _, ok := buildSwarmUIDelta(prev, &other); ok {
+		t.Fatal("expected false for mismatched SwarmID")
+	}
+}
+
+func TestSwarmSnapshotCache_HeadersUncompressedBytesAndCacheControl(t *testing.T) {
+	t.Parallel()
+	payload := map[string]any{"data": strings.Repeat("header-test-", 120)}
+	raw, _ := json.Marshal(payload)
+
+	// With ETag + gzip -> X-Uncompressed-Bytes == len(raw) and Cache-Control private revalidate.
+	reqGz := httptest.NewRequest(http.MethodGet, "/test", nil)
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	recGz := httptest.NewRecorder()
+	writeJSONCompressed(recGz, reqGz, http.StatusOK, payload, true)
+	if recGz.Header().Get("X-Uncompressed-Bytes") != strconv.Itoa(len(raw)) {
+		t.Fatalf("X-Uncompressed-Bytes = %q, want %d", recGz.Header().Get("X-Uncompressed-Bytes"), len(raw))
+	}
+	if recGz.Header().Get("Cache-Control") != "private, max-age=0, must-revalidate" {
+		t.Fatalf("Cache-Control = %q, want private, max-age=0, must-revalidate", recGz.Header().Get("Cache-Control"))
+	}
+	if recGz.Header().Get("Content-Encoding") != "gzip" || recGz.Header().Get("ETag") == "" {
+		t.Fatalf("expected gzip + ETag, got enc=%q etag=%q", recGz.Header().Get("Content-Encoding"), recGz.Header().Get("ETag"))
+	}
+
+	// Without ETag -> Cache-Control stays no-store, X-Uncompressed-Bytes still set.
+	reqPlain := httptest.NewRequest(http.MethodGet, "/test", nil)
+	recPlain := httptest.NewRecorder()
+	writeJSONCompressed(recPlain, reqPlain, http.StatusOK, payload, false)
+	if recPlain.Header().Get("X-Uncompressed-Bytes") != strconv.Itoa(len(raw)) {
+		t.Fatalf("plain X-Uncompressed-Bytes = %q, want %d", recPlain.Header().Get("X-Uncompressed-Bytes"), len(raw))
+	}
+	if recPlain.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("non-ETag Cache-Control = %q, want no-store", recPlain.Header().Get("Cache-Control"))
 	}
 }
 

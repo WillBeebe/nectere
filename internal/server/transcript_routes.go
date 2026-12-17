@@ -8,16 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+)
+
+const (
+	defaultTranscriptLimit = 200
+	maxTranscriptLimit     = 2000
+	maxTranscriptInitCap   = 256
 )
 
 type driverCapabilities struct {
@@ -114,12 +118,15 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "conversation id is required")
 		return
 	}
-	limit := 0
+	limit := defaultTranscriptLimit
 	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
 		n, ok := parseOptPosInt(rawLimit)
 		if !ok {
 			writeErr(w, http.StatusBadRequest, "invalid limit")
 			return
+		}
+		if n > maxTranscriptLimit {
+			n = maxTranscriptLimit
 		}
 		limit = n
 	}
@@ -128,7 +135,7 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 
 	if s.cfg.LS == nil {
 		if tr, ok := s.archivedTranscriptFallback(convID, driverName, limit); ok {
-			writeJSON(w, http.StatusOK, tr)
+			writeJSONCompressed(w, r, http.StatusOK, tr, true)
 			return
 		}
 		writeErr(w, http.StatusServiceUnavailable, "language server unavailable")
@@ -142,12 +149,12 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 			tr.Title = firstNonEmpty(tr.Title, s.swarmConvTitle(convID))
 			tr.Items = nonNilSlice(tr.Items)
 			applyTranscriptLimit(tr, limit)
-			writeJSON(w, http.StatusOK, tr)
+			writeJSONCompressed(w, r, http.StatusOK, tr, true)
 			return
 		}
 		if err != nil && !containsAnyFold(err.Error(), "unsupported", "not implemented") {
 			if tr, ok := s.archivedTranscriptFallback(convID, driverName, limit); ok {
-				writeJSON(w, http.StatusOK, tr)
+				writeJSONCompressed(w, r, http.StatusOK, tr, true)
 				return
 			}
 			writeErr(w, statusForTranscriptErr(err), err.Error())
@@ -159,11 +166,11 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if tr, ok := s.summaryTranscriptFallback(r.Context(), convID, driverName, limit); ok {
 			applyTranscriptLimit(tr, limit)
-			writeJSON(w, http.StatusOK, tr)
+			writeJSONCompressed(w, r, http.StatusOK, tr, true)
 			return
 		}
 		if tr, ok := s.archivedTranscriptFallback(convID, driverName, limit); ok {
-			writeJSON(w, http.StatusOK, tr)
+			writeJSONCompressed(w, r, http.StatusOK, tr, true)
 			return
 		}
 		writeErr(w, statusForTranscriptErr(err), err.Error())
@@ -171,254 +178,234 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 	}
 	tr := transcriptFromSnapshot(convID, driverName, s.swarmConvTitle(convID), snap)
 	applyTranscriptLimit(tr, limit)
-	writeJSON(w, http.StatusOK, tr)
+	writeJSONCompressed(w, r, http.StatusOK, tr, true)
 }
 
 func (s *Server) archivedTranscriptFallback(convID, driverName string, limit int) (*transcriptPayload, bool) {
 	if s == nil || s.cfg.Swarms == nil || strings.TrimSpace(convID) == "" {
 		return nil, false
 	}
-	tryRead := func(swarmID, swarmTitle, memberName, updatedAt string) (*transcriptPayload, bool) {
-		if swarmID == "" || memberName == "" {
-			return nil, false
-		}
-		raw, _, err := s.cfg.Swarms.ReadArchivedTranscript(swarmID, memberName)
-		if err != nil {
-			return nil, false
-		}
-		items := parseArchivedTranscriptReader(bytes.NewReader(raw), limit)
-		return &transcriptPayload{
-			ConversationID: convID,
-			Driver:         driverName,
-			Title:          "@" + memberName + " (" + firstNonEmpty(swarmTitle, swarmID) + ")",
-			Status:         "archived",
-			UpdatedAt:      updatedAt,
-			Items:          nonNilSlice(items),
-		}, true
+	loc, ok := s.cfg.Swarms.ResolveArchivedTranscript(convID)
+	if !ok || loc.SwarmID == "" || loc.MemberName == "" {
+		return nil, false
 	}
-
-	if snap, memberName, ok := s.cfg.Swarms.ResolveByConversation(convID); ok && snap != nil && memberName != "" {
-		updatedAt := ""
-		if mem := snap.Members[memberName]; mem != nil && !mem.LastActiveAt.IsZero() {
-			updatedAt = mem.LastActiveAt.UTC().Format(time.RFC3339)
-		} else if !snap.UpdatedAt.IsZero() {
-			updatedAt = snap.UpdatedAt.UTC().Format(time.RFC3339)
-		}
-		if tr, hit := tryRead(snap.SwarmID, snap.Title, memberName, updatedAt); hit {
-			return tr, true
-		}
+	rc, _, err := s.cfg.Swarms.OpenArchivedTranscript(loc.SwarmID, loc.MemberName)
+	if err != nil {
+		return nil, false
 	}
-
-	// Killed members are removed from the live byConv index, so scan persisted swarms newest-first.
-	for _, snap := range s.cfg.Swarms.ListSwarms() {
-		if snap == nil || len(snap.Members) == 0 {
-			continue
-		}
-		for _, mName := range slices.Sorted(maps.Keys(snap.Members)) {
-			mem := snap.Members[mName]
-			if mem == nil || mem.ConversationID != convID {
-				continue
-			}
-			updatedAt := ""
-			if !mem.LastActiveAt.IsZero() {
-				updatedAt = mem.LastActiveAt.UTC().Format(time.RFC3339)
-			} else if !snap.UpdatedAt.IsZero() {
-				updatedAt = snap.UpdatedAt.UTC().Format(time.RFC3339)
-			}
-			if tr, hit := tryRead(snap.SwarmID, snap.Title, mem.Name, updatedAt); hit {
-				return tr, true
-			}
-		}
-	}
-	return nil, false
+	defer func() { _ = rc.Close() }()
+	items := parseArchivedTranscriptReader(rc, limit)
+	return &transcriptPayload{
+		ConversationID: convID,
+		Driver:         driverName,
+		Title:          "@" + loc.MemberName + " (" + firstNonEmpty(loc.SwarmTitle, loc.SwarmID) + ")",
+		Status:         "archived",
+		UpdatedAt:      loc.UpdatedAt,
+		Items:          nonNilSlice(items),
+	}, true
 }
 
 func parseArchivedTranscriptReader(r io.Reader, limit int) []transcriptItem {
 	if r == nil {
 		return nil
 	}
-	br := bufio.NewReaderSize(r, 32*1024)
-	var (
-		items   []transcriptItem
-		ring    []transcriptItem
-		ringIdx int
-		ringCnt int
-	)
-	if limit > 0 {
-		ring = make([]transcriptItem, limit)
+	if limit <= 0 {
+		limit = defaultTranscriptLimit
+	} else if limit > maxTranscriptLimit {
+		limit = maxTranscriptLimit
 	}
+	br := bufio.NewReaderSize(r, 32*1024)
+	initCap := min(limit, maxTranscriptInitCap)
+	ring := make([]transcriptItem, 0, initCap)
+	ringIdx := 0
+	wrapped := false
 	for idx := 0; ; {
 		lineBytes, err := br.ReadBytes('\n')
 		if trimmed := bytes.TrimSpace(lineBytes); len(trimmed) > 0 {
 			item := parseArchivedTranscriptLine(idx, trimmed)
 			idx++
-			if limit > 0 {
+			if len(ring) < limit {
+				ring = append(ring, item)
+			} else {
 				ring[ringIdx] = item
 				ringIdx = (ringIdx + 1) % limit
-				if ringCnt < limit {
-					ringCnt++
-				}
-			} else {
-				items = append(items, item)
+				wrapped = true
 			}
 		}
 		if err != nil {
 			break
 		}
 	}
-	if limit > 0 {
-		if ringCnt == 0 {
-			return nil
-		}
-		out := make([]transcriptItem, ringCnt)
-		start := 0
-		if ringCnt == limit {
-			start = ringIdx
-		}
-		for i := range ringCnt {
-			out[i] = ring[(start+i)%limit]
-		}
-		return out
+	if len(ring) == 0 {
+		return nil
 	}
-	return items
+	if !wrapped || ringIdx == 0 {
+		return ring
+	}
+	out := make([]transcriptItem, len(ring))
+	n := copy(out, ring[ringIdx:])
+	copy(out[n:], ring[:ringIdx])
+	return out
 }
 
-func parseArchivedTranscriptLine(index int, line []byte) transcriptItem {
-	var obj map[string]any
-	if err := json.Unmarshal(line, &obj); err != nil || obj == nil {
-		return transcriptItem{
-			ID:   "line-" + strconv.Itoa(index),
-			Kind: "raw",
-			Text: string(line),
+type archivedStepVal string
+
+func (s *archivedStepVal) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var str string
+		if err := json.Unmarshal(trimmed, &str); err == nil {
+			*s = archivedStepVal(strings.TrimSpace(str))
 		}
+		return nil
 	}
-	item := transcriptItem{
-		ID:        archivedFirstStr(obj, "id", "item_id", "call_id", "step_id"),
-		Kind:      archivedFirstStr(obj, "kind", "type", "event"),
-		Role:      archivedFirstStr(obj, "role", "author"),
-		ToolName:  archivedFirstStr(obj, "tool_name", "tool", "name"),
-		Status:    archivedFirstStr(obj, "status"),
-		Timestamp: archivedFirstStr(obj, "timestamp", "ts", "created_at", "time"),
+	var num float64
+	if err := json.Unmarshal(trimmed, &num); err == nil {
+		*s = archivedStepVal(strconv.FormatInt(int64(num), 10))
 	}
-	if payload, ok := obj["payload"].(map[string]any); ok {
-		item.ID = firstNonEmpty(item.ID, archivedFirstStr(payload, "id", "item_id", "call_id"))
-		if item.Kind == "" || item.Kind == "response_item" || item.Kind == "event_msg" {
-			item.Kind = firstNonEmpty(archivedFirstStr(payload, "type", "kind"), item.Kind)
-		}
-		item.Role = firstNonEmpty(item.Role, archivedFirstStr(payload, "role", "author"))
-		item.ToolName = firstNonEmpty(item.ToolName, archivedFirstStr(payload, "tool_name", "tool", "name"))
-		item.Status = firstNonEmpty(item.Status, archivedFirstStr(payload, "status"))
-		item.Timestamp = firstNonEmpty(item.Timestamp, archivedFirstStr(payload, "timestamp", "ts", "created_at", "time"))
-	}
-	if tc, ok := obj["toolCall"].(map[string]any); ok {
-		item.ToolName = firstNonEmpty(item.ToolName, archivedFirstStr(tc, "name", "toolName", "tool"))
-		item.ID = firstNonEmpty(item.ID, archivedFirstStr(tc, "id", "callId"))
-	}
-	if item.ID == "" {
-		if stepNum, ok := archivedStepIndex(obj); ok {
-			item.ID = "step-" + stepNum
-		}
-	}
-	item.Text = extractArchivedTranscriptText(obj)
-	if item.Role == "" {
-		item.Role = inferArchivedRoleFromKind(item.Kind)
-	}
-	return item
+	return nil
 }
 
-func archivedStepIndex(obj map[string]any) (string, bool) {
-	for _, key := range []string{"step", "stepIndex", "step_index"} {
-		switch v := obj[key].(type) {
-		case float64:
-			return strconv.FormatInt(int64(v), 10), true
-		case int:
-			return strconv.Itoa(v), true
-		case int64:
-			return strconv.FormatInt(v, 10), true
-		case json.Number:
-			if s := strings.TrimSpace(v.String()); s != "" {
-				return s, true
-			}
-		case string:
-			if s := strings.TrimSpace(v); s != "" {
-				return s, true
-			}
-		}
-	}
-	return "", false
+type archivedTextPart struct {
+	Text    string `json:"text"`
+	Message string `json:"message"`
 }
 
-func archivedFirstStr(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if s, ok := m[k].(string); ok {
-			if t := strings.TrimSpace(s); t != "" {
-				return t
-			}
+type archivedContentVal struct {
+	Text  string
+	Parts []archivedTextPart
+}
+
+func (c *archivedContentVal) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var str string
+		if err := json.Unmarshal(trimmed, &str); err == nil {
+			c.Text = strings.TrimSpace(str)
+		}
+	case '[':
+		var parts []archivedTextPart
+		if err := json.Unmarshal(trimmed, &parts); err == nil {
+			c.Parts = parts
+		}
+	}
+	return nil
+}
+
+type archivedPlannerResp struct {
+	ModifiedResponse string `json:"modifiedResponse"`
+	Response         string `json:"response"`
+}
+
+type archivedUserInput struct {
+	UserResponse string             `json:"userResponse"`
+	Text         string             `json:"text"`
+	Items        []archivedTextPart `json:"items"`
+}
+
+type archivedRunCommand struct {
+	CommandLine    string `json:"commandLine"`
+	Command        string `json:"command"`
+	CombinedOutput string `json:"combinedOutput"`
+}
+
+type archivedErrorInner struct {
+	UserErrorMessage string `json:"userErrorMessage"`
+	Message          string `json:"message"`
+}
+
+type archivedErrorMessage struct {
+	Error *archivedErrorInner `json:"error"`
+}
+
+type archivedToolCall struct {
+	Name     string `json:"name"`
+	ToolName string `json:"toolName"`
+	Tool     string `json:"tool"`
+	ID       string `json:"id"`
+	CallID   string `json:"callId"`
+}
+
+type archivedMessageVal struct {
+	Text string
+	Obj  *archivedTranscriptRecord
+}
+
+func (m *archivedMessageVal) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var str string
+		if err := json.Unmarshal(trimmed, &str); err == nil {
+			m.Text = strings.TrimSpace(str)
+		}
+	case '{':
+		var rec archivedTranscriptRecord
+		if err := json.Unmarshal(trimmed, &rec); err == nil {
+			m.Obj = &rec
+		}
+	}
+	return nil
+}
+
+type archivedTranscriptRecord struct {
+	ID              string                    `json:"id"`
+	ItemID          string                    `json:"item_id"`
+	CallID          string                    `json:"call_id"`
+	StepID          string                    `json:"step_id"`
+	Kind            string                    `json:"kind"`
+	Type            string                    `json:"type"`
+	Event           string                    `json:"event"`
+	Role            string                    `json:"role"`
+	Author          string                    `json:"author"`
+	ToolName        string                    `json:"tool_name"`
+	Tool            string                    `json:"tool"`
+	Name            string                    `json:"name"`
+	Status          string                    `json:"status"`
+	Timestamp       string                    `json:"timestamp"`
+	TS              string                    `json:"ts"`
+	CreatedAt       string                    `json:"created_at"`
+	Time            string                    `json:"time"`
+	Step            archivedStepVal           `json:"step"`
+	StepIndex       archivedStepVal           `json:"stepIndex"`
+	StepIndexSnake  archivedStepVal           `json:"step_index"`
+	Text            string                    `json:"text"`
+	Msg             string                    `json:"msg"`
+	Message         archivedMessageVal        `json:"message"`
+	Output          string                    `json:"output"`
+	Summary         string                    `json:"summary"`
+	Content         archivedContentVal        `json:"content"`
+	PlannerResponse *archivedPlannerResp      `json:"plannerResponse"`
+	UserInput       *archivedUserInput        `json:"userInput"`
+	RunCommand      *archivedRunCommand       `json:"runCommand"`
+	ErrorMessage    *archivedErrorMessage     `json:"errorMessage"`
+	ToolCall        *archivedToolCall         `json:"toolCall"`
+	Payload         *archivedTranscriptRecord `json:"payload"`
+}
+
+func firstTrimmed(vals ...string) string {
+	for _, s := range vals {
+		if t := strings.TrimSpace(s); t != "" {
+			return t
 		}
 	}
 	return ""
 }
 
-func extractArchivedTranscriptText(obj map[string]any) string {
-	if direct := archivedFirstStr(obj, "text", "msg", "message", "output", "summary"); direct != "" {
-		return direct
-	}
-	if s, ok := obj["content"].(string); ok && strings.TrimSpace(s) != "" {
-		return strings.TrimSpace(s)
-	}
-	if msgMap, ok := obj["message"].(map[string]any); ok {
-		if t := extractArchivedTranscriptText(msgMap); t != "" {
-			return t
-		}
-	}
-	if pr, ok := obj["plannerResponse"].(map[string]any); ok {
-		if t := archivedFirstStr(pr, "modifiedResponse", "response"); t != "" {
-			return t
-		}
-	}
-	if ui, ok := obj["userInput"].(map[string]any); ok {
-		if t := archivedFirstStr(ui, "userResponse", "text"); t != "" {
-			return t
-		}
-		if parts, ok := ui["items"].([]any); ok {
-			if joined := joinArchivedContentText(parts); joined != "" {
-				return joined
-			}
-		}
-	}
-	if rc, ok := obj["runCommand"].(map[string]any); ok {
-		if t := archivedFirstStr(rc, "commandLine", "command", "combinedOutput"); t != "" {
-			return t
-		}
-	}
-	if em, ok := obj["errorMessage"].(map[string]any); ok {
-		if inner, ok := em["error"].(map[string]any); ok {
-			if t := archivedFirstStr(inner, "userErrorMessage", "message"); t != "" {
-				return t
-			}
-		}
-	}
-	if payload, ok := obj["payload"].(map[string]any); ok {
-		if t := extractArchivedTranscriptText(payload); t != "" {
-			return t
-		}
-	}
-	if parts, ok := obj["content"].([]any); ok {
-		if joined := joinArchivedContentText(parts); joined != "" {
-			return joined
-		}
-	}
-	return ""
-}
-
-func joinArchivedContentText(parts []any) string {
+func joinArchivedParts(parts []archivedTextPart) string {
 	var b strings.Builder
 	for _, p := range parts {
-		m, ok := p.(map[string]any)
-		if !ok {
-			continue
-		}
-		if t := archivedFirstStr(m, "text", "message"); t != "" {
+		if t := firstTrimmed(p.Text, p.Message); t != "" {
 			if b.Len() > 0 {
 				b.WriteByte('\n')
 			}
@@ -426,6 +413,107 @@ func joinArchivedContentText(parts []any) string {
 		}
 	}
 	return b.String()
+}
+
+func extractArchivedRecordText(rec *archivedTranscriptRecord, depth int) string {
+	if rec == nil || depth > 4 {
+		return ""
+	}
+	if direct := firstTrimmed(rec.Text, rec.Msg, rec.Message.Text, rec.Output, rec.Summary); direct != "" {
+		return direct
+	}
+	if rec.Content.Text != "" {
+		return rec.Content.Text
+	}
+	if rec.Message.Obj != nil {
+		if t := extractArchivedRecordText(rec.Message.Obj, depth+1); t != "" {
+			return t
+		}
+	}
+	if rec.PlannerResponse != nil {
+		if t := firstTrimmed(rec.PlannerResponse.ModifiedResponse, rec.PlannerResponse.Response); t != "" {
+			return t
+		}
+	}
+	if rec.UserInput != nil {
+		if t := firstTrimmed(rec.UserInput.UserResponse, rec.UserInput.Text); t != "" {
+			return t
+		}
+		if joined := joinArchivedParts(rec.UserInput.Items); joined != "" {
+			return joined
+		}
+	}
+	if rec.RunCommand != nil {
+		if t := firstTrimmed(rec.RunCommand.CommandLine, rec.RunCommand.Command, rec.RunCommand.CombinedOutput); t != "" {
+			return t
+		}
+	}
+	if rec.ErrorMessage != nil && rec.ErrorMessage.Error != nil {
+		if t := firstTrimmed(rec.ErrorMessage.Error.UserErrorMessage, rec.ErrorMessage.Error.Message); t != "" {
+			return t
+		}
+	}
+	if rec.Payload != nil {
+		if t := extractArchivedRecordText(rec.Payload, depth+1); t != "" {
+			return t
+		}
+	}
+	if len(rec.Content.Parts) > 0 {
+		if joined := joinArchivedParts(rec.Content.Parts); joined != "" {
+			return joined
+		}
+	}
+	return ""
+}
+
+func parseArchivedTranscriptLine(index int, line []byte) transcriptItem {
+	if len(line) == 0 || line[0] != '{' {
+		return transcriptItem{
+			ID:   "line-" + strconv.Itoa(index),
+			Kind: "raw",
+			Text: string(line),
+		}
+	}
+	var rec archivedTranscriptRecord
+	if err := json.Unmarshal(line, &rec); err != nil {
+		return transcriptItem{
+			ID:   "line-" + strconv.Itoa(index),
+			Kind: "raw",
+			Text: string(line),
+		}
+	}
+	item := transcriptItem{
+		ID:        firstTrimmed(rec.ID, rec.ItemID, rec.CallID, rec.StepID),
+		Kind:      firstTrimmed(rec.Kind, rec.Type, rec.Event),
+		Role:      firstTrimmed(rec.Role, rec.Author),
+		ToolName:  firstTrimmed(rec.ToolName, rec.Tool, rec.Name),
+		Status:    firstTrimmed(rec.Status),
+		Timestamp: firstTrimmed(rec.Timestamp, rec.TS, rec.CreatedAt, rec.Time),
+	}
+	if p := rec.Payload; p != nil {
+		item.ID = firstNonEmpty(item.ID, firstTrimmed(p.ID, p.ItemID, p.CallID))
+		if item.Kind == "" || item.Kind == "response_item" || item.Kind == "event_msg" {
+			item.Kind = firstNonEmpty(firstTrimmed(p.Type, p.Kind), item.Kind)
+		}
+		item.Role = firstNonEmpty(item.Role, firstTrimmed(p.Role, p.Author))
+		item.ToolName = firstNonEmpty(item.ToolName, firstTrimmed(p.ToolName, p.Tool, p.Name))
+		item.Status = firstNonEmpty(item.Status, firstTrimmed(p.Status))
+		item.Timestamp = firstNonEmpty(item.Timestamp, firstTrimmed(p.Timestamp, p.TS, p.CreatedAt, p.Time))
+	}
+	if tc := rec.ToolCall; tc != nil {
+		item.ToolName = firstNonEmpty(item.ToolName, firstTrimmed(tc.Name, tc.ToolName, tc.Tool))
+		item.ID = firstNonEmpty(item.ID, firstTrimmed(tc.ID, tc.CallID))
+	}
+	if item.ID == "" {
+		if stepNum := firstTrimmed(string(rec.Step), string(rec.StepIndex), string(rec.StepIndexSnake)); stepNum != "" {
+			item.ID = "step-" + stepNum
+		}
+	}
+	item.Text = extractArchivedRecordText(&rec, 0)
+	if item.Role == "" {
+		item.Role = inferArchivedRoleFromKind(item.Kind)
+	}
+	return item
 }
 
 func inferArchivedRoleFromKind(kind string) string {
@@ -475,12 +563,18 @@ func (s *Server) swarmConvTitle(convID string) string {
 	if s == nil || s.cfg.Swarms == nil || strings.TrimSpace(convID) == "" {
 		return ""
 	}
-	snap, memberName, ok := s.cfg.Swarms.ResolveByConversation(convID)
+	sid, ok := s.cfg.Swarms.SwarmIDForConversation(convID)
+	if !ok {
+		return ""
+	}
+	snap, ok := s.cfg.Swarms.GetSwarmReadOnly(sid)
 	if !ok || snap == nil {
 		return ""
 	}
-	if memberName != "" {
-		return "@" + memberName + " (" + firstNonEmpty(snap.Title, snap.SwarmID) + ")"
+	for _, mem := range snap.Members {
+		if mem != nil && mem.ConversationID == convID && mem.Name != "" {
+			return "@" + mem.Name + " (" + firstNonEmpty(snap.Title, snap.SwarmID) + ")"
+		}
 	}
 	return firstNonEmpty(snap.Title, snap.SwarmID)
 }
@@ -709,7 +803,7 @@ func decodeReflectedTranscript(outs []reflect.Value) (*transcriptPayload, bool, 
 		Items:          []transcriptItem{},
 	}
 	if itemsField := res.FieldByName("Items"); itemsField.IsValid() && itemsField.Kind() == reflect.Slice {
-		tr.Items = make([]transcriptItem, 0, itemsField.Len())
+		tr.Items = make([]transcriptItem, 0, min(itemsField.Len(), maxTranscriptInitCap))
 		for i := 0; i < itemsField.Len(); i++ {
 			elem := itemsField.Index(i)
 			for elem.Kind() == reflect.Ptr || elem.Kind() == reflect.Interface {

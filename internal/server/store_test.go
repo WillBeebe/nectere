@@ -135,24 +135,24 @@ const beforeNoop = s.getState();
 s.dispatch({ type: 'UNKNOWN_NOOP_ACTION' });
 assert(s.getState() === beforeNoop, 'unknown action preserves root state reference');
 
-// Verify usageBySwarm LRU cap <= 64
+// Verify usageBySwarm LRU cap <= 16
 const sUsage = createStore();
-for (let i = 1; i <= 80; i += 1) {
+for (let i = 1; i <= 24; i += 1) {
   const sid = 'u-' + String(i).padStart(2, '0');
   sUsage.dispatch(actions.usageLoaded(sid, { total: { input_tokens: i * 10 } }, { at: i }));
 }
 const uSlice = sUsage.getState().usageBySwarm;
-assert(uSlice.order.length === 64, 'usageBySwarm.order capped at 64, got ' + uSlice.order.length);
-assert(Object.keys(uSlice.byId).length === 64, 'usageBySwarm.byId capped at 64');
-assert(!uSlice.byId['u-01'] && !uSlice.byId['u-16'], 'oldest 16 swarms evicted');
-assert(Boolean(uSlice.byId['u-17']) && Boolean(uSlice.byId['u-80']), 'newest 64 retained');
+assert(uSlice.order.length === 16, 'usageBySwarm.order capped at 16, got ' + uSlice.order.length);
+assert(Object.keys(uSlice.byId).length === 16, 'usageBySwarm.byId capped at 16');
+assert(!uSlice.byId['u-01'] && !uSlice.byId['u-08'], 'oldest 8 swarms evicted');
+assert(Boolean(uSlice.byId['u-09']) && Boolean(uSlice.byId['u-24']), 'newest 16 retained');
 
-// Touch u-17 (currently oldest), then insert u-81 -> u-18 evicted, u-17 preserved
-sUsage.dispatch(actions.usageCacheTouch('u-17'));
-sUsage.dispatch(actions.usageLoaded('u-81', { total: { input_tokens: 810 } }));
-assert(sUsage.getState().usageBySwarm.order.length === 64, 'usageBySwarm stays capped at 64');
-assert(Boolean(sUsage.getState().usageBySwarm.byId['u-17']), 'touched u-17 preserved');
-assert(!sUsage.getState().usageBySwarm.byId['u-18'], 'u-18 evicted after u-17 touch');
+// Touch u-09 (currently oldest), then insert u-25 -> u-10 evicted, u-09 preserved
+sUsage.dispatch(actions.usageCacheTouch('u-09'));
+sUsage.dispatch(actions.usageLoaded('u-25', { total: { input_tokens: 250 } }));
+assert(sUsage.getState().usageBySwarm.order.length === 16, 'usageBySwarm stays capped at 16');
+assert(Boolean(sUsage.getState().usageBySwarm.byId['u-09']), 'touched u-09 preserved');
+assert(!sUsage.getState().usageBySwarm.byId['u-10'], 'u-10 evicted after u-09 touch');
 `
 	runJSHarness(t, "store_immutable_reducers_and_usage_bound", appJSFamilyModules("store"), false, "", body)
 }
@@ -519,11 +519,11 @@ assert(iso.getState().blackboardBySwarm['sw-f1'].expandedIds.includes('sw-f1:bb-
 
 // Map facades (including LRU bound via swarmUsageCache)
 assert(S.swarmUsageCache instanceof Map, 'swarmUsageCache instanceof Map');
-for (let i = 0; i < 70; i += 1) {
+for (let i = 0; i < 24; i += 1) {
   S.swarmUsageCache.set('sw-' + i, { key: 'sw-' + i, watermark: '', data: { total: { input_tokens: i } }, at: i });
 }
-assert(S.swarmUsageCache.size === 64, 'swarmUsageCache Map enforces 64 cap via store');
-assert(S.swarmUsageCache.has('sw-69') && !S.swarmUsageCache.has('sw-0'), 'swarmUsageCache LRU evicted oldest');
+assert(S.swarmUsageCache.size === 16, 'swarmUsageCache Map enforces 16 cap via store');
+assert(S.swarmUsageCache.has('sw-23') && !S.swarmUsageCache.has('sw-0'), 'swarmUsageCache LRU evicted oldest');
 
 assert(S.subSwarmExpanded instanceof Map && S.childSwarmCache instanceof Map && S.lastBranchExpanded instanceof Map, 'all Map facades are instanceof Map');
 S.subSwarmExpanded.set('child-1', true);
@@ -555,4 +555,170 @@ assert(ns.state.federationMesh.count === 1 && ns.state.models.length === 1, 'hyd
 assert(ns.state.swarmUsage.total.input_tokens === 999, 'hydrate swarmUsage');
 `
 	runJSHarness(t, "store_legacy_facade", appJSFamilyModules("store"), false, "", body)
+}
+
+func TestStore_DeltaColdPruneByteCapsAndRetentionGuards(t *testing.T) {
+	body := `
+const N = window.__nectere;
+const { createStore, actions, selectors, bindLegacyStateFacade } = N;
+const s = createStore();
+const legacy = bindLegacyStateFacade(s);
+
+// 1. Subscribe never retains/passes prevSubState (4th arg undefined) and clears on unsubscribe.
+let got4thArg = 'unset';
+const unsub4 = s.subscribe(
+  (st) => st.ui.overviewMode,
+  (_next, _prev, _curState, prevState) => { got4thArg = prevState; }
+);
+s.dispatch(actions.uiUpdated({ overviewMode: 'list' }));
+assert(got4thArg === undefined, '4th subscriber arg must be undefined (no lastState pinning)');
+unsub4();
+
+// 2. Single-dispatch batch clear on StoreBackedMap and StoreBackedSet.
+legacy.childSwarmCache.set('c1', { swarm: { swarm_id: 'c1' } });
+legacy.childSwarmCache.set('c2', { swarm: { swarm_id: 'c2' } });
+legacy.subSwarmExpanded.set('c1', true);
+legacy.subSwarmExpanded.set('c2', true);
+legacy.lastBranchExpanded.set('c1', true);
+legacy.lastBranchExpanded.set('c2', true);
+legacy.expandedMembers.add('w1');
+legacy.expandedMembers.add('w2');
+
+let dispatches = 0;
+const origDispatch = s.dispatch;
+s.dispatch = (a) => { dispatches += 1; return origDispatch(a); };
+legacy.childSwarmCache.clear();
+legacy.childSwarmCache.clear(); // empty no-op
+legacy.subSwarmExpanded.clear();
+legacy.lastBranchExpanded.clear();
+legacy.expandedMembers.clear();
+legacy.expandedMembers.clear(); // empty no-op
+s.dispatch = origDispatch;
+assert(dispatches === 4, '4 batch clears must dispatch exactly 4 times total, got ' + dispatches);
+assert(legacy.childSwarmCache.size === 0 && legacy.subSwarmExpanded.size === 0 && legacy.lastBranchExpanded.size === 0 && legacy.expandedMembers.size === 0, 'all cleared');
+
+// 3. SWARM_DELTA_APPLIED merges patch, tasks/members/accords upserts & deletes, stats, readyTasks, blackboard_count.
+s.dispatch(actions.swarmsLoaded([{ swarm_id: 'sw-d', title: 'Delta v1', status: 'active', board_seq: 5, member_count: 2, blackboard_count: 1 }]));
+s.dispatch(actions.swarmSelected('sw-d'));
+s.dispatch(actions.swarmDetailLoaded({
+  swarm_id: 'sw-d', title: 'Delta v1', status: 'active', board_seq: 5, updated_at: '2026-12-17T00:00:00Z',
+  task_order: ['t1', 't2'],
+  tasks: { t1: { name: 't1', status: 'active' }, t2: { name: 't2', status: 'pending' } },
+  members: { coordinator: { name: 'coordinator', state: 'working' }, w1: { name: 'w1', state: 'working' } },
+  accord_order: ['g1'],
+  accords: { g1: { gate_id: 'g1', phase: 'open' } },
+}, ['t2']));
+
+// Stale from_seq delta must be ignored.
+s.dispatch(actions.swarmDeltaApplied('sw-d', { delta: true, swarm_id: 'sw-d', from_seq: 4, board_seq: 6, patch: { title: 'Stale' } }));
+assert(s.getState().active.swarm.title === 'Delta v1' && s.getState().active.swarm.board_seq === 5, 'mismatched from_seq delta ignored');
+
+// Matching delta merges cleanly.
+s.dispatch(actions.swarmDeltaApplied('sw-d', {
+  delta: true,
+  swarm_id: 'sw-d',
+  from_seq: 5,
+  board_seq: 6,
+  updated_at: '2026-12-17T00:00:05Z',
+  patch: { title: 'Delta v2' },
+  tasks_upsert: { t1: { name: 't1', status: 'accepted' }, t3: { name: 't3', status: 'pending' } },
+  tasks_delete: ['t2'],
+  members_upsert: { w2: { name: 'w2', state: 'working' } },
+  members_delete: ['w1'],
+  accords_upsert: { g1: { gate_id: 'g1', phase: 'resolved' }, g2: { gate_id: 'g2', phase: 'open' } },
+  accords_delete: [],
+  ready_tasks: ['t3'],
+  effective_stats: { total_tasks: 2, accepted: 1 },
+  orphan_hints: [{ task_name: 't3' }],
+  blackboard_count: 9,
+}));
+const swAfterDelta = s.getState().active.swarm;
+assert(swAfterDelta.title === 'Delta v2' && swAfterDelta.board_seq === 6, 'delta updated title & board_seq');
+assert(swAfterDelta.tasks.t1.status === 'accepted' && !swAfterDelta.tasks.t2 && swAfterDelta.tasks.t3.status === 'pending', 'delta upserted & deleted tasks');
+assert(swAfterDelta.task_order.join(',') === 't1,t3', 'delta maintained task_order: ' + swAfterDelta.task_order.join(','));
+assert(Boolean(swAfterDelta.members.w2) && !swAfterDelta.members.w1, 'delta upserted & deleted members');
+assert(swAfterDelta.accords.g1.phase === 'resolved' && swAfterDelta.accords.g2.phase === 'open', 'delta updated accords');
+assert(s.getState().active.readyTasks.join(',') === 't3', 'delta updated readyTasks');
+assert(s.getState().active.effectiveStats?.accepted === 1 && s.getState().active.orphanHints.length === 1, 'delta updated stats & orphan hints');
+assert(s.getState().blackboardBySwarm['sw-d'].count === 9 && s.getState().swarms.summaryById['sw-d'].blackboard_count === 9, 'delta updated blackboard count');
+
+// Explicit ready_tasks: null / orphan_hints: null clears prior readyTasks & orphanHints (Go nil slice JSON marshaling).
+s.dispatch(actions.swarmDeltaApplied('sw-d', {
+  delta: true, swarm_id: 'sw-d', from_seq: 6, board_seq: 7,
+  ready_tasks: null, orphan_hints: null,
+}));
+assert(s.getState().active.readyTasks.length === 0 && s.getState().active.orphanHints.length === 0, 'null ready_tasks/orphan_hints clears prior arrays');
+
+// 4. Board hard cap 1200 (no Infinity), trim to 600 on showAll=false or SWARM_SELECTED, clear expandedMembers on SWARM_SELECTED.
+const manyBoard = Array.from({ length: 1500 }, (_, i) => ({ seq: i + 1, kind: 'chat', text: 'm-' + (i + 1) }));
+s.dispatch(actions.boardFilterChanged('sw-d', { showAll: true }));
+s.dispatch(actions.boardLoaded('sw-d', manyBoard, 1500, { keepOlder: true }));
+assert(s.getState().boardBySwarm['sw-d'].entries.length === 1200, 'keepOlder hard-capped at 1200, got ' + s.getState().boardBySwarm['sw-d'].entries.length);
+assert(s.getState().boardBySwarm['sw-d'].entries[0].seq === 301, 'kept newest 1200 board entries');
+s.dispatch(actions.boardFilterChanged('sw-d', { showAll: false }));
+assert(s.getState().boardBySwarm['sw-d'].entries.length === 600, 'showAll=false trimmed board back to 600');
+assert(s.getState().boardBySwarm['sw-d'].entries[0].seq === 901, 'trimmed to newest 600');
+
+// Re-fill to 1200 with showAll=true and expand a member, then switch swarm -> resets showAll, trims to 600, clears expandedMembers.
+s.dispatch(actions.boardFilterChanged('sw-d', { showAll: true }));
+s.dispatch(actions.boardLoaded('sw-d', manyBoard, 1500, { keepOlder: true }));
+s.dispatch(actions.memberExpandedSet(['coordinator', 'w2']));
+s.dispatch(actions.swarmSelected('sw-other'));
+assert(s.getState().ui.expandedMembers.length === 0, 'SWARM_SELECTED clears expandedMembers');
+assert(s.getState().boardBySwarm['sw-d'].showAll === false && s.getState().boardBySwarm['sw-d'].entries.length === 600, 'SWARM_SELECTED resets showAll and trims board to 600');
+
+// 5. Blackboard entries capped at 300 newest by seq.
+const manyBb = Array.from({ length: 420 }, (_, i) => ({ id: 'bb-' + (i + 1), swarm_id: 'sw-other', seq: i + 1, title: 'T' + i }));
+s.dispatch(actions.blackboardLoaded('sw-other', manyBb));
+assert(s.getState().blackboardBySwarm['sw-other'].entries.length === 300, 'BLACKBOARD_LOADED capped at 300');
+assert(s.getState().blackboardBySwarm['sw-other'].entries[0].seq === 121 && s.getState().blackboardBySwarm['sw-other'].entries[299].seq === 420, 'kept newest 300 by seq');
+s.dispatch(actions.blackboardSseEvent({ swarm_id: 'sw-other', entry: { id: 'bb-421', swarm_id: 'sw-other', seq: 421, title: 'T421' } }));
+assert(s.getState().blackboardBySwarm['sw-other'].entries.length === 300 && s.getState().blackboardBySwarm['sw-other'].entries[299].seq === 421, 'BLACKBOARD_SSE_EVENT maintains 300 cap');
+
+// 6. COLD_CACHES_PRUNED keeps only selected active swarm and clears all cold caches.
+s.dispatch(actions.swarmDetailLoaded({ swarm_id: 'sw-other', title: 'Other', status: 'active', board_seq: 1, members: {}, tasks: {} }, ['to1']));
+s.dispatch(actions.childSwarmCached('ch-1', { swarm: { swarm_id: 'ch-1' } }));
+s.dispatch(actions.proofsLoaded('sw-other', { all_verified: true, items: [] }));
+s.dispatch(actions.treeLoaded('sw-other', { summary: { swarm_id: 'sw-other' }, children: [] }));
+s.dispatch(actions.usageLoaded('sw-other', { total: { input_tokens: 5 } }));
+s.dispatch(actions.workspaceGraphLoaded('ws-1', { ws_key: 'ws-1', swarms: [] }));
+s.dispatch(actions.workspaceEventsLoaded('ws-1', [{ seq: 1, text: 'ev' }], 1));
+s.dispatch(actions.coldCachesPruned());
+const pruned = s.getState();
+assert(Object.keys(pruned.active.byId).join(',') === 'sw-other', 'COLD_CACHES_PRUNED kept only selected active swarm');
+assert(Object.keys(pruned.swarms.childById).length === 0, 'childById cleared');
+assert(Object.keys(pruned.boardBySwarm).length === 0, 'boardBySwarm cleared');
+assert(Object.keys(pruned.blackboardBySwarm).length === 0, 'blackboardBySwarm cleared');
+assert(Object.keys(pruned.proofsBySwarm).length === 0, 'proofsBySwarm cleared');
+assert(Object.keys(pruned.treeByRoot).length === 0, 'treeByRoot cleared');
+assert(Object.keys(pruned.usageBySwarm.byId).length === 0 && pruned.usageBySwarm.order.length === 0, 'usageBySwarm cleared');
+assert(pruned.workspace.graph === null && pruned.workspace.events.length === 0, 'workspace graph & events cleared');
+
+// 7. Byte-capped LRU eviction on active.byId (4 MiB cap) using N.setApproxBytes WeakMap cache.
+const sBytes = createStore();
+for (let i = 0; i < 4; i += 1) {
+  const sw = { swarm_id: 'big-' + i, board_seq: 1, tasks: {}, members: {} };
+  N.setApproxBytes(sw, 2 * 1024 * 1024); // 2 MiB each -> max 2 fit in 4 MiB
+  sBytes.dispatch(actions.swarmDetailLoaded(sw, []));
+}
+assert(Object.keys(sBytes.getState().active.byId).length === 2, 'active.byId evicted to <=4 MiB (2 x 2MiB), got ' + Object.keys(sBytes.getState().active.byId).length);
+assert(!sBytes.getState().active.byId['big-0'] && Boolean(sBytes.getState().active.byId['big-3']), 'oldest evicted by byte cap');
+
+// 8. swarmVersionKey hashes long strings while remaining sensitive to tail edits.
+const longA = 'A'.repeat(4000) + '1';
+const longB = 'A'.repeat(4000) + '2';
+const sHash = createStore();
+sHash.dispatch(actions.swarmDetailLoaded({ swarm_id: 'sw-h', board_seq: 1, goal_purpose: longA, constraints: longA }, []));
+const kA = selectors.selectSwarmVersionKey(sHash.getState());
+assert(kA.length < 400, 'swarmVersionKey must hash long goal_purpose/constraints, got len ' + kA.length);
+sHash.dispatch(actions.swarmDetailLoaded({ swarm_id: 'sw-h', board_seq: 1, goal_purpose: longB, constraints: longA }, []));
+const kB = selectors.selectSwarmVersionKey(sHash.getState());
+assert(kA !== kB, 'swarmVersionKey hash must distinguish 1-char edit at tail of 4KB string');
+
+// 9. selectSubtabCounts clears cached inputs when !sid.
+sHash.dispatch(actions.swarmSelected(null));
+const zeroC = selectors.selectSubtabCounts(sHash.getState());
+assert(zeroC.board === 0 && zeroC.members === 0 && zeroC.proofs === 0 && zeroC.blackboard === 0, 'zero counts when !sid');
+`
+	runJSHarness(t, "store_delta_cold_prune_byte_caps", appJSFamilyModules("store"), false, "", body)
 }

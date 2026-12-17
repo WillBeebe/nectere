@@ -159,7 +159,7 @@ func (s *Server) handleWorkspaceGraph(w http.ResponseWriter, r *http.Request) {
 		}
 		report = selectGraphWorkspaceReport(workspaces, swarmHint)
 		if report == nil && swarmHint != "" {
-			if snap, ok := s.cfg.Swarms.GetSwarm(swarmHint); ok && snap != nil && len(snap.WorkspaceURIs) > 0 {
+			if snap, ok := s.cfg.Swarms.GetSwarmReadOnly(swarmHint); ok && snap != nil && len(snap.WorkspaceURIs) > 0 {
 				if rep, sErr := s.cfg.Swarms.WorkspaceStatus(r.Context(), swarm.WorkspaceStatusRequest{WorkspaceURIs: snap.WorkspaceURIs}); sErr == nil {
 					report = rep
 				}
@@ -249,7 +249,7 @@ func collectWorkspaceSwarmSnapshots(m *swarm.Manager, report *swarm.WorkspaceSta
 			if peer.SwarmID == "" {
 				continue
 			}
-			if snap, ok := m.GetSwarm(peer.SwarmID); ok && snap != nil {
+			if snap, ok := m.GetSwarmReadOnly(peer.SwarmID); ok && snap != nil {
 				out[peer.SwarmID] = snap
 			}
 		}
@@ -268,7 +268,7 @@ func collectWorkspaceSwarmSnapshots(m *swarm.Manager, report *swarm.WorkspaceSta
 		if _, exists := out[sum.SwarmID]; exists {
 			continue
 		}
-		if snap, ok := m.GetSwarm(sum.SwarmID); ok && snap != nil && snap.Status == swarm.SwarmStatusActive && snapshotMatchesWSKey(snap, wsKey) {
+		if snap, ok := m.GetSwarmReadOnly(sum.SwarmID); ok && snap != nil && snap.Status == swarm.SwarmStatusActive && snapshotMatchesWSKey(snap, wsKey) {
 			out[sum.SwarmID] = snap
 		}
 	}

@@ -3,8 +3,10 @@
 
   const N = (root.__nectere = root.__nectere || {});
   const {
-    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, CHILD_CACHE_MAX, TREE_ROOT_MAX,
-    BOARD_MAX_ENTRIES, WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
+    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES,
+    CHILD_CACHE_MAX, CHILD_CACHE_MAX_BYTES, TREE_ROOT_MAX,
+    BOARD_MAX_ENTRIES, BOARD_MAX_ENTRIES_HARD, BLACKBOARD_MAX_ENTRIES,
+    WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
     VALID_SUBTABS, VALID_BOARD_KINDS, VALID_BB_KINDS, VALID_SWITCHER_FILTERS,
     GRAPH_BG_TEXTURE_STORAGE_KEY,
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS,
@@ -13,14 +15,75 @@
     normalizeProgressStyle, normalizeGraphBgTheme, normalizeGraphBgTexture,
     normalizePlasmaBrightness, normalizeUIScale,
     shallowEqual, TYPES, actions, createInitialState,
-    estimateSwarmBytes, lruPutRecord, lruPutObjectMap, mergeBoardEntries, upsertBlackboardEntries, toggleArrayItem,
+    estimateSwarmBytes, estimateChildEntryBytes, applySwarmDelta,
+    lruPutRecord, lruPutObjectMap, mergeBoardEntries, capBlackboardEntries, upsertBlackboardEntries, toggleArrayItem,
     setSwarmBoardEntry, setSwarmBlackboardEntry, setSwarmProofEntry,
     extractSwarmId, currentActiveIdFromState, hydrateTargetSwarmId,
   } = N._storeInternals;
 
   // --- Slice Reducers ---
 
-  function swarmsReducer(state, action) {
+  function syncSwarmSummaryFromDetail(state, sid, sw, rawBbCount, fallbackPatch = null) {
+    const prevSum = state.summaryById[sid];
+    if (!prevSum) return state;
+    const hasBbCount = rawBbCount !== undefined && rawBbCount !== null && Number.isFinite(Number(rawBbCount));
+    let hasMembers = false;
+    let memberCount = 0;
+    let activeMembers = 0;
+    let workingMembers = 0;
+    const mems = sw?.members;
+    if (mems && typeof mems === 'object') {
+      hasMembers = true;
+      for (const k in mems) {
+        if (!hasOwn(mems, k)) continue;
+        const m = mems[k];
+        if (!m) continue;
+        memberCount += 1;
+        if (m.state !== 'killed') activeMembers += 1;
+        if (m.state === 'working') workingMembers += 1;
+      }
+    }
+    const nextSum = {
+      ...prevSum,
+      title: sw?.title ?? fallbackPatch?.title ?? prevSum.title,
+      status: sw?.status ?? fallbackPatch?.status ?? prevSum.status,
+      board_seq: fallbackPatch?.board_seq ?? sw?.board_seq ?? prevSum.board_seq,
+      member_count: hasMembers ? memberCount : prevSum.member_count,
+      ...(hasMembers ? { active_members: activeMembers, working_members: workingMembers } : {}),
+      ...(hasBbCount ? { blackboard_count: Math.max(0, Number(rawBbCount)) } : {}),
+    };
+    if (shallowEqual(prevSum, nextSum)) return state;
+    return {
+      ...state,
+      summaryById: { ...state.summaryById, [sid]: nextSum },
+      list: state.list.map((s) => (s.swarm_id === sid ? nextSum : s)),
+    };
+  }
+
+  function syncReadyById(prevReadyById, byId, order, sid, nextReady) {
+    if (prevReadyById[sid] === nextReady && order.length < ACTIVE_CACHE_MAX && Object.keys(prevReadyById).length <= order.length) {
+      return prevReadyById;
+    }
+    const readyById = { ...prevReadyById, [sid]: nextReady };
+    for (const k in readyById) {
+      if (hasOwn(readyById, k) && !hasOwn(byId, k)) delete readyById[k];
+    }
+    return readyById;
+  }
+
+  function setExpandedFlagMap(map, cid, expanded) {
+    if (!cid) return map;
+    if (expanded === null || expanded === undefined) {
+      if (!hasOwn(map, cid)) return map;
+      const nextMap = { ...map };
+      delete nextMap[cid];
+      return nextMap;
+    }
+    const val = Boolean(expanded);
+    return map[cid] === val ? map : { ...map, [cid]: val };
+  }
+
+  function swarmsReducer(state, action, rootState) {
     switch (action.type) {
       case TYPES.SWARMS_LOADED: {
         const rawList = Array.isArray(action.swarms) ? action.swarms : [];
@@ -78,42 +141,24 @@
       case TYPES.SWARM_DETAIL_LOADED: {
         const sw = action.swarm;
         if (!sw || !sw.swarm_id) return state;
-        const sid = sw.swarm_id;
-        const prevSum = state.summaryById[sid];
-        if (!prevSum) return state;
         const rawBbCount = action.blackboardCount ?? action.blackboard_count ?? sw.blackboard_count;
-        const hasBbCount = rawBbCount !== undefined && rawBbCount !== null && Number.isFinite(Number(rawBbCount));
-        let hasMembers = false;
-        let memberCount = 0;
-        let activeMembers = 0;
-        let workingMembers = 0;
-        if (sw.members && typeof sw.members === 'object') {
-          hasMembers = true;
-          for (const k in sw.members) {
-            if (!hasOwn(sw.members, k)) continue;
-            const m = sw.members[k];
-            if (!m) continue;
-            memberCount += 1;
-            if (m.state !== 'killed') activeMembers += 1;
-            if (m.state === 'working') workingMembers += 1;
-          }
-        }
-        const nextSum = {
-          ...prevSum,
-          title: sw.title ?? prevSum.title,
-          status: sw.status ?? prevSum.status,
-          board_seq: sw.board_seq ?? prevSum.board_seq,
-          member_count: hasMembers ? memberCount : prevSum.member_count,
-          ...(hasMembers ? {
-            active_members: activeMembers,
-            working_members: workingMembers,
-          } : {}),
-          ...(hasBbCount ? { blackboard_count: Math.max(0, Number(rawBbCount)) } : {}),
-        };
-        if (shallowEqual(prevSum, nextSum)) return state;
-        const summaryById = { ...state.summaryById, [sid]: nextSum };
-        const list = state.list.map((s) => (s.swarm_id === sid ? nextSum : s));
-        return { ...state, summaryById, list };
+        return syncSwarmSummaryFromDetail(state, sw.swarm_id, sw, rawBbCount);
+      }
+      case TYPES.SWARM_DELTA_APPLIED: {
+        const delta = action.delta;
+        const sid = extractSwarmId(action) || String(delta?.swarm_id || '').trim();
+        if (!sid || !delta || typeof delta !== 'object' || !state.summaryById[sid]) return state;
+        const prevActive = (rootState?.active?.swarm?.swarm_id === sid ? rootState.active.swarm : null)
+          || rootState?.active?.byId?.[sid] || null;
+        const mergedSw = prevActive ? applySwarmDelta(prevActive, delta) : null;
+        if (prevActive && !mergedSw) return state;
+        const rawBbCount = action.blackboardCount ?? action.blackboard_count ?? delta.blackboard_count;
+        const patch = (delta.patch && typeof delta.patch === 'object') ? delta.patch : {};
+        return syncSwarmSummaryFromDetail(state, sid, mergedSw, rawBbCount, {
+          title: patch.title,
+          status: patch.status,
+          board_seq: delta.board_seq,
+        });
       }
       case TYPES.BLACKBOARD_SSE_EVENT: {
         const sid = extractSwarmId(action);
@@ -139,7 +184,15 @@
           delete nextChildById[cid];
           return { ...state, childById: nextChildById };
         }
-        return { ...state, childById: lruPutObjectMap(state.childById, cid, action.entry, CHILD_CACHE_MAX) };
+        return {
+          ...state,
+          childById: lruPutObjectMap(state.childById, cid, action.entry, CHILD_CACHE_MAX, CHILD_CACHE_MAX_BYTES, estimateChildEntryBytes),
+        };
+      }
+      case TYPES.CHILD_SWARM_CACHE_CLEARED:
+      case TYPES.COLD_CACHES_PRUNED: {
+        if (!Object.keys(state.childById).length) return state;
+        return { ...state, childById: {} };
       }
       case TYPES.HYDRATE_LEGACY_STATE: {
         const raw = action.raw || {};
@@ -163,7 +216,11 @@
           next.list = list;
         }
         if (raw.childSwarmCache instanceof Map) {
-          next.childById = Object.fromEntries(raw.childSwarmCache.entries());
+          let nextChild = {};
+          for (const [ck, cv] of raw.childSwarmCache.entries()) {
+            nextChild = lruPutObjectMap(nextChild, String(ck), cv, CHILD_CACHE_MAX, CHILD_CACHE_MAX_BYTES, estimateChildEntryBytes);
+          }
+          next.childById = nextChild;
         }
         return next;
       }
@@ -266,10 +323,7 @@
         const sid = action.swarm.swarm_id;
         const ready = Array.isArray(action.readyTasks) ? action.readyTasks : [];
         const { byId, order } = lruPutRecord(state.byId, state.order, sid, action.swarm, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, estimateSwarmBytes);
-        const readyById = { ...state.readyById, [sid]: ready };
-        for (const k in readyById) {
-          if (hasOwn(readyById, k) && !hasOwn(byId, k)) delete readyById[k];
-        }
+        const readyById = syncReadyById(state.readyById, byId, order, sid, ready);
         const shouldActivate = Boolean(action.follow || rootState?.selection?.autoFollowConv || !rootState?.selection?.selectedSwarmId || rootState?.selection?.selectedSwarmId === sid);
         return {
           ...state,
@@ -303,13 +357,7 @@
         const { byId, order } = lruPutRecord(state.byId, state.order, sid, sw, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, estimateSwarmBytes);
         const prevReadyForSid = state.readyById[sid];
         const nextReadyForSid = (prevReadyForSid && shallowEqual(prevReadyForSid, ready)) ? prevReadyForSid : ready;
-        let readyById = state.readyById;
-        if (readyById[sid] !== nextReadyForSid || order.length >= ACTIVE_CACHE_MAX || Object.keys(readyById).length > order.length) {
-          readyById = { ...state.readyById, [sid]: nextReadyForSid };
-          for (const k in readyById) {
-            if (hasOwn(readyById, k) && !hasOwn(byId, k)) delete readyById[k];
-          }
-        }
+        const readyById = syncReadyById(state.readyById, byId, order, sid, nextReadyForSid);
         return {
           ...state,
           byId,
@@ -322,6 +370,62 @@
             orphanHints: Array.isArray(action.orphanHints) ? action.orphanHints : state.orphanHints,
           } : {}),
         };
+      }
+      case TYPES.SWARM_DELTA_APPLIED: {
+        const delta = action.delta;
+        const sid = extractSwarmId(action) || String(delta?.swarm_id || '').trim();
+        if (!sid || !delta || typeof delta !== 'object') return state;
+        const prevSw = (state.swarm?.swarm_id === sid ? state.swarm : null) || state.byId[sid] || null;
+        if (!prevSw) return state;
+        const mergedSw = applySwarmDelta(prevSw, delta);
+        if (!mergedSw) return state;
+        const ready = hasOwn(delta, 'ready_tasks')
+          ? (Array.isArray(delta.ready_tasks) ? delta.ready_tasks : EMPTY_ARR)
+          : (Array.isArray(action.readyTasks) ? action.readyTasks : (state.readyById[sid] || (state.swarm?.swarm_id === sid ? state.readyTasks : EMPTY_ARR)));
+        const { byId, order } = lruPutRecord(state.byId, state.order, sid, mergedSw, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, estimateSwarmBytes);
+        const prevReadyForSid = state.readyById[sid];
+        const nextReadyForSid = (prevReadyForSid && shallowEqual(prevReadyForSid, ready)) ? prevReadyForSid : ready;
+        const readyById = syncReadyById(state.readyById, byId, order, sid, nextReadyForSid);
+        const selectedId = rootState?.selection?.selectedSwarmId;
+        const shouldActivate = Boolean(action.activate || !selectedId || selectedId === sid);
+        const effStats = delta.effective_stats !== undefined
+          ? delta.effective_stats
+          : (action.effectiveStats !== undefined ? action.effectiveStats : state.effectiveStats);
+        const orphans = hasOwn(delta, 'orphan_hints')
+          ? (Array.isArray(delta.orphan_hints) ? delta.orphan_hints : EMPTY_ARR)
+          : (Array.isArray(action.orphanHints) ? action.orphanHints : state.orphanHints);
+        return {
+          ...state,
+          byId,
+          order,
+          readyById,
+          ...(shouldActivate ? {
+            swarm: mergedSw,
+            readyTasks: nextReadyForSid,
+            effectiveStats: effStats,
+            orphanHints: orphans,
+          } : {}),
+        };
+      }
+      case TYPES.COLD_CACHES_PRUNED: {
+        const keepId = rootState?.selection?.selectedSwarmId || state.swarm?.swarm_id || null;
+        const hasKeep = Boolean(keepId && hasOwn(state.byId, keepId));
+        const curKeys = Object.keys(state.byId);
+        const curReadyKeys = Object.keys(state.readyById);
+        const alreadyClean = hasKeep
+          ? (curKeys.length === 1 && curKeys[0] === keepId && state.order.length === 1 && state.order[0] === keepId
+            && curReadyKeys.every((k) => k === keepId))
+          : (curKeys.length === 0 && state.order.length === 0 && curReadyKeys.length === 0);
+        if (alreadyClean) return state;
+        if (hasKeep) {
+          return {
+            ...state,
+            byId: { [keepId]: state.byId[keepId] },
+            order: [keepId],
+            readyById: hasOwn(state.readyById, keepId) ? { [keepId]: state.readyById[keepId] } : {},
+          };
+        }
+        return { ...state, byId: {}, order: [], readyById: {} };
       }
       case TYPES.ACTIVE_SWARM_CLEARED:
         return { ...state, swarm: null, readyTasks: [], effectiveStats: null, orphanHints: [] };
@@ -346,10 +450,29 @@
 
   function boardBySwarmReducer(state, action, rootState) {
     switch (action.type) {
+      case TYPES.SWARM_SELECTED: {
+        if (action.swarmId === undefined) return state;
+        let changed = false;
+        const next = { ...state };
+        for (const k of Object.keys(next)) {
+          const rec = next[k];
+          if (!rec) continue;
+          const overCap = Array.isArray(rec.entries) && rec.entries.length > BOARD_MAX_ENTRIES;
+          if (rec.showAll || overCap) {
+            next[k] = {
+              ...rec,
+              showAll: false,
+              ...(overCap ? { entries: rec.entries.slice(-BOARD_MAX_ENTRIES) } : {}),
+            };
+            changed = true;
+          }
+        }
+        return changed ? next : state;
+      }
       case TYPES.BOARD_LOADED: {
         const sid = extractSwarmId(action) || currentActiveIdFromState(rootState);
         if (!sid) return state;
-        const maxCap = action.keepOlder ? Infinity : BOARD_MAX_ENTRIES;
+        const maxCap = action.keepOlder ? BOARD_MAX_ENTRIES_HARD : BOARD_MAX_ENTRIES;
         const entries = mergeBoardEntries([], action.entries || [], maxCap);
         const maxEntrySeq = entries.length ? Number(entries[entries.length - 1].seq || 0) : 0;
         const headSeq = Math.max(Number(action.headSeq || 0), maxEntrySeq);
@@ -370,7 +493,7 @@
         if (!incoming.length && prev.loaded && incomingHead <= Number(prev.headSeq || 0)) {
           return state;
         }
-        const maxCap = action.keepOlder ? Infinity : BOARD_MAX_ENTRIES;
+        const maxCap = action.keepOlder ? BOARD_MAX_ENTRIES_HARD : BOARD_MAX_ENTRIES;
         const entries = mergeBoardEntries(prev.entries, incoming, maxCap);
         const maxEntrySeq = entries.length ? Number(entries[entries.length - 1].seq || 0) : 0;
         const headSeq = Math.max(Number(prev.headSeq || 0), incomingHead, maxEntrySeq);
@@ -389,7 +512,15 @@
         if (action.channel !== undefined) patch.channel = String(action.channel || '');
         if (action.thread !== undefined) patch.thread = String(action.thread || '');
         if (action.filterText !== undefined) patch.filterText = String(action.filterText || '');
-        if (action.showAll !== undefined) patch.showAll = Boolean(action.showAll);
+        if (action.showAll !== undefined) {
+          patch.showAll = Boolean(action.showAll);
+          if (!patch.showAll) {
+            const prev = state[sid];
+            if (prev && Array.isArray(prev.entries) && prev.entries.length > BOARD_MAX_ENTRIES) {
+              patch.entries = prev.entries.slice(-BOARD_MAX_ENTRIES);
+            }
+          }
+        }
         if (action.autoScroll !== undefined) patch.autoScroll = Boolean(action.autoScroll);
         if (action.headSeq !== undefined) patch.headSeq = Math.max(0, Number(action.headSeq || 0));
         return setSwarmBoardEntry(state, sid, patch);
@@ -401,6 +532,8 @@
         delete next[sid];
         return next;
       }
+      case TYPES.COLD_CACHES_PRUNED:
+        return Object.keys(state).length ? {} : state;
       case TYPES.HYDRATE_LEGACY_STATE: {
         const raw = action.raw || {};
         const sid = hydrateTargetSwarmId(raw, 'boardSwarmId', rootState);
@@ -427,9 +560,10 @@
   function blackboardBySwarmReducer(state, action, rootState) {
     switch (action.type) {
       case TYPES.CHAT_SWARM_RESOLVED:
-      case TYPES.SWARM_DETAIL_LOADED: {
-        const sid = action.swarm?.swarm_id || extractSwarmId(action);
-        const rawCount = action.blackboardCount ?? action.blackboard_count ?? action.swarm?.blackboard_count;
+      case TYPES.SWARM_DETAIL_LOADED:
+      case TYPES.SWARM_DELTA_APPLIED: {
+        const sid = action.swarm?.swarm_id || action.delta?.swarm_id || extractSwarmId(action);
+        const rawCount = action.blackboardCount ?? action.blackboard_count ?? action.swarm?.blackboard_count ?? action.delta?.blackboard_count;
         if (!sid || rawCount === undefined || rawCount === null || !Number.isFinite(Number(rawCount))) return state;
         const prev = state[sid] || EMPTY_BLACKBOARD;
         const count = Math.max(0, Number(rawCount));
@@ -444,13 +578,14 @@
       case TYPES.BLACKBOARD_LOADED: {
         const sid = extractSwarmId(action) || currentActiveIdFromState(rootState);
         if (!sid) return state;
-        const entries = Array.isArray(action.entries) ? action.entries.slice() : [];
+        const rawEntries = Array.isArray(action.entries) ? action.entries : [];
+        const entries = capBlackboardEntries(rawEntries, BLACKBOARD_MAX_ENTRIES);
         const prev = state[sid] || EMPTY_BLACKBOARD;
         const isFiltered = Boolean(action.filtered);
         const rawCount = action.count !== undefined && action.count !== null ? Number(action.count) : null;
         const nextCount = rawCount !== null && Number.isFinite(rawCount)
           ? Math.max(0, rawCount)
-          : (!isFiltered ? entries.length : prev.count);
+          : (!isFiltered ? rawEntries.length : prev.count);
         return setSwarmBlackboardEntry(state, sid, {
           entries,
           count: nextCount,
@@ -509,6 +644,8 @@
         const expandedIds = Array.isArray(action.expandedIds) ? Array.from(new Set(action.expandedIds.map(String))) : [];
         return setSwarmBlackboardEntry(state, sid, { expandedIds });
       }
+      case TYPES.COLD_CACHES_PRUNED:
+        return Object.keys(state).length ? {} : state;
       case TYPES.HYDRATE_LEGACY_STATE: {
         const raw = action.raw || {};
         const sid = hydrateTargetSwarmId(raw, 'bbSwarmId', rootState);
@@ -519,7 +656,7 @@
         if (!hasBb) return state;
         const patch = {};
         if (Array.isArray(raw.bbEntries)) {
-          patch.entries = raw.bbEntries.slice();
+          patch.entries = capBlackboardEntries(raw.bbEntries, BLACKBOARD_MAX_ENTRIES);
           patch.count = raw.bbEntries.length;
           if (raw.bbSwarmId) patch.loaded = true;
         }
@@ -582,6 +719,10 @@
         if (!state.order.length && !Object.keys(state.byId).length) return state;
         return { ...state, byId: {}, order: [] };
       }
+      case TYPES.COLD_CACHES_PRUNED: {
+        if (!state.order.length && !Object.keys(state.byId).length && state.unscoped === null) return state;
+        return { ...state, byId: {}, order: [], unscoped: null };
+      }
       case TYPES.USAGE_UNSCOPED_SET:
         return Object.is(state.unscoped, action.data) ? state : { ...state, unscoped: action.data || null };
       case TYPES.HYDRATE_LEGACY_STATE: {
@@ -641,6 +782,8 @@
         delete next[sid];
         return next;
       }
+      case TYPES.COLD_CACHES_PRUNED:
+        return Object.keys(state).length ? {} : state;
       case TYPES.PROOF_EXPANDED_TOGGLED: {
         const sid = extractSwarmId(action) || currentActiveIdFromState(rootState);
         if (!sid || !Number.isFinite(action.idx)) return state;
@@ -697,6 +840,8 @@
         delete next[rootId];
         return next;
       }
+      case TYPES.COLD_CACHES_PRUNED:
+        return Object.keys(state).length ? {} : state;
       case TYPES.HYDRATE_LEGACY_STATE: {
         const raw = action.raw || {};
         if (!raw.swarmTree) return state;
@@ -789,6 +934,33 @@
           graphWsKey: wsKey,
           graphLoading: false,
           graphError: err,
+        };
+      }
+      case TYPES.COLD_CACHES_PRUNED: {
+        if (
+          state.graph === null &&
+          state.graphWsKey === '' &&
+          state.graphAt === 0 &&
+          state.graphLoading === false &&
+          state.graphError === '' &&
+          state.events.length === 0 &&
+          state.eventsWsKey === '' &&
+          state.eventsHeadSeq === 0 &&
+          state.eventsLoaded === false
+        ) {
+          return state;
+        }
+        return {
+          ...state,
+          graph: null,
+          graphWsKey: '',
+          graphAt: 0,
+          graphLoading: false,
+          graphError: '',
+          events: EMPTY_ARR,
+          eventsWsKey: '',
+          eventsHeadSeq: 0,
+          eventsLoaded: false,
         };
       }
       case TYPES.HYDRATE_LEGACY_STATE: {
@@ -991,6 +1163,7 @@
         if (
           state.swarmDetailsOpen === false &&
           state.goalExpanded === false &&
+          state.expandedMembers.length === 0 &&
           Object.keys(state.subSwarmExpanded).length === 0 &&
           Object.keys(state.lastBranchExpanded).length === 0 &&
           state.foldedDoneExpanded.length === 0 &&
@@ -1004,6 +1177,7 @@
           ...state,
           swarmDetailsOpen: false,
           goalExpanded: false,
+          expandedMembers: [],
           subSwarmExpanded: {},
           lastBranchExpanded: {},
           foldedDoneExpanded: [],
@@ -1099,31 +1273,17 @@
         return shallowEqual(state.collapsedTreeNodes, next) ? state : { ...state, collapsedTreeNodes: next };
       }
       case TYPES.SUBSWARM_EXPANDED_SET: {
-        const cid = String(action.childId || '');
-        if (!cid) return state;
-        if (action.expanded === null || action.expanded === undefined) {
-          if (!hasOwn(state.subSwarmExpanded, cid)) return state;
-          const nextMap = { ...state.subSwarmExpanded };
-          delete nextMap[cid];
-          return { ...state, subSwarmExpanded: nextMap };
-        }
-        const val = Boolean(action.expanded);
-        if (state.subSwarmExpanded[cid] === val) return state;
-        return { ...state, subSwarmExpanded: { ...state.subSwarmExpanded, [cid]: val } };
+        const nextMap = setExpandedFlagMap(state.subSwarmExpanded, String(action.childId || ''), action.expanded);
+        return nextMap === state.subSwarmExpanded ? state : { ...state, subSwarmExpanded: nextMap };
       }
+      case TYPES.SUBSWARM_EXPANDED_CLEARED:
+        return Object.keys(state.subSwarmExpanded).length ? { ...state, subSwarmExpanded: {} } : state;
       case TYPES.LAST_BRANCH_EXPANDED_SET: {
-        const cid = String(action.childId || '');
-        if (!cid) return state;
-        if (action.expanded === null || action.expanded === undefined) {
-          if (!hasOwn(state.lastBranchExpanded, cid)) return state;
-          const nextMap = { ...state.lastBranchExpanded };
-          delete nextMap[cid];
-          return { ...state, lastBranchExpanded: nextMap };
-        }
-        const val = Boolean(action.expanded);
-        if (state.lastBranchExpanded[cid] === val) return state;
-        return { ...state, lastBranchExpanded: { ...state.lastBranchExpanded, [cid]: val } };
+        const nextMap = setExpandedFlagMap(state.lastBranchExpanded, String(action.childId || ''), action.expanded);
+        return nextMap === state.lastBranchExpanded ? state : { ...state, lastBranchExpanded: nextMap };
       }
+      case TYPES.LAST_BRANCH_EXPANDED_CLEARED:
+        return Object.keys(state.lastBranchExpanded).length ? { ...state, lastBranchExpanded: {} } : state;
       case TYPES.FOLDED_DONE_TOGGLED: {
         const key = String(action.key || '');
         if (!key) return state;
@@ -1253,10 +1413,8 @@
             const nextVal = sub.selector(snapState);
             if (!sub.eq(sub.lastVal, nextVal)) {
               const prevVal = sub.lastVal;
-              const prevSubState = sub.lastState;
               sub.lastVal = nextVal;
-              sub.lastState = snapState;
-              sub.listener(nextVal, prevVal, snapState, prevSubState);
+              sub.listener(nextVal, prevVal, snapState, undefined);
             }
           }
         }
@@ -1305,7 +1463,7 @@
         selector: selFn,
         listener: listFn,
         eq: eqFn,
-        lastState: currentState,
+        lastState: null,
         lastVal: selFn(currentState),
         active: true,
       };
@@ -1313,6 +1471,10 @@
       return function unsubscribe() {
         if (!entry.active) return;
         entry.active = false;
+        entry.lastState = null;
+        entry.lastVal = null;
+        entry.selector = null;
+        entry.listener = null;
         subscribers.delete(entry);
       };
     }

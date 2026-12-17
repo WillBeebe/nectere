@@ -3,15 +3,21 @@
 
   const N = (root.__nectere = root.__nectere || {});
 
-  const USAGE_CACHE_MAX = 64;
-  const ACTIVE_CACHE_MAX = 64;
-  const ACTIVE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
-  const CHILD_CACHE_MAX = 64;
-  const BOARD_SWARM_MAX = 24;
-  const BLACKBOARD_SWARM_MAX = 24;
-  const PROOFS_SWARM_MAX = 16;
-  const TREE_ROOT_MAX = 24;
+  const USAGE_CACHE_MAX = 16;
+  const ACTIVE_CACHE_MAX = 16;
+  const ACTIVE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+  const CHILD_CACHE_MAX = 16;
+  const CHILD_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+  const BOARD_SWARM_MAX = 8;
+  const BOARD_MAX_BYTES = 4 * 1024 * 1024;
+  const BLACKBOARD_SWARM_MAX = 8;
+  const BLACKBOARD_MAX_BYTES = 2 * 1024 * 1024;
+  const PROOFS_SWARM_MAX = 4;
+  const PROOFS_MAX_BYTES = 2 * 1024 * 1024;
+  const TREE_ROOT_MAX = 8;
   const BOARD_MAX_ENTRIES = 600;
+  const BOARD_MAX_ENTRIES_HARD = 1200;
+  const BLACKBOARD_MAX_ENTRIES = 300;
   const WS_EVENTS_MAX = 200;
   const MAX_REENTRANT_PASSES = 64;
 
@@ -239,6 +245,7 @@
     SWARMS_LOADED: 'SWARMS_LOADED',
     SWARM_SUMMARY_PATCHED: 'SWARM_SUMMARY_PATCHED',
     CHILD_SWARM_CACHED: 'CHILD_SWARM_CACHED',
+    CHILD_SWARM_CACHE_CLEARED: 'CHILD_SWARM_CACHE_CLEARED',
 
     SWARM_SELECTED: 'SWARM_SELECTED',
     CHAT_SWARM_RESOLVED: 'CHAT_SWARM_RESOLVED',
@@ -248,7 +255,9 @@
     DEEP_LINK_TASK_CONSUMED: 'DEEP_LINK_TASK_CONSUMED',
 
     SWARM_DETAIL_LOADED: 'SWARM_DETAIL_LOADED',
+    SWARM_DELTA_APPLIED: 'SWARM_DELTA_APPLIED',
     ACTIVE_SWARM_CLEARED: 'ACTIVE_SWARM_CLEARED',
+    COLD_CACHES_PRUNED: 'COLD_CACHES_PRUNED',
 
     BOARD_LOADED: 'BOARD_LOADED',
     BOARD_DELTA_APPENDED: 'BOARD_DELTA_APPENDED',
@@ -316,7 +325,9 @@
     TREE_NODE_COLLAPSED_TOGGLED: 'TREE_NODE_COLLAPSED_TOGGLED',
     TREE_NODE_COLLAPSED_SET: 'TREE_NODE_COLLAPSED_SET',
     SUBSWARM_EXPANDED_SET: 'SUBSWARM_EXPANDED_SET',
+    SUBSWARM_EXPANDED_CLEARED: 'SUBSWARM_EXPANDED_CLEARED',
     LAST_BRANCH_EXPANDED_SET: 'LAST_BRANCH_EXPANDED_SET',
+    LAST_BRANCH_EXPANDED_CLEARED: 'LAST_BRANCH_EXPANDED_CLEARED',
     FOLDED_DONE_TOGGLED: 'FOLDED_DONE_TOGGLED',
     FOLDED_DONE_SET: 'FOLDED_DONE_SET',
 
@@ -330,6 +341,7 @@
     swarmsLoaded: (swarms, opts = {}) => ({ type: TYPES.SWARMS_LOADED, swarms, ...opts }),
     swarmSummaryPatched: (swarmId, patch) => ({ type: TYPES.SWARM_SUMMARY_PATCHED, swarmId, patch }),
     childSwarmCached: (childId, entry) => ({ type: TYPES.CHILD_SWARM_CACHED, childId, entry }),
+    childSwarmCacheCleared: () => ({ type: TYPES.CHILD_SWARM_CACHE_CLEARED }),
 
     swarmSelected: (swarmId, opts = {}) => ({ type: TYPES.SWARM_SELECTED, swarmId, ...opts }),
     chatSwarmResolved: (chatSwarmId, opts = {}) => ({ type: TYPES.CHAT_SWARM_RESOLVED, chatSwarmId, ...opts }),
@@ -341,7 +353,16 @@
     swarmDetailLoaded: (swarm, readyTasks = [], opts = {}) => ({
       type: TYPES.SWARM_DETAIL_LOADED, swarm: swarm || null, readyTasks: Array.isArray(readyTasks) ? readyTasks : [], ...opts,
     }),
+    swarmDeltaApplied: (swarmId, delta, meta = {}) => {
+      if (swarmId && typeof swarmId === 'object' && !Array.isArray(swarmId)) {
+        const d = swarmId;
+        const m = (delta && typeof delta === 'object') ? delta : {};
+        return { type: TYPES.SWARM_DELTA_APPLIED, swarmId: String(d.swarm_id || m.swarmId || m.swarm_id || ''), delta: d, ...m };
+      }
+      return { type: TYPES.SWARM_DELTA_APPLIED, swarmId: String(swarmId || delta?.swarm_id || ''), delta: delta || null, ...(meta || {}) };
+    },
     activeSwarmCleared: () => ({ type: TYPES.ACTIVE_SWARM_CLEARED }),
+    coldCachesPruned: (opts = {}) => ({ type: TYPES.COLD_CACHES_PRUNED, ...(opts || {}) }),
 
     boardLoaded: (swarmId, entries, headSeq, opts = {}) => ({ type: TYPES.BOARD_LOADED, swarmId, entries, headSeq, ...opts }),
     boardDeltaAppended: (swarmId, entries, headSeq, opts = {}) => ({ type: TYPES.BOARD_DELTA_APPENDED, swarmId, entries, headSeq, ...opts }),
@@ -457,7 +478,9 @@
     treeNodeCollapsedToggled: (swarmId, collapsed) => ({ type: TYPES.TREE_NODE_COLLAPSED_TOGGLED, swarmId, collapsed }),
     treeNodeCollapsedSet: (collapsedTreeNodes) => ({ type: TYPES.TREE_NODE_COLLAPSED_SET, collapsedTreeNodes }),
     subSwarmExpandedSet: (childId, expanded) => ({ type: TYPES.SUBSWARM_EXPANDED_SET, childId, expanded }),
+    subSwarmExpandedCleared: () => ({ type: TYPES.SUBSWARM_EXPANDED_CLEARED }),
     lastBranchExpandedSet: (childId, expanded) => ({ type: TYPES.LAST_BRANCH_EXPANDED_SET, childId, expanded }),
+    lastBranchExpandedCleared: () => ({ type: TYPES.LAST_BRANCH_EXPANDED_CLEARED }),
     foldedDoneToggled: (key, expanded) => ({ type: TYPES.FOLDED_DONE_TOGGLED, key, expanded }),
     foldedDoneSet: (foldedDoneExpanded) => ({ type: TYPES.FOLDED_DONE_SET, foldedDoneExpanded }),
   };
@@ -581,13 +604,126 @@
 
   // --- Pure Helpers for Reducers ---
 
+  const approxBytesMap = (N._approxBytesMap = N._approxBytesMap || (typeof WeakMap !== 'undefined' ? new WeakMap() : null));
+
+  function setApproxBytes(obj, bytes) {
+    const n = Number(bytes);
+    if (!approxBytesMap || !obj || typeof obj !== 'object' || !Number.isFinite(n) || n <= 0) return;
+    approxBytesMap.set(obj, Math.round(n));
+  }
+
+  function getApproxBytes(obj) {
+    if (!approxBytesMap || !obj || typeof obj !== 'object') return 0;
+    return approxBytesMap.get(obj) || 0;
+  }
+
+  N.setApproxBytes = setApproxBytes;
+  N.getApproxBytes = getApproxBytes;
+
+  function estimateObjectBytes(val) {
+    if (val === null || val === undefined) return 8;
+    if (typeof val === 'string') return val.length * 2 + 16;
+    if (typeof val !== 'object') return 16;
+    const budget = { left: 4096 };
+    const visiting = new Set();
+
+    function measure(node, depth) {
+      if (node === null || node === undefined) return 8;
+      if (typeof node === 'string') return node.length * 2 + 16;
+      if (typeof node !== 'object') return 16;
+      if (ArrayBuffer.isView(node)) return node.byteLength + 32;
+      if (node instanceof ArrayBuffer) return node.byteLength + 32;
+      if (depth > 0) {
+        const cached = getApproxBytes(node);
+        if (cached > 0) return cached;
+      }
+      if (visiting.has(node)) return 16;
+      if (depth >= 10) {
+        if (Array.isArray(node)) return 32 + node.length * 64;
+        return 48 + Object.keys(node).length * 64;
+      }
+      budget.left -= 1;
+      visiting.add(node);
+      try {
+        if (Array.isArray(node)) {
+          const len = node.length;
+          const overhead = 32 + len * 8;
+          if (len === 0) return overhead;
+          const sampleCap = depth <= 3 ? 32 : 16;
+          const k = Math.min(len, sampleCap);
+          let sampledBytes = 0;
+          let actual = 0;
+          for (let i = 0; i < k; i += 1) {
+            if (i > 0 && budget.left <= 0) break;
+            const idx = len <= k ? i : (k === 1 ? 0 : Math.floor((i * (len - 1)) / (k - 1)));
+            sampledBytes += measure(node[idx], depth + 1);
+            actual += 1;
+          }
+          const extrapolated = actual > 0 ? Math.round((sampledBytes / actual) * len) : 0;
+          return overhead + extrapolated;
+        }
+        const keys = Object.keys(node);
+        const len = keys.length;
+        const overhead = 48 + len * 24;
+        if (len === 0) return overhead;
+        const sampleCap = depth === 0 ? 64 : (depth <= 3 ? 32 : 16);
+        const k = Math.min(len, sampleCap);
+        let sampledBytes = 0;
+        let actual = 0;
+        for (let i = 0; i < k; i += 1) {
+          if (i > 0 && budget.left <= 0) break;
+          const idx = len <= k ? i : (k === 1 ? 0 : Math.floor((i * (len - 1)) / (k - 1)));
+          const key = keys[idx];
+          sampledBytes += key.length * 2 + measure(node[key], depth + 1);
+          actual += 1;
+        }
+        const extrapolated = actual > 0 ? Math.round((sampledBytes / actual) * len) : 0;
+        return overhead + extrapolated;
+      } finally {
+        visiting.delete(node);
+      }
+    }
+
+    return measure(val, 0);
+  }
+  N._estimateObjectBytes = estimateObjectBytes;
+
+  function estimateCachedBytes(obj) {
+    if (!obj || typeof obj !== 'object') return 0;
+    const cached = (N.api?.getApproxBytes ? N.api.getApproxBytes(obj) : 0) || getApproxBytes(obj);
+    if (cached > 0) return cached;
+    const est = estimateObjectBytes(obj);
+    setApproxBytes(obj, est);
+    return est;
+  }
+
   function estimateSwarmBytes(sw) {
     if (!sw || typeof sw !== 'object') return 0;
-    const tCount = sw.tasks ? Object.keys(sw.tasks).length : 0;
-    const mCount = sw.members ? Object.keys(sw.members).length : 0;
-    const aCount = Array.isArray(sw.accords) ? sw.accords.length : (sw.accords ? Object.keys(sw.accords).length : 0);
-    const attnCount = Array.isArray(sw.attention) ? sw.attention.length : 0;
-    return 4096 + tCount * 1024 + mCount * 512 + aCount * 512 + attnCount * 512;
+    return estimateCachedBytes(sw);
+  }
+
+  function estimateChildEntryBytes(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    if (entry.swarm && typeof entry.swarm === 'object') return estimateSwarmBytes(entry.swarm) + 256;
+    return estimateCachedBytes(entry);
+  }
+
+  function estimateBoardEntryBytes(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    const arrBytes = Array.isArray(entry.entries) && entry.entries.length ? estimateCachedBytes(entry.entries) : 0;
+    return arrBytes + 256;
+  }
+
+  function estimateBlackboardEntryBytes(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    const arrBytes = Array.isArray(entry.entries) && entry.entries.length ? estimateCachedBytes(entry.entries) : 0;
+    return arrBytes + 256;
+  }
+
+  function estimateProofEntryBytes(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    const repBytes = entry.report && typeof entry.report === 'object' ? estimateCachedBytes(entry.report) : 0;
+    return repBytes + 256;
   }
 
   function lruPutRecord(byId, order, id, value, maxEntries, maxBytes = 0, sizeFn = null) {
@@ -610,19 +746,43 @@
     return { byId: nextById, order: nextOrder };
   }
 
-  function lruPutObjectMap(slice, key, value, maxEntries) {
+  function lruPutObjectMap(slice, key, value, maxEntries, maxBytes = 0, sizeFn = null) {
     const next = { ...slice };
     if (hasOwn(next, key)) delete next[key];
     next[key] = value;
     const keys = Object.keys(next);
     let remaining = keys.length;
-    for (let i = 0; i < keys.length && remaining > maxEntries; i += 1) {
-      if (keys[i] !== key) {
-        delete next[keys[i]];
+    const useBytes = maxBytes > 0 && typeof sizeFn === 'function';
+    let totalBytes = 0;
+    if (useBytes) {
+      for (let i = 0; i < keys.length; i += 1) totalBytes += sizeFn(next[keys[i]]);
+    }
+    for (let i = 0; i < keys.length && (remaining > maxEntries || (useBytes && totalBytes > maxBytes && remaining > 1)); i += 1) {
+      const k = keys[i];
+      if (k !== key) {
+        if (useBytes) totalBytes -= sizeFn(next[k]);
+        delete next[k];
         remaining -= 1;
       }
     }
     return next;
+  }
+
+  function hashKeyStr(str) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < str.length; i += 1) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    }
+    return `~${str.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+  }
+
+  function compactKeyPart(val, maxLen = 48) {
+    if (val === null || val === undefined || val === '') return '';
+    const s = String(val);
+    return s.length <= maxLen ? s : hashKeyStr(s);
   }
 
   function attentionVersionSig(sw) {
@@ -635,7 +795,7 @@
         ? `${a.id || ''}:${a.revision || ''}:${a.pending ? 1 : 0}:${a.decision_state || ''}:${a.member_name || ''}:${a.kind || ''}`
         : '';
     }
-    return parts.join(',');
+    return compactKeyPart(parts.join(','), 64);
   }
 
   function swarmVersionKey(sw) {
@@ -652,20 +812,107 @@
     if (!seq && !upd && !vt && !height && !planHead && !stateRoot && !routingId && !attnSig) return '';
     const lin = sw.lineage;
     return [
-      sw.swarm_id || '', seq, upd, vt, sw.status || '', height,
-      sw.steering_epoch || 0, sw.epoch_height || 0, planHead, sw.nexum_goal_id || '',
-      stateRoot, sw.title || '', sw.goal_purpose || '', sw.constraints || '',
+      sw.swarm_id || '', seq, upd, compactKeyPart(vt), sw.status || '', height,
+      sw.steering_epoch || 0, sw.epoch_height || 0, compactKeyPart(planHead), compactKeyPart(sw.nexum_goal_id),
+      compactKeyPart(stateRoot), compactKeyPart(sw.title), compactKeyPart(sw.goal_purpose), compactKeyPart(sw.constraints),
       sw.archived ? 1 : 0, sw.paused ? 1 : 0,
       sw.coordinator_conversation_id || '', sw.goal_store_mode || '', sw.consensus_mode || '',
       sw.protocol_version || 0, sw.permission_policy || '', sw.default_witness_strategy || '',
-      sw.default_witness_count || 0, sw.workspace_uris?.[0] || '', sw.attention_total || 0,
+      sw.default_witness_count || 0, compactKeyPart(sw.workspace_uris?.[0]), sw.attention_total || 0,
       Array.isArray(sw.task_order) ? sw.task_order.length : 0,
       Array.isArray(sw.accord_order) ? sw.accord_order.length : 0,
       routingLen, routingId,
       lin?.parent_swarm_id || '', lin?.root_swarm_id || '', lin?.depth || 0,
-      (lin?.child_swarm_ids || []).join(','),
+      compactKeyPart((lin?.child_swarm_ids || []).join(','), 64),
       attnSig,
     ].join('|');
+  }
+
+  function applySwarmDelta(prevSw, delta) {
+    if (!prevSw || typeof prevSw !== 'object' || !delta || typeof delta !== 'object') return null;
+    if (delta.swarm_id && prevSw.swarm_id && String(delta.swarm_id) !== String(prevSw.swarm_id)) return null;
+    if (delta.from_seq !== undefined && delta.from_seq !== null && Number.isFinite(Number(delta.from_seq))) {
+      if (Number(prevSw.board_seq || 0) !== Number(delta.from_seq)) return null;
+    }
+    const nextSw = { ...prevSw };
+    const patch = (delta.patch && typeof delta.patch === 'object') ? delta.patch : null;
+    if (patch) Object.assign(nextSw, patch);
+    if (delta.board_seq !== undefined && delta.board_seq !== null && Number.isFinite(Number(delta.board_seq))) {
+      nextSw.board_seq = Number(delta.board_seq);
+    }
+    if (delta.updated_at !== undefined && delta.updated_at !== '') nextSw.updated_at = delta.updated_at;
+    if (delta.outcome !== undefined) nextSw.outcome = delta.outcome;
+    if (delta.routing !== undefined) nextSw.routing = delta.routing;
+    if (delta.effective_stats !== undefined) nextSw.effective_stats = delta.effective_stats;
+    if (hasOwn(delta, 'orphan_hints')) nextSw.orphan_hints = Array.isArray(delta.orphan_hints) ? delta.orphan_hints : EMPTY_ARR;
+    if (delta.blackboard_count !== undefined && delta.blackboard_count !== null && Number.isFinite(Number(delta.blackboard_count))) {
+      nextSw.blackboard_count = Math.max(0, Number(delta.blackboard_count));
+    }
+
+    const tUp = delta.tasks_upsert && typeof delta.tasks_upsert === 'object' ? delta.tasks_upsert : null;
+    const tDel = Array.isArray(delta.tasks_delete) ? delta.tasks_delete : null;
+    if ((tUp && Object.keys(tUp).length) || (tDel && tDel.length)) {
+      const nextTasks = { ...(prevSw.tasks || {}) };
+      const delSet = tDel && tDel.length ? new Set(tDel) : null;
+      if (delSet) for (const k of delSet) delete nextTasks[k];
+      if (tUp) {
+        for (const k of Object.keys(tUp)) nextTasks[k] = tUp[k];
+      }
+      nextSw.tasks = nextTasks;
+      if (!patch || !hasOwn(patch, 'task_order')) {
+        const baseOrder = Array.isArray(prevSw.task_order) ? prevSw.task_order : Object.keys(prevSw.tasks || {});
+        const nextOrder = delSet ? baseOrder.filter((k) => !delSet.has(k)) : baseOrder.slice();
+        if (tUp) {
+          const seen = new Set(nextOrder);
+          for (const k of Object.keys(tUp)) {
+            if (!seen.has(k)) {
+              seen.add(k);
+              nextOrder.push(k);
+            }
+          }
+        }
+        nextSw.task_order = nextOrder;
+      }
+    }
+
+    const mUp = delta.members_upsert && typeof delta.members_upsert === 'object' ? delta.members_upsert : null;
+    const mDel = Array.isArray(delta.members_delete) ? delta.members_delete : null;
+    if ((mUp && Object.keys(mUp).length) || (mDel && mDel.length)) {
+      const nextMembers = { ...(prevSw.members || {}) };
+      if (mDel) for (const k of mDel) delete nextMembers[k];
+      if (mUp) {
+        for (const k of Object.keys(mUp)) nextMembers[k] = mUp[k];
+      }
+      nextSw.members = nextMembers;
+    }
+
+    const aUp = delta.accords_upsert && typeof delta.accords_upsert === 'object' ? delta.accords_upsert : null;
+    const aDel = Array.isArray(delta.accords_delete) ? delta.accords_delete : null;
+    if ((aUp && Object.keys(aUp).length) || (aDel && aDel.length)) {
+      const nextAccords = { ...(prevSw.accords || {}) };
+      const delSet = aDel && aDel.length ? new Set(aDel) : null;
+      if (delSet) for (const k of delSet) delete nextAccords[k];
+      if (aUp) {
+        for (const k of Object.keys(aUp)) nextAccords[k] = aUp[k];
+      }
+      nextSw.accords = nextAccords;
+      if (!patch || !hasOwn(patch, 'accord_order')) {
+        const baseOrder = Array.isArray(prevSw.accord_order) ? prevSw.accord_order : Object.keys(prevSw.accords || {});
+        const nextOrder = delSet ? baseOrder.filter((k) => !delSet.has(k)) : baseOrder.slice();
+        if (aUp) {
+          const seen = new Set(nextOrder);
+          for (const k of Object.keys(aUp)) {
+            if (!seen.has(k)) {
+              seen.add(k);
+              nextOrder.push(k);
+            }
+          }
+        }
+        nextSw.accord_order = nextOrder;
+      }
+    }
+
+    return nextSw;
   }
 
   function isSortedUniqueEntries(arr) {
@@ -681,7 +928,9 @@
   }
 
   function mergeBoardEntries(existing, incoming, maxEntries = BOARD_MAX_ENTRIES) {
-    const cap = Number.isFinite(maxEntries) && maxEntries > 0 ? maxEntries : Infinity;
+    const cap = Number.isFinite(maxEntries) && maxEntries > 0
+      ? Math.min(Math.floor(maxEntries), BOARD_MAX_ENTRIES_HARD)
+      : BOARD_MAX_ENTRIES;
     const ex = Array.isArray(existing) ? existing : [];
     const inc = Array.isArray(incoming) ? incoming : [];
     if (!inc.length) {
@@ -713,14 +962,22 @@
     return merged.length > cap ? merged.slice(-cap) : merged;
   }
 
+  function capBlackboardEntries(entries, maxEntries = BLACKBOARD_MAX_ENTRIES) {
+    const list = Array.isArray(entries) ? entries.slice() : [];
+    if (list.length <= maxEntries) return list;
+    const indexed = list.map((e, i) => ({ e, i, seq: Number(e?.seq || 0) }));
+    indexed.sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.i - b.i));
+    return indexed.slice(-maxEntries).map((x) => x.e);
+  }
+
   function upsertBlackboardEntries(existing, entry) {
-    if (!entry || typeof entry !== 'object') return existing || [];
+    if (!entry || typeof entry !== 'object') return capBlackboardEntries(existing || [], BLACKBOARD_MAX_ENTRIES);
     const list = Array.isArray(existing) ? existing.slice() : [];
     const idx = list.findIndex((e) => e && ((entry.id && e.id === entry.id && (!entry.swarm_id || e.swarm_id === entry.swarm_id))
       || (entry.seq && e.seq === entry.seq && e.swarm_id === entry.swarm_id)));
     if (idx >= 0) list[idx] = entry;
     else list.push(entry);
-    return list;
+    return capBlackboardEntries(list, BLACKBOARD_MAX_ENTRIES);
   }
 
   function toggleArrayItem(arr, item, explicitOpen) {
@@ -736,7 +993,7 @@
     const prev = slice[sid] || EMPTY_BOARD;
     const next = { ...prev, ...patch };
     if (shallowEqual(prev, next)) return slice;
-    return lruPutObjectMap(slice, sid, next, BOARD_SWARM_MAX);
+    return lruPutObjectMap(slice, sid, next, BOARD_SWARM_MAX, BOARD_MAX_BYTES, estimateBoardEntryBytes);
   }
 
   function setSwarmBlackboardEntry(slice, sid, patch) {
@@ -744,7 +1001,7 @@
     const prev = slice[sid] || EMPTY_BLACKBOARD;
     const next = { ...prev, ...patch };
     if (shallowEqual(prev, next)) return slice;
-    return lruPutObjectMap(slice, sid, next, BLACKBOARD_SWARM_MAX);
+    return lruPutObjectMap(slice, sid, next, BLACKBOARD_SWARM_MAX, BLACKBOARD_MAX_BYTES, estimateBlackboardEntryBytes);
   }
 
   function setSwarmProofEntry(slice, sid, patch) {
@@ -752,7 +1009,7 @@
     const prev = slice[sid] || EMPTY_PROOFS;
     const next = { ...prev, ...patch };
     if (shallowEqual(prev, next)) return slice;
-    return lruPutObjectMap(slice, sid, next, PROOFS_SWARM_MAX);
+    return lruPutObjectMap(slice, sid, next, PROOFS_SWARM_MAX, PROOFS_MAX_BYTES, estimateProofEntryBytes);
   }
 
   function extractSwarmId(payload) {
@@ -771,8 +1028,14 @@
 
 
   N._storeInternals = {
-    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES, CHILD_CACHE_MAX, TREE_ROOT_MAX,
-    BOARD_MAX_ENTRIES, WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
+    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES,
+    CHILD_CACHE_MAX, CHILD_CACHE_MAX_BYTES,
+    BOARD_SWARM_MAX, BOARD_MAX_BYTES,
+    BLACKBOARD_SWARM_MAX, BLACKBOARD_MAX_BYTES,
+    PROOFS_SWARM_MAX, PROOFS_MAX_BYTES,
+    TREE_ROOT_MAX,
+    BOARD_MAX_ENTRIES, BOARD_MAX_ENTRIES_HARD, BLACKBOARD_MAX_ENTRIES,
+    WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
     VALID_SUBTABS, VALID_BOARD_KINDS, VALID_BB_KINDS, VALID_SWITCHER_FILTERS,
     GRAPH_BG_TEXTURE_STORAGE_KEY,
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS, ZERO_SUBTAB_COUNTS,
@@ -781,7 +1044,11 @@
     normalizeProgressStyle, normalizeGraphBgTheme, normalizeGraphBgTexture,
     normalizePlasmaBrightness, normalizeUIScale,
     shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createInitialState,
-    estimateSwarmBytes, lruPutRecord, lruPutObjectMap, mergeBoardEntries, upsertBlackboardEntries, toggleArrayItem,
+    setApproxBytes, getApproxBytes, estimateObjectBytes, estimateCachedBytes,
+    estimateSwarmBytes, estimateChildEntryBytes, estimateBoardEntryBytes,
+    estimateBlackboardEntryBytes, estimateProofEntryBytes,
+    applySwarmDelta, lruPutRecord, lruPutObjectMap,
+    mergeBoardEntries, capBlackboardEntries, upsertBlackboardEntries, toggleArrayItem,
     setSwarmBoardEntry, setSwarmBlackboardEntry, setSwarmProofEntry,
     extractSwarmId, currentActiveIdFromState, hydrateTargetSwarmId,
   };

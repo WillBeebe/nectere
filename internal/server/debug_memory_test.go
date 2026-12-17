@@ -36,6 +36,69 @@ func TestHandleDebugMemory_AuthAndRuntimeMetrics(t *testing.T) {
 	if snap.Caches.ConvMetaMaxBytes != maxConvMetaCacheBytes {
 		t.Fatalf("ConvMetaMaxBytes=%d, want %d", snap.Caches.ConvMetaMaxBytes, maxConvMetaCacheBytes)
 	}
+	if snap.Caches.StaticAssetsBytes <= 0 {
+		t.Fatalf("StaticAssetsBytes=%d, want > 0", snap.Caches.StaticAssetsBytes)
+	}
+}
+
+func TestHandleDebugMemory_ExpandedCacheMetrics(t *testing.T) {
+	h := newServerTestHarness(t, true)
+	srv := h.Srv
+
+	// Populate each server cache and confirm /api/debug/memory reports exact counts/bytes.
+	srv.graphsMu.Lock()
+	srv.graphsCache = map[graphsCacheKey]graphsCacheEntry{
+		{swarmsDir: "/tmp/a", topN: 10}: {expiresAt: time.Now().Add(time.Minute)},
+	}
+	srv.graphsMu.Unlock()
+
+	srv.pipelinesMu.Lock()
+	srv.pipelinesCache = []PipelineSummary{{ID: "p1"}, {ID: "p2"}}
+	srv.pipelinesMu.Unlock()
+
+	srv.agentsMu.Lock()
+	srv.agentsCache = []swarm.AgentDescriptor{{Name: "a1"}, {Name: "a2"}, {Name: "a3"}}
+	srv.agentsMu.Unlock()
+
+	srv.hookNoticeCache().markOnce(hookNoticeKey{convID: "c1", entityID: "e1", kind: hookNoticeSwarmPill})
+
+	srv.dashboardMu.Lock()
+	srv.dashboardLinks = map[string]dashboardLaunch{"tk1": {swarmID: "sw1", expires: time.Now().Add(time.Minute)}}
+	srv.dashboardMu.Unlock()
+
+	sub, _, ok := srv.interactiveWakes.subscribe("conv-wake-1", 0, false)
+	if !ok {
+		t.Fatal("interactiveWakes.subscribe failed")
+	}
+	defer srv.interactiveWakes.unregister("conv-wake-1", sub.id)
+
+	if _, err := srv.mcpSessions().create("owner-1"); err != nil {
+		t.Fatalf("mcpSessions.create: %v", err)
+	}
+
+	rawSnap := []byte(`{"swarm":{"swarm_id":"sw-snap-metric"}}`)
+	srv.snapshotCache.put(
+		swarmSnapshotCacheKey{swarmID: "sw-snap-metric", view: swarmViewUI, boardSeq: 1},
+		&cachedSwarmPayload{raw: rawSnap, etag: computeETag(rawSnap)},
+	)
+
+	var snap RuntimeMemorySnapshot
+	if code := h.recJSON(t, http.MethodGet, "/api/debug/memory", nil, &snap); code != http.StatusOK {
+		t.Fatalf("GET /api/debug/memory status=%d", code)
+	}
+	c := snap.Caches
+	if c.StaticAssetsBytes <= 0 ||
+		c.GraphsCacheEntries != 1 ||
+		c.PipelinesCacheEntries != 2 ||
+		c.AgentsCacheEntries != 3 ||
+		c.HookUICacheEntries != 1 ||
+		c.DashboardLinksCount != 1 ||
+		c.InteractiveWakesCount != 1 ||
+		c.MCPSessionsCount != 1 ||
+		c.SnapshotCacheEntries != 1 ||
+		c.SnapshotCacheBytes < int64(len(rawSnap)) {
+		t.Fatalf("unexpected expanded ServerCacheMetrics: %+v", c)
+	}
 }
 
 func TestHandleDebugMemory_ConcurrentWithGetConvMetadata(t *testing.T) {

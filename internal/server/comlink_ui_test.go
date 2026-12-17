@@ -172,6 +172,7 @@ await new Promise((resolve) => {
   else imports.gi.GLib.idle_add(imports.gi.GLib.PRIORITY_DEFAULT_IDLE, () => { resolve(); return false; });
 });
 const N = window.__nectere; N.state.lastSyncAt = Date.now(); N.state.streamMode = 'sse';
+domIds['freshness-popover'].classList.remove('hidden');
 let nextFetchHandler = null; N.api.fetch = (path, opts) => nextFetchHandler(path, opts);
 const mkAlpha = () => ({ peer_number: 'mother00alpha00011112222', peer_short_id: 'mother00alpha000', profile_name: 'gpu-farm-west', online: true, state: 'online', hello_verified: true, free_slots: 12, max_local_workers: 16, rtt_ms: 14 });
 const mkMesh = (peers, dual, elig) => Promise.resolve({ isError: false, structuredContent: { configured: true, self_number: 'mother00self000011112222', host_label: 'hq-workstation', dual_lane_enabled: dual, outcomes_negotiated: true, count: peers.length, eligible_count: elig, peers } });

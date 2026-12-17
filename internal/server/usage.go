@@ -57,16 +57,29 @@ func (s *Server) serveUsage(w http.ResponseWriter, r *http.Request, cacheKey str
 }
 
 func (s *Server) handleSwarmUsage(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	swarms, snap, ok := s.requireSwarm(w, id)
+	swarms, ok := s.requireSwarms(w)
 	if !ok {
 		return
 	}
+	id := r.PathValue("id")
 	includeChildren := queryBool(r.URL.Query(), "include_children")
-	cacheKey := "swarm:" + id + ":" + snap.Status
+	suffix := ""
 	if includeChildren {
-		cacheKey += ":tree"
+		suffix = ":tree"
 	}
+	tracker := s.usageTracker()
+	for _, status := range []string{swarm.SwarmStatusCompleted, swarm.SwarmStatusCancelled, swarm.SwarmStatusPruned} {
+		if rep, hit := tracker.GetCachedReport("swarm:" + id + ":" + status + suffix); hit {
+			writeJSON(w, http.StatusOK, rep)
+			return
+		}
+	}
+	snap, ok := swarms.GetSwarmReadOnly(id)
+	if !ok || snap == nil {
+		writeErr(w, http.StatusNotFound, "swarm not found")
+		return
+	}
+	cacheKey := "swarm:" + id + ":" + snap.Status + suffix
 	s.serveUsage(w, r, cacheKey, func() (bool, map[string]string) {
 		terminal, seeds := snap.Status != swarm.SwarmStatusActive, make(map[string]string)
 		swarm.CollectSwarmUsageSeeds(seeds, snap, "", false)
@@ -78,7 +91,7 @@ func (s *Server) handleSwarmUsage(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				visited[cid] = true
-				if child, ok := swarms.GetSwarm(cid); ok && child != nil {
+				if child, ok := swarms.GetSwarmReadOnly(cid); ok && child != nil {
 					terminal = terminal && child.Status != swarm.SwarmStatusActive
 					swarm.CollectSwarmUsageSeeds(seeds, child, cid+":", false)
 					if child.Lineage != nil {
@@ -106,7 +119,7 @@ func (s *Server) handleRunUsage(w http.ResponseWriter, r *http.Request) {
 				label := firstNonEmpty(spec.Name, spec.ID)
 				swarm.AddUsageSeed(seeds, nr.ConversationID, label, false)
 				if nr.NexumSwarmID != "" && s.cfg.Swarms != nil {
-					if sw, ok := s.cfg.Swarms.GetSwarm(nr.NexumSwarmID); ok {
+					if sw, ok := s.cfg.Swarms.GetSwarmReadOnly(nr.NexumSwarmID); ok && sw != nil {
 						swarm.CollectSwarmUsageSeeds(seeds, sw, label, true)
 					}
 				}

@@ -1,0 +1,295 @@
+{
+  "seed": {
+    "blackboard_count": 80,
+    "board_entries": 200,
+    "data_dir": "/tmp/nectere-ui-bench-8bh49c3p/seed-data",
+    "extra_swarms": 24,
+    "flagship_swarm_id": "swm-20261217-181552-90e7bc71",
+    "members": 82,
+    "tasks": 96
+  },
+  "origin_main": {
+    "label": "1fd54702",
+    "active": {
+      "js_heap_used_mb": 3.972,
+      "js_heap_total_mb": 4.75,
+      "cdp_dom_nodes": 4397,
+      "layout_count": 9,
+      "recalc_style_count": 14,
+      "domTotal": 2935,
+      "svgNodes": 42,
+      "svgEdges": 103,
+      "foGyros": 0,
+      "canvases": 1,
+      "activeCanvases": 1,
+      "canvasPixels": 399616,
+      "canvasDetails": [
+        {
+          "cls": "living-grid-canvas",
+          "w": 892,
+          "h": 448
+        }
+      ],
+      "dagCanvasActive": false,
+      "gyroOverlayActive": false,
+      "membersDom": 0,
+      "boardDom": 0,
+      "proofsDom": 0,
+      "switcherDom": 0,
+      "transferBytes": 414952,
+      "decodedBytes": 1829429,
+      "jsLoaded": [
+        "preload.js",
+        "app.js"
+      ],
+      "swarmCount": 25,
+      "activeCachedSwarms": 1,
+      "occluded": "0"
+    },
+    "post_scroll": {
+      "js_heap_used_mb": 4.29,
+      "js_heap_total_mb": 5.0,
+      "cdp_dom_nodes": 6788,
+      "layout_count": 18,
+      "recalc_style_count": 31,
+      "domTotal": 4507,
+      "svgNodes": 42,
+      "svgEdges": 103,
+      "foGyros": 0,
+      "canvases": 1,
+      "activeCanvases": 0,
+      "canvasPixels": 0,
+      "canvasDetails": [
+        {
+          "cls": "living-grid-canvas",
+          "w": 0,
+          "h": 0
+        }
+      ],
+      "dagCanvasActive": false,
+      "gyroOverlayActive": false,
+      "membersDom": 82,
+      "boardDom": 0,
+      "proofsDom": 0,
+      "switcherDom": 26,
+      "transferBytes": 415552,
+      "decodedBytes": 1829429,
+      "jsLoaded": [
+        "preload.js",
+        "app.js"
+      ],
+      "swarmCount": 25,
+      "activeCachedSwarms": 1,
+      "occluded": "0"
+    },
+    "post_occlusion": {
+      "js_heap_used_mb": 4.385,
+      "js_heap_total_mb": 5.0,
+      "cdp_dom_nodes": 4977,
+      "layout_count": 21,
+      "recalc_style_count": 36,
+      "domTotal": 3397,
+      "svgNodes": 42,
+      "svgEdges": 103,
+      "foGyros": 0,
+      "canvases": 1,
+      "activeCanvases": 1,
+      "canvasPixels": 399616,
+      "canvasDetails": [
+        {
+          "cls": "living-grid-canvas",
+          "w": 892,
+          "h": 448
+        }
+      ],
+      "dagCanvasActive": false,
+      "gyroOverlayActive": false,
+      "membersDom": 0,
+      "boardDom": 0,
+      "proofsDom": 0,
+      "switcherDom": 26,
+      "transferBytes": 415852,
+      "decodedBytes": 1829429,
+      "jsLoaded": [
+        "preload.js",
+        "app.js"
+      ],
+      "swarmCount": 25,
+      "activeCachedSwarms": 1,
+      "occluded": "1"
+    }
+  },
+  "perf_ui_memory_100x": {
+    "label": "perf/ui-memory-100x",
+    "active": {
+      "js_heap_used_mb": 3.488,
+      "js_heap_total_mb": 4.25,
+      "cdp_dom_nodes": 1359,
+      "layout_count": 26,
+      "recalc_style_count": 33,
+      "domTotal": 454,
+      "svgNodes": 1,
+      "svgEdges": 0,
+      "foGyros": 0,
+      "canvases": 2,
+      "activeCanvases": 2,
+      "canvasPixels": 1177116,
+      "canvasDetails": [
+        {
+          "cls": "living-grid-canvas",
+          "w": 892,
+          "h": 448
+        },
+        {
+          "cls": "dag-canvas-layer",
+          "w": 1244,
+          "h": 625
+        }
+      ],
+      "dagCanvasActive": true,
+      "gyroOverlayActive": false,
+      "membersDom": 0,
+      "boardDom": 0,
+      "proofsDom": 0,
+      "switcherDom": 0,
+      "transferBytes": 364265,
+      "decodedBytes": 1470219,
+      "jsLoaded": [
+        "preload.js",
+        "app-core.js",
+        "app-panels.js",
+        "app-backdrop.js"
+      ],
+      "swarmCount": 25,
+      "activeCachedSwarms": 1,
+      "occluded": "0"
+    },
+    "post_scroll": {
+      "js_heap_used_mb": 3.934,
+      "js_heap_total_mb": 4.5,
+      "cdp_dom_nodes": 2230,
+      "layout_count": 113,
+      "recalc_style_count": 123,
+      "domTotal": 994,
+      "svgNodes": 1,
+      "svgEdges": 0,
+      "foGyros": 0,
+      "canvases": 2,
+      "activeCanvases": 1,
+      "canvasPixels": 777500,
+      "canvasDetails": [
+        {
+          "cls": "living-grid-canvas",
+          "w": 0,
+          "h": 0
+        },
+        {
+          "cls": "dag-canvas-layer",
+          "w": 1244,
+          "h": 625
+        }
+      ],
+      "dagCanvasActive": true,
+      "gyroOverlayActive": false,
+      "membersDom": 42,
+      "boardDom": 0,
+      "proofsDom": 0,
+      "switcherDom": 0,
+      "transferBytes": 364265,
+      "decodedBytes": 1470219,
+      "jsLoaded": [
+        "preload.js",
+        "app-core.js",
+        "app-panels.js",
+        "app-backdrop.js"
+      ],
+      "swarmCount": 25,
+      "activeCachedSwarms": 1,
+      "occluded": "0"
+    },
+    "post_occlusion": {
+      "js_heap_used_mb": 3.956,
+      "js_heap_total_mb": 4.5,
+      "cdp_dom_nodes": 1340,
+      "layout_count": 117,
+      "recalc_style_count": 130,
+      "domTotal": 425,
+      "svgNodes": 0,
+      "svgEdges": 0,
+      "foGyros": 0,
+      "canvases": 2,
+      "activeCanvases": 0,
+      "canvasPixels": 0,
+      "canvasDetails": [
+        {
+          "cls": "living-grid-canvas",
+          "w": 0,
+          "h": 0
+        },
+        {
+          "cls": "dag-canvas-layer",
+          "w": 0,
+          "h": 0
+        }
+      ],
+      "dagCanvasActive": true,
+      "gyroOverlayActive": false,
+      "membersDom": 0,
+      "boardDom": 0,
+      "proofsDom": 0,
+      "switcherDom": 0,
+      "transferBytes": 364265,
+      "decodedBytes": 1470219,
+      "jsLoaded": [
+        "preload.js",
+        "app-core.js",
+        "app-panels.js",
+        "app-backdrop.js"
+      ],
+      "swarmCount": 25,
+      "activeCachedSwarms": 1,
+      "occluded": "1"
+    }
+  },
+  "server_debug_memory_perf": {
+    "collected_at": "2026-12-17T18:18:10.752047589Z",
+    "num_goroutine": 123,
+    "heap_objects_bytes": 12469120,
+    "heap_unused_bytes": 4693120,
+    "heap_free_bytes": 12107776,
+    "heap_released_bytes": 10346496,
+    "heap_live_bytes": 12137712,
+    "heap_goal_bytes": 24672898,
+    "heap_allocs_bytes": 1546420656,
+    "heap_frees_bytes": 1533951536,
+    "stack_inuse_bytes": 2326528,
+    "mspan_inuse_bytes": 291520,
+    "mcache_inuse_bytes": 55104,
+    "other_sys_bytes": 4919257,
+    "gomemlimit_bytes": 134217728,
+    "gc_cycles_total": 153,
+    "gc_cpu_seconds": 2.572205913,
+    "total_cpu_seconds": 833.752941792,
+    "gc_cpu_fraction": 0.003085093657926426,
+    "caches": {
+      "conv_meta_entries": 0,
+      "conv_meta_bytes": 0,
+      "conv_meta_max_bytes": 4194304,
+      "terminal_usage_entries": 0,
+      "usage_cache_entries": 1,
+      "live_assets_entries": 0,
+      "static_assets_bytes": 3861678,
+      "graphs_cache_entries": 0,
+      "pipelines_cache_entries": 0,
+      "agents_cache_entries": 0,
+      "hook_ui_cache_entries": 0,
+      "dashboard_links_count": 0,
+      "interactive_wakes_count": 0,
+      "mcp_sessions_count": 0,
+      "snapshot_cache_entries": 1,
+      "snapshot_cache_bytes": 412047,
+      "authority_clusters": 0,
+      "sse_subscribers": 0
+    }
+  }
+}

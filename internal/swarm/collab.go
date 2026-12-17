@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration/boardpolicy"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 )
 
 const (
@@ -679,6 +681,136 @@ func (m *Manager) promoteBlackboardToParent(ctx context.Context, doPromote bool,
 		return fmt.Errorf("remote blackboard_promote to parent %q: %w", parentSwarmID, err)
 	}
 	return nil
+}
+
+// CountBlackboard returns the blackboard entry count for swarmID (optionally
+// including its ancestor chain) without decoding entry_json payloads or
+// hydrating cold BlackboardStore slices into memory.
+func (m *Manager) CountBlackboard(swarmID string, includeAncestors bool) int {
+	swarmID = strings.TrimSpace(swarmID)
+	if m == nil || swarmID == "" {
+		return 0
+	}
+	ls, err := m.getLiveRaw(swarmID)
+	if err != nil || ls == nil {
+		return 0
+	}
+	total := m.countSingleSwarmBlackboard(ls)
+	if !includeAncestors {
+		return total
+	}
+
+	type seededKey struct{ swarmID, id string }
+	var (
+		parentSwarmID string
+		seededKeys    []seededKey
+	)
+	ls.mu.RLock()
+	if ls.aggregate.Hydrated() {
+		if lin := ls.aggregate.Lineage(); lin != nil {
+			parentSwarmID = lin.ParentSwarmID
+		}
+		for _, e := range ls.aggregate.SeededBlackboard() {
+			seededKeys = append(seededKeys, seededKey{swarmID: e.SwarmID, id: e.ID})
+		}
+	}
+	ls.mu.RUnlock()
+	if parentSwarmID == "" {
+		if lv := ls.lightView.Load(); lv != nil && lv.Lineage != nil {
+			parentSwarmID = lv.Lineage.ParentSwarmID
+		}
+	}
+
+	visited := map[string]bool{ls.swarmID: true}
+	countedSwarms := map[string]bool{ls.swarmID: true}
+	for curParent, hops := parentSwarmID, 0; curParent != "" && hops <= HardMaxRecursionDepth+2 && !visited[curParent]; hops++ {
+		visited[curParent] = true
+		ancLS, aErr := m.getLiveRaw(curParent)
+		if aErr != nil || ancLS == nil {
+			break
+		}
+		countedSwarms[ancLS.swarmID] = true
+		total += m.countSingleSwarmBlackboard(ancLS)
+
+		nextParent := ""
+		ancLS.mu.RLock()
+		if ancLS.aggregate.Hydrated() && ancLS.aggregate.Lineage() != nil {
+			nextParent = ancLS.aggregate.Lineage().ParentSwarmID
+		}
+		ancLS.mu.RUnlock()
+		if nextParent == "" {
+			if lv := ancLS.lightView.Load(); lv != nil && lv.Lineage != nil {
+				nextParent = lv.Lineage.ParentSwarmID
+			}
+		}
+		curParent = nextParent
+	}
+
+	if len(seededKeys) > 0 {
+		seenSeeded := make(map[seededKey]struct{}, len(seededKeys))
+		for _, sk := range seededKeys {
+			if countedSwarms[sk.swarmID] {
+				continue
+			}
+			if _, dup := seenSeeded[sk]; dup {
+				continue
+			}
+			seenSeeded[sk] = struct{}{}
+			total++
+		}
+	}
+	return total
+}
+
+func (m *Manager) countSingleSwarmBlackboard(ls *liveSwarm) int {
+	if ls == nil {
+		return 0
+	}
+	ls.bbMu.Lock()
+	bb := ls.blackboard
+	ls.bbMu.Unlock()
+	if bb != nil {
+		return bb.Len()
+	}
+
+	if ls.stateStore != nil {
+		if counter, ok := ls.stateStore.(collaboration.BlackboardCounter); ok && counter != nil {
+			if n, err := counter.CountBlackboard(ls.swarmID); err == nil {
+				return n
+			}
+		}
+	}
+
+	if ls.sqlState != nil {
+		lease, err := ls.sqlState.acquireLease()
+		if err == nil && lease != nil {
+			defer func() {
+				_ = lease.Release()
+				if !ls.active.Load() {
+					m.closeColdSwarmDBIfUnpinned(ls)
+				}
+			}()
+			if db := lease.ReadDB(); db != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				exists, tErr := statebackend.CachedTableExists(ctx, lease, db, nil, "blackboard_entries")
+				if tErr == nil && !exists {
+					return 0
+				}
+				var n int
+				if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM blackboard_entries WHERE swarm_id = ?`, ls.swarmID).Scan(&n); err == nil {
+					return n
+				}
+			}
+		}
+	}
+
+	if ls.dir != "" {
+		if n, err := collaboration.CountJSONLBlackboardLines(filepath.Join(ls.dir, "blackboard.jsonl")); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 // QueryBlackboard queries blackboard entries across a swarm and optional ancestor/peer layers.

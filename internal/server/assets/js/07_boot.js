@@ -89,6 +89,24 @@
   const S = N.state;
   const getHealth = () => (N.store ? N.store.getState().health : S);
   const getMesh = () => (N.store ? N.store.getState().mesh : { snap: S.federationMesh, error: S.federationError, updatedAt: S.federationUpdatedAt });
+  const isUiOccluded = () => Boolean(
+    (typeof N.api?.isHostOccluded === 'function' && N.api.isHostOccluded()) ||
+    (typeof document !== 'undefined' && (
+      document.hidden ||
+      document.documentElement?.getAttribute?.('data-host-occluded') === '1'
+    )) ||
+    root.sidecar?.isHostOccluded?.()
+  );
+  function ensureChunk(name, onReady) {
+    if (!N.chunks || N.chunks.isLoaded(name)) {
+      if (typeof onReady === 'function') onReady(true);
+      return Promise.resolve(true);
+    }
+    return N.chunks.load(name).then((ok) => {
+      if (ok && typeof onReady === 'function') onReady(true);
+      return ok;
+    });
+  }
 
   // Historical section URLs open secondary records over the live plan.
   // The graph keeps its position and continues to receive updates.
@@ -122,13 +140,19 @@
       N.store.dispatch(N.actions.uiSubtabSet(next));
     }
     showDetail(next);
-    N.swarm.renderSubTab?.(next);
-    const activeSw = N.store ? N.selectors?.selectActiveSwarm?.(N.store.getState()) : S.activeSwarm;
-    if (next === 'overview') requestAnimationFrame(() => N.swarm.reflow());
-    else if (next === 'proofs' && isProofVerifyNeeded()) {
-      N.swarm.runVerify(false);
-    } else if (next === 'blackboard' && activeSw) N.swarm.refreshBlackboard?.(false);
-
+    const finishSubTab = () => {
+      N.swarm.renderSubTab?.(next);
+      const activeSw = N.store ? N.selectors?.selectActiveSwarm?.(N.store.getState()) : S.activeSwarm;
+      if (next === 'overview') requestAnimationFrame(() => N.swarm.reflow());
+      else if (next === 'proofs' && isProofVerifyNeeded()) {
+        N.swarm.runVerify?.(false);
+      } else if (next === 'blackboard' && activeSw) N.swarm.refreshBlackboard?.(false);
+    };
+    if (next !== 'overview' && N.chunks && !N.chunks.isLoaded('panels')) {
+      void ensureChunk('panels', finishSubTab);
+      return;
+    }
+    finishSubTab();
   }
 
   let [healthInFlight, lastHealthAt, fedInFlight, fedPendingForce, fedReqSeq, lastFedAt] = [false, 0, false, false, 0, 0];
@@ -388,7 +412,7 @@
     eventStream.nudge();
   }
   function tickElapsedLabels() {
-    if (document.hidden) return;
+    if (isUiOccluded()) return;
     document.querySelectorAll('[data-elapsed-since]').forEach((el) => {
       const since = el.dataset.elapsedSince;
       if (!since || el.dataset.elapsedEnd || el.classList.contains('hidden')) return;
@@ -410,6 +434,43 @@
     N.store.subscribe((st) => meshDiscoveryReason(st), (reason) => {
       if (reason === 'placement' || reason === 'remote_work') void refreshFederationPeers(false);
     }, Object.is);
+    // Lazy-load secondary JS chunks only on demand when running from /app-core.js.
+    N.store.subscribe(
+      (st) => ({
+        empty: Boolean(st.swarms?.loaded && !(st.swarms?.list || []).length),
+        wsScope: st.ui?.graphScope === 'workspace',
+        hasSel: Boolean(st.selection?.selectedItem),
+        peersOpen: Boolean(st.workspace?.peersOpen),
+        hasOutcome: st.active?.swarm?.outcome?.version === 1,
+      }),
+      (flags) => {
+        if (flags.empty) {
+          if (N.chunks && !N.chunks.isLoaded('example')) {
+            void ensureChunk('example', () => N.examplePlan?.show?.(true));
+          }
+          if (N.chunks && !N.chunks.isLoaded('panels')) {
+            void ensureChunk('panels', () => {
+              N.outcome?.bindStart?.();
+              N.outcome?.refreshStart?.();
+            });
+          }
+        }
+        if (flags.wsScope && N.chunks && !N.chunks.isLoaded('workspace-graph')) {
+          void ensureChunk('workspace-graph', () => {
+            N.swarm?.refreshWorkspaceGraph?.(false);
+            N.swarm?.renderSubTab?.('overview');
+          });
+        }
+        if ((flags.hasSel || flags.peersOpen || flags.hasOutcome) && N.chunks && !N.chunks.isLoaded('panels')) {
+          void ensureChunk('panels', () => {
+            if (flags.hasSel) N.swarm?.renderDetailInspector?.();
+            if (flags.peersOpen) N.swarm?.refreshPeers?.(false);
+            if (flags.hasOutcome) N.swarm?.renderSubTab?.('overview');
+          });
+        }
+      },
+      N.shallowEqual
+    );
   }
   N.ui.bindConfirmDialog();
   N.ui.bindPopovers((panelId) => {
@@ -436,10 +497,46 @@
   }
   N.ui.bindEscapeHandler(() => (N.swarm.closeInspector() || N.swarm.closeDetails()));
   qs('plan-detail')?.addEventListener('close', () => {
-    if (!qs('plan-detail').open) {
+    if (!qs('plan-detail')?.open) {
+      const activeSid = N.store && N.selectors?.selectActiveSwarmId
+        ? N.selectors.selectActiveSwarmId(N.store.getState())
+        : (S.activeSwarm?.swarm_id || S.proofSwarmId || null);
       switchSubTab('overview');
-      N.swarm.resetDetailWindows?.();
+      N.swarm?.onOverlayClosed?.('plan-detail');
+      N.swarm?.resetDetailWindows?.();
+      if (activeSid && N.store && N.actions?.proofsCleared) {
+        N.store.dispatch(N.actions.proofsCleared(activeSid));
+      }
     }
+  });
+  qs('sw-outcome')?.addEventListener('close', () => {
+    if (!qs('sw-outcome')?.open) {
+      if (typeof N.swarm?.onOutcomeClosed === 'function') {
+        N.swarm.onOutcomeClosed();
+      } else if (typeof N.outcome?.onClosed === 'function') {
+        N.outcome.onClosed();
+      } else {
+        const bodyEl = qs('sw-outcome-body');
+        const routeEl = qs('sw-outcome-routing');
+        if (bodyEl) bodyEl.innerHTML = '';
+        if (routeEl) {
+          routeEl.innerHTML = '';
+          routeEl.classList.add('hidden');
+        }
+      }
+    }
+  });
+  qs('sw-outcome-toggle')?.addEventListener('click', () => {
+    if (N.chunks && !N.chunks.isLoaded('panels')) {
+      void ensureChunk('panels', () => {
+        N.swarm?.renderSubTab?.('overview');
+        const host = qs('sw-outcome');
+        if (host && !host.open && typeof host.showModal === 'function') host.showModal();
+      });
+    }
+  });
+  qs('btn-graph-scope-workspace')?.addEventListener('click', () => {
+    if (N.chunks && !N.chunks.isLoaded('workspace-graph')) void ensureChunk('workspace-graph');
   });
   qs('btn-swarm-team')?.addEventListener('click', () => switchSubTab('members'));
   [
@@ -489,20 +586,27 @@
   }
   window.sidecar?.onWorkspaceChange?.(applyWorkspaceUris);
   const reflowAll = () => {
+    if (isUiOccluded()) return;
     N.ui.syncSheetBodyPadding();
     N.swarm.reflow();
   };
+  let reflowRafId = null;
+  const scheduleReflow = () => {
+    if (reflowRafId) return;
+    reflowRafId = requestAnimationFrame(() => {
+      reflowRafId = null;
+      reflowAll();
+    });
+  };
   if (typeof ResizeObserver !== 'undefined') {
-    let rafId = null;
     const ro = new ResizeObserver((entries) => {
       if (!entries.some((e) => e.contentRect.width > 10 && e.contentRect.height > 10)) return;
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(reflowAll);
+      scheduleReflow();
     });
     const ovGraph = qs('sw-ov-graph-view');
     if (ovGraph) ro.observe(ovGraph);
   }
-  window.addEventListener('resize', () => requestAnimationFrame(reflowAll));
+  window.addEventListener('resize', scheduleReflow);
 
   const sseTimers = { swarm: null, unrelated: null, peers: null };
   const clearSseTimers = () => Object.keys(sseTimers).forEach((k) => {
@@ -513,7 +617,7 @@
     if (sseTimers[key]) return;
     sseTimers[key] = setTimeout(() => {
       sseTimers[key] = null;
-      if (!document.hidden) fn();
+      if (!isUiOccluded()) fn();
     }, delayMs);
   };
   const sseJitterDelayMs = () => (document.hasFocus?.() ? 80 : (120 + Math.floor(Math.random() * 120)));
@@ -551,7 +655,7 @@
   const eventStream = N.api.createEventStream({
     getStreamFilter: getSseStreamFilter,
     onReconnect: () => {
-      if (!document.hidden) {
+      if (!isUiOccluded()) {
         N.swarm.refresh({ background: true });
         N.runPlayback?.refresh();
       }
@@ -565,7 +669,7 @@
       }
     },
     onEvent: (eventName, payload = {}) => {
-      if (document.hidden) return;
+      if (isUiOccluded()) return;
       if (eventName === 'run') return N.runPlayback?.refresh(payload.run_id);
       if (eventName === 'prefs') {
         if (N.store && N.actions?.prefsSseEvent) {
@@ -665,24 +769,59 @@
   if (N.store && typeof N.store.subscribe === 'function' && N.selectors?.selectSseStreamFilterParams) {
     N.store.subscribe(N.selectors.selectSseStreamFilterParams, () => syncSseSwarmId(), N.shallowEqual);
   }
+  const COLD_SHED_DELAY_MS = 15000;
+  let coldShedTimer = null;
+  let wasOccluded = isUiOccluded();
+  const cancelColdCacheShed = () => {
+    if (coldShedTimer) {
+      clearTimeout(coldShedTimer);
+      coldShedTimer = null;
+    }
+  };
+  const runColdCacheShed = () => {
+    coldShedTimer = null;
+    if (!isUiOccluded()) return;
+    if (N.store && N.actions?.coldCachesPruned) {
+      N.store.dispatch(N.actions.coldCachesPruned());
+    }
+    N.api?.trimCaches?.();
+    N.swarm?.onColdCachePrune?.();
+  };
+  const scheduleColdCacheShed = () => {
+    if (coldShedTimer) return;
+    coldShedTimer = setTimeout(runColdCacheShed, COLD_SHED_DELAY_MS);
+  };
+  const handleVisibilityChange = () => {
+    const occluded = isUiOccluded();
+    if (occluded === wasOccluded) return;
+    wasOccluded = occluded;
+    if (occluded) {
+      clearSseTimers();
+      eventStream.pause();
+      scheduleColdCacheShed();
+      return;
+    }
+    cancelColdCacheShed();
+    eventStream.resume();
+    syncNow();
+  };
   const teardownStream = () => {
+    cancelColdCacheShed();
     clearSseTimers();
     eventStream.stop();
   };
   ['pagehide', 'beforeunload'].forEach((ev) => window.addEventListener(ev, teardownStream));
   window.addEventListener('pageshow', (e) => {
-    if (!e.persisted || document.hidden) return;
+    if (!e.persisted || isUiOccluded()) return;
+    cancelColdCacheShed();
+    wasOccluded = false;
     eventStream.start();
     syncNow();
   });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      clearSseTimers();
-      return eventStream.pause();
-    }
-    eventStream.resume();
-    syncNow();
-  });
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('nectere:host-visibility', handleVisibilityChange);
+  window.sidecar?.onHostVisibilityChange?.(handleVisibilityChange);
+  if (wasOccluded) scheduleColdCacheShed();
   N.runPlayback?.bind();
   N.api.getDriver?.().catch(() => {});
   refreshHealth(true);
@@ -696,12 +835,12 @@
   });
   let pollTicks = 0;
   setInterval(() => {
-    if (document.hidden) return;
+    if (isUiOccluded()) return;
     pollTicks += 1;
     const h = getHealth();
     if ((h.streamMode === 'sse' && pollTicks % 7 !== 0) || (h.consecutiveErrors >= 2 && pollTicks % 3 !== 0)) return;
     N.swarm.refresh({ background: true });
   }, 1500);
-  setInterval(() => { if (!document.hidden) refreshHealth(false); }, 15000);
+  setInterval(() => { if (!isUiOccluded()) refreshHealth(false); }, 15000);
   setInterval(tickElapsedLabels, 1000);
 })(window);

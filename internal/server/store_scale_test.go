@@ -136,22 +136,28 @@ runPromise((async () => {
   const r4 = await N.api.fetch('/api/swarms/s1?view=ui', { etag: true });
   assert(reqLog[4].inm === '"v2"' && r4._notModified === true && r4.data.swarm.board_seq === 2, 'new ETag cached for 304');
 
-  // 4. Bounded 64-entry LRU eviction check.
+  // 4. Bounded 16-entry LRU eviction check.
   N.api.clearEtagCache();
-  for (let i = 0; i < 64; i += 1) {
+  for (let i = 0; i < 16; i += 1) {
     await N.api.fetch('/api/lru/item-' + i, { etag: true });
   }
   // Touch item-0 so item-1 becomes the least-recently-used entry.
   const touch0 = await N.api.fetch('/api/lru/item-0', { etag: true });
-  assert(touch0._notModified === true, 'item-0 still cached before 65th insert');
-  // Insert 65th unique URL -> evicts item-1.
-  await N.api.fetch('/api/lru/item-64', { etag: true });
+  assert(touch0._notModified === true, 'item-0 still cached before 17th insert');
+  // Insert 17th unique URL -> evicts item-1.
+  await N.api.fetch('/api/lru/item-16', { etag: true });
 
   reqLog.length = 0;
   const hit0 = await N.api.fetch('/api/lru/item-0', { etag: true });
-  assert(hit0._notModified === true && reqLog[0].inm !== '', 'touched item-0 retained in 64-entry LRU');
+  assert(hit0._notModified === true && reqLog[0].inm !== '', 'touched item-0 retained in 16-entry LRU');
   const miss1 = await N.api.fetch('/api/lru/item-1', { etag: true });
-  assert(!miss1._notModified && reqLog[1].inm === '', 'LRU item-1 evicted after >64 entries');
+  assert(!miss1._notModified && reqLog[1].inm === '', 'LRU item-1 evicted after >16 entries');
+
+  // 5. trimCaches clears ETag cache cleanly.
+  N.api.trimCaches();
+  reqLog.length = 0;
+  const afterTrim = await N.api.fetch('/api/lru/item-0', { etag: true });
+  assert(!afterTrim._notModified && reqLog[0].inm === '', 'trimCaches evicted cached ETag entries');
 })());
 `
 	runJSHarness(t, "store_scale_etag_lru", appJSFixtureAssets("format", "api"), false, storeScaleTestPrelude, body)
@@ -343,7 +349,7 @@ runPromise((async () => {
         ] }),
       });
     }
-    if (u === '/api/swarms/sw-slow?view=ui') {
+    if (u.startsWith('/api/swarms/sw-slow?view=ui')) {
       slowSwarmFetchStarted = true;
       return new Promise((resolve, reject) => {
         holdSlowResolve = resolve;
@@ -353,7 +359,7 @@ runPromise((async () => {
         });
       });
     }
-    if (u === '/api/swarms/sw-b?view=ui') {
+    if (u.startsWith('/api/swarms/sw-b?view=ui')) {
       return Promise.resolve({
         ok: true, status: 200,
         headers: { get: (k) => (k.toLowerCase() === 'etag' ? '"etag-b1"' : 'application/json') },
@@ -367,7 +373,7 @@ runPromise((async () => {
         }),
       });
     }
-    if (u === '/api/swarms/sw-a?view=ui') {
+    if (u.startsWith('/api/swarms/sw-a?view=ui')) {
       if (inm && inm === swEtag) {
         return Promise.resolve({
           ok: false, status: 304,
@@ -416,15 +422,18 @@ runPromise((async () => {
     return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ entries: [] }) });
   };
 
-  // 1. Initial load uses ?view=ui and board tail=true&limit=200.
+  // 1. Initial load uses ?view=ui and board tail=true&limit=200 (when board panel is reachable).
+  document.getElementById('plan-detail').open = true;
+  document.getElementById('subtab-board').classList.add('active');
   N.store.dispatch(N.actions.swarmSelected('sw-a'));
   await N.swarm.refresh({ priority: 'high' });
   await new Promise((r) => setTimeout(r, 10));
-  assert(seenUrls.includes('/api/swarms/sw-a?view=ui'), 'refresh fetches ?view=ui');
+  assert(seenUrls.some((u) => u.startsWith('/api/swarms/sw-a?view=ui')), 'refresh fetches ?view=ui');
   assert(seenUrls.some((u) => u.includes('/api/swarms/sw-a/board?tail=true&limit=200')), 'initial board fetch uses tail=true&limit=200');
   assert(N.store.getState().active.swarm.tasks.t1.report_summary === 'FULL_REPORT_BODY', 'initial full detail loaded');
 
-  // 2. 304 Not Modified skips store dispatch and renderSwarm.
+  // Prime steady-state ?view=ui&since_seq=1 ETag entry, then verify 304 Not Modified skips store dispatch and renderSwarm.
+  await N.swarm.refresh({ priority: 'high' });
   let dispatchesOn304 = 0;
   const origDispatch = N.store.dispatch;
   N.store.dispatch = (act) => { dispatchesOn304 += 1; return origDispatch(act); };
@@ -754,4 +763,734 @@ const elapsedMs = Date.now() - t0;
 assert(elapsedMs < 2000, '400 dispatches + 1400 heavy selector calls on 1k/800 swarm took ' + elapsedMs + 'ms (expected <2000ms)');
 `
 	runJSHarness(t, "store_scale_1k_memo_speed", appJSFamilyModules("store"), false, storeScaleTestPrelude, body)
+}
+
+func TestStoreScale_ByteEstimatorsApiHelpersChunksAndTxCloseRace(t *testing.T) {
+	prelude := storeScaleTestPrelude + `
+const __appendedScripts = [];
+const __htmlEl = makeEl('__html', '');
+globalThis.document.documentElement = __htmlEl;
+globalThis.document.head = {
+  appendChild(el) {
+    __appendedScripts.push(el);
+    el.parentNode = this;
+    return el;
+  },
+  removeChild(el) { el.parentNode = null; return el; },
+};
+globalThis.document.body = {
+  appendChild(el) { el.parentNode = this; return el; },
+  removeChild(el) { el.parentNode = null; return el; },
+};
+globalThis.document.createElement = (tag) => {
+  const el = makeEl('dyn-' + tag + '-' + __appendedScripts.length);
+  el.listeners = {};
+  el.addEventListener = (ev, fn) => { (el.listeners[ev] = el.listeners[ev] || []).push(fn); };
+  el.dispatchEvent = (ev) => { for (const fn of (el.listeners[ev.type] || [])) fn(ev); };
+  el.showModal = () => { el.open = true; el.setAttribute('open', 'open'); };
+  el.close = () => { el.open = false; el.removeAttribute('open'); el.dispatchEvent({ type: 'close' }); };
+  return el;
+};
+`
+	body := `
+runPromise((async () => {
+  const N = window.__nectere;
+
+  // 1. estimatePayloadBytes: X-Uncompressed-Bytes * 3 > identity Content-Length * 3 > sampled extrapolation.
+  const mkHdrs = (obj) => ({ get: (k) => obj[k.toLowerCase()] || '' });
+  assert(N.api.estimatePayloadBytes({ a: 1 }, mkHdrs({ 'x-uncompressed-bytes': '1000', 'content-length': '200', 'content-encoding': 'gzip' })) === 3000,
+    'prefers X-Uncompressed-Bytes * 3');
+  assert(N.api.estimatePayloadBytes({ a: 1 }, mkHdrs({ 'content-length': '500' })) === 1500,
+    'uses Content-Length * 3 when identity');
+  assert(N.api.estimatePayloadBytes({ a: 1 }, mkHdrs({ 'content-length': '500', 'content-encoding': 'identity' })) === 1500,
+    'uses Content-Length * 3 when explicit identity');
+
+  // Compressed Content-Length without X-Uncompressed-Bytes must NOT be trusted; must extrapolate beyond 64 keys.
+  const bigMap = {};
+  for (let i = 0; i < 400; i += 1) bigMap['k' + i] = 'X'.repeat(500); // ~400 * 1000 = 400KB+
+  const estGzip = N.api.estimatePayloadBytes(bigMap, mkHdrs({ 'content-length': '1200', 'content-encoding': 'gzip' }));
+  assert(estGzip > 300000, 'sampled extrapolation must scale across all 400 keys (not truncate at 64 or trust gzip Content-Length), got ' + estGzip);
+
+  // WeakMap approxBytes shared between N.api and store.
+  const objA = { swarm_id: 'sw-wm' };
+  N.api.setApproxBytes(objA, 123456);
+  assert(N.api.getApproxBytes(objA) === 123456 && N.getApproxBytes(objA) === 123456, 'shared WeakMap approxBytes');
+
+  // 2. isHostOccluded checks document.hidden, data-host-occluded, and sidecar.isHostOccluded.
+  assert(N.api.isHostOccluded() === false, 'initially visible');
+  document.documentElement.setAttribute('data-host-occluded', '1');
+  assert(N.api.isHostOccluded() === true, 'data-host-occluded=1 sets occluded');
+  document.documentElement.removeAttribute('data-host-occluded');
+  assert(N.api.isHostOccluded() === false, 'removing data-host-occluded clears occluded');
+
+  // 3. New N.api endpoint helpers & default limit=200 on getTranscript / getSwarmBlackboard.
+  const reqs = [];
+  let releaseTx = null;
+  globalThis.fetch = (url, opts = {}) => {
+    const u = String(url);
+    reqs.push({ url: u, method: opts.method || 'GET', body: opts.body || '', inm: opts.headers?.['If-None-Match'] || '' });
+    if (u.startsWith('/api/swarms/s1/accords/g1')) {
+      return Promise.resolve({ ok: true, status: 200, headers: mkHdrs({}), json: async () => ({ accord: { gate_id: 'g1', phase: 'resolved', ballots: [{ voter: 'v1', rationale: 'full' }] } }) });
+    }
+    if (u.startsWith('/api/swarms/s1/details')) {
+      return Promise.resolve({ ok: true, status: 200, headers: mkHdrs({ etag: '"det1"' }), json: async () => ({ seeded_blackboard: [], constitutional_l0: 'L0', steering_directives: [] }) });
+    }
+    if (u.startsWith('/api/swarms/s1/verify')) {
+      return Promise.resolve({ ok: true, status: 200, headers: mkHdrs({}), json: async () => ({ export_json: '{"raw":true}', index: 2 }) });
+    }
+    if (u.startsWith('/api/swarms/s1/blackboard')) {
+      return Promise.resolve({ ok: true, status: 200, headers: mkHdrs({}), json: async () => ({ entries: [] }) });
+    }
+    if (u.startsWith('/api/transcripts/conv-race')) {
+      return new Promise((resolve) => {
+        releaseTx = () => resolve({
+          ok: true, status: 200,
+          headers: mkHdrs({ etag: '"tx1"' }),
+          json: async () => ({ conversation_id: 'conv-race', items: [{ role: 'assistant', text: 'SHOULD_NOT_RENDER_AFTER_CLOSE' }] }),
+        });
+      });
+    }
+    if (u.startsWith('/api/transcripts/conv-1')) {
+      if (opts.headers?.['If-None-Match'] === '"tx-c1"') {
+        return Promise.resolve({ ok: false, status: 304, headers: mkHdrs({ etag: '"tx-c1"' }), json: async () => { throw new Error('no json on 304'); } });
+      }
+      return Promise.resolve({ ok: true, status: 200, headers: mkHdrs({ etag: '"tx-c1"' }), json: async () => ({ conversation_id: 'conv-1', items: [{ role: 'user', text: 'hi' }] }) });
+    }
+    return Promise.resolve({ ok: true, status: 200, headers: mkHdrs({}), json: async () => ({}) });
+  };
+
+  const acc = await N.api.getSwarmAccordDetail('s1', 'g1');
+  assert(acc && acc.gate_id === 'g1' && acc.ballots?.[0]?.rationale === 'full', 'getSwarmAccordDetail fetched full accord');
+  const det = await N.api.getSwarmDetails('s1');
+  assert(det && det.constitutional_l0 === 'L0', 'getSwarmDetails fetched details');
+  const rawProof = await N.api.getProofItemRaw('s1', 2, { id: 'p-2' });
+  assert(rawProof === '{"raw":true}', 'getProofItemRaw returned single export_json');
+  const verifyReq = reqs.find((r) => r.url === '/api/swarms/s1/verify');
+  assert(verifyReq && JSON.parse(verifyReq.body).item_index === 2 && JSON.parse(verifyReq.body).item_key === 'p-2', 'getProofItemRaw sent item_index & item_key');
+
+  await N.api.getSwarmBlackboard('s1');
+  assert(reqs.some((r) => r.url === '/api/swarms/s1/blackboard?limit=200'), 'getSwarmBlackboard defaults limit=200');
+
+  const tx1 = await N.api.getTranscript('conv-1');
+  assert(reqs.some((r) => r.url === '/api/transcripts/conv-1?limit=200'), 'getTranscript defaults limit=200');
+  const tx2 = await N.api.getTranscript('conv-1');
+  assert(tx2._notModified === true && tx2.data?.conversation_id === 'conv-1', 'getTranscript supports etag:true 304');
+  assert(tx1.conversation_id === 'conv-1', 'tx1 returned data');
+
+  // 4. Transcript viewer close race fix: in-flight response resolving after close must NOT repopulate DOM.
+  assert(N.api.openTranscriptViewer('conv-race') === true, 'opened race transcript viewer');
+  for (let i = 0; i < 10 && !releaseTx; i += 1) await Promise.resolve();
+  assert(Boolean(releaseTx), 'in-flight transcript fetch started');
+  N.api.closeTranscriptViewer();
+  releaseTx();
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  const txBody = document.getElementById('tx-viewer-body');
+  assert(!txBody.innerHTML.includes('SHOULD_NOT_RENDER_AFTER_CLOSE'), 'late transcript response must not render into closed viewer');
+
+  // 5. N.chunks singleflight loader + sentinel short-circuit.
+  assert(N.chunks.isLoaded('panels') === false, 'panels initially unloaded in minimal fixture');
+  const p1 = N.chunks.load('panels');
+  const p2 = N.chunks.load('panels');
+  assert(p1 === p2, 'N.chunks.load is singleflight');
+  assert(__appendedScripts.length === 1 && __appendedScripts[0].src === '/app-panels.js', 'injected /app-panels.js once');
+  __appendedScripts[0].onload();
+  assert(await p1 === true && N.chunks.isLoaded('panels') === true, 'panels marked loaded after onload');
+
+  // Error resolves false without throwing and allows retry.
+  const pErr = N.chunks.load('example');
+  __appendedScripts[1].onerror();
+  assert(await pErr === false && N.chunks.isLoaded('example') === false, 'chunk error resolves false');
+
+  // Sentinel short-circuits without injecting script.
+  N.wsGraph = { render: () => {} };
+  const prevScripts = __appendedScripts.length;
+  assert(N.chunks.isLoaded('workspace-graph') === true && await N.chunks.load('workspace-graph') === true, 'sentinel global marks chunk loaded');
+  assert(__appendedScripts.length === prevScripts, 'sentinel skips script injection');
+})());
+`
+	runJSHarness(t, "store_scale_estimators_helpers_chunks_txrace", appJSFixtureAssets("store", "format", "api"), false, prelude, body)
+}
+
+func TestStoreScale_SharedWorkerAndBroadcastFallback(t *testing.T) {
+	// 1. Test shared-worker.js directly with two simulated MessagePorts.
+	swPrelude := `
+globalThis.self = globalThis;
+globalThis.AbortController = function AbortController() {
+  this.signal = { aborted: false };
+  this.abort = () => { this.signal.aborted = true; };
+};
+globalThis.TextDecoder = function TextDecoder() {
+  this.decode = (v) => String(v || '');
+};
+const __swFetches = [];
+let __sseAbortedCount = 0;
+let __releaseGet = null;
+globalThis.fetch = (url, opts = {}) => {
+  const u = String(url);
+  __swFetches.push({ url: u, inm: opts.headers?.['If-None-Match'] || '', tok: opts.headers?.['X-Sidecar-Token'] || '' });
+  if (u.startsWith('/api/events')) {
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : '') },
+      body: {
+        getReader: () => ({
+          read: () => new Promise(() => {}),
+          cancel: () => { __sseAbortedCount += 1; return Promise.resolve(); },
+        }),
+      },
+    });
+  }
+  if (u === '/api/singleflight') {
+    return new Promise((resolve) => {
+      __releaseGet = () => resolve({
+        ok: true, status: 200,
+        headers: { get: (k) => ({ etag: '"sf1"', 'x-uncompressed-bytes': '100' }[k.toLowerCase()] || '') },
+        json: async () => ({ value: 42 }),
+      });
+    });
+  }
+  if (u.startsWith('/api/big/')) {
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: { get: (k) => ({ etag: '"tag-' + u + '"', 'x-uncompressed-bytes': String(1024 * 1024) }[k.toLowerCase()] || '') }, // 3 MiB est -> only 1 fits in 4 MiB
+      json: async () => ({ url: u }),
+    });
+  }
+  return Promise.resolve({ ok: true, status: 200, headers: { get: () => '' }, json: async () => ({}) });
+};
+`
+	swBody := `
+runPromise((async () => {
+  const sw = self.__nectereSharedWorker;
+  assert(sw && typeof sw.onConnect === 'function', 'shared-worker exposes onConnect hook');
+  function makePort() {
+    const inbox = [];
+    const port = {
+      inbox,
+      closed: false,
+      onmessage: null,
+      start() {},
+      close() { this.closed = true; },
+      postMessage(msg) { inbox.push(msg); },
+      send(msg) { this.onmessage && this.onmessage({ data: msg }); },
+    };
+    sw.onConnect({ ports: [port] });
+    return port;
+  }
+
+  const pA = makePort();
+  const pB = makePort();
+  pA.send({ type: 'hello', clientId: 'a', token: 'tok-1', subscribe: true, paused: false, filter: { swarmIds: ['sw-1'], ws: '/repo', includeNew: true } });
+  pB.send({ type: 'hello', clientId: 'b', token: 'tok-1', subscribe: true, paused: false, filter: { swarmIds: ['sw-2'], ws: '/repo', includeNew: true } });
+  await new Promise((r) => setTimeout(r, 240));
+  assert(sw.getStats().sseFilterKey.includes('sw-1') && sw.getStats().sseFilterKey.includes('sw-2'),
+    'union filter combines both ports: ' + sw.getStats().sseFilterKey);
+  const sseReqs = __swFetches.filter((r) => r.url.startsWith('/api/events'));
+  assert(sseReqs.some((r) => r.tok === 'tok-1'), 'worker forwards X-Sidecar-Token');
+
+  // >64 IDs falls back to wildcard '*'.
+  const ids65 = Array.from({ length: 65 }, (_, i) => 'sw-' + i);
+  pA.send({ type: 'subscribe', filter: { swarmIds: ids65, ws: '/repo', includeNew: true }, paused: false, immediate: true });
+  await Promise.resolve();
+  assert(sw.getStats().sseFilterKey === '*', '>64 swarmIds falls back to wildcard, got ' + sw.getStats().sseFilterKey);
+
+  // Singleflight GET deduplication across two ports.
+  pA.send({ type: 'fetch', reqId: 1, url: '/api/singleflight', etag: true });
+  pB.send({ type: 'fetch', reqId: 2, url: '/api/singleflight', etag: true });
+  assert(__swFetches.filter((r) => r.url === '/api/singleflight').length === 1, 'singleflight deduplicates concurrent GETs');
+  __releaseGet();
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  assert(pA.inbox.some((m) => m.type === 'fetch_result' && m.reqId === 1 && m.data?.value === 42), 'port A got singleflight result');
+  assert(pB.inbox.some((m) => m.type === 'fetch_result' && m.reqId === 2 && m.data?.value === 42), 'port B got singleflight result');
+
+  // 4 MiB real-byte-capped LRU eviction (each entry is 3 MiB -> 2nd evicts 1st).
+  pA.send({ type: 'fetch', reqId: 3, url: '/api/big/1', etag: true });
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  pA.send({ type: 'fetch', reqId: 4, url: '/api/big/2', etag: true });
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert(sw.getStats().cacheEntries === 1 && sw.getStats().cacheBytes <= 4 * 1024 * 1024,
+    'worker cache respects 4 MiB real byte cap: ' + JSON.stringify(sw.getStats()));
+
+  // Pausing all ports aborts SSE and sheds idle GET cache.
+  pA.send({ type: 'pause' });
+  pB.send({ type: 'pause' });
+  assert(sw.getStats().cacheEntries === 0 && sw.getStats().cacheBytes === 0, 'all ports paused sheds worker cache');
+  assert(__sseAbortedCount >= 1, 'all ports paused aborts SSE stream');
+})());
+`
+	runJSHarness(t, "shared_worker_multiplex_and_cache", []string{"assets/shared-worker.js"}, false, swPrelude, swBody)
+
+	// 2. Test 02_api.js BroadcastChannel fallback: pause closes channel, 0 followers skips postMessage, usageBc occluded gate.
+	bcPrelude := storeScaleTestPrelude + `
+const __bcInstances = [];
+const __bcPosts = [];
+globalThis.BroadcastChannel = function BroadcastChannel(name) {
+  this.name = name;
+  this.closed = false;
+  this.onmessage = null;
+  this.postMessage = (msg) => { __bcPosts.push({ name, msg }); };
+  this.close = () => { this.closed = true; };
+  __bcInstances.push(this);
+};
+globalThis.document.documentElement = makeEl('__html', '');
+if (typeof globalThis.TextDecoder !== 'function') {
+  globalThis.TextDecoder = function TextDecoder() {
+    this.decode = (v) => {
+      if (typeof v === 'string') return v;
+      if (v && typeof v.length === 'number') return String.fromCharCode.apply(null, Array.from(v));
+      return '';
+    };
+  };
+}
+let __sseEmit = null;
+globalThis.fetch = async (url) => {
+  if (String(url).startsWith('/api/events')) {
+    return {
+      ok: true, status: 200,
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : '') },
+      body: {
+        getReader: () => ({
+          read: () => new Promise((resolve) => { __sseEmit = resolve; }),
+          cancel: () => Promise.resolve(),
+        }),
+      },
+    };
+  }
+  return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}) };
+};
+`
+	bcBody := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const received = [];
+  const stream = N.api.createEventStream({
+    onEvent: (ev, p) => received.push({ ev, p }),
+    onStatus: () => {},
+    getStreamFilter: () => ({ swarmIds: ['sw-1'], ws: '/repo', includeNew: true }),
+  });
+  stream.start();
+  for (let i = 0; i < 20 && !__sseEmit; i += 1) await new Promise((r) => setTimeout(r, 25));
+  assert(__bcInstances.length === 1 && __bcInstances[0].closed === false, 'BroadcastChannel opened on start');
+  assert(Boolean(__sseEmit), 'leader connected to SSE stream and awaited reader.read()');
+  // Solo leader with 0 followers must skip BroadcastChannel postMessage on SSE events!
+  __bcPosts.length = 0;
+  const emitNow = __sseEmit;
+  __sseEmit = null;
+  const rawSse = 'event: swarm\ndata: {"swarm_id":"sw-1"}\n\n';
+  const sseBytes = new Uint8Array(rawSse.length);
+  for (let i = 0; i < rawSse.length; i += 1) sseBytes[i] = rawSse.charCodeAt(i);
+  emitNow({ value: sseBytes, done: false });
+  for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  assert(received.length === 1, 'leader delivered SSE event locally, got ' + received.length);
+  assert(__bcPosts.filter((p) => p.msg.type === 'event').length === 0, 'solo leader with 0 followers skipped BC postMessage');
+
+  // With an active follower (hello), leader DOES relay SSE events via BroadcastChannel!
+  __bcInstances[0].onmessage({ data: { type: 'hello', from: 'tab-follower-1', ts: Date.now() } });
+  __bcPosts.length = 0;
+  const emitNow2 = __sseEmit;
+  __sseEmit = null;
+  assert(Boolean(emitNow2), 'leader awaited next reader.read()');
+  emitNow2({ value: sseBytes, done: false });
+  for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  assert(received.length === 2, 'leader delivered second SSE event locally');
+  assert(__bcPosts.filter((p) => p.msg.type === 'event').length === 1, 'leader relays SSE event when follower count > 0');
+
+  // pause() must close BroadcastChannel via toggleChannel(false).
+  stream.pause();
+  assert(__bcInstances[0].closed === true, 'pause() must close BroadcastChannel');
+  stream.stop();
+
+  // usageBc must not open while occluded.
+  document.documentElement.setAttribute('data-host-occluded', '1');
+  const prevBcLen = __bcInstances.length;
+  N.api.onUsageShare(() => {});
+  assert(__bcInstances.length === prevBcLen, 'usageBc must not open while host occluded');
+})());
+`
+	runJSHarness(t, "api_broadcast_fallback_pause_and_usage_gate", appJSFixtureAssets("format", "api"), false, bcPrelude, bcBody)
+}
+
+func TestStoreScale_SharedWorkerClientBridge(t *testing.T) {
+	prelude := storeScaleTestPrelude + `
+globalThis.self = globalThis;
+globalThis.window.location.protocol = 'http:';
+globalThis.document.documentElement = makeEl('__html', '');
+let __selfConnectListenerCalls = 0;
+globalThis.self.addEventListener = (ev) => {
+  if (ev === 'connect') __selfConnectListenerCalls += 1;
+};
+if (typeof globalThis.TextDecoder !== 'function') {
+  globalThis.TextDecoder = function TextDecoder() {
+    this.decode = (v) => {
+      if (typeof v === 'string') return v;
+      if (v && typeof v.length === 'number') return String.fromCharCode.apply(null, Array.from(v));
+      return '';
+    };
+  };
+}
+function __makePortPair() {
+  const clientToWorker = [];
+  const workerToClient = [];
+  const makeSide = (log, peerRef) => {
+    const queue = [];
+    const side = {
+      closed: false,
+      started: false,
+      _onmessage: null,
+      onmessageerror: null,
+      get onmessage() { return this._onmessage; },
+      set onmessage(fn) {
+        this._onmessage = fn;
+        this.started = true;
+        this._drain();
+      },
+      _drain() {
+        while (this.started && !this.closed && typeof this._onmessage === 'function' && queue.length) {
+          const next = queue.shift();
+          this._onmessage({ data: next });
+        }
+      },
+      start() { this.started = true; this._drain(); },
+      close() { this.closed = true; },
+      postMessage(msg) {
+        if (this.closed) throw new Error('port closed');
+        const copy = JSON.parse(JSON.stringify(msg));
+        log.push(copy);
+        const peer = peerRef();
+        Promise.resolve().then(() => {
+          if (peer.closed) return;
+          peer._enqueue(copy);
+        });
+      },
+      _enqueue(msg) {
+        queue.push(msg);
+        this._drain();
+      },
+    };
+    return side;
+  };
+  let c, w;
+  c = makeSide(clientToWorker, () => w);
+  w = makeSide(workerToClient, () => c);
+  return { client: c, worker: w, clientToWorker, workerToClient };
+}
+const __workers = [];
+globalThis.SharedWorker = function SharedWorker(url, opts) {
+  const pair = __makePortPair();
+  this.url = url;
+  this.opts = opts;
+  this.port = pair.client;
+  this.onerror = null;
+  this._pair = pair;
+  __workers.push(this);
+  if (typeof self.onconnect === 'function') {
+    self.onconnect({ ports: [pair.worker] });
+  }
+};
+const __bcInstances = [];
+globalThis.BroadcastChannel = function BroadcastChannel(name) {
+  this.name = name;
+  this.closed = false;
+  this.onmessage = null;
+  this.postMessage = () => {};
+  this.close = () => { this.closed = true; };
+  __bcInstances.push(this);
+};
+const __httpLog = [];
+let __sw1Ver = 1;
+let __task1Fetches = 0;
+let __sseEmit = null;
+const __mkHdrs = (obj) => ({ get: (k) => obj[k.toLowerCase()] || '' });
+globalThis.fetch = async (url, opts = {}) => {
+  const u = String(url);
+  const inm = opts.headers?.['If-None-Match'] || opts.headers?.['if-none-match'] || '';
+  __httpLog.push({ url: u, inm });
+  if (u.startsWith('/api/events')) {
+    return {
+      ok: true, status: 200,
+      headers: __mkHdrs({ 'content-type': 'text/event-stream' }),
+      body: {
+        getReader: () => ({
+          read: () => new Promise((resolve) => { __sseEmit = resolve; }),
+          cancel: () => Promise.resolve(),
+        }),
+      },
+    };
+  }
+  if (u === '/api/swarms/sw-1') {
+    const curTag = '"v' + __sw1Ver + '"';
+    if (inm === curTag) {
+      return { ok: false, status: 304, headers: __mkHdrs({ etag: curTag }), json: async () => { throw new Error('no json on 304'); } };
+    }
+    return {
+      ok: true, status: 200,
+      headers: __mkHdrs({ etag: curTag, 'x-uncompressed-bytes': '200' }),
+      json: async () => ({ swarm: { swarm_id: 'sw-1', board_seq: __sw1Ver, title: 'rev-' + __sw1Ver } }),
+    };
+  }
+  if (u === '/api/swarms/sw-1/tasks/t1') {
+    __task1Fetches += 1;
+    return {
+      ok: true, status: 200,
+      headers: __mkHdrs({}),
+      json: async () => ({ task: { name: 't1', rev: __task1Fetches } }),
+    };
+  }
+  if (u === '/api/swarms/sw-cold') {
+    if (inm === '"vc1"') {
+      return { ok: false, status: 304, headers: __mkHdrs({ etag: '"vc1"' }), json: async () => { throw new Error('no json on 304'); } };
+    }
+    return {
+      ok: true, status: 200,
+      headers: __mkHdrs({ etag: '"vc1"', 'x-uncompressed-bytes': '120' }),
+      json: async () => ({ swarm: { swarm_id: 'sw-cold', board_seq: 1 } }),
+    };
+  }
+  if (u === '/api/swarms/sw-304-empty') {
+    return { ok: false, status: 304, headers: __mkHdrs({}), json: async () => { throw new Error('no json on 304'); } };
+  }
+  if (u === '/api/swarms/sw-fallback') {
+    return { ok: true, status: 200, headers: __mkHdrs({ etag: '"fb1"' }), json: async () => ({ ok: true, fallback: true }) };
+  }
+  return { ok: true, status: 200, headers: __mkHdrs({}), json: async () => ({}) };
+};
+`
+	body := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const sw = self.__nectereSharedWorker;
+  const flush = async (n = 8) => { for (let i = 0; i < n; i += 1) await Promise.resolve(); };
+  assert(sw && typeof self.onconnect === 'function', 'shared-worker installed onconnect');
+  assert(__selfConnectListenerCalls === 0, 'shared-worker must not register duplicate addEventListener(connect)');
+
+  // 1. Initial fetch through SharedWorker caches "v1"; duplicate onConnect on same port is ignored.
+  const r1 = await N.api.fetch('/api/swarms/sw-1', { etag: true });
+  assert(__workers.length === 1, '02_api.js lazily instantiated SharedWorker');
+  const pair = __workers[0]._pair;
+  self.onconnect({ ports: [pair.worker] });
+  assert(sw.getStats().ports === 1, 'duplicate onConnect on same port is idempotent');
+  assert(!r1._notModified && r1.swarm?.board_seq === 1, 'initial fetch returned v1 payload');
+  assert(N.api.getApproxBytes(r1) === 600, 'initial fetch recorded X-Uncompressed-Bytes * 3');
+
+  // Matching ETag returns _notModified: true with sameAsClient: true and omits data over MessagePort.
+  const r1Again = await N.api.fetch('/api/swarms/sw-1', { etag: true });
+  assert(r1Again._notModified === true && r1Again.data === r1, 'matching ETag returns _notModified with cached object');
+  const lastMatchMsg = pair.workerToClient.filter((m) => m.type === 'fetch_result').slice(-1)[0];
+  assert(lastMatchMsg?.sameAsClient === true && lastMatchMsg.data === undefined, 'sameAsClient skips cloning payload body');
+
+  // Seed detail cache at board_seq 1 to verify stale-client 304 still triggers noteSwarmBoardSeq.
+  await N.api.fetchSwarmTaskDetail('sw-1', 't1');
+  await N.api.fetchSwarmTaskDetail('sw-1', 't1');
+  assert(__task1Fetches === 1, 'detailCache served second task detail read');
+
+  // 2. Stale client ("v1") vs fresh worker ("v2") when server returns 304 for "v2".
+  __sw1Ver = 2;
+  const otherPair = __makePortPair();
+  self.onconnect({ ports: [otherPair.worker] });
+  otherPair.client.postMessage({ type: 'fetch', reqId: 99, url: '/api/swarms/sw-1', etag: true });
+  await flush(12);
+  assert(otherPair.workerToClient.some((m) => m.type === 'fetch_result' && m.reqId === 99 && m.etag === '"v2"'),
+    'second port populated worker cache with v2');
+
+  __httpLog.length = 0;
+  const r2 = await N.api.fetch('/api/swarms/sw-1', { etag: true });
+  assert(__httpLog.length === 1 && __httpLog[0].inm === '"v2"', 'worker revalidated using its own v2 ETag');
+  assert(!r2._notModified, 'stale client must NOT receive _notModified when worker returns newer v2 payload');
+  assert(r2.swarm?.board_seq === 2 && r2.swarm?.title === 'rev-2', 'stale client received fresh v2 payload');
+  assert(N.api.getApproxBytes(r2) === 600, 'fresh v2 payload updated approxBytes');
+  await N.api.fetchSwarmTaskDetail('sw-1', 't1');
+  assert(__task1Fetches === 2, 'fresh v2 via worker 304 ran noteSwarmBoardSeq and invalidated stale detailCache');
+
+  const r2Again = await N.api.fetch('/api/swarms/sw-1', { etag: true });
+  assert(r2Again._notModified === true && r2Again.data === r2, 'subsequent fetch matches updated v2 ETag');
+
+  // 3. Cold client (no local cachedEntry) while worker holds "vc1" and server returns 304.
+  otherPair.client.postMessage({ type: 'fetch', reqId: 100, url: '/api/swarms/sw-cold', etag: true });
+  await flush(12);
+  const rc = await N.api.fetch('/api/swarms/sw-cold', { etag: true });
+  assert(!rc._notModified && rc.swarm?.swarm_id === 'sw-cold', 'cold client received payload on worker 304');
+
+  // 4. Worker cache eviction + server 200 matching client ETag "v2" returns sameAsClient without cloning body.
+  sw.clearCache();
+  const prevResCount = pair.workerToClient.filter((m) => m.type === 'fetch_result').length;
+  const r2AfterEvict = await N.api.fetch('/api/swarms/sw-1', { etag: true });
+  assert(r2AfterEvict._notModified === true && r2AfterEvict.data === r2, '200 matching client ETag returns _notModified');
+  const evictMsg = pair.workerToClient.filter((m) => m.type === 'fetch_result')[prevResCount];
+  assert(evictMsg?.sameAsClient === true && evictMsg.data === undefined, '200 matching client ETag omits payload over port');
+
+  // 5. Unexpected 304 without worker cached entry returns data: null (not {}).
+  const rEmpty304 = await N.api.fetch('/api/swarms/sw-304-empty', { etag: true });
+  assert(rEmpty304._notModified === true && rEmpty304.data === null, 'uncached worker 304 returns null data');
+
+  // 6. Explicit caller If-None-Match bypasses SharedWorker singleflight.
+  const workerFetchMsgsBefore = pair.clientToWorker.filter((m) => m.type === 'fetch').length;
+  __httpLog.length = 0;
+  const rCustom = await N.api.fetch('/api/swarms/sw-1', { etag: true, headers: { 'If-None-Match': '"custom-caller"' } });
+  const workerFetchMsgsAfter = pair.clientToWorker.filter((m) => m.type === 'fetch').length;
+  assert(workerFetchMsgsAfter === workerFetchMsgsBefore, 'explicit If-None-Match bypassed SharedWorker');
+  assert(__httpLog.length === 1 && __httpLog[0].inm === '"custom-caller"', 'explicit If-None-Match sent directly to fetch');
+  assert(rCustom.swarm?.board_seq === 2, 'explicit If-None-Match returned response');
+
+  // 7. SSE bridge: occluded start -> visible resume uses SharedWorker, filters events, and falls back to BC on worker error.
+  const received = [];
+  document.documentElement.setAttribute('data-host-occluded', '1');
+  const stream = N.api.createEventStream({
+    onEvent: (ev, p) => received.push({ ev, p }),
+    onStatus: () => {},
+    getStreamFilter: () => ({ swarmIds: ['sw-1'], ws: '/repo', includeNew: false }),
+  });
+  stream.start();
+  await flush(6);
+  assert(__bcInstances.length === 0 && !__sseEmit, 'occluded start opens neither BC nor SSE');
+  document.documentElement.removeAttribute('data-host-occluded');
+  stream.resume();
+  await flush(16);
+  assert(__bcInstances.length === 0 && Boolean(__sseEmit), 'resume after occluded start connects SSE through SharedWorker');
+
+  const rawSse = 'event: swarm\ndata: {"swarm_id":"sw-other"}\n\nevent: swarm\ndata: {"swarm_id":"sw-1"}\n\n';
+  const sseBytes = new Uint8Array(rawSse.length);
+  for (let i = 0; i < rawSse.length; i += 1) sseBytes[i] = rawSse.charCodeAt(i);
+  const emit = __sseEmit;
+  __sseEmit = null;
+  emit({ value: sseBytes, done: false });
+  await flush(16);
+  assert(received.length === 1 && received[0].p.swarm_id === 'sw-1', 'worker delivered only matching SSE event');
+
+  // Post-connect SharedWorker error triggers transparent BroadcastChannel + direct fetch fallback.
+  __workers[0].onerror(new Error('worker crashed'));
+  await flush(8);
+  assert(__bcInstances.length === 1 && __bcInstances[0].closed === false, 'post-connect worker error fell back to BroadcastChannel');
+  const fb = await N.api.fetch('/api/swarms/sw-fallback', { etag: true });
+  assert(fb.fallback === true, 'after worker error, api() falls back to direct fetch');
+  stream.stop();
+  otherPair.client.postMessage({ type: 'bye' });
+  await flush(4);
+})());
+`
+	runJSHarness(t, "api_shared_worker_client_bridge",
+		appJSFixtureAssets("assets/shared-worker.js", "store", "format", "api"),
+		false, prelude, body)
+}
+
+func TestStoreScale_BootOcclusionDeferredShedAndDialogCleanup(t *testing.T) {
+	prelude := storeScaleTestPrelude + `
+const __htmlEl = makeEl('__html', '');
+globalThis.document.documentElement = __htmlEl;
+const __winListeners = {};
+globalThis.window.addEventListener = (ev, fn) => { (__winListeners[ev] = __winListeners[ev] || []).push(fn); };
+globalThis.window.dispatchEvent = (ev) => { for (const fn of (__winListeners[ev.type] || [])) fn(ev); };
+const __timeouts = [];
+let __nextTid = 1;
+globalThis.setTimeout = (fn, ms) => { const id = __nextTid++; __timeouts.push({ id, fn, ms, cleared: false }); return id; };
+globalThis.clearTimeout = (id) => { const t = __timeouts.find((x) => x.id === id); if (t) t.cleared = true; };
+const __intervals = [];
+globalThis.setInterval = (fn, ms) => { const id = __nextTid++; __intervals.push({ id, fn, ms }); return id; };
+globalThis.clearInterval = () => {};
+let __rafCalls = 0;
+const __rafQueue = [];
+globalThis.requestAnimationFrame = (fn) => { __rafCalls += 1; __rafQueue.push(fn); return __rafCalls; };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ls_connected: true, models: [], swarms: [] }) });
+`
+	// Install stubs via js: snippet BEFORE 07_boot.js executes.
+	bootStub := `js:
+(function() {
+  const N = window.__nectere;
+  window.__bootStats = { coldPrune: 0, outcomeClosed: 0, overlayClosed: [], pauses: 0, resumes: 0, refreshes: 0, reflows: 0, trims: 0 };
+  N.ui = {
+    bindStoreSubscriptions: () => {}, bindConfirmDialog: () => {}, bindPopovers: () => {},
+    bindEscapeHandler: () => {}, bindPrefsControls: () => {}, closeAllPopovers: () => {},
+    syncSheetBodyPadding: () => {}, updateFreshnessUI: () => {}, renderFederationMesh: () => {},
+    syncConnectionBanner: () => {}, applyUIScaleDOM: () => {}, syncUIScaleButtons: () => {},
+    syncGraphBgTextureUI: () => {},
+  };
+  N.swarm = {
+    bindEvents: () => {},
+    refresh: () => { window.__bootStats.refreshes += 1; return Promise.resolve(); },
+    refreshUsage: () => {}, renderSwitcherList: () => {}, renderMembers: () => {},
+    renderSubTab: () => {}, runVerify: () => {}, refreshBlackboard: () => {},
+    closeInspector: () => false, closeDetails: () => false,
+    reflow: () => { window.__bootStats.reflows += 1; },
+    onColdCachePrune: () => { window.__bootStats.coldPrune += 1; },
+    onOutcomeClosed: () => { window.__bootStats.outcomeClosed += 1; },
+    onOverlayClosed: (id) => { window.__bootStats.overlayClosed.push(id); },
+    resetDetailWindows: () => {},
+  };
+  N.api.createEventStream = () => ({
+    start: () => {}, stop: () => {}, nudge: () => {}, setFilter: () => {},
+    pause: () => { window.__bootStats.pauses += 1; },
+    resume: () => { window.__bootStats.resumes += 1; },
+  });
+  const origTrim = N.api.trimCaches;
+  N.api.trimCaches = () => { window.__bootStats.trims += 1; origTrim(); };
+  ['plan-detail', 'sw-outcome'].forEach((id) => {
+    const el = document.getElementById(id);
+    const ls = {};
+    el.addEventListener = (ev, fn) => { (ls[ev] = ls[ev] || []).push(fn); };
+    el.dispatchEvent = (ev) => { for (const fn of (ls[ev.type] || [])) fn(ev); };
+  });
+})();
+`
+	bootTestBody := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const st = window.__bootStats;
+
+  // Seed store caches so we can verify 15s deferred cold-cache shed.
+  N.store.dispatch(N.actions.swarmSelected('sw-active'));
+  N.store.dispatch(N.actions.swarmDetailLoaded({ swarm_id: 'sw-active', board_seq: 1, members: {}, tasks: {} }, []));
+  N.store.dispatch(N.actions.swarmDetailLoaded({ swarm_id: 'sw-cold', board_seq: 1, members: {}, tasks: {} }, []));
+  N.store.dispatch(N.actions.boardLoaded('sw-active', [{ seq: 1, text: 'hi' }], 1));
+  N.store.dispatch(N.actions.proofsLoaded('sw-active', { all_verified: true, items: [] }));
+
+  // 1. Trigger host occlusion via data-host-occluded="1" + nectere:host-visibility.
+  const timersBeforeOcclude = __timeouts.length;
+  document.documentElement.setAttribute('data-host-occluded', '1');
+  window.dispatchEvent({ type: 'nectere:host-visibility', detail: { occluded: true } });
+  assert(st.pauses === 1, 'host occlusion pauses eventStream');
+
+  // 2. All 3 setInterval loops must no-op while host-occluded.
+  const prevRefreshes = st.refreshes;
+  for (const iv of __intervals) iv.fn();
+  assert(st.refreshes === prevRefreshes, 'setInterval loops must skip refresh while occluded');
+
+  // 3. 15s deferred cold-cache shed fires COLD_CACHES_PRUNED + trimCaches + onColdCachePrune.
+  const shedTimer = __timeouts.slice(timersBeforeOcclude).find((t) => !t.cleared && t.ms === 15000);
+  assert(Boolean(shedTimer), 'expected 15000ms deferred cold-cache shed timer');
+  shedTimer.fn();
+  assert(Object.keys(N.store.getState().active.byId).join(',') === 'sw-active', 'cold shed pruned sw-cold');
+  assert(Object.keys(N.store.getState().boardBySwarm).length === 0, 'cold shed cleared boardBySwarm');
+  assert(st.trims >= 1 && st.coldPrune === 1, 'cold shed invoked trimCaches & onColdCachePrune');
+
+  // 4. Un-occluding cancels any pending shed timer and resumes stream.
+  document.documentElement.removeAttribute('data-host-occluded');
+  window.dispatchEvent({ type: 'nectere:host-visibility', detail: { occluded: false } });
+  assert(st.resumes === 1, 'host visible resumes eventStream');
+
+  // 5. window.resize rAF is deduplicated across burst events.
+  __rafCalls = 0;
+  __rafQueue.length = 0;
+  st.reflows = 0;
+  for (let i = 0; i < 5; i += 1) window.dispatchEvent({ type: 'resize' });
+  assert(__rafCalls === 1, '5 resize events must coalesce into 1 rAF, got ' + __rafCalls);
+  __rafQueue[0]();
+  assert(st.reflows === 1, 'coalesced resize rAF ran reflow once');
+
+  // 6. #plan-detail and #sw-outcome close events clear proofs and outcome.
+  N.store.dispatch(N.actions.proofsLoaded('sw-active', { all_verified: true, items: [{ id: 'p1' }] }));
+  const pd = document.getElementById('plan-detail');
+  pd.open = false;
+  pd.dispatchEvent({ type: 'close' });
+  assert(!N.store.getState().proofsBySwarm['sw-active'], '#plan-detail close cleared proofsBySwarm');
+  assert(st.overlayClosed.includes('plan-detail'), '#plan-detail close invoked onOverlayClosed');
+
+  const out = document.getElementById('sw-outcome');
+  out.open = false;
+  out.dispatchEvent({ type: 'close' });
+  assert(st.outcomeClosed === 1, '#sw-outcome close invoked onOutcomeClosed');
+})());
+`
+	runJSHarness(t, "store_scale_boot_occlusion_shed_and_cleanup",
+		appJSFixtureAssets("store", "format", "api", bootStub, "assets/js/07_boot.js"),
+		false, prelude, bootTestBody)
 }

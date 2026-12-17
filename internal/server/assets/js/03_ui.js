@@ -8,10 +8,38 @@
   const bindMeshPolicyControls = (...a) => U.bindMeshPolicyControls(...a);
   const getProgressStyle = (...a) => U.getProgressStyle(...a);
 
+  const MAX_CONCURRENT_TOASTS = 5;
+  const uiDomKeyCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const toastDismissFns = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  function setHtmlIfChanged(el, html) {
+    if (!el) return false;
+    if (uiDomKeyCache && uiDomKeyCache.get(el) === html) return false;
+    el.innerHTML = html;
+    if (uiDomKeyCache) uiDomKeyCache.set(el, html);
+    return true;
+  }
+  function clearHtml(el) {
+    if (!el) return;
+    if (uiDomKeyCache) uiDomKeyCache.delete(el);
+    el.innerHTML = '';
+  }
+
   let toastSeq = 0;
   function showToast(message, opts = {}) {
     const region = qs('toast-region');
     if (!region) return;
+    while (region.children && region.children.length >= MAX_CONCURRENT_TOASTS) {
+      const oldest = region.firstElementChild || region.children[0];
+      if (!oldest) break;
+      const evict = toastDismissFns?.get(oldest);
+      if (typeof evict === 'function') {
+        const beforeLen = region.children.length;
+        evict();
+        if (region.children.length >= beforeLen) break;
+      } else if (oldest.parentNode) oldest.parentNode.removeChild(oldest);
+      else if (typeof oldest.remove === 'function') oldest.remove();
+      else break;
+    }
     const { variant = 'info', undoLabel = '', onUndo = null, durationMs = 4600 } = opts;
     const id = ++toastSeq;
     const el = document.createElement('div');
@@ -22,9 +50,17 @@
     text.textContent = message;
     el.appendChild(text);
 
+    let timer = null;
     const dismiss = () => {
+      toastDismissFns?.delete(el);
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
       if (el.parentNode) el.parentNode.removeChild(el);
+      else if (typeof el.remove === 'function') el.remove();
     };
+    toastDismissFns?.set(el, dismiss);
 
     if (undoLabel && typeof onUndo === 'function') {
       const btn = document.createElement('button');
@@ -47,7 +83,7 @@
     }
 
     region.appendChild(el);
-    setTimeout(dismiss, durationMs);
+    timer = setTimeout(dismiss, durationMs);
   }
 
   let announceTimer = null;
@@ -359,12 +395,12 @@
       }
       if (section) section.classList.add('hidden');
       if (popover) popover.classList.remove('has-mesh');
-      if (summaryEl) summaryEl.innerHTML = '';
+      if (summaryEl) clearHtml(summaryEl);
       if (alertEl) {
         alertEl.className = 'mesh-alert hidden';
         alertEl.textContent = '';
       }
-      if (peersEl) peersEl.innerHTML = '';
+      if (peersEl) clearHtml(peersEl);
       return;
     }
 
@@ -456,7 +492,7 @@
         <div class="mesh-policy-seg" role="group" aria-label="Mesh placement policy" data-mesh-policy-row>${policyButtons}</div>
         <div class="mesh-proto-line mono">${esc(protoParts.join(' · '))}</div>
       `;
-      if (summaryEl.innerHTML !== nextSummaryHtml) summaryEl.innerHTML = nextSummaryHtml;
+      setHtmlIfChanged(summaryEl, nextSummaryHtml);
       bindMeshPolicyControls(summaryEl);
     }
 
@@ -478,6 +514,9 @@
     }
 
     if (peersEl) {
+      if (popover && popover.classList.contains('hidden')) {
+        if (!uiDomKeyCache || uiDomKeyCache.has(peersEl)) clearHtml(peersEl);
+      } else {
       const progressStyle = getProgressStyle();
       const sortedPeers = [...mesh.peers].sort((a, b) => {
         const aDown = (!isPeerOnline(a) || isPeerAuthError(a)) ? 1 : 0;
@@ -581,7 +620,8 @@
             </div>
           `;
         }).join('');
-      if (peersEl.innerHTML !== nextPeersHtml) peersEl.innerHTML = nextPeersHtml;
+      setHtmlIfChanged(peersEl, nextPeersHtml);
+      }
     }
 
     if (popover && !popover.classList.contains('hidden')) {
@@ -683,11 +723,25 @@
     return Boolean(document.querySelector('.legend-popover:not(.hidden)'));
   }
 
+  function clearPopoverContent(panelId) {
+    if (panelId === 'freshness-popover') {
+      clearHtml(qs('freshness-mesh-peers'));
+    } else if (panelId === 'swarm-switcher-popover') {
+      if (N.swarm?.clearSwitcherDom) N.swarm.clearSwitcherDom();
+      else clearHtml(qs('swarm-switcher-list'));
+    } else if (panelId === 'sw-tokens-popover') {
+      clearHtml(qs('sw-tokens-popover'));
+    }
+  }
+
   function closeAllPopovers(exceptPanelId = null) {
     for (const p of staticPopovers) {
       if (p.panel === exceptPanelId) continue;
-      qs(p.panel)?.classList.add('hidden');
+      const panel = qs(p.panel);
+      const wasOpen = Boolean(panel && !panel.classList.contains('hidden'));
+      panel?.classList.add('hidden');
       qs(p.btn)?.setAttribute('aria-expanded', 'false');
+      if (wasOpen) clearPopoverContent(p.panel);
     }
     if (exceptPanelId !== 'swarm-peers-drawer') {
       N.swarm?.closeWorkspacePeersDrawer?.();
@@ -708,7 +762,14 @@
         if (willOpen && typeof onBeforeOpen === 'function') onBeforeOpen(p.panel);
         panel.classList.toggle('hidden', !willOpen);
         qs(p.btn)?.setAttribute('aria-expanded', String(willOpen));
-        if (willOpen) requestAnimationFrame(() => clampPopover(panel));
+        if (willOpen) {
+          if (p.panel === 'freshness-popover') renderFederationMesh();
+          else if (p.panel === 'swarm-switcher-popover') N.swarm?.renderSwitcherList?.();
+          else if (p.panel === 'sw-tokens-popover') N.swarm?.renderTokenPopover?.(true);
+          requestAnimationFrame(() => clampPopover(panel));
+        } else {
+          clearPopoverContent(p.panel);
+        }
       });
     }
     document.addEventListener('click', (e) => {

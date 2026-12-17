@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -11,8 +13,13 @@ import (
 
 // Submitted artifacts only. Never inspect a live checkout or infer worker
 // authorship from owned_paths. Bound both the verified bytes and each response.
-const MaxOutcomePatchBytes = 8 << 20
-const outcomePatchPageBytes = 16 << 10
+const (
+	MaxOutcomePatchBytes        = 8 << 20
+	outcomePatchPageBytes       = 16 << 10
+	outcomePatchCacheMaxEntries = 2
+	outcomePatchCacheMaxBytes   = 16 << 20
+	outcomePatchCacheTTL        = 30 * time.Second
+)
 
 var (
 	ErrOutcomePatchText   = errors.New("patch must contain plain UTF-8 text")
@@ -29,6 +36,139 @@ type OutcomePatchPage struct {
 	TotalBytes uint64  `json:"total_bytes"`
 	Content    string  `json:"content"`
 	NextOffset *uint64 `json:"next_offset"`
+}
+
+type outcomePatchCacheKey struct {
+	dataDir string
+	swarmID string
+	digest  string
+	size    uint64
+}
+
+type verifiedOutcomePatchEntry struct {
+	key       outcomePatchCacheKey
+	raw       []byte
+	expiresAt time.Time
+	lastUsed  time.Time
+}
+
+type verifiedOutcomePatchCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	maxBytes   int64
+	ttl        time.Duration
+	nowFn      func() time.Time
+	totalBytes int64
+	hits       int64
+	misses     int64
+	entries    []verifiedOutcomePatchEntry
+}
+
+var outcomePatchCache = &verifiedOutcomePatchCache{
+	maxEntries: outcomePatchCacheMaxEntries,
+	maxBytes:   outcomePatchCacheMaxBytes,
+	ttl:        outcomePatchCacheTTL,
+}
+
+func (c *verifiedOutcomePatchCache) now() time.Time {
+	if c != nil && c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
+}
+
+func (c *verifiedOutcomePatchCache) pruneExpiredLocked(now time.Time) {
+	kept := c.entries[:0]
+	for i := range c.entries {
+		if now.Before(c.entries[i].expiresAt) {
+			kept = append(kept, c.entries[i])
+		} else {
+			c.totalBytes -= int64(len(c.entries[i].raw))
+		}
+	}
+	clear(c.entries[len(kept):])
+	c.entries = kept
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
+	}
+}
+
+func (c *verifiedOutcomePatchCache) get(key outcomePatchCacheKey) ([]byte, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	c.pruneExpiredLocked(now)
+	for i := range c.entries {
+		if c.entries[i].key == key {
+			c.entries[i].lastUsed = now
+			c.hits++
+			return c.entries[i].raw, true
+		}
+	}
+	c.misses++
+	return nil, false
+}
+
+func (c *verifiedOutcomePatchCache) put(key outcomePatchCacheKey, raw []byte) {
+	if c == nil || len(raw) == 0 {
+		return
+	}
+	size := int64(len(raw))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	c.pruneExpiredLocked(now)
+	if size > c.maxBytes {
+		return
+	}
+	for i := range c.entries {
+		if c.entries[i].key == key {
+			c.entries[i].lastUsed = now
+			c.entries[i].expiresAt = now.Add(c.ttl)
+			return
+		}
+	}
+	for len(c.entries) > 0 && (len(c.entries) >= c.maxEntries || c.totalBytes+size > c.maxBytes) {
+		oldestIdx := 0
+		for i := 1; i < len(c.entries); i++ {
+			if c.entries[i].lastUsed.Before(c.entries[oldestIdx].lastUsed) {
+				oldestIdx = i
+			}
+		}
+		c.totalBytes -= int64(len(c.entries[oldestIdx].raw))
+		c.entries = slices.Delete(c.entries, oldestIdx, oldestIdx+1)
+	}
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
+	}
+	c.entries = append(c.entries, verifiedOutcomePatchEntry{
+		key:       key,
+		raw:       raw,
+		expiresAt: now.Add(c.ttl),
+		lastUsed:  now,
+	})
+	c.totalBytes += size
+}
+
+func (c *verifiedOutcomePatchCache) stats() (entries int, totalBytes, hits, misses int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pruneExpiredLocked(c.now())
+	return len(c.entries), c.totalBytes, c.hits, c.misses
+}
+
+func (c *verifiedOutcomePatchCache) reset() {
+	c.mu.Lock()
+	clear(c.entries)
+	c.entries = nil
+	c.totalBytes = 0
+	c.hits = 0
+	c.misses = 0
+	c.nowFn = nil
+	c.mu.Unlock()
 }
 
 func (m *Manager) outcomePatchRef(swarmID, task string, gen uint64, report, digest string) (nex.ArtifactRef, string) {
@@ -62,20 +202,30 @@ func (m *Manager) OutcomePatch(swarmID, task string, gen uint64, report, digest 
 	if offset >= ref.Size {
 		return OutcomePatchPage{}, ErrOutcomePatchOffset
 	}
-	ls, err := m.getLiveShallow(swarmID)
-	if err != nil {
-		return OutcomePatchPage{}, errOutcomePatchStale
+	cacheKey := outcomePatchCacheKey{
+		dataDir: m.dataDir,
+		swarmID: swarmID,
+		digest:  ref.Digest,
+		size:    ref.Size,
 	}
-	arts, err := m.ensureArtifacts(ls)
-	if err != nil {
-		return OutcomePatchPage{}, errOutcomePatchStale
-	}
-	raw, err := arts.GetVerified(ref)
-	if err != nil || uint64(len(raw)) != ref.Size {
-		return OutcomePatchPage{}, errOutcomePatchStale
-	}
-	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
-		return OutcomePatchPage{}, ErrOutcomePatchText
+	raw, cached := outcomePatchCache.get(cacheKey)
+	if !cached {
+		ls, err := m.getLiveShallow(swarmID)
+		if err != nil {
+			return OutcomePatchPage{}, errOutcomePatchStale
+		}
+		arts, err := m.ensureArtifacts(ls)
+		if err != nil {
+			return OutcomePatchPage{}, errOutcomePatchStale
+		}
+		raw, err = arts.GetVerified(ref)
+		if err != nil || uint64(len(raw)) != ref.Size {
+			return OutcomePatchPage{}, errOutcomePatchStale
+		}
+		if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+			return OutcomePatchPage{}, ErrOutcomePatchText
+		}
+		outcomePatchCache.put(cacheKey, raw)
 	}
 	if !utf8.RuneStart(raw[offset]) {
 		return OutcomePatchPage{}, ErrOutcomePatchOffset
@@ -84,12 +234,17 @@ func (m *Manager) OutcomePatch(swarmID, task string, gen uint64, report, digest 
 	for end < ref.Size && !utf8.RuneStart(raw[end]) {
 		end--
 	}
-	page := OutcomePatchPage{Task: task, Generation: gen, ReportRef: report, Ref: digest, Offset: offset, TotalBytes: ref.Size, Content: string(raw[offset:end])}
+	page := OutcomePatchPage{
+		Task:       task,
+		Generation: gen,
+		ReportRef:  report,
+		Ref:        digest,
+		Offset:     offset,
+		TotalBytes: ref.Size,
+		Content:    string(raw[offset:end]),
+	}
 	if end < ref.Size {
 		page.NextOffset = &end
-	}
-	if current, result := m.outcomePatchRef(swarmID, task, gen, report, digest); result != head || current != ref {
-		return OutcomePatchPage{}, errOutcomePatchStale
 	}
 	return page, nil
 }

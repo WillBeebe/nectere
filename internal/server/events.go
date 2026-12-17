@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,17 +14,21 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
 const (
 	maxSSESubscribers        = 64
 	maxSSEFilterIDs          = 64
 	maxSSEKnownSwarms        = 512
-	maxSSEPendingPerSub      = 512
-	resetSSEPendingThreshold = 32
-	defaultSSECoalesce       = 150 * time.Millisecond
+	maxSSEPendingPerSub       = 512
+	resetSSEPendingThreshold  = 32
+	maxRetainedSSEBufBytes    = 64 << 10 // 64 KiB
+	maxSSEBlackboardBodyBytes = 512
+	defaultSSECoalesce        = 150 * time.Millisecond
 	defaultSSEPing           = 20 * time.Second
 	defaultSSETTL            = 5 * time.Minute
 	defaultSSEWriteTimeout   = 5 * time.Second
@@ -443,6 +448,9 @@ func comparePendingSeq(event string, a, b uint64) int {
 func (h *eventHub) drainInto(sub *sseSub, dst []sseEvent) []sseEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if cap(dst) > 0 {
+		clear(dst[:cap(dst)])
+	}
 	n := len(sub.pending)
 	if n == 0 {
 		return dst[:0]
@@ -531,6 +539,81 @@ func (h *eventHub) PublishPrefs(prefs any) {
 	h.publishJSON(ssePendingKey{event: "prefs"}, "prefs", prefs, "", 0, true)
 }
 
+type sseBlackboardEntry struct {
+	swarm.BlackboardEntry
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 {
+		return "", s != ""
+	}
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut], true
+}
+
+func slimBlackboardSSEEntry(entry any) (any, bool) {
+	switch v := entry.(type) {
+	case *swarm.BlackboardEntry:
+		if v == nil {
+			return nil, false
+		}
+		body, trunc := truncateUTF8Bytes(v.Body, maxSSEBlackboardBodyBytes)
+		if !trunc {
+			return v, false
+		}
+		cp := *v
+		cp.Body = body
+		return sseBlackboardEntry{BlackboardEntry: cp, Truncated: true}, true
+	case swarm.BlackboardEntry:
+		body, trunc := truncateUTF8Bytes(v.Body, maxSSEBlackboardBodyBytes)
+		if !trunc {
+			return v, false
+		}
+		v.Body = body
+		return sseBlackboardEntry{BlackboardEntry: v, Truncated: true}, true
+	case map[string]any:
+		rawBody, ok := v["body"].(string)
+		if !ok {
+			return v, false
+		}
+		body, trunc := truncateUTF8Bytes(rawBody, maxSSEBlackboardBodyBytes)
+		if !trunc {
+			return v, false
+		}
+		cp := maps.Clone(v)
+		cp["body"] = body
+		cp["truncated"] = true
+		return cp, true
+	default:
+		return entry, false
+	}
+}
+
+func releaseSSEBuffers(drainBuf []sseEvent, frameBuf []byte) ([]sseEvent, []byte) {
+	if cap(drainBuf)*int(unsafe.Sizeof(sseEvent{})) > maxRetainedSSEBufBytes {
+		drainBuf = nil
+	} else if cap(drainBuf) > 0 {
+		clear(drainBuf[:cap(drainBuf)])
+		drainBuf = drainBuf[:0]
+	}
+	if cap(frameBuf) > maxRetainedSSEBufBytes {
+		frameBuf = nil
+	} else {
+		frameBuf = frameBuf[:0]
+	}
+	return drainBuf, frameBuf
+}
+
 // PublishBlackboard emits an immediate typed blackboard update event matched by swarm_id filter.
 func (h *eventHub) PublishBlackboard(swarmID string, count int, entry any) {
 	if h == nil || h.subCount.Load() == 0 || h.closedFlag.Load() {
@@ -541,14 +624,17 @@ func (h *eventHub) PublishBlackboard(swarmID string, count int, entry any) {
 		return
 	}
 	seq := h.nextBBSeq.Add(1)
+	slimEntry, truncated := slimBlackboardSSEEntry(entry)
 	payload := struct {
 		SwarmID         string `json:"swarm_id"`
 		BlackboardCount int    `json:"blackboard_count"`
 		Entry           any    `json:"entry,omitempty"`
+		Truncated       bool   `json:"truncated,omitempty"`
 	}{
 		SwarmID:         swarmID,
 		BlackboardCount: count,
-		Entry:           entry,
+		Entry:           slimEntry,
+		Truncated:       truncated,
 	}
 	h.publishJSON(ssePendingKey{event: "blackboard", target: swarmID, seq: seq}, "blackboard", payload, swarmID, 0, true)
 }
@@ -637,15 +723,18 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	writePending := func() bool {
-		drainBuf = s.events.drainInto(sub, drainBuf[:0])
+		drainBuf = s.events.drainInto(sub, drainBuf)
 		if len(drainBuf) == 0 {
+			drainBuf, frameBuf = releaseSSEBuffers(drainBuf, frameBuf)
 			return true
 		}
 		frameBuf = frameBuf[:0]
 		for i := range drainBuf {
 			frameBuf = appendSSEFrame(frameBuf, drainBuf[i])
 		}
-		return writeSSEBytes(frameBuf)
+		ok := writeSSEBytes(frameBuf)
+		drainBuf, frameBuf = releaseSSEBuffers(drainBuf, frameBuf)
+		return ok
 	}
 
 	for ctx := r.Context(); ; {

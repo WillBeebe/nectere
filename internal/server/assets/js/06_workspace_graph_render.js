@@ -13,13 +13,70 @@
   } = N._wsGraphInternals;
 
   const METRO_WAVE_PILL_CAP = 5;
+  const METRO_WAVE_COL_CAP = 32;
+  const WS_SVG_SWARM_WINDOW = 12;
+  const WS_SVG_LINK_CAP = 48;
   const WS_MANY_EDGES_THRESHOLD = 20;
   const mountMap = new WeakMap();
   let mountSeq = 0;
   let lastContainer = null;
 
+  function selectSwarmWindow(swarms, focusId) {
+    if (swarms.length <= WS_SVG_SWARM_WINDOW) return { visible: swarms, hidden: 0 };
+    const visible = swarms.slice(0, WS_SVG_SWARM_WINDOW);
+    if (focusId && !visible.some((s) => s.swarm_id === focusId)) {
+      const focused = swarms.find((s) => s.swarm_id === focusId);
+      if (focused) visible[WS_SVG_SWARM_WINDOW - 1] = focused;
+    }
+    return { visible, hidden: swarms.length - visible.length };
+  }
+
+  function appendSwarmOverflowBanner(parent, x, y, width, hidden) {
+    if (hidden <= 0) return 0;
+    const h = 38;
+    const g = svgNode('g', { class: 'ws-swarm-overflow', 'data-ws-swarm-overflow': String(hidden) });
+    g.appendChild(svgNode('rect', {
+      x, y, width, height: h, rx: 10,
+      fill: 'rgba(148, 163, 184, 0.12)', stroke: 'rgba(148, 163, 184, 0.35)', 'stroke-width': 1.1,
+    }));
+    g.appendChild(svgNode('text', {
+      x: x + width / 2, y: y + 23, 'text-anchor': 'middle', class: 'ws-svg-muted', 'font-size': 12,
+    }, `+${hidden} more swarms — open Switcher or focus a swarm to inspect`));
+    parent.appendChild(g);
+    return h + 16;
+  }
+
+  function computeMetroWaves(swarms, waveOffset = 0) {
+    let maxWave = 0;
+    const waveSet = new Set();
+    for (const sw of swarms) {
+      for (const n of sw.nodes) {
+        const w = Math.max(0, Math.floor(safeNum(n.wave, 0)));
+        waveSet.add(w);
+        if (w > maxWave) maxWave = w;
+      }
+    }
+    if (maxWave < METRO_WAVE_COL_CAP) {
+      const cols = [];
+      const colIndexByWave = new Map();
+      for (let w = 0; w <= maxWave; w += 1) {
+        cols.push(w);
+        colIndexByWave.set(w, w);
+      }
+      return { cols, hiddenTotal: 0, colIndexByWave };
+    }
+    const distinct = Array.from(waveSet).sort((a, b) => a - b);
+    if (!distinct.length) distinct.push(0);
+    const maxOff = Math.max(0, distinct.length - METRO_WAVE_COL_CAP);
+    const off = clamp(Math.floor(safeNum(waveOffset, 0)), 0, maxOff);
+    const cols = distinct.slice(off, off + METRO_WAVE_COL_CAP);
+    const colIndexByWave = new Map();
+    cols.forEach((w, i) => colIndexByWave.set(w, i));
+    return { cols, hiddenTotal: Math.max(0, distinct.length - cols.length), colIndexByWave };
+  }
+
   function buildPortalsScene(world, model, focus, viewportW, uid, markerIds) {
-    const swarms = model.swarms;
+    const { visible: swarms, hidden: hiddenSwarms } = selectSwarmWindow(model.swarms, focus.focusId);
     const cols = (swarms.length > 1 && viewportW >= 820) ? 2 : 1;
     const margin = 32;
     const colGap = 88;
@@ -148,13 +205,15 @@
 
     const totalGridW = accX - colGap - margin;
     const dockW = Math.max(520, totalGridW);
-    const dockStartY = swarms.length ? (accY - rowGap + 34) : margin;
+    let dockStartY = swarms.length ? (accY - rowGap + 24) : margin;
+    dockStartY += appendSwarmOverflowBanner(portalLayer, margin, dockStartY, dockW, hiddenSwarms);
     const dock = buildPeerDock(model, margin, dockStartY, dockW, anchors, uid);
 
     const linksLayer = svgNode('g', { class: 'ws-links-layer' });
     const pairSlots = new Map();
     const linkArcs = [];
     model.links.forEach((lnk, idx) => {
+      if (linkArcs.length >= WS_SVG_LINK_CAP) return;
       const src = anchors.get(lnk.from);
       const dst = anchors.get(lnk.to);
       if (!src || !dst || lnk.from === lnk.to) return;
@@ -179,13 +238,12 @@
     };
   }
 
-  function buildMetroScene(world, model, focus, viewportW, uid, markerIds) {
-    const swarms = model.swarms;
-    let maxWave = 0;
-    for (const sw of swarms) {
-      for (const n of sw.nodes) maxWave = Math.max(maxWave, n.wave);
-    }
-    const waveCols = maxWave + 1;
+  function buildMetroScene(world, model, focus, viewportW, uid, markerIds, waveOffset = 0) {
+    const { visible: swarms, hidden: hiddenSwarms } = selectSwarmWindow(model.swarms, focus.focusId);
+    const waveInfo = computeMetroWaves(swarms, waveOffset);
+    const waveList = waveInfo.cols;
+    const hasWaveOverflow = waveInfo.hiddenTotal > 0;
+    const waveCols = waveList.length + (hasWaveOverflow ? 1 : 0);
     const margin = 28;
     const railW = 264;
     const railGap = 18;
@@ -216,10 +274,10 @@
       class: 'ws-metro-col-title',
       'font-size': 12,
       'font-weight': 700,
-    }, `SWARMS (${swarms.length})`));
+    }, `SWARMS (${model.swarms.length})`));
 
-    for (let w = 0; w < waveCols; w += 1) {
-      const cx = matrixLeft + w * (colW + colGap);
+    for (let ci = 0; ci < waveList.length; ci += 1) {
+      const cx = matrixLeft + ci * (colW + colGap);
       headerGroup.appendChild(svgNode('text', {
         x: cx + colW / 2,
         y: margin + 27,
@@ -227,7 +285,19 @@
         class: 'ws-metro-col-title',
         'font-size': 12,
         'font-weight': 700,
-      }, `WAVE ${w}`));
+      }, `WAVE ${waveList[ci]}`));
+    }
+    if (hasWaveOverflow) {
+      const cx = matrixLeft + waveList.length * (colW + colGap);
+      headerGroup.appendChild(svgNode('text', {
+        x: cx + colW / 2,
+        y: margin + 27,
+        'text-anchor': 'middle',
+        class: 'ws-metro-col-title ws-metro-overflow-title',
+        'data-ws-metro-overflow': String(waveInfo.hiddenTotal),
+        'font-size': 12,
+        'font-weight': 700,
+      }, `+${waveInfo.hiddenTotal} waves`));
     }
 
     const rowLayouts = [];
@@ -236,7 +306,12 @@
       const byWave = new Map();
       const capWavePills = sw.nodes.length > MINI_DAG_TASK_CAP;
       let maxInWave = 1;
+      let laneOverflow = 0;
       for (const n of sw.nodes) {
+        if (!waveInfo.colIndexByWave.has(n.wave)) {
+          laneOverflow += 1;
+          continue;
+        }
         if (!byWave.has(n.wave)) byWave.set(n.wave, []);
         byWave.get(n.wave).push(n);
       }
@@ -245,7 +320,7 @@
         maxInWave = Math.max(maxInWave, visCount);
       }
       const laneH = Math.max(106, lanePadY * 2 + maxInWave * pillH + Math.max(0, maxInWave - 1) * pillGap);
-      rowLayouts.push({ sw, y: curY, h: laneH, byWave, capWavePills });
+      rowLayouts.push({ sw, y: curY, h: laneH, byWave, capWavePills, laneOverflow });
       curY += laneH + rowGap;
     }
 
@@ -353,14 +428,14 @@
       rail.appendChild(buildProgressCrown(margin + 14, row.y + row.h - 14, railW - 110, 5, sw, `${uid}-mcrown-${idx}`));
       lane.appendChild(rail);
 
-      for (let w = 0; w < waveCols; w += 1) {
-        const fullList = row.byWave.get(w) || [];
+      for (let ci = 0; ci < waveList.length; ci += 1) {
+        const fullList = row.byWave.get(waveList[ci]) || [];
         if (!fullList.length) continue;
         const overflow = row.capWavePills && fullList.length > METRO_WAVE_PILL_CAP
           ? (fullList.length - METRO_WAVE_PILL_CAP) : 0;
         const visList = overflow ? fullList.slice(0, METRO_WAVE_PILL_CAP) : fullList;
         const totalItems = visList.length + (overflow ? 1 : 0);
-        const px = matrixLeft + w * (colW + colGap) + 6;
+        const px = matrixLeft + ci * (colW + colGap) + 6;
         const totalStackH = totalItems * pillH + Math.max(0, totalItems - 1) * pillGap;
         const startPillY = row.y + Math.max(lanePadY, (row.h - totalStackH) / 2);
         visList.forEach((node, nIdx) => {
@@ -417,17 +492,33 @@
           lane.appendChild(morePill);
         }
       }
+      if (hasWaveOverflow && row.laneOverflow > 0) {
+        const px = matrixLeft + waveList.length * (colW + colGap) + 6;
+        const py = row.y + (row.h - pillH) / 2;
+        const ovPill = svgNode('g', { class: 'ws-metro-pill is-summary', 'data-ws-lane-overflow': String(row.laneOverflow) });
+        ovPill.appendChild(svgNode('rect', {
+          x: px, y: py, width: colW - 12, height: pillH, rx: 9,
+          fill: 'rgba(148, 163, 184, 0.12)', stroke: 'rgba(148, 163, 184, 0.35)', 'stroke-width': 1.1,
+        }));
+        ovPill.appendChild(svgNode('text', {
+          x: px + (colW - 12) / 2, y: py + 21, 'text-anchor': 'middle', class: 'ws-svg-muted', 'font-size': 12,
+        }, `+${row.laneOverflow} more`));
+        lane.appendChild(ovPill);
+      }
       lanesLayer.appendChild(lane);
     });
 
-    const dockY = (swarms.length ? bodyBottom : (margin + headerH)) + 28;
-    const dock = buildPeerDock(model, margin, dockY, Math.max(540, laneTotalW), anchors, uid);
+    let dockY = (swarms.length ? bodyBottom : (margin + headerH)) + 20;
+    const dockW = Math.max(540, laneTotalW);
+    dockY += appendSwarmOverflowBanner(lanesLayer, margin, dockY, dockW, hiddenSwarms);
+    const dock = buildPeerDock(model, margin, dockY, dockW, anchors, uid);
 
     const linksLayer = svgNode('g', { class: 'ws-links-layer' });
     let rightBowMax = 0;
     let jumpIdx = 0;
     const linkArcs = [];
     model.links.forEach((lnk, idx) => {
+      if (linkArcs.length >= WS_SVG_LINK_CAP) return;
       const src = anchors.get(lnk.from);
       const dst = anchors.get(lnk.to);
       if (!src || !dst || lnk.from === lnk.to) return;
@@ -483,7 +574,98 @@
     });
   }
 
-  function computeSceneSig(model, layout, rectW) {
+  function buildWorkspaceCanvasScene(model, layout, viewportW, waveOffset = 0) {
+    const swarms = model.swarms;
+    const nodes = [];
+    const pos = new Map();
+    const hitToSwarm = new Map();
+    const margin = 28;
+    let width = 760;
+    let height = 240;
+    if (layout === 'metro') {
+      const waveInfo = computeMetroWaves(swarms, waveOffset);
+      const waveList = waveInfo.cols;
+      const railW = 240;
+      const colW = 148;
+      const colGap = 14;
+      const laneH = 74;
+      const rowGap = 14;
+      const cols = waveList.length + (waveInfo.hiddenTotal > 0 ? 1 : 0);
+      const laneW = railW + 16 + Math.max(colW, cols * colW + Math.max(0, cols - 1) * colGap);
+      let y = margin + 40;
+      for (const sw of swarms) {
+        const key = sw.swarm_id;
+        nodes.push({
+          key,
+          title: sw.title,
+          subtitle: `${formatPct(sw.effective_pct)} · ${sw.done_tasks}/${sw.total_tasks} · ${formatTok(sw.total_tokens)}`,
+          bucket: sw.status,
+          color: sw.element?.colors?.[0] || '',
+          progress: sw.effective_pct,
+        });
+        pos.set(key, { x: margin, y, w: laneW, h: laneH });
+        hitToSwarm.set(key, key);
+        const byWave = new Map();
+        for (const n of sw.nodes) {
+          if (!waveInfo.colIndexByWave.has(n.wave)) continue;
+          byWave.set(n.wave, (byWave.get(n.wave) || 0) + 1);
+        }
+        waveList.forEach((w, ci) => {
+          const cnt = byWave.get(w) || 0;
+          if (!cnt) return;
+          const pk = `w:${key}:${w}`;
+          nodes.push({ key: pk, title: `W${w} · ${cnt}`, subtitle: '', bucket: sw.status, color: sw.element?.colors?.[0] || '' });
+          pos.set(pk, { x: margin + railW + 12 + ci * (colW + colGap), y: y + 18, w: colW - 8, h: 36 });
+          hitToSwarm.set(pk, key);
+        });
+        y += laneH + rowGap;
+      }
+      width = margin * 2 + laneW + 40;
+      height = Math.max(240, y + margin);
+    } else {
+      const cols = viewportW >= 1200 ? 3 : (viewportW >= 780 ? 2 : 1);
+      const cardW = 320;
+      const cardH = 104;
+      const gapX = 36;
+      const gapY = 28;
+      swarms.forEach((sw, idx) => {
+        const x = margin + (idx % cols) * (cardW + gapX);
+        const y = margin + Math.floor(idx / cols) * (cardH + gapY);
+        nodes.push({
+          key: sw.swarm_id,
+          title: sw.title,
+          subtitle: `${formatPct(sw.effective_pct)} · ${sw.done_tasks}/${sw.total_tasks} tasks · ${sw.active_agents}/${sw.total_agents} ag`,
+          bucket: sw.status,
+          color: sw.element?.colors?.[0] || '',
+          progress: sw.effective_pct,
+        });
+        pos.set(sw.swarm_id, { x, y, w: cardW, h: cardH });
+        hitToSwarm.set(sw.swarm_id, sw.swarm_id);
+      });
+      const rows = Math.max(1, Math.ceil(swarms.length / cols));
+      width = margin * 2 + cols * cardW + Math.max(0, cols - 1) * gapX;
+      height = margin * 2 + rows * cardH + Math.max(0, rows - 1) * gapY;
+    }
+    const edges = [];
+    for (const lnk of model.links) {
+      if (pos.has(lnk.from) && pos.has(lnk.to) && lnk.from !== lnk.to) {
+        edges.push({ from: lnk.from, to: lnk.to, kind: lnk.kind });
+      }
+    }
+    return {
+      scene: {
+        kind: 'workspace', width, height, nodes, edges, pos,
+        orientation: layout === 'metro' ? 'TD' : 'LR',
+        theme: root.document?.documentElement?.getAttribute?.('data-theme') === 'light' ? 'light' : 'dark',
+        livingGridOn: N.livingGrid?.getTheme?.() !== 'off',
+      },
+      width,
+      height,
+      hitToSwarm,
+    };
+  }
+
+  function computeSceneSig(model, layout, rectW, waveOffset = 0, useCanvas = false) {
     const F = '\x1f';
     const R = '\x1e';
     const swarmParts = model.swarms.map((sw) => {
@@ -512,7 +694,7 @@
       `${l.from}>${l.to}`, l.kind, l.intent, l.label, (l.paths || []).join(','), l.seq, l.body,
     ].join(F)).join(R);
     return [
-      layout, Math.round(rectW), model.wsKey, model.repoName, model.branch, model.headSha,
+      layout, Math.round(rectW), waveOffset, useCanvas ? 1 : 0, model.wsKey, model.repoName, model.branch, model.headSha,
       model.dirtyUnmerged ? 1 : 0, swarmParts, soloSig, remSig, ovSig, lnkSig,
     ].join('||');
   }
@@ -582,13 +764,29 @@
       }
       mount.focusClearBtn = null;
     }
+    if (mount.canvasScene?.isSupported) applyWorldTransform(mount);
   }
 
   function applyWorldTransform(mount) {
-    if (!mount || !mount.worldEl) return;
+    if (!mount || (!mount.worldEl && !mount.canvasScene?.isSupported)) return;
     const { tx, ty, scale } = mount.view;
     const clampedScale = clamp(scale, 0.25, 2.8);
-    mount.worldEl.setAttribute('transform', `translate(${safeNum(tx, 0).toFixed(2)}, ${safeNum(ty, 0).toFixed(2)}) scale(${clampedScale.toFixed(4)})`);
+    if (mount.worldEl) {
+      mount.worldEl.setAttribute('transform', `translate(${safeNum(tx, 0).toFixed(2)}, ${safeNum(ty, 0).toFixed(2)}) scale(${clampedScale.toFixed(4)})`);
+    }
+    if (mount.canvasScene?.isSupported) {
+      const rect = getCachedRect(mount);
+      mount.canvasScene.render({
+        tx: safeNum(tx, 0),
+        ty: safeNum(ty, 0),
+        k: clampedScale,
+        width: rect.width,
+        height: rect.height,
+        selectedKey: mount.focusId,
+        theme: root.document?.documentElement?.getAttribute?.('data-theme') === 'light' ? 'light' : 'dark',
+        livingGridOn: N.livingGrid?.getTheme?.() !== 'off',
+      });
+    }
     if (mount.zoomLabelEl) {
       mount.zoomLabelEl.textContent = `${Math.round(clampedScale * 100)}%`;
     }
@@ -602,6 +800,11 @@
   function fitViewToContainer(mount) {
     if (!mount) return;
     mount.cachedRect = null;
+    const el = mount.el;
+    if (el && typeof el.getBoundingClientRect === 'function') {
+      const raw = el.getBoundingClientRect();
+      if (!raw || safeNum(raw.width, 0) <= 40 || safeNum(raw.height, 0) <= 40) return;
+    }
     const rect = getCachedRect(mount);
     const cw = Math.max(320, safeNum(mount.view.contentW, 760));
     const ch = Math.max(200, safeNum(mount.view.contentH, 420));
@@ -657,7 +860,7 @@
     const opts = mount.opts || {};
     if (typeof opts.onFocusChange === 'function') opts.onFocusChange(clean);
     else if (typeof opts.onSelectSwarm === 'function') opts.onSelectSwarm(clean);
-    if (mount.model && (mount.svgEl || mount.isEmpty)) {
+    if (mount.model && (mount.svgEl || mount.canvasScene?.isSupported || mount.isEmpty)) {
       const nextState = computeFocusState(mount.model, clean);
       mount.focusId = nextState.focusId;
       mount.appliedFocusId = nextState.focusId;
@@ -780,6 +983,19 @@
         return;
       }
 
+      if (mount.canvasScene?.isSupported) {
+        const rect = getCachedRect(mount);
+        const inv = 1 / Math.max(0.05, mount.view.scale);
+        const rawHit = mount.canvasScene.hitTest(
+          (safeNum(ev.clientX, 0) - safeNum(rect.left, 0) - mount.view.tx) * inv,
+          (safeNum(ev.clientY, 0) - safeNum(rect.top, 0) - mount.view.ty) * inv
+        );
+        const sid = rawHit ? (mount.canvasHitToSwarm?.get(rawHit) || rawHit) : '';
+        if (sid) resolveFocusHandler(mount, mount.focusId === sid ? '' : sid);
+        else if (mount.focusId) resolveFocusHandler(mount, '');
+        return;
+      }
+
       if (mount.focusId && target?.closest?.('.ws-graph-svg') && !target?.closest?.('.ws-portal-card')) {
         resolveFocusHandler(mount, '');
       }
@@ -787,9 +1003,19 @@
 
     const onDblClick = (ev) => {
       const portalEl = ev.target?.closest?.('[data-ws-portal-swarm]');
-      if (!portalEl) return;
+      let sid = portalEl?.getAttribute('data-ws-portal-swarm') || '';
+      if (!sid && mount.canvasScene?.isSupported) {
+        const rect = getCachedRect(mount);
+        const inv = 1 / Math.max(0.05, mount.view.scale);
+        const rawHit = mount.canvasScene.hitTest(
+          (safeNum(ev.clientX, 0) - safeNum(rect.left, 0) - mount.view.tx) * inv,
+          (safeNum(ev.clientY, 0) - safeNum(rect.top, 0) - mount.view.ty) * inv
+        );
+        sid = rawHit ? (mount.canvasHitToSwarm?.get(rawHit) || rawHit) : '';
+      }
+      if (!sid) return;
       if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-      resolveDiveHandler(mount, portalEl.getAttribute('data-ws-portal-swarm'));
+      resolveDiveHandler(mount, sid);
     };
 
     const onKeyDown = (ev) => {
@@ -825,6 +1051,7 @@
       if (mount.wheelInteractingTimer) root.clearTimeout?.(mount.wheelInteractingTimer);
       mount.wheelInteractingTimer = 0;
       el.removeAttribute?.('data-interacting');
+    el.removeAttribute?.('data-ws-renderer');
       el.removeEventListener('pointerdown', onPointerDown);
       el.removeEventListener('pointermove', onPointerMove);
       el.removeEventListener('pointerup', endDrag);
@@ -985,9 +1212,12 @@
     mount.cachedRect = null;
     const rectW = Math.max(60, safeNum(getCachedRect(mount).width, 960));
     const isEmpty = model.swarms.length === 0 && model.solos.length === 0 && model.remotes.length === 0 && model.overlaps.length === 0;
-    const sceneSig = computeSceneSig(model, layout, rectW);
+    const waveOffset = Math.max(0, Math.floor(safeNum(parsed.opts.waveOffset, 0)));
+    const totalNodes = model.swarms.reduce((s, sw) => s + (sw.nodes?.length || 0), 0);
+    const wantCanvas = !isEmpty && parsed.opts.preferCanvas !== false && (totalNodes > 24 || model.swarms.length > 12);
+    const sceneSig = computeSceneSig(model, layout, rectW, waveOffset, wantCanvas);
 
-    if (mount.sceneSig === sceneSig && ((isEmpty && mount.isEmpty) || (!isEmpty && mount.svgEl))) {
+    if (mount.sceneSig === sceneSig && ((isEmpty && mount.isEmpty) || (!isEmpty && (mount.svgEl || mount.canvasScene?.isSupported)))) {
       if (mount.appliedFocusId !== focus.focusId) {
         mount.appliedFocusId = focus.focusId;
         patchFocusInPlace(mount, focus);
@@ -1000,12 +1230,18 @@
       return mount;
     }
 
+    if (mount.canvasScene) {
+      mount.canvasScene.destroy();
+      mount.canvasScene = null;
+    }
+    mount.canvasHitToSwarm = null;
     clearChildren(el);
     mount.sceneSig = sceneSig;
     mount.appliedFocusId = focus.focusId;
     mount.isEmpty = isEmpty;
 
     if (isEmpty) {
+      el.removeAttribute?.('data-ws-renderer');
       renderEmptyScene(el, model);
       mount.svgEl = null;
       mount.worldEl = null;
@@ -1015,6 +1251,30 @@
       return mount;
     }
 
+    if (wantCanvas && typeof N._graphInternals?.createCanvasGraphScene === 'function') {
+      const cs = N._graphInternals.createCanvasGraphScene({ container: el, className: 'dag-canvas-layer', maxDpr: 1.5 });
+      if (cs?.isSupported) {
+        const built = buildWorkspaceCanvasScene(model, layout, rectW, waveOffset);
+        built.scene.selectedKey = focus.focusId;
+        cs.setScene(built.scene);
+        mount.canvasScene = cs;
+        mount.canvasHitToSwarm = built.hitToSwarm;
+        mount.view.contentW = built.width;
+        mount.view.contentH = built.height;
+        mount.svgEl = null;
+        mount.worldEl = null;
+        mount.focusRefs = null;
+        el.setAttribute?.('data-ws-renderer', 'canvas');
+        el.appendChild(buildHud(mount, model, focus, layout));
+        bindViewportInteractions(mount);
+        if (parsed.opts.preserveView || mount.userAdjusted) applyWorldTransform(mount);
+        else fitViewToContainer(mount);
+        return mount;
+      }
+      cs?.destroy?.();
+    }
+
+    el.setAttribute?.('data-ws-renderer', 'svg');
     const svgAttrs = {
       class: 'ws-graph-svg',
       width: '100%',
@@ -1031,7 +1291,7 @@
     const world = svgNode('g', { class: 'ws-graph-world' });
 
     const dims = layout === 'metro'
-      ? buildMetroScene(world, model, focus, rectW, mount.uid, markerIds)
+      ? buildMetroScene(world, model, focus, rectW, mount.uid, markerIds, waveOffset)
       : buildPortalsScene(world, model, focus, rectW, mount.uid, markerIds);
 
     mount.view.contentW = dims.width;
@@ -1063,6 +1323,9 @@
     const mount = mountMap.get(el);
     if (mount) {
       mount.cleanupListeners?.();
+      mount.canvasScene?.destroy?.();
+      mount.canvasScene = null;
+      mount.canvasHitToSwarm = null;
       mount.svgEl = null;
       mount.worldEl = null;
       mount.zoomLabelEl = null;
@@ -1082,6 +1345,7 @@
     clearChildren(el);
     el.classList?.remove('is-panning');
     el.removeAttribute?.('data-interacting');
+    el.removeAttribute?.('data-ws-renderer');
   }
 
   function resetView(containerEl) {

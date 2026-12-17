@@ -1,7 +1,7 @@
 package swarm
 
 import (
-	"bytes"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -227,11 +228,142 @@ func (m *Manager) archiveMemberTranscript(swarmID, memberName, convID string) st
 	return <-ch
 }
 
-const maxTranscriptDecompressedBytes int64 = 128 << 20 // 128 MiB anti-zip-bomb ceiling
+const (
+	maxTranscriptDecompressedBytes int64 = 64 << 20 // 64 MiB ceiling for plain .jsonl and gzip .jsonl.gz
+	maxArchivedConvIndexEntries          = 2048
+)
+
+// ArchivedTranscriptLocation identifies a swarm member whose archived transcript
+// can be served without hydrating or cloning historical swarms via ListSwarms().
+type ArchivedTranscriptLocation struct {
+	SwarmID    string
+	SwarmTitle string
+	MemberName string
+	UpdatedAt  string
+}
+
+type archivedConvKey struct {
+	dataDir string
+	convID  string
+}
+
+type archivedConvLookup struct {
+	mu    sync.Mutex
+	order []archivedConvKey
+	items map[archivedConvKey]ArchivedTranscriptLocation
+}
+
+var archivedConvIndex = &archivedConvLookup{
+	items: make(map[archivedConvKey]ArchivedTranscriptLocation),
+}
+
+func (idx *archivedConvLookup) put(dataDir, convID string, loc ArchivedTranscriptLocation) {
+	convID = strings.TrimSpace(convID)
+	if idx == nil || convID == "" || loc.SwarmID == "" || loc.MemberName == "" {
+		return
+	}
+	k := archivedConvKey{dataDir: dataDir, convID: convID}
+	idx.mu.Lock()
+	if _, exists := idx.items[k]; !exists {
+		if len(idx.order) >= maxArchivedConvIndexEntries {
+			evict := idx.order[0]
+			idx.order = idx.order[1:]
+			delete(idx.items, evict)
+		}
+		idx.order = append(idx.order, k)
+	}
+	idx.items[k] = loc
+	idx.mu.Unlock()
+}
+
+func (idx *archivedConvLookup) get(dataDir, convID string) (ArchivedTranscriptLocation, bool) {
+	convID = strings.TrimSpace(convID)
+	if idx == nil || convID == "" {
+		return ArchivedTranscriptLocation{}, false
+	}
+	idx.mu.Lock()
+	loc, ok := idx.items[archivedConvKey{dataDir: dataDir, convID: convID}]
+	idx.mu.Unlock()
+	return loc, ok
+}
+
+type transcriptStreamReadCloser struct {
+	r      io.Reader
+	gz     *gzip.Reader
+	file   *os.File
+	closed bool
+}
+
+func (t *transcriptStreamReadCloser) Read(p []byte) (int, error) {
+	return t.r.Read(p)
+}
+
+func (t *transcriptStreamReadCloser) Close() error {
+	if t.closed {
+		return nil
+	}
+	t.closed = true
+	var err error
+	if t.gz != nil {
+		err = errors.Join(err, t.gz.Close())
+	}
+	if t.file != nil {
+		err = errors.Join(err, t.file.Close())
+	}
+	return err
+}
+
+func openTranscriptFileStream(path string) (io.ReadCloser, bool, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, false, errors.New("empty transcript path")
+	}
+	candidates := []string{path}
+	if strings.HasSuffix(path, ".jsonl") {
+		candidates = []string{path, path + ".gz"}
+	} else if strings.HasSuffix(path, ".jsonl.gz") {
+		candidates = []string{path, strings.TrimSuffix(path, ".gz")}
+	}
+	var (
+		f       *os.File
+		openErr error
+	)
+	for _, cand := range candidates {
+		f, openErr = os.Open(cand)
+		if openErr == nil {
+			break
+		}
+		if !errors.Is(openErr, os.ErrNotExist) {
+			return nil, false, openErr
+		}
+	}
+	if openErr != nil {
+		return nil, false, openErr
+	}
+	br := bufio.NewReaderSize(f, 32*1024)
+	magic, peekErr := br.Peek(2)
+	if peekErr == nil && len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, err := gzip.NewReader(br)
+		if err != nil {
+			_ = f.Close()
+			return nil, true, fmt.Errorf("open gzip transcript: %w", err)
+		}
+		return &transcriptStreamReadCloser{
+			r:    io.LimitReader(gz, maxTranscriptDecompressedBytes),
+			gz:   gz,
+			file: f,
+		}, true, nil
+	}
+	return &transcriptStreamReadCloser{
+		r:    io.LimitReader(br, maxTranscriptDecompressedBytes),
+		file: f,
+	}, false, nil
+}
 
 // ReadTranscriptFile reads an archived transcript transparently whether stored as
 // gzip-compressed .jsonl.gz or uncompressed .jsonl. Prefers the exact path supplied
-// by the caller before falling back to the alternate extension.
+// by the caller before falling back to the alternate extension. Both plain .jsonl
+// and decompressed .jsonl.gz reads are bounded to maxTranscriptDecompressedBytes (64 MiB).
 func ReadTranscriptFile(path string) ([]byte, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -243,22 +375,28 @@ func ReadTranscriptFile(path string) ([]byte, error) {
 	} else if strings.HasSuffix(path, ".jsonl.gz") {
 		candidates = []string{path, strings.TrimSuffix(path, ".gz")}
 	}
-	var raw []byte
-	var readErr error
+	var (
+		f       *os.File
+		openErr error
+	)
 	for _, cand := range candidates {
-		raw, readErr = os.ReadFile(cand)
-		if readErr == nil {
+		f, openErr = os.Open(cand)
+		if openErr == nil {
 			break
 		}
-		if !errors.Is(readErr, os.ErrNotExist) {
-			return nil, readErr
+		if !errors.Is(openErr, os.ErrNotExist) {
+			return nil, openErr
 		}
 	}
-	if readErr != nil {
-		return nil, readErr
+	if openErr != nil {
+		return nil, openErr
 	}
-	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-		gz, err := gzip.NewReader(bytes.NewReader(raw))
+	defer func() { _ = f.Close() }()
+
+	br := bufio.NewReaderSize(f, 32*1024)
+	magic, peekErr := br.Peek(2)
+	if peekErr == nil && len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, err := gzip.NewReader(br)
 		if err != nil {
 			return nil, fmt.Errorf("open gzip transcript: %w", err)
 		}
@@ -272,7 +410,127 @@ func ReadTranscriptFile(path string) ([]byte, error) {
 		}
 		return out, nil
 	}
-	return raw, nil
+	if info, err := f.Stat(); err == nil && info.Size() > maxTranscriptDecompressedBytes {
+		return nil, fmt.Errorf("transcript exceeds maximum size (%d bytes)", maxTranscriptDecompressedBytes)
+	}
+	out, err := io.ReadAll(io.LimitReader(br, maxTranscriptDecompressedBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read transcript: %w", err)
+	}
+	if int64(len(out)) > maxTranscriptDecompressedBytes {
+		return nil, fmt.Errorf("transcript exceeds maximum size (%d bytes)", maxTranscriptDecompressedBytes)
+	}
+	return out, nil
+}
+
+// OpenArchivedTranscript opens a bounded streaming reader (capped at 64 MiB)
+// for an archived member transcript (.jsonl.gz or legacy .jsonl).
+func (m *Manager) OpenArchivedTranscript(swarmID, memberName string) (io.ReadCloser, string, error) {
+	if m == nil || m.dataDir == "" {
+		return nil, "", errors.New("manager unavailable")
+	}
+	base := filepath.Join(m.dataDir, "swarms", swarmID, "transcripts", sanitizeName(memberName))
+	for _, cand := range []string{base + ".jsonl.gz", base + ".jsonl"} {
+		if _, err := os.Stat(cand); err == nil {
+			rc, _, oErr := openTranscriptFileStream(cand)
+			return rc, cand, oErr
+		}
+	}
+	return nil, "", fmt.Errorf("archived transcript for %s/%s: %w", swarmID, memberName, os.ErrNotExist)
+}
+
+// ResolveArchivedTranscript locates (swarmID, swarmTitle, memberName, updatedAt)
+// for convID without ever calling ListSwarms() or deep-cloning historical swarms.
+func (m *Manager) ResolveArchivedTranscript(convID string) (ArchivedTranscriptLocation, bool) {
+	convID = strings.TrimSpace(convID)
+	if m == nil || convID == "" {
+		return ArchivedTranscriptLocation{}, false
+	}
+	if sid, ok := m.SwarmIDForConversation(convID); ok {
+		if snap, ok := m.GetSwarmReadOnly(sid); ok && snap != nil {
+			for _, mem := range snap.Members {
+				if mem != nil && mem.ConversationID == convID {
+					updatedAt := ""
+					if !mem.LastActiveAt.IsZero() {
+						updatedAt = mem.LastActiveAt.UTC().Format(time.RFC3339)
+					} else if !snap.UpdatedAt.IsZero() {
+						updatedAt = snap.UpdatedAt.UTC().Format(time.RFC3339)
+					}
+					return ArchivedTranscriptLocation{
+						SwarmID:    snap.SwarmID,
+						SwarmTitle: snap.Title,
+						MemberName: mem.Name,
+						UpdatedAt:  updatedAt,
+					}, true
+				}
+			}
+		}
+	}
+	if loc, ok := archivedConvIndex.get(m.dataDir, convID); ok {
+		return loc, true
+	}
+	if m.dataDir == "" {
+		return ArchivedTranscriptLocation{}, false
+	}
+	for _, sum := range m.ListSwarmSummaries() {
+		if sum.SwarmID == "" {
+			continue
+		}
+		txDir := filepath.Join(m.dataDir, "swarms", sum.SwarmID, "transcripts")
+		if _, err := os.Stat(txDir); err != nil {
+			continue
+		}
+		ls, err := m.getLiveRaw(sum.SwarmID)
+		if err != nil || ls == nil {
+			continue
+		}
+		var memberName string
+		if ls.sqlState != nil {
+			if lease, lErr := ls.sqlState.acquireLease(); lErr == nil && lease != nil {
+				func() {
+					defer func() {
+						_ = lease.Release()
+						if !ls.active.Load() {
+							m.closeColdSwarmDBIfUnpinned(ls)
+						}
+					}()
+					if db := lease.ReadDB(); db != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						defer cancel()
+						if exists, tErr := statebackend.CachedTableExists(ctx, lease, db, nil, "swarm_members"); tErr != nil || exists {
+							_ = db.QueryRowContext(ctx, `SELECT name FROM swarm_members WHERE swarm_id = ? AND conv_id = ? LIMIT 1`, sum.SwarmID, convID).Scan(&memberName)
+						}
+					}
+				}()
+			}
+		} else {
+			ls.mu.RLock()
+			if ls.aggregate.Hydrated() {
+				for _, mem := range ls.aggregate.Members() {
+					if mem != nil && mem.ConversationID == convID {
+						memberName = mem.Name
+						break
+					}
+				}
+			}
+			ls.mu.RUnlock()
+		}
+		if memberName != "" {
+			updatedAt := ""
+			if !sum.UpdatedAt.IsZero() {
+				updatedAt = sum.UpdatedAt.UTC().Format(time.RFC3339)
+			}
+			loc := ArchivedTranscriptLocation{
+				SwarmID:    sum.SwarmID,
+				SwarmTitle: sum.Title,
+				MemberName: memberName,
+				UpdatedAt:  updatedAt,
+			}
+			archivedConvIndex.put(m.dataDir, convID, loc)
+			return loc, true
+		}
+	}
+	return ArchivedTranscriptLocation{}, false
 }
 
 // ReadArchivedTranscript transparently reads an archived member transcript
@@ -429,9 +687,18 @@ func (m *Manager) killMemberEnrollment(ctx context.Context, swarmID, callerConvI
 		Text:     text,
 	})
 	_ = ls.persistStateLocked()
+	swarmTitle := ls.aggregate.Title()
 	cp := cloneMember(mem)
 	ls.mu.Unlock()
 
+	if archivedPath != "" && convID != "" {
+		archivedConvIndex.put(m.dataDir, convID, ArchivedTranscriptLocation{
+			SwarmID:    sid,
+			SwarmTitle: swarmTitle,
+			MemberName: target,
+			UpdatedAt:  now.Format(time.RFC3339),
+		})
+	}
 	m.stopExecutable(sid, memCopy)
 	m.removeConvMembership(convID, sid)
 	if tracker != nil {
@@ -755,9 +1022,18 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 		})
 		_ = ls.persistStateLocked()
 	}
+	swarmTitle := ls.aggregate.Title()
 	ls.mu.Unlock()
 	for _, oc := range outcomes {
 		if oc.err == nil {
+			if oc.archived != "" && oc.target.convID != "" {
+				archivedConvIndex.put(m.dataDir, oc.target.convID, ArchivedTranscriptLocation{
+					SwarmID:    sid,
+					SwarmTitle: swarmTitle,
+					MemberName: oc.target.name,
+					UpdatedAt:  now.Format(time.RFC3339),
+				})
+			}
 			m.stopExecutable(sid, oc.target.member)
 		}
 	}

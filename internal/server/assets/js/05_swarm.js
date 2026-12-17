@@ -12,12 +12,42 @@
     N.state = N.state || {};
   }
 
+  const lazyNoop = () => {};
+  const lazyFalse = () => false;
+  const emptyPeerPartition = Object.freeze({ total: 0, swarms: [], solos: [], remotes: [] });
+
   const C = (N._swarmInternals = {
     get S() { return N.state || (N.state = {}); },
     swarmGraph: null,
     boundStore: null,
     storeUnsubscribes: [],
     initDom,
+    // Safe defaults for lazy /app-panels.js (05_swarm_panels.js + 05_swarm_peers.js) symbols;
+    // overwritten via Object.assign(C, ...) once the chunk loads.
+    renderSwarmDetailInspector: lazyNoop,
+    closeSwarmInspector: lazyFalse,
+    renderSwarmBoard: lazyNoop,
+    renderSwarmMembers: lazyNoop,
+    resetDetailWindows: lazyNoop,
+    onOverlayClosed: lazyNoop,
+    handleModelChange: lazyNoop,
+    confirmWithEscalation: lazyNoop,
+    promptKillMember: lazyNoop,
+    runOfflineVerify: () => Promise.resolve(),
+    ensureProofRawJson: () => Promise.resolve(''),
+    formatProofPreview: (raw) => String(raw || ''),
+    renderSwarmProofs: lazyNoop,
+    renderSwarmBlackboard: lazyNoop,
+    resolveActiveWorkspaceReport: () => null,
+    partitionWorkspacePeers: () => emptyPeerPartition,
+    clearWorkspacePeersDrawerBody: lazyNoop,
+    closeWorkspacePeersDrawer: lazyFalse,
+    hideWorkspacePeersUI: lazyNoop,
+    renderWorkspacePeersChip: lazyNoop,
+    renderWorkspacePeersDrawer: lazyNoop,
+    refreshWorkspacePeers: lazyNoop,
+    renderMeshPeersSection: lazyNoop,
+    loadMeshPeerDetails: () => Promise.resolve(),
   });
 
   let milestoneSwarmId = '';
@@ -27,7 +57,10 @@
   let seenSwarmStatus = '';
   const WS_GRAPH_DEBOUNCE_MS = 180;
   const BOARD_RETAIN_CAP = 600;
-  const INSPECTED_DETAIL_CACHE_MAX = 32;
+  const SURGERY_META_CACHE_MAX = 8;
+  const LOCAL_CANCEL_STACKS_MAX = 8;
+  const INSPECTED_DETAIL_CACHE_MAX = 16;
+  const INSPECTED_DETAIL_CACHE_MAX_BYTES = 512 * 1024;
   let refreshSeq = 0;
   let refreshInFlight = false;
   let refreshPending = false;
@@ -45,9 +78,27 @@
   const effectiveStatsBySwarm = new Map();
   const orphanHintsBySwarm = new Map();
   const inspectedDetailCache = new Map();
+  let inspectedDetailBytes = 0;
   const localCancelStacksExpanded = new Set();
   const domKeyCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   const pendingMembersCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const usagePayloadSigCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+
+  function lruMapSet(map, key, val, max) {
+    map.delete(key);
+    map.set(key, val);
+    while (map.size > max) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+  function attachOutcome(data) {
+    if (N.outcome?.attach) return N.outcome.attach(data);
+    if (data?.swarm && data.outcome?.version === 1) {
+      data.swarm = { ...data.swarm, outcome: data.outcome, routing: data.routing || null };
+    }
+  }
 
   const GHOST_TASK_STATUSES = new Set(['skipped', 'cancelled', 'superseded', 'bypassed', 'pruned']);
   const isGhostStatus = (status) => (
@@ -61,35 +112,35 @@
     if (typeof N.api?.skipTask === 'function') {
       return N.api.skipTask(swarmId, taskName, { ...body, supersededBy: sup });
     }
-    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/skip`, body);
+    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/skip?view=ui`, body);
   };
   const apiCancelTask = (swarmId, taskName, { reason = '', cascade = false } = {}) => {
     const body = { reason, cascade: Boolean(cascade) };
     if (typeof N.api?.cancelTask === 'function') {
       return N.api.cancelTask(swarmId, taskName, body);
     }
-    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/cancel`, body);
+    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/cancel?view=ui`, body);
   };
   const apiHoldTask = (swarmId, taskName, { reason = '' } = {}) => {
     const body = { reason };
     if (typeof N.api?.holdTask === 'function') {
       return N.api.holdTask(swarmId, taskName, body);
     }
-    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/hold`, body);
+    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/hold?view=ui`, body);
   };
   const apiResumeTask = (swarmId, taskName, { reason = '' } = {}) => {
     const body = { reason };
     if (typeof N.api?.resumeTask === 'function') {
       return N.api.resumeTask(swarmId, taskName, body);
     }
-    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/resume`, body);
+    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/resume?view=ui`, body);
   };
   const apiArchiveSwarm = (swarmId, archived = true) => {
     const flag = Boolean(archived);
     if (typeof N.api?.archiveSwarm === 'function') {
       return N.api.archiveSwarm(swarmId, flag);
     }
-    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/archive`, { archived: flag });
+    return N.api.postJson(`/api/swarms/${encodeURIComponent(swarmId)}/archive?view=ui`, { archived: flag });
   };
 
   const hasStore = () => Boolean(N.store && N.actions && N.selectors);
@@ -283,16 +334,22 @@
   const taskUpstreamDeps = (t, byId) => (N.graph?.extractTaskDeps ? N.graph.extractTaskDeps(t, byId) : []);
 
   function usagePayloadSig(rep) {
-    if (!rep) return '0';
+    if (!rep || typeof rep !== 'object') return '0';
+    if (usagePayloadSigCache) {
+      const hit = usagePayloadSigCache.get(rep);
+      if (hit !== undefined) return hit;
+    }
     const t = rep.total || {};
     const rows = Array.isArray(rep.breakdown) ? rep.breakdown.map((r) => [
       r?.label || '', r?.input_tokens || 0, r?.cache_read_tokens || 0, r?.cache_write_tokens || 0,
       r?.output_tokens || 0, r?.thinking_tokens || 0, r?.model_calls || 0, r?.conversations || 0,
     ].join(':')).sort().join(',') : '';
-    return [
+    const sig = [
       t.input_tokens || 0, t.cache_read_tokens || 0, t.cache_write_tokens || 0, t.output_tokens || 0,
       t.thinking_tokens || 0, t.model_calls || 0, rep.conversations || 0, rep.partial ? 1 : 0, rep.updated_at_utc || '', rows,
     ].join('|');
+    if (usagePayloadSigCache) usagePayloadSigCache.set(rep, sig);
+    return sig;
   }
 
   function applySwarmUsage(id, data, refreshOverview = false) {
@@ -427,9 +484,9 @@
   function cacheSwarmSurgeryMeta(sw, effectiveStats, orphanHints) {
     const sid = sw?.swarm_id;
     if (sid) {
-      if (effectiveStats && typeof effectiveStats === 'object') effectiveStatsBySwarm.set(sid, effectiveStats);
+      if (effectiveStats && typeof effectiveStats === 'object') lruMapSet(effectiveStatsBySwarm, sid, effectiveStats, SURGERY_META_CACHE_MAX);
       else effectiveStatsBySwarm.delete(sid);
-      if (Array.isArray(orphanHints)) orphanHintsBySwarm.set(sid, orphanHints);
+      if (Array.isArray(orphanHints)) lruMapSet(orphanHintsBySwarm, sid, orphanHints, SURGERY_META_CACHE_MAX);
       else orphanHintsBySwarm.delete(sid);
     }
     if (!hasStore()) {
@@ -880,20 +937,45 @@
     return 200;
   }
 
+  function estimateDetailBytes(obj) {
+    if (!obj || typeof obj !== 'object') return 64;
+    const approx = N.api?.getApproxBytes?.(obj);
+    if (Number.isFinite(approx) && approx > 0) return approx;
+    if (typeof N.api?.estimatePayloadBytes === 'function') {
+      const est = N.api.estimatePayloadBytes(obj);
+      if (Number.isFinite(est) && est > 0) return est;
+    }
+    try { return Math.max(128, JSON.stringify(obj).length * 2); } catch (_) { return 4096; }
+  }
+
+  function deleteInspectedDetail(key) {
+    const prev = inspectedDetailCache.get(key);
+    if (!prev) return false;
+    inspectedDetailBytes = Math.max(0, inspectedDetailBytes - (prev.bytes || 0));
+    return inspectedDetailCache.delete(key);
+  }
+
   function cacheInspectedDetail(swarmId, kind, name, detail) {
     const sid = String(swarmId || '').trim();
     const itemKind = String(kind || '').trim();
     const itemName = String(name || '').trim();
     if (!sid || !itemKind || !itemName || !detail || typeof detail !== 'object') return;
     const key = `${sid}:${itemKind}:${itemName}`;
-    inspectedDetailCache.delete(key);
+    deleteInspectedDetail(key);
+    const bytes = estimateDetailBytes(detail);
+    if (bytes > INSPECTED_DETAIL_CACHE_MAX_BYTES) return;
     inspectedDetailCache.set(key, {
       detail,
       updatedAt: String(detail.updated_at || ''),
       generation: Number(detail.generation ?? 0),
+      bytes,
     });
-    while (inspectedDetailCache.size > INSPECTED_DETAIL_CACHE_MAX) {
-      inspectedDetailCache.delete(inspectedDetailCache.keys().next().value);
+    inspectedDetailBytes += bytes;
+    while (inspectedDetailCache.size > INSPECTED_DETAIL_CACHE_MAX
+      || (inspectedDetailBytes > INSPECTED_DETAIL_CACHE_MAX_BYTES && inspectedDetailCache.size > 1)) {
+      const oldest = inspectedDetailCache.keys().next().value;
+      if (oldest === undefined) break;
+      deleteInspectedDetail(oldest);
     }
   }
 
@@ -978,7 +1060,7 @@
           outTasks = { ...nextSw.tasks, [sel.id]: mergedTask };
           cacheInspectedDetail(sid, 'task', sel.id, mergedTask);
         } else {
-          inspectedDetailCache.delete(cacheKey);
+          deleteInspectedDetail(cacheKey);
         }
       } else {
         cacheInspectedDetail(sid, 'task', sel.id, compactTask);
@@ -1014,7 +1096,7 @@
           outMembers[mName] = mergedMem;
           cacheInspectedDetail(sid, 'member', mName, mergedMem);
         } else {
-          inspectedDetailCache.delete(cacheKey);
+          deleteInspectedDetail(cacheKey);
         }
       } else {
         cacheInspectedDetail(sid, 'member', mName, compactMem);
@@ -1062,7 +1144,15 @@
     });
   }
 
-  async function syncBoardForActiveSwarm(activeSwarm, fetchOpts, seq) {
+  function isBoardPanelReachable() {
+    const boardEl = qs('subtab-board');
+    if (!boardEl) return false;
+    const dlg = qs('plan-detail');
+    if (dlg && !dlg.open) return false;
+    return isSubTabVisible('subtab-board');
+  }
+
+  async function syncBoardForActiveSwarm(activeSwarm, fetchOpts = { method: 'GET' }, seq = refreshSeq) {
     if (!activeSwarm) {
       if (!hasStore()) Object.assign(C.S, { boardSwarmId: null, boardEntries: [], boardHeadSeq: 0 });
       return true;
@@ -1072,7 +1162,7 @@
     const prevBoardSid = hasStore() ? (v.boardLoaded ? sid : null) : v.boardSwarmId;
     const needsFullBoard = hasStore() ? !v.boardLoaded : (v.boardSwarmId !== sid);
     if (needsFullBoard) {
-      const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?tail=true&limit=200`, fetchOpts);
+      const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?tail=true&limit=200&format=compact`, fetchOpts);
       if (seq !== refreshSeq) return false;
       const rawEntries = bResp.entries || [];
       const entries = (!v.boardShowAll && rawEntries.length > BOARD_RETAIN_CAP)
@@ -1090,7 +1180,7 @@
         C.S.expandedProofs.clear();
       }
     } else if ((activeSwarm.board_seq || 0) > v.boardHeadSeq) {
-      const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?since=${v.boardHeadSeq}&limit=600`, fetchOpts);
+      const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?since=${v.boardHeadSeq}&limit=600&format=compact`, fetchOpts);
       if (seq !== refreshSeq) return false;
       const delta = bResp.entries || [];
       if (hasStore()) {
@@ -1209,6 +1299,64 @@
       }
       markSynced();
     };
+    const applyDelta = (sid, delta) => {
+      if (!sid || !delta || delta.delta !== true) return false;
+      if (delta.swarm_id && String(delta.swarm_id) !== String(sid)) return false;
+      const usingStore = hasStore();
+      const stBefore = usingStore ? storeState() : null;
+      const prevSw = usingStore
+        ? ((stBefore?.active?.swarm?.swarm_id === sid ? stBefore.active.swarm : null) || stBefore?.active?.byId?.[sid] || null)
+        : (C.S.activeSwarm?.swarm_id === sid ? C.S.activeSwarm : null);
+      if (!prevSw) return false;
+      if (delta.from_seq !== undefined && delta.from_seq !== null && Number.isFinite(Number(delta.from_seq))) {
+        if (Number(prevSw.board_seq || 0) !== Number(delta.from_seq)) return false;
+      }
+      const hasOwn = (k) => Object.prototype.hasOwnProperty.call(delta, k);
+      const commitMeta = () => {
+        if (delta.effective_stats && typeof delta.effective_stats === 'object') {
+          lruMapSet(effectiveStatsBySwarm, sid, delta.effective_stats, SURGERY_META_CACHE_MAX);
+          if (!usingStore) C.S.activeEffectiveStats = delta.effective_stats;
+        }
+        if (hasOwn('orphan_hints')) {
+          const hints = Array.isArray(delta.orphan_hints) ? delta.orphan_hints : [];
+          lruMapSet(orphanHintsBySwarm, sid, hints, SURGERY_META_CACHE_MAX);
+          if (!usingStore) C.S.activeOrphanHints = hints;
+        }
+        if (Number.isFinite(delta.blackboard_count) || Number.isFinite(view().bbCount)) hasBlackboardCount = true;
+        markSynced();
+      };
+      if (usingStore) {
+        if (typeof N.actions?.swarmDeltaApplied !== 'function') return false;
+        dispatch(N.actions.swarmDeltaApplied(sid, delta, { activate: true }));
+        const stAfter = storeState();
+        const nextSw = (stAfter?.active?.swarm?.swarm_id === sid ? stAfter.active.swarm : null) || stAfter?.active?.byId?.[sid] || null;
+        if (!nextSw || nextSw === prevSw) return false;
+        commitMeta();
+        return true;
+      }
+      const tasks = { ...(prevSw.tasks || {}) };
+      if (delta.tasks_upsert) Object.assign(tasks, delta.tasks_upsert);
+      if (Array.isArray(delta.tasks_delete)) for (const k of delta.tasks_delete) delete tasks[k];
+      const members = { ...(prevSw.members || {}) };
+      if (delta.members_upsert) Object.assign(members, delta.members_upsert);
+      if (Array.isArray(delta.members_delete)) for (const k of delta.members_delete) delete members[k];
+      const accords = { ...(prevSw.accords || {}) };
+      if (delta.accords_upsert) Object.assign(accords, delta.accords_upsert);
+      if (Array.isArray(delta.accords_delete)) for (const k of delta.accords_delete) delete accords[k];
+      C.S.activeSwarm = {
+        ...prevSw, ...(delta.patch || {}), tasks, members, accords,
+        board_seq: delta.board_seq ?? prevSw.board_seq,
+        ...(delta.updated_at ? { updated_at: delta.updated_at } : {}),
+        ...(delta.outcome !== undefined ? { outcome: delta.outcome } : {}),
+        ...(delta.routing !== undefined ? { routing: delta.routing } : {}),
+        ...(hasOwn('orphan_hints') ? { orphan_hints: Array.isArray(delta.orphan_hints) ? delta.orphan_hints : [] } : {}),
+        ...(delta.effective_stats !== undefined ? { effective_stats: delta.effective_stats } : {}),
+        ...(Number.isFinite(delta.blackboard_count) ? { blackboard_count: delta.blackboard_count } : {}),
+      };
+      if (hasOwn('ready_tasks')) C.S.activeSwarmReady = Array.isArray(delta.ready_tasks) ? delta.ready_tasks : [];
+      commitMeta();
+      return true;
+    };
     try {
       const v0 = view();
       if (!(opts.fastSwitch && v0.swarmsLoaded && (Date.now() - v0.lastSyncAt) < 5000)) {
@@ -1227,6 +1375,7 @@
       }
       const convId = N.api.currentConvId();
       let matchedConv = false;
+      let forceFullDetail = false;
       const curBeforeConv = view();
       const convFresh = !opts.fastSwitch && !(lastConvCheckAt > 0 && (Date.now() - lastConvCheckAt) < 15000);
       if (!convId) {
@@ -1236,34 +1385,65 @@
         }
       } else if (curBeforeConv.autoFollowConv || convFresh) {
         try {
-          const byConv = await N.api.fetch(`/api/conversations/${encodeURIComponent(convId)}/swarm`, fetchOpts);
+          const activeForConv = curBeforeConv.activeSwarm;
+          const convSinceSeq = (
+            curBeforeConv.autoFollowConv
+            && curBeforeConv.chatSwarmId
+            && activeForConv?.swarm_id === curBeforeConv.chatSwarmId
+            && Number(activeForConv.board_seq || 0) > 0
+          ) ? Number(activeForConv.board_seq) : 0;
+          const convUrl = `/api/conversations/${encodeURIComponent(convId)}/swarm?view=ui${convSinceSeq > 0 ? `&since_seq=${convSinceSeq}` : ''}`;
+          const byConvRaw = await N.api.fetch(convUrl, { ...fetchOpts, etag: true });
           if (isAborted()) return;
-          N.outcome.attach(byConv);
           lastConvCheckAt = Date.now();
-          const convSwId = byConv?.swarm?.swarm_id || null;
-          const followNow = Boolean(convSwId && view().autoFollowConv);
-          const convBbCount = byConv?.blackboard_count ?? byConv?.swarm?.blackboard_count;
-          if (byConv?.swarm && followNow) {
-            cacheSwarmSurgeryMeta(byConv.swarm, byConv.effective_stats, byConv.orphan_hints);
-          }
-          if (hasStore()) {
-            dispatch(N.actions.chatSwarmResolved(convSwId, {
-              follow: followNow,
-              swarm: byConv?.swarm || null,
-              readyTasks: byConv?.ready_tasks || [],
-              ...(typeof convBbCount === 'number' ? { blackboardCount: convBbCount } : {}),
-            }));
-            if (followNow) {
-              hasBlackboardCount = Number.isFinite(convBbCount);
-              markSynced();
-              matchedConv = true;
-            }
+          const convNotMod = Boolean(byConvRaw && byConvRaw._notModified === true);
+          const curAfterConv = view();
+          if (convNotMod && curBeforeConv.chatSwarmId && curAfterConv.autoFollowConv && curAfterConv.activeSwarm?.swarm_id === curBeforeConv.chatSwarmId) {
+            const cachedBb = byConvRaw.data?.blackboard_count ?? byConvRaw.data?.swarm?.blackboard_count ?? curAfterConv.bbCount;
+            if (Number.isFinite(cachedBb)) hasBlackboardCount = true;
+            if (curAfterConv.consecutiveErrors > 0) markSynced();
+            matchedConv = true;
+          } else if (convNotMod && curBeforeConv.chatSwarmId && !curAfterConv.autoFollowConv
+            && (!byConvRaw.data?.swarm?.swarm_id || byConvRaw.data.swarm.swarm_id === curBeforeConv.chatSwarmId)) {
+            if (curAfterConv.consecutiveErrors > 0) markSynced();
           } else {
-            C.S.chatSwarmId = convSwId;
-            if (followNow) {
-              C.S.selectedSwarmId = convSwId;
-              setActive(byConv.swarm, byConv.ready_tasks, convBbCount, byConv.effective_stats, byConv.orphan_hints);
-              matchedConv = true;
+            const byConv = convNotMod ? (byConvRaw.data || null) : byConvRaw;
+            if (byConv?.delta === true) {
+              const deltaSid = byConv.swarm_id || activeForConv?.swarm_id || null;
+              if (deltaSid && curAfterConv.activeSwarm?.swarm_id === deltaSid && curAfterConv.autoFollowConv && applyDelta(deltaSid, byConv)) {
+                matchedConv = true;
+              } else {
+                forceFullDetail = true;
+              }
+            } else if (byConv) {
+              attachOutcome(byConv);
+              const convSwId = byConv?.swarm?.swarm_id || null;
+              const followNow = Boolean(convSwId && curAfterConv.autoFollowConv);
+              const convBbCount = byConv?.blackboard_count ?? byConv?.swarm?.blackboard_count;
+              const convSw = byConv?.swarm ? (followNow ? preserveInspectedDetail(byConv.swarm, curAfterConv.activeSwarm) : byConv.swarm) : null;
+              if (convSw && followNow) {
+                cacheSwarmSurgeryMeta(convSw, byConv.effective_stats, byConv.orphan_hints);
+              }
+              if (hasStore()) {
+                dispatch(N.actions.chatSwarmResolved(convSwId, {
+                  follow: followNow,
+                  swarm: convSw,
+                  readyTasks: byConv?.ready_tasks || [],
+                  ...(typeof convBbCount === 'number' ? { blackboardCount: convBbCount } : {}),
+                }));
+                if (followNow) {
+                  hasBlackboardCount = Number.isFinite(convBbCount);
+                  markSynced();
+                  matchedConv = true;
+                }
+              } else {
+                C.S.chatSwarmId = convSwId;
+                if (followNow) {
+                  C.S.selectedSwarmId = convSwId;
+                  setActive(convSw, byConv.ready_tasks, convBbCount, byConv.effective_stats, byConv.orphan_hints);
+                  matchedConv = true;
+                }
+              }
             }
           }
         } catch (err) {
@@ -1290,7 +1470,10 @@
         if (targetId) {
           let d = null;
           const uiFetchOpts = { ...fetchOpts, etag: true };
-          try { d = await N.api.fetch(`/api/swarms/${encodeURIComponent(targetId)}?view=ui`, uiFetchOpts); }
+          const sinceSeq = (!forceFullDetail && curSw.activeSwarm?.swarm_id === targetId && Number(curSw.activeSwarm.board_seq || 0) > 0)
+            ? Number(curSw.activeSwarm.board_seq) : 0;
+          const detailUrl = `/api/swarms/${encodeURIComponent(targetId)}?view=ui${sinceSeq > 0 ? `&since_seq=${sinceSeq}` : ''}`;
+          try { d = await N.api.fetch(detailUrl, uiFetchOpts); }
           catch (err) {
             if (isAborted() || err?.name === 'AbortError') return;
             if (err.status !== 404) throw err;
@@ -1312,18 +1495,36 @@
           if (latestSelId && latestSelId !== targetId) return;
           const notModified = Boolean(d && d._notModified === true);
           const curBeforeSet = view();
-          if (notModified && curBeforeSet.activeSwarm?.swarm_id === targetId && curBeforeSet.boardLoaded) {
+          if (notModified && curBeforeSet.activeSwarm?.swarm_id === targetId && (curBeforeSet.boardLoaded || !isBoardPanelReachable())) {
             N.runPlayback?.sync(curBeforeSet);
             if (curBeforeSet.consecutiveErrors > 0) markSynced();
             return;
           }
           const detailResp = notModified ? (d.data || null) : d;
-          if (detailResp && (!notModified || curBeforeSet.activeSwarm?.swarm_id !== targetId)) {
-            N.outcome.attach(detailResp);
+          if (!notModified && detailResp?.delta === true) {
+            const applied = curBeforeSet.activeSwarm?.swarm_id === targetId && applyDelta(targetId, detailResp);
+            if (!applied && sinceSeq > 0) {
+              const fullRaw = await N.api.fetch(`/api/swarms/${encodeURIComponent(targetId)}?view=ui`, uiFetchOpts);
+              if (isAborted()) return;
+              const latestAfterFb = view().selectedSwarmId;
+              if (latestAfterFb && latestAfterFb !== targetId) return;
+              const fullNotMod = Boolean(fullRaw && fullRaw._notModified === true);
+              const fullResp = fullNotMod ? (fullRaw.data || null) : fullRaw;
+              if (fullResp && !fullResp.delta && (!fullNotMod || view().activeSwarm?.swarm_id !== targetId)) {
+                attachOutcome(fullResp);
+                setActive(fullResp?.swarm, fullResp?.ready_tasks, fullResp?.blackboard_count ?? fullResp?.swarm?.blackboard_count, fullResp?.effective_stats, fullResp?.orphan_hints);
+              } else if (fullNotMod && view().consecutiveErrors > 0) {
+                markSynced();
+              }
+            }
+          } else if (detailResp && !detailResp.delta && (!notModified || curBeforeSet.activeSwarm?.swarm_id !== targetId)) {
+            attachOutcome(detailResp);
             setActive(detailResp?.swarm, detailResp?.ready_tasks, detailResp?.blackboard_count ?? detailResp?.swarm?.blackboard_count, detailResp?.effective_stats, detailResp?.orphan_hints);
-          } else if (!notModified) {
-            N.outcome.attach(detailResp);
+          } else if (!notModified && !detailResp?.delta) {
+            attachOutcome(detailResp);
             setActive(detailResp?.swarm, detailResp?.ready_tasks, detailResp?.blackboard_count ?? detailResp?.swarm?.blackboard_count, detailResp?.effective_stats, detailResp?.orphan_hints);
+          } else if (notModified && curBeforeSet.activeSwarm?.swarm_id === targetId && curBeforeSet.consecutiveErrors > 0) {
+            markSynced();
           }
         } else {
           if (hasStore()) dispatch(N.actions.activeSwarmCleared());
@@ -1350,7 +1551,9 @@
       if (!isStoreSubscribed()) {
         hide('swarm-detached-bar', !(v1.chatSwarmId && v1.selectedSwarmId && v1.selectedSwarmId !== v1.chatSwarmId));
       }
-      if (!(await syncBoardForActiveSwarm(v1.activeSwarm, fetchOpts, seq)) || isAborted()) return;
+      if (isBoardPanelReachable()) {
+        if (!(await syncBoardForActiveSwarm(v1.activeSwarm, fetchOpts, seq)) || isAborted()) return;
+      }
       N.syncSseSwarmId?.();
       const v2 = view();
       N.runPlayback?.sync(v2);
@@ -1409,11 +1612,36 @@
     return hasStore() ? localCancelStacksExpanded.has(key) : Boolean(C.S.expandedCancelStacks?.has?.(key));
   }
   function toggleCancelStackExpanded(key) {
-    if (hasStore()) toggleSet(localCancelStacksExpanded, key);
-    else {
+    if (hasStore()) {
+      if (localCancelStacksExpanded.has(key)) {
+        localCancelStacksExpanded.delete(key);
+      } else {
+        localCancelStacksExpanded.add(key);
+        while (localCancelStacksExpanded.size > LOCAL_CANCEL_STACKS_MAX) {
+          const oldest = localCancelStacksExpanded.values().next().value;
+          if (oldest === undefined) break;
+          localCancelStacksExpanded.delete(oldest);
+        }
+      }
+    } else {
       if (!(C.S.expandedCancelStacks instanceof Set)) C.S.expandedCancelStacks = new Set();
       toggleSet(C.S.expandedCancelStacks, key);
     }
+  }
+
+  function onColdCachePrune() {
+    effectiveStatsBySwarm.clear();
+    orphanHintsBySwarm.clear();
+    localCancelStacksExpanded.clear();
+    inspectedDetailCache.clear();
+    inspectedDetailBytes = 0;
+    renderedBranchExpanded.clear();
+    C.clearGraphModelCache?.();
+    C.resetDetailWindows?.();
+    C.swarmGraph?.releaseTransient?.();
+    N.wsGraph?.clear?.(qs('workspace-graph-box'));
+    N.gyro?.releaseBuffers?.();
+    N.api?.trimCaches?.();
   }
 
   function applySwarmSummaryPatch(swarmId, patch) {
@@ -1429,7 +1657,7 @@
 
   function applySurgeryResponse(resp) {
     if (!resp || typeof resp !== 'object') return;
-    N.outcome.attach(resp);
+    attachOutcome(resp);
     const sw = resp.swarm || null;
     if (sw) {
       const es = resp.effective_stats;
@@ -1503,7 +1731,7 @@
   }
 
   Object.assign(C, {
-    memberNeedsHydration,
+    memberNeedsHydration, onColdCachePrune, syncBoardForActiveSwarm,
     WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, resolveRootOrigin, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
   });
 })(window);

@@ -346,10 +346,14 @@
     return segs.length > 2 ? `…/${segs.slice(-2).join('/')}` : '…';
   };
   // Strip local filesystem prefixes and stack frames before rendering errors in UI chrome.
-  const redactPaths = (text) => String(text || '').split('\n').filter((l) => !/^\s+(at\s+|\S+\.go:\d+)/.test(l)).join('\n')
-    .replace(/file:\/\/\/[^\s'",)]+/g, shortWorkspaceName)
-    .replace(/(?:(?:\/[a-zA-Z0-9._-]+)*\/home|\/Users)\/[^/\s'",)]+(?:\/[^\s'",):]+)*/g, tailRedact)
-    .replace(/\/[a-zA-Z0-9._-]+\/src\/cloud\/[^\s'",):]+/g, tailRedact).trim();
+  const redactPaths = (text, maxLen) => {
+    let raw = String(text || '');
+    if (typeof maxLen === 'number' && maxLen > 0 && raw.length > maxLen) raw = raw.slice(0, maxLen);
+    return raw.split('\n').filter((l) => !/^\s+(at\s+|\S+\.go:\d+)/.test(l)).join('\n')
+      .replace(/file:\/\/\/[^\s'",)]+/g, shortWorkspaceName)
+      .replace(/(?:(?:\/[a-zA-Z0-9._-]+)*\/home|\/Users)\/[^/\s'",)]+(?:\/[^\s'",):]+)*/g, tailRedact)
+      .replace(/\/[a-zA-Z0-9._-]+\/src\/cloud\/[^\s'",):]+/g, tailRedact).trim();
+  };
   const highlightMentions = (t) => t.replace(/(^|\s)(@[a-zA-Z0-9_-]+)/g, '$1<span class="mention">$2</span>');
   const hasBlockingDissent = (task) => (task?.reviews || []).some((r) => (
     typeof r.dissent === 'boolean' ? r.dissent : String(r.verdict || '').toLowerCase() === 'dissent'
@@ -402,34 +406,115 @@
     return `<svg class="glyph ${toneClass}" width="${size}" height="${size}" ` +
       `viewBox="0 0 12 12" aria-hidden="true">${inner}</svg>`;
   }
+  const TOKEN_POPOVER_CAP = 40;
+  const tokenPopoverState = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const boundTokenPops = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+  const boundTokenBtns = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+
+  function paintTokenPopoverBody(popEl) {
+    if (!popEl || !tokenPopoverState) return;
+    if (popEl.classList?.contains?.('hidden')) {
+      if (popEl.innerHTML) popEl.innerHTML = '';
+      return;
+    }
+    const st = tokenPopoverState.get(popEl);
+    if (!st || !st.usage?.total) {
+      if (popEl.innerHTML) popEl.innerHTML = '';
+      return;
+    }
+    const { usage, rowHeading, limit } = st;
+    const t = usage.total;
+    const stat = (v, lbl, cls = '') =>
+      `<span><strong${cls ? ` class="${cls}"` : ''}>${esc(formatTokens(v))}</strong> ${lbl}</span>`;
+    const parts = [stat(t.input_tokens, 'in'), stat(t.cache_read_tokens, 'cache', 'tone-ok'), stat(t.output_tokens, 'out')];
+    if (t.thinking_tokens) parts.push(stat(t.thinking_tokens, 'think'));
+    const rows = usage.breakdown || [];
+    const cap = Math.max(TOKEN_POPOVER_CAP, Number(limit || TOKEN_POPOVER_CAP));
+    const shown = rows.length > cap ? rows.slice(0, cap) : rows;
+    const remaining = Math.max(0, rows.length - shown.length);
+    const cell = (v, cls = 'token-td-num') => `<div class="${cls}">${esc(formatTokens(v))}</div>`;
+    const bodyRows = shown.map((r) => (
+      `<div class="token-td-name" title="${esc(r.label)}">${esc(r.label)}</div>` +
+      `${cell(r.input_tokens)}${cell(r.cache_read_tokens, 'token-td-num cache')}${cell(r.output_tokens)}`
+    )).join('');
+    const th = [rowHeading, 'In', 'Cache', 'Out'].map((h) => `<div class="token-th">${esc(h)}</div>`).join('');
+    const moreHtml = remaining > 0
+      ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${shown.length} of ${rows.length}</span>`
+        + `<button type="button" class="btn-link list-more-inline" data-token-more="1">+${remaining} more</button></div>`
+      : '';
+    const tableHtml = rows.length ? `<div class="token-table tnum">${th}${bodyRows}</div>${moreHtml}` : '';
+    const count = (n, w) => `${esc(String(n || 0))} ${w}${n === 1 ? '' : 's'}`;
+    const meta = `${count(t.model_calls, 'call')} · ${count(usage.conversations, 'chat')}${usage.partial ? ' · partial' : ''}`;
+    popEl.innerHTML = `<div class="token-totals tnum">${parts.join('')}</div>` +
+      `<div class="muted-text tnum" style="margin-bottom:${rows.length ? 8 : 0}px;">${meta}</div>${tableHtml}`;
+  }
+
+  function bindTokenPopoverLifecycle(btnEl, popEl) {
+    if (popEl && boundTokenPops && !boundTokenPops.has(popEl)) {
+      boundTokenPops.add(popEl);
+      popEl.addEventListener?.('click', (e) => {
+        const moreBtn = e.target?.closest?.('[data-token-more]');
+        if (!moreBtn) return;
+        e.stopPropagation?.();
+        const st = tokenPopoverState?.get(popEl);
+        if (!st) return;
+        st.limit = (st.limit || TOKEN_POPOVER_CAP) + TOKEN_POPOVER_CAP;
+        paintTokenPopoverBody(popEl);
+      });
+      if (typeof MutationObserver !== 'undefined') {
+        let wasHidden = Boolean(popEl.classList?.contains?.('hidden'));
+        new MutationObserver(() => {
+          const isHidden = Boolean(popEl.classList?.contains?.('hidden'));
+          if (isHidden === wasHidden) return;
+          wasHidden = isHidden;
+          if (isHidden) {
+            const st = tokenPopoverState?.get(popEl);
+            if (st) st.limit = TOKEN_POPOVER_CAP;
+            if (popEl.innerHTML) popEl.innerHTML = '';
+          } else {
+            paintTokenPopoverBody(popEl);
+          }
+        }).observe(popEl, { attributes: true, attributeFilter: ['class'] });
+      }
+    }
+    if (btnEl && boundTokenBtns && !boundTokenBtns.has(btnEl)) {
+      boundTokenBtns.add(btnEl);
+      btnEl.addEventListener?.('click', () => {
+        if (!popEl) return;
+        if (popEl.classList?.contains?.('hidden')) {
+          if (popEl.innerHTML) popEl.innerHTML = '';
+        } else {
+          paintTokenPopoverBody(popEl);
+        }
+      });
+    }
+  }
+
   function renderTokenPopover(btnEl, popEl, usage, rowHeading) {
     if (!btnEl || !popEl) return;
     const t = usage?.total;
     const sum = (t?.input_tokens || 0) + (t?.output_tokens || 0);
     if (!t || (!sum && !t.cache_read_tokens && !t.model_calls)) {
       [btnEl, popEl].forEach((e) => e.classList.add('hidden'));
-      popEl.innerHTML = '';
+      tokenPopoverState?.delete(popEl);
+      if (popEl.innerHTML) popEl.innerHTML = '';
       return;
     }
     btnEl.textContent = `${formatTokens(sum + (t.cache_read_tokens || 0))} tok${usage.partial ? '…' : ''}`;
     btnEl.title = 'Inspect token breakdown';
     btnEl.classList.remove('hidden');
-    const stat = (v, lbl, cls = '') =>
-      `<span><strong${cls ? ` class="${cls}"` : ''}>${esc(formatTokens(v))}</strong> ${lbl}</span>`;
-    const parts = [stat(t.input_tokens, 'in'), stat(t.cache_read_tokens, 'cache', 'tone-ok'), stat(t.output_tokens, 'out')];
-    if (t.thinking_tokens) parts.push(stat(t.thinking_tokens, 'think'));
-    const rows = usage.breakdown || [];
-    const cell = (v, cls = 'token-td-num') => `<div class="${cls}">${esc(formatTokens(v))}</div>`;
-    const bodyRows = rows.map((r) => (
-      `<div class="token-td-name" title="${esc(r.label)}">${esc(r.label)}</div>` +
-      `${cell(r.input_tokens)}${cell(r.cache_read_tokens, 'token-td-num cache')}${cell(r.output_tokens)}`
-    )).join('');
-    const th = [rowHeading, 'In', 'Cache', 'Out'].map((h) => `<div class="token-th">${esc(h)}</div>`).join('');
-    const tableHtml = rows.length ? `<div class="token-table tnum">${th}${bodyRows}</div>` : '';
-    const count = (n, w) => `${esc(String(n || 0))} ${w}${n === 1 ? '' : 's'}`;
-    const meta = `${count(t.model_calls, 'call')} · ${count(usage.conversations, 'chat')}${usage.partial ? ' · partial' : ''}`;
-    popEl.innerHTML = `<div class="token-totals tnum">${parts.join('')}</div>` +
-      `<div class="muted-text tnum" style="margin-bottom:${rows.length ? 8 : 0}px;">${meta}</div>${tableHtml}`;
+    bindTokenPopoverLifecycle(btnEl, popEl);
+    const prev = tokenPopoverState?.get(popEl);
+    tokenPopoverState?.set(popEl, {
+      usage,
+      rowHeading,
+      limit: (prev && !popEl.classList?.contains?.('hidden')) ? (prev.limit || TOKEN_POPOVER_CAP) : TOKEN_POPOVER_CAP,
+    });
+    if (popEl.classList?.contains?.('hidden')) {
+      if (popEl.innerHTML) popEl.innerHTML = '';
+      return;
+    }
+    paintTokenPopoverBody(popEl);
   }
 
   // Only permission requests and questions need a person. Autonomous notices

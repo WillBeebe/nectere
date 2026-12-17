@@ -743,9 +743,17 @@
 
   let subscribedStore = null;
 
+  const meshSnapKeyCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   function meshSnapKey(snap) {
     if (!snap || typeof snap !== 'object') return '';
-    try { return JSON.stringify(snap); } catch (_) { return String(snap); }
+    if (meshSnapKeyCache) {
+      const hit = meshSnapKeyCache.get(snap);
+      if (hit !== undefined) return hit;
+    }
+    let key = '';
+    try { key = JSON.stringify(snap); } catch (_) { key = String(snap); }
+    if (meshSnapKeyCache) meshSnapKeyCache.set(snap, key);
+    return key;
   }
 
   function bindStoreSubscriptions() {

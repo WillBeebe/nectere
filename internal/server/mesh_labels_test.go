@@ -60,6 +60,7 @@ N.api.fetch = (path) => path === '/api/mcp/call'
     })
   : Promise.resolve({});
 
+domIds['freshness-popover'].classList.remove('hidden');
 await N.refreshFederationPeers(true);
 const sumHTML = domIds['freshness-mesh-summary'].innerHTML;
 const peersHTML = domIds['freshness-mesh-peers'].innerHTML;

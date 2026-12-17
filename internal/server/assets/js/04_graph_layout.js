@@ -588,11 +588,34 @@
     return dense;
   }
 
+  const DOCK_TASK_WINDOW = 24;
+  const DOCK_PROG_SEG_CAP = 48;
+  const SPATIAL_NODE_CELL_CAP = 16;
+  const SPATIAL_EDGE_CELL_CAP = 16;
   const DOCK = {
     STEM_H: 16, GAP: 10, STACK_PAD: 8, SINGLE_W: 228, SINGLE_H: 56, TASK_W: 186, TASK_H: 64,
     TASK_GAP_X: 20, TASK_GAP_Y: 10, DRAWER_PAD: 10, DRAWER_HDR: 28, DRAWER_PROG_H: 10,
-    FOLDED_HDR: 32, FOLDED_ROW_H: 28, FOLDED_ROW_GAP: 5,
+    PAGER_H: 26, FOLDED_HDR: 32, FOLDED_ROW_H: 28, FOLDED_ROW_GAP: 5,
   };
+  const dockPageBySwarm = new Map();
+  function getDockBranchPage(swarmId) {
+    const k = String(swarmId || '');
+    return k ? (dockPageBySwarm.get(k) || 0) : 0;
+  }
+  function setDockBranchPage(swarmId, page) {
+    const k = String(swarmId || '');
+    if (!k) return 0;
+    const p = Math.max(0, Math.floor(Number(page) || 0));
+    if (p === 0) dockPageBySwarm.delete(k);
+    else {
+      if (dockPageBySwarm.size >= 64) dockPageBySwarm.delete(dockPageBySwarm.keys().next().value);
+      dockPageBySwarm.set(k, p);
+    }
+    return p;
+  }
+  function clearDockPages() {
+    dockPageBySwarm.clear();
+  }
   const DOCK_ACRONYMS = new Set([
     'ui', 'sse', 'mcp', 'api', 'db', 'wal', 'sql', 'sha', 'json', 'html', 'css', 'js',
     'id', 'url', 'uri', 'bft', 'sod', 'wtu', 'rtt', 'ls', 'dag', 'v2', 'v3',
@@ -631,13 +654,28 @@
     if (b === 'failed') return 'failed';
     return 'pending';
   }
+  const DOCK_PROG_RANK = { failed: 5, blocked: 4, running: 3, pending: 2, ok: 1 };
   function dockProgressSegments(br) {
     const tasks = br?.tasks || [];
     if (tasks.length) {
-      return tasks.map((t) => ({
-        bucket: normalizeDockProgBucket(t.bucket),
-        label: `${t.title || humanizeTaskTitle(t.name) || 'Task'} · ${t.subtitle || t.bucket || 'pending'}`,
-      }));
+      if (tasks.length <= DOCK_PROG_SEG_CAP) {
+        return tasks.map((t) => ({
+          bucket: normalizeDockProgBucket(t.bucket),
+          label: `${t.title || humanizeTaskTitle(t.name) || 'Task'} · ${t.subtitle || t.bucket || 'pending'}`,
+        }));
+      }
+      const out = new Array(DOCK_PROG_SEG_CAP);
+      for (let i = 0; i < DOCK_PROG_SEG_CAP; i++) {
+        const s = Math.floor((i * tasks.length) / DOCK_PROG_SEG_CAP);
+        const e = Math.max(s + 1, Math.floor(((i + 1) * tasks.length) / DOCK_PROG_SEG_CAP));
+        let worst = 'ok';
+        for (let j = s; j < e; j++) {
+          const b = normalizeDockProgBucket(tasks[j].bucket);
+          if ((DOCK_PROG_RANK[b] || 0) > (DOCK_PROG_RANK[worst] || 0)) worst = b;
+        }
+        out[i] = { bucket: worst, label: `Tasks ${s + 1}–${e} of ${tasks.length} · ${worst}` };
+      }
+      return out;
     }
     const total = Number(br?.taskCount || br?.subtreeTaskCount || 0);
     if (total <= 0) return [];
@@ -654,21 +692,29 @@
   function measureExpandedBranch(br) {
     const minW = 300;
     const tasks = br.tasks || [];
+    const totalTasks = tasks.length;
     const progH = dockProgressSegments(br).length ? DOCK.DRAWER_PROG_H : 0;
-    if (br.loading && !tasks.length) {
-      return { w: minW, h: DOCK.DRAWER_PAD * 2 + DOCK.DRAWER_HDR + progH + 24, rows: [], progH };
+    if (br.loading && !totalTasks) {
+      return { w: minW, h: DOCK.DRAWER_PAD * 2 + DOCK.DRAWER_HDR + progH + 24, rows: [], progH, totalTasks: 0, page: 0, pageCount: 1, pageStart: 0, pageEnd: 0, pagerH: 0 };
     }
-    if (!tasks.length) {
+    if (!totalTasks) {
       const fb = br.orphanDock ? measureDock(br.orphanDock) : null;
       return {
         w: Math.max(minW, (fb ? fb.w : 220) + DOCK.DRAWER_PAD * 2),
         h: DOCK.DRAWER_PAD * 2 + DOCK.DRAWER_HDR + progH + (fb ? fb.h : 22), rows: [], orphanMetrics: fb, progH,
+        totalTasks: 0, page: 0, pageCount: 1, pageStart: 0, pageEnd: 0, pagerH: 0,
       };
     }
+    const pageCount = Math.max(1, Math.ceil(totalTasks / DOCK_TASK_WINDOW));
+    const rawPage = Number.isFinite(br.page) ? br.page : getDockBranchPage(br.swarmId);
+    const page = Math.max(0, Math.min(pageCount - 1, Math.floor(rawPage)));
+    const pageStart = page * DOCK_TASK_WINDOW;
+    const pageEnd = Math.min(totalTasks, pageStart + DOCK_TASK_WINDOW);
+    const visibleTasks = totalTasks > DOCK_TASK_WINDOW ? tasks.slice(pageStart, pageEnd) : tasks;
     const rows = [];
     let curRow = [];
     let curW = 0;
-    for (const t of tasks) {
+    for (const t of visibleTasks) {
       const subM = t.dock ? measureDock(t.dock) : null;
       const fw = Math.max(DOCK.TASK_W, subM ? subM.w : 0);
       const fh = DOCK.TASK_H + (subM ? DOCK.STEM_H + subM.h : 0);
@@ -691,12 +737,18 @@
       maxRowW = Math.max(maxRowW, row._w);
       bodyH += row._h + (rIdx > 0 ? DOCK.TASK_GAP_Y : 0);
     });
+    const pagerH = pageCount > 1 ? (DOCK.PAGER_H + 6) : 0;
+    if (pagerH) bodyH += pagerH;
     const orphanMetrics = br.orphanDock ? measureDock(br.orphanDock) : null;
     if (orphanMetrics) {
       maxRowW = Math.max(maxRowW, orphanMetrics.w);
       bodyH += DOCK.GAP + orphanMetrics.h;
     }
-    return { w: Math.max(minW, maxRowW + DOCK.DRAWER_PAD * 2), h: DOCK.DRAWER_PAD * 2 + DOCK.DRAWER_HDR + progH + bodyH, rows, orphanMetrics, progH };
+    return {
+      w: Math.max(minW, maxRowW + DOCK.DRAWER_PAD * 2),
+      h: DOCK.DRAWER_PAD * 2 + DOCK.DRAWER_HDR + progH + bodyH,
+      rows, orphanMetrics, progH, totalTasks, page, pageCount, pageStart, pageEnd, pagerH,
+    };
   }
   function measureDock(dock) {
     if (!dock) return null;
@@ -962,6 +1014,8 @@
     const keyOf = (cx, cy) => (cy + 0x80000) * 0x1000000 + (cx + 0x80000);
     const nodeItems = [];
     const nodeCells = new Map();
+    const longNodes = [];
+    let nodeRefs = 0;
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
       const b = pos.get(n.key);
@@ -976,18 +1030,24 @@
       const cy0 = Math.floor(y0 * inv);
       const cx1 = Math.floor(x1 * inv);
       const cy1 = Math.floor(y1 * inv);
+      if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > SPATIAL_NODE_CELL_CAP) {
+        longNodes.push(rec);
+        continue;
+      }
       for (let cy = cy0; cy <= cy1; cy++) {
         for (let cx = cx0; cx <= cx1; cx++) {
           const ck = keyOf(cx, cy);
           let bucket = nodeCells.get(ck);
           if (!bucket) { bucket = []; nodeCells.set(ck, bucket); }
           bucket.push(rec);
+          nodeRefs += 1;
         }
       }
     }
     const edgeItems = [];
     const edgeCells = new Map();
     const longEdges = [];
+    let edgeRefs = 0;
     for (let i = 0; i < edges.length; i++) {
       const e = edges[i];
       const s = pos.get(e.from);
@@ -1003,7 +1063,7 @@
       const cy0 = Math.floor(y0 * inv);
       const cx1 = Math.floor(x1 * inv);
       const cy1 = Math.floor(y1 * inv);
-      if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 64) {
+      if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > SPATIAL_EDGE_CELL_CAP) {
         longEdges.push(rec);
         continue;
       }
@@ -1013,6 +1073,7 @@
           let bucket = edgeCells.get(ck);
           if (!bucket) { bucket = []; edgeCells.set(ck, bucket); }
           bucket.push(rec);
+          edgeRefs += 1;
         }
       }
     }
@@ -1062,20 +1123,25 @@
         const nodeKeyList = [];
         const edgeKeys = new Set();
         const edgeKeyList = [];
-        collect(nodeItems, nodeCells, null, x0, y0, x1, y1, nodeKeys, nodeKeyList);
+        collect(nodeItems, nodeCells, longNodes, x0, y0, x1, y1, nodeKeys, nodeKeyList);
         collect(edgeItems, edgeCells, longEdges, x0, y0, x1, y1, edgeKeys, edgeKeyList);
         return { nodeKeys, nodeKeyList, edgeKeys, edgeKeyList };
       },
       queryNodeKeys(x0, y0, x1, y1) {
         const nodeKeys = new Set();
-        collect(nodeItems, nodeCells, null, x0, y0, x1, y1, nodeKeys, null);
+        collect(nodeItems, nodeCells, longNodes, x0, y0, x1, y1, nodeKeys, null);
         return nodeKeys;
       },
+      getStats: () => ({
+        nodeRefs, edgeRefs, longNodes: longNodes.length, longEdges: longEdges.length,
+        nodeCells: nodeCells.size, edgeCells: edgeCells.size,
+      }),
     };
   }
 
   Object.assign(G, {
     extractTaskDeps, computeTaskRecoveryLineage, clusterGraph, buildSpatialIndex, DOCK, DOCK_PROG_COLORS,
+    DOCK_TASK_WINDOW, getDockBranchPage, setDockBranchPage, clearDockPages,
     humanizeTaskTitle, getDockProgressStyle, dockProgressSegments, clampNum, lerpNum,
     readUIScalePref, optionCScaleMetrics, computeLayout, edgeGeometry,
   });

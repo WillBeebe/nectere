@@ -982,6 +982,8 @@ function makeRichEl(id, cls, tagName = 'div') {
         fn.call(cur, eventObj);
         if (stopped) break;
       }
+      const onHandler = cur['on' + eventObj.type];
+      if (typeof onHandler === 'function') onHandler.call(cur, eventObj);
       cur = cur.parentNode;
     }
     return true;
@@ -1520,6 +1522,7 @@ runPromise((async () => {
   assert(N.selectors.selectActiveSwarmId(store.getState()) === 'swm-alpha', 'dblclick selects target swarm swm-alpha');
 
   // (e) Switcher Active · N ⬡ Graph ↗ shortcut.
+  domIds['swarm-switcher-popover'].classList.remove('hidden');
   N.swarm.renderSwitcherList();
   const switcherHtml = domIds['swarm-switcher-list'].innerHTML;
   assert(switcherHtml.includes('Active · 2') && switcherHtml.includes('switcher-ws-graph-btn'), 'switcher renders Active · 2 header and Graph ↗ shortcut');
@@ -1581,4 +1584,155 @@ runPromise((async () => {
 		prelude,
 		body,
 	)
+}
+
+func TestWorkspaceGraph_ScaleCapsAndCanvas_JSRuntime(t *testing.T) {
+	prelude := jsDOMShim + `
+globalThis.devicePixelRatio = 1;
+let allowCanvas2D = false;
+function makeMock2D() {
+  return {
+    globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
+    font: '', textBaseline: 'alphabetic',
+    setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    bezierCurveTo() {}, setLineDash() {}, arcTo() {}, roundRect() {}, closePath() {},
+    fill() {}, stroke() {}, save() {}, restore() {}, fillText() {},
+  };
+}
+function makeWsEl(tag = 'div', w = 1120, h = 640) {
+  const attrs = {};
+  const ls = {};
+  const children = [];
+  const cls = new Set();
+  const el = {
+    nodeType: 1,
+    tagName: String(tag || 'div').toUpperCase(),
+    children,
+    parentNode: null,
+    parentElement: null,
+    style: {},
+    width: 0,
+    height: 0,
+    clientWidth: w,
+    clientHeight: h,
+    get firstChild() { return children[0] || null; },
+    classList: {
+      add: (...a) => a.forEach((c) => cls.add(c)),
+      remove: (...a) => a.forEach((c) => cls.delete(c)),
+      toggle: (c, f) => (f === undefined ? (cls.has(c) ? (cls.delete(c), false) : (cls.add(c), true)) : (f ? cls.add(c) : cls.delete(c), Boolean(f))),
+      contains: (c) => cls.has(c),
+    },
+    setAttribute(k, v) { attrs[k] = String(v); if (k === 'class') { cls.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => cls.add(c)); } },
+    getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+    removeAttribute(k) { delete attrs[k]; },
+    addEventListener(ev, fn) { (ls[ev] = ls[ev] || []).push(fn); },
+    removeEventListener(ev, fn) { const a = ls[ev]; if (!a) return; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); },
+    dispatch(ev) { (ls[ev.type] || []).slice().forEach((fn) => fn(ev)); },
+    appendChild(c) { children.push(c); c.parentNode = c.parentElement = el; return c; },
+    insertBefore(c, ref) { const i = ref ? children.indexOf(ref) : -1; if (i >= 0) children.splice(i, 0, c); else children.push(c); c.parentNode = c.parentElement = el; return c; },
+    removeChild(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); c.parentNode = c.parentElement = null; return c; },
+    remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+    closest() { return null; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: el.clientWidth, height: el.clientHeight, right: el.clientWidth, bottom: el.clientHeight }),
+    getContext: (kind) => (kind === '2d' && allowCanvas2D ? makeMock2D() : null),
+    queryAll(pred) {
+      const out = [];
+      const walk = (n) => { for (const c of n.children || []) { if (pred(c)) out.push(c); walk(c); } };
+      walk(el);
+      return out;
+    },
+    _text: '',
+  };
+  Object.defineProperty(el, 'className', { get: () => Array.from(cls).join(' '), set: (v) => el.setAttribute('class', v) });
+  Object.defineProperty(el, 'textContent', { get: () => el._text, set: (v) => { el._text = String(v ?? ''); } });
+  return el;
+}
+globalThis.document = {
+  documentElement: makeWsEl('html'),
+  createElement: (tag) => makeWsEl(tag),
+  createElementNS: (_ns, tag) => makeWsEl(tag),
+  getElementById: () => null,
+};
+`
+	body := `
+const N = window.__nectere;
+const box = makeWsEl('div', 1120, 640);
+
+// 1) Sparse huge wave (wave: 5000) renders 1 distinct column, not 5001.
+allowCanvas2D = false;
+const sparseData = {
+  ws_key: 'ws-sparse', repo_name: 'demo',
+  swarms: [{ swarm_id: 's1', title: 'Sparse', status: 'active', nodes: [{ name: 't5000', wave: 5000, status: 'running' }], edges: [] }],
+  links: [], solos: [], remotes: [], overlaps: [],
+};
+N.wsGraph.render(box, sparseData, { layout: 'metro' });
+const sparseCols = box.queryAll((n) => n.classList.contains('ws-metro-col-title') && n.textContent.startsWith('WAVE '));
+assert(sparseCols.length === 1 && sparseCols[0].textContent === 'WAVE 5000', 'sparse wave 5000 must emit 1 column, got ' + sparseCols.length);
+
+// 2) 60 distinct waves capped at 32 WAVE columns + 1 overflow column (+28 waves) + lane overflow pill.
+const nodes60 = [];
+for (let i = 0; i < 60; i++) nodes60.push({ name: 't' + i, wave: i, status: 'running' });
+N.wsGraph.render(box, {
+  ws_key: 'ws-waves', repo_name: 'demo',
+  swarms: [{ swarm_id: 's1', title: 'Many Waves', status: 'active', nodes: nodes60, edges: [] }],
+  links: [], solos: [], remotes: [], overlaps: [],
+}, { layout: 'metro' });
+const wave60Cols = box.queryAll((n) => n.classList.contains('ws-metro-col-title') && n.textContent.startsWith('WAVE '));
+const waveOv = box.queryAll((n) => n.getAttribute('data-ws-metro-overflow') === '28');
+const laneOv = box.queryAll((n) => n.getAttribute('data-ws-lane-overflow') === '28');
+assert(wave60Cols.length === 32, 'Metro must cap wave columns at 32, got ' + wave60Cols.length);
+assert(waveOv.length === 1 && laneOv.length === 1, 'Metro must render +28 waves overflow column and lane overflow summary');
+
+// 3) fitViewToContainer skipped when rect.width <= 40 or rect.height <= 40.
+const tiny = makeWsEl('div', 0, 0);
+const mt = N.wsGraph.render(tiny, sparseData, { layout: 'portals' });
+assert(mt.view.scale === 1 && mt.view.tx === 20 && mt.view.ty === 20, 'fitViewToContainer must skip when rect.width<=40');
+tiny.clientWidth = 32; tiny.clientHeight = 500;
+N.wsGraph.resetView(tiny);
+assert(mt.view.scale === 1 && mt.view.tx === 20 && mt.view.ty === 20, 'resetView skips fit when rect.width<=40');
+N.wsGraph.clear(tiny);
+
+// 4) SVG windowing when Canvas2D is unavailable: 20 swarms -> 12 + overflow, 30 solos -> 24 + overflow, 60 links -> 48.
+const swarms20 = [];
+for (let i = 0; i < 20; i++) swarms20.push({ swarm_id: 'sw-' + i, title: 'Swarm ' + i, status: 'active', nodes: [{ name: 'n', wave: 0, status: 'ok' }], edges: [] });
+const solos30 = [];
+for (let i = 0; i < 30; i++) solos30.push({ session_id: 'solo-' + i, label: 'Solo ' + i });
+const links60 = [];
+for (let i = 0; i < 60; i++) links60.push({ from: 'sw-' + (i % 12), to: 'sw-' + ((i + 1 + (i % 5)) % 12), kind: 'bus', intent: 'fyi' });
+N.wsGraph.render(box, {
+  ws_key: 'ws-win', repo_name: 'demo', swarms: swarms20, links: links60, solos: solos30, remotes: [], overlaps: [],
+}, { layout: 'portals' });
+assert(box.getAttribute('data-ws-renderer') === 'svg', 'falls back to SVG without Canvas2D');
+assert(box.queryAll((n) => n.classList.contains('ws-portal-card')).length === 12, 'SVG windows swarms to 12');
+assert(box.queryAll((n) => n.getAttribute('data-ws-swarm-overflow') === '8').length === 1, 'SVG renders +8 more swarms overflow banner');
+assert(box.queryAll((n) => n.classList.contains('ws-dock-chip') && n.classList.contains('is-solo')).length === 24, 'Peer dock caps solo chips at 24');
+assert(box.queryAll((n) => n.getAttribute('data-ws-dock-overflow') === '6').length === 1, 'Peer dock renders +6 more peers overflow chip');
+assert(box.queryAll((n) => n.classList.contains('ws-link-arc')).length === 48, 'SVG caps cross-link arcs at 48');
+N.wsGraph.clear(box);
+
+// 5) Canvas2D delegation for dense scenes (>24 nodes or >12 swarms) when Canvas2D is available; <=12/<=24 stays SVG.
+allowCanvas2D = true;
+N.wsGraph.render(box, sparseData, { layout: 'portals' });
+assert(box.getAttribute('data-ws-renderer') === 'svg', 'small workspace graph stays SVG even with Canvas2D');
+let focused = '';
+let dived = '';
+const mc = N.wsGraph.render(box, {
+  ws_key: 'ws-canvas', repo_name: 'demo', swarms: swarms20, links: links60, solos: [], remotes: [], overlaps: [],
+}, { layout: 'portals', onFocusChange: (id) => { focused = id; }, onDiveSwarm: (id) => { dived = id; } });
+assert(box.getAttribute('data-ws-renderer') === 'canvas' && mc.svgEl === null && mc.canvasScene && mc.canvasScene.isSupported, 'dense workspace graph delegates to Canvas2D scene');
+assert(mc.canvasScene.getStats().active === true && mc.canvasScene.getStats().nodeCount === 20, 'Canvas2D scene holds all 20 swarms');
+// First card sits at world (28, 28, 320, 104).
+const sx = mc.view.tx + (28 + 160) * mc.view.scale;
+const sy = mc.view.ty + (28 + 52) * mc.view.scale;
+box.dispatch({ type: 'click', clientX: sx, clientY: sy, target: box });
+assert(focused === 'sw-0', 'canvas click hitTest focuses sw-0, got ' + focused);
+box.dispatch({ type: 'dblclick', clientX: sx, clientY: sy, target: box, stopPropagation() {} });
+assert(dived === 'sw-0', 'canvas dblclick hitTest dives into sw-0, got ' + dived);
+const cvRef = mc.canvasScene;
+N.wsGraph.clear(box);
+assert(cvRef.getStats().backingW === 0 && cvRef.getStats().active === false, 'clear() destroys Canvas2D scene');
+`
+	assets := append(appJSFamilyModules("format"), "assets/js/04_graph_canvas.js")
+	assets = append(assets, appJSFamilyModules("workspace_graph")...)
+	runJSHarness(t, "workspace_graph_scale_canvas_test", assets, false, prelude, body)
 }

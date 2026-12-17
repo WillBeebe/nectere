@@ -858,13 +858,16 @@
       });
     }
 
+    const WS_PEER_DOCK_CAP = 24;
+    const visibleEntries = entries.length > WS_PEER_DOCK_CAP ? entries.slice(0, WS_PEER_DOCK_CAP) : entries;
+    const hiddenPeers = entries.length - visibleEntries.length;
     const usableW = Math.max(360, maxWidth);
     let rows = 1;
     let curX = startX + padX;
     let curY = startY + padY + headerH;
     const positioned = [];
 
-    for (const item of entries) {
+    for (const item of visibleEntries) {
       const textMain = trimText(item.title, 26);
       const textSub = trimText(item.sub, 16);
       const chipW = clamp((textMain.length + textSub.length) * 7.1 + 48, 164, 310);
@@ -894,6 +897,16 @@
         }
       }
       curX += chipW + chipGap;
+    }
+    if (hiddenPeers > 0) {
+      const textMain = `+${hiddenPeers} more peers`;
+      const chipW = clamp(textMain.length * 7.2 + 38, 136, 220);
+      if (curX > startX + padX && (curX + chipW) > (startX + usableW - padX)) {
+        curX = startX + padX;
+        curY += chipH + rowGap;
+        rows += 1;
+      }
+      positioned.push({ item: { type: 'overflow', id: 'overflow', hidden: hiddenPeers }, x: curX, y: curY, w: chipW, textMain, textSub: '' });
     }
 
     const contentH = entries.length > 0
@@ -938,11 +951,13 @@
         attrs['data-ws-conv-id'] = p.item.raw.conv_id || p.item.id;
       } else if (p.item.type === 'remote') {
         attrs['data-ws-remote-id'] = p.item.id;
+      } else if (p.item.type === 'overflow') {
+        attrs['data-ws-dock-overflow'] = String(p.item.hidden || 0);
       } else {
         attrs['data-ws-overlap-path'] = p.item.raw.path;
       }
       const chip = svgNode('g', attrs);
-      const accent = p.item.type === 'overlap' ? '#f59e0b' : (p.item.type === 'remote' ? '#a78bfa' : '#38bdf8');
+      const accent = p.item.type === 'overflow' ? '#94a3b8' : (p.item.type === 'overlap' ? '#f59e0b' : (p.item.type === 'remote' ? '#a78bfa' : '#38bdf8'));
       chip.appendChild(svgNode('rect', {
         x: p.x,
         y: p.y,
@@ -966,7 +981,7 @@
         class: 'ws-dock-chip-text',
         'font-size': 12,
         'font-weight': 600,
-      }, `${p.textMain} · ${p.textSub}`));
+      }, p.textSub ? `${p.textMain} · ${p.textSub}` : p.textMain));
       dockGroup.appendChild(chip);
     });
 

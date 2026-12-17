@@ -321,28 +321,28 @@ list.scrollHeight = 1400;
 
 N.swarm.renderSubTab('members');
 const rows1 = list.querySelectorAll('.member-item');
-assert(rows1.length === 80, 'expected <=80 initial member rows, got ' + rows1.length);
+assert(rows1.length > 0 && rows1.length <= 80, 'expected bounded sliding window <=80 initial member rows, got ' + rows1.length);
+assert(list.querySelectorAll('.sw-virtual-spacer').length === 2, 'members list renders top and bottom .sw-virtual-spacer');
 assert(btnAll.textContent.includes('1002'), 'All count reflects all 1002 members: ' + btnAll.textContent);
 assert(btnWorking.textContent.includes('651'), 'Working count reflects 651 working members: ' + btnWorking.textContent);
 assert(byIdMap['members-role-summary'] && byIdMap['members-role-summary'].textContent.includes('750 workers') && byIdMap['members-role-summary'].textContent.includes('251 verifiers'),
   'role summary accurately shows 750 workers and 251 verifiers');
-const moreBtn = list.querySelector('[data-members-more]');
-assert(moreBtn && moreBtn.textContent.includes('922 remaining'), 'Show more shows 922 remaining: ' + (moreBtn && moreBtn.textContent));
 
-// Signature skip on unchanged state
+// Signature skip on unchanged state AND unrelated board_seq bump
 const setsBefore = list._setHtmlCount;
 N.swarm.renderSubTab('members');
 assert(list._setHtmlCount === setsBefore, 'repeat render with unchanged members must skip innerHTML rebuild');
+sw.board_seq = 11;
+N.swarm.renderSubTab('members');
+assert(list._setHtmlCount === setsBefore, 'unrelated sw.board_seq bump must skip members innerHTML rebuild');
 
-// Click Show more (+100)
-moreBtn.click();
-assert(list.querySelectorAll('.member-item').length === 180, 'clicking Show more loads +100 (180 total)');
-assert(list.querySelector('[data-members-more]').textContent.includes('822 remaining'), 'remaining updates to 822');
-
-// Scroll-near-bottom autoload (+100)
-list.scrollTop = list.scrollHeight - list.clientHeight - 40;
+// Sliding-window scroll recycles rows: unloads top rows and mounts scrolled-into-view rows
+list.scrollTop = 6400;
 list.dispatchEvent({ type: 'scroll' });
-assert(list.querySelectorAll('.member-item').length === 280, 'scroll-near-bottom autoloads +100 (280 total)');
+const scrolledRows = list.querySelectorAll('.member-item');
+assert(scrolledRows.length > 0 && scrolledRows.length <= 80, 'scrolled members list stays bounded <=80, got ' + scrolledRows.length);
+assert(!list.innerHTML.includes('@coordinator'), 'scrolled-past top row @coordinator is unloaded');
+assert(list.innerHTML.includes('@worker-0050'), 'scrolled-into-view @worker-0050 is mounted');
 
 // Search matches across ALL 1,002 members even past initial window
 memFilterInput.value = 'verifier-0250';
@@ -351,7 +351,7 @@ const matchedRows = list.querySelectorAll('.member-item');
 assert(matchedRows.length === 1 && list.innerHTML.includes('@verifier-0250'), 'filter searches all 1002 members and finds @verifier-0250');
 memFilterInput.value = '';
 N.swarm.renderSubTab('members');
-assert(list.querySelectorAll('.member-item').length === 80, 'clearing filter resets window cleanly to 80');
+assert(list.querySelectorAll('.member-item').length === rows1.length && list.innerHTML.includes('@coordinator'), 'clearing filter resets window cleanly to top');
 
 // #board-members-datalist cap <= 100 sorted active/matching options
 N.state.activeSubTab = 'board';
@@ -382,6 +382,7 @@ for (const [id, cls] of [
   ['board-window-bar', 'subtle-bar hidden'],
   ['board-feed', 'board-feed'],
 ]) makeScaleEl('div', id, cls);
+makeScaleEl('button', 'btn-board-jump-latest', 'jump-latest hidden');
 
 byIdMap['board-facet-bar'].appendChild(byIdMap['board-channel-pills']);
 byIdMap['board-facet-bar'].appendChild(byIdMap['board-thread-pills']);
@@ -414,9 +415,10 @@ const chanBox = byIdMap['board-channel-pills'];
 const threadBox = byIdMap['board-thread-pills'];
 
 const renderedEntries = feed.querySelectorAll('.board-entry');
-assert(renderedEntries.length === 120, 'initial board window renders latest <= 120 entries, got ' + renderedEntries.length);
-assert(renderedEntries[0].getAttribute('data-seq') === '1481' && renderedEntries[119].getAttribute('data-seq') === '1600',
-  'board window shows latest 1481..1600 slice');
+assert(renderedEntries.length > 0 && renderedEntries.length <= 80, 'initial board window renders bounded <= 80 entries, got ' + renderedEntries.length);
+assert(renderedEntries[renderedEntries.length - 1].getAttribute('data-seq') === '1600',
+  'board window anchors at latest seq 1600');
+assert(feed.querySelectorAll('.sw-virtual-spacer').length === 2, 'board feed renders top and bottom .sw-virtual-spacer');
 
 const chanPills = chanBox.querySelectorAll('.facet-pill');
 const threadPills = threadBox.querySelectorAll('.facet-pill');
@@ -432,17 +434,69 @@ N.swarm.renderSubTab('board');
 assert(feed._setHtmlCount === feedSetsBefore, 'repeat board render skips feed innerHTML rebuild');
 assert(chanBox._setHtmlCount === chanSetsBefore, 'repeat board render skips channel facet rebuild');
 
-// Clicking Load older expands window by +120
+// Clicking Load older slides window into older entries while keeping mounted rows bounded
 const loadOlderBtn = byIdMap['btn-board-load-older'];
 assert(loadOlderBtn && !loadOlderBtn.classList.contains('hidden'), 'Load older button is visible');
 loadOlderBtn.click();
-assert(feed.querySelectorAll('.board-entry').length === 240, 'Load older expands board entries to 240');
+const olderEntries = feed.querySelectorAll('.board-entry');
+assert(olderEntries.length > 0 && olderEntries.length <= 80, 'Load older keeps board DOM bounded <= 80, got ' + olderEntries.length);
+assert(Number(olderEntries[0].getAttribute('data-seq')) < Number(renderedEntries[0].getAttribute('data-seq')),
+  'Load older shifts window to earlier board seqs');
 
 // Toggle +N more channel facets
 chanBox.querySelector('[data-facet-expand]').click();
 assert(chanBox.querySelectorAll('.facet-pill').length > 20, 'expanding +N more reveals all channels');
 chanBox.querySelector('[data-facet-expand]').click();
 assert(chanBox.querySelectorAll('.facet-pill').length <= 20, 'toggling Show fewer collapses channels back <= 20');
+
+// Regression: Chromium programmatic scroll events from bottom-pinning must NOT disable auto-tailing,
+// while user scrolling up pauses auto-tailing, and scrolling back to bottom or clicking Jump to latest resumes it.
+const jumpBtn = byIdMap['btn-board-jump-latest'];
+feed.clientHeight = 500;
+feed.scrollHeight = 134400;
+feed.scrollTop = 0;
+N.swarm.resetDetailWindows();
+N.state.boardAutoScroll = true;
+N.swarm.renderSubTab('board');
+assert(feed.scrollTop === 134400 - 500, 'initial anchored render pins scrollTop to bottom, got ' + feed.scrollTop);
+// Simulate Chromium firing scroll after programmatic scrollTop assignment
+feed.dispatchEvent({ type: 'scroll' });
+entries.push({ seq: 1601, kind: 'chat', author: 'worker-1', action: 'post', text: 'Message #1601', timestamp: '2026-12-15T12:01:00Z' });
+N.state.boardEntries = entries.slice();
+feed.scrollHeight = 134484;
+N.swarm.renderSubTab('board');
+assert(feed.innerHTML.includes('data-seq="1601"'), 'new entry 1601 auto-tails after programmatic scroll event');
+assert(feed.scrollTop === 134484 - 500, 'scrollTop stays pinned to new bottom on 1601, got ' + feed.scrollTop);
+// Simulate user scrolling UP -> pauses auto-tailing and shows Jump to latest
+feed.scrollTop = 10000;
+feed.dispatchEvent({ type: 'scroll' });
+assert(!jumpBtn.classList.contains('hidden'), 'scrolling up reveals Jump to latest button');
+assert(!feed.innerHTML.includes('data-seq="1601"'), 'scrolling up unloads bottom entry 1601');
+entries.push({ seq: 1602, kind: 'chat', author: 'worker-1', action: 'post', text: 'Message #1602', timestamp: '2026-12-15T12:02:00Z' });
+N.state.boardEntries = entries.slice();
+feed.scrollHeight = 134568;
+N.swarm.renderSubTab('board');
+assert(!feed.innerHTML.includes('data-seq="1602"') && feed.scrollTop === 10000, 'new entry 1602 does not hijack scrolled-up viewport');
+// Simulate user scrolling back DOWN near bottom -> resumes auto-tailing
+feed.scrollTop = 134568 - 500 - 10;
+feed.dispatchEvent({ type: 'scroll' });
+assert(jumpBtn.classList.contains('hidden'), 'scrolling back near bottom hides Jump to latest button');
+entries.push({ seq: 1603, kind: 'chat', author: 'worker-1', action: 'post', text: 'Message #1603', timestamp: '2026-12-15T12:03:00Z' });
+N.state.boardEntries = entries.slice();
+feed.scrollHeight = 134652;
+N.swarm.renderSubTab('board');
+assert(feed.innerHTML.includes('data-seq="1603"') && feed.scrollTop === 134652 - 500, 'scrolling back to bottom resumes auto-tailing for 1603');
+// Simulate user scrolling up then clicking Jump to latest -> restores bottom window and auto-tailing
+feed.scrollTop = 5000;
+feed.dispatchEvent({ type: 'scroll' });
+assert(!feed.innerHTML.includes('data-seq="1603"'), 'scrolled up away from 1603');
+jumpBtn.click();
+assert(feed.innerHTML.includes('data-seq="1603"') && feed.scrollTop === 134652 - 500, 'Jump to latest restores bottom window and scrollTop');
+entries.push({ seq: 1604, kind: 'chat', author: 'worker-1', action: 'post', text: 'Message #1604', timestamp: '2026-12-15T12:04:00Z' });
+N.state.boardEntries = entries.slice();
+feed.scrollHeight = 134736;
+N.swarm.renderSubTab('board');
+assert(feed.innerHTML.includes('data-seq="1604"'), 'Jump to latest resumes live auto-tailing for 1604');
 `
 
 	runJSHarness(t, "panels_scale_board", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, prelude, body)
@@ -517,7 +571,8 @@ N.swarm.bindStoreSubscriptions();
 
 N.swarm.renderSwitcherList();
 const cards1 = swList.querySelectorAll('.run-picker-item');
-assert(cards1.length === 60, 'switcher caps initial rows to <= 60, got ' + cards1.length);
+assert(cards1.length > 0 && cards1.length <= 60, 'switcher caps initial rows to <= 60, got ' + cards1.length);
+assert(swList.querySelectorAll('.sw-virtual-spacer').length === 2, 'switcher renders top and bottom .sw-virtual-spacer');
 const firstRowSegs = cards1[0].querySelectorAll('.board-step-seg');
 assert(firstRowSegs.length === 48, 'switcher downsamples 801 task_buckets to <= 48 spans, got ' + firstRowSegs.length);
 assert(firstRowSegs.some((s) => s.classList.contains('is-failed')), 'proportional downsampling preserves failed status');
@@ -528,12 +583,15 @@ const listSetsBefore = swList._setHtmlCount;
 N.swarm.renderSwitcherList();
 assert(swList._setHtmlCount === listSetsBefore, 'repeat switcher render with unchanged data skips innerHTML rebuild');
 
-// Show more and scroll autoload on switcher
-swList.querySelector('[data-switcher-more]').click();
-assert(swList.querySelectorAll('.run-picker-item').length === 120, 'switcher Show more adds +60 (120 rows)');
-swList.scrollTop = swList.scrollHeight - swList.clientHeight - 20;
+// Sliding-window scroll recycles switcher rows without growing DOM unboundedly
+swList.scrollTop = 6800;
 swList.dispatchEvent({ type: 'scroll' });
-assert(swList.querySelectorAll('.run-picker-item').length === 180, 'switcher scroll autoload adds +60 (180 rows)');
+const scrolledCards = swList.querySelectorAll('.run-picker-item');
+assert(scrolledCards.length > 0 && scrolledCards.length <= 60, 'switcher scroll keeps DOM bounded <= 60, got ' + scrolledCards.length);
+assert(!swList.innerHTML.includes('swm-0001'), 'scrolled-past top swarm swm-0001 is unloaded');
+swList.scrollTop = 0;
+swList.dispatchEvent({ type: 'scroll' });
+assert(swList.innerHTML.includes('swm-0001'), 'scrolling back to top remounts swm-0001 (consecutive scroll events not wedged)');
 
 // Live search finds swarm #355 across ALL 372 swarms while keeping filter input focus
 const swFilter = byIdMap['switcher-filter-text'];
@@ -561,15 +619,15 @@ const stepSetsBefore = stepBar._setHtmlCount;
 N.swarm.renderBoardHeaderBar(activeSw);
 assert(stepBar._setHtmlCount === stepSetsBefore, 'step bar signature cache skips repeat DOM update');
 
-// Blockers caps to <= 15 + '+N more' toggle (triggered cleanly via store subscription)
+// Blockers caps to <= 15 and pages by +25 instead of expand-all
 const blockersEl = byIdMap['swarm-blockers'];
 N.store.dispatch(N.actions.swarmDetailLoaded({ ...activeSw, board_seq: 99 }));
 assert(blockersEl.querySelectorAll('.blocker-card').length === 15, 'blockers capped <= 15 items initially, got ' + blockersEl.querySelectorAll('.blocker-card').length);
 const blkMore = blockersEl.querySelector('[data-blockers-more]');
-assert(blkMore && blkMore.textContent === '+185 more', 'blockers toggle displays +185 more: ' + (blkMore && blkMore.textContent));
+assert(blkMore && blkMore.textContent === '+25 more', 'blockers toggle pages +25 more: ' + (blkMore && blkMore.textContent));
 blkMore.click();
-assert(blockersEl.querySelectorAll('.blocker-card').length === 200, 'clicking +N more reveals all 200 blockers');
-blockersEl.querySelector('[data-blockers-more]').click();
+assert(blockersEl.querySelectorAll('.blocker-card').length === 40, 'clicking +25 more pages blockers from 15 to 40, got ' + blockersEl.querySelectorAll('.blocker-card').length);
+blockersEl.querySelector('[data-blockers-less]').click();
 assert(blockersEl.querySelectorAll('.blocker-card').length === 15, 'Show fewer collapses blockers back to 15');
 
 // Regression #5: attention_total (all events incl. resolved) never reports "1 of 100 blockers"
@@ -769,7 +827,11 @@ assert(bodyEl.innerHTML.includes('Loading full details...'), 'immediately shows 
 assert(bodyEl.querySelectorAll('.stripe-card').length === 25, 'caps displayed witness reviews to <= 25 (got ' + bodyEl.querySelectorAll('.stripe-card').length + ')');
 assert(bodyEl.innerHTML.includes('Dissent'), 'prioritizes blocking dissent in capped review slice');
 bodyEl.querySelector('[data-rev-expand]').click();
-assert(bodyEl.querySelectorAll('.stripe-card').length === 60, 'clicking +35 more reveals all 60 reviews');
+assert(bodyEl.querySelectorAll('.stripe-card').length === 50, 'clicking +25 more pages reviews to 50, got ' + bodyEl.querySelectorAll('.stripe-card').length);
+bodyEl.querySelector('[data-rev-expand]').click();
+assert(bodyEl.querySelectorAll('.stripe-card').length === 60, 'second click reveals remaining 10 reviews (60 total)');
+bodyEl.querySelector('[data-rev-expand]').click();
+assert(bodyEl.querySelectorAll('.stripe-card').length === 25, 'Show fewer resets reviews back to 25');
 
 // Switch to task_ready_full BEFORE task_1 resolves (stale race check!)
 N.state.selectedSwarmItem = { kind: 'task', id: 'task_ready_full' };
@@ -972,4 +1034,241 @@ runPromise((async () => {
 })());
 `
 	runJSHarness(t, "member_pin_replay", appJSFamilyModules("format", "api", "ui", "graph", "swarm"), false, prelude, body)
+}
+
+func TestPanelsScale_Memory100xRegressions_JSRuntime(t *testing.T) {
+	prelude := scalePanelDOMHarness + `
+globalThis.CSS = { escape: String };
+for (const [id, cls] of [
+  ['tab-swarm', 'tab-panel active'],
+  ['subtab-overview', 'subtab-panel active'],
+  ['subtab-members', 'subtab-panel active'],
+  ['subtab-board', 'subtab-panel active'],
+  ['subtab-proofs', 'subtab-panel active'],
+  ['subtab-blackboard', 'subtab-panel active'],
+  ['swarm-blockers', 'blockers hidden'],
+  ['swarm-switcher-popover', 'popover runs-popover'],
+  ['swarm-switcher-bar', 'switcher-triage-bar'],
+  ['swarm-switcher-list', 'runs-list'],
+  ['swarm-details-drawer', 'details-drawer hidden'],
+  ['sw-workspace-split', 'workspace-split'],
+  ['sw-inspector-panel', 'inspector-panel hidden'],
+  ['sw-inspector-head', 'inspector-head'],
+  ['sw-detail-title', 'inspector-title'],
+  ['sw-detail-status-pill', 'pill hidden'],
+  ['sw-detail-hmetrics', 'h-metrics hidden'],
+  ['sw-detail-body', 'inspector-body'],
+  ['btn-sw-inspector-chat', 'btn-secondary hidden'],
+  ['proofs-bar', 'proofs-bar'],
+  ['proofs-summary-text', 'muted-text'],
+  ['btn-run-verify', 'btn-ghost'],
+  ['proofs-v3-strip', 'meta-row hidden'],
+  ['proofs-list', 'proofs-list'],
+  ['blackboard-list', 'blackboard-list'],
+  ['btn-bb-ancestors', 'btn-secondary hidden'],
+  ['members-list', 'members-list'],
+  ['board-feed', 'board-feed'],
+  ['board-members-datalist', ''],
+  ['board-channel-pills', 'facet-pills'],
+  ['board-thread-pills', 'facet-pills'],
+  ['swarm-hero-header', 'topic-header'],
+  ['swarm-hero-actions', 'header-actions'],
+  ['btn-sw-tokens', 'token-chip hidden'],
+  ['sw-tokens-popover', 'popover hidden'],
+]) makeScaleEl('div', id, cls);
+`
+
+	body := `
+const N = window.__nectere;
+N.graph = {
+  createGraphController: () => ({ update: () => {}, resize: () => {}, focusNode: () => {}, setSelectedKey: () => {}, getOrientation: () => 'TD' }),
+  computeTaskRecoveryLineage: () => ({ supersededBy: new Map(), bypassedBy: new Map() }),
+  extractTaskDeps: () => [],
+};
+assert(N._panelsLoaded === true, '05_swarm_panels sets N._panelsLoaded=true');
+assert(N._peersLoaded === true, '05_swarm_peers sets N._peersLoaded=true');
+
+// 1. redactPaths maxLen slices before split/regex
+const hugeErr = '/home/user/repo/secret.go:10\n' + 'x'.repeat(20000);
+const slicedErr = N.fmt.redactPaths(hugeErr, 64);
+assert(slicedErr.length <= 64 && !slicedErr.includes('/home/user'), 'redactPaths(text, maxLen) slices and redacts: ' + slicedErr.length);
+
+// 2. renderTokenPopover skips hidden popover and caps visible breakdown at 40 + +N more
+const tokBtn = byIdMap['btn-sw-tokens'];
+const tokPop = byIdMap['sw-tokens-popover'];
+const breakdown65 = Array.from({ length: 65 }, (_, i) => ({
+  label: 'agent-' + i, input_tokens: 1000, cache_read_tokens: 500, output_tokens: 200,
+}));
+const usage = { total: { input_tokens: 65000, cache_read_tokens: 32500, output_tokens: 13000, model_calls: 65 }, conversations: 65, breakdown: breakdown65 };
+N.fmt.renderTokenPopover(tokBtn, tokPop, usage, 'Agent');
+assert(tokPop.innerHTML === '', 'hidden #sw-tokens-popover skips DOM rendering');
+tokPop.classList.remove('hidden');
+N.fmt.renderTokenPopover(tokBtn, tokPop, usage, 'Agent');
+assert(tokPop.querySelectorAll('.token-td-name').length === 40, 'visible token popover caps rows at 40, got ' + tokPop.querySelectorAll('.token-td-name').length);
+assert(tokPop.querySelector('[data-token-more]')?.textContent === '+25 more', 'token popover shows +25 more');
+tokPop.querySelector('[data-token-more]').click();
+assert(tokPop.querySelectorAll('.token-td-name').length === 65, 'clicking +25 more pages next 40 rows');
+
+// 3. mountQuestionCard fixes 2^k click-listener leak (always 1 click listener after 8 clicks)
+const qSw = {
+  swarm_id: 'swm-q', status: 'active', board_seq: 1, members: {}, tasks: {}, accords: {},
+  attention: [{
+    id: 'q1', revision: 'r1', pending: true, kind: 'pending_question', member_name: 'w1',
+    questions: [{ question: 'Pick one?', options: [{ id: 'a', text: 'Alpha' }, { id: 'b', text: 'Beta' }] }],
+  }],
+};
+N.store.dispatch(N.actions.swarmsLoaded([qSw]));
+N.store.dispatch(N.actions.swarmDetailLoaded(qSw));
+N.swarm.bindStoreSubscriptions();
+N.store.dispatch(N.actions.swarmDetailLoaded({ ...qSw, board_seq: 2 }));
+const blockersEl = byIdMap['swarm-blockers'];
+const card = blockersEl.querySelector('.blocker-card');
+assert(Boolean(card), 'question blocker card mounted');
+assert((card.listeners.click || []).length === 1, 'initial mount attaches exactly 1 click listener, got ' + (card.listeners.click || []).length);
+for (let k = 0; k < 8; k += 1) {
+  const opt = card.querySelector(k % 2 === 0 ? '[data-q-opt="a"]' : '[data-q-opt="b"]');
+  opt.click();
+}
+assert((card.listeners.click || []).length === 1, 'after 8 option clicks card still has exactly 1 click listener (no 2^k leak), got ' + (card.listeners.click || []).length);
+
+// 4. Proofs sliding window + single-item ensureProofRawJson (LRU<=4, <=512KiB, 64KiB preview)
+const proofItems = Array.from({ length: 120 }, (_, i) => ({
+  name: 'task_' + i, kind: 'task_handoff', verified: true, outcome: 'completed', head: 'abc' + i,
+}));
+N.state.proofSwarmId = 'swm-q';
+N.state.proofReport = { all_verified: true, total_checked: 120, verified_at_utc: '2026-12-17T00:00:00Z', items: proofItems };
+if (N.store) N.store.dispatch(N.actions.proofsLoaded('swm-q', N.state.proofReport, { hasRaw: false }));
+const proofsList = byIdMap['proofs-list'];
+proofsList.clientHeight = 400;
+N.swarm.renderSubTab('proofs');
+const pRows = proofsList.querySelectorAll('.proof-item');
+assert(pRows.length > 0 && pRows.length <= 72, 'proofs list sliding window bounds mounted items <= 72, got ' + pRows.length);
+assert(proofsList.querySelectorAll('.sw-virtual-spacer').length === 2, 'proofs list renders virtual spacers');
+
+let rawItemCalls = 0;
+let wholeTreeRawCalls = 0;
+N.api.verifySwarm = async (_id, o) => { if (o?.raw) wholeTreeRawCalls += 1; return { items: [] }; };
+N.api.getProofItemRaw = async (_sid, idx) => {
+  rawItemCalls += 1;
+  return JSON.stringify({ idx, payload: 'A'.repeat(180 * 1024) });
+};
+N.swarm.bindEvents();
+runPromise((async () => {
+  // Expand item 0 via [data-proof-toggle] -> fetches single item via N.api.getProofItemRaw, never whole-tree raw:true
+  const tog0 = proofsList.querySelector('[data-proof-toggle="0"]');
+  assert(Boolean(tog0), 'proof toggle 0 rendered');
+  tog0.click();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert(rawItemCalls === 1 && wholeTreeRawCalls === 0, 'expanding proof item fetches single item via getProofItemRaw without whole-tree raw:true');
+  // Re-render proofs list and verify DOM preview is truncated at <= 64 KiB + notice
+  N.swarm.renderSubTab('proofs');
+  const pre0 = byIdMap['proof-json-0'];
+  assert(pre0 && pre0.textContent.includes('truncated at 64 KiB') && pre0.textContent.length < 70000,
+    'proof DOM preview truncated at 64 KiB, got len=' + (pre0 && pre0.textContent.length));
+  // Expanding items 1, 2, 3 exercises byte-capped LRU (512 KiB) without calling whole-tree raw:true
+  for (const idx of [1, 2, 3]) {
+    proofsList.querySelector('[data-proof-toggle="' + idx + '"]').click();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  }
+  assert(rawItemCalls === 4 && wholeTreeRawCalls === 0, 'each expanded proof fetches only its single item');
+  // Re-expanding item 3 (still in 512 KiB LRU) hits cache; re-expanding item 0 (evicted) re-fetches
+  proofsList.querySelector('[data-proof-toggle="3"]').click();
+  proofsList.querySelector('[data-proof-toggle="3"]').click();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert(rawItemCalls === 4, 'recently cached proof item 3 hits 512 KiB LRU without refetch');
+  proofsList.querySelector('[data-proof-toggle="0"]').click();
+  proofsList.querySelector('[data-proof-toggle="0"]').click();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert(rawItemCalls === 5, 'evicted proof item 0 refetches via single-item getProofItemRaw');
+  const bbList = byIdMap['blackboard-list'];
+  bbList.clientHeight = 400;
+  const bbEntries = Array.from({ length: 100 }, (_, i) => ({
+    swarm_id: 'swm-q', id: 'bb-' + i, seq: i + 1, kind: 'contract', domain: 'd',
+    title: 'Entry ' + i, body: 'Body text ' + i, author: 'w1', status: 'open', entry_sha256: 'deadbeef' + i,
+    files: Array.from({ length: 35 }, (_, fi) => 'pkg/f' + fi + '.go'),
+  }));
+  if (N.store) N.store.dispatch(N.actions.blackboardLoaded('swm-q', bbEntries, { count: 100 }));
+  else { N.state.bbSwarmId = 'swm-q'; N.state.bbEntries = bbEntries; }
+  N.swarm.renderSubTab('blackboard');
+  const bbRows = bbList.querySelectorAll('.bb-entry');
+  assert(bbRows.length > 0 && bbRows.length <= 64, 'blackboard sliding window bounds rows <= 64, got ' + bbRows.length);
+  assert(bbList.querySelectorAll('.bb-body').length === 0, 'collapsed bb-entry renders zero .bb-body DOM nodes');
+  // Toggle open first bb-entry -> lazily renders .bb-body with file chips capped at 20 + +15 more
+  bbRows[0].open = true;
+  bbRows[0].dispatchEvent({ type: 'toggle' });
+  const lazyBody = bbRows[0].querySelector('.bb-body');
+  assert(Boolean(lazyBody), 'toggling bb-entry open lazily renders .bb-body');
+  assert(lazyBody.querySelectorAll('.pill').length === 20, 'bb-entry caps file chips at 20, got ' + lazyBody.querySelectorAll('.pill').length);
+  assert(lazyBody.querySelector('[data-bb-files-more]')?.textContent === '+15 more', 'bb-entry shows +15 more file chips');
+
+  // 5. Detail inspector: sameDomKey guard, lazy accord hydration, 8KiB text truncation, +25 owned_paths paging, closeInspector clears DOM
+  let accordDetailCalls = 0;
+  N.api.getSwarmAccordDetail = async (_sid, gid) => {
+    accordDetailCalls += 1;
+    return {
+      accord: {
+        gate_id: gid, phase: 'decided', privacy: 'public', detail_omitted: false,
+        purpose: 'P'.repeat(12000),
+        voters: Array.from({ length: 40 }, (_, i) => 'v' + i),
+        options: Array.from({ length: 30 }, (_, i) => ({ id: 'o' + i, title: 'Opt ' + i })),
+        ballots: Array.from({ length: 35 }, (_, i) => ({ voter: 'v' + i, option_id: 'o0', rationale: 'R'.repeat(100) })),
+        vetoes: [], released_rationales: [],
+      },
+    };
+  };
+  const swAcc = {
+    ...qSw,
+    accords: { g1: { gate_id: 'g1', phase: 'decided', privacy: 'public', detail_omitted: true, voters: [], options: [] } },
+  };
+  if (N.store) {
+    N.store.dispatch(N.actions.swarmDetailLoaded(swAcc));
+    N.store.dispatch(N.actions.itemSelected({ kind: 'accord', id: 'g1' }));
+  } else {
+    N.state.activeSwarm = swAcc;
+    N.state.selectedSwarmItem = { kind: 'accord', id: 'g1' };
+  }
+  const inspBody = byIdMap['sw-detail-body'];
+  N.swarm.renderDetailInspector();
+  assert(accordDetailCalls === 1, 'omitted accord triggers lazy N.api.getSwarmAccordDetail');
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert(inspBody.innerHTML.includes('Showing 8 KiB'), 'huge accord purpose truncated at 8 KiB with Show more');
+  assert(inspBody.innerHTML.includes('Showing 25 of 40 voters'), 'accord voters paged at +25');
+  assert(inspBody.innerHTML.includes('Showing 25 of 30 options'), 'accord options paged at +25');
+  assert(inspBody.innerHTML.includes('Showing 25 of 35 ballots'), 'accord ballots paged at +25');
+  const inspSets = inspBody._setHtmlCount;
+  N.swarm.renderDetailInspector();
+  assert(inspBody._setHtmlCount === inspSets, 'inspector sameDomKey skips unchanged rebuild');
+  N.swarm.closeInspector();
+  assert(inspBody.innerHTML === '', 'closeInspector clears #sw-detail-body innerHTML');
+
+  // 6. resetDetailWindows clears all 7 detail DOM containers
+  N.swarm.resetDetailWindows();
+  for (const id of ['members-list', 'board-feed', 'proofs-list', 'blackboard-list', 'board-members-datalist', 'board-channel-pills', 'board-thread-pills']) {
+    assert(byIdMap[id].innerHTML === '', 'resetDetailWindows cleared #' + id);
+  }
+
+  // 7. Peers drawer: cap #peers-msg-to at 50, sameDomKey on #peers-overlap-banner, clear body on close
+  const manySwarms = Array.from({ length: 80 }, (_, i) => ({ swarm_id: 'peer-' + i, title: 'Peer ' + i, root_swarm_id: 'peer-' + i }));
+  const wsRep = { ws_key: '/repo', version: 1, bus_seq: 1, dirty_unmerged: true, swarms: manySwarms, solos: [], remotes: [] };
+  if (N.store) {
+    N.store.dispatch(N.actions.workspacesLoaded([wsRep], { peersAt: Date.now(), activeReport: wsRep }));
+    N.store.dispatch(N.actions.workspacePeersOpenSet(true));
+  } else {
+    N.state.wsActiveReport = wsRep;
+    N.state.wsPeersOpen = true;
+  }
+  const toSel = byIdMap['peers-msg-to'];
+  const ovBanner = byIdMap['peers-overlap-banner'];
+  const peersBody = byIdMap['peers-drawer-body'];
+  assert(toSel && toSel.querySelectorAll('option').length === 50, '#peers-msg-to capped at 50 options, got ' + (toSel && toSel.querySelectorAll('option').length));
+  const ovSets = ovBanner._setHtmlCount;
+  N.swarm.refreshPeers?.(false);
+  assert(ovBanner._setHtmlCount === ovSets, '#peers-overlap-banner guarded by sameDomKey');
+  assert(peersBody.innerHTML.length > 0, 'peers drawer body populated while open');
+  N.swarm.closeWorkspacePeersDrawer();
+  assert(peersBody.innerHTML === '', 'closing peers drawer clears #peers-drawer-body');
+  assert(wholeTreeRawCalls === 0, 'never called whole-tree verifySwarm({ raw: true })');
+})());
+`
+	runJSHarness(t, "panels_scale_memory_100x", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, prelude, body)
 }

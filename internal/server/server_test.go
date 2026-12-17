@@ -2,11 +2,14 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -16,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
@@ -656,7 +660,7 @@ const swarmsById = {
 };
 const routes = { '/api/health': { ls_connected: true, model_count: 1, active_swarms: 1, active_runs: 0 }, '/api/models': { models: [] }, '/api/prefs': { model_icon_pack: 'elements' }, '/api/mcp/call': { isError: false, structuredContent: { configured: false } }, '/api/swarms': { swarms: [swarmsById['swm-chat'], swarmsById['swm-target']] }, '/api/conversations/conv-chat-1/swarm': { swarm: swarmsById['swm-chat'], ready_tasks: [] }, '/api/swarms/swm-target': { swarm: swarmsById['swm-target'], ready_tasks: [] }, '/api/swarms/swm-chat': { swarm: swarmsById['swm-chat'], ready_tasks: [] } };
 N.api.fetch = (path) => {
-  const cleanPath = String(path).replace(/\?view=ui$/, '');
+  const cleanPath = String(path).split('?')[0];
   if (routes[cleanPath]) return Promise.resolve(routes[cleanPath]);
   if (cleanPath === '/api/swarms/swm-missing') { const e = new Error('swarm not found'); e.status = 404; return Promise.reject(e); }
   if (path.includes('/verify')) { verifyCalls += 1; return Promise.resolve({ all_verified: true, task_handoffs: [], accord_bundles: [] }); }
@@ -800,7 +804,7 @@ const summaries = [
 ];
 let apiMode = 'empty';
 N.api.fetch = (path) => {
-  const cleanPath = String(path).replace(/\?view=ui$/, '');
+  const cleanPath = String(path).split('?')[0];
   if (cleanPath === '/api/swarms') return Promise.resolve({ swarms: apiMode === 'empty' ? [] : summaries });
   if (cleanPath === '/api/swarms/swm-main') return Promise.resolve({ swarm: activeSwarmObj, ready_tasks: [] });
   if (path.includes('/board')) return Promise.resolve({ entries: [
@@ -838,6 +842,7 @@ N.ui.renderFederationMesh();
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 3/3' && domIds['freshness-mesh-badge'].classList.contains('is-ok'), 'unified live mesh badge');
 
 // 3. Design #4 Mission Sheet Switcher + all 6 skins via setProgressStyle -> onPrefsChanged
+domIds['swarm-switcher-popover'].classList.remove('hidden');
 for (const skin of ['breakout', 'studio', 'pulse', 'equalizer', 'hatch', 'charge']) {
   N.ui.setProgressStyle(skin, { persist: false });
   const barHtml = domIds['swarm-switcher-bar'].innerHTML;
@@ -876,6 +881,7 @@ const activateSub = (id) => {
 };
 activateSub('subtab-board');
 N.swarm.renderSubTab('board');
+await Promise.resolve(); await Promise.resolve();
 const boardHtml = domIds['board-feed'].innerHTML;
 assert(boardHtml.includes('stripe-card stripe-ok') && boardHtml.includes('stripe-warn'), 'board stripe accents');
 assert(boardHtml.includes('Task: Build Core API') && boardHtml.includes('data-board-jump-id="t1_build_core_api"'), 'board humanizes task title & keeps raw id');
@@ -1247,7 +1253,7 @@ runAsync(async () => {
   bodyEl.querySelector('#chk-sw-task-cascade').checked = true;
   bodyEl.querySelector('#btn-sw-task-skip').click();
   await Promise.resolve();
-  assert(postCalls.at(-1)?.url === '/api/swarms/swm-dag/tasks/t_unclaimed/skip' && postCalls.at(-1)?.body?.cascade === true, 'Skip task falls back to postJson with cascade=true');
+  assert(postCalls.at(-1)?.url === '/api/swarms/swm-dag/tasks/t_unclaimed/skip?view=ui' && postCalls.at(-1)?.body?.cascade === true, 'Skip task falls back to postJson with cascade=true');
 
   // Hold task (direct N.api.holdTask)
   installDirectApi();
@@ -1284,7 +1290,7 @@ runAsync(async () => {
   bodyEl.querySelector('#btn-sw-task-cancel').click();
   bodyEl.querySelector('#btn-sw-task-cancel-confirm').click();
   await Promise.resolve();
-  assert(postCalls.at(-1)?.url === '/api/swarms/swm-dag/tasks/t_act_10/cancel', 'Cancel task falls back to postJson');
+  assert(postCalls.at(-1)?.url === '/api/swarms/swm-dag/tasks/t_act_10/cancel?view=ui', 'Cancel task falls back to postJson');
 
   // Terminal ghost tasks: Superseded by / Bypassed by links + signed receipt + strict XSS escaping
   N.state.selectedSwarmItem = { kind: 'task', id: 't_ghost_sup' };
@@ -1348,7 +1354,7 @@ runAsync(async () => {
   removeDirectApi();
   listEl.querySelector('[data-archive-swarm="swm-done"]').click();
   await flushTicks();
-  assert(postCalls.at(-1)?.url === '/api/swarms/swm-done/archive' && postCalls.at(-1)?.body?.archived === false, 'Unarchive falls back to postJson({ archived: false })');
+  assert(postCalls.at(-1)?.url === '/api/swarms/swm-done/archive?view=ui' && postCalls.at(-1)?.body?.archived === false, 'Unarchive falls back to postJson({ archived: false })');
   assert(barEl.innerHTML.includes('Archived (1)'), 'Unarchiving decrements Archived (1)');
 });
 `
@@ -1470,8 +1476,8 @@ globalThis.fetch = (url) => {
     { swarm_id: 'swm-a', title: 'Swarm Alpha', status: 'active', board_seq: 2, task_count: 1, accepted_tasks: 0, member_count: 2, blackboard_count: 1 },
     { swarm_id: 'swm-b', title: 'Swarm Beta', status: 'active', board_seq: 1, task_count: 1, accepted_tasks: 1, member_count: 2, blackboard_count: 1 },
   ] });
-  if (u.includes('/conversations/') && u.endsWith('/swarm')) return resp({ swarm: mockSwarms['swm-a'].swarm, ready_tasks: [], blackboard_count: 1 });
-  if (/\/api\/swarms\/(swm-[ab])(?:\?view=ui)?$/.test(u)) return resp({ swarm: mockSwarms[RegExp.$1].swarm, ready_tasks: [], blackboard_count: mockSwarms[RegExp.$1].blackboard_count });
+  if (u.includes('/conversations/') && u.includes('/swarm')) return resp({ swarm: mockSwarms['swm-a'].swarm, ready_tasks: [], blackboard_count: 1 });
+  if (/\/api\/swarms\/(swm-[ab])(?:\?.*)?$/.test(u)) return resp({ swarm: mockSwarms[RegExp.$1].swarm, ready_tasks: [], blackboard_count: mockSwarms[RegExp.$1].blackboard_count });
   if (/\/api\/swarms\/(swm-[ab])\/board/.test(u)) return resp({ entries: mockSwarms[RegExp.$1].board, head_seq: mockSwarms[RegExp.$1].swarm.board_seq });
   if (/\/api\/swarms\/(swm-[ab])\/blackboard/.test(u)) return resp({ entries: mockSwarms[RegExp.$1].bb });
   if (/\/api\/swarms\/(swm-[ab])\/usage/.test(u)) return resp({ total: { input_tokens: 100 }, breakdown: [] });
@@ -1517,7 +1523,9 @@ byId['swarm-hero-header'].parentNode = ensureEl('root-parent');
 
 N.ui.bindStoreSubscriptions?.();
 N.swarm.bindEvents();
+byId['subtab-board'].classList.add('active');
 await N.swarm.refresh();
+byId['subtab-board'].classList.remove('active');
 await N.swarm.refreshBlackboard(false);
 await new Promise((r) => setTimeout(r, 15));
 
@@ -1664,4 +1672,494 @@ assert(N._graphCelestial.draw({}, 24, 'terra', 0, 0, false, 1) === false, 'draw 
 	runJSHarness(t, "celestial_badges_lazy_fallback",
 		appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"),
 		false, graphDOMShim, body)
+}
+
+func decodeRecBody(t *testing.T, rec *httptest.ResponseRecorder) []byte {
+	t.Helper()
+	if strings.EqualFold(rec.Header().Get("Content-Encoding"), "gzip") {
+		gr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("gzip.NewReader: %v", err)
+		}
+		defer gr.Close()
+		raw, err := io.ReadAll(gr)
+		if err != nil {
+			t.Fatalf("gzip read: %v", err)
+		}
+		return raw
+	}
+	return rec.Body.Bytes()
+}
+
+func TestServer_UIMemoryRoutes_ChunksDetailsAccordsDeltaAndListCache(t *testing.T) {
+	t.Setenv("NECTERE_LIVE_ASSETS", "0")
+	ctx := context.Background()
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.Token = "tok-ui-mem-routes"
+		c.LS = &stubLS{}
+		c.Manager = newEngineMgr(t, c.LS, c.DataDir)
+	})
+	ts := mustLiveServer(t, h.Handler)
+
+	// 1. Lazy static asset chunk routes + /app.js + /shared-worker.js.
+	for _, route := range []string{
+		"/app.js",
+		"/app-core.js",
+		"/app-backdrop.js",
+		"/app-celestial.js",
+		"/app-workspace-graph.js",
+		"/app-panels.js",
+		"/app-example.js",
+		"/shared-worker.js",
+	} {
+		req := httptest.NewRequest(http.MethodGet, route, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d", route, rec.Code)
+		}
+		if !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
+			t.Fatalf("GET %s content-type=%q", route, rec.Header().Get("Content-Type"))
+		}
+		etag := rec.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("GET %s missing ETag", route)
+		}
+		if len(decodeRecBody(t, rec)) == 0 {
+			t.Fatalf("GET %s empty body", route)
+		}
+		req304 := httptest.NewRequest(http.MethodGet, route, nil)
+		req304.Header.Set("If-None-Match", etag)
+		rec304 := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec304, req304)
+		if rec304.Code != http.StatusNotModified {
+			t.Fatalf("GET %s ETag 304 got %d", route, rec304.Code)
+		}
+	}
+
+	// 2. Initialize swarm with L0, accord, and multiple tasks so ?view=ui, /details, /accords/{gate}, delta, and /api/swarms are exercised.
+	coordConv := "conv-uimem-coord"
+	s1 := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title:             "UI Memory Swarm 1",
+		GoalPurpose:       "Verify Go wire contract routes",
+		CoordinatorConvID: coordConv,
+		ConstitutionalL0:  "NEVER leak secrets or bypass witness independence.",
+	})
+	w1 := mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{
+		SwarmID: s1.SwarmID, CallerConvID: coordConv, Name: "w1", Role: swarm.RoleWorker, Brief: strings.Repeat("worker brief ", 120),
+	})
+	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{
+		SwarmID: s1.SwarmID, CallerConvID: coordConv, Name: "v1", Role: swarm.RoleVerifier, Brief: "verifier", StartParked: true,
+	})
+	_, err := h.Swarms.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: s1.SwarmID, CallerConvID: coordConv, Name: "t1", Purpose: "first task " + strings.Repeat("details ", 160), Witnesses: []string{"v1"},
+	})
+	srvMust(t, err)
+	_, err = h.Swarms.OpenAccord(swarm.OpenAccordRequest{
+		SwarmID: s1.SwarmID, CallerConvID: coordConv, GateID: "gate-arch", Purpose: "Pick architecture",
+		Options: []swarm.AccordOptionSpec{{ID: "a", Title: "Option A"}, {ID: "b", Title: "Option B"}},
+		Voters:  []string{"w1", "v1"}, Quorum: 2,
+	})
+	srvMust(t, err)
+	_, err = h.Swarms.CastAccordBallot(swarm.CastBallotRequest{
+		SwarmID: s1.SwarmID, CallerConvID: w1.ConversationID, GateID: "gate-arch", OptionID: "a",
+		Rationale: strings.Repeat("detailed rationale ", 20),
+	})
+	srvMust(t, err)
+	_, err = h.Swarms.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+		SwarmID: s1.SwarmID, CallerConvID: coordConv, Kind: swarm.BlackboardKindContract, Domain: "wire", Title: "Wire contract", Body: "ok",
+	})
+	srvMust(t, err)
+
+	authedGet := func(path string, extra map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Sidecar-Token", "tok-ui-mem-routes")
+		req.Header.Set("Accept-Encoding", "gzip")
+		for k, v := range extra {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 3. GET /api/swarms/{id}/details (compressed + ETag + 304 + X-Uncompressed-Bytes).
+	detRec := authedGet("/api/swarms/"+s1.SwarmID+"/details", nil)
+	if detRec.Code != http.StatusOK {
+		t.Fatalf("GET /details status=%d body=%s", detRec.Code, detRec.Body.String())
+	}
+	if detRec.Header().Get("X-Uncompressed-Bytes") == "" || detRec.Header().Get("ETag") == "" {
+		t.Fatalf("GET /details missing headers: uncomp=%q etag=%q", detRec.Header().Get("X-Uncompressed-Bytes"), detRec.Header().Get("ETag"))
+	}
+	if !strings.Contains(detRec.Header().Get("Cache-Control"), "must-revalidate") {
+		t.Fatalf("GET /details Cache-Control=%q", detRec.Header().Get("Cache-Control"))
+	}
+	var detPayload struct {
+		ConstitutionalL0 string `json:"constitutional_l0"`
+	}
+	if err := json.Unmarshal(decodeRecBody(t, detRec), &detPayload); err != nil || !strings.Contains(detPayload.ConstitutionalL0, "NEVER leak secrets") {
+		t.Fatalf("GET /details payload=%+v err=%v", detPayload, err)
+	}
+	if rec304 := authedGet("/api/swarms/"+s1.SwarmID+"/details", map[string]string{"If-None-Match": detRec.Header().Get("ETag")}); rec304.Code != http.StatusNotModified {
+		t.Fatalf("GET /details 304 got %d", rec304.Code)
+	}
+
+	// 4. GET /api/swarms/{id}/accords/{gate} (full accord with rationale + ETag + 304 + X-Uncompressed-Bytes).
+	acRec := authedGet("/api/swarms/"+s1.SwarmID+"/accords/gate-arch", nil)
+	if acRec.Code != http.StatusOK || acRec.Header().Get("ETag") == "" || acRec.Header().Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("GET /accords/gate-arch code=%d etag=%q uncomp=%q", acRec.Code, acRec.Header().Get("ETag"), acRec.Header().Get("X-Uncompressed-Bytes"))
+	}
+	var acPayload struct {
+		Accord swarm.AccordRecord `json:"accord"`
+	}
+	if err := json.Unmarshal(decodeRecBody(t, acRec), &acPayload); err != nil || acPayload.Accord.GateID != "gate-arch" || len(acPayload.Accord.Ballots) != 1 || !strings.Contains(acPayload.Accord.Ballots[0].Rationale, "detailed rationale") {
+		t.Fatalf("GET /accords/gate-arch unexpected payload=%+v err=%v", acPayload, err)
+	}
+	if rec304 := authedGet("/api/swarms/"+s1.SwarmID+"/accords/gate-arch", map[string]string{"If-None-Match": acRec.Header().Get("ETag")}); rec304.Code != http.StatusNotModified {
+		t.Fatalf("GET /accords/gate-arch 304 got %d", rec304.Code)
+	}
+	if rec404 := authedGet("/api/swarms/"+s1.SwarmID+"/accords/nonexistent", nil); rec404.Code != http.StatusNotFound {
+		t.Fatalf("GET /accords/nonexistent got %d, want 404", rec404.Code)
+	}
+
+	// 5. GET /api/swarms/{id}?view=ui baseline -> Cache-Control + ETag/304 + delta hit after mutation + delta miss fallback.
+	uiRec := authedGet("/api/swarms/"+s1.SwarmID+"?view=ui", nil)
+	if uiRec.Code != http.StatusOK {
+		t.Fatalf("GET /swarms?view=ui status=%d", uiRec.Code)
+	}
+	if uiRec.Header().Get("Cache-Control") != "private, max-age=0, must-revalidate" {
+		t.Fatalf("GET /swarms?view=ui Cache-Control=%q", uiRec.Header().Get("Cache-Control"))
+	}
+	if uiRec.Header().Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("GET /swarms?view=ui missing X-Uncompressed-Bytes")
+	}
+	var uiSnap struct {
+		View  string `json:"view"`
+		Swarm struct {
+			SwarmID                 string `json:"swarm_id"`
+			BoardSeq                uint64 `json:"board_seq"`
+			ConstitutionalL0Omitted bool   `json:"constitutional_l0_omitted"`
+		} `json:"swarm"`
+		BlackboardCount int `json:"blackboard_count"`
+	}
+	if err := json.Unmarshal(decodeRecBody(t, uiRec), &uiSnap); err != nil || uiSnap.View != "ui" || !uiSnap.Swarm.ConstitutionalL0Omitted || uiSnap.BlackboardCount != 1 {
+		t.Fatalf("unexpected ?view=ui payload=%+v err=%v", uiSnap, err)
+	}
+	if rec304 := authedGet("/api/swarms/"+s1.SwarmID+"?view=ui", map[string]string{"If-None-Match": uiRec.Header().Get("ETag")}); rec304.Code != http.StatusNotModified {
+		t.Fatalf("GET /swarms?view=ui 304 got %d", rec304.Code)
+	}
+
+	// Mutate swarm (board_seq advances) -> ?view=ui&since_seq=<prev> returns delta:true.
+	_, err = h.Swarms.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: s1.SwarmID, CallerConvID: coordConv, Name: "t2", Purpose: "second task", Witnesses: []string{"v1"},
+	})
+	srvMust(t, err)
+	deltaRec := authedGet("/api/swarms/"+s1.SwarmID+"?view=ui&since_seq="+strconv.FormatUint(uiSnap.Swarm.BoardSeq, 10), nil)
+	if deltaRec.Code != http.StatusOK || deltaRec.Header().Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("delta GET code=%d uncomp=%q", deltaRec.Code, deltaRec.Header().Get("X-Uncompressed-Bytes"))
+	}
+	var deltaResp struct {
+		Delta       bool           `json:"delta"`
+		FromSeq     uint64         `json:"from_seq"`
+		BoardSeq    uint64         `json:"board_seq"`
+		TasksUpsert map[string]any `json:"tasks_upsert"`
+		ReadyTasks  []string       `json:"ready_tasks"`
+	}
+	if err := json.Unmarshal(decodeRecBody(t, deltaRec), &deltaResp); err != nil || !deltaResp.Delta || deltaResp.FromSeq != uiSnap.Swarm.BoardSeq || deltaResp.BoardSeq <= uiSnap.Swarm.BoardSeq || deltaResp.TasksUpsert["t2"] == nil || deltaResp.ReadyTasks == nil {
+		t.Fatalf("unexpected delta response=%+v err=%v", deltaResp, err)
+	}
+
+	// Unknown since_seq misses baseline -> cleanly falls back to full ?view=ui snapshot.
+	missRec := authedGet("/api/swarms/"+s1.SwarmID+"?view=ui&since_seq=999999", nil)
+	if missRec.Code != http.StatusOK {
+		t.Fatalf("delta miss fallback code=%d", missRec.Code)
+	}
+	var missResp struct {
+		Delta bool   `json:"delta"`
+		View  string `json:"view"`
+	}
+	if err := json.Unmarshal(decodeRecBody(t, missRec), &missResp); err != nil || missResp.Delta || missResp.View != "ui" {
+		t.Fatalf("delta miss should return full ui view, got %+v err=%v", missResp, err)
+	}
+
+	// 6. GET /api/conversations/{convId}/swarm?view=ui (+ ETag/304 + since_seq delta).
+	convRec := authedGet("/api/conversations/"+coordConv+"/swarm?view=ui", nil)
+	if convRec.Code != http.StatusOK || convRec.Header().Get("ETag") == "" || convRec.Header().Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("conv swarm ?view=ui code=%d etag=%q uncomp=%q", convRec.Code, convRec.Header().Get("ETag"), convRec.Header().Get("X-Uncompressed-Bytes"))
+	}
+	if convRec.Header().Get("Cache-Control") != "private, max-age=0, must-revalidate" {
+		t.Fatalf("conv swarm Cache-Control=%q", convRec.Header().Get("Cache-Control"))
+	}
+	var convSnap struct {
+		View            string                 `json:"view"`
+		Member          string                 `json:"member"`
+		Memberships     []swarm.ConvMembership `json:"memberships"`
+		BlackboardCount int                    `json:"blackboard_count"`
+		Swarm           struct {
+			SwarmID  string `json:"swarm_id"`
+			BoardSeq uint64 `json:"board_seq"`
+		} `json:"swarm"`
+	}
+	if err := json.Unmarshal(decodeRecBody(t, convRec), &convSnap); err != nil || convSnap.View != "ui" || convSnap.Member != swarm.RoleCoordinator || convSnap.Swarm.SwarmID != s1.SwarmID || len(convSnap.Memberships) != 1 || convSnap.BlackboardCount != 1 {
+		t.Fatalf("conv swarm payload=%+v err=%v", convSnap, err)
+	}
+	if rec304 := authedGet("/api/conversations/"+coordConv+"/swarm?view=ui", map[string]string{"If-None-Match": convRec.Header().Get("ETag")}); rec304.Code != http.StatusNotModified {
+		t.Fatalf("conv swarm 304 got %d", rec304.Code)
+	}
+	_, err = h.Swarms.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: s1.SwarmID, CallerConvID: coordConv, Name: "t3", Purpose: "third task", Witnesses: []string{"v1"},
+	})
+	srvMust(t, err)
+	convDeltaRec := authedGet("/api/conversations/"+coordConv+"/swarm?view=ui&since_seq="+strconv.FormatUint(convSnap.Swarm.BoardSeq, 10), nil)
+	var convDelta struct {
+		Delta       bool           `json:"delta"`
+		TasksUpsert map[string]any `json:"tasks_upsert"`
+	}
+	if convDeltaRec.Code != http.StatusOK || json.Unmarshal(decodeRecBody(t, convDeltaRec), &convDelta) != nil || !convDelta.Delta || convDelta.TasksUpsert["t3"] == nil {
+		t.Fatalf("conv delta failed code=%d payload=%+v", convDeltaRec.Code, convDelta)
+	}
+
+	// 7. GET /api/swarms caching, ETag/304, invalidation on new swarm, and ?limit/?offset pagination.
+	list1 := authedGet("/api/swarms", nil)
+	if list1.Code != http.StatusOK || list1.Header().Get("ETag") == "" || list1.Header().Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("GET /api/swarms code=%d etag=%q uncomp=%q", list1.Code, list1.Header().Get("ETag"), list1.Header().Get("X-Uncompressed-Bytes"))
+	}
+	if rec304 := authedGet("/api/swarms", map[string]string{"If-None-Match": list1.Header().Get("ETag")}); rec304.Code != http.StatusNotModified {
+		t.Fatalf("GET /api/swarms 304 got %d", rec304.Code)
+	}
+	_ = mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: "UI Memory Swarm 2", GoalPurpose: "Pagination check", CoordinatorConvID: "conv-uimem-2"})
+	_ = mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: "UI Memory Swarm 3", GoalPurpose: "Pagination check", CoordinatorConvID: "conv-uimem-3"})
+	list2 := authedGet("/api/swarms", map[string]string{"If-None-Match": list1.Header().Get("ETag")})
+	if list2.Code != http.StatusOK {
+		t.Fatalf("GET /api/swarms after new swarm should invalidate cache, got %d", list2.Code)
+	}
+	pageRec := authedGet("/api/swarms?limit=1&offset=1", nil)
+	var pageResp struct {
+		Swarms []swarmListSummary `json:"swarms"`
+		Total  int                `json:"total"`
+		Offset int                `json:"offset"`
+		Limit  int                `json:"limit"`
+	}
+	if pageRec.Code != http.StatusOK || json.Unmarshal(decodeRecBody(t, pageRec), &pageResp) != nil || len(pageResp.Swarms) != 1 || pageResp.Total != 3 || pageResp.Offset != 1 || pageResp.Limit != 1 {
+		t.Fatalf("GET /api/swarms paginated mismatch code=%d resp=%+v", pageRec.Code, pageResp)
+	}
+
+	// 8. Mutation routes with ?view=ui return projected swarm + X-Uncompressed-Bytes.
+	postUI := func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("X-Sidecar-Token", "tok-ui-mem-routes")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+	holdRec := postUI("/api/swarms/"+s1.SwarmID+"/tasks/t1/hold?view=ui", map[string]any{"reason": "pause"})
+	var mutResp struct {
+		View  string `json:"view"`
+		Swarm struct {
+			ConstitutionalL0Omitted bool `json:"constitutional_l0_omitted"`
+		} `json:"swarm"`
+	}
+	if holdRec.Code != http.StatusOK || holdRec.Header().Get("X-Uncompressed-Bytes") == "" || json.Unmarshal(decodeRecBody(t, holdRec), &mutResp) != nil || mutResp.View != "ui" || !mutResp.Swarm.ConstitutionalL0Omitted {
+		t.Fatalf("hold ?view=ui mismatch code=%d uncomp=%q resp=%+v", holdRec.Code, holdRec.Header().Get("X-Uncompressed-Bytes"), mutResp)
+	}
+	archTrue := true
+	archRec := postUI("/api/swarms/"+s1.SwarmID+"/archive?view=ui", map[string]any{"archived": &archTrue})
+	mutResp = struct {
+		View  string `json:"view"`
+		Swarm struct {
+			ConstitutionalL0Omitted bool `json:"constitutional_l0_omitted"`
+		} `json:"swarm"`
+	}{}
+	if archRec.Code != http.StatusOK || archRec.Header().Get("X-Uncompressed-Bytes") == "" || json.Unmarshal(decodeRecBody(t, archRec), &mutResp) != nil || mutResp.View != "ui" || !mutResp.Swarm.ConstitutionalL0Omitted {
+		t.Fatalf("archive ?view=ui mismatch code=%d uncomp=%q resp=%+v", archRec.Code, archRec.Header().Get("X-Uncompressed-Bytes"), mutResp)
+	}
+
+	// 9. Health endpoint uses CountRuns (zero-clone) and reports exact counts.
+	totalRuns, activeRuns := h.Srv.cfg.Manager.CountRuns()
+	if totalRuns != 0 || activeRuns != 0 {
+		t.Fatalf("expected 0/0 runs initially, got %d/%d", totalRuns, activeRuns)
+	}
+	var healthResp struct {
+		TotalRuns  int `json:"total_runs"`
+		ActiveRuns int `json:"active_runs"`
+	}
+	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/health", nil, &healthResp)
+	if healthResp.TotalRuns != 0 || healthResp.ActiveRuns != 0 {
+		t.Fatalf("health runs mismatch: %+v", healthResp)
+	}
+
+	// 10. GET /tasks/{task}, /members/{name}, and /api/workspaces/graph compress with exact X-Uncompressed-Bytes.
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"task_detail", "/api/swarms/" + s1.SwarmID + "/tasks/t1"},
+		{"member_detail", "/api/swarms/" + s1.SwarmID + "/members/w1"},
+	} {
+		rec := authedGet(tc.path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("%s expected gzip encoding, got %q", tc.name, rec.Header().Get("Content-Encoding"))
+		}
+		decoded := decodeRecBody(t, rec)
+		if gotLen := rec.Header().Get("X-Uncompressed-Bytes"); gotLen != strconv.Itoa(len(decoded)) {
+			t.Fatalf("%s X-Uncompressed-Bytes=%q, want %d", tc.name, gotLen, len(decoded))
+		}
+		if rec.Header().Get("Cache-Control") != "private, max-age=0, must-revalidate" {
+			t.Fatalf("%s Cache-Control=%q", tc.name, rec.Header().Get("Cache-Control"))
+		}
+		etag := rec.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("%s missing ETag", tc.name)
+		}
+		if rec304 := authedGet(tc.path, map[string]string{"If-None-Match": etag}); rec304.Code != http.StatusNotModified {
+			t.Fatalf("%s ETag 304 got %d", tc.name, rec304.Code)
+		}
+	}
+	if pinRec := authedGet("/api/swarms/"+s1.SwarmID+"/members/w1/pin-replay", nil); pinRec.Code != http.StatusOK || pinRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("pin-replay must retain no-store: code=%d cc=%q", pinRec.Code, pinRec.Header().Get("Cache-Control"))
+	}
+
+	wsDir := t.TempDir()
+	sWS := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title:             "Workspace Graph Compression Swarm",
+		GoalPurpose:       strings.Repeat("workspace graph compression payload ", 60),
+		CoordinatorConvID: "conv-uimem-ws",
+		WorkspaceURIs:     []string{"file://" + wsDir},
+	})
+	wsRec := authedGet("/api/workspaces/graph?swarm_id="+sWS.SwarmID, nil)
+	if wsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/workspaces/graph status=%d body=%s", wsRec.Code, wsRec.Body.String())
+	}
+	wsDecoded := decodeRecBody(t, wsRec)
+	if gotLen := wsRec.Header().Get("X-Uncompressed-Bytes"); gotLen != strconv.Itoa(len(wsDecoded)) {
+		t.Fatalf("GET /api/workspaces/graph X-Uncompressed-Bytes=%q, want %d", gotLen, len(wsDecoded))
+	}
+	if len(wsDecoded) >= gzipMinJSONBytes && wsRec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET /api/workspaces/graph (%d bytes) expected gzip, got %q", len(wsDecoded), wsRec.Header().Get("Content-Encoding"))
+	}
+	if wsRec.Header().Get("Vary") != "Accept-Encoding" || wsRec.Header().Get("ETag") == "" || wsRec.Header().Get("Cache-Control") != "private, max-age=0, must-revalidate" {
+		t.Fatalf("GET /api/workspaces/graph headers=%v", wsRec.Header())
+	}
+	wsEmptyRec := authedGet("/api/workspaces/graph?ws=nonexistent_ws", nil)
+	wsEmptyDecoded := decodeRecBody(t, wsEmptyRec)
+	if wsEmptyRec.Code != http.StatusOK || wsEmptyRec.Header().Get("X-Uncompressed-Bytes") != strconv.Itoa(len(wsEmptyDecoded)) {
+		t.Fatalf("GET /api/workspaces/graph empty status=%d uncomp=%q want=%d", wsEmptyRec.Code, wsEmptyRec.Header().Get("X-Uncompressed-Bytes"), len(wsEmptyDecoded))
+	}
+}
+
+func TestServer_MCPHTTPDoneChannelAndCacheInvalidation(t *testing.T) {
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.Token = "tok-mcp-done-inv"
+		c.HMACKey = "hmac-mcp-done-inv-secret"
+		c.LS = &stubLS{}
+		c.MCP = &mcp.Executor{Swarms: c.Swarms, LS: c.LS, Token: c.Token, HMACKey: c.HMACKey}
+	})
+	ts := mustLiveServer(t, h.Handler)
+
+	// 1. GET /mcp SSE stream shuts down immediately via eventHub.doneCh() on Server.Close() (no 100ms ticker).
+	sseReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/mcp", nil)
+	sseReq.Header.Set("X-Sidecar-Token", "tok-mcp-done-inv")
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	srvMust(t, err)
+	buf := make([]byte, 64)
+	n, err := sseResp.Body.Read(buf)
+	srvMust(t, err)
+	if !strings.Contains(string(buf[:n]), ": connected") {
+		t.Fatalf("expected : connected banner, got %q", string(buf[:n]))
+	}
+	closedCh := make(chan error, 1)
+	go func() {
+		_, rerr := io.ReadAll(sseResp.Body)
+		_ = sseResp.Body.Close()
+		closedCh <- rerr
+	}()
+	start := time.Now()
+	h.Srv.Close()
+	select {
+	case <-closedCh:
+		if dur := time.Since(start); dur > 500*time.Millisecond {
+			t.Fatalf("GET /mcp took too long to close on Server.Close(): %v", dur)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("GET /mcp did not close promptly when Server.Close() closed eventHub.doneCh()")
+	}
+
+	// 2. Fresh server: POST /mcp tools/call nex_blackboard_put invalidates snapshotCache and swarmListCache.
+	h2 := newServerTestHarness(t, true, func(c *Config) {
+		c.Token = "tok-mcp-inv2"
+		c.HMACKey = "hmac-mcp-inv2-secret"
+		c.LS = &stubLS{}
+		c.MCP = &mcp.Executor{Swarms: c.Swarms, LS: c.LS, Token: c.Token, HMACKey: c.HMACKey}
+	})
+	coordConv := "conv-mcp-inv-coord"
+	sw := mustInitSwarm(t, h2.Swarms, swarm.InitSwarmRequest{
+		Title: "MCP Inv Swarm", GoalPurpose: "Verify MCP HTTP invalidates caches", CoordinatorConvID: coordConv,
+	})
+	// Prime both snapshotCache and swarmListCache.
+	r1 := httptest.NewRequest(http.MethodGet, "/api/swarms/"+sw.SwarmID+"?view=ui", nil)
+	r1.Header.Set("X-Sidecar-Token", "tok-mcp-inv2")
+	rec1 := httptest.NewRecorder()
+	h2.Handler.ServeHTTP(rec1, r1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("prime swarm status=%d", rec1.Code)
+	}
+	etagBefore := rec1.Header().Get("ETag")
+	l1 := httptest.NewRequest(http.MethodGet, "/api/swarms", nil)
+	l1.Header.Set("X-Sidecar-Token", "tok-mcp-inv2")
+	lRec1 := httptest.NewRecorder()
+	h2.Handler.ServeHTTP(lRec1, l1)
+	listETagBefore := lRec1.Header().Get("ETag")
+
+	// Call nex_blackboard_put via /mcp using X-Nectere-Conv-ID + HMAC signature.
+	rpcBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "nex_blackboard_put",
+			"arguments": map[string]any{
+				"swarm_id": sw.SwarmID,
+				"kind":     "finding",
+				"domain":   "test",
+				"title":    "MCP HTTP Finding",
+				"body":     "invalidates caches",
+			},
+		},
+	})
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(rpcBody))
+	mcpReq.Header.Set("X-Sidecar-Token", "tok-mcp-inv2")
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set(HeaderConvID, coordConv)
+	mcpReq.Header.Set(HeaderConvSig, activeconv.SignCaller("hmac-mcp-inv2-secret", coordConv, 0, "mcp_conv_header"))
+	mcpRec := httptest.NewRecorder()
+	h2.Handler.ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusOK {
+		t.Fatalf("POST /mcp status=%d body=%s", mcpRec.Code, mcpRec.Body.String())
+	}
+
+	// Snapshot ETag and list ETag must both have changed!
+	r2 := httptest.NewRequest(http.MethodGet, "/api/swarms/"+sw.SwarmID+"?view=ui", nil)
+	r2.Header.Set("X-Sidecar-Token", "tok-mcp-inv2")
+	r2.Header.Set("If-None-Match", etagBefore)
+	rec2 := httptest.NewRecorder()
+	h2.Handler.ServeHTTP(rec2, r2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 after MCP blackboard put invalidated snapshotCache, got %d", rec2.Code)
+	}
+	l2 := httptest.NewRequest(http.MethodGet, "/api/swarms", nil)
+	l2.Header.Set("X-Sidecar-Token", "tok-mcp-inv2")
+	l2.Header.Set("If-None-Match", listETagBefore)
+	lRec2 := httptest.NewRecorder()
+	h2.Handler.ServeHTTP(lRec2, l2)
+	if lRec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 after MCP blackboard put invalidated swarmListCache, got %d", lRec2.Code)
+	}
 }

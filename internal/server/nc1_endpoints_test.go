@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -83,5 +87,78 @@ func TestHandleSwarmWaitFor_Endpoint(t *testing.T) {
 	hNoSw := newServerTestHarness(t, false, func(c *Config) { c.Token = "tok-wf"; c.LS = nil })
 	if code503 := hNoSw.recJSON(t, http.MethodGet, "/api/swarms/any/waitfor", nil, nil); code503 != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when Swarms is nil, got %d", code503)
+	}
+}
+
+func TestHandleSwarmBoardFormatAndBlackboardLimit(t *testing.T) {
+	ctx := context.Background()
+	h := newServerTestHarness(t, true, func(c *Config) { c.Token = "tok-bb-fmt"; c.LS = nil })
+	coordConv := "conv-coord-bbfmt"
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Board Format & BB Limit Test", GoalPurpose: "Verify board compact/full format and blackboard default limit=200", CoordinatorConvID: coordConv,
+	})
+	longText := strings.Repeat("board-entry-payload-", 40)
+	_, err := h.Swarms.PostBoard(swarm.PostBoardRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Text: longText,
+	})
+	srvMust(t, err)
+	for i := 0; i < 205; i++ {
+		_, err := h.Swarms.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+			SwarmID: snap.SwarmID, CallerConvID: coordConv, Kind: swarm.BlackboardKindFinding,
+			Domain: "scale", Title: "BB entry " + strconv.Itoa(i), Body: "body",
+		})
+		srvMust(t, err)
+	}
+
+	authedGet := func(path string, inm string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Sidecar-Token", "tok-bb-fmt")
+		req.Header.Set("Accept-Encoding", "gzip")
+		if inm != "" {
+			req.Header.Set("If-None-Match", inm)
+		}
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Board: ?format=compact (and default when ?view=ui) vs ?format=full, with ETag/304 & X-Uncompressed-Bytes.
+	bCompact := authedGet("/api/swarms/"+snap.SwarmID+"/board?format=compact", "")
+	if bCompact.Code != http.StatusOK || bCompact.Header().Get("ETag") == "" || bCompact.Header().Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("board compact code=%d etag=%q uncomp=%q", bCompact.Code, bCompact.Header().Get("ETag"), bCompact.Header().Get("X-Uncompressed-Bytes"))
+	}
+	if b304 := authedGet("/api/swarms/"+snap.SwarmID+"/board?format=compact", bCompact.Header().Get("ETag")); b304.Code != http.StatusNotModified {
+		t.Fatalf("board compact 304 got %d", b304.Code)
+	}
+	bUI := authedGet("/api/swarms/"+snap.SwarmID+"/board?view=ui", "")
+	bFull := authedGet("/api/swarms/"+snap.SwarmID+"/board?format=full", "")
+	var rCompact, rUI, rFull swarm.BoardWindowResult
+	if json.Unmarshal(decodeRecBody(t, bCompact), &rCompact) != nil ||
+		json.Unmarshal(decodeRecBody(t, bUI), &rUI) != nil ||
+		json.Unmarshal(decodeRecBody(t, bFull), &rFull) != nil {
+		t.Fatalf("failed decoding board responses")
+	}
+	if rCompact.Format != "compact" || rUI.Format != "compact" || rFull.Format != "full" {
+		t.Fatalf("board formats mismatch: compact=%q ui=%q full=%q", rCompact.Format, rUI.Format, rFull.Format)
+	}
+
+	// Blackboard: default limit=200 (205 stored -> returns 200), compressed + ETag/304 + X-Uncompressed-Bytes.
+	bbDef := authedGet("/api/swarms/"+snap.SwarmID+"/blackboard", "")
+	if bbDef.Code != http.StatusOK || bbDef.Header().Get("ETag") == "" || bbDef.Header().Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("blackboard default code=%d etag=%q uncomp=%q", bbDef.Code, bbDef.Header().Get("ETag"), bbDef.Header().Get("X-Uncompressed-Bytes"))
+	}
+	var bbResp struct {
+		Entries []swarm.BlackboardEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(decodeRecBody(t, bbDef), &bbResp); err != nil || len(bbResp.Entries) != 200 {
+		t.Fatalf("blackboard default limit expected 200 entries, got %d err=%v", len(bbResp.Entries), err)
+	}
+	if bb304 := authedGet("/api/swarms/"+snap.SwarmID+"/blackboard", bbDef.Header().Get("ETag")); bb304.Code != http.StatusNotModified {
+		t.Fatalf("blackboard 304 got %d", bb304.Code)
+	}
+	bbAll := authedGet("/api/swarms/"+snap.SwarmID+"/blackboard?limit=5000", "")
+	bbResp.Entries = nil
+	if bbAll.Code != http.StatusOK || json.Unmarshal(decodeRecBody(t, bbAll), &bbResp) != nil || len(bbResp.Entries) != 205 {
+		t.Fatalf("blackboard explicit limit=5000 (clamped to 1000) expected 205 entries, got %d code=%d", len(bbResp.Entries), bbAll.Code)
 	}
 }

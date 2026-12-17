@@ -57,8 +57,9 @@
   const AUTHZ_REASONS = new Set(["hello_unverified", "not_allowlisted", "inbound_unallowlisted", "unallowlisted_worker", "workspace_only_peer", "peer_rejects_self", "auth_breaker_quarantined"]);
   const AGENT_AUTH_REASONS = new Set(["auth_unhealthy", "auth_probe_stale", "auth_expiring_soon"]);
 
+  const PEER_ROW_CAP = 40;
   let meshOpen = true, selectedPolicy = "auto_resource", progressStyle = "breakout";
-  let policyWriteSeq = 0, userChangedPolicy = false, isSyncing = false, liveTimer = null;
+  let policyWriteSeq = 0, userChangedPolicy = false, isSyncing = false, liveTimer = null, lastLiveActive = false, lastRenderSig = "";
   let appHost = null;
 
   const normalizePolicy = (v) => { const s = String(v || "").trim().toLowerCase(); return VALID_POLICIES.has(s) ? s : "auto_resource"; };
@@ -186,16 +187,21 @@
   }
 
   function syncAutoRefresh(active) {
-    if (active && !liveTimer && typeof setInterval === "function") {
+    lastLiveActive = Boolean(active);
+    const shouldRun = lastLiveActive && !document.hidden;
+    if (shouldRun && !liveTimer && typeof setInterval === "function") {
       liveTimer = setInterval(() => {
-        if ((typeof document.visibilityState === "undefined" || document.visibilityState !== "hidden") && appHost && !appHost.isRefreshing()) {
+        if (!document.hidden && (typeof document.visibilityState === "undefined" || document.visibilityState !== "hidden") && appHost && !appHost.isRefreshing()) {
           appHost.refresh();
         }
       }, 10000);
-    } else if (!active && liveTimer && typeof clearInterval === "function") {
+    } else if (!shouldRun && liveTimer && typeof clearInterval === "function") {
       clearInterval(liveTimer);
       liveTimer = null;
     }
+  }
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => syncAutoRefresh(lastLiveActive));
   }
 
   function updateLiveIndicator() {
@@ -304,6 +310,10 @@
     const dualLane = Boolean(sc.dual_lane_enabled), outcomesV1 = Boolean(sc.outcomes_negotiated);
     const liveActive = configured && bridgeState !== "unavailable";
     syncAutoRefresh(configured && bridgeState !== "unavailable");
+    const peersSig = peers.slice(0, PEER_ROW_CAP).map((p) => p ? [p.peer_short_id || p.peer_number || "", p.state || "", p.online ? 1 : 0, p.eligible ? 1 : 0, p.free_slots || 0, p.rtt_ms || 0, p.ineligible_reason || ""].join(":") : "").join(",");
+    const renderSig = [configured ? 1 : 0, bridgeState, reconnectAttempt, lastError, totalCount, onlineCount, eligibleCount, sc.local_active_workers || 0, sc.local_free_slots ?? "", selectedPolicy, progressStyle, meshOpen ? 1 : 0, peersSig].join("|");
+    if (renderSig === lastRenderSig && appHost.contentEl.firstChild) return;
+    lastRenderSig = renderSig;
 
     let totalFree = 0, totalMax = 0, bestRTT = 0, gitRefCount = 0, freshCount = 0, staleCount = 0;
     const nowMs = Date.now();
@@ -410,7 +420,10 @@
         if (bridgeMsg) {
           html += '<div class="alert-box' + (isBridgeUnavailable ? " err" : "") + '"><div>' + esc(bridgeMsg) + "</div></div>";
         }
-        html += '<div class="peer-list">' + peers.filter(Boolean).map((p) => renderPeerRow(p, outcomesV1, nowMs)).join("") + "</div>";
+        const cleanPeers = peers.filter(Boolean);
+        const shownPeers = cleanPeers.slice(0, PEER_ROW_CAP);
+        const peerFoot = cleanPeers.length > PEER_ROW_CAP ? '<div class="status-note" style="padding:4px 6px;">Showing ' + shownPeers.length + " of " + cleanPeers.length + " peers.</div>" : "";
+        html += '<div class="peer-list">' + shownPeers.map((p) => renderPeerRow(p, outcomesV1, nowMs)).join("") + peerFoot + "</div>";
       }
       html += '<div id="action-note" class="status-note"></div></div>';
     }

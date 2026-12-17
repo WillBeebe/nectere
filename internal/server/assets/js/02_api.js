@@ -97,42 +97,306 @@
       },
     };
   }
-  const ETAG_CACHE_MAX = 64;
-  const ETAG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+  const ETAG_CACHE_MAX = 16;
+  const ETAG_CACHE_MAX_BYTES = 4 * 1024 * 1024;
   const DETAIL_CACHE_MAX = 32;
+  const SSE_BUF_MAX = 512 * 1024;
   const etagCache = new Map();
   let etagCacheBytes = 0;
   const detailCache = new Map();
   const detailInFlight = new Map();
   const swarmBoardSeqs = new Map();
 
-  function estimatePayloadBytes(val, headers) {
-    const cl = headers ? Number(readRespHeader(headers, 'Content-Length')) : 0;
-    if (Number.isFinite(cl) && cl > 0) return cl;
+  const approxBytesMap = (N._approxBytesMap = N._approxBytesMap || (typeof WeakMap !== 'undefined' ? new WeakMap() : null));
+  function setApproxBytes(obj, bytes) {
+    const n = Number(bytes);
+    if (!approxBytesMap || !obj || typeof obj !== 'object' || !Number.isFinite(n) || n <= 0) return;
+    approxBytesMap.set(obj, Math.round(n));
+  }
+  function getApproxBytes(obj) {
+    if (!approxBytesMap || !obj || typeof obj !== 'object') return 0;
+    return approxBytesMap.get(obj) || 0;
+  }
+  if (!N.setApproxBytes) N.setApproxBytes = setApproxBytes;
+  if (!N.getApproxBytes) N.getApproxBytes = getApproxBytes;
+
+  function isHostOccluded() {
+    if (typeof document !== 'undefined' && document.hidden) return true;
+    if (root.sidecar?.isHostOccluded?.()) return true;
+    if (typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-host-occluded') === '1') return true;
+    return false;
+  }
+
+  function detachString(s) {
+    if (!s) return '';
+    if (s.length > 4096) return JSON.parse(JSON.stringify(s));
+    return s.split('').join('');
+  }
+
+  function estimateObjectBytes(val) {
+    if (typeof N._estimateObjectBytes === 'function') return N._estimateObjectBytes(val);
     if (val === null || val === undefined) return 8;
     if (typeof val === 'string') return val.length * 2 + 16;
     if (typeof val !== 'object') return 16;
-    let bytes = 0;
-    let visited = 0;
-    const stack = [val];
-    while (stack.length && visited < 2000) {
-      const cur = stack.pop();
-      visited += 1;
-      if (cur === null || cur === undefined) { bytes += 8; continue; }
-      if (typeof cur === 'string') { bytes += cur.length * 2 + 16; continue; }
-      if (typeof cur !== 'object') { bytes += 16; continue; }
-      if (Array.isArray(cur)) {
-        bytes += 32 + cur.length * 8;
-        const cap = Math.min(cur.length, 64);
-        for (let i = 0; i < cap; i += 1) stack.push(cur[i]);
-      } else {
-        const keys = Object.keys(cur);
-        bytes += 48 + keys.length * 24;
-        const cap = Math.min(keys.length, 64);
-        for (let i = 0; i < cap; i += 1) stack.push(cur[keys[i]]);
+    const budget = { left: 4096 };
+    const visiting = new Set();
+    const measure = (node, depth) => {
+      if (node === null || node === undefined) return 8;
+      if (typeof node === 'string') return node.length * 2 + 16;
+      if (typeof node !== 'object') return 16;
+      if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer) return node.byteLength + 32;
+      if (depth > 0) { const c = getApproxBytes(node); if (c > 0) return c; }
+      if (visiting.has(node)) return 16;
+      if (depth >= 10) return Array.isArray(node) ? (32 + node.length * 64) : (48 + Object.keys(node).length * 64);
+      budget.left -= 1;
+      visiting.add(node);
+      try {
+        const isArr = Array.isArray(node);
+        const keys = isArr ? null : Object.keys(node);
+        const len = isArr ? node.length : keys.length;
+        const overhead = isArr ? (32 + len * 8) : (48 + len * 24);
+        if (!len) return overhead;
+        const k = Math.min(len, !isArr && depth === 0 ? 64 : (depth <= 3 ? 32 : 16));
+        let [sum, actual] = [0, 0];
+        for (let i = 0; i < k; i += 1) {
+          if (i > 0 && budget.left <= 0) break;
+          const idx = len <= k ? i : (k === 1 ? 0 : Math.floor((i * (len - 1)) / (k - 1)));
+          sum += isArr ? measure(node[idx], depth + 1) : (keys[idx].length * 2 + measure(node[keys[idx]], depth + 1));
+          actual += 1;
+        }
+        return overhead + (actual > 0 ? Math.round((sum / actual) * len) : 0);
+      } finally { visiting.delete(node); }
+    };
+    return measure(val, 0);
+  }
+
+  function estimatePayloadBytes(val, headers) {
+    const uncomp = headers ? Number(readRespHeader(headers, 'X-Uncompressed-Bytes')) : 0;
+    if (Number.isFinite(uncomp) && uncomp > 0) return Math.round(uncomp * 3);
+    if (headers) {
+      const ce = String(readRespHeader(headers, 'Content-Encoding') || '').trim().toLowerCase();
+      if (!ce || ce === 'identity') {
+        const cl = Number(readRespHeader(headers, 'Content-Length'));
+        if (Number.isFinite(cl) && cl > 0) return Math.round(cl * 3);
       }
     }
-    return bytes;
+    return estimateObjectBytes(val);
+  }
+
+  // Lazy JS asset chunk loader (singleflight, zero-overhead when full /app.js is loaded).
+  const VALID_CHUNKS = new Set(['backdrop', 'celestial', 'workspace-graph', 'panels', 'example']);
+  const loadedChunks = new Set();
+  const chunkInFlight = new Map();
+  function isChunkLoaded(name) {
+    const clean = String(name || '').trim();
+    if (!VALID_CHUNKS.has(clean)) return false;
+    if (loadedChunks.has(clean)) return true;
+    let present = false;
+    if (clean === 'backdrop') {
+      present = Boolean(N._graphInternals?.createLivingAsciiGrid || N._backdropLoaded
+        || typeof N.graph?.createLivingAsciiGrid === 'function'
+        || (N.livingGrid && typeof N.livingGrid.setTheme === 'function'));
+    } else if (clean === 'celestial') {
+      present = Boolean((N.celestial && typeof N.celestial.draw === 'function') || N._celestialLoaded);
+    } else if (clean === 'workspace-graph') {
+      present = Boolean(N.wsGraph && typeof N.wsGraph.render === 'function');
+    } else if (clean === 'panels') {
+      present = Boolean(N._panelsLoaded || typeof N.swarm?.renderSwarmDetailInspector === 'function'
+        || (typeof N.swarm?.renderDetailInspector === 'function' && typeof N.outcome?.render === 'function'));
+    } else if (clean === 'example') {
+      present = Boolean(N.examplePlan && typeof N.examplePlan.show === 'function');
+    }
+    if (present) loadedChunks.add(clean);
+    return present;
+  }
+  function loadChunk(name) {
+    const clean = String(name || '').trim();
+    if (!VALID_CHUNKS.has(clean)) return Promise.resolve(false);
+    if (isChunkLoaded(clean)) return Promise.resolve(true);
+    if (chunkInFlight.has(clean)) return chunkInFlight.get(clean);
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return Promise.resolve(false);
+    }
+    const host = document.head || document.body;
+    if (!host || typeof host.appendChild !== 'function') return Promise.resolve(false);
+    const p = new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = `/app-${clean}.js`;
+      script.async = true;
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        chunkInFlight.delete(clean);
+        if (ok) loadedChunks.add(clean);
+        else safeTry(() => script.parentNode?.removeChild?.(script));
+        resolve(Boolean(ok));
+      };
+      script.onload = () => finish(true);
+      script.onerror = () => finish(false);
+      try {
+        host.appendChild(script);
+      } catch (_) {
+        finish(false);
+      }
+    });
+    chunkInFlight.set(clean, p);
+    return p;
+  }
+  N.chunks = { load: loadChunk, isLoaded: isChunkLoaded };
+
+  // SharedWorker multiplexed SSE + singleflight 4 MiB GET cache bridge (falls back cleanly to BroadcastChannel/fetch).
+  const readAuthToken = () => {
+    const injected = typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__ !== null
+      ? window.__ANTIGRAVITY_SIDECAR_CONFIG__.token : '';
+    return String(injected || urlParams.get('token') || '');
+  };
+  const swBridge = {
+    worker: null,
+    port: null,
+    ready: false,
+    failed: false,
+    connecting: null,
+    reqSeq: 0,
+    pendingFetches: new Map(),
+    streamHandlers: new Set(),
+    lastStatus: 'polling',
+    clientId: '',
+  };
+  function canUseSharedWorker() {
+    if (swBridge.failed || typeof SharedWorker !== 'function') return false;
+    const proto = String(window.location?.protocol || '');
+    return proto === 'http:' || proto === 'https:';
+  }
+  function failSharedWorker() {
+    if (swBridge.failed) return;
+    swBridge.failed = true;
+    swBridge.ready = false;
+    const oldPort = swBridge.port;
+    swBridge.port = null;
+    swBridge.worker = null;
+    safeTry(() => oldPort?.close?.());
+    for (const [, p] of swBridge.pendingFetches.entries()) {
+      p.resolve(null);
+    }
+    swBridge.pendingFetches.clear();
+    for (const h of Array.from(swBridge.streamHandlers)) {
+      safeTry(() => h.onWorkerUnavailable?.());
+    }
+  }
+  function ensureSharedWorker() {
+    if (!canUseSharedWorker()) return Promise.resolve(false);
+    if (swBridge.ready && swBridge.port) return Promise.resolve(true);
+    if (swBridge.connecting) return swBridge.connecting;
+    swBridge.connecting = new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        swBridge.connecting = null;
+        if (!ok) failSharedWorker();
+        resolve(ok);
+      };
+      try {
+        const w = new SharedWorker('/shared-worker.js', { name: 'nectere-shared-v1' });
+        const port = w.port;
+        if (!port) return done(false);
+        swBridge.worker = w;
+        swBridge.port = port;
+        if (!swBridge.clientId) swBridge.clientId = genTabId('swc');
+        const timeout = setTimeout(() => done(false), 1500);
+        w.onerror = () => {
+          clearTimeout(timeout);
+          if (settled) failSharedWorker();
+          else done(false);
+        };
+        port.onmessage = (ev) => {
+          const msg = ev?.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'welcome') {
+            clearTimeout(timeout);
+            swBridge.ready = true;
+            if (msg.status) swBridge.lastStatus = msg.status;
+            done(true);
+            return;
+          }
+          if (msg.type === 'fetch_result') {
+            const pend = swBridge.pendingFetches.get(msg.reqId);
+            if (pend) {
+              swBridge.pendingFetches.delete(msg.reqId);
+              pend.resolve(msg);
+            }
+            return;
+          }
+          if (msg.type === 'status') {
+            swBridge.lastStatus = msg.mode || 'polling';
+            for (const h of swBridge.streamHandlers) safeTry(() => h.onStatus?.(swBridge.lastStatus));
+            return;
+          }
+          if (msg.type === 'event') {
+            for (const h of swBridge.streamHandlers) safeTry(() => h.onEvent?.(msg.eventName, msg.payload || {}));
+            return;
+          }
+          if (msg.type === 'auth_expired') {
+            N.ui?.setAuthExpired?.(true);
+          }
+        };
+        port.onmessageerror = () => {
+          clearTimeout(timeout);
+          if (settled) failSharedWorker();
+          else done(false);
+        };
+        if (typeof port.start === 'function') port.start();
+        port.postMessage({
+          type: 'hello',
+          clientId: swBridge.clientId,
+          token: readAuthToken(),
+          paused: isHostOccluded(),
+          subscribe: false,
+        });
+      } catch (_) {
+        done(false);
+      }
+    });
+    return swBridge.connecting;
+  }
+  function workerFetchCached(url, clientEtag, headers, signal, timeoutMs) {
+    if (!swBridge.ready || !swBridge.port) return Promise.resolve(null);
+    const reqId = ++swBridge.reqSeq;
+    return new Promise((resolve) => {
+      let timer = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        signal?.removeEventListener?.('abort', onAbort);
+      };
+      const finish = (val) => {
+        swBridge.pendingFetches.delete(reqId);
+        cleanup();
+        resolve(val);
+      };
+      const onAbort = () => finish({ _aborted: true });
+      if (signal?.aborted) return finish({ _aborted: true });
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      if (timeoutMs > 0) timer = setTimeout(() => finish(null), timeoutMs);
+      swBridge.pendingFetches.set(reqId, { resolve: finish });
+      try {
+        swBridge.port.postMessage({
+          type: 'fetch', reqId, url, clientEtag: clientEtag || '',
+          token: readAuthToken(), etag: true, headers: headers || undefined,
+        });
+      } catch (_) {
+        failSharedWorker();
+        finish(null);
+      }
+    });
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const byeWorker = () => {
+      if (swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'bye' }));
+    };
+    window.addEventListener('pagehide', byeWorker);
+    window.addEventListener('beforeunload', byeWorker);
   }
   function etagCacheDelete(key) {
     const prev = etagCache.get(key);
@@ -218,6 +482,26 @@
     }
   }
 
+  function finalizeApiJson(urlKey, useEtag, ok, status, data, respEtag, estBytes) {
+    if (!ok) {
+      const msg = status === 401
+        ? 'Sidecar session credentials expired.' : N.fmt.redactPaths(data?.error || `Request failed (${status})`);
+      if (status === 401) N.ui?.setAuthExpired?.(true);
+      throw Object.assign(new Error(msg), { status });
+    }
+    N.ui?.setAuthExpired?.(false);
+    setApproxBytes(data, estBytes);
+    if (data?.swarm && typeof data.swarm === 'object') setApproxBytes(data.swarm, estBytes);
+    if (useEtag) {
+      if (respEtag) etagCacheSet(urlKey, { etag: respEtag, data, bytes: estBytes });
+      else etagCacheDelete(urlKey);
+    }
+    if (data?.swarm?.swarm_id && data.swarm.board_seq !== undefined) {
+      noteSwarmBoardSeq(data.swarm.swarm_id, data.swarm.board_seq);
+    }
+    return data;
+  }
+
   async function api(path, opts = {}) {
     const isHigh = opts.priority === 'high' || String(opts.method || 'GET').toUpperCase() !== 'GET';
     const timeoutMs = opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : 15000;
@@ -228,6 +512,37 @@
       const { signal, cleanup, timedOut } = createTimeoutSignal(callerSignal, timeoutMs);
       try {
         const cachedEntry = useEtag ? lruMapGet(etagCache, urlKey) : null;
+        const hasExplicitInm = Boolean(forwardOpts.headers && readRespHeader(forwardOpts.headers, 'If-None-Match'));
+        if (useEtag && !hasExplicitInm && urlKey.startsWith('/') && canUseSharedWorker() && !forwardOpts.body) {
+          const workerOk = swBridge.ready || await ensureSharedWorker();
+          if (workerOk && swBridge.ready) {
+            const wRes = await workerFetchCached(urlKey, cachedEntry?.etag || '', forwardOpts.headers, signal, timeoutMs);
+            if (wRes?._aborted) throw abortErr();
+            if (wRes && wRes.status > 0) {
+              if (wRes.status === 304) {
+                if (wRes.sameAsClient) {
+                  N.ui?.setAuthExpired?.(false);
+                  if (cachedEntry) {
+                    const respEtag = wRes.etag || cachedEntry.etag;
+                    const estBytes = Number(wRes.bytes || cachedEntry.bytes || 0);
+                    etagCacheSet(urlKey, { etag: respEtag, data: cachedEntry.data, bytes: estBytes });
+                    return { _notModified: true, data: cachedEntry.data };
+                  }
+                  return { _notModified: true, data: null };
+                }
+                if (wRes.data !== undefined && wRes.data !== null) {
+                  const estBytes = Number(wRes.bytes || 0) || estimatePayloadBytes(wRes.data, null);
+                  return finalizeApiJson(urlKey, useEtag, true, 200, wRes.data, wRes.etag, estBytes);
+                }
+                N.ui?.setAuthExpired?.(false);
+                return { _notModified: true, data: (wRes.etag && cachedEntry?.etag === wRes.etag) ? cachedEntry.data : null };
+              }
+              const data = wRes.data || {};
+              const estBytes = Number(wRes.bytes || 0) || estimatePayloadBytes(data, null);
+              return finalizeApiJson(urlKey, useEtag, Boolean(wRes.ok), wRes.status, data, wRes.etag, estBytes);
+            }
+          }
+        }
         let fetchOpts = forwardOpts;
         if (cachedEntry?.etag) {
           const headers = forwardOpts.headers ? { ...forwardOpts.headers } : {};
@@ -247,22 +562,8 @@
           return { _notModified: true, data: null };
         }
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          const msg = resp.status === 401
-            ? 'Sidecar session credentials expired.' : N.fmt.redactPaths(data.error || `Request failed (${resp.status})`);
-          if (resp.status === 401) N.ui?.setAuthExpired?.(true);
-          throw Object.assign(new Error(msg), { status: resp.status });
-        }
-        N.ui?.setAuthExpired?.(false);
-        if (useEtag) {
-          const respEtag = readRespHeader(resp.headers, 'ETag');
-          if (respEtag) etagCacheSet(urlKey, { etag: respEtag, data, bytes: estimatePayloadBytes(data, resp.headers) });
-          else etagCacheDelete(urlKey);
-        }
-        if (data?.swarm?.swarm_id && data.swarm.board_seq !== undefined) {
-          noteSwarmBoardSeq(data.swarm.swarm_id, data.swarm.board_seq);
-        }
-        return data;
+        const estBytes = estimatePayloadBytes(data, resp.headers);
+        return finalizeApiJson(urlKey, useEtag, resp.ok, resp.status, data, readRespHeader(resp.headers, 'ETag'), estBytes);
       } catch (err) {
         if (timedOut() && !callerSignal?.aborted) throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
         throw err;
@@ -294,15 +595,17 @@
     if (!opts?.signal && !opts?.force && detailInFlight.has(flightKey)) {
       return detailInFlight.get(flightKey);
     }
-    const seg = kind === 'task' ? 'tasks' : 'members';
+    const seg = kind === 'task' ? 'tasks' : (kind === 'accord' ? 'accords' : 'members');
     const url = `/api/swarms/${encodeURIComponent(sid)}/${seg}/${encodeURIComponent(name)}`;
     const reqPromise = (async () => {
       try {
         const resp = await (N.api?.fetch || api)(url, {
           priority: 'high',
+          ...(opts?.etag ? { etag: true } : {}),
           ...(opts?.signal ? { signal: opts.signal } : {}),
         });
-        const item = resp && typeof resp === 'object' ? (resp[kind] ?? null) : null;
+        const payload = resp && resp._notModified ? resp.data : resp;
+        const item = payload && typeof payload === 'object' ? (payload[kind] ?? null) : null;
         if (item && typeof item === 'object') {
           const curKnown = getKnownSwarmBoardSeq(sid);
           if (curKnown <= effectiveSeq) {
@@ -322,6 +625,47 @@
   }
   const fetchSwarmTaskDetail = (swarmId, taskName, opts = {}) => fetchSwarmDetailItem('task', swarmId, taskName, opts);
   const fetchSwarmMemberDetail = (swarmId, memberName, opts = {}) => fetchSwarmDetailItem('member', swarmId, memberName, opts);
+  const getSwarmAccordDetail = (swarmId, gateId, opts = {}) => fetchSwarmDetailItem('accord', swarmId, gateId, opts);
+  function getSwarmDetails(swarmId, opts = {}) {
+    const sid = String(swarmId || '').trim();
+    if (!sid) return Promise.resolve(null);
+    return (N.api?.fetch || api)(`/api/swarms/${encodeURIComponent(sid)}/details`, {
+      priority: 'high',
+      etag: opts?.etag !== undefined ? Boolean(opts.etag) : true,
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+    }).then((resp) => (resp && resp._notModified ? resp.data : resp));
+  }
+  async function getProofItemRaw(swarmId, idx, item, opts = {}) {
+    const sid = String(swarmId || '').trim();
+    if (!sid) return '';
+    const body = {
+      raw: true,
+      item_index: Number(idx),
+      item_key: String(item?.id || item?.task_name || item?.gate_id || item?.name || ''),
+    };
+    if (opts?.recursive) body.recursive = true;
+    const resp = await (N.api?.fetch || api)(`/api/swarms/${encodeURIComponent(sid)}/verify`, {
+      method: 'POST',
+      priority: 'high',
+      body: JSON.stringify(body),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+    });
+    if (!resp || typeof resp !== 'object') return '';
+    if (typeof resp.export_json === 'string' && resp.export_json) return resp.export_json;
+    if (typeof resp.item?.export_json === 'string' && resp.item.export_json) return resp.item.export_json;
+    if (Array.isArray(resp.items)) {
+      const match = resp.items[Number(idx)] || resp.items.find((it) => it && typeof it.export_json === 'string' && it.export_json);
+      if (match?.export_json) return match.export_json;
+    }
+    return '';
+  }
+  function trimCaches() {
+    etagCache.clear();
+    etagCacheBytes = 0;
+    detailCache.clear();
+    if (isHostOccluded()) closeUsageChannel();
+    if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'clear_cache' }));
+  }
   const postJson = (path, body = {}) => (N.api?.fetch || api)(path, { method: 'POST', body: JSON.stringify(body) });
   let cachedDriver = null;
   let driverPromise = null;
@@ -347,9 +691,11 @@
   function getTranscript(convId, opts = {}) {
     const clean = String(convId || '').trim();
     if (!clean) return Promise.reject(new Error('conversationId is required'));
-    const qsStr = buildQS([['limit', opts?.limit]]);
+    const limit = opts?.limit !== undefined && opts?.limit !== null && opts?.limit !== '' ? opts.limit : 200;
+    const qsStr = buildQS([['limit', limit]]);
     return (N.api?.fetch || api)(`/api/transcripts/${encodeURIComponent(clean)}${qsStr}`, {
       priority: 'high',
+      etag: opts?.etag !== undefined ? Boolean(opts.etag) : true,
       signal: opts?.signal,
     });
   }
@@ -412,16 +758,25 @@
     return Boolean(dlg && (dlg.open || (typeof dlg.getAttribute === 'function' && dlg.getAttribute('open') !== null)));
   }
 
+  let closingTxDialog = false;
   function closeTranscriptViewer() {
-    stopTranscriptPolling();
-    txState.data = null;
-    txState.error = '';
-    const bodyEl = typeof document !== 'undefined' ? document.getElementById('tx-viewer-body') : null;
-    if (bodyEl) bodyEl.innerHTML = '';
-    const dlg = typeof document !== 'undefined' ? document.getElementById(TX_DIALOG_ID) : null;
-    if (dlg) {
-      if (dlg.open && typeof dlg.close === 'function') dlg.close();
-      else if (typeof dlg.removeAttribute === 'function') dlg.removeAttribute('open');
+    if (closingTxDialog) return;
+    closingTxDialog = true;
+    try {
+      txState.reqSeq += 1;
+      stopTranscriptPolling();
+      txState.loading = false;
+      txState.data = null;
+      txState.error = '';
+      const bodyEl = typeof document !== 'undefined' ? document.getElementById('tx-viewer-body') : null;
+      if (bodyEl) bodyEl.innerHTML = '';
+      const dlg = typeof document !== 'undefined' ? document.getElementById(TX_DIALOG_ID) : null;
+      if (dlg) {
+        if (dlg.open && typeof dlg.close === 'function') dlg.close();
+        else if (typeof dlg.removeAttribute === 'function') dlg.removeAttribute('open');
+      }
+    } finally {
+      closingTxDialog = false;
     }
   }
 
@@ -537,28 +892,36 @@
     const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
     txState.ac = ac;
     const reqSeq = ++txState.reqSeq;
+    const dlg = typeof document !== 'undefined' ? document.getElementById(TX_DIALOG_ID) : null;
+    if (!isTranscriptDialogOpen(dlg)) return;
     if (!txState.data || txState.data.conversation_id !== clean || opts.manual) {
       txState.loading = true;
       txState.error = '';
       renderTranscriptViewer();
     }
+    let unchanged304 = false;
     try {
       const [tr, drv] = await Promise.all([
         getTranscript(clean, { signal: ac?.signal }),
         txState.driver ? Promise.resolve(txState.driver) : getDriver({ signal: ac?.signal }).catch(() => null),
       ]);
-      if (reqSeq !== txState.reqSeq) return;
-      txState.data = tr || { conversation_id: clean, items: [] };
+      if (reqSeq !== txState.reqSeq || !isTranscriptDialogOpen(dlg)) return;
+      const rawTr = tr && tr._notModified ? tr.data : tr;
+      if (tr && tr._notModified && txState.data && rawTr === txState.data && !txState.error) {
+        unchanged304 = true;
+      } else {
+        txState.data = rawTr || { conversation_id: clean, items: [] };
+      }
       if (drv) txState.driver = drv;
       txState.error = '';
     } catch (err) {
-      if (err?.name === 'AbortError' || reqSeq !== txState.reqSeq) return;
+      if (err?.name === 'AbortError' || reqSeq !== txState.reqSeq || !isTranscriptDialogOpen(dlg)) return;
       txState.error = err?.message || 'Failed to load conversation transcript.';
     } finally {
       if (reqSeq === txState.reqSeq) {
         txState.loading = false;
         if (txState.ac === ac) txState.ac = null;
-        renderTranscriptViewer();
+        if (isTranscriptDialogOpen(dlg) && !unchanged304) renderTranscriptViewer();
       }
     }
   }
@@ -597,6 +960,7 @@
       e.preventDefault();
       closeTranscriptViewer();
     });
+    dlg.addEventListener('close', () => closeTranscriptViewer());
     document.getElementById('btn-tx-close')?.addEventListener('click', closeTranscriptViewer);
     document.getElementById('btn-tx-refresh')?.addEventListener('click', () => loadTranscriptIntoViewer(txState.convId, { manual: true }));
     document.getElementById('btn-tx-copy')?.addEventListener('click', copyTranscriptText);
@@ -629,12 +993,9 @@
     txState.pollTimer = setInterval(() => {
       if (!isTranscriptDialogOpen(dlg)) return stopTranscriptPolling();
       const paused = Boolean(
+        isHostOccluded() ||
         N.visibility?.isPaused?.() ||
-        (typeof document !== 'undefined' && (
-          document.hidden ||
-          document.documentElement?.getAttribute?.('data-ui-paused') === '1' ||
-          document.documentElement?.getAttribute?.('data-host-occluded') === '1'
-        ))
+        (typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-ui-paused') === '1')
       );
       if (!txState.autoRefresh || paused || txState.loading) return;
       void loadTranscriptIntoViewer(txState.convId);
@@ -791,35 +1152,46 @@
   function createEventStream({ onEvent, onStatus, getSwarmId, getStreamFilter, onReconnect }) {
     const tabId = genTabId('tab');
     const normalizeFilter = (raw) => {
-      if (!raw) return { query: '', key: '*' };
+      if (!raw) return { query: '', key: '*', swarmIds: [], ws: '', includeNew: true };
       const rawList = typeof raw === 'string'
         ? raw.split(',') : (Array.isArray(raw.swarmIds) ? raw.swarmIds : String(raw.swarmId || '').split(','));
       const ids = Array.from(new Set(rawList.map((v) => String(v || '').trim()).filter(Boolean))).sort();
-      if (ids.length > 64) return { query: '', key: '*' };
+      if (ids.length > 64) return { query: '', key: '*', swarmIds: [], ws: '', includeNew: true };
       const rawWs = typeof raw === 'object' ? String(raw.ws ?? raw.rawWs ?? '').trim() : '';
       const ws = rawWs === '*' ? '*' : normalizeWorkspaceKey(rawWs);
-      if (!ids.length && !ws) return { query: '', key: '*' };
+      if (!ids.length && !ws) return { query: '', key: '*', swarmIds: [], ws: '', includeNew: true };
+      const includeNew = Boolean(ids.length && typeof raw === 'object' && raw.includeNew);
       const query = [
         ids.length && `swarm_id=${ids.map(encodeURIComponent).join(',')}`,
         ws && `ws=${ws === '*' ? '*' : encodeURIComponent(ws)}`,
-        raw.runId && `run_id=${encodeURIComponent(raw.runId)}`,
-        (ids.length && typeof raw === 'object' && raw.includeNew) && 'include_new=1',
+        raw && typeof raw === 'object' && raw.runId && `run_id=${encodeURIComponent(raw.runId)}`,
+        includeNew && 'include_new=1',
       ].filter(Boolean).join('&');
-      return { query, key: query || '*' };
+      return { query, key: query || '*', swarmIds: ids, ws, includeNew };
     };
     const readInitFilter = () => normalizeFilter(typeof getStreamFilter === 'function' ? getStreamFilter() : getSwarmId?.());
     const initF = readInitFilter();
     const st = {
       filter: initF, desired: initF, bc: null, ac: null, reader: null, stopped: true, paused: false,
       retryMs: 1500, leader: false, lid: '', lTs: 0, myTs: 0, lastSeen: 0, gap: false, status: 'polling',
+      usingWorker: false,
     };
+    const followers = new Map();
     const timers = { retry: null, disc: null, takeover: null, hb: null, wd: null, filter: null };
-    const isLive = () => !st.stopped && !st.paused && !document.hidden;
+    const isLive = () => !st.stopped && !st.paused && !isHostOccluded();
     const isHigher = (tA, iA, tB, iB) => (tA !== tB ? tA < tB : String(iA) < String(iB));
     const postMsg = (msg) => safeTry(() => st.bc?.postMessage({ ...msg, from: tabId }));
     const postClaim = (type) => postMsg({ type, claimTs: st.myTs, mode: st.status, ts: Date.now() });
     const safeCancel = (r) => safeTry(() => r?.cancel?.()?.catch?.(() => {}));
     const clearLid = () => Object.assign(st, { lid: '', lTs: 0 });
+    const activeFollowerCount = () => {
+      if (!followers.size) return 0;
+      const cutoff = Date.now() - 15000;
+      for (const [fid, ts] of followers.entries()) {
+        if (ts < cutoff) followers.delete(fid);
+      }
+      return followers.size;
+    };
     const clearT = (k) => {
       if (timers[k]) (k === 'hb' || k === 'wd' ? clearInterval : clearTimeout)(timers[k]);
       timers[k] = null;
@@ -836,7 +1208,7 @@
     const syncStatus = (mode, broadcast = false) => {
       st.status = mode;
       onStatus(mode);
-      if (broadcast && st.leader && st.bc) postMsg({ type: 'status', mode, ts: Date.now() });
+      if (broadcast && st.leader && st.bc && activeFollowerCount() > 0) postMsg({ type: 'status', mode, ts: Date.now() });
       else if (mode === 'sse') flushGap();
     };
     const abortConn = () => {
@@ -849,11 +1221,13 @@
     };
     const resignLeader = () => {
       const was = st.leader;
+      const hadFollowers = was && activeFollowerCount() > 0;
       st.leader = false;
+      followers.clear();
       clearLid();
       ['disc', 'takeover', 'hb', 'wd'].forEach(clearT);
       abortConn();
-      if (was && st.bc) postMsg({ type: 'resign', ts: Date.now() });
+      if (hadFollowers && st.bc) postMsg({ type: 'resign', ts: Date.now() });
     };
     const scheduleTakeover = (minMs, jitterMs) => {
       if (!timers.takeover) setLater('takeover', minMs + Math.floor(Math.random() * jitterMs), () => {
@@ -897,8 +1271,12 @@
           const { value, done } = await localReader.read();
           if (done) break;
           buf += decodeChunk(value);
+          if (buf.length > SSE_BUF_MAX) {
+            const lastSep = buf.lastIndexOf('\n\n');
+            buf = detachString(lastSep >= 0 ? buf.slice(lastSep + 2) : buf.slice(-65536));
+          }
           const frames = buf.split(/\r?\n\r?\n/);
-          buf = frames.pop() || '';
+          buf = detachString(frames.pop() || '');
           for (const frame of frames) {
             if (!frame) continue;
             let eventName = 'message';
@@ -921,7 +1299,7 @@
               safeCancel(localReader);
               break;
             }
-            if (st.bc && st.leader) postMsg({ type: 'event', eventName, payload });
+            if (st.bc && st.leader && activeFollowerCount() > 0) postMsg({ type: 'event', eventName, payload });
             onEvent(eventName, payload);
           }
         }
@@ -938,20 +1316,28 @@
       ['disc', 'takeover', 'wd'].forEach(clearT);
       Object.assign(st, { leader: true, lid: tabId, myTs: claimTs || Date.now(), lTs: claimTs || Date.now(), lastSeen: Date.now() });
       if (st.bc) {
-        postClaim('claim');
-        timers.hb ||= setInterval(() => { if (isLive() && st.leader && st.bc) postClaim('heartbeat'); }, 4000);
+        if (activeFollowerCount() > 0) postClaim('claim');
+        timers.hb ||= setInterval(() => {
+          if (isLive() && st.leader && st.bc && activeFollowerCount() > 0) postClaim('heartbeat');
+        }, 4000);
       }
       connect();
     };
     const becomeFollower = (newLid, newTs, mode) => {
       ['disc', 'takeover', 'hb'].forEach(clearT);
       const wasLeader = st.leader;
+      followers.clear();
       Object.assign(st, { leader: false, lid: newLid, lTs: newTs || 0, lastSeen: Date.now() });
       if (wasLeader) abortConn();
       if (mode) syncStatus(mode, false);
+      if (st.bc && isLive()) postMsg({ type: 'follower_hb', ts: Date.now() });
       if (!timers.wd && st.bc && !st.stopped && !st.paused) {
         timers.wd = setInterval(() => {
-          if (!isLive() || st.leader || !st.bc || (Date.now() - st.lastSeen) <= 10500) return;
+          if (!isLive() || st.leader || !st.bc) return;
+          if ((Date.now() - st.lastSeen) <= 10500) {
+            if (st.lid) postMsg({ type: 'follower_hb', ts: Date.now() });
+            return;
+          }
           clearLid();
           scheduleTakeover(150, 250);
         }, 3500);
@@ -967,15 +1353,29 @@
       setLater('disc', 180, () => { if (isLive() && !st.leader && !st.lid) becomeLeader(Date.now()); });
     };
     const onMsg = {
-      hello: () => { if (st.leader && !st.paused && !document.hidden) postClaim('heartbeat'); },
+      hello: (msg) => {
+        if (st.leader && !st.paused && !isHostOccluded()) {
+          if (msg?.from) followers.set(msg.from, Date.now());
+          postClaim('heartbeat');
+        }
+      },
+      follower_hb: (msg) => {
+        if (st.leader && msg?.from) followers.set(msg.from, Date.now());
+      },
+      bye: (msg) => {
+        if (msg?.from) followers.delete(msg.from);
+      },
       claim: (msg) => {
-        if (st.paused || document.hidden) return;
+        if (st.paused || isHostOccluded()) return;
         const ts = Number(msg.claimTs || msg.ts || 0);
         if (!st.leader || isHigher(ts, msg.from, st.myTs, tabId)) becomeFollower(msg.from, ts, msg.mode);
-        else postClaim('claim');
+        else {
+          if (msg?.from) followers.set(msg.from, Date.now());
+          postClaim('claim');
+        }
       },
       event: (msg) => {
-        if (st.leader || st.paused || document.hidden) return;
+        if (st.leader || st.paused || isHostOccluded()) return;
         st.lastSeen = Date.now();
         if (!msg?.eventName) return;
         onEvent(msg.eventName, msg.payload || {});
@@ -986,11 +1386,12 @@
         syncStatus(msg.mode || 'polling', false);
       },
       resign: (msg) => {
-        if (st.leader || st.paused || document.hidden || (st.lid && st.lid !== msg.from)) return;
+        if (st.leader || st.paused || isHostOccluded() || (st.lid && st.lid !== msg.from)) return;
         clearLid();
         scheduleTakeover(80, 180);
       },
-      nudge: () => {
+      nudge: (msg) => {
+        if (st.leader && msg?.from) followers.set(msg.from, Date.now());
         if (!isLive() || !st.leader || st.ac) return;
         st.retryMs = 1500;
         clearT('retry');
@@ -1010,12 +1411,55 @@
       });
       return st.bc;
     };
+    const startBroadcastMode = () => {
+      st.usingWorker = false;
+      if (st.stopped) return;
+      if (isHostOccluded() || st.paused) {
+        st.paused = true;
+        toggleChannel(false);
+        return;
+      }
+      toggleChannel(true);
+      if (st.leader) { if (!st.ac) connect(); }
+      else beginDiscovery();
+    };
+    const workerHandler = {
+      onStatus: (mode) => {
+        if (!st.usingWorker || st.stopped || st.paused) return;
+        syncStatus(mode || 'polling', false);
+      },
+      onEvent: (eventName, payload) => {
+        if (!st.usingWorker || st.stopped || st.paused || isHostOccluded()) return;
+        onEvent(eventName, payload || {});
+      },
+      onWorkerUnavailable: () => {
+        if (!st.usingWorker) return;
+        st.usingWorker = false;
+        swBridge.streamHandlers.delete(workerHandler);
+        if (!st.stopped && !st.paused && !isHostOccluded()) startBroadcastMode();
+      },
+    };
+    const sendWorkerSubscribe = (immediate = false) => {
+      if (!st.usingWorker || !swBridge.ready || !swBridge.port) return;
+      safeTry(() => swBridge.port.postMessage({
+        type: 'subscribe',
+        token: readAuthToken(),
+        filter: { swarmIds: st.filter.swarmIds, ws: st.filter.ws, includeNew: st.filter.includeNew, key: st.filter.key },
+        paused: st.paused || isHostOccluded(),
+        immediate,
+      }));
+    };
     const applyFilterSwap = () => {
       if (st.stopped || st.desired.key === st.filter.key) return;
       Object.assign(st, { filter: st.desired, gap: true });
+      if (st.usingWorker) {
+        if (!st.paused && !isHostOccluded()) sendWorkerSubscribe(true);
+        return;
+      }
+      if (!st.leader && st.bc) postMsg({ type: 'bye', ts: Date.now() });
       resignLeader();
       toggleChannel(false);
-      if (st.paused || document.hidden) return;
+      if (st.paused || isHostOccluded()) return;
       st.retryMs = 1500;
       toggleChannel(true);
       beginDiscovery();
@@ -1035,20 +1479,65 @@
         Object.assign(st, { stopped: false, paused: false, retryMs: 1500, filter: readInitFilter() });
         st.desired = st.filter;
         clearT('filter');
-        toggleChannel(true);
-        if (document.hidden) return (st.paused = true);
-        if (st.leader) { if (!st.ac) connect(); }
-        else beginDiscovery();
+        if (isHostOccluded()) {
+          st.paused = true;
+          toggleChannel(false);
+          if (st.usingWorker && swBridge.ready && swBridge.port) {
+            safeTry(() => swBridge.port.postMessage({ type: 'pause', paused: true }));
+          }
+          return;
+        }
+        if (canUseSharedWorker()) {
+          st.usingWorker = true;
+          swBridge.streamHandlers.add(workerHandler);
+          ensureSharedWorker().then((ok) => {
+            if (st.stopped) return;
+            if (ok && st.usingWorker) {
+              sendWorkerSubscribe(true);
+            } else if (st.usingWorker) {
+              swBridge.streamHandlers.delete(workerHandler);
+              startBroadcastMode();
+            }
+          });
+          return;
+        }
+        startBroadcastMode();
       },
       pause() {
         st.paused = true;
         clearT('filter');
+        if (st.usingWorker) {
+          if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'pause', paused: true }));
+          st.status = 'polling';
+          onStatus('polling');
+          return;
+        }
+        if (!st.leader && st.bc) postMsg({ type: 'bye', ts: Date.now() });
         resignLeader();
+        toggleChannel(false);
         st.status = 'polling';
         onStatus('polling');
       },
       resume() {
         if (st.stopped) return this.start();
+        if (isHostOccluded()) return;
+        if (!st.usingWorker && st.paused && !st.leader && !st.lid && canUseSharedWorker()) return this.start();
+        if (st.usingWorker) {
+          Object.assign(st, { paused: false, retryMs: 1500 });
+          if (st.desired.key !== st.filter.key) Object.assign(st, { filter: st.desired, gap: true });
+          if (swBridge.ready && swBridge.port) {
+            safeTry(() => swBridge.port.postMessage({
+              type: 'resume',
+              token: readAuthToken(),
+              subscribe: true,
+              filter: { swarmIds: st.filter.swarmIds, ws: st.filter.ws, includeNew: st.filter.includeNew, key: st.filter.key },
+              paused: false,
+            }));
+          } else {
+            this.start();
+          }
+          return;
+        }
         if (!st.paused && (st.leader || st.lid)) return;
         Object.assign(st, { paused: false, retryMs: 1500 });
         if (st.desired.key !== st.filter.key) {
@@ -1056,16 +1545,26 @@
           toggleChannel(false);
         }
         toggleChannel(true);
-        if (!document.hidden) beginDiscovery();
+        beginDiscovery();
       },
       stop() {
         Object.assign(st, { stopped: true, paused: true, gap: false });
         clearT('filter');
+        if (st.usingWorker) {
+          st.usingWorker = false;
+          swBridge.streamHandlers.delete(workerHandler);
+          if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'pause', paused: true }));
+        }
+        if (!st.leader && st.bc) postMsg({ type: 'bye', ts: Date.now() });
         resignLeader();
         toggleChannel(false);
       },
       nudge() {
         if (!isLive()) return;
+        if (st.usingWorker) {
+          if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'nudge' }));
+          return;
+        }
         if (st.leader) return onMsg.nudge();
         if (!st.bc) return becomeLeader(Date.now());
         if (st.lid) postMsg({ type: 'nudge', ts: Date.now() });
@@ -1082,17 +1581,45 @@
     return s ? `?${s}` : '';
   }
 
-  const USAGE_MAX = N._storeInternals?.USAGE_CACHE_MAX || 64;
+  const USAGE_MAX = N.store?.getState?.().usageBySwarm?.maxEntries || 16;
   const USAGE_INTERVAL_MS = 15_000;
   const usageTabId = genTabId('utab');
   const [usageInFlight, usageListeners] = [new Map(), new Set()];
-  let [usageBc, usageBcAttempted] = [null, false];
+  let [usageBc, usageBcAttempted, usageVisBound] = [null, false, false];
+  function closeUsageChannel() {
+    if (usageBc) safeTry(() => usageBc.close());
+    usageBc = null;
+    usageBcAttempted = false;
+  }
+  function bindUsageChannelVisibility() {
+    if (usageVisBound) return;
+    usageVisBound = true;
+    const syncVis = () => {
+      if (isHostOccluded()) closeUsageChannel();
+      else if (usageListeners.size > 0) getUsageChannel();
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', syncVis);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('nectere:host-visibility', syncVis);
+      window.addEventListener('pagehide', closeUsageChannel);
+      window.addEventListener('beforeunload', closeUsageChannel);
+    }
+    root.sidecar?.onHostVisibilityChange?.(syncVis);
+  }
   function getUsageChannel() {
+    if (isHostOccluded()) {
+      if (usageBc) closeUsageChannel();
+      return null;
+    }
     if (usageBc || usageBcAttempted || typeof BroadcastChannel === 'undefined') return usageBc;
+    bindUsageChannelVisibility();
     usageBcAttempted = true;
     safeTry(() => {
       usageBc = new BroadcastChannel(`nectere-usage-v1:${window.location?.pathname || '/'}`);
       usageBc.onmessage = (ev) => {
+        if (isHostOccluded()) return;
         const msg = ev?.data;
         if (!msg || msg.from === usageTabId || msg.type !== 'usage' || !msg.id || !msg.data) return;
         usageListeners.forEach((fn) => safeTry(() => fn(msg)));
@@ -1240,7 +1767,8 @@
     subList, flatRow, disclosure, diagCallout, er, toggleSet, syncElapsed, delegateClick, bindActivatedRows, bindSeg,
   };
   N.api = {
-    urlParams, isAuxView, initialSwarmId, initialSubTab, initialTaskName, currentConvId, isSidecarHosted,
+    urlParams, isAuxView, initialSwarmId, initialSubTab, initialTaskName, currentConvId, isSidecarHosted, isHostOccluded,
+    estimatePayloadBytes, setApproxBytes, getApproxBytes, trimCaches,
     getCachedDriver: () => cachedDriver,
     fetch: api, postJson, getDriver, getTranscript, openTranscriptViewer, closeTranscriptViewer,
     openConversation, openWorkspaceFile, resolveOwnedPathUri, handoffToChat, setTabTitle,
@@ -1248,8 +1776,16 @@
     getSwarmTree: (id) => api(`/api/swarms/${encodeURIComponent(id)}/tree`),
     fetchSwarmTaskDetail,
     fetchSwarmMemberDetail,
+    getSwarmAccordDetail,
+    fetchSwarmAccordDetail: getSwarmAccordDetail,
+    getSwarmDetails,
+    getProofItemRaw,
     invalidateSwarmDetailCache: (swarmId, boardSeq) => invalidateDetailCacheForSwarm(String(swarmId || '').trim(), boardSeq),
-    clearEtagCache: () => { etagCache.clear(); etagCacheBytes = 0; },
+    clearEtagCache: () => {
+      etagCache.clear();
+      etagCacheBytes = 0;
+      if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'clear_cache' }));
+    },
     pruneSwarm: (id, { reason = '', keepPartial = true } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/prune`, { reason, keep_partial: keepPartial }),
     verifySwarm: (id, { raw = false, recursive = false } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/verify`, { raw, recursive }),
     skipTask: (swarmId, taskName, body = {}) => {
@@ -1270,10 +1806,13 @@
       const payload = typeof body === 'boolean' ? { archived: body } : { ...(body || {}) };
       return postJson(`/api/swarms/${encodeURIComponent(swarmId)}/archive`, payload);
     },
-    getSwarmBlackboard: (id, o = {}) => api(`/api/swarms/${encodeURIComponent(id)}/blackboard${buildQS([
-      ['kind', o.kind], ['domain', o.domain], ['status', o.status], ['file', o.file], ['since_seq', o.sinceSeq],
-      ['limit', o.limit], ['include_ancestors', typeof o.includeAncestors === 'boolean' ? String(o.includeAncestors) : ''],
-    ])}`),
+    getSwarmBlackboard: (id, o = {}) => {
+      const limit = o?.limit !== undefined && o?.limit !== null && o?.limit !== '' ? o.limit : 200;
+      return api(`/api/swarms/${encodeURIComponent(id)}/blackboard${buildQS([
+        ['kind', o.kind], ['domain', o.domain], ['status', o.status], ['file', o.file], ['since_seq', o.sinceSeq],
+        ['limit', limit], ['include_ancestors', typeof o.includeAncestors === 'boolean' ? String(o.includeAncestors) : ''],
+      ])}`);
+    },
     getSwarmUsage: (id, inc = true) => api(`/api/swarms/${encodeURIComponent(id)}/usage${inc ? '?include_children=true' : ''}`),
     fetchUsageCached, lruGetUsage, lruSetUsage, onUsageShare,
     listWorkspaces: (ws = '') => api(`/api/workspaces${buildQS([['ws', ws]])}`),

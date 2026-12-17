@@ -2,23 +2,25 @@
   const N = (root.__nectere = root.__nectere || {});
   const G = N._graphInternals;
   const {
-    GYRO_MAX_ACTIVE, addSvg, gyroPrune, gyroSchedule, gyroUnregisterSubtree, isGhostBucket, isGyroHidden,
-    normalizeGraphBgTexture, populateModelBadge, setAttrs, tx,
-    getGraphBgTexture, getLivingAsciiAtlas, setGraphBgTexture,
-    createLivingAsciiGrid,
-    buildSpatialIndex, clampNum, clusterGraph, computeLayout, computeTaskRecoveryLineage, edgeGeometry,
-    extractTaskDeps, getDockProgressStyle, humanizeTaskTitle, optionCScaleMetrics, readUIScalePref,
+    GYRO_MAX_ACTIVE, addSvg, gyroPrune, gyroSchedule, gyroUnregisterSubtree,
+    isGhostBucket, isGyroHidden, normalizeGraphBgTexture, populateModelBadge, setAttrs, tx, visibilityApi,
+    buildSpatialIndex, clampNum, clearDockPages, clusterGraph, computeLayout, computeTaskRecoveryLineage, edgeGeometry,
+    extractTaskDeps, getDockProgressStyle, humanizeTaskTitle, optionCScaleMetrics, readUIScalePref, setDockBranchPage,
     createDockElement, createEdgeElement, createNodeElement, createProxyNodeElement,
     denseCardMetrics, dockContentSig, ensureGraphHoverStyles, patchNodeElement,
     updateEdgeGeometry, updateNodeGeometry,
+    buildAdjacencyMaps, buildGraphControlsHTML, buildLayerIndex, computeDockLayoutSig,
+    createGraphCanvasHost, createGyroOverlayBridge, edgeEndpointSig,
+    makeNoopLivingGrid, readInitialBgTheme, walkGraphChain,
   } = G;
 
   const VIRTUAL_NODE_THRESHOLD = 48;
   const LOD_PROXY_ZOOM = 0.80;
   const LOD_PROXY_VISIBLE_MAX = 64;
   const MANY_EDGES_THRESHOLD = 20;
-  const LAYOUT_CACHE_MAX = 8;
+  const LAYOUT_CACHE_MAX = 2;
   const CRIT_FLUSH_MIN_MS = 500;
+  const EMPTY_SET = new Set();
   const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
   const makeFrag = () => (typeof document !== 'undefined' && typeof document.createDocumentFragment === 'function'
     ? document.createDocumentFragment() : null);
@@ -27,21 +29,9 @@
     if (typeof el.remove === 'function') el.remove();
     else el.parentNode?.removeChild?.(el);
   };
-  const computeDockLayoutSig = (nodes) => {
-    let out = '';
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      const d = n.dock;
-      if (!d) continue;
-      const ds = d.sig || `${d.foldedExpanded ? 1 : 0}:${(d.foldedDone || []).length}:${(d.branches || []).map((b) => `${b.swarmId}:${b.expanded ? 1 : 0}:${b.loading ? 1 : 0}:${(b.tasks || []).length}:${b.descendantCount || 0}`).join(',')}`;
-      out += (out ? ';' : '') + `${n.key}=${ds}`;
-    }
-    return out;
-  };
-  const edgeEndpointSig = (s, d, orient) => `${s.x},${s.y},${s.w},${s.h},${s.fh || s.h},${s.belowSibling ? 1 : 0}|${d.x},${d.y},${d.w},${d.h},${d.aboveSibling ? 1 : 0}|${orient}`;
-
   function createGraphController({
-    svg, viewport, emptyEl, controlsEl, legendEl, prefix, onSelect, onOpenChat, onOpenSubSwarm, onToggleSubSwarm, onToggleFoldedDone,
+    svg, viewport, emptyEl, controlsEl, legendEl, prefix, preferCanvas,
+    onSelect, onOpenChat, onOpenSubSwarm, onToggleSubSwarm, onToggleFoldedDone,
   }) {
     ensureGraphHoverStyles();
     const markerId = `${prefix}-arrow`;
@@ -102,6 +92,15 @@
     let lastSvgSelected = '';
     let lastTabindexSig = '';
     let destroyed = false;
+    let transientReleased = false;
+    let inCommit = false;
+    let wheelRaf = 0;
+    let pendingWheel = null;
+    let useCanvasScene = false;
+    let mountedCanvasKeys = EMPTY_SET;
+    let livingGridReal = false;
+    let backdropLoading = false;
+    let lastBackdropGraph = null;
     const stats = { layoutCacheHits: 0, layoutCacheMisses: 0, commits: 0 };
 
     svg.innerHTML = '';
@@ -114,14 +113,71 @@
     const vpGroup = addSvg(svg, 'g', { class: 'g-viewport' });
     const [edgesLayer, docksLayer, nodesLayer, labelsLayer] = ['g-edges', 'g-docks', 'g-nodes', 'g-edge-labels']
       .map((c) => addSvg(vpGroup, 'g', { class: c }));
-    const livingGrid = createLivingAsciiGrid(viewport, svg);
+    let livingGrid = makeNoopLivingGrid();
+    const mountRealLivingGrid = () => {
+      if (destroyed || livingGridReal || typeof G.createLivingAsciiGrid !== 'function') return;
+      livingGrid = G.createLivingAsciiGrid(viewport, svg);
+      livingGridReal = true;
+      livingGrid.syncViewport(vp.k);
+      if (lastBackdropGraph) livingGrid.syncGraph(lastBackdropGraph);
+    };
+    const ensureLivingGrid = () => {
+      if (destroyed || livingGridReal) return livingGrid;
+      if (typeof G.createLivingAsciiGrid === 'function') { mountRealLivingGrid(); return livingGrid; }
+      if (!backdropLoading && readInitialBgTheme() !== 'off' && typeof N.chunks?.load === 'function') {
+        backdropLoading = true;
+        Promise.resolve(N.chunks.load('backdrop')).then(() => { backdropLoading = false; mountRealLivingGrid(); }, () => { backdropLoading = false; });
+      }
+      return livingGrid;
+    };
+    const syncBackdropGraph = (payload) => { lastBackdropGraph = payload; livingGrid.syncGraph(payload); };
+    ensureLivingGrid();
+
+    const overlay = createGyroOverlayBridge({
+      prefix, viewport,
+      getState: () => ({
+        destroyed, containerW, viewH, k: vp.k, offL: cachedSvgOffL, offT: cachedSvgOffT,
+        nodeEls, nodeByKey, pos: layout.pos, selectedKey, hoveredNodeKey,
+      }),
+    });
+    const canvasHost = createGraphCanvasHost(viewport);
+    const isOccluded = () => Boolean(
+      visibilityApi?.isHidden?.() || visibilityApi?.isHostOccluded?.() || N.api?.isHostOccluded?.()
+      || (typeof document !== 'undefined' && (document.hidden || document.documentElement?.getAttribute?.('data-host-occluded') === '1'))
+    );
+    const cancelCoalesce = () => {
+      if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
+      coalesceDueAt = 0; pendingRaw = null; pendingCrit = false;
+    };
+    const renderCanvasScene = (skipKeysArg) => {
+      if (!useCanvasScene || destroyed || isOccluded()) return;
+      canvasHost.render({
+        offsetLeft: cachedSvgOffL, offsetTop: cachedSvgOffT,
+        width: containerW || viewport.clientWidth || 0, height: viewH || viewport.clientHeight || 0,
+        k: vp.k, selectedKey, hoveredKey: hoveredNodeKey, focusedKey,
+        skipKeys: skipKeysArg || mountedCanvasKeys, livingGridOn: livingGrid.getTheme?.() !== 'off',
+      });
+    };
+    const clearSharedDefs = () => {
+      sharedDefs.cache.clear();
+      const kids = defs.children ? Array.from(defs.children) : [];
+      for (let i = 0; i < kids.length; i++) {
+        if (kids[i] !== marker && String(kids[i].tagName || '').toLowerCase() !== 'marker') removeEl(kids[i]);
+      }
+    };
+    const cancelPendingWheel = () => {
+      if (wheelRaf && typeof root.cancelAnimationFrame === 'function') root.cancelAnimationFrame(wheelRaf);
+      wheelRaf = 0;
+      pendingWheel = null;
+    };
 
     const setScroll = (l, t, skipVirtSchedule = false) => {
       syncingScroll = true;
       viewport.scrollLeft = Math.max(0, Math.round(l));
       viewport.scrollTop = Math.max(0, Math.round(t));
       livingGrid.syncViewport(vp.k);
-      if (isVirtualized && !skipVirtSchedule) scheduleVirtualSync();
+      if ((isVirtualized || useCanvasScene) && !skipVirtSchedule) scheduleVirtualSync();
+      overlay.scheduleTick();
       if (!syncingScrollRaf && typeof root.requestAnimationFrame === 'function') {
         syncingScrollRaf = root.requestAnimationFrame(() => {
           syncingScrollRaf = 0;
@@ -156,18 +212,6 @@
         || Math.ceil(layout.contentH * vp.k) > viewH + 2
         || Math.abs(vp.k - vp.autoFitK) > 0.01
     );
-    const svgOffsetLeft = () => {
-      const dl = svg.getBoundingClientRect().left - viewport.getBoundingClientRect().left;
-      return Math.max(0, Math.round(dl + (viewport.scrollLeft || 0)));
-    };
-    const svgOffsetTop = () => {
-      const dt = svg.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-      return Math.max(0, Math.round(dt + (viewport.scrollTop || 0)));
-    };
-    const refreshSvgOffsets = () => {
-      cachedSvgOffL = svgOffsetLeft();
-      cachedSvgOffT = svgOffsetTop();
-    };
     const applyTransform = (force = false) => {
       const svgW = Math.max(1, Math.ceil(layout.contentW * vp.k));
       const svgH = Math.max(1, Math.ceil(layout.contentH * vp.k));
@@ -176,41 +220,56 @@
       if (!force && tSig === lastTransformSig) return;
       lastTransformSig = tSig;
       vp.tx = vp.ty = 0;
-      setAttrs(svg, { width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
-      vpGroup.setAttribute('transform', `scale(${kStr})`);
-      // Controls can wrap when the workspace selector or issue action appears.
+      // Batch DOM reads before writes to avoid forced synchronous reflow.
       const controls = viewport.parentElement?.querySelector?.('.graph-float-bar');
-      let padChanged = false;
-      if (controls && viewport.style) {
-        const height = controls.getBoundingClientRect().bottom - viewport.getBoundingClientRect().top;
-        const inset = Math.max(0, Math.ceil(height + 6)) + 'px';
-        if (viewport.style.paddingTop !== inset) {
-          viewport.style.paddingTop = inset;
-          padChanged = true;
-        }
-      }
-      if (padChanged || force || cachedPadTop === 52) {
+      const vpRect = viewport.getBoundingClientRect();
+      const ctrlRect = controls ? controls.getBoundingClientRect() : null;
+      const svgRect = svg.getBoundingClientRect();
+      const curPadStyle = viewport.style ? viewport.style.paddingTop : '';
+      const curMtStyle = svg.style ? svg.style.marginTop : '';
+      const sl = viewport.scrollLeft || 0;
+      const st = viewport.scrollTop || 0;
+      let nextPadTop = cachedPadTop;
+      let inset = '';
+      if (ctrlRect && viewport.style) {
+        nextPadTop = Math.max(0, Math.ceil(ctrlRect.bottom - vpRect.top + 6));
+        inset = `${nextPadTop}px`;
+      } else if (force || cachedPadTop === 52) {
         try {
           const pt = typeof root.getComputedStyle === 'function' ? parseFloat(root.getComputedStyle(viewport).paddingTop) : NaN;
-          if (Number.isFinite(pt) && pt >= 0) cachedPadTop = Math.ceil(pt);
+          if (Number.isFinite(pt) && pt >= 0) nextPadTop = Math.ceil(pt);
         } catch (_) {}
       }
+      const prevPadTop = Number.isFinite(parseFloat(curPadStyle)) ? parseFloat(curPadStyle) : cachedPadTop;
+      const prevMt = Number.isFinite(parseFloat(curMtStyle)) ? parseFloat(curMtStyle) : 0;
+      cachedPadTop = nextPadTop;
       const topGuard = cachedPadTop + 4;
       const mt = (viewH > topGuard && svgH < viewH - topGuard) ? Math.max(0, Math.round(0.38 * (viewH - topGuard - svgH))) : 0;
       const mtStr = mt > 0 ? `${mt}px` : '0px';
-      if (svg.style && svg.style.marginTop !== mtStr) svg.style.marginTop = mtStr;
-      refreshSvgOffsets();
+      const vpW = viewport.clientWidth || vpRect.width || containerW;
+      const baseOffT = Math.max(0, Math.round((svgRect.top - vpRect.top) + st - prevMt - (ctrlRect ? prevPadTop : 0)));
+      cachedSvgOffL = svg.classList?.contains?.('dag-svg')
+        ? (svgW < vpW ? Math.max(0, Math.round((vpW - svgW) / 2)) : 0)
+        : Math.max(0, Math.round((svgRect.left - vpRect.left) + sl));
+      cachedSvgOffT = Math.max(0, baseOffT + mt + (ctrlRect ? cachedPadTop : 0));
+      setAttrs(svg, { width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
+      vpGroup.setAttribute('transform', `scale(${kStr})`);
+      if (inset && viewport.style && curPadStyle !== inset) viewport.style.paddingTop = inset;
+      if (svg.style && curMtStyle !== mtStr) svg.style.marginTop = mtStr;
       syncPannable();
       livingGrid.syncViewport(vp.k);
+      if (useCanvasScene && !inCommit) renderCanvasScene();
+      overlay.scheduleTick();
     };
     const resetViewport = () => {
+      cancelPendingWheel();
       vp.autoFitK = computeAutoFitK();
       vp.k = vp.autoFitK;
       vp.userControlled = false;
       applyTransform(true);
       setScroll(0, 0, true);
-      if (isVirtualized) syncVirtualWindow({ force: true });
-      livingGrid.syncGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
+      if (isVirtualized || useCanvasScene) syncVirtualWindow({ force: true });
+      syncBackdropGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
       renderControls();
     };
     const centerOnBox = (box, skipVirtSchedule = false) => {
@@ -235,8 +294,9 @@
         hoveredHoverKey = '';
         svg.removeAttribute('data-hovering');
       }
-      if (!skipSync && prevHK && isVirtualized && useProxyLod && !destroyed) {
-        syncVirtualWindow({ force: true });
+      if (!skipSync && prevHK && !destroyed) {
+        if ((isVirtualized && useProxyLod) || useCanvasScene) syncVirtualWindow({ force: true });
+        overlay.scheduleTick();
       }
     };
     const dropDock = (k, ex) => {
@@ -252,7 +312,7 @@
         gyroUnregisterSubtree(ex);
         removeEl(ex);
       }
-      const dk = createDockElement(n, box);
+      const dk = createDockElement(n, box, sharedDefs);
       if (dk) {
         if (wasH) {
           dk.setAttribute('data-hover', 'true');
@@ -290,31 +350,7 @@
       const hSig = `${selectedKey || ''}|${anchor || ''}|${topoSig}|${mountedEpoch}`;
       if (hSig === lastHighlightSig) return;
       lastHighlightSig = hSig;
-      let chain = null;
-      if (anchor) {
-        const activeNodes = new Set([anchor]);
-        const activeEdges = new Set();
-        const walk = (map, fld) => {
-          const q = [anchor];
-          const seen = new Set([anchor]);
-          for (let qi = 0; qi < q.length; qi++) {
-            const list = map.get(q[qi]);
-            if (!list) continue;
-            for (let i = 0; i < list.length; i++) {
-              const e = list[i];
-              activeEdges.add(e.key);
-              const next = e[fld];
-              activeNodes.add(next);
-              if (seen.has(next)) continue;
-              seen.add(next);
-              q.push(next);
-            }
-          }
-        };
-        walk(adjUp, 'from');
-        walk(adjDown, 'to');
-        chain = { activeNodes, activeEdges };
-      }
+      const chain = anchor ? walkGraphChain(anchor, adjUp, adjDown) : null;
       const svgSel = chain ? 'true' : 'false';
       if (lastSvgSelected !== svgSel) {
         lastSvgSelected = svgSel;
@@ -365,8 +401,8 @@
       const vy0 = (st - cachedSvgOffT) * invK;
       const vx1 = (sl - cachedSvgOffL + vw) * invK;
       const vy1 = (st - cachedSvgOffT + vh) * invK;
-      const overX = Math.max(320, vw) * invK;
-      const overY = Math.max(320, vh) * invK;
+      const overX = Math.min(240, vw * 0.25) * invK;
+      const overY = Math.min(240, vh * 0.25) * invK;
       return {
         vis: { x0: vx0, y0: vy0, x1: vx1, y1: vy1 },
         mount: { x0: vx0 - overX, y0: vy0 - overY, x1: vx1 + overX, y1: vy1 + overY },
@@ -407,8 +443,8 @@
       return { allowed, prios };
     }
 
-    function patchNodeState(node, el, allowEcho, skin, allowGyro, gyroMeta, badgeCache) {
-      if (!patchNodeElement(node, el, skin, allowGyro, gyroMeta, badgeCache)) return;
+    function patchNodeState(node, el, allowEcho, skin, allowGyro, gyroMeta, badgeCache, badgeOpts) {
+      if (!patchNodeElement(node, el, skin, allowGyro, gyroMeta, badgeCache, badgeOpts)) return;
       const prev = prevBuckets.get(node.key);
       if (allowEcho && !el._refs?.isProxy && prev && prev !== node.bucket && node.shape !== 'cluster') {
         el.classList.remove('state-echo');
@@ -426,18 +462,19 @@
     function patchStates(allowEcho, inVisKeys = null) {
       const skin = getDockProgressStyle();
       const badgeCache = new Map();
+      const badgeOpts = overlay.isSupported() ? { useSharedOverlay: true } : null;
       const { allowed: gyroAllowed, prios: gyroPrios } = computeGyroAllocation(inVisKeys, badgeCache);
       // Demote nodes losing a Gyro slot before promoting new ones so active count stays <= 24.
       if (gyroAllowed) {
         for (const [k, el] of nodeEls) {
           if (el._refs?.hasGyro && !gyroAllowed.has(k)) {
-            patchNodeState(nodeByKey.get(k), el, allowEcho, skin, false, gyroPrios.get(k), badgeCache);
+            patchNodeState(nodeByKey.get(k), el, allowEcho, skin, false, gyroPrios.get(k), badgeCache, badgeOpts);
           }
         }
       }
       for (const [k, el] of nodeEls) {
         const allowGyro = !gyroAllowed || gyroAllowed.has(k);
-        patchNodeState(nodeByKey.get(k), el, allowEcho, skin, allowGyro, gyroPrios.get(k), badgeCache);
+        patchNodeState(nodeByKey.get(k), el, allowEcho, skin, allowGyro, gyroPrios.get(k), badgeCache, badgeOpts);
       }
       for (const [k, el] of edgeEls) {
         const edge = edgeByKey.get(k);
@@ -468,6 +505,7 @@
       }
       applyHighlights();
       syncRovingTabindex();
+      overlay.sync(nodeEls);
       gyroPrune();
       gyroSchedule();
     }
@@ -618,9 +656,28 @@
     }
 
     function syncVirtualWindow(opts = {}) {
-      if (destroyed || !isVirtualized || !spatialIndex) return;
+      if (destroyed || (!isVirtualized && !useCanvasScene)) return;
       const sl = viewport.scrollLeft || 0;
       const st = viewport.scrollTop || 0;
+      if (useCanvasScene) {
+        const vSig = `C|${sl}|${st}|${vp.k.toFixed(3)}|${containerW}|${viewH}|${selectedKey || ''}|${hoveredNodeKey || ''}|${focusedKey || ''}|${virtEpoch}`;
+        if (!opts.force && vSig === lastVirtSig) return;
+        lastVirtSig = vSig;
+        const pinList = [];
+        const pinSet = new Set();
+        for (const pin of [selectedKey, hoveredNodeKey, focusedKey]) {
+          if (pin && !pinSet.has(pin) && nodeByKey.has(pin) && layout.pos.has(pin)) { pinSet.add(pin); pinList.push(pin); }
+        }
+        if (!pinList.length && viewModel.nodes.length && layout.pos.has(viewModel.nodes[0].key)) {
+          pinSet.add(viewModel.nodes[0].key);
+          pinList.push(viewModel.nodes[0].key);
+        }
+        mountedCanvasKeys = pinSet;
+        reconcileAndPatch(pinList, pinSet, [], EMPTY_SET, pinSet, false, Boolean(opts.allowEcho));
+        renderCanvasScene(pinSet);
+        return;
+      }
+      if (!spatialIndex) return;
       const vSig = `${sl}|${st}|${vp.k.toFixed(3)}|${containerW}|${viewH}|${selectedKey || ''}|${hoveredNodeKey || ''}|${virtEpoch}`;
       if (!opts.force && vSig === lastVirtSig) return;
       lastVirtSig = vSig;
@@ -638,7 +695,7 @@
     }
 
     function scheduleVirtualSync() {
-      if (destroyed || !isVirtualized || virtRaf) return;
+      if (destroyed || (!isVirtualized && !useCanvasScene) || virtRaf) return;
       if (typeof root.requestAnimationFrame === 'function') {
         virtRaf = root.requestAnimationFrame(() => {
           virtRaf = 0;
@@ -668,26 +725,9 @@
       const cSig = `${showFollow ? (vp.followActive ? 2 : 1) : 0}|${showReset ? 1 : 0}|${showCollapse ? 1 : 0}|${showOrient ? orientation : ''}|${showLegend ? 1 : 0}|${showZoom ? 1 : 0}`;
       if (cSig === lastControlsSig) return;
       lastControlsSig = cSig;
-      const parts = [];
-      const btn = (gc, cls, txt, extra = '') => `<button type="button" class="gc-btn${cls}" data-gc="${gc}"${extra}>${txt}</button>`;
-      if (showFollow) {
-        const fAttr = ` aria-pressed="${vp.followActive}" title="Follow active node"`;
-        parts.push(btn('follow', vp.followActive ? ' active' : '', 'Follow active', fAttr));
-      }
-      if (showReset) parts.push(btn('reset', '', 'Recenter', ' title="Reset viewport"'));
-      if (showCollapse) parts.push(btn('collapse', '', 'Collapse', ' title="Collapse expanded groups"'));
-      if (showOrient) {
-        const nextLbl = orientation === 'LR' ? '↓ TD' : '→ LR';
-        parts.push(btn('orient', '', nextLbl, ` title="Switch layout to ${orientation === 'LR' ? 'top-down' : 'left-to-right'}"`));
-      }
-      if (showLegend) parts.push(btn('legend', '', '?', ' aria-label="Toggle edge legend" title="Edge legend"'));
-      if (showZoom) {
-        if (parts.length) parts.push('<span class="gc-sep" aria-hidden="true"></span>');
-        parts.push(btn('out', '', '−', ' aria-label="Zoom out" title="Zoom out"'),
-          btn('in', '', '+', ' aria-label="Zoom in" title="Zoom in"'),
-          btn('reset-icon', '', '⊡', ' aria-label="Reset zoom" title="Reset zoom"'));
-      }
-      controlsEl.innerHTML = parts.join('');
+      controlsEl.innerHTML = buildGraphControlsHTML({
+        showFollow, followActive: vp.followActive, showReset, showCollapse, showOrient, orientation, showLegend, showZoom,
+      });
     }
     function clearLayers() {
       clearHoverAttrs(true);
@@ -711,31 +751,21 @@
         svg.removeAttribute('data-many-edges');
       }
       mountedEpoch += 1;
+      mountedCanvasKeys = EMPTY_SET;
+      if (useCanvasScene) canvasHost.clear();
+      overlay.clear(false);
+      clearSharedDefs();
       gyroPrune();
     }
     function rebuildAdj(edges) {
-      adjUp = new Map();
-      adjDown = new Map();
-      for (let i = 0; i < edges.length; i++) {
-        const e = edges[i];
-        let u = adjUp.get(e.to);
-        if (!u) { u = []; adjUp.set(e.to, u); }
-        u.push(e);
-        let d = adjDown.get(e.from);
-        if (!d) { d = []; adjDown.set(e.from, d); }
-        d.push(e);
-      }
-    }
-    function buildLayerIndex(layers) {
-      const idx = new Map();
-      for (let li = 0; li < layers.length; li++) {
-        const l = layers[li];
-        for (let si = 0; si < l.length; si++) idx.set(l[si].key, [li, si]);
-      }
-      return idx;
+      ({ adjUp, adjDown } = buildAdjacencyMaps(edges));
     }
     function commit(model) {
       if (destroyed) return;
+      if (isOccluded()) { rawModel = model; transientReleased = true; return; }
+      transientReleased = false;
+      cancelPendingWheel();
+      ensureLivingGrid();
       stats.commits += 1;
       rawModel = model;
       legendItems = model.legend || [];
@@ -743,6 +773,7 @@
       if (isNewGraph) {
         currentGraphId = model.graphId;
         expandedClusters.clear();
+        clearDockPages();
         prevBuckets.clear();
         layoutCache.clear();
         clearLayers();
@@ -765,6 +796,8 @@
         layerIndexByKey = new Map();
         spatialIndex = null;
         isVirtualized = false;
+        useCanvasScene = false;
+        canvasHost.clear();
         hasRunning = false;
         firstRunningKey = '';
         lastTransformSig = '';
@@ -776,6 +809,7 @@
           emptyEl.textContent = model.emptyText || 'Nothing to display.';
           emptyEl.classList.remove('hidden');
         }
+        syncBackdropGraph({ orientation, zoom: vp.k, nodes: [], pos: null });
         return renderControls();
       }
       svg.classList.remove('hidden');
@@ -793,7 +827,10 @@
 
       measureViewport();
       const clustered = clusterGraph(model, expandedClusters);
-      const layoutW = containerW >= 500 ? containerW - 20 : containerW;
+      const rawLayoutW = containerW >= 500 ? containerW - 20 : containerW;
+      const layoutW = Math.max(280, Math.round(rawLayoutW / 32) * 32);
+      const qW = Math.max(280, Math.round(containerW / 32) * 32);
+      const qH = Math.max(160, Math.round(viewH / 32) * 32);
       const hadPrev = !isNewGraph && topoSig !== '' && topoSig !== 'empty';
       const prevOrientation = orientation;
       orientation = model.orientation || pickOrientation(layoutW);
@@ -822,7 +859,7 @@
       const nextTopoSig = `${currentGraphId}|${orientation}|${nodeSigParts.join(';')}|${edgeSigParts.join(';')}`;
       const isTopoChange = nextTopoSig !== topoSig;
       const dockSig = computeDockLayoutSig(cNodes);
-      const layoutKey = `${nextTopoSig}#${dockSig}#${layoutW}#${orientation}#${viewH}#${curUiScale}#${containerW}`;
+      const layoutKey = `${nextTopoSig}#${dockSig}#${layoutW}#${orientation}#${qH}#${curUiScale}#${qW}`;
       const prevLayout = layout;
       let cached = layoutCache.get(layoutKey);
       let layoutChanged = false;
@@ -836,7 +873,7 @@
       } else {
         stats.layoutCacheMisses += 1;
         const layoutFn = N.graph?.computeLayout || computeLayout;
-        layout = layoutFn(cNodes, cEdges, layoutW, orientation, viewH, curUiScale, containerW);
+        layout = layoutFn(cNodes, cEdges, layoutW, orientation, qH, curUiScale, qW);
         if (layoutCache.size >= LAYOUT_CACHE_MAX) layoutCache.delete(layoutCache.keys().next().value);
         cached = { layout, spatialIndex: null, layerIndexByKey: null };
         layoutCache.set(layoutKey, cached);
@@ -848,32 +885,41 @@
       if (hoveredNodeKey && !nodeByKey.has(hoveredNodeKey)) clearHoverAttrs(true);
       else if (hoveredHoverKey.startsWith('e:') && !edgeByKey.has(hoveredHoverKey.slice(2))) clearHoverAttrs(true);
       const prevVirt = isVirtualized;
+      const prevCanvas = useCanvasScene;
       isVirtualized = cNodes.length > VIRTUAL_NODE_THRESHOLD;
+      const wantCanvas = preferCanvas !== false && (preferCanvas === true || isVirtualized);
+      useCanvasScene = wantCanvas ? canvasHost.ensureSupported() : false;
+      if (prevCanvas && !useCanvasScene) { canvasHost.clear(); mountedCanvasKeys = EMPTY_SET; }
       if (prevVirt && !isVirtualized && vp.k < minZoom()) vp.k = minZoom();
       if (isTopoChange) rebuildAdj(cEdges);
-      if (isTopoChange || layoutChanged || prevVirt !== isVirtualized) {
+      if (isTopoChange || layoutChanged || prevVirt !== isVirtualized || prevCanvas !== useCanvasScene) {
         if (!cached.layerIndexByKey) cached.layerIndexByKey = buildLayerIndex(layout.layers);
         layerIndexByKey = cached.layerIndexByKey;
-        if (isVirtualized) {
+        if (isVirtualized && !useCanvasScene) {
           if (!cached.spatialIndex) cached.spatialIndex = buildSpatialIndex(cNodes, cEdges, layout.pos);
           spatialIndex = cached.spatialIndex;
-        } else {
-          spatialIndex = null;
-        }
+        } else spatialIndex = null;
         if (isTopoChange && prevBuckets.size > model.nodes.length + cNodes.length + 32) {
           const rawKeys = new Set();
           for (let i = 0; i < model.nodes.length; i++) rawKeys.add(model.nodes[i].key);
           for (const k of prevBuckets.keys()) if (!rawKeys.has(k) && !nodeByKey.has(k)) prevBuckets.delete(k);
         }
       }
+      if (useCanvasScene) {
+        canvasHost.setScene({
+          width: layout.contentW, height: layout.contentH, nodes: cNodes, edges: cEdges, pos: layout.pos,
+          orientation, selectedKey, hoveredKey: hoveredNodeKey, livingGridOn: livingGrid.getTheme?.() !== 'off',
+        });
+      }
       vp.autoFitK = computeAutoFitK();
       if (!vp.userControlled) vp.k = vp.autoFitK;
-      applyTransform(isNewGraph || uiScaleChanged || orientationChanged);
+      inCommit = true;
+      try { applyTransform(isNewGraph || uiScaleChanged || orientationChanged); } finally { inCommit = false; }
       if ((isTopoChange || uiScaleChanged || orientationChanged) && !vp.userControlled) setScroll(0, 0, true);
       else if (!isTopoChange && vp.followActive && !vp.userControlled && firstRunningKey) centerOnBox(layout.pos.get(firstRunningKey), true);
 
       const allowEcho = hadPrev && !isTopoChange;
-      if (isVirtualized) {
+      if (isVirtualized || useCanvasScene) {
         virtEpoch += 1;
         syncVirtualWindow({ force: true, allowEcho });
       } else {
@@ -895,11 +941,12 @@
           legendEl.innerHTML = legendItems.map((it) => `<div class="leg-item">${it.swatch}<span>${N.fmt.esc(it.label)}</span></div>`).join('');
         }
       }
-      livingGrid.syncGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
+      syncBackdropGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
       renderControls();
     }
     function update(model, opts = {}) {
       if (destroyed) return;
+      if (isOccluded()) { rawModel = model; cancelCoalesce(); transientReleased = true; return; }
       const nLen = model?.nodes?.length || 0;
       const isFirstOrSwitch = !rawModel || model.graphId !== currentGraphId;
       let hasCrit = false;
@@ -917,10 +964,7 @@
       const canCritFlush = hasCrit && (nLen <= 60 || (now - lastCritFlushAt) >= CRIT_FLUSH_MIN_MS);
       if (opts.immediate || isFirstOrSwitch || canCritFlush) {
         if (hasCrit) lastCritFlushAt = now;
-        if (coalesceTimer) clearTimeout(coalesceTimer);
-        coalesceTimer = pendingRaw = null;
-        coalesceDueAt = 0;
-        pendingCrit = false;
+        cancelCoalesce();
         return commit(model);
       }
       pendingRaw = model;
@@ -972,7 +1016,8 @@
       lastScrollL = curL;
       lastScrollT = curT;
       livingGrid.syncViewport(vp.k);
-      if (isVirtualized) scheduleVirtualSync();
+      if (isVirtualized || useCanvasScene) scheduleVirtualSync();
+      overlay.scheduleTick();
       if (!syncingScroll && (dL || dT)) {
         const bw = Math.max(240, containerW || 360);
         const bh = Math.max(240, viewH || 480);
@@ -1017,7 +1062,17 @@
           livingGrid.injectSlosh?.(ix, iy);
         }
       }
-      if (!drag || e.pointerId !== drag.id) return;
+      if (!drag || e.pointerId !== drag.id) {
+        if (useCanvasScene && e.pointerType !== 'touch' && !e.target?.closest?.('[data-node-key]')) {
+          const hit = canvasHost.hitTest(e.clientX, e.clientY, cachedSvgOffL, cachedSvgOffT, vp.k) || '';
+          if (hit !== hoveredNodeKey) {
+            clearHoverAttrs(true);
+            if (hit) { hoveredNodeKey = hit; hoveredHoverKey = `n:${hit}`; svg.setAttribute('data-hovering', 'true'); }
+            syncVirtualWindow({ force: true });
+          }
+        }
+        return;
+      }
       const [dx, dy] = [e.clientX - drag.sx, e.clientY - drag.sy];
       if (!drag.moved && Math.hypot(dx, dy) > 5) {
         drag.moved = true;
@@ -1042,11 +1097,12 @@
       viewport.classList.remove('is-dragging');
       drag = null;
     };
-    const onVpPointerLeave = () => livingGrid.onPointerLeave();
+    const onVpPointerLeave = () => { livingGrid.onPointerLeave(); if (useCanvasScene && hoveredNodeKey) clearHoverAttrs(false); };
     viewport.addEventListener('pointerup', endDrag);
     viewport.addEventListener('pointercancel', endDrag);
     viewport.addEventListener('pointerleave', onVpPointerLeave);
     const zoomAt = (nextK, cx, cy) => {
+      cancelPendingWheel();
       if (nextK === vp.k) return;
       const wx = ((viewport.scrollLeft || 0) + cx - cachedSvgOffL) / vp.k;
       const wy = ((viewport.scrollTop || 0) + cy - cachedSvgOffT) / vp.k;
@@ -1055,10 +1111,20 @@
       vp.followActive = false;
       applyTransform(true);
       setScroll(wx * vp.k + cachedSvgOffL - cx, wy * vp.k + cachedSvgOffT - cy);
-      if (isVirtualized) scheduleVirtualSync();
+      if (isVirtualized || useCanvasScene) scheduleVirtualSync();
       renderControls();
     };
     const zoomBy = (f) => zoomAt(Math.min(2.2, Math.max(minZoom(), vp.k * f)), containerW / 2, viewH / 2);
+    const flushWheelZoom = () => {
+      wheelRaf = 0;
+      const pw = pendingWheel;
+      pendingWheel = null;
+      if (destroyed || !pw) return;
+      applyTransform(true);
+      setScroll(pw.wx * vp.k + cachedSvgOffL - pw.cx, pw.wy * vp.k + cachedSvgOffT - pw.cy);
+      if (isVirtualized || useCanvasScene) scheduleVirtualSync();
+      renderControls();
+    };
     const onWheel = (e) => {
       if ((!e.ctrlKey && !e.metaKey) || !viewModel.nodes.length) return;
       e.preventDefault();
@@ -1071,7 +1137,17 @@
         cachedVpRect = null;
         if (!destroyed) viewport.removeAttribute?.('data-interacting');
       }, 160);
-      zoomAt(Math.min(2.2, Math.max(minZoom(), vp.k * (e.deltaY < 0 ? 1.12 : 0.89))), e.clientX - r.left, e.clientY - r.top);
+      const [cx, cy] = [e.clientX - r.left, e.clientY - r.top];
+      const nextK = Math.min(2.2, Math.max(minZoom(), vp.k * (e.deltaY < 0 ? 1.12 : 0.89)));
+      if (nextK === vp.k) return;
+      const sl = pendingWheel ? (pendingWheel.wx * vp.k + cachedSvgOffL - pendingWheel.cx) : (viewport.scrollLeft || 0);
+      const st = pendingWheel ? (pendingWheel.wy * vp.k + cachedSvgOffT - pendingWheel.cy) : (viewport.scrollTop || 0);
+      pendingWheel = { wx: (sl + cx - cachedSvgOffL) / vp.k, wy: (st + cy - cachedSvgOffT) / vp.k, cx, cy };
+      vp.k = nextK;
+      vp.userControlled = true;
+      vp.followActive = false;
+      if (typeof root.requestAnimationFrame === 'function') { if (!wheelRaf) wheelRaf = root.requestAnimationFrame(flushWheelZoom); }
+      else flushWheelZoom();
     };
     viewport.addEventListener('wheel', onWheel, { passive: false });
     const gcActions = {
@@ -1124,24 +1200,34 @@
         e.stopPropagation();
         return fn?.(val);
       }
-      const key = e.target.closest('[data-node-key]')?.getAttribute('data-node-key');
+      const pageVal = e.target?.closest?.('[data-dock-page]')?.getAttribute('data-dock-page');
+      if (pageVal) {
+        e.stopPropagation?.();
+        const sep = pageVal.lastIndexOf(':');
+        if (sep > 0) { setDockBranchPage(pageVal.slice(0, sep), Number(pageVal.slice(sep + 1))); if (rawModel) commit(rawModel); }
+        return;
+      }
+      const key = e.target?.closest?.('[data-node-key]')?.getAttribute('data-node-key')
+        || (useCanvasScene ? canvasHost.hitTest(e.clientX, e.clientY, cachedSvgOffL, cachedSvgOffT, vp.k) : null);
       if (!key) return;
       const node = findNode(key);
       if (node?.openChatOnSelect && (e.detail || 0) > 1) return;
       livingGrid.emitPulse(e.clientX, e.clientY, 0.92, false);
       focusedKey = key;
-      syncRovingTabindex();
+      if (useCanvasScene && !nodeEls.has(key)) syncVirtualWindow({ force: true });
+      else syncRovingTabindex();
       activateNode(node, e.shiftKey);
     };
     svg.addEventListener('click', onSvgClick);
     const onSvgDblClick = (e) => {
-      if (e.target.closest('[data-hop-conv],[data-subswarm-id],[data-dock-toggle],[data-folded-toggle]')) return;
-      const g = e.target.closest('[data-node-key]');
-      if (!g) {
+      if (e.target?.closest?.('[data-hop-conv],[data-subswarm-id],[data-dock-toggle],[data-folded-toggle],[data-dock-page]')) return;
+      const key = e.target?.closest?.('[data-node-key]')?.getAttribute('data-node-key')
+        || (useCanvasScene ? canvasHost.hitTest(e.clientX, e.clientY, cachedSvgOffL, cachedSvgOffT, vp.k) : null);
+      if (!key) {
         if (vp.userControlled) resetViewport();
         return;
       }
-      const n = findNode(g.getAttribute('data-node-key'));
+      const n = findNode(key);
       if (n && n.shape !== 'cluster' && !n.openChatOnSelect && n.convId) onOpenChat?.(n.convId);
     };
     svg.addEventListener('dblclick', onSvgDblClick);
@@ -1164,7 +1250,8 @@
       if (g || dockG) {
         const k = g ? g.getAttribute('data-node-key') : dockG.getAttribute('data-dock-for');
         hoveredNodeKey = k || '';
-        if (isVirtualized && useProxyLod && (prevHK !== hoveredNodeKey)) syncVirtualWindow({ force: true });
+        if (((isVirtualized && useProxyLod) || useCanvasScene) && (prevHK !== hoveredNodeKey)) syncVirtualWindow({ force: true });
+        overlay.scheduleTick();
         hoveredNodeEl = nodeEls.get(k) || g || null;
         hoveredDockEl = dockEls.get(k) || dockG || null;
         hoveredNodeEl?.setAttribute('data-hover', 'true');
@@ -1207,7 +1294,8 @@
       } else if (e.key === 'Home') nextNode = L[0][0];
       else if (e.key === 'End') nextNode = L[L.length - 1][L[L.length - 1].length - 1];
       if (!nextNode) return;
-      if (!nodeEls.has(nextNode.key) && isVirtualized) {
+      if (!nodeEls.has(nextNode.key) && (isVirtualized || useCanvasScene)) {
+        if (useCanvasScene) focusedKey = nextNode.key;
         centerOnBox(layout.pos.get(nextNode.key), true);
         syncVirtualWindow({ force: true });
       }
@@ -1219,8 +1307,29 @@
       }
     };
     svg.addEventListener('keydown', onSvgKeyDown);
+    function releaseTransient() {
+      if (destroyed) return;
+      cancelPendingWheel();
+      if (pendingRaw) rawModel = pendingRaw;
+      cancelCoalesce();
+      if (virtRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(virtRaf); virtRaf = 0; }
+      useCanvasScene = false;
+      mountedCanvasKeys = EMPTY_SET;
+      canvasHost.release();
+      layoutCache.clear();
+      activeLayoutKey = '';
+      lastBackdropGraph = null;
+      livingGrid.releaseNow?.();
+      clearLayers();
+      transientReleased = true;
+    }
+    const unsubVis = typeof visibilityApi?.subscribe === 'function'
+      ? visibilityApi.subscribe(({ paused }) => {
+          if (!paused && !isOccluded() && transientReleased && rawModel && !destroyed) { transientReleased = false; commit(rawModel); }
+        })
+      : null;
     return {
-      update, resetViewport,
+      update, resetViewport, releaseTransient,
       getOrientation: () => orientation,
       getZoom: () => vp.k,
       getAutoFitK: () => vp.autoFitK,
@@ -1232,8 +1341,9 @@
         mountedEdges: edgeEls.size,
         totalNodes: viewModel.nodes.length,
         totalEdges: viewModel.edges.length,
-        isVirtualized,
-        useProxyLod,
+        isVirtualized, useProxyLod, useCanvasScene,
+        canvasStats: canvasHost.getStats(), layoutCacheSize: layoutCache.size,
+        sharedDefsCount: sharedDefs.cache.size, overlayActive: overlay.isActive(),
       }),
       clearManualOrientation() {
         if (manualOrientation !== null) {
@@ -1242,6 +1352,7 @@
         }
       },
       setOrientation(next) {
+        cancelPendingWheel();
         const dir = next === 'LR' ? 'LR' : 'TD';
         vp.userControlled = false;
         if (N.ui?.setGraphOrientation) {
@@ -1256,6 +1367,8 @@
         if (destroyed) return;
         if (opts.clearManualOrientation) manualOrientation = null;
         if (opts.resetViewport) vp.userControlled = false;
+        if (isOccluded()) { if (rawModel) transientReleased = true; return; }
+        ensureLivingGrid();
         livingGrid.resize();
         if (!rawModel) return;
         measureViewport();
@@ -1266,20 +1379,21 @@
         const prevSel = selectedKey;
         selectedKey = k || null;
         if (rawModel) rawModel.selectedKey = selectedKey;
-        if (prevSel !== selectedKey && isVirtualized) {
-          syncVirtualWindow({ force: true });
-          return;
-        }
+        if (isOccluded()) { if (rawModel) transientReleased = true; return; }
+        if (prevSel !== selectedKey && (isVirtualized || useCanvasScene)) { syncVirtualWindow({ force: true }); return; }
         applyHighlights();
         syncRovingTabindex();
         if (prevSel !== selectedKey && nodeEls.size > GYRO_MAX_ACTIVE) patchStates(false);
+        else if (prevSel !== selectedKey) overlay.scheduleTick();
       },
       resize() {
-        if (destroyed) return;
+        if (destroyed || isOccluded()) return;
+        ensureLivingGrid();
         livingGrid.resize();
         if (!rawModel) return;
         const { w, h } = surfaceSize();
         if (w <= 10 || h <= 10) return;
+        if (transientReleased) { transientReleased = false; commit(rawModel); return; }
         const scaleChanged = readUIScalePref() !== lastUiScale;
         const [wc, hc] = [Math.abs(w - containerW) >= 4, Math.abs(h - viewH) >= 4];
         if (!wc && !hc && !scaleChanged) return;
@@ -1288,41 +1402,38 @@
           vp.autoFitK = computeAutoFitK();
           if (!vp.userControlled) vp.k = vp.autoFitK;
           applyTransform(true);
-          if (isVirtualized) scheduleVirtualSync();
-          livingGrid.syncGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
+          if (isVirtualized || useCanvasScene) scheduleVirtualSync();
+          syncBackdropGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
           return renderControls();
         }
         commit(rawModel);
       },
       focusNode(key) {
-        if (destroyed) return;
+        if (destroyed || isOccluded()) return;
         if (!findNode(key) && rawModel) {
           const holder = viewModel.nodes.find((c) => c.shape === 'cluster' && (c.children || []).includes(key));
-          if (holder) {
-            expandedClusters.add(holder.key);
-            commit(rawModel);
-          }
+          if (holder) { expandedClusters.add(holder.key); commit(rawModel); }
         }
         const box = layout.pos.get(key);
         if (!box) return;
+        if (useCanvasScene) focusedKey = key;
         centerOnBox(box, true);
-        if (isVirtualized) syncVirtualWindow({ force: true });
+        if (isVirtualized || useCanvasScene) syncVirtualWindow({ force: true });
         renderControls();
       },
       clearLayers,
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
-        coalesceDueAt = 0;
+        cancelPendingWheel();
+        unsubVis?.();
+        cancelCoalesce();
         if (suppressClickTimer) { clearTimeout(suppressClickTimer); suppressClickTimer = null; }
         if (wheelInteractingTimer) { clearTimeout(wheelInteractingTimer); wheelInteractingTimer = null; }
         cachedVpRect = null;
         viewport.removeAttribute?.('data-interacting');
         if (virtRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(virtRaf); virtRaf = 0; }
         if (syncingScrollRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(syncingScrollRaf); syncingScrollRaf = 0; }
-        pendingRaw = null;
-        pendingCrit = false;
         viewport.removeEventListener?.('scroll', onScroll);
         viewport.removeEventListener?.('pointerdown', onPointerDown);
         viewport.removeEventListener?.('pointermove', onPointerMove);
@@ -1337,7 +1448,13 @@
         svg.removeEventListener?.('pointerleave', onSvgPointerLeave);
         svg.removeEventListener?.('keydown', onSvgKeyDown);
         clearLayers();
-        sharedDefs.cache.clear();
+        overlay.clear(true);
+        clearSharedDefs();
+        clearDockPages();
+        canvasHost.destroy();
+        useCanvasScene = false;
+        mountedCanvasKeys = EMPTY_SET;
+        lastBackdropGraph = null;
         layoutCache.clear();
         expandedClusters.clear();
         prevBuckets.clear();
@@ -1362,11 +1479,16 @@
       },
     };
   }
+  const getLivingAsciiAtlas = (...args) => (typeof G.getLivingAsciiAtlas === 'function' ? G.getLivingAsciiAtlas(...args) : null);
+  const getGraphBgTexture = () => (typeof G.getGraphBgTexture === 'function' ? G.getGraphBgTexture() : normalizeGraphBgTexture(G.currentGraphBgTexture));
+  const setGraphBgTexture = (tex, opts) => {
+    if (typeof G.setGraphBgTexture === 'function') return G.setGraphBgTexture(tex, opts);
+    G.currentGraphBgTexture = normalizeGraphBgTexture(tex);
+    return G.currentGraphBgTexture;
+  };
   N.graph = {
     createGraphController, extractTaskDeps, computeTaskRecoveryLineage, populateModelBadge, humanizeTaskTitle,
     optionCScaleMetrics, computeLayout, denseCardMetrics,
     getLivingAsciiAtlas, normalizeGraphBgTexture, getGraphBgTexture, setGraphBgTexture,
   };
-
-  delete N._graphInternals;
 })(window);
