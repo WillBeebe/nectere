@@ -263,13 +263,15 @@ func (ls *liveSwarm) flushDirtyLockedInternal(markIdxDirty bool) error {
 	if dirty.Empty() {
 		dirty = SwarmDirtySet{All: true}
 	}
-	err := stStore.SaveDirty(ls.dirtySnapshotLocked(stStore, dirty), dirty)
+	snap := ls.dirtySnapshotLocked(stStore, dirty)
+	err := stStore.SaveDirty(snap, dirty)
 	if ls.sqlState != nil && !ls.active.Load() && ls.residency != nil {
 		_ = ls.residency.ReleaseIdleDB()
 	}
 	if err != nil {
 		return err
 	}
+	ls.recordFariStateLocked(snap, dirty)
 	ls.dirtySet.Reset()
 	ls.dirty.Store(false)
 	if markIdxDirty {

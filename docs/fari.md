@@ -91,6 +91,7 @@ The citation shares a signed commitment with reviewers, including the signer, de
 - The normal daemon runs two independent endpoints on a private, encrypted Comlink circuit in RAM. Independent conversations run concurrently on a bounded `fari.Pool` (8 workers) off the swarm lock, while turns within one conversation stay strictly FIFO in their own keyed lane. The daemon and participating hosts handle plaintext. Other members cannot read the conversation through this tool. No board post is created. Host transcripts can still contain tool arguments or replies.
 - Each swarm holds up to 2,048 threads and 65,536 frames in memory. Draft conversations close on apply or discard. Others end with the swarm. Shutdown loses live history. Queue rejection and cancellation before work starts preserve published history. Publication and wakeups follow turn order. An uncertain delivery after signing closes the affected pair’s call. A new conversation gets a fresh ledger.
 - The public API supports caller-owned Comlink connections. The MCP path uses the authenticated local caller, a remote attachment or an active assignment.
+- By default the daemon does not retain private turns after shutdown. An operator can explicitly enable [encrypted recording](#record-exact-fari-deliveries) for future local turns in one swarm. This does not grant other members inbox access.
 
 ## Inspect a model pin
 
@@ -104,8 +105,9 @@ Select a swarm in the browser dashboard and turn on **Listen**. Each new
 task milestone plays a short cue while the tab is visible. You can hear a
 start, completion or failure without watching the board. Public Fari
 deliveries play the operation's first token in stereo. The browser uses
-only the operation code on the board. Private Comlink conversations stay
-out of the timeline. Sound starts off and enabling it skips the backlog.
+only the operation code on the board. Private conversations stay out of
+the activity timeline. Sound starts off and enabling it skips the backlog.
+For every token, use **Replay → Fari recording** on the local dashboard.
 
 Open **Replay** and choose the selected swarm or a saved pipeline run.
 The playhead follows recorded events across task lanes. Drag the slider
@@ -120,6 +122,94 @@ a worker slot. The scheduler keeps earlier intervals when a run resumes.
 Swarm replay uses retained task milestones and the loaded board history.
 **Partial history** means some timing or events are missing. On older
 tasks the last update can be the only record of the current phase.
+
+## Record exact Fari deliveries
+
+Recording starts off. The operator chooses a swarm and scopes on the
+daemon host. **Obtain permission from the participants first.** The
+daemon relies on this operator decision. It does not collect consent from
+individual agents. Audio carries recoverable data. Use headphones and keep
+screen sharing and system audio capture off around private material.
+
+1. Open **Replay → Fari recording** in the standalone local dashboard.
+   It shows a command for the selected swarm. For example, substitute
+   the actual ID for `SWARM_ID` and choose a new key file outside the workspace.
+
+   ```sh
+   dag-ctl recording --swarm SWARM_ID --instructions --key-out "$HOME/nectere-SWARM_ID.key"
+   ```
+
+   Add `--private` for new private turns between two local members.
+   Omit `--instructions` to record only those turns. The CLI creates a
+   0600 key file and a separate 0600 copy of the [Fari decision](../internal/recordpolicy/recording.fari)
+   in the OS user configuration directory under `nectere/recordings/`.
+   Keep the key separate from the recording and out of source control.
+   Losing it makes existing recordings unreadable.
+2. Click **Refresh**, review the scopes, **Choose key file**, then
+   **Record & listen**. A red **Recording** indicator appears on the board.
+   Only new deliveries are captured. The on-screen cursor follows the
+   exact 16-bit symbols. At **1×**, Fari uses two stereo cells per symbol,
+   125 symbols per second. Bursts queue in delivery order. Playback skips
+   silence between messages. Empty control turns and state records are silent.
+3. **Stop recording** closes the writer and drains accepted frames.
+   Closing the dialog or hiding the tab locks playback and leaves active
+   recording running. To revoke the policy, run
+   `dag-ctl recording --swarm SWARM_ID --off`. The host checks every
+   half second and grants expire after two seconds without renewal.
+   Editing the policy during a run stops capture. Review and restart it
+   explicitly. Only the `enabled`, `instructions` and `private_exchanges`
+   defaults are editable. Other changes fail closed.
+4. To replay, select the swarm and key again. Use **Play** for recorded
+   speech or **Listen live** to skip to new turns. **Reveal tokens, payload
+   and receipt** shows the selected frame. **Include state changes** also
+   shows the policy, state checkpoints and stop time. To erase the log,
+   stop recording and use **Delete recording** with the key.
+
+Instruction scope covers verified local coordination commands, including
+reports, reviews and posts. It also covers successfully sent signed peer
+dispatches, review requests, cancellations and taper instructions. Mixed
+swarm batches, private remote pages and legacy traffic are excluded.
+Private scope includes the local `nex_fari` turns delivered through the
+[Ada gateway](fari-gateway.md). It does not capture the upstream model
+stream or conversations with remote members. Recorded tokens show what a
+host sent or accepted. A delivery alone cannot establish that an action
+executed. Inspect the following state changes and receipts for that.
+
+The local daemon sees plaintext and holds the recording cipher while
+active. The browser sends the key to the authenticated loopback daemon and
+keeps the unlocked transcript in memory. Processes with the operator's OS
+access are inside this trust boundary. Recordings use AES-256-GCM in
+`fari-recordings/` under the daemon data directory. Each swarm has a
+single resumable log capped at 32 MiB or 32,768 records. Queue overflow,
+write failure or interruption marks the log incomplete. Capture ends on
+swarm teardown or daemon shutdown.
+
+## Check what changed
+
+In **Fari recording**, click **Verify history**, expand the verified
+checkpoints and choose **Save checkpoint**. Keep this receipt separately,
+ideally on a system the operator cannot rewrite. Later, **Compare file**
+checks the saved prefix locally and reports the first difference or a
+missing suffix. The export includes identifiers, times, build versions
+and digests. It omits keys, message contents and raw configuration.
+
+Each recording session begins with the exact Fari file, its SHA-256 digest
+and the daemon version. The encrypted log chains the swarm binding, record
+sequence, previous digest and frame contents with SHA-256. Instruction
+recordings include an initial state and deltas for task and member changes,
+model pins, policy settings and taper changes. Private-only recordings
+retain just the swarm status, pause flag and board sequence for state.
+
+For pipeline runs, open the checkpoint summary in **Replay**. Move the
+slider to inspect scheduler checkpoints, including configuration changes.
+The daemon authenticates the pipeline, inputs, workspace selection,
+resolved models, node state and receipt commitments with HMAC-SHA256 using
+a domain-separated key derived from its local vault. Earlier snapshots can
+lack evidence. Long histories retain the first 2,047 checkpoints and a
+folded tip. These records cover observed transitions. They do not attest
+to every external side effect or provide a trusted wall clock. A holder of
+the relevant key can rewrite local evidence, which is why the independent
+checkpoint matters.
 
 ## Step through a Fari program
 

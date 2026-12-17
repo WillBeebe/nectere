@@ -105,6 +105,8 @@ type GateRunState struct {
 // RunState is the complete persisted snapshot of one DAG run.
 // Pointer-containing fields are ordered before trailing scalar/time fields to minimize GC ptrdata.
 type RunState struct {
+	Evidence            *RunEvidence             `json:"evidence,omitempty"`
+	evidenceNodes       map[string]string        // previous commitments for detecting node changes
 	FinishedAt          *time.Time               `json:"finished_at,omitempty"`
 	Nodes               map[string]*NodeRunState `json:"nodes"`
 	Gates               map[string]*GateRunState `json:"gates,omitempty"`
@@ -310,10 +312,11 @@ func isPrintableASCIIStatus(s string) bool {
 	return true
 }
 
-func normalizeInterruptedRun(st *RunState) bool {
+func (m *Manager) normalizeInterruptedRun(st *RunState) bool {
 	if st == nil || (st.Status != RunStatusRunning && st.Status != RunStatusCancelling) {
 		return false
 	}
+	m.verifyEvidence(st)
 	st.Status = RunStatusFailed
 	st.Error = "interrupted by sidecar restart (ready to resume from checkpoint)"
 	for _, n := range st.Nodes {
@@ -321,6 +324,9 @@ func normalizeInterruptedRun(st *RunState) bool {
 			n.Status = NodeStatusFailed
 			n.Error = "interrupted by sidecar restart"
 		}
+	}
+	if e := st.Evidence; e != nil && e.InvalidAt == 0 {
+		m.checkpoint(st, e.Checkpoints[len(e.Checkpoints)-1].ForcedGate)
 	}
 	return true
 }
@@ -339,14 +345,14 @@ func (m *Manager) loadExistingRuns() {
 			continue
 		}
 		var sum runSummary
-		if json.Unmarshal(raw, &sum) != nil || sum.RunID == "" {
+		if json.Unmarshal(raw, &sum) != nil || sum.RunID == "" || sum.RunID+".json" != e.Name() {
 			continue
 		}
 		// Any run left in "running" across a sidecar crash becomes resumable "failed".
 		if sum.Status == RunStatusRunning || sum.Status == RunStatusCancelling {
 			var st RunState
 			if json.Unmarshal(raw, &st) == nil && st.RunID != "" {
-				if normalizeInterruptedRun(&st) {
+				if m.normalizeInterruptedRun(&st) {
 					m.writeRunSnapshot(&st)
 				}
 				sum = summarizeRunState(&st)
@@ -391,10 +397,10 @@ func (m *Manager) loadColdRunFromDisk(runID string) (*RunState, bool) {
 		return nil, false
 	}
 	var st RunState
-	if json.Unmarshal(raw, &st) != nil || st.RunID == "" {
+	if json.Unmarshal(raw, &st) != nil || st.RunID != runID {
 		return nil, false
 	}
-	if normalizeInterruptedRun(&st) {
+	if m.normalizeInterruptedRun(&st) {
 		m.writeRunSnapshot(&st)
 	}
 	return &st, true
@@ -471,13 +477,14 @@ func (m *Manager) persistLocked(st *RunState) {
 	if st == nil {
 		return
 	}
+	m.checkpoint(st, m.forceLLMGoalGate)
 	if fn := m.onChange.Load(); fn != nil && *fn != nil {
 		(*fn)(st.RunID, st.Status)
 	}
 	if m.dataDir == "" {
 		return
 	}
-	snap := cloneRunState(st)
+	snap := clonePersistSnapshot(st)
 	if m.pendingPersist == nil {
 		m.pendingPersist = make(map[string]*RunState)
 	}
@@ -599,10 +606,27 @@ func cloneGateRunState(g *GateRunState) *GateRunState {
 }
 
 func cloneRunState(st *RunState) *RunState {
+	cp := clonePersistSnapshot(st)
+	if cp != nil {
+		cp.Evidence = st.Evidence.clone()
+		cp.Pipeline = clonePipeline(st.Pipeline)
+	}
+	return cp
+}
+
+// Execution owns its pipeline and published checkpoints never change. The
+// writer only needs its own history header to pin an immutable prefix. Callers
+// that can mutate the result get a full copy through cloneRunState instead.
+func clonePersistSnapshot(st *RunState) *RunState {
 	if st == nil {
 		return nil
 	}
 	cp := *st
+	if st.Evidence != nil {
+		e := *st.Evidence
+		cp.Evidence = &e
+	}
+	cp.evidenceNodes = nil
 	cp.FinishedAt = cloneTimePtr(st.FinishedAt)
 	cp.Inputs = maps.Clone(st.Inputs)
 	cp.WorkspaceURIs = slices.Clone(st.WorkspaceURIs)
@@ -626,6 +650,29 @@ func cloneRunState(st *RunState) *RunState {
 		}
 	}
 	return &cp
+}
+
+func clonePipeline(p schema.Pipeline) schema.Pipeline {
+	if p.Coordinator.Enabled != nil {
+		enabled := *p.Coordinator.Enabled
+		p.Coordinator.Enabled = &enabled
+	}
+	p.Inputs = maps.Clone(p.Inputs)
+	p.Gates = slices.Clone(p.Gates)
+	for i := range p.Gates {
+		g := &p.Gates[i]
+		g.Voters = slices.Clone(g.Voters)
+		g.Options = slices.Clone(g.Options)
+		g.Weights = maps.Clone(g.Weights)
+	}
+	p.Nodes = slices.Clone(p.Nodes)
+	for i := range p.Nodes {
+		n := &p.Nodes[i]
+		n.DependsOn = slices.Clone(n.DependsOn)
+		n.GateDependencies = slices.Clone(n.GateDependencies)
+		n.With = maps.Clone(n.With)
+	}
+	return p
 }
 
 func newRunID() string {

@@ -237,3 +237,48 @@
   #replay-play { min-width: 60px; padding-inline: 8px; }
   .replay-scale, .replay-row { padding-inline: 8px 12px; }
 }
+
+/* Keep private playback separate from public activity. */
+#replay-activity-view, #tape, #tape-player, #tape-setup {
+  display: flex; flex-direction: column; gap: 12px; min-height: 0;
+}
+#tape, #replay-activity-view { overflow: auto; overscroll-behavior: contain; }
+#tape-player { min-height: auto; }
+#record-live[hidden], .topbar #record-live { display: none; }
+#record-live, #tape-stop, #tape-delete { color: var(--err-fg); }
+#replay-views, .tape-controls, .evidence-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+}
+#replay-views { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+#replay-views [aria-pressed=true] { color: var(--info-fg); background: var(--surface-secondary); box-shadow: inset 0 -2px var(--info-fg); }
+#tape-refresh, #tape-verify, #tape-volume { margin-left: auto; }
+#tape-volume { width: 88px; }
+#tape-setup, .tape-readout { padding: 12px; border-radius: var(--radius-md); background: var(--surface-secondary); }
+#tape-setup pre, #tape-data, #tape-symbols { font-size: var(--text-xs); margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#tape-data { max-height: 20vh; overflow: auto; }
+#tape-symbols { display: flex; justify-content: center; font-family: monospace; color: var(--ink-muted); }
+#tape-symbols mark { background: var(--accent-primary); color: white; }
+.tape-readout { display: grid; grid-template-columns: 1fr auto; gap: 6px; font-size: var(--text-sm); }
+#tape-now { font-weight: 550; overflow-wrap: anywhere; }
+#tape-seek { width: 100%; grid-column: 1/-1; }
+#tape-events { max-height: 29vh; overflow: auto; overscroll-behavior: contain; }
+.tape-event {
+  display: grid; grid-template-columns: 100px 1fr 90px; gap: 8px; border: 0; border-bottom: 1px solid var(--line);
+  width: 100%; padding: 10px; background: var(--surface-bg); text-align: left; color: var(--ink-fg);
+  font-size: var(--text-sm); cursor: pointer; border-radius: 0;
+}
+.tape-event span:first-child, .tape-event span:last-child, #tape-count { font-variant-numeric: tabular-nums; color: var(--ink-muted); }
+.tape-event span:nth-child(2) { overflow-wrap: anywhere; }
+.tape-event span:last-child { text-align: right; }
+.tape-event:hover { background: var(--surface-secondary); }
+.tape-event[aria-current=true] { box-shadow: inset 3px 0 var(--info-fg); background: color-mix(in srgb, var(--info-fg) 10%, transparent); }
+#tape-warning { color: var(--warn-fg); }
+#tape p:empty, #tape-events:empty, .tape-controls:not(:has(> :not([hidden]))) { display: none; }
+#tape summary, .run-evidence summary { cursor: pointer; }
+#tape-privacy, #tape-scope, #tape .tape-controls label, .run-evidence { font-size: var(--text-xs); }
+.evidence-meta, .evidence-result { margin-block: 6px; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .tape-event { grid-template-columns: minmax(0, 1fr) auto; font-size: var(--text-xs); padding: 8px; }
+  .tape-event span:nth-child(2) { grid-area: 2 / 1 / 3 / 3; }
+  #tape-volume { flex: 1; }
+}

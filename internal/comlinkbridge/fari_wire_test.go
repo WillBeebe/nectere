@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/coordination"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 )
 
 // Keep a copy of the actual text a carrier would send. Tests below never
@@ -66,7 +68,20 @@ func TestFariCoordinationWire(t *testing.T) {
 		return op
 	}
 	op := remoteOpMessage{NectereOp: OpTaskDispatch, MsgID: newMsgID(), SwarmID: "test", TaskName: "build", MemberName: "w", Generation: 1}
+	log := farirecord.New(t.TempDir())
+	defer log.Close()
+	key := make([]byte, 32)
+	must(t, log.Start("test", key, make([]byte, 16)))
+	a.SetFariRecorder(log)
 	first := send(op)[0]
+	log.Stop("test")
+	frames, _, err := log.Read("test", key, 0)
+	must(t, err)
+	want, err := coordination.Encode([]byte(mustMarshalOp(op)))
+	must(t, err)
+	if len(frames) != 1 || frames[0].Kind != "sent" || frames[0].Payload != mustMarshalOp(op) || !slices.Equal(frames[0].Tokens, want) {
+		t.Fatal("recording did not contain the exact signed dispatch")
+	}
 	receive(call, mustMarshalOp(op), false)
 	receive(lane, first, false)
 	receive(call, strings.Replace(first, "1.0.1.", "2.0.1.", 1), false)
@@ -108,6 +123,23 @@ func TestFariCoordinationWire(t *testing.T) {
 	a.mu.Unlock()
 	if err := a.sendCoordination(ctx, new(fariCapture), call, []byte(mustMarshalOp(op))); !errors.Is(err, errFariInactive) {
 		t.Fatal("detached circuit sent a command")
+	}
+}
+
+func TestFariRecordingScope(t *testing.T) {
+	a := remoteOpMessage{NectereOp: OpTaskDispatch, SwarmID: "a"}
+	batch := remoteOpMessage{NectereOp: OpTaskDispatchBatch, BatchOps: []remoteOpMessage{a, a}}
+	if recordingTarget(batch) != "a" {
+		t.Fatal("same-swarm dispatch")
+	}
+	batch.BatchOps[1].SwarmID = "b"
+	if recordingTarget(batch) != "" {
+		t.Fatal("cross-swarm dispatch")
+	}
+	for _, op := range []string{OpFariRequest, OpFariResponse, OpSwarmRPCResp, OpAccordVoteSubmit, OpChildSwarmDispatch} {
+		if recordingTarget(remoteOpMessage{NectereOp: op, SwarmID: "a"}) != "" {
+			t.Fatal(op)
+		}
 	}
 }
 

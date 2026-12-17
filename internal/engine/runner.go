@@ -321,10 +321,11 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 	}
 
 	st := &RunState{
+		Evidence:            &RunEvidence{},
 		RunID:               runID,
 		PipelineName:        effectivePlan.Pipeline.Name,
 		PipelineDescription: effectivePlan.Pipeline.Description,
-		Pipeline:            effectivePlan.Pipeline,
+		Pipeline:            clonePipeline(effectivePlan.Pipeline),
 		Layers:              effectivePlan.Layers,
 		Inputs:              resolvedInputs,
 		WorkspaceURIs:       slices.Clone(workspaceURIs),
@@ -423,6 +424,7 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 		m.mu.Unlock()
 		return nil, fmt.Errorf("run %q is still finishing execution or cancellation cleanup", runID)
 	}
+	m.verifyEvidence(st)
 	plan, err := schema.Validate(st.Pipeline)
 	if err != nil {
 		m.mu.Unlock()
@@ -749,6 +751,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 		st.CoordinatorConvID = ccid
 	}
 	st.NexumPlanHead = ledger.PlanHead()
+	m.checkpoint(st, m.forceLLMGoalGate)
 	m.mu.Unlock()
 
 	finalStatus := RunStatusCompleted

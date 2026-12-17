@@ -4,6 +4,7 @@ package farigateway
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -23,6 +25,8 @@ import (
 
 type swarmFixture struct {
 	receive  Receiver
+	manager  *swarm.Manager
+	swarmID  string
 	senderID string
 	peerCall func(context.Context, map[string]any) (*swarm.FariResponse, error)
 	revoke   func()
@@ -87,6 +91,7 @@ func newSwarmFixture(t *testing.T) swarmFixture {
 		t.Fatal(err)
 	}
 	return swarmFixture{
+		manager: mgr, swarmID: snap.SwarmID,
 		receive: receive, senderID: sender.PublicID,
 		revoke: func() { issuer.RevokeToken(claims.TokenID, time.Unix(claims.ExpiresAt, 0)) },
 		peerCall: func(ctx context.Context, args map[string]any) (*swarm.FariResponse, error) {
@@ -102,11 +107,20 @@ func newSwarmFixture(t *testing.T) swarmFixture {
 	}
 }
 
-// liveSwarmReceiver is the actual gateway receiver with a single test peer
-// that only answers the one expected request from the Ada integration test.
-func liveSwarmReceiver(t *testing.T) Receiver {
+// liveSwarmReceiver opts just this test swarm into private recording. Compare
+// both directions with the independently verified receipts at the peer.
+func liveSwarmReceiver(t *testing.T, want []uint16) (Receiver, func()) {
 	t.Helper()
 	f := newSwarmFixture(t)
+	recorder := farirecord.New(t.TempDir())
+	recorder.SetPolicy(func(id string, private bool) bool { return id == f.swarmID && private })
+	f.manager.SetFariRecorder(recorder)
+	t.Cleanup(func() { f.manager.SetFariRecorder(nil) })
+	key, salt := make([]byte, 32), make([]byte, 16)
+	rand.Read(key)
+	rand.Read(salt)
+	check(t, recorder.Start(f.swarmID, key, salt))
+	var sent, reply swarm.FariFrame
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	t.Cleanup(func() { cancel(); <-done })
@@ -128,32 +142,68 @@ func liveSwarmReceiver(t *testing.T) Receiver {
 			if len(in.Frames) == 0 {
 				continue
 			}
-			msg := in.Frames[0]
-			if len(in.Frames) != 1 || msg.Sender != f.senderID || msg.Kind != "say" || msg.Text != "Hello, Comlink!" {
+			sent = in.Frames[0]
+			if len(in.Frames) != 1 || sent.Sender != f.senderID || sent.Kind != "say" || !slices.Equal(sent.Tokens, want) {
 				t.Error("unexpected message at the Nectere peer")
 				return
 			}
-			if _, err := f.peerCall(ctx, map[string]any{
-				"action": "send", "kind": "refer", "reply_to": msg.ID, "text": "Verified by Nectere",
-			}); err != nil {
-				t.Error(err)
+			resp, err := f.peerCall(ctx, map[string]any{
+				"action": "send", "kind": "refer", "reply_to": sent.ID, "text": "Verified by Nectere",
+			})
+			if err != nil || len(resp.Frames) != 1 {
+				t.Error("missing peer reply receipt")
+				return
 			}
+			reply = resp.Frames[0]
 			return
 		}
 	}()
-	return f.receive
+	return f.receive, func() {
+		t.Helper()
+		<-done
+		recorder.Stop(f.swarmID)
+		frames, more, err := recorder.Read(f.swarmID, key, 0)
+		check(t, err)
+		count, root, err := recorder.Verify(f.swarmID, key)
+		check(t, err)
+		if more || count != 2 || len(frames) != 2 || frames[1].Hash != root ||
+			frames[0].From != "gateway" || frames[0].To != "reader" ||
+			frames[1].From != "reader" || frames[1].To != "gateway" || reply.ReplyTo != sent.ID ||
+			!slices.Equal(frames[1].Tokens, encodeText("Verified by Nectere")) {
+			t.Fatal("expected one recorded gateway request and its verified reply")
+		}
+		for i, verified := range []swarm.FariFrame{sent, reply} {
+			got := frames[i]
+			if got.Op != "nex_fari" || got.Kind != verified.Kind || got.ID != verified.ID ||
+				got.Root != verified.Root || !slices.Equal(got.Tokens, verified.Tokens) {
+				t.Fatalf("recorded turn %d differs from peer receipt", i)
+			}
+		}
+	}
 }
 
 func TestSwarmReceiverLivePeer(t *testing.T) {
-	c := clientAt(t, runPair(t, liveSwarmReceiver(t), nil))
+	receiver, verify := liveSwarmReceiver(t, encodeText("Hello, Comlink!"))
+	c := clientAt(t, runPair(t, receiver, nil))
 	ready := c.expect(t, openMsg("text"), "ready")
 	c.expect(t, part("Hello, "), "part")
 	c.expect(t, part("Comlink!"), "part")
 	end := c.expect(t, message{Type: "end"}, "end")
 	reply := c.expect(t, message{}, "reply")
 	if reply.Text != "Verified by Nectere" || reply.Call != ready.Call || reply.ReplyTo != end.ID {
-		t.Fatalf("unexpected peer response: %+v", reply)
+		t.Fatal("unexpected peer response")
 	}
+	verify()
+}
+
+func TestSwarmReceiverRecordsLiteralTokens(t *testing.T) {
+	receiver, verify := liveSwarmReceiver(t, []uint16{42, 0, 65535})
+	c := clientAt(t, runPair(t, receiver, nil))
+	c.expect(t, openMsg("tokens"), "ready")
+	c.expect(t, part("<42><0><65535>"), "part")
+	c.expect(t, message{Type: "end"}, "end")
+	c.expect(t, message{}, "reply")
+	verify()
 }
 
 func TestSwarmReceiverVerifiedReply(t *testing.T) {

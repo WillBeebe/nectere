@@ -232,6 +232,7 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	isChild := ls.depth > 0
 	sid := ls.swarmID
 	ls.mu.Unlock()
+	m.stopFariRecording(sid)
 	draft.close()
 
 	var affectedSwarms []string
@@ -507,6 +508,7 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 	_ = node.flushDirtyLocked()
 	snap := node.snapshotLocked()
 	node.mu.Unlock()
+	m.stopFariRecording(sid)
 	draft.close()
 	for _, ch := range archChs {
 		<-ch

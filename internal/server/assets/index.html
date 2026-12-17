@@ -33,6 +33,7 @@
         <button id="replay-open" class="btn-ghost btn-sm" type="button" aria-haspopup="dialog" aria-controls="replay">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v5h5M3 8a7.5 7.5 0 1 1 1 6M9 7l4 3-4 3Z"/></svg>Replay
         </button>
+        <button id="record-live" class="btn-ghost btn-sm" type="button" hidden>● Recording</button>
       </div>
       <div id="freshness-anchor" class="popover-anchor">
         <button id="freshness-btn" type="button" class="freshness-btn" aria-expanded="false" aria-controls="freshness-popover" aria-label="Connection and sync status">
@@ -385,6 +386,11 @@
       <select id="replay-source" aria-label="Choose a swarm or pipeline run"></select>
       <form method="dialog"><button class="btn-ghost btn-icon" autofocus aria-label="Close replay">×</button></form>
     </div>
+    <div id="replay-views" hidden>
+      <button class="btn-ghost btn-sm" id="replay-activity" type="button" aria-pressed="true">Activity</button>
+      <button class="btn-ghost btn-sm" id="replay-recording" type="button" aria-pressed="false">Fari recording</button>
+    </div>
+    <div id="replay-activity-view">
     <div class="replay-toolbar">
       <button id="replay-play" class="btn-primary" type="button">Play</button>
       <button id="replay-prev" class="btn-ghost btn-icon" type="button" aria-label="Previous event" title="Previous event">
@@ -418,7 +424,54 @@
       <span id="replay-time" class="tnum"></span><strong id="replay-event"></strong>
     </div>
     <p id="replay-note" class="muted-text"></p>
+    <div id="replay-evidence" hidden></div>
     <p id="replay-warning" role="status"></p>
+    </div>
+    <section id="tape" aria-label="Fari recording" hidden>
+      <div class="tape-controls">
+        <strong id="tape-status">Checking local policy…</strong>
+        <button id="tape-refresh" class="btn-ghost btn-sm" type="button">Refresh</button>
+        <button id="tape-stop" class="btn-ghost btn-sm" type="button" hidden>Stop recording</button>
+        <button id="tape-lock" class="btn-ghost btn-sm" type="button" hidden>Lock</button>
+      </div>
+      <div id="tape-setup" hidden>
+        <p>Use the local CLI to create a Fari policy and a separate key for this swarm. Add <code>--private</code> only with both participants’ permission.</p>
+        <pre id="tape-command"></pre>
+        <p>Keep the key outside your workspace. Refresh here, select the key, then start recording.</p>
+      </div>
+      <p id="tape-scope" class="muted-text"></p>
+      <div class="tape-controls">
+        <input type="file" id="tape-file" aria-label="Recording key file" hidden>
+        <button id="tape-key" class="btn-primary" type="button" hidden>Choose key file</button>
+        <button id="tape-record" class="btn-primary" type="button" hidden>Record &amp; listen</button>
+        <button id="tape-delete" class="btn-ghost btn-sm" type="button" hidden>Delete recording</button>
+      </div>
+      <div id="tape-player" hidden>
+        <div class="tape-controls">
+          <button class="btn-primary" type="button" id="tape-play">Play</button>
+          <button class="btn-ghost btn-sm" type="button" id="tape-prev" aria-label="Previous delivery">Previous</button>
+          <button class="btn-ghost btn-sm" type="button" id="tape-next" aria-label="Next delivery">Next</button>
+          <select id="tape-speed" aria-label="Fari audio speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+          <button id="tape-live" type="button" class="btn-ghost btn-sm" aria-pressed="false">Listen live</button>
+          <input type="range" id="tape-volume" min="1" max="100" value="50" aria-label="Fari volume">
+        </div>
+        <div class="tape-readout">
+          <span id="tape-now"></span><span class="tnum" id="tape-count"></span>
+          <input type="range" id="tape-seek" min="0" max="1" value="0" aria-label="Seek within Fari delivery">
+        </div>
+        <div id="tape-events" tabindex="0" aria-label="Recorded events"></div>
+        <div class="tape-controls">
+          <label><input type="checkbox" id="tape-states"> Include state changes</label>
+          <button id="tape-verify" class="btn-ghost btn-sm" type="button">Verify history</button>
+        </div>
+        <details id="tape-content"><summary>Reveal tokens, payload and receipt</summary>
+          <div id="tape-symbols"></div><pre id="tape-data"></pre>
+        </details>
+        <div id="tape-evidence" hidden></div>
+      </div>
+      <p id="tape-warning" role="status"></p>
+      <p class="muted-text" id="tape-privacy">Use headphones. Anyone who records these notes can recover the message. Closing locks playback. Active capture continues until stopped or revoked.</p>
+    </section>
   </dialog>
 
   <dialog id="confirm-dialog" class="modal-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">

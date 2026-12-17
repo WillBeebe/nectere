@@ -12,6 +12,8 @@ GUIDES_DIR := internal/modelguide/guides
 define bundle-guides
 	mkdir -p $(1)/$(GUIDES_DIR)
 	cp $(GUIDES_DIR)/catalog.json $(GUIDES_DIR)/*.fari $(1)/$(GUIDES_DIR)/
+	mkdir -p $(1)/internal/recordpolicy
+	cp internal/recordpolicy/recording.fari $(1)/internal/recordpolicy/
 endef
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -20,6 +21,7 @@ import (
 // delivery queues, transfer caches and the reconnect/background lifetime. Remote
 // task/child/nonce state is owned by RemoteOperations through narrow ports.
 type PeerSessions struct {
+	recording atomic.Pointer[farirecord.Recorder]
 	daemonID  nex.Identity
 	daemonPub nex.Public
 

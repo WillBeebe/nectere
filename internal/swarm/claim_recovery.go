@@ -155,9 +155,11 @@ func (ls *liveSwarm) persistDurableProjectionLocked() error {
 	if !ok {
 		return errors.New("operation requires durable snapshots")
 	}
-	if err := writer.SaveSnapshotDurably(ls.snapshotLocked()); err != nil {
+	snap := ls.snapshotLocked()
+	if err := writer.SaveSnapshotDurably(snap); err != nil {
 		return err
 	}
+	ls.recordFariStateLocked(snap, SwarmDirtySet{All: true})
 	ls.taskMutationSeq.Add(1)
 	ls.refreshLightViewLocked()
 	ls.dirtySet.Reset()

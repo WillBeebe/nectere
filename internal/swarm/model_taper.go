@@ -338,6 +338,7 @@ func (m *Manager) SetDynamicModelPolicy(p *DynamicModelPolicy) {
 	if m == nil || m.dynamicModel == nil {
 		return
 	}
+	defer m.recordFariPolicyChange()
 	if p == nil {
 		pol := normalizeControllerPolicy(DynamicModelPolicyFromEnv())
 		m.dynamicModel.policyPtr.Store(&pol)

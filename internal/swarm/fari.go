@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/scriptum"
 	"github.com/WillBeebe/nectere/internal/scriptum/link"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -406,6 +407,11 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	laneKey := fmt.Sprintf("%s/%d", ls.swarmID, c.id)
 	peerName, peerConvID, peerModelEnum := peer.Name, peer.ConversationID, peer.ModelEnum
 	req.Tokens, req.Text = tokens, ""
+	recorder := m.fariRecorder.Load()
+	var recording uint64
+	if recorder != nil && session.SessionID == "" && recipient.SessionID == "" {
+		recording = recorder.Session(ls.swarmID, true)
+	}
 
 	// Submit while holding ls.mu so reservation and lane order agree. Await
 	// may return before a running task exits or skip a queued task entirely.
@@ -442,6 +448,9 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		if err == nil {
 			c.ids = append(c.ids, frame.ID)
 			c.root = frame.Root
+			if recording != 0 {
+				recordLocalTurn(recorder, recording, ls.swarmID, caller, req, frame)
+			}
 		}
 		ls.releaseFariLocked(scope, c)
 		wake := err == nil && (recipient.SessionID != "" || m.waker != nil) && frame.Kind != "part" && frame.Kind != "cancel" &&
@@ -475,6 +484,28 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		return nil, err
 	}
 	return res, nil
+}
+
+// Record only newly published turns between local members. The signed input
+// was detached by fariTokens before submission. On "end", frame.Tokens would
+// include earlier parts, potentially sent before recording was enabled.
+func recordLocalTurn(r *farirecord.Recorder, recording uint64, swarmID, from string, req FariRequest, frame fari.Frame) {
+	tokens := req.Tokens
+	if tokens == nil {
+		tokens = []uint16{}
+	}
+	payload, _ := json.Marshal(struct {
+		Kind     string `json:"kind"`
+		Seq      int    `json:"seq"`
+		Text     string `json:"text,omitempty"`
+		ReplyTo  string `json:"reply_to,omitempty"`
+		Decision string `json:"decision,omitempty"`
+	}{frame.Kind, frame.Seq, describeFrame(fari.Frame{Tokens: tokens}).Text, frame.ReplyTo, req.Decision})
+	r.Capture(swarmID, farirecord.Frame{
+		Session: recording, At: time.Now().UnixMilli(), From: from, To: req.Peer, Task: req.TaskName,
+		Op: "nex_fari", Kind: frame.Kind, ID: frame.ID, Root: frame.Root,
+		Tokens: tokens, Payload: string(payload),
+	})
 }
 
 func (ls *liveSwarm) releaseFariLocked(scope fariScope, c *conversation) {
