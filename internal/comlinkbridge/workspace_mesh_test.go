@@ -138,7 +138,8 @@ func TestWorkspaceMeshSymmetricExchangeAndPrivilegeBoundary(t *testing.T) {
 
 	_, err = pair.mgrA.CreateTask(swarm.CreateTaskRequest{SwarmID: swA.SwarmID, CallerConvID: "conv-a-coord", Name: "t_a2", Purpose: "Edit pkg/a2.go", AcceptanceCriteria: "tests pass", OwnedPaths: []string{"pkg/a2.go"}})
 	must(t, err)
-	_, err = pair.mgrA.ClaimTask(swarm.ClaimTaskRequest{SwarmID: swA.SwarmID, CallerConvID: workerA.ConversationID, TaskName: "t_a2"})
+	// Exercise a live write-set expansion while worker-a still owns t_a1.
+	_, err = pair.mgrA.ClaimTask(swarm.ClaimTaskRequest{SwarmID: swA.SwarmID, CallerConvID: workerA.ConversationID, TaskName: "t_a2", AllowMultiLease: true})
 	must(t, err)
 	waitRemote(pair.mgrB, repoB, swA.SwarmID, "", "pkg/a2.go")
 

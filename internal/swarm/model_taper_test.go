@@ -1886,6 +1886,8 @@ func TestDynamicModelPolicy_ExperimentID_EnvDelegationAndManagerAccessors(t *tes
 	h, tls, _ := newTaperTestHarness(t, tr)
 	f := h.initSwarm("conv-coord-expid", "Custom ExpID", "Verify ExperimentID flows into start/claim/midtask", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
+		// Evaluate the start probe without leasing it to the manual claim's worker.
+		r.AutoDispatch = boolPtr(false)
 		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
 			p.ExperimentID = "taper-cohort-99"
 			p.Mode = TaperModeActive
