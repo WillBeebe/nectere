@@ -89,6 +89,7 @@ type WakeRequest struct {
 	UrgentPeer   bool
 	FanIn        bool
 	Commitment   bool
+	FreshStatus  bool
 	Debounce     time.Duration
 	CancelRemote bool
 	TaskName     string
@@ -106,6 +107,7 @@ type wakeTarget struct {
 	actionPrompts []string
 	latestSeq     uint64
 	commitment    bool
+	freshStatus   bool
 	urgent        bool
 	urgentPeer    bool
 	fanIn         bool
@@ -330,6 +332,7 @@ func (w *WakeRouter) FlushDeferredForMember(swarmID, memberName string) bool {
 	}
 	t.retryCount = 0
 	t.urgent = true
+	t.freshStatus = true
 	delay := w.urgentDebounce
 	if delay <= 0 {
 		delay = urgentWakeDebounce
@@ -621,6 +624,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 			modelEnum:     req.ModelEnum,
 			latestSeq:     req.Seq,
 			commitment:    req.Commitment,
+			freshStatus:   req.FreshStatus,
 			urgent:        req.Urgent,
 			urgentPeer:    req.UrgentPeer,
 			fanIn:         req.FanIn,
@@ -641,6 +645,9 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		}
 		if req.Commitment {
 			t.commitment = true
+		}
+		if req.FreshStatus {
+			t.freshStatus = true
 		}
 		if req.UrgentPeer {
 			t.urgentPeer = true
@@ -913,10 +920,20 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		if existing.retryCount < target.retryCount {
 			existing.retryCount = target.retryCount
 		}
+		retryDelay := delay
+		if existing.freshStatus {
+			ud := w.urgentDebounce
+			if ud <= 0 {
+				ud = urgentWakeDebounce
+			}
+			if ud < retryDelay {
+				retryDelay = ud
+			}
+		}
 		if timer, exists := w.timers[key]; exists {
-			timer.Reset(delay)
+			timer.Reset(retryDelay)
 		} else {
-			w.timers[key] = w.clock.AfterFunc(delay, func() {
+			w.timers[key] = w.clock.AfterFunc(retryDelay, func() {
 				w.flush(key)
 			})
 		}
@@ -1006,7 +1023,7 @@ func (w *WakeRouter) flush(key string) {
 	)
 	// Check if target is currently busy. If busy and waiting_explicit, commitment, or urgentPeer wake,
 	// persist PendingWakeSeq and retry with bounded backoff (1s, 2s, 4s) instead of dropping permanently.
-	if summaries, err := w.cachedSummaries(ctx, target.retryCount > 0); err == nil {
+	if summaries, err := w.cachedSummaries(ctx, target.retryCount > 0 || target.freshStatus); err == nil {
 		if sum, ok := summaries[target.convID]; ok {
 			if sum.Killed {
 				m.ObserveDispatch(wakeOutcomeSkippedKilled)
@@ -1029,6 +1046,7 @@ func (w *WakeRouter) flush(key string) {
 					delay := backoffs[target.retryCount]
 					retryTarget := *target
 					retryTarget.retryCount++
+					retryTarget.freshStatus = false
 					w.requeueRetry(key, &retryTarget, delay)
 					m.ObserveRetry(wakeReasonRunning)
 					m.ObserveDispatch(wakeOutcomeDeferredRetry)

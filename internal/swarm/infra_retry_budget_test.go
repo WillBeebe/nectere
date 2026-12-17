@@ -59,7 +59,7 @@ func TestInfraRetryBudget_DefaultsOverridesChildSwarmsAndPersistence(t *testing.
 	wantEq(t, childDefault.state().InfraRetryBudget, 3, "child default InfraRetryBudget")
 
 	defSwarm.task("p-task-2", "delegate child swarm 2")
-	defSwarm.claim("p-task-2", "parent-w")
+	defSwarm.claim("p-task-2", "parent-w", func(r *ClaimTaskRequest) { r.AllowMultiLease = true })
 	childCustom := defSwarm.sprout("parent-w", "p-task-2", "Child Custom", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
 		r.MaxAutoRework = 2

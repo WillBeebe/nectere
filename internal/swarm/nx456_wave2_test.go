@@ -1612,7 +1612,7 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	live.mu.Unlock()
 
 	cnrSteal, err := mgr.ClaimNextReady(ClaimTaskRequest{
-		SwarmID: sid, CallerConvID: wB.ConversationID, TaskPrefix: "lane_b_",
+		SwarmID: sid, CallerConvID: wB.ConversationID, TaskPrefix: "lane_b_", AllowMultiLease: true,
 	})
 	if err != nil || !cnrSteal.Claimed || cnrSteal.Task == nil || cnrSteal.Task.Name != "lane_a_stale3" {
 		t.Fatalf("expected ClaimNextReady(w-b) to steal stale lane_a_stale3 at +35s, got %+v err=%v", cnrSteal, err)

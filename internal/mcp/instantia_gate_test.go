@@ -50,7 +50,7 @@ func TestInstantiaTaskCreateSchemaAndDispatch(t *testing.T) {
 	}
 	h.mustCall(t, convs["worker"], "nex_task_claim", map[string]any{"task_name": "single"})
 	h.assertErr(t, convs["worker"], "nex_work_report", map[string]any{"task_name": "single", "content": "done"}, "verify counterexample")
-	h.mustCall(t, convs["worker"], "nex_task_claim", map[string]any{"task_name": "plain"})
+	h.mustCall(t, convs["worker"], "nex_task_claim", map[string]any{"task_name": "plain", "allow_multi_lease": true})
 	h.mustCall(t, convs["worker"], "nex_work_report", map[string]any{"task_name": "plain", "content": "done"})
 }
 

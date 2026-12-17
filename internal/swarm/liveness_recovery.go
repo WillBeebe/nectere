@@ -144,12 +144,14 @@ func (m *Manager) rewritePreClaimWitnessLocked(ls *liveSwarm, oldWitness, newWit
 	return rewritten
 }
 
-// collectLivenessRecoverySnapshot collects ready-task starvation candidates and local
-// ghost-working workers (MemberStateWorking with 0 active leases past ghostWorkingTimeout)
-// holding at most one ls.mu.RLock() at a time and performing zero LS RPCs.
-func (m *Manager) collectLivenessRecoverySnapshot(ghostWorkingTimeout time.Duration) ([]starvedReadyTask, []ghostWorkingMember) {
+// collectLivenessRecoverySnapshot collects ready-task starvation candidates, local
+// ghost-working workers (MemberStateWorking with 0 active leases past ghostWorkingTimeout),
+// and quiescent swarms (active non-delegated leases with every live non-coordinator member
+// explicitly parked and no pending unread wakes past quiescenceTimeout) holding at most one
+// ls.mu.RLock() at a time and performing zero LS RPCs.
+func (m *Manager) collectLivenessRecoverySnapshot(ghostWorkingTimeout, quiescenceTimeout time.Duration) ([]starvedReadyTask, []ghostWorkingMember, []quiescentSwarm) {
 	if m == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	m.mu.RLock()
 	list := make([]*liveSwarm, 0, len(m.swarms))
@@ -163,6 +165,7 @@ func (m *Manager) collectLivenessRecoverySnapshot(ghostWorkingTimeout time.Durat
 	now := m.nowForLineage().UTC()
 	var starvedReady []starvedReadyTask
 	var ghostWorkers []ghostWorkingMember
+	var quiescentSwarms []quiescentSwarm
 
 	for _, ls := range list {
 		if !ls.active.Load() {
@@ -235,6 +238,85 @@ func (m *Manager) collectLivenessRecoverySnapshot(ghostWorkingTimeout time.Durat
 					convID:     mem.ConversationID,
 					idleFor:    now.Sub(lastAct),
 				})
+			}
+		}
+
+		// Collect quiescent swarms: activeCount > 0, inReviewCount == 0, no active task has an
+		// active child swarm, every live non-coordinator member is explicitly waiting with
+		// PendingWakeSeq <= LastReadSeq, and no non-coordinator member/active task was active
+		// within quiescenceTimeout.
+		if quiescenceTimeout > 0 && activeCount > 0 && inReviewCount == 0 {
+			hasDelegated := false
+			var activeTaskNames []string
+			var leaseKeyParts []string
+			tasksByAssignee := make(map[string][]string)
+			var latestAct time.Time
+			for _, tn := range ls.aggregate.TaskOrder() {
+				t := tasks[tn]
+				if t == nil || t.Status != TaskStatusActive {
+					continue
+				}
+				if ls.hasActiveChildSwarmLocked(t) {
+					hasDelegated = true
+					break
+				}
+				activeTaskNames = append(activeTaskNames, t.Name)
+				leaseKeyParts = append(leaseKeyParts, fmt.Sprintf("%s:%d:%s", t.Name, t.Generation, t.Assignee))
+				if t.Assignee != "" {
+					tasksByAssignee[t.Assignee] = append(tasksByAssignee[t.Assignee], t.Name)
+				}
+				if t.UpdatedAt.After(latestAct) {
+					latestAct = t.UpdatedAt
+				}
+			}
+			if !hasDelegated && len(activeTaskNames) > 0 {
+				allParked := true
+				liveNonCoord := 0
+				var holders []quiescentLeaseHolder
+				for _, mem := range members {
+					if mem == nil || mem.State == MemberStateKilled || mem.Name == RoleCoordinator {
+						continue
+					}
+					liveNonCoord++
+					if mem.State != MemberStateWaiting || !mem.WaitingExplicit || mem.PendingWakeSeq > mem.LastReadSeq {
+						allParked = false
+						break
+					}
+					lastAct := mem.LastActiveAt
+					if atomicAct := m.getMemberAtomicLastActiveAt(swarmID, mem.Name, mem.ConversationID); atomicAct.After(lastAct) {
+						lastAct = atomicAct
+					}
+					if lastAct.IsZero() {
+						lastAct = mem.CreatedAt
+					}
+					if lastAct.After(latestAct) {
+						latestAct = lastAct
+					}
+					if held := tasksByAssignee[mem.Name]; len(held) > 0 {
+						sort.Strings(held)
+						holders = append(holders, quiescentLeaseHolder{
+							memberName: mem.Name,
+							convID:     mem.ConversationID,
+							modelEnum:  mem.ModelEnum,
+							taskNames:  held,
+						})
+					}
+				}
+				if allParked && liveNonCoord > 0 && !latestAct.IsZero() && now.Sub(latestAct) >= quiescenceTimeout {
+					sort.Strings(activeTaskNames)
+					sort.Strings(leaseKeyParts)
+					sort.Slice(holders, func(i, j int) bool { return holders[i].memberName < holders[j].memberName })
+					quiescentSwarms = append(quiescentSwarms, quiescentSwarm{
+						swarmID:      swarmID,
+						leaseKey:     strings.Join(leaseKeyParts, ","),
+						boardSeq:     ls.aggregate.BoardSeq(),
+						activeTasks:  activeTaskNames,
+						idleFor:      now.Sub(latestAct),
+						coordConvID:  coordConv,
+						coordModel:   coordModel,
+						leaseHolders: holders,
+					})
+				}
 			}
 		}
 
@@ -333,7 +415,114 @@ func (m *Manager) collectLivenessRecoverySnapshot(ghostWorkingTimeout time.Durat
 		}
 		ls.mu.RUnlock()
 	}
-	return starvedReady, ghostWorkers
+	return starvedReady, ghostWorkers, quiescentSwarms
+}
+
+func (m *Manager) escalateQuiescentSwarm(qs quiescentSwarm) {
+	if m == nil || qs.swarmID == "" || qs.leaseKey == "" {
+		return
+	}
+	evID := fmt.Sprintf("swarm-quiescent-%s-%s", qs.swarmID, qs.leaseKey)
+	if m.hasAttentionEvent(qs.swarmID, evID) {
+		return
+	}
+	rounded := qs.idleFor.Round(time.Second)
+	if rounded <= 0 {
+		rounded = qs.idleFor
+	}
+	taskList := strings.Join(qs.activeTasks, ", ")
+	var holderNames []string
+	for _, h := range qs.leaseHolders {
+		holderNames = append(holderNames, "@"+h.memberName)
+	}
+	boardSeq := qs.boardSeq
+	ls, err := m.getLiveShallow(qs.swarmID)
+	if err != nil || m.lockHydrated(ls) != nil {
+		return
+	}
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() || ls.aggregate.HasAttentionID(evID) {
+		ls.mu.Unlock()
+		return
+	}
+	stillQuiescent := false
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		if t.Status == TaskStatusReported || t.Status == TaskStatusReviewed || (t.Status == TaskStatusActive && ls.hasActiveChildSwarmLocked(t)) {
+			stillQuiescent = false
+			break
+		}
+		if t.Status == TaskStatusActive {
+			stillQuiescent = true
+		}
+	}
+	if !stillQuiescent {
+		ls.mu.Unlock()
+		return
+	}
+	entry, _ := m.appendBoardLocked(ls, BoardEntry{
+		Kind:    BoardKindSystem,
+		Action:  "swarm_quiescent",
+		Author:  RoleCoordinator,
+		Channel: DefaultChannelHazards,
+		Text:    fmt.Sprintf("Swarm quiescent for %s with %d active non-delegated task(s) (%s) while all live non-coordinator members are explicitly parked. Escalating to @coordinator.", rounded, len(qs.activeTasks), taskList),
+		Meta: map[string]string{
+			"active_tasks": strings.Join(qs.activeTasks, ","),
+			"lease_key":    qs.leaseKey,
+			"idle_for":     rounded.String(),
+		},
+	})
+	if entry.Seq > 0 {
+		boardSeq = entry.Seq
+	}
+	m.markDirtyLocked(ls)
+	ls.mu.Unlock()
+
+	m.recordAttention(qs.swarmID, AttentionEvent{
+		ID:      evID,
+		Kind:    "swarm_quiescent",
+		Summary: fmt.Sprintf("Swarm quiescent for %s with active task(s): %s", rounded, taskList),
+		Detail:  fmt.Sprintf("All live non-coordinator members are explicitly parked with no pending wakes while active non-delegated task(s) remain (%s); escalated to @coordinator", taskList),
+	})
+	if m.waker == nil {
+		return
+	}
+	if qs.coordConvID != "" {
+		actionHint := fmt.Sprintf("- [SWARM QUIESCENCE] Active non-delegated task(s) [%s] have been idle for %s while every live non-coordinator member is explicitly parked with no pending wakes (holders: %s). Inspect via `nex_swarm_status(swarm_id=%q)` and wake/reassign via `nex_board_post` or `nex_task_resolve`.",
+			taskList, rounded, nonEmpty(strings.Join(holderNames, ", "), "none"), qs.swarmID)
+		m.waker.ScheduleEvent(wakeRequest{
+			swarmID:      qs.swarmID,
+			memberName:   RoleCoordinator,
+			convID:       qs.coordConvID,
+			modelEnum:    qs.coordModel,
+			seq:          boardSeq,
+			reason:       fmt.Sprintf("swarm quiescent with active task(s): %s", taskList),
+			actionPrompt: actionHint,
+			urgent:       true,
+			commitment:   true,
+		})
+	}
+	for _, lh := range qs.leaseHolders {
+		if lh.convID == "" || isComlinkConvID(lh.convID) {
+			continue
+		}
+		heldList := strings.Join(lh.taskNames, ", ")
+		actionHint := fmt.Sprintf("- [SWARM QUIESCENCE RE-WAKE] The swarm has been quiescent for %s while you are parked holding active non-delegated task(s) [%s]. Resume and submit via `nex_work_report(swarm_id=%q, task_name=..., park=true)`, delegate to a child swarm, or report your blocker to @coordinator.",
+			rounded, heldList, qs.swarmID)
+		m.waker.ScheduleEvent(wakeRequest{
+			swarmID:      qs.swarmID,
+			memberName:   lh.memberName,
+			convID:       lh.convID,
+			modelEnum:    lh.modelEnum,
+			seq:          boardSeq,
+			reason:       fmt.Sprintf("swarm quiescent while holding active task(s): %s", heldList),
+			actionPrompt: actionHint,
+			urgent:       true,
+			commitment:   true,
+		})
+	}
 }
 
 func (m *Manager) escalateStarvedReadyTask(st starvedReadyTask, elapsed time.Duration) {

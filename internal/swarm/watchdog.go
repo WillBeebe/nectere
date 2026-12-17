@@ -13,17 +13,19 @@ import (
 const (
 	// defaultWatchdogSupervisorModel uses dynamic Flash Lite (with quota spillover to flash-next)
 	// for fast, ultra-low-cost ask_question interception.
-	defaultWatchdogSupervisorModel      = "flash-lite"
-	defaultWitnessStallTimeout          = 45 * time.Second
-	defaultWitnessEscalateTimeout       = 90 * time.Second
-	defaultRemoteWitnessEscalateTimeout = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
-	defaultActiveStallTimeout           = 35 * time.Second
-	defaultRemoteActiveTimeout          = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
-	defaultRemoteDialingGracePeriod     = 47 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
-	defaultWatchdogPeriodicTick         = 10 * time.Second
-	defaultReadyStarvationTimeout       = 90 * time.Second
-	defaultReadyStarvationCooldown      = 5 * time.Minute
-	defaultGhostWorkingTimeout          = 120 * time.Second
+	defaultWatchdogSupervisorModel        = "flash-lite"
+	defaultWitnessStallTimeout            = 45 * time.Second
+	defaultWitnessEscalateTimeout         = 90 * time.Second
+	defaultRemoteWitnessEscalateTimeout   = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
+	defaultActiveStallTimeout             = 35 * time.Second
+	defaultWaitingActiveLeaseStallTimeout = 2 * time.Minute
+	defaultRemoteActiveTimeout            = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
+	defaultRemoteDialingGracePeriod       = 47 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
+	defaultWatchdogPeriodicTick           = 10 * time.Second
+	defaultReadyStarvationTimeout         = 90 * time.Second
+	defaultReadyStarvationCooldown        = 5 * time.Minute
+	defaultGhostWorkingTimeout            = 120 * time.Second
+	defaultSwarmQuiescenceTimeout         = 2 * time.Minute
 )
 
 func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string) string {
@@ -87,6 +89,7 @@ type stalledActiveTask struct {
 	boardSeq           uint64
 	coordConvID        string
 	coordModel         string
+	waitingExplicit    bool
 	emptyChildSwarmIDs []string
 }
 type starvedReadyTask struct {
@@ -103,6 +106,22 @@ type ghostWorkingMember struct {
 	memberName string
 	convID     string
 	idleFor    time.Duration
+}
+type quiescentLeaseHolder struct {
+	memberName string
+	convID     string
+	modelEnum  string
+	taskNames  []string
+}
+type quiescentSwarm struct {
+	swarmID      string
+	leaseKey     string
+	boardSeq     uint64
+	activeTasks  []string
+	idleFor      time.Duration
+	coordConvID  string
+	coordModel   string
+	leaseHolders []quiescentLeaseHolder
 }
 type swarmWatchdog struct{ *swarmruntime.Watchdog }
 
@@ -137,14 +156,17 @@ func (b watchdogBridge) Observe(ctx context.Context, req swarmruntime.WatchReque
 		m.dynamicModel.maybeFlushPendingSwitches(m.watchdog)
 	}
 	out := swarmruntime.WatchSnapshot{Now: m.nowForLineage(), HasActive: m.hasAnyActiveSwarmForWatchdog(), HasActiveChildren: m.hasActiveChildSwarmsForWatchdog(), RemoteTargets: make(map[string]swarmruntime.RemoteObservation)}
-	members, pending, reviews, active, keys := m.collectWatchdogSnapshot(req.WitnessStall, req.ActiveStall)
+	members, pending, reviews, active, keys := m.collectWatchdogSnapshotWithWaitingTimeout(req.WitnessStall, req.ActiveStall, req.WaitingActiveStall)
 	out.ActiveLeaseKeys = keys
-	starvedReady, ghostWorkers := m.collectLivenessRecoverySnapshot(req.GhostWorking)
+	starvedReady, ghostWorkers, quiescentSwarms := m.collectLivenessRecoverySnapshot(req.GhostWorking, req.SwarmQuiescence)
 	for _, v := range starvedReady {
 		out.StarvedReady = append(out.StarvedReady, v.runtimeValue())
 	}
 	for _, v := range ghostWorkers {
 		out.GhostWorkers = append(out.GhostWorkers, v.runtimeValue())
+	}
+	for _, v := range quiescentSwarms {
+		out.QuiescentSwarms = append(out.QuiescentSwarms, v.runtimeValue())
 	}
 	for _, v := range members {
 		out.Members = append(out.Members, v.runtimeValue())
@@ -257,6 +279,10 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 	case swarmruntime.RecoverGhostWorking:
 		if m != nil {
 			return swarmruntime.WatchResult{Recovered: m.recoverGhostWorkingMember(ghostWorkingFromRuntime(c.GhostWorker), c.LSStatus, c.GhostTimeout)}
+		}
+	case swarmruntime.EscalateQuiescentSwarm:
+		if m != nil {
+			m.escalateQuiescentSwarm(quiescentSwarmFromRuntime(c.QuiescentSwarm))
 		}
 	}
 	return swarmruntime.WatchResult{}
@@ -464,10 +490,10 @@ func reviewTaskFromRuntime(v swarmruntime.StalledReviewTask) stalledReviewTask {
 }
 
 func (v stalledActiveTask) runtimeValue() swarmruntime.StalledActiveTask {
-	return swarmruntime.StalledActiveTask{SwarmID: v.swarmID, TaskName: v.taskName, Generation: v.generation, Assignee: v.assignee, AssigneeConvID: v.assigneeConvID, AssigneeModel: v.assigneeModel, AssigneeLabel: v.assigneeLabel, AssigneeKilled: v.assigneeKilled, Purpose: v.purpose, Criteria: v.criteria, BoardSeq: v.boardSeq, CoordConvID: v.coordConvID, CoordModel: v.coordModel, EmptyChildSwarmIDs: append([]string(nil), v.emptyChildSwarmIDs...)}
+	return swarmruntime.StalledActiveTask{SwarmID: v.swarmID, TaskName: v.taskName, Generation: v.generation, Assignee: v.assignee, AssigneeConvID: v.assigneeConvID, AssigneeModel: v.assigneeModel, AssigneeLabel: v.assigneeLabel, AssigneeKilled: v.assigneeKilled, Purpose: v.purpose, Criteria: v.criteria, BoardSeq: v.boardSeq, CoordConvID: v.coordConvID, CoordModel: v.coordModel, WaitingExplicit: v.waitingExplicit, EmptyChildSwarmIDs: append([]string(nil), v.emptyChildSwarmIDs...)}
 }
 func activeTaskFromRuntime(v swarmruntime.StalledActiveTask) stalledActiveTask {
-	return stalledActiveTask{swarmID: v.SwarmID, taskName: v.TaskName, generation: v.Generation, assignee: v.Assignee, assigneeConvID: v.AssigneeConvID, assigneeModel: v.AssigneeModel, assigneeLabel: v.AssigneeLabel, assigneeKilled: v.AssigneeKilled, purpose: v.Purpose, criteria: v.Criteria, boardSeq: v.BoardSeq, coordConvID: v.CoordConvID, coordModel: v.CoordModel, emptyChildSwarmIDs: append([]string(nil), v.EmptyChildSwarmIDs...)}
+	return stalledActiveTask{swarmID: v.SwarmID, taskName: v.TaskName, generation: v.Generation, assignee: v.Assignee, assigneeConvID: v.AssigneeConvID, assigneeModel: v.AssigneeModel, assigneeLabel: v.AssigneeLabel, assigneeKilled: v.AssigneeKilled, purpose: v.Purpose, criteria: v.Criteria, boardSeq: v.BoardSeq, coordConvID: v.CoordConvID, coordModel: v.CoordModel, waitingExplicit: v.WaitingExplicit, emptyChildSwarmIDs: append([]string(nil), v.EmptyChildSwarmIDs...)}
 }
 
 func (v starvedReadyTask) runtimeValue() swarmruntime.StarvedReadyTask {
@@ -482,6 +508,49 @@ func (v ghostWorkingMember) runtimeValue() swarmruntime.GhostWorkingMember {
 }
 func ghostWorkingFromRuntime(v swarmruntime.GhostWorkingMember) ghostWorkingMember {
 	return ghostWorkingMember{swarmID: v.SwarmID, memberName: v.MemberName, convID: v.ConvID, idleFor: v.IdleFor}
+}
+
+func (v quiescentSwarm) runtimeValue() swarmruntime.QuiescentSwarm {
+	holders := make([]swarmruntime.QuiescentLeaseHolder, len(v.leaseHolders))
+	for i, h := range v.leaseHolders {
+		holders[i] = swarmruntime.QuiescentLeaseHolder{
+			MemberName: h.memberName,
+			ConvID:     h.convID,
+			ModelEnum:  h.modelEnum,
+			TaskNames:  append([]string(nil), h.taskNames...),
+		}
+	}
+	return swarmruntime.QuiescentSwarm{
+		SwarmID:      v.swarmID,
+		LeaseKey:     v.leaseKey,
+		BoardSeq:     v.boardSeq,
+		ActiveTasks:  append([]string(nil), v.activeTasks...),
+		IdleFor:      v.idleFor,
+		CoordConvID:  v.coordConvID,
+		CoordModel:   v.coordModel,
+		LeaseHolders: holders,
+	}
+}
+func quiescentSwarmFromRuntime(v swarmruntime.QuiescentSwarm) quiescentSwarm {
+	holders := make([]quiescentLeaseHolder, len(v.LeaseHolders))
+	for i, h := range v.LeaseHolders {
+		holders[i] = quiescentLeaseHolder{
+			memberName: h.MemberName,
+			convID:     h.ConvID,
+			modelEnum:  h.ModelEnum,
+			taskNames:  append([]string(nil), h.TaskNames...),
+		}
+	}
+	return quiescentSwarm{
+		swarmID:      v.SwarmID,
+		leaseKey:     v.LeaseKey,
+		boardSeq:     v.BoardSeq,
+		activeTasks:  append([]string(nil), v.ActiveTasks...),
+		idleFor:      v.IdleFor,
+		coordConvID:  v.CoordConvID,
+		coordModel:   v.CoordModel,
+		leaseHolders: holders,
+	}
 }
 
 func runtimeWitnesses(v []stalledWitnessInfo) []swarmruntime.StalledWitnessInfo {

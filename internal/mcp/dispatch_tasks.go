@@ -170,11 +170,15 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			defWitnesses := strSliceArg(args, "witnesses")
 			defStrategy := strArg(args, "witness_strategy")
 			defCount := intArg(args, "witness_count")
+			defAllowMulti := boolArg(args, "allow_multi_lease")
 			groups := make(map[string][]swarm.ClaimTaskRequest)
 			var swarmOrder []string
 			var preErrs []string
 			var firstPreErr error
 			for i := range wrap.Claims {
+				if !wrap.Claims[i].AllowMultiLease && defAllowMulti {
+					wrap.Claims[i].AllowMultiLease = true
+				}
 				if wrap.Claims[i].Assignee == "" && defAssignee != "" {
 					wrap.Claims[i].Assignee = defAssignee
 				}

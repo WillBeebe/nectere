@@ -268,7 +268,9 @@ func (e *Executor) dispatchWait(explicitSwarmID, swarmID, callerConvID string, a
 		txt := fmt.Sprintf("Stay in this chat. Call nex_swarm_status(swarm_id=%q, status_digest=\"start\"). Review artifacts and resolve authorized tasks. While waiting, repeat with the latest status_digest, after_seq=swarm.board_seq (currently %d) and wait_seconds=20. Omit status_digest for a full refresh. When settled, finish the swarm and reply here with findings, files changed and checks run.", sid, seq)
 		return out, txt, nil
 	}
-	res, err := e.Swarms.MarkWaitMulti(callerConvID, waitScope, wakeMode)
+	res, err := e.Swarms.MarkWaitMultiWithOptions(callerConvID, waitScope, wakeMode, swarm.WaitOptions{
+		AllowParkWithActiveLease: boolArg(args, "allow_park_with_active_lease"),
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -319,6 +321,9 @@ func formatWaitText(res *swarm.WaitResult) string {
 		fmt.Fprintf(&b, "Refused to park @%s (parked=false, has_blocking=%t): %s\nHandle the blocking pending work below before calling `nex_wait` again:",
 			res.Name, hasBlocking, nonEmpty(res.Reason, "blocking pending work exists"))
 		if pw := res.PendingWork; pw != nil {
+			for _, tn := range pw.BlockingActiveTasks {
+				fmt.Fprintf(&b, "\n- **Active task lease:** `%s` (submit via `nex_work_report`, delegate to a child swarm, or call `nex_wait(allow_park_with_active_lease=true)` if blocked on a peer)", tn)
+			}
 			for _, pr := range pw.PendingReviews {
 				fmt.Fprintf(&b, "\n- **Pending witness review:** `%s` (assignee=@%s, digest=`%.12s`): %s",
 					pr.TaskName, pr.Assignee, pr.Digest, nonEmpty(pr.Summary, pr.AcceptanceCriteria))

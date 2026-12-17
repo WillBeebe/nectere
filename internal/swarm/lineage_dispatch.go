@@ -516,9 +516,13 @@ func autoScaleFamilyPrefix(family string) string {
 // pending work; otherwise parks child swarm(s) with WakeModeEvents and parent
 // swarm(s) with WakeModeMentions (keeping delegated parent task T1 active).
 func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResult, error) {
+	return m.MarkWaitMultiWithOptions(convID, swarmScope, wakeMode, WaitOptions{})
+}
+
+func (m *Manager) MarkWaitMultiWithOptions(convID, swarmScope, wakeMode string, opts WaitOptions) (*WaitResult, error) {
 	scope := strings.TrimSpace(swarmScope)
 	if scope != "" && !strings.EqualFold(scope, "all") {
-		res, err := m.MarkWait(scope, convID, wakeMode)
+		res, err := m.MarkWaitWithOptions(scope, convID, wakeMode, opts)
 		if err == nil {
 			m.RecordMCPActivity(convID)
 		}
@@ -529,7 +533,7 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 		return nil, errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
 	}
 	if len(activeMems) == 1 {
-		res, err := m.MarkWait(activeMems[0].SwarmID, convID, wakeMode)
+		res, err := m.MarkWaitWithOptions(activeMems[0].SwarmID, convID, wakeMode, opts)
 		if err == nil {
 			m.RecordMCPActivity(convID)
 		}
@@ -543,6 +547,7 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 
 	// Phase 1: Inspect every active membership in ascending (Depth, SwarmID) order (single lock at a time).
 	mergedPending := &PendingWork{}
+	prevReadSeqBySwarm := make(map[string]uint64, len(activeMems))
 	var refusalReasons []string
 	var lastMem *MemberRecord
 	hasChildCoord := false
@@ -565,7 +570,11 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 			ls.mu.Unlock()
 			continue
 		}
+		prevReadSeqBySwarm[cm.SwarmID] = mem.LastReadSeq
 		pending, maxMentionSeq := ls.collectPendingWorkLocked(mem)
+		if !opts.AllowParkWithActiveLease && !ls.aggregate.Paused() {
+			pending.BlockingActiveTasks = ls.nonDelegatedActiveTasksLocked(pending.ActiveTasks)
+		}
 		if pending.HasBlocking() {
 			updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, MentionSeq: maxMentionSeq, Now: m.nowForLineage().UTC()})
 			if err != nil {
@@ -575,11 +584,16 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 			mem = updated
 			m.markDirtyLocked(ls)
 			lastMem = cloneMember(mem)
+			mergedPending.BlockingActiveTasks = append(mergedPending.BlockingActiveTasks, pending.BlockingActiveTasks...)
 			mergedPending.PendingReviews = append(mergedPending.PendingReviews, pending.PendingReviews...)
 			mergedPending.PendingResolves = append(mergedPending.PendingResolves, pending.PendingResolves...)
 			mergedPending.OpenAccords = append(mergedPending.OpenAccords, pending.OpenAccords...)
 			mergedPending.UnreadMentions = append(mergedPending.UnreadMentions, pending.UnreadMentions...)
-			refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has pending actionable work", cm.SwarmID))
+			if len(pending.BlockingActiveTasks) > 0 {
+				refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has non-delegated active lease(s): %s (submit via nex_work_report or pass allow_park_with_active_lease=true)", cm.SwarmID, strings.Join(pending.BlockingActiveTasks, ", ")))
+			} else {
+				refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has pending actionable work", cm.SwarmID))
+			}
 		} else if cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked() {
 			updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, Now: m.nowForLineage().UTC()})
 			if err != nil {
@@ -604,15 +618,16 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 		}, nil
 	}
 
-	// Phase 1b / 2: Track Phase-1 observed boardSeq so any new event arriving between Phase 1
-	// and Phase 2 triggers an immediate deferred wake flush instead of being silently cleared.
+	// Phase 1b / 2: Track Phase-1 observed readSeq so any new event or deferred wake
+	// arriving after prevReadSeq triggers an immediate flush instead of being silently cleared.
 	type parkedTarget struct {
-		swarmID   string
-		member    string
-		seq       uint64
-		flushSeq  uint64
-		convID    string
-		modelEnum string
+		swarmID     string
+		member      string
+		seq         uint64
+		prevReadSeq uint64
+		flushSeq    uint64
+		convID      string
+		modelEnum   string
 	}
 	var parkedList []parkedTarget
 	for _, cm := range activeMems {
@@ -628,12 +643,16 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 			ls.mu.Unlock()
 			continue
 		}
+		prevReadSeq := max(mem.LastReadSeq, prevReadSeqBySwarm[cm.SwarmID])
 		// Re-check for blocking pending work that raced in between Phase 1 and Phase 2.
 		racedPending, _ := ls.collectPendingWorkLocked(mem)
+		if !opts.AllowParkWithActiveLease && !ls.aggregate.Paused() {
+			racedPending.BlockingActiveTasks = ls.nonDelegatedActiveTasksLocked(racedPending.ActiveTasks)
+		}
 		var flushSeq uint64
 		if racedPending.HasBlocking() || (cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked()) {
-			flushSeq = ls.aggregate.BoardSeq()
-		} else if mem.PendingWakeSeq > ls.aggregate.BoardSeq() {
+			flushSeq = max(ls.aggregate.BoardSeq(), mem.PendingWakeSeq)
+		} else if mem.PendingWakeSeq > prevReadSeq && mem.ConversationID != "" {
 			flushSeq = mem.PendingWakeSeq
 		}
 		now := m.nowForLineage().UTC()
@@ -646,28 +665,33 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 		m.markDirtyLocked(ls)
 		lastMem = cloneMember(mem)
 		parkedList = append(parkedList, parkedTarget{
-			swarmID:   cm.SwarmID,
-			member:    cm.MemberName,
-			seq:       mem.LastReadSeq,
-			flushSeq:  flushSeq,
-			convID:    mem.ConversationID,
-			modelEnum: mem.ModelEnum,
+			swarmID:     cm.SwarmID,
+			member:      cm.MemberName,
+			seq:         mem.LastReadSeq,
+			prevReadSeq: prevReadSeq,
+			flushSeq:    flushSeq,
+			convID:      mem.ConversationID,
+			modelEnum:   mem.ModelEnum,
 		})
 		ls.mu.Unlock()
 	}
 
 	for _, pt := range parkedList {
 		if pt.flushSeq > 0 && pt.convID != "" {
+			if pt.prevReadSeq > 0 && pt.prevReadSeq < pt.flushSeq {
+				m.waker.CancelStale(pt.swarmID, pt.member, pt.prevReadSeq)
+			}
 			if !m.waker.FlushDeferredForMember(pt.swarmID, pt.member) {
 				m.waker.ScheduleEvent(wakeRequest{
-					swarmID:    pt.swarmID,
-					memberName: pt.member,
-					convID:     pt.convID,
-					modelEnum:  pt.modelEnum,
-					seq:        pt.flushSeq,
-					reason:     fmt.Sprintf("flushed raced wake #%d on multi-swarm park", pt.flushSeq),
-					urgent:     true,
-					commitment: true,
+					swarmID:     pt.swarmID,
+					memberName:  pt.member,
+					convID:      pt.convID,
+					modelEnum:   pt.modelEnum,
+					seq:         pt.flushSeq,
+					reason:      fmt.Sprintf("flushed raced wake #%d on multi-swarm park (prev_read=#%d)", pt.flushSeq, pt.prevReadSeq),
+					urgent:      true,
+					commitment:  true,
+					freshStatus: true,
 				})
 			}
 			continue

@@ -25,6 +25,14 @@ func (m *Manager) collectWatchdogState(stallTimeout, activeTimeout time.Duration
 }
 
 func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Duration) ([]watchedMember, []pendingWakeMember, []stalledReviewTask, []stalledActiveTask, map[string]bool) {
+	waitingActiveTimeout := time.Duration(0)
+	if activeTimeout > 0 {
+		waitingActiveTimeout = max(activeTimeout, defaultWaitingActiveLeaseStallTimeout)
+	}
+	return m.collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, activeTimeout, waitingActiveTimeout)
+}
+
+func (m *Manager) collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, activeTimeout, waitingActiveTimeout time.Duration) ([]watchedMember, []pendingWakeMember, []stalledReviewTask, []stalledActiveTask, map[string]bool) {
 	m.mu.RLock()
 	list := make([]*liveSwarm, 0, len(m.swarms))
 	for _, ls := range m.swarms {
@@ -41,6 +49,7 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 	type stalledActiveCandidate struct {
 		item             stalledActiveTask
 		baseLastActivity time.Time
+		threshold        time.Duration
 		activeChildIDs   []string
 	}
 
@@ -257,8 +266,11 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 			}
 		}
 		// Collect active task candidates for Pass 2 evaluation (zero nested ls.mu locks).
-		// Respect WaitingExplicit & MemberStateMCPDetached so parked or detached workers are never escalated,
-		// while recording allActiveLeaseKeys so activeEscalated/activeRecovered only prune on status/gen/assignee change.
+		// Always skip MemberStateMCPDetached and delegated WaitingExplicit workers (those with an active
+		// child swarm) or workers with a pending unread wake awaiting reconciliation. Non-delegated
+		// WaitingExplicit workers remain bounded by waitingActiveTimeout so an explicitly parked lease
+		// holder cannot deadlock a swarm indefinitely. Record allActiveLeaseKeys so
+		// activeEscalated/activeRecovered only prune on status/gen/assignee change.
 		if activeTimeout > 0 {
 			for _, tn := range ls.aggregate.TaskOrder() {
 				t := ls.aggregate.Task(tn)
@@ -270,10 +282,18 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 					continue
 				}
 				am := ls.aggregate.Member(t.Assignee)
-				if am != nil && (am.WaitingExplicit || am.State == MemberStateMCPDetached) {
+				if am != nil && am.State == MemberStateMCPDetached {
 					continue
 				}
 				activeChildIDs := ls.activeChildSwarmIDsLocked(t)
+				isWaitingExplicit := am != nil && am.WaitingExplicit
+				threshold := activeTimeout
+				if isWaitingExplicit {
+					if len(activeChildIDs) > 0 || am.PendingWakeSeq > am.LastReadSeq || waitingActiveTimeout <= 0 {
+						continue
+					}
+					threshold = waitingActiveTimeout
+				}
 				lastActivity := t.UpdatedAt
 				if am != nil {
 					if am.LastActiveAt.After(lastActivity) {
@@ -283,19 +303,20 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 						lastActivity = atomicAct
 					}
 				}
-				if len(activeChildIDs) == 0 && now.Sub(lastActivity) < activeTimeout {
+				if len(activeChildIDs) == 0 && now.Sub(lastActivity) < threshold {
 					continue
 				}
 				item := stalledActiveTask{
-					swarmID:     ls.aggregate.SwarmID(),
-					taskName:    t.Name,
-					generation:  t.Generation,
-					assignee:    t.Assignee,
-					purpose:     t.Purpose,
-					criteria:    t.AcceptanceCriteria,
-					boardSeq:    ls.aggregate.BoardSeq(),
-					coordConvID: coordConv,
-					coordModel:  coordModel,
+					swarmID:         ls.aggregate.SwarmID(),
+					taskName:        t.Name,
+					generation:      t.Generation,
+					assignee:        t.Assignee,
+					purpose:         t.Purpose,
+					criteria:        t.AcceptanceCriteria,
+					boardSeq:        ls.aggregate.BoardSeq(),
+					coordConvID:     coordConv,
+					coordModel:      coordModel,
+					waitingExplicit: isWaitingExplicit,
 				}
 				if am == nil || am.State == MemberStateKilled {
 					item.assigneeKilled = true
@@ -307,6 +328,7 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 				activeCandidates = append(activeCandidates, stalledActiveCandidate{
 					item:             item,
 					baseLastActivity: lastActivity,
+					threshold:        threshold,
 					activeChildIDs:   activeChildIDs,
 				})
 			}
@@ -336,7 +358,7 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 	if activeTimeout > 0 {
 		for _, cand := range activeCandidates {
 			if len(cand.activeChildIDs) == 0 {
-				if now.Sub(cand.baseLastActivity) >= activeTimeout {
+				if now.Sub(cand.baseLastActivity) >= cand.threshold {
 					stalledActive = append(stalledActive, cand.item)
 				}
 				continue
@@ -376,7 +398,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 	strictCF := ls.aggregate.RequireStrictCrossFamily()
 	maxRank := ls.maxCostTierRankLocked()
 	ls.mu.RUnlock()
-	if memSnap == nil || memSnap.ConversationID != sa.assigneeConvID || memSnap.State == MemberStateKilled || memSnap.State == MemberStateMCPDetached || memSnap.WaitingExplicit ||
+	if memSnap == nil || memSnap.ConversationID != sa.assigneeConvID || memSnap.State == MemberStateKilled || memSnap.State == MemberStateMCPDetached || (memSnap.WaitingExplicit && !sa.waitingExplicit) ||
 		(sa.assigneeModel != "" && memSnap.ModelEnum != sa.assigneeModel) || (sa.assigneeLabel != "" && memSnap.ModelLabel != sa.assigneeLabel) {
 		return
 	}
@@ -448,7 +470,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 			ls.mu.Unlock()
 			return
 		}
-		if am := ls.aggregate.Member(sa.assignee); !cascadedExpected.Matches(am) || am.State == MemberStateKilled || am.State == MemberStateMCPDetached || am.WaitingExplicit {
+		if am := ls.aggregate.Member(sa.assignee); !cascadedExpected.Matches(am) || am.State == MemberStateKilled || am.State == MemberStateMCPDetached || (am.WaitingExplicit && (!sa.waitingExplicit || ls.hasActiveChildSwarmLocked(task))) {
 			ls.mu.Unlock()
 			return
 		}
@@ -512,7 +534,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 				escNote = fmt.Sprintf(" (quota-cascaded to %s)", cascadedRes.Label)
 				m.markDirtyLocked(ls)
 			}
-		} else if ls.aggregate.AutoEscalate() {
+		} else if !sa.waitingExplicit && ls.aggregate.AutoEscalate() {
 			escReason := fmt.Sprintf("active lease %q stayed IDLE past recovery threshold", sa.taskName)
 			if len(sa.emptyChildSwarmIDs) > 0 {
 				escReason = fmt.Sprintf("active lease %q stayed IDLE/ERROR with empty child swarm(s) [%s] past recovery threshold", sa.taskName, strings.Join(sa.emptyChildSwarmIDs, ", "))
@@ -538,6 +560,9 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 		reason = fmt.Sprintf("active lease recovery on task %q (empty_children=[%s])%s", sa.taskName, childList, escNote)
 		actionHint = fmt.Sprintf("- [ACTIVE LEASE RECOVERY%s] Task %q (gen=%d) is still ACTIVE and leased to you (Purpose: %s | Criteria: %s), and your active child swarm(s) [%s] have 0 declared tasks (empty_children=[%s]). Either declare tasks via `nex_task_create(swarm_id=%q, ...)` + spawn workers inside `swarm_id=%s` and call `nex_wait(swarm_id=\"all\")` until witness auto-settle completes, OR cancel/prune the empty child via `nex_worker_manage(action=\"prune\", child_swarm_id=%q, reason=\"...\")` and submit your deliverable via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.",
 			escNote, sa.taskName, sa.generation, truncateWakeTaskText(sa.purpose, maxWakeTaskTextLen), truncateWakeTaskText(sa.criteria, maxWakeTaskTextLen), childList, childList, firstChild, firstChild, firstChild, sa.swarmID, sa.taskName)
+	} else if sa.waitingExplicit {
+		actionHint = fmt.Sprintf("- [ACTIVE LEASE RECOVERY%s] You are parked while still holding non-delegated ACTIVE task %q (gen=%d) (Purpose: %s | Criteria: %s). Resume and submit your deliverable via `nex_work_report(task_name=%q, content=\"...\", summary=\"...\", park=true)`, delegate it to a child swarm, or post a blocker to @coordinator.",
+			escNote, sa.taskName, sa.generation, truncateWakeTaskText(sa.purpose, maxWakeTaskTextLen), truncateWakeTaskText(sa.criteria, maxWakeTaskTextLen), sa.taskName)
 	} else {
 		actionHint = fmt.Sprintf("- [ACTIVE LEASE RECOVERY%s] Task %q (gen=%d) is still ACTIVE and leased to you (Purpose: %s | Criteria: %s). Submit your deliverable via `nex_work_report(task_name=%q, content=\"...\", summary=\"...\", park=true)` using exact lowercase snake_case keys, or call `nex_wait(swarm_id=%q)` if blocked on a peer.",
 			escNote, sa.taskName, sa.generation, truncateWakeTaskText(sa.purpose, maxWakeTaskTextLen), truncateWakeTaskText(sa.criteria, maxWakeTaskTextLen), sa.taskName, sa.swarmID)

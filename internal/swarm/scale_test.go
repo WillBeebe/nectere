@@ -90,6 +90,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 		f.claim(fmt.Sprintf("t%03d", i), fmt.Sprintf("worker-%d", ((i-1)%numWorkers)+1), func(r *ClaimTaskRequest) {
 			r.CallerConvID = planner.ConversationID
 			r.Witness = fmt.Sprintf("verifier-%d", ((i-1)%numVerifiers)+1)
+			r.AllowMultiLease = true
 		})
 	}
 
@@ -114,7 +115,11 @@ func TestScale50Members100Tasks(t *testing.T) {
 	_, illegalAcc := h.mgr.ResolveTask(ResolveTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t001", Outcome: "accept", Reason: "bypass"})
 	wantErr(t, illegalAcc)
 	f.resolve("t001", "reject", "Re-leasing gen=2")
-	rec2 := f.claim("t001", "worker-1", func(r *ClaimTaskRequest) { r.CallerConvID = planner.ConversationID; r.Witness = "verifier-1" })
+	rec2 := f.claim("t001", "worker-1", func(r *ClaimTaskRequest) {
+		r.CallerConvID = planner.ConversationID
+		r.Witness = "verifier-1"
+		r.AllowMultiLease = true
+	})
 	wantEq(t, rec2.Generation, 2, "t001 gen=2")
 
 	tExec := time.Now()

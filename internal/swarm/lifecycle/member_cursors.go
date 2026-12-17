@@ -20,6 +20,7 @@ type MemberWaitCommand struct {
 	Decision   WaitDecision
 	WakeMode   string
 	MentionSeq uint64
+	FlushSeq   uint64
 	Now        time.Time
 }
 
@@ -44,9 +45,13 @@ func (a *Aggregate) ApplyMemberWait(cmd MemberWaitCommand) (*model.MemberRecord,
 		}
 		a.setOwnedMemberState(member, state, cmd.Now)
 		member.WaitingExplicit = cmd.Decision == WaitPark
-		member.LastReadSeq = a.meta.BoardSeq
-		member.LastSeenPromptSeq = a.meta.BoardSeq
-		member.PendingWakeSeq = 0
+		if cmd.Decision == WaitPark && cmd.FlushSeq > 0 {
+			member.PendingWakeSeq = max(member.PendingWakeSeq, cmd.FlushSeq)
+		} else {
+			member.LastReadSeq = a.meta.BoardSeq
+			member.LastSeenPromptSeq = a.meta.BoardSeq
+			member.PendingWakeSeq = 0
+		}
 	default:
 		return nil, fmt.Errorf("invalid wait decision %q", cmd.Decision)
 	}
