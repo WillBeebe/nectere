@@ -90,6 +90,14 @@ func runPair(t *testing.T, receive Receiver, edit func(*Config, *Config)) string
 	for start := time.Now(); ; time.Sleep(time.Millisecond) {
 		sockets, _ := filepath.Glob(filepath.Join(root, "*.sock"))
 		if len(sockets) == 3 {
+			// Ada can accept a client before the other Comlink handset
+			// is listening. Check both private listeners before the first
+			// real call. These empty connections submit no requests.
+			for _, path := range sockets {
+				if path != sock {
+					check(t, dialReady(t, path).Close())
+				}
+			}
 			break
 		}
 		if time.Since(start) > 5*time.Second {
@@ -105,18 +113,24 @@ type client struct {
 	out *json.Encoder
 }
 
-func clientAt(t *testing.T, socket string) *client {
+func dialReady(t *testing.T, socket string) net.Conn {
 	t.Helper()
 	// A Unix socket path appears at bind, before listen. Give the test
 	// gateway the original dial budget to finish starting. Never retry a
 	// request once the connection succeeds.
 	dialer := net.Dialer{Deadline: time.Now().Add(time.Second)}
 	conn, err := dialer.DialContext(t.Context(), "unix", socket)
-	for errors.Is(err, syscall.ECONNREFUSED) && time.Now().Before(dialer.Deadline) {
+	for (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)) && time.Now().Before(dialer.Deadline) {
 		time.Sleep(time.Millisecond)
 		conn, err = dialer.DialContext(t.Context(), "unix", socket)
 	}
 	check(t, err)
+	return conn
+}
+
+func clientAt(t *testing.T, socket string) *client {
+	t.Helper()
+	conn := dialReady(t, socket)
 	t.Cleanup(func() { conn.Close() })
 	check(t, conn.SetDeadline(time.Now().Add(15*time.Second)))
 	return &client{conn, json.NewDecoder(conn), json.NewEncoder(conn)}
