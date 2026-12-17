@@ -1,5 +1,7 @@
 # Fides · portable standing
 
+[Website](https://fides.fyi) · [Agent Brief](https://fides.fyi/agents.md)
+
 Fides is an experimental offline tool for checking what a particular worker has delivered. A coordinator can ask for an example of an accepted build under a familiar evidence method before offering a new agreement. Fides summarizes the disclosed attempts and preserves dissent and appeals. Each coordinator decides how to use those facts. Computing or verifying a standing never leases work, changes eligibility or writes a registry.
 
 ## Try a signed example

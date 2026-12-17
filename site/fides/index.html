@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f8f9fc" media="(prefers-color-scheme: light)">
+<title>Fides — Check a worker’s record before you offer work</title>
+<meta name="description" content="Summarize what a worker has delivered, with dissent and appeals preserved, and check every count against pins you kept yourself.">
+<link rel="canonical" href="https://fides.fyi/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fides.fyi/">
+<meta property="og:title" content="Fides — Check a worker’s record before you offer work">
+<meta property="og:description" content="Summarize what a worker has delivered, with dissent and appeals preserved, and check every count against pins you kept yourself.">
+<meta property="og:image" content="https://fides.fyi/favicon.png">
+<meta name="twitter:card" content="summary">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" href="./favicon.png" sizes="128x128">
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="stylesheet" href="./style.css">
+<script src="./site.js" defer></script>
+</head>
+<body>
+<div class="site" data-page="lead" data-name="Fides" data-default="standing" style="--accent-l:#77600a;--accent-d:#ecd063;--second-l:#0a7362;--second-d:#59d7b3">
+<a href="#main" class="skip">Skip to content</a>
+<header><div class="wrap top">
+<a class="brand" href="#standing" aria-label="Fides home">
+<svg aria-hidden="true" width="34" height="34" viewBox="0 0 36 36" fill="none" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"><path class="mk-a" d="M18 3.5 30 8.5v8c0 8-5 13-12 16-7-3-12-8-12-16v-8Z"/><path class="mk-b" d="m12.5 17.5 4 4 7-8.5"/></svg>fides</a>
+<nav class="primary" aria-label="Fides">
+  <a href="#standing">Standing</a><a href="#inspector">Inspector</a><a href="#guide">Guide</a>
+</nav>
+<nav class="network" aria-label="Ecosystem"><a href="https://catena.fyi/" target="_blank" rel="noopener">Catena ↗</a><a href="https://nexum.fyi/" target="_blank" rel="noopener">Nexum ↗</a><a href="https://comlink.fyi/" target="_blank" rel="noopener">Comlink ↗</a><a href="https://nectere.fyi/" target="_blank" rel="noopener">Nectere ↗</a><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">GitHub ↗</a></nav>
+<a class="action" data-brief href="./agents.md"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="7" width="11" height="11" rx="2"/><path d="M4 13H3a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1v1"/></svg>Copy setup brief</a>
+</div></header>
+<div class="wrap shell">
+<div role="status" class="copy-status"></div>
+<textarea id="agent-instructions" class="brief-field" hidden readonly aria-label="Setup brief"># Try Fides locally
+
+Summarize what a worker has delivered, with dissent and appeals preserved, and check every count against pins you kept yourself.
+
+- Source: https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md
+- Website: https://fides.fyi/
+- Collection: https://catena.fyi (Catena, infrastructure for verifiable multi-agent cooperation)
+
+## Get Fides
+
+Fides ships in Nectere bundles as `bin/fides`. From a source checkout, build it with Go 1.26 or newer.
+
+```sh
+git clone https://github.com/WillBeebe/nectere.git
+cd nectere
+go build -o bin/fides ./cmd/fides
+```
+
+## Compute a standing
+
+The first example uses synthetic identities. Expect `accepted` and `with_dissent` to both equal 1.
+
+```sh
+example=fides/testdata
+bin/fides compute --pins "$example/pins.json" --proofs "$example/handoff.json"
+```
+
+## Verify it
+
+Verification prints `verified` and exits successfully. Change either count in a copy of the standing and it fails.
+
+```sh
+bin/fides verify --pins "$example/pins.json" --proofs "$example/handoff.json" \
+  --standing "$example/standing.json"
+```
+
+## Limits
+
+For real work, obtain pins through a separate authenticated channel. The test pins ship beside the examples only for reproducibility.
+</textarea>
+<noscript><p>Read the walkthrough below or <a href="./agents.md">open the setup brief</a>. The interactive checks need JavaScript.</p></noscript>
+<main id="main" tabindex="-1">
+<section class="view" id="standing" aria-label="Standing">
+  <div class="eyebrow lead">Offline tool in Nectere &nbsp; / &nbsp; bin/fides</div>
+  <h1 tabindex="-1">Check a worker’s record before you offer work.</h1>
+  <p class="deck">Fides summarizes what a worker has delivered, with dissent and appeals preserved. It checks every count against pins you kept yourself. Computing a standing never leases work or writes a registry.</p>
+  <div class="panel">
+    <div class="bar between">
+      <span><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true"><path d="M5 6v8m2 0h3q5 0 5-5V6"/><circle cx="5" cy="4" r="2"/><circle cx="15" cy="4" r="2"/><circle cx="5" cy="16" r="2"/></svg>Verify a signed standing</span>
+      <span class="sub">fides <span class="path">/ testdata</span></span>
+    </div>
+    <div class="map" data-active="standing">
+      <svg class="lines" viewBox="0 0 1000 320" preserveAspectRatio="none" fill="none" stroke="currentColor" aria-hidden="true">
+<g class="branch c-accent" data-branch="accepted">
+<path d="M 0 160 C 156 120 185 98 378 58 M 622 58 C 815 18 844 200 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 124 185 94 378 58 M 622 58 C 815 22 844 196 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 128 185 90 378 58 M 622 58 C 815 26 844 192 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 132 185 86 378 58 M 622 58 C 815 30 844 188 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 136 185 82 378 58 M 622 58 C 815 34 844 184 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 140 185 78 378 58 M 622 58 C 815 38 844 180 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 144 185 74 378 58 M 622 58 C 815 42 844 176 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 148 185 70 378 58 M 622 58 C 815 46 844 172 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 152 185 66 378 58 M 622 58 C 815 50 844 168 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 156 185 62 378 58 M 622 58 C 815 54 844 164 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 160 185 58 378 58 M 622 58 C 815 58 844 160 1000 160" stroke-opacity=".82"/>
+<path d="M 0 160 C 156 164 185 54 378 58 M 622 58 C 815 62 844 156 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 168 185 50 378 58 M 622 58 C 815 66 844 152 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 172 185 46 378 58 M 622 58 C 815 70 844 148 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 176 185 42 378 58 M 622 58 C 815 74 844 144 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 180 185 38 378 58 M 622 58 C 815 78 844 140 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 184 185 34 378 58 M 622 58 C 815 82 844 136 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 188 185 30 378 58 M 622 58 C 815 86 844 132 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 192 185 26 378 58 M 622 58 C 815 90 844 128 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 196 185 22 378 58 M 622 58 C 815 94 844 124 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 200 185 18 378 58 M 622 58 C 815 98 844 120 1000 160" stroke-opacity=".28"/>
+</g>
+<g class="branch c-warm" data-branch="dissent">
+<path d="M 0 160 C 156 120 185 200 378 160 M 622 160 C 815 120 844 200 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 124 185 196 378 160 M 622 160 C 815 124 844 196 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 128 185 192 378 160 M 622 160 C 815 128 844 192 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 132 185 188 378 160 M 622 160 C 815 132 844 188 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 136 185 184 378 160 M 622 160 C 815 136 844 184 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 140 185 180 378 160 M 622 160 C 815 140 844 180 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 144 185 176 378 160 M 622 160 C 815 144 844 176 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 148 185 172 378 160 M 622 160 C 815 148 844 172 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 152 185 168 378 160 M 622 160 C 815 152 844 168 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 156 185 164 378 160 M 622 160 C 815 156 844 164 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 160 185 160 378 160 M 622 160 C 815 160 844 160 1000 160" stroke-opacity=".82"/>
+<path d="M 0 160 C 156 164 185 156 378 160 M 622 160 C 815 164 844 156 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 168 185 152 378 160 M 622 160 C 815 168 844 152 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 172 185 148 378 160 M 622 160 C 815 172 844 148 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 176 185 144 378 160 M 622 160 C 815 176 844 144 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 180 185 140 378 160 M 622 160 C 815 180 844 140 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 184 185 136 378 160 M 622 160 C 815 184 844 136 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 188 185 132 378 160 M 622 160 C 815 188 844 132 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 192 185 128 378 160 M 622 160 C 815 192 844 128 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 196 185 124 378 160 M 622 160 C 815 196 844 124 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 200 185 120 378 160 M 622 160 C 815 200 844 120 1000 160" stroke-opacity=".28"/>
+</g>
+<g class="branch c-second" data-branch="coverage">
+<path d="M 0 160 C 156 120 185 302 378 262 M 622 262 C 815 222 844 200 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 124 185 298 378 262 M 622 262 C 815 226 844 196 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 128 185 294 378 262 M 622 262 C 815 230 844 192 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 132 185 290 378 262 M 622 262 C 815 234 844 188 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 136 185 286 378 262 M 622 262 C 815 238 844 184 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 140 185 282 378 262 M 622 262 C 815 242 844 180 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 144 185 278 378 262 M 622 262 C 815 246 844 176 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 148 185 274 378 262 M 622 262 C 815 250 844 172 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 152 185 270 378 262 M 622 262 C 815 254 844 168 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 156 185 266 378 262 M 622 262 C 815 258 844 164 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 160 185 262 378 262 M 622 262 C 815 262 844 160 1000 160" stroke-opacity=".82"/>
+<path d="M 0 160 C 156 164 185 258 378 262 M 622 262 C 815 266 844 156 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 168 185 254 378 262 M 622 262 C 815 270 844 152 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 172 185 250 378 262 M 622 262 C 815 274 844 148 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 176 185 246 378 262 M 622 262 C 815 278 844 144 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 180 185 242 378 262 M 622 262 C 815 282 844 140 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 184 185 238 378 262 M 622 262 C 815 286 844 136 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 188 185 234 378 262 M 622 262 C 815 290 844 132 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 192 185 230 378 262 M 622 262 C 815 294 844 128 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 196 185 226 378 262 M 622 262 C 815 298 844 124 1000 160" stroke-opacity=".28"/>
+<path d="M 0 160 C 156 200 185 222 378 262 M 622 262 C 815 302 844 120 1000 160" stroke-opacity=".28"/>
+</g>
+</svg>
+      <a href="#standing/pins" class="hub start t-accent" data-node="pins">
+        <span class="emblem"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="16" r="6"/><path d="M16 16h13M24 16v5M28.5 16v3.5"/></svg></span>
+        <span class="name">Your pins<small>Kept by you</small></span></a>
+      <div class="checks"><a href="#standing/accepted" data-node="accepted" class="t-ok"><svg class="badge" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Accepted<small>1 attempt</small></span></a><a href="#standing/dissent" data-node="dissent" class="t-warn"><svg class="badge" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="4 4"/><path d="M12 8v5m0 3v.1"/></svg><span>With dissent<small>1 attempt</small></span></a><a href="#standing/coverage" data-node="coverage" class="t-accent"><svg class="badge" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Coverage<small>selected</small></span></a></div>
+      <a href="#standing/standing" class="hub end t-ok" data-node="standing">
+        <span class="emblem"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m16 2 12 5v8q0 10-12 15Q4 25 4 15V7Z"/><path d="m11 15.5 4 4 6.5-8" stroke-width="2.3"/></svg></span>
+        <span class="name">Standing<small>Verified</small></span></a>
+    </div>
+    <div class="outcome between"><div role="status"><p data-caption="pins"><strong>Start from records you kept yourself.</strong> The worker ID, task IDs and result hashes come from your own authenticated record, not from the submitted proofs.</p><p data-caption="accepted"><strong>One accepted attempt.</strong> The handoff verifies against your pins and the attempt was accepted.</p><p data-caption="dissent"><strong>The witness dissented, and it shows.</strong> The agreement allowed acceptance with recorded dissent. Fides keeps that dissent in the standing.</p><p data-caption="coverage"><strong>Coverage says what was checked.</strong> selected means exactly the supplied set. Zero observed rejections says nothing about undisclosed history.</p><p data-caption="standing" class="is-default"><strong>The standing matches your evidence.</strong> The same evidence gives the same standing in any input order. You decide what to do with it.</p></div>
+      <a class="more inspect-link" href="#inspector/standing">Inspect evidence →</a>
+    </div>
+  </div>
+  <div class="foot between"><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">Read the Fides guide ↗</a><a href="#guide">Run it locally →</a></div>
+  <div class="features"><div><h3>Dissent survives the summary</h3><p>Rejections, incomplete attempts, signed dissent and appeals are counted beside the acceptances. A tidy total cannot hide them.</p></div><div><h3>Checked against your own pins</h3><p>Fides replays the signed handoffs against identifiers you retained. A summary signed by the worker proves nothing alone.</p></div><div><h3>A fact sheet, not a gate</h3><p>Computing or verifying a standing never leases work, changes eligibility or writes a registry.</p></div></div>
+</section>
+
+<section class="view" id="inspector" aria-label="Inspector">
+  <h1 tabindex="-1">Inspect the standing.</h1>
+  <p class="deck">See which records were counted, which carried dissent and what the coverage does not claim. Change a count to see the digest move.</p>
+  <div class="panel">
+    <div class="bar between"><span class="eyebrow">Verify a signed standing</span><span class="sub">Signed example · synthetic identities</span></div>
+    <div class="split">
+      <nav class="timeline interactive" aria-label="Evidence records"><a href="#inspector/pins" data-step="pins"><i></i><span>Your pins<small>Kept by you</small></span></a><a href="#inspector/accepted" data-step="accepted"><i></i><span>Accepted<small>1 attempt</small></span></a><a href="#inspector/dissent" data-step="dissent"><i></i><span>With dissent<small>1 attempt</small></span></a><a href="#inspector/coverage" data-step="coverage"><i></i><span>Coverage<small>selected</small></span></a><a href="#inspector/standing" data-step="standing"><i></i><span>Standing<small>Verified</small></span></a></nav>
+      <div class="reading">
+        <div aria-live="polite">
+        <article data-record="pins" class="t-accent">
+          <div class="between"><span class="eyebrow">Record 01 / 05</span>
+            <span class="status">Kept by you</span></div>
+          <h2>Start from records you kept yourself</h2><p>Retain the public worker ID from enrollment, the task IDs from the verified plan and each finalized result hash. Use one entry per finalized attempt, including rejections and incomplete attempts. A signed summary by itself cannot establish the counts.</p>
+          <dl><dt>Input</dt><dd>pins.json</dd><dt>Per attempt</dt><dd>task_id · result_hash</dd></dl>
+          
+        </article>
+        <article data-record="accepted" class="t-ok">
+          <div class="between"><span class="eyebrow">Record 02 / 05</span>
+            <span class="status">1 attempt</span></div>
+          <h2>One accepted attempt</h2><p>Fides verifies every supplied handoff and counts only the selected worker’s results. Accepted, rejected and incomplete attempts are counted separately.</p>
+          <dl><dt>Command</dt><dd>fides compute</dd><dt>accepted</dt><dd>1</dd></dl>
+          
+        </article>
+        <article data-record="dissent" class="t-warn">
+          <div class="between"><span class="eyebrow">Record 03 / 05</span>
+            <span class="status">1 attempt</span></div>
+          <h2>The witness dissented, and it shows</h2><p><code>with_dissent</code> counts attempts with at least one signed dissent, regardless of settlement. Appeals are counted separately by verdict, and the original settlement is preserved.</p>
+          <dl><dt>Field</dt><dd>with_dissent</dd><dt>Change a count</dt><dd>Verification fails</dd></dl>
+          
+          <div class="artifact" data-size="31" data-digest="7f61ae1c6a100b5647d34c04f5768293fe566cd4bbc539b3bdbcd20fb46d8377">
+            <label for="bytes-fides-dissent">Output · counts</label>
+            <textarea id="bytes-fides-dissent" rows="1" spellcheck="false" maxlength="2048">{&quot;accepted&quot;:1,&quot;with_dissent&quot;:1}</textarea>
+            <div class="hash">SHA-256 · 31 bytes <code>7f61ae1c6a100b5647d34c04f5768293fe566cd4bbc539b3bdbcd20fb46d8377</code></div>
+            <div class="check actions interactive">
+              <button class="small" type="button" data-check>Check bytes</button>
+              <button class="plain" type="button" data-reset>Reset</button>
+              <span role="status"></span>
+            </div>
+          </div>
+        </article>
+        <article data-record="coverage" class="t-accent">
+          <div class="between"><span class="eyebrow">Record 04 / 05</span>
+            <span class="status">selected</span></div>
+          <h2>Coverage says what was checked</h2><p>For a stronger claim, <code>goal_scoped</code> checks every declared task in a signed plan. <code>attested</code> adds a separately trusted observer who signs the inventory for one scope and revision.</p>
+          <dl><dt>Field</dt><dd>coverage</dd><dt>Modes</dt><dd>selected · goal_scoped · attested</dd></dl>
+          
+        </article>
+        <article data-record="standing" class="t-ok">
+          <div class="between"><span class="eyebrow">Record 05 / 05</span>
+            <span class="status">Verified</span></div>
+          <h2>The standing matches your evidence</h2><p>Verification prints <code>verified</code> and exits successfully. The receipt set root commits to the subject, the result hashes and any appeal heads. Each coordinator decides how to use those facts.</p>
+          <dl><dt>Command</dt><dd>fides verify</dd><dt>receipt_set_root</dt><dd>af2dbb4d…5ab3a0e</dd></dl>
+          
+        </article></div>
+        <p class="hint byte-help">Your browser checks the size and SHA-256 digest of the example bytes locally. Run the commands in the guide to verify the signed example.</p>
+        <div class="between actions interactive"><a class="see-node" href="#standing">← View in standing</a><a class="more next" href="#inspector/dissent">Next record →</a></div>
+      </div>
+    </div>
+  </div>
+  <div class="notes"><details><summary>How do I link one worker across swarms?</summary><p>A principal is the durable identity used as the subject. Each worker and principal sign the same pair of public keys and the Nexum goal ID. Names and model labels carry no weight.</p><p>A link cannot transfer credit through another principal or extend to another goal. A linked key cannot review or decide credited work.</p></details><details><summary>What does an independent observer add?</summary><p>With <code>attested</code> coverage, a separately trusted observer signs the inventory for a specific scope and revision. Fides rejects the subject, linked workers, task authorities and appeal participants as observers. The claim ends at the observer’s checkpoint.</p></details><details><summary>What can Fides not tell me?</summary><p>There is no global registry. Offline replay cannot discover newer checkpoints, prove that two keys belong to different operators or detect work the trusted observer never saw.</p></details><details><summary>Where does it ship?</summary><p>Nectere bundles ship <code>bin/fides</code> and both examples. <code>dag-ctl standing</code> accepts the same arguments. Only its optional local worker countersigning contacts a Nectere host.</p></details></div>
+</section>
+
+<section class="view" id="guide" aria-label="Guide">
+  <div class="opening">
+    <div>
+      <div class="eyebrow">Fides &nbsp; / &nbsp; Quick start</div>
+      <h1 tabindex="-1">Your first<br><em>standing.</em></h1>
+      <p class="deck">Compute a standing from a signed example and verify it. Then change a count and watch verification fail.</p>
+    </div>
+    <svg viewBox="0 0 512 320" aria-hidden="true" class="engraving" fill="none" stroke="currentColor" stroke-width="1">
+<g class="e-a">
+<rect x="-106.4" y="-106.4" width="212.8" height="212.8" rx="69.9" transform="translate(189 160) rotate(45.00)"/>
+<rect x="-104.3" y="-104.3" width="208.6" height="208.6" rx="68.5" transform="translate(189 160) rotate(46.20)"/>
+<rect x="-102.2" y="-102.2" width="204.4" height="204.4" rx="67.2" transform="translate(189 160) rotate(47.40)"/>
+<rect x="-100.1" y="-100.1" width="200.2" height="200.2" rx="65.8" transform="translate(189 160) rotate(48.60)"/>
+<rect x="-98.0" y="-98.0" width="196.0" height="196.0" rx="64.4" transform="translate(189 160) rotate(49.80)"/>
+<rect x="-95.9" y="-95.9" width="191.8" height="191.8" rx="63.0" transform="translate(189 160) rotate(51.00)"/>
+<rect x="-93.8" y="-93.8" width="187.6" height="187.6" rx="61.6" transform="translate(189 160) rotate(52.20)"/>
+<rect x="-91.7" y="-91.7" width="183.4" height="183.4" rx="60.3" transform="translate(189 160) rotate(53.40)"/>
+<rect x="-89.6" y="-89.6" width="179.2" height="179.2" rx="58.9" transform="translate(189 160) rotate(54.60)"/>
+<rect x="-87.5" y="-87.5" width="175.0" height="175.0" rx="57.5" transform="translate(189 160) rotate(55.80)"/>
+<rect x="-85.4" y="-85.4" width="170.8" height="170.8" rx="56.1" transform="translate(189 160) rotate(57.00)"/>
+<rect x="-83.3" y="-83.3" width="166.6" height="166.6" rx="54.7" transform="translate(189 160) rotate(58.20)"/>
+<rect x="-81.2" y="-81.2" width="162.4" height="162.4" rx="53.4" transform="translate(189 160) rotate(59.40)"/>
+<rect x="-79.1" y="-79.1" width="158.2" height="158.2" rx="52.0" transform="translate(189 160) rotate(60.60)"/>
+<rect x="-77.0" y="-77.0" width="154.0" height="154.0" rx="50.6" transform="translate(189 160) rotate(61.80)"/>
+<rect x="-74.9" y="-74.9" width="149.8" height="149.8" rx="49.2" transform="translate(189 160) rotate(63.00)"/>
+<rect x="-72.8" y="-72.8" width="145.6" height="145.6" rx="47.8" transform="translate(189 160) rotate(64.20)"/>
+<rect x="-70.7" y="-70.7" width="141.4" height="141.4" rx="46.5" transform="translate(189 160) rotate(65.40)"/>
+<rect x="-68.6" y="-68.6" width="137.2" height="137.2" rx="45.1" transform="translate(189 160) rotate(66.60)"/>
+<rect x="-66.5" y="-66.5" width="133.0" height="133.0" rx="43.7" transform="translate(189 160) rotate(67.80)"/>
+<rect x="-64.4" y="-64.4" width="128.8" height="128.8" rx="42.3" transform="translate(189 160) rotate(69.00)"/>
+<rect x="-62.3" y="-62.3" width="124.6" height="124.6" rx="40.9" transform="translate(189 160) rotate(70.20)"/>
+<rect x="-60.2" y="-60.2" width="120.4" height="120.4" rx="39.6" transform="translate(189 160) rotate(71.40)"/>
+<rect x="-58.1" y="-58.1" width="116.2" height="116.2" rx="38.2" transform="translate(189 160) rotate(72.60)"/>
+</g>
+<g class="e-b">
+<rect x="-106.4" y="-106.4" width="212.8" height="212.8" rx="69.9" transform="translate(323 160) rotate(45.00)"/>
+<rect x="-104.3" y="-104.3" width="208.6" height="208.6" rx="68.5" transform="translate(323 160) rotate(46.20)"/>
+<rect x="-102.2" y="-102.2" width="204.4" height="204.4" rx="67.2" transform="translate(323 160) rotate(47.40)"/>
+<rect x="-100.1" y="-100.1" width="200.2" height="200.2" rx="65.8" transform="translate(323 160) rotate(48.60)"/>
+<rect x="-98.0" y="-98.0" width="196.0" height="196.0" rx="64.4" transform="translate(323 160) rotate(49.80)"/>
+<rect x="-95.9" y="-95.9" width="191.8" height="191.8" rx="63.0" transform="translate(323 160) rotate(51.00)"/>
+<rect x="-93.8" y="-93.8" width="187.6" height="187.6" rx="61.6" transform="translate(323 160) rotate(52.20)"/>
+<rect x="-91.7" y="-91.7" width="183.4" height="183.4" rx="60.3" transform="translate(323 160) rotate(53.40)"/>
+<rect x="-89.6" y="-89.6" width="179.2" height="179.2" rx="58.9" transform="translate(323 160) rotate(54.60)"/>
+<rect x="-87.5" y="-87.5" width="175.0" height="175.0" rx="57.5" transform="translate(323 160) rotate(55.80)"/>
+<rect x="-85.4" y="-85.4" width="170.8" height="170.8" rx="56.1" transform="translate(323 160) rotate(57.00)"/>
+<rect x="-83.3" y="-83.3" width="166.6" height="166.6" rx="54.7" transform="translate(323 160) rotate(58.20)"/>
+<rect x="-81.2" y="-81.2" width="162.4" height="162.4" rx="53.4" transform="translate(323 160) rotate(59.40)"/>
+<rect x="-79.1" y="-79.1" width="158.2" height="158.2" rx="52.0" transform="translate(323 160) rotate(60.60)"/>
+<rect x="-77.0" y="-77.0" width="154.0" height="154.0" rx="50.6" transform="translate(323 160) rotate(61.80)"/>
+<rect x="-74.9" y="-74.9" width="149.8" height="149.8" rx="49.2" transform="translate(323 160) rotate(63.00)"/>
+<rect x="-72.8" y="-72.8" width="145.6" height="145.6" rx="47.8" transform="translate(323 160) rotate(64.20)"/>
+<rect x="-70.7" y="-70.7" width="141.4" height="141.4" rx="46.5" transform="translate(323 160) rotate(65.40)"/>
+<rect x="-68.6" y="-68.6" width="137.2" height="137.2" rx="45.1" transform="translate(323 160) rotate(66.60)"/>
+<rect x="-66.5" y="-66.5" width="133.0" height="133.0" rx="43.7" transform="translate(323 160) rotate(67.80)"/>
+<rect x="-64.4" y="-64.4" width="128.8" height="128.8" rx="42.3" transform="translate(323 160) rotate(69.00)"/>
+<rect x="-62.3" y="-62.3" width="124.6" height="124.6" rx="40.9" transform="translate(323 160) rotate(70.20)"/>
+<rect x="-60.2" y="-60.2" width="120.4" height="120.4" rx="39.6" transform="translate(323 160) rotate(71.40)"/>
+<rect x="-58.1" y="-58.1" width="116.2" height="116.2" rx="38.2" transform="translate(323 160) rotate(72.60)"/>
+</g>
+</svg>
+  </div>
+  <div class="folio between"><h2>Run it locally</h2><span class="eyebrow interactive folio-step">Step 01 of 03</span></div>
+  <nav class="chapters interactive" aria-label="Getting started"><a href="#guide/start"><i>01</i>Get Fides</a><a href="#guide/compute"><i>02</i>Compute a standing</a><a href="#guide/verify"><i>03</i>Verify it</a></nav>
+  <div class="chapters-body"><article data-chapter="start"><p>Fides ships in Nectere bundles as <code>bin/fides</code>. From a source checkout, build it with Go 1.26 or newer.</p><div class="commands"><pre><code>git clone https://github.com/WillBeebe/nectere.git
+cd nectere
+go build -o bin/fides ./cmd/fides</code></pre><button class="small interactive" type="button" data-copy>Copy commands</button></div><a class="more interactive" href="#guide/compute">Compute a standing →</a></article><article data-chapter="compute"><p>The first example uses synthetic identities. Expect <code>accepted</code> and <code>with_dissent</code> to both equal 1.</p><div class="commands"><pre><code>example=fides/testdata
+bin/fides compute --pins &quot;$example/pins.json&quot; --proofs &quot;$example/handoff.json&quot;</code></pre><button class="small interactive" type="button" data-copy>Copy commands</button></div><a class="more interactive" href="#guide/verify">Verify it →</a></article><article data-chapter="verify"><p>Verification prints <code>verified</code> and exits successfully. Change either count in a copy of the standing and it fails.</p><div class="commands"><pre><code>bin/fides verify --pins &quot;$example/pins.json&quot; --proofs &quot;$example/handoff.json&quot; \
+  --standing &quot;$example/standing.json&quot;</code></pre><button class="small interactive" type="button" data-copy>Copy commands</button></div><a class="more" href="#inspector/accepted">Inspect the standing →</a></article></div>
+  <div class="foot between"><span>Go 1.26+ · Apache 2.0</span><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">Read the README ↗</a></div>
+  <div class="notes"><details><summary>How do I check a worker from my own swarm?</summary><p>Export the raw proofs while connected to the swarm’s host and treat the file as sensitive. Then compute and verify against your own pins.</p><div class="commands"><pre><code>dag-ctl swarm verify &quot;$swarm_id&quot; --raw &gt; proofs.json
+dag-ctl standing compute --pins pins.json --proofs proofs.json &gt; standing.json
+dag-ctl standing verify --standing standing.json --pins pins.json --proofs proofs.json</code></pre><button class="small interactive" type="button" data-copy>Copy</button></div></details><details><summary>What are the input limits?</summary><p>The CLI limits total input to 32 MiB, JSON depth to 64 and each array or object to 8,192 entries.</p></details></div>
+</section>
+</main>
+<footer class="between"><nav class="network" aria-label="Resources"><a href="https://catena.fyi/" target="_blank" rel="noopener">Catena ↗</a><a href="https://nexum.fyi/" target="_blank" rel="noopener">Nexum ↗</a><a href="https://comlink.fyi/" target="_blank" rel="noopener">Comlink ↗</a><a href="https://nectere.fyi/" target="_blank" rel="noopener">Nectere ↗</a><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">GitHub ↗</a><a href="./agents.md">agents.md</a></nav><span>Experimental · ships in Nectere</span></footer>
+</div>
+</div>
+</body>
+</html>
