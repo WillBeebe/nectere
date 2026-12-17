@@ -110,7 +110,7 @@ func inboundModelMarkerInputs() [][]byte {
 		[]byte(""),
 		[]byte("  "),
 		[]byte("MODEL_"),
-		[]byte("  model_placeholder_m260  "),
+		[]byte("  model_synth_alpha  "),
 		[]byte("prefix_MODEL_SUFFIX"),
 		[]byte("MODEL\n_x"),
 		[]byte("model\xff_x"),
@@ -310,14 +310,14 @@ func TestInboundRunnerModelParity(t *testing.T) {
 }
 
 func BenchmarkHasModelEnumMarkerOld(b *testing.B) {
-	inputs := []string{"MODEL_M260", "gemini-flash-next", "  model_test  "}
+	inputs := []string{"MODEL_SYNTH_ALPHA", "gemini-flash-next", "  model_test  "}
 	for i := 0; b.Loop(); i++ {
 		parityBenchBoolSink = origHasModelEnumMarker(inputs[i%len(inputs)])
 	}
 }
 
 func BenchmarkHasModelEnumMarkerNew(b *testing.B) {
-	inputs := []string{"MODEL_M260", "gemini-flash-next", "  model_test  "}
+	inputs := []string{"MODEL_SYNTH_ALPHA", "gemini-flash-next", "  model_test  "}
 	for i := 0; b.Loop(); i++ {
 		parityBenchBoolSink = hasModelEnumMarker(inputs[i%len(inputs)])
 	}

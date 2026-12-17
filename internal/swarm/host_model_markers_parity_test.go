@@ -71,7 +71,7 @@ func modelMarkerOracleInputs() []string {
 	return []string{
 		"",
 		"  ",
-		"MODEL_PLACEHOLDER_M26",
+		"MODEL_SYNTH_EXAMPLE",
 		"model_claude_sonnet",
 		"prefix-model_synth_suffix",
 		"MODEL_\u017fYNTH_test",
@@ -247,7 +247,7 @@ func TestHostModelMarkersParityAndOracle(t *testing.T) {
 }
 
 func BenchmarkHasAntigravityModelMarkerOld(b *testing.B) {
-	inputs := []string{"anthropic/claude-opus-4-6", "flash-lite", "Gemini Flash Next", "MODEL_PLACEHOLDER_M26", "Claude Opus 5.5 (Thinking)", ""}
+	inputs := []string{"anthropic/claude-opus-4-6", "flash-lite", "Gemini Flash Next", "MODEL_SYNTH_EXAMPLE", "Claude Opus 5.5 (Thinking)", ""}
 	b.ResetTimer()
 	for i := range b.N {
 		_ = origHasAntigravityModelMarker(inputs[i%len(inputs)])
@@ -255,7 +255,7 @@ func BenchmarkHasAntigravityModelMarkerOld(b *testing.B) {
 }
 
 func BenchmarkHasAntigravityModelMarkerNew(b *testing.B) {
-	inputs := []string{"anthropic/claude-opus-4-6", "flash-lite", "Gemini Flash Next", "MODEL_PLACEHOLDER_M26", "Claude Opus 5.5 (Thinking)", ""}
+	inputs := []string{"anthropic/claude-opus-4-6", "flash-lite", "Gemini Flash Next", "MODEL_SYNTH_EXAMPLE", "Claude Opus 5.5 (Thinking)", ""}
 	b.ResetTimer()
 	for i := range b.N {
 		_ = hasAntigravityModelMarker(inputs[i%len(inputs)])

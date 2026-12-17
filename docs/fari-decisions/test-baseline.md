@@ -18,8 +18,8 @@ This report settles whether the 13 failing tests reported by `pilot_pin` under `
   - Note: When `verify_swarm_tests` was dispatched, `fari-decisions` pointed at `ca7e6a5c4592fb75d426ae52598114a9b83bfa1f` (`pilot_tier`), and had uncommitted peer work in `internal/swarm/routing/`. After `3ad6c2da` (`pilot_threshold`, modifying `internal/swarm/routing/`, which `internal/swarm` imports) and `8f96580c` landed, both full branch-head baseline runs were executed cleanly at `8f96580c` in `/tmp/verify_swarm_head`. An initial run completed on `ca7e6a5c` is also recorded below for completeness.
 - **Temporary detached worktrees (both removed after verification):**
   ```bash
-  git -C /usr/local/google/home/wbeebe/repos/nectere-fari-decisions worktree add --detach /tmp/verify_swarm_base cd04e2b1
-  git -C /usr/local/google/home/wbeebe/repos/nectere-fari-decisions worktree add --detach /tmp/verify_swarm_head 8f96580c
+  git -C ~/repos/nectere-fari-decisions worktree add --detach /tmp/verify_swarm_base cd04e2b1
+  git -C ~/repos/nectere-fari-decisions worktree add --detach /tmp/verify_swarm_head 8f96580c
   ```
 
 ---

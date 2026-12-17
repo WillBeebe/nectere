@@ -45,12 +45,12 @@ Verified at `nectere-fari-decisions` branch `fari-decisions` HEAD `0202457a` (`w
 Every `'ported'` row was verified directly at `fari-decisions` HEAD `0202457a` without copying report assertions:
 
 - **Source & `.fari` verification:** All `173` Go functions exist at the cited `file:line`, invoke their generated Fari entrypoints (directly or via documented package wrappers), and every referenced `.fari` and `*_gen.go` file exists on disk.
-- **Full build & `go vet`:** `go -C /usr/local/google/home/wbeebe/repos/nectere-fari-decisions build ./... && go -C /usr/local/google/home/wbeebe/repos/nectere-fari-decisions/runtime build ./...` exited `0`; `go vet ./...` on both modules exited `0`.
+- **Full build & `go vet`:** `go -C ~/repos/nectere-fari-decisions build ./... && go -C ~/repos/nectere-fari-decisions/runtime build ./...` exited `0`; `go vet ./...` on both modules exited `0`.
 - **Codegen manifest check (`farigen -check`):** `47` of `48` decision manifests passed `farigen -v -faric .../bin/faric -manifest <manifest> -check` (`45/45` wave manifests + `internal/swarm/fari.gen.json` + `internal/swarm/routing/fari.gen.json`). Only `internal/swarm/placement/fari.gen.json` (`pilot_tier`, landed at `ca7e6a5c`) reported out-of-date codegen relative to the newer Wave-1 `faric` revision while passing all Go parity and oracle tests.
 - **Parity & Oracle Tests (`41/41` packages PASS, `0` failures, `0` skips):** Every `Test*` function across all `67` pilot/wave parity and oracle test files ran and passed cleanly at HEAD `0202457a`.
 
 ```bash
-go -C /usr/local/google/home/wbeebe/repos/nectere-fari-decisions test -count=1 -v \
+go -C ~/repos/nectere-fari-decisions test -count=1 -v \
   ./cmd/codex-gen ./cmd/cursor-gen ./cmd/nectere-relay ./cmd/plugin-gen \
   ./internal/activeconv ./internal/comlinkbridge ./internal/decisions ./internal/engine \
   ./internal/exchange ./internal/execruntime ./internal/harness ./internal/harness/claude \
@@ -106,7 +106,7 @@ ok  	github.com/WillBeebe/nectere/internal/swarm/views/progress	0.073s
 ok  	github.com/WillBeebe/nectere/internal/swarm/workspace	0.073s
 ok  	github.com/WillBeebe/nectere/internal/telemetry	0.043s
 
-go -C /usr/local/google/home/wbeebe/repos/nectere-fari-decisions/runtime test -count=1 -v ./taskpoll -run 'Oracle|Parity'
+go -C ~/repos/nectere-fari-decisions/runtime test -count=1 -v ./taskpoll -run 'Oracle|Parity'
 # exit=0 (1/1 package ok)
 ok  	github.com/WillBeebe/nectere/runtime/taskpoll	0.019s
 ```
