@@ -1,0 +1,10 @@
+{
+  "package": "recordpolicy",
+  "programs": [
+    {
+      "source": "recording.fari",
+      "func": "Recording",
+      "output": "recording_gen.go"
+    }
+  ]
+}

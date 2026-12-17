@@ -2,6 +2,7 @@ package comlinkbridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/coordination"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -95,7 +98,16 @@ func (f *PeerSessions) sendOperation(ctx context.Context, client Carrier, callID
 	if seq == 0 {
 		return errCoordination
 	}
-	send := func(packet []byte, index, total int) error {
+	log := f.recording.Load()
+	var id string
+	var session uint64
+	if log != nil {
+		id = recordingTarget(op)
+		if id != "" {
+			session = log.Session(id, false)
+		}
+	}
+	send := func(packet []byte, signed fari.Frame, body []byte, index, total int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -109,17 +121,24 @@ func (f *PeerSessions) sendOperation(ctx context.Context, client Carrier, callID
 		if err := client.SayFrame(ctx, callID, text); err != nil {
 			return err
 		}
+		if session != 0 {
+			log.Capture(id, farirecord.Frame{Session: session,
+				At: time.Now().UnixMilli(), From: "$controller", To: cmp.Or(op.MemberName, op.Assignee, peer),
+				Op: op.NectereOp, Task: op.TaskName, Kind: "sent", ID: signed.ID, Root: signed.Root,
+				Tokens: signed.Tokens, Payload: string(body),
+			})
+		}
 		telemetry.Default().Comlink.ObserveFrame(normalizeNectereOp(op.NectereOp), int64(len(text)))
 		return nil
 	}
 	var data []byte
 	if len(raw) <= MaxEventTextBytes {
-		packet, err := coordination.Seal(wireBinding(link.outbound, callID, seq, 0, 1), f.daemonID, link.public, raw)
+		packet, signed, err := coordination.SealWithReceipt(wireBinding(link.outbound, callID, seq, 0, 1), f.daemonID, link.public, raw)
 		if err != nil {
 			return fmt.Errorf("%w: %v", errCoordination, err)
 		}
 		if base64.RawStdEncoding.EncodedLen(len(packet))+128 <= MaxEventTextBytes {
-			return send(packet, 0, 1)
+			return send(packet, signed, raw, 0, 1)
 		}
 		data = packet
 	} else {
@@ -138,15 +157,55 @@ func (f *PeerSessions) sendOperation(ctx context.Context, client Carrier, callID
 		if err != nil {
 			return err
 		}
-		packet, err := coordination.Seal(wireBinding(link.outbound, callID, seq, i, total), f.daemonID, link.public, body)
+		packet, signed, err := coordination.SealWithReceipt(wireBinding(link.outbound, callID, seq, i, total), f.daemonID, link.public, body)
 		if err != nil {
 			return fmt.Errorf("%w: %v", errCoordination, err)
 		}
-		if err = send(packet, i, total); err != nil {
+		if err = send(packet, signed, body, i, total); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (f *FederationBridge) SetFariRecorder(r *farirecord.Recorder) {
+	f.sessionOwner().SetFariRecorder(r)
+}
+
+func (f *PeerSessions) SetFariRecorder(r *farirecord.Recorder) {
+	if f != nil {
+		f.recording.Store(r)
+	}
+}
+
+// Only the sending host's own instructions are eligible. Never accept a
+// remote-supplied routing claim as recording consent, or retain private RPC
+// pages, grants, cross-swarm batches or unnegotiated legacy traffic.
+func recordingTarget(op remoteOpMessage) string {
+	if len(op.DelegationGrantRaw) != 0 {
+		return ""
+	}
+	switch op.NectereOp {
+	case OpTaskDispatch, OpReviewRequest, OpTaskCancel, OpMidTaskTaper:
+		if len(op.BatchOps) == 0 {
+			return op.SwarmID
+		}
+	case OpTaskDispatchBatch:
+		if len(op.BatchOps) == 0 {
+			return ""
+		}
+		id := op.BatchOps[0].SwarmID
+		if op.SwarmID != "" && op.SwarmID != id {
+			return ""
+		}
+		for _, item := range op.BatchOps {
+			if item.SwarmID != id || len(item.BatchOps) != 0 || len(item.DelegationGrantRaw) != 0 || (item.NectereOp != "" && item.NectereOp != OpTaskDispatch) {
+				return ""
+			}
+		}
+		return id
+	}
+	return ""
 }
 
 func privateResponse(op remoteOpMessage) bool {

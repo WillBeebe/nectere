@@ -26,6 +26,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/engine"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
@@ -180,6 +181,9 @@ type (
 	// Server serves the Nectere UI and authenticated JSON API.
 	Server struct {
 		cfg                Config
+		recordings         *farirecord.Recorder
+		recordMu           sync.Mutex
+		recordGrants       sync.Map
 		mux                *http.ServeMux
 		started            time.Time
 		events             *eventHub
@@ -257,6 +261,11 @@ func New(cfg Config) *Server {
 		s.jevRunner.Store(cfg.Jev)
 	}
 	if cfg.Swarms != nil {
+		if cfg.DataDir != "" && cfg.Token != "" {
+			s.recordings = farirecord.New(cfg.DataDir)
+			s.recordings.SetPolicy(s.recordingAllowed)
+			cfg.Swarms.SetFariRecorder(s.recordings)
+		}
 		cfg.Swarms.SetChangeListener(func(swarmID string, boardSeq uint64) {
 			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
 			s.invalidateSwarmListCache()
@@ -317,6 +326,9 @@ func (s *Server) Close() {
 	}
 	if s.events != nil {
 		s.events.Close()
+	}
+	if s.recordings != nil {
+		s.recordings.Close()
 	}
 	if s.interactiveWakes != nil {
 		s.interactiveWakes.Close()
@@ -480,6 +492,7 @@ func (s *Server) routes() {
 		{"GET /api/runs", jsonOK("runs", func() any { return s.cfg.Manager.ListRuns() })},
 		{"GET /api/playback/runs", s.handlePlayback},
 		{"GET /api/playback/runs/{id}", s.handlePlayback},
+		{"POST /api/playback/recordings/{id}", s.handleRecording},
 		{"POST /api/runs", s.handleStartRun},
 		{"GET /api/runs/{id}", s.runHandler(http.StatusOK, func(_ context.Context, m *engine.Manager, id string) (*engine.RunState, int, error) {
 			if st, ok := m.GetRun(id); ok {

@@ -265,6 +265,7 @@
   }
 
   function sync(v) {
+    if (!document.hidden) N.recording?.observe(v.activeSwarm?.swarm_id);
     if (!listen || document.hidden || (!dialog.open && !listening)) return;
     if (dialog.open && (source !== 'swarm' || !live)) return;
     const sw = v.activeSwarm;
@@ -305,6 +306,10 @@
       const data = await N.api.fetch('/api/playback/runs/' + encodeURIComponent(source), {signal: request.signal});
       if (token !== selection || (follow && !liveRunId())) return;
       const next = pipeline(data.run);
+      if (N.evidence) {
+        el('evidence').hidden = !data.run.evidence;
+        N.evidence.render(el('evidence'), data.run.evidence ? {type:'pipeline',id:data.run.run_id,...data.run.evidence} : null);
+      }
       const fresh = feed.update(source, next.events);
       el('warning').textContent = '';
       load(next, follow);
@@ -329,6 +334,7 @@
 
   function choose() {
     stop();
+    activityView();
     const token = ++selection;
     request?.abort();
     request = new AbortController();
@@ -337,6 +343,9 @@
     lastSnapshot = null;
     score = null;
     source = el('source').value;
+    el('views').hidden = source !== 'swarm' || !N.recording?.available();
+    el('evidence').hidden = true;
+    N.evidence?.render(el('evidence'),null);
     el('lanes').replaceChildren();
     for (const key of ['counts', 'time', 'position', 'clock', 'note', 'warning']) el(key).textContent = '';
     el('prev').disabled = el('next').disabled = true;
@@ -366,7 +375,28 @@
     else fetchRun(selection, true);
   }
 
-  async function open() {
+  function activityView() {
+    if (!N.recording) return;
+    N.recording.close();
+    el('activity-view').hidden = false;
+    document.getElementById('tape').hidden = true;
+    el('recording').setAttribute('aria-pressed','false');
+    el('activity').setAttribute('aria-pressed','true');
+    audio.setVolume(Number(el('volume').value)/100);
+    if (!sounding) audio.disable();
+  }
+
+  function recordingView() {
+    if (source !== 'swarm' || !swarmId || N.recording.opened()) return;
+    stop();
+    el('activity-view').hidden = true;
+    document.getElementById('tape').hidden = false;
+    el('recording').setAttribute('aria-pressed','true');
+    el('activity').setAttribute('aria-pressed','false');
+    N.recording.open(swarmId);
+  }
+
+  async function open(withRecording = false) {
     audio.stop();
     dialog.showModal();
     const sw = view().activeSwarm;
@@ -375,6 +405,7 @@
     list.replaceChildren();
     if (sw) list.add(new Option('Swarm · ' + (sw.title || sw.swarm_id), 'swarm'));
     choose();
+    if (withRecording && sw) recordingView();
     if (!sw) el('event').textContent = 'Loading run history…';
     const token = selection;
     try {
@@ -398,6 +429,8 @@
     audioRequest++;
     request?.abort();
     stop();
+    activityView();
+    N.evidence?.render(el('evidence'),null);
     score = lanes = null;
     el('lanes').replaceChildren();
     sounding = listening;
@@ -413,7 +446,13 @@
     listen = document.getElementById('listen-live');
     if (!dialog || !listen) return;
     listen.onclick = () => toggleAudio(true);
-    el('open').onclick = open;
+    el('open').onclick = () => open();
+    if (N.recording) {
+      N.recording.bind();
+      document.getElementById('record-live').onclick = () => open(true);
+      el('recording').onclick = recordingView;
+      el('activity').onclick = () => { if (N.recording.opened()) choose(); };
+    }
     dialog.addEventListener('close', close);
     el('play').onclick = play;
     el('live').onclick = follow;

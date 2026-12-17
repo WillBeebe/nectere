@@ -18,6 +18,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/execruntime"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/modelguide"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
@@ -114,6 +115,7 @@ type liveSwarm struct {
 	codex      *codexSession               // independent signed swarm memory, guarded by mu
 	fari       map[fariScope]*conversation // private pair streams, guarded by mu
 	localCoord localCoordination           // shared in-memory Comlink call for local signed operations
+	fariState  *fariProjection             // optional, detached replay projection guarded by mu
 
 	// Nexum v3 runtime state: sharded store selection, authority cluster tracking,
 	// CausalSoD graph, ProtocolSpecV3 sessions, and sealed StreamingWorkReports.
@@ -247,11 +249,13 @@ type Manager struct {
 	dynamicModel              *dynamicModelController
 	contextCompact            *contextCompactController
 	fariPool                  *fari.Pool
+	fariRecorder              atomic.Pointer[farirecord.Recorder]
 	sessionEvaluations        sync.Map // convID -> struct{}; serialize taper and compact inspection through continuation
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex
 	fariPoolMu           sync.Mutex
+	fariRecorderMu       sync.Mutex // serializes recorder and federation bridge replacement
 	execAuthMu           sync.RWMutex
 	actKeyMu             sync.RWMutex
 	flushCloseMu         sync.Mutex
@@ -854,6 +858,7 @@ func (m *Manager) Close() {
 		pool.Close()
 	}
 	m.closeFariPool()
+	m.SetFariRecorder(nil)
 	if m.waker != nil {
 		m.waker.Stop()
 	}

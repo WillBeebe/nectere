@@ -1,0 +1,390 @@
+(function (root) {
+  'use strict';
+  const N = root.__nectere = root.__nectere || {};
+  const audio = N.listenAudio;
+  const el = name => document.getElementById('tape-' + name);
+  const isSpeech = f => f && !f.op.startsWith('recording_');
+  const empty = new Uint16Array(0);
+  const tokens = f => f?.tokens || empty;
+  const request = (id, action, key, after, policy) => N.api.fetch('/api/playback/recordings/' + encodeURIComponent(id), {
+    method: 'POST', cache: 'no-store', redirect:'error', body: JSON.stringify({action, key, after, policy}),
+  });
+  // Only the standalone loopback dashboard can unwrap a recording. No
+  // preference, URL or browser storage is used to persist the owner's key.
+  function available() {
+    return root.top === root && !root.sidecar?.isHosted &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(root.location?.hostname);
+  }
+  let sid, key, epoch = 0, checkID, nextCheck = 0, status, scopes, policy;
+  let frames = [], rows = [], current = -1, offset = 0, playing = false, live = false, busy = false;
+  let animation, timer, pace = 1, ending = false;
+  const selected = () => rows[current]?.frame;
+  const show = (name, visible) => { el(name).hidden = !visible; };
+  const notice = msg => { el('warning').textContent = msg; };
+
+  function badge(id, st) {
+    if (id !== checkID) return;
+    const b = document.getElementById('record-live');
+    if (b) b.hidden = !st?.active;
+  }
+  function observe(id) {
+    if (!available() || sid) return;
+    if (checkID === id && Date.now() < nextCheck) return;
+    if (id !== checkID) {
+      checkID = id;
+      badge(id);
+    }
+    nextCheck = Date.now() + 15000;
+    if (id) request(id, 'status').then(r => { if (!sid) badge(id, r.status); }).catch(() => {});
+  }
+  function update() {
+    const allowed = !!scopes, unlocked = !!key;
+    const active = !!status?.active, exists = !!status?.exists;
+    el('status').textContent = !status ? 'Checking local policy…' : active ? '● Recording Fari'
+      : status.full ? 'Recording full' : status.failed ? 'Incomplete recording' : exists ? 'Recording stopped'
+      : allowed ? 'Ready to record' : 'Recording is off';
+    el('scope').textContent = status ? (allowed ? 'Local policy allows ' + scopes + '.' : 'Capture is disabled.')
+      + (exists ? ' ' + status.count + ' records.' : '') : '';
+    show('setup', !!status && !allowed && !active);
+    show('key', !!status && (allowed || exists) && !unlocked);
+    show('record', allowed && unlocked && !active && !status?.failed && !status?.full);
+    el('record').textContent = exists ? 'Resume recording & listen' : 'Record & listen';
+    show('stop', active);
+    show('lock', unlocked);
+    show('delete', exists && unlocked && !active);
+    show('player', exists && unlocked);
+    show('live', active || live);
+    for (const name of ['record', 'key', 'delete', 'verify', 'refresh']) el(name).disabled = busy;
+    el('play').textContent = playing ? 'Pause' : ending ? 'Replay' : 'Play';
+    el('play').disabled = !rows.length;
+    el('live').setAttribute('aria-pressed', String(live));
+    el('live').textContent = live ? 'Live' : 'Listen live';
+    el('prev').disabled = current <= 0;
+    el('next').disabled = current >= rows.length - 1;
+    el('verify').disabled = busy || !frames.length;
+  }
+
+  // A frame's tokens always come from the verified receiver or sender.
+  // State checkpoints and empty control turns must stay silent.
+  function describe(f) {
+    if (!isSpeech(f)) return f.op === 'recording_start' ? 'Policy · ' + f.build
+      : f.op === 'recording_state' ? 'State checkpoint' : 'Recording stopped · ' + f.kind;
+    return (f.from || 'Nectere') + ' → ' + (f.to || 'controller') + ' · '
+      + (f.op === 'nex_fari' ? 'Private ' + f.kind : f.op.replace(/_/g, ' ')) + (f.kind === 'sent' ? ' · sent' : '');
+  }
+  function draw(list) {
+    const fragment = document.createDocumentFragment();
+    for (const f of list) {
+      if (!el('states').checked && !isSpeech(f)) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.index = rows.length;
+      button.className = 'tape-event';
+      const caption = describe(f);
+      for (const text of [new Date(f.at).toLocaleTimeString(), caption, tokens(f).length ? tokens(f).length + ' tokens' : '#' + f.sequence]) {
+        const span = document.createElement('span');
+        span.textContent = text;
+        button.append(span);
+      }
+      fragment.append(button);
+      rows.push({frame:f, button});
+    }
+    el('events').append(fragment);
+  }
+
+  function inspect() {
+    const f = selected(), open = el('content').open;
+    // Keep sensitive data out of the DOM until the operator reveals it.
+    el('data').textContent = open && f ? [
+      f.payload || f.config || f.state || '', f.id && 'Receipt ' + f.id,
+      f.root && 'Fari root ' + f.root, f.policy && 'Policy SHA-256 ' + f.policy,
+      'Record #' + f.sequence + ' · ' + f.hash,
+    ].filter(Boolean).join('\n') : '';
+    progress();
+  }
+  function progress() {
+    const seq = tokens(selected()), count = seq.length;
+    const slide = el('seek');
+    slide.max = count || 1;
+    slide.value = offset;
+    slide.disabled = !count;
+    el('count').textContent = count ? offset + ' / ' + count + ' tokens' : '';
+    const strip = el('symbols');
+    if (!el('content').open || !count) {
+      strip.replaceChildren();
+      return;
+    }
+    const here = Math.min(offset, count - 1), start = Math.max(0, here - 3);
+    const mark = document.createElement('mark');
+    mark.textContent = '<' + seq[here] + '>';
+    const spell = a => Array.from(a, t => '<' + t + '>').join('');
+    strip.replaceChildren(spell(seq.slice(start, here)), mark, spell(seq.slice(here+1, here+6)));
+  }
+
+  function focus(index, at = 0) {
+    rows[current]?.button.removeAttribute('aria-current');
+    current = index;
+    offset = at;
+    ending = false;
+    const row = rows[index];
+    if (row) {
+      row.button.setAttribute('aria-current', 'true');
+      row.button.scrollIntoView({block:'nearest'});
+    }
+    el('now').textContent = row ? describe(row.frame) : live ? 'Waiting for new Fari…' : 'No deliveries yet';
+    inspect();
+    update();
+  }
+  function pause() {
+    playing = live = false;
+    root.cancelAnimationFrame(animation);
+    audio.stop();
+    update();
+  }
+  function speak() {
+    const f = selected();
+    pace = Number(el('speed').value);
+    audio.speak(tokens(f).subarray(offset), pace);
+    animation = root.requestAnimationFrame(tick);
+  }
+  function tick() {
+    if (!playing) return;
+    const remaining = audio.pending();
+    offset = Math.max(offset, tokens(selected()).length - Math.ceil(remaining / audio.tokenMs(pace)));
+    progress();
+    if (remaining > 0.01) {
+      animation = root.requestAnimationFrame(tick);
+      return;
+    }
+    // Keep fast bursts in order. The selected receipt follows the audible
+    // frame even if the next message arrived before this one finished.
+    for (let i = current + 1; i < rows.length; ++i) {
+      if (tokens(rows[i].frame).length) {
+        focus(i);
+        speak();
+        return;
+      }
+    }
+    if (!live || !status.active) {
+      ending = true;
+      pause();
+    } else {
+      animation = root.requestAnimationFrame(tick);
+    }
+  }
+  async function play(follow) {
+    if (playing && (!follow || live)) { pause(); return; }
+    pause();
+    const version = epoch;
+    const ok = await audio.enable();
+    if (version !== epoch || !key || document.hidden) return;
+    if (!ok) {notice('Audio is unavailable in this browser.'); return;}
+    audio.setVolume(Number(el('volume').value) / 100);
+    live = follow;
+    playing = true;
+    if (follow) focus(rows.length - 1, tokens(rows.at(-1)?.frame).length);
+    else if (ending || current < 0) focus(0);
+    speak();
+    update();
+  }
+
+  function clearProof() {
+    N.evidence.render(el('evidence'), null);
+    show('evidence', false);
+  }
+  function clearPrivate() {
+    epoch++;
+    clearTimeout(timer);
+    pause();
+    busy = false;
+    key = null;
+    el('file').value = '';
+    el('content').open = false;
+    el('states').checked = false;
+    el('events').replaceChildren();
+    frames = []; rows = [];
+    clearProof();
+    focus(-1);
+  }
+  function close() {
+    if (!sid) return;
+    clearPrivate();
+    sid = null;
+    nextCheck = 0;
+    status = scopes = policy = null;
+    notice('');
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (sid && status?.active && !document.hidden) timer = setTimeout(() => refresh(), key ? 550 : 2500);
+  }
+  async function load(version) {
+    let more, retries = 0;
+    do {
+      const page = await request(sid, 'read', key, frames.length);
+      if (version !== epoch) return;
+      status = page.status;
+      badge(sid, status);
+      const incoming = page.frames || [];
+      for (const f of incoming) {
+        if (f.sequence !== frames.length + 1 || (frames.length && frames.at(-1).hash !== f.previous)) {
+          throw new Error('The recording changed. Lock and reopen it.');
+        }
+        f.tokens = new Uint16Array(f.tokens || []);
+        frames.push(f);
+      }
+      if (incoming.length) {
+        clearProof();
+        draw(incoming);
+        if (!playing && current < 0 && rows.length) focus(0);
+      }
+      // Stop drains the writer. The final delivery and stop record can
+      // land between this page read and the subsequent status snapshot.
+      more = page.more || status.count > frames.length;
+      if (more && !incoming.length && ++retries > 1)
+        throw new Error('Recording history changed. Reopen it with your key.');
+    } while (more);
+  }
+  // All asynchronous work is bound to this selection and unlock attempt.
+  // A stale response may never put a private transcript back after locking.
+  async function run(fn) {
+    if (busy || !sid) return;
+    const version = epoch;
+    busy = true;
+    update();
+    notice('');
+    try { await fn(version); }
+    catch (e) {
+      if (version !== epoch) return;
+      if (key) clearPrivate();
+      notice(e.message || 'Could not open this recording.');
+    } finally {
+      if (version === epoch) {busy = false; update(); schedule();}
+    }
+  }
+  async function refresh() {
+    return run(async v => {
+      if (key && status?.active) {
+        await load(v);
+        if (v !== epoch || status.active) return;
+      }
+      const data = await request(sid, 'status');
+      if (v !== epoch) return;
+      status = data.status;
+      policy = data.policy;
+      scopes = [data.instructions && 'instructions', data.private && 'local private exchanges'].filter(Boolean).join(' and ');
+      badge(sid, status);
+      if (key && status.exists) await load(v);
+    });
+  }
+  function open(id) {
+    close();
+    sid = checkID = id;
+    el('command').textContent = 'dag-ctl recording --swarm ' + (/^[A-Za-z0-9_.-]+$/.test(id) ? id : 'SWARM_ID') +
+      ' --instructions --key-out "$HOME/nectere-' + (/^[A-Za-z0-9_.-]+$/.test(id) ? id : 'swarm') + '.key"';
+    refresh();
+  }
+  async function chooseKey(file) {
+    if (!file || !sid || !status || key || document.hidden) return;
+    // A poll can start while the OS file picker is open. Its response
+    // belongs to the locked view and must not consume the unlock action.
+    if (busy) { epoch++; busy = false; }
+    await run(async v => {
+      if (file.size < 44 || file.size > 46) throw new Error('Select the key created by dag-ctl recording.');
+      const raw = (await file.text()).trim();
+      if (v !== epoch) return;
+      if (!/^[A-Za-z0-9+/]{43}=$/.test(raw)) throw new Error('Invalid recording key file.');
+      key = raw;
+      if (status.exists) await load(v);
+    });
+  }
+  function record() {
+    if (!key || !scopes) return;
+    run(async v => {
+      const unlocking = audio.enable();
+      const data = await request(sid, 'start', key, undefined, policy);
+      if (v !== epoch) return;
+      status = data.status;
+      badge(sid, status);
+      if (await unlocking && v === epoch && !document.hidden) await play(true);
+      if (v === epoch) await load(v);
+    });
+  }
+  async function stop() {
+    const version = epoch;
+    try {
+      const data = await request(sid, 'stop');
+      if (version !== epoch) return;
+      status = data.status;
+      badge(sid, status);
+      pause();
+      if (!busy) await refresh();
+    } catch (_) {if (version === epoch) notice('Stop failed. Refresh to check capture status.');}
+  }
+  function verify() {
+    run(async v => {
+      const proof = await request(sid, 'verify', key);
+      if (epoch !== v) return;
+      if (frames.length < proof.count) await load(v);
+      if (epoch !== v) return;
+      const valid = proof.count > 0 && frames[proof.count - 1]?.hash === proof.root;
+      const checkpoints = frames.slice(0, proof.count).map(f => ({
+        sequence:f.sequence, hash:f.hash, at:f.at, build:f.build, config:f.policy
+      }));
+      show('evidence', true);
+      N.evidence.render(el('evidence'), {type:'recording',id:sid,verified:valid,root:proof.root,
+        partial:proof.status.failed || proof.status.full,checkpoints});
+    });
+  }
+  function bind() {
+    el('key').onclick = () => el('file').click();
+    el('file').onchange = e => { const file = e.target.files[0]; e.target.value = ''; chooseKey(file); };
+    el('record').onclick = record;
+    el('refresh').onclick = refresh;
+    el('lock').onclick = () => {clearPrivate();refresh();};
+    el('stop').onclick = stop;
+    el('delete').onclick = () => {
+      const version = epoch;
+      N.ui.openConfirmDialog({
+        title:'Delete this recording?', confirmLabel:'Delete recording',
+        body:'This permanently erases the encrypted history for this swarm. The policy and key file will remain.',
+        onConfirm:async dialog => {
+          if (version === epoch && key) {
+            await request(sid, 'delete', key);
+            if (version === epoch) {clearPrivate();refresh();}
+          }
+          dialog.close();
+        }
+      });
+    };
+    el('verify').onclick = verify;
+    el('events').onclick = e => {
+      const i = e.target.closest('button')?.dataset.index;
+      if (i != null) {pause(); focus(Number(i));}
+    };
+    el('content').ontoggle = inspect;
+    el('states').onchange = () => {
+      pause();
+      const seq = selected()?.sequence;
+      rows = [];
+      el('events').replaceChildren();
+      draw(frames);
+      focus(rows.length ? Math.max(0, rows.findIndex(r => r.frame.sequence === seq)) : -1);
+    };
+    el('speed').onchange = () => { if (playing) {root.cancelAnimationFrame(animation);audio.stop();speak();} };
+    el('volume').oninput = e => audio.setVolume(Number(e.target.value)/100);
+    el('seek').oninput = e => {pause();focus(current,Number(e.target.value));};
+    el('play').onclick = () => play(false);
+    el('live').onclick = () => play(true);
+    el('prev').onclick = () => {pause();focus(current-1);};
+    el('next').onclick = () => {pause();focus(current+1);};
+    function lock() { if (sid) {clearPrivate();notice('Playback locked. Choose your key to reopen.');} }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) lock();
+      else if (sid) refresh();
+    });
+    root.addEventListener('pagehide', lock);
+  }
+  N.recording = {bind,open,close,observe,available,opened:()=>!!sid};
+})(window);

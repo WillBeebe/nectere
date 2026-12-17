@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
@@ -323,11 +324,48 @@ func (m *Manager) SetEscalationNotifier(n EscalationNotifier) {
 	m.mu.Unlock()
 }
 
+type fariRecordingBridge interface {
+	SetFariRecorder(*farirecord.Recorder)
+}
+
+// SetFariRecorder installs a manager-owned recorder. Only swarms explicitly
+// started on that recorder can capture signed coordination deliveries.
+func (m *Manager) SetFariRecorder(r *farirecord.Recorder) {
+	m.fariRecorderMu.Lock()
+	defer m.fariRecorderMu.Unlock()
+	if m.closing.Load() && r != nil {
+		r.Close()
+		return
+	}
+	old := m.fariRecorder.Swap(r)
+	if bridge, ok := m.getFederationDispatcher().(fariRecordingBridge); ok {
+		bridge.SetFariRecorder(r)
+	}
+	if old != nil && old != r {
+		old.Close()
+	}
+}
+
+func (m *Manager) stopFariRecording(swarmID string) {
+	if r := m.fariRecorder.Load(); r != nil {
+		r.StopWithReason(swarmID, "swarm ended")
+	}
+}
+
 // SetFederationDispatcher attaches an optional remote Comlink federation bridge.
 func (m *Manager) SetFederationDispatcher(d FederationDispatcher) {
+	m.fariRecorderMu.Lock()
 	m.mu.Lock()
+	old := m.federationDispatcher
 	m.federationDispatcher = d
 	m.mu.Unlock()
+	if previous, ok := old.(fariRecordingBridge); ok {
+		previous.SetFariRecorder(nil)
+	}
+	if bridge, ok := d.(fariRecordingBridge); ok {
+		bridge.SetFariRecorder(m.fariRecorder.Load())
+	}
+	m.fariRecorderMu.Unlock()
 	if m != nil {
 		if m.RemoteControlBridge() == nil {
 			if rb, ok := d.(RemoteControlBridge); ok {

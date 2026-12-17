@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/coordination"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/scriptum/link"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -21,6 +24,7 @@ import (
 // The controller is a receive-only service distinct from every member,
 // including @coordinator. It never signs on a member's behalf.
 type localCoordination struct {
+	recorder   *atomic.Pointer[farirecord.Recorder]
 	mu         sync.Mutex
 	wire       localWire
 	call       string
@@ -143,10 +147,14 @@ func (ls *liveSwarm) coordinateLocked(lock sync.Locker, cmd localCommand, conv s
 	if err != nil || !ok || sender.ID() != member.PublicID {
 		return localReceipt{}, fmt.Errorf("local coordination: missing sender key for @%s", cmd.From)
 	}
+	taskName := cmd.TaskName
+	if task != nil {
+		taskName = task.Name
+	}
 	if lock != nil {
 		lock.Unlock()
 	}
-	receipt, err := ls.localCoord.send(cmd, key, sender, target)
+	receipt, err := ls.localCoord.send(cmd, taskName, key, sender, target)
 	if lock != nil {
 		lock.Lock()
 		cur := ls.aggregate.Member(cmd.From)
@@ -166,13 +174,20 @@ func (ls *liveSwarm) coordinateLocked(lock sync.Locker, cmd localCommand, conv s
 	return receipt, nil
 }
 
-func (c *localCoordination) send(cmd localCommand, key nex.Identity, sender, target nex.Public) (localReceipt, error) {
+func (c *localCoordination) send(cmd localCommand, taskName string, key nex.Identity, sender, target nex.Public) (localReceipt, error) {
 	wire, call, controller, err := c.pair()
 	if err != nil {
 		return localReceipt{}, err
 	}
 	if cmd.To == "$controller" {
 		target = controller
+	}
+	var recorder *farirecord.Recorder
+	var session uint64
+	if c.recorder != nil {
+		if recorder = c.recorder.Load(); recorder != nil {
+			session = recorder.Session(cmd.SwarmID, false)
+		}
 	}
 	transfer := func(payload []byte) (localReceipt, error) {
 		packet, sent, err := coordination.SealWithReceipt(call, key, target, payload)
@@ -191,6 +206,15 @@ func (c *localCoordination) send(cmd localCommand, key nex.Identity, sender, tar
 		// A valid packet replayed on the same circuit cannot authorize a retry.
 		if got.ID != sent.ID || got.Root != sent.Root || !bytes.Equal(body, payload) {
 			return localReceipt{}, errors.New("verified command or receipt mismatch")
+		}
+		// OpenWithReceipt returns the exact assembled tokens on the receiver.
+		// This records delivery of each signed part, not a later state change.
+		if session != 0 {
+			recorder.Capture(cmd.SwarmID, farirecord.Frame{
+				Session: session, At: time.Now().UnixMilli(), From: cmd.From, To: cmd.To, Task: taskName,
+				Op: cmd.Op, Kind: got.Kind, ID: got.ID, Root: got.Root,
+				Tokens: got.Tokens, Payload: string(body),
+			})
 		}
 		return localReceipt{op: cmd.Op, id: got.ID, root: got.Root, sender: got.Sender}, nil
 	}

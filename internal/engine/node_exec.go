@@ -527,6 +527,7 @@ func (m *Manager) rehydrateCompletedIntoLedger(ctx context.Context, runID string
 		ns.NexumProtocolID = fin.ProtocolID
 		ns.NexumHead = fin.Head
 		ns.HandoffDigest = fin.Digest
+		m.checkpoint(st, m.forceLLMGoalGate)
 		m.mu.Unlock()
 	}
 	return nil

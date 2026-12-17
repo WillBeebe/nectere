@@ -17,10 +17,11 @@ type PlaybackRunSummary struct {
 	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 
-// PlaybackRun contains only scheduler timing and node labels.
+// PlaybackRun contains scheduler timing, node labels and checkpoint evidence.
 type PlaybackRun struct {
 	PlaybackRunSummary
-	Nodes []PlaybackNode `json:"nodes"`
+	Evidence *PlaybackEvidence `json:"evidence,omitempty"`
+	Nodes    []PlaybackNode    `json:"nodes"`
 }
 
 // PlaybackNode includes prior passes in the order in which they occurred.
@@ -67,6 +68,7 @@ func (m *Manager) PlaybackRun(id string) (*PlaybackRun, bool) {
 	}
 	out := &PlaybackRun{
 		PlaybackRunSummary: summarizeRunState(st).playback(),
+		Evidence:           m.playbackEvidence(st),
 		Nodes:              make([]PlaybackNode, 0, len(st.Nodes)),
 	}
 	// getOrLoadRun returns a private clone. Consume its map in plan order,

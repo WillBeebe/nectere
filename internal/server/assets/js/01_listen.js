@@ -21,6 +21,79 @@
   const clips = new Map(), playing = new Map();
   let context, master, volume = 0.5;
 
+  // Fari wire/notation.SoundOf. The fast alphabet is two octaves above
+  // concert pitch. All integer intermediates fit exactly in a JS number.
+  const cell = 128;
+  function rapidSymbol(frequency) {
+    const step = 4 * Math.round(frequency * 1000), half = rate * 500, last = cell - 1;
+    return Float32Array.from({ length: cell }, (_, i) => {
+      const phase = (i * step) % (2 * half), x = phase % half;
+      const wave = Math.trunc(4 * x * (half - x) / (half * half / 8192));
+      const pcm = Math.trunc(wave * 4 * i * (last - i) / (last * last));
+      return (phase >= half ? -pcm : pcm) / 32768;
+    });
+  }
+
+  // wire/score.WriteTokens spells even zeroes and repeats. Only expand a few
+  // chunks ahead. A whole 65,536-token stream would take 128 MiB as floats.
+  const speech = [], scheduled = new Set();
+  let alphabet, until = 0, queuedMs = 0;
+  const speed = n => Number.isFinite(n) ? Math.min(4, Math.max(0.25, n)) : 1;
+  const tokenMs = (n = 1) => 2000 * cell / rate / speed(n);
+  const pending = () => context ? queuedMs + Math.max(0, until - context.currentTime) * 1000 : 0;
+
+  function refill() {
+    if (root.document?.hidden) return stop();
+    while (speech.length && scheduled.size < 3) {
+      const pace = speech[0].pace;
+      const batch = new Uint16Array(64);
+      let n = 0;
+      while (n < batch.length && speech[0]?.pace === pace) {
+        const msg = speech[0];
+        const take = Math.min(batch.length - n, msg.tokens.length - msg.offset);
+        batch.set(msg.tokens.subarray(msg.offset, msg.offset + take), n);
+        n += take;
+        msg.offset += take;
+        if (msg.offset === msg.tokens.length) speech.shift();
+      }
+      const clip = context.createBuffer(2, 2 * cell * n, rate);
+      const left = clip.getChannelData(0), right = clip.getChannelData(1);
+      for (let i = 0; i < n; i++) {
+        const t = batch[i], j = 2 * cell * i;
+        left.set(alphabet[t >>> 12], j);
+        right.set(alphabet[(t >>> 8) & 15], j);
+        left.set(alphabet[(t >>> 4) & 15], j + cell);
+        right.set(alphabet[t & 15], j + cell);
+      }
+      const voice = context.createBufferSource();
+      voice.buffer = clip;
+      voice.playbackRate.value = pace;
+      voice.connect(master);
+      scheduled.add(voice);
+      voice.onended = () => {
+        scheduled.delete(voice);
+        voice.disconnect();
+        refill();
+      };
+      const start = Math.max(until, context.currentTime), ms = n * tokenMs(pace);
+      voice.start(start);
+      until = start + ms / 1000;
+      queuedMs = speech.length ? queuedMs - ms : 0;
+    }
+  }
+
+  function speak(tokens, multiplier = 1) {
+    if (!volume || context?.state !== 'running' || root.document?.hidden || !tokens?.length) return;
+    if (!(tokens instanceof Uint16Array)) {
+      if (!Array.isArray(tokens)) return;
+      for (const t of tokens) if (!Number.isInteger(t) || t < 0 || t > 65535) return;
+    }
+    alphabet ||= hz.map(rapidSymbol);
+    speech.push({ tokens: new Uint16Array(tokens), offset: 0, pace: speed(multiplier) });
+    queuedMs += tokens.length * tokenMs(multiplier);
+    refill();
+  }
+
   function pluck(channel, start, symbol, level) {
     const step = 2 * Math.PI * hz[symbol] / rate;
     for (let i = 0; i < decay; i++) {
@@ -71,12 +144,15 @@
   }
 
   function stop() {
-    for (const voice of playing.values()) {
+    speech.length = 0;
+    until = queuedMs = 0;
+    for (const voice of [...playing.values(), ...scheduled]) {
       voice.onended = null;
       voice.stop();
       voice.disconnect();
     }
     playing.clear();
+    scheduled.clear();
   }
 
   function disable() {
@@ -113,5 +189,5 @@
     voice.start();
   }
 
-  N.listenAudio = { enable, disable, setVolume, stop, cue, opCodes };
+  N.listenAudio = { enable, disable, setVolume, stop, cue, opCodes, speak, tokenMs, pending };
 })(window);

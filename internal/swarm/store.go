@@ -107,6 +107,9 @@ func (m *Manager) registerSwarmResidency(ls *liveSwarm, stores *NexumStores, lea
 		return err
 	}
 	ls.residency = residency
+	// All live swarms, including those restored before the dashboard starts,
+	// consult the manager's current opt-in recorder on verified delivery.
+	ls.localCoord.recorder = &m.fariRecorder
 	if ls.sqlState != nil {
 		if err := ls.sqlState.BindResidency(residency); err != nil {
 			return err

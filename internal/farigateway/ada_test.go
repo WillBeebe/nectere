@@ -20,7 +20,8 @@ func TestAdaToSwarm(t *testing.T) {
 	if backend == "" {
 		t.Skip("set NECTERE_FARI_ADA_BACKEND to a trusted Ada backend checkout")
 	}
-	socket := runPair(t, liveSwarmReceiver(t), nil)
+	receiver, verify := liveSwarmReceiver(t, encodeText("Hello, Comlink!"))
+	socket := runPair(t, receiver, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "test", "-v", "-count=1", "-run", "^TestV1FariLiveComlink$", "./internal/handlers")
@@ -35,6 +36,7 @@ func TestAdaToSwarm(t *testing.T) {
 	cmd.Env = append(cmd.Env, "ADA_FARI_TEST_SOCKET="+socket)
 	output, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(output, []byte("--- PASS: TestV1FariLiveComlink")) {
-		t.Fatalf("Ada round trip failed (%v): %s", err, output)
+		t.Fatalf("Ada round trip failed (%v)", err)
 	}
+	verify()
 }

@@ -1,0 +1,18 @@
+fari 2
+# swarm unbound
+# key_sha256 unbound
+# Only edit the first three switches. The host supplies the last two facts.
+# A grant still requires the owner's matching key and an explicit start.
+decision capture
+    input enabled false
+    input instructions false
+    input private_exchanges false
+    input owner_bound false
+    input private_turn false
+
+    match owner_bound | enabled | private_turn | instructions | private_exchanges
+        true | true | false | true | _    -> grant true because "Record this instruction."
+        true | true | true  | _    | true -> grant true because "Record this local private turn."
+        _    | _    | _     | _    | _    -> deny because "Recording is off for this scope."
+    end
+end

@@ -107,6 +107,10 @@ func main() {
 		if err := cmdAgents(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fatalf("%v", err)
 		}
+	case "recording":
+		if err := cmdRecording(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fatalf("%v", err)
+		}
 	case "list":
 		cmdList(args)
 	case "standing":
@@ -162,6 +166,9 @@ Commands:
   health                                 Check dag-runner sidecar & LS health
   models                                 List models available from the active host
   agents [--all] [--json] [--search term]  Show defaults or search installed profiles
+  recording --swarm ID --key-out PATH [--instructions] [--private]
+                                         Allow selected Fari traffic and create a new recording key
+  recording --swarm ID --off             Disable recording without deleting the key or history
   list [--json]                          List available DAG pipelines
   validate <file.yaml>                   Validate DAG topology, sub-DAGs & models
   run <pipeline_id_or_path> [flags]      Start a DAG run
