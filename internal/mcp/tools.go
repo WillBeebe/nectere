@@ -293,6 +293,7 @@ func buildToolDefinitions() []ToolDef {
 				"dynamic_model_policy": func() map[string]any {
 					s := obj(map[string]any{
 						"mode":                            enumStr("Dynamic model tapering mode: off, shadow (default), ab (deterministic A/B treatment split), or active", "off", "shadow", "ab", "active"),
+						"experiment_id":                   str("Optional experiment ID used to salt deterministic A/B arm assignment and tag taper trials (empty falls back to default dynamic-model-taper-v1; max 128 bytes, no control chars)"),
 						"min_conf_thinking":               numP("Minimum confidence in (0, 1] required for thinking-effort taper decisions (default 0.68)"),
 						"min_conf_model":                  numP("Minimum confidence in (0, 1] required for model-tier taper decisions (default 0.75)"),
 						"min_conf_escalate":               numP("Minimum confidence in (0, 1] required for escalation decisions (default 0.75)"),

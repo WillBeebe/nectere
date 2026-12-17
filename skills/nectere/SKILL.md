@@ -92,9 +92,9 @@ Omit `model` or use `"auto"` or `"auto:<tier>"`. A named worker model is a start
 ### 5. Output-Size Budget (`<=200 lines`)
 Cite evidence in `nex_work_report.content`. Exceed 200 lines only for explicitly requested long-form documents.
 
-### 6. Specialist Catalog (`42` Agents), `34` MCP Tools & Kernel Enforcement
-Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).
-- Of 6 core profiles, start with `nexum-worker` and `nexum-verifier`. For the 26 specialists and 10 helpers, explain the match before naming an `agent` (`docs/agent-catalog.md`). Reserve `micro-shard-scout` for small read-only checks. `GET /api/agents/inventory` lists availability including flat prompts. `GET /api/agents` lists runtime descriptors. Neither grants authority. Block unmet `required_agent`, `capability_tags`, `witnesses` or `strict_model_pin`.
+### 6. Specialist Catalog (`43` Agents), `34` MCP Tools & Kernel Enforcement
+Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).
+- Of 6 core profiles, start with `nexum-worker` and `nexum-verifier`. For the 27 specialists and 10 helpers, explain the match before naming an `agent` (`docs/agent-catalog.md`). Reserve `micro-shard-scout` for small read-only checks. `GET /api/agents/inventory` lists availability including flat prompts. `GET /api/agents` lists runtime descriptors. Neither grants authority. Block unmet `required_agent`, `capability_tags`, `witnesses` or `strict_model_pin`.
 - **Zero-Token Exec Agents (`10` Style #3):** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`, `brokered-verify-worker`, `threshold-decrypt-custodian`, and `bft-authority-node` run via `transport: "exec"` (`nexexec1.*` HMAC, `0` LLM tokens). Hybrid `liveness-deadlock-healer` pairs `bin/nectere-exec --role liveness-detector` with `swap_stalled_witness` and `break_review_pin_livelock`.
 - **Wave-2 Highlights (`NX-1..NX-6`, `CL-1..CL-4`, `34` MCP Tools):**
   - `NX-1`/`NX-2`: `auto_actuate_binding`, `evidence_protocols`, `allow_successors`/`successor_specs`, `EffectAdapter`, AEAD Outbox, and capability-gated **`nex_external_effect`**.

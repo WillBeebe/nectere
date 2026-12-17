@@ -101,7 +101,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 		}
 	}
 	existing := c.trials[key]
-	expID := DefaultTaperExperimentID
+	expID := EffectiveExperimentID(pol)
 	if existing != nil && !existing.Finalized && strings.TrimSpace(existing.ExperimentID) != "" {
 		expID = existing.ExperimentID
 	} else if prep != nil && strings.TrimSpace(prep.ExperimentID) != "" {

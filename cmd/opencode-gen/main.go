@@ -496,12 +496,20 @@ func adaptSkillForOpenCode(raw string) string {
 			"- Run `>=2` reviewers spanning distinct model families (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, enabled natively by OpenCode's multi-provider catalog via `CrossFamilyNative: true`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`google/gemini-3-flash` + `anthropic/claude-sonnet-5-5` / `anthropic/claude-opus-5-5` across `anthropic`, `google`, `openai` families).",
 		},
 		{
+			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",
+			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
+		},
+		{
 			"Full 38-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
+			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
+		},
+		{
+			"Full 43-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
+			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
 		},
 		{
 			"Full 42-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
+			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · `opencode/AGENTS.md`.",
 		},
 	}
 	for _, r := range replacements {
@@ -558,7 +566,7 @@ func adaptSkillReferenceForOpenCode(name, raw string) string {
 			"[WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md)", "`docs/WAVE2_SUMMARY.md`",
 			"`PROCEED_IN_SANDBOX`", "`approval / permission` policy",
 			"PROCEED_IN_SANDBOX", "sandboxed execution",
-			"no `agents/<slug>/agent.md` duplicates; portable docs stay in `agents_portable/`", "32 flat `agents/<slug>.md` subagent profiles alongside 10 Style #3 `agents/<slug>/agent.json` manifests",
+			"no `agents/<slug>/agent.md` duplicates; portable docs stay in `agents_portable/`", "33 flat `agents/<slug>.md` subagent profiles alongside 10 Style #3 `agents/<slug>/agent.json` manifests",
 		)
 		body = replacer.Replace(body)
 	case "workspace-bus-and-accords.md":

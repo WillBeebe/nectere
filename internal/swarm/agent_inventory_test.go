@@ -14,7 +14,7 @@ func TestAgentInventoryAcrossHosts(t *testing.T) {
 			r, err := LoadAgentRegistry(filepath.Join("..", "..", host, "agents"))
 			noErr(t, err, "load profiles")
 			profiles := r.Inventory()
-			wantEq(t, len(profiles), 42, "all profiles")
+			wantEq(t, len(profiles), 43, "all profiles")
 			var defaults []string
 			for i, p := range profiles {
 				if !p.Present || p.HostFile == "" || p.Label == "" || p.SourceVersion == "" || p.Role == "" || (i > 0 && p.ID <= profiles[i-1].ID) {

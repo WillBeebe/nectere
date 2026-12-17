@@ -36,7 +36,7 @@ func TestAgentRecommendationRules(t *testing.T) {
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			d := reg.RecommendAgent(tc.hit)
-			if d.SuggestedID != tc.id || d.ReasonCode == "" || d.Reason == "" || d.Blocker != "" || !slices.Equal(d.EligibleIDs, []string{tc.id}) || len(d.CandidateIDs) != 42 || len(d.Excluded) != 41 {
+			if d.SuggestedID != tc.id || d.ReasonCode == "" || d.Reason == "" || d.Blocker != "" || !slices.Equal(d.EligibleIDs, []string{tc.id}) || len(d.CandidateIDs) != 43 || len(d.Excluded) != 42 {
 				t.Fatalf("bad match %+v", d)
 			}
 			if !reflect.DeepEqual(d, reg.RecommendAgent(tc.hit)) {

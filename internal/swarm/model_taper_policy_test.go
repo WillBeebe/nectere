@@ -149,7 +149,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 		EnvTaperMaxSwitchesPerGen, EnvTaperSyncDecisionTimeoutMs, EnvTaperTreatmentPct,
 		EnvTaperMinConfThinking, EnvTaperMinConfModel, EnvTaperMinConfEscalate, EnvTaperAllowLiteTail,
 		EnvTaperParentMidTaskComlink, EnvTaperCacheBreakEvenGate, EnvTaperSingleJumpOnCacheBust,
-		EnvTaperCrossTierEscalation, EnvTaperEscalationAllRoles,
+		EnvTaperCrossTierEscalation, EnvTaperEscalationAllRoles, EnvTaperExperimentID,
 	} {
 		t.Setenv(k, "")
 	}

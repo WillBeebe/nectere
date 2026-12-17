@@ -31,7 +31,7 @@ func TestRoutingDefaultObservation(t *testing.T) {
 		m.observeRouting(s, nil)
 	}
 	d := RoutingDetail(m, s)
-	if len(d.Observations) != 1 || d.Observations[0].Considered != 42 || d.Observations[0].Recommendation != "accord-stage-architect" || d.Observations[0].Offered {
+	if len(d.Observations) != 1 || d.Observations[0].Considered != 43 || d.Observations[0].Recommendation != "accord-stage-architect" || d.Observations[0].Offered {
 		t.Fatalf("observations: %+v", d.Observations)
 	}
 	task.Assignee = "private-worker"

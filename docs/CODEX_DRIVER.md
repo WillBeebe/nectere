@@ -153,12 +153,12 @@ codex/
 ├── marketplace.json                # Local marketplace template for make install-codex
 ├── .mcp.json                       # Stdio ./bin/nectere-mcp (NECTERE_HOST=codex, NECTERE_AUTO_DAEMON=1)
 ├── hooks.json                      # Codex hooks calling ./bin/nectere-hook --format=codex
-├── AGENTS.md                       # Codex Nectere swarm instructions & 42-agent catalog
+├── AGENTS.md                       # Codex Nectere swarm instructions & 43-agent catalog
 ├── skills/
 │   └── nectere/
 │       └── SKILL.md                # Codex-adapted /nectere coordinator playbook
 └── agents/
-    ├── *.toml                      # 32 LLM subagent TOMLs (read-only vs workspace-write + effort)
+    ├── *.toml                      # 33 LLM subagent TOMLs (read-only vs workspace-write + effort)
     └── <exec-agent>/agent.json     # 10 copied Style #3 zero-token command_spec manifests
 ```
 

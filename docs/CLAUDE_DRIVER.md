@@ -193,7 +193,7 @@ Because Claude's local catalog is single-family (`CrossFamilyNative: false`), st
 
 ## 8. Claude Plugin Bundle (`claude/`), Marketplace, `cmd/claude-gen`, & `Makefile` Packaging
 
-`cmd/claude-gen` deterministically generates the `52` plugin files under `claude/` (alongside the standalone nested `claude/tui/` Go module) plus root `.claude-plugin/marketplace.json` (`source: "./claude"`):
+`cmd/claude-gen` deterministically generates the `53` plugin files under `claude/` (alongside the standalone nested `claude/tui/` Go module) plus root `.claude-plugin/marketplace.json` (`source: "./claude"`):
 
 ```text
 .claude-plugin/
@@ -209,7 +209,7 @@ claude/
 │   ├── SKILL.md                         # Claude-adapted /nectere playbook
 │   └── references/*.md                  # 3 Claude-adapted reference guides
 └── agents/
-    ├── *.md                             # 32 LLM subagents (2 haiku / 30 inherit; 24 plan+disallowedTools / 8 RW)
+    ├── *.md                             # 33 LLM subagents (2 haiku / 31 inherit; 24 plan+disallowedTools / 9 RW)
     └── <exec-agent>/agent.json          # 10 Style #3 zero-token command_spec manifests
 ```
 

@@ -29,6 +29,7 @@ var (
 // Every field is a pointer so omitted fields preserve the base env or prior patch.
 type DynamicModelPolicyPatch struct {
 	Mode                        *string  `json:"mode,omitempty"`
+	ExperimentID                *string  `json:"experiment_id,omitempty"`
 	MinConfThinking             *float64 `json:"min_conf_thinking,omitempty"`
 	MinConfModel                *float64 `json:"min_conf_model,omitempty"`
 	MinConfEscalate             *float64 `json:"min_conf_escalate,omitempty"`
@@ -111,6 +112,7 @@ func (p *DynamicModelPolicyPatch) Clone() *DynamicModelPolicyPatch {
 	}
 	return &DynamicModelPolicyPatch{
 		Mode:                        clonePtr(p.Mode),
+		ExperimentID:                clonePtr(p.ExperimentID),
 		MinConfThinking:             clonePtr(p.MinConfThinking),
 		MinConfModel:                clonePtr(p.MinConfModel),
 		MinConfEscalate:             clonePtr(p.MinConfEscalate),
@@ -140,6 +142,7 @@ func (p *DynamicModelPolicyPatch) IsEmpty() bool {
 		return true
 	}
 	return p.Mode == nil &&
+		p.ExperimentID == nil &&
 		p.MinConfThinking == nil &&
 		p.MinConfModel == nil &&
 		p.MinConfEscalate == nil &&
@@ -304,6 +307,13 @@ func ValidateAndNormalizeDynamicModelPolicyPatch(p *DynamicModelPolicyPatch) (*D
 	if err := validateModeField("taper.mode", out.Mode); err != nil {
 		return nil, err
 	}
+	if out.ExperimentID != nil {
+		clean, err := ValidateTaperExperimentID(*out.ExperimentID)
+		if err != nil {
+			return nil, fmt.Errorf("taper.experiment_id %w", err)
+		}
+		*out.ExperimentID = clean
+	}
 	for _, item := range []struct {
 		name string
 		val  *float64
@@ -465,6 +475,7 @@ func MergeRuntimePolicyOverride(curTaper DynamicModelPolicy, curCompact ContextC
 		curMode := NormalizeTaperMode(curTaper.Mode)
 		modeChanged := in.Mode != nil && *in.Mode != curMode
 		mergeField(&dst.Mode, in.Mode)
+		mergeField(&dst.ExperimentID, in.ExperimentID)
 		mergeField(&dst.MinConfThinking, in.MinConfThinking)
 		mergeField(&dst.MinConfModel, in.MinConfModel)
 		mergeField(&dst.MinConfEscalate, in.MinConfEscalate)
@@ -546,6 +557,9 @@ func ApplyDynamicModelPolicyPatch(base DynamicModelPolicy, patch *DynamicModelPo
 	if patch != nil {
 		if patch.Mode != nil {
 			out.Mode = *patch.Mode
+		}
+		if patch.ExperimentID != nil {
+			out.ExperimentID = *patch.ExperimentID
 		}
 		if patch.MinConfThinking != nil {
 			out.MinConfThinking = *patch.MinConfThinking

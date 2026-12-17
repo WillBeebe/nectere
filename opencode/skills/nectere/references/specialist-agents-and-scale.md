@@ -1,6 +1,6 @@
-# Specialist Agents (`42` Shipped), Starting Roles, Protocol Discipline & Kernel Enforcement
+# Specialist Agents (`43` Shipped), Starting Roles, Protocol Discipline & Kernel Enforcement
 
-Operational specialist reference supporting [SKILL.md](../SKILL.md). The packaged inventory covers `6` core agents + `26` specialist LLM agents + `10` zero-token exec agents = **`42` shipped agents** (`NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `34` MCP tools, and all P0 safety/liveness fixes live). The per-entry default role, support status, signed-extension badge and fallback are authoritative in `docs/agent-catalog.md`, which `TestAgentCatalog_MatchesShippedRegistry` checks against `AgentRegistry`.
+Operational specialist reference supporting [SKILL.md](../SKILL.md). The packaged inventory covers `6` core agents + `27` specialist LLM agents + `10` zero-token exec agents = **`43` shipped agents** (`NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `34` MCP tools, and all P0 safety/liveness fixes live). The per-entry default role, support status, signed-extension badge and fallback are authoritative in `docs/agent-catalog.md`, which `TestAgentCatalog_MatchesShippedRegistry` checks against `AgentRegistry`.
 
 > **Baseline Context:** Across 144 historical local swarms (`838` tasks, `1,050` members), `99.23%` (`899/906`) of non-coordinators spawned as generic `nexum-worker` or `nexum-verifier`, resulting in `77.0%` member idle time, `51.28x` storage amplification, `268` MCP schema errors, and `0/838` `specification_defect_reported` / `0/51` `interface_reservation` / `0/51` `promote_to_parent` usage.
 >
@@ -11,7 +11,7 @@ Operational specialist reference supporting [SKILL.md](../SKILL.md). The package
 ## 0. Starting Roles, Discovery & Hard Requirements
 
 - **Two starting roles.** For an ordinary local change, start with one `nexum-worker` and one independently enrolled `nexum-verifier` (`start_parked: true`). Use the role defaults by leaving `agent` omitted. Name the verifier in `witnesses` on `nex_task_create` to pin the quorum, and check required count, family diversity, tree separation and eligibility at assignment and again before acceptance. With `NECTERE_GUIDED_REVIEW=1`, the runtime blocks implicit coordinator fallback and silent quorum reductions. Report the missing quorum and leave the task open. Stronger configured policies (`default_witness_count`, `require_strict_cross_family: true`, healer recovery, signed helpers, explicit specialist pipelines, research or read-only tasks with their own completion rules) always win.
-- **Every specialist stays discoverable and nameable:** All `42` entries are listed in `docs/agent-catalog.md`. Check `GET /api/agents/inventory` for the host file, presence, source trust, availability and matching signals. The legacy `GET /api/agents` returns runtime descriptors and may omit flat host prompts. Any of them, and custom profiles admitted under the existing trust policy, can be named explicitly with `agent` on `nex_worker_spawn` or reserved with `required_agent` / `capability_tags` on `nex_task_create`. Only the trusted loader and runtime grant execution, witness or remote access.
+- **Every specialist stays discoverable and nameable:** All `43` entries are listed in `docs/agent-catalog.md`. Check `GET /api/agents/inventory` for the host file, presence, source trust, availability and matching signals. The legacy `GET /api/agents` returns runtime descriptors and may omit flat host prompts. Any of them, and custom profiles admitted under the existing trust policy, can be named explicitly with `agent` on `nex_worker_spawn` or reserved with `required_agent` / `capability_tags` on `nex_task_create`. Only the trusted loader and runtime grant execution, witness or remote access.
 - **Hard requirements never fall back:** An explicit profile, `required_agent`, `capability_tags`, explicit `witnesses`, `strict_model_pin`, and `require_strict_cross_family: true` are binding. A missing required profile or reviewer blocks that assignment and is reported; a generic `nexum-worker` cannot claim a reserved task. Explain an incompatible pair as a conflict before any substitution. Only optional suggestions may be skipped, and skipping one leaves the ordinary path available.
 - **Suggest only on observable facts (one candidate, one reason):**
 
@@ -27,11 +27,11 @@ Operational specialist reference supporting [SKILL.md](../SKILL.md). The package
 
 ---
 
-## 1. Shipped Catalog (`42` Total: `6` Core + `26` Specialist LLM + `10` Zero-Token Exec)
+## 1. Shipped Catalog (`43` Total: `6` Core + `27` Specialist LLM + `10` Zero-Token Exec)
 
-The inventory checks all `42` shipped profiles against the installed host files. `TestAgentInventoryAcrossHosts` verifies the generated packages and `TestAgentCatalog_MatchesShippedRegistry` checks the canonical descriptors. By release wave they are `6` Core + `20` Wave-0 + `6` Wave-1 + `6` Wave-2 + `4` additional profiles (§1.5):
+The inventory checks all `43` shipped profiles against the installed host files. `TestAgentInventoryAcrossHosts` verifies the generated packages and `TestAgentCatalog_MatchesShippedRegistry` checks the canonical descriptors. By release wave they are `6` Core + `20` Wave-0 + `6` Wave-1 + `6` Wave-2 + `5` additional profiles (§1.5):
 - **Style #1 (`6` core agents):** `dag-coordinator`, `nexum-worker`, `nexum-verifier`, `swarm-researcher`, `synthesizer`, `red-team-auditor` (`mainAgent: true` in portable `agent.md`).
-- **Style #2 (`26` subagents: `20` Wave-0 + `liveness-deadlock-healer` + `kv-prefix-primer` + `3` Wave-2 specialists + `dynamic-steering-controller`):** `agents/<slug>/agent.md` with `mainAgent: false`, `subagent: true`, `hidden: true` and a bounded tool list. Check host restrictions and permissions before assignment.
+- **Style #2 (`27` subagents: `20` Wave-0 + `liveness-deadlock-healer` + `kv-prefix-primer` + `3` Wave-2 specialists + `dynamic-steering-controller` + `experimenter`):** `agents/<slug>/agent.md` with `mainAgent: false`, `subagent: true`, `hidden: true` and a bounded tool list. Check host restrictions and permissions before assignment.
 - **Style #3 (`10` executable agents; the hybrid `liveness-deadlock-healer` companion binary is counted with Style #2):** `agents/<slug>/agent.json` declaring `command_spec.command` (a dedicated `bin/nectere-*` binary or the `bin/nectere-exec --role ...` multicall), auto-selecting `transport: "exec"` and `quota_class: "zero_token"` with member-scoped `nexexec1.*` HMAC tokens (`NC-2`) at `0` LLM tokens.
 
 ### 1.1 Core-20 Wave-0 Specialists (`13 / 20`; CL-1 Auto-Routing & Auto-Scaling Now Live)
@@ -92,7 +92,7 @@ Wave 2 (`NX-1..NX-6` + `CL-2..CL-4`) graduated the final `2` Core-20 archetypes 
 | 31 | `capability-auction-dispatcher` | Speed & Scale | **Style #2** (`google/gemini-3-flash`, read-only) | `broker` · `standard` | **Live (NX-4+CL-2).** Matches ready tasks to specialist `required_agent` / `capability_tags`, tunes `AllowPrefixStealAfterSec` work-stealing, and dispatches claims across worker pools. |
 | 32 | `external-ci-incident-responder` | Comlink Fed | **Style #2** (`google/gemini-3-flash`, `approval / permission` policy) | `worker` · `complex` | **Live (NX-2+CL-4).** Triages `effect_quarantined` external CI/webhook hazards, reconciles ambiguous `nex_external_effect` dispatches (`action="reconcile"`), and coordinates `ActionCard` escalations. |
 
-### 1.5 Additional Shipped Profiles (`4`)
+### 1.5 Additional Shipped Profiles (`5`)
 
 | # | Agent Slug | Pillar | Style & Binary / Model | Role & `quota_class` | Status & Activation Trigger |
 |---|---|---|---|---|---|
@@ -100,8 +100,9 @@ Wave 2 (`NX-1..NX-6` + `CL-2..CL-4`) graduated the final `2` Core-20 archetypes 
 | 34 | `brokered-verify-worker` | Speed & Scale | **Style #3** (`bin/nectere-exec --role verify-worker`) | `worker` · `zero_token` | **Live.** Runs allowlisted build/test commands through the single-flight BuildBroker and reports signed execution receipts at `0` LLM tokens. |
 | 35 | `threshold-decrypt-custodian` | Agreement & Gov | **Style #3** (`bin/nectere-exec --role threshold-custodian`) | `operator` · `zero_token` | **Live.** Isolates one `(t,n)`-threshold Paillier share and contributes Chaum-Pedersen partials; requires multi-custodian launch. |
 | 36 | `bft-authority-node` | Agreement & Gov | **Style #3** (`bin/nectere-exec --role bft-authority`) | `operator` · `zero_token` | **Live.** Isolated Raft/HotStuff BFT authority signer for `EpochCommit` checkpoints; requires a multi-authority cluster. |
+| 37 | `experimenter` | Experimentation | **Style #2** (`google/gemini-3-flash`, `approval / permission` policy) | `operator` · `standard` | **Specialist.** Evaluates active A/B experiments via `dag-ctl exp evaluate`, safely ramps/bakes via `--apply`, gates graduations on human approval, runs bounded graduation coding swarms, bumps runtime epochs, and runs canary rolling hot-swaps. |
 
-*(Core Style #1 `[6]` + Wave-0 `[20]` + Wave-1 `[6]` + Wave-2 `[6]` + Additional `[4]` = **`42` shipped agents** = `6` core + `26` specialist LLM + `10` zero-token exec; `0` deferred.)*
+*(Core Style #1 `[6]` + Wave-0 `[20]` + Wave-1 `[6]` + Wave-2 `[6]` + Additional `[5]` = **`43` shipped agents** = `6` core + `27` specialist LLM + `10` zero-token exec; `0` deferred.)*
 
 ---
 

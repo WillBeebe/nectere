@@ -13,7 +13,7 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 	noErr(t, err, "abs root")
 	reg, err := LoadAgentRegistry(filepath.Join(root, "agents"))
 	noErr(t, err, "LoadAgentRegistry")
-	wantEq(t, reg.Len(), 42, "shipped agent count")
+	wantEq(t, reg.Len(), 43, "shipped agent count")
 
 	for _, tc := range []struct {
 		name, style, model, role, quota, cmd  string
@@ -35,6 +35,7 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 		{"threshold-decrypt-custodian", "executable", "", RoleOperator, QuotaClassZeroToken, "bin/nectere-exec", false, true, true, false},
 		{"bft-authority-node", "executable", "", RoleOperator, QuotaClassZeroToken, "bin/nectere-exec", false, true, true, false},
 		{"dynamic-steering-controller", "subagent", "", RoleOperator, QuotaClassStandard, "", false, true, true, true},
+		{"experimenter", "subagent", "", RoleOperator, QuotaClassStandard, "", false, true, true, false},
 	} {
 		d, ok := reg.Get(tc.name)
 		wantTrue(t, ok, "missing agent %q", tc.name)
@@ -102,7 +103,7 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 	}
 
 	list := reg.List()
-	wantEq(t, len(list), 42, "List() count")
+	wantEq(t, len(list), 43, "List() count")
 	for i := 1; i < len(list); i++ {
 		wantTrue(t, list[i-1].Name < list[i].Name, "List() not sorted: %q >= %q", list[i-1].Name, list[i].Name)
 	}

@@ -29,7 +29,7 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 2. **Zero-Token Parking (`nex_wait`):** Park via `nex_wait(swarm_id="all", wake_mode="mentions"|"events"|"any")` and end your turn cleanly; never poll with `sleep` or timers.
 3. **Dirty Workspace Etiquette (`nex_workspace`):** Never revert peer dirty files, run `git add -A`, or run `git checkout -- .` when sibling sessions are active.
 
-## Bundled LLM Agent Profiles (`opencode/agents/*.md`, 32 Total)
+## Bundled LLM Agent Profiles (`opencode/agents/*.md`, 33 Total)
 
 | Agent | Default Role | Mode | Permissions | Artifact |
 | --- | --- | --- | --- | --- |
@@ -44,6 +44,7 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 | `dag-coordinator` | `coordinator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/dag-coordinator.md` |
 | `dynamic-steering-controller` | `operator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/dynamic-steering-controller.md` |
 | `emergent-knowledge-crystallizer` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/emergent-knowledge-crystallizer.md` |
+| `experimenter` | `operator` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/experimenter.md` |
 | `external-ci-incident-responder` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/external-ci-incident-responder.md` |
 | `federated-verifier-guild` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/federated-verifier-guild.md` |
 | `fractal-subswarm-architect` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/fractal-subswarm-architect.md` |

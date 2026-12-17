@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -55,6 +56,7 @@ const (
 
 	// Environment variable keys for DynamicModelPolicyFromEnv.
 	EnvTaperMode                    = "NECTERE_TAPER_MODE"
+	EnvTaperExperimentID            = "NECTERE_TAPER_EXPERIMENT_ID"
 	EnvTaperSafeStepGate            = "NECTERE_TAPER_SAFE_STEP_GATE"
 	EnvTaperStartRoutingEnabled     = "NECTERE_TAPER_START_ROUTING_ENABLED"
 	EnvTaperGraphPropagationEnabled = "NECTERE_TAPER_GRAPH_PROPAGATION_ENABLED"
@@ -76,8 +78,7 @@ const (
 	EnvTaperCrossTierEscalation     = "NECTERE_TAPER_CROSS_TIER_ESCALATION"
 	EnvTaperEscalationAllRoles      = "NECTERE_TAPER_ESCALATION_ALL_ROLES"
 
-	taperArmDomainPrefix       = "nectere.taper.arm.v1\x00"
-	taperArmSaltedDomainPrefix = "nectere.taper.arm.v2\x00"
+	taperArmDomainPrefix = "nectere.taper.arm.v1\x00"
 )
 
 // DefaultTreatmentPctForMode returns the default treatment percentage when
@@ -166,6 +167,7 @@ func NormalizeDynamicModelPolicy(p DynamicModelPolicy) DynamicModelPolicy {
 	} else {
 		out.Mode = DefaultTaperMode
 	}
+	out.ExperimentID = strings.TrimSpace(out.ExperimentID)
 	out.MinConfThinking = normalizeConfThreshold(out.MinConfThinking, DefaultTaperMinConfThinking)
 	out.MinConfModel = normalizeConfThreshold(out.MinConfModel, DefaultTaperMinConfModel)
 	out.MinConfEscalate = normalizeConfThreshold(out.MinConfEscalate, DefaultTaperMinConfEscalate)
@@ -257,6 +259,11 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	if m := NormalizeTaperMode(lookupFirstEnv(EnvTaperMode)); m != "" {
 		p.Mode = m
 	}
+	if exp := lookupFirstEnv(EnvTaperExperimentID); exp != "" {
+		if clean, err := ValidateTaperExperimentID(exp); err == nil {
+			p.ExperimentID = clean
+		}
+	}
 	p.TreatmentPct = DefaultTreatmentPctForMode(p.Mode)
 	p.SafeStepGate = parseTaperEnvBool(p.SafeStepGate, EnvTaperSafeStepGate)
 	p.StartRoutingEnabled = parseTaperEnvBool(p.StartRoutingEnabled, EnvTaperStartRoutingEnabled, "NECTERE_TAPER_START_ROUTING")
@@ -281,23 +288,34 @@ func DynamicModelPolicyFromEnv() DynamicModelPolicy {
 	return NormalizeDynamicModelPolicy(p)
 }
 
+// ValidateTaperExperimentID trims raw and rejects values longer than 128 bytes
+// or containing control characters. Empty string is allowed (uses default).
+func ValidateTaperExperimentID(raw string) (string, error) {
+	return decisions.ValidateOptionalExperimentID(raw)
+}
+
+// EffectiveExperimentID returns the trimmed ExperimentID configured on p,
+// falling back to DefaultTaperExperimentID when empty.
+func EffectiveExperimentID(p DynamicModelPolicy) string {
+	return nonEmpty(strings.TrimSpace(p.ExperimentID), DefaultTaperExperimentID)
+}
+
 // AssignExperimentArmForExperiment deterministically maps (experimentID, unitKey)
 // to a SHA-256 bucket in [0, 100) and returns TaperArmTreatment when
 // bucket < clamped(treatmentPct), otherwise TaperArmControl.
-// Salting with experimentID gives distinct experiments independent arm buckets
-// for the same unitKey; an empty experimentID hashes the legacy v1 domain
-// prefix so AssignExperimentArm stays bit-for-bit identical.
+// Salting with experimentID delegates to decisions.HashExperimentBucket so
+// distinct experiments get independent arm buckets for the same unitKey; an
+// empty experimentID hashes the legacy v1 domain prefix so AssignExperimentArm
+// stays bit-for-bit identical.
 func AssignExperimentArmForExperiment(experimentID, unitKey string, treatmentPct int) (arm string, bucket int) {
 	exp := strings.TrimSpace(experimentID)
 	uk := strings.TrimSpace(unitKey)
-	var payload string
-	if exp == "" {
-		payload = taperArmDomainPrefix + uk
+	if exp != "" {
+		bucket = decisions.HashExperimentBucket(exp, uk)
 	} else {
-		payload = taperArmSaltedDomainPrefix + strconv.Itoa(len(exp)) + ":" + exp + "\x00" + uk
+		sum := sha256.Sum256([]byte(taperArmDomainPrefix + uk))
+		bucket = int(binary.BigEndian.Uint64(sum[:8]) % 100)
 	}
-	sum := sha256.Sum256([]byte(payload))
-	bucket = int(binary.BigEndian.Uint64(sum[:8]) % 100)
 	pct := clampIntRange(treatmentPct, 0, 100)
 	if bucket < pct {
 		return TaperArmTreatment, bucket

@@ -53,6 +53,7 @@ func TestNexSwarmInitSchema_DynamicModelPolicy(t *testing.T) {
 
 	wantProps := map[string]string{
 		"mode":                            "string",
+		"experiment_id":                   "string",
 		"min_conf_thinking":               "number",
 		"min_conf_model":                  "number",
 		"min_conf_escalate":               "number",
@@ -79,8 +80,8 @@ func TestNexSwarmInitSchema_DynamicModelPolicy(t *testing.T) {
 	if !ok {
 		t.Fatal("dynamic_model_policy missing properties map")
 	}
-	if len(policyProps) != 21 {
-		t.Fatalf("dynamic_model_policy property count = %d, want 21", len(policyProps))
+	if len(policyProps) != 22 {
+		t.Fatalf("dynamic_model_policy property count = %d, want 22", len(policyProps))
 	}
 	// Verify schema properties match exact JSON tags of swarm.DynamicModelPolicy.
 	rt := reflect.TypeOf(swarm.DynamicModelPolicy{})

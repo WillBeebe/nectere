@@ -400,7 +400,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		mCancel()
 	}
 
-	expID := DefaultTaperExperimentID
+	expID := EffectiveExperimentID(pol)
 	c.mu.Lock()
 	if existing := c.trials[taperTaskKey{swarmID: swarmID, taskName: canonicalTaskName}]; existing != nil && !existing.Finalized && strings.TrimSpace(existing.ExperimentID) != "" {
 		expID = existing.ExperimentID
@@ -617,7 +617,7 @@ func (c *dynamicModelController) shouldSuppressLegacyAnnealLocked(ls *liveSwarm,
 	}
 	if canonTask != "" {
 		swarmID := ls.aggregate.SwarmID()
-		expID := DefaultTaperExperimentID
+		expID := EffectiveExperimentID(pol)
 		c.mu.Lock()
 		if st := c.trials[taperTaskKey{swarmID: swarmID, taskName: canonTask}]; st != nil && !st.Finalized && strings.TrimSpace(st.ExperimentID) != "" {
 			expID = st.ExperimentID

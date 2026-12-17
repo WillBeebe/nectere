@@ -1854,3 +1854,102 @@ func TestModelTaper_SafeStepGate_FailClosedHardening(t *testing.T) {
 	wantEq(t, len(tls.sentFor(w1Conv)), sentBefore, "no continuation prompt emitted when IDLE not confirmed")
 	wantTrue(t, !h.mgr.dynamicModel.isTaperInFlight(f.id, "t_fc", 1, w1.Name), "taperInFlight cleared after fail-closed abort")
 }
+
+func TestDynamicModelPolicy_ExperimentID_EnvDelegationAndManagerAccessors(t *testing.T) {
+	// 1. Env var parsing and EffectiveExperimentID fallback.
+	t.Setenv(EnvTaperExperimentID, "  taper-custom-v2  ")
+	envPol := DynamicModelPolicyFromEnv()
+	wantEq(t, envPol.ExperimentID, "taper-custom-v2", "EnvTaperExperimentID trimmed")
+	wantEq(t, EffectiveExperimentID(envPol), "taper-custom-v2", "EffectiveExperimentID returns custom")
+
+	t.Setenv(EnvTaperExperimentID, strings.Repeat("z", 129))
+	wantEq(t, DynamicModelPolicyFromEnv().ExperimentID, "", "oversized EnvTaperExperimentID ignored")
+	t.Setenv(EnvTaperExperimentID, "")
+	wantEq(t, EffectiveExperimentID(DynamicModelPolicyFromEnv()), DefaultTaperExperimentID, "empty ExperimentID falls back to default")
+
+	// 2. AssignExperimentArmForExperiment matches decisions.HashExperimentBucket when salted.
+	for _, uk := range []string{"swm-1:t1", "swm-2:t2", "  swm-3:t3 "} {
+		wantB := decisions.HashExperimentBucket("taper-custom-v2", uk)
+		gotArm, gotB := AssignExperimentArmForExperiment("taper-custom-v2", uk, 50)
+		wantEq(t, gotB, wantB, "salted bucket matches decisions.HashExperimentBucket")
+		if (wantB < 50 && gotArm != TaperArmTreatment) || (wantB >= 50 && gotArm != TaperArmControl) {
+			t.Fatalf("salted arm mismatch for %q: arm=%q bucket=%d", uk, gotArm, gotB)
+		}
+		a1, b1 := AssignExperimentArm(uk, 50)
+		a2, b2 := AssignExperimentArmForExperiment("", uk, 50)
+		wantEq(t, b1, b2, "legacy v1 bucket parity")
+		wantEq(t, a1, a2, "legacy v1 arm parity")
+	}
+
+	// 3. DynamicModelPolicy.ExperimentID flows into start eval and claimed trial.
+	tr := &taperTestTransport{}
+	h, tls, _ := newTaperTestHarness(t, tr)
+	f := h.initSwarm("conv-coord-expid", "Custom ExpID", "Verify ExperimentID flows into start/claim/midtask", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+			p.ExperimentID = "taper-cohort-99"
+			p.Mode = TaperModeActive
+			p.TreatmentPct = 100
+			p.StartRoutingEnabled = true
+			p.MinStepsBeforeTaper = 3
+			p.MinModelCallsBeforeTaper = 1
+			p.CheckIntervalSteps = 20
+			p.CheckIntervalCalls = 1
+		})
+	})
+	w1 := spawnTaperable(f, "w1", "pro-next")
+	spawnParked(f, "v1", RoleVerifier, "opus-high")
+	f.task("t_exp_start", "Start router cohort test", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"exp/a.go"} })
+	prep, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_exp_start", w1.Name)
+	noErr(t, err, "EvaluateTaskStart")
+	wantTrue(t, prep != nil && prep.ExperimentID == "taper-cohort-99", "start prep records policy ExperimentID")
+
+	f.task("t_exp_claim", "Claim trial cohort test", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"exp/b.go"} })
+	claimAndWake(f, "t_exp_claim", w1.Name)
+	h.mgr.dynamicModel.mu.Lock()
+	stClaim := h.mgr.dynamicModel.trials[taperTaskKey{swarmID: f.id, taskName: "t_exp_claim"}]
+	h.mgr.dynamicModel.mu.Unlock()
+	wantTrue(t, stClaim != nil && stClaim.ExperimentID == "taper-cohort-99", "claim trial records policy ExperimentID")
+
+	// Mid-task evaluation without prior trial record also inherits policy ExperimentID.
+	seedWatchdogTaperBaseline(t, h, tls, f.id, w1.Name, f.conv(w1.Name), 3)
+	h.mgr.dynamicModel.mu.Lock()
+	delete(h.mgr.dynamicModel.trials, taperTaskKey{swarmID: f.id, taskName: "t_exp_claim"})
+	h.mgr.dynamicModel.mu.Unlock()
+	tls.setSessionState(f.conv(w1.Name), lsclient.SessionState{
+		Status: "CASCADE_RUN_STATUS_RUNNING", StepCount: 5,
+		Usage: &lsclient.TokenUsage{ModelCalls: 2, InputTokens: 800, OutputTokens: 100},
+	})
+	_, _, mErr := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_exp_claim", w1.Name)
+	noErr(t, mErr, "MaybeEvaluateMidTaskTaper")
+	h.mgr.dynamicModel.mu.Lock()
+	stMid := h.mgr.dynamicModel.trials[taperTaskKey{swarmID: f.id, taskName: "t_exp_claim"}]
+	h.mgr.dynamicModel.mu.Unlock()
+	wantTrue(t, stMid != nil && stMid.ExperimentID == "taper-cohort-99", "mid-task trial records policy ExperimentID")
+
+	// 4. Manager fail-closed experiment accessors.
+	var nilMgr *Manager
+	wantTrue(t, nilMgr.ExperimentRegistry() == nil, "nil manager ExperimentRegistry is nil")
+	wantEq(t, nilMgr.EvalExperiment(h.ctx, "flag-x", "u1").Arm, decisions.ArmControl, "nil manager EvalExperiment fails closed")
+	wantTrue(t, !nilMgr.IsExperimentEnabled(h.ctx, "flag-x", "u1"), "nil manager IsExperimentEnabled is false")
+	wantEq(t, len(nilMgr.ActiveArmVector(h.ctx, "u1")), 0, "nil manager ActiveArmVector is empty")
+
+	bareMgr, err := NewManager(nil, t.TempDir(), t.TempDir(), nil)
+	noErr(t, err, "NewManager bare")
+	defer bareMgr.Close()
+	wantTrue(t, bareMgr.ExperimentRegistry() == nil, "nil JevRunner ExperimentRegistry is nil")
+	wantTrue(t, !bareMgr.IsExperimentEnabled(h.ctx, "flag-x", "u1"), "nil JevRunner fails closed")
+	bareMgr.SetJevRunner(&decisions.ShadowRunner{})
+	wantTrue(t, bareMgr.ExperimentRegistry() == nil, "nil Store ExperimentRegistry is nil")
+	wantEq(t, len(bareMgr.ActiveArmVector(h.ctx, "u1")), 0, "nil Store ActiveArmVector is empty")
+
+	reg := h.mgr.ExperimentRegistry()
+	wantTrue(t, reg != nil, "harness manager has ExperimentRegistry")
+	_, err = reg.UpsertExperiment(h.ctx, decisions.ExperimentSpec{
+		ID: "mgr-exp-1", FlagKey: "flag-live", TreatmentPct: 100, State: decisions.ExperimentStateRunning,
+	})
+	noErr(t, err, "UpsertExperiment via manager registry")
+	wantTrue(t, h.mgr.IsExperimentEnabled(h.ctx, "flag-live", "u1"), "enabled via manager")
+	vec := h.mgr.ActiveArmVector(h.ctx, "u1")
+	wantEq(t, vec["mgr-exp-1"], decisions.ArmTreatment, "ActiveArmVector via manager")
+}

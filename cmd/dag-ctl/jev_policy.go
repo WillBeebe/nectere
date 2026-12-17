@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"unicode"
 )
 
 type jevTaperPolicyDTO struct {
 	Mode                        string  `json:"mode"`
+	ExperimentID                string  `json:"experiment_id"`
 	MinConfThinking             float64 `json:"min_conf_thinking"`
 	MinConfModel                float64 `json:"min_conf_model"`
 	MinConfEscalate             float64 `json:"min_conf_escalate"`
@@ -193,6 +195,7 @@ func runJevPolicySet(args []string, stdout io.Writer, deps jevDeps) error {
 	fs.SetOutput(io.Discard)
 
 	taperMode := fs.String("taper-mode", "", "dynamic taper mode: off|shadow|ab|active")
+	taperExpID := fs.String("taper-experiment-id", "", "taper experiment ID (empty clears override back to default)")
 	treatmentPct := fs.Int("treatment-pct", 0, "taper treatment percentage [0..100]")
 	startRouting := fs.Bool("start-routing", false, "enable task-start model routing")
 	graphProp := fs.Bool("graph-propagation", false, "enable graph-aware taper propagation")
@@ -245,6 +248,18 @@ func runJevPolicySet(args []string, stdout io.Writer, deps jevDeps) error {
 			return err
 		}
 		taperPatch["mode"] = m
+	}
+	if flagWasSet(fs, "taper-experiment-id") {
+		trimmed := strings.TrimSpace(*taperExpID)
+		if len(trimmed) > 128 {
+			return fmt.Errorf("--taper-experiment-id must be at most 128 bytes (got %d)", len(trimmed))
+		}
+		for _, r := range trimmed {
+			if unicode.IsControl(r) {
+				return fmt.Errorf("--taper-experiment-id must not contain control characters (got %q)", trimmed)
+			}
+		}
+		taperPatch["experiment_id"] = trimmed
 	}
 	if flagWasSet(fs, "treatment-pct") {
 		if *treatmentPct < 0 || *treatmentPct > 100 {
@@ -417,7 +432,11 @@ func renderJevPolicy(w io.Writer, raw []byte) error {
 	t := resp.Taper
 	et := resp.EnvTaper
 	fmt.Fprintln(w, "\n[DynamicModelPolicy (taper)]")
-	fmt.Fprintf(w, "  mode=%s (%d%% treatment)  env_baseline=%s (%d%%)\n", t.Mode, t.TreatmentPct, et.Mode, et.TreatmentPct)
+	fmt.Fprintf(w, "  mode=%s (%d%% treatment)  env_baseline=%s (%d%%)", t.Mode, t.TreatmentPct, et.Mode, et.TreatmentPct)
+	if expID := strings.TrimSpace(t.ExperimentID); expID != "" {
+		fmt.Fprintf(w, "  experiment_id=%s", expID)
+	}
+	fmt.Fprintln(w)
 	fmt.Fprintf(w, "  start_routing=%v (env=%v)  graph_prop=%v  allow_lite_tail=%v  safe_step_gate=%v  parent_comlink=%v\n",
 		t.StartRoutingEnabled, et.StartRoutingEnabled, t.GraphPropagationEnabled, t.AllowLiteTail, t.SafeStepGate, t.ParentMidTaskComlinkEnabled)
 	fmt.Fprintf(w, "  cache_break_even_gate=%v (env=%v)  single_jump_on_cache_bust=%v (env=%v)  cross_tier_escalation=%v (env=%v)  escalation_all_roles=%v (env=%v)\n",

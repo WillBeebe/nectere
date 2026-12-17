@@ -384,8 +384,8 @@ func TestGeneratedOpenCodeAgents_MDsAndExecRegistry(t *testing.T) {
 	}
 	slices.Sort(llmSlugs)
 	slices.Sort(execSlugs)
-	if len(llmSlugs) != 32 || len(execSlugs) != 10 || len(llmSlugs)+len(execSlugs) != 42 {
-		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 32+10=42)", len(llmSlugs), len(execSlugs))
+	if len(llmSlugs) != 33 || len(execSlugs) != 10 || len(llmSlugs)+len(execSlugs) != 43 {
+		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 33+10=43)", len(llmSlugs), len(execSlugs))
 	}
 
 	opencodeAgentsDir := filepath.Join(root, "opencode", "agents")
@@ -434,7 +434,7 @@ func TestGeneratedOpenCodeAgents_MDsAndExecRegistry(t *testing.T) {
 		}
 	}
 
-	// Verify all 32 LLM .md agents have strict frontmatter keys {description, mode, tools, permission}.
+	// Verify all 33 LLM .md agents have strict frontmatter keys {description, mode, tools, permission}.
 	allowedKeys := map[string]bool{
 		"description": true,
 		"mode":        true,
@@ -485,8 +485,8 @@ func TestGeneratedOpenCodeAgents_MDsAndExecRegistry(t *testing.T) {
 		bySlug[slug] = fm
 	}
 
-	if roCount != 24 || rwCount != 8 {
-		t.Fatalf("readonly distribution ro=%d rw=%d, want 24/8", roCount, rwCount)
+	if roCount != 24 || rwCount != 9 {
+		t.Fatalf("readonly distribution ro=%d rw=%d, want 24/9", roCount, rwCount)
 	}
 	if bySlug["nexum-verifier"].Permission.Edit != "deny" || bySlug["nexum-worker"].Permission.Edit != "allow" {
 		t.Fatalf("unexpected permissions: verifier=%+v worker=%+v", bySlug["nexum-verifier"].Permission, bySlug["nexum-worker"].Permission)

@@ -30,7 +30,7 @@ Use one worker and one independently enrolled verifier for ordinary local tasks 
 | Challenge plans and claims | `red-team-auditor` | `verifier` | `core` | Read-only adversarial audit of plans and research for contradictions, unsupported claims, and risks. | Read-only; returns structured pass or revision findings rather than editing files. |
 | Write decision summaries | `synthesizer` | `worker` | `core` | Combines verified worker outputs and audit findings into crisp memos, briefs, or final deliverables. | Best after upstream tasks settle; do not use for raw codebase discovery. |
 
-## Optional specialists by task (26)
+## Optional specialists by task (27)
 
 Pick from these hidden subagents (`subagent: true`, `hidden: true`) only when a task matches their job.
 
@@ -89,6 +89,12 @@ Pick from these hidden subagents (`subagent: true`, `hidden: true`) only when a 
 | Verify work on remote peers | `federated-verifier-guild` | `verifier` | `experimental` (signed extension) | Runs independent cross-host or cross-org review and sealed Accord voting on a remote verifier peer. | MVP status; pinned in `extensions.lock.json` (`witness: true`); requires a Comlink verifier peer. Fallback: local `nexum-verifier`. |
 | Run OS or GPU hardware checks | `sandbox-hw-executor` | `actuator` | `experimental` | Runs platform-pinned builds, tests, or GPU/OS benchmarks on an explicitly addressed edge peer. | MVP status; requires manual explicit edge peer configuration and `PROCEED_IN_SANDBOX`. Fallback: run checks locally or via `nex_verify_run`. |
 | Triage external CI incidents | `external-ci-incident-responder` | `worker` | `experimental` | Investigates failing CI/build runs in an isolated worktree and fences external CI actions behind Accord-backed effects. | Requires isolated worktree (`PROCEED_IN_SANDBOX`) and Accord-backed `nex_external_effect` configuration. Fallback: fix build failures locally with `nexum-worker` and push manually. |
+
+### Experimentation & safe rollouts
+
+| Plain-language label | Identifier | Default role | Status | When to use | Limits & fallback |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Manage A/B experiments | `experimenter` | `operator` | `specialist` | Evaluates active experiments via `dag-ctl exp evaluate`, safely ramps/bakes via `--apply`, gates graduations on human approval, runs bounded graduation coding swarms, bumps runtime epochs, and executes canary rolling hot-swaps. | Mutating operator (`run_command`); must never auto-graduate when `require_approval_for_graduate=true`. Fallback: run `dag-ctl exp` commands manually. |
 
 ## Zero-token executable helpers (10)
 

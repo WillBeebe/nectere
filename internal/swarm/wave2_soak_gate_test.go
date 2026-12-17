@@ -449,8 +449,8 @@ func soakSLO3SidecarRPC(t *testing.T, env *soakEnv, rootID, rootCoordConv string
 		}
 	})
 	lastAgents, agentsLats := w2ProbeHTTP(t, h, env.soakToken, "/api/agents", "SLO3", rpcIters, func(_ int, ab agentsPayload, _ time.Duration) {
-		if len(ab.Agents) != 42 {
-			t.Fatalf("SLO3 /api/agents=%d want=42", len(ab.Agents))
+		if len(ab.Agents) != 43 {
+			t.Fatalf("SLO3 /api/agents=%d want=43", len(ab.Agents))
 		}
 	})
 	standaloneSrv := server.New(server.Config{PluginRoot: env.pluginRoot, DataDir: t.TempDir(), Token: env.soakToken})
@@ -460,7 +460,7 @@ func soakSLO3SidecarRPC(t *testing.T, env *soakEnv, rootID, rootCoordConv string
 		n    int
 	}{{"/api/agents", 5}, {"/api/agents?refresh=true", 1}} {
 		w2ProbeHTTP(t, standaloneSrv.Handler(), env.soakToken, tc.path, "SLO3 standalone", tc.n, func(i int, ab agentsPayload, d time.Duration) {
-			if len(ab.Agents) != 42 || (tc.n > 1 && i >= 1 && d >= 200*time.Millisecond) {
+			if len(ab.Agents) != 43 || (tc.n > 1 && i >= 1 && d >= 200*time.Millisecond) {
 				t.Fatalf("SLO3 standalone %s iter=%d dur=%v agents=%d", tc.path, i, d, len(ab.Agents))
 			}
 		})
@@ -511,7 +511,7 @@ func soakSLO3SidecarRPC(t *testing.T, env *soakEnv, rootID, rootCoordConv string
 		}
 	}
 	t.Logf("[SLO 3] health_p99=%v agents_p99=%v usage_p99=%v spawn_p99=%v task_p99=%v status=%s (elapsed=%v)", p99[0], p99[1], p99[2], p99[3], p99[4], status, time.Since(suiteStart).Round(time.Millisecond))
-	return fmt.Sprintf("| SLO 3 (Sidecar RPC Tail) | /health, /agents=42, /usage p99<200ms, 0 decode errs | health_p99=%v, agents_p99=%v (agents=%d), usage_p99=%v (convs=%d, 0 extra RPCs), spawn_p99=%v, task_p99=%v, decode_errs=0 | %s |",
+	return fmt.Sprintf("| SLO 3 (Sidecar RPC Tail) | /health, /agents=43, /usage p99<200ms, 0 decode errs | health_p99=%v, agents_p99=%v (agents=%d), usage_p99=%v (convs=%d, 0 extra RPCs), spawn_p99=%v, task_p99=%v, decode_errs=0 | %s |",
 		p99[0], p99[1], len(lastAgents.Agents), p99[2], warmRep.Conversations, p99[3], p99[4], status)
 }
 

@@ -169,7 +169,7 @@ func TestAgentCatalog_MatchesShippedRegistry(t *testing.T) {
 	}
 
 	wantEq(t, styleCounts["main"], 6, "core profile count")
-	wantEq(t, styleCounts["subagent"], 26, "specialist/experimental subagent count")
+	wantEq(t, styleCounts["subagent"], 27, "specialist/experimental subagent count")
 	wantEq(t, styleCounts["executable"], 10, "executable helper count")
 
 	wantEq(t, byID["constitutional-invariant-guardian"].Label, "Check project rules", "plan example display label")

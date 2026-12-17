@@ -214,6 +214,7 @@ type (
 		memPrefs           mcp.UIPrefs
 		hasMemPref         bool
 		policyMu           sync.Mutex
+		expMu              sync.Mutex
 		memPolicyOv        *swarm.RuntimePolicyOverride
 		buildBroker        atomic.Pointer[buildbroker.Broker]
 		jevRunner          atomic.Pointer[decisions.ShadowRunner]
@@ -456,6 +457,14 @@ func (s *Server) routes() {
 		{"POST /api/telemetry/jev/replay", s.handleTelemetryJevReplay},
 		{"GET /api/telemetry/jev/policy", s.handleTelemetryJevPolicyGet},
 		{"POST /api/telemetry/jev/policy", s.handleTelemetryJevPolicyPost},
+		{"GET /api/telemetry/experiments", s.handleTelemetryExperimentsList},
+		{"POST /api/telemetry/experiments", s.handleTelemetryExperimentsUpsert},
+		{"GET /api/telemetry/experiments/epochs", s.handleTelemetryExperimentEpochsList},
+		{"POST /api/telemetry/experiments/epochs/bump", s.handleTelemetryExperimentEpochsBump},
+		{"POST /api/telemetry/experiments/evaluate", s.handleTelemetryExperimentsEvaluate},
+		{"GET /api/telemetry/experiments/{id}", s.handleTelemetryExperimentGet},
+		{"POST /api/telemetry/experiments/{id}/pct", s.handleTelemetryExperimentSetPct},
+		{"POST /api/telemetry/experiments/{id}/state", s.handleTelemetryExperimentSetState},
 		{"GET /api/debug/memory", s.handleDebugMemory},
 		{"GET /api/models", s.handleModels},
 		{"GET /api/agents", s.handleAgents},

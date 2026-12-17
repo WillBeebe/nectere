@@ -77,9 +77,9 @@ func TestGenerateOverlay_ProfileDrivenRendering(t *testing.T) {
 		t.Fatalf("Generate(overlay): %v", err)
 	}
 
-	// Expect 32 LLM agents * 2 files (agent.json + config.yaml) + 10 Style #3 exec agents * 1 file = 74 files.
-	if len(files) != 74 {
-		t.Fatalf("expected 74 overlay files (32*2 + 10), got %d", len(files))
+	// Expect 33 LLM agents * 2 files (agent.json + config.yaml) + 10 Style #3 exec agents * 1 file = 76 files.
+	if len(files) != 76 {
+		t.Fatalf("expected 76 overlay files (33*2 + 10), got %d", len(files))
 	}
 
 	// 1. Validate nexum-worker (main agent with explicit agent_model_overrides, mixins, extra_builtin_tools, MCP rewrite).
@@ -220,6 +220,7 @@ func TestGenerateOverlay_ProfileDrivenRendering(t *testing.T) {
 	staleNexumVerRe := regexp.MustCompile(`\bNexum\s+v[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`)
 	mutatingOverlayAgents := []string{
 		"comlink-remote-executor",
+		"experimenter",
 		"external-ci-incident-responder",
 		"nexum-worker",
 		"sandbox-hw-executor",

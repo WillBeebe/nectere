@@ -247,3 +247,58 @@ func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {
 		t.Fatalf("expected offline actionable error, got %v", err)
 	}
 }
+
+func TestJevPolicyCLI_TaperExperimentID(t *testing.T) {
+	var gotTaper map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotTaper, _ = body["taper"].(map[string]any)
+		expID, _ := gotTaper["experiment_id"].(string)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"has_override": true,
+			"persisted":    true,
+			"taper":        map[string]any{"mode": "ab", "treatment_pct": 50, "experiment_id": expID},
+			"env_taper":    map[string]any{"mode": "ab", "treatment_pct": 50, "experiment_id": ""},
+			"compact":      map[string]any{"mode": "shadow", "experiment_id": "context-compact-v1"},
+			"env_compact":  map[string]any{"mode": "shadow", "experiment_id": "context-compact-v1"},
+		})
+	}))
+	defer srv.Close()
+
+	rt := runtimeForTestServer(t, srv, "tok-exp")
+	deps := jevDeps{
+		loadRuntime: func() (*mcp.RuntimeInfo, error) { return rt, nil },
+		httpClient:  srv.Client(),
+	}
+
+	var out bytes.Buffer
+	if err := runJev([]string{"policy", "set", "--taper-experiment-id", "  taper-cli-v2  "}, &out, deps); err != nil {
+		t.Fatalf("runJev set --taper-experiment-id: %v", err)
+	}
+	if gotTaper["experiment_id"] != "taper-cli-v2" {
+		t.Fatalf("payload experiment_id = %v, want taper-cli-v2", gotTaper["experiment_id"])
+	}
+	if !strings.Contains(out.String(), "experiment_id=taper-cli-v2") {
+		t.Fatalf("expected experiment_id=taper-cli-v2 in rendered output:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := runJev([]string{"policy", "set", "--taper-experiment-id", ""}, &out, deps); err != nil {
+		t.Fatalf("runJev clear --taper-experiment-id: %v", err)
+	}
+	if gotTaper["experiment_id"] != "" {
+		t.Fatalf("payload experiment_id = %v, want empty string", gotTaper["experiment_id"])
+	}
+	taperSection := strings.Split(out.String(), "[ContextCompactPolicy")[0]
+	if strings.Contains(taperSection, "experiment_id=") {
+		t.Fatalf("empty taper experiment_id must be omitted from rendered output:\n%s", taperSection)
+	}
+
+	for _, bad := range []string{strings.Repeat("a", 129), "bad\nid", "bad\x00id"} {
+		out.Reset()
+		if err := runJev([]string{"policy", "set", "--taper-experiment-id", bad}, &out, deps); err == nil {
+			t.Fatalf("expected error for --taper-experiment-id=%q", bad)
+		}
+	}
+}

@@ -170,12 +170,12 @@ nex_worker_spawn(members=[
 
 ## 7. OpenCode Plugin Bundle (`opencode/`), `cmd/opencode-gen`, & `Makefile` Packaging
 
-`cmd/opencode-gen` deterministically generates the `51`-file `opencode/` bundle:
+`cmd/opencode-gen` deterministically generates the `52`-file `opencode/` bundle:
 
 ```text
 opencode/
 ├── opencode.json                    # Top-level mcp.nectere ({env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp)
-├── AGENTS.md                        # OpenCode Nectere Swarm guide & 42-agent catalog
+├── AGENTS.md                        # OpenCode Nectere Swarm guide & 43-agent catalog
 ├── commands/nectere.md              # /nectere slash command prompt
 ├── plugins/nectere.ts               # OpenCode V2 Plugin.define -> nectere-hook --format=opencode
 ├── assets/logo.svg                  # Copied plugin logo
@@ -183,7 +183,7 @@ opencode/
 │   ├── SKILL.md                     # OpenCode-adapted /nectere playbook
 │   └── references/*.md              # 3 OpenCode-adapted reference guides
 └── agents/
-    ├── *.md                         # 32 LLM subagents (24 read-only edit/bash:deny; 8 workspace-write allow)
+    ├── *.md                         # 33 LLM subagents (24 read-only edit/bash:deny; 9 workspace-write allow)
     └── <exec-agent>/agent.json      # 10 Style #3 zero-token command_spec manifests
 ```
 

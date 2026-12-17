@@ -34,6 +34,7 @@
     "./agents/dag-coordinator.md",
     "./agents/dynamic-steering-controller.md",
     "./agents/emergent-knowledge-crystallizer.md",
+    "./agents/experimenter.md",
     "./agents/external-ci-incident-responder.md",
     "./agents/federated-verifier-guild.md",
     "./agents/fractal-subswarm-architect.md",

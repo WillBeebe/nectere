@@ -715,7 +715,8 @@ type AutoPausePolicy struct {
 // Pointer-containing fields are grouped first so Go's GC skips the scalar tail.
 type DynamicModelPolicy struct {
 	// Pointer-containing fields first.
-	Mode string `json:"mode,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	ExperimentID string `json:"experiment_id,omitempty"`
 
 	// Pointer-free scalar tail (float64/int first, 1-byte bools last; zero GC scan overhead).
 	MinConfThinking             float64 `json:"min_conf_thinking,omitempty"`

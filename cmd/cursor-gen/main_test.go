@@ -298,8 +298,8 @@ func TestGeneratedCursorManifestsAndSchemas(t *testing.T) {
 		t.Fatalf("cursor SKILL.md body length %d out of bounds", len(skillBody))
 	}
 	assertNoCursorLeaks(t, "cursor/skills/nectere/SKILL.md", skillRaw)
-	if !strings.Contains(skillRaw, "Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests)") {
-		t.Fatalf("cursor SKILL.md missing 42-agent catalog summary")
+	if !strings.Contains(skillRaw, "Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests)") {
+		t.Fatalf("cursor SKILL.md missing 43-agent catalog summary")
 	}
 	for _, refName := range []string{"routing-and-cascades.md", "specialist-agents-and-scale.md", "workspace-bus-and-accords.md"} {
 		refRaw := string(mustReadFile(t, filepath.Join(cursorDir, "skills", "nectere", "references", refName)))
@@ -328,8 +328,8 @@ func TestGeneratedCursorAgents_MDsAndExecJSONs(t *testing.T) {
 	}
 	slices.Sort(llmSlugs)
 	slices.Sort(execSlugs)
-	if len(llmSlugs) != 32 || len(execSlugs) != 10 {
-		t.Fatalf("unexpected repo agent counts: llm=%d exec=%d (want 32 LLM and 10 exec)", len(llmSlugs), len(execSlugs))
+	if len(llmSlugs) != 33 || len(execSlugs) != 10 {
+		t.Fatalf("unexpected repo agent counts: llm=%d exec=%d (want 33 LLM and 10 exec)", len(llmSlugs), len(execSlugs))
 	}
 
 	entries, err := os.ReadDir(cursorAgentsDir)
@@ -436,8 +436,8 @@ func TestGeneratedCursorAgents_MDsAndExecJSONs(t *testing.T) {
 	if fastCount != 2 || inheritCount != len(llmSlugs)-2 {
 		t.Fatalf("model distribution fast=%d inherit=%d, want 2/%d", fastCount, inheritCount, len(llmSlugs)-2)
 	}
-	if rwCount != 8 || roCount != len(llmSlugs)-8 {
-		t.Fatalf("readonly distribution ro=%d rw=%d, want %d/8", roCount, rwCount, len(llmSlugs)-8)
+	if rwCount != 9 || roCount != len(llmSlugs)-9 {
+		t.Fatalf("readonly distribution ro=%d rw=%d, want %d/9", roCount, rwCount, len(llmSlugs)-9)
 	}
 	if bySlug["micro-shard-scout"].Model != "fast" || bySlug["context-compactor-reducer"].Model != "fast" {
 		t.Fatalf("expected micro-shard-scout and context-compactor-reducer to use model: fast")

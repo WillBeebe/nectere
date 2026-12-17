@@ -336,7 +336,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 
 	scKey := swarmID + ":" + normMem
 	key := taperTaskKey{swarmID: swarmID, taskName: canonTask}
-	expID := DefaultTaperExperimentID
+	expID := EffectiveExperimentID(pol)
 
 	c.mu.Lock()
 	var st *taperTrialState

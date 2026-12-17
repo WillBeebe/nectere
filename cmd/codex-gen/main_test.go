@@ -244,7 +244,7 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 		"dag-ctl daemon", "POST|GET|DELETE http://127.0.0.1:<port>/mcp",
 		"Authorization: Bearer nexexec1.*", "nectere-hook --format=codex",
 		"nex_work_report", "nex_wait",
-		"32 Total", "10 Total",
+		"33 Total", "10 Total",
 		"agents/zero-token-gate-witness/agent.json", "agents/nexum-worker.toml",
 		"agents/dynamic-steering-controller.toml",
 		"agents/bft-authority-node/agent.json",
@@ -288,8 +288,8 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if leaks := findHostLeaks(string(skillRaw)); len(leaks) > 0 {
 		t.Fatalf("codex SKILL.md leaked host tool/model references: %v", leaks)
 	}
-	if !strings.Contains(string(skillRaw), "Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` exec manifests)") {
-		t.Fatalf("codex SKILL.md missing 42-agent catalog summary")
+	if !strings.Contains(string(skillRaw), "Full 43-agent catalog (`33` LLM `.toml` profiles + `10` Style #3 `agent.json` exec manifests)") {
+		t.Fatalf("codex SKILL.md missing 43-agent catalog summary")
 	}
 	for _, want := range []string{"after_seq", "wait_seconds=20", "Deliver the final report in the initiating chat", "nex_artifact_read(task_names=[...])"} {
 		if !strings.Contains(bodyStr, want) {
@@ -331,8 +331,8 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 	}
 	slices.Sort(llmSlugs)
 	slices.Sort(execSlugs)
-	if len(llmSlugs) != 32 || len(execSlugs) != 10 {
-		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 32 LLM and 10 exec)", len(llmSlugs), len(execSlugs))
+	if len(llmSlugs) != 33 || len(execSlugs) != 10 {
+		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 33 LLM and 10 exec)", len(llmSlugs), len(execSlugs))
 	}
 
 	codexAgentsDir := filepath.Join(root, "codex", "agents")
@@ -374,7 +374,7 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 		}
 	}
 
-	// Verify all 32 LLM agents have strictly valid TOMLs with rewritten tool/model refs.
+	// Verify all 33 LLM agents have strictly valid TOMLs with rewritten tool/model refs.
 	allowedKeys := map[string]bool{
 		"name":                   true,
 		"description":            true,

@@ -485,6 +485,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
 	}
+	m.onExperimentTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
 	if m.contextCompact != nil {
 		m.contextCompact.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
 	}

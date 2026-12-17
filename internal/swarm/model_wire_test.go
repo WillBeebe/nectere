@@ -148,7 +148,8 @@ func historicalWireFixture(t *testing.T) []byte {
 						}
 						if typ == reflect.TypeFor[DynamicModelPolicy]() {
 							switch field.Name {
-							case "ParentMidTaskComlinkEnabled",
+							case "ExperimentID",
+								"ParentMidTaskComlinkEnabled",
 								"CacheBreakEvenGate",
 								"SingleJumpOnCacheBust",
 								"CrossTierEscalation",

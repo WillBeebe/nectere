@@ -41,6 +41,7 @@ type JevRuntimePolicyResponse struct {
 // explicit false values (e.g. cache_break_even_gate=false, escalation_all_roles=false).
 type jevDynamicModelPolicyWire struct {
 	Mode                        string  `json:"mode"`
+	ExperimentID                string  `json:"experiment_id"`
 	MinConfThinking             float64 `json:"min_conf_thinking"`
 	MinConfModel                float64 `json:"min_conf_model"`
 	MinConfEscalate             float64 `json:"min_conf_escalate"`
@@ -66,6 +67,7 @@ type jevDynamicModelPolicyWire struct {
 func toJevDynamicModelPolicyWire(p swarm.DynamicModelPolicy) jevDynamicModelPolicyWire {
 	return jevDynamicModelPolicyWire{
 		Mode:                        p.Mode,
+		ExperimentID:                p.ExperimentID,
 		MinConfThinking:             p.MinConfThinking,
 		MinConfModel:                p.MinConfModel,
 		MinConfEscalate:             p.MinConfEscalate,

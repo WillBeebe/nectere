@@ -243,6 +243,7 @@ type Manager struct {
 	summaries                 summariesCacheOwner
 	jevRunner                 atomic.Pointer[decisions.ShadowRunner]
 	jevState                  atomic.Pointer[jevHookState]
+	experiments               atomic.Pointer[experimentTracker]
 	dynamicModel              *dynamicModelController
 	contextCompact            *contextCompactController
 	fariPool                  *fari.Pool
@@ -263,6 +264,7 @@ type Manager struct {
 	stopGuardMu          sync.Mutex
 	asyncMu              sync.Mutex
 	jevLifecycleMu       sync.Mutex
+	expLifecycleMu       sync.Mutex
 	asyncWG              sync.WaitGroup
 	archiveWG            sync.WaitGroup
 	flushInterval        time.Duration
@@ -875,6 +877,7 @@ func (m *Manager) Close() {
 	m.asyncWG.Wait()
 	m.dynamicModel.close()
 	m.contextCompact.close()
+	m.closeExperiments()
 	m.stopJevHooks()
 	m.stopArchivePool()
 	m.FlushDirty()

@@ -77,6 +77,9 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	if dmp := snap.DynamicModelPolicy; dmp != nil {
 		txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`, parent_mid_task_comlink=`%t`, cache_break_even_gate=`%t`, single_jump_on_cache_bust=`%t`, cross_tier_escalation=`%t`, escalation_all_roles=`%t`",
 			dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail, dmp.ParentMidTaskComlinkEnabled, dmp.CacheBreakEvenGate, dmp.SingleJumpOnCacheBust, dmp.CrossTierEscalation, dmp.EscalationAllRoles)
+		if dmp.ExperimentID != "" {
+			txt += fmt.Sprintf(", experiment_id=`%s`", dmp.ExperimentID)
+		}
 	}
 	if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 		(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
@@ -1048,6 +1051,16 @@ func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
 				return nil, fmt.Errorf("dynamic_model_policy.mode must be one of %s, %s, %s, or %s (got %q)",
 					swarm.TaperModeOff, swarm.TaperModeShadow, swarm.TaperModeAB, swarm.TaperModeActive, s)
 			}
+		case "experiment_id":
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("dynamic_model_policy.experiment_id must be a string (got %T)", v)
+			}
+			clean, err := swarm.ValidateTaperExperimentID(s)
+			if err != nil {
+				return nil, fmt.Errorf("dynamic_model_policy.experiment_id %w", err)
+			}
+			pol.ExperimentID = clean
 		case "min_conf_thinking", "min_conf_model", "min_conf_escalate":
 			f, err := parseStrictFiniteFloat(v)
 			if err != nil {

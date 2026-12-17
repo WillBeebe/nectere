@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -242,4 +243,55 @@ func TestApplyDynamicModelPolicyToActiveSwarms(t *testing.T) {
 
 	snapInherited, ok := h.mgr.GetSwarm(fInherited.id)
 	wantTrue(t, ok && snapInherited.DynamicModelPolicy == nil, "inherited swarm remains nil so it tracks Manager dynamically")
+}
+
+func TestDynamicModelPolicyPatch_ExperimentID(t *testing.T) {
+	wantTrue(t, (&DynamicModelPolicyPatch{}).IsEmpty(), "empty patch")
+	p := &DynamicModelPolicyPatch{ExperimentID: rpStrPtr("  taper-exp-9  ")}
+	wantTrue(t, !p.IsEmpty(), "ExperimentID counts toward IsEmpty")
+	cp := p.Clone()
+	*cp.ExperimentID = "mutated"
+	wantEq(t, *p.ExperimentID, "  taper-exp-9  ", "Clone deep-copies ExperimentID")
+
+	norm, err := ValidateAndNormalizeDynamicModelPolicyPatch(p)
+	noErr(t, err, "validate valid ExperimentID")
+	wantEq(t, *norm.ExperimentID, "taper-exp-9", "ExperimentID trimmed")
+
+	// Empty string is accepted to clear override back to DefaultTaperExperimentID.
+	normEmpty, err := ValidateAndNormalizeDynamicModelPolicyPatch(&DynamicModelPolicyPatch{ExperimentID: rpStrPtr("   ")})
+	noErr(t, err, "validate empty ExperimentID")
+	wantEq(t, *normEmpty.ExperimentID, "", "empty ExperimentID trimmed")
+
+	for _, bad := range []string{strings.Repeat("x", 129), "bad\nid", "bad\x00id"} {
+		if _, err := ValidateAndNormalizeDynamicModelPolicyPatch(&DynamicModelPolicyPatch{ExperimentID: rpStrPtr(bad)}); err == nil {
+			t.Fatalf("expected error for invalid taper.experiment_id %q", bad)
+		}
+	}
+
+	curTaper := DefaultDynamicModelPolicy()
+	curCompact := DefaultContextCompactPolicy()
+	ov1, err := MergeRuntimePolicyOverride(curTaper, curCompact, nil, &RuntimePolicyOverride{
+		Taper: &DynamicModelPolicyPatch{ExperimentID: rpStrPtr("taper-v3")},
+	})
+	noErr(t, err, "merge ExperimentID")
+	applied := ApplyDynamicModelPolicyPatch(curTaper, ov1.Taper)
+	wantEq(t, applied.ExperimentID, "taper-v3", "Apply sets ExperimentID")
+	wantEq(t, EffectiveExperimentID(applied), "taper-v3", "EffectiveExperimentID uses override")
+
+	// Subsequent unrelated patch preserves ExperimentID.
+	ov2, err := MergeRuntimePolicyOverride(applied, curCompact, ov1, &RuntimePolicyOverride{
+		Taper: &DynamicModelPolicyPatch{TreatmentPct: intPtr(25)},
+	})
+	noErr(t, err, "merge unrelated preserves ExperimentID")
+	applied2 := ApplyDynamicModelPolicyPatch(curTaper, ov2.Taper)
+	wantEq(t, applied2.ExperimentID, "taper-v3", "ExperimentID preserved across merge")
+
+	// Empty patch clears ExperimentID back to default fallback.
+	ov3, err := MergeRuntimePolicyOverride(applied2, curCompact, ov2, &RuntimePolicyOverride{
+		Taper: &DynamicModelPolicyPatch{ExperimentID: rpStrPtr("")},
+	})
+	noErr(t, err, "merge clear ExperimentID")
+	applied3 := ApplyDynamicModelPolicyPatch(curTaper, ov3.Taper)
+	wantEq(t, applied3.ExperimentID, "", "ExperimentID cleared")
+	wantEq(t, EffectiveExperimentID(applied3), DefaultTaperExperimentID, "EffectiveExperimentID falls back to default")
 }

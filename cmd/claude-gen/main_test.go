@@ -461,8 +461,8 @@ func TestGeneratedClaudeAgents_MDsAndExecRegistry(t *testing.T) {
 	}
 	slices.Sort(llmSlugs)
 	slices.Sort(execSlugs)
-	if len(llmSlugs) != 32 || len(execSlugs) != 10 || len(llmSlugs)+len(execSlugs) != 42 {
-		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 32+10=42)", len(llmSlugs), len(execSlugs))
+	if len(llmSlugs) != 33 || len(execSlugs) != 10 || len(llmSlugs)+len(execSlugs) != 43 {
+		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 33+10=43)", len(llmSlugs), len(execSlugs))
 	}
 
 	claudeAgentsDir := filepath.Join(root, "claude", "agents")
@@ -511,7 +511,7 @@ func TestGeneratedClaudeAgents_MDsAndExecRegistry(t *testing.T) {
 		}
 	}
 
-	// Verify all 32 LLM .md agents have strict frontmatter keys:
+	// Verify all 33 LLM .md agents have strict frontmatter keys:
 	// {name, description, model, effort} + {permissionMode, disallowedTools} for 24 RO roles.
 	allowedKeys := map[string]bool{
 		"name":            true,
@@ -576,14 +576,14 @@ func TestGeneratedClaudeAgents_MDsAndExecRegistry(t *testing.T) {
 		bySlug[slug] = fm
 	}
 
-	if haikuCount != 2 || inheritCount != 30 {
-		t.Fatalf("model distribution haiku=%d inherit=%d, want 2/30", haikuCount, inheritCount)
+	if haikuCount != 2 || inheritCount != 31 {
+		t.Fatalf("model distribution haiku=%d inherit=%d, want 2/31", haikuCount, inheritCount)
 	}
-	if roCount != 24 || rwCount != 8 {
-		t.Fatalf("permission distribution ro=%d rw=%d, want 24/8", roCount, rwCount)
+	if roCount != 24 || rwCount != 9 {
+		t.Fatalf("permission distribution ro=%d rw=%d, want 24/9", roCount, rwCount)
 	}
-	if effortCounts["low"] != 2 || effortCounts["medium"] != 22 || effortCounts["high"] != 8 {
-		t.Fatalf("effort distribution = %v, want low=2 medium=22 high=8", effortCounts)
+	if effortCounts["low"] != 2 || effortCounts["medium"] != 23 || effortCounts["high"] != 8 {
+		t.Fatalf("effort distribution = %v, want low=2 medium=23 high=8", effortCounts)
 	}
 	if bySlug["micro-shard-scout"].Model != "haiku" || bySlug["context-compactor-reducer"].Model != "haiku" {
 		t.Fatalf("expected micro-shard-scout and context-compactor-reducer to use model: haiku")

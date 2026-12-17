@@ -28,6 +28,7 @@ var (
 	readOnlyForbiddenTools = []string{"write_file", "edit_file", "run_command", "swarm_manage"}
 	mutatingLLMAgents      = []string{
 		"comlink-remote-executor",
+		"experimenter",
 		"external-ci-incident-responder",
 		"nexum-worker",
 		"sandbox-hw-executor",
@@ -58,7 +59,7 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Validate all 42 shipped agents: 32 portable LLM agents (agent.md-only) + 10 Style #3 executable agents (agent.json).
+	// 1. Validate all 43 shipped agents: 33 portable LLM agents (agent.md-only) + 10 Style #3 executable agents (agent.json).
 	coreMainAgents := []string{
 		"dag-coordinator",
 		"swarm-researcher",
@@ -202,8 +203,8 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 	if !discovered["dynamic-steering-controller"] {
 		t.Fatalf("missing required shipped agent %q", "dynamic-steering-controller")
 	}
-	if len(discovered) != 42 {
-		t.Fatalf("expected 42 shipped agents, got %d", len(discovered))
+	if len(discovered) != 43 {
+		t.Fatalf("expected 43 shipped agents, got %d", len(discovered))
 	}
 
 	// 2. Validate plugin manifests (plugin.json, mcp_config.json, hooks.json, sidecar.json).
@@ -225,6 +226,7 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 
 	// 3. Validate every shipped starter pipeline (including `uses:` sub-DAG composition and `swarm_mode: nexum`).
 	pipelines := []string{
+		"pipelines/experimenter_loop.yaml",
 		"pipelines/nexum_swarm_sealed_accord.yaml",
 		"pipelines/specialist_tier0_swarm.yaml",
 		"pipelines/swarm_then_continue.yaml",
@@ -323,8 +325,8 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 		t.Fatalf("glob canonical agent.md: %v", err)
 	}
 	slices.Sort(canonicalAgentMDs)
-	if len(canonicalAgentMDs) != 32 {
-		t.Fatalf("expected 32 canonical agents/*/agent.md files, got %d", len(canonicalAgentMDs))
+	if len(canonicalAgentMDs) != 33 {
+		t.Fatalf("expected 33 canonical agents/*/agent.md files, got %d", len(canonicalAgentMDs))
 	}
 	canonicalSlugs := make([]string, 0, len(canonicalAgentMDs))
 	for _, abs := range canonicalAgentMDs {

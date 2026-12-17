@@ -1,0 +1,196 @@
+version: 1
+name: experimenter-loop
+description: >-
+  Periodic Nectere Experimentation Platform lifecycle pipeline: runs
+  dag-ctl exp evaluate --json, safely applies non-graduation transitions
+  (--apply), gates graduation on explicit human approval, runs a bounded
+  graduation /nectere coding swarm, bumps the runtime epoch, and executes a
+  canary rolling hot-swap rollout.
+
+inputs:
+  experiment_id:
+    type: string
+    default: ""
+    description: Optional single experiment ID to evaluate (empty evaluates all active experiments)
+  apply_safe_actions:
+    type: string
+    default: "true"
+    description: Set to "true" to run dag-ctl exp evaluate --apply for safe ramps, bakes, rollbacks, and kills
+  canary_target:
+    type: string
+    default: ""
+    description: Optional canary rollout target (e.g. local or user@host) verified before remaining targets
+  rollout_targets:
+    type: string
+    default: ""
+    description: Optional comma-separated fleet rollout targets for scripts/exp_fleet_rollout.sh
+  require_human_approval:
+    type: string
+    default: "true"
+    description: Require explicit human confirmation before running dag-ctl exp graduate and graduation coding swarm
+
+coordinator:
+  enabled: true
+  agent: dag-coordinator
+  model: Gemini Flash Next
+  max_turns_per_node: 6
+  max_question_answers: 12
+  permission_policy: yolo
+  on_budget_exhausted: incomplete
+
+defaults:
+  timeout_seconds: 1800
+  on_failure: fail_fast
+  max_concurrency: 2
+
+nodes:
+  - id: evaluate_and_apply
+    name: Evaluate Experiments & Apply Safe Transitions
+    agent: experimenter
+    model: Gemini Flash Next
+    session_mode: new_session
+    permission_policy: yolo
+    goal: >-
+      Inspect active experiments, run dag-ctl exp evaluate --json, safely apply
+      non-graduation transitions when apply_safe_actions is enabled, and flag
+      any awaiting_graduation_approval candidates or hazards.
+    acceptance_criteria: >-
+      Must include exact JSON/metric evidence from dag-ctl exp evaluate --json
+      (SRM status, sample counts, mSPRT p-values, guardrail status, epoch drift),
+      any applied transitions, and an explicit status marker line
+      EXPERIMENT_ACTION_SUMMARY.
+    prompt: |
+      Run a periodic experimentation lifecycle pass using `dag-ctl exp`.
+
+      - Target experiment ID (empty = all active): `{{inputs.experiment_id}}`
+      - Apply safe actions (`--apply`): `{{inputs.apply_safe_actions}}`
+
+      Steps:
+      1. Inspect current experiments and runtime epoch:
+         - `dag-ctl exp epoch --json`
+         - `dag-ctl exp list --json`
+      2. Run dry-run sequential evaluation first:
+         - If `{{inputs.experiment_id}}` is non-empty, run `dag-ctl exp evaluate --id {{inputs.experiment_id}} --json`;
+           otherwise run `dag-ctl exp evaluate --json`.
+      3. Review SRM (`srm.detected`), sample gates (`min_trials_per_arm`),
+         mSPRT p-values, hard/soft guardrails, cooldown hysteresis, bake
+         progress, and `epoch_drift_warning`.
+      4. If `{{inputs.apply_safe_actions}}` == `"true"`, apply safe transitions
+         (`ramp_up`, `ramp_down`, `start_bake`, `await_graduation_approval`,
+         `roll_back`, `kill`) via `dag-ctl exp evaluate [--id ...] --apply --json`.
+         NEVER call `dag-ctl exp graduate` in this step.
+      5. Emit `EXPERIMENT_ACTION_SUMMARY: <actions_or_states>` clearly in your
+         output, including literal `awaiting_graduation_approval` whenever any
+         experiment is in state `awaiting_graduation_approval`.
+
+  - id: graduation_approval_gate
+    name: Human Approval Gate Before Graduation
+    depends_on:
+      - node: evaluate_and_apply
+        outcome: accepted
+    condition: 'contains(nodes.evaluate_and_apply.output, "awaiting_graduation_approval")'
+    agent: experimenter
+    model: Gemini Flash Next
+    session_mode: new_session
+    permission_policy: yolo
+    goal: >-
+      Present complete bake, statistical, and guardrail evidence for any
+      experiment in awaiting_graduation_approval and obtain explicit human
+      approval before graduation coding or state changes.
+    acceptance_criteria: >-
+      Must never graduate an experiment autonomously when
+      require_human_approval is true; emits either
+      GRADUATION_APPROVED: <experiment_id> (with human sign-off) or
+      GRADUATION_DEFERRED with reasons.
+    prompt: |
+      One or more experiments reached `awaiting_graduation_approval` in the
+      upstream evaluation step:
+
+      {{nodes.evaluate_and_apply.output}}
+
+      Human approval policy (`require_human_approval`): `{{inputs.require_human_approval}}`
+
+      1. For each candidate experiment, fetch full details via
+         `dag-ctl exp status <id> --json`.
+      2. Summarize experiment ID, flag key, layer, control vs. treatment sample
+         counts, `AcceptRate`, `Gen1AcceptRate`, `TrimmedMeanCostUSD`,
+         `P95DurationMs`, mSPRT p-values, SRM check, bake hours/trials, and
+         proposed permanent code defaults.
+      3. When `{{inputs.require_human_approval}}` == `"true"`, ask the human
+         operator explicitly whether to approve graduation and launch the
+         bounded graduation `/nectere` coding swarm.
+      4. Emit `GRADUATION_APPROVED: <experiment_id>` ONLY after explicit human
+         approval is confirmed; otherwise emit `GRADUATION_DEFERRED`.
+
+  - id: graduation_coding_swarm
+    name: Bounded Graduation /nectere Coding Swarm
+    depends_on:
+      - node: graduation_approval_gate
+        outcome: accepted
+    condition: 'contains(nodes.graduation_approval_gate.output, "GRADUATION_APPROVED")'
+    agent: nexum-worker
+    model: Gemini Pro Next
+    session_mode: new_session
+    swarm_mode: nexum
+    permission_policy: yolo
+    goal: >-
+      Execute a bounded Nectere Nexum coding swarm to permanently promote the
+      approved experiment treatment into code, add verification tests, pass
+      TestNoInternalLeaks, and mark the experiment graduated via dag-ctl exp graduate.
+    acceptance_criteria: >-
+      All coding swarm tasks settled with cross-family independent witness
+      approvals, unit/race tests and TestNoInternalLeaks passing with 0
+      findings, dag-ctl exp graduate executed, and GRADUATION_LANDED emitted.
+    prompt: |
+      Human approval granted for graduation:
+      {{nodes.graduation_approval_gate.output}}
+
+      Execute a bounded `/nectere` coding swarm (`nex_*` MCP tools only):
+      1. Call `nex_swarm_init(title="Graduate Experiment", auto_settle=true,
+         auto_dispatch=true, default_witness_strategy="cross_family",
+         default_witness_count=2)` keeping <=4 active archetypes for small
+         swarms.
+      2. Declare disjoint tasks (`nex_task_create`) to fold the winning flag or
+         policy behavior into default code paths, update targeted tests, and
+         verify `go test ./...` + `TestNoInternalLeaks` (`0` findings).
+      3. Spawn cross-family read-only verifiers (`start_parked: true`) and
+         workers (`model: "auto"`), park with `nex_wait(wake_mode="events")`,
+         and close cleanly via `nex_worker_manage(action="finish",
+         status="completed", kill_members=true)`.
+      4. Mark the experiment graduated via:
+         `dag-ctl exp graduate <id> --reason "human approved; landed graduation coding swarm" --json`.
+      5. Emit `GRADUATION_LANDED: <experiment_id>` with commit/test evidence.
+
+  - id: epoch_bump_and_canary_rollout
+    name: Runtime Epoch Bump & Canary Rolling Hot-Swap
+    depends_on:
+      - node: graduation_coding_swarm
+        outcome: accepted
+    condition: 'contains(nodes.graduation_coding_swarm.output, "GRADUATION_LANDED")'
+    agent: experimenter
+    model: Gemini Flash Next
+    session_mode: new_session
+    permission_policy: yolo
+    goal: >-
+      Bump the runtime epoch in jev_runtime_epochs and perform a canary-gated
+      rolling hot-swap rollout across configured targets.
+    acceptance_criteria: >-
+      dag-ctl exp epoch bump succeeds, scripts/exp_fleet_rollout.sh dry-run and
+      canary/fleet health checks pass (when rollout targets are supplied), and
+      new runtime epoch + health verification receipts are emitted.
+    prompt: |
+      Graduation coding swarm completed:
+      {{nodes.graduation_coding_swarm.output}}
+
+      Canary target: `{{inputs.canary_target}}`
+      Fleet rollout targets: `{{inputs.rollout_targets}}`
+
+      1. Record the new runtime epoch:
+         `dag-ctl exp epoch bump --reason "graduate <experiment_id>" --graduated-id <experiment_id> --git-sha "$(git rev-parse --short HEAD)" --json`
+      2. Run `scripts/exp_fleet_rollout.sh --dry-run` with any configured
+         `--canary` / `--targets` flags to verify the rollout plan.
+      3. If `{{inputs.canary_target}}` or `{{inputs.rollout_targets}}` is
+         non-empty, execute `scripts/exp_fleet_rollout.sh` to hot-swap the
+         canary first, verify health, and roll out to remaining targets.
+      4. Verify `dag-ctl exp epoch --json` and report the new epoch and rollout
+         health results.

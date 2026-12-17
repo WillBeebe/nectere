@@ -142,6 +142,7 @@ var manualProfiles = map[string]string{
 	"breach-incomplete-salvager":      "Confirm failed work is ready for partial closeout.",
 	"liveness-deadlock-healer":        "Use the dedicated healer recovery path.",
 	"dynamic-steering-controller":     "Requires a large swarm and explicit steering authority.",
+	"experimenter":                    "Choose experiment evaluation, promotion, and rollout runs explicitly.",
 	"mobile-accord-concierge":         "Choose mobile delivery for an owner decision explicitly.",
 	"comlink-remote-executor":         "Confirm the remote target, isolation and transfer scope.",
 	"federated-verifier-guild":        "Requires an authorized independent remote verifier.",

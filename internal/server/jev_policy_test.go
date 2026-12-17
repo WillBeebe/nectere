@@ -341,4 +341,27 @@ func TestTelemetryJevPolicy_UnavailableAndInMemoryFallback(t *testing.T) {
 	if !diskResp.Persisted || !diskResp.HasOverride || diskResp.Compact.Mode != swarm.TaperModeActive || diskResp.Compact.TreatmentPct != 100 {
 		t.Fatalf("unexpected disk-only response: %+v", diskResp)
 	}
+
+	// Taper experiment_id round-trips on wire JSON and rejects invalid values with 400.
+	var expResp JevRuntimePolicyResponse
+	if code := hDisk.recJSON(t, http.MethodPost, "/api/telemetry/jev/policy", map[string]any{
+		"taper": map[string]any{"experiment_id": "  taper-wire-v2  "},
+	}, &expResp); code != http.StatusOK {
+		t.Fatalf("POST taper.experiment_id status=%d", code)
+	}
+	if expResp.Taper.ExperimentID != "taper-wire-v2" {
+		t.Fatalf("Taper.ExperimentID = %q, want taper-wire-v2", expResp.Taper.ExperimentID)
+	}
+	rawExp := hDisk.doRec(http.MethodGet, "/api/telemetry/jev/policy", nil)
+	if !strings.Contains(rawExp.Body.String(), `"experiment_id":"taper-wire-v2"`) {
+		t.Fatalf("GET missing taper experiment_id in body: %s", rawExp.Body.String())
+	}
+	for _, bad := range []string{strings.Repeat("x", 129), "bad\nid"} {
+		rec := hDisk.doRec(http.MethodPost, "/api/telemetry/jev/policy", map[string]any{
+			"taper": map[string]any{"experiment_id": bad},
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid taper.experiment_id %q got %d, want 400", bad, rec.Code)
+		}
+	}
 }

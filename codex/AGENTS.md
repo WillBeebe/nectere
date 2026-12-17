@@ -29,7 +29,7 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 2. **Return results to the user.** In the chat that launched a swarm, call `nex_swarm_status(status_digest="start")`. While work is in flight, repeat with the latest `status_digest`, `after_seq` set to `swarm.board_seq` and `wait_seconds=20`. Read the report artifacts, complete the configured reviews, and summarize findings, file changes, and verification in that chat. Background members may park with `nex_wait`.
 3. **Dirty Workspace Etiquette (`nex_workspace`):** Never revert peer dirty files, run `git add -A`, or run `git checkout -- .` when sibling sessions are active.
 
-## Bundled LLM Agent Profiles (`codex/agents/*.toml`, 32 Total)
+## Bundled LLM Agent Profiles (`codex/agents/*.toml`, 33 Total)
 
 | Agent | Default Role | Effort | Sandbox | Artifact |
 | --- | --- | --- | --- | --- |
@@ -44,6 +44,7 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 | `dag-coordinator` | `coordinator` | `medium` | `read-only` | `agents/dag-coordinator.toml` |
 | `dynamic-steering-controller` | `operator` | `medium` | `read-only` | `agents/dynamic-steering-controller.toml` |
 | `emergent-knowledge-crystallizer` | `worker` | `medium` | `read-only` | `agents/emergent-knowledge-crystallizer.toml` |
+| `experimenter` | `operator` | `medium` | `workspace-write` | `agents/experimenter.toml` |
 | `external-ci-incident-responder` | `worker` | `medium` | `workspace-write` | `agents/external-ci-incident-responder.toml` |
 | `federated-verifier-guild` | `verifier` | `medium` | `read-only` | `agents/federated-verifier-guild.toml` |
 | `fractal-subswarm-architect` | `worker` | `high` | `read-only` | `agents/fractal-subswarm-architect.toml` |
