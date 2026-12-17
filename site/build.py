@@ -20,6 +20,12 @@ assets = (
     "agents.md",
     "favicon.png",
     "favicon.ico",
+    "player/index.html",
+    "player/logo.svg",
+    "player/player.css",
+    "player/sound.js",
+    "player/execution.js",
+    "player/player.js",
 )
 
 
@@ -44,6 +50,7 @@ def build(out, ref="main"):
         src = root / name
         if not src.is_file() or src.stat().st_size == 0:
             raise FileNotFoundError(f"Missing or empty required site asset: {src}")
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
         if name in ("index.html", "agents.md"):
             text = src.read_text(encoding="utf-8").replace("{{SOURCE_VERSION}}", "v" + escape(version))
             text = re.sub(re.escape(github + "/blob/main/") + r'([^"\s)]+)',

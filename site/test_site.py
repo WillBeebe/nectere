@@ -28,6 +28,13 @@ class SiteLinks(unittest.TestCase):
             else:
                 self.assertIn(link.fragment, ids, url)
 
+    def test_player_assets(self):
+        self.assertIn('href="./player/index.html"', self.page)
+        player = self.out / "player"
+        html = (player / "index.html").read_text(encoding="utf-8")
+        for url in re.findall(r'(?:href|src)="([^"]+)"', html):
+            self.assertTrue((player / url).is_file(), url)
+
     def test_guide_destinations(self):
         web = f"{build.github}/blob/{self.ref}/docs/fari.md#coordination-over-comlink"
         brief = (self.out / "agents.md").read_text(encoding="utf-8")

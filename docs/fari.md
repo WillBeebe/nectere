@@ -98,6 +98,25 @@ A member’s dashboard details can show the [enrollment policy](../internal/swar
 
 The dashboard requests `GET /api/swarms/{id}/members/{name}/pin-replay` on demand. [Replay](../internal/swarm/member_pin_policy.go) reruns the saved facts against the compiled rule without changing the swarm. A `match` confirms consistency with that rule. `different_source` reports a policy revision, `changed` reports a result mismatch, and `unavailable` indicates a missing record. Replay cannot authenticate the saved facts.
 
+## Step through a Fari program
+
+Run `go run ./tools/fari-player` from the Nectere checkout and open
+`http://127.0.0.1:8765/player/`. The player builds its own Go compiler from
+`../fari/wire`. Set `FARI_WIRE` to use another trusted checkout with
+[`-trace` support](https://github.com/WillBeebe/fari/blob/main/docs/source.md#trace-a-go-program).
+
+In **Run**, paste a file or try `echo_loop.fari`. Press Play to run it or
+use the right arrow to advance one instruction. The trace shows each
+comparison result and loop pass. Change `answer != call` to `answer == call`
+to see `break` stop the loop after the first echo. Editing stops a run.
+Select a decision when a file defines several. Inputs use their source defaults.
+
+The runner compiles and executes the program locally in a temporary directory.
+Streams use `-plan`, so routes stay offline and proposed writes are discarded.
+Actors run without a durable mailbox and their events play back independently
+of their deadlines. **Source** plays the entire text without executing it.
+That mode is also available by opening `site/player/index.html` directly.
+
 ## Hear a storage decision
 
 [state_dirty_projection.fari](../internal/swarm/state_dirty_projection.fari)
