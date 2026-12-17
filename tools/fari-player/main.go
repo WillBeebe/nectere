@@ -140,11 +140,12 @@ func (p *player) run(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case p.slots <- struct{}{}:
-		defer func() { <-p.slots }()
 	default:
 		send(map[string]string{"error": "Three runs are already active. Stop one and try again."})
 		return
 	}
+	release := sync.OnceFunc(func() { <-p.slots })
+	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
 	id := rand.Text()
@@ -152,7 +153,10 @@ func (p *player) run(w http.ResponseWriter, r *http.Request) {
 	if send(map[string]any{"id": id, "actors": actors}) != nil {
 		return
 	}
-	if err := p.execute(ctx, input, id, actors, send); err != nil {
+	err = p.execute(ctx, input, id, actors, send)
+	// The client can start another run as soon as it sees the final frame.
+	release()
+	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = errors.New("Run exceeded 20 minutes")
 		}

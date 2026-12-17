@@ -67,6 +67,33 @@ PROGRAM
 chmod 700 program
 `
 
+type slotRecorder struct {
+	*httptest.ResponseRecorder
+	player *player
+	active int
+}
+
+func (r *slotRecorder) Flush() {
+	r.active = len(r.player.slots)
+	r.ResponseRecorder.Flush()
+}
+
+func TestReleaseSlotBeforeFinalFrame(t *testing.T) {
+	p := &player{dir: t.TempDir(), slots: make(chan struct{}, 1)}
+	p.faric = filepath.Join(p.dir, "faric")
+	if err := os.WriteFile(p.faric, []byte(fakeCompiler), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{"fari 3\nspawn singer", "invalid"} {
+		data, _ := json.Marshal(request{Source: src})
+		w := &slotRecorder{ResponseRecorder: httptest.NewRecorder(), player: p}
+		p.run(w, httptest.NewRequest("POST", "/api/run", strings.NewReader(string(data))))
+		if !w.Flushed || w.active != 0 {
+			t.Fatalf("slot still occupied when client received final frame for %q", src)
+		}
+	}
+}
+
 func TestNativeProtocol(t *testing.T) {
 	p := &player{dir: t.TempDir(), slots: make(chan struct{}, 1)}
 	p.faric = filepath.Join(p.dir, "faric")
