@@ -1313,6 +1313,7 @@
           const notModified = Boolean(d && d._notModified === true);
           const curBeforeSet = view();
           if (notModified && curBeforeSet.activeSwarm?.swarm_id === targetId && curBeforeSet.boardLoaded) {
+            N.runPlayback?.sync(curBeforeSet);
             if (curBeforeSet.consecutiveErrors > 0) markSynced();
             return;
           }
@@ -1352,6 +1353,7 @@
       if (!(await syncBoardForActiveSwarm(v1.activeSwarm, fetchOpts, seq)) || isAborted()) return;
       N.syncSseSwarmId?.();
       const v2 = view();
+      N.runPlayback?.sync(v2);
       if (!hasStore() && v2.activeSwarm && v2.swarmUsageSwarmId !== v2.activeSwarm.swarm_id) {
         const cached = N.api?.lruGetUsage?.(C.S.swarmUsageCache, v2.activeSwarm.swarm_id);
         if (cached?.data) applySwarmUsage(v2.activeSwarm.swarm_id, cached.data, false);

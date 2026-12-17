@@ -26,6 +26,14 @@
 
   <div class="app">
     <header id="app-topbar" class="topbar">
+      <div id="playback-tools">
+        <button id="listen-live" class="btn-ghost btn-sm" type="button" aria-pressed="false" title="Listen for new swarm activity in Fari notes">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 11a8 8 0 0 1 16 0M2 11v4q0 2 2 2h2v-7H2Zm16 0v4q0 2-2 2h-2v-7h4Z"/></svg><span>Listen</span>
+        </button>
+        <button id="replay-open" class="btn-ghost btn-sm" type="button" aria-haspopup="dialog" aria-controls="replay">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v5h5M3 8a7.5 7.5 0 1 1 1 6M9 7l4 3-4 3Z"/></svg>Replay
+        </button>
+      </div>
       <div id="freshness-anchor" class="popover-anchor">
         <button id="freshness-btn" type="button" class="freshness-btn" aria-expanded="false" aria-controls="freshness-popover" aria-label="Connection and sync status">
           <span id="freshness-dot" class="status-dot muted" aria-hidden="true"></span>
@@ -210,7 +218,7 @@
         <div id="swarm-workspace" class="board-surface hidden">
           <div class="board-header-shell">
             <div class="board-subtab-row">
-              <div class="board-subtab-actions">
+              <div id="board-actions" class="board-subtab-actions">
                 <button id="sw-outcome-toggle" type="button" class="btn-ghost btn-sm hidden" aria-haspopup="dialog" aria-controls="sw-outcome">Progress</button>
                 <button id="btn-swarm-team" type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="plan-detail">Team <span id="subtab-members-badge" class="tnum"></span></button>
               </div>
@@ -370,6 +378,48 @@
       </section>
     </main>
   </div>
+
+  <dialog id="replay" class="plan-dialog" aria-labelledby="replay-title">
+    <div class="replay-head">
+      <h2 id="replay-title">Run replay</h2>
+      <select id="replay-source" aria-label="Choose a swarm or pipeline run"></select>
+      <form method="dialog"><button class="btn-ghost btn-icon" autofocus aria-label="Close replay">×</button></form>
+    </div>
+    <div class="replay-toolbar">
+      <button id="replay-play" class="btn-primary" type="button">Play</button>
+      <button id="replay-prev" class="btn-ghost btn-icon" type="button" aria-label="Previous event" title="Previous event">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4v12m12-12L7 10l9 6Z"/></svg>
+      </button>
+      <button id="replay-next" class="btn-ghost btn-icon" type="button" aria-label="Next event" title="Next event">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 4v12M4 4l9 6-9 6Z"/></svg>
+      </button>
+      <select id="replay-speed" aria-label="Playback speed" title="Fit plays the run in up to 24 seconds">
+        <option value="fit">Fit</option><option value="1">1×</option><option value="4">4×</option>
+        <option value="16">16×</option><option value="60">60×</option><option value="300">300×</option>
+      </select>
+      <button id="replay-live" class="btn-ghost btn-sm" type="button" aria-pressed="false">Live</button>
+      <div class="replay-volume">
+        <button id="replay-audio" class="btn-ghost btn-sm" type="button" aria-pressed="false">Sound off</button>
+        <input id="replay-volume" type="range" aria-label="Volume" min="0" max="100" value="50">
+      </div>
+    </div>
+    <div class="replay-summary">
+      <span id="replay-counts"></span>
+      <span class="tnum" id="replay-clock"></span>
+    </div>
+    <div class="replay-chart">
+      <div class="replay-scale">
+        <span id="replay-position" class="tnum"></span>
+        <input id="replay-seek" type="range" min="0" max="1" value="0" aria-label="Seek through the recorded run">
+      </div>
+      <div id="replay-lanes" tabindex="0" aria-label="Task timeline"></div>
+    </div>
+    <div class="replay-now">
+      <span id="replay-time" class="tnum"></span><strong id="replay-event"></strong>
+    </div>
+    <p id="replay-note" class="muted-text"></p>
+    <p id="replay-warning" role="status"></p>
+  </dialog>
 
   <dialog id="confirm-dialog" class="modal-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
     <div class="modal-content">

@@ -459,6 +459,8 @@ func (s *Server) routes() {
 		{"POST /api/pipelines/validate", s.handleValidatePipeline},
 		{"POST /api/pipelines/save", s.handleSavePipeline},
 		{"GET /api/runs", jsonOK("runs", func() any { return s.cfg.Manager.ListRuns() })},
+		{"GET /api/playback/runs", s.handlePlayback},
+		{"GET /api/playback/runs/{id}", s.handlePlayback},
 		{"POST /api/runs", s.handleStartRun},
 		{"GET /api/runs/{id}", s.runHandler(http.StatusOK, func(_ context.Context, m *engine.Manager, id string) (*engine.RunState, int, error) {
 			if st, ok := m.GetRun(id); ok {

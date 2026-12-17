@@ -523,11 +523,12 @@
     for (const ch of (node.children || [])) collectTreeSwarmIds(ch, out);
   }
   function getSseStreamFilter() {
+    const runId = N.runPlayback?.liveRunId();
     if (!qs('swarm-switcher-popover')?.classList.contains('hidden')) return '';
     if (N.store && N.selectors?.selectSseStreamFilterParams) {
       const p = N.selectors.selectSseStreamFilterParams(N.store.getState());
       if (!p?.swarmIds?.length || p.swarmIds.length > 64) return '';
-      return { swarmIds: p.swarmIds, ws: N.api.normalizeWorkspaceKey?.(p.rawWs) || '*', includeNew: Boolean(p.includeNew) };
+      return { swarmIds: p.swarmIds, ws: N.api.normalizeWorkspaceKey?.(p.rawWs) || '*', includeNew: Boolean(p.includeNew), runId };
     }
     const sw = S.activeSwarm;
     const idSet = new Set();
@@ -541,7 +542,7 @@
     const swarmIds = Array.from(idSet).sort();
     if (!swarmIds.length || swarmIds.length > 64) return '';
     const rawWs = sw?.workspace_uris?.[0] || S.workspaceUris?.[0] || '';
-    return { swarmIds, ws: N.api.normalizeWorkspaceKey?.(rawWs) || '*', includeNew: true };
+    return { swarmIds, ws: N.api.normalizeWorkspaceKey?.(rawWs) || '*', includeNew: true, runId };
   }
   function syncSseSwarmId() {
     (eventStream?.setFilter || eventStream?.setSwarmId)?.(getSseStreamFilter());
@@ -549,7 +550,12 @@
   N.syncSseSwarmId = syncSseSwarmId;
   const eventStream = N.api.createEventStream({
     getStreamFilter: getSseStreamFilter,
-    onReconnect: () => { if (!document.hidden) N.swarm.refresh({ background: true }); },
+    onReconnect: () => {
+      if (!document.hidden) {
+        N.swarm.refresh({ background: true });
+        N.runPlayback?.refresh();
+      }
+    },
     onStatus: (mode) => {
       if (N.store && N.actions?.streamModeSet) {
         N.store.dispatch(N.actions.streamModeSet(mode));
@@ -560,6 +566,7 @@
     },
     onEvent: (eventName, payload = {}) => {
       if (document.hidden) return;
+      if (eventName === 'run') return N.runPlayback?.refresh(payload.run_id);
       if (eventName === 'prefs') {
         if (N.store && N.actions?.prefsSseEvent) {
           const prevTex = N.store.getState().prefs.graphBgTexture;
@@ -676,6 +683,7 @@
     eventStream.resume();
     syncNow();
   });
+  N.runPlayback?.bind();
   N.api.getDriver?.().catch(() => {});
   refreshHealth(true);
   loadModels();

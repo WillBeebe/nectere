@@ -39,7 +39,7 @@ var appJSManifest = []appJSFamily{
 	},
 	{
 		name:    "format",
-		modules: []string{"assets/js/01_format.js"},
+		modules: []string{"assets/js/01_format.js", "assets/js/01_listen.js"},
 	},
 	{
 		name:    "api",
@@ -74,6 +74,7 @@ var appJSManifest = []appJSFamily{
 			"assets/js/05_swarm_overview.js",
 			"assets/js/05_swarm_panels.js",
 			"assets/js/05_swarm_peers.js",
+			"assets/js/05_swarm_timeline.js",
 			"assets/js/05_swarm_events.js",
 		},
 	},
@@ -83,6 +84,10 @@ var appJSManifest = []appJSFamily{
 			"assets/js/06_workspace_graph.js",
 			"assets/js/06_workspace_graph_render.js",
 		},
+	},
+	{
+		name:    "playback",
+		modules: []string{"assets/js/07_timeline.js", "assets/js/07_playback.js"},
 	},
 	{
 		name:    "boot",
@@ -294,7 +299,10 @@ func statLiveAsset(liveDir, name string) ([]assetFileSig, bool) {
 }
 
 func statLiveAssetForModules(liveDir, name string, modules []string) ([]assetFileSig, bool) {
-	if name == "app.js" {
+	if name == "assets/styles.css" {
+		modules = []string{name, "assets/plan.css"}
+	}
+	if name == "app.js" || name == "assets/styles.css" {
 		if len(modules) == 0 {
 			return nil, false
 		}
@@ -358,6 +366,12 @@ func (s *Server) serveLiveAsset(w http.ResponseWriter, r *http.Request, liveDir,
 		raw, err = buildAppJSFromDirModules(liveDir, modules)
 	} else {
 		raw, err = os.ReadFile(filepath.Join(liveDir, strings.TrimPrefix(name, "assets/")))
+		// Keep checkout-backed dashboards identical to the embedded stylesheet.
+		if err == nil && name == "assets/styles.css" {
+			var plan []byte
+			plan, err = os.ReadFile(filepath.Join(liveDir, "plan.css"))
+			raw = append(append(raw, '\n'), plan...)
+		}
 	}
 	if err != nil || len(raw) == 0 {
 		return false

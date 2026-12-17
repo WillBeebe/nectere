@@ -752,6 +752,9 @@
     const anchor = qs('freshness-anchor');
     const topbar = qs('app-topbar');
     const heroActions = qs('swarm-hero-actions');
+    const playback = qs('playback-tools');
+    const host = swarmActive ? qs('board-actions') : topbar;
+    if (playback && host && playback.parentNode !== host) host.appendChild(playback);
     if (!anchor) return;
     if (swarmActive && heroActions) {
       if (anchor.parentNode !== heroActions) {
