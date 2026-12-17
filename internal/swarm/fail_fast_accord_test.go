@@ -318,13 +318,13 @@ func TestFailFastAccordDeadlockFallbackUnlockVerifyAndExport(t *testing.T) {
 
 	// Execute all unlocked fallback tasks through Nexum CoordinationStore.Claim + WitnessReview + ResolveTask.
 	for _, tn := range []string{"t_opt_b", "t_deadlocked_phase"} {
-		f.claim(tn, wExec.Name)
+		f.claim(tn, wExec.Name, func(r *ClaimTaskRequest) { r.AllowMultiLease = true })
 		f.complete(tn, wExec.Name, va.Name, "completed "+tn)
 	}
 	if st := f.state().Tasks["t_downstream"].Status; st != TaskStatusUnclaimed {
 		t.Fatalf("t_downstream status=%q after t_opt_b completion, want unclaimed", st)
 	}
-	f.claim("t_downstream", wExec.Name)
+	f.claim("t_downstream", wExec.Name, func(r *ClaimTaskRequest) { r.AllowMultiLease = true })
 	f.complete("t_downstream", wExec.Name, va.Name, "completed downstream")
 
 	f.complete("u_running", wExec.Name, va.Name, "completed upstream")

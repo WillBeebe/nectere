@@ -22,18 +22,20 @@ import (
 const (
 	// defaultWatchdogSupervisorModel uses dynamic Flash Lite (with quota spillover to flash-next)
 	// for fast, ultra-low-cost ask_question interception.
-	defaultWatchdogSupervisorModel      = "flash-lite"
-	defaultWitnessStallTimeout          = 45 * time.Second
-	defaultWitnessEscalateTimeout       = 90 * time.Second
-	defaultRemoteWitnessEscalateTimeout = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
-	defaultActiveStallTimeout           = 35 * time.Second
-	defaultRemoteActiveTimeout          = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
-	defaultRemoteDialingGracePeriod     = 47 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
-	defaultWatchdogPeriodicTick         = 10 * time.Second
-	defaultReadyStarvationTimeout       = 90 * time.Second
-	defaultReadyStarvationCooldown      = 5 * time.Minute
-	defaultGhostWorkingTimeout          = 120 * time.Second
-	maxRetainedMapClearLen              = 256
+	defaultWatchdogSupervisorModel        = "flash-lite"
+	defaultWitnessStallTimeout            = 45 * time.Second
+	defaultWitnessEscalateTimeout         = 90 * time.Second
+	defaultRemoteWitnessEscalateTimeout   = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
+	defaultActiveStallTimeout             = 35 * time.Second
+	defaultWaitingActiveLeaseStallTimeout = 2 * time.Minute
+	defaultRemoteActiveTimeout            = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
+	defaultRemoteDialingGracePeriod       = 47 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
+	defaultWatchdogPeriodicTick           = 10 * time.Second
+	defaultReadyStarvationTimeout         = 90 * time.Second
+	defaultReadyStarvationCooldown        = 5 * time.Minute
+	defaultGhostWorkingTimeout            = 120 * time.Second
+	defaultSwarmQuiescenceTimeout         = 2 * time.Minute
+	maxRetainedMapClearLen                = 256
 )
 
 func clearOrShrinkMap[K comparable, V any](m map[K]V) map[K]V {
@@ -55,22 +57,24 @@ func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string
 // (with horizontal quota spillover or vertical escalation up the cost ladder), and enforcing a 90s
 // witness liveness fallback for reported tasks.
 type Watchdog struct {
-	source                       WatchSource
-	commands                     WatchCommands
-	resolveSupervisor            func(context.Context) (lsclient.ResolvedModel, error)
-	isLite                       func(string, string) bool
-	annealThreshold              uint32
-	activeSwarm                  atomic.Bool
-	ls                           host.Supervision
-	pollInterval                 time.Duration
-	witnessStallTimeout          time.Duration
-	witnessEscalateTimeout       time.Duration
-	remoteWitnessEscalateTimeout time.Duration
-	activeStallTimeout           time.Duration
-	remoteActiveTimeout          time.Duration
-	readyStarvationTimeout       time.Duration
-	ghostWorkingTimeout          time.Duration
-	periodicInterval             time.Duration
+	source                         WatchSource
+	commands                       WatchCommands
+	resolveSupervisor              func(context.Context) (lsclient.ResolvedModel, error)
+	isLite                         func(string, string) bool
+	annealThreshold                uint32
+	activeSwarm                    atomic.Bool
+	ls                             host.Supervision
+	pollInterval                   time.Duration
+	witnessStallTimeout            time.Duration
+	witnessEscalateTimeout         time.Duration
+	remoteWitnessEscalateTimeout   time.Duration
+	activeStallTimeout             time.Duration
+	waitingActiveLeaseStallTimeout time.Duration
+	remoteActiveTimeout            time.Duration
+	readyStarvationTimeout         time.Duration
+	ghostWorkingTimeout            time.Duration
+	swarmQuiescenceTimeout         time.Duration
+	periodicInterval               time.Duration
 
 	tickMu                sync.Mutex
 	closed                bool
@@ -84,6 +88,7 @@ type Watchdog struct {
 	readyStarvedSince     map[string]time.Time
 	readyStarvedEscalated map[string]time.Time
 	ghostRecoveredAt      map[string]time.Time
+	quiescentEscalated    map[string]time.Time
 	peerDialingSince      map[string]time.Time
 	reconcileCooldown     map[string]time.Time
 	lastPeriodicAt        time.Time
@@ -121,6 +126,7 @@ func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision
 		remoteActiveTimeout:          defaultRemoteActiveTimeout,
 		readyStarvationTimeout:       defaultReadyStarvationTimeout,
 		ghostWorkingTimeout:          defaultGhostWorkingTimeout,
+		swarmQuiescenceTimeout:       defaultSwarmQuiescenceTimeout,
 		periodicInterval:             defaultWatchdogPeriodicTick,
 		handledSteps:                 make(map[string][32]byte),
 		lastStepCount:                make(map[string]uint32),
@@ -131,6 +137,7 @@ func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision
 		readyStarvedSince:            make(map[string]time.Time),
 		readyStarvedEscalated:        make(map[string]time.Time),
 		ghostRecoveredAt:             make(map[string]time.Time),
+		quiescentEscalated:           make(map[string]time.Time),
 		peerDialingSince:             make(map[string]time.Time),
 		reconcileCooldown:            make(map[string]time.Time),
 		coordConvs:                   make(map[string]string),
@@ -196,6 +203,24 @@ func (w *Watchdog) SetGhostWorkingTimeout(d time.Duration) {
 	}
 	w.mu.Lock()
 	w.ghostWorkingTimeout = d
+	w.mu.Unlock()
+}
+
+func (w *Watchdog) SetWaitingActiveLeaseStallTimeout(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.waitingActiveLeaseStallTimeout = d
+	w.mu.Unlock()
+}
+
+func (w *Watchdog) SetSwarmQuiescenceTimeout(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.swarmQuiescenceTimeout = d
 	w.mu.Unlock()
 }
 
@@ -310,6 +335,10 @@ func (w *Watchdog) Tick() bool {
 		remoteWitnessEscalateTimeout = defaultRemoteWitnessEscalateTimeout
 	}
 	activeTimeout := w.activeStallTimeout
+	waitingActiveTimeout := w.waitingActiveLeaseStallTimeout
+	if waitingActiveTimeout <= 0 && activeTimeout > 0 {
+		waitingActiveTimeout = max(activeTimeout, defaultWaitingActiveLeaseStallTimeout)
+	}
 	remoteActiveTimeout := w.remoteActiveTimeout
 	if remoteActiveTimeout <= 0 {
 		remoteActiveTimeout = defaultRemoteActiveTimeout
@@ -322,6 +351,10 @@ func (w *Watchdog) Tick() bool {
 	if ghostTimeout <= 0 {
 		ghostTimeout = defaultGhostWorkingTimeout
 	}
+	quiescenceTimeout := w.swarmQuiescenceTimeout
+	if quiescenceTimeout <= 0 {
+		quiescenceTimeout = defaultSwarmQuiescenceTimeout
+	}
 	periodicInterval := w.periodicInterval
 	if periodicInterval <= 0 {
 		periodicInterval = defaultWatchdogPeriodicTick
@@ -330,15 +363,21 @@ func (w *Watchdog) Tick() bool {
 	hasHook := w.periodicHook != nil
 	w.mu.Unlock()
 
-	snapshot := w.source.Observe(w.stopCtx, WatchRequest{WitnessStall: stallTimeout, ActiveStall: activeTimeout, GhostWorking: ghostTimeout})
+	snapshot := w.source.Observe(w.stopCtx, WatchRequest{
+		WitnessStall:       stallTimeout,
+		ActiveStall:        activeTimeout,
+		WaitingActiveStall: waitingActiveTimeout,
+		GhostWorking:       ghostTimeout,
+		SwarmQuiescence:    quiescenceTimeout,
+	})
 	now := snapshot.Now
 	w.activeSwarm.Store(snapshot.HasActive)
 	runPeriodic := lastPeriodic.IsZero() || now.Sub(lastPeriodic) >= periodicInterval
 
 	targets, pendingWakes, stalledReviews, stalledActive, allActiveLeaseKeys := snapshot.Members, snapshot.PendingWakes, snapshot.StalledReviews, snapshot.StalledActive, snapshot.ActiveLeaseKeys
-	starvedReady, ghostWorkers := snapshot.StarvedReady, snapshot.GhostWorkers
+	starvedReady, ghostWorkers, quiescentSwarms := snapshot.StarvedReady, snapshot.GhostWorkers, snapshot.QuiescentSwarms
 	w.processStarvedReadyTasks(starvedReady, now, readyTimeout)
-	if len(targets) == 0 && len(pendingWakes) == 0 && len(stalledReviews) == 0 && len(stalledActive) == 0 && len(ghostWorkers) == 0 {
+	if len(targets) == 0 && len(pendingWakes) == 0 && len(stalledReviews) == 0 && len(stalledActive) == 0 && len(ghostWorkers) == 0 && len(quiescentSwarms) == 0 {
 		cooldown := 2500 * time.Millisecond
 		if w.pollInterval*3 < cooldown {
 			cooldown = w.pollInterval * 3
@@ -354,6 +393,7 @@ func (w *Watchdog) Tick() bool {
 		w.activeRecovered = clearOrShrinkMap(w.activeRecovered)
 		w.activeEscalated = clearOrShrinkMap(w.activeEscalated)
 		w.ghostRecoveredAt = clearOrShrinkMap(w.ghostRecoveredAt)
+		w.quiescentEscalated = clearOrShrinkMap(w.quiescentEscalated)
 		for ckey, ts := range w.reconcileCooldown {
 			if now.Sub(ts) >= cooldown {
 				delete(w.reconcileCooldown, ckey)
@@ -865,6 +905,54 @@ func (w *Watchdog) Tick() bool {
 		w.recoverGhostWorkingAsync(gw, sum.Status, ghostTimeout)
 	}
 
+	// 3d. Swarm-quiescence escalation: if an active non-paused swarm still holds active
+	//     non-delegated tasks while every live non-coordinator member is explicitly parked
+	//     with no pending wakes past swarmQuiescenceTimeout, escalate once to @coordinator
+	//     and re-wake idle parked lease-holders.
+	activeQuiescentKeys := make(map[string]bool, len(quiescentSwarms))
+	for _, qs := range quiescentSwarms {
+		anyRunning := false
+		var idleHolders []QuiescentLeaseHolder
+		for _, lh := range qs.LeaseHolders {
+			if lh.ConvID == "" || IsComlinkConvID(lh.ConvID) {
+				continue
+			}
+			sum, hasSum := summaries[lh.ConvID]
+			if hasSum && !sum.Killed && strings.Contains(strings.ToUpper(strings.TrimSpace(sum.Status)), "RUNNING") {
+				anyRunning = true
+				break
+			}
+			if isTrajectoryIdleOrUnstarted(sum, hasSum) {
+				idleHolders = append(idleHolders, lh)
+			}
+		}
+		if anyRunning {
+			continue
+		}
+		qkey := qs.SwarmID + ":" + qs.LeaseKey
+		activeQuiescentKeys[qkey] = true
+		w.mu.Lock()
+		if w.quiescentEscalated == nil {
+			w.quiescentEscalated = make(map[string]time.Time)
+		}
+		lastEsc, seen := w.quiescentEscalated[qkey]
+		if seen && now.Sub(lastEsc) < defaultReadyStarvationCooldown {
+			w.mu.Unlock()
+			continue
+		}
+		w.quiescentEscalated[qkey] = now
+		w.mu.Unlock()
+		qs.LeaseHolders = idleHolders
+		if w.commands != nil {
+			w.commands.Apply(w.stopCtx, WatchCommand{Kind: EscalateQuiescentSwarm, QuiescentSwarm: qs})
+		}
+		telemetry.Default().Emit(telemetry.Event{
+			Component: "watchdog",
+			Action:    "swarm_quiescent",
+			Outcome:   "escalated",
+		})
+	}
+
 	// 4. Prune stale tracking entries for finished/killed conversations, cleared wakes, and resolved tasks.
 	w.mu.Lock()
 	for scKey := range w.lastStepCount {
@@ -909,6 +997,11 @@ func (w *Watchdog) Tick() bool {
 	for gkey, ts := range w.ghostRecoveredAt {
 		if !activeGhostKeys[gkey] && now.Sub(ts) >= ghostCooldown {
 			delete(w.ghostRecoveredAt, gkey)
+		}
+	}
+	for qkey := range w.quiescentEscalated {
+		if !activeQuiescentKeys[qkey] {
+			delete(w.quiescentEscalated, qkey)
 		}
 	}
 	w.mu.Unlock()

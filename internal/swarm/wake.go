@@ -51,6 +51,7 @@ type wakeRequest struct {
 	urgentPeer   bool
 	fanIn        bool
 	commitment   bool
+	freshStatus  bool
 	debounce     time.Duration
 	cancelRemote bool
 	taskName     string
@@ -107,6 +108,7 @@ func (r wakeRequest) runtimeRequest() swarmruntime.WakeRequest {
 		UrgentPeer:   r.urgentPeer,
 		FanIn:        r.fanIn,
 		Commitment:   r.commitment,
+		FreshStatus:  r.freshStatus,
 		Debounce:     r.debounce,
 		CancelRemote: r.cancelRemote,
 		TaskName:     r.taskName,

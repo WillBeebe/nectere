@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // KillMemberResult summarizes teardown, optional transcript archival, and worktree inspection details.
@@ -549,13 +551,60 @@ func (m *Manager) ReadArchivedTranscript(swarmID, memberName string) ([]byte, st
 	return nil, "", fmt.Errorf("archived transcript for %s/%s: %w", swarmID, memberName, os.ErrNotExist)
 }
 
+// errVerifierBusyForRetirement is returned by retireIdleVerifier when a verifier
+// is no longer eligible for background retirement (e.g. received a new assignment).
+var errVerifierBusyForRetirement = errors.New("verifier has in-flight assignment; skipping retirement")
+
+func (ls *liveSwarm) verifierHasInFlightAssignmentLocked(name string) bool {
+	if ls == nil || !ls.aggregate.Hydrated() || name == "" {
+		return false
+	}
+	if ls.inFlightWitnessClaims[name] > 0 {
+		return true
+	}
+	guided := guidedReviewEnabledForSwarm(ls)
+	for _, t := range ls.aggregate.Tasks() {
+		if t == nil {
+			continue
+		}
+		if guided && isPreClaimTaskStatus(t.Status) &&
+			(slices.Contains(t.RequiredWitnesses, name) ||
+				(t.PendingReclaim != nil && slices.Contains(t.PendingReclaim.Witnesses, name))) {
+			return true
+		}
+		if (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) &&
+			slices.Contains(t.RequiredWitnesses, name) &&
+			!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == name }) {
+			return true
+		}
+	}
+	for _, ac := range ls.aggregate.Accords().Snapshot() {
+		if ac != nil && ac.Phase == nex.AccordPhaseOpen && slices.Contains(ac.Voters, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // KillMember terminates a worker conversation, best-effort archives its transcript.jsonl,
 // and cleans up its git worktree (refusing silent discard of unmerged changes unless forceWorktree is true).
 // Shared or Inherited verifiers are detached cleanly without cancelling live parent cascades.
 func (m *Manager) KillMember(ctx context.Context, swarmID, callerConvID, targetName string, forceWorktree bool) (*KillMemberResult, error) {
-	return m.killMemberEnrollment(ctx, swarmID, callerConvID, targetName, forceWorktree, time.Time{})
+	return m.killMemberEnrollmentWithOpts(ctx, swarmID, callerConvID, targetName, forceWorktree, time.Time{}, false)
 }
+
 func (m *Manager) killMemberEnrollment(ctx context.Context, swarmID, callerConvID, targetName string, forceWorktree bool, expectedEnrollment time.Time) (*KillMemberResult, error) {
+	return m.killMemberEnrollmentWithOpts(ctx, swarmID, callerConvID, targetName, forceWorktree, expectedEnrollment, false)
+}
+
+// retireIdleVerifier kills a verifier flagged NeedsRotation only if it still has
+// no in-flight witness assignment, in-flight claim, or open Accord ballot once
+// ls.mu is held, closing the TOCTOU window between deferred dispatch and teardown.
+func (m *Manager) retireIdleVerifier(ctx context.Context, swarmID, callerConvID, targetName string) (*KillMemberResult, error) {
+	return m.killMemberEnrollmentWithOpts(ctx, swarmID, callerConvID, targetName, false, time.Time{}, true)
+}
+
+func (m *Manager) killMemberEnrollmentWithOpts(ctx context.Context, swarmID, callerConvID, targetName string, forceWorktree bool, expectedEnrollment time.Time, onlyIfIdleVerifier bool) (*KillMemberResult, error) {
 
 	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
 	if err != nil && strings.TrimSpace(swarmID) != "" {
@@ -591,6 +640,10 @@ func (m *Manager) killMemberEnrollment(ctx context.Context, swarmID, callerConvI
 		cp := cloneMember(mem)
 		ls.mu.Unlock()
 		return &KillMemberResult{Member: cp}, nil
+	}
+	if onlyIfIdleVerifier && (mem.Role != RoleVerifier || !mem.NeedsRotation || ls.verifierHasInFlightAssignmentLocked(target)) {
+		ls.mu.Unlock()
+		return nil, errVerifierBusyForRetirement
 	}
 	teardown, err := ls.reserveMemberTeardownLocked(target)
 	if err != nil {
@@ -663,6 +716,10 @@ func (m *Manager) killMemberEnrollment(ctx context.Context, swarmID, callerConvI
 		ls.mu.Unlock()
 		return &KillMemberResult{Member: memCopy, WorktreeStatus: wtStatus, ArchivedTranscript: archivedPath}, fmt.Errorf("member @%s changed while teardown was in progress", target)
 	}
+	if onlyIfIdleVerifier && ls.verifierHasInFlightAssignmentLocked(target) {
+		ls.mu.Unlock()
+		return nil, errVerifierBusyForRetirement
+	}
 	if !isShared && (transport == TransportExec || activeconv.IsExecConvID(convID) || (memCopy != nil && (memCopy.ExecTokenID != "" || memCopy.ExecTokenGeneration > 0))) {
 		m.revokeExecMember(sid, target)
 	}
@@ -698,6 +755,9 @@ func (m *Manager) killMemberEnrollment(ctx context.Context, swarmID, callerConvI
 			MemberName: target,
 			UpdatedAt:  now.Format(time.RFC3339),
 		})
+	}
+	if m.waker != nil {
+		m.waker.CancelStale(sid, target, math.MaxUint64)
 	}
 	m.stopExecutable(sid, memCopy)
 	m.removeConvMembership(convID, sid)

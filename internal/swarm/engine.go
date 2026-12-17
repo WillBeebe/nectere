@@ -43,7 +43,8 @@ const (
 	maxAttentionEvents            = lifecycle.MaxAttentionEvents
 	maxSpawnBoardTextLen          = 240
 	maxReviewBoardTextLen         = 400
-	maxReworkDissentAssessmentLen = 1600
+	maxDissentReviewBoardTextLen  = 8192
+	maxReworkDissentAssessmentLen = 8192
 	defaultCompactBoardCap        = 240
 	defaultReadOptionsLimit       = 50
 	maxWakeTaskTextLen            = 2000
@@ -94,8 +95,10 @@ type liveSwarm struct {
 
 	// Per-task inFlightOp serialization, provisional witness load reservations, and
 	// last auto-dispatch failure/block reasons (guarded by ls.mu.Lock()).
-	aggregate        lifecycle.Aggregate
-	readyDispatchErr map[string]string
+	aggregate               lifecycle.Aggregate
+	readyDispatchErr        map[string]string
+	inFlightClaimByAssignee map[string]string // memberName -> taskName while ClaimTask unlocks for I/O
+	inFlightWitnessClaims   map[string]int    // witnessName -> active count while ClaimTask unlocks for I/O
 
 	// Fractal lineage tracker, lazy verifier pool vault reference, and post-unlock effect queue.
 	treeTracker           *rootTreeTracker
@@ -946,6 +949,8 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 	if m.watchdog != nil && pollInterval > 0 {
 		stall, escalate, activeStall := m.watchdog.Timing()
 		readyStarv, ghostWorking := m.watchdog.LivenessTiming()
+		waitingActiveStall := m.watchdog.WaitingActiveLeaseStallTimeout()
+		swarmQuiescence := m.watchdog.SwarmQuiescenceTimeout()
 		m.watchdog.Stop()
 		m.watchdog = newSwarmWatchdog(m, m.ls, pollInterval)
 		if stall > 0 {
@@ -957,11 +962,17 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 		if activeStall > 0 {
 			m.watchdog.SetActiveStallTimeout(activeStall)
 		}
+		if waitingActiveStall > 0 {
+			m.watchdog.SetWaitingActiveLeaseStallTimeout(waitingActiveStall)
+		}
 		if readyStarv > 0 {
 			m.watchdog.SetReadyStarvationTimeout(readyStarv)
 		}
 		if ghostWorking > 0 {
 			m.watchdog.SetGhostWorkingTimeout(ghostWorking)
+		}
+		if swarmQuiescence > 0 {
+			m.watchdog.SetSwarmQuiescenceTimeout(swarmQuiescence)
 		}
 		m.watchdog.Start()
 	}
@@ -1001,6 +1012,21 @@ func (m *Manager) SetReadyStarvationTimeoutForTests(d time.Duration) {
 func (m *Manager) SetGhostWorkingTimeoutForTests(d time.Duration) {
 	if m.watchdog != nil && d > 0 {
 		m.watchdog.SetGhostWorkingTimeout(d)
+	}
+}
+
+// SetWaitingActiveLeaseStallTimeoutForTests overrides the grace threshold before
+// recovering an explicitly parked worker holding a non-delegated active lease.
+func (m *Manager) SetWaitingActiveLeaseStallTimeoutForTests(d time.Duration) {
+	if m.watchdog != nil && d > 0 {
+		m.watchdog.SetWaitingActiveLeaseStallTimeout(d)
+	}
+}
+
+// SetSwarmQuiescenceTimeoutForTests overrides the swarm-quiescence escalation threshold for tests.
+func (m *Manager) SetSwarmQuiescenceTimeoutForTests(d time.Duration) {
+	if m.watchdog != nil && d > 0 {
+		m.watchdog.SetSwarmQuiescenceTimeout(d)
 	}
 }
 

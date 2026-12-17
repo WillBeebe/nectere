@@ -50,6 +50,19 @@ type wakeStepProbe struct {
 	hasBase       bool
 }
 
+type precondBackoffEntry struct {
+	failures    int
+	seq         uint64
+	lastFail    time.Time
+	nextAllowed time.Time
+}
+
+const (
+	defaultPrecondBackoffBase = 15 * time.Second
+	defaultPrecondBackoffMax  = 15 * time.Minute
+	maxPrecondBackoffEntries  = 4096
+)
+
 var defaultRunningRetryBackoffs = []time.Duration{
 	150 * time.Millisecond,
 	300 * time.Millisecond,
@@ -89,6 +102,7 @@ type WakeRequest struct {
 	UrgentPeer   bool
 	FanIn        bool
 	Commitment   bool
+	FreshStatus  bool
 	Debounce     time.Duration
 	CancelRemote bool
 	TaskName     string
@@ -106,6 +120,7 @@ type wakeTarget struct {
 	actionPrompts []string
 	latestSeq     uint64
 	commitment    bool
+	freshStatus   bool
 	urgent        bool
 	urgentPeer    bool
 	fanIn         bool
@@ -156,6 +171,10 @@ type WakeRouter struct {
 	lastErrLogNano atomic.Int64
 	stepProbeMu    sync.Mutex
 	stepProbes     map[string]wakeStepProbe
+	precondMu      sync.Mutex
+	precondBackoff map[string]precondBackoffEntry
+	precondBase    time.Duration
+	precondMax     time.Duration
 }
 
 func NewWakeRouter(ls host.WakeHost, debounce time.Duration, onWake func(swarmID, memberName string, seq uint64, reason string), concurrency int, clock Clock) *WakeRouter {
@@ -183,6 +202,9 @@ func NewWakeRouter(ls host.WakeHost, debounce time.Duration, onWake func(swarmID
 		onWake:         onWake,
 		sem:            make(chan struct{}, semCap),
 		stepProbes:     make(map[string]wakeStepProbe),
+		precondBackoff: make(map[string]precondBackoffEntry),
+		precondBase:    defaultPrecondBackoffBase,
+		precondMax:     defaultPrecondBackoffMax,
 	}
 	w.metrics.Store(telemetry.Default().Wake)
 	return w
@@ -330,6 +352,7 @@ func (w *WakeRouter) FlushDeferredForMember(swarmID, memberName string) bool {
 	}
 	t.retryCount = 0
 	t.urgent = true
+	t.freshStatus = true
 	delay := w.urgentDebounce
 	if delay <= 0 {
 		delay = urgentWakeDebounce
@@ -342,6 +365,95 @@ func (w *WakeRouter) FlushDeferredForMember(swarmID, memberName string) bool {
 		})
 	}
 	return true
+}
+
+// SetPreconditionBackoffForTests overrides the exponential backoff bounds for
+// HTTP 400 failed_precondition wake send failures (e.g. ongoing battle).
+func (w *WakeRouter) SetPreconditionBackoffForTests(base, maxDelay time.Duration) {
+	if w == nil {
+		return
+	}
+	w.precondMu.Lock()
+	if base > 0 {
+		w.precondBase = base
+	}
+	if maxDelay > 0 {
+		w.precondMax = maxDelay
+	}
+	w.precondMu.Unlock()
+}
+
+func (w *WakeRouter) isPrecondBackedOff(convID string, seq uint64, now time.Time) bool {
+	w.precondMu.Lock()
+	defer w.precondMu.Unlock()
+	b, ok := w.precondBackoff[convID]
+	if !ok {
+		return false
+	}
+	if !now.Before(b.nextAllowed) {
+		return false
+	}
+	// Even when a newer board seq arrives, honor at least the base backoff floor
+	// while the conversation remains blocked by a precondition error.
+	if seq > b.seq {
+		base := w.precondBase
+		if base <= 0 {
+			base = defaultPrecondBackoffBase
+		}
+		return now.Before(b.lastFail.Add(base))
+	}
+	return true
+}
+
+func (w *WakeRouter) precondDelayFor(failures int) time.Duration {
+	base := w.precondBase
+	if base <= 0 {
+		base = defaultPrecondBackoffBase
+	}
+	maxDelay := w.precondMax
+	if maxDelay < base {
+		maxDelay = base
+	}
+	d := base
+	for i := 1; i < failures && d < maxDelay; i++ {
+		if d > maxDelay/2 {
+			d = maxDelay
+			break
+		}
+		d *= 2
+	}
+	return d
+}
+
+func (w *WakeRouter) recordPrecondFailure(convID string, seq uint64, now time.Time) (time.Duration, int) {
+	w.precondMu.Lock()
+	defer w.precondMu.Unlock()
+	if w.precondBackoff == nil {
+		w.precondBackoff = make(map[string]precondBackoffEntry)
+	}
+	b := w.precondBackoff[convID]
+	b.failures++
+	if seq > b.seq {
+		b.seq = seq
+	}
+	waitFor := w.precondDelayFor(b.failures)
+	b.lastFail = now
+	b.nextAllowed = now.Add(waitFor)
+	if _, exists := w.precondBackoff[convID]; !exists && len(w.precondBackoff) >= maxPrecondBackoffEntries {
+		for k, v := range w.precondBackoff {
+			if !now.Before(v.nextAllowed) {
+				delete(w.precondBackoff, k)
+			}
+		}
+	}
+	w.precondBackoff[convID] = b
+	return waitFor, b.failures
+}
+
+func (w *WakeRouter) clearPrecondBackoff(convID string) {
+	w.precondMu.Lock()
+	delete(w.precondBackoff, convID)
+	w.precondMu.Unlock()
 }
 
 // CancelStale cancels any pending debounced wake timer for (swarmID, memberName)
@@ -362,7 +474,14 @@ func (w *WakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 		delete(w.pending, key)
 		canceled = true
 	}
+	sessConv := w.sessions[key]
+	if readSeq == ^uint64(0) {
+		delete(w.sessions, key)
+	}
 	w.mu.Unlock()
+	if readSeq == ^uint64(0) && sessConv != "" {
+		w.clearPrecondBackoff(sessConv)
+	}
 	if canceled {
 		w.wakeMetrics().ObserveDispatch(wakeOutcomeCanceledStale)
 	}
@@ -391,6 +510,9 @@ func (w *WakeRouter) Stop() {
 	w.stepProbeMu.Lock()
 	clear(w.stepProbes)
 	w.stepProbeMu.Unlock()
+	w.precondMu.Lock()
+	clear(w.precondBackoff)
+	w.precondMu.Unlock()
 	w.trajMu.Lock()
 	w.trajCache = nil
 	w.trajAt = time.Time{}
@@ -597,6 +719,10 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 	}
 
 	now := w.clock.Now()
+	if w.isPrecondBackedOff(convID, req.Seq, now) {
+		w.mu.Unlock()
+		return
+	}
 	delay := w.resolveDebounceLocked(req)
 	coalesced := false
 	t, ok := w.pending[key]
@@ -621,6 +747,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 			modelEnum:     req.ModelEnum,
 			latestSeq:     req.Seq,
 			commitment:    req.Commitment,
+			freshStatus:   req.FreshStatus,
 			urgent:        req.Urgent,
 			urgentPeer:    req.UrgentPeer,
 			fanIn:         req.FanIn,
@@ -641,6 +768,9 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		}
 		if req.Commitment {
 			t.commitment = true
+		}
+		if req.FreshStatus {
+			t.freshStatus = true
 		}
 		if req.UrgentPeer {
 			t.urgentPeer = true
@@ -913,10 +1043,20 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		if existing.retryCount < target.retryCount {
 			existing.retryCount = target.retryCount
 		}
+		retryDelay := delay
+		if existing.freshStatus {
+			ud := w.urgentDebounce
+			if ud <= 0 {
+				ud = urgentWakeDebounce
+			}
+			if ud < retryDelay {
+				retryDelay = ud
+			}
+		}
 		if timer, exists := w.timers[key]; exists {
-			timer.Reset(delay)
+			timer.Reset(retryDelay)
 		} else {
-			w.timers[key] = w.clock.AfterFunc(delay, func() {
+			w.timers[key] = w.clock.AfterFunc(retryDelay, func() {
 				w.flush(key)
 			})
 		}
@@ -1006,7 +1146,7 @@ func (w *WakeRouter) flush(key string) {
 	)
 	// Check if target is currently busy. If busy and waiting_explicit, commitment, or urgentPeer wake,
 	// persist PendingWakeSeq and retry with bounded backoff (1s, 2s, 4s) instead of dropping permanently.
-	if summaries, err := w.cachedSummaries(ctx, target.retryCount > 0); err == nil {
+	if summaries, err := w.cachedSummaries(ctx, target.retryCount > 0 || target.freshStatus); err == nil {
 		if sum, ok := summaries[target.convID]; ok {
 			if sum.Killed {
 				m.ObserveDispatch(wakeOutcomeSkippedKilled)
@@ -1029,6 +1169,7 @@ func (w *WakeRouter) flush(key string) {
 					delay := backoffs[target.retryCount]
 					retryTarget := *target
 					retryTarget.retryCount++
+					retryTarget.freshStatus = false
 					w.requeueRetry(key, &retryTarget, delay)
 					m.ObserveRetry(wakeReasonRunning)
 					m.ObserveDispatch(wakeOutcomeDeferredRetry)
@@ -1075,6 +1216,7 @@ func (w *WakeRouter) flush(key string) {
 		err = w.ls.SendUserCascadeMessage(ctx, params)
 	}
 	if err == nil {
+		w.clearPrecondBackoff(target.convID)
 		w.recordWakeDelivered(target.convID, w.clock.Now(), baseStepCount, hasBase)
 		m.ObserveDispatch(wakeOutcomeDelivered)
 		if observer != nil {
@@ -1091,6 +1233,12 @@ func (w *WakeRouter) flush(key string) {
 			}
 			m.ObserveDeferral(wakeReasonRateLimit)
 			m.ObserveDispatch(wakeOutcomeRateLimited)
+		} else if lsclient.IsWakePreconditionBlockedErr(err) {
+			m.ObserveDeferral(wakeReasonSendError)
+			m.ObserveDispatch(wakeOutcomeSendError)
+			waitFor, failures := w.recordPrecondFailure(target.convID, target.latestSeq, w.clock.Now())
+			log.Printf("[nectere/wake] precondition_blocked swarm=%s member=%s seq=%d failures=%d next_retry_in=%s err=%v",
+				target.swarmID, target.memberName, target.latestSeq, failures, waitFor, err)
 		} else {
 			m.ObserveDeferral(wakeReasonSendError)
 			m.ObserveDispatch(wakeOutcomeSendError)

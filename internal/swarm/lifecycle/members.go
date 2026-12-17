@@ -54,6 +54,9 @@ func SampleMemberOccupancy(st *model.SwarmSnapshot, now time.Time) {
 }
 
 func SetMemberState(st *model.SwarmSnapshot, mem *model.MemberRecord, newState string, now time.Time) {
+	if mem != nil && mem.State == model.MemberStateKilled && newState != model.MemberStateKilled {
+		return
+	}
 	ts := now.UTC()
 	if st != nil {
 		SampleMemberOccupancy(st, ts)

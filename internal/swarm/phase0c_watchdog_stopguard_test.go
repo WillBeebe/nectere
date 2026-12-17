@@ -50,9 +50,11 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 			waitWakerIdle(t, h.mgr, f.id, member, 2*time.Second)
 		}
 
-		// Explicitly park wParked even while holding t_parked.
-		wr, err := h.mgr.MarkWait(f.id, wParked.ConversationID, WakeModeMentions)
-		noErr(t, err, "MarkWait wParked")
+		// Acknowledge the coordinator's task_claimed assignment, then explicitly park wParked while holding t_parked.
+		_, err := h.mgr.ReadBoardWithOptions(ReadBoardOptions{SwarmID: f.id, CallerConvID: wParked.ConversationID})
+		noErr(t, err, "ReadBoard wParked")
+		wr, err := h.mgr.MarkWaitWithOptions(f.id, wParked.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
+		noErr(t, err, "MarkWaitWithOptions wParked")
 		wantTrue(t, wr.Parked && wr.WaitingExplicit, "wparked should be WaitingExplicit: %+v", wr)
 
 		// Age both workers past activeStallTimeout so watchdog evaluates both.

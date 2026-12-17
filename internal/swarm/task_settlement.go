@@ -757,19 +757,23 @@ func (m *Manager) recordFinalTopRungReheatLocked(ls *liveSwarm, rec *TaskRecord,
 	return rec
 }
 
-func (ls *liveSwarm) memberHasActiveTaskLeaseLocked(memberName, excludeTask string) bool {
+func (ls *liveSwarm) firstActiveTaskLeaseLocked(memberName, excludeTask string) string {
 	if ls == nil || !ls.aggregate.Hydrated() || memberName == "" {
-		return false
+		return ""
 	}
 	for _, tn := range ls.aggregate.TaskOrder() {
 		if tn == excludeTask {
 			continue
 		}
 		if t := ls.aggregate.Task(tn); t != nil && t.Status == TaskStatusActive && t.Assignee == memberName {
-			return true
+			return tn
 		}
 	}
-	return false
+	return ""
+}
+
+func (ls *liveSwarm) memberHasActiveTaskLeaseLocked(memberName, excludeTask string) bool {
+	return ls.firstActiveTaskLeaseLocked(memberName, excludeTask) != ""
 }
 
 func (m *Manager) selectIndependentReworkWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee string) ([]string, bool) {

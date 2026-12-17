@@ -261,7 +261,7 @@ func TestArgAliasNormalization_AndSingleAccordInference(t *testing.T) {
 		if len(snap.Tasks[tn].RequiredWitnesses) != 1 || snap.Tasks[tn].RequiredWitnesses[0] != "ver-a" {
 			t.Fatalf("%s witnesses not normalized: %+v", tn, snap.Tasks[tn].RequiredWitnesses)
 		}
-		h.mustCall(t, devConv, "nex_task_claim", map[string]any{"task_name": tn})
+		h.mustCall(t, devConv, "nex_task_claim", map[string]any{"task_name": tn, "allow_multi_lease": true})
 	}
 
 	for _, tc := range []struct{ tn, key, note string }{
@@ -334,9 +334,13 @@ func TestWave1Dispatch_SpawnClaimReportArtifactReviewResolveWaitManageStatus(t *
 	if cr := claim1.StructuredContent.(*swarm.ClaimTaskResult); !cr.Claimed || cr.Task == nil || cr.Task.Name != "lane_1" {
 		t.Fatalf("expected lane_1 claimed: %+v", cr)
 	}
-	advWait := h.mustText(t, dev1Conv, "nex_wait", map[string]any{"wake_mode": "mentions"}, "advisory active lease")
+	refActive := h.mustText(t, dev1Conv, "nex_wait", map[string]any{"wake_mode": "mentions"}, "Refused to park")
+	if rsc := refActive.StructuredContent.(map[string]any); rsc["parked"] != false || rsc["has_blocking"] != true {
+		t.Fatalf("expected non-delegated active-lease wait refusal by default, got %+v", refActive)
+	}
+	advWait := h.mustText(t, dev1Conv, "nex_wait", map[string]any{"wake_mode": "mentions", "allow_park_with_active_lease": true}, "advisory active lease")
 	if advSC := advWait.StructuredContent.(map[string]any); advSC["parked"] != true || advSC["has_blocking"] != false {
-		t.Fatalf("expected advisory active-lease park, got %+v", advWait)
+		t.Fatalf("expected advisory active-lease park with allow_park_with_active_lease=true, got %+v", advWait)
 	}
 	h.mustCall(t, coordConv, "nex_task_claim", map[string]any{"claims": []map[string]any{{"task_name": "other_1", "assignee": "dev-2", "witnesses": []string{"ver-1"}}}})
 
@@ -681,16 +685,18 @@ func TestMultiSwarmDispatchRouting(t *testing.T) {
 	childSnap, _ = h.Mgr.GetSwarm(childID)
 	cw1Conv := childSnap.Members["cw-1"].ConversationID
 
-	cbSC := h.mustCall(t, cw1Conv, "nex_task_claim", map[string]any{"claims": []map[string]any{{"swarm_id": childID, "task_name": "c1_impl"}, {"swarm_id": childID, "task_name": "c2_ro"}}}).StructuredContent.(*swarm.ClaimBatchResult)
+	cbSC := h.mustCall(t, cw1Conv, "nex_task_claim", map[string]any{"allow_multi_lease": true, "claims": []map[string]any{{"swarm_id": childID, "task_name": "c1_impl"}, {"swarm_id": childID, "task_name": "c2_ro"}}}).StructuredContent.(*swarm.ClaimBatchResult)
 	if len(cbSC.Claimed) != 2 || len(cbSC.Errors) > 0 {
 		t.Fatalf("expected 2 claimed child tasks: %+v", cbSC)
 	}
 	h.assertErr(t, parentWorkerConv, "nex_worker_manage", map[string]any{"action": "finish", "swarm_id": rootID}, "only @coordinator")
 
-	h.runAll(t, childID,
-		stepMCP{cw1Conv, "nex_work_report", map[string]any{"task_name": "c1_impl", "content": "child c1 output bytes", "summary": "c1 done"}},
-		stepMCP{cw1Conv, "nex_work_report", map[string]any{"task_name": "c2_ro", "content": "child c2 output bytes", "summary": "c2 done", "park": true}},
-	)
+	if c1SC := h.sc(t, cw1Conv, "nex_work_report", map[string]any{"swarm_id": childID, "task_name": "c1_impl", "content": "child c1 output bytes", "summary": "c1 done", "park": true}); c1SC["parked"] != false || c1SC["has_blocking"] != true {
+		t.Fatalf("expected nex_work_report(park=true) refusal while c2_ro remains active: %+v", c1SC)
+	}
+	if c2SC := h.sc(t, cw1Conv, "nex_work_report", map[string]any{"swarm_id": childID, "task_name": "c2_ro", "content": "child c2 output bytes", "summary": "c2 done", "park": true}); c2SC["parked"] != true || c2SC["has_blocking"] != false {
+		t.Fatalf("expected nex_work_report(park=true) clean park after c2_ro: %+v", c2SC)
+	}
 
 	if wmSC := h.mustCall(t, parentWorkerConv, "nex_wait", map[string]any{"swarm_id": "all"}).StructuredContent.(map[string]any); wmSC["parked"] != true {
 		t.Fatalf("expected parentWorkerConv parked: %+v", wmSC)

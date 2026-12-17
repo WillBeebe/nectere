@@ -282,7 +282,7 @@ func TestReviewDecisionDedup_BatchSuppressesDuplicateDissentTriage(t *testing.T)
 	f.task("tb1", "Batch task 1")
 	f.task("tb2", "Batch task 2")
 	f.claim("tb1", w.Name)
-	f.claim("tb2", w.Name)
+	f.claim("tb2", w.Name, func(r *ClaimTaskRequest) { r.AllowMultiLease = true })
 
 	for _, tn := range []string{"tb1", "tb2"} {
 		_, err := h.mgr.ReportWork(ReportWorkRequest{
@@ -370,7 +370,7 @@ func TestReviewDecisionDedup_BatchFallbackWhenJevRunnerNil(t *testing.T) {
 	f.task("tbf1", "Batch fallback task 1")
 	f.task("tbf2", "Batch fallback task 2")
 	f.claim("tbf1", w.Name)
-	f.claim("tbf2", w.Name)
+	f.claim("tbf2", w.Name, func(r *ClaimTaskRequest) { r.AllowMultiLease = true })
 
 	for _, tn := range []string{"tbf1", "tbf2"} {
 		_, err := h.mgr.ReportWork(ReportWorkRequest{

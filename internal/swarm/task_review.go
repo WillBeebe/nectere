@@ -522,8 +522,12 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	if allReviewed && !anyBlockingDissent && rec.Assignee != "" {
 		mentions = append(mentions, rec.Assignee)
 	}
+	reviewBoardCap := maxReviewBoardTextLen
+	if effectiveDissent {
+		reviewBoardCap = maxDissentReviewBoardTextLen
+	}
 	boardText := truncateText(fmt.Sprintf("Witness @%s %s on task %q (%d/%d reviewed): %s",
-		caller, verdictLabel, taskName, len(rec.Reviews), len(rec.RequiredWitnesses), req.Assessment), maxReviewBoardTextLen)
+		caller, verdictLabel, taskName, len(rec.Reviews), len(rec.RequiredWitnesses), req.Assessment), reviewBoardCap)
 	revMeta := map[string]string{
 		"dissent":      fmt.Sprintf("%t", effectiveDissent),
 		"all_reviewed": fmt.Sprintf("%t", allReviewed),

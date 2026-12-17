@@ -322,6 +322,18 @@ func (m *Manager) ensureV3CausalSoDMgr(ls *liveSwarm, swarmID string) (*V3Causal
 		vault := ls.vault
 		poolVault := ls.verifierPoolVault
 		ls.mu.RUnlock()
+		if existing.HasMemberFamilyDrift(snap) {
+			rebuilt, err := m.BuildSwarmCausalSoD(swarmID)
+			if err != nil {
+				return nil, err
+			}
+			ls.v3Mu.Lock()
+			ls.v3CausalSoD = rebuilt
+			ls.v3Specs = nil
+			ls.v3Sessions = nil
+			ls.v3Mu.Unlock()
+			return rebuilt, nil
+		}
 		if err := existing.SyncFromSwarm(snap, vault, poolVault); err != nil {
 			return nil, err
 		}

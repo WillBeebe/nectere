@@ -67,6 +67,7 @@ type ClaimTaskRequest struct {
 	WitnessStrategy string   `json:"witness_strategy,omitempty"` // least_loaded (default) | cross_family | round_robin | all_verifiers
 	WitnessCount    int      `json:"witness_count,omitempty"`    // desired verifier count (default 2 for cross_family, 1 otherwise)
 	SuppressWake    bool     `json:"suppress_wake,omitempty"`
+	AllowMultiLease bool     `json:"allow_multi_lease,omitempty"`
 	NextReady       bool     `json:"next_ready,omitempty"`
 	TaskPrefix      string   `json:"task_prefix,omitempty"`
 }
@@ -187,6 +188,29 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 
 	if assignee != caller && callerRec.Role != RoleCoordinator && callerRec.Role != RolePlanner {
 		return nil, nil, fmt.Errorf("only coordinator or planner can assign task %q to @%s", taskName, assignee)
+	}
+	inFlightClaimOwned := false
+	if IsDispatchableWorkerRole(assigneeMem.Role) && !req.AllowMultiLease {
+		if existing := ls.firstActiveTaskLeaseLocked(assignee, taskName); existing != "" {
+			return nil, nil, fmt.Errorf("worker @%s already holds active task lease %q; report it via nex_work_report or set allow_multi_lease=true before claiming %q", assignee, existing, taskName)
+		}
+		if inFlight := ls.inFlightClaimByAssignee[assignee]; inFlight != "" && inFlight != taskName {
+			return nil, nil, fmt.Errorf("worker @%s already has an in-flight claim for %q; wait or set allow_multi_lease=true before claiming %q", assignee, inFlight, taskName)
+		}
+		if ls.inFlightClaimByAssignee == nil {
+			ls.inFlightClaimByAssignee = make(map[string]string)
+		}
+		if _, exists := ls.inFlightClaimByAssignee[assignee]; !exists {
+			ls.inFlightClaimByAssignee[assignee] = taskName
+			inFlightClaimOwned = true
+		}
+	}
+	if inFlightClaimOwned {
+		defer func() {
+			if ls.inFlightClaimByAssignee[assignee] == taskName {
+				delete(ls.inFlightClaimByAssignee, assignee)
+			}
+		}()
 	}
 	// Recheck even directed assignments and stale queue candidates before
 	// reserving capacity or invoking a model switch.
@@ -496,6 +520,14 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	}
 	// The reservation and provisional path lease protect the detached command
 	// while its intent, protocol receipt, and recovery checkpoint are persisted.
+	// Pin chosen witnesses across the unlocked I/O window so background verifier
+	// retirement cannot kill a witness mid-claim.
+	if ls.inFlightWitnessClaims == nil && len(witnessNames) > 0 {
+		ls.inFlightWitnessClaims = make(map[string]int, len(witnessNames))
+	}
+	for _, wn := range witnessNames {
+		ls.inFlightWitnessClaims[wn]++
+	}
 	ls.mu.Unlock()
 
 	var claimReceipt lifecycle.ClaimReceipt
@@ -519,6 +551,13 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 
 	// Re-acquire ls.mu and re-verify active swarm + (Generation, ProtocolHead, Status) before committing in-memory state.
 	ls.mu.Lock()
+	for _, wn := range witnessNames {
+		if ls.inFlightWitnessClaims[wn] <= 1 {
+			delete(ls.inFlightWitnessClaims, wn)
+		} else {
+			ls.inFlightWitnessClaims[wn]--
+		}
+	}
 	failClaim := func(cause error) (*TaskRecord, *wakeRequest, error) {
 		if claimOperation != nil {
 			return nil, nil, m.retainClaimLocked(ls, claimOperation, opTok, executionReservation, cause)
@@ -683,7 +722,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			actionPrompt += " | " + ctxNote
 		}
 		if wakeReasonOverride != "" {
-			actionPrompt += fmt.Sprintf(" | Rework notes: %s", truncateWakeTaskText(wakeReasonOverride, maxWakeTaskTextLen))
+			actionPrompt += fmt.Sprintf(" | Rework notes: %s", truncateWakeTaskText(wakeReasonOverride, maxReworkDissentAssessmentLen))
 		}
 		actionPrompt += fmt.Sprintf(" -> submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", ls.aggregate.SwarmID(), taskName)
 		actionPrompt += rec.VerificationInstructions() + rec.ModelGuide.Prompt()
@@ -728,6 +767,9 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 			}
 			am := ls.aggregate.Member(assignee)
 			if am == nil || am.State == MemberStateKilled {
+				break
+			}
+			if IsDispatchableWorkerRole(am.Role) && !req.AllowMultiLease && (ls.memberHasActiveTaskLeaseLocked(assignee, "") || ls.inFlightClaimByAssignee[assignee] != "") {
 				break
 			}
 			cand, _ := m.findNextReadyTaskLocked(ls, claimReq.TaskPrefix, nonEmpty(am.WorkspaceMode, WorkspaceInherit), memberCostRank(am), am)
@@ -800,6 +842,16 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		assignee = caller
 	}
 	am := ls.aggregate.Member(assignee)
+	if am != nil && IsDispatchableWorkerRole(am.Role) && !req.AllowMultiLease {
+		if existing := ls.firstActiveTaskLeaseLocked(assignee, ""); existing != "" {
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("worker @%s already holds active task lease %q; report it via nex_work_report or set allow_multi_lease=true before claiming another task", assignee, existing)
+		}
+		if inFlight := ls.inFlightClaimByAssignee[assignee]; inFlight != "" {
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("worker @%s already has an in-flight claim for %q; wait or set allow_multi_lease=true before claiming another task", assignee, inFlight)
+		}
+	}
 	wsMode := WorkspaceInherit
 	myRank := 0
 	if am != nil {
@@ -841,7 +893,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 			return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 		}
 		am = ls.aggregate.Member(assignee)
-		if am == nil || am.State == MemberStateKilled || ls.memberHasActiveTaskLeaseLocked(am.Name, "") {
+		if am == nil || am.State == MemberStateKilled || (!req.AllowMultiLease && (ls.memberHasActiveTaskLeaseLocked(am.Name, "") || ls.inFlightClaimByAssignee[am.Name] != "")) {
 			ls.mu.Unlock()
 			return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 		}

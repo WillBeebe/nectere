@@ -159,6 +159,7 @@ type PendingReviewItem = model.PendingReviewItem
 type PendingAccordItem = model.PendingAccordItem
 type PendingMentionItem = model.PendingMentionItem
 type PendingWork = model.PendingWork
+type WaitOptions = model.WaitOptions
 type WaitResult = model.WaitResult
 type BoardDigest = model.BoardDigest
 type SwarmSummary = model.SwarmSummary

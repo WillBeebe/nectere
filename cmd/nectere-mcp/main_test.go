@@ -558,3 +558,120 @@ func TestForwardToolPayload_InvalidatesAndRetriesOnCallerIdentityRejection(t *te
 		"expected invalidation + retry onto right daemon, got %+v (discoveries=%d)", res, discoveries.Load())
 	mcpReq(t, discoveries.Load() == 2, "expected 2 runtime discoveries, got %d", discoveries.Load())
 }
+
+func TestServeStdio_PerCallerWaitBarrierIsolation(t *testing.T) {
+	verifyStarted := make(chan struct{})
+	releaseVerify := make(chan struct{})
+	waitBDone := make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name      string `json:"name"`
+			Arguments struct {
+				Conv string `json:"_caller_conv_id"`
+			} `json:"arguments"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Name == "nex_verify_run" && body.Arguments.Conv == "conv-a" {
+			close(verifyStarted)
+			<-releaseVerify
+		}
+		mu.Lock()
+		order = append(order, body.Arguments.Conv+":"+body.Name)
+		mu.Unlock()
+		if body.Name == "nex_wait" && body.Arguments.Conv == "conv-b" {
+			close(waitBDone)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(mcp.CallResult{Content: []mcp.ContentBlock{{Type: "text", Text: "ok"}}})
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		return &mcp.RuntimeInfo{Port: serverPort(t, srv), Token: "tok-iso"}, "", nil
+	}, nil)
+
+	pr, pw := io.Pipe()
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveStdio(pr, &out, b)
+	}()
+
+	send := func(line string) {
+		_, _ = io.WriteString(pw, line+"\n")
+	}
+	send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nex_verify_run","arguments":{"_caller_conv_id":"conv-a"}}}`)
+	<-verifyStarted
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nex_wait","arguments":{"_caller_conv_id":"conv-a"}}}`)
+	send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nex_wait","arguments":{"_caller_conv_id":"conv-b"}}}`)
+
+	select {
+	case <-waitBDone:
+	case <-time.After(2 * time.Second):
+		close(releaseVerify)
+		_ = pw.Close()
+		<-done
+		t.Fatal("conv-b nex_wait was blocked by conv-a's in-flight nex_verify_run")
+	}
+	close(releaseVerify)
+	_ = pw.Close()
+	<-done
+
+	mu.Lock()
+	got := append([]string(nil), order...)
+	mu.Unlock()
+	mcpReq(t, len(got) == 3 && got[0] == "conv-b:nex_wait" && got[1] == "conv-a:nex_verify_run" && got[2] == "conv-a:nex_wait",
+		"unexpected dispatch order=%v", got)
+}
+
+func TestServeStdio_NotificationsCancelledAbortsQueuedWait(t *testing.T) {
+	verifyStarted := make(chan struct{})
+	releaseVerify := make(chan struct{})
+	var waitCalled atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Name == "nex_verify_run" {
+			close(verifyStarted)
+			<-releaseVerify
+		} else if body.Name == "nex_wait" {
+			waitCalled.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(mcp.CallResult{Content: []mcp.ContentBlock{{Type: "text", Text: "ok"}}})
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		return &mcp.RuntimeInfo{Port: serverPort(t, srv), Token: "tok-cancel"}, "", nil
+	}, nil)
+
+	pr, pw := io.Pipe()
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveStdio(pr, &out, b)
+	}()
+
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"nex_verify_run","arguments":{"_caller_conv_id":"conv-a"}}}`+"\n")
+	<-verifyStarted
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nex_wait","arguments":{"_caller_conv_id":"conv-a"}}}`+"\n")
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":11,"reason":"client killed"}}`+"\n")
+	// Send a synchronous ping so we know notifications/cancelled has been processed by the reader loop.
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":12,"method":"ping"}`+"\n")
+	time.Sleep(50 * time.Millisecond)
+	close(releaseVerify)
+	_ = pw.Close()
+	<-done
+
+	mcpReq(t, waitCalled.Load() == 0, "canceled queued nex_wait must never reach sidecar; waitCalled=%d", waitCalled.Load())
+	mcpReq(t, !strings.Contains(out.String(), `"id":11`), "canceled request must not emit a response: %s", out.String())
+}

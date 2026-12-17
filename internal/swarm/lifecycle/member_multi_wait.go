@@ -23,6 +23,9 @@ func (a *Aggregate) ApplyMultiSwarmWait(cmd MultiSwarmWait) (*model.MemberRecord
 	if err != nil {
 		return nil, err
 	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
 	if a.meta == nil || cmd.Now.IsZero() {
 		return nil, fmt.Errorf("multi-swarm wait requires metadata and time")
 	}
@@ -40,7 +43,11 @@ func (a *Aggregate) ApplyMultiSwarmWait(cmd MultiSwarmWait) (*model.MemberRecord
 		a.setOwnedMemberState(member, model.MemberStateWaiting, cmd.Now)
 		member.WaitingExplicit = true
 		member.WakeMode = cmd.WakeMode
-		member.LastReadSeq, member.LastSeenPromptSeq, member.PendingWakeSeq = a.meta.BoardSeq, a.meta.BoardSeq, cmd.FlushSeq
+		if cmd.FlushSeq > 0 {
+			member.PendingWakeSeq = max(member.PendingWakeSeq, cmd.FlushSeq)
+		} else {
+			member.LastReadSeq, member.LastSeenPromptSeq, member.PendingWakeSeq = a.meta.BoardSeq, a.meta.BoardSeq, 0
+		}
 		member.LastActiveAt = cmd.Now
 	default:
 		return nil, fmt.Errorf("invalid multi-swarm wait decision")

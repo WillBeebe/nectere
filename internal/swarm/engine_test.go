@@ -197,8 +197,13 @@ func TestMarkWaitRefusesParkWithPendingReviewOrMention_AndCheckStopGuardPostWait
 	cont, reason := h.mgr.CheckStopGuard(w1.ConversationID)
 	wantTrue(t, cont && strings.Contains(reason, "t_guard"), "cont=%v reason=%q", cont, reason)
 
-	wrActive, err := h.mgr.MarkWait(f.id, w1.ConversationID, WakeModeMentions)
-	noErr(t, err, "MarkWait active w1")
+	wrRefActive, err := h.mgr.MarkWait(f.id, w1.ConversationID, WakeModeMentions)
+	noErr(t, err, "MarkWait active w1 default refuses")
+	wantTrue(t, !wrRefActive.Parked && wrRefActive.PendingWork != nil &&
+		slices.Contains(wrRefActive.PendingWork.BlockingActiveTasks, "t_guard"), "wrRefActive=%+v", wrRefActive)
+
+	wrActive, err := h.mgr.MarkWaitWithOptions(f.id, w1.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
+	noErr(t, err, "MarkWaitWithOptions active w1")
 	wantTrue(t, wrActive.Parked && wrActive.WaitingExplicit && wrActive.PendingWork != nil &&
 		slices.Contains(wrActive.PendingWork.ActiveTasks, "t_guard") && strings.Contains(wrActive.Reason, "t_guard"), "wrActive=%+v", wrActive)
 	cont, _ = h.mgr.CheckStopGuard(w1.ConversationID)
@@ -255,12 +260,14 @@ func TestMarkWaitRefusesParkWithPendingReviewOrMention_AndCheckStopGuardPostWait
 	wrMent, err := h.mgr.MarkWait(f.id, w1.ConversationID, WakeModeMentions)
 	noErr(t, err, "MarkWait unread mention")
 	wantTrue(t, !wrMent.Parked && !wrMent.WaitingExplicit && wrMent.PendingWork != nil &&
-		len(wrMent.PendingWork.UnreadMentions) == 1 && wrMent.PendingWork.UnreadMentions[0].Seq == ment.Seq, "wrMent=%+v", wrMent)
+		slices.ContainsFunc(wrMent.PendingWork.UnreadMentions, func(m PendingMentionItem) bool { return m.Seq == ment.Seq }) &&
+		slices.ContainsFunc(wrMent.PendingWork.UnreadMentions, func(m PendingMentionItem) bool { return m.Action == "task_claimed" && m.TaskName == "t_guard" }) &&
+		slices.ContainsFunc(wrMent.PendingWork.UnreadMentions, func(m PendingMentionItem) bool { return m.Action == "task_finalized" && m.TaskName == "t_guard" }), "wrMent=%+v", wrMent)
 
 	// Exercise StopGuard's post-wait path before background delivery can
 	// consume the mention and clear WaitingExplicit on the worker.
 	h.mgr.waker.Stop()
-	wrParked, err := h.mgr.MarkWait(f.id, w1.ConversationID, WakeModeMentions)
+	wrParked, err := h.mgr.MarkWaitWithOptions(f.id, w1.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
 	noErr(t, err, "MarkWait second park")
 	wantTrue(t, wrParked.Parked && wrParked.WaitingExplicit && wrParked.State == MemberStateWaiting, "wrParked=%+v", wrParked)
 
@@ -309,9 +316,9 @@ func TestMultiWitnessPreservedOnSingularClaimAndStatusFlipAndStrategies(t *testi
 	)
 	c1 := f.claim("t_ll_1", "w1")
 	wantTrue(t, len(c1.RequiredWitnesses) == 1 && c1.RequiredWitnesses[0] == "v1", "c1 wits=%v", c1.RequiredWitnesses)
-	c2 := f.claim("t_ll_2", "w1")
+	c2 := f.claim("t_ll_2", "w1", func(r *ClaimTaskRequest) { r.AllowMultiLease = true })
 	wantTrue(t, len(c2.RequiredWitnesses) == 1 && c2.RequiredWitnesses[0] == "v2", "c2 wits=%v", c2.RequiredWitnesses)
-	c3 := f.claim("t_allv", "w1", func(r *ClaimTaskRequest) { r.WitnessStrategy = "all_verifiers" })
+	c3 := f.claim("t_allv", "w1", func(r *ClaimTaskRequest) { r.WitnessStrategy = "all_verifiers"; r.AllowMultiLease = true })
 	wantTrue(t, len(c3.RequiredWitnesses) == 3 && slices.Contains(c3.RequiredWitnesses, v3.Name), "c3 wits=%v", c3.RequiredWitnesses)
 }
 
@@ -481,9 +488,9 @@ func TestClaimNextReadyWorkStealing_BatchPrimitives_TranscriptArchival_AndFinish
 
 	c1, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w1.ConversationID, TaskPrefix: "lane_a"})
 	wantTrue(t, err == nil && c1.Claimed && !c1.QueueEmpty && c1.Task.Name == "lane_a_1" && c1.RemainingReady == 1, "c1=%+v err=%v", c1, err)
-	c2, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w1.ConversationID, TaskPrefix: "lane_a"})
+	c2, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w1.ConversationID, TaskPrefix: "lane_a", AllowMultiLease: true})
 	wantTrue(t, err == nil && c2.Claimed && !c2.QueueEmpty && c2.Task.Name == "lane_a_2" && c2.RemainingReady == 0, "c2=%+v err=%v", c2, err)
-	c3, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w1.ConversationID, TaskPrefix: "lane_a"})
+	c3, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w1.ConversationID, TaskPrefix: "lane_a", AllowMultiLease: true})
 	wantTrue(t, err == nil && !c3.Claimed && c3.QueueEmpty, "c3=%+v err=%v", c3, err)
 
 	cb, err := h.mgr.ClaimTasksBatch(f.id, f.coordConv, []ClaimTaskRequest{{TaskName: "lane_b_1", Assignee: "w2"}})

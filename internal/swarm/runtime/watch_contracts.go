@@ -17,7 +17,7 @@ type WatchSource interface {
 type WatchCommands interface {
 	Apply(context.Context, WatchCommand) WatchResult
 }
-type WatchRequest struct{ WitnessStall, ActiveStall, GhostWorking time.Duration }
+type WatchRequest struct{ WitnessStall, ActiveStall, WaitingActiveStall, GhostWorking, SwarmQuiescence time.Duration }
 type WatchSnapshot struct {
 	Now                          time.Time
 	HasActive, HasActiveChildren bool
@@ -27,6 +27,7 @@ type WatchSnapshot struct {
 	StalledActive                []StalledActiveTask
 	StarvedReady                 []StarvedReadyTask
 	GhostWorkers                 []GhostWorkingMember
+	QuiescentSwarms              []QuiescentSwarm
 	ActiveLeaseKeys              map[string]bool
 	TaperInFlightKeys            map[string]bool
 	RemoteTargets                map[string]RemoteObservation
@@ -76,6 +77,7 @@ const (
 	JevAskQuestion
 	EscalateStarvedReady
 	RecoverGhostWorking
+	EscalateQuiescentSwarm
 )
 
 // WatchCommand contains observations and a requested action, never mutation authority.
@@ -91,6 +93,7 @@ type WatchCommand struct {
 	ActiveTask                                                   StalledActiveTask
 	StarvedReady                                                 StarvedReadyTask
 	GhostWorker                                                  GhostWorkingMember
+	QuiescentSwarm                                               QuiescentSwarm
 	Elapsed                                                      time.Duration
 	LSStatus                                                     string
 	GhostTimeout                                                 time.Duration
@@ -166,6 +169,7 @@ type StalledActiveTask struct {
 	BoardSeq           uint64
 	CoordConvID        string
 	CoordModel         string
+	WaitingExplicit    bool
 	EmptyChildSwarmIDs []string
 }
 type StarvedReadyTask struct {
@@ -182,4 +186,20 @@ type GhostWorkingMember struct {
 	MemberName string
 	ConvID     string
 	IdleFor    time.Duration
+}
+type QuiescentLeaseHolder struct {
+	MemberName string
+	ConvID     string
+	ModelEnum  string
+	TaskNames  []string
+}
+type QuiescentSwarm struct {
+	SwarmID      string
+	LeaseKey     string
+	BoardSeq     uint64
+	ActiveTasks  []string
+	IdleFor      time.Duration
+	CoordConvID  string
+	CoordModel   string
+	LeaseHolders []QuiescentLeaseHolder
 }

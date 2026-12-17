@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -200,6 +201,43 @@ func (m *V3CausalSoDManager) RegisterMember(mem *MemberRecord, pub nex.Public, i
 		return nex.ActorIdentity{}, fmt.Errorf("%w: member @%s public_id %q mismatches Ed25519 pubkey ID %q", nex.ErrCausalSoDViolation, mem.Name, pid, pub.ID())
 	}
 	return m.RegisterActorWithPublic(mem.Name, pub, ResolveMemberModelFamily(mem), mem.ConversationID, mem.ForkSourceConvID, mem.ForkRootConvID, isCoordinator)
+}
+
+// HasMemberFamilyDrift reports whether any live member already registered in the
+// manager has a different current ModelFamily in snap (for example after an
+// automatic quota cascade or 3P restore). Callers should rebuild the cached
+// V3CausalSoDManager so subsequent signed actions are validated against the
+// member's true current ModelFamily instead of a stale registration.
+func (m *V3CausalSoDManager) HasMemberFamilyDrift(snap *SwarmSnapshot) bool {
+	if m == nil || snap == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, mem := range snap.Members {
+		if mem == nil || mem.State == model.MemberStateKilled {
+			continue
+		}
+		curFam := ResolveMemberModelFamily(mem)
+		if curFam == "" {
+			continue
+		}
+		actorID := strings.TrimSpace(mem.PublicID)
+		if actorID == "" {
+			actorID = m.nameToID[mem.Name]
+		}
+		if actorID == "" {
+			continue
+		}
+		prev, exists := m.actors[actorID]
+		if !exists {
+			continue
+		}
+		if prevFam := strings.ToLower(strings.TrimSpace(prev.ModelFamily)); prevFam != "" && prevFam != curFam {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *V3CausalSoDManager) SyncFromSwarm(snap *SwarmSnapshot, vault, poolVault *KeyVault) error {

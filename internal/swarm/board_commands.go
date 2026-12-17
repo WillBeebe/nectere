@@ -818,27 +818,88 @@ func (ls *liveSwarm) collectPendingWorkLocked(mem *MemberRecord) (*PendingWork, 
 				if e.Meta != nil && e.Meta["silent"] == "true" {
 					continue
 				}
-				// Check actionable direct @caller chat mentions and system dispatch/restart hazards
-				// (ignoring member_spawned/task_claimed/task_finalized).
-				if (e.Kind == BoardKindChat && e.Action == "post") || (e.Kind == BoardKindSystem && isActionableSystemHazardAction(e.Action)) {
-					if slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all") {
-						pw.UnreadMentions = append(pw.UnreadMentions, PendingMentionItem{
-							Seq:      e.Seq,
-							Kind:     e.Kind,
-							Action:   e.Action,
-							Author:   e.Author,
-							TaskName: e.TaskName,
-							Text:     truncateText(e.Text, 240),
-						})
-						if e.Seq > maxMentionSeq {
-							maxMentionSeq = e.Seq
-						}
+				// Check actionable direct @caller chat mentions, system dispatch/restart hazards,
+				// unread task_claimed assignments/re-leases still active on mem, and unread
+				// rejected task_finalized entries targeting mem (ignoring member_spawned/accepts).
+				isMention := slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all")
+				isActionable := ((e.Kind == BoardKindChat && e.Action == "post") || (e.Kind == BoardKindSystem && isActionableSystemHazardAction(e.Action))) && isMention
+				if !isActionable && !paused && e.Kind == BoardKindCommitment {
+					isActionable = ls.isActionableClaimedEntryLocked(mem, e) || ls.isActionableRejectedFinalizedEntryLocked(mem, e)
+				}
+				if isActionable {
+					pw.UnreadMentions = append(pw.UnreadMentions, PendingMentionItem{
+						Seq:      e.Seq,
+						Kind:     e.Kind,
+						Action:   e.Action,
+						Author:   e.Author,
+						TaskName: e.TaskName,
+						Text:     truncateText(e.Text, 240),
+					})
+					if e.Seq > maxMentionSeq {
+						maxMentionSeq = e.Seq
 					}
 				}
 			}
 		}
 	}
 	return pw, maxMentionSeq
+}
+
+func (ls *liveSwarm) isActionableClaimedEntryLocked(mem *MemberRecord, e BoardEntry) bool {
+	if mem == nil || e.Action != "task_claimed" || e.Author == mem.Name || !slices.Contains(e.Mentions, mem.Name) {
+		return false
+	}
+	t := ls.aggregate.Task(e.TaskName)
+	if t == nil || t.Status != TaskStatusActive || t.Assignee != mem.Name || ls.hasActiveChildSwarmLocked(t) {
+		return false
+	}
+	if genStr := strings.TrimSpace(e.Meta["generation"]); genStr != "" && genStr != strconv.FormatUint(t.Generation, 10) {
+		return false
+	}
+	return true
+}
+
+func isRejectedTaskFinalizedEntry(e BoardEntry) bool {
+	if e.Action != "task_finalized" {
+		return false
+	}
+	if e.Meta != nil {
+		out := strings.ToLower(strings.TrimSpace(e.Meta["outcome"]))
+		st := strings.ToLower(strings.TrimSpace(e.Meta["status"]))
+		if out != "" || st != "" {
+			return out == "rejected" || out == "reject" || st == "rejected"
+		}
+	}
+	return strings.Contains(strings.ToUpper(e.Text), "-> REJECTED")
+}
+
+func (ls *liveSwarm) isActionableRejectedFinalizedEntryLocked(mem *MemberRecord, e BoardEntry) bool {
+	if mem == nil || e.Author == mem.Name || !slices.Contains(e.Mentions, mem.Name) || !isRejectedTaskFinalizedEntry(e) {
+		return false
+	}
+	t := ls.aggregate.Task(e.TaskName)
+	if t == nil {
+		return true
+	}
+	switch t.Status {
+	case TaskStatusRejected, TaskStatusUnclaimed, TaskStatusWaitingPaths:
+		return true
+	case TaskStatusActive:
+		return t.Assignee == mem.Name
+	default:
+		return false
+	}
+}
+
+func (ls *liveSwarm) nonDelegatedActiveTasksLocked(activeTasks []string) []string {
+	var out []string
+	for _, tn := range activeTasks {
+		t := ls.aggregate.Task(tn)
+		if t != nil && t.Status == TaskStatusActive && !ls.hasActiveChildSwarmLocked(t) {
+			out = append(out, tn)
+		}
+	}
+	return out
 }
 
 func memberWakeMode(requested, caller string) (string, error) {
@@ -890,12 +951,18 @@ func (m *Manager) CoordinatorWaitStatus(swarmID, callerConvID, wakeMode string) 
 	return &WaitResult{MemberRecord: cloneMember(mem), PendingWork: pending}, ls.aggregate.BoardSeq(), nil
 }
 
-// MarkWait atomically checks for blocking pending actionable work (reported/partially-reviewed
-// witness tasks, settleable coordinator resolves, uncast open Accord ballots, or unread direct
-// @caller mentions). If blocking pending work exists, it refuses to park (leaving WaitingExplicit=false)
-// and returns structured PendingWork on WaitResult. ActiveTasks are treated as advisory so a blocked
-// lease-holder can park cleanly at zero tokens (setting WaitingExplicit=true) and resume when woken.
+// MarkWait atomically checks for blocking pending actionable work (non-delegated active task
+// leases when the swarm is not paused, reported/partially-reviewed witness tasks, settleable
+// coordinator resolves, uncast open Accord ballots, or unread direct @caller mentions including
+// active task_claimed assignments and rejected task_finalized notices). Delegated active leases
+// awaiting an active child swarm park cleanly at zero tokens. Pass
+// WaitOptions{AllowParkWithActiveLease: true} via MarkWaitWithOptions to park intentionally
+// while holding a non-delegated active lease.
 func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult, error) {
+	return m.MarkWaitWithOptions(swarmID, callerConvID, wakeMode, WaitOptions{})
+}
+
+func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, opts WaitOptions) (*WaitResult, error) {
 	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
 	if err != nil {
 		return nil, err
@@ -908,22 +975,25 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 	if caller != RoleCoordinator {
 		m.refreshCodexRouting()
 	}
-	ls.mu.Lock()
-	mem := ls.aggregate.Member(caller)
-	pending, maxMentionSeq := ls.collectPendingWorkLocked(mem)
-	now := time.Now().UTC()
-	if pending.HasBlocking() {
+	refuseBlockingLocked := func(mem *MemberRecord, pending *PendingWork, maxMentionSeq uint64, now time.Time) (*WaitResult, error) {
 		// Refuse to park! Never set WaitingExplicit=true and never swallow unread entries beyond what we return.
-		mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, WakeMode: mode, MentionSeq: maxMentionSeq, Now: now})
+		updated, err := ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, WakeMode: mode, MentionSeq: maxMentionSeq, Now: now})
 		if err != nil {
+			eff := ls.takePostUnlockEffectsLocked()
 			ls.mu.Unlock()
+			m.runPostUnlockEffects(eff)
 			return nil, err
 		}
 		m.markDirtyLocked(ls)
-		cp := cloneMember(mem)
+		cp := cloneMember(updated)
+		eff := ls.takePostUnlockEffectsLocked()
 		ls.mu.Unlock()
+		m.runPostUnlockEffects(eff)
 
 		var parts []string
+		if len(pending.BlockingActiveTasks) > 0 {
+			parts = append(parts, fmt.Sprintf("%d non-delegated active lease(s): %s (submit via nex_work_report or pass allow_park_with_active_lease=true)", len(pending.BlockingActiveTasks), strings.Join(pending.BlockingActiveTasks, ", ")))
+		}
 		if len(pending.PendingReviews) > 0 {
 			names := make([]string, len(pending.PendingReviews))
 			for i, pr := range pending.PendingReviews {
@@ -951,6 +1021,25 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 			Reason:       "refused to park — pending actionable work exists: " + strings.Join(parts, "; "),
 			PendingWork:  pending,
 		}, nil
+	}
+	collectPendingForWaitLocked := func(mem *MemberRecord) (*PendingWork, uint64) {
+		pw, maxSeq := ls.collectPendingWorkLocked(mem)
+		if !opts.AllowParkWithActiveLease && !ls.aggregate.Paused() {
+			pw.BlockingActiveTasks = ls.nonDelegatedActiveTasksLocked(pw.ActiveTasks)
+		}
+		return pw, maxSeq
+	}
+
+	ls.mu.Lock()
+	mem := ls.aggregate.Member(caller)
+	if mem == nil || mem.State == MemberStateKilled {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("member @%s is killed", caller)
+	}
+	pending, maxMentionSeq := collectPendingForWaitLocked(mem)
+	now := time.Now().UTC()
+	if pending.HasBlocking() {
+		return refuseBlockingLocked(mem, pending, maxMentionSeq, now)
 	}
 
 	// Prevent @coordinator from parking forever if all tasks already reached terminal state under AutoSettle
@@ -983,6 +1072,7 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 		} else if cand := m.findAutoDispatchTaskForWorkerLocked(ls, mem); cand != nil {
 			const maxStartEvalAttempts = 3
 			var tried1, tried2 string
+			unlockedForStartEval := false
 			for attempt := 0; m.dynamicModel != nil && attempt < maxStartEvalAttempts; attempt++ {
 				if cand.Name == tried1 || cand.Name == tried2 {
 					break
@@ -1000,21 +1090,40 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 				}
 				evalSwarmID := ls.aggregate.SwarmID()
 				candName := cand.Name
+				unlockedForStartEval = true
 				ls.mu.Unlock()
 				_, _ = m.dynamicModel.EvaluateTaskStart(context.Background(), evalSwarmID, candName, caller)
 				ls.mu.Lock()
-				if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
-					cand = nil
-					break
+				if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+					eff := ls.takePostUnlockEffectsLocked()
+					ls.mu.Unlock()
+					m.runPostUnlockEffects(eff)
+					return nil, fmt.Errorf("swarm %q is no longer active", ls.swarmID)
 				}
 				mem = ls.aggregate.Member(caller)
-				if mem == nil || mem.State == MemberStateKilled || ls.memberHasActiveTaskLeaseLocked(mem.Name, "") {
+				if mem == nil || mem.State == MemberStateKilled {
+					eff := ls.takePostUnlockEffectsLocked()
+					ls.mu.Unlock()
+					m.runPostUnlockEffects(eff)
+					return nil, fmt.Errorf("member @%s is no longer active", caller)
+				}
+				if ls.aggregate.Paused() || ls.memberHasActiveTaskLeaseLocked(mem.Name, "") {
 					cand = nil
 					break
 				}
 				cand = m.findAutoDispatchTaskForWorkerLocked(ls, mem)
 				if cand == nil {
 					break
+				}
+			}
+			if unlockedForStartEval {
+				now = time.Now().UTC()
+				pending, maxMentionSeq = collectPendingForWaitLocked(mem)
+				if pending.HasBlocking() {
+					return refuseBlockingLocked(mem, pending, maxMentionSeq, now)
+				}
+				if len(pending.ActiveTasks) > 0 {
+					cand = nil
 				}
 			}
 			var (
@@ -1069,35 +1178,69 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 					PendingWork:  &PendingWork{ActiveTasks: []string{claimed.Name}},
 				}, nil
 			}
+			if claimErr != nil {
+				// claimTaskLocked unlocks ls.mu during commitment I/O; re-check before parking.
+				if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+					eff := ls.takePostUnlockEffectsLocked()
+					ls.mu.Unlock()
+					m.runPostUnlockEffects(eff)
+					return nil, fmt.Errorf("swarm %q is no longer active", ls.swarmID)
+				}
+				mem = ls.aggregate.Member(caller)
+				if mem == nil || mem.State == MemberStateKilled {
+					eff := ls.takePostUnlockEffectsLocked()
+					ls.mu.Unlock()
+					m.runPostUnlockEffects(eff)
+					return nil, fmt.Errorf("member @%s is no longer active", caller)
+				}
+				now = time.Now().UTC()
+				pending, maxMentionSeq = collectPendingForWaitLocked(mem)
+				if pending.HasBlocking() {
+					return refuseBlockingLocked(mem, pending, maxMentionSeq, now)
+				}
+			}
 		}
 	}
 
 	prevPendingSeq := mem.PendingWakeSeq
 	prevReadSeq := mem.LastReadSeq
-	mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitPark, WakeMode: mode, Now: now})
+	convIDForWake := mem.ConversationID
+	var flushSeq uint64
+	if prevPendingSeq > prevReadSeq && convIDForWake != "" {
+		flushSeq = prevPendingSeq
+	}
+	mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitPark, WakeMode: mode, FlushSeq: flushSeq, Now: now})
 	if err != nil {
+		eff := ls.takePostUnlockEffectsLocked()
 		ls.mu.Unlock()
+		m.runPostUnlockEffects(eff)
 		return nil, err
 	}
 	m.markDirtyLocked(ls)
 	cp := cloneMember(mem)
 	parkedSwarmID := ls.aggregate.SwarmID()
 	parkedSeq := mem.LastReadSeq
-	convIDForWake := mem.ConversationID
+	convIDForWake = mem.ConversationID
 	modelForWake := mem.ModelEnum
+	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
+	m.runPostUnlockEffects(eff)
 
-	if prevPendingSeq > parkedSeq && convIDForWake != "" {
+	if flushSeq > 0 && convIDForWake != "" {
+		if prevReadSeq > 0 && prevReadSeq < flushSeq {
+			m.waker.CancelStale(parkedSwarmID, caller, prevReadSeq)
+		}
 		if !m.waker.FlushDeferredForMember(parkedSwarmID, caller) {
 			m.waker.ScheduleEvent(wakeRequest{
-				swarmID:    parkedSwarmID,
-				memberName: caller,
-				convID:     convIDForWake,
-				modelEnum:  modelForWake,
-				seq:        prevPendingSeq,
-				reason:     fmt.Sprintf("flushed deferred wake #%d on park (prev_read=#%d)", prevPendingSeq, prevReadSeq),
-				urgent:     true,
-				commitment: true,
+				swarmID:     parkedSwarmID,
+				memberName:  caller,
+				convID:      convIDForWake,
+				modelEnum:   modelForWake,
+				seq:         flushSeq,
+				reason:      fmt.Sprintf("flushed deferred wake #%d on park (prev_read=#%d)", flushSeq, prevReadSeq),
+				urgent:      true,
+				commitment:  true,
+				freshStatus: true,
 			})
 		}
 	} else {

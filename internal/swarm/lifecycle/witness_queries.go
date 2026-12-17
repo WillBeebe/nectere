@@ -75,7 +75,7 @@ func (a *Aggregate) FindMemberIdentityByConvOrPub(convID, pubID string) (MemberI
 func (a *Aggregate) LiveVerifierRefs(exclude string) []VerifierRef {
 	var out []VerifierRef
 	for _, m := range a.members {
-		if m == nil || m.Role != model.RoleVerifier || m.State == model.MemberStateKilled || m.Name == exclude {
+		if m == nil || m.Role != model.RoleVerifier || m.State == model.MemberStateKilled || m.Name == exclude || a.EnrollmentReserved(m.Name) {
 			continue
 		}
 		out = append(out, VerifierRef{

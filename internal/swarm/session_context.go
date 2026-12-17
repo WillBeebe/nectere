@@ -673,7 +673,7 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 				if ls.hasActiveChildSwarmLocked(t) {
 					continue
 				}
-				blockReason = fmt.Sprintf("You still hold active Nexum TaskLease %q (gen %d). Submit your deliverable with `nex_work_report` (or call `nex_wait` if blocked on a teammate).", t.Name, t.Generation)
+				blockReason = fmt.Sprintf("You still hold active Nexum TaskLease %q (gen %d). Submit your deliverable with `nex_work_report` (or call `nex_wait(allow_park_with_active_lease=true)` if blocked on a teammate).", t.Name, t.Generation)
 				blockSwarmID = ls.aggregate.SwarmID()
 				blockMemberName = mem.Name
 				blockEnrollment = lifecycle.ObserveEnrollment(mem)
@@ -909,6 +909,9 @@ func (ls *liveSwarm) checkPostWaitEventTargetingLocked(mem *MemberRecord) string
 			if t := ls.aggregate.Task(e.TaskName); t != nil && t.Status == TaskStatusReviewed && (allRequiredWitnessesReviewed(t) || isFastRejectReady(t)) {
 				return fmt.Sprintf("Witness review completed on task %q at #%d after nex_wait. Resolve it with `nex_task_resolve`.", e.TaskName, e.Seq)
 			}
+		case e.Action == "task_claimed" && ls.isActionableClaimedEntryLocked(mem, e):
+			t := ls.aggregate.Task(e.TaskName)
+			return fmt.Sprintf("New task lease %q (gen %d) was assigned to @%s at #%d after nex_wait. Execute and report it via `nex_work_report` before parking.", t.Name, t.Generation, mem.Name, e.Seq)
 		case e.Action == "task_finalized" && e.Author != mem.Name && mentioned:
 			return fmt.Sprintf("Task %q was finalized at #%d after nex_wait. Inspect the outcome via `nex_board_read(unread_only=true)`.", e.TaskName, e.Seq)
 		case e.Action == "accord_opened" && e.Author != mem.Name && mentioned:

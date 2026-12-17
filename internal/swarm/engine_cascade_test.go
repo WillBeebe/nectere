@@ -188,7 +188,7 @@ func TestCascadeEngine_ClaimNextReadyEnforcesCostTierRank(t *testing.T) {
 	if res1, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: wLite.ConversationID}); err != nil || !res1.Claimed || res1.Task.Name != "t_triv" {
 		t.Fatalf("w-lite first claim: res=%+v err=%v", res1, err)
 	}
-	if res2, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: wLite.ConversationID}); err != nil || res2.Claimed || !res2.QueueEmpty {
+	if res2, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: wLite.ConversationID, AllowMultiLease: true}); err != nil || res2.Claimed || !res2.QueueEmpty {
 		t.Fatalf("w-lite second claim should be QueueEmpty: res=%+v err=%v", res2, err)
 	}
 	if res3, err := h.mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: wPro.ConversationID}); err != nil || !res3.Claimed || res3.Task.Name != "t_crit" {

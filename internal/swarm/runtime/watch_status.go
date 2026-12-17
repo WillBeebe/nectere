@@ -38,6 +38,16 @@ func (w *Watchdog) LivenessTiming() (time.Duration, time.Duration) {
 	defer w.mu.Unlock()
 	return w.readyStarvationTimeout, w.ghostWorkingTimeout
 }
+func (w *Watchdog) WaitingActiveLeaseStallTimeout() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.waitingActiveLeaseStallTimeout
+}
+func (w *Watchdog) SwarmQuiescenceTimeout() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.swarmQuiescenceTimeout
+}
 func (w *Watchdog) SupervisorConversation(id string) string {
 	w.coordMu.Lock()
 	defer w.coordMu.Unlock()

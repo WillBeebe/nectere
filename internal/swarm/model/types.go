@@ -992,19 +992,24 @@ type PendingMentionItem struct {
 }
 
 type PendingWork struct {
-	ActiveTasks     []string             `json:"active_tasks,omitempty"`
-	PendingReviews  []PendingReviewItem  `json:"pending_reviews,omitempty"`
-	PendingResolves []string             `json:"pending_resolves,omitempty"`
-	OpenAccords     []PendingAccordItem  `json:"open_accords,omitempty"`
-	UnreadMentions  []PendingMentionItem `json:"unread_mentions,omitempty"`
+	ActiveTasks         []string             `json:"active_tasks,omitempty"`
+	BlockingActiveTasks []string             `json:"blocking_active_tasks,omitempty"`
+	PendingReviews      []PendingReviewItem  `json:"pending_reviews,omitempty"`
+	PendingResolves     []string             `json:"pending_resolves,omitempty"`
+	OpenAccords         []PendingAccordItem  `json:"open_accords,omitempty"`
+	UnreadMentions      []PendingMentionItem `json:"unread_mentions,omitempty"`
 }
 
 func (p *PendingWork) HasBlocking() bool {
-	return p != nil && (len(p.PendingReviews) > 0 || len(p.PendingResolves) > 0 || len(p.OpenAccords) > 0 || len(p.UnreadMentions) > 0)
+	return p != nil && (len(p.BlockingActiveTasks) > 0 || len(p.PendingReviews) > 0 || len(p.PendingResolves) > 0 || len(p.OpenAccords) > 0 || len(p.UnreadMentions) > 0)
 }
 
 func (p *PendingWork) Empty() bool {
 	return p == nil || (!p.HasBlocking() && len(p.ActiveTasks) == 0)
+}
+
+type WaitOptions struct {
+	AllowParkWithActiveLease bool `json:"allow_park_with_active_lease,omitempty"`
 }
 
 type WaitResult struct {
