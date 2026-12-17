@@ -122,6 +122,20 @@ func (a *Aggregate) SetTerminalStatus(status string, now time.Time) error {
 	a.Touch(now)
 	return nil
 }
+
+// SetTerminalMetadata records optional non-empty reason and disposition fields
+// (such as stalled_no_progress / stalled) alongside a terminal swarm status.
+func (a *Aggregate) SetTerminalMetadata(reason, disposition string) {
+	if a.meta == nil {
+		return
+	}
+	if reason != "" {
+		a.meta.PruneReason = reason
+	}
+	if disposition != "" {
+		a.meta.PruneDisposition = disposition
+	}
+}
 func (a *Aggregate) MarkPruned(reason, disposition string, now time.Time) {
 	a.meta.Status, a.meta.PruneReason, a.meta.PruneDisposition = model.SwarmStatusPruned, reason, disposition
 	a.meta.PrunedAt = &now

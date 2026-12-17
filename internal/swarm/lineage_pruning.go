@@ -116,21 +116,29 @@ func (m *Manager) unfinishedSubtreeForCompletion(swarmID string, ls *liveSwarm) 
 }
 
 func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, callerConvID, status string, killMembers, cascade, force bool) (*SwarmSnapshot, error) {
-	if strings.TrimSpace(callerConvID) == "" {
-		return nil, errors.New("caller_conv_id is required")
-	}
-	if strings.TrimSpace(swarmID) == "" {
-		sid, ok := m.SwarmIDForConversation(callerConvID)
-		if !ok {
-			return nil, errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
+	return m.finishSwarmInternal(ctx, swarmID, callerConvID, status, killMembers, cascade, force, false, "", "", "", nil)
+}
+
+func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID, status string, killMembers, cascade, force, skipAuth bool, reason, disposition, boardActor string, guardLocked func(*liveSwarm) bool) (*SwarmSnapshot, error) {
+	if !skipAuth {
+		if strings.TrimSpace(callerConvID) == "" {
+			return nil, errors.New("caller_conv_id is required")
 		}
-		swarmID = sid
+		if strings.TrimSpace(swarmID) == "" {
+			sid, ok := m.SwarmIDForConversation(callerConvID)
+			if !ok {
+				return nil, errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
+			}
+			swarmID = sid
+		}
+	} else if strings.TrimSpace(swarmID) == "" {
+		return nil, errors.New("swarm_id is required")
 	}
 	ls, err := m.getLive(swarmID)
 	if err != nil {
 		return nil, err
 	}
-	if !m.isCoordinatorOrAncestor(ls, callerConvID) {
+	if !skipAuth && !m.isCoordinatorOrAncestor(ls, callerConvID) {
 		return nil, errors.New("only @coordinator (or an ancestor @coordinator) may finish or cancel a swarm")
 	}
 	if status != SwarmStatusCompleted && status != SwarmStatusCancelled {
@@ -193,6 +201,18 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	// Flip ls.aggregate.Status() + ls.active.Store(false) BEFORE KillMembersBatch and immediately
 	// fence pathIndex so concurrent claims/spawns cannot leave zombie [lease:write] entries.
 	ls.mu.Lock()
+	if skipAuth && (!ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive) {
+		var existing *SwarmSnapshot
+		if ls.aggregate.Hydrated() {
+			existing = ls.snapshotLocked()
+		}
+		ls.mu.Unlock()
+		return existing, nil
+	}
+	if guardLocked != nil && !guardLocked(ls) {
+		ls.mu.Unlock()
+		return nil, nil
+	}
 	if status == SwarmStatusCompleted && !force {
 		if openTasks, openAccords := unfinishedForCompletionLocked(ls.snapshotLocked()); len(openTasks) > 0 || len(openAccords) > 0 {
 			ls.mu.Unlock()
@@ -204,6 +224,17 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	if err := ls.aggregate.SetTerminalStatus(status, now); err != nil {
 		ls.mu.Unlock()
 		return nil, err
+	}
+	ls.aggregate.SetTerminalMetadata(strings.TrimSpace(reason), strings.TrimSpace(disposition))
+	if strings.TrimSpace(disposition) == pruneDispositionStalled {
+		ls.aggregate.AppendAttention(AttentionEvent{
+			ID:        fmt.Sprintf("swarm-stalled-closed-%s-%d", ls.swarmID, ls.aggregate.BoardSeq()),
+			Timestamp: now,
+			Kind:      "swarm_stalled",
+			Summary:   truncateText(fmt.Sprintf("Swarm cancelled automatically (%s)", strings.TrimSpace(reason)), 220),
+			Detail:    strings.TrimSpace(reason),
+			Pending:   false,
+		})
 	}
 	coordConv = ls.aggregate.CoordinatorConvID()
 	if lin := ls.aggregate.Lineage(); lin != nil {
@@ -220,11 +251,22 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	ls.idxDirty.Store(true)
 
 	tracker = ls.treeTracker
+	actor := nonEmpty(strings.TrimSpace(boardActor), RoleCoordinator)
+	boardText := fmt.Sprintf("Swarm marked %s by @%s", status, actor)
+	var boardMeta map[string]string
+	if strings.TrimSpace(reason) != "" {
+		boardText = fmt.Sprintf("%s: %s", boardText, strings.TrimSpace(reason))
+		boardMeta = map[string]string{"reason": strings.TrimSpace(reason)}
+		if strings.TrimSpace(disposition) != "" {
+			boardMeta["disposition"] = strings.TrimSpace(disposition)
+		}
+	}
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:   BoardKindSystem,
 		Action: "swarm_" + status,
-		Author: RoleCoordinator,
-		Text:   fmt.Sprintf("Swarm marked %s by @%s", status, RoleCoordinator),
+		Author: actor,
+		Text:   boardText,
+		Meta:   boardMeta,
 	})
 	ls.dirtySet.MarkAll()
 	_ = ls.flushDirtyLocked()
@@ -244,12 +286,12 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	// propagating any worktree/teardown errors instead of swallowing them.
 	var killErr error
 	if killMembers {
-		kRes, kErr := m.KillMembersBatch(ctx, KillMembersBatchRequest{
+		kRes, kErr := m.killMembersBatchInternal(ctx, KillMembersBatchRequest{
 			SwarmID:      sid,
 			CallerConvID: coordConv,
 			KillAll:      true,
 			Force:        force,
-		})
+		}, skipAuth)
 		if kErr != nil {
 			killErr = kErr
 		} else if kRes != nil && len(kRes.Errors) > 0 {

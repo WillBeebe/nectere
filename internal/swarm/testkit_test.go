@@ -44,6 +44,7 @@ type testFakeLS struct {
 	failNextSend      map[string]int
 	models            []lsclient.ModelInfo
 	modelsErr         error
+	trajErr           error
 	replyQueue        map[string][]string
 	usageByConv       map[string]*lsclient.TokenUsage
 	trajs             map[string]lsclient.TrajectorySummary
@@ -113,6 +114,7 @@ func (f *testFakeLS) setModels(models []lsclient.ModelInfo) {
 	f.locked(func() { f.models = slices.Clone(models) })
 }
 func (f *testFakeLS) setModelsErr(err error) { f.locked(func() { f.modelsErr = err }) }
+func (f *testFakeLS) setTrajErr(err error)   { f.locked(func() { f.trajErr = err }) }
 func (f *testFakeLS) enqueueReplies(cid string, replies ...string) {
 	f.locked(func() { f.replyQueue[cid] = append(f.replyQueue[cid], replies...) })
 }
@@ -257,6 +259,9 @@ func (f *testFakeLS) GetAllCascadeTrajectories(context.Context) (map[string]lscl
 	f.trajCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.trajErr != nil {
+		return nil, f.trajErr
+	}
 	if f.trajs != nil {
 		return maps.Clone(f.trajs), nil
 	}
