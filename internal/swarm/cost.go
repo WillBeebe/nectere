@@ -763,8 +763,9 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		}
 		freezeFloor := DefaultHardQuotaFloorPct
 		if strings.EqualFold(bv.meta.Family, "anthropic") && len(liveEnabledByFamily) > 1 && !soleClaudeCatalog {
-			freezeFloor = max(freezeFloor, verifier3PFloor)
+			freezeFloor = placement.EffectiveExpiringFloorPct(max(freezeFloor, verifier3PFloor), DefaultHardQuotaFloorPct, bv.resetAt, now)
 		}
+		bv.freezeFloorPct = freezeFloor
 		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= freezeFloor)
 		if isSingleBucketReserveFamily(bv.meta.Family) &&
 			len(liveEnabledByFamily) > 1 &&

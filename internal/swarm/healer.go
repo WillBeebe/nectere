@@ -728,6 +728,12 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 			if wm.Transport == TransportExec || activeconv.IsSyntheticConvID(wm.ConversationID) {
 				continue
 			}
+			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
+				cascadedRemote = true
+				if updated := ls.aggregate.Member(wn); updated != nil {
+					wm = updated
+				}
+			}
 			wakes = append(wakes, wakeRequest{
 				swarmID: p.swarmID, memberName: wn, convID: wm.ConversationID, modelEnum: wm.ModelEnum, seq: entry.Seq,
 				reason: fmt.Sprintf("witness swap on task %q (gen %d; replaced stalled @%s)", taskName, p.nextGen, stalledWitness),

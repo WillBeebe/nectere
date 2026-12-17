@@ -62,6 +62,7 @@ type cascadeBucketView struct {
 	resetAt               time.Time
 	expired               bool
 	frozen                bool
+	freezeFloorPct        float64
 	disabledAll           bool
 	verifierReservePct    float64
 	verifierReserveActive bool
@@ -668,6 +669,8 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 		note := "3P exhausted/disabled -> automatic equivalent-rank Google fallback"
 		if primBV != nil && primBV.recent429s >= 2 && !eval.is3PExhausted() && !primBV.frozen && !primBV.disabledAll {
 			note = fmt.Sprintf("3P rate-limited (recent_429s=%d) -> automatic equivalent-rank Google fallback", primBV.recent429s)
+		} else if primBV != nil && !primBV.disabledAll && !primBV.expired && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct {
+			note = fmt.Sprintf("%s at %.1f%% <= %.1f%% 3P verifier floor -> automatic equivalent-rank Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.freezeFloorPct)
 		}
 		if dec, ok := fb3P(note); ok {
 			return dec, true, nil
@@ -833,7 +836,8 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	if !primHardUnavailable && !primModel.Disabled && primBV != nil {
 		isGoogleWTUOffload := prof.isWTUOffloadBucket(primBV.meta.BucketID) ||
 			(strings.EqualFold(primBV.meta.Family, "google") && strings.EqualFold(primBV.meta.Unit, "WTU"))
-		quotaLow := !primBV.expired && primBV.quotaKnown && primBV.quotaPct <= WTUSoftOffloadPct()
+		wtuExpiring := !primBV.resetAt.IsZero() && primBV.resetAt.Sub(eval.now) <= DefaultExpiringPrimaryProtectHours*time.Hour
+		quotaLow := !primBV.expired && !wtuExpiring && primBV.quotaKnown && primBV.quotaPct <= WTUSoftOffloadPct()
 		if profile.name == "complex-deep" && isGoogleWTUOffload && (quotaLow || req.EstCtxTokens >= DefaultWTUOffloadCtxTokens) {
 			reason := fmt.Sprintf("est_ctx_tokens %d >= %d", req.EstCtxTokens, DefaultWTUOffloadCtxTokens)
 			if quotaLow {

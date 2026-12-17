@@ -2,11 +2,14 @@ package swarm
 
 import (
 	"errors"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -184,4 +187,92 @@ func TestFailedSafelyInfraFailure_SkipsLLMWitnessWakes(t *testing.T) {
 		}
 	}
 	wantTrue(t, okEntry != nil && slices.Contains(okEntry.Mentions, v.Name), "normal WorkCompleted must still wake @%s: %+v", v.Name, okEntry)
+}
+
+func TestExpiringFloorTaper_3PAndWTUSoftOffload(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	now := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
+
+	// Pure EffectiveExpiringFloorPct ramp: flat at base >=6h or unknown, linear 6h->1h, hard <=1h.
+	for _, tc := range []struct {
+		name  string
+		reset time.Time
+		want  float64
+	}{
+		{"unknown_reset", time.Time{}, 20.0},
+		{"above_window_10h", now.Add(10 * time.Hour), 20.0},
+		{"at_window_6h", now.Add(6 * time.Hour), 20.0},
+		{"mid_window_3_5h", now.Add(210 * time.Minute), 11.0},
+		{"late_window_2h", now.Add(2 * time.Hour), 5.6},
+		{"at_release_1h", now.Add(1 * time.Hour), 2.0},
+		{"inside_release_30m", now.Add(30 * time.Minute), 2.0},
+		{"expired_past", now.Add(-5 * time.Minute), 2.0},
+	} {
+		got := placement.EffectiveExpiringFloorPct(20.0, 2.0, tc.reset, now)
+		if math.Abs(got-tc.want) > 1e-9 {
+			t.Fatalf("%s: got %.4f, want %.4f", tc.name, got, tc.want)
+		}
+	}
+
+	// 3P verifier floor = 20%: at 12% quota, frozen at 10h and 6h, unfrozen at 3h (eff 9.2%) and 1h (eff 2%), still frozen at 2% hard floor.
+	t.Setenv(Env3PVerifierFloorPct, "20")
+	t.Setenv(EnvWTUOpBFloorPct, "35")
+	catAt := func(pct float64, ttr time.Duration) []lsclient.ModelInfo {
+		m := makeCatalogWith(now, map[string]float64{synthBucket3P: pct})
+		setBucketQuota(m, synthBucket3P, pct, now.Add(ttr))
+		return m
+	}
+	dec10 := mustCascade(t, "3p_12_at_10h_frozen", catAt(12.0, 10*time.Hour), cascSpill("opus-low", RoleVerifier, now), "", "3p_google_fallback")
+	wantTrue(t, strings.Contains(dec10.Note, "3P verifier floor") && !strings.Contains(dec10.Note, "exhausted/disabled"), "expected floor note, got %q", dec10.Note)
+	mustCascade(t, "3p_12_at_6h_frozen", catAt(12.0, 6*time.Hour), cascSpill("opus-low", RoleVerifier, now), "", "3p_google_fallback")
+	mustCascade(t, "3p_12_at_3h_unfrozen", catAt(12.0, 3*time.Hour), cascSpill("opus-low", RoleVerifier, now), synthCodeOpusLow, "primary")
+	mustCascade(t, "3p_3_at_45m_unfrozen", catAt(3.0, 45*time.Minute), cascSpill("opus-low", RoleVerifier, now), synthCodeOpusLow, "primary")
+	decHard := mustCascade(t, "3p_2_at_45m_hard_frozen", catAt(2.0, 45*time.Minute), cascSpill("opus-low", RoleVerifier, now), "", "3p_google_fallback")
+	wantTrue(t, strings.Contains(decHard.Note, "exhausted/disabled"), "expected exhausted note at hard floor, got %q", decHard.Note)
+
+	// Google WTU soft-offload (10%) triggers at 4h TTR, is bypassed at <=3h TTR (7.6% drains), and still hard-freezes at <=2%.
+	t.Setenv(EnvWTUSoftOffloadPct, "10")
+	wtuCat := func(pct float64, ttr time.Duration) []lsclient.ModelInfo {
+		m := makeCatalogWith(now, map[string]float64{synthBucketBetaWTU: pct, synthBucketAlpha: 85, synthBucketFlashNext: 90, synthBucketProNext: 80})
+		setBucketQuota(m, synthBucketBetaWTU, pct, now.Add(ttr))
+		return m
+	}
+	mustCascade(t, "wtu_7.6_at_4h_offloads", wtuCat(7.6, 4*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), "", "wtu_soft_offload")
+	decDrain := mustCascade(t, "wtu_7.6_at_2h_drains", wtuCat(7.6, 2*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), synthCodeBetaHigh, "op_b")
+	wantTrue(t, decDrain.BucketID == synthBucketBetaWTU, "expected expiring WTU to stay in bucket, got %+v", decDrain)
+	mustCascade(t, "wtu_2_at_1h_hard_spills", wtuCat(2.0, 1*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), "", "op_a")
+}
+
+func TestHealerSwapStalledWitness_CascadesLocalVerifierBelow3PFloor(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	t.Setenv(Env3PVerifierFloorPct, "20")
+	h := newCascadeHarness(t, withClock(time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)))
+	h.mgr.BucketController().SetClockForTests(h.now)
+	setCat := func(pct float64) {
+		m := makeCatalogWith(h.now(), map[string]float64{
+			synthBucketFlashNext: 95, synthBucketProNext: 60, synthBucketBetaWTU: 70, synthBucket3P: pct,
+		})
+		h.ls.setModels(m)
+		h.mgr.BucketController().UpdateFromModels(m)
+	}
+	setCat(50.0)
+	f := h.initSwarm("conv-healer-3p", "Healer 3P Cascade", "Cascade local replacement verifier below 3P floor", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	w := spawnParked(f, "w1", RoleWorker, "flash-next")
+	v1 := spawnParked(f, "ver-a1", RoleVerifier, "opus-low")
+	v2 := spawnParked(f, "ver-a2", RoleVerifier, "opus-low")
+	f.task("t1", "Work", func(r *CreateTaskRequest) { r.Witnesses = []string{v1.Name} })
+	f.claim("t1", w.Name, func(r *ClaimTaskRequest) { r.Witnesses = []string{v1.Name} })
+	f.report(w.Name, "t1", "done")
+
+	h.advance(95 * time.Second)
+	setCat(12.0) // <= 20% floor at 10h TTR
+	_, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
+		SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t1", StalledWitness: v1.Name, ReplacementWitness: v2.Name, Reason: "stalled",
+	})
+	noErr(t, err, "SwapStalledWitness")
+	curV2 := f.state().Members[v2.Name]
+	wantEq(t, curV2.ModelFamily, "google", "local replacement verifier must cascade to google when 3P <= floor")
+	wantTrue(t, curV2.FallbackFrom3P, "expected FallbackFrom3P=true on cascaded replacement verifier")
 }

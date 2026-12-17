@@ -18,6 +18,7 @@ const (
 	DefaultUrgencyCap                  = 6.5
 	DefaultUrgencyHorizonHours         = 20.0
 	DefaultExpiringUrgencyHours        = 6.0
+	DefaultExpiringFloorReleaseHours   = 1.0
 	DefaultExpiringPrimaryProtectHours = 3.0
 
 	MinSwitchCooldown             = 90 * time.Second
@@ -34,6 +35,27 @@ func ClampUrgencyHorizonHours(resetAt, now time.Time) float64 {
 		return DefaultUrgencyHorizonHours
 	}
 	return max(0.25, min(DefaultUrgencyHorizonHours, resetAt.Sub(now).Hours()))
+}
+
+// EffectiveExpiringFloorPct linearly tapers baseFloorPct down to hardFloorPct
+// across [DefaultExpiringFloorReleaseHours, DefaultExpiringUrgencyHours] before
+// resetAt so expiring quota is not stranded unused. Returns baseFloorPct
+// unchanged when resetAt is unknown or outside the expiring window.
+func EffectiveExpiringFloorPct(baseFloorPct, hardFloorPct float64, resetAt, now time.Time) float64 {
+	hard := max(0.0, hardFloorPct)
+	base := max(hard, baseFloorPct)
+	if base <= hard || resetAt.IsZero() {
+		return base
+	}
+	remHours := resetAt.Sub(now).Hours()
+	if remHours >= DefaultExpiringUrgencyHours {
+		return base
+	}
+	if remHours <= DefaultExpiringFloorReleaseHours {
+		return hard
+	}
+	frac := (remHours - DefaultExpiringFloorReleaseHours) / (DefaultExpiringUrgencyHours - DefaultExpiringFloorReleaseHours)
+	return hard + (base-hard)*frac
 }
 
 // CascadeScoreInput holds detached bucket, role, context, and congestion facts

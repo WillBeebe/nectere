@@ -359,7 +359,7 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	}
 	modelAlias := nonEmpty(ModelForCostTier(CostTierComplex), "pro")
 	if family == "anthropic" {
-		modelAlias = "opus-high"
+		modelAlias = "opus-low"
 	}
 	poolPlacementPolicy := ""
 	poolLS.mu.RLock()
