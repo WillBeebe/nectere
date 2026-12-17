@@ -1,0 +1,10 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "fari_hedge_policy.fari",
+      "func": "HedgePolicy",
+      "output": "fari_hedge_policy_gen.go"
+    }
+  ]
+}

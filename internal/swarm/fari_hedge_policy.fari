@@ -1,0 +1,49 @@
+fari 2
+
+# once per take: is this answer worth ranking?
+decision screen
+    input sound 0%
+    input floor 40%
+    expect sound between 0% and 100% because "sound out of range"
+    if sound < floor
+        deny because "judged unsound"
+    else
+        defer because "worth ranking"
+    end
+recourse as err
+    deny because err
+end
+
+# once per round: stop, grow, or explore more?
+decision triage
+    input survivors  0
+    input nobody     0%
+    input done       0%
+    input lead       0%
+    input depth_left 0
+    input widen_at   50%
+    input stop       80%
+    input clear      25%
+    expect nobody between 0% and 100% because "nobody out of range"
+    expect done between 0% and 100% because "done out of range"
+    expect lead between 0% and 100% because "lead out of range"
+
+    verdict = match survivors | nobody | done | lead
+        0 | _           | _       | _        -> "widen"
+        _ | >= widen_at | _       | _        -> "widen"
+        _ | _           | >= stop | _        -> "stop"
+        _ | _           | _       | >= clear -> "refine"
+        _ | _           | _       | _        -> "split"
+    end
+
+    match verdict | depth_left
+        "stop"   | _ -> grant "top" because "good enough"
+        "widen"  | 0 -> escalate "caller" because "none fit, no depth"
+        _        | 0 -> defer "top" because "depth spent, best so far"
+        "widen"  | _ -> escalate "next-tier" because "none fit"
+        "refine" | _ -> defer "top" because "clear lead, not done"
+        _        | _ -> defer "keep" because "too close to call"
+    end
+recourse as err
+    escalate "caller" because err
+end
