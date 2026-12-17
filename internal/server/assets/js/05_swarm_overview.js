@@ -13,11 +13,20 @@
   let wsGraphTimer = null;
 
   const STEP_BAR_CAP = 64;
+  const CHILD_CACHE_FALLBACK_MAX = 16;
+  const MEMBER_GYRO_BADGE_CAP = 24;
   const STEP_PRIORITY = ['failed', 'blocked', 'running', 'waiting', 'pending', 'ok'];
   const swarmsByIdCache = new WeakMap();
   const usageIndexCache = new WeakMap();
   let modelTelCache = { modelsRef: null, len: -1, pack: '', map: new Map() };
   let graphModelCache = null;
+  let wsGraphChunkLoading = false;
+  let lastOverviewViewKind = '';
+
+  function clearGraphModelCache() {
+    graphModelCache = null;
+    lastOverviewViewKind = '';
+  }
 
   function getSwarmsByIdMap(swarms) {
     if (!Array.isArray(swarms)) return new Map();
@@ -139,7 +148,7 @@
     const s = String(raw || '').trim();
     return s.length > 10 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
   };
-  function memberModelBadgeHtml(member) {
+  function memberModelBadgeHtml(member, opts = {}) {
     const badge = member ? resolveModelBadge(member, view().models) : null;
     if (!badge || (!badge.fullLabel && !badge.text)) {
       return '<span class="el-badge is-text" data-model-tone="3p" aria-hidden="true">?</span>';
@@ -147,11 +156,14 @@
     const pack = badge.pack || 'elements';
     const tone = badge.tone || '3p';
     const tip = badge.fullLabel ? `Model: ${badge.fullLabel}` : String(badge.text || '');
-    if (pack === 'physics' && badge.kind !== 'pill' && badge.key) {
+    const rowIndex = Number.isFinite(opts?.index) ? opts.index : -1;
+    const gyroCap = Number.isFinite(opts?.gyroCap) ? opts.gyroCap : MEMBER_GYRO_BADGE_CAP;
+    const allowCanvas = opts?.allowCanvas !== false && (rowIndex < 0 || rowIndex < gyroCap);
+    if (pack === 'physics' && badge.kind !== 'pill' && badge.key && allowCanvas) {
       const gyroKey = (badge.key === 'flash-next' && tone === 'lite') ? 'flash-lite' : badge.key;
       const seed = String(member?.name || member?.conversation_id || '').trim();
       return `<span class="el-badge is-gyro" data-model-tone="${esc(tone)}" title="${esc(tip)}" aria-hidden="true">`
-        + `<canvas class="gyro-atom-canvas" data-gyro-el="${esc(gyroKey)}" data-gyro-size="24"${seed ? ` data-gyro-seed="${esc(seed)}"` : ''} width="48" height="48"></canvas></span>`;
+        + `<canvas class="gyro-atom-canvas" data-gyro-el="${esc(gyroKey)}" data-gyro-size="24"${seed ? ` data-gyro-seed="${esc(seed)}"` : ''} width="0" height="0"></canvas></span>`;
     }
     const sym = (pack === 'text' || !badge.symbol)
       ? trim(badge.text || shortModelLabel(badge.fullLabel) || '3P', 4)
@@ -346,7 +358,20 @@
 
   function renderWorkspaceGraphCanvas(v = view()) {
     const box = qs('workspace-graph-box');
-    if (!box || typeof N.wsGraph?.render !== 'function') return null;
+    if (!box) return null;
+    if (typeof N.wsGraph?.render !== 'function') {
+      if (typeof N.chunks?.load === 'function' && !wsGraphChunkLoading) {
+        wsGraphChunkLoading = true;
+        N.chunks.load('workspace-graph').then((ok) => {
+          wsGraphChunkLoading = false;
+          const cur = view();
+          if (ok && cur.graphScope === 'workspace' && cur.overviewMode === 'graph' && isSubTabVisible('subtab-overview')) {
+            renderWorkspaceGraphCanvas(cur);
+          }
+        }).catch(() => { wsGraphChunkLoading = false; });
+      }
+      return null;
+    }
     const data = (v.wsGraph && typeof v.wsGraph === 'object') ? v.wsGraph : buildFallbackWorkspaceGraph(v);
     const layout = v.wsGraphLayout === 'metro' ? 'metro' : 'portals';
     const focusId = v.wsGraphFocus || '';
@@ -436,6 +461,7 @@
     else C.S.graphScope = nextScope;
     syncOverviewBoardControls();
     if (nextScope === 'workspace') {
+      if (typeof N.wsGraph?.render !== 'function') void N.chunks?.load?.('workspace-graph');
       if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
       if (!view().wsGraphLoading && (prevScope !== 'workspace' || !view().wsGraph)) refreshWorkspaceGraph(prevScope !== 'workspace');
     } else if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) {
@@ -462,6 +488,7 @@
       if (typeof N.switchSubTab === 'function' && C.S.subtab !== 'overview') N.switchSubTab('overview');
     }
     syncOverviewBoardControls();
+    if (typeof N.wsGraph?.render !== 'function') void N.chunks?.load?.('workspace-graph');
     if (!isStoreSubscribed() && isSubTabVisible('subtab-overview')) renderSwarmOverview(true);
     refreshWorkspaceGraph(true);
   }
@@ -657,7 +684,10 @@
     const v = view();
     const sw = v.activeSwarm;
     const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
-    if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) return;
+    if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) {
+      if (!sw && scope !== 'workspace') clearGraphModelCache();
+      return;
+    }
     if (sw) syncGoalCaption(sw);
     N.outcome?.render(sw, v, scope);
     const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = sw
@@ -725,15 +755,33 @@
     hide('workspace-graph-box', !isGraph || scope !== 'workspace');
     if (isGraph) {
       if (scope === 'workspace') {
-        renderWorkspaceGraphCanvas(v);
+        if (lastOverviewViewKind === 'swarm-graph' || graphModelCache) {
+          C.swarmGraph?.clearLayers?.();
+          C.swarmGraph?.releaseTransient?.();
+          N.livingGrid?.releaseNow?.();
+          N.gyro?.releaseBuffers?.();
+          graphModelCache = null;
+        }
+        lastOverviewViewKind = 'ws-graph';
+        if (!(N.api?.isHostOccluded?.() || N.visibility?.isHostOccluded?.() || N.visibility?.isHidden?.())) renderWorkspaceGraphCanvas(v);
       } else {
         N.wsGraph?.clear?.(qs('workspace-graph-box'));
+        lastOverviewViewKind = 'swarm-graph';
         if (sw) renderSwarmGraph(sw, tasks, accords, pendingSet, immediate || sw.status !== 'active', lineage);
       }
-    } else if (sw) {
-      renderSwarmList(sw);
+    } else {
+      N.wsGraph?.clear?.(qs('workspace-graph-box'));
+      if (lastOverviewViewKind === 'swarm-graph' || graphModelCache) {
+        C.swarmGraph?.clearLayers?.();
+        graphModelCache = null;
+      }
+      lastOverviewViewKind = 'list';
+      if (sw) renderSwarmList(sw);
     }
-    C.renderSwarmDetailInspector();
+    const inspPanel = qs('sw-inspector-panel');
+    if (v.selectedSwarmItem || (inspPanel && !inspPanel.classList.contains('hidden'))) {
+      C.renderSwarmDetailInspector?.();
+    }
   }
 
   function resolveChildSummary(parentSw, childId) {
@@ -798,6 +846,17 @@
     return tot;
   }
 
+  function putFallbackChildCache(childId, entry) {
+    if (!(C.S.childSwarmCache instanceof Map)) C.S.childSwarmCache = new Map();
+    C.S.childSwarmCache.delete(childId);
+    C.S.childSwarmCache.set(childId, entry);
+    while (C.S.childSwarmCache.size > CHILD_CACHE_FALLBACK_MAX) {
+      const oldest = C.S.childSwarmCache.keys().next().value;
+      if (oldest === undefined) break;
+      C.S.childSwarmCache.delete(oldest);
+    }
+  }
+
   function ensureChildSwarmLoaded(childId, isActive = false) {
     if (!childId) return null;
     ensureUiState();
@@ -812,20 +871,26 @@
     childFetchInFlight.add(childId);
     // Keep childSwarmCache immutable mid-render (childFetchInFlight tracks in-flight state until fetch settles).
     const entry = { swarm: prev?.swarm || null, ready: prev?.ready || [], fetchedAt: prev?.fetchedAt || 0, loading: true };
-    N.api.fetch(`/api/swarms/${encodeURIComponent(childId)}`).then((d) => {
+    N.api.fetch(`/api/swarms/${encodeURIComponent(childId)}?view=ui`, { method: 'GET', etag: true }).then((d) => {
       childFetchInFlight.delete(childId);
-      const nextEntry = { swarm: d?.swarm || null, ready: d?.ready_tasks || [], fetchedAt: Date.now(), loading: false };
+      const payload = d?._notModified ? (d.data || null) : d;
+      const nextEntry = {
+        swarm: payload?.swarm || prev?.swarm || null,
+        ready: payload?.ready_tasks || prev?.ready || [],
+        fetchedAt: Date.now(),
+        loading: false,
+      };
       if (hasStore()) {
         dispatch(N.actions.childSwarmCached(childId, nextEntry));
       } else {
-        C.S.childSwarmCache.set(childId, nextEntry);
+        putFallbackChildCache(childId, nextEntry);
         if (C.S.activeSwarm && C.S.overviewMode === 'graph') renderSwarmOverview(true);
       }
     }).catch(() => {
       childFetchInFlight.delete(childId);
       const errEntry = { swarm: prev?.swarm || null, ready: prev?.ready || [], fetchedAt: Date.now(), loading: false };
       if (hasStore()) dispatch(N.actions.childSwarmCached(childId, errEntry));
-      else C.S.childSwarmCache.set(childId, errEntry);
+      else putFallbackChildCache(childId, errEntry);
     });
     return entry;
   }
@@ -1462,6 +1527,6 @@
 
 
   Object.assign(C, {
-    filteredSwarmItems, humanizeTaskTitle, swarmProgressRingHtml, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, stepSegClassForBucket, buildStepBarInnerHtml, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, toggleSubSwarmDock, toggleFoldedDoneDock, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList,
+    clearGraphModelCache, filteredSwarmItems, humanizeTaskTitle, swarmProgressRingHtml, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, stepSegClassForBucket, buildStepBarInnerHtml, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, toggleSubSwarmDock, toggleFoldedDoneDock, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList,
   });
 })(window);

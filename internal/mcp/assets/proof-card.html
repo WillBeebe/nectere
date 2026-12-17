@@ -40,7 +40,9 @@
 
   const asArr = (v) => (Array.isArray(v) ? v : []);
   const verPill = (ok, yes = "Verified", no = "Failed") => pillHTML(ok ? yes : no, ok ? "pill-ok" : "pill-err");
-  let proofOpen = true, progressStyle = "breakout", isSyncing = false;
+  const PROOF_SEC_CAP = 30, VER_SEGS_CAP = 48;
+  let proofOpen = true, progressStyle = "breakout", isSyncing = false, lastRenderSig = "";
+  const secLimits = {};
   let appHost = null;
 
   function shaMetric(label, hex) {
@@ -51,7 +53,12 @@
 
   function renderSec(title, count, rows) {
     if (!rows.length) return "";
-    return '<section class="proof-sec"><div class="sec-hdr"><span>' + title + "</span><span>" + esc(count) + '</span></div><div class="list-scroll">' + rows.join("") + "</div></section>";
+    const lim = secLimits[title] || PROOF_SEC_CAP;
+    const capped = rows.length > lim;
+    const shown = capped ? rows.slice(0, lim) : rows;
+    const rem = rows.length - shown.length;
+    const foot = capped ? '<div class="status-note" style="padding:4px 6px;display:flex;align-items:center;justify-content:space-between;gap:6px;"><span>Showing ' + shown.length + " of " + rows.length + '</span><button type="button" class="mini-btn" data-proof-more="' + esc(title) + '">Show more (' + rem + " remaining)</button></div>" : "";
+    return '<section class="proof-sec"><div class="sec-hdr"><span>' + title + "</span><span>" + esc(count) + '</span></div><div class="list-scroll">' + shown.join("") + foot + "</div></section>";
   }
 
   function stripeRow(title, rawTitle, stripeCls, topPills, metricItems, err, extra = "") {
@@ -113,10 +120,14 @@
     const allProofItems = [...handoffs, ...accords, ...evProtos, ...rollups].filter(Boolean);
     const totalChecks = allProofItems.length;
     const passedChecks = allProofItems.filter((x) => x.verified).length;
+    const renderSig = [sc.swarm_id || "", sc.state_root || "", sc.plan_head || "", Boolean(sc.all_verified) ? 1 : 0, passedChecks, totalChecks, proofOpen ? 1 : 0, progressStyle, streams.length, tpSealed.length, tpThresh.length, epochs.length].join("|");
+    if (renderSig === lastRenderSig && appHost.contentEl.firstChild) return;
+    lastRenderSig = renderSig;
     const verPct = totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 100) : (sc.all_verified ? 100 : 0);
     const ringColor = sc.all_verified ? "#22c55e" : (passedChecks > 0 ? "#f59e0b" : "#ef4444");
 
-    const verSegs = allProofItems.map((x) => ({
+    const verSrc = allProofItems.length > VER_SEGS_CAP ? allProofItems.slice(0, VER_SEGS_CAP) : allProofItems;
+    const verSegs = verSrc.map((x) => ({
       cls: x.verified ? "is-done" : "is-failed",
       title: (x.task_name || x.gate_id || x.child_swarm_id || x.evidence_id || "proof") + (x.verified ? " (verified)" : " (failed)")
     }));
@@ -243,6 +254,13 @@
     if (openBtn) openBtn.addEventListener("click", () => appHost.openBoard());
     const liveBtn = $("proof-live-refresh");
     if (liveBtn) liveBtn.addEventListener("click", () => appHost.refresh());
+    if (typeof appHost.contentEl.querySelectorAll === "function") appHost.contentEl.querySelectorAll("[data-proof-more]").forEach((b) => b.addEventListener("click", () => {
+      const sec = b.getAttribute("data-proof-more");
+      if (!sec) return;
+      secLimits[sec] = (secLimits[sec] || PROOF_SEC_CAP) + PROOF_SEC_CAP;
+      lastRenderSig = "";
+      renderResult(appHost.getLastToolResult());
+    }));
   }
 
   function buildContextPayload() {

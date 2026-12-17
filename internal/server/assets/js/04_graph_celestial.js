@@ -28,14 +28,15 @@
     return t * t * (3 - 2 * t);
   };
   const rgbA = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${clamp(a, 0, 1).toFixed(3)})`;
-  function liftRgb(rgb, b) {
+  const tmpC1 = [0, 0, 0];
+  const tmpC2 = [0, 0, 0];
+  function liftRgbInto(out, rgb, b) {
     if (b <= 1) return rgb;
     const l = (b - 1) * 0.34;
-    return [
-      Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * l)),
-      Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * l)),
-      Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * l)),
-    ];
+    out[0] = Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * l));
+    out[1] = Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * l));
+    out[2] = Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * l));
+    return out;
   }
   function norm3(x, y, z) {
     const l = Math.hypot(x, y, z) || 1;
@@ -205,6 +206,8 @@
     mctx.fillStyle = '#000';
     for (const p of INLAND_SEAS) drawPoly(p);
     const maskData = mctx.getImageData(0, 0, TW, TH).data;
+    maskCv.width = 0;
+    maskCv.height = 0;
 
     // Shelf proximity blur (simple 3-pass separable box)
     const shelf = new Float32Array(TW * TH);
@@ -552,15 +555,26 @@
     c: i % 5 === 0 ? '#fde68a' : (i % 3 === 0 ? '#bae6fd' : '#e2e8f0'),
   }));
 
+  const CELESTIAL_GRAD_MAX = 96;
+  const GRAD_REF = 64;
   let cache = null;
   let initFailed = false;
+  let gradCache = new WeakMap();
+
+  function zeroCanvas(cv) {
+    if (!cv) return;
+    try { if (cv.width !== 0) cv.width = 0; if (cv.height !== 0) cv.height = 0; } catch (_) {}
+  }
 
   function makeSphereBuf() {
     const cv = document.createElement('canvas');
     cv.width = SR;
     cv.height = SR;
     const ctx = cv.getContext && cv.getContext('2d');
-    if (!ctx || typeof ctx.createImageData !== 'function' || typeof ctx.putImageData !== 'function') return null;
+    if (!ctx || typeof ctx.createImageData !== 'function' || typeof ctx.putImageData !== 'function') {
+      zeroCanvas(cv);
+      return null;
+    }
     return { cv, ctx, img: ctx.createImageData(SR, SR), stamp: -1 };
   }
 
@@ -598,31 +612,76 @@
       probe.width = 2;
       probe.height = 2;
       const pctx = probe.getContext && probe.getContext('2d');
-      if (!pctx || typeof pctx.getImageData !== 'function' || typeof pctx.createImageData !== 'function') {
+      const ok = Boolean(pctx && typeof pctx.getImageData === 'function' && typeof pctx.createImageData === 'function');
+      zeroCanvas(probe);
+      if (!ok) {
         initFailed = true;
         return null;
       }
-      const terraBuf = makeSphereBuf();
-      const lunaBuf = makeSphereBuf();
-      const solBuf = makeSphereBuf();
-      if (!terraBuf || !lunaBuf || !solBuf) {
-        initFailed = true;
-        return null;
-      }
-      cache = {
-        lut: buildSphereLUT(),
-        terra: buildTerraAtlas(),
-        luna: buildLunaAtlas(),
-        sol: buildSolAtlas(),
-        terraBuf,
-        lunaBuf,
-        solBuf,
-      };
+      cache = { lut: null, terra: null, luna: null, sol: null, terraBuf: null, lunaBuf: null, solBuf: null };
       return cache;
     } catch (_) {
       initFailed = true;
       return null;
     }
+  }
+
+  function ensureBody(st, key, buildAtlas, bufKey) {
+    if (!st[key]) st[key] = buildAtlas();
+    if (!st[bufKey]) st[bufKey] = makeSphereBuf();
+    if (!st[key] || !st[bufKey]) return null;
+    if (!st.lut) st.lut = buildSphereLUT();
+    return st[bufKey];
+  }
+
+  function releaseCelestial() {
+    if (cache) {
+      zeroCanvas(cache.terraBuf?.cv);
+      zeroCanvas(cache.lunaBuf?.cv);
+      zeroCanvas(cache.solBuf?.cv);
+    }
+    cache = null;
+    initFailed = false;
+    gradCache = new WeakMap();
+  }
+
+  function getCtxGrad(ctx, key, builder, a, b, c) {
+    let map = gradCache.get(ctx);
+    if (!map) {
+      map = new Map();
+      gradCache.set(ctx, map);
+    } else {
+      const hit = map.get(key);
+      if (hit !== undefined) {
+        map.delete(key);
+        map.set(key, hit);
+        return hit;
+      }
+    }
+    const g = builder(ctx, a, b, c);
+    if (map.size >= CELESTIAL_GRAD_MAX) map.delete(map.keys().next().value);
+    map.set(key, g);
+    return g;
+  }
+
+  function fillScaledRadial(ctx, key, x, y, r, builder, a, b, c) {
+    if (!(r > 0)) return;
+    if (typeof ctx.scale === 'function' && typeof ctx.translate === 'function') {
+      const sc = r / GRAD_REF;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(sc, sc);
+      ctx.fillStyle = getCtxGrad(ctx, key, builder, a, b, c);
+      ctx.beginPath();
+      ctx.arc(0, 0, GRAD_REF, 0, TWO_PI);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+    ctx.fillStyle = getCtxGrad(ctx, `${key}|${Math.round(r)}`, builder, a, b, c);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TWO_PI);
+    ctx.fill();
   }
 
   const TERRA_TILT = 23.44 * DEG;
@@ -632,7 +691,8 @@
   const TERRA_HALF = norm3(TERRA_SUN[0], TERRA_SUN[1], TERRA_SUN[2] + 1);
 
   function renderTerraBuf(st, t, frameKey) {
-    const buf = st.terraBuf;
+    const buf = ensureBody(st, 'terra', buildTerraAtlas, 'terraBuf');
+    if (!buf) return null;
     if (buf.stamp === frameKey) return buf.cv;
     buf.stamp = frameKey;
     const d = buf.img.data;
@@ -713,7 +773,8 @@
   const LUNA_SUN = norm3(Math.sin(142 * DEG), 0.18, -Math.cos(142 * DEG));
 
   function renderLunaBuf(st, t, frameKey) {
-    const buf = st.lunaBuf;
+    const buf = ensureBody(st, 'luna', buildLunaAtlas, 'lunaBuf');
+    if (!buf) return null;
     if (buf.stamp === frameKey) return buf.cv;
     buf.stamp = frameKey;
     const d = buf.img.data;
@@ -769,7 +830,8 @@
   const SOL_SIN_T = Math.sin(SOL_TILT);
 
   function renderSolBuf(st, t, frameKey) {
-    const buf = st.solBuf;
+    const buf = ensureBody(st, 'sol', buildSolAtlas, 'solBuf');
+    if (!buf) return null;
     if (buf.stamp === frameKey) return buf.cv;
     buf.stamp = frameKey;
     const d = buf.img.data;
@@ -811,14 +873,146 @@
     return buf.cv;
   }
 
-  function projectOrbit(cx, cy, rx, theta, tiltX, tiltZ) {
+  const SOL_LOOPS = [
+    [-0.62, 0.05, 0.24, 0.27,  0.04],
+    [ 2.35, 0.04, 0.21, 0.23, -0.04],
+    [ 0.88, 0.06, 0.17, 0.18,  0.03],
+  ];
+  const SOL_INNER_PLANETS = [
+    { frac: 0.00, spd: 2.55, sz: 0.019, col: '#cbd5e1', hi: '#f8fafc', lo: '#475569', glow: 'rgba(203,213,225,0.55)', p: 2.1 },
+    { frac: 0.33, spd: 1.58, sz: 0.025, col: '#fde68a', hi: '#fffbeb', lo: '#b45309', glow: 'rgba(253,224,71,0.62)',  p: 4.9 },
+    { frac: 0.67, spd: 1.12, sz: 0.027, col: '#38bdf8', hi: '#e0f2fe', lo: '#0369a1', glow: 'rgba(56,189,248,0.72)',  p: 0.35 },
+    { frac: 1.00, spd: 0.74, sz: 0.021, col: '#fb7185', hi: '#ffe4e6', lo: '#9f1239', glow: 'rgba(251,113,133,0.68)', p: 1.25 },
+  ];
+  const ASTRA_NEBULA = [
+    [ 0.00,  0.02, 0.36, [56, 189, 248], 0.34],
+    [-0.14,  0.01, 0.27, [96, 165, 250], 0.26],
+    [ 0.14, -0.02, 0.29, [129, 140, 248], 0.26],
+    [ 0.11,  0.14, 0.24, [56, 189, 248], 0.24],
+    [ 0.17, -0.14, 0.22, [165, 180, 252], 0.18],
+  ];
+  const tmpMoonPt = { x: 0, y: 0, z: 0 };
+  const tmpOrbitPt = { x: 0, y: 0, z: 0 };
+  const solFrontPts = [
+    { idx: 0, r: 0, x: 0, y: 0, z: 0 },
+    { idx: 0, r: 0, x: 0, y: 0, z: 0 },
+    { idx: 0, r: 0, x: 0, y: 0, z: 0 },
+    { idx: 0, r: 0, x: 0, y: 0, z: 0 },
+  ];
+
+  function projectOrbitInto(out, cx, cy, rx, theta, tiltX, tiltZ) {
     const x0 = rx * Math.cos(theta), y0 = rx * Math.sin(theta);
     const y1 = y0 * Math.cos(tiltX), z1 = y0 * Math.sin(tiltX);
-    return {
-      x: cx + x0 * Math.cos(tiltZ) - y1 * Math.sin(tiltZ),
-      y: cy + x0 * Math.sin(tiltZ) + y1 * Math.cos(tiltZ),
-      z: z1,
-    };
+    out.x = cx + x0 * Math.cos(tiltZ) - y1 * Math.sin(tiltZ);
+    out.y = cy + x0 * Math.sin(tiltZ) + y1 * Math.cos(tiltZ);
+    out.z = z1;
+    return out;
+  }
+
+  function buildVoidGrad(ctx, s, isLight) {
+    const c = s * 0.5;
+    const vg = ctx.createRadialGradient(c, c, s * 0.05, c, c, s * 0.56);
+    vg.addColorStop(0, isLight ? '#101626' : '#0a0f1c');
+    vg.addColorStop(0.8, isLight ? '#090c14' : '#05070d');
+    vg.addColorStop(1, isLight ? '#060910' : '#04060b');
+    return vg;
+  }
+  function buildStarHaloGrad(ctx, glowCol, b) {
+    const h = ctx.createRadialGradient(0, 0, 0, 0, 0, GRAD_REF);
+    h.addColorStop(0, `rgba(255,255,255,${clamp(0.95 * b, 0, 1)})`);
+    h.addColorStop(0.22, glowCol);
+    h.addColorStop(0.58, 'rgba(56,189,248,0.12)');
+    h.addColorStop(1, 'rgba(56,189,248,0)');
+    return h;
+  }
+  function buildSpikeGrad(ctx) {
+    const sg = ctx.createLinearGradient(-GRAD_REF, 0, GRAD_REF, 0);
+    sg.addColorStop(0, 'rgba(186,230,253,0)');
+    sg.addColorStop(0.35, 'rgba(186,230,253,0.42)');
+    sg.addColorStop(0.5, 'rgba(255,255,255,0.96)');
+    sg.addColorStop(0.65, 'rgba(186,230,253,0.42)');
+    sg.addColorStop(1, 'rgba(186,230,253,0)');
+    return sg;
+  }
+  function buildSolCoronaGrad(ctx, innerFrac, b) {
+    const cg = ctx.createRadialGradient(0, 0, GRAD_REF * innerFrac, 0, 0, GRAD_REF);
+    cg.addColorStop(0, `rgba(251,191,36,${clamp(0.76 * b, 0, 1)})`);
+    cg.addColorStop(0.42, `rgba(249,115,22,${clamp(0.28 * b, 0, 1)})`);
+    cg.addColorStop(0.78, `rgba(234,88,12,${clamp(0.08 * b, 0, 1)})`);
+    cg.addColorStop(1, 'rgba(0,0,0,0)');
+    return cg;
+  }
+  function buildSolStreamerGrad(ctx, x0, x1) {
+    const sg = ctx.createLinearGradient(x0, 0, x1, 0);
+    sg.addColorStop(0, 'rgba(253,224,71,0.22)');
+    sg.addColorStop(1, 'rgba(255,255,255,0)');
+    return sg;
+  }
+  function buildSolPromGrad(ctx, r0, r1) {
+    const pg = ctx.createRadialGradient(0, 0, r0, 0, 0, r1);
+    pg.addColorStop(0, 'rgba(255,224,140,0.88)');
+    pg.addColorStop(0.5, 'rgba(249,115,22,0.46)');
+    pg.addColorStop(1, 'rgba(234,88,12,0)');
+    return pg;
+  }
+  function buildMiniMoonShadowGrad(ctx) {
+    const sg = ctx.createRadialGradient(0, 0, GRAD_REF * (0.4 / 1.55), 0, 0, GRAD_REF);
+    sg.addColorStop(0, 'rgba(2, 6, 18, 0.52)');
+    sg.addColorStop(1, 'rgba(2, 6, 18, 0)');
+    return sg;
+  }
+  function buildMiniMoonBodyGrad(ctx) {
+    const mg = ctx.createRadialGradient(-GRAD_REF * 0.32, -GRAD_REF * 0.28, GRAD_REF * 0.08, 0, 0, GRAD_REF);
+    mg.addColorStop(0, '#f8fafc');
+    mg.addColorStop(0.58, '#94a3b8');
+    mg.addColorStop(1, '#1e293b');
+    return mg;
+  }
+  function buildTerraHaloGrad(ctx, b) {
+    const halo = ctx.createRadialGradient(0, 0, GRAD_REF * (0.330 * 0.84 / 0.455), 0, 0, GRAD_REF);
+    halo.addColorStop(0, `rgba(96,165,250,${clamp(0.52 * b, 0, 1)})`);
+    halo.addColorStop(0.65, `rgba(59,130,246,${clamp(0.14 * b, 0, 1)})`);
+    halo.addColorStop(1, 'rgba(59,130,246,0)');
+    return halo;
+  }
+  function buildSolPlanetHaloGrad(ctx, innerCol, outerCol) {
+    const hg = ctx.createRadialGradient(0, 0, GRAD_REF * (0.55 / 1.85), 0, 0, GRAD_REF);
+    hg.addColorStop(0, innerCol);
+    hg.addColorStop(1, outerCol);
+    return hg;
+  }
+  function buildSolPlanetBodyGrad(ctx, pl) {
+    const pg = ctx.createRadialGradient(GRAD_REF * 0.36, 0, GRAD_REF * 0.08, 0, 0, GRAD_REF);
+    pg.addColorStop(0, pl.hi);
+    pg.addColorStop(0.55, pl.col);
+    pg.addColorStop(1, pl.lo);
+    return pg;
+  }
+  function buildLunaHaloGrad(ctx, b) {
+    const halo = ctx.createRadialGradient(0, 0, GRAD_REF * (0.342 * 0.84 / 0.44), 0, 0, GRAD_REF);
+    halo.addColorStop(0, `rgba(203,213,225,${clamp(0.28 * b, 0, 1)})`);
+    halo.addColorStop(1, 'rgba(148,163,184,0)');
+    return halo;
+  }
+  function buildEarthriseHaloGrad(ctx, b) {
+    const eh = ctx.createRadialGradient(0, 0, GRAD_REF * (0.72 / 1.55), 0, 0, GRAD_REF);
+    eh.addColorStop(0, `rgba(96,165,250,${clamp(0.58 * b, 0, 1)})`);
+    eh.addColorStop(1, 'rgba(59,130,246,0)');
+    return eh;
+  }
+  function buildNebulaGrad(ctx, col, al, b) {
+    const gr = ctx.createRadialGradient(0, 0, 0, 0, 0, GRAD_REF);
+    gr.addColorStop(0, rgbA(col, al * b));
+    gr.addColorStop(0.55, rgbA(col, al * 0.35 * b));
+    gr.addColorStop(1, rgbA(col, 0));
+    return gr;
+  }
+  function buildVeilGrad(ctx, b) {
+    const rGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, GRAD_REF);
+    rGrad.addColorStop(0, `rgba(125,211,252,${clamp(0.24 * b, 0, 0.5)})`);
+    rGrad.addColorStop(0.55, `rgba(56,189,248,${clamp(0.10 * b, 0, 0.25)})`);
+    rGrad.addColorStop(1, 'rgba(56,189,248,0)');
+    return rGrad;
   }
 
   function drawOrbitHalf(ctx, cx, cy, rx, tiltX, tiltZ, col, lw, alpha, isFront) {
@@ -847,35 +1041,27 @@
     ctx.restore();
   }
 
-  function drawDiffractionStar(ctx, cx, cy, r, spikes, rot, coreCol, glowCol, b) {
+  function drawDiffractionStar(ctx, cx, cy, r, spikes, rot, coreCol, glowCol, b, bKey, lBit) {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(rot);
-    const h = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 1.15);
-    h.addColorStop(0, `rgba(255,255,255,${clamp(0.95 * b, 0, 1)})`);
-    h.addColorStop(0.22, glowCol);
-    h.addColorStop(0.58, 'rgba(56,189,248,0.12)');
-    h.addColorStop(1, 'rgba(56,189,248,0)');
-    ctx.fillStyle = h;
-    ctx.beginPath(); ctx.arc(0, 0, r * 1.15, 0, TWO_PI); ctx.fill();
+    fillScaledRadial(ctx, `sh|${lBit}|${bKey}|${glowCol}`, 0, 0, r * 1.15, buildStarHaloGrad, glowCol, b);
 
     ctx.globalCompositeOperation = 'lighter';
+    const sg = getCtxGrad(ctx, 'sp', buildSpikeGrad);
+    const canScale = typeof ctx.scale === 'function';
     for (let i = 0; i < spikes; i += 1) {
       ctx.save();
       ctx.rotate((i * Math.PI) / spikes);
       const len = r * (i % 2 === 0 || spikes === 3 ? 1.0 : 0.68);
       const w = Math.max(0.5, r * 0.075);
-      const sg = ctx.createLinearGradient(-len, 0, len, 0);
-      sg.addColorStop(0, 'rgba(186,230,253,0)');
-      sg.addColorStop(0.35, 'rgba(186,230,253,0.42)');
-      sg.addColorStop(0.5, 'rgba(255,255,255,0.96)');
-      sg.addColorStop(0.65, 'rgba(186,230,253,0.42)');
-      sg.addColorStop(1, 'rgba(186,230,253,0)');
+      if (canScale && len > 0) ctx.scale(len / GRAD_REF, 1);
+      const span = canScale ? GRAD_REF : len;
       ctx.fillStyle = sg;
       ctx.beginPath();
-      ctx.moveTo(-len, 0);
-      ctx.quadraticCurveTo(0, -w, len, 0);
-      ctx.quadraticCurveTo(0, w, -len, 0);
+      ctx.moveTo(-span, 0);
+      ctx.quadraticCurveTo(0, -w, span, 0);
+      ctx.quadraticCurveTo(0, w, -span, 0);
       ctx.fill();
       ctx.restore();
     }
@@ -884,17 +1070,12 @@
     ctx.restore();
   }
 
-  function drawBoundedSolCorona(ctx, cx, cy, r, s, t, b) {
+  function drawBoundedSolCorona(ctx, cx, cy, r, s, sKey, t, b, bKey, lBit) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const cR = Math.min(r * 1.46, s * 0.458);
-    const cg = ctx.createRadialGradient(cx, cy, r * 0.76, cx, cy, cR);
-    cg.addColorStop(0, `rgba(251,191,36,${clamp(0.76 * b, 0, 1)})`);
-    cg.addColorStop(0.42, `rgba(249,115,22,${clamp(0.28 * b, 0, 1)})`);
-    cg.addColorStop(0.78, `rgba(234,88,12,${clamp(0.08 * b, 0, 1)})`);
-    cg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = cg;
-    ctx.beginPath(); ctx.arc(cx, cy, cR, 0, TWO_PI); ctx.fill();
+    const innerFrac = clamp((r * 0.76) / Math.max(0.001, cR), 0, 0.99);
+    fillScaledRadial(ctx, `sc|${lBit}|${bKey}|${Math.round(innerFrac * 20)}`, cx, cy, cR, buildSolCoronaGrad, innerFrac, b);
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -905,10 +1086,7 @@
       const len = Math.min(r * 1.32 * eq, s * 0.445);
       ctx.save();
       ctx.rotate(ang);
-      const sg = ctx.createLinearGradient(r * 0.86, 0, len, 0);
-      sg.addColorStop(0, 'rgba(253,224,71,0.22)');
-      sg.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = sg;
+      ctx.fillStyle = getCtxGrad(ctx, `ss|${sKey}|${i}`, buildSolStreamerGrad, r * 0.86, len);
       ctx.beginPath();
       ctx.moveTo(r * 0.84, -r * 0.20);
       ctx.quadraticCurveTo(r * 1.12, 0, len, 0);
@@ -918,37 +1096,63 @@
     }
     ctx.restore();
 
-    const loops = [
-      { ang: -0.62 + t * 0.05, span: 0.24, h: 0.27, skew: 0.04 },
-      { ang:  2.35 + t * 0.04, span: 0.21, h: 0.23, skew: -0.04 },
-      { ang:  0.88 + t * 0.06, span: 0.17, h: 0.18, skew: 0.03 },
-    ];
-    for (let i = 0; i < loops.length; i += 1) {
-      const lp = loops[i];
+    for (let i = 0; i < SOL_LOOPS.length; i += 1) {
+      const lp = SOL_LOOPS[i];
+      const ang = lp[0] + t * lp[1];
+      const span = lp[2], lpH = lp[3], skew = lp[4];
       const pulse = 0.88 + 0.14 * Math.sin(t * 1.9 + i * 2.1);
-      const a1 = lp.ang - lp.span * 0.5, a2 = lp.ang + lp.span * 0.5;
-      const x1 = cx + Math.cos(a1) * r * 0.96, y1 = cy + Math.sin(a1) * r * 0.96;
-      const x2 = cx + Math.cos(a2) * r * 0.96, y2 = cy + Math.sin(a2) * r * 0.96;
-      const archR = Math.min(r * (1 + lp.h * pulse), s * 0.445);
-      const cpx = cx + Math.cos(lp.ang + lp.skew) * archR;
-      const cpy = cy + Math.sin(lp.ang + lp.skew) * archR;
-      const midX = cx + Math.cos(lp.ang) * r * 0.96;
-      const midY = cy + Math.sin(lp.ang) * r * 0.96;
-      const pg = ctx.createRadialGradient(midX, midY, r * 0.02, midX, midY, r * (lp.h * 0.95 + lp.span * 0.6));
-      pg.addColorStop(0, 'rgba(255,224,140,0.88)');
-      pg.addColorStop(0.5, 'rgba(249,115,22,0.46)');
-      pg.addColorStop(1, 'rgba(234,88,12,0)');
+      const a1 = ang - span * 0.5, a2 = ang + span * 0.5;
+      const midX = cx + Math.cos(ang) * r * 0.96;
+      const midY = cy + Math.sin(ang) * r * 0.96;
+      const x1 = cx + Math.cos(a1) * r * 0.96 - midX, y1 = cy + Math.sin(a1) * r * 0.96 - midY;
+      const x2 = cx + Math.cos(a2) * r * 0.96 - midX, y2 = cy + Math.sin(a2) * r * 0.96 - midY;
+      const archR = Math.min(r * (1 + lpH * pulse), s * 0.445);
+      const cpx = cx + Math.cos(ang + skew) * archR - midX;
+      const cpy = cy + Math.sin(ang + skew) * archR - midY;
+      ctx.save();
+      ctx.translate(midX, midY);
       ctx.lineCap = 'round';
-      ctx.strokeStyle = pg;
+      ctx.strokeStyle = getCtxGrad(ctx, `sl|${sKey}|${i}`, buildSolPromGrad, r * 0.02, r * (lpH * 0.95 + span * 0.6));
       ctx.lineWidth = Math.max(1.1, r * 0.13);
       ctx.globalAlpha = 0.40;
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(cpx, cpy, x2, y2); ctx.stroke();
       ctx.lineWidth = Math.max(0.55, r * 0.044);
       ctx.globalAlpha = 0.88;
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(cpx, cpy, x2, y2); ctx.stroke();
-      ctx.globalAlpha = 1;
+      ctx.restore();
     }
     ctx.restore();
+  }
+
+  function drawTerraMiniMoon(ctx, s, orbitR, isTiny, pt) {
+    const depth = (pt.z / orbitR + 1) * 0.5;
+    const mr = Math.max(isTiny ? 1.55 : 2.0, s * 0.064 * (0.84 + 0.32 * depth));
+    if (pt.z >= 0) {
+      fillScaledRadial(ctx, 'tms', pt.x + mr * 0.14, pt.y + mr * 0.16, mr * 1.55, buildMiniMoonShadowGrad);
+    }
+    fillScaledRadial(ctx, 'tmb', pt.x, pt.y, mr, buildMiniMoonBodyGrad);
+  }
+
+  function drawSolInnerPlanet(ctx, cx, cy, s, isTiny, plIdx, pl, plR, x, y, z) {
+    const depth = (z / plR + 1) * 0.5;
+    const pr = Math.max(isTiny ? 1.0 : 1.15, s * pl.sz * (0.86 + 0.26 * depth));
+    if (z >= 0) {
+      fillScaledRadial(ctx, 'sphf', x, y, pr * 1.85, buildSolPlanetHaloGrad, 'rgba(62, 16, 0, 0.38)', 'rgba(62, 16, 0, 0)');
+    } else {
+      fillScaledRadial(ctx, `sphb|${plIdx}`, x, y, pr * 1.85, buildSolPlanetHaloGrad, pl.glow, 'rgba(0, 0, 0, 0)');
+    }
+    if (pr >= 2.2 && typeof ctx.scale === 'function' && typeof ctx.translate === 'function') {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.atan2(cy - y, cx - x));
+      ctx.scale(pr / GRAD_REF, pr / GRAD_REF);
+      ctx.fillStyle = getCtxGrad(ctx, `spb|${plIdx}`, buildSolPlanetBodyGrad, pl);
+      ctx.beginPath(); ctx.arc(0, 0, GRAD_REF, 0, TWO_PI); ctx.fill();
+      ctx.restore();
+    } else {
+      ctx.fillStyle = pl.col;
+      ctx.beginPath(); ctx.arc(x, y, pr, 0, TWO_PI); ctx.fill();
+    }
   }
 
   function drawCelestial(ctx, s, bodyKey, sharedT, orbitT, isLight, bright) {
@@ -958,8 +1162,11 @@
     if (!st) return false;
 
     const b = clamp(Number(bright) > 0 ? Number(bright) : 1, 0.2, 2.0);
-    const c1 = liftRgb(pal[0], b);
-    const c2 = liftRgb(pal[1], b);
+    const bKey = Math.round(b * 20);
+    const lBit = isLight ? 1 : 0;
+    const sKey = Math.max(12, Math.round(s));
+    const c1 = liftRgbInto(tmpC1, pal[0], b);
+    const c2 = liftRgbInto(tmpC2, pal[1], b);
     const cx = s * 0.5, cy = s * 0.5;
     const isTiny = s <= 22;
     const tSphere = Number.isFinite(sharedT) ? sharedT : 0;
@@ -970,11 +1177,7 @@
     const pad = s * 0.035;
     ctx.save();
     roundRectPath(ctx, pad, pad, s - pad * 2, s - pad * 2, s * 0.20);
-    const vg = ctx.createRadialGradient(cx, cy, s * 0.05, cx, cy, s * 0.56);
-    vg.addColorStop(0, isLight ? '#101626' : '#0a0f1c');
-    vg.addColorStop(0.8, isLight ? '#090c14' : '#05070d');
-    vg.addColorStop(1, isLight ? '#060910' : '#04060b');
-    ctx.fillStyle = vg;
+    ctx.fillStyle = getCtxGrad(ctx, `v|${sKey}|${lBit}`, buildVoidGrad, sKey, isLight);
     ctx.fill();
     ctx.lineWidth = Math.max(0.75, s * 0.011);
     ctx.strokeStyle = rgbA(c1, (isLight ? 0.30 : 0.20) * b);
@@ -999,145 +1202,78 @@
       ctx.restore();
     }
 
-    const frontDots = [];
-
     if (bodyKey === 'terra') {
       const baseR = s * 0.330;
       const orbitR = s * 0.428;
       const tiltX = 1.16, tiltZ = -0.44;
-      const mPt = projectOrbit(cx, cy, orbitR, tOrb * 0.92 + 0.65, tiltX, tiltZ);
+      projectOrbitInto(tmpMoonPt, cx, cy, orbitR, tOrb * 0.92 + 0.65, tiltX, tiltZ);
 
       drawOrbitHalf(ctx, cx, cy, orbitR, tiltX, tiltZ, c2, Math.max(0.5, s * 0.010), isTiny ? 0.18 : 0.24, false);
-      const drawMiniMoon = () => {
-        const depth = (mPt.z / orbitR + 1) * 0.5;
-        const mr = Math.max(isTiny ? 1.55 : 2.0, s * 0.064 * (0.84 + 0.32 * depth));
-        if (mPt.z >= 0) {
-          const sg = ctx.createRadialGradient(mPt.x + mr * 0.14, mPt.y + mr * 0.16, mr * 0.4, mPt.x + mr * 0.14, mPt.y + mr * 0.16, mr * 1.55);
-          sg.addColorStop(0, 'rgba(2, 6, 18, 0.52)');
-          sg.addColorStop(1, 'rgba(2, 6, 18, 0)');
-          ctx.fillStyle = sg;
-          ctx.beginPath(); ctx.arc(mPt.x + mr * 0.14, mPt.y + mr * 0.16, mr * 1.55, 0, TWO_PI); ctx.fill();
-        }
-        const mg = ctx.createRadialGradient(mPt.x - mr * 0.32, mPt.y - mr * 0.28, mr * 0.08, mPt.x, mPt.y, mr);
-        mg.addColorStop(0, '#f8fafc');
-        mg.addColorStop(0.58, '#94a3b8');
-        mg.addColorStop(1, '#1e293b');
-        ctx.fillStyle = mg;
-        ctx.beginPath(); ctx.arc(mPt.x, mPt.y, mr, 0, TWO_PI); ctx.fill();
-      };
-      if (mPt.z < 0) drawMiniMoon(); else frontDots.push(drawMiniMoon);
+      if (tmpMoonPt.z < 0) drawTerraMiniMoon(ctx, s, orbitR, isTiny, tmpMoonPt);
 
-      const haloR = s * 0.455;
-      const halo = ctx.createRadialGradient(cx, cy, baseR * 0.84, cx, cy, haloR);
-      halo.addColorStop(0, `rgba(96,165,250,${clamp(0.52 * b, 0, 1)})`);
-      halo.addColorStop(0.65, `rgba(59,130,246,${clamp(0.14 * b, 0, 1)})`);
-      halo.addColorStop(1, 'rgba(59,130,246,0)');
-      ctx.fillStyle = halo;
-      ctx.beginPath(); ctx.arc(cx, cy, haloR, 0, TWO_PI); ctx.fill();
-
-      ctx.drawImage(renderTerraBuf(st, tSphere, frameKey), cx - baseR, cy - baseR, baseR * 2, baseR * 2);
+      fillScaledRadial(ctx, `th|${lBit}|${bKey}`, cx, cy, s * 0.455, buildTerraHaloGrad, b);
+      const terraCv = renderTerraBuf(st, tSphere, frameKey);
+      if (terraCv) ctx.drawImage(terraCv, cx - baseR, cy - baseR, baseR * 2, baseR * 2);
       drawOrbitHalf(ctx, cx, cy, orbitR, tiltX, tiltZ, c2, Math.max(0.55, s * 0.011), isTiny ? 0.42 : 0.56, true);
-      for (let i = 0; i < frontDots.length; i += 1) frontDots[i]();
+      if (tmpMoonPt.z >= 0) drawTerraMiniMoon(ctx, s, orbitR, isTiny, tmpMoonPt);
 
     } else if (bodyKey === 'sol') {
       const baseR = s * 0.305;
       const tiltX = 1.18, tiltZ = -0.34;
       const r0 = s * 0.352, rMax = s * 0.454;
-      const inner = [
-        { r: lerp(r0, rMax, 0.00), spd: 2.55, sz: 0.019, col: '#cbd5e1', hi: '#f8fafc', lo: '#475569', glow: 'rgba(203,213,225,0.55)', p: 2.1 },
-        { r: lerp(r0, rMax, 0.33), spd: 1.58, sz: 0.025, col: '#fde68a', hi: '#fffbeb', lo: '#b45309', glow: 'rgba(253,224,71,0.62)',  p: 4.9 },
-        { r: lerp(r0, rMax, 0.67), spd: 1.12, sz: 0.027, col: '#38bdf8', hi: '#e0f2fe', lo: '#0369a1', glow: 'rgba(56,189,248,0.72)',  p: 0.35 },
-        { r: lerp(r0, rMax, 1.00), spd: 0.74, sz: 0.021, col: '#fb7185', hi: '#ffe4e6', lo: '#9f1239', glow: 'rgba(251,113,133,0.68)', p: 1.25 },
-      ];
-      const activePlanets = isTiny ? [inner[1], inner[2], inner[3]] : inner;
-      for (let i = 0; i < activePlanets.length; i += 1) {
-        const pl = activePlanets[i];
-        drawOrbitHalf(ctx, cx, cy, pl.r, tiltX, tiltZ, c1, Math.max(0.4, s * 0.0075), isTiny ? 0.14 : 0.18, false);
-        const pt = projectOrbit(cx, cy, pl.r, tOrb * pl.spd + pl.p, tiltX, tiltZ);
-        const drawP = () => {
-          const depth = (pt.z / pl.r + 1) * 0.5;
-          const pr = Math.max(isTiny ? 1.0 : 1.15, s * pl.sz * (0.86 + 0.26 * depth));
-          const haloR = pr * 1.85;
-          const hg = ctx.createRadialGradient(pt.x, pt.y, pr * 0.55, pt.x, pt.y, haloR);
-          if (pt.z >= 0) {
-            hg.addColorStop(0, 'rgba(62, 16, 0, 0.38)');
-            hg.addColorStop(1, 'rgba(62, 16, 0, 0)');
-          } else {
-            hg.addColorStop(0, pl.glow);
-            hg.addColorStop(1, 'rgba(0, 0, 0, 0)');
-          }
-          ctx.fillStyle = hg;
-          ctx.beginPath(); ctx.arc(pt.x, pt.y, haloR, 0, TWO_PI); ctx.fill();
-          if (pr >= 2.2) {
-            const angToSun = Math.atan2(cy - pt.y, cx - pt.x);
-            const lx = pt.x + Math.cos(angToSun) * pr * 0.36;
-            const ly = pt.y + Math.sin(angToSun) * pr * 0.36;
-            const pg = ctx.createRadialGradient(lx, ly, pr * 0.08, pt.x, pt.y, pr);
-            pg.addColorStop(0, pl.hi);
-            pg.addColorStop(0.55, pl.col);
-            pg.addColorStop(1, pl.lo);
-            ctx.fillStyle = pg;
-          } else {
-            ctx.fillStyle = pl.col;
-          }
-          ctx.beginPath(); ctx.arc(pt.x, pt.y, pr, 0, TWO_PI); ctx.fill();
-        };
-        if (pt.z < 0) drawP(); else frontDots.push(drawP);
+      const startIdx = isTiny ? 1 : 0;
+      let frontCount = 0;
+      for (let i = startIdx; i < SOL_INNER_PLANETS.length; i += 1) {
+        const pl = SOL_INNER_PLANETS[i];
+        const plR = lerp(r0, rMax, pl.frac);
+        drawOrbitHalf(ctx, cx, cy, plR, tiltX, tiltZ, c1, Math.max(0.4, s * 0.0075), isTiny ? 0.14 : 0.18, false);
+        projectOrbitInto(tmpOrbitPt, cx, cy, plR, tOrb * pl.spd + pl.p, tiltX, tiltZ);
+        if (tmpOrbitPt.z < 0) {
+          drawSolInnerPlanet(ctx, cx, cy, s, isTiny, i, pl, plR, tmpOrbitPt.x, tmpOrbitPt.y, tmpOrbitPt.z);
+        } else {
+          const slot = solFrontPts[frontCount];
+          slot.idx = i; slot.r = plR; slot.x = tmpOrbitPt.x; slot.y = tmpOrbitPt.y; slot.z = tmpOrbitPt.z;
+          frontCount += 1;
+        }
       }
 
-      drawBoundedSolCorona(ctx, cx, cy, baseR, s, tSphere, b);
-      ctx.drawImage(renderSolBuf(st, tSphere, frameKey), cx - baseR, cy - baseR, baseR * 2, baseR * 2);
-      for (let i = 0; i < activePlanets.length; i += 1) {
-        drawOrbitHalf(ctx, cx, cy, activePlanets[i].r, tiltX, tiltZ, c1, Math.max(0.45, s * 0.008), isTiny ? 0.28 : 0.34, true);
+      drawBoundedSolCorona(ctx, cx, cy, baseR, s, sKey, tSphere, b, bKey, lBit);
+      const solCv = renderSolBuf(st, tSphere, frameKey);
+      if (solCv) ctx.drawImage(solCv, cx - baseR, cy - baseR, baseR * 2, baseR * 2);
+      for (let i = startIdx; i < SOL_INNER_PLANETS.length; i += 1) {
+        drawOrbitHalf(ctx, cx, cy, lerp(r0, rMax, SOL_INNER_PLANETS[i].frac), tiltX, tiltZ, c1, Math.max(0.45, s * 0.008), isTiny ? 0.28 : 0.34, true);
       }
-      for (let i = 0; i < frontDots.length; i += 1) frontDots[i]();
+      for (let i = 0; i < frontCount; i += 1) {
+        const slot = solFrontPts[i];
+        drawSolInnerPlanet(ctx, cx, cy, s, isTiny, slot.idx, SOL_INNER_PLANETS[slot.idx], slot.r, slot.x, slot.y, slot.z);
+      }
 
     } else if (bodyKey === 'luna') {
       const baseR = s * 0.342;
       const bx = cx - s * 0.028;
       const by = cy + s * 0.028;
-
-      const haloR = s * 0.44;
-      const halo = ctx.createRadialGradient(bx, by, baseR * 0.84, bx, by, haloR);
-      halo.addColorStop(0, `rgba(203,213,225,${clamp(0.28 * b, 0, 1)})`);
-      halo.addColorStop(1, 'rgba(148,163,184,0)');
-      ctx.fillStyle = halo;
-      ctx.beginPath(); ctx.arc(bx, by, haloR, 0, TWO_PI); ctx.fill();
+      fillScaledRadial(ctx, `lh|${lBit}|${bKey}`, bx, by, s * 0.44, buildLunaHaloGrad, b);
 
       // Live distant Earthrise tucked in the upper-right sky pocket.
       const ex = cx + s * 0.295;
       const ey = cy - s * 0.295;
       const er = Math.max(isTiny ? 1.9 : 2.2, s * 0.076);
-      const eh = ctx.createRadialGradient(ex, ey, er * 0.72, ex, ey, er * 1.55);
-      eh.addColorStop(0, `rgba(96,165,250,${clamp(0.58 * b, 0, 1)})`);
-      eh.addColorStop(1, 'rgba(59,130,246,0)');
-      ctx.fillStyle = eh;
-      ctx.beginPath(); ctx.arc(ex, ey, er * 1.55, 0, TWO_PI); ctx.fill();
-      ctx.drawImage(renderTerraBuf(st, tSphere, frameKey), ex - er, ey - er, er * 2, er * 2);
+      fillScaledRadial(ctx, `eh|${lBit}|${bKey}`, ex, ey, er * 1.55, buildEarthriseHaloGrad, b);
+      const terraCv = renderTerraBuf(st, tSphere, frameKey);
+      if (terraCv) ctx.drawImage(terraCv, ex - er, ey - er, er * 2, er * 2);
 
-      ctx.drawImage(renderLunaBuf(st, tSphere, frameKey), bx - baseR, by - baseR, baseR * 2, baseR * 2);
+      const lunaCv = renderLunaBuf(st, tSphere, frameKey);
+      if (lunaCv) ctx.drawImage(lunaCv, bx - baseR, by - baseR, baseR * 2, baseR * 2);
 
     } else if (bodyKey === 'astra') {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const neb = [
-        [ 0.00,  0.02, 0.36, [56, 189, 248], 0.34],
-        [-0.14,  0.01, 0.27, [96, 165, 250], 0.26],
-        [ 0.14, -0.02, 0.29, [129, 140, 248], 0.26],
-        [ 0.11,  0.14, 0.24, [56, 189, 248], 0.24],
-        [ 0.17, -0.14, 0.22, [165, 180, 252], 0.18],
-      ];
-      for (let i = 0; i < neb.length; i += 1) {
-        const [ox, oy, rr, col, al] = neb[i];
-        const gx = cx + ox * s + Math.sin(tSphere * 0.42 + i * 1.7) * s * 0.014;
-        const gy = cy + oy * s + Math.cos(tSphere * 0.36 + i * 2.1) * s * 0.012;
-        const grR = Math.min(rr * s, Math.max(s * 0.08, s * 0.462 - Math.hypot(gx - cx, gy - cy)));
-        const gr = ctx.createRadialGradient(gx, gy, 0, gx, gy, grR);
-        gr.addColorStop(0, rgbA(col, al * b));
-        gr.addColorStop(0.55, rgbA(col, al * 0.35 * b));
-        gr.addColorStop(1, rgbA(col, 0));
-        ctx.fillStyle = gr;
-        ctx.beginPath(); ctx.arc(gx, gy, grR, 0, TWO_PI); ctx.fill();
+      for (let i = 0; i < ASTRA_NEBULA.length; i += 1) {
+        const item = ASTRA_NEBULA[i];
+        const gx = cx + item[0] * s + Math.sin(tSphere * 0.42 + i * 1.7) * s * 0.014;
+        const gy = cy + item[1] * s + Math.cos(tSphere * 0.36 + i * 2.1) * s * 0.012;
+        const grR = Math.min(item[2] * s, Math.max(s * 0.08, s * 0.462 - Math.hypot(gx - cx, gy - cy)));
+        fillScaledRadial(ctx, `an|${i}|${lBit}|${bKey}`, gx, gy, grR, buildNebulaGrad, item[3], item[4], b);
       }
       ctx.restore();
 
@@ -1148,27 +1284,22 @@
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         for (let i = 0; i < 7; i += 1) {
-          const [ox, oy, sz] = PLEIADES[i];
-          const sx = cx + xShift + ox * s * spread;
-          const sy = cy + yShift + oy * s * spread;
-          const vr = Math.min(s * 0.16 * sz, Math.max(s * 0.05, s * 0.46 - Math.hypot(sx - cx, sy - cy)));
-          const rGrad = ctx.createRadialGradient(sx, sy, 0, sx, sy, vr);
-          rGrad.addColorStop(0, `rgba(125,211,252,${clamp(0.24 * b, 0, 0.5)})`);
-          rGrad.addColorStop(0.55, `rgba(56,189,248,${clamp(0.10 * b, 0, 0.25)})`);
-          rGrad.addColorStop(1, 'rgba(56,189,248,0)');
-          ctx.fillStyle = rGrad;
-          ctx.beginPath(); ctx.arc(sx, sy, vr, 0, TWO_PI); ctx.fill();
+          const item = PLEIADES[i];
+          const sx = cx + xShift + item[0] * s * spread;
+          const sy = cy + yShift + item[1] * s * spread;
+          const vr = Math.min(s * 0.16 * item[2], Math.max(s * 0.05, s * 0.46 - Math.hypot(sx - cx, sy - cy)));
+          fillScaledRadial(ctx, `av|${lBit}|${bKey}`, sx, sy, vr, buildVeilGrad, b);
         }
         ctx.restore();
       }
       const count = isTiny ? 6 : PLEIADES.length;
       for (let i = 0; i < count; i += 1) {
-        const [ox, oy, sz, col] = PLEIADES[i];
-        const sx = cx + xShift + ox * s * spread;
-        const sy = cy + yShift + oy * s * spread;
+        const item = PLEIADES[i];
+        const sx = cx + xShift + item[0] * s * spread;
+        const sy = cy + yShift + item[1] * s * spread;
         const tw = 0.92 + 0.10 * Math.sin(tOrb * 2.4 + i * 1.3);
-        const sr = s * (isTiny ? 0.145 : 0.128) * sz * tw;
-        drawDiffractionStar(ctx, sx, sy, sr, sz >= 1.0 ? 3 : 2, tOrb * 0.07 + i * 0.22, col, 'rgba(56,189,248,0.58)', b);
+        const sr = s * (isTiny ? 0.145 : 0.128) * item[2] * tw;
+        drawDiffractionStar(ctx, sx, sy, sr, item[2] >= 1.0 ? 3 : 2, tOrb * 0.07 + i * 0.22, item[3], 'rgba(56,189,248,0.58)', b, bKey, lBit);
       }
     }
 
@@ -1176,8 +1307,36 @@
     return true;
   }
 
+  function drawCelestialPublic(ctx, keyOrSize, sizeOrKey, t, lightOrOrbit, brightOrLight, maybeBright) {
+    if (typeof keyOrSize === 'number') {
+      return drawCelestial(ctx, keyOrSize, sizeOrKey, t, lightOrOrbit, brightOrLight, maybeBright);
+    }
+    return drawCelestial(ctx, sizeOrKey, keyOrSize, t, t, lightOrOrbit, brightOrLight);
+  }
+
+  const isInitialized = () => Boolean(cache && (cache.terra || cache.luna || cache.sol));
+  const getCelestialStats = () => ({
+    loaded: true,
+    initialized: isInitialized(),
+    cacheReady: Boolean(cache),
+    lut: Boolean(cache?.lut),
+    terra: Boolean(cache?.terra),
+    luna: Boolean(cache?.luna),
+    sol: Boolean(cache?.sol),
+    buffers: (cache?.terraBuf ? 1 : 0) + (cache?.lunaBuf ? 1 : 0) + (cache?.solBuf ? 1 : 0),
+  });
+
   N._graphCelestial = {
     draw: drawCelestial,
-    isInitialized: () => Boolean(cache),
+    isInitialized,
+    release: releaseCelestial,
+    getStats: getCelestialStats,
   };
+  N.celestial = {
+    draw: drawCelestialPublic,
+    isInitialized,
+    release: releaseCelestial,
+    getStats: getCelestialStats,
+  };
+  N._celestialLoaded = true;
 })(window);

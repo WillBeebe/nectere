@@ -4,10 +4,12 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"reflect"
 	"runtime"
 	"runtime/metrics"
 	"strings"
 	"time"
+	"weak"
 )
 
 // RuntimeMemorySnapshot reports Go runtime/metrics memory classes, GC telemetry,
@@ -38,14 +40,52 @@ type RuntimeMemorySnapshot struct {
 
 // ServerCacheMetrics exposes bounded server-side cache occupancy in entries and bytes.
 type ServerCacheMetrics struct {
-	ConvMetaEntries    int   `json:"conv_meta_entries"`
-	ConvMetaBytes      int64 `json:"conv_meta_bytes"`
-	ConvMetaMaxBytes   int64 `json:"conv_meta_max_bytes"`
-	TerminalUsageCount int   `json:"terminal_usage_entries"`
-	UsageCacheCount    int   `json:"usage_cache_entries"`
-	LiveAssetsCount    int   `json:"live_assets_entries"`
-	AuthorityClusters  int   `json:"authority_clusters"`
-	SSESubscribers     int64 `json:"sse_subscribers"`
+	ConvMetaEntries       int   `json:"conv_meta_entries"`
+	ConvMetaBytes         int64 `json:"conv_meta_bytes"`
+	ConvMetaMaxBytes      int64 `json:"conv_meta_max_bytes"`
+	TerminalUsageCount    int   `json:"terminal_usage_entries"`
+	UsageCacheCount       int   `json:"usage_cache_entries"`
+	LiveAssetsCount       int   `json:"live_assets_entries"`
+	StaticAssetsBytes     int64 `json:"static_assets_bytes"`
+	GraphsCacheEntries    int   `json:"graphs_cache_entries"`
+	PipelinesCacheEntries int   `json:"pipelines_cache_entries"`
+	AgentsCacheEntries    int   `json:"agents_cache_entries"`
+	HookUICacheEntries    int   `json:"hook_ui_cache_entries"`
+	DashboardLinksCount   int   `json:"dashboard_links_count"`
+	InteractiveWakesCount int   `json:"interactive_wakes_count"`
+	MCPSessionsCount      int   `json:"mcp_sessions_count"`
+	SnapshotCacheEntries  int   `json:"snapshot_cache_entries"`
+	SnapshotCacheBytes    int64 `json:"snapshot_cache_bytes"`
+	AuthorityClusters     int   `json:"authority_clusters"`
+	SSESubscribers        int64 `json:"sse_subscribers"`
+}
+
+func snapshotCacheMetrics(sc *swarmSnapshotCache) (entries int, totalBytes int64) {
+	if sc == nil {
+		return 0, 0
+	}
+	// Prefer swarmSnapshotCache.Stats() once wired, which accounts for raw+gz+delta bytes safely.
+	if m := reflect.ValueOf(sc).MethodByName("Stats"); m.IsValid() && m.Type().NumIn() == 0 && m.Type().NumOut() == 1 {
+		out := m.Call(nil)[0]
+		if out.Kind() == reflect.Struct {
+			if f := out.FieldByName("Entries"); f.IsValid() && f.CanInt() {
+				entries = int(f.Int())
+			}
+			if f := out.FieldByName("Bytes"); f.IsValid() && f.CanInt() {
+				totalBytes = f.Int()
+			}
+			return entries, totalBytes
+		}
+	}
+	sc.mu.Lock()
+	entries = len(sc.entries)
+	for _, el := range sc.entries {
+		if ent, ok := el.Value.(*swarmSnapshotCacheEntry); ok && ent != nil && ent.payload != nil {
+			totalBytes += int64(len(ent.payload.raw))
+		}
+	}
+	sc.mu.Unlock()
+	return entries, totalBytes
 }
 
 func (s *Server) collectRuntimeMemorySnapshot() RuntimeMemorySnapshot {
@@ -119,6 +159,38 @@ func (s *Server) collectRuntimeMemorySnapshot() RuntimeMemorySnapshot {
 	s.liveAssetsMu.RLock()
 	caches.LiveAssetsCount = len(s.liveAssets)
 	s.liveAssetsMu.RUnlock()
+	caches.StaticAssetsBytes = staticAssetsTotalBytes(s.staticAssets)
+	s.graphsMu.Lock()
+	caches.GraphsCacheEntries = len(s.graphsCache)
+	s.graphsMu.Unlock()
+	s.pipelinesMu.RLock()
+	caches.PipelinesCacheEntries = len(s.pipelinesCache)
+	s.pipelinesMu.RUnlock()
+	s.agentsMu.RLock()
+	caches.AgentsCacheEntries = len(s.agentsCache)
+	s.agentsMu.RUnlock()
+	if hc := s.hookNoticeCache(); hc != nil {
+		hc.mu.Lock()
+		caches.HookUICacheEntries = len(hc.entries)
+		hc.mu.Unlock()
+	}
+	s.dashboardMu.Lock()
+	caches.DashboardLinksCount = len(s.dashboardLinks)
+	s.dashboardMu.Unlock()
+	if s.interactiveWakes != nil {
+		s.interactiveWakes.mu.Lock()
+		caches.InteractiveWakesCount = len(s.interactiveWakes.sessions)
+		s.interactiveWakes.mu.Unlock()
+	}
+	mcpStoresMu.Lock()
+	mcpStore := mcpStores[weak.Make(s)]
+	mcpStoresMu.Unlock()
+	if mcpStore != nil {
+		mcpStore.mu.Lock()
+		caches.MCPSessionsCount = len(mcpStore.sessions)
+		mcpStore.mu.Unlock()
+	}
+	caches.SnapshotCacheEntries, caches.SnapshotCacheBytes = snapshotCacheMetrics(s.snapshotCache)
 	if s.authorityState != nil {
 		if counter, ok := s.authorityState.(interface{ clusterCount() int }); ok {
 			caches.AuthorityClusters = counter.clusterCount()

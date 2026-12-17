@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"embed"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -61,6 +62,7 @@ var appJSManifest = []appJSFamily{
 			"assets/js/04_graph_nodes.js",
 			"assets/js/04_graph_atlas.js",
 			"assets/js/04_graph_backdrop.js",
+			"assets/js/04_graph_canvas.js",
 			"assets/js/04_graph_controller.js",
 		},
 	},
@@ -91,6 +93,79 @@ var appJSManifest = []appJSFamily{
 }
 
 var appJSModules = flattenAppJSManifest(appJSManifest)
+
+// appJSChunkManifest defines the lazy-loaded JS chunks served alongside the
+// full /app.js compatibility bundle. Its modules partition appJSModules.
+var appJSChunkManifest = []appJSFamily{
+	{
+		name: "app-core.js",
+		modules: []string{
+			"assets/js/00_store.js",
+			"assets/js/00_store_reducers.js",
+			"assets/js/00_store_selectors.js",
+			"assets/js/01_format.js",
+			"assets/js/02_api.js",
+			"assets/js/03_ui.js",
+			"assets/js/03_ui_prefs.js",
+			"assets/js/04_graph.js",
+			"assets/js/04_graph_layout.js",
+			"assets/js/04_graph_nodes.js",
+			"assets/js/04_graph_canvas.js",
+			"assets/js/04_graph_controller.js",
+			"assets/js/05_swarm.js",
+			"assets/js/05_swarm_chrome.js",
+			"assets/js/05_swarm_overview.js",
+			"assets/js/05_swarm_events.js",
+			"assets/js/07_boot.js",
+		},
+	},
+	{
+		name: "app-backdrop.js",
+		modules: []string{
+			"assets/js/04_graph_atlas.js",
+			"assets/js/04_graph_backdrop.js",
+		},
+	},
+	{
+		name: "app-celestial.js",
+		modules: []string{
+			"assets/js/04_graph_celestial.js",
+		},
+	},
+	{
+		name: "app-workspace-graph.js",
+		modules: []string{
+			"assets/js/06_workspace_graph.js",
+			"assets/js/06_workspace_graph_render.js",
+		},
+	},
+	{
+		name: "app-panels.js",
+		modules: []string{
+			"assets/js/05_swarm_panels.js",
+			"assets/js/05_swarm_peers.js",
+			"assets/js/05_swarm_outcome.js",
+		},
+	},
+	{
+		name: "app-example.js",
+		modules: []string{
+			"assets/js/05_example_plan.js",
+		},
+	},
+}
+
+func appJSBundleModules(name string) ([]string, bool) {
+	if name == "app.js" {
+		return appJSModules, true
+	}
+	for _, chunk := range appJSChunkManifest {
+		if chunk.name == name {
+			return chunk.modules, true
+		}
+	}
+	return nil, false
+}
 
 func flattenAppJSManifest(manifest []appJSFamily) []string {
 	total := 0
@@ -202,12 +277,13 @@ func buildStaticAsset(raw []byte, ct string) cachedStaticAsset {
 }
 
 func buildStaticAssets(appJS []byte) map[string]cachedStaticAsset {
-	assets := make(map[string]cachedStaticAsset, 4)
+	assets := make(map[string]cachedStaticAsset, 6+len(appJSChunkManifest))
 	for _, spec := range [][2]string{
 		{"assets/index.html", "text/html; charset=utf-8"},
 		{"assets/styles.css", "text/css; charset=utf-8"},
 		{"assets/preload.js", "application/javascript; charset=utf-8"},
 		{"assets/logo.svg", "image/svg+xml"},
+		{"assets/shared-worker.js", "application/javascript; charset=utf-8"},
 	} {
 		if raw, err := fs.ReadFile(embeddedAssets, spec[0]); err == nil {
 			if spec[0] == "assets/styles.css" {
@@ -223,7 +299,20 @@ func buildStaticAssets(appJS []byte) map[string]cachedStaticAsset {
 	if len(appJS) > 0 {
 		assets["app.js"] = buildStaticAsset(appJS, "application/javascript; charset=utf-8")
 	}
+	for _, chunk := range appJSChunkManifest {
+		if raw := buildAppJSBundleFromFS(embeddedAssets, chunk.modules); len(raw) > 0 {
+			assets[chunk.name] = buildStaticAsset(raw, "application/javascript; charset=utf-8")
+		}
+	}
 	return assets
+}
+
+func staticAssetsTotalBytes(assets map[string]cachedStaticAsset) int64 {
+	var total int64
+	for _, a := range assets {
+		total += int64(len(a.raw) + len(a.gz))
+	}
+	return total
 }
 
 func acceptsGzip(hdr string) bool {
@@ -290,11 +379,12 @@ func serveCachedStaticAsset(w http.ResponseWriter, r *http.Request, asset cached
 }
 
 func statLiveAsset(liveDir, name string) ([]assetFileSig, bool) {
-	return statLiveAssetForModules(liveDir, name, appJSModules)
+	modules, _ := appJSBundleModules(name)
+	return statLiveAssetForModules(liveDir, name, modules)
 }
 
 func statLiveAssetForModules(liveDir, name string, modules []string) ([]assetFileSig, bool) {
-	if name == "app.js" {
+	if _, isBundle := appJSBundleModules(name); isBundle {
 		if len(modules) == 0 {
 			return nil, false
 		}
@@ -309,6 +399,23 @@ func statLiveAssetForModules(liveDir, name string, modules []string) ([]assetFil
 		}
 		return sigs, true
 	}
+	if name == "assets/styles.css" {
+		fi, err := os.Stat(filepath.Join(liveDir, "styles.css"))
+		if err != nil || fi.IsDir() {
+			return nil, false
+		}
+		sigs := []assetFileSig{{modNano: fi.ModTime().UnixNano(), size: fi.Size()}}
+		planFI, planErr := os.Stat(filepath.Join(liveDir, "plan.css"))
+		if planErr == nil {
+			if planFI.IsDir() {
+				return nil, false
+			}
+			sigs = append(sigs, assetFileSig{modNano: planFI.ModTime().UnixNano(), size: planFI.Size()})
+		} else if !errors.Is(planErr, os.ErrNotExist) {
+			return nil, false
+		}
+		return sigs, true
+	}
 	fi, err := os.Stat(filepath.Join(liveDir, strings.TrimPrefix(name, "assets/")))
 	if err != nil || fi.IsDir() {
 		return nil, false
@@ -317,7 +424,7 @@ func statLiveAssetForModules(liveDir, name string, modules []string) ([]assetFil
 }
 
 func (s *Server) serveLiveAsset(w http.ResponseWriter, r *http.Request, liveDir, name, ct string) bool {
-	modules := appJSModules
+	modules, isBundle := appJSBundleModules(name)
 	sigs, ok := statLiveAssetForModules(liveDir, name, modules)
 	if !ok {
 		return false
@@ -354,8 +461,22 @@ func (s *Server) serveLiveAsset(w http.ResponseWriter, r *http.Request, liveDir,
 		raw []byte
 		err error
 	)
-	if name == "app.js" {
+	if isBundle {
 		raw, err = buildAppJSFromDirModules(liveDir, modules)
+	} else if name == "assets/styles.css" {
+		raw, err = os.ReadFile(filepath.Join(liveDir, "styles.css"))
+		if err == nil {
+			plan, pErr := os.ReadFile(filepath.Join(liveDir, "plan.css"))
+			if pErr == nil {
+				raw = append(append(raw, '\n'), plan...)
+			} else if errors.Is(pErr, os.ErrNotExist) {
+				if embPlan, eErr := fs.ReadFile(embeddedAssets, "assets/plan.css"); eErr == nil {
+					raw = append(append(raw, '\n'), embPlan...)
+				}
+			} else {
+				err = pErr
+			}
+		}
 	} else {
 		raw, err = os.ReadFile(filepath.Join(liveDir, strings.TrimPrefix(name, "assets/")))
 	}
@@ -440,7 +561,18 @@ func (s *Server) serveStatic(name, ct string) http.HandlerFunc {
 			serveCachedStaticAsset(w, r, asset)
 			return
 		}
+		if mods, ok := appJSBundleModules(name); ok {
+			if raw := buildAppJSBundleFromFS(embeddedAssets, mods); len(raw) > 0 {
+				serveCachedStaticAsset(w, r, buildStaticAsset(raw, ct))
+				return
+			}
+		}
 		if raw, err := fs.ReadFile(embeddedAssets, name); err == nil && len(raw) > 0 {
+			if name == "assets/styles.css" {
+				if plan, pErr := fs.ReadFile(embeddedAssets, "assets/plan.css"); pErr == nil {
+					raw = append(append(raw, '\n'), plan...)
+				}
+			}
 			serveCachedStaticAsset(w, r, buildStaticAsset(raw, ct))
 			return
 		}

@@ -2,9 +2,38 @@
   const N = (root.__nectere = root.__nectere || {});
   const G = N._graphInternals;
   const {
-    LA_BINS, LA_CELL_H, LA_CELL_W, LA_FONT5X7, LA_RAMP, LA_TEX_STORAGE_KEY,
-    LA_THEMES, LA_WEIGHTS, cachedLivingAtlases, normalizeGraphBgTexture, normalizeGraphBgTheme, rgbA,
+    LA_TEX_STORAGE_KEY, cachedLivingAtlases, isGhostBucket,
+    normalizeGraphBgTexture, normalizeGraphBgTheme, rgbA,
   } = G;
+
+  const LA_CELL_W = 5;
+  const LA_CELL_H = 7;
+  const LA_BINS = 8;
+  const LA_RAMP = ' .:-+=o*#@';
+  const LA_FONT5X7 = {
+    ' ': ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    '.': ['.....', '.....', '.....', '.....', '.....', '..#..', '.....'],
+    ':': ['.....', '.....', '..#..', '.....', '.....', '..#..', '.....'],
+    '-': ['.....', '.....', '.....', '.###.', '.....', '.....', '.....'],
+    '+': ['.....', '.....', '..#..', '.###.', '..#..', '.....', '.....'],
+    '=': ['.....', '.....', '.###.', '.....', '.###.', '.....', '.....'],
+    'o': ['.....', '.....', '..##.', '.#..#', '.#..#', '..##.', '.....'],
+    '*': ['.....', '..#..', '#.#.#', '.###.', '#.#.#', '..#..', '.....'],
+    '#': ['.....', '.#.#.', '#####', '.#.#.', '#####', '.#.#.', '.....'],
+    '@': ['..##.', '.#..#', '.#.##', '.#.##', '.#...', '..###', '.....'],
+  };
+  const LA_WEIGHTS = [[1.55, 3], [3.4, 6], [3.5, 10], [3.6, 14]];
+  const LA_THEMES = {
+    krypton:  { id: 'krypton',  elKey: 'kr', label: 'Krypton',  colors: ['#34d399', '#c084fc', '#f0fdf4'] },
+    hydrogen: { id: 'hydrogen', elKey: 'h',  label: 'Hydrogen', colors: ['#f43f5e', '#38bdf8', '#ffe4e6'] },
+    helium:   { id: 'helium',   elKey: 'he', label: 'Helium',   colors: ['#fbbf24', '#fb923c', '#fef3c7'] },
+    neon:     { id: 'neon',     elKey: 'ne', label: 'Neon',     colors: ['#ff5722', '#ff9800', '#fff3c4'] },
+    titanium: { id: 'titanium', elKey: 'ti', label: 'Titanium', colors: ['#60a5fa', '#38bdf8', '#f8fafc'] },
+    argon:    { id: 'argon',    elKey: 'ar', label: 'Argon',    colors: ['#a855f7', '#6366f1', '#f3e8ff'] },
+    off:      { id: 'off',      elKey: '',   label: 'Off',      colors: null },
+  };
+  const BACKDROP_NODE_PRIO = Object.freeze({ running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 });
+  const BACKDROP_MAX_SYNC_NODES = 128;
 
   const LA_EXTRA_ASCII = {
     ',': ['.....', '.....', '.....', '.....', '.....', '..#..', '.#...'],
@@ -565,6 +594,16 @@
     return prog;
   }
 
+  const MAX_CANVAS2D_CELLS = 4096;
+  const STROKE_BIN_SHRINK_LEN = 1024;
+
+  function resetStrokeBins(strokeBins) {
+    if (!Array.isArray(strokeBins)) return;
+    for (let bi = 0; bi < strokeBins.length; bi++) {
+      if (!strokeBins[bi] || strokeBins[bi].length) strokeBins[bi] = [];
+    }
+  }
+
   function drawBackdropCanvas2D(ctx2d, st) {
     const {
       baseBg, cssW, cssH, dpr, zoom, curWindAng, simTime, light, curBright,
@@ -572,11 +611,22 @@
       sloshX, sloshY, sloshAdvX, sloshAdvY, sloshWavePhase, sloshSpeed, sloshSplash,
       mouseX, mouseY, mouseEnergy, texture, activeAtlas,
     } = st;
+    if (!cssW || !cssH || cssW <= 0 || cssH <= 0) {
+      resetStrokeBins(strokeBins);
+      return 0;
+    }
     ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx2d.fillStyle = `rgb(${Math.round(baseBg[0] * 255)},${Math.round(baseBg[1] * 255)},${Math.round(baseBg[2] * 255)})`;
     ctx2d.fillRect(0, 0, cssW, cssH);
-    const stepX = Math.max(10, Math.round(12 * zoom));
-    const stepY = Math.max(13, Math.round(16 * zoom));
+    const z = Math.max(0.65, Math.min(2.0, Number(zoom) || 1));
+    let stepX = Math.max(10, Math.round(12 * z));
+    let stepY = Math.max(13, Math.round(16 * z));
+    const estCells = (Math.ceil(cssW / stepX) + 2) * (Math.ceil(cssH / stepY) + 2);
+    if (estCells > MAX_CANVAS2D_CELLS) {
+      const scale = Math.sqrt(estCells / (MAX_CANVAS2D_CELLS * 0.92));
+      stepX = Math.max(stepX + 1, Math.ceil(stepX * scale));
+      stepY = Math.max(stepY + 1, Math.ceil(stepY * scale));
+    }
     const wx = Math.cos(curWindAng);
     const wy = Math.sin(curWindAng);
     const t = simTime * 0.14;
@@ -597,14 +647,20 @@
     const invH = 1 / Math.max(1, cssH);
     ctx2d.lineCap = 'round';
     const isStrokes = texture === 'strokes' || !activeAtlas?.spans;
-    if (isStrokes) for (let bi = 0; bi < 16; bi++) strokeBins[bi].length = 0;
+    if (isStrokes) {
+      for (let bi = 0; bi < 16; bi++) strokeBins[bi].length = 0;
+    } else {
+      resetStrokeBins(strokeBins);
+    }
     let lastFill = '';
-    for (let y = (originY % stepY) - stepY; y < cssH + stepY; y += stepY) {
+    let cellsDrawn = 0;
+    for (let y = (originY % stepY) - stepY; y < cssH + stepY && cellsDrawn < MAX_CANVAS2D_CELLS; y += stepY) {
       const ny = y * invH - 0.5;
-      for (let x = (originX % stepX) - stepX; x < cssW + stepX; x += stepX) {
+      for (let x = (originX % stepX) - stepX; x < cssW + stepX && cellsDrawn < MAX_CANVAS2D_CELLS; x += stepX) {
+        cellsDrawn += 1;
         const nx = x * invW - 0.5;
-        const qx = (x - originX) / (440 * zoom) - sloshAdvX * 0.16;
-        const qy = (y - originY) / (440 * zoom) - sloshAdvY * 0.16;
+        const qx = (x - originX) / (440 * z) - sloshAdvX * 0.16;
+        const qy = (y - originY) / (440 * z) - sloshAdvY * 0.16;
         const rqx = qx * wx + qy * wy;
         const rqy = -qx * wy + qy * wx;
         const sub = Math.sin(rqx * 6.0 - t * 1.9) * Math.cos(rqy * 5.2 + t * 0.8);
@@ -626,7 +682,7 @@
         const v = Math.max(0.08, Math.min(1, 0.34 + 0.40 * (0.5 + 0.5 * wave) + 0.24 * gust + 0.28 * mInf + pool + rebound * 0.45));
         const bi = Math.min(15, (v * 16) | 0);
         if (isStrokes) {
-          const len = (2.2 + v * 3.6) * zoom;
+          const len = (2.2 + v * 3.6) * z;
           const dx = Math.cos(ang) * len;
           const dy = Math.sin(ang) * len;
           strokeBins[bi].push(x - dx, y - dy, x + dx, y + dy);
@@ -639,7 +695,7 @@
             : Math.min(LA_RAMP.length - 1, Math.max(0, Math.floor(v * LA_RAMP.length)));
           const glyphSpans = activeAtlas.spans[idx];
           if (!glyphSpans || !glyphSpans.length) continue;
-          const dot = Math.max(1, 1.15 * zoom);
+          const dot = Math.max(1, 1.15 * z);
           const bx = x - (LA_CELL_W * dot) * 0.5;
           const by = y - (LA_CELL_H * dot) * 0.5;
           if (colCss !== lastFill) { ctx2d.fillStyle = colCss; lastFill = colCss; }
@@ -655,12 +711,15 @@
         const segs = strokeBins[bi];
         if (!segs.length) continue;
         ctx2d.strokeStyle = lut2d[bi];
-        ctx2d.lineWidth = Math.max(1, (0.9 + ((bi + 0.5) / 16) * 1.1) * zoom);
+        ctx2d.lineWidth = Math.max(1, (0.9 + ((bi + 0.5) / 16) * 1.1) * z);
         ctx2d.beginPath();
         for (let i = 0; i < segs.length; i += 4) { ctx2d.moveTo(segs[i], segs[i + 1]); ctx2d.lineTo(segs[i + 2], segs[i + 3]); }
         ctx2d.stroke();
+        if (segs.length > STROKE_BIN_SHRINK_LEN) strokeBins[bi] = [];
+        else segs.length = 0;
       }
     }
+    return cellsDrawn;
   }
 
   function fillRadialHalo(ctx, cx, cy, r, stops) {
@@ -721,9 +780,119 @@
     ctx.restore();
   }
 
+  function syncBackdropSettingsButtons(activeTheme) {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    document.querySelectorAll('[data-pref-graph-bg]').forEach((btn) => {
+      const isOn = normalizeGraphBgTheme(btn.getAttribute('data-pref-graph-bg')) === activeTheme;
+      btn.classList.toggle('active', isOn);
+      btn.setAttribute('aria-pressed', String(isOn));
+    });
+  }
+
+  function bindBackdropPrefControls(boundList, onTheme, onTexture) {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    const bindBtn = (btn, key, fn) => {
+      if (btn.dataset[key] === '1') return;
+      btn.dataset[key] = '1';
+      btn.addEventListener('click', fn);
+      boundList.push({ el: btn, handler: fn, key });
+    };
+    document.querySelectorAll('[data-pref-graph-bg]').forEach((btn) => {
+      bindBtn(btn, 'prefGraphBgBound', (e) => {
+        e.stopPropagation();
+        onTheme(btn.getAttribute('data-pref-graph-bg'));
+      });
+    });
+    document.querySelectorAll(TEX_BTN_SEL).forEach((btn) => {
+      bindBtn(btn, 'prefGraphTexBound', (e) => {
+        e.stopPropagation();
+        const raw = btn.getAttribute('data-pref-graph-tex')
+          || btn.getAttribute('data-pref-graph-texture')
+          || btn.getAttribute('data-pref-graph-bg-texture');
+        onTexture(raw);
+      });
+    });
+  }
+
+  function startBackdropTiltSensor(onSample, onModeChange) {
+    const fp = typeof document !== 'undefined' && (document.permissionsPolicy || document.featurePolicy);
+    if (fp && typeof fp.allowsFeature === 'function' && fp.allowsFeature('accelerometer') === false) {
+      onModeChange('touch', false);
+      return null;
+    }
+    if (typeof root.GravitySensor === 'function') {
+      try {
+        const gs = new root.GravitySensor({ frequency: 20 });
+        const onRead = () => { onModeChange('gravity', true); onSample(-gs.x / 9.81, gs.y / 9.81); };
+        const onErr = () => { try { gs.stop(); } catch (_) {} onModeChange('touch', false, true); };
+        gs.addEventListener('reading', onRead);
+        gs.addEventListener('error', onErr);
+        gs.start();
+        return () => {
+          gs.removeEventListener?.('reading', onRead);
+          gs.removeEventListener?.('error', onErr);
+          try { gs.stop(); } catch (_) {}
+        };
+      } catch (_) {}
+    }
+    if (typeof root.DeviceOrientationEvent !== 'undefined'
+        && typeof root.DeviceOrientationEvent.requestPermission !== 'function'
+        && typeof root.addEventListener === 'function') {
+      let lastOrientTs = 0;
+      const onOrient = (ev) => {
+        if (ev.gamma == null || ev.beta == null) return;
+        const now = Date.now();
+        if (now - lastOrientTs < 45) return;
+        lastOrientTs = now;
+        onModeChange('orientation', true);
+        onSample(ev.gamma / 55, (ev.beta - 45) / 55);
+      };
+      root.addEventListener('deviceorientation', onOrient, { passive: true });
+      return () => root.removeEventListener?.('deviceorientation', onOrient);
+    }
+    return null;
+  }
+
+  function sampleBackdropNodes(nodes, pos) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    let hasRunning = false;
+    let allDone = list.length > 0;
+    let sampled = list;
+    if (list.length > BACKDROP_MAX_SYNC_NODES) {
+      const hot = [];
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
+        if (n.bucket === 'running') hasRunning = true;
+        if (allDone && n.bucket !== 'ok' && !isGhostBucket(n.bucket)) allDone = false;
+        if ((BACKDROP_NODE_PRIO[n.bucket] || 0) >= 3 && (!pos || pos.has(n.key))) hot.push(n);
+      }
+      if (hot.length >= BACKDROP_MAX_SYNC_NODES) {
+        sampled = new Array(BACKDROP_MAX_SYNC_NODES);
+        for (let i = 0; i < BACKDROP_MAX_SYNC_NODES; i++) sampled[i] = hot[Math.floor((i * hot.length) / BACKDROP_MAX_SYNC_NODES)];
+      } else {
+        sampled = hot;
+        for (let i = 0; i < BACKDROP_MAX_SYNC_NODES && sampled.length < BACKDROP_MAX_SYNC_NODES; i++) {
+          const cand = list[Math.floor((i * list.length) / BACKDROP_MAX_SYNC_NODES)];
+          const p = BACKDROP_NODE_PRIO[cand.bucket] || 0;
+          if (p > 0 && p < 3 && (!pos || pos.has(cand.key))) sampled.push(cand);
+        }
+      }
+    } else {
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i].bucket;
+        if (b === 'running') hasRunning = true;
+        if (allDone && b !== 'ok' && !isGhostBucket(b)) allDone = false;
+      }
+    }
+    return { sampled, hasRunning, allDone };
+  }
+
   Object.assign(G, {
+    LA_CELL_W, LA_CELL_H, LA_BINS, LA_RAMP, LA_FONT5X7, LA_WEIGHTS, LA_THEMES,
+    BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES, MAX_CANVAS2D_CELLS,
     getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
     getGraphBgTexture, setGraphBgTexture, syncTextureButtons,
-    createGlProgram, drawBackdropCanvas2D, drawGyroCore,
+    syncBackdropSettingsButtons, bindBackdropPrefControls, startBackdropTiltSensor, sampleBackdropNodes,
+    createGlProgram, drawBackdropCanvas2D, resetStrokeBins, drawGyroCore,
   });
 })(window);

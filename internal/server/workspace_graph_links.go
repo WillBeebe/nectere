@@ -166,7 +166,7 @@ func (a *graphTopologyAcc) recordOverlap(key, path string, owners []string, seq 
 	if seq > acc.seq || (acc.seq == 0 && seq == 0 && acc.body == "" && body != "") {
 		acc.seq = max(acc.seq, seq)
 		if body != "" {
-			acc.body = strings.TrimSpace(body)
+			acc.body = truncateRunesEllipsis(strings.TrimSpace(body), maxLinkBodyRunes)
 		}
 	}
 }
@@ -380,6 +380,7 @@ func finalizeGraphLinksAndOverlaps(acc *graphTopologyAcc) ([]WorkspaceGraphLink,
 		if body == "" {
 			body = fmt.Sprintf("Shared path overlap (%s)", strings.Join(ov.owners, ", "))
 		}
+		body = truncateRunesEllipsis(body, maxLinkBodyRunes)
 		overlaps = append(overlaps, WorkspaceGraphOverlap{
 			Path:   ov.path,
 			Owners: ov.owners,

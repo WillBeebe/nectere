@@ -3,12 +3,13 @@
   const { qs, esc, sentenceCase, formatShortTime, shortWorkspaceName, redactPaths } = N.fmt;
   const { pill, btnHtml, hide, emptyHint, delegateClick } = N.dom || {};
   const C = N._swarmInternals;
-  const { hasStore, dispatch, isStoreSubscribed, sameDomKey, ensureUiState, view, insertBeforeFirstChild, handoff, optTag, normalizeWsKey, selectSwarm, openWorkspaceGraph } = C;
+  const { domKeyCache, hasStore, dispatch, isStoreSubscribed, sameDomKey, ensureUiState, view, insertBeforeFirstChild, handoff, optTag, normalizeWsKey, selectSwarm, openWorkspaceGraph } = C;
   let wsPeersInFlight = false;
   let wsPeersPending = false;
   let wsPeersReqSeq = 0;
   let wsEventsReqSeq = 0;
   const PEER_CARD_CAP = 50;
+  const PEER_SELECT_CAP = 50;
   const memberConvCache = new WeakMap();
 
   function resolveActiveWorkspaceReport(sw, workspaces) {
@@ -342,10 +343,27 @@
     return drawer;
   }
 
+  function clearWorkspacePeersDrawerBody() {
+    const body = qs('peers-drawer-body');
+    if (body) {
+      domKeyCache?.delete(body);
+      if (body.innerHTML) body.innerHTML = '';
+    }
+    const ovBanner = qs('peers-overlap-banner');
+    if (ovBanner) {
+      domKeyCache?.delete(ovBanner);
+      ovBanner.classList.add('hidden');
+      if (ovBanner.innerHTML) ovBanner.innerHTML = '';
+    }
+  }
+
   function closeWorkspacePeersDrawer() {
     ensureUiState();
     const v = view();
-    if (!v.wsPeersOpen) return false;
+    if (!v.wsPeersOpen) {
+      clearWorkspacePeersDrawerBody();
+      return false;
+    }
     if (hasStore()) {
       dispatch(N.actions.workspacePeersOpenSet(false));
       if (!isStoreSubscribed()) {
@@ -359,6 +377,7 @@
       qs('btn-swarm-peers')?.setAttribute('aria-expanded', 'false');
       renderWorkspacePeersChip();
     }
+    clearWorkspacePeersDrawerBody();
     return true;
   }
 
@@ -371,6 +390,7 @@
       btn.setAttribute('aria-expanded', 'false');
     }
     hide('swarm-peers-drawer');
+    clearWorkspacePeersDrawerBody();
     qs('sw-summary-peers')?.classList.add('hidden');
   }
 
@@ -416,7 +436,11 @@
     ensureUiState();
     const v = view();
     const sw = v.activeSwarm;
-    if (!sw || !v.wsPeersOpen) return hide('swarm-peers-drawer');
+    if (!sw || !v.wsPeersOpen) {
+      hide('swarm-peers-drawer');
+      clearWorkspacePeersDrawerBody();
+      return;
+    }
     const drawer = ensureWorkspacePeersDrawer();
     if (!drawer) return;
     drawer.classList.remove('hidden');
@@ -447,27 +471,27 @@
 
     const ovBanner = qs('peers-overlap-banner');
     if (ovBanner) {
-      if (overlaps.length > 0) {
-        const latest = overlaps[0];
-        const firstPath = Array.isArray(latest.paths) && latest.paths.length ? latest.paths[0] : '';
-        ovBanner.classList.remove('hidden');
-        ovBanner.innerHTML = `<span class="peers-ov-text"><strong>Overlap:</strong> ${
-          firstPath ? `<span class="mono">${esc(firstPath)}</span>` : esc(redactPaths(latest.body || 'Shared path touched by multiple peers'))
-        }</span><span class="pill pill-warn tnum">${overlaps.length} warn</span>`
-          + '<button type="button" class="peers-ov-metro-btn" data-open-ws-graph="metro">Inspect in Metro ↗</button>';
-      } else if (report?.dirty_unmerged) {
-        ovBanner.classList.remove('hidden');
-        ovBanner.innerHTML = '<span class="peers-ov-text"><strong>Notice:</strong> Unmerged dirty paths detected across peers.</span><span class="pill pill-warn">Dirty</span>'
-          + '<button type="button" class="peers-ov-metro-btn" data-open-ws-graph="metro">Inspect in Metro ↗</button>';
-      } else {
-        ovBanner.classList.add('hidden');
-        ovBanner.innerHTML = '';
+      const latest = overlaps.length > 0 ? overlaps[0] : null;
+      const firstPath = latest && Array.isArray(latest.paths) && latest.paths.length ? latest.paths[0] : '';
+      const ovSig = latest
+        ? `ov:${overlaps.length}:${latest.seq || 0}:${firstPath}:${latest.body || ''}`
+        : (report?.dirty_unmerged ? 'dirty' : 'none');
+      if (force || !sameDomKey(ovBanner, 'peerOverlap', ovSig)) {
+        if (latest) {
+          ovBanner.classList.remove('hidden');
+          ovBanner.innerHTML = `<span class="peers-ov-text"><strong>Overlap:</strong> ${
+            firstPath ? `<span class="mono">${esc(firstPath)}</span>` : esc(redactPaths(latest.body || 'Shared path touched by multiple peers', 512))
+          }</span><span class="pill pill-warn tnum">${overlaps.length} warn</span>`
+            + '<button type="button" class="peers-ov-metro-btn" data-open-ws-graph="metro">Inspect in Metro ↗</button>';
+        } else if (report?.dirty_unmerged) {
+          ovBanner.classList.remove('hidden');
+          ovBanner.innerHTML = '<span class="peers-ov-text"><strong>Notice:</strong> Unmerged dirty paths detected across peers.</span><span class="pill pill-warn">Dirty</span>'
+            + '<button type="button" class="peers-ov-metro-btn" data-open-ws-graph="metro">Inspect in Metro ↗</button>';
+        } else {
+          ovBanner.classList.add('hidden');
+          if (ovBanner.innerHTML) ovBanner.innerHTML = '';
+        }
       }
-      ovBanner.querySelectorAll?.('[data-open-ws-graph]')?.forEach((btn) => btn.addEventListener('click', (e) => {
-        e?.stopPropagation?.();
-        closeWorkspacePeersDrawer();
-        openWorkspaceGraph(btn.dataset?.openWsGraph || 'metro');
-      }));
     }
 
     const toEl = qs('peers-msg-to');
@@ -479,7 +503,7 @@
         value: r.full_session_id || `peer:${r.peer_prefix}:${r.session_id}`,
         label: `Remote (${r.host_label || r.peer_prefix}): ${r.title || r.session_id}`,
       })),
-    ];
+    ].slice(0, PEER_SELECT_CAP);
     const tSig = JSON.stringify(opts);
     if (toEl && (force || !sameDomKey(toEl, 'peerTarget', tSig))) {
       const prev = toEl.value || 'all';
@@ -663,7 +687,14 @@
 
 
   Object.assign(C, {
-    resolveActiveWorkspaceReport, partitionWorkspacePeers, closeWorkspacePeersDrawer, hideWorkspacePeersUI, renderWorkspacePeersChip, renderWorkspacePeersDrawer, refreshWorkspacePeers,
+    resolveActiveWorkspaceReport, partitionWorkspacePeers, clearWorkspacePeersDrawerBody, closeWorkspacePeersDrawer, hideWorkspacePeersUI, renderWorkspacePeersChip, renderWorkspacePeersDrawer, refreshWorkspacePeers,
     renderMeshPeersSection, loadMeshPeerDetails,
   });
+  if (N.swarm) {
+    Object.assign(N.swarm, {
+      refreshPeers: refreshWorkspacePeers,
+      closeWorkspacePeersDrawer,
+    });
+  }
+  N._peersLoaded = true;
 })(window);

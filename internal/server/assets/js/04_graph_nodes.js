@@ -120,6 +120,12 @@
     addSvg(cp, 'rect', { width: w, height: h, rx });
     return fallbackId;
   }
+  function resolveDef(sharedDefs, ensureDefs, localId, key, tagName, attrs, buildFn) {
+    if (sharedDefs?.rootDefs) return ensureSharedDef(sharedDefs, key, tagName, attrs, buildFn);
+    const el = addSvg(ensureDefs(), tagName, { ...attrs, id: localId });
+    if (buildFn) buildFn(el);
+    return localId;
+  }
   function renderNodeCrownBar(crownHost, segs, boxW, elHex, skin, idSeed, sharedDefs) {
     clearEl(crownHost);
     const isEq = skin === 'equalizer';
@@ -143,68 +149,36 @@
     let chargeGradId = '';
     if (isBreakout && hasRun) {
       const hex = elHex || '#4f8cff';
-      if (sharedDefs?.rootDefs) {
-        runGradId = ensureSharedDef(sharedDefs, `crun-${cleanDefKey(hex)}`, 'linearGradient',
-          { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-            addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
-            addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
-            addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
-          });
-      } else {
-        runGradId = `${idSeed}-crun`;
-        const g = addSvg(ensureDefs(), 'linearGradient', { id: runGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-        addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
-        addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
-        addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
-      }
+      runGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-crun`, `crun-${cleanDefKey(hex)}`, 'linearGradient',
+        { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
+          addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
+          addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
+        });
     }
     if (hasOk && !isEq) {
       const hex = elHex || '#22c55e';
-      if (sharedDefs?.rootDefs) {
-        okGradId = ensureSharedDef(sharedDefs, `cok-${cleanDefKey(hex)}`, 'linearGradient',
-          { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-            addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
-            addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
-          });
-      } else {
-        okGradId = `${idSeed}-cok`;
-        const g = addSvg(ensureDefs(), 'linearGradient', { id: okGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-        addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
-        addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
-      }
+      okGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-cok`, `cok-${cleanDefKey(hex)}`, 'linearGradient',
+        { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
+          addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
+        });
     }
     if ((isHatch || isStudio) && hasRun) {
-      if (sharedDefs?.rootDefs) {
-        hatchPatId = ensureSharedDef(sharedDefs, `chat-${isStudio ? 'st' : 'ht'}`, 'pattern', {
-          class: 'node-crown-hatch-pat', width: 8, height: 8,
-          patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
-        }, (pat) => {
-          addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
-          addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
-        });
-      } else {
-        hatchPatId = `${idSeed}-chat`;
-        const pat = addSvg(ensureDefs(), 'pattern', {
-          id: hatchPatId, class: 'node-crown-hatch-pat', width: 8, height: 8,
-          patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
-        });
+      hatchPatId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-chat`, `chat-${isStudio ? 'st' : 'ht'}`, 'pattern', {
+        class: 'node-crown-hatch-pat', width: 8, height: 8,
+        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+      }, (pat) => {
         addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
         addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
-      }
+      });
     }
     if (isCharge && hasRun) {
-      if (sharedDefs?.rootDefs) {
-        chargeGradId = ensureSharedDef(sharedDefs, 'cchg', 'linearGradient',
-          { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-            addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
-            addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
-          });
-      } else {
-        chargeGradId = `${idSeed}-cchg`;
-        const g = addSvg(ensureDefs(), 'linearGradient', { id: chargeGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-        addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
-        addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
-      }
+      chargeGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-cchg`, 'cchg', 'linearGradient',
+        { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
+          addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+        });
     }
 
     const padX = 2;
@@ -336,6 +310,14 @@
     if (!el || !el.style || !px) return;
     el.style.fontSize = `${Math.max(12, px)}px`;
   }
+  function applyPillMetrics(bg, txt, dm) {
+    if (!dm) return;
+    if (bg) bg.setAttribute('height', String(dm.pillH));
+    if (txt) {
+      txt.setAttribute('y', String(dm.pillTextY));
+      setSvgFontSize(txt, dm.metaFont);
+    }
+  }
   function applyDenseCardMetrics(refs, box) {
     const dm = denseCardMetrics(box);
     refs.dm = dm;
@@ -357,21 +339,9 @@
       refs.footerMetaEl.setAttribute('y', String(dm.footerY));
       setSvgFontSize(refs.footerMetaEl, dm.metaFont);
     }
-    if (refs.hostBg) refs.hostBg.setAttribute('height', String(dm.pillH));
-    if (refs.hostTxt) {
-      refs.hostTxt.setAttribute('y', String(dm.pillTextY));
-      setSvgFontSize(refs.hostTxt, dm.metaFont);
-    }
-    if (refs.retryBg) refs.retryBg.setAttribute('height', String(dm.pillH));
-    if (refs.retryTxt) {
-      refs.retryTxt.setAttribute('y', String(dm.pillTextY));
-      setSvgFontSize(refs.retryTxt, dm.metaFont);
-    }
-    if (refs.statusBg) refs.statusBg.setAttribute('height', String(dm.pillH));
-    if (refs.statusTxt) {
-      refs.statusTxt.setAttribute('y', String(dm.pillTextY));
-      setSvgFontSize(refs.statusTxt, dm.metaFont);
-    }
+    applyPillMetrics(refs.hostBg, refs.hostTxt, dm);
+    applyPillMetrics(refs.retryBg, refs.retryTxt, dm);
+    applyPillMetrics(refs.statusBg, refs.statusTxt, dm);
     if (refs.hopEl) refs.hopEl.setAttribute('transform', tx(box.w - dm.hopXOff, dm.hopTopY));
     return dm;
   }
@@ -413,6 +383,55 @@
     if (metaFont) setSvgFontSize(wTxt, metaFont);
     host.style.display = '';
     return w;
+  }
+
+  function ensureGhostRing(el, refs) {
+    if (refs.ghostRingEl) return refs.ghostRingEl;
+    const g = (refs.ghostRingEl = addSvg(el, 'g', {
+      class: 'node-ghost-ring', 'data-ring-kind': 'cancelled', 'aria-hidden': 'true',
+      transform: tx(refs.leftPad || 12, refs.isDense ? 17 : 14), style: 'display:none',
+    }));
+    refs.ghostRingCircle = addSvg(g, 'circle', { class: 'node-ghost-ring-circle', cx: 12, cy: 12, r: 10.5 });
+    refs.ghostRingMark = addSvg(g, 'path', { class: 'node-ghost-ring-mark', d: GHOST_RING_X_PATH });
+    return g;
+  }
+  function ensureNamedPill(el, refs, dm, key, cls, w, rx, tCls, txOff, withTip) {
+    if (refs[`${key}PillEl`]) return refs[`${key}PillEl`];
+    const p = mkPill(el, cls, '', w, 18, rx, tCls, txOff, 13);
+    refs[`${key}PillEl`] = p.g;
+    refs[`${key}Bg`] = p.bg;
+    refs[`${key}Txt`] = p.txt;
+    if (withTip) refs[`${key}Tip`] = p.tip;
+    applyPillMetrics(p.bg, p.txt, dm);
+    return p.g;
+  }
+  const ensureHostPill = (el, refs, dm) => ensureNamedPill(el, refs, dm, 'host', 'node-host-pill', 48, 5, 'node-host-text', 6, true);
+  const ensureRetryPill = (el, refs, dm) => ensureNamedPill(el, refs, dm, 'retry', 'node-retry-pill', 28, 4, 'node-retry-text', 6, false);
+  const ensureStatusPill = (el, refs, dm) => ensureNamedPill(el, refs, dm, 'status', 'node-status-pill', 64, 9, 'node-status-text', 7, true);
+  function ensureSubBadge(el, refs) {
+    if (refs.subBadgeEl) return refs.subBadgeEl;
+    const p = mkPill(el, 'node-subswarm-badge', 'Open child swarm', 48, 18, 9, 'subswarm-badge-text', 7, 13,
+      { role: 'button', tabindex: '-1', 'data-subswarm-id': '' });
+    setAttrs(p.bg, { class: 'subswarm-badge-bg' });
+    Object.assign(refs, { subBadgeEl: p.g, subBadgeBg: p.bg, subBadgeTxt: p.txt });
+    return p.g;
+  }
+  const ensureWitBadge = (el, refs) => (refs.witBadgeEl ||= addSvg(el, 'g', { class: 'node-wit-badge', style: 'display:none' }));
+  const ensureTokenEl = (el, refs) => (refs.tokenEl ||= addSvg(el, 'text', { class: 'node-token', x: refs.boxW - 10, y: 23, 'text-anchor': 'end', style: 'display:none' }));
+  function makeGyroEvictHandler(refs, nodeKey, badge, iconSize) {
+    const snap = badge ? {
+      sig: badge.sig, kind: badge.kind, pack: badge.pack, key: badge.key, tone: badge.tone,
+      text: badge.text, fullLabel: badge.fullLabel, symbol: badge.symbol, atomicNum: badge.atomicNum,
+    } : null;
+    return () => {
+      refs.hasGyro = false;
+      refs.overlayBadge = null;
+      refs.modelBadgeSig = '';
+      refs.stateSig = '';
+      if (snap && refs.modelPillEl?.isConnected && refs.modelPillEl._gyroCanvas === null) {
+        populateModelBadge(refs.modelPillEl, snap, { variant: 'node', seed: nodeKey, size: iconSize, allowGyro: false, onGyroEvict: null });
+      }
+    };
   }
 
   function createNodeElement(node, box, markerPrefix, sharedDefs) {
@@ -499,7 +518,8 @@
       boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h,
       textW: box.w - textX - (node.shape === 'hex' ? 14 : 11),
       isProxy: false, lod: 'full', stateSig: '', hiSig: '0|0', tabIndex: '-1', hasGyro: false,
-      witPipsSig: '', witBadgeSig: '', witBadgeW: 0, metaSig: '',
+      overlayBadge: null, overlayX: 0, overlayY: 0, overlayPrio: 0,
+      witBadgeSig: '', witBadgeW: 0, metaSig: '',
       glyphId: '', modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, crownSig: '', gradSig: '',
     };
     if (node.shape === 'cluster') {
@@ -519,32 +539,11 @@
       });
     }
     if (node.shape === 'rect') {
-      refs.ghostRingEl = addSvg(g, 'g', {
-        class: 'node-ghost-ring',
-        'data-ring-kind': 'cancelled',
-        'aria-hidden': 'true',
-        transform: tx(leftPad, isDense ? 17 : 14),
-        style: 'display:none',
-      });
-      refs.ghostRingCircle = addSvg(refs.ghostRingEl, 'circle', {
-        class: 'node-ghost-ring-circle', cx: 12, cy: 12, r: 10.5,
-      });
-      refs.ghostRingMark = addSvg(refs.ghostRingEl, 'path', {
-        class: 'node-ghost-ring-mark', d: GHOST_RING_X_PATH,
-      });
       refs.modelPillEl = addSvg(g, 'g', { class: 'node-model-pill', style: 'display:none' });
       if (isDense) {
-        refs.witPipsEl = addSvg(g, 'g', { class: 'node-wit-pips', style: 'display:none' });
         refs.footerLineEl = addSvg(g, 'line', { class: 'node-footer-line', x1: 12, y1: 56, x2: box.w - 12, y2: 56, style: 'display:none' });
         refs.footerTokEl = addSvg(g, 'text', { class: 'node-footer-tok', x: 14, y: 72 });
-        const hp = mkPill(g, 'node-host-pill', '', 48, 18, 5, 'node-host-text', 6, 13);
-        Object.assign(refs, { hostPillEl: hp.g, hostTip: hp.tip, hostBg: hp.bg, hostTxt: hp.txt });
         refs.footerMetaEl = addSvg(g, 'text', { class: 'node-footer-meta', x: box.w - 12, y: 72, 'text-anchor': 'end' });
-        const rp = mkPill(g, 'node-retry-pill', '', 28, 18, 4, 'node-retry-text', 6, 13);
-        Object.assign(refs, { retryPillEl: rp.g, retryBg: rp.bg, retryTxt: rp.txt });
-        refs.witBadgeEl = addSvg(g, 'g', { class: 'node-wit-badge', style: 'display:none' });
-      } else {
-        refs.tokenEl = addSvg(g, 'text', { class: 'node-token', x: box.w - 10, y: 23, 'text-anchor': 'end', style: 'display:none' });
       }
       refs.hopEl = addSvg(g, 'g', {
         class: 'node-hop', role: 'button', tabindex: '-1', 'data-hop-conv': '', transform: tx(box.w - (isDense ? 36 : 29), isDense ? 16 : 5), style: 'display:none',
@@ -552,12 +551,6 @@
       addTip(refs.hopEl, 'Open chat');
       addSpecs(refs.hopEl, [['rect', { class: 'node-hop-bg', width: 24, height: 24, rx: 5 }],
         ['path', { class: 'node-hop-arrow', d: 'M8.5 15.5L15.5 8.5M10 8.5H15.5V14' }]]);
-      const sb = mkPill(g, 'node-subswarm-badge', 'Open child swarm', 48, 18, 9, 'subswarm-badge-text', 7, 13,
-        { role: 'button', tabindex: '-1', 'data-subswarm-id': '' });
-      setAttrs(sb.bg, { class: 'subswarm-badge-bg' });
-      Object.assign(refs, { subBadgeEl: sb.g, subBadgeBg: sb.bg, subBadgeTxt: sb.txt });
-      const sp = mkPill(g, 'node-status-pill', '', 64, 18, 9, 'node-status-text', 7, 13);
-      Object.assign(refs, { statusPillEl: sp.g, statusTip: sp.tip, statusBg: sp.bg, statusTxt: sp.txt });
       if (isDense) applyDenseCardMetrics(refs, box);
     }
     g._refs = refs;
@@ -588,7 +581,7 @@
     return g;
   }
 
-  function nodeStateSig(node, refs, resolvedBadge, skin, allowGyro) {
+  function nodeStateSig(node, refs, resolvedBadge, skin, allowGyro, useSharedOverlay) {
     const b = resolvedBadge;
     const badgePart = b
       ? `${b.sig || ''}:${b.kind || ''}:${b.pack || ''}:${b.fullLabel || ''}:${b.text || ''}:${b.tone || ''}:${b.key || ''}:${b.symbol || ''}:${b.atomicNum || ''}`
@@ -608,7 +601,7 @@
       node.hostTag || '', node.hostFull || '',
       node.isRetry ? 1 : 0, node.genLabel || '', node.durationLabel || '',
       node.count ?? '', node.children?.length ?? '',
-      refs.boxW, refs.boxH, refs.wideInfo ? 1 : 0, allowGyro ? 1 : 0,
+      refs.boxW, refs.boxH, refs.wideInfo ? 1 : 0, allowGyro ? 1 : 0, useSharedOverlay ? 1 : 0,
     ].join('\x1f');
   }
 
@@ -673,6 +666,7 @@
 
   function createEdgeElement(edge, geom, markerId) {
     const g = svgEl('g', { class: 'g-edge', 'data-edge-key': edge.key, 'data-edge-kind': edge.kind });
+    const halo = addSvg(g, 'path', { class: 'edge-halo', d: geom.d });
     const path = addSvg(g, 'path', { d: geom.d, 'marker-end': `url(#${markerId})` });
     let lblGroup = null;
     let lblBg = null;
@@ -685,7 +679,7 @@
       lblBg = addSvg(lblGroup, 'rect', { class: 'edge-label-bg', x: geom.lx - lblW / 2, y: geom.ly - 10, width: lblW, height: 20, rx: 10 });
       lblText = addSvg(lblGroup, 'text', { class: 'edge-label-text', x: geom.lx, y: geom.ly + 4, 'text-anchor': 'middle' }, txt);
     }
-    g._refs = { path, lblGroup, lblBg, lblText, lblW, geomSig: `${geom.d}|${geom.lx},${geom.ly}`, srcDstSig: '', stateSig: '00000', hiSig: '0|0' };
+    g._refs = { halo, path, lblGroup, lblBg, lblText, lblW, geomSig: `${geom.d}|${geom.lx},${geom.ly}`, srcDstSig: '', stateSig: '00000', hiSig: '0|0' };
     return g;
   }
   function updateEdgeGeometry(g, geom) {
@@ -694,6 +688,7 @@
     const sig = `${geom.d}|${geom.lx},${geom.ly}`;
     if (refs.geomSig === sig) return;
     refs.geomSig = sig;
+    refs.halo?.setAttribute('d', geom.d);
     refs.path.setAttribute('d', geom.d);
     if (refs.lblGroup && refs.lblBg && refs.lblText) {
       setAttrs(refs.lblBg, { x: geom.lx - refs.lblW / 2, y: geom.ly - 10 });
@@ -741,7 +736,7 @@
     + `${br.tokenLabel ? `${sep}${br.tokenLabel} tok` : ''}`
     + `${br.durationLabel ? `${sep}${br.durationLabel}` : ''}${br.witnessSummary ? `${sep}${br.witnessSummary}` : ''}`;
 
-  function renderDockProgressBar(g, br, drawerW, barY) {
+  function renderDockProgressBar(g, br, drawerW, barY, sharedDefs) {
     const segs = dockProgressSegments(br);
     if (!segs.length) return;
     const skin = getDockProgressStyle();
@@ -770,21 +765,22 @@
 
     let hatchPatId = '';
     if (isHatch && segs.some((s) => s.bucket === 'running')) {
-      hatchPatId = `dock-hatch-${++dockClipSeq}`;
-      const pat = addSvg(ensureDefs(), 'pattern', {
-        id: hatchPatId, class: 'dock-prog-hatch-pat', width: 6, height: 6,
+      hatchPatId = resolveDef(sharedDefs, ensureDefs, `dock-hatch-${++dockClipSeq}`, 'dhatch', 'pattern', {
+        class: 'dock-prog-hatch-pat', width: 6, height: 6,
         patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+      }, (pat) => {
+        addSvg(pat, 'rect', { width: 6, height: 6, fill: DOCK_PROG_COLORS.running });
+        addSvg(pat, 'rect', { width: 3, height: 6, fill: '#38bdf8' });
       });
-      addSvg(pat, 'rect', { width: 6, height: 6, fill: DOCK_PROG_COLORS.running });
-      addSvg(pat, 'rect', { width: 3, height: 6, fill: '#38bdf8' });
     }
 
     let chargeGradId = '';
     if (isCharge && segs.some((s) => s.bucket === 'running')) {
-      chargeGradId = `dock-charge-${++dockClipSeq}`;
-      const grad = addSvg(ensureDefs(), 'linearGradient', { id: chargeGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-      addSvg(grad, 'stop', { offset: '0%', 'stop-color': DOCK_PROG_COLORS.running });
-      addSvg(grad, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+      chargeGradId = resolveDef(sharedDefs, ensureDefs, `dock-charge-${++dockClipSeq}`, 'dchg', 'linearGradient',
+        { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (grad) => {
+          addSvg(grad, 'stop', { offset: '0%', 'stop-color': DOCK_PROG_COLORS.running });
+          addSvg(grad, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+        });
     }
 
     const padX = isStudio ? 2.5 : 0;
@@ -872,7 +868,7 @@
     });
   }
 
-  function renderDockTaskCard(g, br, t, tx, bodyY) {
+  function renderDockTaskCard(g, br, t, tx, bodyY, sharedDefs) {
     const rawName = String(t.name || t.title || '').trim();
     const displayTitle = t.title || humanizeTaskTitle(rawName);
     const dockGhost = isGhostBucket(t.bucket) || isGhostBucket(t.status);
@@ -897,9 +893,7 @@
       ? `${displayTitle} (${rawName})` : (rawName || displayTitle);
     const tipHead = t.subtitle ? `${tipTitle} — ${t.subtitle}` : tipTitle;
     addTip(tg, `${tipHead}${tMeta ? `\n${tMeta}` : ''}${tWit}\nClick to open ${br.title || br.swarmId || 'child swarm'}`);
-    const clipId = `dock-clip-${++dockClipSeq}`;
-    const cp = addSvg(tg, 'clipPath', { id: clipId });
-    addSvg(cp, 'rect', { width: DOCK.TASK_W, height: DOCK.TASK_H, rx: 7 });
+    const clipId = ensureSharedClip(sharedDefs, DOCK.TASK_W, DOCK.TASK_H, 7, tg, `dock-clip-${++dockClipSeq}`);
     addSpecs(tg, [
       ['rect', { class: 'dock-task-bg', width: DOCK.TASK_W, height: DOCK.TASK_H, rx: 7 }],
       ['rect', { class: 'dock-task-accent', x: 0, y: 0, width: 3.5, height: DOCK.TASK_H, 'clip-path': `url(#${clipId})` }],
@@ -920,8 +914,8 @@
     }
     addSvg(tg, 'text', { class: 'dock-task-title', x: 26, y: 19 },
       trim(displayTitle, Math.max(7, Math.floor((DOCK.TASK_W - 26 - mRes) / 7.0))));
-    const pipHost = addSvg(tg, 'g', { class: 'node-wit-pips', style: 'display:none' });
-    const pipsRes = populateWitnessPips(pipHost, t.witnessPips || [], DOCK.TASK_W - 10, 31);
+    const pipsRes = (Array.isArray(t.witnessPips) && t.witnessPips.length)
+      ? populateWitnessPips(addSvg(tg, 'g', { class: 'node-wit-pips' }), t.witnessPips, DOCK.TASK_W - 10, 31) : 0;
     const dockSub = t.subtitle || (dockHold ? 'On hold' : (dockGhost && formatStatusLabel ? formatStatusLabel(t.bucket || t.status) : ''));
     addSvg(tg, 'text', { class: 'dock-sub', x: 10, y: 35 }, trim(dockSub, Math.max(8, Math.floor((DOCK.TASK_W - 20 - pipsRes) / 6.7))));
     addSvg(tg, 'line', { class: 'dock-task-line', x1: 10, y1: 44, x2: DOCK.TASK_W - 10, y2: 44 });
@@ -937,7 +931,7 @@
     }
   }
 
-  function renderDockInto(container, dock, metrics, ox, oy, parentBucket) {
+  function renderDockInto(container, dock, metrics, ox, oy, parentBucket, sharedDefs) {
     if (!dock || !metrics) return;
     let curY = oy;
     const centerX = ox + metrics.w / 2;
@@ -999,7 +993,7 @@
           hdr.appendChild(dp.el);
         }
         g.appendChild(makeDockHopButton(sec.w - 26, 6, br.swarmId, br.title));
-        if (sec.progH > 0) renderDockProgressBar(g, br, sec.w, DOCK.DRAWER_HDR + 4);
+        if (sec.progH > 0) renderDockProgressBar(g, br, sec.w, DOCK.DRAWER_HDR + 4, sharedDefs);
         let bodyY = DOCK.DRAWER_PAD + DOCK.DRAWER_HDR + (sec.progH || 0);
         if (br.loading && !br.tasks?.length) {
           addSvg(g, 'text', { class: 'dock-sub', x: DOCK.DRAWER_PAD, y: bodyY + 15 }, 'Loading child swarm…');
@@ -1009,7 +1003,7 @@
             row.forEach((it, idx) => {
               const t = it.task;
               const tileX = rx + Math.floor((it.fw - DOCK.TASK_W) / 2);
-              renderDockTaskCard(g, br, t, tileX, bodyY);
+              renderDockTaskCard(g, br, t, tileX, bodyY, sharedDefs);
               if (idx < row.length - 1) {
                 const ax1 = tileX + DOCK.TASK_W + 2;
                 const ax2 = rx + it.fw + DOCK.TASK_GAP_X + Math.floor((row[idx + 1].fw - DOCK.TASK_W) / 2) - 2;
@@ -1023,14 +1017,32 @@
               }
               if (t.dock && it.subM) {
                 appendDockStem(g, tileX + DOCK.TASK_W / 2, bodyY + DOCK.TASK_H, DOCK.STEM_H, t.dock.bucket || t.bucket);
-                renderDockInto(g, t.dock, it.subM, rx + Math.floor((it.fw - it.subM.w) / 2), bodyY + DOCK.TASK_H + DOCK.STEM_H, t.bucket);
+                renderDockInto(g, t.dock, it.subM, rx + Math.floor((it.fw - it.subM.w) / 2), bodyY + DOCK.TASK_H + DOCK.STEM_H, t.bucket, sharedDefs);
               }
               rx += it.fw + DOCK.TASK_GAP_X;
             });
             bodyY += row._h + DOCK.TASK_GAP_Y;
           }
+          if (sec.pageCount > 1) {
+            const py = bodyY - (sec.rows?.length ? DOCK.TASK_GAP_Y : 0) + 6;
+            const pw = Math.max(180, sec.w - DOCK.DRAWER_PAD * 2);
+            const pg = addSvg(g, 'g', { class: 'dock-pager', transform: tx(DOCK.DRAWER_PAD, py), 'data-dock-pager-swarm': br.swarmId });
+            const mkPageBtn = (label, bx, targetPage, disabled) => {
+              const bg = addSvg(pg, 'g', {
+                class: `dock-page-btn${disabled ? ' is-disabled' : ''}`, role: 'button', tabindex: '-1',
+                transform: tx(bx, 0), ...(disabled ? { 'aria-disabled': 'true' } : { 'data-dock-page': `${br.swarmId}:${targetPage}` }),
+              });
+              addSvg(bg, 'rect', { class: 'dock-depth-bg', x: 0, y: 2, width: 58, height: 22, rx: 6 });
+              addSvg(bg, 'text', { class: 'dock-depth-text', x: 29, y: 17, 'text-anchor': 'middle', style: 'font-size:12px' }, label);
+            };
+            mkPageBtn('Prev', 0, sec.page - 1, sec.page <= 0);
+            addSvg(pg, 'text', { class: 'dock-sub dock-pager-label', x: pw / 2, y: 17, 'text-anchor': 'middle', style: 'font-size:12px' },
+              `${sec.pageStart + 1}–${sec.pageEnd} of ${sec.totalTasks}`);
+            mkPageBtn('Next', pw - 58, sec.page + 1, sec.page >= sec.pageCount - 1);
+            bodyY = py + DOCK.PAGER_H + 6;
+          }
           if (br.orphanDock && sec.orphanMetrics) {
-            renderDockInto(g, br.orphanDock, sec.orphanMetrics, Math.round((sec.w - sec.orphanMetrics.w) / 2), bodyY, br.bucket);
+            renderDockInto(g, br.orphanDock, sec.orphanMetrics, Math.round((sec.w - sec.orphanMetrics.w) / 2), bodyY, br.bucket, sharedDefs);
           } else if (!sec.rows?.length) addSvg(g, 'text', { class: 'dock-sub', x: DOCK.DRAWER_PAD, y: bodyY + 14 }, 'No tasks declared yet.');
         }
       } else if (sec.kind === 'folded') {
@@ -1071,14 +1083,22 @@
       curY += sec.h + DOCK.GAP;
     }
   }
-  const dockContentSig = (box, dock) => `${box.w},${box.h}:${getDockProgressStyle()}:${dock?.sig || ''}`;
-  function createDockElement(node, box) {
+  function dockPageSig(m) {
+    if (!m?.sections?.length) return '';
+    return m.sections.map((s) => {
+      if (s.kind !== 'drawer') return '';
+      const sub = (s.rows || []).flatMap((r) => r.map((it) => (it.subM ? dockPageSig(it.subM) : ''))).filter(Boolean).join(';');
+      return `${s.page || 0}/${s.pageCount || 1}${sub ? `[${sub}]` : ''}${s.orphanMetrics ? `(${dockPageSig(s.orphanMetrics)})` : ''}`;
+    }).join(',');
+  }
+  const dockContentSig = (box, dock) => `${box.w},${box.h}:${getDockProgressStyle()}:${dock?.sig || ''}:${dockPageSig(box.dockM)}`;
+  function createDockElement(node, box, sharedDefs) {
     if (!node.dock || !box.dockM) return null;
     const g = svgEl('g', { class: 'g-dock', 'data-dock-for': node.key });
     const cx = box.x + box.w / 2;
     const stemTop = box.y + box.h;
     appendDockStem(g, cx, stemTop, DOCK.STEM_H, node.dock.bucket || node.bucket);
-    renderDockInto(g, node.dock, box.dockM, Math.round(cx - box.dockM.w / 2), stemTop + DOCK.STEM_H, node.bucket);
+    renderDockInto(g, node.dock, box.dockM, Math.round(cx - box.dockM.w / 2), stemTop + DOCK.STEM_H, node.bucket, sharedDefs);
     g._dockMeta = { contentSig: dockContentSig(box, node.dock), baseX: box.x, baseY: box.y };
     return g;
   }
@@ -1099,7 +1119,7 @@
       '.g-node[data-has-hop="true"][data-hop-always="true"] .node-hop{opacity:1;pointer-events:auto}',
       '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-token,',
       '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-model-pill{opacity:0}',
-      '.g-edge[data-hover="true"] path{stroke:var(--ink-fg);stroke-opacity:.78;stroke-width:1.6}',
+      '.g-edge[data-hover="true"] path:not(.edge-halo){stroke:var(--ink-fg);stroke-opacity:.78;stroke-width:1.6}',
       '.edge-label-group[data-hover="true"]{opacity:1}',
       '.g-node.is-proxy .node-proxy-title{font-size:12px;pointer-events:none}',
       '.g-node.is-proxy .node-proxy-stripe{pointer-events:none}',
@@ -1123,7 +1143,7 @@
       ? `${node.title}, ${node.subtitle}. Press Enter to expand group.`
       : [node.title, node.subtitle, withModel ? (node.modelBadge?.fullLabel || node.modelTag) : ''].filter(Boolean).join(', '));
   }
-  function patchNodeElement(node, el, skin, allowGyro, gyroMeta, badgeCache) {
+  function patchNodeElement(node, el, skin, allowGyro, gyroMeta, badgeCache, opts) {
     if (!node || !el) return false;
     const refs = el._refs;
     const rawStatus = String(node.status || '').trim().toLowerCase();
@@ -1147,7 +1167,8 @@
       resolvedBadge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null) || null;
       badgeCache.set(node.key, resolvedBadge);
     }
-    const nextSig = nodeStateSig(node, refs, resolvedBadge, refs.isDense && refs.crownEl ? skin : '', allowGyro);
+    const useSharedOverlay = Boolean(opts?.useSharedOverlay);
+    const nextSig = nodeStateSig(node, refs, resolvedBadge, refs.isDense && refs.crownEl ? skin : '', allowGyro, useSharedOverlay);
     if (refs.stateSig === nextSig) return false;
     refs.stateSig = nextSig;
     applyNodeBaseAttrs(el, node, effectiveBucket, isGhost, isHold, true);
@@ -1156,21 +1177,22 @@
     let [reservedRight, subBadgeReserve, modelRightReserve] = [0, 0, 0];
     const dm = refs.isDense ? (refs.dm || denseCardMetrics({ w: refs.boxW, h: refs.boxH, wideInfo: refs.wideInfo })) : null;
     let ghostTextStart = refs.isDense ? dm.padX : (refs.shape === 'cluster' ? (refs.leftPad || 16) : ((refs.leftPad || 12) + 18));
-    if (refs.ghostRingEl) {
+    if (refs.shape === 'rect') {
       if (isGhost) {
+        const ring = ensureGhostRing(el, refs);
         const ringKind = effectiveBucket === 'superseded' ? 'superseded' : 'cancelled';
         const ringX = refs.isDense ? dm.padX : (refs.leftPad || 12);
         const ringY = refs.isDense ? (dm.iconTopY + Math.round((dm.iconSize - 24) / 2)) : 14;
-        setAttrs(refs.ghostRingEl, {
+        setAttrs(ring, {
           'data-ring-kind': ringKind, 'data-ring-symbol': ringKind === 'superseded' ? '↩' : '×', transform: tx(ringX, ringY),
         });
         refs.ghostRingMark?.setAttribute('d', ringKind === 'superseded' ? GHOST_RING_RET_PATH : GHOST_RING_X_PATH);
-        showEl(refs.ghostRingEl, true);
+        showEl(ring, true);
         ghostTextStart = refs.isDense ? (dm.padX + 32) : ((refs.leftPad || 12) + 30);
         if (!refs.isDense && refs.glyphHost) showEl(refs.glyphHost, false);
       } else {
-        showEl(refs.ghostRingEl, false);
-        if (!refs.isDense && refs.shape !== 'cluster' && refs.glyphHost) showEl(refs.glyphHost, true);
+        if (refs.ghostRingEl) showEl(refs.ghostRingEl, false);
+        if (!refs.isDense && refs.glyphHost && refs.glyphHost.style?.display === 'none') showEl(refs.glyphHost, true);
       }
     }
     refs.titleEl?.setAttribute('x', String(ghostTextStart));
@@ -1224,19 +1246,20 @@
         }
       }
     }
-    if (refs.subBadgeEl) {
+    if (refs.shape === 'rect') {
       if (node.subSwarmId && node.subSwarmBadge) {
+        const sbEl = ensureSubBadge(el, refs);
         const pillW = Math.min(Math.max(42, Math.round(node.subSwarmBadge.length * 7.2 + 14)), Math.max(44, refs.boxW - 44));
-        setAttrs(refs.subBadgeEl, {
+        setAttrs(sbEl, {
           'data-subswarm-id': node.subSwarmId, 'aria-label': `Open child swarm ${node.subSwarmBadge}`,
           transform: `translate(${Math.max(24, refs.boxW - pillW - (node.convId ? 38 : 10))},${refs.isDense ? dm.subBadgeY : 5})`,
         });
-        showEl(refs.subBadgeEl, true);
+        showEl(sbEl, true);
         refs.subBadgeBg.setAttribute('width', String(pillW));
         refs.subBadgeTxt.textContent = trim(node.subSwarmBadge, Math.max(4, Math.floor((pillW - 10) / 7)));
         subBadgeReserve = pillW + (node.convId ? 28 : 4);
         reservedRight = subBadgeReserve;
-      } else {
+      } else if (refs.subBadgeEl) {
         refs.subBadgeEl.setAttribute('data-subswarm-id', '');
         showEl(refs.subBadgeEl, false);
       }
@@ -1245,30 +1268,28 @@
       const badge = resolvedBadge;
       if (badge && (badge.fullLabel || badge.text)) {
         const iconSize = refs.isDense ? dm.iconSize : 24;
-        const sig = `${badge.sig}:${badge.kind}:${badge.pack}:${iconSize}:${allowGyro ? 1 : 0}`;
+        const sig = `${badge.sig}:${badge.kind}:${badge.pack}:${iconSize}:${allowGyro ? 1 : 0}:${useSharedOverlay ? 1 : 0}`;
         if (refs.modelBadgeSig !== sig) {
           const d = populateModelBadge(refs.modelPillEl, badge, {
-            variant: 'node', seed: node.key, size: iconSize, allowGyro,
+            variant: 'node', seed: node.key, size: iconSize, allowGyro, useSharedOverlay,
             gyroPriority: gyroMeta?.prio, inViewport: gyroMeta?.inVis,
-            onGyroEvict: () => {
-              refs.hasGyro = false;
-              refs.modelBadgeSig = '';
-              refs.stateSig = '';
-              if (refs.modelPillEl.isConnected && refs.modelPillEl._gyroCanvas === null) {
-                populateModelBadge(refs.modelPillEl, badge, { variant: 'node', seed: node.key, size: iconSize, allowGyro: false, onGyroEvict: null });
-              }
-            },
+            onGyroEvict: useSharedOverlay ? null : makeGyroEvictHandler(refs, node.key, badge, iconSize),
           });
           Object.assign(refs, {
             modelBadgeSig: sig, modelBadgeW: d.w, modelBadgeH: d.h,
             hasGyro: Boolean(refs.modelPillEl.classList?.contains?.('is-gyro')),
+            overlayBadge: d.overlayBadge || null,
           });
         }
         const [bw, bh] = [refs.modelBadgeW || iconSize, refs.modelBadgeH || 24];
         const hopReserve = (node.alwaysShowHop && node.convId) ? (refs.isDense ? ((dm?.hopXOff || 36) + 6) : 34) : 0;
         const rOff = subBadgeReserve ? (subBadgeReserve + 10) : (hopReserve || (refs.isDense ? 10 : (badge.kind === 'pill' ? 8 : 5)));
         const topY = refs.isDense ? (bh >= 24 ? dm.iconTopY : dm.iconTopYSmall) : (bh >= 24 ? 5 : bh >= 20 ? 6 : 7);
-        refs.modelPillEl.setAttribute('transform', `translate(${Math.max(24, refs.boxW - bw - rOff)},${topY})`);
+        const pillX = Math.max(24, refs.boxW - bw - rOff);
+        refs.modelPillEl.setAttribute('transform', `translate(${pillX},${topY})`);
+        refs.overlayX = pillX;
+        refs.overlayY = topY;
+        refs.overlayPrio = gyroMeta?.prio || 0;
         showEl(refs.modelPillEl, true);
         modelRightReserve = bw + rOff;
         reservedRight = Math.max(reservedRight, modelRightReserve + 4, node.convId ? 30 : 0);
@@ -1277,110 +1298,106 @@
           gyroUnregisterSubtree(refs.modelPillEl);
           clearEl(refs.modelPillEl);
           refs.modelPillEl.removeAttribute('data-model-tone');
-          Object.assign(refs, { modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, hasGyro: false });
+          Object.assign(refs, { modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, hasGyro: false, overlayBadge: null, overlayX: 0, overlayY: 0, overlayPrio: 0 });
         }
         showEl(refs.modelPillEl, false);
         if (node.convId) reservedRight = Math.max(reservedRight, (node.alwaysShowHop && refs.isDense) ? ((dm?.hopXOff || 36) + 2) : 30);
       }
     }
-    if (refs.tokenEl) {
+    if (refs.shape === 'rect' && !refs.isDense) {
       const tok = (!node.subSwarmBadge && node.tokenLabel) ? node.tokenLabel : '';
       if (tok) {
+        const tokEl = ensureTokenEl(el, refs);
         const tokX = modelRightReserve > 0 ? Math.max(40, refs.boxW - modelRightReserve - 6) : (refs.boxW - 10);
-        refs.tokenEl.setAttribute('x', String(tokX));
-        refs.tokenEl.textContent = tok;
-        showEl(refs.tokenEl, true);
+        tokEl.setAttribute('x', String(tokX));
+        tokEl.textContent = tok;
+        showEl(tokEl, true);
         reservedRight = Math.max(reservedRight, (refs.boxW - tokX) + Math.round(tok.length * 6.9 + 8));
-      } else {
+      } else if (refs.tokenEl) {
         refs.tokenEl.textContent = '';
         showEl(refs.tokenEl, false);
       }
     }
-    let pipsReserved = 0;
-    if (!refs.isDense && refs.witPipsEl) {
-      const pips = node.witnessPips || [];
-      const pSig = `${refs.boxW}|${pips.map((p) => `${p?.name || ''}=${p?.state || ''}`).join(',')}`;
-      if (refs.witPipsSig !== pSig) {
-        refs.witPipsSig = pSig;
-        refs.witPipsW = populateWitnessPips(refs.witPipsEl, pips, refs.boxW - 10, 34);
-      }
-      pipsReserved = refs.witPipsW || 0;
-    }
-    let subRightReserve = refs.isDense ? (modelRightReserve > 0 ? modelRightReserve + 6 : 8) : pipsReserved;
-    if (refs.statusPillEl) {
+    let subRightReserve = refs.isDense ? (modelRightReserve > 0 ? modelRightReserve + 6 : 8) : 0;
+    if (refs.shape === 'rect') {
       const pillBucket = isHold ? 'waiting_hold' : (isGhostBucket(node.bucket) ? node.bucket : (isGhostBucket(rawStatus) ? rawStatus : ''));
       const pillLabel = node.statusPillLabel || (isHold ? 'On hold'
         : pillBucket ? (formatStatusLabel ? formatStatusLabel(pillBucket) : sentenceCase(pillBucket)) : '');
       if (pillLabel) {
+        const spEl = ensureStatusPill(el, refs, dm);
         const pillTxt = trim(pillLabel, 12);
         const pillW = Math.min(Math.max(46, Math.round(pillTxt.length * 6.7 + 14)), Math.max(48, refs.boxW - 44));
         const placeRow2 = Boolean(subBadgeReserve || modelRightReserve);
         const pillX = refs.isDense
           ? Math.max(28, refs.boxW - pillW - (modelRightReserve ? modelRightReserve + 8 : 10))
-          : (placeRow2 ? Math.max(28, refs.boxW - pillW - (pipsReserved ? pipsReserved + 6 : 8)) : Math.max(28, refs.boxW - pillW - 8));
-        refs.statusPillEl.setAttribute('transform', `translate(${pillX},${refs.isDense ? dm.row2PillY : (placeRow2 ? 25 : 6)})`);
-        refs.statusPillEl.setAttribute('data-status-bucket', pillBucket || effectiveBucket || '');
+          : Math.max(28, refs.boxW - pillW - 8);
+        spEl.setAttribute('transform', `translate(${pillX},${refs.isDense ? dm.row2PillY : (placeRow2 ? 25 : 6)})`);
+        spEl.setAttribute('data-status-bucket', pillBucket || effectiveBucket || '');
         refs.statusBg.setAttribute('width', String(pillW));
         if (refs.statusTxt.textContent !== pillTxt) refs.statusTxt.textContent = pillTxt;
         if (refs.statusTip) refs.statusTip.textContent = pillTxt;
-        showEl(refs.statusPillEl, true);
+        showEl(spEl, true);
         if (refs.isDense || placeRow2) subRightReserve = Math.max(subRightReserve, (refs.boxW - pillX) + 6);
         else reservedRight = Math.max(reservedRight, pillW + 10);
-      } else {
+      } else if (refs.statusPillEl) {
         refs.statusPillEl.removeAttribute('data-status-bucket');
         showEl(refs.statusPillEl, false);
       }
     }
     if (refs.isDense) {
-      if (refs.hostPillEl) {
-        const hostLbl = node.hostTag || (node.hostFull ? cleanFullHostLabel(node.hostFull, '') : '');
-        const statusShowing = refs.statusPillEl && refs.statusPillEl.style.display !== 'none';
-        if (hostLbl && !statusShowing) {
-          const fullHost = cleanFullHostLabel(node.hostFull, hostLbl);
-          const charW = dm.metaFont >= 12.3 ? 7.2 : 6.8;
-          const rightEdge = refs.boxW - (modelRightReserve ? modelRightReserve + 8 : 10);
-          const subLen = Math.min(16, String(node.subtitle || '').length);
-          const minHx = dm.wideInfo
-            ? Math.max(88, Math.min(Math.round(refs.boxW * 0.44), Math.round(dm.padX + subLen * (dm.metaFont >= 12.3 ? 6.6 : 6.2) + 10))) : 82;
-          const maxPillW = dm.wideInfo ? Math.min(168, Math.max(0, rightEdge - minHx)) : Math.min(104, Math.max(0, rightEdge - 82));
-          const fullCandidate = `☁ ${trim(fullHost, 20)}`;
-          const fullNeedW = Math.max(44, Math.round(fullCandidate.length * charW + 12));
-          const compactCandidate = `☁ ${trim(hostLbl, 10)}`;
-          const compactNeedW = Math.max(44, Math.round(compactCandidate.length * charW + 12));
-          const useFull = dm.wideInfo && fullHost && fullNeedW <= maxPillW;
-          const displayHost = useFull ? fullCandidate : compactCandidate;
-          const hW = Math.min(maxPillW || 104, useFull ? fullNeedW : compactNeedW);
-          const hx = Math.max(dm.wideInfo ? minHx : 82, rightEdge - hW);
-          if (rightEdge - hx >= 42) {
-            refs.hostPillEl.setAttribute('transform', tx(hx, dm.row2PillY));
-            refs.hostBg.setAttribute('width', String(hW));
-            if (refs.hostTxt.textContent !== displayHost) refs.hostTxt.textContent = displayHost;
-            if (refs.hostTip) refs.hostTip.textContent = `Remote host: ${node.hostFull || hostLbl} (Comlink)`;
-            showEl(refs.hostPillEl, true);
-            subRightReserve = Math.max(subRightReserve, (refs.boxW - hx) + 8);
-          } else showEl(refs.hostPillEl, false);
-        } else showEl(refs.hostPillEl, false);
-      }
+      const hostLbl = node.hostTag || (node.hostFull ? cleanFullHostLabel(node.hostFull, '') : '');
+      const statusShowing = Boolean(refs.statusPillEl && refs.statusPillEl.style.display !== 'none');
+      if (hostLbl && !statusShowing) {
+        const fullHost = cleanFullHostLabel(node.hostFull, hostLbl);
+        const charW = dm.metaFont >= 12.3 ? 7.2 : 6.8;
+        const rightEdge = refs.boxW - (modelRightReserve ? modelRightReserve + 8 : 10);
+        const subLen = Math.min(16, String(node.subtitle || '').length);
+        const minHx = dm.wideInfo
+          ? Math.max(88, Math.min(Math.round(refs.boxW * 0.44), Math.round(dm.padX + subLen * (dm.metaFont >= 12.3 ? 6.6 : 6.2) + 10))) : 82;
+        const maxPillW = dm.wideInfo ? Math.min(168, Math.max(0, rightEdge - minHx)) : Math.min(104, Math.max(0, rightEdge - 82));
+        const fullCandidate = `☁ ${trim(fullHost, 20)}`;
+        const fullNeedW = Math.max(44, Math.round(fullCandidate.length * charW + 12));
+        const compactCandidate = `☁ ${trim(hostLbl, 10)}`;
+        const compactNeedW = Math.max(44, Math.round(compactCandidate.length * charW + 12));
+        const useFull = dm.wideInfo && fullHost && fullNeedW <= maxPillW;
+        const displayHost = useFull ? fullCandidate : compactCandidate;
+        const hW = Math.min(maxPillW || 104, useFull ? fullNeedW : compactNeedW);
+        const hx = Math.max(dm.wideInfo ? minHx : 82, rightEdge - hW);
+        if (rightEdge - hx >= 42) {
+          const hpEl = ensureHostPill(el, refs, dm);
+          hpEl.setAttribute('transform', tx(hx, dm.row2PillY));
+          refs.hostBg.setAttribute('width', String(hW));
+          if (refs.hostTxt.textContent !== displayHost) refs.hostTxt.textContent = displayHost;
+          if (refs.hostTip) refs.hostTip.textContent = `Remote host: ${node.hostFull || hostLbl} (Comlink)`;
+          showEl(hpEl, true);
+          subRightReserve = Math.max(subRightReserve, (refs.boxW - hx) + 8);
+        } else if (refs.hostPillEl) showEl(refs.hostPillEl, false);
+      } else if (refs.hostPillEl) showEl(refs.hostPillEl, false);
       let footRightX = refs.boxW - 11;
-      if (refs.witBadgeEl) {
+      const wantWitBadge = Boolean(witSummary.dissent > 0 || (witSummary.tot > 0 && (effectiveBucket === 'ok' || witSummary.inReview)));
+      if (wantWitBadge) {
+        const wbEl = ensureWitBadge(el, refs);
         const wbSig = `${witSummary.tot}|${witSummary.ok}|${witSummary.dissent}|${witSummary.inReview ? 1 : 0}|${effectiveBucket}|${footRightX}|${dm.footerY}|${dm.metaFont}`;
         if (refs.witBadgeSig !== wbSig) {
           refs.witBadgeSig = wbSig;
-          refs.witBadgeW = populateWitnessBadge(refs.witBadgeEl, witSummary, effectiveBucket, footRightX, dm.footerY, dm.metaFont);
+          refs.witBadgeW = populateWitnessBadge(wbEl, witSummary, effectiveBucket, footRightX, dm.footerY, dm.metaFont);
         }
         if (refs.witBadgeW > 0) footRightX -= (refs.witBadgeW + 7);
+      } else if (refs.witBadgeEl) {
+        refs.witBadgeSig = '';
+        refs.witBadgeW = 0;
+        showEl(refs.witBadgeEl, false);
       }
-      if (refs.retryPillEl) {
-        if (node.isRetry && node.genLabel) {
-          const rW = Math.max(24, Math.round(node.genLabel.length * (dm.metaFont >= 12.3 ? 7.5 : 7.2) + 10));
-          const rx = Math.round(footRightX - rW);
-          refs.retryPillEl.setAttribute('transform', tx(rx, dm.retryPillY));
-          refs.retryBg.setAttribute('width', String(rW));
-          if (refs.retryTxt.textContent !== node.genLabel) refs.retryTxt.textContent = node.genLabel;
-          showEl(refs.retryPillEl, true);
-          footRightX = rx - 7;
-        } else showEl(refs.retryPillEl, false);
-      }
+      if (node.isRetry && node.genLabel) {
+        const rpEl = ensureRetryPill(el, refs, dm);
+        const rW = Math.max(24, Math.round(node.genLabel.length * (dm.metaFont >= 12.3 ? 7.5 : 7.2) + 10));
+        const rx = Math.round(footRightX - rW);
+        rpEl.setAttribute('transform', tx(rx, dm.retryPillY));
+        refs.retryBg.setAttribute('width', String(rW));
+        if (refs.retryTxt.textContent !== node.genLabel) refs.retryTxt.textContent = node.genLabel;
+        showEl(rpEl, true);
+        footRightX = rx - 7;
+      } else if (refs.retryPillEl) showEl(refs.retryPillEl, false);
       const cols = Math.max(0, Math.floor((footRightX - dm.padX) / (dm.metaFont * .65)));
       const duration = node.durationLabel || (effectiveBucket === 'pending' ? 'queued' : '');
       const durStr = duration.length <= cols ? duration : '';

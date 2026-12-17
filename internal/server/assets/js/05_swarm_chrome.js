@@ -6,23 +6,38 @@
     : Boolean(a && a.pending && (a.kind === 'pending_permission'
       || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
-  const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick, bindActivatedRows } = N.dom || {};
+  const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick } = N.dom || {};
   const C = N._swarmInternals;
   const { domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
   const SWITCHER_BUCKET_CAP = 48;
-  const SWITCHER_INIT_WIN = 60;
-  const SWITCHER_PAGE_STEP = 60;
+  const SWITCHER_ROW_H = 68;
+  const SWITCHER_OVERSCAN = 8;
+  const SWITCHER_DEFAULT_WIN = 32;
+  const SWITCHER_MAX_WIN = 60;
   const BLOCKER_CAP = 15;
+  const BLOCKER_PAGE_STEP = 25;
+  const SWARM_DETAILS_CACHE_MAX = 8;
+  const SWARM_DETAILS_PAGE_STEP = 25;
+  const SWARM_DETAILS_TEXT_LIMIT = 8 * 1024;
   const BUCKET_ORDER = ['ok', 'running', 'blocked', 'failed', 'waiting', 'pending'];
   const BUCKET_PRIORITY = ['failed', 'blocked', 'running', 'waiting', 'ok', 'pending'];
 
   let switcherQuery = '';
-  let switcherWinLimit = SWITCHER_INIT_WIN;
   let switcherWinKey = '';
-  let switcherHasMore = false;
-  const blockersExpState = new Map();
+  let switcherScrollRaf = 0;
+  const blockersLimitState = new Map();
+  const blockerSigCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const attnQuestionsSigCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const questionCardState = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const boundQuestionCards = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
   const boundChromeEls = new WeakSet();
+  const swarmDetailsCache = new Map();
+  const swarmDetailsInFlight = new Set();
+  const swarmDetailsUnavailable = new Set();
+  const swarmDetailsPageState = new Map();
+  const swarmDetailsTextExp = new Set();
+  let swarmDetailsRev = 0;
 
   function normalizeBucketName(b) {
     const lo = String(b || '').toLowerCase();
@@ -121,9 +136,12 @@
     return downsampleBucketCounts({ ok: acc, failed: fail, blocked: blk, running: run, waiting: 0, pending: pend }, total, cap);
   }
 
-  function summarizeSwarmSwitcher(sw) {
-    const rawBucketStats = analyzeRawSwitcherBuckets(sw);
-    const buckets = resolveSwitcherTaskBuckets(sw, rawBucketStats);
+  function summarizeSwarmSwitcher(sw, opts = {}) {
+    const includeBuckets = opts?.includeBuckets !== false;
+    const hasNumericCounts = typeof sw?.task_count === 'number' && typeof sw?.accepted_tasks === 'number'
+      && typeof sw?.failed_tasks === 'number' && typeof sw?.blocked_tasks === 'number';
+    const rawBucketStats = (includeBuckets || !hasNumericCounts) ? analyzeRawSwitcherBuckets(sw) : null;
+    const buckets = includeBuckets ? resolveSwitcherTaskBuckets(sw, rawBucketStats) : null;
     const hasTasksObj = Boolean(sw?.tasks && typeof sw.tasks === 'object' && Object.keys(sw.tasks).length);
     const localProg = hasTasksObj ? computeEffectiveProgress(sw) : null;
     const skippedCount = typeof sw.skipped_tasks === 'number'
@@ -131,15 +149,15 @@
       : (localProg ? localProg.skipped : 0);
     const rawTotal = typeof sw.task_count === 'number'
       ? Math.max(0, sw.task_count)
-      : (localProg ? localProg.totalTasks : (rawBucketStats ? rawBucketStats.total : buckets.length));
+      : (localProg ? localProg.totalTasks : (rawBucketStats ? rawBucketStats.total : (buckets ? buckets.length : 0)));
     const tCount = typeof sw.effective_task_count === 'number'
       ? Math.max(0, sw.effective_task_count)
       : (localProg ? localProg.effectiveTotal
         : (typeof sw.skipped_tasks === 'number' ? Math.max(0, rawTotal - skippedCount)
-          : (rawBucketStats ? rawBucketStats.total : (buckets.length || rawTotal))));
+          : (rawBucketStats ? rawBucketStats.total : ((buckets ? buckets.length : 0) || rawTotal))));
     const accCount = typeof sw.accepted_tasks === 'number'
       ? Math.max(0, sw.accepted_tasks)
-      : (localProg ? localProg.accepted : (rawBucketStats ? rawBucketStats.counts.ok : buckets.filter((b) => b === 'ok').length));
+      : (localProg ? localProg.accepted : (rawBucketStats ? rawBucketStats.counts.ok : (buckets ? buckets.filter((b) => b === 'ok').length : 0)));
     const membersArr = (sw?.members && typeof sw.members === 'object') ? Object.values(sw.members).filter(Boolean) : null;
     const mCount = sw.member_count ?? (membersArr ? membersArr.length : 0);
     const hasLiveCount = typeof sw.active_members === 'number' || Boolean(membersArr);
@@ -153,10 +171,10 @@
     const killedCount = Math.max(0, mCount - liveCount);
     const failedCount = typeof sw.failed_tasks === 'number'
       ? Math.max(0, sw.failed_tasks)
-      : (localProg ? localProg.failed : (rawBucketStats ? rawBucketStats.counts.failed : buckets.filter((b) => b === 'failed').length));
+      : (localProg ? localProg.failed : (rawBucketStats ? rawBucketStats.counts.failed : (buckets ? buckets.filter((b) => b === 'failed').length : 0)));
     const blockedCount = typeof sw.blocked_tasks === 'number'
       ? Math.max(0, sw.blocked_tasks)
-      : (localProg ? localProg.blocked : (rawBucketStats ? rawBucketStats.counts.blocked : buckets.filter((b) => b === 'blocked').length));
+      : (localProg ? localProg.blocked : (rawBucketStats ? rawBucketStats.counts.blocked : (buckets ? buckets.filter((b) => b === 'blocked').length : 0)));
     const attnCount = Number(sw.pending_actions || 0);
     const hasExplicitIssue = typeof sw.issue_count === 'number';
     const issueCount = hasExplicitIssue
@@ -170,9 +188,56 @@
     const isDone = sw.status === 'completed';
     const isArchived = Boolean(sw.archived);
     return {
-      sw, buckets, tCount, rawTotal, skippedCount, accCount, mCount,
+      sw, buckets, rawBucketStats, tCount, rawTotal, skippedCount, accCount, mCount,
       liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
       failedCount, blockedCount, attnCount, issueCount, hasErr, hasWarn, hasIssue, isDone, isArchived,
+    };
+  }
+
+  function clearSwarmSwitcherList() {
+    const list = qs('swarm-switcher-list');
+    if (list) {
+      domKeyCache?.delete(list);
+      if (list.innerHTML) list.innerHTML = '';
+    }
+    const bar = qs('swarm-switcher-bar');
+    if (bar) {
+      domKeyCache?.delete(bar);
+    }
+  }
+
+  function observeSwitcherPopoverClose() {
+    const pop = qs('swarm-switcher-popover');
+    if (!pop || boundChromeEls.has(pop)) return;
+    boundChromeEls.add(pop);
+    if (typeof MutationObserver !== 'undefined') {
+      let wasHidden = Boolean(pop.classList?.contains?.('hidden'));
+      new MutationObserver(() => {
+        const isHidden = Boolean(pop.classList?.contains?.('hidden'));
+        if (isHidden === wasHidden) return;
+        wasHidden = isHidden;
+        if (isHidden) clearSwarmSwitcherList();
+      }).observe(pop, { attributes: true, attributeFilter: ['class'] });
+    }
+  }
+
+  function computeSwitcherWindow(total, scrollTop, clientHeight) {
+    if (total <= 0) return { start: 0, end: 0, topPx: 0, bottomPx: 0, virtualized: false };
+    const vh = Math.max(0, Number(clientHeight) || 0);
+    const visRows = vh > 0 ? Math.max(1, Math.ceil(vh / SWITCHER_ROW_H)) : Math.max(1, SWITCHER_DEFAULT_WIN - SWITCHER_OVERSCAN * 2);
+    const winLen = Math.min(total, Math.min(SWITCHER_MAX_WIN, Math.max(SWITCHER_DEFAULT_WIN, visRows + SWITCHER_OVERSCAN * 2)));
+    if (total <= winLen) return { start: 0, end: total, topPx: 0, bottomPx: 0, virtualized: false };
+    const st = Math.max(0, Number(scrollTop) || 0);
+    const firstVis = Math.floor(st / SWITCHER_ROW_H);
+    let start = Math.max(0, firstVis - SWITCHER_OVERSCAN);
+    if (start + winLen > total) start = Math.max(0, total - winLen);
+    const end = Math.min(total, start + winLen);
+    return {
+      start,
+      end,
+      topPx: start * SWITCHER_ROW_H,
+      bottomPx: Math.max(0, total - end) * SWITCHER_ROW_H,
+      virtualized: true,
     };
   }
 
@@ -199,7 +264,7 @@
       inp.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
       inp.addEventListener('input', () => {
         switcherQuery = inp.value || '';
-        switcherWinLimit = SWITCHER_INIT_WIN;
+        if (list) list.scrollTop = 0;
         renderSwarmSwitcherList();
       });
     }
@@ -210,27 +275,133 @@
     if (!bar || boundChromeEls.has(bar)) return;
     boundChromeEls.add(bar);
     bar._stopClickBound = true;
-    bar.addEventListener('click', (e) => e.stopPropagation());
+    bar.onclick = (e) => {
+      e?.stopPropagation?.();
+      const btn = e?.target?.closest?.('[data-switcher-filter]');
+      if (!btn) return;
+      const next = btn.dataset?.switcherFilter || 'all';
+      if (view().switcherFilter !== next) {
+        const list = qs('swarm-switcher-list');
+        if (list) list.scrollTop = 0;
+        if (hasStore()) {
+          dispatch(N.actions.uiUpdated({ switcherFilter: next }));
+          renderSwarmSwitcherList();
+        } else {
+          C.S.switcherFilter = next;
+          renderSwarmSwitcherList();
+        }
+      }
+    };
+  }
+
+  async function handleSwitcherArchiveClick(btn) {
+    const sid = btn.dataset?.archiveSwarm;
+    const nextArch = btn.dataset?.archiveNext !== '0';
+    if (!sid || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const resp = await apiArchiveSwarm(sid, nextArch);
+      const archivedNow = typeof resp?.archived === 'boolean' ? resp.archived : nextArch;
+      applySwarmSummaryPatch(sid, { archived: archivedNow });
+      if (!hasStore() && C.S.activeSwarm?.swarm_id === sid) {
+        C.S.activeSwarm = { ...C.S.activeSwarm, archived: archivedNow };
+      }
+      const swTitle = (view().swarms || []).find((s) => s.swarm_id === sid)?.title || sid;
+      N.ui?.showToast?.(`${archivedNow ? 'Archived' : 'Restored'} "${swTitle}".`, { variant: 'ok' });
+      renderSwarmSwitcherList();
+    } catch (err) {
+      N.ui?.showToast?.(redactPaths(err?.message || `Could not ${nextArch ? 'archive' : 'restore'} swarm.`), { variant: 'err' });
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function bindSwitcherListControls(list) {
     if (!list || boundChromeEls.has(list)) return;
     boundChromeEls.add(list);
-    list.addEventListener('scroll', () => {
-      if (!switcherHasMore) return;
-      if ((list.scrollHeight || 0) <= (list.clientHeight || 0)) return;
-      if ((list.scrollHeight - list.scrollTop - list.clientHeight) <= 120) {
-        switcherWinLimit += SWITCHER_PAGE_STEP;
+    list.onclick = (e) => {
+      const wsBtn = e?.target?.closest?.('[data-open-ws-graph]');
+      if (wsBtn) {
+        e.stopPropagation?.();
+        const layout = wsBtn.dataset?.openWsGraph || 'portals';
+        N.ui?.closeAllPopovers?.();
+        C.openWorkspaceGraph(layout);
+        return;
+      }
+      const togBtn = e?.target?.closest?.('[data-tree-toggle]');
+      if (togBtn) {
+        e.stopPropagation?.();
+        const tid = togBtn.dataset?.treeToggle;
+        if (!tid) return;
+        if (hasStore()) {
+          dispatch(N.actions.treeNodeCollapsedToggled(tid));
+          if (!isStoreSubscribed()) renderSwarmSwitcherList();
+        } else {
+          toggleSet(C.S.collapsedTreeNodes, tid);
+          renderSwarmSwitcherList();
+        }
+        return;
+      }
+      const archBtn = e?.target?.closest?.('[data-archive-swarm]');
+      if (archBtn) {
+        e.stopPropagation?.();
+        void handleSwitcherArchiveClick(archBtn);
+        return;
+      }
+      const stackRow = e?.target?.closest?.('[data-cancel-stack]');
+      if (stackRow) {
+        const sk = stackRow.dataset?.cancelStack;
+        if (!sk) return;
+        toggleCancelStackExpanded(sk);
         renderSwarmSwitcherList();
+        return;
+      }
+      const swRow = e?.target?.closest?.('[data-switch-swarm]');
+      if (swRow) {
+        selectSwarm(swRow.dataset?.switchSwarm);
+      }
+    };
+    list.addEventListener?.('keydown', (e) => {
+      if (e?.target?.closest?.('[data-open-ws-graph], [data-archive-swarm], [data-tree-toggle]')) {
+        e.stopPropagation?.();
+        return;
+      }
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const stackRow = e?.target?.closest?.('[data-cancel-stack]');
+      if (stackRow) {
+        e.preventDefault?.();
+        const sk = stackRow.dataset?.cancelStack;
+        if (!sk) return;
+        toggleCancelStackExpanded(sk);
+        renderSwarmSwitcherList();
+        return;
+      }
+      const swRow = e?.target?.closest?.('[data-switch-swarm]');
+      if (swRow) {
+        e.preventDefault?.();
+        selectSwarm(swRow.dataset?.switchSwarm);
       }
     });
+    list.addEventListener?.('scroll', () => {
+      if (switcherScrollRaf) return;
+      switcherScrollRaf = 1;
+      requestAnimationFrame(() => {
+        switcherScrollRaf = 0;
+        renderSwarmSwitcherList();
+      });
+    }, { passive: true });
   }
 
   function renderSwarmSwitcherList() {
     ensureUiState();
+    observeSwitcherPopoverClose();
     const v = view();
     const [bar, list] = [qs('swarm-switcher-bar'), qs('swarm-switcher-list')];
     if (!list) return;
+    if (qs('swarm-switcher-popover')?.classList?.contains?.('hidden')) {
+      clearSwarmSwitcherList();
+      return;
+    }
     const filter = ['all', 'issues', 'done', 'archived'].includes(v.switcherFilter) ? v.switcherFilter : 'all';
     if (!hasStore()) C.S.switcherFilter = filter;
     const searchInp = ensureSwitcherSearchInput(list, v.swarms.length);
@@ -238,9 +409,9 @@
     const nextWinKey = `${filter}|${rawSq}`;
     if (switcherWinKey !== nextWinKey) {
       switcherWinKey = nextWinKey;
-      switcherWinLimit = SWITCHER_INIT_WIN;
+      list.scrollTop = 0;
     }
-    const summaries = v.swarms.map(summarizeSwarmSwitcher);
+    const summaries = v.swarms.map((sw) => summarizeSwarmSwitcher(sw, { includeBuckets: false }));
     const metaById = new Map(summaries.map((m) => [m.sw.swarm_id, m]));
     const liveSummaries = summaries.filter((m) => !m.isArchived);
     const archivedSummaries = summaries.filter((m) => m.isArchived);
@@ -282,38 +453,21 @@
       bindSwitcherBarControls(bar);
       const barSig = `${filter}|${liveSummaries.length}:${issueCount}:${doneCount}:${archivedSummaries.length}|${fleetLabel}|${fleetTip}`;
       if (!sameDomKey(bar, 'swbar', barSig)) {
-        const chipsHtml = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
+        bar.innerHTML = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
           + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${liveSummaries.length}</button>`
           + `<button type="button" class="filter-chip${filter === 'issues' ? ' active' : ''}" data-switcher-filter="issues" aria-pressed="${filter === 'issues'}"><span class="chip-issue-dot" aria-hidden="true">●</span> Issues ${issueCount}</button>`
           + `<button type="button" class="filter-chip${filter === 'done' ? ' active' : ''}" data-switcher-filter="done" aria-pressed="${filter === 'done'}">Done ${doneCount}</button>`
           + `<button type="button" class="filter-chip${filter === 'archived' ? ' active' : ''}" data-switcher-filter="archived" aria-pressed="${filter === 'archived'}">Archived (${archivedSummaries.length})</button>`
           + `</div>`
           + `<span class="switcher-fleet-agents tnum" title="${esc(fleetTip)}">${esc(fleetLabel)}</span>`;
-        bar.innerHTML = chipsHtml;
-        bar.querySelectorAll('[data-switcher-filter]').forEach((btn) => btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const next = btn.dataset?.switcherFilter || 'all';
-          if (view().switcherFilter !== next) {
-            switcherWinLimit = SWITCHER_INIT_WIN;
-            if (hasStore()) {
-              dispatch(N.actions.uiUpdated({ switcherFilter: next }));
-              renderSwarmSwitcherList();
-            } else {
-              C.S.switcherFilter = next;
-              renderSwarmSwitcherList();
-            }
-          }
-        }));
       }
     }
     bindSwitcherListControls(list);
     if (!v.swarms.length) {
-      switcherHasMore = false;
       if (!sameDomKey(list, 'switcher', 'empty:none')) list.innerHTML = emptyHint('No swarms yet.', 'padding:8px;');
       return;
     }
     if (!visible.length) {
-      switcherHasMore = false;
       const msg = rawSq ? `No swarms matching "${esc(rawSq)}".`
         : filter === 'issues' ? 'No swarms with active issues.'
         : filter === 'done' ? 'No completed swarms yet.'
@@ -381,17 +535,51 @@
       }
     }
 
-    const totalRowCards = activeUnits.length + restUnits.length;
-    const activeShown = activeUnits.slice(0, switcherWinLimit);
-    const remBudget = Math.max(0, switcherWinLimit - activeShown.length);
-    const restShown = restUnits.slice(0, remBudget);
-    const cardsShown = activeShown.length + restShown.length;
-    const remainingCards = Math.max(0, totalRowCards - cardsShown);
-    switcherHasMore = remainingCards > 0;
+    const activeGroupMetas = activeRoots.map((sw) => metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw, { includeBuckets: false }));
+    const activeGroupRoster = activeGroupMetas.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+    const activeGroupLive = activeGroupMetas.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
+    const activeGroupWorking = activeGroupMetas.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
+    const activeGroupKilled = activeGroupMetas.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
+    const activeGroupHasWorking = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasWorkingCount);
+    const activeGroupHasLive = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasLiveCount);
+    const activeGroupLabel = activeGroupHasWorking
+      ? `${activeGroupWorking}/${activeGroupLive} running`
+      : (activeGroupHasLive
+        ? `${activeGroupLive} live`
+        : `${activeGroupRoster} agent${activeGroupRoster === 1 ? '' : 's'}`);
+    const activeGroupTip = activeGroupHasWorking
+      ? `${activeGroupWorking} running · ${Math.max(0, activeGroupLive - activeGroupWorking)} parked${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+      : (activeGroupHasLive
+        ? `${activeGroupLive} live (non-killed)${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+        : '');
+
+    const flatUnits = [];
+    if (activeUnits.length) {
+      flatUnits.push({ kind: 'divider', active: true, count: activeRoots.length, label: activeGroupLabel, tip: activeGroupTip });
+      for (let i = 0; i < activeUnits.length; i += 1) flatUnits.push(activeUnits[i]);
+    }
+    if (restUnits.length) {
+      if (activeUnits.length) flatUnits.push({ kind: 'divider', active: false, count: restRoots.length });
+      for (let i = 0; i < restUnits.length; i += 1) flatUnits.push(restUnits[i]);
+    }
+
+    const win = computeSwitcherWindow(flatUnits.length, list.scrollTop, list.clientHeight);
+    const shownUnits = flatUnits.slice(win.start, win.end);
+
+    // Downsample task buckets ONLY for the mounted sliding window.
+    const winBucketsById = new Map();
+    for (let i = 0; i < shownUnits.length; i += 1) {
+      const u = shownUnits[i];
+      if (u.kind !== 'node' || !u.sw) continue;
+      const m = metaById.get(u.sw.swarm_id);
+      winBucketsById.set(u.sw.swarm_id, resolveSwitcherTaskBuckets(u.sw, m?.rawBucketStats || null));
+    }
 
     const unitSig = (u) => {
+      if (u.kind === 'divider') return u.active ? `da:${u.count}:${u.label}:${u.tip}` : `dr:${u.count}`;
       if (u.kind === 'cancel-stack') return `cs:${u.stackKey}:${u.expanded ? 1 : 0}`;
-      const m = metaById.get(u.sw.swarm_id) || summarizeSwarmSwitcher(u.sw);
+      const m = metaById.get(u.sw.swarm_id) || summarizeSwarmSwitcher(u.sw, { includeBuckets: false });
+      const buckets = winBucketsById.get(u.sw.swarm_id) || [];
       const cachedUsage = (u.sw.swarm_id === v.activeSwarm?.swarm_id && v.swarmUsage)
         ? v.swarmUsage
         : (hasStore()
@@ -400,22 +588,23 @@
       const tokNum = cachedUsage?.total
         ? (cachedUsage.total.input_tokens || 0) + (cachedUsage.total.cache_read_tokens || 0) + (cachedUsage.total.output_tokens || 0)
         : Number(u.sw.total_tokens || u.sw.tokens || 0);
-      return `n:${u.sw.swarm_id}:${u.sw.title || ''}:${u.depth}:${u.sw.status}:${u.sw.updated_at || ''}:${u.sw.paused ? 1 : 0}:${u.sw.archived ? 1 : 0}:${hasFlag(v.collapsedTreeNodes, u.sw.swarm_id) ? 1 : 0}:${m.mCount}:${m.liveCount}:${m.attnCount}:${tokNum}:${m.accCount}/${m.tCount}:${m.failedCount}:${m.blockedCount}:${m.workingCount}:${m.buckets.join('')}`;
+      return `n:${u.sw.swarm_id}:${u.sw.title || ''}:${u.depth}:${u.sw.status}:${u.sw.updated_at || ''}:${u.sw.paused ? 1 : 0}:${u.sw.archived ? 1 : 0}:${hasFlag(v.collapsedTreeNodes, u.sw.swarm_id) ? 1 : 0}:${m.mCount}:${m.liveCount}:${m.attnCount}:${tokNum}:${m.accCount}/${m.tCount}:${m.failedCount}:${m.blockedCount}:${m.workingCount}:${buckets.join('')}`;
     };
     const listSig = [
-      filter, rawSq, style, v.selectedSwarmId || '', switcherWinLimit, totalRowCards, cardsShown,
+      filter, rawSq, style, v.selectedSwarmId || '',
+      flatUnits.length, win.start, win.end, win.topPx, win.bottomPx,
       activeRoots.length, restRoots.length,
-      activeShown.map(unitSig).join(','),
-      restShown.map(unitSig).join(','),
+      shownUnits.map(unitSig).join(','),
     ].join('|');
     if (sameDomKey(list, 'switcher', listSig)) return;
     const renderCardHtml = (sw, depth) => {
       if (!sw) return '';
       const {
-        buckets, tCount, skippedCount, accCount, mCount, liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
+        tCount, skippedCount, accCount, mCount, liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
         failedCount, blockedCount, attnCount, issueCount: swIssueCount,
         hasErr, hasWarn, isDone, isArchived,
-      } = metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw);
+      } = metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw, { includeBuckets: false });
+      const buckets = winBucketsById.get(sw.swarm_id) || [];
       const isCancelled = sw.status === 'cancelled' || sw.status === 'pruned';
       const isPaused = sw.status !== 'active' || Boolean(sw.paused);
       const pct = tCount > 0 ? Math.min(100, Math.round((accCount / tCount) * 100)) : (isDone ? 100 : 0);
@@ -496,6 +685,21 @@
         + `</div>${barHtml}</div>`;
     };
     const renderUnitHtml = (u) => {
+      if (u.kind === 'divider') {
+        if (u.active) {
+          return `<div class="switcher-sec-divider is-active">`
+            + `<span class="switcher-sec-dot" aria-hidden="true"></span>`
+            + `<span>Active · ${u.count}</span>`
+            + `<span class="switcher-sec-line" aria-hidden="true"></span>`
+            + `<span class="switcher-sec-meta tnum"${u.tip ? ` title="${esc(u.tip)}"` : ''}>${esc(u.label)}</span>`
+            + `<button type="button" class="switcher-ws-graph-btn" data-open-ws-graph="portals" title="Open Workspace Graph">⬡ Graph ↗</button>`
+            + `</div>`;
+        }
+        return `<div class="switcher-sec-divider">`
+          + `<span>Recent · ${u.count}</span>`
+          + `<span class="switcher-sec-line" aria-hidden="true"></span>`
+          + `</div>`;
+      }
       if (u.kind === 'node') return renderCardHtml(u.sw, u.depth);
       const stackTitle = u.first.title || u.first.swarm_id;
       const latestWhen = u.first.updated_at || u.first.created_at;
@@ -511,105 +715,9 @@
         + `<div class="switcher-card-right">${pill('switcher-cancel-stack-pill switcher-status-pill tnum', `×${u.group.length} cancelled`)}</div>`
         + `</div></div>`;
     };
-    const activeGroupMetas = activeRoots.map((sw) => metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw));
-    const activeGroupRoster = activeGroupMetas.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
-    const activeGroupLive = activeGroupMetas.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
-    const activeGroupWorking = activeGroupMetas.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
-    const activeGroupKilled = activeGroupMetas.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
-    const activeGroupHasWorking = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasWorkingCount);
-    const activeGroupHasLive = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasLiveCount);
-    const activeGroupLabel = activeGroupHasWorking
-      ? `${activeGroupWorking}/${activeGroupLive} running`
-      : (activeGroupHasLive
-        ? `${activeGroupLive} live`
-        : `${activeGroupRoster} agent${activeGroupRoster === 1 ? '' : 's'}`);
-    const activeGroupTip = activeGroupHasWorking
-      ? `${activeGroupWorking} running · ${Math.max(0, activeGroupLive - activeGroupWorking)} parked${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
-      : (activeGroupHasLive
-        ? `${activeGroupLive} live (non-killed)${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
-        : '');
-    let listHtml = '';
-    if (activeShown.length) {
-      listHtml += `<div class="switcher-sec-divider is-active">`
-        + `<span class="switcher-sec-dot" aria-hidden="true"></span>`
-        + `<span>Active · ${activeRoots.length}</span>`
-        + `<span class="switcher-sec-line" aria-hidden="true"></span>`
-        + `<span class="switcher-sec-meta tnum"${activeGroupTip ? ` title="${esc(activeGroupTip)}"` : ''}>${esc(activeGroupLabel)}</span>`
-        + `<button type="button" class="switcher-ws-graph-btn" data-open-ws-graph="portals" title="Open Workspace Graph">⬡ Graph ↗</button>`
-        + `</div>`;
-      listHtml += activeShown.map(renderUnitHtml).join('');
-    }
-    if (restShown.length) {
-      if (activeShown.length) {
-        listHtml += `<div class="switcher-sec-divider">`
-          + `<span>Recent · ${restRoots.length}</span>`
-          + `<span class="switcher-sec-line" aria-hidden="true"></span>`
-          + `</div>`;
-      }
-      listHtml += restShown.map(renderUnitHtml).join('');
-    }
-    if (remainingCards > 0) {
-      listHtml += `<div class="list-window-foot switcher-window-foot"><span class="muted-text tnum">Showing ${cardsShown} of ${totalRowCards} swarms</span>`
-        + `${btnHtml('btn-secondary btn-sm switcher-show-more-btn', `data-switcher-more="${remainingCards}"`, `Show more (${remainingCards} remaining)`)}</div>`;
-    }
-    list.innerHTML = listHtml;
-    list.querySelectorAll('[data-switcher-more]').forEach((btn) => btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      switcherWinLimit += SWITCHER_PAGE_STEP;
-      renderSwarmSwitcherList();
-    }));
-    list.querySelectorAll('[data-open-ws-graph]').forEach((btn) => {
-      btn.addEventListener('keydown', (e) => e.stopPropagation());
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const layout = btn.dataset?.openWsGraph || 'portals';
-        N.ui?.closeAllPopovers?.();
-        C.openWorkspaceGraph(layout);
-      });
-    });
-    list.querySelectorAll('[data-tree-toggle]').forEach((btn) => btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const tid = btn.dataset.treeToggle;
-      if (hasStore()) {
-        dispatch(N.actions.treeNodeCollapsedToggled(tid));
-        if (!isStoreSubscribed()) renderSwarmSwitcherList();
-      } else {
-        toggleSet(C.S.collapsedTreeNodes, tid);
-        renderSwarmSwitcherList();
-      }
-    }));
-    list.querySelectorAll('[data-archive-swarm]').forEach((btn) => {
-      btn.addEventListener('keydown', (e) => e.stopPropagation());
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const sid = btn.dataset.archiveSwarm;
-        const nextArch = btn.dataset.archiveNext !== '0';
-        if (!sid) return;
-        btn.disabled = true;
-        try {
-          const resp = await apiArchiveSwarm(sid, nextArch);
-          const archivedNow = typeof resp?.archived === 'boolean' ? resp.archived : nextArch;
-          applySwarmSummaryPatch(sid, { archived: archivedNow });
-          if (!hasStore() && C.S.activeSwarm?.swarm_id === sid) {
-            C.S.activeSwarm = { ...C.S.activeSwarm, archived: archivedNow };
-          }
-          const swTitle = (view().swarms || []).find((s) => s.swarm_id === sid)?.title || sid;
-          N.ui?.showToast?.(`${archivedNow ? 'Archived' : 'Restored'} "${swTitle}".`, { variant: 'ok' });
-          renderSwarmSwitcherList();
-        } catch (err) {
-          N.ui?.showToast?.(redactPaths(err?.message || `Could not ${nextArch ? 'archive' : 'restore'} swarm.`), { variant: 'err' });
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-    bindActivatedRows(list, 'data-cancel-stack', (row) => {
-      const sk = row.dataset.cancelStack;
-      if (!sk) return;
-      toggleCancelStackExpanded(sk);
-      renderSwarmSwitcherList();
-    });
-    bindActivatedRows(list, 'data-switch-swarm', (row) => selectSwarm(row.dataset.switchSwarm));
+    const topSpacer = win.virtualized ? `<div class="sw-virtual-spacer" data-spacer="top" style="height:${win.topPx}px;" aria-hidden="true"></div>` : '';
+    const bottomSpacer = win.virtualized ? `<div class="sw-virtual-spacer" data-spacer="bottom" style="height:${win.bottomPx}px;" aria-hidden="true"></div>` : '';
+    list.innerHTML = `${topSpacer}${shownUnits.map(renderUnitHtml).join('')}${bottomSpacer}`;
   }
 
   function renderSwarmBreadcrumb(sw) {
@@ -713,14 +821,90 @@
     strip.innerHTML = b.join('');
   }
 
+  function clearSwarmDetailsDrawer() {
+    swarmDetailsPageState.clear();
+    swarmDetailsTextExp.clear();
+    const drawer = qs('swarm-details-drawer');
+    if (!drawer) return;
+    drawer.classList.add('hidden');
+    domKeyCache?.delete(drawer);
+    if (drawer.innerHTML) drawer.innerHTML = '';
+  }
+
+  function swarmNeedsDetailsHydration(sw) {
+    return Boolean(sw && (sw.seeded_blackboard_omitted || sw.constitutional_l0_omitted || sw.steering_directives_omitted));
+  }
+
+  function resolveSwarmDetails(sw) {
+    if (!sw || !swarmNeedsDetailsHydration(sw)) return { details: null, loading: false };
+    const sid = sw.swarm_id || '';
+    const stamp = `${sid}|${sw.status || ''}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}`;
+    const cached = swarmDetailsCache.get(sid);
+    if (cached && cached.stamp === stamp) {
+      swarmDetailsCache.delete(sid);
+      swarmDetailsCache.set(sid, cached);
+      return { details: cached.data, loading: false };
+    }
+    const flightKey = `${sid}|${stamp}`;
+    const fetchFn = N.api?.getSwarmDetails;
+    if (typeof fetchFn !== 'function' || swarmDetailsUnavailable.has(flightKey)) {
+      return { details: null, loading: false };
+    }
+    if (!swarmDetailsInFlight.has(flightKey)) {
+      swarmDetailsInFlight.add(flightKey);
+      Promise.resolve().then(() => fetchFn(sid)).then((raw) => {
+        if (raw && typeof raw === 'object') {
+          swarmDetailsCache.delete(sid);
+          swarmDetailsCache.set(sid, { stamp, data: raw });
+          while (swarmDetailsCache.size > SWARM_DETAILS_CACHE_MAX) {
+            swarmDetailsCache.delete(swarmDetailsCache.keys().next().value);
+          }
+          swarmDetailsRev += 1;
+        } else {
+          swarmDetailsUnavailable.add(flightKey);
+          if (swarmDetailsUnavailable.size > 64) swarmDetailsUnavailable.delete(swarmDetailsUnavailable.values().next().value);
+          swarmDetailsRev += 1;
+        }
+      }, () => {
+        swarmDetailsUnavailable.add(flightKey);
+        if (swarmDetailsUnavailable.size > 64) swarmDetailsUnavailable.delete(swarmDetailsUnavailable.values().next().value);
+        swarmDetailsRev += 1;
+      }).then(() => {
+        swarmDetailsInFlight.delete(flightKey);
+        const cur = view();
+        if (cur.swarmDetailsOpen && cur.activeSwarm?.swarm_id === sid) renderSwarmDetailsDrawer();
+      });
+    }
+    return { details: null, loading: true };
+  }
+
   function renderSwarmDetailsDrawer() {
     ensureUiState();
     const v = view();
     const drawer = qs('swarm-details-drawer');
     const sw = v.activeSwarm;
     if (!drawer) return;
-    if (!v.swarmDetailsOpen || !sw) return drawer.classList.add('hidden');
+    if (!v.swarmDetailsOpen || !sw) {
+      clearSwarmDetailsDrawer();
+      return;
+    }
     drawer.classList.remove('hidden');
+    const { details, loading } = resolveSwarmDetails(sw);
+    const l0 = details?.constitutional_l0 ?? sw.constitutional_l0 ?? '';
+    const directives = Array.isArray(details?.steering_directives)
+      ? details.steering_directives
+      : (Array.isArray(sw.steering_directives) ? sw.steering_directives : []);
+    const seeded = Array.isArray(details?.seeded_blackboard)
+      ? details.seeded_blackboard
+      : (Array.isArray(sw.seeded_blackboard) ? sw.seeded_blackboard : []);
+    const dirKey = `${sw.swarm_id}|dir`;
+    const seedKey = `${sw.swarm_id}|seed`;
+    const l0Key = `${sw.swarm_id}|l0`;
+    const dirLim = swarmDetailsPageState.get(dirKey) || SWARM_DETAILS_PAGE_STEP;
+    const seedLim = swarmDetailsPageState.get(seedKey) || SWARM_DETAILS_PAGE_STEP;
+    const l0Exp = swarmDetailsTextExp.has(l0Key);
+    const sig = `${sw.swarm_id}|${sw.status || ''}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}|${swarmDetailsRev}|${loading ? 1 : 0}|${dirLim}|${seedLim}|${l0Exp ? 1 : 0}`;
+    if (sameDomKey(drawer, 'swdetails', sig)) return;
     const strategy = sw.default_witness_strategy
       ? `${sw.default_witness_strategy}${sw.default_witness_count ? ` ×${sw.default_witness_count}` : ''}` : 'manual';
     const showV3 = (sw.protocol_version || 0) >= 3 || sw.goal_store_mode || (sw.consensus_mode && sw.consensus_mode !== 'single');
@@ -735,17 +919,72 @@
         sw.state_root && ['State root', sw.state_root, true],
       ].filter(Boolean) : []),
     ];
+    const extraParts = [];
+    if (loading) extraParts.push('<div class="inspector-loading-hint" role="status">Loading full details...</div>');
+    const l0Str = typeof l0 === 'string' ? l0 : (l0 ? JSON.stringify(l0, null, 2) : '');
+    if (l0Str) {
+      const trunc = !l0Exp && l0Str.length > SWARM_DETAILS_TEXT_LIMIT;
+      const bodyTxt = trunc ? `${redactPaths(l0Str, SWARM_DETAILS_TEXT_LIMIT)}…` : redactPaths(l0Str);
+      const moreBtn = l0Str.length > SWARM_DETAILS_TEXT_LIMIT
+        ? `<div class="list-window-foot"><span class="muted-text tnum">${trunc ? `Showing 8 KiB of ${Math.max(9, Math.round(l0Str.length / 1024))} KiB` : `${Math.max(1, Math.round(l0Str.length / 1024))} KiB`}</span>`
+          + `${btnHtml('btn-link list-more-inline', `data-swdet-text="${esc(l0Key)}"`, trunc ? 'Show more' : 'Show less')}</div>`
+        : '';
+      extraParts.push(`<div class="inspector-section"><div class="inspector-label">Constitutional L0</div><pre class="output-pre">${esc(bodyTxt)}</pre>${moreBtn}</div>`);
+    }
+    if (directives.length) {
+      const shownD = directives.slice(0, dirLim);
+      const remD = Math.max(0, directives.length - shownD.length);
+      const footD = directives.length > SWARM_DETAILS_PAGE_STEP
+        ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${shownD.length} of ${directives.length} directives</span>`
+          + `${remD > 0 ? btnHtml('btn-link list-more-inline', `data-swdet-more="${esc(dirKey)}"`, `+${Math.min(SWARM_DETAILS_PAGE_STEP, remD)} more`) : btnHtml('btn-link list-more-inline', `data-swdet-less="${esc(dirKey)}"`, 'Show fewer')}</div>`
+        : '';
+      extraParts.push(`<div class="inspector-section"><div class="inspector-label">Steering directives (${directives.length})</div>`
+        + shownD.map((d) => `<div class="muted-text">${esc(redactPaths(typeof d === 'string' ? d : (d?.text || d?.directive || JSON.stringify(d)), 512))}</div>`).join('') + `${footD}</div>`);
+    }
+    if (seeded.length) {
+      const shownS = seeded.slice(0, seedLim);
+      const remS = Math.max(0, seeded.length - shownS.length);
+      const footS = seeded.length > SWARM_DETAILS_PAGE_STEP
+        ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${shownS.length} of ${seeded.length} seeded entries</span>`
+          + `${remS > 0 ? btnHtml('btn-link list-more-inline', `data-swdet-more="${esc(seedKey)}"`, `+${Math.min(SWARM_DETAILS_PAGE_STEP, remS)} more`) : btnHtml('btn-link list-more-inline', `data-swdet-less="${esc(seedKey)}"`, 'Show fewer')}</div>`
+        : '';
+      extraParts.push(`<div class="inspector-section"><div class="inspector-label">Seeded blackboard (${seeded.length})</div>`
+        + shownS.map((e) => `<div class="muted-text">${esc(redactPaths(e?.title || e?.id || JSON.stringify(e), 256))}</div>`).join('') + `${footS}</div>`);
+    }
     drawer.innerHTML = tag('div', 'inspector-head', tag('span', 'inspector-title', 'Swarm details')
       + btnHtml('btn-ghost btn-icon', 'id="btn-close-swarm-details" aria-label="Close swarm details"', '✕'), 'style="margin-bottom:8px;"')
-      + kvGrid(rows, '', 'margin-bottom:0;');
-    qs('btn-close-swarm-details')?.addEventListener('click', () => {
-      if (hasStore()) {
-        dispatch(N.actions.uiUpdated({ swarmDetailsOpen: false }));
-      } else {
-        C.S.swarmDetailsOpen = false;
+      + kvGrid(rows, '', 'margin-bottom:0;') + extraParts.join('');
+    drawer.onclick = (e) => {
+      if (e?.target?.closest?.('#btn-close-swarm-details')) {
+        if (hasStore()) {
+          dispatch(N.actions.uiUpdated({ swarmDetailsOpen: false }));
+        } else {
+          C.S.swarmDetailsOpen = false;
+        }
+        clearSwarmDetailsDrawer();
+        return;
       }
-      drawer.classList.add('hidden');
-    });
+      const moreBtn = e?.target?.closest?.('[data-swdet-more]');
+      if (moreBtn) {
+        const k = moreBtn.dataset.swdetMore;
+        swarmDetailsPageState.set(k, (swarmDetailsPageState.get(k) || SWARM_DETAILS_PAGE_STEP) + SWARM_DETAILS_PAGE_STEP);
+        renderSwarmDetailsDrawer();
+        return;
+      }
+      const lessBtn = e?.target?.closest?.('[data-swdet-less]');
+      if (lessBtn) {
+        swarmDetailsPageState.delete(lessBtn.dataset.swdetLess);
+        renderSwarmDetailsDrawer();
+        return;
+      }
+      const txtBtn = e?.target?.closest?.('[data-swdet-text]');
+      if (txtBtn) {
+        const k = txtBtn.dataset.swdetText;
+        if (swarmDetailsTextExp.has(k)) swarmDetailsTextExp.delete(k);
+        else swarmDetailsTextExp.add(k);
+        renderSwarmDetailsDrawer();
+      }
+    };
   }
 
   function syncFreshnessPlacement(swarmActive) {
@@ -851,7 +1090,7 @@
         for (const id of ['sw-outcome', 'plan-detail']) if (qs(id)?.open) qs(id).close();
       }
       hide('swarm-blockers');
-      hide('swarm-details-drawer');
+      clearSwarmDetailsDrawer();
       C.hideWorkspacePeersUI();
       renderSwarmBreadcrumb(null);
       renderSubtabBadges({ board: 0, members: 0, blackboard: 0 });
@@ -904,7 +1143,7 @@
     renderSubtabBadges();
     syncFilterControlsDom(v);
     if (v.swarmDetailsOpen) renderSwarmDetailsDrawer();
-    else hide('swarm-details-drawer');
+    else clearSwarmDetailsDrawer();
     C.renderBoardHeaderBar(sw);
     updateSwarmTabTitle();
   }
@@ -1044,82 +1283,108 @@
   function mountQuestionCard(card, ev, focusSelector = '') {
     const qsList = parseAttentionQuestions(ev);
     const draft = ensureQuestionDraft(card.dataset.draftKey, qsList.length);
+    const stateObj = { ev, qsList, draft };
+    questionCardState?.set(card, stateObj);
     card.innerHTML = buildQuestionCardInner(ev, qsList, draft);
-    const [q, ans] = [qsList[draft.step], draft.answers[draft.step]];
+    const getCur = () => questionCardState?.get(card) || stateObj;
     const redraw = (focus = '') => {
-      draft.error = '';
-      saveQuestionDraft(card.dataset.draftKey, draft);
-      mountQuestionCard(card, ev, focus);
+      const cur = getCur();
+      cur.draft.error = '';
+      saveQuestionDraft(card.dataset.draftKey, cur.draft);
+      mountQuestionCard(card, cur.ev, focus);
     };
     const setStep = (s) => {
-      draft.step = s;
+      const cur = getCur();
+      cur.draft.step = s;
       redraw();
     };
-    delegateClick(card, [
-      ['[data-q-step]', (el) => setStep(Number(el.dataset.qStep))],
-      ['[data-q-prev]', () => setStep(Math.max(0, draft.step - 1))],
-      ['[data-q-next]', () => setStep(Math.min(qsList.length - 1, draft.step + 1))],
-      ['[data-q-opt]', (el) => {
-        const id = el.dataset.qOpt;
-        if (q.isMultiSelect) {
-          const i = ans.selected.indexOf(id);
-          if (i >= 0) ans.selected.splice(i, 1);
-          else ans.selected.push(id);
-        } else {
-          Object.assign(ans, { selected: [id], otherChecked: false, writeIn: '' });
-        }
-        ans.skipped = false;
-        redraw(`[data-q-opt="${CSS.escape(id)}"]`);
-      }],
-      ['[data-q-other]', () => {
-        ans.otherChecked = q.isMultiSelect ? !ans.otherChecked : true;
-        if (q.isMultiSelect && !ans.otherChecked) ans.writeIn = '';
-        if (!q.isMultiSelect) ans.selected = [];
-        ans.skipped = false;
-        redraw(ans.otherChecked ? '.q-other-input' : '[data-q-other]');
-      }],
-      ['[data-q-skip]', () => {
-        Object.assign(ans, { selected: [], otherChecked: false, writeIn: '', skipped: true });
-        if (draft.step < qsList.length - 1) return setStep(draft.step + 1);
-        const miss = draft.answers.findIndex((a) => !isQuestionAnswered(a));
-        if (miss >= 0) {
-          draft.step = miss;
-          draft.error = 'Answer or skip this question before submitting.';
-          saveQuestionDraft(card.dataset.draftKey, draft);
-          return mountQuestionCard(card, ev);
-        }
-        submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
-      }],
-      ['[data-q-submit]', (el) => submitQuestionCard(card, ev, qsList, draft, el)],
-    ]);
+    if (!boundQuestionCards || !boundQuestionCards.has(card)) {
+      boundQuestionCards?.add(card);
+      delegateClick(card, [
+        ['[data-q-step]', (el) => setStep(Number(el.dataset.qStep))],
+        ['[data-q-prev]', () => setStep(Math.max(0, getCur().draft.step - 1))],
+        ['[data-q-next]', () => {
+          const cur = getCur();
+          setStep(Math.min(cur.qsList.length - 1, cur.draft.step + 1));
+        }],
+        ['[data-q-opt]', (el) => {
+          const cur = getCur();
+          const q = cur.qsList[cur.draft.step];
+          const ans = cur.draft.answers[cur.draft.step];
+          const id = el.dataset.qOpt;
+          if (q.isMultiSelect) {
+            const i = ans.selected.indexOf(id);
+            if (i >= 0) ans.selected.splice(i, 1);
+            else ans.selected.push(id);
+          } else {
+            Object.assign(ans, { selected: [id], otherChecked: false, writeIn: '' });
+          }
+          ans.skipped = false;
+          redraw(`[data-q-opt="${CSS.escape(id)}"]`);
+        }],
+        ['[data-q-other]', () => {
+          const cur = getCur();
+          const q = cur.qsList[cur.draft.step];
+          const ans = cur.draft.answers[cur.draft.step];
+          ans.otherChecked = q.isMultiSelect ? !ans.otherChecked : true;
+          if (q.isMultiSelect && !ans.otherChecked) ans.writeIn = '';
+          if (!q.isMultiSelect) ans.selected = [];
+          ans.skipped = false;
+          redraw(ans.otherChecked ? '.q-other-input' : '[data-q-other]');
+        }],
+        ['[data-q-skip]', () => {
+          const cur = getCur();
+          const ans = cur.draft.answers[cur.draft.step];
+          Object.assign(ans, { selected: [], otherChecked: false, writeIn: '', skipped: true });
+          if (cur.draft.step < cur.qsList.length - 1) return setStep(cur.draft.step + 1);
+          const miss = cur.draft.answers.findIndex((a) => !isQuestionAnswered(a));
+          if (miss >= 0) {
+            cur.draft.step = miss;
+            cur.draft.error = 'Answer or skip this question before submitting.';
+            saveQuestionDraft(card.dataset.draftKey, cur.draft);
+            return mountQuestionCard(card, cur.ev);
+          }
+          submitQuestionCard(card, cur.ev, cur.qsList, cur.draft, card.querySelector('[data-q-submit]'));
+        }],
+        ['[data-q-submit]', (el) => {
+          const cur = getCur();
+          submitQuestionCard(card, cur.ev, cur.qsList, cur.draft, el);
+        }],
+      ]);
+      card.onkeydown = (e) => {
+        const cur = getCur();
+        const q = cur.qsList[cur.draft.step];
+        if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea') || !q?.options?.length || e.key < '1' || e.key > '9') return;
+        const idx = Number(e.key) - 1;
+        const sel = idx < q.options.length ? `[data-q-opt="${CSS.escape(q.options[idx].id)}"]`
+          : idx === q.options.length ? '[data-q-other]' : '';
+        if (!sel) return;
+        e.preventDefault();
+        card.querySelector(sel)?.click();
+      };
+    }
     const inp = card.querySelector('.q-other-input, .q-free-input');
     if (inp) {
       inp.addEventListener('input', () => {
+        const cur = getCur();
+        const ans = cur.draft.answers[cur.draft.step];
         ans.writeIn = inp.value;
         ans.skipped = false;
-        draft.error = '';
-        saveQuestionDraft(card.dataset.draftKey, draft);
-        card.querySelector(`[data-attn-err="${CSS.escape(ev.id)}"]`)?.classList.add('hidden');
+        cur.draft.error = '';
+        saveQuestionDraft(card.dataset.draftKey, cur.draft);
+        card.querySelector(`[data-attn-err="${CSS.escape(cur.ev.id)}"]`)?.classList.add('hidden');
       });
       inp.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' || e.shiftKey) return;
         e.preventDefault();
-        if (draft.step < qsList.length - 1) {
-          draft.step += 1;
-          saveQuestionDraft(card.dataset.draftKey, draft);
+        const cur = getCur();
+        if (cur.draft.step < cur.qsList.length - 1) {
+          cur.draft.step += 1;
+          saveQuestionDraft(card.dataset.draftKey, cur.draft);
           redraw('.q-other-input, .q-free-input, .q-opt');
-        } else submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
+        } else submitQuestionCard(card, cur.ev, cur.qsList, cur.draft, card.querySelector('[data-q-submit]'));
       });
     }
-    card.onkeydown = (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea') || !q.options.length || e.key < '1' || e.key > '9') return;
-      const idx = Number(e.key) - 1;
-      const sel = idx < q.options.length ? `[data-q-opt="${CSS.escape(q.options[idx].id)}"]`
-        : idx === q.options.length ? '[data-q-other]' : '';
-      if (!sel) return;
-      e.preventDefault();
-      card.querySelector(sel)?.click();
-    };
     if (focusSelector) card.querySelector(focusSelector)?.focus();
   }
 
@@ -1145,18 +1410,65 @@
     + `<div class="blocker-detail">${esc(redactPaths(summary))}${detail ? esc(`\n${redactPaths(detail)}`) : ''}</div>`
     + `<div class="blocker-controls">${controlsHtml}</div>`;
 
+  function getBlockerLimit(swarmId) {
+    return Math.max(BLOCKER_CAP, Number(blockersLimitState.get(swarmId) || BLOCKER_CAP));
+  }
+
+  function setBlockerLimit(swarmId, limit) {
+    if (!swarmId) return;
+    if (limit <= BLOCKER_CAP) {
+      blockersLimitState.delete(swarmId);
+      return;
+    }
+    blockersLimitState.delete(swarmId);
+    blockersLimitState.set(swarmId, limit);
+    if (blockersLimitState.size > 32) {
+      blockersLimitState.delete(blockersLimitState.keys().next().value);
+    }
+  }
+
+  function questionsSig(qs) {
+    if (!Array.isArray(qs) || !qs.length) return '';
+    if (attnQuestionsSigCache) {
+      const hit = attnQuestionsSigCache.get(qs);
+      if (hit !== undefined) return hit;
+    }
+    const sig = JSON.stringify(qs);
+    attnQuestionsSigCache?.set(qs, sig);
+    return sig;
+  }
+
   function blockerContentSig(sw) {
     if (!sw) return '';
     const allAttn = sw.attention || [];
+    const cap = getBlockerLimit(sw.swarm_id);
+    if (blockerSigCache) {
+      const cached = blockerSigCache.get(sw);
+      if (cached && cached.attnRef === allAttn && cached.attnLen === allAttn.length
+        && cached.status === (sw.status || '') && cached.total === (sw.attention_total || 0)
+        && cached.cap === cap) {
+        return cached.sig;
+      }
+    }
     const pending = allAttn.filter(isActionableAttn);
-    if (!pending.length) return '';
-    const isExp = Boolean(blockersExpState.get(sw.swarm_id));
-    const cap = isExp ? pending.length : BLOCKER_CAP;
-    const visSig = pending.slice(0, cap).map(
-      (ev) => `${ev.id}:${ev.revision}:${ev.decision_state}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${JSON.stringify(ev.questions || [])}`
-    ).join('|');
-    const tailSig = pending.length > cap ? `|more:${pending.length}:${pending.slice(cap).map((ev) => `${ev.id}:${ev.revision}:${ev.decision_state}`).join(',')}` : '';
-    return `${sw.swarm_id || ''}|${sw.status || ''}|${isExp ? 1 : 0}|${allAttn.length}|${sw.attention_total || 0}|${visSig}${tailSig}`;
+    let sig = '';
+    if (pending.length) {
+      const visCap = Math.min(pending.length, cap);
+      const visSig = pending.slice(0, visCap).map(
+        (ev) => `${ev.id}:${ev.revision}:${ev.decision_state}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${questionsSig(ev.questions)}`
+      ).join('|');
+      const tailSig = pending.length > visCap ? `|more:${pending.length}:${pending.slice(visCap).map((ev) => `${ev.id}:${ev.revision}:${ev.decision_state}`).join(',')}` : '';
+      sig = `${sw.swarm_id || ''}|${sw.status || ''}|${cap}|${allAttn.length}|${sw.attention_total || 0}|${visSig}${tailSig}`;
+    }
+    blockerSigCache?.set(sw, {
+      attnRef: allAttn,
+      attnLen: allAttn.length,
+      status: sw.status || '',
+      total: sw.attention_total || 0,
+      cap,
+      sig,
+    });
+    return sig;
   }
 
   function renderSwarmBlockers(sw) {
@@ -1177,8 +1489,8 @@
     region.classList.remove('hidden');
     const sig = blockerContentSig(sw);
     if (sameDomKey(region, 'blockers', sig)) return;
-    const isExp = Boolean(blockersExpState.get(sw.swarm_id));
-    const visiblePending = isExp ? pending : pending.slice(0, BLOCKER_CAP);
+    const curLimit = getBlockerLimit(sw.swarm_id);
+    const visiblePending = pending.slice(0, curLimit);
     const activeEl = document.activeElement;
     const priorDraft = activeEl?.closest?.('.blocker-card')?.dataset.draftKey;
     const [prevFocus, ps, pe] = [activeEl?.dataset?.attnInput || null, activeEl?.selectionStart, activeEl?.selectionEnd];
@@ -1232,13 +1544,35 @@
         moreBtn.className = 'btn-secondary btn-sm blocker-more-btn';
         moreBtn.dataset.blockersMore = sw.swarm_id;
         moreBtn.setAttribute('data-blockers-more', sw.swarm_id);
-        moreBtn.setAttribute('aria-expanded', String(isExp));
-        moreBtn.textContent = isExp ? 'Show fewer' : `+${hiddenCount} more`;
-        moreBtn.addEventListener('click', () => {
-          blockersExpState.set(sw.swarm_id, !isExp);
-          renderSwarmBlockers(view().activeSwarm || sw);
-        });
+        moreBtn.setAttribute('aria-expanded', String(hiddenCount === 0));
+        if (hiddenCount > 0) {
+          const step = Math.min(BLOCKER_PAGE_STEP, hiddenCount);
+          moreBtn.textContent = `+${step} more`;
+          moreBtn.addEventListener('click', () => {
+            setBlockerLimit(sw.swarm_id, curLimit + BLOCKER_PAGE_STEP);
+            renderSwarmBlockers(view().activeSwarm || sw);
+          });
+        } else {
+          moreBtn.textContent = 'Show fewer';
+          moreBtn.addEventListener('click', () => {
+            setBlockerLimit(sw.swarm_id, BLOCKER_CAP);
+            renderSwarmBlockers(view().activeSwarm || sw);
+          });
+        }
         foot.appendChild(moreBtn);
+        if (hiddenCount > 0 && curLimit > BLOCKER_CAP) {
+          const lessBtn = document.createElement('button');
+          lessBtn.type = 'button';
+          lessBtn.className = 'btn-ghost btn-sm blocker-less-btn';
+          lessBtn.dataset.blockersLess = sw.swarm_id;
+          lessBtn.setAttribute('data-blockers-less', sw.swarm_id);
+          lessBtn.textContent = 'Show fewer';
+          lessBtn.addEventListener('click', () => {
+            setBlockerLimit(sw.swarm_id, BLOCKER_CAP);
+            renderSwarmBlockers(view().activeSwarm || sw);
+          });
+          foot.appendChild(lessBtn);
+        }
       }
       region.appendChild(foot);
     }
@@ -1328,6 +1662,6 @@
 
 
   Object.assign(C, {
-    resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, renderSwarmBreadcrumb, promptPruneSwarm, renderSwarmHeaderV3Badges, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption,
+    resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, clearSwarmSwitcherList, renderSwarmSwitcherList, renderSwarmBreadcrumb, promptPruneSwarm, renderSwarmHeaderV3Badges, clearSwarmDetailsDrawer, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption,
   });
 })(window);

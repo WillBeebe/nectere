@@ -185,8 +185,10 @@ func stageLiveAssetsDir(t *testing.T) string {
 	staticFiles := []string{
 		"assets/index.html",
 		"assets/styles.css",
+		"assets/plan.css",
 		"assets/preload.js",
 		"assets/logo.svg",
+		"assets/shared-worker.js",
 	}
 	for _, name := range append(staticFiles, appJSModules...) {
 		raw, err := fs.ReadFile(embeddedAssets, name)
@@ -382,5 +384,181 @@ func TestStatLiveAssetForModules_DynamicCapacityAndMissingFallback(t *testing.T)
 	}
 	if _, ok := statLiveAssetForModules(dir, "app.js", nil); ok {
 		t.Fatal("expected empty module list to return ok=false")
+	}
+}
+
+func TestAppJSChunkManifest_PartitionsAppJSModulesAndBuildsStaticAssets(t *testing.T) {
+	// 04_graph_canvas.js must appear immediately before 04_graph_controller.js in appJSModules.
+	iCanvas := slices.Index(appJSModules, "assets/js/04_graph_canvas.js")
+	iCtrl := slices.Index(appJSModules, "assets/js/04_graph_controller.js")
+	if iCanvas < 0 || iCtrl != iCanvas+1 {
+		t.Fatalf("expected 04_graph_canvas.js immediately before 04_graph_controller.js, got indices canvas=%d ctrl=%d", iCanvas, iCtrl)
+	}
+
+	// Verify chunk manifest is an exact disjoint partition of appJSModules.
+	wantChunks := []string{
+		"app-core.js",
+		"app-backdrop.js",
+		"app-celestial.js",
+		"app-workspace-graph.js",
+		"app-panels.js",
+		"app-example.js",
+	}
+	gotChunks := make([]string, 0, len(appJSChunkManifest))
+	seenMod := make(map[string]string, len(appJSModules))
+	for _, chunk := range appJSChunkManifest {
+		gotChunks = append(gotChunks, chunk.name)
+		if len(chunk.modules) == 0 {
+			t.Fatalf("chunk %q has no modules", chunk.name)
+		}
+		for _, mod := range chunk.modules {
+			if prev, dup := seenMod[mod]; dup {
+				t.Fatalf("module %q duplicated in chunks %q and %q", mod, prev, chunk.name)
+			}
+			seenMod[mod] = chunk.name
+		}
+	}
+	if !slices.Equal(gotChunks, wantChunks) {
+		t.Fatalf("chunk names = %v, want %v", gotChunks, wantChunks)
+	}
+	if len(seenMod) != len(appJSModules) {
+		t.Fatalf("chunk partition count = %d, want %d", len(seenMod), len(appJSModules))
+	}
+	for _, mod := range appJSModules {
+		if _, ok := seenMod[mod]; !ok {
+			t.Fatalf("appJSModules entry %q missing from appJSChunkManifest", mod)
+		}
+	}
+
+	// Verify buildStaticAssets builds all lazy chunks and shared-worker.js with ETags.
+	assets := buildStaticAssets(buildAppJSBundle())
+	for _, key := range append(slices.Clone(wantChunks), "app.js", "assets/shared-worker.js", "assets/styles.css") {
+		a, ok := assets[key]
+		if !ok || len(a.raw) == 0 || a.etag == "" || a.contentType == "" {
+			t.Fatalf("staticAssets[%q] incomplete: ok=%v len=%d etag=%q ct=%q", key, ok, len(a.raw), a.etag, a.contentType)
+		}
+	}
+	if staticAssetsTotalBytes(assets) <= 0 {
+		t.Fatalf("expected positive staticAssetsTotalBytes")
+	}
+}
+
+func TestLiveAssets_ChunksAndStylesPlanCSSReload(t *testing.T) {
+	liveDir := stageLiveAssetsDir(t)
+	t.Setenv("NECTERE_LIVE_ASSETS", "")
+	t.Setenv("NECTERE_LIVE_ASSETS_DIR", liveDir)
+
+	srv := New(Config{
+		PluginRoot: t.TempDir(),
+		DataDir:    t.TempDir(),
+		Token:      "tok-live-chunks",
+	})
+	defer srv.Close()
+
+	// 1. Live styles.css appends live plan.css and invalidates when plan.css changes.
+	stylesHandler := srv.serveStatic("assets/styles.css", "text/css; charset=utf-8")
+	reqCSS := func(gz bool, inm string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/styles.css", nil)
+		if gz {
+			req.Header.Set("Accept-Encoding", "gzip")
+		}
+		if inm != "" {
+			req.Header.Set("If-None-Match", inm)
+		}
+		rec := httptest.NewRecorder()
+		stylesHandler(rec, req)
+		return rec
+	}
+
+	css1 := reqCSS(false, "")
+	if css1.Code != http.StatusOK {
+		t.Fatalf("initial live styles.css status=%d", css1.Code)
+	}
+	planRaw, err := os.ReadFile(filepath.Join(liveDir, "plan.css"))
+	if err != nil {
+		t.Fatalf("read staged plan.css: %v", err)
+	}
+	if !bytes.Contains(css1.Body.Bytes(), bytes.TrimSpace(planRaw)) {
+		t.Fatal("live styles.css response did not append plan.css")
+	}
+	cssETag1 := css1.Header().Get("ETag")
+	if css304 := reqCSS(true, cssETag1); css304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 for matching styles.css ETag, got %d", css304.Code)
+	}
+
+	planMarker := "\n/* live-plan-css-reload-marker { display: block; } */\n"
+	planPath := filepath.Join(liveDir, "plan.css")
+	if err := os.WriteFile(planPath, append(planRaw, []byte(planMarker)...), 0o600); err != nil {
+		t.Fatalf("write plan.css: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(planPath, future, future); err != nil {
+		t.Fatalf("chtimes plan.css: %v", err)
+	}
+
+	css2 := reqCSS(true, cssETag1)
+	if css2.Code != http.StatusOK || css2.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected 200 gzip after plan.css edit, got status=%d enc=%q", css2.Code, css2.Header().Get("Content-Encoding"))
+	}
+	if css2.Header().Get("ETag") == cssETag1 {
+		t.Fatal("expected ETag change after live plan.css edit")
+	}
+	if !bytes.Contains(gunzipBody(t, css2.Body.Bytes()), []byte(planMarker)) {
+		t.Fatal("reloaded styles.css missing updated plan.css marker")
+	}
+
+	// 2. Live lazy chunks (app-panels.js and shared-worker.js) support gzip, ETag, 304, and reload.
+	panelsHandler := srv.serveStatic("app-panels.js", "application/javascript; charset=utf-8")
+	reqChunk := func(h http.HandlerFunc, path string, gz bool, inm string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if gz {
+			req.Header.Set("Accept-Encoding", "gzip")
+		}
+		if inm != "" {
+			req.Header.Set("If-None-Match", inm)
+		}
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		return rec
+	}
+
+	p1 := reqChunk(panelsHandler, "/app-panels.js", true, "")
+	if p1.Code != http.StatusOK || p1.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("initial app-panels.js status=%d enc=%q", p1.Code, p1.Header().Get("Content-Encoding"))
+	}
+	pETag1 := p1.Header().Get("ETag")
+	pBody1 := gunzipBody(t, p1.Body.Bytes())
+	if !bytes.Contains(pBody1, []byte("/* --- 05_swarm_panels.js --- */")) || !bytes.Contains(pBody1, []byte("/* --- 05_swarm_outcome.js --- */")) {
+		t.Fatal("app-panels.js missing expected module banners")
+	}
+	if p304 := reqChunk(panelsHandler, "/app-panels.js", true, pETag1); p304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 for app-panels.js, got %d", p304.Code)
+	}
+
+	panelsModPath := filepath.Join(liveDir, "js", "05_swarm_panels.js")
+	origPanels, err := os.ReadFile(panelsModPath)
+	if err != nil {
+		t.Fatalf("read 05_swarm_panels.js: %v", err)
+	}
+	chunkMarker := "\n/* live-chunk-reload-marker */\n"
+	if err := os.WriteFile(panelsModPath, append(origPanels, []byte(chunkMarker)...), 0o600); err != nil {
+		t.Fatalf("write 05_swarm_panels.js: %v", err)
+	}
+	future2 := future.Add(2 * time.Second)
+	if err := os.Chtimes(panelsModPath, future2, future2); err != nil {
+		t.Fatalf("chtimes 05_swarm_panels.js: %v", err)
+	}
+	p2 := reqChunk(panelsHandler, "/app-panels.js", false, pETag1)
+	if p2.Code != http.StatusOK || p2.Header().Get("ETag") == pETag1 || !bytes.Contains(p2.Body.Bytes(), []byte(chunkMarker)) {
+		t.Fatalf("expected live reload for app-panels.js, status=%d etag=%q", p2.Code, p2.Header().Get("ETag"))
+	}
+
+	swHandler := srv.serveStatic("assets/shared-worker.js", "application/javascript; charset=utf-8")
+	sw1 := reqChunk(swHandler, "/shared-worker.js", false, "")
+	if sw1.Code != http.StatusOK || sw1.Body.Len() == 0 || sw1.Header().Get("ETag") == "" {
+		t.Fatalf("live shared-worker.js status=%d len=%d etag=%q", sw1.Code, sw1.Body.Len(), sw1.Header().Get("ETag"))
+	}
+	if sw304 := reqChunk(swHandler, "/shared-worker.js", false, sw1.Header().Get("ETag")); sw304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 for shared-worker.js, got %d", sw304.Code)
 	}
 }

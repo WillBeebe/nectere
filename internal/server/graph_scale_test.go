@@ -63,9 +63,12 @@ globalThis.devicePixelRatio = 1;
 function makeMock2D() {
   return {
     globalAlpha: 1, globalCompositeOperation: 'source-over',
-    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt',
-    setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
+    font: '', textBaseline: 'alphabetic',
+    setTransform() {}, translate() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    bezierCurveTo() {}, quadraticCurveTo() {}, setLineDash() {},
     arc() {}, arcTo() {}, roundRect() {}, closePath() {}, fill() {}, stroke() {}, save() {}, restore() {},
+    fillText() {}, measureText: (s) => ({ width: String(s || '').length * 7 }),
     drawImage() {},
     createRadialGradient: () => ({ addColorStop() {} }),
     createLinearGradient: () => ({ addColorStop() {} }),
@@ -374,7 +377,7 @@ const physBadge = {
   text: 'Ti', fullLabel: 'Titanium', sig: 'phys:ti', symbol: 'Ti', atomicNum: 22,
 };
 
-function makeHarness(w = 1000, h = 600) {
+function makeHarness(w = 1000, h = 600, opts = {}) {
   const surface = makeNode('div', true);
   const viewport = makeNode('div', true);
   const svg = makeNode('svg', true);
@@ -389,7 +392,7 @@ function makeHarness(w = 1000, h = 600) {
     surface.clientHeight = viewport.clientHeight = nh;
   };
   setSize(w, h);
-  const ctrl = createGraphController({ svg, viewport, emptyEl, controlsEl, legendEl, prefix: 'sc' });
+  const ctrl = createGraphController({ svg, viewport, emptyEl, controlsEl, legendEl, prefix: 'sc', ...opts });
   return { surface, viewport, svg, emptyEl, controlsEl, legendEl, setSize, ctrl };
 }
 
@@ -479,23 +482,46 @@ N.graph.computeLayout = function (...args) {
 
   const gyroStats = N.gyro.getStats();
   const canvasCount = h.svg.querySelectorAll('.gyro-atom-canvas').length;
-  assert(gyroStats.active <= 24 && canvasCount <= 24, 'Gyro cap <=24 violated: active=' + gyroStats.active + ' dom=' + canvasCount);
-  assert(gyroStats.active === 24, 'expected all 24 Gyro slots utilized for 48 physics nodes, got ' + gyroStats.active);
-  assert(h.svg.querySelector('[data-node-key="task:n47"]')?.querySelector('.gyro-atom-canvas'), 'selected node must keep Gyro slot');
+  const overlayCvs = h.surface.querySelectorAll('.gyro-overlay-canvas');
+  assert(canvasCount === 0, 'expected 0 per-node .gyro-atom-canvas inside SVG, got ' + canvasCount);
+  assert(overlayCvs.length === 1 && gyroStats.overlayHosts === 1, 'expected 1 shared .gyro-overlay-canvas, got dom=' + overlayCvs.length + ' hosts=' + gyroStats.overlayHosts);
+  assert(gyroStats.active <= 24, 'Gyro active <=24 violated: active=' + gyroStats.active);
+  const gyroPills = h.svg.querySelectorAll('.node-model-pill.is-gyro');
+  assert(gyroPills.length === 24, 'expected all 24 shared Gyro overlay slots utilized for 48 physics nodes, got ' + gyroPills.length);
+  assert(h.svg.querySelector('[data-node-key="task:n47"]')?.querySelector('.node-model-pill.is-gyro'), 'selected node must keep Gyro overlay slot');
   for (let i = 0; i < 10; i++) {
-    assert(h.svg.querySelector('[data-node-key="task:n' + i + '"]')?.querySelector('.gyro-atom-canvas'), 'running node n' + i + ' must keep Gyro slot');
+    assert(h.svg.querySelector('[data-node-key="task:n' + i + '"]')?.querySelector('.node-model-pill.is-gyro'), 'running node n' + i + ' must keep Gyro overlay slot');
   }
-  // Non-gyro physics nodes still render static SVG badge art.
+  // Non-gyro physics nodes still render static SVG badge art; overlay-backed pills keep <title> child.
   for (let i = 0; i < 48; i++) {
     const pill = h.svg.querySelector('[data-node-key="task:n' + i + '"]')?.querySelector('.node-model-pill');
-    assert(pill && pill.children.length > 0, 'node n' + i + ' model pill should have static fallback or gyro art');
+    assert(pill && pill.children.length > 0, 'node n' + i + ' model pill should have static fallback or gyro title');
+    if (!pill.classList.contains('is-gyro')) {
+      assert(pill.children.length > 1, 'non-gyro node n' + i + ' should have static SVG fallback art');
+    }
   }
+  // Every SVG edge has a lightweight zero-filter .edge-halo <path> behind _refs.path.
+  const edges48 = h.svg.querySelectorAll('.g-edge');
+  assert(edges48.length > 0 && edges48.every((e) => e.querySelector('.edge-halo') && e._refs && e._refs.path), 'every SVG edge must have .edge-halo and _refs.path');
+  // Plain running dense node omits optional hidden sub-elements and dead .node-wit-pips until needed.
+  const plainCard = h.svg.querySelector('[data-node-key="task:n0"]');
+  for (const sel of ['.node-ghost-ring', '.node-host-pill', '.node-retry-pill', '.node-status-pill', '.node-subswarm-badge', '.node-wit-badge', '.node-wit-pips']) {
+    assert(plainCard.querySelector(sel) === null, 'plain node must lazily omit ' + sel);
+  }
+  assert(plainCard.querySelector('.node-hop') !== null, '.node-hop stays eagerly created for step UI contracts');
 
-  // Small graph minZoom stays 0.65.
+  // Small graph minZoom stays 0.65 and ctrl+wheel coalesces DOM writes into 1 rAF.
+  flushRaf();
+  const svgWBeforeWheel = h.svg.getAttribute('width');
+  const rafBeforeWheel = rafQueue.size;
   for (let i = 0; i < 15; i++) {
     h.viewport.dispatchEvent({ type: 'wheel', ctrlKey: true, deltaY: 120, clientX: 200, clientY: 150, preventDefault() {} });
   }
   assert(Math.abs(h.ctrl.getZoom() - 0.65) < 0.001, 'small graph minZoom must stay 0.65, got ' + h.ctrl.getZoom());
+  assert(h.svg.getAttribute('width') === svgWBeforeWheel, 'ctrl+wheel must defer SVG transform writes to rAF');
+  assert(rafQueue.size <= rafBeforeWheel + 1, '15 ctrl+wheel events must coalesce into at most 1 wheel rAF');
+  flushRaf();
+  assert(h.svg.getAttribute('width') !== svgWBeforeWheel, 'flushing wheel rAF applies SVG transform');
 
   // Status-only update touching only 1 node (n12, not changing Gyro budget): 0 layout calls, 0 innerHTML writes, 0 DOM writes on unchanged nodes.
   const ctrlHtmlBefore = h.controlsEl._innerHTMLWrites;
@@ -526,10 +552,13 @@ N.graph.computeLayout = function (...args) {
     assert(w === 0, 'unchanged edge performed ' + w + ' DOM writes');
   }
 
-  // Resize invalidates layout cache.
+  // Resize invalidates layout cache; within-bucket 32px change hits quantized cache.
   h.setSize(900, 500);
   h.ctrl.resize();
   assert(layoutCalls === 2, 'width resize must recompute layout, got ' + layoutCalls);
+  h.setSize(904, 500);
+  h.ctrl.resize();
+  assert(layoutCalls === 2, '32px-quantized layoutW must reuse cached layout, got ' + layoutCalls);
 
   // Incremental keyed reconciliation: add/remove/shape change without wiping sibling DOM elements.
   const refN5 = h.svg.querySelector('[data-node-key="task:n5"]');
@@ -562,14 +591,15 @@ N.graph.computeLayout = function (...args) {
   // Destroy cleans up all DOM, Gyro entries, and listeners.
   assert(countListeners(h.viewport) > 0 && countListeners(h.svg) > 0, 'listeners attached before destroy');
   h.ctrl.destroy();
-  assert(N.gyro.getStats().active === 0, 'destroy must release all Gyro entries, got ' + N.gyro.getStats().active);
+  assert(N.gyro.getStats().active === 0 && N.gyro.getStats().overlayHosts === 0, 'destroy must release all Gyro entries and overlay hosts');
+  assert(h.surface.querySelectorAll('.gyro-overlay-canvas').length === 0, 'destroy must remove shared overlay canvas');
   assert(h.svg.children.length === 0, 'destroy must clear SVG');
   assert(countListeners(h.viewport) === 0 && countListeners(h.svg) === 0 && countListeners(h.controlsEl) === 0, 'destroy must remove all listeners');
 }
 
-// 3. Viewport virtualization (>48), DocumentFragment batching, rAF-throttled scroll, LOD proxy & upgrade, backdrop <=128.
+// 3. SVG fallback virtualization (>48, preferCanvas: false), tight overscan, DocumentFragment batching, rAF-throttled scroll, LOD proxy & upgrade, backdrop <=128.
 {
-  const h = makeHarness(1000, 600);
+  const h = makeHarness(1000, 600, { preferCanvas: false });
   // 200 layers x 5 columns = 1000 nodes (non-collapsible because alternating buckets + unique per-col chain).
   const model1k = makeLayeredGraph(200, 5, {
     graphId: 'swm-1k',
@@ -648,24 +678,24 @@ N.graph.computeLayout = function (...args) {
   flushRaf();
   assert(h.ctrl.getZoom() >= 0.48 && h.svg.querySelectorAll('[data-lod="proxy"]').length === 0, 'resetViewport upgrades back to full cards');
 
-  // Defect #2 regression: mid-scroll at k>=1 with <=120 strictly visible nodes stays FULL even when mounted+overscan > 120.
+  // Tight overscan: min(240, vh*0.25)/k keeps mounted nodes bounded at 1440x1100 mid-scroll and <=64 strictly visible stays FULL.
   h.setSize(1440, 1100);
   h.ctrl.resize();
   h.viewport.scrollTop = 4500;
   h.viewport.dispatchEvent({ type: 'scroll' });
   flushRaf();
   assert(h.ctrl.getZoom() >= 0.48, '1440x1100 viewport keeps k >= 0.48');
-  assert(h.ctrl.getPerfStats().mountedNodes > 120, 'expected mounted+overscan >120 at 1440x1100 mid-scroll, got ' + h.ctrl.getPerfStats().mountedNodes);
-  assert(h.ctrl.getPerfStats().useProxyLod === false, 'mounted+overscan >120 must NOT snap to proxy when strictly visible <=120');
+  assert(h.ctrl.getPerfStats().mountedNodes > 0 && h.ctrl.getPerfStats().mountedNodes <= 90, 'tight overscan must keep mountedNodes <=90 at 1440x1100 mid-scroll, got ' + h.ctrl.getPerfStats().mountedNodes);
+  assert(h.ctrl.getPerfStats().useProxyLod === false, 'strictly visible <=64 stays FULL');
 
-  // VisibleNodes > 120 (strictly visible) at k >= 0.48 switches to proxy LOD.
+  // VisibleNodes > 64 (strictly visible) at k >= 0.48 switches to proxy LOD.
   h.viewport.scrollTop = 0;
   h.setSize(1600, 4000);
   h.ctrl.resize();
   flushRaf();
   assert(h.ctrl.getZoom() >= 0.48, 'tall viewport keeps k >= 0.48');
-  assert(h.ctrl.getPerfStats().mountedNodes > 120, 'expected >120 mounted nodes in 1600x4000 viewport, got ' + h.ctrl.getPerfStats().mountedNodes);
-  assert(h.ctrl.getPerfStats().useProxyLod === true, 'strictly visibleNodes > 120 must enable proxy LOD');
+  assert(h.ctrl.getPerfStats().mountedNodes > 64, 'expected >64 mounted nodes in 1600x4000 viewport, got ' + h.ctrl.getPerfStats().mountedNodes);
+  assert(h.ctrl.getPerfStats().useProxyLod === true, 'strictly visibleNodes > 64 must enable proxy LOD');
 
   // Defect #1 regression: width round-trip (1000 -> 620 -> 1000) hits layoutCache AND restores the 1000-width spatialIndex.
   h.setSize(1000, 600);
@@ -673,8 +703,8 @@ N.graph.computeLayout = function (...args) {
   h.viewport.scrollTop = 0;
   h.viewport.dispatchEvent({ type: 'scroll' });
   flushRaf();
-  const y1000 = origComputeLayout(model1k.nodes, model1k.edges, 980, 'TD', 600, 'auto', 1000).pos.get('task:n500').y;
-  const y620 = origComputeLayout(model1k.nodes, model1k.edges, 600, 'TD', 600, 'auto', 620).pos.get('task:n500').y;
+  const y1000 = origComputeLayout(model1k.nodes, model1k.edges, 992, 'TD', 608, 'auto', 992).pos.get('task:n500').y;
+  const y620 = origComputeLayout(model1k.nodes, model1k.edges, 608, 'TD', 608, 'auto', 608).pos.get('task:n500').y;
   assert(Math.abs(y620 - y1000) > 2000, 'expected distinct y for n500 between 1000w and 620w: ' + y1000 + ' vs ' + y620);
   h.setSize(620, 600);
   h.ctrl.resize();
@@ -682,10 +712,23 @@ N.graph.computeLayout = function (...args) {
   h.setSize(1000, 600);
   h.ctrl.resize();
   assert(h.ctrl.getPerfStats().layoutCacheHits > hitsBeforeRoundTrip, 'round-trip back to 1000w must hit layoutCache');
+  assert(h.ctrl.getPerfStats().layoutCacheSize <= 2, 'LAYOUT_CACHE_MAX must be 2, got ' + h.ctrl.getPerfStats().layoutCacheSize);
+  // Third distinct quantized width evicts LRU entry (620w).
+  h.setSize(1400, 600);
+  h.ctrl.resize();
+  assert(h.ctrl.getPerfStats().layoutCacheSize === 2, 'layoutCache must cap at 2 entries');
+  const missesBeforeEvicted = h.ctrl.getPerfStats().layoutCacheMisses;
+  h.setSize(620, 600);
+  h.ctrl.resize();
+  assert(h.ctrl.getPerfStats().layoutCacheMisses === missesBeforeEvicted + 1, 'evicted 620w entry must miss layoutCache');
+  h.setSize(1400, 600);
+  h.ctrl.resize();
+  h.setSize(1000, 600);
+  h.ctrl.resize();
   h.viewport.scrollTop = Math.max(0, Math.round(y1000 - 300));
   h.viewport.dispatchEvent({ type: 'scroll' });
   flushRaf();
-  assert(h.svg.querySelector('[data-node-key="task:n500"]') !== null, 'after 1000->620->1000 cache hit, n500 must be mounted at its 1000w coordinate');
+  assert(h.svg.querySelector('[data-node-key="task:n500"]') !== null, 'after width round-trip, n500 must be mounted at its 1000w coordinate');
 
   // Hovering an edge and scrolling it out clears data-hovering cleanly.
   const anyEdge = h.svg.querySelector('.g-edge');
@@ -728,8 +771,8 @@ N.graph.computeLayout = function (...args) {
   assert(clusterEl, 'expected waiting bucket cluster card');
   h.svg.dispatchEvent({ type: 'click', target: clusterEl, clientX: 50, clientY: 50, shiftKey: false });
   const stExp = h.ctrl.getPerfStats();
-  assert(stExp.totalNodes > 380 && stExp.isVirtualized === true, 'expanded cluster must virtualize');
-  assert(stExp.mountedNodes < 150, 'expanded cluster mounted window stays bounded: ' + stExp.mountedNodes);
+  assert(stExp.totalNodes > 380 && stExp.isVirtualized === true && stExp.useCanvasScene === true, 'expanded cluster must activate canvas scene');
+  assert(stExp.mountedNodes >= 1 && stExp.mountedNodes <= 3, 'canvas scene must mount only 1-3 accessible SVG overlay nodes, got ' + stExp.mountedNodes);
   // Zoom out while expanded, then collapse back to <=48: vp.k must clamp back up to >=0.65.
   for (let i = 0; i < 10; i++) {
     h.viewport.dispatchEvent({ type: 'wheel', ctrlKey: true, deltaY: 120, clientX: 500, clientY: 300, preventDefault() {} });
@@ -738,7 +781,7 @@ N.graph.computeLayout = function (...args) {
   const collapseBtn = makeNode('button', true);
   collapseBtn.setAttribute('data-gc', 'collapse');
   h.controlsEl.dispatchEvent({ type: 'click', target: collapseBtn, stopPropagation() {} });
-  assert(h.ctrl.getPerfStats().isVirtualized === false && h.ctrl.getZoom() >= 0.65 - 0.001, 'collapsing back to <=48 must clamp zoom >= 0.65, got ' + h.ctrl.getZoom());
+  assert(h.ctrl.getPerfStats().isVirtualized === false && h.ctrl.getPerfStats().useCanvasScene === false && h.ctrl.getZoom() >= 0.65 - 0.001, 'collapsing back to <=48 must exit canvas mode and clamp zoom >= 0.65, got ' + h.ctrl.getZoom());
   h.ctrl.destroy();
 }
 
@@ -853,15 +896,18 @@ N.graph.computeLayout = function (...args) {
   const m30 = makeLayeredGraph(6, 5, { graphId: 'swm-prio', physics: true, bucketAt: () => 'running' });
   m30.selectedKey = 'task:n0';
   h.ctrl.update(m30, { immediate: true });
-  assert(N.gyro.getStats().active === 24, 'graph fills 24 slots while overview is visible');
+  const ovCv = h.surface.querySelector('.gyro-overlay-canvas');
+  assert(ovCv && N.gyro.getStats().overlayHosts === 1, 'overview graph mounts 1 shared gyro overlay host');
+  assert(h.svg.querySelectorAll('.gyro-atom-canvas').length === 0, 'overview graph uses 0 per-node SVG gyro canvases');
+  assert(h.svg.querySelectorAll('.node-model-pill.is-gyro').length === 24, 'overview graph marks 24 overlay gyro pills');
 
-  // Hidden-tab Members scan must NOT evict visible graph canvases.
+  // Hidden-tab Members scan must NOT evict visible graph overlay host.
   const memHidden = makeNode('div', true);
   memHidden.setAttribute('class', 'subtab-panel');
   bodyEl.appendChild(memHidden);
   for (let i = 0; i < 24; i++) makeBadgeCanvas(memHidden, 'ti');
   N.gyro.scan(memHidden);
-  assert(h.svg.querySelectorAll('.gyro-atom-canvas').length === 24, 'hidden panel scan must not evict visible graph canvases');
+  assert(N.gyro.getStats().overlayHosts === 1, 'hidden panel scan must keep shared overlay host');
   memHidden.remove();
 
   // Open #plan-detail modal dialog while subtab-overview remains .active (matching 07_boot.js showDetail).
@@ -871,9 +917,10 @@ N.graph.computeLayout = function (...args) {
   bodyEl.appendChild(dlg);
   for (let i = 0; i < 24; i++) makeBadgeCanvas(dlg, 'ti');
   N.gyro.scan(dlg);
+  N.gyro.tickOverlay();
   assert(N.gyro.getStats().active === 24, 'total active stays <=24');
-  assert(dlg.querySelectorAll('canvas.gyro-atom-canvas').length === 24, 'open plan-detail modal canvases must evict occluded overview graph canvases, got ' + dlg.querySelectorAll('canvas.gyro-atom-canvas').length);
-  assert(h.svg.querySelectorAll('.gyro-atom-canvas').length === 0, 'evicted occluded graph canvases downgraded cleanly to static SVG');
+  assert(dlg.querySelectorAll('canvas.gyro-atom-canvas').length === 24, 'open plan-detail modal canvases claim all 24 slots, got ' + dlg.querySelectorAll('canvas.gyro-atom-canvas').length);
+  assert(ovCv.width === 0 && ovCv.height === 0, 'occluded overview shared overlay canvas must zero to 0x0 when dialog opens');
   // Evicting active HTML canvases when another active panel takes over swaps evicted HTML canvases to static SVG (not blank).
   const activeTab2 = makeNode('div', true);
   activeTab2.setAttribute('class', 'subtab-panel active');
@@ -934,7 +981,138 @@ N.graph.computeLayout = function (...args) {
   h.ctrl.destroy();
   ovPanel.remove();
   N.gyro.prune();
-  assert(N.gyro.getStats().active === 0, 'all Gyro entries cleaned up');
+  assert(N.gyro.getStats().active === 0 && N.gyro.getStats().overlayHosts === 0, 'all Gyro entries and overlay hosts cleaned up');
+}
+
+// 7. Retained TypedArray Canvas2D scene, releaseTransient/resume, empty syncGraph, dock paging + shared defs, spatialIndex cap, lazy backdrop load.
+{
+  const G = N._graphInternals;
+  assert(G && typeof G.createCanvasGraphScene === 'function', 'N._graphInternals must remain alive for lazy chunks');
+  assert(typeof G.buildSpatialIndex === 'function', 'buildSpatialIndex exported on N._graphInternals');
+
+  // (a) Graceful no-op when Canvas2D is unavailable.
+  const origCreateEl = document.createElement;
+  document.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (String(tag).toLowerCase() === 'canvas') el.getContext = () => null;
+    return el;
+  };
+  const noopScene = G.createCanvasGraphScene({ container: makeNode('div', true) });
+  document.createElement = origCreateEl;
+  assert(noopScene.isSupported === false && noopScene.hitTest(10, 10) === null && noopScene.getStats().active === false, 'missing Canvas2D yields graceful no-op scene');
+
+  // (b) spatialIndex caps edge replication at <=16 cells (spilling giant edge to longEdges).
+  const posBig = new Map([
+    ['a', { x: 0, y: 0, w: 40, h: 40 }],
+    ['b', { x: 6400, y: 6400, w: 40, h: 40 }],
+  ]);
+  const sIdx = G.buildSpatialIndex([{ key: 'a' }, { key: 'b' }], [{ key: 'a->b', from: 'a', to: 'b' }], posBig, 320);
+  const sStats = sIdx.getStats();
+  assert(sStats.longEdges === 1 && sStats.edgeRefs === 0, 'giant edge spanning >16 cells must spill to longEdges: ' + JSON.stringify(sStats));
+  assert(sIdx.query(3000, 3000, 3500, 3500).edgeKeys.has('a->b'), 'spilled longEdge still matches intersecting query');
+
+  // (c) Retained Canvas2D scene on >48 nodes, DPR cap <=1.5, hitTest click, releaseTransient & resume, empty syncGraph, sharedDefs clear.
+  const prevDpr = globalThis.devicePixelRatio;
+  globalThis.devicePixelRatio = 3;
+  let selectedFromCanvas = null;
+  const h = makeHarness(1000, 600, { onSelect: (n) => { selectedFromCanvas = n.key; } });
+  const m1000 = makeLayeredGraph(200, 5, {
+    graphId: 'swm-canvas-1k',
+    bucketAt: (i) => (i % 3 === 0 ? 'running' : i % 5 === 0 ? 'failed' : 'ok'),
+  });
+  h.ctrl.update(m1000, { immediate: true });
+  const cs = h.ctrl.getPerfStats();
+  assert(cs.useCanvasScene === true && cs.canvasStats && cs.canvasStats.active === true, '1000-node graph activates Canvas2D scene');
+  assert(cs.mountedNodes >= 1 && cs.mountedNodes <= 3 && cs.mountedEdges === 0, 'Canvas2D mode mounts only 1-3 SVG nodes and 0 edges, got n=' + cs.mountedNodes + ' e=' + cs.mountedEdges);
+  assert(cs.canvasStats.backingW === 1500 && cs.canvasStats.backingH === 900, 'Canvas2D DPR must cap at 1.5, got ' + cs.canvasStats.backingW + 'x' + cs.canvasStats.backingH);
+  assert(h.surface.querySelectorAll('.dag-canvas-layer').length === 1, 'expected 1 .dag-canvas-layer');
+  const lay = origComputeLayout(m1000.nodes, m1000.edges, 992, 'TD', 608, 'auto', 992);
+  const b1 = lay.pos.get('task:n1');
+  h.svg.dispatchEvent({ type: 'click', target: h.svg, clientX: b1.x + b1.w / 2, clientY: b1.y + b1.h / 2, shiftKey: false, stopPropagation() {} });
+  assert(selectedFromCanvas === 'task:n1', 'clicking over canvas hits task:n1 via O(1) hitTest, got ' + selectedFromCanvas);
+  h.ctrl.setSelectedKey('task:n1');
+  assert(h.svg.querySelector('[data-node-key="task:n1"]') !== null && h.ctrl.getPerfStats().mountedNodes <= 3, 'selected node mounted in SVG overlay');
+
+  // releaseTransient zeroes canvas backing store, clears layoutCache/sharedDefs/mounted nodes, and resume via resize remounts.
+  h.ctrl.releaseTransient();
+  const rel = h.ctrl.getPerfStats();
+  assert(rel.mountedNodes === 0 && rel.layoutCacheSize === 0 && rel.sharedDefsCount === 0 && rel.canvasStats.backingW === 0 && rel.useCanvasScene === false, 'releaseTransient clears transient state: ' + JSON.stringify(rel));
+  assert(N.livingGrid.getPerfStats().backingW === 0, 'releaseTransient triggers livingGrid.releaseNow()');
+  h.ctrl.resize();
+  const res = h.ctrl.getPerfStats();
+  assert(res.useCanvasScene === true && res.mountedNodes >= 1 && res.mountedNodes <= 3 && res.canvasStats.backingW === 1500, 'resize after releaseTransient remounts scene');
+
+  // Empty model clears sharedDefs (preserving <marker>) and invokes livingGrid.syncGraph with empty nodes.
+  const origSyncGraph = N.livingGrid.syncGraph;
+  let lastEmptyPayload = null;
+  N.livingGrid.syncGraph = (p) => { lastEmptyPayload = p; return origSyncGraph(p); };
+  h.ctrl.update({ graphId: 'swm-canvas-1k', nodes: [], edges: [] }, { immediate: true });
+  N.livingGrid.syncGraph = origSyncGraph;
+  assert(lastEmptyPayload && Array.isArray(lastEmptyPayload.nodes) && lastEmptyPayload.nodes.length === 0 && lastEmptyPayload.pos === null, 'empty model must call livingGrid.syncGraph({nodes:[],pos:null})');
+  const defsEl = h.svg.querySelector('defs');
+  assert(defsEl && defsEl.children.length === 1 && defsEl.children[0].tagName === 'MARKER', 'clearLayers preserves only <marker> in shared defs');
+  h.ctrl.destroy();
+  globalThis.devicePixelRatio = prevDpr;
+
+  // (d) Lazy sub-elements appear when populated, and dock drawer windows at 24 tasks with paging & shared clipPath/defs.
+  const hd = makeHarness(1000, 700, { preferCanvas: false });
+  const dockTasks = [];
+  for (let i = 0; i < 60; i++) dockTasks.push({ name: 'dt_' + i, title: 'Sub ' + i, bucket: i % 2 === 0 ? 'ok' : 'running' });
+  const richModel = {
+    graphId: 'swm-dock',
+    nodes: [
+      {
+        key: 'task:parent', id: 'parent', kind: 'task', shape: 'rect', dense: true,
+        title: 'Parent', subtitle: 'running', bucket: 'running', status: 'active',
+        hostTag: 'remote-a', isRetry: true, genLabel: 'g2', subSwarmId: 'child-1', subSwarmBadge: '1 sub',
+        witnessPips: [{ name: 'v1', state: 'approve' }],
+        dock: {
+          sig: 'dock-v1', bucket: 'running',
+          branches: [{ swarmId: 'child-1', title: 'Child Swarm', depthLabel: 'D1', statLabel: '30/60', expanded: true, bucket: 'running', tasks: dockTasks }],
+        },
+      },
+      { key: 'task:ghost', id: 'ghost', kind: 'task', shape: 'rect', dense: false, title: 'Old', subtitle: '', bucket: 'cancelled', status: 'cancelled', tokenLabel: '1.2k' },
+    ],
+    edges: [{ key: 'p->g', from: 'task:parent', to: 'task:ghost', kind: 'handoff' }],
+    legend: [],
+  };
+  hd.ctrl.update(richModel, { immediate: true });
+  const pEl = hd.svg.querySelector('[data-node-key="task:parent"]');
+  const gEl = hd.svg.querySelector('[data-node-key="task:ghost"]');
+  assert(pEl.querySelector('.node-host-pill') && pEl.querySelector('.node-retry-pill') && pEl.querySelector('.node-subswarm-badge') && pEl.querySelector('.node-wit-badge'), 'populated dense node lazily mounts optional sub-elements');
+  assert(gEl.querySelector('.node-ghost-ring') && gEl.querySelector('.node-status-pill') && gEl.querySelector('.node-token'), 'populated ghost non-dense node lazily mounts ghost ring, status pill, and token');
+  assert(hd.svg.querySelectorAll('.dock-task').length === 24, 'expanded dock drawer must window to 24 tasks, got ' + hd.svg.querySelectorAll('.dock-task').length);
+  assert(hd.svg.querySelector('.dock-pager-label')?.textContent === '1–24 of 60', 'dock pager shows 1–24 of 60');
+  assert(hd.svg.querySelector('.g-dock').querySelectorAll('clipPath').length === 0, 'dock task cards must reuse sharedDefs clipPath instead of local clipPaths');
+  const nextBtn = hd.svg.querySelector('[data-dock-page="child-1:1"]');
+  assert(nextBtn !== null, 'dock pager Next button present');
+  hd.svg.dispatchEvent({ type: 'click', target: nextBtn, stopPropagation() {} });
+  assert(hd.svg.querySelector('.dock-pager-label')?.textContent === '25–48 of 60', 'clicking dock Next advances to page 2');
+  hd.ctrl.destroy();
+
+  // (e) Lazy backdrop chunk loading when createLivingAsciiGrid is missing.
+  const savedCreateLg = G.createLivingAsciiGrid;
+  const savedChunks = N.chunks;
+  delete G.createLivingAsciiGrid;
+  const loadedChunks = [];
+  N.chunks = {
+    load: (name) => {
+      loadedChunks.push(name);
+      G.createLivingAsciiGrid = savedCreateLg;
+      return Promise.resolve();
+    },
+  };
+  localStorage.setItem(G.LA_STORAGE_KEY, 'off');
+  const hoff = makeHarness(600, 400);
+  assert(loadedChunks.length === 0, 'theme=off must not lazy-load backdrop chunk');
+  hoff.ctrl.destroy();
+  localStorage.setItem(G.LA_STORAGE_KEY, 'krypton');
+  const hon = makeHarness(600, 400);
+  assert(loadedChunks.length === 1 && loadedChunks[0] === 'backdrop', 'non-off theme lazily requests backdrop chunk when createLivingAsciiGrid is missing');
+  hon.ctrl.destroy();
+  G.createLivingAsciiGrid = savedCreateLg;
+  N.chunks = savedChunks;
+  localStorage.removeItem(G.LA_STORAGE_KEY);
 }
 `
 

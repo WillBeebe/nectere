@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
@@ -739,15 +741,15 @@ func (s *Server) handleSwarmTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	snap, ok := s.cfg.Swarms.GetSwarm(id)
-	if !ok {
+	snap, ok := s.cfg.Swarms.GetSwarmReadOnly(id)
+	if !ok || snap == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
 		return
 	}
 
 	now := time.Now().UTC()
-	boardEntries := s.readAllBoardEntries(id)
-	rollup := buildSwarmTelemetryRollup(snap, boardEntries, now)
+	rollup := buildSwarmTelemetryRollup(snap, nil, now)
+	s.streamBoardTelemetry(id, snap, &rollup)
 
 	if tracker := s.cfg.Swarms.UsageTracker(); tracker != nil {
 		cacheKey := "swarm:" + id + ":" + snap.Status
@@ -773,17 +775,252 @@ func (s *Server) handleSwarmTelemetry(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rollup)
 }
 
-func (s *Server) readAllBoardEntries(swarmID string) []swarm.BoardEntry {
+type boardTelemetryAggregator struct {
+	snap                     *swarm.SwarmSnapshot
+	kindCounts               map[string]int
+	actionCounts             map[string]int
+	intentCounts             map[string]int
+	surgeryCounts            map[string]int
+	totalSurgeryActions      int
+	seenFirstClaim           bool
+	preClaimCreates          int
+	nodesAddedMidFlight      int
+	planRevisionWaves        int
+	seenPlanHeads            map[string]bool
+	coordActionsAfterClaim   int
+	hasSettle                bool
+	coordActionsAtLastSettle int
+}
+
+func newBoardTelemetryAggregator(snap *swarm.SwarmSnapshot) *boardTelemetryAggregator {
+	return &boardTelemetryAggregator{
+		snap:          snap,
+		kindCounts:    make(map[string]int),
+		actionCounts:  make(map[string]int),
+		intentCounts:  make(map[string]int),
+		surgeryCounts: make(map[string]int),
+		seenPlanHeads: make(map[string]bool),
+	}
+}
+
+func isTelemetrySurgeryAction(act string) bool {
+	switch act {
+	case "task_skipped", "task_superseded", "task_cancelled", "task_split",
+		"task_rewired", "task_updated", "task_held", "task_resumed",
+		"swarm_paused", "swarm_resumed":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTelemetryCoordinatorAuthor(author string, snap *swarm.SwarmSnapshot) bool {
+	trimmed := strings.TrimSpace(author)
+	if trimmed == "" {
+		return false
+	}
+	if strings.EqualFold(trimmed, swarm.RoleCoordinator) {
+		return true
+	}
+	if snap != nil {
+		if mem := snap.Members[trimmed]; mem != nil && mem.Role == swarm.RoleCoordinator {
+			return true
+		}
+		for _, mem := range snap.Members {
+			if mem != nil && mem.Role == swarm.RoleCoordinator && strings.EqualFold(mem.Name, trimmed) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTelemetryManualCoordMidRun(e swarm.BoardEntry, act string, snap *swarm.SwarmSnapshot) bool {
+	if !isTelemetryCoordinatorAuthor(e.Author, snap) {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(e.Kind))
+	if kind == swarm.BoardKindSystem && act != "swarm_paused" && act != "swarm_resumed" {
+		return false
+	}
+	switch {
+	case act == "post" && (kind == "" || kind == swarm.BoardKindChat):
+		return true
+	case kind == swarm.BoardKindChat && act == "":
+		return true
+	case act == "task_created" || act == "tasks_batch_created":
+		return true
+	case isTelemetrySurgeryAction(act):
+		return true
+	default:
+		return false
+	}
+}
+
+func parseTelemetryCreatedTaskCount(e swarm.BoardEntry, act string, snap *swarm.SwarmSnapshot) int {
+	switch act {
+	case "task_created":
+		return 1
+	case "tasks_batch_created":
+		if e.Meta != nil {
+			if c, err := strconv.Atoi(strings.TrimSpace(e.Meta["count"])); err == nil && c > 0 {
+				return c
+			}
+		}
+		var parsed int
+		if n, err := fmt.Sscanf(e.Text, "Batch declared %d ", &parsed); err == nil && n == 1 && parsed > 0 {
+			return parsed
+		}
+		return 1
+	case "task_split":
+		if e.Meta != nil {
+			if raw := strings.TrimSpace(e.Meta["superseded_by"]); raw != "" {
+				cnt := 0
+				for _, part := range strings.Split(raw, ",") {
+					if strings.TrimSpace(part) != "" {
+						cnt++
+					}
+				}
+				if cnt > 0 {
+					return cnt
+				}
+			}
+		}
+		if snap != nil && e.TaskName != "" {
+			if parent := snap.Tasks[e.TaskName]; parent != nil && len(parent.SupersededBy) > 0 {
+				return len(parent.SupersededBy)
+			}
+			cnt := 0
+			for _, t := range snap.Tasks {
+				if t != nil && t.SupersededFrom == e.TaskName {
+					cnt++
+				}
+			}
+			if cnt > 0 {
+				return cnt
+			}
+		}
+		return 0
+	case "accord_binding_actuated":
+		if e.Meta != nil && strings.TrimSpace(e.Meta["created_task"]) != "" {
+			return 1
+		}
+		if strings.TrimSpace(e.TaskName) != "" && (e.Meta == nil || e.Meta["binding_kind"] != string(nex.BindingDisposition)) {
+			return 1
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
+func (a *boardTelemetryAggregator) add(entry swarm.BoardEntry) {
+	if strings.TrimSpace(entry.Kind) != "" {
+		a.kindCounts[telemetry.SanitizeOrOther(entry.Kind)]++
+	}
+	if strings.TrimSpace(entry.Action) != "" {
+		a.actionCounts[telemetry.SanitizeOrOther(entry.Action)]++
+	}
+	if strings.TrimSpace(entry.Intent) != "" {
+		a.intentCounts[telemetry.SanitizeOrOther(entry.Intent)]++
+	}
+
+	act := strings.ToLower(strings.TrimSpace(entry.Action))
+	wasAfterClaim := a.seenFirstClaim
+	if !a.seenFirstClaim && act == "task_claimed" {
+		a.seenFirstClaim = true
+	}
+	if wasAfterClaim && (act == "swarm_completed" || act == "swarm_cancelled" || act == "swarm_pruned") {
+		a.hasSettle = true
+		a.coordActionsAtLastSettle = a.coordActionsAfterClaim
+	}
+
+	if isTelemetrySurgeryAction(act) {
+		a.surgeryCounts[act]++
+		a.totalSurgeryActions++
+	}
+
+	created := parseTelemetryCreatedTaskCount(entry, act, a.snap)
+	if created > 0 {
+		if wasAfterClaim {
+			a.nodesAddedMidFlight += created
+		} else {
+			a.preClaimCreates += created
+		}
+	}
+
+	switch act {
+	case "task_created", "tasks_batch_created", "task_split", "task_rewired", "task_updated", "accord_binding_actuated":
+		if act == "accord_binding_actuated" && created == 0 {
+			break
+		}
+		head := strings.TrimSpace(entry.Head)
+		if head != "" {
+			if !a.seenPlanHeads[head] {
+				a.seenPlanHeads[head] = true
+				a.planRevisionWaves++
+			}
+		} else if act == "task_updated" {
+			if entry.Meta == nil || strings.TrimSpace(entry.Meta["spec_revision"]) != "0" {
+				a.planRevisionWaves++
+			}
+		} else {
+			a.planRevisionWaves++
+		}
+	}
+
+	if wasAfterClaim && isTelemetryManualCoordMidRun(entry, act, a.snap) {
+		a.coordActionsAfterClaim++
+	}
+}
+
+func (a *boardTelemetryAggregator) applyTo(rollup *SwarmTelemetryRollup) {
+	rollup.BoardKindCounts = a.kindCounts
+	rollup.BoardActionCounts = a.actionCounts
+	rollup.BoardIntentCounts = a.intentCounts
+	if rollup.DAGTopology == nil {
+		topo := swarm.ComputeDAGTopology(a.snap, nil)
+		rollup.DAGTopology = &topo
+	}
+	topo := rollup.DAGTopology
+	topo.SurgeryCounts = a.surgeryCounts
+	topo.TotalSurgeryActions = a.totalSurgeryActions
+	topo.PlanRevisionWaves = a.planRevisionWaves
+	if a.hasSettle {
+		topo.CoordinatorMidRunActions = a.coordActionsAtLastSettle
+	} else {
+		topo.CoordinatorMidRunActions = a.coordActionsAfterClaim
+	}
+	if !a.seenFirstClaim {
+		topo.NodesAddedMidFlight = 0
+		if a.snap != nil {
+			topo.InitialNodes = topo.FinalNodes
+		} else {
+			topo.InitialNodes = a.preClaimCreates
+		}
+	} else {
+		topo.NodesAddedMidFlight = a.nodesAddedMidFlight
+		if a.preClaimCreates > 0 {
+			topo.InitialNodes = a.preClaimCreates
+		} else if a.snap != nil {
+			topo.InitialNodes = max(0, topo.FinalNodes-topo.NodesAddedMidFlight)
+		}
+	}
+	topo.MutationScore = topo.TotalSurgeryActions + topo.NodesAddedMidFlight + topo.NodesRemovedMidFlight
+}
+
+// streamBoardTelemetry aggregates board counts and mid-flight DAG topology one
+// bounded page at a time so GET /api/swarms/{id}/telemetry never materializes
+// up to 100k BoardEntry structs in a single slice.
+func (s *Server) streamBoardTelemetry(swarmID string, snap *swarm.SwarmSnapshot, rollup *SwarmTelemetryRollup) {
 	const (
-		pageLimit = 1000
-		maxPages  = 100
+		pageLimit = 500
+		maxPages  = 200
 	)
 	unreadFalse := false
 	tailFalse := false
-	var (
-		sinceSeq uint64
-		all      []swarm.BoardEntry
-	)
+	agg := newBoardTelemetryAggregator(snap)
+	var sinceSeq uint64
 	for range maxPages {
 		res, err := s.cfg.Swarms.ReadBoardWithOptions(swarm.ReadBoardOptions{
 			SwarmID:          swarmID,
@@ -797,13 +1034,15 @@ func (s *Server) readAllBoardEntries(swarmID string) []swarm.BoardEntry {
 		if err != nil || res == nil || len(res.Entries) == 0 {
 			break
 		}
-		all = append(all, res.Entries...)
+		for i := range res.Entries {
+			agg.add(res.Entries[i])
+		}
 		if !res.HasMore || res.NextSinceSeq <= sinceSeq {
 			break
 		}
 		sinceSeq = res.NextSinceSeq
 	}
-	return all
+	agg.applyTo(rollup)
 }
 
 func isTerminalSwarmStatus(status string) bool {

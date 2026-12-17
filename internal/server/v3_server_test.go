@@ -77,4 +77,39 @@ func TestV3Server_StatsVerifyEndpointsAndUIAssets(t *testing.T) {
 		"renderSwarmHeaderV3Badges", "isSealedAccordPrivacy", "two_phase_threshold_accord",
 		"streaming_work_report", "causal_sod", "epoch_chain", "threshold_paillier",
 	)
+
+	// 5. Verify POST /api/swarms/{id}/verify single-item raw export vs full raw export.
+	var fullRaw swarm.SwarmProofReport
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/swarms/"+sid+"/verify", map[string]any{"raw": true}, &fullRaw); code != http.StatusOK || len(fullRaw.Items) < 2 {
+		t.Fatalf("expected >=2 items in full raw verify, code=%d len=%d", code, len(fullRaw.Items))
+	}
+	wantIdx := 0
+	var singleByIdx struct {
+		SwarmID    string                        `json:"swarm_id"`
+		Index      int                           `json:"index"`
+		Item       swarm.ProofVerificationItem   `json:"item"`
+		ExportJSON string                        `json:"export_json"`
+		Items      []swarm.ProofVerificationItem `json:"items"`
+	}
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/swarms/"+sid+"/verify", map[string]any{"raw": true, "item_index": wantIdx}, &singleByIdx); code != http.StatusOK ||
+		singleByIdx.SwarmID != sid || singleByIdx.Index != wantIdx || len(singleByIdx.Items) != 1 || singleByIdx.ExportJSON == "" || singleByIdx.Item.ExportJSON != singleByIdx.ExportJSON {
+		t.Fatalf("single-item raw verify by index mismatch: code=%d resp=%+v", code, singleByIdx)
+	}
+	targetKey := fullRaw.Items[1].Name
+	if targetKey == "" {
+		targetKey = fullRaw.Items[1].ID
+	}
+	var singleByKey struct {
+		Index      int                           `json:"index"`
+		Item       swarm.ProofVerificationItem   `json:"item"`
+		ExportJSON string                        `json:"export_json"`
+		Items      []swarm.ProofVerificationItem `json:"items"`
+	}
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/swarms/"+sid+"/verify", map[string]any{"raw": true, "item_key": targetKey}, &singleByKey); code != http.StatusOK ||
+		len(singleByKey.Items) != 1 || (singleByKey.Item.Name != targetKey && singleByKey.Item.ID != targetKey) {
+		t.Fatalf("single-item raw verify by key=%q mismatch: code=%d resp=%+v", targetKey, code, singleByKey)
+	}
+	if code404 := h.liveJSON(t, ts.URL, http.MethodPost, "/api/swarms/"+sid+"/verify", map[string]any{"raw": true, "item_key": "no-such-proof-item"}, nil); code404 != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown proof item_key, got %d", code404)
+	}
 }

@@ -497,7 +497,7 @@ func (s *Server) bindMemberHeaderToMCPArgs(r *http.Request, toolName string, raw
 	if s == nil || s.cfg.Swarms == nil {
 		return nil, "member header binding failed: swarm manager unavailable"
 	}
-	snap, exists := s.cfg.Swarms.GetSwarm(vm.SwarmID)
+	snap, exists := s.cfg.Swarms.GetSwarmReadOnly(vm.SwarmID)
 	if !exists || snap == nil {
 		return nil, fmt.Sprintf("member header binding failed: unknown swarm %q", vm.SwarmID)
 	}
@@ -629,13 +629,7 @@ func acceptHeaderAllows(accept string, target string) bool {
 }
 
 func (s *Server) isEventsClosed() bool {
-	if s == nil || s.events == nil {
-		return false
-	}
-	s.events.mu.Lock()
-	closed := s.events.closed
-	s.events.mu.Unlock()
-	return closed
+	return s != nil && s.events.isClosed()
 }
 
 func (s *Server) handleMCPHTTPGet(w http.ResponseWriter, r *http.Request) {
@@ -663,11 +657,15 @@ func (s *Server) handleMCPHTTPGet(w http.ResponseWriter, r *http.Request) {
 	if err := rc.Flush(); err != nil {
 		return
 	}
+	if s.isEventsClosed() {
+		return
+	}
 
 	var sessClosed <-chan struct{}
 	if sess != nil {
 		sessClosed = sess.closed
 	}
+	eventsDone := s.events.doneCh()
 	pingEvery := mcpDefaultKeepalive
 	if s.events != nil {
 		if cfg := s.events.config(); cfg.ping > 0 {
@@ -676,8 +674,6 @@ func (s *Server) handleMCPHTTPGet(w http.ResponseWriter, r *http.Request) {
 	}
 	keepalive := time.NewTicker(pingEvery)
 	defer keepalive.Stop()
-	closePoll := time.NewTicker(100 * time.Millisecond)
-	defer closePoll.Stop()
 
 	for {
 		select {
@@ -685,10 +681,8 @@ func (s *Server) handleMCPHTTPGet(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-sessClosed:
 			return
-		case <-closePoll.C:
-			if s.isEventsClosed() {
-				return
-			}
+		case <-eventsDone:
+			return
 		case <-keepalive.C:
 			if s.isEventsClosed() {
 				return
@@ -1132,35 +1126,8 @@ func (s *Server) executeMCPToolCall(ctx context.Context, name string, boundArgs 
 	if dur > slowRPCLatencyThreshold {
 		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", name, res.IsError, dur.Milliseconds())
 	}
-	if !res.IsError && s.events != nil {
-		if boundArgs["set_ui_prefs"] != nil {
-			prefs := s.currentUIPrefs()
-			if p, ok := res.Meta["ui_prefs"].(mcp.UIPrefs); ok {
-				prefs = p
-			} else if p, ok := res.Meta["ui_prefs"].(*mcp.UIPrefs); ok && p != nil {
-				prefs = *p
-			}
-			s.events.PublishPrefs(prefs)
-		}
-		if mcp.NormalizeToolName(name) == "nex_blackboard_put" {
-			entry, hasEntry := extractBlackboardEntry(res.StructuredContent)
-			swarmID := ""
-			if hasEntry {
-				swarmID = strings.TrimSpace(entry.SwarmID)
-			}
-			if swarmID == "" {
-				if rawSID, ok := boundArgs["swarm_id"].(string); ok {
-					swarmID = strings.TrimSpace(rawSID)
-				}
-			}
-			if swarmID != "" {
-				var evEntry any
-				if hasEntry {
-					evEntry = entry
-				}
-				s.events.PublishBlackboard(swarmID, s.swarmBlackboardCount(s.cfg.Swarms, swarmID), evEntry)
-			}
-		}
+	if !res.IsError {
+		s.onMCPToolSuccess(name, boundArgs, res)
 	}
 	_ = cmp.Or(name, "")
 	return res

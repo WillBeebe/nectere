@@ -236,10 +236,10 @@ func TestDriverAndTranscriptRoutes_StructuralDriverProvider(t *testing.T) {
 		t.Fatalf("codex transcript mismatch: %+v", gotTr)
 	}
 
-	// Tail limit preserves GetTranscriptTail invocation when limit > 0.
+	// Tail limit preserves GetTranscriptTail invocation (default limit=200 on first call, limit=2 on second).
 	var tailTr transcriptPayload
 	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/transcripts/thr-codex-1?limit=2", nil, &tailTr)
-	if len(tailTr.Items) != 2 || tailTr.Items[0].ID != "i2" || drv.tailCalls != 1 {
+	if len(tailTr.Items) != 2 || tailTr.Items[0].ID != "i2" || drv.tailCalls != 2 {
 		t.Fatalf("tail transcript mismatch: items=%+v tailCalls=%d", tailTr.Items, drv.tailCalls)
 	}
 
@@ -327,6 +327,81 @@ func TestTranscriptRoute_ArchivedMemberFallback(t *testing.T) {
 		t.Fatalf("nil-LS archived fallback mismatch: %+v", offTr)
 	}
 	liveCheck(t, h, nilTS.URL, http.MethodGet, "/api/transcripts/conv-never-archived", nil, http.StatusServiceUnavailable)
+}
+
+func TestTranscriptRoute_DefaultMaxLimitsCompressionAndETag(t *testing.T) {
+	items := make([]mockStructuralTranscriptItem, 2100)
+	for i := range items {
+		items[i] = mockStructuralTranscriptItem{
+			ID:   "item-" + string(rune('a'+(i%26))),
+			Role: "assistant",
+			Kind: "agentMessage",
+			Text: strings.Repeat("transcript-line-payload-", 4),
+		}
+	}
+	drv := &mockCodexDriverLS{
+		meta: mockStructuralMeta{
+			Name:      "codex",
+			Connected: true,
+			Capabilities: mockStructuralCaps{
+				SupportsTranscriptRead: true,
+			},
+		},
+		transcripts: map[string]*mockStructuralTranscript{
+			"thr-big": {
+				ConversationID: "thr-big",
+				Driver:         "codex",
+				Title:          "Big Thread",
+				Status:         "running",
+				Items:          items,
+			},
+		},
+	}
+	h := newMCPTestServer(t, false, func(c *Config) {
+		c.LS = drv
+		c.Token = "tok-tx-limits"
+	})
+	ts := mustLiveServer(t, h.Handler)
+
+	// Default limit = 200, plus ETag + X-Uncompressed-Bytes + Cache-Control private revalidate.
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/transcripts/thr-big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Sidecar-Token", h.Token)
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want 200", resp.StatusCode)
+	}
+	if resp.Header.Get("ETag") == "" || resp.Header.Get("X-Uncompressed-Bytes") == "" {
+		t.Fatalf("missing ETag=%q or X-Uncompressed-Bytes=%q", resp.Header.Get("ETag"), resp.Header.Get("X-Uncompressed-Bytes"))
+	}
+	if resp.Header.Get("Cache-Control") != "private, max-age=0, must-revalidate" {
+		t.Fatalf("Cache-Control=%q, want private, max-age=0, must-revalidate", resp.Header.Get("Cache-Control"))
+	}
+	var defTr transcriptPayload
+	if err := json.NewDecoder(resp.Body).Decode(&defTr); err != nil {
+		// Response may be gzipped by server when Accept-Encoding was explicitly set.
+		t.Logf("direct decode note: %v", err)
+	}
+	// Verify default 200 items via plain request.
+	var defPlain transcriptPayload
+	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/transcripts/thr-big", nil, &defPlain)
+	if len(defPlain.Items) != defaultTranscriptLimit {
+		t.Fatalf("default limit items=%d, want %d", len(defPlain.Items), defaultTranscriptLimit)
+	}
+
+	// Max limit clamped to 2000.
+	var maxPlain transcriptPayload
+	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/transcripts/thr-big?limit=5000", nil, &maxPlain)
+	if len(maxPlain.Items) != maxTranscriptLimit {
+		t.Fatalf("max limit items=%d, want %d", len(maxPlain.Items), maxTranscriptLimit)
+	}
 }
 
 func TestTranscriptViewerJS_StandaloneBrowserAndAntigravityHost(t *testing.T) {

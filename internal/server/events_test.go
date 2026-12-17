@@ -1,11 +1,16 @@
 package server
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+	"unsafe"
+
+	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
 func newSSEServer(t *testing.T, tok string, ping, ttl, writeTimeout time.Duration) (*serverTestHarness, string, *http.Client) {
@@ -138,5 +143,180 @@ func TestServer_SSEWriteDeadlineClearedBetweenPings(t *testing.T) {
 	h.Srv.events.PublishSwarm("sw-deadline", 9)
 	if ev, data, err := readSSEEvent(t, sub.br); err != nil || ev != "swarm" || !strings.Contains(data, `"board_seq":9`) {
 		t.Fatalf("unexpected event after pings: event=%q data=%q err=%v", ev, data, err)
+	}
+}
+
+func TestEventHub_DrainIntoClearsTrailingSlots(t *testing.T) {
+	hub := newEventHub()
+	defer hub.Close()
+	sub, ok := hub.subscribe()
+	if !ok {
+		t.Fatal("subscribe failed")
+	}
+	defer hub.unsubscribe(sub)
+
+	for i := 1; i <= 5; i++ {
+		hub.PublishSwarm("sw-clear-"+string(rune('a'+i)), uint64(i))
+	}
+	buf := hub.drainInto(sub, nil)
+	if len(buf) != 5 || cap(buf) < 5 {
+		t.Fatalf("first drain got len=%d cap=%d", len(buf), cap(buf))
+	}
+
+	// Publish a single event and reuse buf (both full slice and [:0] slice).
+	hub.PublishSwarm("sw-only", 99)
+	buf = hub.drainInto(sub, buf[:0])
+	if len(buf) != 1 {
+		t.Fatalf("second drain got len=%d, want 1", len(buf))
+	}
+	full := buf[:cap(buf)]
+	for i := 1; i < len(full); i++ {
+		if full[i] != (sseEvent{}) {
+			t.Fatalf("trailing slot %d was not cleared: %+v", i, full[i])
+		}
+	}
+
+	// Empty drain must also clear slot 0.
+	buf = hub.drainInto(sub, buf)
+	if len(buf) != 0 {
+		t.Fatalf("empty drain got len=%d, want 0", len(buf))
+	}
+	full = buf[:cap(buf)]
+	for i := range full {
+		if full[i] != (sseEvent{}) {
+			t.Fatalf("slot %d not cleared after empty drain: %+v", i, full[i])
+		}
+	}
+}
+
+func TestEventHub_ReleaseSSEBuffersShrinksOversized(t *testing.T) {
+	smallDrain := make([]sseEvent, 2, 8)
+	smallDrain[0] = sseEvent{Event: "swarm", Frame: "keep-cleared"}
+	smallFrame := make([]byte, 128, 1024)
+
+	d1, f1 := releaseSSEBuffers(smallDrain, smallFrame)
+	if len(d1) != 0 || cap(d1) != 8 {
+		t.Fatalf("small drainBuf should retain cap=8, got len=%d cap=%d", len(d1), cap(d1))
+	}
+	if d1[:cap(d1)][0] != (sseEvent{}) {
+		t.Fatalf("small drainBuf slot 0 not cleared: %+v", d1[:cap(d1)][0])
+	}
+	if len(f1) != 0 || cap(f1) != 1024 {
+		t.Fatalf("small frameBuf should retain cap=1024, got len=%d cap=%d", len(f1), cap(f1))
+	}
+
+	overCap := (maxRetainedSSEBufBytes / int(unsafe.Sizeof(sseEvent{}))) + 16
+	bigDrain := make([]sseEvent, 1, overCap)
+	bigDrain[0] = sseEvent{Event: "swarm", Frame: "huge"}
+	bigFrame := make([]byte, 16, maxRetainedSSEBufBytes+1024)
+
+	d2, f2 := releaseSSEBuffers(bigDrain, bigFrame)
+	if d2 != nil || cap(d2) != 0 {
+		t.Fatalf("oversized drainBuf should shrink to nil, got len=%d cap=%d", len(d2), cap(d2))
+	}
+	if f2 != nil || cap(f2) != 0 {
+		t.Fatalf("oversized frameBuf should shrink to nil, got len=%d cap=%d", len(f2), cap(f2))
+	}
+}
+
+func TestEventHub_PublishBlackboardCapsBodyTo512Bytes(t *testing.T) {
+	hub := newEventHub()
+	defer hub.Close()
+	sub, ok := hub.subscribe()
+	if !ok {
+		t.Fatal("subscribe failed")
+	}
+	defer hub.unsubscribe(sub)
+
+	parsePayload := func(frame string) map[string]any {
+		t.Helper()
+		_, rest, ok := strings.Cut(frame, "data: ")
+		if !ok {
+			t.Fatalf("missing data line in frame %q", frame)
+		}
+		jsonLine, _, _ := strings.Cut(rest, "\n")
+		var out map[string]any
+		if err := json.Unmarshal([]byte(jsonLine), &out); err != nil {
+			t.Fatalf("unmarshal SSE frame JSON %q: %v", jsonLine, err)
+		}
+		return out
+	}
+
+	// 1. Short body stays intact without truncated flag.
+	shortEntry := &swarm.BlackboardEntry{
+		SwarmID: "sw-bb",
+		ID:      "bb-short",
+		Kind:    "finding",
+		Title:   "Short",
+		Body:    "within limit",
+	}
+	hub.PublishBlackboard("sw-bb", 1, shortEntry)
+
+	// 2. Oversized ASCII body is capped at 512 bytes and marked truncated without mutating caller.
+	longASCII := strings.Repeat("A", 1200)
+	longPtr := &swarm.BlackboardEntry{
+		SwarmID: "sw-bb",
+		ID:      "bb-long-ptr",
+		Kind:    "contract",
+		Title:   "Long ASCII",
+		Body:    longASCII,
+	}
+	hub.PublishBlackboard("sw-bb", 2, longPtr)
+
+	// 3. Oversized multi-byte UTF-8 body is capped <= 512 bytes on a valid rune boundary.
+	longUTF8 := strings.Repeat("🚀", 200) // 800 bytes
+	hub.PublishBlackboard("sw-bb", 3, swarm.BlackboardEntry{
+		SwarmID: "sw-bb",
+		ID:      "bb-long-utf8",
+		Kind:    "hazard",
+		Title:   "Long UTF8",
+		Body:    longUTF8,
+	})
+
+	// 4. Map entry with oversized body is also capped without mutating caller map.
+	rawMap := map[string]any{"id": "bb-map", "body": strings.Repeat("Z", 900)}
+	hub.PublishBlackboard("sw-bb", 4, rawMap)
+
+	events := hub.drain(sub)
+	if len(events) != 4 {
+		t.Fatalf("drained %d events, want 4", len(events))
+	}
+
+	// Verify caller structs/maps were never mutated.
+	if len(longPtr.Body) != 1200 {
+		t.Fatalf("caller BlackboardEntry.Body mutated: len=%d", len(longPtr.Body))
+	}
+	if len(rawMap["body"].(string)) != 900 {
+		t.Fatalf("caller map body mutated: len=%d", len(rawMap["body"].(string)))
+	}
+
+	p0 := parsePayload(events[0].Frame)
+	e0 := p0["entry"].(map[string]any)
+	if e0["body"] != "within limit" {
+		t.Fatalf("short body mismatch: %v", e0["body"])
+	}
+	if _, hasTrunc := e0["truncated"]; hasTrunc {
+		t.Fatalf("short entry should omit truncated flag: %+v", e0)
+	}
+
+	p1 := parsePayload(events[1].Frame)
+	e1 := p1["entry"].(map[string]any)
+	b1 := e1["body"].(string)
+	if len(b1) != maxSSEBlackboardBodyBytes || e1["truncated"] != true {
+		t.Fatalf("long ASCII entry len=%d truncated=%v, want len=%d truncated=true", len(b1), e1["truncated"], maxSSEBlackboardBodyBytes)
+	}
+
+	p2 := parsePayload(events[2].Frame)
+	e2 := p2["entry"].(map[string]any)
+	b2 := e2["body"].(string)
+	if len(b2) > maxSSEBlackboardBodyBytes || len(b2) == 0 || !utf8.ValidString(b2) || e2["truncated"] != true {
+		t.Fatalf("long UTF8 entry invalid: len=%d valid=%v truncated=%v", len(b2), utf8.ValidString(b2), e2["truncated"])
+	}
+
+	p3 := parsePayload(events[3].Frame)
+	e3 := p3["entry"].(map[string]any)
+	b3 := e3["body"].(string)
+	if len(b3) != maxSSEBlackboardBodyBytes || e3["truncated"] != true {
+		t.Fatalf("map entry len=%d truncated=%v, want len=%d truncated=true", len(b3), e3["truncated"], maxSSEBlackboardBodyBytes)
 	}
 }

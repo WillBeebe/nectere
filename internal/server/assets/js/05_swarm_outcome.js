@@ -18,7 +18,45 @@
     if (!s.startsWith('Needs attention · ') || actionableCount(o)) return s;
     return o.work === 'completed' ? 'Work completed.' : `Work ${readable(o.work)}.`;
   };
+  const OUTCOME_LIST_CAP = 50;
   let current = '', sequence = 0, lastToken = '', opened = false;
+  let delivLimit = OUTCOME_LIST_CAP, evidLimit = OUTCOME_LIST_CAP;
+  let boundCloseHost = null;
+
+  function outcomeStamp(sw, o) {
+    if (!o) return '';
+    const decId = sw?.routing?.decisions?.[0]?.id || '';
+    if (o.view_token) return `t:${o.view_token}|${decId}`;
+    return [
+      sw?.swarm_id || '', sw?.board_seq || 0, sw?.updated_at || '',
+      o.work || '', o.verification || '', o.acceptance || '', o.delivery || '',
+      o.summary || '', o.subject?.task || '', o.subject?.generation || 0, o.subject?.report_ref || '',
+      (o.actions || []).join(','), (o.deliveries || []).length, (o.evidence || []).length,
+      (o.attention || []).length, decId,
+    ].join('|');
+  }
+
+  function onOutcomeClosed() {
+    lastToken = '';
+    opened = false;
+    sequence++;
+    delivLimit = OUTCOME_LIST_CAP;
+    evidLimit = OUTCOME_LIST_CAP;
+    const body = qs('sw-outcome-body');
+    if (body) {
+      C?.domKeyCache?.delete?.(body);
+      body.innerHTML = '';
+      body.onclick = null;
+    }
+    const routing = qs('sw-outcome-routing');
+    if (routing) {
+      C?.domKeyCache?.delete?.(routing);
+      routing.innerHTML = '';
+      routing.onclick = null;
+      show(routing, false);
+    }
+    qs('sw-outcome-team')?.setAttribute?.('aria-expanded', 'false');
+  }
 
   function attach(data) {
     if (data?.swarm && data.outcome?.version === 1) {
@@ -35,21 +73,36 @@
   function renderProfiles(panel, profiles, onSelect, actionLabel) {
     const inputs = panel.querySelector('[data-filter]');
     const list = panel.querySelector('[data-profiles]');
+    let limit = OUTCOME_LIST_CAP;
+    let lastTerm = '';
     function filter() {
       const term = inputs.value.trim().toLowerCase();
+      if (term !== lastTerm) {
+        lastTerm = term;
+        limit = OUTCOME_LIST_CAP;
+      }
       const matches = profiles.filter(p => !term ||
         [p.id, p.label, p.role, p.purpose, ...(p.signals || [])].join(' ').toLowerCase().includes(term));
-      list.innerHTML = `<small>${matches.length} of ${profiles.length} profiles</small>` + matches.map(p =>
+      const shown = matches.slice(0, limit);
+      const rem = matches.length - shown.length;
+      list.innerHTML = `<small>${matches.length} of ${profiles.length} profiles</small>` + shown.map(p =>
         `<details class="work-profile"><summary>${esc(p.label || p.id)}
           <small>${esc(p.role)} · ${esc(p.available ? p.status : 'unavailable')}</small></summary>
           <code>${esc(p.id)}</code><p>${esc(p.purpose)}</p><p>${esc(p.limits)}</p>
           <small>${esc(p.signed_extension ? 'Signed extension' : 'Host profile')} · ${esc(p.source_version || 'Version unavailable')}</small>
           ${p.manual_reason ? `<small>${esc(p.manual_reason)}</small>` : ''}
           ${p.available && p.trusted ? `<button type="button" class="btn-secondary btn-sm" data-profile="${esc(p.id)}">${esc(actionLabel)}</button>` : '<small>Check the installed profile and host policy.</small>'}
-        </details>`).join('');
+        </details>`).join('') +
+        (rem > 0 ? `<button type="button" class="btn-secondary btn-sm" data-profiles-more="1">Show more (${rem} remaining)</button>` : '');
     }
     inputs.oninput = filter;
     list.onclick = e => {
+      const moreBtn = e.target.closest('[data-profiles-more]');
+      if (moreBtn && moreBtn.dataset && 'profilesMore' in moreBtn.dataset) {
+        limit += OUTCOME_LIST_CAP;
+        filter();
+        return;
+      }
       const id = e.target.closest('[data-profile]')?.dataset.profile;
       const p = id && profiles.find(p => p.id === id && p.trusted && p.available);
       if (p) onSelect(p);
@@ -181,19 +234,34 @@
     const obs = view?.observations || [];
     const profiles = inventory.value?.profiles;
     const memberRows = Object.values(sw.members || {}).filter(m => m && m.role !== 'coordinator');
-    panel.innerHTML = memberRows.map(m => line(m.agent || m.role, m.model_label || m.model_enum || m.state)).join('') +
-      (view ? `<h3>Profile selection · ${esc(readable(view.mode))}</h3>` : '<p>Routing observations unavailable.</p>') +
-      rows.map(d => `<details class="work-profile"><summary>${esc(d.task)} · ${d.considered} checked</summary>
-        <p>${esc(d.declined ? 'Suggestion declined for these inputs.' : d.reason)}</p>
-        ${line('Matched profiles', (d.eligible || []).join(', ') || 'None')}
-        ${Object.entries(d.exclusions || {}).map(([code,n]) => line(readable(code), String(n))).join('')}</details>`).join('') +
-      (obs.length ? `<details class="work-profile"><summary>Recent decisions · ${obs.length}</summary>
-        ${obs.map(r => line(`${r.considered} checked · ${r.state}`, r.selected || r.recommendation || readable(r.reason))).join('')}
-        <small>Local observations expire after seven days. A recommendation does not confirm a start.</small></details>` : '') +
-      (view?.dropped ? `<small>${view.dropped} observations dropped or evicted</small>` : '') +
-      (Array.isArray(profiles) ? '<label class="work-search">Find a profile<input type="search" data-filter placeholder="Search by capability, role or ID"></label><div data-profiles></div>'
-        : '<p>No installed inventory was returned. Check the host plugin version.</p>');
-    if (Array.isArray(profiles)) renderProfiles(panel, profiles, p => handoff(sw, p.id), N.api.isSidecarHosted?.() ? 'Discuss in chat' : 'Copy profile request');
+    let decLimit = OUTCOME_LIST_CAP, obsLimit = OUTCOME_LIST_CAP;
+    function renderRoutingBody() {
+      const shownRows = rows.slice(0, decLimit);
+      const remRows = rows.length - shownRows.length;
+      const shownObs = obs.slice(0, obsLimit);
+      const remObs = obs.length - shownObs.length;
+      panel.innerHTML = memberRows.map(m => line(m.agent || m.role, m.model_label || m.model_enum || m.state)).join('') +
+        (view ? `<h3>Profile selection · ${esc(readable(view.mode))}</h3>` : '<p>Routing observations unavailable.</p>') +
+        shownRows.map(d => `<details class="work-profile"><summary>${esc(d.task)} · ${d.considered} checked</summary>
+          <p>${esc(d.declined ? 'Suggestion declined for these inputs.' : d.reason)}</p>
+          ${line('Matched profiles', (d.eligible || []).join(', ') || 'None')}
+          ${Object.entries(d.exclusions || {}).map(([code,n]) => line(readable(code), String(n))).join('')}</details>`).join('') +
+        (remRows > 0 ? `<button type="button" class="btn-secondary btn-sm" data-routing-more="decisions">Show more (${remRows} remaining)</button>` : '') +
+        (obs.length ? `<details class="work-profile"><summary>Recent decisions · ${obs.length}</summary>
+          ${shownObs.map(r => line(`${r.considered} checked · ${r.state}`, r.selected || r.recommendation || readable(r.reason))).join('')}
+          ${remObs > 0 ? `<button type="button" class="btn-secondary btn-sm" data-routing-more="observations">Show more (${remObs} remaining)</button>` : ''}
+          <small>Local observations expire after seven days. A recommendation does not confirm a start.</small></details>` : '') +
+        (view?.dropped ? `<small>${view.dropped} observations dropped or evicted</small>` : '') +
+        (Array.isArray(profiles) ? '<label class="work-search">Find a profile<input type="search" data-filter placeholder="Search by capability, role or ID"></label><div data-profiles></div>'
+          : '<p>No installed inventory was returned. Check the host plugin version.</p>');
+      if (Array.isArray(profiles)) renderProfiles(panel, profiles, p => handoff(sw, p.id), N.api.isSidecarHosted?.() ? 'Discuss in chat' : 'Copy profile request');
+    }
+    panel.onclick = e => {
+      const more = e.target.closest?.('[data-routing-more]')?.dataset?.routingMore;
+      if (more === 'decisions') { decLimit += OUTCOME_LIST_CAP; renderRoutingBody(); }
+      else if (more === 'observations') { obsLimit += OUTCOME_LIST_CAP; renderRoutingBody(); }
+    };
+    renderRoutingBody();
   }
 
   function evidenceRow(e) {
@@ -247,16 +315,24 @@
     const label = actionCount ? 'Needs your input' :
       o.delivery === 'partial' ? 'Partial delivery' :
       o.work === o.acceptance ? 'Work summary' : readable(o.work);
+    const deliveries = Array.isArray(o.deliveries) ? o.deliveries : [];
+    const shownDeliv = deliveries.slice(0, delivLimit);
+    const remDeliv = deliveries.length - shownDeliv.length;
+    const evidence = Array.isArray(o.evidence) ? o.evidence : [];
+    const shownEvid = evidence.slice(0, evidLimit);
+    const remEvid = evidence.length - shownEvid.length;
     body.innerHTML = `<div class="work-label">${esc(label)}</div>
       <h2>${esc(displaySummary(o))}</h2>
       ${o.subject?.description ? `<p>${esc(o.subject.description)}</p>` : ''}
       ${actionCount ? btn(`Review pending decisions (${actionCount})`, 'attention') : ''}
       ${line('Acceptance', readable(o.acceptance))}${line('Verification', readable(o.verification))}
       ${o.delivery ? line('Delivery', readable(o.delivery)) : ''}
-      ${(o.deliveries || []).map(d => line(d.target + (d.required == null ? '' : d.required ? ' · required' : ' · optional'), readable(d.state)) +
+      ${shownDeliv.map(d => line(d.target + (d.required == null ? '' : d.required ? ' · required' : ' · optional'), readable(d.state)) +
         (d.observed_at && d.state === 'observed' ? `<small>${esc(d.observed_at)} · ${d.expected_input_ref ? 'Matched planned input' : 'Destination activity only'}</small>` : '')).join('')}
-      ${o.evidence?.length ? `<details class="work-profile" ${prior ? 'open' : ''}><summary>Evidence for this result</summary>
-        ${o.evidence.map(evidenceRow).join('')}
+      ${remDeliv > 0 ? btn(`Show more (${remDeliv} remaining)`, 'more-deliveries') : ''}
+      ${evidence.length ? `<details class="work-profile" ${prior ? 'open' : ''}><summary>Evidence for this result</summary>
+        ${shownEvid.map(evidenceRow).join('')}
+        ${remEvid > 0 ? btn(`Show more (${remEvid} remaining)`, 'more-evidence') : ''}
         ${patch ? '<pre hidden tabindex="0" aria-label="Submitted patch" data-patch></pre>' + btn('Read submitted patch', 'patch') : ''}
         ${btn('Inspect proofs', 'proofs')}</details>` : ''}
       ${task ? btn(`Inspect ${task}`, 'task') : ''}
@@ -268,6 +344,8 @@
       const target = e.target.closest('[data-work]');
       if (!target || sw.swarm_id !== current) return;
       switch (target.dataset.work) {
+        case 'more-deliveries': delivLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
+        case 'more-evidence': evidLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
         case 'patch': await inspectPatch(sw, o, patch, target, body.querySelector('[data-patch]')); break;
         case 'proofs': qs('sw-outcome').close(); N.switchSubTab('proofs'); break;
         case 'attention': {
@@ -298,34 +376,52 @@
   function render(sw, v, scope) {
     const host = qs('sw-outcome'), toggle = qs('sw-outcome-toggle');
     if (!host || !toggle) return;
+    if (boundCloseHost !== host) {
+      boundCloseHost = host;
+      host.addEventListener?.('close', onOutcomeClosed);
+    }
     const o = sw?.outcome;
     const id = sw?.swarm_id || '';
     const enabled = o?.version === 1 && scope !== 'workspace' && !v.pendingDeepLinkTask;
     show(toggle, enabled);
     if (current !== id || !enabled) {
       if (host.open) host.close();
-      current = id; lastToken = ''; opened = false; sequence++;
-      qs('sw-outcome-routing').textContent = '';
+      current = id;
+      onOutcomeClosed();
     }
     if (!enabled) return;
     const why = qs('sw-outcome-team');
-    const stamp = JSON.stringify([o.view_token || o, sw.routing?.decisions?.[0]?.id]);
-    if (stamp !== lastToken) {
-      draw(sw, o, qs('sw-outcome-body'));
-      lastToken = stamp;
-    }
-    show(qs('sw-outcome-routing'),opened);
-    why.setAttribute('aria-expanded', String(opened));
+    toggle.textContent = actionableCount(o) ? 'Needs input' : o.work === 'completed' || o.acceptance === 'accepted' ? 'Result' : 'Progress';
+    toggle.title = displaySummary(o) || 'Plan progress';
+    toggle.onclick = () => {
+      host.showModal();
+      const stamp = outcomeStamp(sw, o);
+      const body = qs('sw-outcome-body');
+      if (body && (stamp !== lastToken || !body.innerHTML)) {
+        draw(sw, o, body);
+        lastToken = stamp;
+      }
+    };
     why.onclick = () => {
       opened = !opened;
       why.setAttribute('aria-expanded', String(opened));
       show(qs('sw-outcome-routing'), opened);
       if (opened) inspect(sw);
     };
-    toggle.textContent = actionableCount(o) ? 'Needs input' : o.work === 'completed' || o.acceptance === 'accepted' ? 'Result' : 'Progress';
-    toggle.title = displaySummary(o) || 'Plan progress';
-    toggle.onclick = () => host.showModal();
+    if (!host.open) {
+      if (lastToken) onOutcomeClosed();
+      return;
+    }
+    const stamp = outcomeStamp(sw, o);
+    if (stamp !== lastToken) {
+      draw(sw, o, qs('sw-outcome-body'));
+      lastToken = stamp;
+    }
+    show(qs('sw-outcome-routing'), opened);
+    why.setAttribute('aria-expanded', String(opened));
   }
 
-  N.outcome = {attach, render, bindStart};
+  N._outcomeLoaded = true;
+  N.outcome = { attach, render, bindStart, onOutcomeClosed };
+  if (N.swarm) N.swarm.onOutcomeClosed = onOutcomeClosed;
 })(typeof window !== 'undefined' ? window : globalThis);

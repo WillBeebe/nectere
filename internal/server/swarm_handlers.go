@@ -1,17 +1,108 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
+
+const (
+	defaultBlackboardLimit = 200
+	maxBlackboardLimit     = 1000
+)
+
+type cachedSwarmList struct {
+	mu      sync.Mutex
+	gen     uint64
+	valid   bool
+	items   []swarmListSummary
+	payload *cachedSwarmPayload
+}
+
+type verifySwarmReq struct {
+	Raw       bool   `json:"raw"`
+	Recursive bool   `json:"recursive"`
+	ItemIndex *int   `json:"item_index,omitempty"`
+	ItemKey   string `json:"item_key,omitempty"`
+}
+
+type jsonBufferRecorder struct {
+	header http.Header
+	buf    bytes.Buffer
+	status int
+}
+
+func (r *jsonBufferRecorder) Header() http.Header { return r.header }
+func (r *jsonBufferRecorder) WriteHeader(code int) {
+	if r.status == 0 {
+		r.status = code
+	}
+}
+func (r *jsonBufferRecorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.buf.Write(p)
+}
+
+func (s *Server) compressMutationJSON(next http.HandlerFunc) http.HandlerFunc {
+	return s.compressJSONResponse(next, false, true)
+}
+
+func (s *Server) compressJSONResponse(next http.HandlerFunc, withETag, invalidateOnOK bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rec := &jsonBufferRecorder{header: make(http.Header)}
+		next(rec, r)
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if invalidateOnOK && status >= 200 && status < 300 {
+			if sid := r.PathValue("id"); sid != "" {
+				s.invalidateSwarmSnapshotCache(sid)
+			} else {
+				s.invalidateSwarmListCache()
+			}
+		}
+		for k, vals := range rec.header {
+			if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Content-Encoding") {
+				continue
+			}
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		raw := rec.buf.Bytes()
+		if strings.Contains(strings.ToLower(w.Header().Get("Content-Type")), "application/json") {
+			w.Header().Set("Vary", "Accept-Encoding")
+			if withETag && status == http.StatusOK {
+				etag := computeETag(raw)
+				w.Header().Set("ETag", etag)
+				if cc := w.Header().Get("Cache-Control"); cc == "" || cc == "no-store" {
+					w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+				}
+				if matchesETag(r, etag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			writeEncodedJSONBytes(w, r, status, raw, func() []byte { return gzipJSONBytes(raw) })
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(raw)
+	}
+}
 
 func (s *Server) handleOutcomePatch(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -61,12 +152,7 @@ func (s *Server) swarmBlackboardCount(m *swarm.Manager, swarmID string) int {
 	if m == nil || strings.TrimSpace(swarmID) == "" {
 		return 0
 	}
-	entries, err := m.QueryBlackboard(swarm.QueryBlackboardRequest{SwarmID: swarmID})
-	if err != nil {
-		logIfDiskError("swarm_blackboard_count", err)
-		return 0
-	}
-	return len(entries)
+	return m.CountBlackboard(swarmID, true)
 }
 
 func extractBlackboardEntry(sc any) (*swarm.BlackboardEntry, bool) {
@@ -87,6 +173,7 @@ func extractBlackboardEntry(sc any) (*swarm.BlackboardEntry, bool) {
 }
 
 func (s *Server) broadcastSwarmImmediate(swarmID string, snap *swarm.SwarmSnapshot, action string) {
+	s.invalidateSwarmListCache()
 	if s == nil || s.events == nil || swarmID == "" || s.events.ActiveCount() == 0 {
 		return
 	}
@@ -106,7 +193,12 @@ func (s *Server) broadcastSwarmImmediate(swarmID string, snap *swarm.SwarmSnapsh
 // Keep detail, follow-chat and mutation responses on the exact same detached
 // snapshot. Scoped member credentials never receive operator-only metadata.
 func swarmOutcomeResponse(m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request) map[string]any {
-	return swarmOutcomeResponseWithStats(m, snap, swarm.ComputeEffectiveTaskStats(snap), r)
+	resp := swarmOutcomeResponseWithStats(m, snap, swarm.ComputeEffectiveTaskStats(snap), r)
+	if r != nil && snap != nil && parseSwarmView(r.URL.Query().Get("view")) == swarmViewUI {
+		resp["swarm"] = projectSwarmForUI(snap)
+		resp["view"] = swarmViewUI
+	}
+	return resp
 }
 
 func swarmOutcomeResponseWithStats(m *swarm.Manager, snap *swarm.SwarmSnapshot, stats swarm.EffectiveTaskStats, r *http.Request) map[string]any {
@@ -130,13 +222,24 @@ func swarmOutcomeResponseWithStats(m *swarm.Manager, snap *swarm.SwarmSnapshot, 
 }
 
 func (s *Server) finishTaskSurgeryResponse(m *swarm.Manager, swarmID string, task *swarm.TaskRecord, action string, r *http.Request) map[string]any {
-	updated, _ := m.GetSwarm(swarmID)
-	ready, _ := m.ReadyTasks(swarmID)
+	s.invalidateSwarmSnapshotCache(swarmID)
+	updated, _ := m.GetSwarmReadOnly(swarmID)
+	var ready []string
+	switch {
+	case updated != nil && updated.Paused:
+		ready = []string{}
+	case hasNonTerminalOrUnheldTask(updated):
+		ready, _ = m.ReadyTasks(swarmID)
+	}
 	s.broadcastSwarmImmediate(swarmID, updated, action)
 	response := swarmOutcomeResponse(m, updated, r)
 	response["task"] = task
 	response["ready_tasks"] = ready
-	response["orphan_hints"] = nonNilSlice(swarm.DetectOrphanTaskHints(updated))
+	if mayHaveOrphanTaskHints(updated) {
+		response["orphan_hints"] = nonNilSlice(swarm.DetectOrphanTaskHints(updated))
+	} else {
+		response["orphan_hints"] = []swarm.OrphanTaskHint{}
+	}
 	return response
 }
 
@@ -153,16 +256,92 @@ func (s *Server) requireSwarmReadOnly(w http.ResponseWriter, id string) (*swarm.
 	return swarms, snap, true
 }
 
+func (s *Server) invalidateSwarmListCache() {
+	if s == nil {
+		return
+	}
+	s.swarmListCache.mu.Lock()
+	s.swarmListCache.gen++
+	s.swarmListCache.valid = false
+	s.swarmListCache.items = nil
+	s.swarmListCache.payload = nil
+	s.swarmListCache.mu.Unlock()
+}
+
 func (s *Server) invalidateSwarmSnapshotCache(swarmID string) {
-	if s != nil && s.snapshotCache != nil {
+	if s == nil {
+		return
+	}
+	if s.snapshotCache != nil {
 		s.snapshotCache.invalidate(swarmID)
 	}
+	s.invalidateSwarmListCache()
 }
 
 func (s *Server) clearSwarmSnapshotCache() {
-	if s != nil && s.snapshotCache != nil {
+	if s == nil {
+		return
+	}
+	if s.snapshotCache != nil {
 		s.snapshotCache.clear()
 	}
+	s.invalidateSwarmListCache()
+}
+
+func parseSinceSeq(q url.Values) (uint64, bool) {
+	raw := strings.TrimSpace(q.Get("since_seq"))
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || v == 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func parseOptNonNegInt(raw string) (int, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(trimmed)
+	return n, err == nil && n >= 0
+}
+
+func (s *Server) serveSwarmUIDelta(w http.ResponseWriter, r *http.Request, m *swarm.Manager, snap *swarm.SwarmSnapshot, cache *swarmSnapshotCache, sinceSeq, invEpoch uint64, bbCount int) bool {
+	if cache == nil || snap == nil || sinceSeq == 0 {
+		return false
+	}
+	prev := cache.getUIBaseline(snap.SwarmID, sinceSeq, invEpoch)
+	if prev == nil {
+		return false
+	}
+	delta, cur, ok := buildSwarmUIDeltaEnvelope(m, snap, prev, r, bbCount)
+	if !ok || delta == nil {
+		return false
+	}
+	if delta.ReadyTasks == nil {
+		delta.ReadyTasks = []string{}
+	} else if rt, isSlice := delta.ReadyTasks.([]string); isSlice && rt == nil {
+		delta.ReadyTasks = []string{}
+	}
+	cache.putUIBaseline(cur, invEpoch, 0)
+	raw, err := json.Marshal(delta)
+	if err != nil {
+		return false
+	}
+	etag := computeETag(raw)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if matchesETag(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	writeEncodedJSONBytes(w, r, http.StatusOK, raw, func() []byte { return gzipJSONBytes(raw) })
+	return true
 }
 
 func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +349,8 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view := parseSwarmView(r.URL.Query().Get("view"))
+	q := r.URL.Query()
+	view := parseSwarmView(q.Get("view"))
 	_, scoped := execContextFromRequest(r)
 	operator := !scoped
 	bbCount := s.swarmBlackboardCount(m, snap.SwarmID)
@@ -183,35 +363,175 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 	key := makeSwarmSnapshotCacheKey(snap, view, operator, bbCount, invEpoch)
 	etag := key.etag()
 
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Vary", "Accept-Encoding")
 	if matchesETag(r, etag) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Vary", "Accept-Encoding")
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-
-	var entry *cachedSwarmPayload
-	if cache != nil {
-		entry = cache.get(key)
+	if view == swarmViewUI {
+		if sinceSeq, hasSince := parseSinceSeq(q); hasSince {
+			if s.serveSwarmUIDelta(w, r, m, snap, cache, sinceSeq, invEpoch, bbCount) {
+				return
+			}
+		}
 	}
-	if entry == nil {
+
+	build := func() (*cachedSwarmPayload, error) {
 		response := buildSwarmDetailResponse(m, snap, r, view, bbCount)
 		raw, err := json.Marshal(response)
 		if err != nil {
-			log.Printf("[nectere/error] marshal_swarm swarm=%s view=%q err=%v", snap.SwarmID, view, err)
-			w.Header().Del("ETag")
-			w.Header().Del("Vary")
-			writeErr(w, http.StatusInternalServerError, "failed to encode swarm")
-			return
+			return nil, err
 		}
-		entry = &cachedSwarmPayload{raw: raw, etag: etag}
-		if cache != nil {
-			entry = cache.put(key, entry)
+		if cache != nil && view == swarmViewUI {
+			if proj, ok := response["swarm"].(*uiSwarmSnapshot); ok && proj != nil {
+				cache.putUIBaseline(proj, invEpoch, int64(len(raw)))
+			}
+		}
+		return &cachedSwarmPayload{raw: raw, etag: etag}, nil
+	}
+
+	var (
+		entry *cachedSwarmPayload
+		err   error
+	)
+	if cache != nil {
+		entry, err = cache.getOrBuild(key, build)
+	} else {
+		entry, err = build()
+	}
+	if err != nil {
+		log.Printf("[nectere/error] marshal_swarm swarm=%s view=%q err=%v", snap.SwarmID, view, err)
+		writeErr(w, http.StatusInternalServerError, "failed to encode swarm")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	writeEncodedJSONBytes(w, r, http.StatusOK, entry.raw, entry.gzipBytes)
+}
+
+func (s *Server) handleGetSwarmAccord(w http.ResponseWriter, r *http.Request) {
+	_, snap, ok := s.requireSwarmReadOnly(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	gate := r.PathValue("gate")
+	ac := snap.Accords[gate]
+	if ac == nil {
+		ac = snap.Accords[strings.TrimSpace(gate)]
+	}
+	if ac == nil {
+		writeErr(w, http.StatusNotFound, "accord not found")
+		return
+	}
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"accord": ac}, true)
+}
+
+func (s *Server) handleGetSwarmDetails(w http.ResponseWriter, r *http.Request) {
+	_, snap, ok := s.requireSwarmReadOnly(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{
+		"swarm_id":               snap.SwarmID,
+		"seeded_blackboard":      nonNilSlice(snap.SeededBlackboard),
+		"constitutional_l0":      snap.ConstitutionalL0,
+		"constitutional_l0_hash": snap.ConstitutionalL0Hash,
+		"steering_directives":    nonNilSlice(snap.SteeringDirectives),
+	}, true)
+}
+
+func findProofVerificationItem(rep *swarm.SwarmProofReport, itemIndex *int, itemKey string) (swarm.ProofVerificationItem, int, bool) {
+	if rep == nil {
+		return swarm.ProofVerificationItem{}, -1, false
+	}
+	matchesKey := func(it swarm.ProofVerificationItem) bool {
+		if itemKey == "" {
+			return true
+		}
+		return it.ID == itemKey || it.Name == itemKey
+	}
+	if itemIndex != nil {
+		idx := *itemIndex
+		if idx >= 0 && idx < len(rep.Items) && matchesKey(rep.Items[idx]) {
+			return rep.Items[idx], idx, true
 		}
 	}
-	writeEncodedJSONBytes(w, r, http.StatusOK, entry.raw, entry.gzipBytes)
+	if itemKey != "" {
+		for i, it := range rep.Items {
+			if matchesKey(it) {
+				return it, i, true
+			}
+		}
+		var searchChildren func(children []*swarm.SwarmProofReport) (swarm.ProofVerificationItem, int, bool)
+		searchChildren = func(children []*swarm.SwarmProofReport) (swarm.ProofVerificationItem, int, bool) {
+			for _, ch := range children {
+				if ch == nil {
+					continue
+				}
+				for i, it := range ch.Items {
+					if matchesKey(it) {
+						return it, i, true
+					}
+				}
+				if found, idx, ok := searchChildren(ch.Children); ok {
+					return found, idx, true
+				}
+			}
+			return swarm.ProofVerificationItem{}, -1, false
+		}
+		if found, idx, ok := searchChildren(rep.Children); ok {
+			return found, idx, true
+		}
+	}
+	if itemIndex != nil {
+		idx := *itemIndex
+		if idx >= 0 && idx < len(rep.Items) {
+			return rep.Items[idx], idx, true
+		}
+	}
+	return swarm.ProofVerificationItem{}, -1, false
+}
+
+func (s *Server) handleVerifySwarm(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.requireSwarms(w)
+	if !ok {
+		return
+	}
+	var req verifySwarmReq
+	_ = decodeJSON(r, &req)
+	sid := r.PathValue("id")
+	res, err := m.VerifySwarmWithV3(sid, req.Raw, req.Recursive)
+	if req.Recursive {
+		s.clearSwarmSnapshotCache()
+	} else {
+		s.invalidateSwarmSnapshotCache(sid)
+	}
+	if err != nil {
+		writeErr(w, statusForSwarmErr(err, http.StatusBadRequest), err.Error())
+		return
+	}
+	itemKey := strings.TrimSpace(req.ItemKey)
+	if req.Raw && (req.ItemIndex != nil || itemKey != "") {
+		item, idx, found := findProofVerificationItem(res, req.ItemIndex, itemKey)
+		if !found {
+			writeErr(w, http.StatusNotFound, "proof item not found")
+			return
+		}
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{
+			"swarm_id":    res.SwarmID,
+			"index":       idx,
+			"item":        item,
+			"export_json": item.ExportJSON,
+			"items":       []swarm.ProofVerificationItem{item},
+		}, false)
+		return
+	}
+	writeJSONCompressed(w, r, http.StatusOK, res, false)
 }
 
 func (s *Server) handleGetSwarmTask(w http.ResponseWriter, r *http.Request) {
@@ -224,7 +544,7 @@ func (s *Server) handleGetSwarmTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"task": task})
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"task": task}, true)
 }
 
 func (s *Server) requireSwarmMember(w http.ResponseWriter, r *http.Request) *swarm.MemberRecord {
@@ -241,7 +561,7 @@ func (s *Server) requireSwarmMember(w http.ResponseWriter, r *http.Request) *swa
 
 func (s *Server) handleGetSwarmMember(w http.ResponseWriter, r *http.Request) {
 	if member := s.requireSwarmMember(w, r); member != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"member": member})
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"member": member}, true)
 	}
 }
 
@@ -265,19 +585,46 @@ func (s *Server) handleGetSwarmBoard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, statusForSwarmErr(err, http.StatusBadRequest), err.Error())
 		return
 	}
-	writeJSONCompressed(w, r, http.StatusOK, res, false)
+	writeJSONCompressed(w, r, http.StatusOK, res, true)
 }
 
-func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"swarms": []swarmListSummary{}}, true)
+func (s *Server) handleGetSwarmBlackboard(w http.ResponseWriter, r *http.Request) {
+	swarms, ok := s.requireSwarms(w)
+	if !ok {
 		return
 	}
-	if queryBool(r.URL.Query(), "full") {
-		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"swarms": s.cfg.Swarms.ListSwarms()}, true)
+	res, err := s.querySwarmBlackboard(swarms, nil, r)
+	if err != nil {
+		logIfDiskError("swarm_blackboard", err)
+		writeErr(w, statusForSwarmErr(err, http.StatusBadRequest), err.Error())
 		return
 	}
-	raw := s.cfg.Swarms.ListSwarmSummaries()
+	writeJSONCompressed(w, r, http.StatusOK, res, true)
+}
+
+func (s *Server) getCachedSwarmList(m *swarm.Manager) ([]swarmListSummary, *cachedSwarmPayload, error) {
+	s.swarmListCache.mu.Lock()
+	startGen := s.swarmListCache.gen
+	valid := s.swarmListCache.valid && s.swarmListCache.payload != nil
+	items := s.swarmListCache.items
+	payload := s.swarmListCache.payload
+	s.swarmListCache.mu.Unlock()
+	if valid {
+		stale := false
+		for i := range items {
+			if items[i].Status == swarm.SwarmStatusActive && !items[i].Archived {
+				if s.swarmBlackboardCount(m, items[i].SwarmID) != items[i].BlackboardCount {
+					stale = true
+					break
+				}
+			}
+		}
+		if !stale {
+			return items, payload, nil
+		}
+	}
+
+	raw := m.ListSwarmSummaries()
 	out := make([]swarmListSummary, 0, len(raw))
 	for _, sum := range raw {
 		item := swarmListSummary{
@@ -293,11 +640,76 @@ func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 			TaskBuckets:        sum.TaskBuckets,
 		}
 		if sum.Status == swarm.SwarmStatusActive && !item.Archived {
-			item.BlackboardCount = s.swarmBlackboardCount(s.cfg.Swarms, sum.SwarmID)
+			item.BlackboardCount = s.swarmBlackboardCount(m, sum.SwarmID)
 		}
 		out = append(out, item)
 	}
-	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"swarms": out}, true)
+	rawBytes, err := json.Marshal(map[string]any{"swarms": out})
+	if err != nil {
+		return nil, nil, err
+	}
+	payload = &cachedSwarmPayload{raw: rawBytes, etag: computeETag(rawBytes)}
+
+	s.swarmListCache.mu.Lock()
+	if s.swarmListCache.gen == startGen {
+		s.swarmListCache.valid = true
+		s.swarmListCache.items = out
+		s.swarmListCache.payload = payload
+	}
+	s.swarmListCache.mu.Unlock()
+	return out, payload, nil
+}
+
+func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"swarms": []swarmListSummary{}}, true)
+		return
+	}
+	q := r.URL.Query()
+	if queryBool(q, "full") {
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"swarms": s.cfg.Swarms.ListSwarms()}, true)
+		return
+	}
+	items, payload, err := s.getCachedSwarmList(s.cfg.Swarms)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to encode swarm list")
+		return
+	}
+	limit, hasLimit := parseOptPosInt(q.Get("limit"))
+	offset, hasOffset := parseOptNonNegInt(q.Get("offset"))
+	if hasLimit || hasOffset {
+		start := offset
+		if start > len(items) {
+			start = len(items)
+		}
+		end := len(items)
+		if hasLimit && start+limit < end {
+			end = start + limit
+		}
+		page := items[start:end]
+		if page == nil {
+			page = []swarmListSummary{}
+		}
+		resp := map[string]any{
+			"swarms": page,
+			"total":  len(items),
+			"offset": start,
+		}
+		if hasLimit {
+			resp["limit"] = limit
+		}
+		writeJSONCompressed(w, r, http.StatusOK, resp, true)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Set("ETag", payload.etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if matchesETag(r, payload.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	writeEncodedJSONBytes(w, r, http.StatusOK, payload.raw, payload.gzipBytes)
 }
 
 func (s *Server) handleSwarmStats(w http.ResponseWriter, r *http.Request) {
@@ -322,29 +734,128 @@ func (s *Server) handleSwarmStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func convMembershipsViewKey(view, convID, member string, memberships []swarm.ConvMembership) string {
+	var sb strings.Builder
+	sb.WriteString("conv:")
+	sb.WriteString(view)
+	sb.WriteByte(':')
+	sb.WriteString(convID)
+	sb.WriteByte(':')
+	sb.WriteString(member)
+	for _, cm := range memberships {
+		sb.WriteByte('|')
+		sb.WriteString(cm.SwarmID)
+		sb.WriteByte(':')
+		sb.WriteString(cm.MemberName)
+		sb.WriteByte(':')
+		sb.WriteString(cm.Role)
+		sb.WriteByte(':')
+		sb.WriteString(strconv.Itoa(cm.Depth))
+	}
+	return sb.String()
+}
+
 func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Swarms == nil {
 		writeErr(w, http.StatusNotFound, "swarm manager unavailable")
 		return
 	}
+	m := s.cfg.Swarms
 	convID := r.PathValue("convId")
-	snap, member, ok := s.cfg.Swarms.ResolveByConversation(convID)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "no swarm linked to conversation")
+	q := r.URL.Query()
+	view := parseSwarmView(q.Get("view"))
+
+	var (
+		snap   *swarm.SwarmSnapshot
+		member string
+	)
+	if sid, ok := m.SwarmIDForConversation(convID); ok {
+		if ro, roOK := m.GetSwarmReadOnly(sid); roOK && ro != nil {
+			snap = ro
+			for _, mem := range snap.Members {
+				if mem != nil && mem.ConversationID == convID {
+					member = mem.Name
+					break
+				}
+			}
+		}
+	}
+	if snap == nil {
+		var resolved bool
+		snap, member, resolved = m.ResolveByConversation(convID)
+		if !resolved || snap == nil {
+			writeErr(w, http.StatusNotFound, "no swarm linked to conversation")
+			return
+		}
+	}
+
+	memberships := m.MembershipsForConversation(convID)
+	if len(memberships) == 0 {
+		memberships = m.AllMembershipsForConversation(convID)
+	}
+	_, scoped := execContextFromRequest(r)
+	operator := !scoped && convID == snap.CoordinatorConvID
+	bbCount := s.swarmBlackboardCount(m, snap.SwarmID)
+
+	cache := s.snapshotCache
+	var invEpoch uint64
+	if cache != nil {
+		invEpoch = cache.epochFor(snap.SwarmID)
+	}
+	key := makeSwarmSnapshotCacheKey(snap, convMembershipsViewKey(view, convID, member, memberships), operator, bbCount, invEpoch)
+	etag := key.etag()
+
+	if matchesETag(r, etag) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	ready, _ := s.cfg.Swarms.ReadyTasks(snap.SwarmID)
-	memberships := s.cfg.Swarms.MembershipsForConversation(convID)
-	if len(memberships) == 0 {
-		memberships = s.cfg.Swarms.AllMembershipsForConversation(convID)
+	if view == swarmViewUI {
+		if sinceSeq, hasSince := parseSinceSeq(q); hasSince {
+			if s.serveSwarmUIDelta(w, r, m, snap, cache, sinceSeq, invEpoch, bbCount) {
+				return
+			}
+		}
 	}
-	response := swarmOutcomeResponse(s.cfg.Swarms, snap, r)
-	response["member"] = member
-	response["ready_tasks"] = ready
-	response["memberships"] = memberships
-	response["orphan_hints"] = nonNilSlice(swarm.DetectOrphanTaskHints(snap))
-	response["blackboard_count"] = s.swarmBlackboardCount(s.cfg.Swarms, snap.SwarmID)
-	writeJSON(w, http.StatusOK, response)
+
+	build := func() (*cachedSwarmPayload, error) {
+		response := buildSwarmDetailResponse(m, snap, r, view, bbCount)
+		response["member"] = member
+		response["memberships"] = nonNilSlice(memberships)
+		raw, err := json.Marshal(response)
+		if err != nil {
+			return nil, err
+		}
+		if cache != nil && view == swarmViewUI {
+			if proj, ok := response["swarm"].(*uiSwarmSnapshot); ok && proj != nil {
+				cache.putUIBaseline(proj, invEpoch, int64(len(raw)))
+			}
+		}
+		return &cachedSwarmPayload{raw: raw, etag: etag}, nil
+	}
+
+	var (
+		entry *cachedSwarmPayload
+		err   error
+	)
+	if cache != nil {
+		entry, err = cache.getOrBuild(key, build)
+	} else {
+		entry, err = build()
+	}
+	if err != nil {
+		log.Printf("[nectere/error] marshal_conv_swarm conv=%s swarm=%s view=%q err=%v", convID, snap.SwarmID, view, err)
+		writeErr(w, http.StatusInternalServerError, "failed to encode swarm")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	writeEncodedJSONBytes(w, r, http.StatusOK, entry.raw, entry.gzipBytes)
 }
 
 func (s *Server) querySwarmBoard(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
@@ -359,20 +870,42 @@ func (s *Server) querySwarmBoard(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *ht
 	if k := strings.TrimSpace(q.Get("kind")); k != "" {
 		kinds = []string{k}
 	}
+	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
+	switch format {
+	case "compact", "full":
+	case "":
+		if parseSwarmView(q.Get("view")) == swarmViewUI {
+			format = "compact"
+		} else {
+			format = "full"
+		}
+	default:
+		format = "full"
+	}
 	return m.ReadBoardWithOptions(swarm.ReadBoardOptions{
 		SwarmID: r.PathValue("id"), SinceSeq: since, SinceSeqExplicit: true,
 		UnreadOnly: &unreadFalse, Tail: &tail,
 		Author: q.Get("author"), TaskName: q.Get("task"), AccordGateID: q.Get("accord"),
 		Channel: q.Get("channel"), ThreadID: q.Get("thread_id"), Intent: q.Get("intent"),
-		Kinds: kinds, Format: "full", Limit: limit,
+		Kinds: kinds, Format: format, Limit: limit,
 	})
 }
 
 func (s *Server) querySwarmBlackboard(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 	id, q := r.PathValue("id"), r.URL.Query()
-	req := swarm.QueryBlackboardRequest{SwarmID: id, Kind: q.Get("kind"), Domain: q.Get("domain"), Status: q.Get("status"), FilePrefix: queryFirst(q, "file", "file_prefix")}
+	req := swarm.QueryBlackboardRequest{
+		SwarmID:    id,
+		Kind:       q.Get("kind"),
+		Domain:     q.Get("domain"),
+		Status:     q.Get("status"),
+		FilePrefix: queryFirst(q, "file", "file_prefix"),
+		Limit:      defaultBlackboardLimit,
+	}
 	req.SinceSeq, _ = strconv.ParseUint(strings.TrimSpace(q.Get("since_seq")), 10, 64)
 	if n, ok := parseOptPosInt(q.Get("limit")); ok {
+		if n > maxBlackboardLimit {
+			n = maxBlackboardLimit
+		}
 		req.Limit = n
 	}
 	if strings.TrimSpace(q.Get("include_ancestors")) != "" {
@@ -384,6 +917,57 @@ func (s *Server) querySwarmBlackboard(m *swarm.Manager, _ *swarm.SwarmSnapshot, 
 		return nil, err
 	}
 	return map[string]any{"swarm_id": id, "entries": nonNilSlice(entries)}, nil
+}
+
+func (s *Server) onMCPToolSuccess(name string, boundArgs map[string]any, res mcp.CallResult) {
+	normTool := mcp.NormalizeToolName(name)
+	var bbEntry *swarm.BlackboardEntry
+	var hasBBEntry bool
+	if normTool == "nex_blackboard_put" {
+		bbEntry, hasBBEntry = extractBlackboardEntry(res.StructuredContent)
+	}
+	if normTool == "nex_blackboard_put" || normTool == "nex_external_effect" || normTool == "nex_proof_export" {
+		sid, _ := boundArgs["swarm_id"].(string)
+		sid = strings.TrimSpace(sid)
+		if sid == "" && hasBBEntry {
+			sid = strings.TrimSpace(bbEntry.SwarmID)
+		}
+		if normTool == "nex_proof_export" && (sid == "" || boundArgs["recursive"] == true) {
+			s.clearSwarmSnapshotCache()
+		} else if sid != "" {
+			s.invalidateSwarmSnapshotCache(sid)
+		} else {
+			s.invalidateSwarmListCache()
+		}
+	}
+	if s.events != nil && s.events.ActiveCount() > 0 {
+		if boundArgs["set_ui_prefs"] != nil {
+			prefs := s.currentUIPrefs()
+			if p, ok := res.Meta["ui_prefs"].(mcp.UIPrefs); ok {
+				prefs = p
+			} else if p, ok := res.Meta["ui_prefs"].(*mcp.UIPrefs); ok && p != nil {
+				prefs = *p
+			}
+			s.events.PublishPrefs(prefs)
+		}
+		if normTool == "nex_blackboard_put" {
+			swarmID := ""
+			if hasBBEntry {
+				swarmID = strings.TrimSpace(bbEntry.SwarmID)
+			}
+			if swarmID == "" {
+				swarmID, _ = boundArgs["swarm_id"].(string)
+				swarmID = strings.TrimSpace(swarmID)
+			}
+			if swarmID != "" {
+				var evEntry any
+				if hasBBEntry {
+					evEntry = bbEntry
+				}
+				s.events.PublishBlackboard(swarmID, s.swarmBlackboardCount(s.cfg.Swarms, swarmID), evEntry)
+			}
+		}
+	}
 }
 
 func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
@@ -432,50 +1016,7 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", req.Name, res.IsError, dur.Milliseconds())
 	}
 	if !res.IsError {
-		normTool := mcp.NormalizeToolName(req.Name)
-		if normTool == "nex_blackboard_put" || normTool == "nex_external_effect" || normTool == "nex_proof_export" {
-			sid, _ := boundArgs["swarm_id"].(string)
-			sid = strings.TrimSpace(sid)
-			if sid == "" && normTool == "nex_blackboard_put" {
-				if entry, hasEntry := extractBlackboardEntry(res.StructuredContent); hasEntry {
-					sid = strings.TrimSpace(entry.SwarmID)
-				}
-			}
-			if normTool == "nex_proof_export" && (sid == "" || boundArgs["recursive"] == true) {
-				s.clearSwarmSnapshotCache()
-			} else if sid != "" {
-				s.invalidateSwarmSnapshotCache(sid)
-			}
-		}
-		if s.events.ActiveCount() > 0 {
-			if boundArgs["set_ui_prefs"] != nil {
-				prefs := s.currentUIPrefs()
-				if p, ok := res.Meta["ui_prefs"].(mcp.UIPrefs); ok {
-					prefs = p
-				} else if p, ok := res.Meta["ui_prefs"].(*mcp.UIPrefs); ok && p != nil {
-					prefs = *p
-				}
-				s.events.PublishPrefs(prefs)
-			}
-			if normTool == "nex_blackboard_put" {
-				entry, hasEntry := extractBlackboardEntry(res.StructuredContent)
-				swarmID := ""
-				if hasEntry {
-					swarmID = strings.TrimSpace(entry.SwarmID)
-				}
-				if swarmID == "" {
-					swarmID, _ = boundArgs["swarm_id"].(string)
-					swarmID = strings.TrimSpace(swarmID)
-				}
-				if swarmID != "" {
-					var evEntry any
-					if hasEntry {
-						evEntry = entry
-					}
-					s.events.PublishBlackboard(swarmID, s.swarmBlackboardCount(s.cfg.Swarms, swarmID), evEntry)
-				}
-			}
-		}
+		s.onMCPToolSuccess(req.Name, boundArgs, res)
 	}
 	writeJSON(w, http.StatusOK, res)
 }

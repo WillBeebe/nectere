@@ -344,6 +344,31 @@ func (m *Manager) loadExistingRuns() {
 	}
 }
 
+// CountRuns returns the total number of known runs (resident + indexed cold runs)
+// and how many are currently running without cloning any RunState.
+func (m *Manager) CountRuns() (total int, active int) {
+	if m == nil {
+		return 0, 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	total = len(m.runs)
+	for _, r := range m.runs {
+		if r != nil && r.Status == RunStatusRunning {
+			active++
+		}
+	}
+	for id, sum := range m.runIndex {
+		if _, inMem := m.runs[id]; !inMem {
+			total++
+			if sum.Status == RunStatusRunning {
+				active++
+			}
+		}
+	}
+	return total, active
+}
+
 // ListRuns returns deep-cloned active run snapshots and lightweight summaries for cold runs, sorted newest first.
 func (m *Manager) ListRuns() []*RunState {
 	m.mu.Lock()

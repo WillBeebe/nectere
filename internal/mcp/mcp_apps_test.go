@@ -2111,3 +2111,184 @@ runPromise((async () => {
 })());
 `)
 }
+
+func TestMCPApp_ScaleParityAndSupersededTeardown(t *testing.T) {
+	for _, uri := range []string{MCPAppSwarmCardURI, MCPAppProofCardURI, MCPAppMeshCardURI} {
+		res, err := ReadMCPAppResource(uri)
+		if err != nil {
+			t.Fatalf("ReadMCPAppResource(%s): %v", uri, err)
+		}
+		if len(res.Text) > MCPAppMaxHTMLBytes {
+			t.Fatalf("%s exceeds %d bytes (%d)", uri, MCPAppMaxHTMLBytes, len(res.Text))
+		}
+	}
+
+	swarmRes, err := ReadMCPAppResource(MCPAppSwarmCardURI)
+	if err != nil {
+		t.Fatalf("ReadMCPAppResource(swarm): %v", err)
+	}
+	swarmHTML := swarmRes.Text
+	for _, want := range []string{
+		"GYRO_MAX_ACTIVE=8",
+		"GYRO_MAX_DPR=1.5",
+		"LAYOUT_MAX_PER_ROW=6",
+		"IntersectionObserver",
+		"gyroPlateCache",
+		"gyroDotCache",
+		"after_seq",
+		"status_digest",
+		`html[data-pb="1"]`,
+		"BroadcastChannel",
+		`closest?.("[data-step-key]")`,
+	} {
+		if !strings.Contains(swarmHTML, want) {
+			t.Fatalf("swarm-card missing %q", want)
+		}
+	}
+	if strings.Contains(swarmHTML, `querySelectorAll("[data-step-key]").forEach((b)=>b.addEventListener`) {
+		t.Fatalf("swarm-card must use delegated step-bar click listener instead of per-element listeners")
+	}
+	if strings.Contains(swarmHTML, "backdrop-filter") {
+		t.Fatalf("swarm-card must not contain backdrop-filter")
+	}
+
+	proofRes, err := ReadMCPAppResource(MCPAppProofCardURI)
+	if err != nil {
+		t.Fatalf("ReadMCPAppResource(proof): %v", err)
+	}
+	proofHTML := proofRes.Text
+	for _, want := range []string{"PROOF_SEC_CAP = 30", "VER_SEGS_CAP = 48", "data-proof-more"} {
+		if !strings.Contains(proofHTML, want) {
+			t.Fatalf("proof-card missing %q", want)
+		}
+	}
+
+	meshRes, err := ReadMCPAppResource(MCPAppMeshCardURI)
+	if err != nil {
+		t.Fatalf("ReadMCPAppResource(mesh): %v", err)
+	}
+	meshHTML := meshRes.Text
+	if !strings.Contains(meshHTML, "visibilitychange") {
+		t.Fatalf("mesh-card missing visibilitychange polling pause")
+	}
+
+	gjsPath, err := exec.LookPath("gjs")
+	if err != nil {
+		t.Skip("gjs not installed; skipping MCP card scale parity JS runtime test")
+	}
+	sStart := strings.Index(swarmHTML, "<script>")
+	sEnd := strings.LastIndex(swarmHTML, "</script>")
+	if sStart < 0 || sEnd <= sStart {
+		t.Fatalf("swarm-card missing <script> block")
+	}
+	swarmScript := swarmHTML[sStart+len("<script>") : sEnd]
+	script := `
+const assert = (cond, msg) => { if (!cond) throw new Error("ASSERTION FAILED: " + msg); };
+const bcPeers = [];
+globalThis.BroadcastChannel = class {
+  constructor(name) { this.name = name; this.onmessage = null; bcPeers.push(this); }
+  postMessage(data) { for (const p of bcPeers) if (p !== this && p.name === this.name && p.onmessage) p.onmessage({ data }); }
+  close() {}
+};
+const createdCanvases = [];
+const noop = () => {};
+const mkCtx = () => ({
+  setTransform: noop, clearRect: noop, beginPath: noop, moveTo: noop, lineTo: noop,
+  closePath: noop, arc: noop, rect: noop, roundRect: noop, fill: noop, stroke: noop,
+  save: noop, restore: noop, drawImage: noop,
+  createRadialGradient: () => ({ addColorStop: noop }),
+  createLinearGradient: () => ({ addColorStop: noop }),
+});
+const elMap = {};
+const mkEl = (id, tag) => {
+  const attrs = {}, listeners = {};
+  const tUpper = (tag || "DIV").toUpperCase();
+  const el = {
+    id, tagName: tUpper, style: { setProperty() {}, removeProperty() {} },
+    className: "", textContent: "", innerHTML: "", children: [], width: 0, height: 0, isConnected: true,
+    classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, toggle(c, b) { b ? this._s.add(c) : this._s.delete(c); }, contains(c) { return this._s.has(c); } },
+    setAttribute(k, v) { attrs[k] = String(v); }, getAttribute(k) { return attrs[k] ?? null; }, removeAttribute(k) { delete attrs[k]; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    _listeners: listeners,
+    appendChild(c) { el.children.push(c); return c; }, append(...cs) { el.children.push(...cs); },
+    querySelector() { return null; }, querySelectorAll() { return []; },
+    getBoundingClientRect() { return { width: 640, height: 320 }; },
+    get firstChild() { return el.children[0] || (el.innerHTML ? {} : null); },
+  };
+  if (tUpper === "CANVAS") {
+    el.getContext = () => mkCtx();
+    createdCanvases.push(el);
+  }
+  if (id) elMap[id] = el;
+  return el;
+};
+mkEl("app"); mkEl("content"); mkEl("action-note"); mkEl("graph-viewport");
+let msgHandler = null;
+globalThis.document = {
+  hidden: false, visibilityState: "visible",
+  documentElement: mkEl("html", "html"), body: mkEl("body", "body"), head: mkEl("head", "head"),
+  getElementById: (id) => elMap[id] || null,
+  createElement: (t) => mkEl("", t), createElementNS: (_ns, t) => mkEl("", t),
+  addEventListener() {},
+};
+globalThis.window = globalThis;
+globalThis.parent = { postMessage() {} };
+globalThis.addEventListener = (ev, fn) => { if (ev === "message") msgHandler = fn; };
+globalThis.setTimeout = () => 1; globalThis.clearTimeout = () => {};
+globalThis.setInterval = () => 1; globalThis.clearInterval = () => {};
+globalThis.requestAnimationFrame = () => 1; globalThis.cancelAnimationFrame = () => {};
+` + swarmScript + `
+const C = window.__nectereCard;
+assert(C.GYRO_MAX_ACTIVE === 8, "GYRO_MAX_ACTIVE must be 8");
+assert(C.GYRO_MAX_DPR === 1.5, "GYRO_MAX_DPR must be 1.5");
+assert(C.LAYOUT_MAX_PER_ROW === 6, "LAYOUT_MAX_PER_ROW must be 6");
+assert(C.MAX_CARD_NODES === 64 && C.MAX_CARD_EDGES === 128, "node/edge caps 64/128");
+const wideNodes = Array.from({ length: 14 }, (_, i) => ({ key: "t:" + i }));
+const lay = C.layoutGraph(wideNodes, [], "TD", 620);
+const ys = new Set(Array.from(lay.pos.values()).map((p) => p.y));
+assert(ys.size >= 3, "14 nodes in one layer must wrap into >=3 rows at maxPerRow=6, got " + ys.size);
+assert((elMap.content._listeners.click || []).length === 1, "contentEl must have 1 delegated click listener");
+
+// Verify gyro canvases zero on loading, isError&&!norm, and !norm.
+const emitResult = (params) => msgHandler({ source: window.parent, data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params } });
+const physicsSwarm = {
+  _meta: { card_gen: 1, latest_card_gen: 1, ui_prefs: { model_icon_pack: "physics" } },
+  structuredContent: {
+    swarm: {
+      swarm_id: "swm-zero-1", title: "Zero Test", status: "active",
+      task_order: ["t1"], tasks: { t1: { name: "t1", status: "active", assignee: "w1" } },
+      members: { w1: { name: "w1", role: "worker", model_label: "Titanium" } },
+    },
+    ready_tasks: []
+  }
+};
+emitResult(physicsSwarm);
+assert(createdCanvases.some((c) => c.width > 0 && c.height > 0), "expected active gyro canvas");
+emitResult({ isError: true, content: [{ type: "text", text: "boom" }] });
+assert(createdCanvases.every((c) => c.width === 0 && c.height === 0), "isError && !norm must zero all canvases");
+
+emitResult(physicsSwarm);
+assert(createdCanvases.some((c) => c.width > 0), "expected gyro canvas re-created");
+emitResult({ content: [{ type: "text", text: "plain text only" }] });
+assert(createdCanvases.every((c) => c.width === 0 && c.height === 0), "!norm must zero all canvases");
+
+// Verify loading clears canvases when triggered (before tr is set, i.e., fresh mount).
+msgHandler({ source: window.parent, data: { jsonrpc: "2.0", method: "ui/resource-teardown", id: 99 } });
+msgHandler({ source: window.parent, data: { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { swarm_id: "swm-zero-1" } } } });
+assert(createdCanvases.every((c) => c.width === 0 && c.height === 0), "loading path must leave canvases zeroed");
+
+// Verify delegated step-key click selects task:t1 via closest().
+emitResult(physicsSwarm);
+const stepBtn = { getAttribute: (k) => (k === "data-step-key" ? "task:t1" : null), closest: (s) => (s === "[data-step-key]" ? stepBtn : null) };
+elMap.content._listeners.click[0]({ target: stepBtn });
+assert(elMap.content.innerHTML.includes("t1") && elMap.content.innerHTML.includes("inspector"), "delegated click must select task and render inspector");
+`
+	tmp := filepath.Join(t.TempDir(), "scale_parity.js")
+	if err := os.WriteFile(tmp, []byte(script), 0o600); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	out, err := exec.Command(gjsPath, tmp).CombinedOutput()
+	if err != nil {
+		t.Fatalf("gjs scale parity test failed: %v\n%s", err, string(out))
+	}
+}

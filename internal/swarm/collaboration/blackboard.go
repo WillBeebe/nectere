@@ -1,6 +1,8 @@
 package collaboration
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -95,6 +99,43 @@ type BlackboardEntry = model.BlackboardEntry
 type BlackboardQuery = model.BlackboardQuery
 
 type BlackboardPersistence = state.BlackboardPersistence
+
+// BlackboardCounter is an optional fast-path interface for persistence backends
+// that can count blackboard entries without decoding entry_json payloads.
+type BlackboardCounter interface {
+	CountBlackboard(swarmID string) (int, error)
+}
+
+// CountJSONLBlackboardLines counts non-empty JSONL lines in path without
+// unmarshaling any entry payloads. Missing files return (0, nil).
+func CountJSONLBlackboardLines(path string) (int, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return 0, nil
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	br := bufio.NewReaderSize(f, 32*1024)
+	count := 0
+	for {
+		line, rErr := br.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			count++
+		}
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				return count, nil
+			}
+			return count, rErr
+		}
+	}
+}
 
 type JSONLBlackboardPersistence = flatfile.JSONLBlackboardPersistence
 

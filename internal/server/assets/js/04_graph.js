@@ -272,22 +272,50 @@
   }
 
   function drawGyroCore(ctx, spec, cx, cy, s, c1, c2, core, coreHex, t) {
-    G.drawGyroCore(ctx, spec, cx, cy, s, c1, c2, core, coreHex, t);
+    G.drawGyroCore?.(ctx, spec, cx, cy, s, c1, c2, core, coreHex, t);
+  }
+
+  function zeroCanvas(cv) {
+    if (!cv) return;
+    try { if (cv.width !== 0) cv.width = 0; if (cv.height !== 0) cv.height = 0; } catch (_) {}
+  }
+
+  let celestialChunkRequested = false;
+  const hasCelestialRenderer = () => Boolean(N._graphCelestial?.draw || N.celestial?.draw || N._celestialLoaded);
+  const releaseCelestial = () => { (N.celestial?.release || N._graphCelestial?.release)?.(); };
+  function maybeLoadCelestialChunk(elKey) {
+    if (celestialChunkRequested || hasCelestialRenderer() || typeof N.chunks?.load !== 'function') return;
+    const key = String(elKey || '').toLowerCase();
+    if (!key) return;
+    const plasma = N.fmt?.ELEMENT_PLASMA?.[key];
+    if (!plasma?.celestial && key !== 'astra' && key !== 'sol' && key !== 'terra' && key !== 'luna') return;
+    celestialChunkRequested = true;
+    Promise.resolve(N.chunks.load('celestial')).then((ok) => {
+      if (ok && hasCelestialRenderer()) { redrawAllGyroCanvases(); gyroSchedule(); }
+      else celestialChunkRequested = false;
+    }).catch(() => { celestialChunkRequested = false; });
   }
 
   const gyroSpriteCache = new Map();
   const GYRO_SPRITE_MAX = 48;
+  function clearGyroSpriteCache() {
+    for (const old of gyroSpriteCache.values()) zeroCanvas(old);
+    gyroSpriteCache.clear();
+  }
   function gyroSpriteGet(key, builder) {
     const hit = gyroSpriteCache.get(key);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) {
+      gyroSpriteCache.delete(key);
+      gyroSpriteCache.set(key, hit);
+      return hit;
+    }
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
     try {
       const sprite = builder();
       if (!sprite) return null;
       if (gyroSpriteCache.size >= GYRO_SPRITE_MAX) {
         const oldest = gyroSpriteCache.keys().next().value;
-        const old = gyroSpriteCache.get(oldest);
-        if (old) { old.width = 0; old.height = 0; }
+        zeroCanvas(gyroSpriteCache.get(oldest));
         gyroSpriteCache.delete(oldest);
       }
       gyroSpriteCache.set(key, sprite);
@@ -396,12 +424,62 @@
     ];
   }
 
-  // Reusable scratch pool to keep drawGyroElement virtually zero-allocation per frame
+  function strokeGyroRingHalf(ctx, cx, cy, r, cosX, sinX, cosZ, sinZ, ringSteps, stepAng, isFront, strokeStyle, lineWidth) {
+    ctx.beginPath();
+    let prevX = 0, prevY = 0, prevZ = 0;
+    for (let k = 0; k <= ringSteps; k++) {
+      const ang = k * stepAng;
+      const x0 = r * Math.cos(ang), y0 = r * Math.sin(ang);
+      const y1 = y0 * cosX, z1 = y0 * sinX;
+      const px = cx + x0 * cosZ - y1 * sinZ, py = cy + x0 * sinZ + y1 * cosZ;
+      if (k > 0 && (isFront ? (prevZ + z1) >= 0 : (prevZ + z1) < 0)) { ctx.moveTo(prevX, prevY); ctx.lineTo(px, py); }
+      prevX = px; prevY = py; prevZ = z1;
+    }
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+  }
+
+  function drawGyroTrails(ctx, ptCount, b, isFront) {
+    const aMul = isFront ? 0.52 : 0.28;
+    const dOff = isFront ? 0.5 : 0.4;
+    const dSpan = isFront ? 0.5 : 0.6;
+    const wMin = isFront ? 0.65 : 0.55;
+    const wOff = isFront ? 0.78 : 0.65;
+    const wSpan = isFront ? 0.42 : 0.35;
+    for (let i = 0; i < ptCount; i++) {
+      const pt = gyroPtPool[i];
+      if (!isFront && pt.z >= 0) break;
+      if ((isFront && pt.z < 0) || !pt.hasTrail) continue;
+      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      ctx.lineTo(pt.tx, pt.ty);
+      ctx.strokeStyle = rgbA(pt.col, aMul * pt.lum * (dOff + depth * dSpan) * b);
+      ctx.lineWidth = Math.max(wMin, pt.baseDot * (wOff + depth * wSpan));
+      ctx.stroke();
+    }
+  }
+  function drawGyroDots(ctx, ptCount, core, coreHex, pAlphaMul, haloBoost, isFront) {
+    for (let i = 0; i < ptCount; i++) {
+      const pt = gyroPtPool[i];
+      if (!isFront && pt.z >= 0) break;
+      if (isFront && pt.z < 0) continue;
+      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
+      const rad = pt.baseDot * (isFront ? (0.70 + depth * 0.56) : (0.64 + depth * 0.52));
+      const alpha = pt.lum * (isFront ? (0.52 + depth * 0.48) : (0.24 + depth * 0.52)) * pAlphaMul;
+      const glow = (isFront ? (2.35 + depth * 0.85) : 2.0) * haloBoost;
+      drawGyroElectron(ctx, pt.x, pt.y, rad, pt.col, core, coreHex, alpha, glow);
+    }
+  }
   const gyroPtPool = [];
   function drawGyroElement(ctx, s, spec, t, isLight, brightArg, sharedT) {
     const b = Math.max(0.2, Math.min(2.0, Number(brightArg) > 0 ? Number(brightArg) : getPlasmaBrightnessFactor()));
-    if (spec.celestial && N._graphCelestial?.draw?.(ctx, s, spec.key, sharedT !== undefined ? sharedT : t, t, isLight, b)) {
-      return;
+    if (spec.celestial) {
+      const st = sharedT !== undefined ? sharedT : t;
+      if (N._graphCelestial?.draw?.(ctx, s, spec.key, st, t, isLight, b)) return;
+      if (!N._graphCelestial?.draw && N.celestial?.draw?.(ctx, spec.key, s, st, isLight, b)) return;
+      maybeLoadCelestialChunk(spec.key);
     }
     const hi = Math.max(0, b - 1);
     const bKey = Math.round(b * 20);
@@ -456,29 +534,7 @@
 
       if (!isSmall || pl.lum >= 0.45) {
         const lw = Math.max(0.55, s * (pl.outer ? 0.012 : (isDense ? 0.006 : 0.008)));
-        ctx.beginPath();
-        let prevX = 0;
-        let prevY = 0;
-        let prevZ = 0;
-        for (let k = 0; k <= ringSteps; k++) {
-          const ang = k * stepAng;
-          const x0 = r * Math.cos(ang);
-          const y0 = r * Math.sin(ang);
-          const y1 = y0 * cosX;
-          const z1 = y0 * sinX;
-          const px = cx + x0 * cosZ - y1 * sinZ;
-          const py = cy + x0 * sinZ + y1 * cosZ;
-          if (k > 0 && (prevZ + z1) < 0) {
-            ctx.moveTo(prevX, prevY);
-            ctx.lineTo(px, py);
-          }
-          prevX = px;
-          prevY = py;
-          prevZ = z1;
-        }
-        ctx.strokeStyle = rgbA(col, (pl.outer ? 0.16 : 0.07) * pl.lum * b);
-        ctx.lineWidth = lw * 0.85;
-        ctx.stroke();
+        strokeGyroRingHalf(ctx, cx, cy, r, cosX, sinX, cosZ, sinZ, ringSteps, stepAng, false, rgbA(col, (pl.outer ? 0.16 : 0.07) * pl.lum * b), lw * 0.85);
       }
 
       const outerDotFrac = pl.count <= 2 ? 0.036 : 0.026;
@@ -523,31 +579,17 @@
         ptCount += 1;
       }
     }
-    gyroPtPool.length = ptCount;
-    if (ptCount > 1) gyroPtPool.sort((a, bPt) => a.z - bPt.z);
+    for (let i = 1; i < ptCount; i++) {
+      const cur = gyroPtPool[i];
+      let j = i - 1;
+      while (j >= 0 && gyroPtPool[j].z > cur.z) { gyroPtPool[j + 1] = gyroPtPool[j]; j -= 1; }
+      gyroPtPool[j + 1] = cur;
+    }
 
     // 2. Back trails + back orbital dots
-    for (let i = 0; i < ptCount; i++) {
-      const pt = gyroPtPool[i];
-      if (pt.z >= 0) break;
-      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
-      if (pt.hasTrail) {
-        ctx.beginPath();
-        ctx.moveTo(pt.x, pt.y);
-        ctx.lineTo(pt.tx, pt.ty);
-        ctx.strokeStyle = rgbA(pt.col, 0.28 * pt.lum * (0.4 + depth * 0.6) * b);
-        ctx.lineWidth = Math.max(0.55, pt.baseDot * (0.65 + depth * 0.35));
-        ctx.stroke();
-      }
-    }
+    drawGyroTrails(ctx, ptCount, b, false);
     ctx.restore();
-
-    for (let i = 0; i < ptCount; i++) {
-      const pt = gyroPtPool[i];
-      if (pt.z >= 0) break;
-      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
-      drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.64 + depth * 0.52), pt.col, core, coreHex, pt.lum * (0.24 + depth * 0.52) * pAlphaMul, 2.0 * haloBoost);
-    }
+    drawGyroDots(ctx, ptCount, core, coreHex, pAlphaMul, haloBoost, false);
 
     // 3. Central nucleus / core
     ctx.save();
@@ -583,56 +625,21 @@
       const cosZ = Math.cos(tz);
       const sinZ = Math.sin(tz);
       const lw = Math.max(0.55, s * (pl.outer ? 0.012 : (isDense ? 0.006 : 0.008)));
-      ctx.beginPath();
-      let prevX = 0;
-      let prevY = 0;
-      let prevZ = 0;
-      for (let k = 0; k <= ringSteps; k++) {
-        const ang = k * stepAng;
-        const x0 = r * Math.cos(ang);
-        const y0 = r * Math.sin(ang);
-        const y1 = y0 * cosX;
-        const z1 = y0 * sinX;
-        const px = cx + x0 * cosZ - y1 * sinZ;
-        const py = cy + x0 * sinZ + y1 * cosZ;
-        if (k > 0 && (prevZ + z1) >= 0) {
-          ctx.moveTo(prevX, prevY);
-          ctx.lineTo(px, py);
-        }
-        prevX = px;
-        prevY = py;
-        prevZ = z1;
-      }
-      ctx.strokeStyle = rgbA(col, (pl.outer ? 0.34 : 0.15) * pl.lum * b);
-      ctx.lineWidth = lw * 1.1;
-      ctx.stroke();
+      strokeGyroRingHalf(ctx, cx, cy, r, cosX, sinX, cosZ, sinZ, ringSteps, stepAng, true, rgbA(col, (pl.outer ? 0.34 : 0.15) * pl.lum * b), lw * 1.1);
     }
-    for (let i = 0; i < ptCount; i++) {
-      const pt = gyroPtPool[i];
-      if (pt.z < 0 || !pt.hasTrail) continue;
-      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
-      ctx.beginPath();
-      ctx.moveTo(pt.x, pt.y);
-      ctx.lineTo(pt.tx, pt.ty);
-      ctx.strokeStyle = rgbA(pt.col, 0.52 * pt.lum * (0.5 + depth * 0.5) * b);
-      ctx.lineWidth = Math.max(0.65, pt.baseDot * (0.78 + depth * 0.42));
-      ctx.stroke();
-    }
+    drawGyroTrails(ctx, ptCount, b, true);
     ctx.restore();
 
     // 5. Front orbital dots
-    for (let i = 0; i < ptCount; i++) {
-      const pt = gyroPtPool[i];
-      if (pt.z < 0) continue;
-      const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
-      drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.70 + depth * 0.56), pt.col, core, coreHex, pt.lum * (0.52 + depth * 0.48) * pAlphaMul, (2.35 + depth * 0.85) * haloBoost);
-    }
+    drawGyroDots(ctx, ptCount, core, coreHex, pAlphaMul, haloBoost, true);
   }
 
   const HAS_CANVAS = (() => {
     try {
       const c = typeof document !== 'undefined' && typeof document.createElement === 'function' ? document.createElement('canvas') : null;
-      return Boolean(c && typeof c.getContext === 'function' && c.getContext('2d'));
+      const ok = Boolean(c && typeof c.getContext === 'function' && c.getContext('2d'));
+      zeroCanvas(c);
+      return ok;
     } catch (_) { return false; }
   })();
   const isLightMode = () => Boolean(
@@ -719,24 +726,46 @@
   };
   N.visibility = visibilityApi;
 
-  let detailObsEl = null;
-  let detailMo = null;
-  function ensureDetailObserver() {
-    const dlg = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
-      ? document.getElementById('plan-detail') : null;
-    if (!dlg || !dlg.isConnected || dlg === detailObsEl) return;
-    detailMo?.disconnect();
-    detailMo = null;
-    detailObsEl = dlg;
-    const notify = () => {
-      const open = Boolean(dlg.open);
-      if (!open) gyroSchedule();
-      for (const fn of [...detailSubscribers]) { try { fn(open); } catch (_) {} }
-    };
-    if (typeof root.MutationObserver === 'function') {
-      try { detailMo = new root.MutationObserver(notify); detailMo.observe(dlg, { attributes: true, attributeFilter: ['open'] }); } catch (_) {}
+  const MODAL_DIALOG_IDS = ['plan-detail', 'sw-outcome', 'confirm-dialog'];
+  const MODAL_DIALOG_OPEN_SEL = '#plan-detail, #sw-outcome, #confirm-dialog, dialog[open]';
+  const detailObserved = new Map();
+  let lastDetailOpen = false;
+  function isPlanDetailOpen() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return false;
+    for (let i = 0; i < MODAL_DIALOG_IDS.length; i++) {
+      const dlg = document.getElementById(MODAL_DIALOG_IDS[i]);
+      if (dlg && dlg.isConnected !== false && dlg.open) return true;
     }
-    dlg.addEventListener?.('close', notify);
+    return false;
+  }
+  function notifyDetailChange() {
+    const open = isPlanDetailOpen();
+    if (open === lastDetailOpen) return;
+    lastDetailOpen = open;
+    if (!open) gyroSchedule();
+    for (const fn of [...detailSubscribers]) { try { fn(open); } catch (_) {} }
+  }
+  function ensureDetailObserver() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    for (const [id, rec] of detailObserved.entries()) {
+      if (!rec.el?.isConnected) {
+        rec.mo?.disconnect?.();
+        rec.el?.removeEventListener?.('close', notifyDetailChange);
+        detailObserved.delete(id);
+      }
+    }
+    for (let i = 0; i < MODAL_DIALOG_IDS.length; i++) {
+      const id = MODAL_DIALOG_IDS[i];
+      const dlg = document.getElementById(id);
+      if (!dlg || !dlg.isConnected || detailObserved.get(id)?.el === dlg) continue;
+      let mo = null;
+      if (typeof root.MutationObserver === 'function') {
+        try { mo = new root.MutationObserver(notifyDetailChange); mo.observe(dlg, { attributes: true, attributeFilter: ['open'] }); } catch (_) {}
+      }
+      dlg.addEventListener?.('close', notifyDetailChange);
+      detailObserved.set(id, { el: dlg, mo });
+    }
+    lastDetailOpen = isPlanDetailOpen();
   }
   const subscribeDetail = (fn) => {
     if (typeof fn !== 'function') return () => {};
@@ -820,18 +849,13 @@
   }
 
   const GYRO_HIDDEN_SEL = '.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]';
-  function isPlanDetailOpen() {
-    const dlg = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
-      ? document.getElementById('plan-detail') : null;
-    return Boolean(dlg && dlg.open);
-  }
   function isGyroHidden(el, detailOpenArg) {
     if (!el || typeof el.closest !== 'function') return false;
     if (el.closest(GYRO_HIDDEN_SEL)) return true;
     const ownDialog = el.closest('dialog');
     if (ownDialog && !ownDialog.open) return true;
     const detailOpen = detailOpenArg !== undefined ? detailOpenArg : isPlanDetailOpen();
-    if (detailOpen && !el.closest('#plan-detail, dialog[open]')) return true;
+    if (detailOpen && !el.closest(MODAL_DIALOG_OPEN_SEL)) return true;
     return false;
   }
 
@@ -945,8 +969,18 @@
     gyroTimer = 0;
   }
 
+  const GYRO_HIDDEN_RELEASE_MS = 4000;
+  const GYRO_OCCLUDED_RELEASE_MS = 2000;
+  const gyroOverlayHosts = new Map();
+  const overlayPickScratch = [];
+  let gyroReleaseTimer = 0;
+  const hasGyroWork = () => gyroItems.size > 0 || gyroOverlayHosts.size > 0;
+  function clearGyroReleaseTimer() {
+    if (gyroReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(gyroReleaseTimer);
+    gyroReleaseTimer = 0;
+  }
   function stopGyroRafIfEmpty() {
-    if (!gyroItems.size) stopGyroLoop();
+    if (!hasGyroWork()) stopGyroLoop();
   }
 
   function gyroUnregisterCanvas(cv, invokeEvict = false) {
@@ -1001,6 +1035,10 @@
         gyroUnregisterCanvas(cv, false);
       }
     }
+    if (!hasGyroWork()) {
+      clearGyroSpriteCache();
+      releaseCelestial();
+    }
     stopGyroRafIfEmpty();
   }
 
@@ -1012,21 +1050,169 @@
     return Boolean(low && priority > low.item.priority);
   }
 
+  function ensureGyroCanvasSized(item) {
+    const cv = item.cv;
+    const s = item.size;
+    const dpr = Math.min(Math.max(root.devicePixelRatio || 1, 1.25), s <= 36 ? 1.5 : 2);
+    const px = Math.round(s * dpr);
+    const resized = cv.width !== px || cv.height !== px;
+    if (cv.width !== px) cv.width = px;
+    if (cv.height !== px) cv.height = px;
+    if (!item.ctx || item.released || resized) {
+      const ctx = cv.getContext?.('2d') || null;
+      if (!ctx) return null;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      item.ctx = ctx;
+      item.released = false;
+    }
+    return item.ctx;
+  }
+
+  function resetOverlayHost(host) {
+    zeroCanvas(host.canvas);
+    host.ctx = null;
+    host.w = host.h = host.dpr = 0;
+    host.hadContent = false;
+  }
+
+  function tickOverlayHost(host, light, bright, detailOpen) {
+    const cv = host?.canvas;
+    if (!cv || typeof host.entriesFn !== 'function') return 0;
+    if (!cv.isConnected || isGyroHidden(cv, detailOpen)) {
+      if (host.w || host.h || cv.width || cv.height) resetOverlayHost(host);
+      return 0;
+    }
+    const entries = host.entriesFn();
+    const total = Array.isArray(entries) ? entries.length : 0;
+    if (!total) {
+      if (host.ctx && host.w > 0 && host.h > 0 && host.hadContent) { host.ctx.clearRect(0, 0, host.w, host.h); host.hadContent = false; }
+      return 0;
+    }
+    const parent = cv.parentElement || cv.parentNode;
+    const rect = typeof cv.getBoundingClientRect === 'function' ? cv.getBoundingClientRect() : null;
+    const cssW = Math.floor(cv.clientWidth || parent?.clientWidth || rect?.width || 0);
+    const cssH = Math.floor(cv.clientHeight || parent?.clientHeight || rect?.height || 0);
+    if (cssW < 1 || cssH < 1) { resetOverlayHost(host); return 0; }
+    const dpr = Math.min(Math.max(root.devicePixelRatio || 1, 1), 1.5);
+    const pw = Math.max(1, Math.round(cssW * dpr));
+    const ph = Math.max(1, Math.round(cssH * dpr));
+    if (cv.width !== pw) cv.width = pw;
+    if (cv.height !== ph) cv.height = ph;
+    if (!host.ctx) host.ctx = cv.getContext?.('2d') || null;
+    const ctx = host.ctx;
+    if (!ctx) return 0;
+    host.w = cssW; host.h = cssH; host.dpr = dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    let drawList = entries, count = total;
+    if (total > GYRO_MAX_ACTIVE) {
+      count = 0;
+      for (let i = 0; i < total; i++) {
+        const e = entries[i];
+        if (!e) continue;
+        const p = Number(e.priority) || 0;
+        let j = count < GYRO_MAX_ACTIVE ? count - 1 : GYRO_MAX_ACTIVE - 2;
+        if (count < GYRO_MAX_ACTIVE) count += 1;
+        else if (p <= (Number(overlayPickScratch[GYRO_MAX_ACTIVE - 1].priority) || 0)) continue;
+        while (j >= 0 && (Number(overlayPickScratch[j].priority) || 0) < p) { overlayPickScratch[j + 1] = overlayPickScratch[j]; j -= 1; }
+        overlayPickScratch[j + 1] = e;
+      }
+      drawList = overlayPickScratch;
+    }
+    let drawn = 0;
+    for (let i = 0; i < count; i++) {
+      const e = drawList[i];
+      if (!e) continue;
+      const spec = resolveGyroSpec(e.elKey);
+      const sk = String(e.seed || e.key || '');
+      let v = sk ? host.variance.get(sk) : null;
+      if (!v) {
+        v = resolveGyroVariance(null, sk);
+        if (sk) {
+          if (host.variance.size >= 128) host.variance.delete(host.variance.keys().next().value);
+          host.variance.set(sk, v);
+        }
+      }
+      ctx.save();
+      ctx.translate(Number(e.x) || 0, Number(e.y) || 0);
+      drawGyroElement(ctx, Math.max(12, Number(e.size) || 24), spec, gyroSimTime * v.speedMul + v.tOffset, light, bright, gyroSimTime);
+      ctx.restore();
+      drawn += 1;
+    }
+    if (drawList === overlayPickScratch) for (let i = 0; i < overlayPickScratch.length; i++) overlayPickScratch[i] = null;
+    host.hadContent = drawn > 0;
+    return drawn;
+  }
+
+  function tickOverlay(hostKey) {
+    if (!HAS_CANVAS || isUiPaused()) return 0;
+    const light = isLightMode(), bright = getPlasmaBrightnessFactor(), detailOpen = isPlanDetailOpen();
+    let drawn = 0;
+    if (hostKey !== undefined) {
+      const host = gyroOverlayHosts.get(String(hostKey));
+      drawn = host ? tickOverlayHost(host, light, bright, detailOpen) : 0;
+    } else {
+      for (const host of gyroOverlayHosts.values()) drawn += tickOverlayHost(host, light, bright, detailOpen);
+    }
+    if (!gyroInTick && drawn > 0) gyroSchedule();
+    return drawn;
+  }
+
+  function setOverlayHost(hostKey, canvas, entriesFn) {
+    const key = String(hostKey || '');
+    if (!key) return false;
+    if (!canvas || typeof entriesFn !== 'function') { clearOverlayHost(key); return false; }
+    const prev = gyroOverlayHosts.get(key);
+    if (prev && prev.canvas === canvas) {
+      prev.entriesFn = entriesFn;
+    } else {
+      if (prev) zeroCanvas(prev.canvas);
+      gyroOverlayHosts.set(key, { canvas, entriesFn, ctx: null, w: 0, h: 0, dpr: 0, hadContent: false, variance: new Map() });
+    }
+    if (!isUiPaused()) { tickOverlay(key); gyroSchedule(); }
+    return true;
+  }
+
+  function clearOverlayHost(hostKey) {
+    const key = String(hostKey || '');
+    const prev = gyroOverlayHosts.get(key);
+    if (!prev) return;
+    zeroCanvas(prev.canvas);
+    prev.variance.clear();
+    gyroOverlayHosts.delete(key);
+    if (!hasGyroWork()) { clearGyroSpriteCache(); releaseCelestial(); }
+    stopGyroRafIfEmpty();
+  }
+
+  function releaseGyroBuffers() {
+    clearGyroReleaseTimer();
+    stopGyroLoop();
+    clearGyroSpriteCache();
+    releaseCelestial();
+    for (const [cv, item] of [...gyroItems.entries()]) {
+      if (!cv.isConnected) gyroUnregisterCanvas(cv, false);
+      else { zeroCanvas(cv); item.ctx = null; item.released = true; }
+    }
+    for (const host of gyroOverlayHosts.values()) resetOverlayHost(host);
+    gyroVisibleCount = 0;
+  }
+
   function gyroSchedule() {
-    if (!HAS_CANVAS || gyroRaf || gyroTimer || !gyroItems.size || prefersReducedMotion() || isUiPaused() || typeof root.requestAnimationFrame !== 'function') return;
+    if (!HAS_CANVAS || gyroRaf || gyroTimer || !hasGyroWork() || prefersReducedMotion() || isUiPaused() || typeof root.requestAnimationFrame !== 'function') return;
+    clearGyroReleaseTimer();
     ensureDetailObserver();
     gyroLastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     gyroRaf = root.requestAnimationFrame(gyroTick);
   }
 
   function scheduleGyroNext(delayMs) {
-    if (!gyroItems.size || isUiPaused() || prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') return;
+    if (!hasGyroWork() || isUiPaused() || prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') return;
     const wait = Math.max(0, Math.round(delayMs));
     if (wait > 0 && typeof root.setTimeout === 'function') {
       if (gyroTimer) return;
       gyroTimer = root.setTimeout(() => {
         gyroTimer = 0;
-        if (!gyroRaf && gyroItems.size && !isUiPaused() && !prefersReducedMotion()) {
+        if (!gyroRaf && hasGyroWork() && !isUiPaused() && !prefersReducedMotion()) {
           gyroRaf = root.requestAnimationFrame(gyroTick);
         }
       }, wait);
@@ -1065,9 +1251,14 @@
         }
         if (!item.inViewport || isGyroHidden(cv, detailOpen)) continue;
         if (visCount >= GYRO_MAX_ACTIVE) continue;
+        const ctx = ensureGyroCanvasSized(item);
+        if (!ctx) continue;
         visCount += 1;
-        item.ctx.clearRect(0, 0, item.size, item.size);
-        drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright, gyroSimTime);
+        ctx.clearRect(0, 0, item.size, item.size);
+        drawGyroElement(ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright, gyroSimTime);
+      }
+      for (const host of gyroOverlayHosts.values()) {
+        visCount += tickOverlayHost(host, light, bright, detailOpen);
       }
       gyroVisibleCount = visCount;
       if (visCount > 0) gyroDrawCount += 1;
@@ -1094,18 +1285,11 @@
       }
     }
     const s = Math.max(16, Number(size) || Number(cv.getAttribute?.('data-gyro-size')) || 24);
-    const maxDpr = s <= 36 ? 1.5 : 2;
-    const dpr = Math.min(Math.max(root.devicePixelRatio || 1, 1.25), maxDpr);
-    const px = Math.round(s * dpr);
-    if (cv.width !== px) cv.width = px;
-    if (cv.height !== px) cv.height = px;
-    const ctx = cv.getContext('2d');
-    if (!ctx) return false;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const spec = resolveGyroSpec(elKey);
+    if (spec.celestial) maybeLoadCelestialChunk(spec.key);
     const variance = prev ? { tOffset: prev.tOffset, speedMul: prev.speedMul } : resolveGyroVariance(cv, seedHint);
     const item = {
-      cv, ctx, size: s, spec,
+      cv, ctx: null, released: false, size: s, spec,
       tOffset: variance.tOffset,
       speedMul: variance.speedMul,
       inViewport,
@@ -1116,6 +1300,8 @@
       seenConnected: Boolean(cv.isConnected),
       createdAt: prev ? prev.createdAt : Date.now(),
     };
+    const ctx = ensureGyroCanvasSized(item);
+    if (!ctx) return false;
     gyroItems.set(cv, item);
     if (!prev && gyroIO) {
       try { gyroIO.observe(cv); } catch (_) {}
@@ -1197,20 +1383,32 @@
   }
 
   if (HAS_CANVAS) {
-    visibilityApi.subscribe(({ paused }) => {
-      if (paused) stopGyroLoop();
-      else gyroSchedule();
+    visibilityApi.subscribe(({ paused, hidden }) => {
+      clearGyroReleaseTimer();
+      if (paused) {
+        stopGyroLoop();
+        if (typeof root.setTimeout === 'function') {
+          gyroReleaseTimer = root.setTimeout(() => {
+            gyroReleaseTimer = 0;
+            if (isUiPaused()) releaseGyroBuffers();
+          }, hidden ? GYRO_HIDDEN_RELEASE_MS : GYRO_OCCLUDED_RELEASE_MS);
+        }
+      } else {
+        gyroSchedule();
+      }
     });
   }
   function redrawAllGyroCanvases() {
-    if (!HAS_CANVAS || !gyroItems.size) return;
-    const light = isLightMode();
-    const bright = getPlasmaBrightnessFactor();
+    if (!HAS_CANVAS || !hasGyroWork()) return;
+    const light = isLightMode(), bright = getPlasmaBrightnessFactor(), detailOpen = isPlanDetailOpen();
     for (const [cv, item] of gyroItems.entries()) {
-      if (!cv.isConnected || isGyroHidden(cv)) continue;
-      item.ctx.clearRect(0, 0, item.size, item.size);
-      drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright, gyroSimTime);
+      if (!cv.isConnected || isGyroHidden(cv, detailOpen)) continue;
+      const ctx = ensureGyroCanvasSized(item);
+      if (!ctx) continue;
+      ctx.clearRect(0, 0, item.size, item.size);
+      drawGyroElement(ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright, gyroSimTime);
     }
+    for (const host of gyroOverlayHosts.values()) tickOverlayHost(host, light, bright, detailOpen);
   }
 
   N.gyro = {
@@ -1219,7 +1417,15 @@
     prune: gyroPrune,
     redrawAll: redrawAllGyroCanvases,
     drawElement: drawGyroElement,
-    getStats: () => ({ active: gyroItems.size, visible: gyroVisibleCount, draws: gyroDrawCount, sprites: gyroSpriteCache.size, maxActive: GYRO_MAX_ACTIVE, paused: isUiPaused() }),
+    releaseBuffers: releaseGyroBuffers,
+    setOverlayHost,
+    clearOverlayHost,
+    tickOverlay,
+    getStats: () => ({
+      active: gyroItems.size, visible: gyroVisibleCount, draws: gyroDrawCount,
+      sprites: gyroSpriteCache.size, maxActive: GYRO_MAX_ACTIVE, paused: isUiPaused(),
+      overlayHosts: gyroOverlayHosts.size, poolSize: gyroPtPool.length,
+    }),
   };
   function populateModelBadge(host, badge, opts = {}) {
     if (!host) return { w: 0, h: 0 };
@@ -1259,6 +1465,16 @@
     const gyroBasePrio = typeof opts.gyroPriority === 'number' ? opts.gyroPriority : (isDock ? 5 : 10);
     const gyroInVis = opts.inViewport !== undefined ? Boolean(opts.inViewport) : !isDock;
     const hostHidden = isGyroHidden(host);
+    const wantOverlay = Boolean(opts.useSharedOverlay) && opts.allowGyro !== false && !hostHidden && isPhys && HAS_CANVAS;
+    if (kind !== 'pill' && wantOverlay) {
+      const wantSize = opts.size > 0 ? opts.size : 24;
+      const foSize = (maxH && maxH < wantSize) ? maxH : wantSize;
+      const gyroKey = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || 'ti');
+      const seed = opts.seed || badge.seed || host.closest?.('[data-key]')?.getAttribute?.('data-key') || '';
+      if (kind === 'celestial' || resolveGyroSpec(gyroKey).celestial) maybeLoadCelestialChunk(gyroKey);
+      host.classList?.add('is-gyro');
+      return { w: foSize, h: foSize, rawW: foSize, rawH: foSize, scale: 1, overlayBadge: { elKey: gyroKey, size: foSize, seed } };
+    }
     const wantGyro = opts.allowGyro !== false && !hostHidden && isPhys && HAS_CANVAS
       && typeof document.createElement === 'function' && gyroCanAcquire(gyroBasePrio + (gyroInVis ? 500 : 0));
     let gyroRegistered = false;
@@ -1399,32 +1615,6 @@
 
 
   /* ==================== LIVING ASCII FLOW-FIELD GRAPH GRID ==================== */
-  const LA_CELL_W = 5;
-  const LA_CELL_H = 7;
-  const LA_BINS = 8;
-  const LA_RAMP = ' .:-+=o*#@';
-  const LA_FONT5X7 = {
-    ' ': ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
-    '.': ['.....', '.....', '.....', '.....', '.....', '..#..', '.....'],
-    ':': ['.....', '.....', '..#..', '.....', '.....', '..#..', '.....'],
-    '-': ['.....', '.....', '.....', '.###.', '.....', '.....', '.....'],
-    '+': ['.....', '.....', '..#..', '.###.', '..#..', '.....', '.....'],
-    '=': ['.....', '.....', '.###.', '.....', '.###.', '.....', '.....'],
-    'o': ['.....', '.....', '..##.', '.#..#', '.#..#', '..##.', '.....'],
-    '*': ['.....', '..#..', '#.#.#', '.###.', '#.#.#', '..#..', '.....'],
-    '#': ['.....', '.#.#.', '#####', '.#.#.', '#####', '.#.#.', '.....'],
-    '@': ['..##.', '.#..#', '.#.##', '.#.##', '.#...', '..###', '.....'],
-  };
-  const LA_WEIGHTS = [[1.55, 3], [3.4, 6], [3.5, 10], [3.6, 14]];
-  const LA_THEMES = {
-    krypton:  { id: 'krypton',  elKey: 'kr', label: 'Krypton',  colors: ['#34d399', '#c084fc', '#f0fdf4'] },
-    hydrogen: { id: 'hydrogen', elKey: 'h',  label: 'Hydrogen', colors: ['#f43f5e', '#38bdf8', '#ffe4e6'] },
-    helium:   { id: 'helium',   elKey: 'he', label: 'Helium',   colors: ['#fbbf24', '#fb923c', '#fef3c7'] },
-    neon:     { id: 'neon',     elKey: 'ne', label: 'Neon',     colors: ['#ff5722', '#ff9800', '#fff3c4'] },
-    titanium: { id: 'titanium', elKey: 'ti', label: 'Titanium', colors: ['#60a5fa', '#38bdf8', '#f8fafc'] },
-    argon:    { id: 'argon',    elKey: 'ar', label: 'Argon',    colors: ['#a855f7', '#6366f1', '#f3e8ff'] },
-    off:      { id: 'off',      elKey: '',   label: 'Off',      colors: null },
-  };
   const LA_THEME_ALIASES = {
     kr: 'krypton', krypton: 'krypton',
     h: 'hydrogen', hydrogen: 'hydrogen',
@@ -1475,7 +1665,7 @@
     populateGlyphHost, HAS_CANVAS, isLightMode, prefersReducedMotion, getPlasmaBrightnessFactor,
     GYRO_MAX_ACTIVE, gyroPrune, gyroSchedule, gyroUnregisterSubtree, isGyroHidden, isPlanDetailOpen,
     isUiPaused, visibilityApi, subscribeDetail, populateModelBadge,
-    LA_CELL_W, LA_CELL_H, LA_BINS, LA_RAMP, LA_FONT5X7, LA_WEIGHTS, LA_THEMES, LA_THEME_ALIASES,
+    LA_THEME_ALIASES,
     LA_STORAGE_KEY, LA_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_TEX_CHANNEL_NAME, LA_TEXTURE_ORDER,
     LA_TEXTURE_ALIASES, cachedLivingAtlases, normalizeGraphBgTheme, normalizeGraphBgTexture,
     currentGraphBgTexture: initialGraphBgTexture,

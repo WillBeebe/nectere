@@ -28,7 +28,7 @@
   }
 
   function render() {
-    if (!visible) return;
+    if (!visible || !graph || !surface) return;
     const { width, height } = surface.getBoundingClientRect();
     if (!width || !height) return;
     const metrics = N.graph.optionCScaleMetrics(width, height);
@@ -60,11 +60,21 @@
     if (visible === Boolean(next)) return;
     if (!next) {
       visible = false;
-      observer?.disconnect();
+      observer?.disconnect?.();
+      observer = null;
       root.removeEventListener?.('resize', render);
       unsubscribe?.();
-      // Drop animated badges when the live graph takes over.
-      graph.update({ graphId, nodes: [], edges: [] }, { immediate: true });
+      unsubscribe = null;
+      // Tear down the preview controller and its WebGL backdrop when hidden.
+      if (graph) {
+        if (typeof graph.destroy === 'function') {
+          graph.destroy();
+        } else {
+          graph.update?.({ graphId, nodes: [], edges: [] }, { immediate: true });
+        }
+        graph = null;
+      }
+      surface = null;
       return;
     }
     if (!graph) {
@@ -75,6 +85,7 @@
       graph = N.graph.createGraphController({
         svg, viewport, emptyEl: qs('example-graph-empty'), prefix: 'example',
         onSelect(node) {
+          if (!graph) return;
           graph.setSelectedKey(node.key);
           showMessage(node);
         },

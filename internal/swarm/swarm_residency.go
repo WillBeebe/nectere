@@ -79,6 +79,9 @@ func (ls *liveSwarm) evictHistoricalProjectionLocked() {
 	ls.aggregate.Restore(nil)
 	ls.snapshots.invalidatePublished()
 	ls.resetBoardCacheLocked()
+	ls.bbMu.Lock()
+	ls.blackboard = nil
+	ls.bbMu.Unlock()
 	ls.readyCacheKey = ""
 	ls.readyCacheMeta = readyTasksCacheKey{}
 	ls.readyCache = nil

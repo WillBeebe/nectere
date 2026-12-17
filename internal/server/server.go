@@ -185,6 +185,7 @@ type (
 		events             *eventHub
 		interactiveWakes   *InteractiveWakeHub
 		snapshotCache      *swarmSnapshotCache
+		swarmListCache     cachedSwarmList
 		appJSBundle        []byte
 		staticAssets       map[string]cachedStaticAsset
 		liveAssetsMu       sync.RWMutex
@@ -257,6 +258,7 @@ func New(cfg Config) *Server {
 	if cfg.Swarms != nil {
 		cfg.Swarms.SetChangeListener(func(swarmID string, boardSeq uint64) {
 			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
+			s.invalidateSwarmListCache()
 			s.events.PublishSwarm(swarmID, boardSeq)
 		})
 		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
@@ -321,6 +323,7 @@ func (s *Server) Close() {
 	if s.snapshotCache != nil {
 		s.snapshotCache.clear()
 	}
+	s.invalidateSwarmListCache()
 	s.wtMu.Lock()
 	owned := s.ownedWorktrees
 	s.ownedWorktrees = nil
@@ -380,7 +383,7 @@ func swarmPostHandler[Req any](s *Server, needSnap, strictJSON bool, diskOp stri
 			writeErr(w, statusForSwarmErr(err, http.StatusBadRequest), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, res)
+		writeJSONCompressed(w, r, http.StatusOK, res, false)
 	}
 }
 
@@ -416,6 +419,13 @@ func (s *Server) routes() {
 	for _, st := range [][3]string{
 		{"GET /", "assets/index.html", "text/html; charset=utf-8"},
 		{"GET /app.js", "app.js", "application/javascript; charset=utf-8"},
+		{"GET /app-core.js", "app-core.js", "application/javascript; charset=utf-8"},
+		{"GET /app-backdrop.js", "app-backdrop.js", "application/javascript; charset=utf-8"},
+		{"GET /app-celestial.js", "app-celestial.js", "application/javascript; charset=utf-8"},
+		{"GET /app-workspace-graph.js", "app-workspace-graph.js", "application/javascript; charset=utf-8"},
+		{"GET /app-panels.js", "app-panels.js", "application/javascript; charset=utf-8"},
+		{"GET /app-example.js", "app-example.js", "application/javascript; charset=utf-8"},
+		{"GET /shared-worker.js", "assets/shared-worker.js", "application/javascript; charset=utf-8"},
 		{"GET /styles.css", "assets/styles.css", "text/css; charset=utf-8"},
 		{"GET /preload.js", "assets/preload.js", "application/javascript; charset=utf-8"},
 		{"GET /logo.svg", "assets/logo.svg", "image/svg+xml"},
@@ -482,6 +492,8 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}/outcome/patch", s.handleOutcomePatch},
 		{"GET /api/conversations/{convId}/swarm", s.handleSwarmByConversation},
 		{"GET /api/swarms/{id}", s.handleGetSwarm},
+		{"GET /api/swarms/{id}/details", s.handleGetSwarmDetails},
+		{"GET /api/swarms/{id}/accords/{gate}", s.handleGetSwarmAccord},
 		{"GET /api/swarms/{id}/tasks/{task}", s.handleGetSwarmTask},
 		{"GET /api/swarms/{id}/members/{name}", s.handleGetSwarmMember},
 		{"GET /api/swarms/{id}/members/{name}/pin-replay", s.handleGetSwarmMemberPinReplay},
@@ -502,17 +514,8 @@ func (s *Server) routes() {
 			return m.WaitForGraph(r.PathValue("id"), th)
 		})},
 		{"GET /api/swarms/{id}/board", s.handleGetSwarmBoard},
-		{"GET /api/swarms/{id}/blackboard", swarmGetHandler(s, false, "swarm_blackboard", http.StatusBadRequest, s.querySwarmBlackboard)},
-		{"POST /api/swarms/{id}/verify", swarmPostHandler(s, false, false, "", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req struct{ Raw, Recursive bool }) (any, error) {
-			sid := r.PathValue("id")
-			res, err := m.VerifySwarmWithV3(sid, req.Raw, req.Recursive)
-			if req.Recursive {
-				s.clearSwarmSnapshotCache()
-			} else {
-				s.invalidateSwarmSnapshotCache(sid)
-			}
-			return res, err
-		})},
+		{"GET /api/swarms/{id}/blackboard", s.handleGetSwarmBlackboard},
+		{"POST /api/swarms/{id}/verify", s.handleVerifySwarm},
 		{"POST /api/swarms/{id}/fides/bind", s.handleFidesBinding},
 		{"GET /api/swarms/{id}/authority/status", s.handleAuthorityStatus},
 		{"POST /api/swarms/{id}/authority/proposal", s.handleAuthorityProposal},
@@ -527,6 +530,7 @@ func (s *Server) routes() {
 			if err != nil {
 				return nil, err
 			}
+			s.invalidateSwarmListCache()
 			return swarmOutcomeResponse(m, out, r), nil
 		})},
 		{"POST /api/swarms/{id}/members/{name}/kill", swarmPostHandler(s, true, false, "", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req struct{ Force bool }) (any, error) {
@@ -544,6 +548,7 @@ func (s *Server) routes() {
 			if err != nil {
 				return nil, err
 			}
+			s.invalidateSwarmListCache()
 			return swarmOutcomeResponse(m, out, r), nil
 		})},
 		{"POST /api/swarms/{id}/tasks/{name}/skip", swarmPostHandler(s, true, true, "skip_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req skipTaskReq) (any, error) {
@@ -596,7 +601,8 @@ func (s *Server) routes() {
 			if err != nil {
 				return nil, err
 			}
-			updated, _ := m.GetSwarm(snap.SwarmID)
+			s.invalidateSwarmSnapshotCache(snap.SwarmID)
+			updated, _ := m.GetSwarmReadOnly(snap.SwarmID)
 			s.broadcastSwarmImmediate(snap.SwarmID, updated, "swarm_archived")
 			response := swarmOutcomeResponse(m, updated, r)
 			response["summary"], response["archived"] = sum, sum.Archived
@@ -610,9 +616,9 @@ func (s *Server) routes() {
 		}},
 		{"GET /api/worktrees", s.handleListWorktrees},
 		{"POST /api/worktrees/prune", s.handlePruneWorktrees},
-		{"POST /api/swarms/{id}/attention/{eventId}", s.handleAttention},
+		{"POST /api/swarms/{id}/attention/{eventId}", s.compressMutationJSON(s.handleAttention)},
 		{"GET /api/workspaces", s.handleListWorkspaces},
-		{"GET /api/workspaces/graph", s.handleWorkspaceGraph},
+		{"GET /api/workspaces/graph", s.compressJSONResponse(s.handleWorkspaceGraph, true, false)},
 		{"GET /api/workspaces/events", s.handleWorkspaceEvents},
 		{"POST /api/workspaces/message", swarmPostHandler(s, false, true, "workspace_message", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, _ *http.Request, req wsMsgReq) (any, error) {
 			return m.WorkspaceMessage(swarm.WorkspaceMessageRequest{
@@ -698,16 +704,7 @@ func (s *Server) requireSwarms(w http.ResponseWriter) (*swarm.Manager, bool) {
 }
 
 func (s *Server) requireSwarm(w http.ResponseWriter, id string) (*swarm.Manager, *swarm.SwarmSnapshot, bool) {
-	swarms, ok := s.requireSwarms(w)
-	if !ok {
-		return nil, nil, false
-	}
-	snap, ok := swarms.GetSwarm(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "swarm not found")
-		return nil, nil, false
-	}
-	return swarms, snap, true
+	return s.requireSwarmReadOnly(w, id)
 }
 
 func queryFirst(q url.Values, keys ...string) string {
@@ -861,13 +858,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	totalRuns, active := 0, 0
 	if s.cfg.Manager != nil {
-		runs := s.cfg.Manager.ListRuns()
-		totalRuns = len(runs)
-		for _, run := range runs {
-			if run.Status == engine.RunStatusRunning {
-				active++
-			}
-		}
+		totalRuns, active = s.cfg.Manager.CountRuns()
 	}
 	lsOK, modelCount := false, 0
 	if s.cfg.LS != nil {

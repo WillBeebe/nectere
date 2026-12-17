@@ -18,16 +18,24 @@
 .graph-surface[data-living-grid] .g-node.is-dense:not(.is-selected,:hover,.is-ghost) .node-bg {
   fill: color-mix(in srgb, var(--surface-card) 94%, transparent);
 }
-.graph-surface .dag-svg .g-edge path { stroke-width: 2; }
-.graph-surface .dag-svg .g-edge:not(.is-blocked,.is-issue,.is-bypassed,.is-recovery,.is-feeding) path {
+.graph-surface .dag-svg .g-edge path:not(.edge-halo) { stroke-width: 2; }
+.graph-surface .dag-svg .g-edge:not(.is-blocked,.is-issue,.is-bypassed,.is-recovery,.is-feeding) path:not(.edge-halo) {
   stroke: var(--ink-fg); stroke-opacity: .84;
 }
-.graph-surface .dag-svg .g-edge:is([data-edge-kind="dispatch"],[data-edge-kind="origin"]):not(.is-blocked,.is-issue,.is-feeding) path {
+.graph-surface .dag-svg .g-edge:is([data-edge-kind="dispatch"],[data-edge-kind="origin"]):not(.is-blocked,.is-issue,.is-feeding) path:not(.edge-halo) {
   stroke-opacity: .62;
 }
-.graph-surface .dag-svg .g-edge.is-feeding path { stroke: var(--info-fg); stroke-width: 2.5; }
-.graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-edge {
-  filter: drop-shadow(0 1px 1px var(--surface-bg)) drop-shadow(0 -1px 1px var(--surface-bg));
+.graph-surface .dag-svg .g-edge.is-feeding path:not(.edge-halo) { stroke: var(--info-fg); stroke-width: 2.5; }
+.graph-surface .dag-svg .g-edge .edge-halo { display: none; }
+.graph-surface[data-living-grid]:not([data-living-grid="off"]) .dag-svg .g-edge .edge-halo {
+  display: inline;
+  fill: none;
+  stroke: var(--surface-bg);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-opacity: 0.88;
+  pointer-events: none;
 }
 #swarm-workspace { min-height: min(420px, 86vh); }
 .plan-dialog {

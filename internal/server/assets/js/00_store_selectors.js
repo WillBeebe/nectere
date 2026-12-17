@@ -9,16 +9,13 @@
     hasOwn, normalizeGraphBgTexture, shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createStore,
   } = N._storeInternals;
 
-  function createSwarmMemo(computeFn, maxEntries = 16, extraKeyFn = null) {
+  function createSwarmMemo(computeFn, maxEntries = 4, extraKeyFn = null) {
     const byRef = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
     const byKey = new Map();
     return function memoizedForSwarm(sw) {
       if (!sw || typeof sw !== 'object') return computeFn(sw);
+      if (byRef && byRef.has(sw)) return byRef.get(sw);
       const extra = extraKeyFn ? extraKeyFn(sw) : '';
-      if (byRef) {
-        const refHit = byRef.get(sw);
-        if (refHit && refHit.extra === extra) return refHit.val;
-      }
       const vKey = swarmVersionKey(sw);
       const fullKey = vKey ? (extra ? `${vKey}|${extra}` : vKey) : '';
       if (fullKey) {
@@ -26,7 +23,7 @@
         if (hit !== undefined) {
           byKey.delete(fullKey);
           byKey.set(fullKey, hit);
-          if (byRef) byRef.set(sw, { extra, val: hit });
+          if (byRef) byRef.set(sw, hit);
           return hit;
         }
       }
@@ -36,7 +33,7 @@
         byKey.set(fullKey, val);
         while (byKey.size > maxEntries) byKey.delete(byKey.keys().next().value);
       }
-      if (byRef) byRef.set(sw, { extra, val });
+      if (byRef) byRef.set(sw, val);
       return val;
     };
   }
@@ -205,7 +202,11 @@
     let lastCounts = ZERO_SUBTAB_COUNTS;
     return function memoSubtabCounts(state) {
       const sid = selectActiveSwarmId(state);
-      if (!sid) return ZERO_SUBTAB_COUNTS;
+      if (!sid) {
+        lastInputs = null;
+        lastCounts = ZERO_SUBTAB_COUNTS;
+        return ZERO_SUBTAB_COUNTS;
+      }
       const activeSw = state.active?.swarm;
       const sw = (activeSw?.swarm_id === sid ? activeSw : state.active?.byId?.[sid]) || null;
       const summary = state.swarms?.summaryById?.[sid] || null;
@@ -262,7 +263,7 @@
 
   const memoPendingAttention = createSwarmMemo(
     (sw) => (sw?.attention || []).filter(isActionableAttnSel),
-    16,
+    4,
     (sw) => (sw?.attention || []).map((a) => `${a?.id || ''}:${a?.revision || ''}:${a?.pending ? 1 : 0}`).join(',')
   );
 
@@ -561,7 +562,7 @@
       return true;
     }
     clear() {
-      this._ops.clear();
+      if (this.size > 0) this._ops.clear();
     }
     *keys() {
       const order = this._ops.readOrder ? this._ops.readOrder() : null;
@@ -614,7 +615,10 @@
       return true;
     }
     clear() {
-      if ((this._ops.readArr() || []).length > 0) this._ops.writeArr([]);
+      if ((this._ops.readArr() || []).length > 0) {
+        if (typeof this._ops.clear === 'function') this._ops.clear();
+        else this._ops.writeArr([]);
+      }
     }
     *values() {
       for (const v of (this._ops.readArr() || [])) yield v;
@@ -672,31 +676,19 @@
       readObj: () => st().swarms.childById,
       set: (k, v) => storeInstance.dispatch(actions.childSwarmCached(k, v)),
       del: (k) => storeInstance.dispatch(actions.childSwarmCached(k, null)),
-      clear: () => {
-        for (const k of Object.keys(st().swarms.childById)) {
-          storeInstance.dispatch(actions.childSwarmCached(k, null));
-        }
-      },
+      clear: () => storeInstance.dispatch(actions.childSwarmCacheCleared()),
     });
     const subSwarmExpandedProxy = new StoreBackedMap({
       readObj: () => st().ui.subSwarmExpanded,
       set: (k, v) => storeInstance.dispatch(actions.subSwarmExpandedSet(k, Boolean(v))),
       del: (k) => storeInstance.dispatch(actions.subSwarmExpandedSet(k, null)),
-      clear: () => {
-        for (const k of Object.keys(st().ui.subSwarmExpanded)) {
-          storeInstance.dispatch(actions.subSwarmExpandedSet(k, null));
-        }
-      },
+      clear: () => storeInstance.dispatch(actions.subSwarmExpandedCleared()),
     });
     const lastBranchExpandedProxy = new StoreBackedMap({
       readObj: () => st().ui.lastBranchExpanded,
       set: (k, v) => storeInstance.dispatch(actions.lastBranchExpandedSet(k, Boolean(v))),
       del: (k) => storeInstance.dispatch(actions.lastBranchExpandedSet(k, null)),
-      clear: () => {
-        for (const k of Object.keys(st().ui.lastBranchExpanded)) {
-          storeInstance.dispatch(actions.lastBranchExpandedSet(k, null));
-        }
-      },
+      clear: () => storeInstance.dispatch(actions.lastBranchExpandedCleared()),
     });
 
     const expandedMembersProxy = new StoreBackedSet({
