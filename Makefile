@@ -6,7 +6,7 @@ TARGET_OS ?= darwin
 TARGET_ARCH ?= $(DARWIN_ARCH)
 DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
-BUNDLE_DOCS := docs/model-guides.md docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/obligations.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json
+BUNDLE_DOCS := docs/fari-gateway.md docs/model-guides.md docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/obligations.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json
 # Keep the editable public programs at the paths linked from the guide manual.
 GUIDES_DIR := internal/modelguide/guides
 define bundle-guides
@@ -60,6 +60,7 @@ build: build-mcp
 	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o bin/dag-ctl ./cmd/dag-ctl
 	GOCACHE=$(GOCACHE) go build -o bin/fides ./cmd/fides
 	GOCACHE=$(GOCACHE) go build -o bin/nectere-guides ./cmd/nectere-guides
+	GOCACHE=$(GOCACHE) go build -o bin/nectere-fari-gateway ./cmd/nectere-fari-gateway
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-hook ./cmd/nectere-hook
 	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -ldflags="-s -w" -o bin/nectere-ext ./cmd/nectere-ext
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
@@ -149,6 +150,7 @@ dist: generate-fari
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/fides ./cmd/fides
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-guides ./cmd/nectere-guides
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-fari-gateway ./cmd/nectere-fari-gateway
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-ext ./cmd/nectere-ext
@@ -161,7 +163,7 @@ dist: generate-fari
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-obligations ./cmd/nectere-obligations
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
-	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-guides $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-ext $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute $(DIST_STAGE)/bin/nectere-obligations
+	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-guides $(DIST_STAGE)/bin/nectere-fari-gateway $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-ext $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute $(DIST_STAGE)/bin/nectere-obligations
 	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DIST_STAGE)/
 	printf '%s\n' \
 		'import json, sys' \
@@ -208,7 +210,7 @@ dist: generate-fari
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Antigravity plugin bundle: $(DIST_TARBALL)"
 
 clean:
-	rm -f bin/fides bin/nectere-guides
+	rm -f bin/fides bin/nectere-guides bin/nectere-fari-gateway
 	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-ext bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-compute bin/nectere-obligations bin/nectere-relay bin/nectere-tui $(DIST_DIR)
 
 # Shared trimmed binaries for Codex, Cursor, Claude, Claude MCPB, and OpenCode.
@@ -219,6 +221,7 @@ DIST_COMMON_CMDS := \
 	dag-ctl \
 	fides \
 	nectere-guides \
+	nectere-fari-gateway \
 	nectere-mcp \
 	nectere-hook \
 	nectere-ext \

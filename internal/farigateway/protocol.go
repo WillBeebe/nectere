@@ -1,0 +1,155 @@
+// Package farigateway carries one Ada completion and its correlated Nectere
+// reply over a fresh, pinned Comlink handset call. A frame is never a command.
+package farigateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/fari"
+)
+
+const (
+	maxParts = 4096
+	maxLine  = 512 << 10
+)
+
+// Request contains only the terminal, verified message. Model is descriptive,
+// never a model switch, permission, recipient or delegation.
+type Request struct {
+	Call, Model, Format string
+	Tokens              []uint16
+}
+
+// Receiver checks the pinned member before Ada starts inference and checks
+// again at delivery. Ready must never send a message or reserve a lease.
+type Receiver interface {
+	Ready(context.Context) error
+	Deliver(context.Context, Request) (string, error)
+}
+
+type message struct {
+	Type     string `json:"type"`
+	Protocol string `json:"protocol,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Format   string `json:"format,omitempty"`
+	Text     string `json:"text,omitempty"`
+}
+
+func (m message) validOpen() bool {
+	return m.Type == "open" && m.Protocol == fari.ProtocolV1 && (m.Format == "text" || m.Format == "tokens") &&
+		m.Model != "" && len(m.Model) <= 256 && !strings.ContainsAny(m.Model, " \r\n\t\x00") && m.Text == ""
+}
+
+func parseMessage(data []byte) (message, error) {
+	var m message
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if !utf8.Valid(data) || d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF {
+		return message{}, errInvalid
+	}
+	return m, nil
+}
+
+type event struct {
+	Type    string `json:"type"`
+	Call    string `json:"call,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Root    string `json:"root,omitempty"`
+	Seq     int    `json:"seq,omitempty"`
+	ReplyTo string `json:"reply_to,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Code    string `json:"code,omitempty"`
+}
+
+func receipt(call string, f fari.Frame) event {
+	return event{Type: f.Kind, Call: call, ID: f.ID, Root: f.Root, Seq: f.Seq}
+}
+
+var (
+	errInvalid     = errors.New("invalid_request")
+	errLimit       = errors.New("limit")
+	errTokens      = errors.New("invalid_tokens")
+	errUnavailable = errors.New("unavailable")
+)
+
+func encodeText(text string) []uint16 {
+	tokens := make([]uint16, len(text))
+	for i, b := range []byte(text) {
+		tokens[i] = 0xfd00 + uint16(b)
+	}
+	return tokens
+}
+
+func decodeText(tokens []uint16) (string, error) {
+	raw := make([]byte, len(tokens))
+	for i, t := range tokens {
+		if t>>8 != 0xfd {
+			return "", errTokens
+		}
+		raw[i] = byte(t)
+	}
+	if !utf8.Valid(raw) {
+		return "", errTokens
+	}
+	return string(raw), nil
+}
+
+// Numeric notation is parsed incrementally. Never substitute text tokens for
+// malformed glyphs. An unterminated glyph at completion aborts the whole call.
+type tokenizer struct {
+	numeric                    bool
+	inside                     bool
+	digits, value, size, parts int
+}
+
+func (p *tokenizer) feed(delta string) ([]uint16, error) {
+	p.parts++
+	if p.parts > maxParts {
+		return nil, errLimit
+	}
+	if !p.numeric {
+		p.size += len(delta)
+		if p.size > fari.MaxStreamTokensV1 {
+			return nil, errLimit
+		}
+		return encodeText(delta), nil
+	}
+	var out []uint16
+	for _, ch := range []byte(delta) {
+		switch {
+		case !p.inside && (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t'):
+		case !p.inside && ch == '<':
+			p.inside = true
+			p.digits, p.value = 0, 0
+		case p.inside && ch >= '0' && ch <= '9':
+			p.digits++
+			p.value = p.value*10 + int(ch-'0')
+			if p.value > 65535 || p.digits > 5 {
+				return nil, errTokens
+			}
+		case p.inside && p.digits > 0 && ch == '>':
+			p.inside = false
+			p.size++
+			if p.size > fari.MaxStreamTokensV1 {
+				return nil, errLimit
+			}
+			out = append(out, uint16(p.value))
+		default:
+			return nil, errTokens
+		}
+	}
+	return out, nil
+}
+
+func (p *tokenizer) finish() error {
+	if p.inside || p.size == 0 {
+		return errTokens
+	}
+	return nil
+}

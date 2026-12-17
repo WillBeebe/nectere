@@ -3,6 +3,7 @@ sidecars/dag_runner/dag-runner
 bin/dag-ctl
 bin/fides
 bin/nectere-guides
+bin/nectere-fari-gateway
 bin/nectere-mcp
 bin/nectere-hook
 bin/nectere-ext

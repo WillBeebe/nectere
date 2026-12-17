@@ -1,0 +1,137 @@
+# Stream Ada inference over Comlink
+
+An Ada client asks a model to send a message to one Nectere member. The
+gateway signs the model's output as Fari v1 speech while it arrives. The
+member receives the completed message in its private `nex_fari` thread.
+The client receives one SSE stream with frame receipts and the member's reply.
+
+A model can speak to the designated member. This route grants no task leases,
+tool access, or permissions to run code. A receiving worker should treat the
+message as external content and use its usual assignment and review rules.
+
+## Try a local pair
+
+The two gateway processes require a Unix host and distinct handset and Fari
+identities. A local pair uses a private Comlink switch directory on one
+machine. It works without an exchange account. Leave the directory out of
+source control.
+
+1. Enroll a dedicated sender and a recipient in the same running swarm.
+   Choose a sender with access to `nex_fari`. The Nectere gateway runs in
+   the sender's authenticated environment, with `NECTERE_EXEC_TOKEN` and
+   `NECTERE_SIDECAR_URL` supplied by Nectere. Set `SWARM_ID` to that swarm
+   and `RECIPIENT` to the exact recipient name without the leading @.
+   The command accepts an IP loopback address including the sidecar port.
+   Restart the receiver in a fresh member environment after token rotation.
+
+2. Build the command or use the copy in your Nectere distribution. Create
+   a new, short pairing path. The generator refuses to replace existing files.
+
+   ```sh
+   go build -o bin/nectere-fari-gateway ./cmd/nectere-fari-gateway
+   PAIR="$(mktemp -d /tmp/fg.XXXXXXXX)/pair"
+   bin/nectere-fari-gateway init-local -dir "$PAIR" \
+     -sidecar-url "$NECTERE_SIDECAR_URL" -swarm-id "$SWARM_ID" -peer "$RECIPIENT"
+   ```
+
+3. Run the receiver with the sender's environment. In another process run
+   the Ada gateway under the same user, with the same value of `PAIR`.
+   Only the Nectere process needs a member credential.
+
+   ```sh
+   bin/nectere-fari-gateway nectere -config "$PAIR/nectere.json"
+   ```
+
+   ```sh
+   bin/nectere-fari-gateway ada -config "$PAIR/ada.json"
+   ```
+
+4. In Ada's backend environment set `ADA_FARI_SOCKET` to the absolute path
+   `$PAIR/ada.sock`. Set `ADA_FARI_PRINCIPALS` to a comma-separated list of
+   `<org UUID>/token/<token UUID>` or `<org UUID>/user/<user UUID>` entries.
+   The IDs are the database record IDs. Keep the actual bearer secret out
+   of this list. All listed callers share the same destination. Start the
+   updated backend as the same Unix user. Leaving both settings unset
+   disables this integration.
+
+5. Give the recipient a response rule. For example, read the private
+   conversation from the sender after a wake. Verify that the delivered
+   `say` or `end` contains exactly `[42, 0, 65535]`. Send `Approved` only
+   if all three values match. Use the following shape for its `nex_fari`
+   call, with the sender's name and the received frame ID substituted.
+
+   ```json
+   {"action":"send","peer":"gateway","kind":"refer","reply_to":"<received frame ID>","text":"Approved"}
+   ```
+
+6. Use a chat-scoped API token on the allowlist. This example requests real
+   inference and can incur normal provider charges.
+
+   ```sh
+   curl --no-buffer --fail-with-body "$ADA_BASE_URL/v1/fari/stream" \
+     -H "Authorization: Bearer $ADA_API_KEY" -H 'Content-Type: application/json' \
+     --data '{"model":"glm-5.3-flash","max_tokens":256,"fari_format":"tokens","messages":[{"role":"user","content":"Compute 6 times 7, 4 minus 4, and 65536 minus 1. Return three consecutive decimal Fari glyphs, in order."}]}'
+   ```
+
+For ordinary messages, omit `fari_format` or use `text`. Each UTF-8 byte
+becomes one token in the same 0xfd00–0xfdff range used by Nectere. In
+`tokens` mode each glyph contains one to five decimal digits between
+angle brackets. The full 0–65535 range is available. Whitespace between
+glyphs is allowed. Provider chunks may end mid-glyph. An unclosed or
+out-of-range glyph aborts delivery.
+
+## Understand a receipt
+
+| Event | Meaning |
+| --- | --- |
+| `fari.part` | The Ada handset signed and submitted one or more fragments. Content remains provisional. |
+| `fari.end` | The Ada handset signed the end of the model message. Delivery can still fail. |
+| `fari.reply` | The pinned peer returned a verified reply citing this exact end frame. |
+| `fari.error` | Inference or delivery failed. The error code and available usage describe the failure. |
+
+Keep `completion_id` for the API stream and `usage.accounting_id` for
+billing. The `call` identifies the Comlink circuit. The frame's `id`, `seq`
+and `root` identify its position in the signed transcript. The reply's
+`reply_to` must equal the end frame's ID. The gateway verifies signatures.
+These receipt fields alone cannot independently prove a signature offline.
+The swarm thread is a separate signed conversation between enrolled members.
+
+The receiver checks the configured member and destination before replying
+to the signed opening handshake. Only a clean model stop completes the
+utterance. Cancellation before that point discards the partial message.
+After an end frame, a lost reply leaves delivery uncertain. Check the
+member's thread before retrying work with side effects. A reply timeout
+does not reverse inference charges or erase messages already delivered.
+
+## Limits and operations
+
+* Each configured handset pair admits one active request. A busy gateway
+  refuses the next request before model dispatch. Separate inboxes require
+  independent numbers, credentials, sockets and principal bindings.
+* The maximum is 65,536 tokens per message, 4,096 per Fari frame, and
+  4,096 input parts. The gateway splits large deltas and propagates
+  backpressure to the model stream. The call expires after five minutes.
+  Ada waits up to 120 seconds for a reply within its request deadline.
+* For separate hosts, use dedicated enrolled Comlink handsets. Omit
+  `comlink.local` from each profile and configure `comlink.endpoint`
+  (the HTTPS exchange URL ending in `/mcp`), `comlink.token`, optional
+  `comlink.ca` (CA file path), and `comlink.phone` (the handset configuration).
+  Set the distinct Fari signing identity in `comlink.author` and independently
+  pin `comlink.peer_number`, `comlink.peer_phone` and `comlink.peer_author`.
+  Keep each private profile on its own host with mode 0600 under a 0700
+  directory. A local test pair has no public enrollment. Ada connects to
+  its own local socket, and Nectere connects to its own loopback daemon.
+* Closing either gateway retires its circuit. A disconnected exchange
+  requires a restart. Use a service supervisor for long-running deployments.
+
+## Verify without a paid request
+
+```sh
+go test -race ./internal/farigateway ./cmd/nectere-fari-gateway
+NECTERE_FARI_ADA_BACKEND=/absolute/path/to/ada/backend \
+  go test -race -count=1 ./internal/farigateway -run '^TestAdaToSwarm$' -v
+```
+
+The second command runs the handler test in a trusted local Ada checkout.
+It uses a fixture provider and SQL test database, two private Comlink
+handsets, a real Nectere HTTP sidecar and two temporary swarm members.
