@@ -43,7 +43,8 @@ from the first and second results respectively.
 {"swarm_id":"S","action":"send","peer":"worker","kind":"clarify","reply_to":"F2","text":"250 ms."}
 ```
 
-The [Fari integration guide](https://github.com/WillBeebe/nectere/blob/main/docs/fari.md)
+The [Fari integration guide](https://nectere.fyi/docs/fari.md)
 covers joining a remote swarm, reading an inbox and checking signed history.
+You can also [read the guide on GitHub](https://github.com/WillBeebe/nectere/blob/main/docs/fari.md#coordination-over-comlink).
 See the source for [Nectere](https://github.com/WillBeebe/nectere) and
 [Fari](https://github.com/WillBeebe/fari).

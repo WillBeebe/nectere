@@ -10,6 +10,9 @@
       {"key": "Referrer-Policy", "value": "strict-origin-when-cross-origin"},
       {"key": "Cache-Control", "value": "public, max-age=0, must-revalidate"},
       {"key": "CDN-Cache-Control", "value": "public, s-maxage=300, stale-while-revalidate=600"}
+    ]},
+    {"source": "/docs/fari.md", "headers": [
+      {"key": "Content-Type", "value": "text/plain; charset=utf-8"}
     ]}
   ]
 }
