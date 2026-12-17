@@ -124,6 +124,8 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/05_swarm_timeline.js",
 			"assets/js/05_swarm_events.js",
 			"assets/js/07_timeline.js",
+			"assets/js/07_evidence.js",
+			"assets/js/07_recording.js",
 			"assets/js/07_playback.js",
 			"assets/js/07_boot.js",
 		},
