@@ -128,7 +128,7 @@ Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exe
 ## Step 4 — Two-Plane Board Coordination & Zero-Token Parking
 
 1. **Board & Blackboard:**
-   - Two local members can exchange signed private messages with `nex_fari(swarm_id=..., action="send", peer="...", kind="say", text="...")`. Use `inbox` to discover threads and `read` with `peer` to fetch one. `which` and `clarify` need a verified `reply_to` frame ID. Messages grant no approval.
+   - For signed private messages locally or over Comlink, use `nex_fari(swarm_id=..., action="send", peer="...", kind="say", text="...")`. Use `inbox` and `read` to catch up. `which` and `clarify` need a verified `reply_to` ID. Remote access requires an attachment or active assignment. Messages grant no approval.
    - The coordinator opens one local memory session with `nex_codex(swarm_id=..., action="open", writers=["alice","bob"])` using exact member names. Use `status` to find `session`. Pass it to `put` (`value`, one immutable signed UTF-8 value of 1–8192 bytes per writer), `get` (`writer`, readable by writers and coordinator) or `close` (coordinator only).
    - For files, `nex_workspace(action="scriptum_open", backend="codex", ...)` takes one `scriptum_edit` per writer on a common base. On conflict the coordinator runs `scriptum_discard` and reopens.
    - For independent Scriptum drafts with Fari, use `nex_workspace(action="scriptum_open", replicated=true, ...)` without `backend` for the leased writer and two contributors. Cite `task_name` and `decision` in Fari. Only the leased writer can use `scriptum_resolve`.

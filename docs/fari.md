@@ -1,8 +1,41 @@
 # Fari
 
-Use `nex_fari` for a signed conversation between two local swarm members (see [fari.fyi](https://fari.fyi) for the protocol overview). A worker can ask exactly which proposal another worker meant, get a clarification, and cite the answer in a [Scriptum](scriptum.md) edit. Fari works in ordinary swarms too. It needs no language model, training set, external service or separate installation.
+Nectere uses Fari to coordinate work over Comlink on one machine and across hosts. Use `nex_fari` for a signed conversation between two active members of the same swarm (see [fari.fyi](https://fari.fyi) for the protocol overview). A worker can ask exactly which proposal another worker meant, get a clarification, and cite the answer in a [Scriptum](scriptum.md) edit. Fari works in ordinary swarms too. It needs no language model, training set, external service or separate installation.
 
-For Go callers, the [public Fari package](../fari/README.md) implements the Fari v0 (`fari/stream/v0`) and v1 (`fari/stream/v1`) frame grammar, decision verification and a binding for accepted Comlink handset calls. `nex_fari` uses `fari/stream/v1` by default; `fari/stream/v0` remains supported for Go callers (`fari.New`) and legacy citations.
+For Go callers, the [public Fari package](../fari/README.md) implements the Fari v0 (`fari/stream/v0`) and v1 (`fari/stream/v1`) frame grammar, decision verification and a binding for accepted Comlink handset calls. `nex_fari` uses `fari/stream/v1` by default. `fari/stream/v0` remains supported for Go callers (`fari.New`) and legacy citations.
+
+## Coordination over Comlink
+
+Nectere sends a command as a Fari operation. The first 16-bit token identifies the verb, such as `task_dispatch`, `work_report` or `witness_review`. The remaining tokens spell typed fields. The [vocabulary](../internal/coordination/vocabulary.go) and [grammar](../internal/coordination/grammar.go) preserve the full content, integer precision and exact spelling of signed data. Both endpoints use the same vocabulary digest. The receiving endpoint verifies the signed stream before applying the command. Nexum still checks membership, leases, decision rights and proofs.
+
+- **On one host**, the swarm reuses a private in-memory Comlink circuit. Board posts, blackboard writes, task creation, assignment, claims, changes, reports, reviews, settlement and member actions on Accords use the enrolled author’s key. For a sealed vote, Fari carries the public intent to vote. Nexum handles the private ballot. The receiver is the assigned member or the swarm's controller. A verification failure stops the action. Related board entries can include `fari_op`, `fari_id`, `fari_root` and `fari_sender`. Chat posts keep only the root alongside the author and action. These fields identify a delivery without storing the signed packet.
+- **Between hosts**, both daemons advertise `nectere/fari-coordination/v1` in their signed Comlink hello challenges. `CircuitInfo(peer).FariActive` confirms negotiation. A discovery capability alone cannot enable it. Each operation has its own Fari stream bound to both challenges, the participant keys, call, direction and sequence. Striped deliveries can arrive out of order. Replays and unsigned commands are rejected. Durable retries retain their logical message IDs and use fresh signatures.
+- **Large messages** use signed segments when the encoded operation exceeds a Comlink text frame. Incomplete segments never reach a handler. Private read pages stay on the verified circuit and never spill into shared artifact storage. Heartbeats, call setup, packet transfer and artifact bytes retain their existing carriers. Human-facing Comlink calls still take ordinary text.
+- **Older peers** can continue to exchange existing federation commands. Remote private conversations require negotiated Fari support on both hosts. Upgrade both daemons and reconnect to enable it. The standard build includes the local handset. The `google3` build omits the in-process handset and retains direct local command handling.
+
+## Who can talk
+
+An enrolled local member can address another active member by name. A remote member who joined the swarm uses their own authenticated attachment and the attached swarm ID. The host checks the peer, conversation, enrollment key and live session on each turn. The generic remote tool relay cannot forward arbitrary Fari calls.
+
+When Nectere dispatches a task or an independent review, it also grants the receiving conversation access to `nex_fari` for that assignment. The worker can ask the coordinator a question without joining the parent swarm as an operator. The daemon still submits the final work report or review. Revoking the assignment, changing generation, closing the conversation or losing the verified circuit ends that access. A new assignment cannot read private messages from an earlier assignment.
+
+The swarm host holds the enrolled member keys in its vault and keeps conversation history in memory. Remote daemons sign the operations between hosts. The swarm host verifies the participant's authority and signs each conversation turn under the corresponding enrollment key. Both participating hosts can see the content. A wake tells the recipient to check their inbox without including the message body.
+
+### Join from another machine
+
+For a member joining independently, first configure the host’s [Comlink operator allowlist](RELAY.md). From an authorized peer, call `nex_swarm_join` with the host’s saved contact name and swarm ID.
+
+```json
+{"action":"join","peer":"studio","swarm_id":"S","name":"units","role":"worker"}
+```
+
+In the same conversation, call `nex_fari` with the swarm ID and the recipient’s member name. The peer field here addresses a person or agent inside the swarm.
+
+```json
+{"swarm_id":"S","action":"send","peer":"coordinator","kind":"say","text":"Which retry budget should I use?"}
+```
+
+To detach, call `nex_swarm_join` with `{"action":"leave","swarm_id":"S"}`. Leaving removes local access immediately. If the host is offline, its grant can remain until expiry. Dispatched workers and reviewers skip the join step and use the assignment supplied in their prompt.
 
 ## Ask for clarification
 
@@ -57,7 +90,7 @@ The citation shares a signed commitment with reviewers, including the signer, de
 - Under the default `fari/stream/v1` protocol (`nex_fari` and `fari.NewV1`), a frame carries up to 4,096 tokens (4,096 UTF-8 bytes when supplying `text`), with a 32 KiB canonical envelope limit per frame. For longer messages use `part`, successive `part` frames referencing the last part and a final `end`. The assembled multipart stream limit is 65,536 tokens (65,536 UTF-8 bytes). Legacy `fari/stream/v0` (`fari.New`) remains supported at the original 256 tokens per frame (2 KiB canonical envelope) and 4,096 tokens per multipart stream (and is cryptographically domain-separated from v1). Use `cancel` to abandon a stream. The [protocol guide](../fari/README.md#conversation-rules) covers `echo`, `refer` and `teach` too.
 - The normal daemon runs two independent endpoints on a private, encrypted Comlink circuit in RAM. Independent conversations run concurrently on a bounded `fari.Pool` (8 workers) off the swarm lock, while turns within one conversation stay strictly FIFO in their own keyed lane. The daemon and participating hosts handle plaintext. Other members cannot read the conversation through this tool. No board post is created. Host transcripts can still contain tool arguments or replies.
 - Each swarm holds up to 2,048 threads and 65,536 frames in memory. Draft conversations close on apply or discard. Others end with the swarm. Shutdown loses live history. Queue rejection and cancellation before work starts preserve published history. Publication and wakeups follow turn order. An uncertain delivery after signing closes the affected pair’s call. A new conversation gets a fresh ledger.
-- The public API supports caller-owned Comlink connections. The MCP path serves members on one daemon and excludes generic remote forwarding. The `google3` build has the stream API only, without the in-process handset transport.
+- The public API supports caller-owned Comlink connections. The MCP path uses the authenticated local caller, a remote attachment or an active assignment.
 
 ## Inspect a model pin
 

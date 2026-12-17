@@ -288,7 +288,7 @@ func (f *PeerSessions) EvaluateRemoteDecision(ctx context.Context, peer string, 
 		st.mu.Unlock()
 	}()
 
-	if err := client.SayFrame(ctx, callID, string(raw)); err != nil {
+	if err := f.sendCoordination(ctx, client, callID, raw); err != nil {
 		return decisions.SyncDecisionResult{}, peerNum, err
 	}
 
@@ -488,7 +488,7 @@ func (f *PeerSessions) handleDecisionEvalReq(ctx context.Context, callID string,
 				return err
 			}
 		}
-		return client.SayFrame(ctx, callID, string(raw))
+		return f.sendCoordination(ctx, client, callID, raw)
 	}
 
 	if len(wireReq.Spec.Request.Questions) == 0 || len(wireReq.Spec.Request.Questions) > decisions.MaxQuestions || len(wireReq.Spec.Request.Input) == 0 {

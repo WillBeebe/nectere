@@ -179,6 +179,12 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	if err := reviewpolicy.ValidateAssignment(rec, caller); err != nil {
 		return nil, nil, nil, nil, emptyDec, err
 	}
+	deliver := func() (localReceipt, error) {
+		return ls.coordinateLocked(nil, localCommand{
+			Op: "witness_review", From: caller, TaskID: rec.TaskID, Generation: rec.Generation,
+			ProtocolID: rec.ProtocolID, ReportHash: rec.ReportHash, Request: req,
+		}, req.CallerConvID, rec)
+	}
 
 	existingIdx := slices.IndexFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == caller })
 	if existingIdx >= 0 {
@@ -187,6 +193,10 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			return nil, nil, nil, nil, emptyDec, reserveErr
 		}
 		defer ls.releaseTaskOpLocked(taskName, challengeTok, challengeOwned)
+		delivery, err := deliver()
+		if err != nil {
+			return nil, nil, nil, nil, emptyDec, err
+		}
 		now := time.Now().UTC()
 		if m != nil {
 			now = m.nowForLineage().UTC()
@@ -208,11 +218,11 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			TaskName: taskName,
 			Channel:  "witness:" + taskName,
 			Text:     truncateText(fmt.Sprintf("Witness @%s challenge on split verdict for %q (gen %d): %s", caller, taskName, rec.Generation, challengeText), maxReviewBoardTextLen),
-			Meta: map[string]string{
+			Meta: delivery.meta(map[string]string{
 				"silent":    "true",
 				"channel":   "witness:" + taskName,
 				"challenge": "true",
-			},
+			}),
 		})
 		if !deferPersist {
 			m.scheduleDirtyFlushLocked(ls)
@@ -263,6 +273,10 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	witPub, ok, err := witVault.PublicKey(caller)
 	if err != nil || !ok {
 		return nil, nil, nil, nil, emptyDec, fmt.Errorf("witness @%s identity missing", caller)
+	}
+	delivery, err := deliver()
+	if err != nil {
+		return nil, nil, nil, nil, emptyDec, err
 	}
 	witFamily := ""
 	if callerMem != nil {
@@ -523,7 +537,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		Text:        boardText,
 		ReceiptHash: head,
 		Head:        head,
-		Meta:        revMeta,
+		Meta:        delivery.meta(revMeta),
 	})
 
 	// Post ONE silent:true witness:<task> summary on first block_fast dissent or split verdict
@@ -938,6 +952,7 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	ls.mu.Lock()
 	anySettled := false
 	for _, r := range req.Reviews {
+		r.SwarmID, r.CallerConvID = ls.swarmID, req.CallerConvID
 		cp, wks, aff, cancels, decEv, rErr := m.witnessReviewLocked(ls, caller, r, true)
 		if rErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", r.TaskName, rErr))

@@ -87,6 +87,8 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.workDir = workDir
 	st.readOnly = readOnly
 	st.instructions = instructions
+	st.fariScope = harness.FariTaskScope(params.Tags)
+	st.remoteOnly = harness.RemoteOnly(params.Tags)
 	st.swarmID = swarmID
 	st.memberName = memberName
 	st.parentID = parentID
@@ -126,6 +128,7 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	// history mutations remain strictly serialized and race-free.
 	d.mu.Lock()
 	st := d.getOrCreateSessionLocked(convID)
+	fariScope, remoteOnly := st.fariScope, st.remoteOnly
 	prevCancel := st.activeCancel
 	prevDone := st.turnDone
 	model := firstNonEmpty(strings.TrimSpace(params.PlanModel), st.model, d.effectiveDefaultModel())
@@ -148,7 +151,16 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		}
 	}
 
-	execToken := d.resolveExecToken(convID)
+	var execToken string
+	if fariScope != "" {
+		var err error
+		execToken, err = d.cfg.FariTaskToken(fariScope)
+		if err != nil {
+			return err
+		}
+	} else if !remoteOnly {
+		execToken = d.resolveExecToken(convID)
+	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	d.mu.Lock()
@@ -202,7 +214,11 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	d.wg.Add(1)
 	d.mu.Unlock()
 
-	go d.runTurnLoop(turnCtx, turnCancel, turnDone, convID, turnGen, turnID, model, snapshotMsgs, execToken, swarmID, memberName)
+	mcpURL := strings.TrimSpace(d.cfg.MCPURL)
+	if remoteOnly {
+		mcpURL = ""
+	}
+	go d.runTurnLoop(turnCtx, turnCancel, turnDone, convID, turnGen, turnID, model, snapshotMsgs, mcpURL, execToken, swarmID, memberName)
 	return nil
 }
 
@@ -215,6 +231,7 @@ func (d *Driver) runTurnLoop(
 	turnID string,
 	model string,
 	messages []chatMessage,
+	mcpURL string,
 	execToken string,
 	swarmID string,
 	memberName string,
@@ -252,7 +269,7 @@ func (d *Driver) runTurnLoop(
 
 	var mcpSess *mcpHTTPSession
 	var tools []chatTool
-	if mcpURL := strings.TrimSpace(d.cfg.MCPURL); mcpURL != "" {
+	if mcpURL != "" {
 		sess, listedTools, err := d.openMCPSession(turnCtx, mcpURL, execToken, swarmID, memberName)
 		if err != nil {
 			if !boolOption(d.cfg.Options, "allow_mcp_fallback") {

@@ -32,7 +32,7 @@ type bridgeAStringStringOracle struct {
 	Cases   []bridgeAStringStringCase `json:"cases"`
 }
 
-// Verbatim pre-port implementations retained as test-only second oracles.
+// Test-only Go oracles retain the pre-port semantics and track registered op names.
 
 func origIsValidChunkKind(kind string) bool {
 	return kind == ChunkKindArtifact || kind == ChunkKindGitBundle || kind == ChunkKindProofArchive
@@ -120,6 +120,7 @@ func origNormalizeNectereOp(raw string) string {
 		OpMemberWake,
 		OpOperatorRead,
 		OpOperatorReadResp,
+		OpFariRequest, OpFariResponse, OpFariWake,
 		OpDecisionEval,
 		OpDecisionEvalResp,
 		OpFabricaReserve,
@@ -229,7 +230,8 @@ func origIsKnownFederationOp(op string) bool {
 		OpCustodyApply,
 		OpCustodyApplyReply,
 		OpCustodyStatus,
-		OpCustodyStatusReply:
+		OpCustodyStatusReply,
+		OpFariRequest, OpFariResponse, OpFariWake:
 		return true
 	default:
 		return IsRemoteControlOp(op) || IsDecisionEvalOp(op) || origIsComputeOp(op) || origIsFabricaOp(op) || IsPacketOp(op)
@@ -325,6 +327,7 @@ func bridgeAAllOpStrings() []string {
 		OpCustodyApply, OpCustodyApplyReply, OpCustodyStatus, OpCustodyStatusReply,
 		OpSwarmList, OpSwarmListResp, OpSwarmInit, OpSwarmInitResp, OpSwarmJoin, OpSwarmJoinResp,
 		OpSwarmRPC, OpSwarmRPCResp, OpMemberWake, OpOperatorRead, OpOperatorReadResp,
+		OpFariRequest, OpFariResponse, OpFariWake,
 		OpDecisionEval, OpDecisionEvalResp,
 		OpComputeReq, OpComputeResp,
 		OpFabricaReserve, OpFabricaExtend, OpFabricaRelease, OpFabricaCapacity, OpFabricaResp,
@@ -659,6 +662,26 @@ func TestBridgeAParityGenerated(t *testing.T) {
 			}
 			t.Logf("%s: verified %d cases (%d distinct outputs, 0 mismatches)", site.name, len(inputs), len(outputs))
 		})
+	}
+}
+
+func TestBridgeAFariCoordinationPolicy(t *testing.T) {
+	for _, op := range []string{OpFariRequest, OpFariResponse, OpFariWake} {
+		if !IsKnownFederationOp(op) || normalizeNectereOp(op) != op {
+			t.Errorf("%s missing federation registration or telemetry label", op)
+		}
+		if isTelemetryOp(op) || isDataLaneOp(op) || isComputeScopedAllowedOp(op) {
+			t.Errorf("%s must stay on the non-droppable control path", op)
+		}
+		for _, invalid := range []string{strings.ToUpper(op), " " + op, op + " ", op + "\x00"} {
+			if IsKnownFederationOp(invalid) || normalizeNectereOp(invalid) != "other" {
+				t.Errorf("unexpected registration for %q", invalid)
+			}
+		}
+	}
+	// A fragment is reassembled before dispatch and has no independent handler.
+	if IsKnownFederationOp("fari_segment") || normalizeNectereOp("fari_segment") != "other" {
+		t.Fatal("internal segment exposed as a standalone operation")
 	}
 }
 

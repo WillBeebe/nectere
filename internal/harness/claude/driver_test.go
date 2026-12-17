@@ -1494,6 +1494,12 @@ func TestRemoteOnlyClaudeScope(t *testing.T) {
 	}
 	drv := New(tr, WithConfig(harness.Config{
 		DataDir: t.TempDir(), MCPURL: endpoint, ApprovalPolicy: "strict",
+		FariTaskTokenResolver: func(scope string) string {
+			if scope == "testscope" {
+				return "nexexec1.task.sig"
+			}
+			return ""
+		},
 		ExecTokenResolver: func(string) string { resolutions.Add(1); return "test-token" },
 	}))
 	defer drv.Close()
@@ -1545,4 +1551,15 @@ func TestRemoteOnlyClaudeScope(t *testing.T) {
 	run(direct, true)
 	run(start(bridged, "comlink-remote-verifier", " Nectere-Remote-Only "), true)
 	run(bridged, false)
+	id := start("", "comlink-remote-worker", "fari-task:testscope")
+	before := resolutions.Load()
+	if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: id, Prompt: "check"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drv.WaitForConversationFullyIdle(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if req := requests[len(requests)-1]; req.ExecToken != "nexexec1.task.sig" || req.MCPURL != endpoint || resolutions.Load() != before {
+		t.Fatal("failed to isolate the task credential")
+	}
 }

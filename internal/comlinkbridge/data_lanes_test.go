@@ -34,6 +34,9 @@ func TestDataLanes_StripedDispatchAndHeartbeatIsolation(t *testing.T) {
 			DataLaneCount:     4,
 			Hooks: FederationHooks{
 				OnTaskDispatch: func(_ context.Context, meta InboundMessageContext, op remoteOpMessage) error {
+					if op.fariBinding == "" || op.fariDispatchID == "" || op.fariDispatchID != op.MsgID {
+						t.Errorf("striped task %s missing its verified Fari dispatch binding", op.TaskName)
+					}
 					mu.Lock()
 					dispatched[op.TaskName] = meta.CallID
 					mu.Unlock()
@@ -159,7 +162,10 @@ func TestTaskDispatchBatch_CoalescesAndDeliversAllOps(t *testing.T) {
 			DualLane:          true,
 			DataLaneCount:     2,
 			Hooks: FederationHooks{
-				OnTaskDispatch: func(_ context.Context, _ InboundMessageContext, _ remoteOpMessage) error {
+				OnTaskDispatch: func(_ context.Context, _ InboundMessageContext, op remoteOpMessage) error {
+					if op.fariBinding == "" || op.fariDispatchID == "" || op.fariDispatchID != op.MsgID {
+						t.Errorf("batched task %s missing its verified Fari dispatch binding", op.TaskName)
+					}
 					recvCount.Add(1)
 					return nil
 				},

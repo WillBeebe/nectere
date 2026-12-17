@@ -61,7 +61,7 @@ func safeWorkerDirSlug(convID string) string {
 // a 0600 opencode.json containing top-level mcp.nectere (referencing
 // {env:NECTERE_EXEC_TOKEN}, never raw tokens on disk) and permission lockdown
 // (edit/write/bash deny for read-only vs allow for yolo).
-func (d *Driver) prepareWorkerConfigDir(convID, execToken string, readOnly bool) (string, error) {
+func (d *Driver) prepareWorkerConfigDir(convID, mcpURL string, readOnly bool) (string, error) {
 	root := d.workerConfigRoot()
 	if err := ensurePrivateDir(root); err != nil {
 		return "", fmt.Errorf("opencode: prepare workers root: %w", err)
@@ -71,10 +71,8 @@ func (d *Driver) prepareWorkerConfigDir(convID, execToken string, readOnly bool)
 		return "", fmt.Errorf("opencode: prepare worker config dir: %w", err)
 	}
 
-	_ = execToken // Kept in-memory and passed only via env NECTERE_EXEC_TOKEN; never written to disk.
-
 	mcpMap := map[string]any{}
-	if mcpURL := strings.TrimSpace(d.cfg.MCPURL); mcpURL != "" {
+	if mcpURL = strings.TrimSpace(mcpURL); mcpURL != "" {
 		mcpMap["nectere"] = map[string]any{
 			"type":    "remote",
 			"url":     mcpURL,

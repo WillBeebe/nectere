@@ -8,6 +8,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
 type execAuthCtxKey struct{}
@@ -15,6 +16,28 @@ type execAuthCtxKey struct{}
 type verifiedExecContext struct {
 	Token  string
 	Claims execauth.Claims
+}
+
+// A task may present the same bearer in both supported headers. Never
+// combine that scope with a daemon token or a different caller identity.
+func onlyTaskCredential(r *http.Request, token string) bool {
+	for _, header := range []string{"X-Sidecar-Token", "X-Nectere-Member", "X-Nectere-Member-Sig", "X-Nectere-Swarm-ID", HeaderConvID, HeaderConvSig} {
+		if len(r.Header.Values(header)) != 0 {
+			return false
+		}
+	}
+	for _, v := range r.Header.Values("Authorization") {
+		kind, value, ok := strings.Cut(strings.TrimSpace(v), " ")
+		if !ok || !strings.EqualFold(kind, "Bearer") || strings.TrimSpace(value) != token {
+			return false
+		}
+	}
+	for _, v := range r.Header.Values(execauth.HeaderExecToken) {
+		if strings.TrimSpace(v) != token {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) execAuthIssuer() *execauth.Issuer {
@@ -62,7 +85,15 @@ func (s *Server) authenticateExecRequest(r *http.Request) (*http.Request, bool, 
 	if err != nil {
 		return r, true, http.StatusUnauthorized, "unauthorized"
 	}
-	if _, err := s.cfg.Swarms.VerifyExecMemberBinding(claims); err != nil {
+	if claims.Role == swarm.FariTaskRole {
+		conv, ok := s.cfg.Swarms.FariTaskCaller(claims)
+		if !ok || conv == "" || !onlyTaskCredential(r, rawExec) {
+			return r, true, http.StatusUnauthorized, "unauthorized"
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/mcp/call" {
+			return r, true, http.StatusForbidden, "remote task permits only nex_fari"
+		}
+	} else if _, err := s.cfg.Swarms.VerifyExecMemberBinding(claims); err != nil {
 		return r, true, http.StatusUnauthorized, "unauthorized"
 	}
 	if !isExecAllowedHTTPRequest(r, claims.SwarmID) {

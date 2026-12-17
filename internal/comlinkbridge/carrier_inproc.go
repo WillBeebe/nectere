@@ -782,6 +782,9 @@ func (c *InProcCarrier) SayFrame(ctx context.Context, call, text string) error {
 	if err := c.act(ctx, call, "say", text); err != nil {
 		return err
 	}
+	if strings.HasPrefix(text, ComlinkCapFari+"\n") {
+		return nil
+	} // counted after signing
 	op, ok := extractNectereOp(text)
 	if !ok {
 		op = "other"

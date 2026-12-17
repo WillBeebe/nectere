@@ -529,6 +529,7 @@ func (f *PeerSessions) CircuitInfo(peerNumber string) (CircuitSnapshot, bool) {
 		ProtoVersion:      c.protoVersion,
 		PeerPubID:         c.peerPubID,
 		HelloVerified:     c.helloVerified,
+		FariActive:        activeFariLink(c) != nil,
 		Inbound:           c.inbound,
 		StreamCount:       len(c.streams),
 		QueuedCount:       len(c.queuedOutbound),
@@ -957,6 +958,10 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 		}
 		if c := f.circuits[peerNum]; c != nil {
 			delete(c.streams, sk)
+			delete(c.fariMembers, sk)
+			if l := c.fariLink; l != nil {
+				l.removeTaskMember(sk)
+			}
 			if len(c.streams) == 0 && !c.inbound && !f.isWorkspacePeerLocked(peerNum) {
 				c.state = CircuitClosed
 				if c.helloTimer != nil {

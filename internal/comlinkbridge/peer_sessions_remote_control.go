@@ -66,6 +66,7 @@ type peerRemoteControlState struct {
 	rpcTimeout          time.Duration
 	pending             map[string]pendingRemoteControlCall
 	mintedSessions      map[string]mintedRemoteSession
+	fariAttachments     map[fariAttachmentKey]fariAttachment
 }
 
 var (
@@ -913,20 +914,32 @@ func (f *PeerSessions) CallRemoteSwarmRPC(ctx context.Context, peer string, req 
 	}
 
 	reqID := "rc-rpc-" + generateRandomHex(12)
-	inlineParams, spillRef, err := f.spillPayloadIfOversized(ctx, peerNum, reqID, req.SwarmID, req.Params, func(inline json.RawMessage, spill *RemotePayloadSpillRef) (remoteOpMessage, error) {
-		return encodeRemoteControlOp(OpSwarmRPC, reqID, reqID, req.SwarmID, req.MemberName, req.ConvID, SwarmRPCOpPayload{
-			RequestID:    reqID,
-			SwarmID:      req.SwarmID,
-			Method:       req.Method,
-			MemberName:   req.MemberName,
-			ConvID:       req.ConvID,
-			SessionToken: req.SessionToken,
-			Params:       inline,
-			Spill:        spill,
+	private := isFariMethod(req.Method)
+	inlineParams := req.Params
+	var spillRef *RemotePayloadSpillRef
+	if private {
+		if _, ok := f.activeFariPeer(peerNum); !ok {
+			return swarm.RemoteSwarmRPCResult{}, errFariInactive
+		}
+		if req.MemberName == "" || req.ConvID == "" || req.SwarmID == "" || req.SessionToken == "" {
+			return swarm.RemoteSwarmRPCResult{}, ErrRemoteSessionScopeMismatch
+		}
+	} else {
+		inlineParams, spillRef, err = f.spillPayloadIfOversized(ctx, peerNum, reqID, req.SwarmID, req.Params, func(inline json.RawMessage, spill *RemotePayloadSpillRef) (remoteOpMessage, error) {
+			return encodeRemoteControlOp(OpSwarmRPC, reqID, reqID, req.SwarmID, req.MemberName, req.ConvID, SwarmRPCOpPayload{
+				RequestID:    reqID,
+				SwarmID:      req.SwarmID,
+				Method:       req.Method,
+				MemberName:   req.MemberName,
+				ConvID:       req.ConvID,
+				SessionToken: req.SessionToken,
+				Params:       inline,
+				Spill:        spill,
+			})
 		})
-	})
-	if err != nil {
-		return swarm.RemoteSwarmRPCResult{}, err
+		if err != nil {
+			return swarm.RemoteSwarmRPCResult{}, err
+		}
 	}
 
 	msg, err := encodeRemoteControlOp(OpSwarmRPC, reqID, reqID, req.SwarmID, req.MemberName, req.ConvID, SwarmRPCOpPayload{
@@ -966,6 +979,10 @@ func (f *PeerSessions) CallRemoteSwarmRPC(ctx context.Context, peer string, req 
 	resp, err := decodeRemoteControlPayload[SwarmRPCRespPayload](respMsg)
 	if err != nil {
 		return swarm.RemoteSwarmRPCResult{}, err
+	}
+	if private && (resp.SwarmID != req.SwarmID || resp.Method != req.Method || resp.Spill != nil || resp.RequestID != reqID ||
+		respMsg.SwarmID != req.SwarmID || respMsg.MemberName != req.MemberName || respMsg.ConvID != req.ConvID) {
+		return swarm.RemoteSwarmRPCResult{}, ErrRemoteControlCorrelation
 	}
 	rawResult, fetchedStreamID, err := f.reassembleSpilledPayload(ctx, peerNum, rcNonEmpty(resp.SwarmID, req.SwarmID), resp.Result, resp.Spill)
 	if err != nil {

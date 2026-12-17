@@ -420,7 +420,7 @@ func TestMCPScopePermissionsSymlinkGuardsAndCleanup(t *testing.T) {
 	defer cancel()
 
 	// 1. Worker (yolo) gets edit/write/bash = allow + scoped mcp.nectere.
-	workerDir, err := drv.prepareWorkerConfigDir("ses_worker_1", rawSecret, false)
+	workerDir, err := drv.prepareWorkerConfigDir("ses_worker_1", drv.cfg.MCPURL, false)
 	if err != nil {
 		t.Fatalf("prepareWorkerConfigDir(worker) err = %v", err)
 	}
@@ -470,7 +470,7 @@ func TestMCPScopePermissionsSymlinkGuardsAndCleanup(t *testing.T) {
 	}
 
 	// 2. Read-only verifier gets edit/write/bash = deny.
-	roDir, err := drv.prepareWorkerConfigDir("ses_ver_1", rawSecret, true)
+	roDir, err := drv.prepareWorkerConfigDir("ses_ver_1", drv.cfg.MCPURL, true)
 	if err != nil {
 		t.Fatalf("prepareWorkerConfigDir(ro) err = %v", err)
 	}
@@ -492,18 +492,18 @@ func TestMCPScopePermissionsSymlinkGuardsAndCleanup(t *testing.T) {
 	symWorkerDir := filepath.Join(drv.workerConfigRoot(), safeWorkerDirSlug("ses_sym_dir"))
 	decoyDir := t.TempDir()
 	if err := os.Symlink(decoyDir, symWorkerDir); err == nil {
-		if _, err := drv.prepareWorkerConfigDir("ses_sym_dir", rawSecret, false); err == nil {
+		if _, err := drv.prepareWorkerConfigDir("ses_sym_dir", drv.cfg.MCPURL, false); err == nil {
 			t.Fatal("expected symlink worker dir rejection")
 		}
 	}
-	symFileDir, err := drv.prepareWorkerConfigDir("ses_sym_file", rawSecret, false)
+	symFileDir, err := drv.prepareWorkerConfigDir("ses_sym_file", drv.cfg.MCPURL, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	symFilePath := filepath.Join(symFileDir, "opencode.json")
 	_ = os.Remove(symFilePath)
 	if err := os.Symlink(filepath.Join(decoyDir, "target.json"), symFilePath); err == nil {
-		if _, err := drv.prepareWorkerConfigDir("ses_sym_file", rawSecret, false); err == nil {
+		if _, err := drv.prepareWorkerConfigDir("ses_sym_file", drv.cfg.MCPURL, false); err == nil {
 			t.Fatal("expected symlink opencode.json rejection")
 		}
 	}
@@ -1506,6 +1506,52 @@ func runHelperOpenCodeACP() {
 		}
 		if err != nil {
 			os.Exit(0)
+		}
+	}
+}
+
+func TestFariTaskOpenCodeSessionAndTurn(t *testing.T) {
+	const endpoint = "http://127.0.0.1:44123/mcp"
+	const token = "nexexec1.task.sig"
+	tr := &mockTransport{}
+	drv := New(tr, WithConfig(harness.Config{
+		MCPURL: endpoint, DataDir: t.TempDir(),
+		FariTaskTokenResolver: func(scope string) string {
+			if scope == "testscope" {
+				return token
+			}
+			return ""
+		},
+		ExecTokenResolver: func(string) string { t.Error("ordinary resolver used for remote task"); return "" },
+	}))
+	defer drv.Close()
+	for _, scoped := range []bool{false, true} {
+		tags := []string{"comlink-remote-worker", "nectere-remote-only"}
+		wantURL, wantToken := "", ""
+		if scoped {
+			tags = []string{"comlink-remote-worker", "fari-task:testscope"}
+			wantURL, wantToken = endpoint, token
+		}
+		id, err := drv.StartCascade(t.Context(), lsclient.StartCascadeParams{Tags: tags})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req := tr.lastCreate; req.ExecToken != wantToken || req.MCPURL != wantURL {
+			t.Fatal("unexpected ACP session binding")
+		}
+		if err := drv.SendUserCascadeMessage(t.Context(), lsclient.SendMessageParams{CascadeID: id, Prompt: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := drv.WaitForConversationFullyIdle(t.Context(), id, true); err != nil {
+			t.Fatal(err)
+		}
+		req := tr.turnReqs[len(tr.turnReqs)-1]
+		if req.ExecToken != wantToken || req.MCPURL != wantURL {
+			t.Fatal("unexpected turn binding")
+		}
+		body, err := os.ReadFile(filepath.Join(req.ConfigDir, "opencode.json"))
+		if err != nil || bytes.Contains(body, []byte(token)) || bytes.Contains(body, []byte(endpoint)) != scoped {
+			t.Fatalf("unexpected CLI config: %v", err)
 		}
 	}
 }

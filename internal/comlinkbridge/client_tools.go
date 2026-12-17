@@ -473,13 +473,13 @@ func (c *Client) SayWithOutcome(ctx context.Context, call, text string) (Deliver
 }
 
 // Say sends human-readable text (used by EscalationBridge), truncating cleanly
-// above 60,000 B for mobile readability. Protocol JSON frames MUST use SayFrame.
+// above 60,000 B for mobile readability. Protocol frames MUST use SayFrame.
 func (c *Client) Say(ctx context.Context, call, text string) error {
 	_, err := c.SayWithOutcome(ctx, call, text)
 	return err
 }
 
-// SayFrameWithOutcome sends a protocol JSON frame without truncation and returns its DeliveryEnvelope.
+// SayFrameWithOutcome sends a protocol frame without truncation and returns its DeliveryEnvelope.
 func (c *Client) SayFrameWithOutcome(ctx context.Context, call, text string) (DeliveryEnvelope, error) {
 	if len(text) > MaxEventTextBytes {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
@@ -489,7 +489,8 @@ func (c *Client) SayFrameWithOutcome(ctx context.Context, call, text string) (De
 	}
 	raw, err := c.CallTool(ctx, "say", map[string]any{"call": call, "text": text})
 	env, parseErr := c.parsePacketOutcome(raw, err, call)
-	if parseErr == nil {
+	// Signed operations are counted at the Fari boundary, where the verb is known.
+	if parseErr == nil && !strings.HasPrefix(text, ComlinkCapFari+"\n") {
 		op, ok := extractNectereOp(text)
 		if !ok {
 			op = "other"
@@ -499,7 +500,7 @@ func (c *Client) SayFrameWithOutcome(ctx context.Context, call, text string) (De
 	return env, parseErr
 }
 
-// SayFrame sends a protocol JSON frame over call without silent truncation.
+// SayFrame sends a protocol frame over call without silent truncation.
 // Fails closed with ErrFrameTooLarge whenever len(text) > MaxEventTextBytes (65536).
 func (c *Client) SayFrame(ctx context.Context, call, text string) error {
 	_, err := c.SayFrameWithOutcome(ctx, call, text)

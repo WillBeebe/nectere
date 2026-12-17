@@ -146,6 +146,7 @@ func DefaultFederationCapabilities() []string {
 		"nexum/" + NexumProtocolVersion,
 		ComlinkAgreementV3,
 		ComlinkAgreementV2,
+		ComlinkCapFari,
 		ComlinkCapROCommitSync,
 		ComlinkCapDataLanes,
 		ComlinkCapTaskBatch,
@@ -392,6 +393,8 @@ type RemoteDispatchRecord struct {
 }
 
 type hostCircuit struct {
+	fariLink                   *coordinationLink
+	fariMembers                map[streamKey]taskEnrollment
 	peerNumber                 string
 	peerSpec                   string
 	callID                     string
@@ -456,6 +459,10 @@ type hostCircuit struct {
 // json.RawMessage in Wave 1 so comlinkbridge compiles cleanly independent of Wave 2
 // swarm structs; Wave 3 (t7b) binds concrete *swarm types via FederationHooks.
 type remoteOpMessage struct {
+	// Set only by the verified Fari decoder. Survives code-sync deferral,
+	// which clears MsgID after deduplication.
+	fariBinding, fariDispatchID string
+
 	NectereOp    string                    `json:"nectere_op"`
 	ProtoVersion int                       `json:"nectere_proto,omitempty"`
 	MsgID        string                    `json:"msg_id,omitempty"`
@@ -1194,6 +1201,7 @@ func newMsgID() string {
 
 // CircuitSnapshot describes the public observable state of one hostCircuit (for diagnostics & tests).
 type CircuitSnapshot struct {
+	FariActive        bool
 	PeerNumber        string
 	CallID            string
 	BulkCallID        string
@@ -1315,6 +1323,7 @@ func resetHandshakeStateLocked(c *hostCircuit) {
 	c.helloVerified = false
 	c.helloCallID = ""
 	c.helloNonce = ""
+	c.fariLink = nil
 	c.peerNonce = ""
 	c.echoedPeer = false
 	c.protoVersion = 0

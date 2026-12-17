@@ -27,6 +27,7 @@ type sessionState struct {
 	workDir          string
 	readOnly         bool
 	remoteOnly       bool
+	fariScope        string
 	instructions     string
 	instructionsSent bool
 	workerConfigDir  string
@@ -174,12 +175,6 @@ func (st *sessionState) toSummary() lsclient.TrajectorySummary {
 	}
 }
 
-func hasRemoteOnlyTag(tags []string) bool {
-	return slices.ContainsFunc(tags, func(tag string) bool {
-		return strings.EqualFold(strings.TrimSpace(tag), "nectere-remote-only")
-	})
-}
-
 // StartCascade creates a new local UUIDv4 Claude session, or forks an existing
 // session via ForkCascade when params.ForkFromID is set.
 func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeParams) (string, error) {
@@ -212,7 +207,8 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
 	st.readOnly = readOnly
-	st.remoteOnly = hasRemoteOnlyTag(params.Tags)
+	st.remoteOnly = harness.RemoteOnly(params.Tags)
+	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -273,7 +269,8 @@ func (d *Driver) ForkCascade(ctx context.Context, parentID string, params lsclie
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
 	st.readOnly = readOnly
-	st.remoteOnly = hasRemoteOnlyTag(params.Tags)
+	st.remoteOnly = harness.RemoteOnly(params.Tags)
+	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -306,6 +303,7 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	}
 
 	var remoteOnly bool
+	var fariScope string
 	// Per-session turn serialization: wait until any active turn on convID finishes.
 	for {
 		d.mu.Lock()
@@ -317,6 +315,7 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		if !st.turnBusy {
 			st.turnBusy = true
 			remoteOnly = st.remoteOnly
+			fariScope = st.fariScope
 			d.mu.Unlock()
 			break
 		}
@@ -344,7 +343,13 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	var execToken string
 	var extraEnv map[string]string
 	mcpURL := d.cfg.MCPURL
-	if remoteOnly {
+	if fariScope != "" {
+		execToken, err = d.cfg.FariTaskToken(fariScope)
+		if err != nil {
+			releaseBusyOnErr()
+			return err
+		}
+	} else if remoteOnly {
 		// The peer submits the reply itself. There is no RPC bridge for
 		// this turn. Keep strict MCP isolation with an empty server list.
 		mcpURL = ""

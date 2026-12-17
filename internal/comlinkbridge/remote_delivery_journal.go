@@ -102,7 +102,7 @@ func acceptedRemote(r RemoteOperationRecord) bool {
 }
 func (f *PeerSessions) sendDurableFrame(ctx context.Context, client Carrier, callID string, op remoteOpMessage, raw []byte) error {
 	if !f.persistence.journalEnabled() || op.OperationID == "" {
-		return client.SayFrame(ctx, callID, string(raw))
+		return f.sendOperation(ctx, client, callID, op, raw)
 	}
 	r, ok := f.persistence.getOperation(op.OperationID)
 	if !ok {
@@ -129,7 +129,7 @@ func (f *PeerSessions) sendDurableFrame(ctx context.Context, client Carrier, cal
 	if err != nil {
 		return err
 	}
-	err = client.SayFrame(ctx, callID, string(raw))
+	err = f.sendOperation(ctx, client, callID, op, raw)
 	if err != nil {
 		_, saveErr := f.persistence.updateOperation(next.OperationID, next.Revision, func(r *RemoteOperationRecord) error {
 			r.Phase = state.OperationUnknown

@@ -977,7 +977,7 @@ func (f *PeerSessions) ComputeRPC(ctx context.Context, peer string, payload []by
 		return nil, ctx.Err()
 	}
 
-	if err := client.SayFrame(sendCtx, callID, string(raw)); err != nil {
+	if err := f.sendCoordination(sendCtx, client, callID, raw); err != nil {
 		if cause := context.Cause(sendCtx); cause != nil && ctx.Err() == nil {
 			return nil, cause
 		}
@@ -1287,7 +1287,7 @@ func (f *PeerSessions) handleComputeReq(ctx context.Context, peerNum, callID str
 			replyCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 		}
-		return curClient.SayFrame(replyCtx, callID, string(raw))
+		return f.sendCoordination(replyCtx, curClient, callID, raw)
 	}
 
 	if len(wireReq.Payload) > maxComputePayloadBytes {

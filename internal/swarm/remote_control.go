@@ -135,6 +135,7 @@ type RemoteSwarmRPCResult struct {
 
 // MemberWakeNotification wakes an external member enrolled across hosts.
 type MemberWakeNotification struct {
+	Fari         bool   `json:"fari,omitempty"`
 	SwarmID      string `json:"swarm_id"`
 	MemberName   string `json:"member_name"`
 	ConvID       string `json:"conv_id,omitempty"`
@@ -158,9 +159,10 @@ type RemoteControlBridge interface {
 }
 
 type remoteControlHolder struct {
-	mu     sync.RWMutex
-	bridge RemoteControlBridge
-	store  *RemoteAttachmentStore
+	mu        sync.RWMutex
+	bridge    RemoteControlBridge
+	store     *RemoteAttachmentStore
+	fariTasks map[string]*FariTaskGrant
 }
 
 var (

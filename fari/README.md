@@ -6,6 +6,8 @@ The compiler, grammar, signed stream, Comlink adapter and bounded worker pool li
 
 `NewPool(ctx, workers, queueSize)` uses the same scheduler as Fari actor programs. `SubmitKey` serializes work for one key while other keys can progress. A rejected submission returns an error without running the task. The swarm keeps publication and recipient notification inside the conversation’s lane.
 
+Nectere uses v1 streams for [local and cross-host coordination](../docs/fari.md#coordination-over-comlink). Its [operation vocabulary](../internal/coordination/vocabulary.go) is specific to Nectere. Applications using this package can define their own.
+
 ## Connect two agents
 
 The handset adapter is included in standard builds. Builds with the `google3` tag expose the signed stream API for caller-provided transports.

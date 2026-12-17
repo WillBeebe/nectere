@@ -47,6 +47,17 @@ func (f *PeerSessions) memberRoute(swarmID string, mem *swarm.MemberRecord, revi
 		}
 		return operationRoute{}, fmt.Errorf("no comlink circuit for remote %s @%s", role, mem.Name)
 	}
+	// Keep local aliases and enrollment keys off the wire. Pin the
+	// dispatch to the member that was routed to this exact peer.
+	k := streamKey{SwarmID: swarmID, MemberName: normalizeMember(mem.Name)}
+	enrollment := taskEnrollment{peer: mem.ComlinkPeer, publicID: mem.PublicID}
+	if c.fariMembers == nil {
+		c.fariMembers = make(map[streamKey]taskEnrollment)
+	}
+	if prior, ok := c.fariMembers[k]; ok && prior != enrollment && c.fariLink != nil {
+		c.fariLink.removeTaskMember(k)
+	}
+	c.fariMembers[k] = enrollment
 	route := operationRoute{
 		peerNumber:           peerNum,
 		callID:               c.callID,

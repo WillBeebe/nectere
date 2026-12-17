@@ -188,31 +188,33 @@ func TestComputeOps_BidirectionalVerifiedHandshakeAndQuotes(t *testing.T) {
 	check(t, err != nil, "expected ComputeRPC before handshake to fail")
 
 	// Establish real answered call: A dials B (outbound on A, inbound on B).
-	callA := testComputeCallID(0x101)
-	callB := testComputeCallID(0x102)
+	callID := testComputeCallID(0x101)
 	bridgeA.Federation.mu.Lock()
 	bridgeA.Federation.circuits[numB] = &hostCircuit{
 		peerNumber: numB,
-		callID:     callA,
+		callID:     callID,
 		state:      CircuitDialing,
 		inbound:    false,
 		streams:    make(map[streamKey]*virtualStream),
 	}
-	bridgeA.Federation.callToPeer[callA] = numB
+	bridgeA.Federation.callToPeer[callID] = numB
 	bridgeA.Federation.mu.Unlock()
 
 	relayCtx, stopRelay := context.WithCancel(ctx)
 	defer stopRelay()
-	startBidirectionalComputeRelay(relayCtx, numA, numB, srvA, srvB, callA, callB)
+	startBidirectionalComputeRelay(relayCtx, numA, numB, srvA, srvB, callID, callID)
 
-	srvB.emitEvent(Event{Type: "ring", Call: callB, From: numA})
-	srvA.emitEvent(Event{Type: "answer", Call: callA, From: numB})
+	srvB.emitEvent(Event{Type: "ring", Call: callID, From: numA})
+	srvA.emitEvent(Event{Type: "answer", Call: callID, From: numB})
 
 	waitForComputeCondition(t, 3*time.Second, "both circuits online and hello-verified", func() bool {
 		sa, okA := bridgeA.Federation.CircuitInfo(numB)
 		sb, okB := bridgeB.Federation.CircuitInfo(numA)
 		return okA && okB && sa.State == CircuitOnline && sa.HelloVerified && sb.State == CircuitOnline && sb.HelloVerified
 	})
+
+	check(t, bridgeA.Federation.fariActive(numB, callID) && bridgeB.Federation.fariActive(numA, callID),
+		"both endpoints must negotiate the same Fari call before compute RPC")
 
 	// No auto-execution from host_hello.
 	check(t, callsA.Load() == 0 && callsB.Load() == 0, "expected 0 handler calls from host_hello, got A=%d B=%d", callsA.Load(), callsB.Load())
@@ -232,7 +234,7 @@ func TestComputeOps_BidirectionalVerifiedHandshakeAndQuotes(t *testing.T) {
 	// usable directly with Comlink agreement tools.
 	clA, gotCallA, err := bridgeA.ComputeCall(numB)
 	must(t, err)
-	check(t, clA == clientA && gotCallA == callA, "ComputeCall A got cl=%v call=%q", clA, gotCallA)
+	check(t, clA == clientA && gotCallA == callID, "ComputeCall A got cl=%v call=%q", clA, gotCallA)
 	_, err = clA.AgreementOpen(ctx, map[string]any{
 		"call":    gotCallA,
 		"purpose": "compute-grant",
@@ -244,18 +246,18 @@ func TestComputeOps_BidirectionalVerifiedHandshakeAndQuotes(t *testing.T) {
 
 	clB, gotCallB, err := bridgeB.ComputeCall(numA)
 	must(t, err)
-	check(t, clB == clientB && gotCallB == callB, "ComputeCall B got cl=%v call=%q", clB, gotCallB)
+	check(t, clB == clientB && gotCallB == callID, "ComputeCall B got cl=%v call=%q", clB, gotCallB)
 
 	// Bidirectional ComputeRPC: A -> B (outbound circuit) AND B -> A (inbound allowedWorkers-only circuit).
 	respAB, err := bridgeA.ComputeRPC(ctx, numB, []byte("job-from-mac"))
 	must(t, err)
 	check(t, string(respAB) == "elora:job-from-mac", "A->B resp=%q", string(respAB))
-	check(t, seenPeerB.Load() == numA && seenCallB.Load() == callB, "B callback binding peer=%v call=%v", seenPeerB.Load(), seenCallB.Load())
+	check(t, seenPeerB.Load() == numA && seenCallB.Load() == callID, "B callback binding peer=%v call=%v", seenPeerB.Load(), seenCallB.Load())
 
 	respBA, err := bridgeB.ComputeRPC(ctx, numA, []byte("job-from-elora"))
 	must(t, err)
 	check(t, string(respBA) == "mac:job-from-elora", "B->A resp=%q", string(respBA))
-	check(t, seenPeerA.Load() == numB && seenCallA.Load() == callA, "A callback binding peer=%v call=%v", seenPeerA.Load(), seenCallA.Load())
+	check(t, seenPeerA.Load() == numB && seenCallA.Load() == callID, "A callback binding peer=%v call=%v", seenPeerA.Load(), seenCallA.Load())
 
 	// Heartbeat refreshes updated ComputeQuote.
 	freeCPUB.Store(6000)
@@ -1232,6 +1234,44 @@ func TestComputeOps_WireStaleAdvertisedCapacityRejected(t *testing.T) {
 	check(t, !ok, "60s-old wire quote must become stale 35s after receipt (95s > 90s)")
 }
 
+// Preserve Comlink's shared call ID. A simulated redial completes the ring
+// and answer together, before either endpoint sends a signed operation.
+func startComputeSwitch(ctx context.Context, numA, numB string, srvA, srvB *fakeHandsetServer) {
+	// The fake handsets otherwise allocate identical IDs on simultaneous dials.
+	srvB.mu.Lock()
+	srvB.nextCallIdx = 1 << 30
+	srvB.mu.Unlock()
+	go func() {
+		calls := make(map[string]bool)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case d := <-srvA.dialCh:
+				if d.To == numB {
+					calls[d.Call] = true
+					srvB.emitEvent(Event{Type: "ring", Call: d.Call, From: numA})
+					srvA.emitEvent(Event{Type: "answer", Call: d.Call, From: numB})
+				}
+			case d := <-srvB.dialCh:
+				if d.To == numA {
+					calls[d.Call] = true
+					srvA.emitEvent(Event{Type: "ring", Call: d.Call, From: numB})
+					srvB.emitEvent(Event{Type: "answer", Call: d.Call, From: numA})
+				}
+			case s := <-srvA.sayCh:
+				if calls[s.Call] {
+					srvB.emitEvent(Event{Type: "say", Call: s.Call, From: numA, Text: s.Text})
+				}
+			case s := <-srvB.sayCh:
+				if calls[s.Call] {
+					srvA.emitEvent(Event{Type: "say", Call: s.Call, From: numB, Text: s.Text})
+				}
+			}
+		}
+	}()
+}
+
 func TestComputeOps_DropAndReconnectRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -1295,59 +1335,9 @@ func TestComputeOps_DropAndReconnectRecovery(t *testing.T) {
 	}))
 
 	// Dynamic Comlink switch routing arbitrary dialed calls and say frames between A and B.
-	var routeMu sync.Mutex
-	aToB := make(map[string]string)
-	bToA := make(map[string]string)
-	var callSeq atomic.Int32
-	callSeq.Store(0x700)
-
-	bindPair := func(callA, callB string) {
-		routeMu.Lock()
-		aToB[callA] = callB
-		bToA[callB] = callA
-		routeMu.Unlock()
-	}
-
 	switchCtx, stopSwitch := context.WithCancel(ctx)
 	defer stopSwitch()
-	go func() {
-		for {
-			select {
-			case <-switchCtx.Done():
-				return
-			case d := <-srvA.dialCh:
-				if d.To != numB {
-					continue
-				}
-				inB := testComputeCallID(int(callSeq.Add(1)))
-				bindPair(d.Call, inB)
-				srvB.emitEvent(Event{Type: "ring", Call: inB, From: numA})
-				srvA.emitEvent(Event{Type: "answer", Call: d.Call, From: numB})
-			case d := <-srvB.dialCh:
-				if d.To != numA {
-					continue
-				}
-				inA := testComputeCallID(int(callSeq.Add(1)))
-				bindPair(inA, d.Call)
-				srvA.emitEvent(Event{Type: "ring", Call: inA, From: numB})
-				srvB.emitEvent(Event{Type: "answer", Call: d.Call, From: numA})
-			case s := <-srvA.sayCh:
-				routeMu.Lock()
-				peerCall := aToB[s.Call]
-				routeMu.Unlock()
-				if peerCall != "" {
-					srvB.emitEvent(Event{Type: "say", Call: peerCall, From: numA, Text: s.Text})
-				}
-			case s := <-srvB.sayCh:
-				routeMu.Lock()
-				peerCall := bToA[s.Call]
-				routeMu.Unlock()
-				if peerCall != "" {
-					srvA.emitEvent(Event{Type: "say", Call: peerCall, From: numB, Text: s.Text})
-				}
-			}
-		}
-	}()
+	startComputeSwitch(switchCtx, numA, numB, srvA, srvB)
 
 	// Initial dial via TriggerRedialAll (matching Bridge.Start behavior).
 	bridgeA.Federation.TriggerRedialAll()
@@ -1407,12 +1397,13 @@ func TestComputeOps_DropAndReconnectRecovery(t *testing.T) {
 	waitForComputeCondition(t, 4*time.Second, "reconnected compute circuit with new callID and refreshed quotes", func() bool {
 		_, curA, errA := bridgeA.ComputeCall(numB)
 		_, curB, errB := bridgeB.ComputeCall(numA)
-		if errA != nil || errB != nil || curA == oldCallA || curB == oldCallB {
+		if errA != nil || errB != nil || curA == oldCallA || curB == oldCallB || curA != curB {
 			return false
 		}
 		qB, okA := bridgeA.ComputeQuote(numB)
 		qA, okB := bridgeB.ComputeQuote(numA)
-		return okA && okB && qB.FreeCPU == 9500 && qA.FreeCPU == 3500
+		return okA && okB && qB.FreeCPU == 9500 && qA.FreeCPU == 3500 &&
+			bridgeA.Federation.fariActive(numB, curA) && bridgeB.Federation.fariActive(numA, curB)
 	})
 
 	// Subsequent bidirectional ComputeRPC succeeds cleanly on the recovered circuit.
@@ -1586,58 +1577,9 @@ func TestComputeOps_ClientOnlyAllowedWorkersDropAndReconnect(t *testing.T) {
 		return append([]byte("elora:"), p...), nil
 	}))
 
-	var routeMu sync.Mutex
-	aToB := make(map[string]string)
-	bToA := make(map[string]string)
-	var callSeq atomic.Int32
-	callSeq.Store(0x900)
-	bindPair := func(callA, callB string) {
-		routeMu.Lock()
-		aToB[callA] = callB
-		bToA[callB] = callA
-		routeMu.Unlock()
-	}
-
 	switchCtx, stopSwitch := context.WithCancel(ctx)
 	defer stopSwitch()
-	go func() {
-		for {
-			select {
-			case <-switchCtx.Done():
-				return
-			case d := <-srvA.dialCh:
-				if d.To != numB {
-					continue
-				}
-				inB := testComputeCallID(int(callSeq.Add(1)))
-				bindPair(d.Call, inB)
-				srvB.emitEvent(Event{Type: "ring", Call: inB, From: numA})
-				srvA.emitEvent(Event{Type: "answer", Call: d.Call, From: numB})
-			case d := <-srvB.dialCh:
-				if d.To != numA {
-					continue
-				}
-				inA := testComputeCallID(int(callSeq.Add(1)))
-				bindPair(inA, d.Call)
-				srvA.emitEvent(Event{Type: "ring", Call: inA, From: numB})
-				srvB.emitEvent(Event{Type: "answer", Call: d.Call, From: numA})
-			case s := <-srvA.sayCh:
-				routeMu.Lock()
-				peerCall := aToB[s.Call]
-				routeMu.Unlock()
-				if peerCall != "" {
-					srvB.emitEvent(Event{Type: "say", Call: peerCall, From: numA, Text: s.Text})
-				}
-			case s := <-srvB.sayCh:
-				routeMu.Lock()
-				peerCall := bToA[s.Call]
-				routeMu.Unlock()
-				if peerCall != "" {
-					srvA.emitEvent(Event{Type: "say", Call: peerCall, From: numB, Text: s.Text})
-				}
-			}
-		}
-	}()
+	startComputeSwitch(switchCtx, numA, numB, srvA, srvB)
 
 	bridgeA.Federation.TriggerRedialAll()
 	waitForComputeCondition(t, 3*time.Second, "client-only initial link and quote", func() bool {
@@ -1682,7 +1624,7 @@ func TestComputeOps_ClientOnlyAllowedWorkersDropAndReconnect(t *testing.T) {
 			return false
 		}
 		q, ok := bridgeA.ComputeQuote(numB)
-		return ok && q.FreeCPU == 8500
+		return ok && q.FreeCPU == 8500 && bridgeA.Federation.fariActive(numB, curA) && bridgeB.Federation.fariActive(numA, curA)
 	})
 	resp, err := bridgeA.ComputeRPC(ctx, numB, []byte("client-only-after-drop"))
 	must(t, err)
@@ -1786,8 +1728,9 @@ func TestComputeOps_WorkReportStaleComputeQuoteRejected(t *testing.T) {
 	_, ok = bridge.ComputeQuote(peerNum)
 	check(t, !ok, "OpWorkReport must never populate ComputeQuote")
 
-	// 3. Queued WorkReport received during handshaking (pending artifact transfer) and replayed
-	//    after verification must NOT populate ComputeQuote.
+	// 3. A plaintext WorkReport must not enter the transfer queue during
+	// negotiation. A previously admitted work report awaiting artifact
+	// delivery must still be unable to supply a compute quote on replay.
 	hsCall := testComputeCallID(0xa02)
 	bridge.Federation.mu.Lock()
 	bridge.Federation.circuits[peerNum] = &hostCircuit{
@@ -1819,11 +1762,22 @@ func TestComputeOps_WorkReportStaleComputeQuoteRejected(t *testing.T) {
 	must(t, err)
 	bridge.Federation.HandleEvent(ctx, Event{Type: "say", Call: hsCall, From: peerNum, Text: string(queuedWR)})
 
+	artKey := scopedTransferKey(peerNum, "xfer-handshaking-1")
+	bridge.Federation.mu.Lock()
+	pending := len(bridge.Federation.pendingXferOps[artKey])
+	bridge.Federation.mu.Unlock()
+	check(t, pending == 0, "unverified report queued during negotiation")
+
+	// Exercise the race independently of the transport gate. The report
+	// passed the gate before the circuit transitioned to handshaking.
+	var admitted remoteOpMessage
+	must(t, json.Unmarshal(queuedWR, &admitted))
+	bridge.Federation.handleWorkReport(ctx, peerNum, hsCall, admitted)
+
 	// Now verify the circuit and replay the queued transfer op as transfer completion does.
 	bridge.Federation.mu.Lock()
 	bridge.Federation.circuits[peerNum].state = CircuitOnline
 	bridge.Federation.circuits[peerNum].helloVerified = true
-	artKey := scopedTransferKey(peerNum, "xfer-handshaking-1")
 	bridge.Federation.completedXfers[artKey] = &completedTransferEntry{data: []byte("report-body"), receivedAt: time.Now()}
 	queued := bridge.Federation.pendingXferOps[artKey]
 	delete(bridge.Federation.pendingXferOps, artKey)
@@ -2034,7 +1988,7 @@ func TestComputeOps_DelayedWorkReportCannotPopulateReplacedOrHandshakingCircuit(
 			Expires:    time.Now().UTC().Add(5 * time.Minute),
 			Isolation:  compute.Isolated,
 		}
-		wrRaw, err := json.Marshal(remoteOpMessage{
+		report := remoteOpMessage{
 			NectereOp:    OpWorkReport,
 			ProtoVersion: ComlinkProtoV2,
 			MsgID:        "m-dwr-hs",
@@ -2049,9 +2003,16 @@ func TestComputeOps_DelayedWorkReportCannotPopulateReplacedOrHandshakingCircuit(
 				UpdatedAt:    time.Now().UTC(),
 				ComputeQuote: &hsQuote,
 			},
-		})
-		must(t, err)
-		fed.HandleEvent(ctx, Event{Type: "say", Call: hsCall, From: peerNum, Text: string(wrRaw)})
+		}
+		// The negotiating circuit must reject a plaintext report outright.
+		event := Event{Type: "say", Call: hsCall, From: peerNum, Text: mustMarshalOp(report)}
+		if _, accepted := fed.decodeOperation(peerNum, &event); accepted {
+			t.Fatal("plaintext work report accepted during Fari negotiation")
+		}
+		// Separately exercise already queued work at the handler, just as
+		// transfer completion does. Its quote must remain ineligible even
+		// when verification finishes while code sync is still in progress.
+		fed.handleWorkReport(ctx, peerNum, hsCall, report)
 
 		select {
 		case <-enteredCS:
@@ -2060,7 +2021,7 @@ func TestComputeOps_DelayedWorkReportCannotPopulateReplacedOrHandshakingCircuit(
 		}
 
 		// Complete verified handshake BEFORE the async WorkReport finishes.
-		completeHello := buildPeerSignedHello(t, peerID, peerNum, selfNum, strings.Repeat("9", 32), ringHello.HelloNonce, nil)
+		completeHello := buildPeerSignedHello(t, peerID, peerNum, selfNum, coordinationChallenge(), ringHello.HelloNonce, nil)
 		fed.HandleEvent(ctx, Event{Type: "say", Call: hsCall, From: peerNum, Text: string(completeHello)})
 		snap, ok := fed.CircuitInfo(peerNum)
 		check(t, ok && snap.CallID == hsCall && snap.State == CircuitOnline && snap.HelloVerified, "expected hsCall verified online")

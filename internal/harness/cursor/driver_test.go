@@ -1056,6 +1056,12 @@ func TestDriver_ExecTokenResolverChildCoordinatorAndRemoteOnly(t *testing.T) {
 		Host:    harness.HostCursor,
 		DataDir: dataDir,
 		MCPURL:  "http://127.0.0.1:44126/mcp",
+		FariTaskTokenResolver: func(scope string) string {
+			if scope == "testscope" {
+				return "nexexec1.task.sig"
+			}
+			return ""
+		},
 		ExecTokenResolver: func(convID string) string {
 			if rc, _ := remoteConvID.Load().(string); rc != "" && convID == rc {
 				remoteResolverCalls.Add(1)
@@ -1093,6 +1099,15 @@ func TestDriver_ExecTokenResolverChildCoordinatorAndRemoteOnly(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("StartCascade(remote-only): %v", err)
+	}
+	scopedID, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{
+		Tags: []string{"comlink-remote-worker", "swarm:swm-parent", "member:w-rem", "fari-task:testscope"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := drv.resolveExecToken(scopedID); err != nil || tok != "nexexec1.task.sig" {
+		t.Fatalf("task credential lookup failed: %v", err)
 	}
 	remoteConvID.Store(remOnlyID)
 

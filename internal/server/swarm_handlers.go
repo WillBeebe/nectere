@@ -398,6 +398,10 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeBody(w, r, &req, "") {
 		return
 	}
+	if ec, ok := execContextFromRequest(r); ok && ec.Claims.Role == swarm.FariTaskRole && mcp.NormalizeToolName(req.Name) != "nex_fari" {
+		writeErr(w, http.StatusForbidden, "remote task permits only nex_fari")
+		return
+	}
 	if req.Name == mcp.DashboardLinkTool {
 		writeJSON(w, http.StatusOK, s.dashboardLink(r, req.Arguments))
 		return

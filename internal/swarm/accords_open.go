@@ -71,6 +71,15 @@ type OpenAccordRequest struct {
 	promotedFromOutcomeHash string
 }
 
+// Sign the requested policy with the resolved electorate before either
+// Accord implementation creates its store entry.
+func (ls *liveSwarm) coordinateAccordOpenLocked(req OpenAccordRequest, gateID string, privacy nex.BallotPrivacy, voters []string) (localReceipt, error) {
+	req.SwarmID, req.GateID, req.Privacy, req.Voters = ls.swarmID, gateID, privacy, voters
+	return ls.coordinateLocked(&ls.mu, localCommand{
+		Op: "accord_open", From: RoleCoordinator, Request: req,
+	}, req.CallerConvID, nil)
+}
+
 // OpenAccord initializes a live Nexum Accord, attests finalized upstream evidence
 // (or registers deferred EvidenceSlots with RequiredAttester for in-flight tasks),
 // registers the AccordGate on GoalStore, and wakes all voter members.
@@ -174,7 +183,11 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		return nil, inErr
 	}
 	swarmID := ls.aggregate.SwarmID()
+	delivery, err := ls.coordinateAccordOpenLocked(req, gateID, privacy, inputs.normVoters)
 	ls.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	evidenceSlots := inputs.evidenceSlots
 	normEvidenceTasks := inputs.normEvidenceTasks
 	deferredEvidence := inputs.deferredEvidence
@@ -526,7 +539,7 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		Text:         openText,
 		ReceiptHash:  head,
 		Head:         head,
-		Meta:         meta,
+		Meta:         delivery.meta(meta),
 	})
 	_ = ls.persistAccordDirtyLocked(gateID)
 	cp := cloneAccord(rec)

@@ -359,6 +359,23 @@ func (f *PeerSessions) sendV2RawOp(ctx context.Context, peer string, op remoteOp
 	if op.ProtoVersion == 0 {
 		op.ProtoVersion = ComlinkProtoV2
 	}
+	if mandatoryCoordination(op) {
+		// Never enqueue session traffic or replay it on a new call.
+		if !canSendNow || !f.fariActive(peerNum, callID) {
+			return errFariInactive
+		}
+		raw, err := json.Marshal(op)
+		if err != nil {
+			return err
+		}
+		f.mu.lockInternal()
+		client := f.client
+		f.mu.unlockInternal()
+		if client == nil {
+			return errFariInactive
+		}
+		return f.sendOperation(ctx, client, callID, op, raw)
+	}
 	op, raw, err := f.prepareDurableOutbound(peerNum, op)
 	if err != nil {
 		return err
@@ -397,7 +414,7 @@ func (f *PeerSessions) sendFrameOrQueue(ctx context.Context, peerNum, callID str
 	}
 	err := f.sendFrameViaDataLaneOrControl(ctx, client, peerNum, callID, op, raw)
 	if err != nil {
-		if errors.Is(err, ErrFrameTooLarge) {
+		if errors.Is(err, ErrFrameTooLarge) || errors.Is(err, errCoordination) || errors.Is(err, errFariInactive) {
 			return err
 		}
 		if errors.Is(err, ErrRemoteOutcomeUnknown) {
@@ -1046,7 +1063,7 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 	if err != nil {
 		return finishFlight(nil, err)
 	}
-	if err := client.SayFrame(ctx, callID, string(raw)); err != nil {
+	if err := f.sendCoordination(ctx, client, callID, raw); err != nil {
 		return finishFlight(nil, err)
 	}
 

@@ -118,23 +118,24 @@ type Driver interface {
 
 // Config configures opening a Driver via Open.
 type Config struct {
-	Host                string
-	PluginRoot          string
-	DataDir             string
-	AgentsDir           string
-	CodexBin            string
-	CursorBin           string
-	ClaudeBin           string
-	OpenCodeBin         string
-	ApprovalPolicy      string
-	MCPURL              string
-	CodexArgs           []string
-	CursorArgs          []string
-	ClaudeArgs          []string
-	OpenCodeArgs        []string
-	ExtraEnv            map[string]string
-	AgentPromptResolver func(agentName string) string
-	ExecTokenResolver   func(convID string) string
+	Host                  string
+	PluginRoot            string
+	DataDir               string
+	AgentsDir             string
+	CodexBin              string
+	CursorBin             string
+	ClaudeBin             string
+	OpenCodeBin           string
+	ApprovalPolicy        string
+	MCPURL                string
+	CodexArgs             []string
+	CursorArgs            []string
+	ClaudeArgs            []string
+	OpenCodeArgs          []string
+	ExtraEnv              map[string]string
+	AgentPromptResolver   func(agentName string) string
+	ExecTokenResolver     func(convID string) string
+	FariTaskTokenResolver func(scope string) string
 
 	// Optional host-specific configuration fields.
 	PluginDataDir string

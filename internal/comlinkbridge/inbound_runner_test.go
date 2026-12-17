@@ -24,6 +24,7 @@ import (
 
 // wireDuplexMesh connects N duplexBridgeEndpoints into an in-memory Comlink mesh.
 func wireDuplexMesh(onSayTap func(fromPeer, toPeer, text string), eps ...*duplexBridgeEndpoint) {
+	var observer wireObserver
 	byNum := make(map[string]*duplexBridgeEndpoint, len(eps))
 	for _, ep := range eps {
 		byNum[ep.selfNumber] = ep
@@ -50,7 +51,9 @@ func wireDuplexMesh(onSayTap func(fromPeer, toPeer, text string), eps ...*duplex
 			to := src.calls[callID]
 			src.mu.Unlock()
 			if onSayTap != nil {
-				onSayTap(fromPeer, to, text)
+				if op := observer.decode(fromPeer, to, callID, text); op != "" {
+					onSayTap(fromPeer, to, op)
+				}
 			}
 			if dst := byNum[to]; dst != nil {
 				dst.emit(Event{Type: "say", Call: callID, From: fromPeer, Text: text})

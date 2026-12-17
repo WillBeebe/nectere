@@ -426,6 +426,11 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		preResolvedDeps = pinned
 	}
 
+	delivery, err := ls.coordinateClaimLocked(caller, assignee, rec, req, witnessNames, wakeReasonOverride)
+	if err != nil {
+		rollbackLeaseOnErr()
+		return nil, nil, err
+	}
 	h := ls.aggregate.Height()
 	if h < 2 {
 		h = 2
@@ -595,7 +600,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		TaskName: taskName,
 		Text:     fmt.Sprintf("Leased task %q (gen %d) to @%s (witness: @%s)", taskName, nextGen, assignee, strings.Join(witnessNames, ", @")),
 		Head:     head,
-		Meta:     claimBoardMeta,
+		Meta:     delivery.meta(claimBoardMeta),
 	})
 	if assigneeTransport == TransportComlink {
 		peer := assigneeMem.ComlinkPeer
@@ -904,6 +909,7 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 	ls.mu.Lock()
 	for _, r := range reqs {
 		claimReq := r
+		claimReq.SwarmID, claimReq.CallerConvID = ls.swarmID, callerConvID
 		if m.dynamicModel != nil {
 			if claimReq.NextReady && strings.TrimSpace(claimReq.TaskName) == "" {
 				assignee := normalizeMemberName(claimReq.Assignee)

@@ -112,6 +112,8 @@ type Driver struct {
 }
 
 type sessionState struct {
+	fariScope        string
+	remoteOnly       bool
 	id               string
 	title            string
 	agentName        string

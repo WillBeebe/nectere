@@ -22,7 +22,6 @@ import (
 
 const (
 	maxRolloutBytes = 128 << 20 // 128 MiB ceiling matching swarm transcript archival
-	remoteOnlyTag   = "nectere-remote-only"
 )
 
 type pendingServerReq struct {
@@ -225,11 +224,19 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 		mcpSrv := map[string]any{
 			"url": mcpURL,
 		}
-		if tok := strings.TrimSpace(d.cfg.AuthToken); tok != "" {
+		if scope := harness.FariTaskScope(params.Tags); scope != "" {
+			// Remote runs never inherit the sidecar bearer or a local
+			// member header, even when both hosts use the same names.
+			tok, err := d.cfg.FariTaskToken(scope)
+			if err != nil {
+				return "", err
+			}
+			mcpSrv["http_headers"] = map[string]string{"X-Nectere-Exec-Token": tok}
+		} else if tok := strings.TrimSpace(d.cfg.AuthToken); tok != "" {
 			hdrs := map[string]string{
 				"X-Sidecar-Token": tok,
 			}
-			if !hasRemoteOnlyTag(params.Tags) {
+			if !harness.RemoteOnly(params.Tags) {
 				if swarmID, memberName := parseSwarmMemberTags(params.Tags); swarmID != "" && memberName != "" {
 					// SECURITY: the member-header signature MUST be made with the
 					// daemon HMAC key. Falling back to the sidecar token would let

@@ -118,6 +118,10 @@ func (m *Manager) skipTaskWithPreviewLocked(ls *liveSwarm, caller string, req Sk
 	now := time.Now().UTC()
 	fromStatus := rec.Status
 
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, previewAction, rec, req, dryRun)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	// Sign lifecycle receipt BEFORE mutating task or swarm state so signing failure leaves state untouched.
 	receipt, rErr := ls.signLifecycleReceiptWithTargetsLocked(caller, rec.Name, rec.TaskID, fromStatus, toStatus, reason, sup, "", "", now)
 	if rErr != nil {
@@ -208,7 +212,7 @@ func (m *Manager) skipTaskWithPreviewLocked(ls *liveSwarm, caller string, req Sk
 		Channel:     "task:" + taskName,
 		Text:        msg,
 		ReceiptHash: receipt.Signature,
-		Meta:        meta,
+		Meta:        delivery.meta(meta),
 	})
 
 	ls.dirtySet.MarkTask(taskName)
@@ -335,6 +339,10 @@ func (m *Manager) cancelTaskWithPreviewLocked(ls *liveSwarm, caller string, req 
 	priorGen := rec.Generation
 	reason := nonEmpty(strings.TrimSpace(req.Reason), "cancelled by operator/coordinator")
 
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "cancel", rec, req, dryRun)
+	if err != nil {
+		return nil, nil, nil, nil, nil, 0, nil, err
+	}
 	// Sign lifecycle receipt BEFORE clearing lease/status so signing failures leave active lease intact.
 	receipt, rErr := ls.signLifecycleReceiptWithTargetsLocked(caller, rec.Name, rec.TaskID, fromStatus, TaskStatusCancelled, reason, nil, "", "", now)
 	if rErr != nil {
@@ -427,7 +435,7 @@ func (m *Manager) cancelTaskWithPreviewLocked(ls *liveSwarm, caller string, req 
 		Channel:     "task:" + taskName,
 		Text:        msg,
 		ReceiptHash: receipt.Signature,
-		Meta:        meta,
+		Meta:        delivery.meta(meta),
 	})
 
 	if priorAssignee != "" {

@@ -28,7 +28,7 @@ func TestStageContributionRejectsPreflightGenerationChangeBeforeWriting(t *testi
 	mgr := &Manager{lineageClockNow: func() time.Time { return now }}
 	req := ReportWorkRequest{TaskName: "task", Slot: "secondary", Content: "late output", MediaType: "text/markdown"}
 	beforeTask, beforeMember := cloneTask(rec), cloneMember(mem)
-	if _, err := mgr.stageContributionSubSlot(ls, "worker", "task", "secondary", req, 1); err == nil || !strings.Contains(err.Error(), "generation mismatch: expected=1 live=2") {
+	if _, err := mgr.stageContributionSubSlot(ls, "worker", "task", "secondary", req, 1, localReceipt{}); err == nil || !strings.Contains(err.Error(), "generation mismatch: expected=1 live=2") {
 		t.Fatalf("stale preflight generation accepted: %v", err)
 	}
 	files, err := os.ReadDir(filepath.Join(dir, "artifacts"))
@@ -38,7 +38,7 @@ func TestStageContributionRejectsPreflightGenerationChangeBeforeWriting(t *testi
 	if len(files) != 0 || !reflect.DeepEqual(ls.aggregate.Task("task"), beforeTask) || !reflect.DeepEqual(ls.aggregate.Member("worker"), beforeMember) || ls.aggregate.BoardSeq() != 0 || len(ls.boardCache) != 0 || ls.aggregate.TaskOperationCount() != 0 || ls.dirty.Load() || !ls.aggregate.UpdatedAt().Equal(prior) {
 		t.Fatal("rejected stale contribution wrote artifacts, task/member/board state, or left an operation reservation")
 	}
-	got, err := mgr.stageContributionSubSlot(ls, "worker", "task", "secondary", req, 2)
+	got, err := mgr.stageContributionSubSlot(ls, "worker", "task", "secondary", req, 2, localReceipt{})
 	if err != nil {
 		t.Fatal(err)
 	}

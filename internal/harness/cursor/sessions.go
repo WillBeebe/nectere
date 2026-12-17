@@ -18,8 +18,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
-const remoteOnlyTag = "nectere-remote-only"
-
 type pendingPermission struct {
 	rawID       json.RawMessage
 	waitingStep lsclient.WaitingStep
@@ -33,6 +31,7 @@ type sessionState struct {
 	workDir          string
 	readOnly         bool
 	remoteOnly       bool
+	fariScope        string
 	instructions     string
 	instructionsSent bool
 	workerConfigDir  string
@@ -197,7 +196,7 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	model := strings.TrimSpace(params.RequestedModel)
 	instructions := d.resolveAgentInstructions(params.AgentName)
 	readOnly := d.isAgentReadOnly(params.AgentName, params.Tags)
-	remoteOnly := hasRemoteOnlyTag(params.Tags)
+	remoteOnly := harness.RemoteOnly(params.Tags)
 
 	sid, err := tr.CreateSession(ctx, CreateSessionRequest{
 		WorkDir:            workDir,
@@ -222,6 +221,7 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.workDir = firstNonEmpty(workDir, st.workDir)
 	st.readOnly = readOnly
 	st.remoteOnly = remoteOnly
+	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	if forkID := strings.TrimSpace(params.ForkFromID); forkID != "" {
@@ -259,7 +259,10 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		promptText = "/swarm " + trimmed
 	}
 
-	execToken := d.resolveExecToken(convID)
+	execToken, err := d.resolveExecToken(convID)
+	if err != nil {
+		return err
+	}
 	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken)
 	if scopeErr != nil {
 		return scopeErr
@@ -1034,34 +1037,32 @@ func readCursorTranscriptFile(path string, limit int) ([]harness.TranscriptItem,
 	return items, info.ModTime().UTC().Format(time.RFC3339), nil
 }
 
-func hasRemoteOnlyTag(tags []string) bool {
-	for _, raw := range tags {
-		if strings.EqualFold(strings.TrimSpace(raw), remoteOnlyTag) {
-			return true
-		}
-	}
-	return false
-}
-
 // resolveExecToken queries Config.ExecTokenResolver without holding d.mu so
 // local and Comlink-spawned child coordinators bind late-minted or rotated
 // bearer tokens cleanly, while unattached remote-only sessions resolve empty.
-func (d *Driver) resolveExecToken(convID string) string {
-	if d == nil || d.cfg.ExecTokenResolver == nil || convID == "" {
-		return ""
+func (d *Driver) resolveExecToken(convID string) (string, error) {
+	if d == nil || convID == "" {
+		return "", nil
 	}
 	d.mu.Lock()
 	st := d.sessions[convID]
+	var scope string
+	if st != nil {
+		scope = st.fariScope
+	}
 	remoteOnly := st != nil && st.remoteOnly
 	d.mu.Unlock()
-	if remoteOnly {
-		return ""
+	if scope != "" {
+		return d.cfg.FariTaskToken(scope)
+	}
+	if remoteOnly || d.cfg.ExecTokenResolver == nil {
+		return "", nil
 	}
 	tok := strings.TrimSpace(d.cfg.ExecTokenResolver(convID))
 	if strings.ContainsAny(tok, "\r\n\x00") {
-		return ""
+		return "", nil
 	}
-	return tok
+	return tok, nil
 }
 
 func firstWorkspaceDir(uris []string, fallback string) string {

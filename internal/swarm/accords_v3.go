@@ -193,7 +193,11 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 		MinApprovalWeight:     minAppW,
 		MandatoryRoles:        inputs.mandatoryRoles,
 	}
+	delivery, err := ls.coordinateAccordOpenLocked(req, gateID, privacy, inputs.normVoters)
 	ls.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 
 	v3Committed := false
 	defer func() {
@@ -458,7 +462,7 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 		Text:         openText,
 		ReceiptHash:  head,
 		Head:         head,
-		Meta:         meta,
+		Meta:         delivery.meta(meta),
 	})
 	_ = ls.persistAccordDirtyLocked(gateID)
 	v3Committed = true
@@ -678,7 +682,11 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 		totalVoterWeight += w
 	}
 	quorumMetBefore := prevPartCount > 0 && prevPartCount >= uint64(len(rec.Voters)) && prevPartWeight >= totalVoterWeight
+	delivery, err := ls.coordinateLocked(&ls.mu, accordBallotCommand(caller, rec, req), req.CallerConvID, nil)
 	ls.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 
 	v3Mgr := m.V3Accords()
 	v3Pre, preErr := v3Mgr.Record(swarmID, gateID)
@@ -739,7 +747,7 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 		Text:         fmt.Sprintf("@%s cast a v3 NXOR01 CDS94 sealed ballot on Accord %q [choice hidden until tally]", caller, gateID),
 		ReceiptHash:  rcpt,
 		Head:         rcpt,
-		Meta:         map[string]string{"sealed": "true", "protocol_version": fmt.Sprintf("%d", nex.ProtocolVersionV3)},
+		Meta:         delivery.meta(map[string]string{"sealed": "true", "protocol_version": fmt.Sprintf("%d", nex.ProtocolVersionV3)}),
 	})
 	_ = ls.persistAccordDirtyLocked(gateID)
 
@@ -809,7 +817,7 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 
 // resolveV3AccordOffLock completes v3 single-authority or threshold Accord tallying
 // and state transition off ls.mu. Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (m *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string) error {
+func (m *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string, delivery localReceipt) error {
 	gID := sanitizeName(gateID)
 	coordID, _, ok, err := ls.vault.Identity(RoleCoordinator)
 	if err != nil || !ok {
@@ -961,7 +969,7 @@ func (m *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string) error 
 		Text:         summary,
 		ReceiptHash:  finalHead,
 		Head:         finalHead,
-		Meta:         meta,
+		Meta:         delivery.meta(meta),
 	})
 	m.recordAccordDeadlockAttentionLocked(ls, rec, gateRes, summary, now)
 	_ = ls.persistAccordDirtyLocked(rec.GateID)

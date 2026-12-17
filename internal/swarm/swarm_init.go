@@ -18,6 +18,9 @@ import (
 // InitSwarmRequest configures creation of a new Nexum Swarm anchored on CoordinatorConvID
 // (or a nested child swarm when sprouted by an active parent worker).
 type InitSwarmRequest struct {
+	// CoordinatorPeer is supplied only by the authenticated remote control bridge.
+	CoordinatorPeer string `json:"-"`
+
 	DeliveryTargets []DeliveryTargetRequest `json:"delivery_targets,omitempty"`
 
 	ChildRequestID              string              `json:"child_request_id,omitempty"`
@@ -314,6 +317,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 				Role:             RoleCoordinator,
 				Agent:            "coordinator",
 				ConversationID:   req.CoordinatorConvID,
+				ComlinkPeer:      req.CoordinatorPeer,
 				PublicID:         coordPub.ID(),
 				ModelLabel:       req.CoordinatorModel,
 				PermissionPolicy: policy,

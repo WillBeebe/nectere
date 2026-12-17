@@ -302,7 +302,7 @@ func (f *PeerSessions) sendWorkspaceOrderedFrame(ctx context.Context, client Car
 	}
 	f.wsSendMu.Lock()
 	defer f.wsSendMu.Unlock()
-	return client.SayFrame(ctx, callID, frameJSON)
+	return f.sendCoordination(ctx, client, callID, []byte(frameJSON))
 }
 
 func (f *PeerSessions) signWorkspaceEvent(ev swarm.WorkspaceEvent) (swarm.WorkspaceEvent, error) {

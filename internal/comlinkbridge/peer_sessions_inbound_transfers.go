@@ -98,7 +98,7 @@ func (f *PeerSessions) handleRepoSyncProbe(ctx context.Context, peerNum, callID 
 			ProbeID:         op.ProbeID,
 		}
 		if raw, err := json.Marshal(resp); err == nil {
-			_ = client.SayFrame(runCtx, callID, string(raw))
+			_ = f.sendCoordination(runCtx, client, callID, raw)
 		}
 	})
 }

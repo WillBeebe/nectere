@@ -1281,8 +1281,14 @@ func TestDriver_StartCascadeChildCoordinatorAndRemoteOnlyTags(t *testing.T) {
 		}
 	}
 	drv, err := harness.Open(context.Background(), harness.Config{
-		Host:      harness.HostCodex,
-		MCPURL:    "http://127.0.0.1:43210/mcp",
+		Host:   harness.HostCodex,
+		MCPURL: "http://127.0.0.1:43210/mcp",
+		FariTaskTokenResolver: func(scope string) string {
+			if scope == "testscope" {
+				return "nexexec1.task.sig"
+			}
+			return ""
+		},
 		AuthToken: "sidecar-tok-2",
 		Options:   map[string]any{"transport": mock, "hmac_key": "hmac-secret-2"},
 	})
@@ -1301,6 +1307,21 @@ func TestDriver_StartCascadeChildCoordinatorAndRemoteOnlyTags(t *testing.T) {
 		nec, _ := mcps["nectere"].(map[string]any)
 		hdrs, _ := nec["http_headers"].(map[string]any)
 		return hdrs
+	}
+
+	taskID, err := drv.StartCascade(t.Context(), lsclient.StartCascadeParams{
+		Tags: []string{"comlink-remote-worker", "swarm:swm-child-9", "member:coordinator", "fari-task:testscope"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := headersFor(taskID); len(h) != 1 || h["X-Nectere-Exec-Token"] != "nexexec1.task.sig" {
+		t.Fatal("task received ambient credentials or lacked its own bearer")
+	}
+	if _, err := drv.StartCascade(t.Context(), lsclient.StartCascadeParams{
+		Tags: []string{"comlink-remote-worker", "swarm:swm-child-9", "member:coordinator", "fari-task:expired"},
+	}); err == nil {
+		t.Fatal("started with expired task scope")
 	}
 
 	// 1. Comlink child coordinator with swarm:<child> + member:coordinator receives signed member headers.

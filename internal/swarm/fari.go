@@ -60,6 +60,7 @@ var errFariClosed = errors.New("fari: delivery failed, conversation closed")
 type conversation struct {
 	id       uint64
 	names    [2]string
+	grants   [2]string
 	stream   [2]*fari.Stream
 	wire     *link.Mesh
 	ids      []string
@@ -209,18 +210,18 @@ func (ls *liveSwarm) closeFariLocked(draft string) {
 	}
 }
 
-func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord) *FariResponse {
+func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord, session RemoteFariSession, bridge fariSessionBridge) *FariResponse {
 	res := &FariResponse{}
 	for scope, c := range ls.fari {
 		if len(c.ids) == 0 {
 			continue
 		}
 		i := slices.Index(scope.Writers[:], caller.PublicID)
-		if i < 0 || c.names[i] != caller.Name {
+		if i < 0 || c.names[i] != caller.Name || c.grants[i] != session.SessionID {
 			continue
 		}
 		peer := ls.aggregate.Member(c.names[1-i])
-		if peer == nil || peer.State == MemberStateKilled || peer.PublicID != scope.Writers[1-i] {
+		if other, ok := ls.fariParticipantLocked(bridge, peer); !ok || peer.PublicID != scope.Writers[1-i] || c.grants[1-i] != other.SessionID {
 			continue
 		}
 		t := FariThread{Peer: peer.Name, Decision: scope.Decision, Root: c.root, Count: len(c.ids)}
@@ -246,9 +247,13 @@ func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord) *FariResponse {
 
 // Fari dispatches signed turns for independent conversations concurrently on
 // the Manager's bounded fari.Pool while keeping each conversation strictly FIFO
-// in its own keyed lane. All three actions are local to this daemon. Even the
-// coordinator cannot inspect another pair.
+// in its own keyed lane. This entry point accepts local identities only.
+// Authenticated remote members enter through RemoteFari.
 func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req FariRequest) (*FariResponse, error) {
+	return m.fari(ctx, swarmID, callerConvID, req, RemoteFariSession{})
+}
+
+func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req FariRequest, session RemoteFariSession) (*FariResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -256,14 +261,16 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	if err != nil {
 		return nil, err
 	}
+	bridge := m.fariSessionBridge()
 	ls.mu.Lock()
 	me := ls.aggregate.Member(caller)
-	if m.closing.Load() || !ls.active.Load() || me == nil || me.ConversationID != callerConvID || me.State == MemberStateKilled || me.Transport == TransportComlink {
+	current, allowed := ls.fariParticipantLocked(bridge, me)
+	if m.closing.Load() || !ls.active.Load() || !allowed || current != session || me.ConversationID != callerConvID {
 		ls.mu.Unlock()
-		return nil, errors.New("fari: active local membership required")
+		return nil, errors.New("fari: active verified membership required")
 	}
 	if req.Action == "inbox" {
-		out := ls.fariInboxLocked(me)
+		out := ls.fariInboxLocked(me, session, bridge)
 		ls.mu.Unlock()
 		return out, nil
 	}
@@ -272,9 +279,10 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		return nil, errors.New("fari: expected send, read or inbox")
 	}
 	peer := ls.aggregate.Member(req.Peer)
-	if peer == nil || peer.Name == caller || peer.State == MemberStateKilled || peer.Transport == TransportComlink || peer.PublicID == me.PublicID {
+	recipient, allowed := ls.fariParticipantLocked(bridge, peer)
+	if !allowed || peer.Name == caller || peer.PublicID == me.PublicID {
 		ls.mu.Unlock()
-		return nil, errors.New("fari: choose another active local peer")
+		return nil, errors.New("fari: choose another active verified peer")
 	}
 	scope := fariScope{Writers: [2]string{me.PublicID, peer.PublicID}, Decision: req.Decision}
 	names := [2]string{caller, peer.Name}
@@ -302,10 +310,18 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 			}
 		}
 	}
+	var grants [2]string
+	grants[side], grants[1-side] = session.SessionID, recipient.SessionID
 	c := ls.fari[scope]
 	if c != nil && c.names != names {
 		ls.mu.Unlock()
 		return nil, errors.New("fari: enrollment changed")
+	}
+	// A fresh attachment cannot inherit the previous session's private turns.
+	if c != nil && c.grants != grants {
+		delete(ls.fari, scope)
+		c.close()
+		c = nil
 	}
 	res := &FariResponse{FariThread: FariThread{Peer: peer.Name, TaskName: req.TaskName, Decision: req.Decision}}
 	if req.Action == "read" {
@@ -325,7 +341,21 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		ids := slices.Clone(c.ids[start:min(start+limit, len(c.ids))])
 		stream := c.stream[side]
 		ls.mu.Unlock()
-		return res.readPage(ctx, stream, ids)
+		page, err := res.readPage(ctx, stream, ids)
+		if err != nil || session.SessionID == "" && recipient.SessionID == "" {
+			return page, err
+		}
+		// A large read can outlive its grant. Check both enrollments again
+		// after assembling the page and before releasing any private tokens.
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		from, fromOK := ls.fariParticipantLocked(bridge, ls.aggregate.Member(caller))
+		to, toOK := ls.fariParticipantLocked(bridge, ls.aggregate.Member(peer.Name))
+		if m.closing.Load() || !ls.active.Load() || ls.fari[scope] != c || c.closed.Load() ||
+			!fromOK || !toOK || from != session || to != recipient {
+			return nil, errFariClosed
+		}
+		return page, nil
 	}
 
 	tokens, err := fariTokens(req)
@@ -345,12 +375,12 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("fari: swarm conversation thread limit (%d)", MaxFariThreads)
 	}
-	key, pub, ok, err := ls.vault.Identity(caller)
+	key, pub, ok, err := ls.memberVaultLocked(caller).Identity(caller)
 	if err != nil || !ok || pub.ID() != me.PublicID {
 		ls.mu.Unlock()
 		return nil, errors.New("fari: missing sender key")
 	}
-	other, ok, err := ls.vault.PublicKey(peer.Name)
+	other, ok, err := ls.memberVaultLocked(peer.Name).PublicKey(peer.Name)
 	if err != nil || !ok || other.ID() != peer.PublicID {
 		ls.mu.Unlock()
 		return nil, errors.New("fari: missing peer key")
@@ -362,7 +392,7 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	}
 	if c == nil {
 		ls.fariSeq++
-		c = &conversation{id: ls.fariSeq, names: names}
+		c = &conversation{id: ls.fariSeq, names: names, grants: grants}
 		if ls.fari == nil {
 			ls.fari = make(map[fariScope]*conversation)
 		}
@@ -395,6 +425,15 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		// Keep publication inside the lane. A later turn must never be
 		// acknowledged or wake its recipient ahead of an unpublished prefix.
 		ls.mu.Lock()
+		if err == nil && (session.SessionID != "" || recipient.SessionID != "") {
+			currentBridge := m.fariSessionBridge()
+			from, fromOK := ls.fariParticipantLocked(currentBridge, ls.aggregate.Member(caller))
+			to, toOK := ls.fariParticipantLocked(currentBridge, ls.aggregate.Member(peerName))
+			if !fromOK || !toOK || from != session || to != recipient {
+				c.closed.Store(true)
+				err = errFariClosed
+			}
+		}
 		if err == nil && (m.closing.Load() || !ls.active.Load() || c.closed.Load() ||
 			ls.fari[scope] != c || frame.Seq != len(c.ids)+1) {
 			c.closed.Store(true)
@@ -405,14 +444,16 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 			c.root = frame.Root
 		}
 		ls.releaseFariLocked(scope, c)
-		wake := err == nil && m.waker != nil && frame.Kind != "part" && frame.Kind != "cancel" &&
+		wake := err == nil && (recipient.SessionID != "" || m.waker != nil) && frame.Kind != "part" && frame.Kind != "cancel" &&
 			m.allowPeerWakeLocked(ls, caller, peerName, time.Now())
 		ls.mu.Unlock()
 		if err != nil {
 			return err
 		}
 		res.Root, res.Count, res.Frames = frame.Root, frame.Seq, []FariFrame{describeFrame(frame)}
-		if wake {
+		if wake && recipient.SessionID != "" {
+			m.wakeFariPeer(recipient)
+		} else if wake {
 			m.waker.ScheduleEvent(wakeRequest{swarmID: ls.swarmID, memberName: peerName, convID: peerConvID, modelEnum: peerModelEnum,
 				reason: fmt.Sprintf("New Fari message from @%s", caller), actionPrompt: "Use nex_fari with action=inbox, then read the conversation."})
 		}

@@ -571,3 +571,42 @@ func TestRemoteArtifactPacket_RoundTripAndTamperRejection(t *testing.T) {
 		t.Fatalf("concurrent packet handoff failed: %v", err)
 	}
 }
+
+func TestFariRemoteTaskAuthTags(t *testing.T) {
+	_, mgr := newDaemonMgr(t, "remote-fari-task-auth")
+	iss, err := execauth.NewIssuer("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetExecAuthIssuer(iss)
+	h := &InboundDaemonHandler{swarms: mgr}
+	op := remoteOpMessage{SwarmID: "sid", MemberName: "alex", TaskName: "build", fariDispatchID: "dispatch-1"}
+	if tags, auth := h.remoteTaskTags(t.Context(), op, false, false); auth != nil || !slices.Contains(tags, TagRemoteOnly) {
+		t.Fatal("legacy worker acquired a credential")
+	}
+	for _, review := range []bool{false, true} {
+		tags, auth := h.remoteTaskTags(t.Context(), op, review, true)
+		if auth == nil || slices.Contains(tags, TagRemoteOnly) || !slices.Contains(tags, "fari-task:"+auth.grant.Scope()) {
+			t.Fatal("missing scoped task binding")
+		}
+		token := mgr.FariTaskToken(auth.grant.Scope())
+		claims, err := iss.Verify(token)
+		if err != nil || strings.Contains(strings.Join(tags, " "), token) {
+			t.Fatal("missing token or leaked bearer in tags")
+		}
+		if conv, ok := mgr.FariTaskCaller(claims); !ok || conv != "" {
+			t.Fatal("unexpected binding before startup")
+		}
+		auth.bind("actual-cascade")
+		if conv, ok := mgr.FariTaskCaller(claims); !ok || conv != "actual-cascade" {
+			t.Fatal("scope did not bind the actual cascade")
+		}
+		auth.close()
+		if _, ok := mgr.FariTaskCaller(claims); ok || mgr.FariTaskToken(auth.grant.Scope()) != "" {
+			t.Fatal("finished task still active")
+		}
+		if _, err := iss.Verify(token); err == nil {
+			t.Fatal("finished task bearer not revoked")
+		}
+	}
+}

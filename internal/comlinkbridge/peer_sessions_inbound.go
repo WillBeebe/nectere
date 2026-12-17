@@ -2,7 +2,6 @@ package comlinkbridge
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"runtime"
 	"strings"
@@ -159,7 +158,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 		return true
 	}
 
-	nonce := generateRandomHex(32)
+	nonce := coordinationChallenge()
 	now := time.Now().UTC()
 	baseCap := f.snapshotLocalCapacityOutsideLock()
 
@@ -279,6 +278,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	c.protoVersion = 0
 	c.helloCallID = ev.Call
 	c.helloNonce = nonce
+	c.fariLink = nil
 	c.peerNonce = ""
 	c.echoedPeer = false
 	c.helloVerified = false
@@ -397,7 +397,7 @@ func (f *PeerSessions) handleAnswer(ctx context.Context, ev Event) bool {
 		return true
 	}
 	client := f.client
-	nonce := generateRandomHex(32)
+	nonce := coordinationChallenge()
 	now := time.Now().UTC()
 
 	c.answered = true
@@ -406,6 +406,7 @@ func (f *PeerSessions) handleAnswer(ctx context.Context, ev Event) bool {
 	c.protoVersion = 0
 	c.helloCallID = ev.Call
 	c.helloNonce = nonce
+	c.fariLink = nil
 	c.peerNonce = ""
 	c.echoedPeer = false
 	c.helloVerified = false
@@ -472,13 +473,8 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		return true
 	}
 
-	var op remoteOpMessage
-	if ev.parsedOp != nil {
-		op = *ev.parsedOp
-	} else if err := json.Unmarshal([]byte(strings.TrimSpace(ev.Text)), &op); err != nil || op.NectereOp == "" {
-		return true
-	}
-	if op.NectereOp == "" {
+	op, valid := f.decodeOperation(peerNum, &ev)
+	if !valid {
 		return true
 	}
 
@@ -600,6 +596,8 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		if fn != nil {
 			fn(ctx, peerNum, op.QueueDepth, op.Dropped)
 		}
+	case OpFariRequest, OpFariResponse, OpFariWake:
+		f.handleTaskConversation(ctx, peerNum, ev.Call, op)
 	case OpWorkReport:
 		f.handleWorkReport(ctx, peerNum, ev.Call, op)
 	case OpTaskProgress:

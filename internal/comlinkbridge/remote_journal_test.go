@@ -290,6 +290,7 @@ func TestRemoteJournalAmbiguousSendDoesNotReplay(t *testing.T) {
 	f := newTestFedBridge(t, client, nil, FederationOptions{DataDir: dir})
 	f.mu.Lock()
 	f.circuits[peer] = &hostCircuit{peerNumber: peer, state: CircuitOnline, protoVersion: ComlinkProtoV2, callID: "call", answered: true, streams: make(map[streamKey]*virtualStream)}
+	f.callToPeer["call"] = peer
 	f.mu.Unlock()
 	op, raw, err := f.prepareDurableOutbound(peer, remoteOpMessage{NectereOp: OpTaskDispatch, MsgID: "stable-message", SwarmID: "root", TaskName: "task", MemberName: "worker", Generation: 2})
 	must(t, err)

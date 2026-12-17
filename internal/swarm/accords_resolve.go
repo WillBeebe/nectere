@@ -51,9 +51,17 @@ func (m *Manager) ResolveAccord(req ResolveAccordRequest) (*AccordRecord, error)
 		ls.mu.RUnlock()
 		return cp, nil
 	}
+	req.SwarmID, req.GateID = ls.swarmID, gateID
+	req.Reason = nonEmpty(req.Reason, "coordinator accord resolution")
+	delivery, err := ls.coordinateLocked(ls.mu.RLocker(), localCommand{
+		Op: "accord_resolve", From: caller, ProtocolID: rec.AccordID, Request: req,
+	}, req.CallerConvID, nil)
 	ls.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
 
-	if err := m.resolveAccordOffLock(ls, gateID, nonEmpty(req.Reason, "coordinator accord resolution")); err != nil {
+	if err := m.resolveAccordWithReceiptOffLock(ls, gateID, req.Reason, delivery); err != nil {
 		return nil, err
 	}
 	ls.mu.RLock()
@@ -66,6 +74,11 @@ func (m *Manager) ResolveAccord(req ResolveAccordRequest) (*AccordRecord, error)
 // persistence, and bound actuation off ls.mu. Caller must hold accordOpLock(gateID)
 // and MUST NOT hold ls.mu.
 func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) error {
+	// Automatic resolution has no new caller to authorize.
+	return m.resolveAccordWithReceiptOffLock(ls, gateID, reason, localReceipt{})
+}
+
+func (m *Manager) resolveAccordWithReceiptOffLock(ls *liveSwarm, gateID, reason string, delivery localReceipt) error {
 	gID := sanitizeName(gateID)
 	ls.mu.RLock()
 	rec, ok := ls.aggregate.Accords().Lookup(gID)
@@ -79,7 +92,7 @@ func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) err
 	}
 	if IsV3AccordPrivacy(rec.Privacy) {
 		ls.mu.RUnlock()
-		return m.resolveV3AccordOffLock(ls, gID, reason)
+		return m.resolveV3AccordOffLock(ls, gID, reason, delivery)
 	}
 	accordID := rec.AccordID
 	privacy := rec.Privacy
@@ -311,7 +324,7 @@ func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) err
 		Text:         summary,
 		ReceiptHash:  head,
 		Head:         head,
-		Meta:         meta,
+		Meta:         delivery.meta(meta),
 	})
 	deadlockCoordWake := m.recordAccordDeadlockLocked(ls, rec, gateRes, summary, resolvedEntry.Seq, reanchorErr, now)
 	_ = ls.persistAccordDirtyLocked(rec.GateID)

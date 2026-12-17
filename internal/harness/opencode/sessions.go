@@ -24,6 +24,8 @@ type pendingPermission struct {
 }
 
 type sessionState struct {
+	fariScope           string
+	remoteOnly          bool
 	id                  string
 	remoteSessionID     string
 	forkSourceSessionID string
@@ -209,6 +211,19 @@ func (st *sessionState) toSummary() lsclient.TrajectorySummary {
 	}
 }
 
+// ACP binds its MCP servers during session/new or session/fork, before
+// the real session ID is available for conversation-based resolution.
+func (d *Driver) launchMCP(tags []string) (string, string, error) {
+	if scope := harness.FariTaskScope(tags); scope != "" {
+		token, err := d.cfg.FariTaskToken(scope)
+		return d.cfg.MCPURL, token, err
+	}
+	if harness.RemoteOnly(tags) {
+		return "", "", nil
+	}
+	return d.cfg.MCPURL, "", nil
+}
+
 // StartCascade creates a new OpenCode session (or delegates to ForkCascade when
 // params.ForkFromID is set).
 func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeParams) (string, error) {
@@ -229,11 +244,16 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	instructions := d.resolveAgentInstructions(params.AgentName)
 	readOnly := d.isAgentReadOnly(params.AgentName, params.Tags) || isStrictPolicy(d.cfg.ApprovalPolicy)
 
+	mcpURL, token, err := d.launchMCP(params.Tags)
+	if err != nil {
+		return "", err
+	}
 	sid, err := tr.CreateSession(ctx, CreateSessionRequest{
 		WorkDir:            workDir,
 		Model:              model,
 		SystemInstructions: instructions,
-		MCPURL:             d.cfg.MCPURL,
+		MCPURL:             mcpURL,
+		ExecToken:          token,
 	})
 	if err != nil {
 		d.handleRateLimit("session/new", err)
@@ -247,6 +267,8 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	d.mu.Lock()
 	st := d.getOrCreateSessionLocked(sid)
 	st.loaded = true
+	st.fariScope = harness.FariTaskScope(params.Tags)
+	st.remoteOnly = harness.RemoteOnly(params.Tags)
 	st.agentName = firstNonEmpty(params.AgentName, st.agentName)
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
@@ -305,12 +327,17 @@ func (d *Driver) ForkCascade(ctx context.Context, params lsclient.StartCascadePa
 	workDir := firstWorkspaceDir(params.WorkspaceURIs, firstNonEmpty(parentWorkDir, d.cfg.WorkspaceDir))
 	model := firstNonEmpty(strings.TrimSpace(params.RequestedModel), parentModel)
 
+	mcpURL, token, err := d.launchMCP(params.Tags)
+	if err != nil {
+		return "", err
+	}
 	sid, err := tr.ForkSession(ctx, ForkSessionRequest{
 		CreateSessionRequest: CreateSessionRequest{
 			WorkDir:            workDir,
 			Model:              model,
 			SystemInstructions: instructions,
-			MCPURL:             d.cfg.MCPURL,
+			MCPURL:             mcpURL,
+			ExecToken:          token,
 		},
 		ForkFromID:    parentRemoteID,
 		ForkStepIndex: params.ForkStepIndex,
@@ -327,6 +354,8 @@ func (d *Driver) ForkCascade(ctx context.Context, params lsclient.StartCascadePa
 	d.mu.Lock()
 	st := d.getOrCreateSessionLocked(sid)
 	st.loaded = true
+	st.fariScope = harness.FariTaskScope(params.Tags)
+	st.remoteOnly = harness.RemoteOnly(params.Tags)
 	st.agentName = firstNonEmpty(params.AgentName, st.agentName)
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
@@ -392,6 +421,8 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		haveWaitKillGen      bool
 	)
 
+	var fariScope string
+	var remoteOnly bool
 	// Per-session turn serialization: wait cleanly until any active turn on this
 	// session finishes before claiming the next turn slot.
 	for {
@@ -413,6 +444,8 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 
 		if !st.running {
 			canonicalID = st.id
+			fariScope = st.fariScope
+			remoteOnly = st.remoteOnly
 			prevStatus = st.status
 			prevTurnID = st.activeTurnID
 			prevModel = st.model
@@ -495,11 +528,22 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		d.mu.Unlock()
 	}
 
+	mcpURL := d.cfg.MCPURL
+	var extraEnv map[string]string
 	var execToken string
-	if d.cfg.ExecTokenResolver != nil {
+	if fariScope != "" {
+		execToken, err = d.cfg.FariTaskToken(fariScope)
+		if err != nil {
+			rollbackTurn()
+			return err
+		}
+	} else if remoteOnly {
+		mcpURL = ""
+		extraEnv = map[string]string{"NECTERE_MCP_URL": "", "NECTERE_EXEC_TOKEN": ""}
+	} else if d.cfg.ExecTokenResolver != nil {
 		execToken = strings.TrimSpace(d.cfg.ExecTokenResolver(canonicalID))
 	}
-	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(canonicalID, execToken, readOnly)
+	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(canonicalID, mcpURL, readOnly)
 	if scopeErr != nil {
 		rollbackTurn()
 		return scopeErr
@@ -536,7 +580,8 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		WorkDir:        workDir,
 		ReadOnly:       readOnly,
 		ApprovalPolicy: d.cfg.ApprovalPolicy,
-		MCPURL:         d.cfg.MCPURL,
+		MCPURL:         mcpURL,
+		ExtraEnv:       extraEnv,
 		ExecToken:      execToken,
 		ConfigDir:      workerConfigDir,
 	})

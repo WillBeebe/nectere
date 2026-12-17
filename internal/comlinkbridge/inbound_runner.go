@@ -321,11 +321,13 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		return false
 	}
 
+	tags, auth := h.remoteTaskTags(runCtx, op, false, op.fariBinding != "" && op.fariDispatchID != "")
+	defer auth.close()
 	cascadeID, err := h.opts.LS.StartCascade(runCtx, lsclient.StartCascadeParams{
 		AgentName:      agentName,
 		RequestedModel: resolved.Enum,
 		WorkspaceURIs:  wsURIs,
-		Tags:           BuildRemoteSingleTaskTags(op.SwarmID, op.MemberName, op.TaskName, false, h.hasRemoteSingleTaskBridge(op.SwarmID)),
+		Tags:           tags,
 		Title:          fmt.Sprintf("[Nectere Remote @%s] %s", memberNorm, truncateRunes(op.TaskName, 48)),
 	})
 	if err != nil {
@@ -343,8 +345,12 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		return false
 	}
 	defer h.unregisterActiveCascade(cascadeID)
+	auth.bind(cascadeID)
 
 	prompt := buildInboundWorkerPromptWithWorktree(op, effectivePolicy, taskWT)
+	if auth != nil {
+		defer h.attachTaskFari(runCtx, meta, op, cascadeID, resolved.Enum, &prompt)()
+	}
 	msgID := fmt.Sprintf("comlink-in-%s-%s-%s-g%d-task",
 		sanitizeIDToken(op.SwarmID), sanitizeIDToken(memberNorm), sanitizeIDToken(op.TaskName), op.Generation)
 	if err := h.opts.LS.SendUserCascadeMessage(runCtx, lsclient.SendMessageParams{
@@ -611,11 +617,13 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		}
 	}
 
+	tags, auth := h.remoteTaskTags(runCtx, op, true, op.fariBinding != "" && op.fariDispatchID != "")
+	defer auth.close()
 	cascadeID, err := h.opts.LS.StartCascade(runCtx, lsclient.StartCascadeParams{
 		AgentName:      agentName,
 		RequestedModel: resolved.Enum,
 		WorkspaceURIs:  wsURIs,
-		Tags:           BuildRemoteSingleTaskTags(op.SwarmID, op.MemberName, op.TaskName, true, h.hasRemoteSingleTaskBridge(op.SwarmID)),
+		Tags:           tags,
 		Title:          fmt.Sprintf("[Nectere Remote Review @%s] %s", memberNorm, truncateRunes(op.TaskName, 44)),
 	})
 	if err != nil {
@@ -633,8 +641,12 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return false
 	}
 	defer h.unregisterActiveCascade(cascadeID)
+	auth.bind(cascadeID)
 
 	prompt := buildInboundReviewPrompt(op, effectivePolicy, reviewWT)
+	if auth != nil {
+		defer h.attachTaskFari(runCtx, meta, op, cascadeID, resolved.Enum, &prompt)()
+	}
 	msgID := fmt.Sprintf("comlink-in-%s-%s-%s-g%d-review",
 		sanitizeIDToken(op.SwarmID), sanitizeIDToken(memberNorm), sanitizeIDToken(op.TaskName), op.Generation)
 	if err := h.opts.LS.SendUserCascadeMessage(runCtx, lsclient.SendMessageParams{
@@ -1018,18 +1030,6 @@ func cancelCascadesBounded(ls lsclient.API, cascadeIDs []string) {
 		}(cid)
 	}
 	wg.Wait()
-}
-
-func (h *InboundDaemonHandler) hasRemoteSingleTaskBridge(swarmID string) bool {
-	if h == nil || h.swarms == nil {
-		return false
-	}
-	sid := strings.TrimSpace(swarmID)
-	if sid == "" {
-		return false
-	}
-	_, enrolled := h.swarms.GetSwarmReadOnly(sid)
-	return enrolled
 }
 
 func (h *InboundDaemonHandler) fetchInboundArtifactPacket(

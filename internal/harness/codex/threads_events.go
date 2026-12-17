@@ -722,15 +722,6 @@ func int64Val(m map[string]any, keys ...string) int64 {
 	return 0
 }
 
-func hasRemoteOnlyTag(tags []string) bool {
-	for _, raw := range tags {
-		if strings.EqualFold(strings.TrimSpace(raw), remoteOnlyTag) {
-			return true
-		}
-	}
-	return false
-}
-
 func parseSwarmMemberTags(tags []string) (swarmID, memberName string) {
 	hasNexumSwarm := false
 	for _, raw := range tags {

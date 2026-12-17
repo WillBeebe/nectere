@@ -69,6 +69,11 @@ func (m *Manager) PostBoard(req PostBoardRequest) (*BoardEntry, error) {
 		m.refreshCodexRouting()
 	}
 	ls.mu.Lock()
+	receipt, err := ls.coordinateLocked(&ls.mu, localCommand{Op: "board_post", From: caller, Request: req}, req.CallerConvID, nil)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
 	now := m.nowForLineage().UTC()
 	effectiveTTL, recordTTL, downgradeSilent := ls.resolveThreadTTLLocked(threadID, req.TTLHops, req.Silent, intent)
 	effectiveSilent := req.Silent || downgradeSilent
@@ -150,6 +155,11 @@ func (m *Manager) PostBoard(req PostBoardRequest) (*BoardEntry, error) {
 		setMeta("wake_rate_limited", "true")
 	}
 
+	// Chat entries already name the author and action. Keep the verified
+	// root without duplicating three more fields on every board message.
+	if receipt.root != "" {
+		setMeta("fari_root", receipt.root)
+	}
 	entryTTLHops := 0
 	if recordTTL {
 		entryTTLHops = effectiveTTL

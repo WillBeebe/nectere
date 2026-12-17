@@ -208,6 +208,11 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 		rewiredDownstreamNames = append(rewiredDownstreamNames, dn.TaskName)
 	}
 
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "split", parent, req, req.DryRun)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, nil, err
+	}
 	// Pre-sign parent's superseded lifecycle receipt BEFORE mutating state or applying GoalStore PlanRevision.
 	now := time.Now().UTC()
 	fromStatus := parent.Status
@@ -372,11 +377,11 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 		Channel:     "task:" + parentName,
 		Text:        msg,
 		ReceiptHash: receipt.Signature,
-		Meta: map[string]string{
+		Meta: delivery.meta(map[string]string{
 			"superseded_by": strings.Join(subNames, ","),
 			"rewired_to":    strings.Join(rewireTargets, ","),
 			"plan_head":     ls.aggregate.NexumPlanHead(),
-		},
+		}),
 	})
 
 	ls.aggregate.Touch(now)
@@ -496,6 +501,11 @@ func (m *Manager) rewireTaskWithPreview(req RewireTaskRequest) (*DagSurgeryPrevi
 		newGates = normGates
 	}
 
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "rewire", rec, req, req.DryRun)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, nil, err
+	}
 	now := time.Now().UTC()
 	var statsBefore EffectiveTaskStats
 	if req.DryRun {
@@ -603,11 +613,11 @@ func (m *Manager) rewireTaskWithPreview(req RewireTaskRequest) (*DagSurgeryPrevi
 		Channel:  "task:" + taskName,
 		Text:     fmt.Sprintf("Task %q rewired (status=%s spec_rev=%d): %s", taskName, rec.Status, rec.SpecRevision, reason),
 		Head:     ls.aggregate.NexumPlanHead(),
-		Meta: map[string]string{
+		Meta: delivery.meta(map[string]string{
 			"status":        rec.Status,
 			"spec_revision": fmt.Sprintf("%d", rec.SpecRevision),
 			"task_id":       rec.TaskID,
-		},
+		}),
 	})
 
 	ls.aggregate.Touch(now)
@@ -754,6 +764,11 @@ func (m *Manager) updateTaskWithPreview(req UpdateTaskRequest) (*DagSurgeryPrevi
 		}
 	}
 
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "update", rec, req, req.DryRun)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, nil, err
+	}
 	var statsBefore EffectiveTaskStats
 	if req.DryRun {
 		statsBefore = ls.aggregate.EffectiveTaskStats()
@@ -841,10 +856,10 @@ func (m *Manager) updateTaskWithPreview(req UpdateTaskRequest) (*DagSurgeryPrevi
 		Channel:  "task:" + taskName,
 		Text:     fmt.Sprintf("Task %q updated (spec_rev=%d): %s", taskName, rec.SpecRevision, reason),
 		Head:     ls.aggregate.NexumPlanHead(),
-		Meta: map[string]string{
+		Meta: delivery.meta(map[string]string{
 			"spec_revision": fmt.Sprintf("%d", rec.SpecRevision),
 			"task_id":       rec.TaskID,
-		},
+		}),
 	})
 
 	ls.aggregate.Touch(now)
@@ -932,6 +947,11 @@ func (m *Manager) holdTaskWithPreview(req HoldTaskRequest) (*DagSurgeryPreview, 
 		return nil, nil, err
 	}
 
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "hold", rec, req, req.DryRun)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, nil, err
+	}
 	now := time.Now().UTC()
 	reason := nonEmpty(strings.TrimSpace(req.Reason), "placed on hold by operator/coordinator")
 	var statsBefore EffectiveTaskStats
@@ -971,10 +991,10 @@ func (m *Manager) holdTaskWithPreview(req HoldTaskRequest) (*DagSurgeryPreview, 
 		TaskName: taskName,
 		Channel:  "task:" + taskName,
 		Text:     fmt.Sprintf("Task %q placed on hold (was %s): %s", taskName, rec.PreHoldStatus, reason),
-		Meta: map[string]string{
+		Meta: delivery.meta(map[string]string{
 			"pre_hold_status": rec.PreHoldStatus,
 			"status":          TaskStatusWaitingHold,
-		},
+		}),
 	})
 
 	ls.aggregate.Touch(now)
@@ -1048,6 +1068,11 @@ func (m *Manager) resumeTaskWithPreview(req HoldTaskRequest) (*DagSurgeryPreview
 		return nil, nil, err
 	}
 
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "resume", rec, req, req.DryRun)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, nil, err
+	}
 	now := time.Now().UTC()
 	var statsBefore EffectiveTaskStats
 	if req.DryRun {
@@ -1118,9 +1143,9 @@ func (m *Manager) resumeTaskWithPreview(req HoldTaskRequest) (*DagSurgeryPreview
 		TaskName: taskName,
 		Channel:  "task:" + taskName,
 		Text:     fmt.Sprintf("Task %q resumed (live status=%s): %s", taskName, rec.Status, reason),
-		Meta: map[string]string{
+		Meta: delivery.meta(map[string]string{
 			"status": rec.Status,
-		},
+		}),
 	})
 
 	ls.aggregate.Touch(now)

@@ -143,7 +143,8 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		c.state = CircuitHandshaking
 		c.protoVersion = 0
 		c.helloCallID = callID
-		c.helloNonce = generateRandomHex(32)
+		c.helloNonce = coordinationChallenge()
+		c.fariLink = nil
 		c.peerNonce = ""
 		c.echoedPeer = false
 		c.helloVerified = false
@@ -154,6 +155,12 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		f.startHelloTimerLocked(c, callID)
 	}
 
+	// A repeated hello must never roll a live stream back to a different
+	// challenge or reset its sequence window.
+	if c.helloVerified && c.fariLink != nil && op.HelloNonce != c.peerNonce {
+		f.mu.Unlock()
+		return
+	}
 	// If we haven't echoed their nonce yet, send our signed response echoing op.HelloNonce.
 	c.peerHelloSeen = true
 	c.peerDualLane = op.DualLane
@@ -193,6 +200,9 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		c.boundClient = client
 		c.protoVersion = ComlinkProtoV2
 		c.state = CircuitOnline
+		if c.fariLink == nil && offersCoordination(c.helloNonce) && offersCoordination(op.HelloNonce) {
+			c.fariLink = newCoordinationLink(callID, c.helloNonce, op.HelloNonce, pubCopy)
+		}
 		c.disconnectedAt = time.Time{}
 		if c.helloTimer != nil {
 			c.helloTimer.Stop()

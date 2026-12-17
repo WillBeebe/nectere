@@ -491,6 +491,15 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		staged = append(staged, rec)
 	}
 
+	delivery, err := ls.coordinateLocked(nil, localCommand{
+		Op: "task_create", From: caller,
+		Request: struct {
+			Tasks []CreateTaskRequest `json:"tasks"`
+		}{ls.localDeclarations(callerConvID, reqs)},
+	}, callerConvID, nil)
+	if err != nil {
+		return nil, err
+	}
 	if err := ls.aggregate.DeclareTasks(staged); err != nil {
 		return nil, err
 	}
@@ -528,7 +537,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			TaskName: rec.Name,
 			Text:     fmt.Sprintf("Task %q declared (%s): %s", rec.Name, rec.Status, truncateText(rec.Purpose, 180)),
 			Head:     ls.aggregate.NexumPlanHead(),
-			Meta:     map[string]string{"task_id": rec.TaskID, "dissent_policy": rec.DissentPolicy},
+			Meta:     delivery.meta(map[string]string{"task_id": rec.TaskID, "dissent_policy": rec.DissentPolicy}),
 		})
 	} else {
 		readyCount := 0
@@ -551,13 +560,13 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			Text: fmt.Sprintf("Batch declared %d Nexum tasks (%d anchored in plan, %d ready, %d waiting_gate, %d waiting_deps): %s .. %s",
 				len(staged), len(registered), readyCount, gateWaitingCount, waitingCount, staged[0].Name, staged[len(staged)-1].Name),
 			Head: ls.aggregate.NexumPlanHead(),
-			Meta: map[string]string{
+			Meta: delivery.meta(map[string]string{
 				"count":        fmt.Sprintf("%d", len(staged)),
 				"registered":   fmt.Sprintf("%d", len(registered)),
 				"ready":        fmt.Sprintf("%d", readyCount),
 				"waiting_gate": fmt.Sprintf("%d", gateWaitingCount),
 				"waiting":      fmt.Sprintf("%d", waitingCount),
-			},
+			}),
 		})
 	}
 	ls.aggregate.Touch(now)

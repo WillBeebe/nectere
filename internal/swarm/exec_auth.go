@@ -364,6 +364,9 @@ func (m *Manager) VerifyExecMemberBinding(claims execauth.Claims) (*MemberRecord
 	if m == nil {
 		return nil, errors.New("swarm manager unavailable")
 	}
+	if claims.Role == FariTaskRole {
+		return nil, execauth.ErrScopeMismatch
+	}
 	if err := claims.Validate(); err != nil {
 		return nil, err
 	}

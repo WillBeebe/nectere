@@ -80,6 +80,14 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		ls.mu.Unlock()
 		return nil, err
 	}
+	req.SwarmID, req.GateID, req.Option = ls.swarmID, gateID, cleanSpec
+	delivery, err := ls.coordinateLocked(&ls.mu, localCommand{
+		Op: "accord_propose", From: caller, ProtocolID: rec.AccordID, Request: req,
+	}, req.CallerConvID, nil)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
 	if IsV3AccordPrivacy(rec.Privacy) {
 		vID, _, ok, idErr := vVault.Identity(caller)
 		if idErr != nil || !ok {
@@ -113,6 +121,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		_, _ = m.appendBoardLocked(ls, BoardEntry{
 			Kind:         BoardKindCommitment,
 			Action:       "accord_proposed",
+			Meta:         delivery.meta(nil),
 			Author:       caller,
 			AccordGateID: gateID,
 			Text:         fmt.Sprintf("@%s proposed option %q (%s) on Accord %q", caller, cleanSpec.ID, cleanSpec.Title, gateID),
@@ -163,6 +172,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_proposed",
+		Meta:         delivery.meta(nil),
 		Author:       caller,
 		AccordGateID: gateID,
 		Text:         fmt.Sprintf("@%s proposed option %q (%s) on Accord %q", caller, cleanSpec.ID, cleanSpec.Title, gateID),
@@ -208,6 +218,18 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 		return nil, fmt.Errorf("accord %q not found", gateID)
 	}
 	if err := v3.ValidateCloseProposals(gateID, rec); err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+	req.SwarmID, req.GateID = ls.swarmID, gateID
+	delivery, err := ls.coordinateLocked(&ls.mu, localCommand{
+		Op: "accord_propose", From: caller, ProtocolID: rec.AccordID,
+		Request: struct {
+			CloseProposalsRequest
+			Close bool `json:"close_proposals"`
+		}{req, true},
+	}, req.CallerConvID, nil)
+	if err != nil {
 		ls.mu.Unlock()
 		return nil, err
 	}
@@ -270,6 +292,7 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 	entry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_proposals_closed",
+		Meta:         delivery.meta(nil),
 		Author:       caller,
 		Mentions:     rec.Voters,
 		AccordGateID: gateID,

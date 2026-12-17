@@ -493,7 +493,7 @@ func (f *PeerSessions) callFabricaRPC(ctx context.Context, peer string, excludeP
 		st.mu.Unlock()
 	}()
 
-	if err := client.SayFrame(ctx, callID, string(raw)); err != nil {
+	if err := f.sendCoordination(ctx, client, callID, raw); err != nil {
 		return fabricaWireResponse{}, peerNum, err
 	}
 	select {
@@ -669,7 +669,7 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 				return err
 			}
 		}
-		return client.SayFrame(ctx, callID, string(raw))
+		return f.sendCoordination(ctx, client, callID, raw)
 	}
 	replyErr := func(err error) error {
 		_ = sendReply(fabricaWireResponse{ErrorCode: fabrica.ErrorCode(err), Error: err.Error()})

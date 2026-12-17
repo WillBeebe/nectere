@@ -406,6 +406,9 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		if e.Swarms == nil {
 			return errResult(errors.New("exec token verification failed: swarm manager unavailable"))
 		}
+		if claims.Role == swarm.FariTaskRole {
+			return e.executeFariTask(ctx, name, claims, args)
+		}
 		mem, bErr := e.Swarms.VerifyExecMemberBinding(claims)
 		if bErr != nil {
 			return errResult(fmt.Errorf("exec token binding failed: %w", bErr))
@@ -440,6 +443,23 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		verified = true
 		callerRootConvID = ""
 	} else if verified {
+		if e.isAntigravityHost() {
+			// Antigravity uses a native hook instead of per-cascade MCP
+			// headers. Only the daemon's current HMAC key can select a
+			// remote task, never a bearer or rotating-token fallback.
+			claims, scoped, scopeErr := e.Swarms.NativeFariTaskClaims(callerConvID)
+			if scopeErr != nil {
+				return errResult(scopeErr)
+			}
+			if scoped {
+				stamp := map[string]any{CallerConvField: rawArgs[CallerConvField], CallerStepField: rawArgs[CallerStepField], CallerSigField: rawArgs[CallerSigField]}
+				id, ok, err := VerifyAndStripCaller(e.HMACKey, name, stamp)
+				if strings.TrimSpace(e.HMACKey) == "" || err != nil || !ok || id != callerConvID {
+					return errResult(errors.New("remote Fari task requires a verified host hook"))
+				}
+				return e.executeFariTask(ctx, name, claims, args)
+			}
+		}
 		callerRootConvID = rawRootConv
 	} else if isSidecarTokenAuth(ctx) {
 		// Interactive hook fallback: consume a single-use 30s
@@ -625,7 +645,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	needsTopLevelResolve := true
 	switch name {
-	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_federation_peers", "nex_compute":
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_federation_peers", "nex_compute", "nex_fari":
 		needsTopLevelResolve = false
 	case "nex_worker_manage":
 		if strings.EqualFold(action, "models") {
@@ -710,7 +730,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 	case "nex_codex":
 		return e.dispatchCodex(ctx, swarmID, callerConvID, args)
 	case "nex_fari":
-		return e.dispatchFari(ctx, swarmID, callerConvID, args)
+		return e.dispatchFari(ctx, swarmID, callerConvID, args, false)
 	case "nex_board_post":
 		return e.dispatchBoardPost(swarmID, callerConvID, args)
 	case "nex_board_read":

@@ -296,14 +296,25 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		len(req.AdditionalSlots) == 0 &&
 		len(req.ChildSwarmIDs) == 0 &&
 		!req.AutoFinishChildren
+	if isStagedSubSlot && !slices.Contains(preOutputs, preSlot) {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v)", req.Slot, taskName, preOutputs)
+	}
+	delivery, err := ls.coordinateLocked(ls.mu.RLocker(), localCommand{
+		Op: "work_report", From: caller, TaskID: preRec.TaskID, Generation: preRec.Generation,
+		ProtocolID: preRec.ProtocolID, Request: req,
+	}, req.CallerConvID, preRec)
+	if err != nil {
+		ls.mu.RUnlock()
+		return nil, err
+	}
+	if delivery.id != "" {
+		expectedGen = preRec.Generation
+	}
 	if isStagedSubSlot {
-		if !slices.Contains(preOutputs, preSlot) {
-			ls.mu.RUnlock()
-			return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v)", req.Slot, taskName, preOutputs)
-		}
 		contributionGeneration := preRec.Generation
 		ls.mu.RUnlock()
-		return m.stageContributionSubSlot(ls, caller, taskName, preSlot, req, contributionGeneration)
+		return m.stageContributionSubSlot(ls, caller, taskName, preSlot, req, contributionGeneration, delivery)
 	}
 	parentSwarmID := ls.aggregate.SwarmID()
 	parentTaskID := preRec.TaskID
@@ -872,7 +883,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		ReceiptHash: head,
 		Digest:      artRef.Digest,
 		Head:        head,
-		Meta:        reportMeta,
+		Meta:        delivery.meta(reportMeta),
 	})
 	if err := ls.finishTaskJournalLocked(journalReport, reportBoardErr); err != nil {
 		err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
@@ -1004,7 +1015,7 @@ func (m *Manager) dispatchRemoteReviewsAsync(ls *liveSwarm, swarmID string, task
 // stageContributionSubSlot stores a declared non-primary output slot content-addressed while
 // keeping the task in TaskStatusActive so the primary ReportWork commit bundles all staged slots
 // into WorkReport.Manifest.Outputs and TaskResult.Artifacts.
-func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest, expectedGen uint64) (*TaskRecord, error) {
+func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest, expectedGen uint64, delivery localReceipt) (*TaskRecord, error) {
 	ls.mu.Lock()
 	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok {
@@ -1073,12 +1084,12 @@ func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot
 		Channel:  "task:" + taskName,
 		Text:     fmt.Sprintf("Staged contribution slot %q on active task %q (%d bytes): %s", slot, taskName, artRef.Size, summary),
 		Digest:   artRef.Digest,
-		Meta: map[string]string{
+		Meta: delivery.meta(map[string]string{
 			"silent":  "true",
 			"channel": "task:" + taskName,
 			"slot":    slot,
 			"size":    strconv.FormatUint(artRef.Size, 10),
-		},
+		}),
 	})
 	m.scheduleDirtyFlushLocked(ls)
 	cp := rec // Aggregate command results are already detached.

@@ -22,7 +22,11 @@ func (f *PeerSessions) HandleRemoteControlOp(ctx context.Context, peerNum, callI
 	if !IsRemoteControlOp(op.NectereOp) {
 		return fmt.Errorf("%w: unsupported remote control op %q", ErrRemoteControlCorrupt, op.NectereOp)
 	}
-	if rawFrameLen > MaxEventTextBytes {
+	private := requiresFari(op)
+	if private && !f.fariActive(peerNum, callID) {
+		return errFariInactive
+	}
+	if rawFrameLen > MaxEventTextBytes && !(private && op.NectereOp == OpSwarmRPCResp && rawFrameLen <= maxFariPage) {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
 		return fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, rawFrameLen, MaxEventTextBytes)
 	}
@@ -167,6 +171,7 @@ func (f *PeerSessions) handleInboundSwarmInit(ctx context.Context, meta InboundM
 		return errors.New("comlinkbridge: swarm manager unavailable for OpSwarmInit")
 	}
 
+	p.Request.InitRequest.CoordinatorPeer = meta.PeerNumber
 	snap, initErr := swarms.InitSwarm(ctx, p.Request.InitRequest)
 	if initErr != nil {
 		_ = f.sendControlResp(ctx, meta.PeerNumber, OpSwarmInitResp, reqID, "", "", p.Request.LocalConvID, SwarmInitRespPayload{
@@ -187,6 +192,9 @@ func (f *PeerSessions) handleInboundSwarmInit(ctx context.Context, meta InboundM
 		ConvID:   initConvID,
 		HostKind: rcNonEmpty(p.Request.HostKind, hostKind),
 	}, DefaultRemoteSessionTTL)
+	if tokErr == nil {
+		tokErr = f.bindFariAttachment(meta, snap.Members[swarm.RoleCoordinator], snap.SwarmID, tok)
+	}
 	if tokErr != nil {
 		_ = f.sendControlResp(ctx, meta.PeerNumber, OpSwarmInitResp, reqID, snap.SwarmID, "", "", SwarmInitRespPayload{
 			RequestID: reqID,
@@ -256,6 +264,9 @@ func (f *PeerSessions) handleInboundSwarmJoin(ctx context.Context, meta InboundM
 		ConvID:   joinRes.ConvID,
 		HostKind: hostKind,
 	}, DefaultRemoteSessionTTL)
+	if tokErr == nil {
+		tokErr = f.bindFariAttachment(meta, joinRes.Member, joinRes.SwarmID, tok)
+	}
 	if tokErr != nil {
 		_ = f.sendControlResp(ctx, meta.PeerNumber, OpSwarmJoinResp, reqID, joinRes.SwarmID, joinRes.Member.Name, joinRes.ConvID, SwarmJoinRespPayload{
 			RequestID: reqID,
@@ -302,6 +313,21 @@ func (f *PeerSessions) handleInboundSwarmRPC(ctx context.Context, meta InboundMe
 	})
 	if err != nil {
 		return sendErr(err)
+	}
+	if isFariMethod(p.Method) {
+		// The exact typed operation never reaches the generic RPC callback,
+		// even if the daemon has installed an unrestricted callback.
+		if p.MemberName == "" || p.ConvID == "" || p.SwarmID != op.SwarmID || p.MemberName != op.MemberName ||
+			p.ConvID != op.ConvID || p.RequestID == "" || p.RequestID != op.OperationID {
+			return sendErr(ErrRemoteSessionScopeMismatch)
+		}
+		res, err := f.handleAttachedFari(ctx, meta, p, claims)
+		if err != nil {
+			return sendErr(err)
+		}
+		return f.sendControlResp(ctx, meta.PeerNumber, OpSwarmRPCResp, reqID, p.SwarmID, p.MemberName, p.ConvID, SwarmRPCRespPayload{
+			RequestID: reqID, SwarmID: p.SwarmID, Method: p.Method, OK: true, Result: res.Result,
+		})
 	}
 	f.recordMintedRemoteSession(
 		meta.PeerNumber,
@@ -504,6 +530,10 @@ func (f *PeerSessions) handleInboundMemberWake(ctx context.Context, meta Inbound
 		}
 	}
 
+	if wake.Fari && (matchedAttachment == nil || matchedAttachment.SessionToken == "" || matchedAttachment.MemberName != wake.MemberName ||
+		matchedAttachment.LocalConvID != wake.ConvID || matchedAttachment.RemoteSwarmID != wake.SwarmID || matchedAttachment.Peer != meta.PeerNumber) {
+		return ErrRemoteSessionScopeMismatch
+	}
 	if matchedAttachment != nil && matchedAttachment.SessionToken != "" {
 		if wake.SessionToken == "" || !equalConstantTimeStr(wake.SessionToken, matchedAttachment.SessionToken) {
 			return ErrRemoteSessionInvalid

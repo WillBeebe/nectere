@@ -504,7 +504,6 @@ func TestAutoRouting_DualLaneAutoBindAndFailOpen(t *testing.T) {
 type twoDaemonRouter struct {
 	mu                 sync.Mutex
 	aToB, bToA         map[string]string
-	nextIdx            int
 	aSays, bSays       []struct{ Call, Op string }
 	aHangups, bHangups []string
 }
@@ -513,6 +512,12 @@ func startTwoDaemonRouter(t *testing.T, numA string, srvA *fakeHandsetServer, nu
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &twoDaemonRouter{aToB: map[string]string{}, bToA: map[string]string{}}
+	// A Comlink call has one ID at both ends. Give the two fake handsets
+	// disjoint dial ranges so independently originated calls cannot alias.
+	srvB.mu.Lock()
+	srvB.nextCallIdx = 1 << 30
+	srvB.mu.Unlock()
+	var observer wireObserver
 	var wg sync.WaitGroup
 	watchAnswer := func(dstSrv *fakeHandsetServer, dstFrom, dstCall string, srcSrv *fakeHandsetServer, srcCall string) {
 		wg.Add(1)
@@ -543,26 +548,22 @@ func startTwoDaemonRouter(t *testing.T, numA string, srvA *fakeHandsetServer, nu
 			case d := <-srvA.dialCh:
 				if d.To == numB {
 					r.mu.Lock()
-					r.nextIdx++
-					bCall := fmt.Sprintf("b%063x", r.nextIdx)
-					r.aToB[d.Call], r.bToA[bCall] = bCall, d.Call
+					r.aToB[d.Call], r.bToA[d.Call] = d.Call, d.Call
 					r.mu.Unlock()
-					srvB.emitEvent(Event{Type: "ring", Call: bCall, From: numA})
-					watchAnswer(srvA, numB, d.Call, srvB, bCall)
+					srvB.emitEvent(Event{Type: "ring", Call: d.Call, From: numA})
+					watchAnswer(srvA, numB, d.Call, srvB, d.Call)
 				}
 			case d := <-srvB.dialCh:
 				if d.To == numA {
 					r.mu.Lock()
-					r.nextIdx++
-					aCall := fmt.Sprintf("a%063x", r.nextIdx)
-					r.bToA[d.Call], r.aToB[aCall] = aCall, d.Call
+					r.bToA[d.Call], r.aToB[d.Call] = d.Call, d.Call
 					r.mu.Unlock()
-					srvA.emitEvent(Event{Type: "ring", Call: aCall, From: numB})
-					watchAnswer(srvB, numA, d.Call, srvA, aCall)
+					srvA.emitEvent(Event{Type: "ring", Call: d.Call, From: numB})
+					watchAnswer(srvB, numA, d.Call, srvA, d.Call)
 				}
 			case s := <-srvA.sayCh:
 				var op remoteOpMessage
-				_ = json.Unmarshal([]byte(s.Text), &op)
+				_ = json.Unmarshal([]byte(observer.decode(numA, numB, s.Call, s.Text)), &op)
 				r.mu.Lock()
 				r.aSays = append(r.aSays, struct{ Call, Op string }{s.Call, op.NectereOp})
 				bc := r.aToB[s.Call]
@@ -572,7 +573,7 @@ func startTwoDaemonRouter(t *testing.T, numA string, srvA *fakeHandsetServer, nu
 				}
 			case s := <-srvB.sayCh:
 				var op remoteOpMessage
-				_ = json.Unmarshal([]byte(s.Text), &op)
+				_ = json.Unmarshal([]byte(observer.decode(numB, numA, s.Call, s.Text)), &op)
 				r.mu.Lock()
 				r.bSays = append(r.bSays, struct{ Call, Op string }{s.Call, op.NectereOp})
 				ac := r.bToA[s.Call]

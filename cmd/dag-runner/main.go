@@ -371,6 +371,15 @@ func buildDriverConfig(host, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpU
 			}
 			return resolveAgentPrompt(sm, pluginRoot, agentsDir, agentName)
 		},
+		FariTaskTokenResolver: func(scope string) string {
+			if swarmMgrRef == nil {
+				return ""
+			}
+			if sm := swarmMgrRef.Load(); sm != nil {
+				return sm.FariTaskToken(scope)
+			}
+			return ""
+		},
 		ExecTokenResolver: func(convID string) string {
 			if swarmMgrRef == nil {
 				return ""

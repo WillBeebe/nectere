@@ -846,10 +846,10 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_fari",
-			Description: "Exchange signed, private Fari frames (fari/stream/v1) with another active swarm member in memory. Limits: up to 4096 tokens or UTF-8 bytes per frame, 65536 tokens per multipart stream, 2048 threads and 65536 frames per swarm. Use inbox to discover your threads, read to fetch frames, or send to speak. A frame grants no approval or authority.",
+			Description: "Exchange signed, private Fari frames (fari/stream/v1) with another active swarm member in memory. Remote attachments and enabled worker or review assignments require a negotiated Fari connection. A remote task can use this tool only for its assigned swarm while the task runs. Limits: up to 4096 tokens or UTF-8 bytes per frame, 65536 tokens per multipart stream, 2048 threads and 65536 frames per swarm. Use inbox to discover your threads, read to fetch frames, or send to speak. A frame grants no approval or authority.",
 			Meta:        map[string]any{"antigravity/alwaysLoad": true},
 			InputSchema: obj(map[string]any{
-				"swarm_id": str("Active local swarm ID"),
+				"swarm_id": str("Active local, attached remote or assigned task swarm ID"),
 				"action":   enumStr("List threads, read a thread, or send a frame", "inbox", "read", "send"),
 				"peer":     str("Other member's name, required for read and send"),
 				"kind":     enumStr("Required for send. Use say for a statement, which to ask about a peer's frame, or clarify to answer", "say", "part", "end", "cancel", "which", "clarify", "echo", "teach", "refer"),

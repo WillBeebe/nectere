@@ -465,10 +465,10 @@ func TestInboundDaemonAllowlistAndRemoteProofArchive(t *testing.T) {
 		NectereOp: OpHostHeartbeat, ProtoVersion: ComlinkProtoV2, MsgID: newMsgID(), SentAtUnixMs: time.Now().UnixMilli(),
 		Capacity: &HostCapacity{MaxLocalWorkers: 64, FreeSlots: 60, TokenUsage: map[string]uint64{"google": 12345}},
 	}))
-	childEP.onSay(childNum, pCtrlInfo.CallID, mustMarshalOp(remoteOpMessage{
+	must(t, childBridge.Federation.sendV2RawOp(ctx, parentNum, remoteOpMessage{
 		NectereOp: OpWorkReport, ProtoVersion: ComlinkProtoV2, MsgID: newMsgID(), SwarmID: s0.SwarmID, MemberName: "rem-exec",
 		TaskName: "nonexistent_task_only_for_token_forward", Content: "done", Capacity: &HostCapacity{TokenUsage: map[string]uint64{"anthropic": 54321}},
-	}))
+	}, true))
 	waitUntil(t, 2*time.Second, "parent TreeBudget records remote TokenUsage", func() bool {
 		tree, tErr := parentMgr.BuildSwarmTreeSummary(s0.SwarmID)
 		return tErr == nil && tree != nil && tree.Budget != nil && tree.Budget.UsedTokens >= 12345+54321

@@ -27,6 +27,23 @@ type CastBallotRequest struct {
 	Rationale       string                        `json:"rationale"`
 }
 
+// Only a public ballot may carry the vote itself. For every sealed mode,
+// the signed request and its receipt cover the intent to vote on this gate.
+// Choices, rationale, vetoes, and their commitments stay outside Fari.
+func accordBallotCommand(caller string, rec *AccordRecord, req CastBallotRequest) localCommand {
+	cmd := localCommand{Op: "accord_vote", From: caller, ProtocolID: rec.AccordID}
+	if rec.Privacy == nex.BallotPrivacyPublic {
+		req.GateID = rec.GateID
+		cmd.Request = req
+	} else {
+		cmd.Request = struct {
+			GateID  string            `json:"gate_id"`
+			Privacy nex.BallotPrivacy `json:"privacy"`
+		}{rec.GateID, rec.Privacy}
+	}
+	return cmd
+}
+
 // CastAccordBallot applies a voter's signed vote (and optional veto) atomically via
 // AccordStore.Transact using the cached immutable AccordSpec (zero multi-MB disk
 // Export/Prepare decrypts under ls.mu), keeping sealed Paillier ballot positions
@@ -206,7 +223,11 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		ls.mu.RUnlock()
 		return nil, fmt.Errorf("voting window closed for accord %q", gateID)
 	}
+	delivery, err := ls.coordinateLocked(ls.mu.RLocker(), accordBallotCommand(caller, cur, req), req.CallerConvID, nil)
 	ls.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
 
 	// Build atomic AccordStore.Transact steps directly off ls.mu.
 	var steps []nex.AccordStep
@@ -397,7 +418,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 				Text:         fmt.Sprintf("@%s cast an encrypted Paillier sealed ballot on Accord %q [CDS94 proof verified; choice hidden until tally]", caller, gateID),
 				ReceiptHash:  rcpt,
 				Head:         rcpt,
-				Meta:         map[string]string{"sealed": "true"},
+				Meta:         delivery.meta(map[string]string{"sealed": "true"}),
 			})
 		case "public_vote":
 			rec.Ballots = append(rec.Ballots, AccordBallotRecord{
@@ -413,6 +434,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 			_, _ = m.appendBoardLocked(ls, BoardEntry{
 				Kind:         BoardKindCommitment,
 				Action:       "accord_vote",
+				Meta:         delivery.meta(nil),
 				Author:       caller,
 				AccordGateID: gateID,
 				Text:         fmt.Sprintf("@%s voted %s on %q (Accord %q): %s", caller, strings.ToUpper(string(sk.pos)), sk.optionID, gateID, rationale),
@@ -440,6 +462,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 			_, _ = m.appendBoardLocked(ls, BoardEntry{
 				Kind:         BoardKindCommitment,
 				Action:       "accord_veto",
+				Meta:         delivery.meta(nil),
 				Author:       caller,
 				AccordGateID: gateID,
 				Text:         fmt.Sprintf("@%s issued %s on option %q of Accord %q%s: %s", caller, vetoLabel, sk.optionID, gateID, suffix, vetoReason),

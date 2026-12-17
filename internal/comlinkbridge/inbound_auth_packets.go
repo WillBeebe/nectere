@@ -87,6 +87,35 @@ func BuildRemoteSingleTaskTags(swarmID, memberName, taskName string, isVerifier,
 	return tags
 }
 
+type remoteTaskAuth struct{ grant *swarm.FariTaskGrant }
+
+func (h *InboundDaemonHandler) remoteTaskTags(ctx context.Context, op remoteOpMessage, review, fariEnabled bool) ([]string, *remoteTaskAuth) {
+	// Never infer enrollment from a matching swarm ID on this machine.
+	// Missing negotiation or an unavailable issuer preserves isolation.
+	tags := BuildRemoteSingleTaskTags(op.SwarmID, op.MemberName, op.TaskName, review, false)
+	if !fariEnabled || h == nil || h.swarms == nil {
+		return tags, nil
+	}
+	grant, err := h.swarms.NewFariTaskGrant(ctx, op.SwarmID, normalizeMember(op.MemberName), op.fariDispatchID)
+	if err != nil {
+		return tags, nil
+	}
+	tags = BuildRemoteSingleTaskTags(op.SwarmID, op.MemberName, op.TaskName, review, true)
+	return append(tags, "fari-task:"+grant.Scope()), &remoteTaskAuth{grant: grant}
+}
+
+func (a *remoteTaskAuth) bind(cascadeID string) {
+	if a != nil {
+		a.grant.Bind(cascadeID)
+	}
+}
+
+func (a *remoteTaskAuth) close() {
+	if a != nil {
+		a.grant.Close()
+	}
+}
+
 type execTokenByConvLookup interface {
 	LookupExecTokenByConv(convID string) (string, bool)
 }

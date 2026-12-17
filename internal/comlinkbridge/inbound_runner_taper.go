@@ -214,14 +214,14 @@ func confirmInboundCascadeIdle(ctx context.Context, ls lsclient.API, cascadeID s
 func buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName string, gen uint64, compact bool) string {
 	if compact && prevEnum != "" && strings.EqualFold(prevEnum, targetEnum) {
 		return fmt.Sprintf(
-			"[Context Compaction (%s)]\nContinue executing your remote task %q (gen %d) from the exact step where you left off without redoing finished work.\nDo NOT call nex_* MCP tools; return your final deliverable as your final message.",
+			"[Context Compaction (%s)]\nContinue executing your remote task %q (gen %d) from the exact step where you left off without redoing finished work.\nDo NOT call nex_* MCP tools except nex_fari if already enabled. Return your final deliverable as your final message.",
 			nonEmptyString(targetLabel, targetEnum), taskName, gen,
 		)
 	}
 	fromStr := nonEmptyString(prevLabel, nonEmptyString(prevEnum, "previous"))
 	toStr := nonEmptyString(targetLabel, targetEnum)
 	return fmt.Sprintf(
-		"[Dynamic Model Transition: %s -> %s (%s)]\nContinue executing your remote task %q (gen %d) from the exact step where you left off without redoing finished work.\nDo NOT call nex_* MCP tools; return your final deliverable as your final message.",
+		"[Dynamic Model Transition: %s -> %s (%s)]\nContinue executing your remote task %q (gen %d) from the exact step where you left off without redoing finished work.\nDo NOT call nex_* MCP tools except nex_fari if already enabled. Return your final deliverable as your final message.",
 		fromStr, toStr, targetEnum, taskName, gen,
 	)
 }

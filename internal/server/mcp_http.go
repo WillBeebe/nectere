@@ -319,7 +319,11 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 		if err != nil {
 			return r, http.StatusUnauthorized, "unauthorized"
 		}
-		if _, err := s.cfg.Swarms.VerifyExecMemberBinding(claims); err != nil {
+		if claims.Role == swarm.FariTaskRole {
+			if _, ok := s.cfg.Swarms.FariTaskCaller(claims); !ok || !onlyTaskCredential(r, rawExec) {
+				return r, http.StatusUnauthorized, "unauthorized"
+			}
+		} else if _, err := s.cfg.Swarms.VerifyExecMemberBinding(claims); err != nil {
 			return r, http.StatusUnauthorized, "unauthorized"
 		}
 		ctx := context.WithValue(r.Context(), execAuthCtxKey{}, verifiedExecContext{
@@ -917,6 +921,15 @@ func comlinkDualLaneFromEnv() bool {
 }
 
 func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequest) (mcpRPCResponse, bool) {
+	ec, _ := execContextFromRequest(r)
+	taskOnly := ec.Claims.Role == swarm.FariTaskRole
+	if taskOnly {
+		switch req.Method {
+		case "initialize", "ping", "tools/list", "tools/call":
+		default:
+			return mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpRPCError{Code: -32003, Message: "remote task permits only nex_fari"}}, true
+		}
+	}
 	switch req.Method {
 	case "initialize":
 		caps := map[string]any{
@@ -931,7 +944,9 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 				},
 			},
 		}
-		if cfg, ok := comlinkbridge.ConfigFromEnv(); ok {
+		if taskOnly {
+			caps = map[string]any{"tools": caps["tools"]}
+		} else if cfg, ok := comlinkbridge.ConfigFromEnv(); ok {
 			caps["experimental"] = map[string]any{
 				"comlink.fyi/bridge": map[string]any{
 					"configured": true,
@@ -957,10 +972,20 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 		return mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, false
 
 	case "tools/list":
+		tools := mcp.AppToolDefinitions()
+		if taskOnly {
+			tools = nil
+			for _, def := range mcp.ToolDefinitions() {
+				if def.Name == "nex_fari" {
+					tools = append(tools, def)
+					break
+				}
+			}
+		}
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": mcp.AppToolDefinitions()},
+			Result:  map[string]any{"tools": tools},
 		}, false
 
 	case "prompts/list":
@@ -1048,6 +1073,9 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 				ID:      req.ID,
 				Error:   &mcpRPCError{Code: -32603, Message: "MCP executor unavailable"},
 			}, false
+		}
+		if taskOnly && mcp.NormalizeToolName(params.Name) != "nex_fari" {
+			return mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpRPCError{Code: -32003, Message: "remote task permits only nex_fari"}}, true
 		}
 		if params.Name == mcp.DashboardLinkTool {
 			return mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: s.dashboardLink(r, params.Arguments)}, false

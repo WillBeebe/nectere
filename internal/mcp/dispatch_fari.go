@@ -8,10 +8,31 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
-func (e *Executor) dispatchFari(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
+// A single-task credential never enters generic MCP dispatch, local
+// membership resolution or the persistent remote attachment fallback.
+func (e *Executor) executeFariTask(ctx context.Context, name string, claims execauth.Claims, args map[string]any) CallResult {
+	if name != "nex_fari" || strArg(args, "swarm_id") != claims.SwarmID {
+		return errResult(errors.New("remote task credential permits only nex_fari for the assigned swarm"))
+	}
+	if _, err := normalizeToolArgs(name, args); err != nil {
+		return errResult(err)
+	}
+	ctx, convID, ok := e.Swarms.FariTaskContext(ctx, claims)
+	if !ok || convID == "" || strArg(args, "swarm_id") != claims.SwarmID {
+		return errResult(errors.New("inactive remote Fari task"))
+	}
+	reply, text, err := e.dispatchFari(ctx, claims.SwarmID, convID, args, true)
+	if err != nil {
+		return errResult(err)
+	}
+	return CallResult{Content: []ContentBlock{{Type: "text", Text: text}}, StructuredContent: reply}
+}
+
+func (e *Executor) dispatchFari(ctx context.Context, swarmID, callerConvID string, args map[string]any, taskOnly bool) (any, string, error) {
 	// Reject invalid UTF-8 before encoding/json can replace it, and null tokens
 	// before they can silently decode as vocabulary token zero.
 	if text, ok := args["text"]; ok {
@@ -49,10 +70,54 @@ func (e *Executor) dispatchFari(ctx context.Context, swarmID, callerConvID strin
 			input.FariRequest.Tokens[i] = *token
 		}
 	}
-	reply, err := e.Swarms.Fari(ctx, swarmID, callerConvID, input.FariRequest)
+	reply, err := e.routeFari(ctx, swarmID, callerConvID, input.FariRequest, taskOnly)
 	if err != nil {
 		return nil, "", err
 	}
 	raw, err := json.Marshal(reply)
 	return reply, string(raw), err
+}
+
+// Never pass the MCP argument map to generic RPC. Local-only verification
+// runs before dispatch. Then route the validated, typed request using only
+// the caller's own explicit attachment, with local swarms taking precedence.
+func (e *Executor) routeFari(ctx context.Context, swarmID, callerConvID string, req swarm.FariRequest, taskOnly bool) (*swarm.FariResponse, error) {
+	if callerConvID == "" || swarmID == "" {
+		return nil, errors.New("nex_fari requires a verified caller and explicit swarm_id")
+	}
+	if !taskOnly {
+		if _, local := e.Swarms.GetSwarmReadOnly(swarmID); local {
+			resolved, err := e.Swarms.ResolveTargetSwarm(callerConvID, swarmID, "nex_fari", req.Action, req.TaskName, "")
+			if err != nil {
+				return nil, err
+			}
+			return e.Swarms.Fari(ctx, resolved, callerConvID, req)
+		}
+	}
+	bridge := e.remoteControlBridge()
+	if taskOnly {
+		if task, ok := bridge.(interface {
+			TaskFari(context.Context, string, string, swarm.FariRequest) (*swarm.FariResponse, bool, error)
+		}); ok {
+			if res, handled, err := task.TaskFari(ctx, swarmID, callerConvID, req); handled || err != nil {
+				return res, err
+			}
+		}
+		return nil, errors.New("no active remote Fari task route")
+	}
+	store, err := e.Swarms.RemoteAttachmentStore()
+	if err != nil {
+		return nil, err
+	}
+	att, ok := store.Get(callerConvID, swarmID)
+	if !ok || att.LocalConvID != callerConvID || att.SwarmID != swarmID || att.SessionToken == "" {
+		return nil, errors.New("nex_fari: not authorized for this swarm")
+	}
+	remote, ok := bridge.(interface {
+		AttachedFari(context.Context, swarm.RemoteAttachment, swarm.FariRequest) (*swarm.FariResponse, error)
+	})
+	if !ok {
+		return nil, swarm.ErrRemoteControlUnavailable
+	}
+	return remote.AttachedFari(ctx, att, req)
 }

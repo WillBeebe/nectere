@@ -583,10 +583,15 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 		if !canPromote {
 			warn := fmt.Sprintf("soft-warn: promote_to_parent ignored at depth=0 (swarm %q has no parent); entry stored locally", swarmID)
 			warnings = append(warnings, warn)
-			log.Printf("[swarm] %s", warn)
 		}
 	}
 
+	ls.mu.RLock()
+	delivery, err := ls.coordinateLocked(ls.mu.RLocker(), localCommand{Op: "blackboard_put", From: caller, Request: req}, req.CallerConvID, nil)
+	ls.mu.RUnlock()
+	if err != nil {
+		return nil, nil, err
+	}
 	bb, err := ls.getOrInitBlackboard()
 	if err != nil {
 		return nil, nil, err
@@ -600,6 +605,9 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, warn := range warnings {
+		log.Printf("[swarm] %s", warn)
+	}
 	if tracker != nil {
 		tracker.touchSubtreeActivity(swarmID, stored.CreatedAt)
 	}
@@ -608,20 +616,20 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 		return &stored, warnings, err
 	}
 	if notifyCh := normalizeChannelName(req.NotifyChannel); notifyCh != "" {
-		m.postBlackboardNotify(ls, caller, notifyCh, stored)
+		m.postBlackboardNotify(ls, caller, notifyCh, stored, delivery)
 	}
 	return &stored, warnings, nil
 }
 
-func (m *Manager) postBlackboardNotify(ls *liveSwarm, caller, notifyCh string, stored BlackboardEntry) {
+func (m *Manager) postBlackboardNotify(ls *liveSwarm, caller, notifyCh string, stored BlackboardEntry, delivery localReceipt) {
 	ls.mu.Lock()
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind: BoardKindChat, Action: "blackboard_put", Author: caller, Channel: notifyCh, Intent: BoardIntentContract,
 		Text:   fmt.Sprintf("[bb:%s %s/%s] %s", stored.ID, stored.Kind, nonEmpty(stored.Domain, "general"), stored.Title),
 		Digest: stored.EntrySHA256,
-		Meta: map[string]string{
+		Meta: delivery.meta(map[string]string{
 			"silent": "true", "blackboard_id": stored.ID, "bb_kind": stored.Kind, "bb_domain": stored.Domain, "bb_status": stored.Status,
-		},
+		}),
 	})
 	_ = ls.flushDirtyLocked()
 	ls.mu.Unlock()

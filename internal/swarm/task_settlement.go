@@ -80,6 +80,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	case "skip", "supersede":
 		cp, w, aff, sErr := m.skipTaskLocked(ls, caller, SkipTaskRequest{
 			SwarmID:      ls.aggregate.SwarmID(),
+			CallerConvID: req.CallerConvID,
 			TaskName:     taskName,
 			SupersededBy: req.SupersededBy,
 			Reason:       req.Reason,
@@ -88,10 +89,11 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		return cp, nil, w, aff, sErr
 	case "cancel":
 		cp, w, aff, cancelRemote, staleSeq, staleMembers, cErr := m.cancelTaskLocked(ls, caller, CancelTaskRequest{
-			SwarmID:  ls.aggregate.SwarmID(),
-			TaskName: taskName,
-			Reason:   req.Reason,
-			Cascade:  req.Cascade,
+			SwarmID:      ls.aggregate.SwarmID(),
+			CallerConvID: req.CallerConvID,
+			TaskName:     taskName,
+			Reason:       req.Reason,
+			Cascade:      req.Cascade,
 		}, deferPersist)
 		if cErr == nil {
 			ls.queueSurgeryCancelEffectsLocked(ls.aggregate.SwarmID(), cancelRemote, staleSeq, staleMembers)
@@ -264,6 +266,10 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		if !ls.aggregate.MatchesTaskVersion(taskName, resolveInput.Expected) {
 			return nil, nil, nil, nil, fmt.Errorf("task %q changed while verifying the required method", taskName)
 		}
+	}
+	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, outcome, rec, req, false)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
 	var settlementJournal *taskJournal
 	var settlementIntent settlementCheckpoint
@@ -455,7 +461,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			ReceiptHash: finalHead,
 			Digest:      primaryDigest,
 			Head:        finalHead,
-			Meta:        meta,
+			Meta:        delivery.meta(meta),
 		})
 	}
 
@@ -1108,6 +1114,7 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	var affectedSwarms []string
 	single := len(items) == 1
 	for _, item := range items {
+		item.SwarmID, item.CallerConvID = ls.swarmID, req.CallerConvID
 		cp, ul, wks, aff, rErr := m.resolveTaskLocked(ls, caller, item, !single, !single, true, 0)
 		if rErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.TaskName, rErr))

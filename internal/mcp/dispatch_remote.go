@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
@@ -352,8 +353,20 @@ func (e *Executor) dispatchSwarmJoin(ctx context.Context, callerConvID string, a
 		if convKey == "" {
 			return nil, "", errors.New("caller_conv_id is required to detach remote swarm attachment")
 		}
+		att, attached := store.Get(convKey, targetSwarmID)
 		if err := store.Delete(convKey, targetSwarmID); err != nil {
 			return nil, "", err
+		}
+		// Local detachment must work offline. Revoke the host's private
+		// Fari grant too when the authenticated circuit is still present.
+		if attached && callerConvID == att.LocalConvID && att.SessionToken != "" {
+			if b, ok := e.remoteControlBridge().(interface {
+				DetachFari(context.Context, swarm.RemoteAttachment) error
+			}); ok {
+				detachCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				_ = b.DetachFari(detachCtx, att)
+			}
 		}
 		out := map[string]any{
 			"swarm_id":      targetSwarmID,

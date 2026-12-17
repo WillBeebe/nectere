@@ -445,7 +445,7 @@ func (f *PeerSessions) sendCustodyReplyFrame(ctx context.Context, client Carrier
 		log.Printf("[comlinkbridge/custody] reply %s frame invalid or oversized (len=%d err=%v)", opName, len(frameRaw), err)
 		return
 	}
-	_ = client.SayFrame(ctx, callID, string(frameRaw))
+	_ = f.sendCoordination(ctx, client, callID, frameRaw)
 }
 
 func (f *PeerSessions) ensureCustodyCircuit(ctx context.Context, peer string) (peerNum, callID string, peerPub *nex.Public, client Carrier, err error) {
@@ -708,7 +708,7 @@ func (f *PeerSessions) invokeCustodyRPC(
 		st.mu.Unlock()
 	}()
 
-	if err := client.SayFrame(ctx, callID, string(frameRaw)); err != nil {
+	if err := f.sendCoordination(ctx, client, callID, frameRaw); err != nil {
 		return nil, "", nil, fmt.Errorf("%w: send %s: %v", swarm.ErrExternalCustodianUnavailable, reqOp, err)
 	}
 

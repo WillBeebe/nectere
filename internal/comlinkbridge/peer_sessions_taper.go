@@ -127,7 +127,7 @@ func (f *PeerSessions) SendTaskProgress(ctx context.Context, peer string, progre
 			return nil
 		}
 	}
-	return client.SayFrame(ctx, callID, string(raw))
+	return f.sendCoordination(ctx, client, callID, raw)
 }
 
 // SendMidTaskTaperAck transmits a correlated OpMidTaskTaperAck frame back to
@@ -205,7 +205,7 @@ func (f *PeerSessions) SendMidTaskTaperAck(ctx context.Context, peer string, ack
 			return ErrFrameTooLarge
 		}
 	}
-	return client.SayFrame(ctx, callID, string(raw))
+	return f.sendCoordination(ctx, client, callID, raw)
 }
 
 // SendMidTaskTaper sends a correlated OpMidTaskTaper command to peerNum and
@@ -362,7 +362,7 @@ func (f *PeerSessions) SendMidTaskTaper(ctx context.Context, peerNum string, req
 		f.midTaskMu.Unlock()
 	}()
 
-	if err := client.SayFrame(callCtx, callID, string(raw)); err != nil {
+	if err := f.sendCoordination(callCtx, client, callID, raw); err != nil {
 		return failOpen("send_failed", err.Error())
 	}
 

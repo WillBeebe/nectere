@@ -87,7 +87,7 @@ func buildInboundWorkerPromptWithWorktree(op remoteOpMessage, effectivePolicy st
 	fmt.Fprintf(&b, "## Effective Permission Policy\n%s\n\n", effectivePolicy)
 	b.WriteString(`## Remote Comlink Direct-Response Protocol (MANDATORY)
 - You are running on a remote Comlink worker host without local enrollment in the parent swarm's MCP database.
-- DO NOT call nex_work_report, nex_wait, nex_task_claim, nex_board_read, or any other nex_* swarm MCP tools.
+- DO NOT call nex_work_report, nex_wait, nex_task_claim, nex_board_read, or any other nex_* swarm MCP tools except nex_fari when explicitly enabled below.
 - Complete the task directly and return your final deliverable as your final message. The Comlink daemon automatically signs and transmits your OpWorkReport back to the parent swarm.
 - You may respond either in plain markdown/text OR as a JSON object:
   {"summary": "<concise 1-2 sentence summary>", "outcome": "completed", "content": "<full deliverable>"}
@@ -159,7 +159,7 @@ func buildInboundReviewPrompt(op remoteOpMessage, effectivePolicy string, review
 	fmt.Fprintf(&b, `
 ## Remote Comlink Witness Review Protocol (MANDATORY)
 - You are strictly READ-ONLY. Never edit or create files.
-- DO NOT call nex_witness_review, nex_wait, nex_board_read, or any other nex_* swarm MCP tools. The Comlink daemon automatically transmits your signed OpWitnessReview back to the parent swarm.
+- DO NOT call nex_witness_review, nex_wait, nex_board_read, or any other nex_* swarm MCP tools except nex_fari when explicitly enabled below. The Comlink daemon automatically transmits your signed OpWitnessReview back to the parent swarm.
 - Respond ONLY with a valid JSON object containing an explicit boolean "dissent" and a concise evidence-backed "assessment":
   {"dissent": false, "assessment": "<evidence-backed verdict verifying every acceptance criterion or listing concrete blocking defects>"}
 - Set "dissent": false ONLY when ALL acceptance criteria are verified; otherwise set "dissent": true. Any non-JSON reply or missing boolean "dissent" fails closed as dissent=true.
