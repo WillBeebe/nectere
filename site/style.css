@@ -1,5 +1,5 @@
 /* ========================================================================= */
-/* NECTERE v1.2.3 — VERBATIM AGY PLUGIN TOKENS & AUXPANE STYLING             */
+/* NECTERE — VERBATIM AGY PLUGIN TOKENS & AUXPANE STYLING             */
 /* Zero external dependencies; mirrors plugins/nectere/internal/server/assets */
 /* ========================================================================= */
 :root {
@@ -188,6 +188,7 @@ a { color: inherit; }
   letter-spacing: -0.02em;
 }
 .version-pill {
+  text-decoration: none;
   font-family: var(--mono);
   font-size: 11.5px;
   padding: 2px 9px;
@@ -333,7 +334,7 @@ main.container {
   gap: 52px;
 }
 .section {
-  scroll-margin-top: 76px;
+  scroll-margin-top: calc(var(--topbar-height, 60px) + 16px);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -386,6 +387,7 @@ main.container {
   line-height: 1.62;
   max-width: 68ch;
 }
+.lead a, .install-steps a { text-underline-offset: 3px; color: #99c3ff; }
 .lead strong { color: var(--ink-fg); }
 code {
   font-family: var(--mono);
@@ -953,7 +955,112 @@ code {
 .space-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
-/* Section 04 Two-Plane Member Entry */
+/* Fari conversation and tool arguments */
+.fari-modes .seg-btn { min-height: 34px; padding: 0 14px; }
+.fari-demo {
+  --fari-link: #66e3c5;
+  --fari-tint: rgba(49, 210, 174, 0.07);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border: 1px solid var(--line-card);
+  border-radius: var(--radius-lg);
+  background: var(--surface-card);
+}
+.fari-demo[data-mode="remote"] { --fari-link: #9ac9ff; --fari-tint: rgba(79, 140, 255, 0.1); }
+.fari-transport {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(100deg, var(--fari-tint), transparent);
+}
+.fari-route, .fari-dialogue, .fari-inspector, #fari-route-note { padding: 18px 22px; }
+.fari-route, .fari-path, .fari-heading, .fari-listen, .fari-links {
+  display: flex;
+  align-items: center;
+}
+.fari-route { gap: 15px; color: var(--ink-muted); font-size: 11.5px; }
+.fari-end { display: grid; gap: 3px; }
+.fari-end:last-child { text-align: right; }
+.fari-end b { color: var(--ink-fg); font-size: 13px; }
+.fari-path { flex: 1; gap: 8px; color: var(--fari-link); }
+.fari-path::before, .fari-path::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid currentColor;
+}
+.fari-demo[data-mode="remote"] .fari-path::before,
+.fari-demo[data-mode="remote"] .fari-path::after { border-top-style: dashed; }
+#fari-route-note, #fari-instructions, .fari-details p {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.fari-heading {
+  gap: 8px;
+  justify-content: space-between;
+  min-height: 34px;
+  font-size: 14px;
+}
+.fari-heading span { font-size: 12px; color: var(--ink-muted); }
+.fari-turns { display: grid; gap: 6px; margin: 10px 0 16px; padding: 0; list-style: none; }
+.fari-turns button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: 100%;
+  gap: 14px;
+  align-items: center;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-content);
+  color: var(--ink-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.fari-turns button:hover { border-color: var(--ink-muted); }
+.fari-turns button[aria-pressed="true"] {
+  border-color: var(--fari-link);
+  background: var(--fari-tint);
+  box-shadow: inset 3px 0 var(--fari-link);
+}
+.fari-turns strong { display: block; font-size: 15px; font-weight: 550; }
+.fari-step, .fari-kind, .fari-author { font: 12px/1.5 var(--mono); color: var(--ink-muted); }
+.fari-author { display: block; margin-bottom: 1px; }
+.fari-turns [aria-pressed="true"] :is(.fari-step, .fari-kind) { color: var(--fari-link); }
+.fari-listen, .fari-links a, .fari-details a {
+  color: #9ac9ff;
+  font-weight: 600;
+  text-decoration: none;
+}
+.fari-listen { width: fit-content; gap: 9px; color: var(--fari-link); font-size: 13px; }
+#fari a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fari-inspector {
+  border-left: 1px solid var(--line);
+  background: var(--surface-content);
+  border-bottom-right-radius: inherit;
+}
+.fari-inspector pre {
+  margin: 10px 0 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: #0d1016;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  font-size: 13px;
+  min-height: calc(8 * 1.6em + 30px);
+}
+#fari-args { padding: 0; font-size: inherit; color: #d7e5fb; border: none; background: transparent; }
+#fari-copy-status { color: var(--fari-link); font-size: 12px; }
+.fari-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 36px; }
+.fari-links { flex-wrap: wrap; gap: 10px 24px; font-size: 13px; }
+
+/* Section 05 Two-Plane Member Entry */
 .plane-entry {
   display: flex;
   align-items: flex-start;
@@ -962,7 +1069,7 @@ code {
 .plane-badge-slot { flex-shrink: 0; margin-top: 1px; }
 .plane-body { flex: 1 1 auto; min-width: 0; font-size: 12.5px; line-height: 1.48; }
 
-/* Section 05 Elemental Badge Grid + SEP-1865 Cards + Install Box */
+/* Section 06 Elemental Badge Grid + SEP-1865 Cards + Install Box */
 .grid-badges {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1001,9 +1108,9 @@ code {
 }
 
 .install-box {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  min-width: 0;
+  margin: 6px 0 4px;
   gap: 10px;
   padding: 10px 12px;
   background: #0d1016;
@@ -1017,8 +1124,11 @@ code {
   padding: 0;
   font-size: 12px;
   color: #e8eaed;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+#copy-install-btn { justify-self: start; }
+#copy-install-status { font-size: 11px; }
 
 .grid-metrics {
   display: grid;
@@ -1035,7 +1145,7 @@ code {
 .metric-val { font-family: var(--mono); font-size: 18px; font-weight: 700; }
 .metric-lbl { font-size: 11px; color: var(--ink-muted); margin-top: 2px; }
 
-/* Antigravity Chat Mockup + Inline SEP-1865 Swarm Card (Section 05) */
+/* Antigravity Chat Mockup + Inline SEP-1865 Swarm Card (Section 06) */
 .ag-chat {
   background: var(--surface-card);
   border: 1px solid var(--line-card);
@@ -1263,14 +1373,44 @@ code {
 .footer a { text-decoration: none; }
 .footer a:hover { color: var(--ink-fg); text-decoration: underline; }
 
+@media (max-width: 1199px) {
+  .topbar .freshness-btn { display: none; }
+}
 @media (max-width: 960px) {
+  .topbar-right { display: none; }
+  .brand-wrap { width: 100%; }
   .grid-12, .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .col-4, .col-5, .col-7, .col-8 { grid-column: auto; }
 }
+@media (max-width: 760px) {
+  .fari-demo, .fari-transport, .fari-details { grid-template-columns: minmax(0, 1fr); }
+  .fari-inspector {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    border-bottom-left-radius: inherit;
+  }
+  .fari-route, .fari-dialogue, .fari-inspector, #fari-route-note { padding: 14px; }
+  #fari-route-note { padding-top: 0; }
+  .fari-route { gap: 8px; }
+  .fari-turns button { gap: 9px; padding: 9px 11px; }
+  .fari-modes { width: 100%; }
+  .fari-modes .seg-btn { flex: 1; justify-content: center; }
+}
 @media (max-width: 640px) {
+  .brand-wrap { gap: 5px 10px; }
+  .brand-wrap .subtabs { width: 100%; justify-content: space-between; }
+  .brand-wrap .subtab { padding: 7px 5px; justify-content: center; }
+
   .topbar-inner, .container { padding-left: 14px; padding-right: 14px; }
   .grid-badges { grid-template-columns: 1fr; }
 }
+@media (max-width: 430px) {
+  .brand-wrap .subtabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fari-step, .fari-kind, .fari-author, .fari-end b { font-size: 11px; }
+  #nc4-bar .pill { white-space: normal; border-radius: 8px; }
+  .ag-chat-bar { flex-wrap: wrap; }
+}
 @media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }

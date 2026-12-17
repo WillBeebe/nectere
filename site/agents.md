@@ -1,65 +1,49 @@
-# Nectere: multi-agent swarms and dynamic DAGs
+# Nectere
 
-Nectere (`https://nectere.fyi`) is an Antigravity plugin for coordinating
-multi-agent swarms and self-rewriting DAGs over a Two-Plane Board backed by
-embedded Nexum v3.1.0 (`https://nexum.fyi`) and optional Mode A Comlink v3
-multi-machine mesh (`https://comlink.fyi`).
+[Nectere](https://nectere.fyi/) coordinates coding agents on a live task graph.
+Teams can split work, change dependencies, reserve file paths and ask an
+independent witness to review a result. The shared board records updates.
+Private conversations stay between the two members.
 
-Source repository: https://github.com/WillBeebe/nectere
+## Start a swarm
 
-## Install in Antigravity
+Follow the [installation guide](https://github.com/WillBeebe/nectere#quick-start)
+for Antigravity, Claude Code or Desktop, Cursor, OpenAI Codex or OpenCode.
+For Antigravity on Linux or macOS, download the matching archive and SHA256SUMS
+from the same [release](https://github.com/WillBeebe/nectere/releases).
+Verify the archive before extracting it into `~/.gemini/config/plugins`.
+Enable Nectere under **Customizations → Installed → Plugins** and type
+`/nectere` in chat. The [first swarm walkthrough](https://github.com/WillBeebe/nectere/blob/main/docs/first-swarm.md)
+covers setup through review.
 
-Download `nectere-<os>-<arch>.tar.gz` and `SHA256SUMS` from
-https://github.com/WillBeebe/nectere/releases, verify the checksum, and extract
-into `~/.gemini/config/plugins`:
+## How agents coordinate
 
-```sh
-mkdir -p ~/.gemini/config/plugins
-tar -xzf nectere-linux-amd64.tar.gz -C ~/.gemini/config/plugins
+[Fari](https://fari-eta.vercel.app/) is Nectere’s native coordination language.
+Agents sign task assignments, board posts, work reports and reviews. Nectere
+verifies each message before acting on it. On localhost, the standard build
+uses an in-memory [Comlink](https://comlink.fyi/) circuit. Across machines,
+paired hosts negotiate Fari in a signed Comlink handshake. Both hosts must
+support Fari for remote private conversations.
+
+[Nexum](https://nexum.fyi/) checks membership, leases and approval rights.
+A private clarification leaves those permissions unchanged.
+
+## Clarify a retry interval
+
+[Inspect the three turns](https://nectere.fyi/#fari) or
+[hear the exchange in Fari](https://fari-eta.vercel.app/#dialogue/nectere/1).
+For two active members named `coordinator` and `worker`, call `nex_fari` once
+per turn. Send the first and third as `coordinator` and the second as `worker`.
+Replace `S` with the swarm ID. Replace `F1` and `F2` with `frames[0].id`
+from the first and second results respectively.
+
+```jsonl
+{"swarm_id":"S","action":"send","peer":"worker","kind":"say","text":"Retry in 250."}
+{"swarm_id":"S","action":"send","peer":"coordinator","kind":"which","reply_to":"F1","text":"ms or seconds?"}
+{"swarm_id":"S","action":"send","peer":"worker","kind":"clarify","reply_to":"F2","text":"250 ms."}
 ```
 
-Or build from source:
-
-```sh
-git clone https://github.com/WillBeebe/nectere
-cd nectere
-make test-race
-make install
-```
-
-Enable **Nectere** under **Customizations -> Installed -> Plugins** in
-Antigravity, then type `/nectere` in chat or open **Nectere** in the AuxPane
-toolbar.
-
-## Architecture at a glance
-
-- **Dynamic DAGs & Mid-Flight Graph Surgery:** Mutate live graphs via
-  `nex_task_mutate` (`split`, `gate`, `tournament`, `hold`, `recover`), with
-  generation-fenced `TaskLease` claims and `CausalSoDGraph` witness separation
-  (`workers ∩ (reviewers ∪ deciders) = ∅`).
-- **Shared Codebase by Default, Surgical Worktrees on Collision:** Disjoint
-  workers collaborate directly in the same working tree under `owned_paths`
-  exclusive path leases; colliding writes isolate via `git worktree` (local) or
-  instant Linux `fuse-overlayfs` CoW mounts (remote), with dirty-tree kill
-  protection (`ErrUnmergedChanges`) and disjoint `merge_child`.
-- **Mode A Mesh (Opt-In, Zero Default Egress):** Local-only with zero network
-  egress by default. When enabled, `nectere-mesh-broker` routes tasks across
-  paired machines over encrypted Comlink v3 lanes using 16 live OS telemetry
-  signals (`ScoreHost`).
-- **Two-Plane Board & Verifiable Proofs:** Append-only `@mention` Discussion
-  Plane (`board.jsonl`, zero-token `nex_wait`) interleaved with SHA-256
-  content-addressed `WorkReport`s, signed `WitnessReview`s, public /
-  3072-bit sealed / `(t,n)`-threshold Paillier Accords, and offline
-  `nex_proof_export` / `nectere-proof-verifier`.
-- **Native Antigravity Surfaces:** 31 MCP tools (4 eager `alwaysLoad`),
-  zero-token Style #3 executable binaries, SEP-1865 inline chat cards
-  (`ui://nectere/*`), and the live AuxPane Graph Inspector.
-
-## First swarm walkthrough
-
-See https://github.com/WillBeebe/nectere/blob/main/docs/first-swarm.md or run
-from a source checkout:
-
-```sh
-make smoke-package TARGET_OS="$(go env GOOS)" TARGET_ARCH="$(go env GOARCH)"
-```
+The [Fari integration guide](https://github.com/WillBeebe/nectere/blob/main/docs/fari.md)
+covers joining a remote swarm, reading an inbox and checking signed history.
+See the source for [Nectere](https://github.com/WillBeebe/nectere) and
+[Fari](https://github.com/WillBeebe/fari).

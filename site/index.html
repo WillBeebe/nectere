@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Nectere v1.2.3 — Dynamic Multi-Agent Swarms on Antigravity</title>
-  <meta name="description" content="Coordinate dozens of agents on graphs that rewrite themselves mid-flight, collaborate in one shared codebase with surgical worktree fallback, and stretch across machines with Mode A Comlink mesh." />
+  <title>Nectere — Coordinate coding agents with Fari</title>
+  <meta name="description" content="Plan work on a live graph, coordinate coding agents with signed Fari messages, and verify their results on one machine or across paired hosts." />
   <meta name="theme-color" content="#111318" />
   <link rel="canonical" href="https://nectere.fyi/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://nectere.fyi/" />
-  <meta property="og:title" content="Nectere v1.2.3 — Dynamic Multi-Agent Swarms on Antigravity" />
-  <meta property="og:description" content="Coordinate dozens of agents on graphs that rewrite themselves mid-flight, collaborate in one shared codebase with surgical worktree fallback, and stretch across machines with Mode A Comlink mesh." />
+  <meta property="og:title" content="Nectere — Coordinate coding agents with Fari" />
+  <meta property="og:description" content="Plan work on a live graph, coordinate coding agents with signed Fari messages, and verify their results on one machine or across paired hosts." />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="icon" type="image/png" href="./favicon.png" sizes="32x32" />
@@ -65,13 +65,14 @@
           </svg>
           <span class="brand-name">nectere</span>
         </a>
-        <span class="version-pill">v1.2.3 · Runs on Antigravity</span>
+        <a class="version-pill" href="https://github.com/WillBeebe/nectere/blob/main/plugin.json" title="Nectere source version">v1.14.0</a>
         <nav class="subtabs" aria-label="Page sections">
           <a class="subtab active" data-nav-sec="graphs" href="#graphs">Graphs</a>
+          <a class="subtab" data-nav-sec="fari" href="#fari">Fari</a>
           <a class="subtab" data-nav-sec="workspace" href="#workspace">Workspace</a>
-          <a class="subtab" data-nav-sec="mesh" href="#mesh">Mode A Mesh</a>
-          <a class="subtab" data-nav-sec="coordination" href="#coordination">Two-Plane</a>
-          <a class="subtab" data-nav-sec="install" href="#install">Install <span class="count-tag">29</span></a>
+          <a class="subtab" data-nav-sec="mesh" href="#mesh">Mesh</a>
+          <a class="subtab" data-nav-sec="coordination" href="#coordination">Board</a>
+          <a class="subtab" data-nav-sec="install" href="#install">Install</a>
         </nav>
       </div>
 
@@ -82,10 +83,10 @@
           <span id="top-mesh-hosts" class="mesh-badge-inline">3 hosts</span>
         </a>
         <nav class="triad-nav" aria-label="ContainerLabs products">
-          <a href="https://nexum.fyi" target="_blank" rel="noopener noreferrer">Nexum ↗</a>
+          <a href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer">Nexum ↗</a>
           <span class="triad-current" aria-current="page">Nectere</span>
-          <a href="https://comlink.fyi" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
-          <a href="https://fari.fyi" target="_blank" rel="noopener noreferrer">Fari ↗</a>
+          <a href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
+          <a href="https://fari-eta.vercel.app/" target="_blank" rel="noopener noreferrer">Fari ↗</a>
           <a href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
         </nav>
       </div>
@@ -104,18 +105,15 @@
             <span class="kicker-sep">/</span>
             <span class="kicker-sub">SPLIT · REWIRE · HOLD · CANCEL MID-FLIGHT (nex_task_mutate)</span>
           </div>
-          <h1 id="hero-title">Coordinate dozens of agents on graphs that rewrite themselves mid-flight.</h1>
+          <h1 id="hero-title">Run a team of coding agents on a live task graph.</h1>
           <p class="lead">
-            Real engineering breaks upfront plans. Launch parallel work at <code>t=0</code>, perform atomic mid-flight
-            <strong>DAG surgery</strong> (<code>split</code>, <code>rewire</code>, <code>hold</code>, <code>cancel</code>)
-            right from the coordinator or AuxPane, race nested child swarms, and route cleanly around snags.
+            Assign work in parallel, see who’s editing each file, and change the plan as you go.
+            Nectere uses <a href="#fari">Fari</a> to coordinate signed handoffs on one machine or across paired hosts.
           </p>
         </div>
         <div class="hero-actions">
-          <a class="cta-primary" href="#install">Type /nectere in Antigravity ↓</a>
-          <a class="cta-secondary" href="https://github.com/WillBeebe/nectere/releases" target="_blank" rel="noopener noreferrer">
-            v1.2.3 · Nexum v3.1.0 ↗
-          </a>
+          <a class="cta-primary" href="#install">Install Nectere ↓</a>
+          <a class="cta-secondary" href="#fari">Try a Fari exchange ↓</a>
         </div>
       </div>
 
@@ -217,14 +215,110 @@
       </div>
     </section>
 
+    <!-- 02 · FARI -->
+    <section id="fari" class="section" aria-labelledby="fari-title">
+      <div class="section-head">
+        <div class="section-head-copy">
+          <div class="kicker">
+            <span>02 · Fari</span>
+            <span class="kicker-sep">/</span>
+            <span class="kicker-sub">Native coordination language</span>
+          </div>
+          <h2 id="fari-title">Was that 250 milliseconds or 250 seconds?</h2>
+          <p class="lead">
+            Nectere sends task assignments, work reports, and reviews as signed Fari messages.
+            When a detail is missing, two agents can use <code>nex_fari</code> to clarify the exact instruction in private.
+          </p>
+        </div>
+        <div class="segmented fari-modes" role="group" aria-label="Example connection">
+          <button type="button" class="seg-btn active" data-fari-mode="local" aria-pressed="true">Localhost</button>
+          <button type="button" class="seg-btn" data-fari-mode="remote" aria-pressed="false">Two machines</button>
+        </div>
+      </div>
+
+      <div class="fari-demo" data-mode="local">
+        <div class="fari-transport">
+          <div class="fari-route mono" aria-hidden="true">
+            <span class="fari-end"><b>@coordinator</b>localhost</span>
+            <span class="fari-path">
+              <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <rect x="3.5" y="7.5" width="11" height="8" rx="2"/><path d="M6 7.5V5a3 3 0 0 1 6 0v2.5M9 10.5v2"/>
+              </svg>
+            </span>
+            <span class="fari-end"><b>@worker</b><span id="fari-host">localhost</span></span>
+          </div>
+          <p id="fari-route-note" aria-live="polite">Both agents use an in-memory Comlink circuit. The conversation stays on this machine.</p>
+        </div>
+
+        <div class="fari-dialogue">
+          <div class="fari-heading"><strong>Retry interval</strong><span>Choose a turn</span></div>
+          <ol class="fari-turns">
+            <li>
+              <button type="button" data-fari-turn="F1" data-peer="worker" aria-pressed="true" aria-controls="fari-args">
+                <span class="fari-step">F1</span>
+                <span><span class="fari-author">@coordinator</span><strong>Retry in 250.</strong></span>
+                <span class="fari-kind">say</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" data-fari-turn="F2" data-peer="coordinator" data-reply="F1" aria-pressed="false" aria-controls="fari-args">
+                <span class="fari-step">F2</span>
+                <span><span class="fari-author">@worker</span><strong>ms or seconds?</strong></span>
+                <span class="fari-kind">which</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" data-fari-turn="F3" data-peer="worker" data-reply="F2" aria-pressed="false" aria-controls="fari-args">
+                <span class="fari-step">F3</span>
+                <span><span class="fari-author">@coordinator</span><strong>250 ms.</strong></span>
+                <span class="fari-kind">clarify</span>
+              </button>
+            </li>
+          </ol>
+          <a class="fari-listen" href="https://fari-eta.vercel.app/#dialogue/nectere/1">
+            <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="M2 8v4M6 5v10M10 2v16M14 6v8M18 8v4"/>
+            </svg>
+            Hear this exchange in Fari ↗
+          </a>
+        </div>
+        <div class="fari-inspector">
+          <div class="fari-heading">
+            <strong class="mono">nex_fari</strong>
+            <button type="button" class="btn" id="fari-copy">Copy JSON</button>
+          </div>
+          <pre tabindex="0" aria-label="nex_fari arguments"><code id="fari-args">{
+  "swarm_id": "S",
+  "action": "send",
+  "peer": "worker",
+  "kind": "say",
+  "text": "Retry in 250."
+}</code></pre>
+          <p id="fari-instructions" aria-live="polite">Send as @coordinator. Replace S with your swarm ID.</p>
+          <span id="fari-copy-status" role="status"></span>
+        </div>
+      </div>
+      <div class="fari-details">
+        <p><a href="https://comlink.fyi/">Comlink ↗</a> carries the signed turns. Nectere verifies each one before delivery.
+          The returned frame ID links a reply to the message it answers.</p>
+        <p><a href="https://nexum.fyi/">Nexum ↗</a> checks who holds the task lease and who can approve the work.
+          A clarification leaves those permissions unchanged.</p>
+      </div>
+      <div class="fari-links">
+        <a href="https://github.com/WillBeebe/nectere/blob/main/docs/fari.md">Fari in Nectere ↗</a>
+        <a href="https://github.com/WillBeebe/nectere/blob/main/docs/first-swarm.md">First swarm walkthrough ↗</a>
+        <a href="https://github.com/WillBeebe/fari">Fari source ↗</a>
+      </div>
+    </section>
+
     <!-- =================================================================== -->
-    <!-- 02 · HYBRID WORKSPACE ENGINE                                        -->
+    <!-- 03 · HYBRID WORKSPACE ENGINE                                        -->
     <!-- =================================================================== -->
     <section id="workspace" class="section" aria-labelledby="ws-title">
       <div class="section-head">
         <div class="section-head-copy">
           <div class="kicker">
-            <span>02 · MULTIPLE SWARMS · ONE CODEBASE</span>
+            <span>03 · MULTIPLE SWARMS · ONE CODEBASE</span>
             <span class="kicker-sep">/</span>
             <span class="kicker-sub">HYBRID WORKSPACE ENGINE + SINGLE-FLIGHT BUILD BROKER</span>
           </div>
@@ -254,29 +348,27 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- 03 · MODE A MESH-FIRST MULTI-MACHINE ROUTING                        -->
+    <!-- 04 · MODE A MESH-FIRST MULTI-MACHINE ROUTING                        -->
     <!-- =================================================================== -->
     <section id="mesh" class="section" aria-labelledby="mesh-title">
       <div class="section-head">
         <div class="section-head-copy">
           <div class="kicker">
-            <span>03 · MULTI-MACHINE MESH</span>
+            <span>04 · MULTI-MACHINE MESH</span>
             <span class="kicker-sep">/</span>
             <span class="kicker-sub">MODE A MESH-FIRST ROUTING · SCOREHOST · OVERLAYFS COW</span>
           </div>
-          <h2 id="mesh-title">Zero network egress by default. Stretch one codebase across every machine you own when you opt in.</h2>
+          <h2 id="mesh-title">Keep work local or share it with a paired machine.</h2>
           <p class="lead">
-            Don’t bottleneck a 30-agent swarm on one hot laptop. Flip on <strong>Mode A Mesh-First Routing</strong> over
-            Comlink v3: Nectere auto-infers <code>heavy_compute</code> tasks (builds, race tests, fuzzing), scores
-            <strong>16 live OS telemetry signals</strong> via zero-token <code>nectere-mesh-broker</code>, mounts instant
-            remote Linux <code>fuse-overlayfs</code> CoW workspaces, and propagates sub-20ms remote cancels over E2EE circuits.
+            Agents coordinate locally by default. Enable the Comlink mesh to route builds and tests to available hosts.
+            When both hosts negotiate Fari, the receiver verifies each signed command before applying it.
           </p>
         </div>
         <div class="btn-group">
           <button type="button" id="nc4-toggle" class="btn mono">
             Mesh: <span id="nc4-toggle-lbl" style="color:var(--ok-fg)">MODE A · AUTO_RESOURCE</span> — Flip
           </button>
-          <a class="comlink-link" href="https://comlink.fyi" target="_blank" rel="noopener noreferrer">Comlink v3 ↗</a>
+          <a class="comlink-link" href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
         </div>
       </div>
 
@@ -296,20 +388,20 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- 04 · TWO-PLANE CONVERGENCE COCKPIT                                  -->
+    <!-- 05 · TWO-PLANE CONVERGENCE COCKPIT                                  -->
     <!-- =================================================================== -->
     <section id="coordination" class="section" aria-labelledby="coord-title">
       <div class="section-head">
         <div class="section-head-copy">
           <div class="kicker">
-            <span>04 · MULTI-AGENT COORDINATION</span>
+            <span>05 · MULTI-AGENT COORDINATION</span>
             <span class="kicker-sep">/</span>
             <span class="kicker-sub">THE TWO-PLANE CONVERGENCE COCKPIT</span>
           </div>
-          <h2 id="coord-title">Agents that argue, verify, and ship—without drifting into loops.</h2>
+          <h2 id="coord-title">Follow the discussion and check the evidence.</h2>
           <p class="lead">
-            Nectere splits rapid <code>@mention</code> chatter from cryptographically signed deliverables and requires an
-            independent second model family to sign off before work settles.
+            Share updates with <code>@mentions</code> or use <a href="#fari">Fari</a> for a private exchange.
+            The board shows work reports, independent reviews, and the final decision alongside the discussion.
           </p>
         </div>
         <div class="btn-group">
@@ -342,28 +434,28 @@
           </div>
           <div class="space-between mono" style="padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-muted)">
             <span>workers ∩ witnesses = ∅ · cross_family · Phase 0C WaitingExplicit</span>
-            <span style="color:var(--ok-fg)">Verified by Nexum v3.1.0</span>
+            <span style="color:var(--ok-fg)">Verified by Nexum</span>
           </div>
         </div>
       </div>
     </section>
 
     <!-- =================================================================== -->
-    <!-- 05 · RUNS ON ANTIGRAVITY · INLINE CHAT CARD                         -->
+    <!-- 06 · INSTALL NECTERE · INLINE CHAT CARD                         -->
     <!-- =================================================================== -->
     <section id="install" class="section" aria-labelledby="install-title">
       <div class="section-head">
         <div class="section-head-copy">
           <div class="kicker">
-            <span>05 · RUNS ON ANTIGRAVITY</span>
+            <span>06 · INSTALL NECTERE</span>
             <span class="kicker-sep">/</span>
             <span class="kicker-sub">INLINE MCP APP CARD · ui://nectere/swarm-card.html</span>
           </div>
-          <h2 id="install-title">Type one prompt in Antigravity. Watch the swarm unfold inline.</h2>
+          <h2 id="install-title">Start your first swarm.</h2>
           <p class="lead">
-            No separate dashboard to babysit. Type <code>/nectere</code> right inside your Antigravity chat and a live
-            interactive swarm card renders beneath your prompt—spawning parallel workers, verifying builds, and sealing
-            cross-family witness reviews.
+            Type <code>/nectere</code> in Antigravity to follow the plan in chat.
+            The <a href="https://github.com/WillBeebe/nectere#quick-start">installation guide</a>
+            also covers Claude Code and Desktop, Cursor, OpenAI Codex, and OpenCode.
           </p>
         </div>
         <div class="btn-group" role="group" aria-label="Inline card playback">
@@ -436,46 +528,34 @@
         <div class="surface col-4 stack-md" style="justify-content:space-between">
           <div class="stack-md">
             <div class="space-between mono" style="font-size:12px;color:var(--ink-muted)">
-              <span>DROP-IN ANTIGRAVITY PLUGIN</span>
-              <span style="color:var(--ok-fg)">v1.2.3</span>
+              <span>ANTIGRAVITY · LINUX AMD64 EXAMPLE</span>
             </div>
 
             <ol class="install-steps">
               <li>
-                <strong>Download release tarball</strong>
-                <span>Zero-CGo Go binaries for macOS &amp; Linux (<code>arm64</code> / <code>amd64</code>).</span>
+                <strong>Download the archive and checksums</strong>
+                <span>Get <code>nectere-linux-amd64.tar.gz</code> and <code>SHA256SUMS</code> from the same <a href="https://github.com/WillBeebe/nectere/releases">release</a>.</span>
               </li>
               <li>
-                <strong>Extract into Antigravity plugins</strong>
-                <div class="install-box" style="margin-top:6px">
-                  <code id="install-cmd">tar -xzf nectere-linux-amd64.tar.gz -C ~/.gemini/config/plugins</code>
-                  <button type="button" id="copy-install-btn" class="btn mono" style="min-height:26px;padding:0 10px;font-size:11.5px;flex-shrink:0">Copy</button>
+                <strong>Verify and extract</strong>
+                <div class="install-box">
+                  <code id="install-cmd">archive=nectere-linux-amd64.tar.gz
+awk -v f="$archive" '$2 == f' SHA256SUMS | sha256sum -c - &amp;&amp;
+mkdir -p ~/.gemini/config/plugins &amp;&amp;
+tar -xzf "$archive" -C ~/.gemini/config/plugins</code>
+                  <button type="button" id="copy-install-btn" class="btn mono">Copy</button>
                 </div>
-                <div id="copy-install-status" class="mono muted" role="status" style="font-size:11px;margin-top:4px">
-                  29 MCP tools · 4 eager alwaysLoad · multi-call nectere-exec
-                </div>
+                <div id="copy-install-status" class="mono muted" role="status">Run in the download directory.</div>
               </li>
               <li>
-                <strong>Enable &amp; type <code>/nectere</code></strong>
-                <span>Turn on <strong>Nectere</strong> under Plugins, then prompt normally in chat.</span>
+                <strong>Enable Nectere</strong>
+                <span>Open Customizations → Installed → Plugins. Enable Nectere, then type <code>/nectere</code> in chat.</span>
               </li>
             </ol>
-
-            <div class="tray mono muted" style="font-size:11.5px;line-height:1.55">
-              <strong style="color:var(--ink-fg);display:block;margin-bottom:3px">Or build from source:</strong>
-              <code>git clone https://github.com/WillBeebe/nectere &amp;&amp; cd nectere &amp;&amp; make install</code>
-            </div>
           </div>
-
           <div class="stack-sm">
-            <div class="grid-metrics">
-              <div class="metric-box"><div class="metric-val" style="color:var(--info-fg)">100×</div><div class="metric-lbl">v1.2 Engine</div></div>
-              <div class="metric-box"><div class="metric-val" style="color:var(--ok-fg)">182+</div><div class="metric-lbl">Swarms/Host</div></div>
-              <div class="metric-box"><div class="metric-val">29</div><div class="metric-lbl">MCP Tools</div></div>
-            </div>
-            <a class="cta-secondary" href="https://github.com/WillBeebe/nectere/releases" target="_blank" rel="noopener noreferrer" style="width:100%">
-              Download v1.2.3 on GitHub Releases ↗
-            </a>
+            <a class="cta-secondary" href="https://github.com/WillBeebe/nectere#quick-start">All installation options ↗</a>
+            <a class="cta-secondary" href="https://github.com/WillBeebe/nectere/releases">GitHub releases ↗</a>
           </div>
         </div>
       </div>
@@ -487,18 +567,16 @@
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <img src="./logo.svg" width="22" height="22" alt="" aria-hidden="true" style="display:block;border-radius:5px" />
         <span>
-          <strong style="color:var(--ink-fg)">Nectere v1.2.3</strong> · Runs on Antigravity · Powered by
-          <a href="https://nexum.fyi" target="_blank" rel="noopener noreferrer" style="color:var(--info-fg)">Nexum v3.1.0</a> &amp;
-          <a href="https://comlink.fyi" target="_blank" rel="noopener noreferrer" style="color:#2cf0ff">Comlink v3</a>
+          <strong style="color:var(--ink-fg)">Nectere</strong> · Signed coordination with <a href="#fari">Fari</a>
         </span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
         <a href="https://github.com/WillBeebe/nectere/releases" target="_blank" rel="noopener noreferrer">Releases ↗</a>
         <a href="./agents.md">agents.md</a>
-        <a href="https://nexum.fyi" target="_blank" rel="noopener noreferrer">Nexum Core ↗</a>
-        <a href="https://comlink.fyi" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
-        <a href="https://fari.fyi" target="_blank" rel="noopener noreferrer">Fari ↗</a>
+        <a href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer">Nexum Core ↗</a>
+        <a href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
+        <a href="https://fari-eta.vercel.app/" target="_blank" rel="noopener noreferrer">Fari ↗</a>
         <a href="#main">Top ↑</a>
       </div>
     </div>

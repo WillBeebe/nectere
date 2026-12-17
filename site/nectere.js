@@ -1,7 +1,7 @@
 'use strict';
 /* ========================================================================= *
- * NECTERE v1.2.3 — Verbatim AGY Plugin Elemental SVGs, 3D Gyro Atoms,       *
- * Living ASCII Plasma Flow-Field, and Interactive Sections 01–05.           *
+ * NECTERE — Verbatim AGY Plugin Elemental SVGs, 3D Gyro Atoms,              *
+ * Living ASCII Plasma Flow-Field, and Interactive Sections 01–06.           *
  * Zero external dependencies.                                               *
  * ========================================================================= */
 (() => {
@@ -1563,7 +1563,7 @@
         { id: 'mesh',   layer: 1, slot: 2,   title: 'mesh_bridge',       sub: 'In review · 1/2',      bucket: 'waiting', model: '3p',         host: 'linux-64c', tok: '11.4k', meta: '58s · g1', paths: 'internal/comlink/**',  pips: ['approve', 'pending'],   detail: 'Reported on remote Linux Build Box (fuse-overlayfs CoW); dual-family witnesses verifying.' },
         { id: 'tests',  layer: 2, slot: 0.4, title: 'integ_auth_db',     sub: 'Running · Unblocked',  bucket: 'running', model: 'ti',         host: 'local',     tok: '6.1k',  meta: '24s · g1', paths: 'tests/integration/**', pips: [],                       detail: 'Unblocked immediately when auth_tokens downgraded its path lease on report.' },
         { id: 'gate',   layer: 2, slot: 1.6, title: 'Accord Gate',       sub: 'Sealed Paillier 2/2',  bucket: 'sealed',  shape: 'hex', accord: 'sealed', model: 'ar', host: 'accord', tok: '0 tok', meta: '3072b', paths: 'read-only witnesses', pips: [], detail: 'Independent cross-family witnesses enforce workers ∩ witnesses = ∅.' },
-        { id: 'ship',   layer: 3, slot: 1,   title: 'release_bundle',    sub: 'Auto-dispatch ready',  bucket: 'ok',      model: 'kr',         host: 'local',     tok: '7.8k',  meta: 'g1',       paths: 'dist/**',              pips: ['approve', 'approve'],   detail: 'Auto-dispatches <5ms after upstream witnesses settle — Verified by Nexum v3.1.0.' },
+        { id: 'ship',   layer: 3, slot: 1,   title: 'release_bundle',    sub: 'Auto-dispatch ready',  bucket: 'ok',      model: 'kr',         host: 'local',     tok: '7.8k',  meta: 'g1',       paths: 'dist/**',              pips: ['approve', 'approve'],   detail: 'Auto-dispatches <5ms after upstream witnesses settle — Verified by Nexum.' },
       ],
       edges: [
         { from: 'goal', to: 'auth', cls: '' }, { from: 'goal', to: 'shards', cls: 'is-feeding' }, { from: 'goal', to: 'mesh', cls: '' },
@@ -1578,7 +1578,7 @@
       nodes: [
         { id: 'goal',   layer: 0, slot: 1,    title: 'GoalPlan · Rev #2', sub: 'DAG Surgery · Split',  bucket: 'running',    model: 'ne',         host: 'coord',     tok: '<4ms',  meta: 'rev 2',    paths: 'PlanRevision #2',          pips: [],                     detail: 'Atomic nex_task_mutate(action="split") re-anchored without pausing running peers.' },
         { id: 'old',    layer: 1, slot: 0,    title: 'shard_index',       sub: 'Superseded by 2',      bucket: 'superseded', model: 'flash-next', host: 'local',     tok: '0 tok', meta: 'split',    paths: 'superseded_by:[2]',        pips: [],                     detail: 'Original coarse task replaced mid-flight; dimmed ghost-teal & omitted from EffectiveTotal.' },
-        { id: 'sub1',   layer: 1, slot: 1,    title: 'shard_idx_read',    sub: 'New · readDB',         bucket: 'running',    model: 'h',          host: 'local',     tok: '5.2k',  meta: '19s · g1', paths: 'internal/store/read.go',   pips: [],                     detail: 'Replacement subtask #1 targeting zero-lock snapshot reads (Nexum v3.1.0 readDB).' },
+        { id: 'sub1',   layer: 1, slot: 1,    title: 'shard_idx_read',    sub: 'New · readDB',         bucket: 'running',    model: 'h',          host: 'local',     tok: '5.2k',  meta: '19s · g1', paths: 'internal/store/read.go',   pips: [],                     detail: 'Replacement subtask #1 targeting zero-lock snapshot reads (Nexum readDB).' },
         { id: 'sub2',   layer: 1, slot: 2,    title: 'shard_idx_wal',     sub: 'New · 64c Mesh',       bucket: 'running',    model: 'xe',         host: 'linux-64c', tok: '4.9k',  meta: '21s · g1', paths: 'internal/store/wal.go',    pips: [],                     detail: 'Flagged heavy_compute=true → Mode A ScoreHost routed to 64c box.' },
         { id: 'tests',  layer: 2, slot: 0.65, title: 'integ_auth_db',     sub: 'Auto-rewired deps',    bucket: 'waiting',    model: '3p',         host: 'local',     tok: '7.3k',  meta: 'rewired',  paths: 'tests/integration/**',     pips: ['approve', 'pending'], detail: 'PendingDeps automatically rewired from shard_index → [shard_idx_read, shard_idx_wal].' },
         { id: 'broker', layer: 2, slot: 1.75, title: 'nex_verify_run',    sub: 'Single-flight ✓',      bucket: 'ok',         model: 'pro-next',   host: 'local',     tok: '0 tok', meta: 'Ed25519',  paths: 'ExecutionReceipt Ed25519', pips: ['approve', 'approve'], detail: 'BuildBroker coalesced race tests across workers + witnesses on tree_sha256.' },
@@ -1869,7 +1869,7 @@
   }
 
   // =========================================================================
-  // 7. SECTION 02: HYBRID WORKSPACE ENGINE (with v1.2.3 OverlayFS CoW)
+  // 7. SECTION 03: HYBRID WORKSPACE ENGINE (with OverlayFS CoW)
   // =========================================================================
   function renderNc3() {
     const stage = document.getElementById('nc3-stage');
@@ -1924,7 +1924,7 @@
       4: [
         { path: 'internal/codec/frame.go (COLLISION DETECTED)', owner: 'Swarm A + Tournament Child B both need same file', badge: 'FALLBACK TRIGGERED', glyph: 'g-warn', stripe: 'stripe-warn', pill: 'pill-warn' },
         { path: 'workspace: "worktree" · scoped_paths: ["internal/codec/**"]', owner: 'include_dirty_paths snapshots ONLY matching dirty files', badge: 'SURGICAL WORKTREE', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
-        { path: 'Remote Linux fuse-overlayfs CoW (v1.2.3)', owner: 'Zero-copy instant isolated upperdir for remote mesh workers', badge: 'OVERLAYFS COW', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' },
+        { path: 'Remote Linux fuse-overlayfs CoW', owner: 'Zero-copy instant isolated upperdir for remote mesh workers', badge: 'OVERLAYFS COW', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' },
         { path: 'merge_child(allow_disjoint_dirty=true)', owner: 'Lands winner cleanly; ErrUnmergedChanges blocks accidental kill', badge: 'SAFE LANDING', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
       ],
     };
@@ -1933,7 +1933,7 @@
       1: '90% of swarm work touches disjoint files. Nectere keeps Swarm A, Swarm B, and your solo Antigravity chat in ONE working tree with enforced local Nexum task leases — zero duplicate build caches, instant visibility.',
       2: 'downgrade_to_read_on_report immediately drops @coder-1’s write lock to read-only on report, waking queued integrators while witnesses review. Zero branch merges needed.',
       3: 'Phase 0B BuildBroker (nex_verify_run) is callable by BOTH workers and read-only verifiers: identical builds single-flight coalesce into 1 run and return an Ed25519-signed ExecutionReceipt.',
-      4: 'When two agents genuinely must edit the exact same file (or race competing implementations), Nectere spawns a surgical scoped worktree locally — or an instant zero-copy fuse-overlayfs CoW workspace on remote Linux (v1.2.3) — and lands winners cleanly via merge_child.',
+      4: 'When two agents genuinely must edit the exact same file (or race competing implementations), Nectere spawns a surgical scoped worktree locally — or an instant zero-copy fuse-overlayfs CoW workspace on remote Linux — and lands winners cleanly via merge_child.',
     };
 
     const rightTitle = uiState.nc3Step === 4 ? 'SURGICAL WORKTREE + OVERLAYFS COW'
@@ -1972,7 +1972,7 @@
   }
 
   // =========================================================================
-  // 8. SECTION 03: MODE A MESH-FIRST ROUTING & SCOREHOST
+  // 8. SECTION 04: MODE A MESH-FIRST ROUTING & SCOREHOST
   // =========================================================================
   function renderNc4() {
     const isDormant = !uiState.nc4Live || uiState.nc4Policy === 'local_only';
@@ -2071,7 +2071,7 @@
   }
 
   // =========================================================================
-  // 9. SECTION 04: TWO-PLANE CONVERGENCE COCKPIT (with Live Elemental Badges)
+  // 9. SECTION 05: TWO-PLANE CONVERGENCE COCKPIT (with Live Elemental Badges)
   // =========================================================================
   const nc1Scenarios = {
     clean: {
@@ -2162,7 +2162,7 @@
   }
 
   // =========================================================================
-  // 10. SECTION 05: LIVE ANTIGRAVITY INLINE CHAT CARD (LOOPING SVG LIFECYCLE)
+  // 10. SECTION 06: LIVE ANTIGRAVITY INLINE CHAT CARD (LOOPING SVG LIFECYCLE)
   // =========================================================================
   const NC5_STAGES = [
     {
@@ -2249,7 +2249,7 @@
       cardBadgeCls: 'pill-ok',
       metrics: '<span>Graph TD</span><span>0 conflicts</span><span>0 findings</span><span>28.1k tok · 48s</span>',
       segs: ['ok', 'ok', 'ok', 'ok'],
-      footerLeft: 'Proof sealed: sha256:9e4a…c21f · offline verifiable (Nexum v3.1.0)',
+      footerLeft: 'Proof sealed: sha256:9e4a…c21f · offline verifiable (Nexum)',
       footerRight: 'Ready to commit ✓',
       reply: 'All 4 tasks settled with <strong>0 security findings</strong> and <strong>0 merge conflicts</strong>. Your working tree is tested, verified, and ready to commit.',
       nodes: [
@@ -2520,38 +2520,101 @@
     scheduleNc5Loop();
   });
 
-  const copyBtn = document.getElementById('copy-install-btn');
-  const copyStatus = document.getElementById('copy-install-status');
-  copyBtn?.addEventListener('click', async () => {
-    const cmd = document.getElementById('install-cmd')?.textContent || '';
-    try {
-      await navigator.clipboard.writeText(cmd);
-      copyBtn.textContent = 'Copied ✓';
-      if (copyStatus) copyStatus.textContent = 'Command copied — extract into ~/.gemini/config/plugins, enable Nectere, and type /nectere.';
-      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1800);
-    } catch {
-      if (copyStatus) copyStatus.textContent = 'Clipboard blocked — select and copy the tar command above.';
-    }
-  });
+  // The same signed dialogue can be carried locally or across paired hosts.
+  function initFariDemo() {
+    const demo = document.querySelector('.fari-demo');
+    const note = document.getElementById('fari-route-note');
+    const localNote = note.textContent;
+    const modes = document.querySelectorAll('[data-fari-mode]');
+    modes.forEach((mode) => mode.addEventListener('click', () => {
+      modes.forEach((button) => {
+        button.classList.toggle('active', button === mode);
+        button.setAttribute('aria-pressed', String(button === mode));
+      });
+      demo.dataset.mode = mode.dataset.fariMode;
+      const remote = demo.dataset.mode === 'remote';
+      document.getElementById('fari-host').textContent = remote ? 'paired host' : 'localhost';
+      note.textContent = remote
+        ? 'The hosts negotiate Fari in a signed Comlink handshake. Nectere checks the remote member’s access on every turn.'
+        : localNote;
+    }));
 
-  // Topbar section subtab highlight on click + scroll spy
-  const navLinks = [...document.querySelectorAll('[data-nav-sec]')];
-  navLinks.forEach((lnk) => lnk.addEventListener('click', () => {
-    navLinks.forEach((a) => a.classList.toggle('active', a === lnk));
-  }));
-  if (typeof window.IntersectionObserver === 'function' && navLinks.length) {
-    const io = new window.IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (e.isIntersecting) {
-          navLinks.forEach((a) => a.classList.toggle('active', a.dataset.navSec === e.target.id));
-        }
+    const turns = document.querySelectorAll('[data-fari-turn]');
+    turns.forEach((turn) => turn.addEventListener('click', () => {
+      turns.forEach((button) => button.setAttribute('aria-pressed', String(button === turn)));
+      const sender = turn.querySelector('.fari-author').textContent;
+      const { peer, reply } = turn.dataset;
+      const args = {
+        swarm_id: 'S',
+        action: 'send',
+        peer,
+        kind: turn.querySelector('.fari-kind').textContent,
+        reply_to: reply,
+        text: turn.querySelector('strong').textContent,
+      };
+      document.getElementById('fari-args').textContent = JSON.stringify(args, null, 2);
+      document.getElementById('fari-instructions').textContent =
+        `Send as ${sender}. Replace S with your swarm ID.` +
+        (reply ? ` Replace ${reply} with frames[0].id from the previous turn.` : '');
+      document.getElementById('fari-copy-status').textContent = '';
+    }));
+  }
+
+  function bindCopyButton(buttonId, sourceId, statusId, successText) {
+    const source = document.getElementById(sourceId);
+    const status = document.getElementById(statusId);
+    document.getElementById(buttonId).addEventListener('click', async () => {
+      const text = source.textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (text === source.textContent) status.textContent = successText;
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(source);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        status.textContent = 'Clipboard unavailable. Copy the selected text.';
       }
-    }, { rootMargin: '-25% 0px -60% 0px' });
-    ['graphs', 'workspace', 'mesh', 'coordination', 'install'].forEach((id) => {
-      const sec = document.getElementById(id);
-      if (sec) io.observe(sec);
     });
   }
+
+  initFariDemo();
+  bindCopyButton('fari-copy', 'fari-args', 'fari-copy-status', 'JSON copied.');
+  bindCopyButton('copy-install-btn', 'install-cmd', 'copy-install-status',
+    'Copied. Run these commands from the download directory.');
+
+  // Keep section links clear of the sticky navigation when the tabs wrap.
+  const bar = document.querySelector('.topbar');
+  const syncBarHeight = () => document.documentElement.style.setProperty('--topbar-height', bar.offsetHeight + 'px');
+  syncBarHeight();
+  if (window.ResizeObserver) new window.ResizeObserver(syncBarHeight).observe(bar);
+  const navLinks = [...document.querySelectorAll('[data-nav-sec]')];
+  function highlightSection(id) {
+    navLinks.forEach((link) => {
+      const active = link.dataset.navSec === id;
+      link.classList.toggle('active', active);
+      if (active) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  navLinks.forEach((link) => link.addEventListener('click', () => highlightSection(link.dataset.navSec)));
+  if (window.IntersectionObserver) {
+    const io = new window.IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) highlightSection(e.target.id);
+      }
+    }, { rootMargin: '-25% 0px -60% 0px' });
+    navLinks.forEach((link) => io.observe(document.getElementById(link.dataset.navSec)));
+  }
+  // The hero graph above the first deep link takes its final size during boot.
+  window.addEventListener('load', () => {
+    const id = window.location.hash.slice(1);
+    if (navLinks.some((link) => link.dataset.navSec === id)) {
+      document.getElementById(id).scrollIntoView({ block: 'start', behavior: 'instant' });
+      highlightSection(id);
+    }
+  });
 
   // Boot everything cleanly
   initLivingGrid();
