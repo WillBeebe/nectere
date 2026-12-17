@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
@@ -30,12 +31,8 @@ func stripClaudeEffortSuffix(query string) string {
 }
 
 func isBareClaudeCLIAlias(low string) bool {
-	in := DefaultDecideHostModelMarkerInput()
-	in.Mode = "bare_claude"
-	in.Text = fariExactASCIIToken(low)
-	in.AllowExact = 1
-	res, err := DecideHostModelMarker(in)
-	return err == nil && res.Verdict == "yes"
+	res, err := HostMarkerBareClaude(HostMarkerBareClaudeInput{Text: faritext.Exact(low)})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 func hasNonClaudeModelMarker(s string) bool {

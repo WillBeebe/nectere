@@ -1,21 +1,20 @@
 fari 2
 # Candidate health check for placement.CandidateHealthy.
-# Go clamps negative Recent429s counts to 0 (cutoff >= 2 rejects 2+ bursts)
-# and converts boolean flags to <00>/<01>.
+# Go clamps negative Recent429s counts to 0 (cutoff >= 2 rejects 2+ bursts).
 
-input disabled <00>
-input bucket_frozen <00>
+input disabled false
+input bucket_frozen false
 input recent_429s 0
-input degraded <00>
-input allow_degraded <00>
+input degraded false
+input allow_degraded false
 
 healthy = match disabled | bucket_frozen | recent_429s | degraded | allow_degraded
-    <01> | _    | _    | _    | _    -> "no"
-    _    | <01> | _    | _    | _    -> "no"
-    _    | _    | >= 2 | _    | _    -> "no"
-    _    | _    | _    | <00> | _    -> "yes"
-    _    | _    | _    | _    | <01> -> "yes"
-    _    | _    | _    | _    | _    -> "no"
+    true | _    | _    | _    | _    -> false
+    _    | true | _    | _    | _    -> false
+    _    | _    | >= 2 | _    | _    -> false
+    _    | _    | _    | false | _    -> true
+    _    | _    | _    | _    | true -> true
+    _    | _    | _    | _    | _    -> false
 end
 
 f_healthy = a <say> $healthy

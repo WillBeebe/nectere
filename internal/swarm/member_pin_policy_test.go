@@ -426,14 +426,15 @@ func TestSpawnMember_SoftVsStrictModelPinPersistence(t *testing.T) {
 		name     string
 		explicit bool
 		spill    bool
+		pinRule  string
 	}{
-		{"w-soft", true, true},
-		{"w-lite", true, true},
-		{"w-strict", true, false},
-		{"w-legacy", true, false},
-		{"w-legacy-spill", true, true},
-		{"v-opus", true, false},
-		{"w-auto-strict", false, false},
+		{"w-soft", true, true, "classify.soft_worker"},
+		{"w-lite", true, true, "classify.soft_worker"},
+		{"w-strict", true, false, "classify.force_strict"},
+		{"w-legacy", true, false, "classify.implicit_strict"},
+		{"w-legacy-spill", true, true, "classify.soft_worker"},
+		{"v-opus", true, false, "classify.concrete"},
+		{"w-auto-strict", false, false, "classify.automatic"},
 	} {
 		mem := st.Members[want.name]
 		if mem == nil {
@@ -441,6 +442,8 @@ func TestSpawnMember_SoftVsStrictModelPinPersistence(t *testing.T) {
 		}
 		wantEq(t, mem.ExplicitModelPin, want.explicit, want.name+".ExplicitModelPin")
 		wantEq(t, mem.AllowSpillover, want.spill, want.name+".AllowSpillover")
+		wantEq(t, mem.PinDecision.Rule, want.pinRule, want.name+".PinDecision.Rule")
+		wantEq(t, ReplayMemberPinDecision(mem.PinDecision), "match", want.name+" pin replay")
 	}
 
 	// Exhausted 3P family: strict_model_pin skips anthropic-exhausted auto-enable, while soft worker spills over.

@@ -1,0 +1,38 @@
+fari 2
+
+decision actionable_hazard
+    input action ""
+    set hazards "remote_dispatch_failed remote_dispatch_interrupted restart_recovery"
+    actionable = match action
+        in hazards -> true
+        _          -> false
+    end
+    answer = a <say> $actionable
+    serve /actionable $answer
+end
+
+decision restart_wake
+    input coordinator false
+    input killed false
+    input has_conversation false
+    input remote false
+    input pending_wake false
+    input waiting_explicit false
+    input start_parked false
+    input kickoff_delivered false
+
+    # Parked witnesses can still be needed for a pending review.
+    eligible = match coordinator | killed | has_conversation | remote | pending_wake
+        false | false | true | false | false -> true
+        _     | _     | _    | _     | _     -> false
+    end
+    assignee = match eligible | waiting_explicit | start_parked | kickoff_delivered
+        true | false | _    | _     -> true
+        true | _     | true | false -> true
+        _    | _     | _    | _     -> false
+    end
+    base = a <say> $eligible
+    serve /eligible $base
+    task = a <say> $assignee
+    serve /assignee $task
+end

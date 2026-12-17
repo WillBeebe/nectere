@@ -3,15 +3,13 @@ package swarm
 import (
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 )
 
 func isTerminalTelemetryPhase(status string) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "telemetry_terminal"
-	in.S1 = fariStr(status, false)
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := TaskStateTelemetry(TaskStateTelemetryInput{Status: faritext.Exact(status)})
+	return err == nil && result.Terminal
 }
 
 func clampElapsedMs(from, to time.Time) int64 {

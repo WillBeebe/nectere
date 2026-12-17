@@ -739,3 +739,42 @@ func BenchmarkWaveSwarmA_IsLiteralLiteToken(b *testing.B) {
 		}
 	})
 }
+
+func TestWaveSwarmA_SubstringInputWindows(t *testing.T) {
+	const width = 64 << 10
+	prefix := strings.Repeat("x", width-1)
+	long := strings.Repeat("x", 2*width)
+	for _, tc := range []struct{ name, agent, want string }{
+		{"split", prefix + "accord-compiler", RoleAccordCompiler},
+		{"early", "verify-worker" + long + "broker", RoleWorker},
+		{"late", "broker" + long + "witness", RoleVerifier},
+		{"exact", "accord-stage-architect", RoleAccordCompiler},
+		// The entire final window equals a reserved label, but the full name differs.
+		{"partial", strings.Repeat("x", width-len("accord-compiler")) + "accord-stage-architect", RoleWorker},
+		{"separator", prefix + "accord-\x00compiler", RoleWorker},
+	} {
+		if got := InferDefaultRoleForAgent(tc.agent, nil); got != tc.want {
+			t.Errorf("agent %s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ name, bucket, want string }{
+		{"split", prefix + "WTU", "WTU"},
+		{"early", "wtu" + long, "WTU"},
+		{"late", long + "WtU", "WTU"},
+		{"separator", prefix + "w\xfftu", "calls"},
+	} {
+		if got := inferUnitFromBucketID(tc.bucket); got != tc.want {
+			t.Errorf("bucket %s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ name, option, want string }{
+		{"split", prefix + "renegotiate", "renegotiate"},
+		{"early", "retry" + long + "refuse", "retry"},
+		{"late", "hold" + long + "Remediate", "remediate"},
+		{"separator", prefix + "re\ntry", "continue"},
+	} {
+		if got := mapDisposition(tc.option); got != tc.want {
+			t.Errorf("disposition %s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

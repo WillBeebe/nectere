@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/codexmodel"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
@@ -315,83 +316,30 @@ func matchHostModelInCatalog(models []lsclient.ModelInfo, query string, stripEff
 	return lsclient.ModelInfo{}, false
 }
 
-const maxFariMarkerOverlap = 64
-
-// sanitizeFariMarkerASCII replaces bytes outside printable ASCII (0x20..0x7E)
-// with '|', which appears in none of the markers in host_model_markers.fari.
-func sanitizeFariMarkerASCII(s string) string {
-	for i := range len(s) {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b := []byte(s)
-			for j := i; j < len(b); j++ {
-				if b[j] < 0x20 || b[j] > 0x7e {
-					b[j] = '|'
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
-}
-
-func chunkFariMarkerText(s string, maxBytes, overlap int) []string {
-	if len(s) <= maxBytes {
-		return []string{s}
-	}
-	step := maxBytes - overlap
-	var out []string
-	for start := 0; start < len(s); start += step {
-		end := min(start+maxBytes, len(s))
-		out = append(out, s[start:end])
-		if end == len(s) {
-			break
-		}
-	}
-	return out
-}
-
-func evalHostModelMarkerText(mode, s string) bool {
+func hasAntigravityModelMarker(s string) bool {
+	// The overlap covers the longest marker. Unicode case conversion can
+	// produce different byte lengths, so scan the two windows independently.
+	const overlap = 64
 	trimmed := strings.TrimSpace(s)
-	low := sanitizeFariMarkerASCII(strings.ToLower(trimmed))
-	up := sanitizeFariMarkerASCII(strings.ToUpper(trimmed))
-	lowChunks := chunkFariMarkerText(low, maxFariExactBytes, maxFariMarkerOverlap)
-	upChunks := chunkFariMarkerText(up, maxFariExactBytes, maxFariMarkerOverlap)
-	rounds := max(1, len(lowChunks), len(upChunks))
-
-	var priorMatch uint64
-	for i := range rounds {
-		in := DefaultDecideHostModelMarkerInput()
-		in.Mode = mode
-		if i < len(lowChunks) {
-			in.Text = lowChunks[i]
+	low := faritext.Windows(faritext.Substring(strings.ToLower(trimmed)), overlap)
+	upper := faritext.Windows(faritext.Substring(strings.ToUpper(trimmed)), overlap)
+	for i := range max(len(low), len(upper)) {
+		in := HostMarkerAntigravityInput{WholeName: len(low) == 1 && i == 0}
+		if i < len(low) {
+			in.Text = low[i]
 		}
-		if i < len(upChunks) {
-			in.Upper = upChunks[i]
+		if i < len(upper) {
+			in.Upper = upper[i]
 		}
-		in.PriorMatch = priorMatch
-		if i == 0 && len(low) <= maxFariExactBytes {
-			in.AllowExact = 1
-		} else {
-			in.AllowExact = 0
-		}
-		if i == 0 {
-			in.AllowPrefix = 1
-		} else {
-			in.AllowPrefix = 0
-		}
-		res, err := DecideHostModelMarker(in)
-		if err != nil {
+		res, err := HostMarkerAntigravity(in)
+		if err != nil || res.Ruling != "grant" {
 			return false
 		}
-		if res.Verdict == "yes" {
+		if res.Value {
 			return true
 		}
 	}
 	return false
-}
-
-func hasAntigravityModelMarker(s string) bool {
-	return evalHostModelMarkerText("antigravity", s)
 }
 
 func makeHostAvoidCheckpointSet(avoid []string, inferFn func(label, enum, requested string) string) map[string]bool {

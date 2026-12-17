@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "events.fari",
-      "func": "DecideWorkspaceNotePolicy",
-      "route": "/match",
+      "func": "DecideWorkspaceNote",
       "output": "events_gen.go"
     }
   ]

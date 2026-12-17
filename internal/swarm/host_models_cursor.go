@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/codexmodel"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
@@ -38,12 +39,11 @@ func hasNonCursorInternalMarker(s string) bool {
 }
 
 func isCursorAutoModelInfo(m lsclient.ModelInfo) bool {
-	in := DefaultDecideHostModelMarkerInput()
-	in.Mode = "cursor_auto"
-	in.Text = fariExactASCIIToken(strings.ToLower(strings.TrimSpace(m.ModelEnum)))
-	in.Label = fariExactASCIIToken(strings.ToLower(strings.TrimSpace(m.Label)))
-	res, err := DecideHostModelMarker(in)
-	return err == nil && res.Verdict == "yes"
+	res, err := HostMarkerCursorAuto(HostMarkerCursorAutoInput{
+		Text:  faritext.Keyword(m.ModelEnum),
+		Label: faritext.Keyword(m.Label),
+	})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 // IsCursorModelID reports whether s identifies a uniquely-Cursor model slug

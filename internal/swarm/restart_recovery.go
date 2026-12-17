@@ -197,37 +197,32 @@ func isRemoteSwarmMember(mem *MemberRecord) bool {
 	return mem != nil && (isComlinkMember(mem) || mem.Transport == TransportComlink || isComlinkConvID(mem.ConversationID))
 }
 
-func isRestartWakeableLocalBase(mem *MemberRecord) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "restart_base"
-	if mem != nil {
-		in.B1 = fariBool(true)
-		in.B2 = fariBool(mem.Name == RoleCoordinator)
-		in.B3 = fariBool(mem.State == MemberStateKilled)
-		in.B4 = fariBool(mem.ConversationID != "")
-		in.B5 = fariBool(isRemoteSwarmMember(mem))
-		in.B6 = fariBool(memberHasPendingWake(mem))
+func restartWakePolicy(mem *MemberRecord) RecoveryRestartWakeResult {
+	if mem == nil {
+		return RecoveryRestartWakeResult{}
 	}
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := RecoveryRestartWake(RecoveryRestartWakeInput{
+		Coordinator:      mem.Name == RoleCoordinator,
+		Killed:           mem.State == MemberStateKilled,
+		HasConversation:  mem.ConversationID != "",
+		Remote:           isRemoteSwarmMember(mem),
+		PendingWake:      memberHasPendingWake(mem),
+		WaitingExplicit:  mem.WaitingExplicit,
+		StartParked:      mem.StartParked,
+		KickoffDelivered: mem.KickoffDelivered,
+	})
+	if err != nil {
+		return RecoveryRestartWakeResult{}
+	}
+	return result
+}
+
+func isRestartWakeableLocalBase(mem *MemberRecord) bool {
+	return restartWakePolicy(mem).Eligible
 }
 
 func isRestartWakeableLocalAssignee(mem *MemberRecord) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "restart_assignee"
-	if mem != nil {
-		in.B1 = fariBool(true)
-		in.B2 = fariBool(mem.Name == RoleCoordinator)
-		in.B3 = fariBool(mem.State == MemberStateKilled)
-		in.B4 = fariBool(mem.ConversationID != "")
-		in.B5 = fariBool(isRemoteSwarmMember(mem))
-		in.B6 = fariBool(memberHasPendingWake(mem))
-		in.B7 = fariBool(mem.WaitingExplicit)
-		in.B8 = fariBool(mem.StartParked)
-		in.B9 = fariBool(mem.KickoffDelivered)
-	}
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	return restartWakePolicy(mem).Assignee
 }
 
 func isRestartWakeableLocalWitness(mem *MemberRecord) bool {

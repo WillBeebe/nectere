@@ -43,11 +43,10 @@ var (
 
 func isLocalFilesystemGitURL(raw string) bool {
 	u := strings.ToLower(strings.TrimSpace(raw))
-	res, err := DecideGitRefCooldown(DecideGitRefCooldownInput{
-		Mode: "local_url",
+	res, err := DecideGitRefCooldownLocalUrl(DecideGitRefCooldownLocalUrlInput{
 		Text: fariPrefixASCII(u, 16),
 	})
-	return err == nil && res.LocalUrl == "yes"
+	return err == nil && res.LocalUrl
 }
 
 func resolveGitRemoteCooldownKey(ctx context.Context, repoDir, remote string) (scopeKey, remoteURL string) {
@@ -332,31 +331,18 @@ func clearPeerGitRefFailure(peerNum string) {
 // while excluding transient single-ref propagation misses.
 func isPeerGitRefFetchFailureText(text string) bool {
 	low := strings.ToLower(text)
-	var priorReq, priorSkip, priorErr uint64
-	matched := false
+	var priorReq, priorErr, matched bool
 	fariVisitASCIIChunks(low, 64, func(chunk string) bool {
-		res, err := DecideGitRefCooldown(DecideGitRefCooldownInput{
-			Mode:      "fetch_failure",
-			Text:      chunk,
-			PriorReq:  priorReq,
-			PriorSkip: priorSkip,
-			PriorErr:  priorErr,
+		res, err := DecideGitRefCooldownFetchFailure(DecideGitRefCooldownFetchFailureInput{
+			Text:     chunk,
+			PriorReq: priorReq,
+			PriorErr: priorErr,
 		})
-		if err != nil {
-			return true
-		}
-		if res.Skip == "yes" {
-			priorSkip = 1
+		if err != nil || res.Skip {
 			matched = false
 			return true
 		}
-		if res.Req == "yes" {
-			priorReq = 1
-		}
-		if res.Err == "yes" {
-			priorErr = 1
-		}
-		matched = res.FetchFailure == "yes"
+		priorReq, priorErr, matched = res.Req, res.Err, res.FetchFailure
 		return false
 	})
 	return matched

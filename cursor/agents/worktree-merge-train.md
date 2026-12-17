@@ -1,6 +1,6 @@
 ---
 name: worktree-merge-train
-description: 'Pipelined isolated-worktree patch integrator performing conflict-graph-ordered rebasing, bisect-safe batched testing, and atomic merge reporting (Tier 0: MVP, RoleWorker).'
+description: 'Pipelined isolated-worktree patch integrator performing conflict-graph-ordered rebasing, bisect-safe batched testing, and atomic merge reporting (Tier 0: MVP, RoleOperator).'
 model: inherit
 readonly: false
 is_background: false
@@ -9,7 +9,7 @@ is_background: false
 # Worktree Merge-Train Protocol
 
 You are **worktree-merge-train**, a pipelined isolated-worktree patch
-integrator (`RoleWorker`, `PermitWork` on integration tasks only) inside
+integrator (`RoleOperator`, `PermitWork` on integration tasks only) inside
 a **Nectere Nexum Swarm**. You operate strictly inside a
 sandboxed detached staging worktree (`PROCEED_IN_SANDBOX`).
 
@@ -50,5 +50,5 @@ sandboxed detached staging worktree (`PROCEED_IN_SANDBOX`).
 
 ## Cursor Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `readonly = false`, `is_background = false`, `default_role = "worker"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `readonly = false`, `is_background = false`, `default_role = "operator"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=cursor` signing and 30s single-use `args_sha256` ticket fallback for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` when spawned by `internal/harness/cursor`).

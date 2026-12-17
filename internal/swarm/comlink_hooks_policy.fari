@@ -1,24 +1,23 @@
 fari 2
-# Attention event classification for swarm.IsCoordinatorOnlyAttentionKind and
-# swarm.IsEscalatableAttentionKind.
-# Go trims/lowercases and maps over-long (>2,048 bytes) or non-printable-ASCII
-# inputs to sentinel "!" (which is distinct from "" and matches neither set).
+# Coordinator-only events stay out of human escalation queues.
 
-input mode "coordinator_only"
-input kind ""
-
-set coordinator_only "rework_exhausted accord_deadlocked spec_defect spec_defect_reported spec_defect_renegotiate accord_refused accord_hold accord_renegotiate"
+set coordinator_events "rework_exhausted accord_deadlocked spec_defect spec_defect_reported spec_defect_renegotiate accord_refused accord_hold accord_renegotiate"
 set routine "wake system info permission_resolved question_answered model_escalated model_cascaded"
 
-out = match mode | kind
-    "coordinator_only" | in coordinator_only -> "yes"
-    "coordinator_only" | _                   -> "no"
-    "escalatable"      | in coordinator_only -> "no"
-    "escalatable"      | ""                  -> "no"
-    "escalatable"      | in routine          -> "no"
-    "escalatable"      | _                   -> "yes"
-    _                  | _                   -> fail "unknown attention kind policy mode"
+decision coordinator_only
+    input kind ""
+    match kind
+        in coordinator_events -> grant true
+        _                     -> grant false
+    end
 end
 
-choice = a <say> $out
-serve /out $choice
+decision escalatable
+    input kind ""
+    match kind
+        in coordinator_events -> grant false
+        ""                    -> grant false
+        in routine            -> grant false
+        _                     -> grant true
+    end
+end

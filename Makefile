@@ -19,7 +19,18 @@ all: build
 # filename, which also keeps the package and executable build IDs stable.
 FARI_OVERLAY := -overlay=internal/mcp/schedgen/overlay.json
 FARIC ?=
-.PHONY: generate-fari build-mcp
+FARI_WIRE ?= ../fari/wire
+.PHONY: generate-fari sync-fari check-fari build-mcp
+# Explicit maintenance targets. Regular builds need no sibling checkout.
+# Build from the same tree as the runtime snapshot to catch compiler drift.
+sync-fari check-fari:
+	@set -eu; \
+	dir="$$(mktemp -d)"; trap 'rm -rf "$$dir"' EXIT; \
+	wire="$$(cd "$(FARI_WIRE)" && pwd)"; export FARI_WIRE="$$wire"; \
+	go -C "$$wire" build -mod=readonly -o "$$dir/faric" ./cmd/faric; \
+	go run ./internal/faribuild/cmd/farisync -wire "$$wire" $(if $(filter check-fari,$@),-check); \
+	go run ./internal/faribuild/cmd/farigen -faric "$$dir/faric" $(if $(filter check-fari,$@),-check) -v .
+
 generate-fari:
 	GOCACHE=$(GOCACHE) go run ./internal/mcp/schedgen $(if $(FARIC),-faric "$(FARIC)")
 	GOCACHE=$(GOCACHE) go run ./internal/faribuild/cmd/farigen -auto -v $(if $(FARIC),-faric "$(FARIC)") .

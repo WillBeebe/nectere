@@ -14,6 +14,7 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
 const (
@@ -1031,7 +1032,7 @@ func appendDecisionSourceMeta(b *strings.Builder, meta map[string]string, source
 
 func isCanonicalCostTier(tier string) bool {
 	res, err := DecideCanonicalCostTier(DecideCanonicalCostTierInput{
-		Tier: fariExactASCIIToken(tier),
+		Tier: faritext.Exact(tier),
 	})
 	return err == nil && res.Verdict == "yes"
 }

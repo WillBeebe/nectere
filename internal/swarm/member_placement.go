@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
@@ -396,8 +398,12 @@ func isOpenCodeModelID(s string) bool {
 }
 
 func isComposerModelID(s string) bool {
-	res, err := DecideComposerModelID(DecideComposerModelIDInput{Model: waveCPrefixASCII(s)})
-	return err == nil && res == "yes"
+	// A prefix longer than any literal also prevents a truncated name
+	// from matching an exact alias.
+	name := strings.ToLower(strings.TrimSpace(s))
+	prefix := name[:min(len(name), limits.V1.LiteralBytes+1)]
+	res, err := DecideComposerModelID(DecideComposerModelIDInput{Model: faritext.Substring(prefix)})
+	return err == nil && res
 }
 
 func isClaudeModelID(s string) bool {

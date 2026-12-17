@@ -1,31 +1,30 @@
 fari 2
 # Local saturation and quota/congestion pressure check for placement.LocalUnderPressure.
-# Go clamps negative signed counts to 0 (valid positive limits keep active < 0 below limit)
-# and converts boolean flags to <00>/<01>.
+# Go clamps negative signed counts to 0 (valid positive limits keep active < 0 below limit).
 
 input local_active 0
 input local_limit 0
 input tree_active 0
 input tree_limit 0
-input family_frozen <00>
-input family_waiters <00>
-input bucket_family_exhausted <00>
-input bucket_family_frozen <00>
-input bucket_frozen <00>
-input bucket_degraded <00>
-input bucket_waiters <00>
+input family_frozen false
+input family_waiters false
+input bucket_family_exhausted false
+input bucket_family_frozen false
+input bucket_frozen false
+input bucket_degraded false
+input bucket_waiters false
 
 pressure = match local_limit | local_active | tree_limit | tree_active | family_frozen | family_waiters | bucket_family_exhausted | bucket_family_frozen | bucket_frozen | bucket_degraded | bucket_waiters
-    > 0 | >= local_limit | _   | _             | _    | _    | _    | _    | _    | _    | _    -> "yes"
-    _   | _              | > 0 | >= tree_limit | _    | _    | _    | _    | _    | _    | _    -> "yes"
-    _   | _              | _   | _             | <01> | _    | _    | _    | _    | _    | _    -> "yes"
-    _   | _              | _   | _             | _    | <01> | _    | _    | _    | _    | _    -> "yes"
-    _   | _              | _   | _             | _    | _    | <01> | _    | _    | _    | _    -> "yes"
-    _   | _              | _   | _             | _    | _    | _    | <01> | _    | _    | _    -> "yes"
-    _   | _              | _   | _             | _    | _    | _    | _    | <01> | _    | _    -> "yes"
-    _   | _              | _   | _             | _    | _    | _    | _    | _    | <01> | _    -> "yes"
-    _   | _              | _   | _             | _    | _    | _    | _    | _    | _    | <01> -> "yes"
-    _   | _              | _   | _             | _    | _    | _    | _    | _    | _    | _    -> "no"
+    > 0 | >= local_limit | _   | _             | _    | _    | _    | _    | _    | _    | _    -> true
+    _   | _              | > 0 | >= tree_limit | _    | _    | _    | _    | _    | _    | _    -> true
+    _   | _              | _   | _             | true | _    | _    | _    | _    | _    | _    -> true
+    _   | _              | _   | _             | _    | true | _    | _    | _    | _    | _    -> true
+    _   | _              | _   | _             | _    | _    | true | _    | _    | _    | _    -> true
+    _   | _              | _   | _             | _    | _    | _    | true | _    | _    | _    -> true
+    _   | _              | _   | _             | _    | _    | _    | _    | true | _    | _    -> true
+    _   | _              | _   | _             | _    | _    | _    | _    | _    | true | _    -> true
+    _   | _              | _   | _             | _    | _    | _    | _    | _    | _    | true -> true
+    _   | _              | _   | _             | _    | _    | _    | _    | _    | _    | _    -> false
 end
 
 f_pressure = a <say> $pressure

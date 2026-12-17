@@ -1,39 +1,35 @@
 fari 2
-# Decision logic for cmd/codex-gen (inferDefaultRole, codexSandboxMode).
-# Go sanitizes non-printable ASCII to '|' and chunks names > 2048 bytes
-# passing PriorRole across overlapping chunks.
 
-input mode "role"
-input name ""
-input can_exact <01>
-input prior_role "none"
-input has_mutating_tool <00>
+# The caller carries the strongest role across overlapping name windows.
+decision role
+    input name ""
+    input can_exact true
+    input prior_role "none"
 
-set verifier_exact "red-team-auditor sealed-veto-councilor split-verdict-mediator constitutional-invariant-guardian"
-set verifier_contains "verifier witness"
-set healer_contains "healer"
-set verify_worker_contains "verify-worker"
-set broker_contains "broker"
-set actuator_contains "actuator"
-set operator_contains "pacer treasurer sentinel steering authority custodian operator"
-set planner_exact "accord-stage-architect workspace-conflict-arbiter topology-dag-refactorer spec-defect-renegotiator cross-repo-conductor"
-set planner_contains "planner"
+    set verifier_exact "red-team-auditor sealed-veto-councilor split-verdict-mediator constitutional-invariant-guardian"
+    set verifier_contains "verifier witness"
+    set healer_contains "healer"
+    set verify_worker_contains "verify-worker"
+    set broker_contains "broker"
+    set actuator_contains "actuator"
+    set operator_contains "pacer treasurer sentinel steering authority custodian operator"
+    set planner_exact "accord-stage-architect workspace-conflict-arbiter topology-dag-refactorer spec-defect-renegotiator cross-repo-conductor"
+    set planner_contains "planner"
 
-if mode == "role"
     chunk_role = match can_exact | name
-        <01> | == "dag-coordinator" -> "coordinator"
+        true | == "dag-coordinator" -> "coordinator"
         _    | contains verifier_contains -> "verifier"
-        <01> | in verifier_exact -> "verifier"
+        true | in verifier_exact -> "verifier"
         _    | contains healer_contains -> "healer"
-        <01> | == "brokered-verify-worker" -> "verify_worker"
+        true | == "brokered-verify-worker" -> "verify_worker"
         _    | contains verify_worker_contains -> "verify_worker"
         _    | contains broker_contains -> "broker"
-        <01> | == "capability-auction-dispatcher" -> "broker"
+        true | == "capability-auction-dispatcher" -> "broker"
         _    | contains actuator_contains -> "actuator"
-        <01> | == "binding-actuation-executor" -> "actuator"
+        true | == "binding-actuation-executor" -> "actuator"
         _    | contains operator_contains -> "operator"
         _    | contains planner_contains -> "planner"
-        <01> | in planner_exact -> "planner"
+        true | in planner_exact -> "planner"
         _    | _ -> "none"
     end
     best_role = match prior_role | chunk_role
@@ -56,16 +52,16 @@ if mode == "role"
         _               | _               -> "none"
     end
     out = a <say> $best_role
-    serve /result $out
-else
-    if mode == "sandbox"
-        sb = match has_mutating_tool
-            <01> -> "workspace-write"
-            _    -> "read-only"
-        end
-        out = a <say> $sb
-        serve /result $out
-    else
-        fail "unknown codex-gen decision mode"
+    serve /role $out
+end
+
+decision sandbox
+    input has_mutating_tool false
+
+    sandbox_mode = match has_mutating_tool
+        true -> "workspace-write"
+        _    -> "read-only"
     end
+    out = a <say> $sandbox_mode
+    serve /sandbox $out
 end

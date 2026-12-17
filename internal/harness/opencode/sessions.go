@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -65,15 +66,10 @@ type sessionState struct {
 }
 
 func isDeferredCLISessionID(id string) bool {
-	if len(id) > 2048 {
-		id = id[:2048]
-	}
-	san := sanitizeOpenCodeFariText(id)
-	in := DefaultDecideOpenCodeInput()
-	in.Mode = "deferred_session"
-	in.SessionId = san
-	res, err := DecideOpenCode(in)
-	return err == nil && res == "yes"
+	// Only a prefix participates, so a long suffix never invalidates the ID.
+	prefix := faritext.Substring(id[:min(len(id), 2048)])
+	res, err := OpenCodeDeferredSession(OpenCodeDeferredSessionInput{SessionId: prefix})
+	return err == nil && res.Deferred
 }
 
 func (d *Driver) resolveSessionLocked(id string) *sessionState {

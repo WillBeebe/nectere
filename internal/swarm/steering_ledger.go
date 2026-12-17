@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/lineage"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
@@ -103,11 +104,8 @@ func (t *rootTreeTracker) execBudgetTransferLocked(action, from, to string, amou
 }
 
 func canOperateBudgetTransfer(role string) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "budget_transfer"
-	in.S1 = fariStr(role, true)
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := SwarmAuthorityBudgetTransfer(SwarmAuthorityBudgetTransferInput{Role: faritext.Keyword(role)})
+	return err == nil && result.Allowed
 }
 
 func (m *Manager) syncBudgetSnapshotTargets(rootID, fromScope, toScope string, snap chargeledger.ScopeSnapshot, childTotal uint64, receiptHeadHex, stateRootHex string, now time.Time) {

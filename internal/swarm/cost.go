@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
@@ -464,20 +465,13 @@ func parseModelResetTime(raw string) time.Time {
 }
 
 func inferUnitFromBucketID(bid string) string {
-	clean := waveASanitizeSub(strings.ToLower(strings.TrimSpace(bid)))
+	clean := faritext.Substring(strings.ToLower(strings.TrimSpace(bid)))
 	res := "calls"
-	if len(clean) <= waveAMaxFariTextBytes {
-		if out, err := DecideCostBucketUnit(DecideCostBucketUnitInput{Prior: "calls", BucketId: clean}); err == nil {
+	for _, text := range faritext.Windows(clean, len("wtu")) {
+		if out, err := DecideCostBucketUnit(DecideCostBucketUnitInput{Prior: res, BucketId: text}); err == nil {
 			res = out
 		}
-		return res
 	}
-	waveAForEachChunk(clean, func(chunk string) bool {
-		if out, err := DecideCostBucketUnit(DecideCostBucketUnitInput{Prior: res, BucketId: chunk}); err == nil {
-			res = out
-		}
-		return true
-	})
 	return res
 }
 

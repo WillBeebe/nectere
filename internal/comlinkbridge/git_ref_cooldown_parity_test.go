@@ -288,3 +288,20 @@ func BenchmarkIsPeerGitRefFetchFailureTextNew(b *testing.B) {
 		parityBenchBoolSink = isPeerGitRefFetchFailureText(inputs[i%len(inputs)])
 	}
 }
+
+func TestBridgeFariInputWindows(t *testing.T) {
+	const width = 64 << 10
+	// Cross a window edge with a phrase, then separate the request and
+	// error by another full window. A late propagation miss overrides both.
+	pad := strings.Repeat(".", width)
+	request := pad[:width-5] + "git fetch remote ref"
+	failure := request + pad + "permission denied"
+	for _, s := range []string{request, failure, failure + pad + "couldn't find remote ref", "exit status 128" + pad + request} {
+		if got, want := isPeerGitRefFetchFailureText(s), origIsPeerGitRefFetchFailureText(s); got != want {
+			t.Fatalf("fetch classification over %d bytes = %t, want %t", len(s), got, want)
+		}
+	}
+	if !hasModelEnumMarker(pad[:width-2]+"model_") || hasModelEnumMarker(pad+"mod\x00el_") {
+		t.Fatal("marker must span windows without joining invalid bytes")
+	}
+}

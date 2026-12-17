@@ -1,0 +1,36 @@
+fari 2
+# Routing and telemetry consume exact statuses. Wait-for also accepts normalized
+# status names and treats omitted tasks and blocked tasks as terminal.
+
+decision routing
+    input status ""
+    set open_states "unclaimed waiting_deps waiting_paths reported"
+    available = match status
+        in open_states -> true
+        _              -> false
+    end
+    answer = a <say> $available
+    serve /open $answer
+end
+
+decision telemetry
+    input status ""
+    set terminal_phases "accepted rejected incomplete"
+    terminal = match status
+        in terminal_phases -> true
+        _                  -> false
+    end
+    answer = a <say> $terminal
+    serve /terminal $answer
+end
+
+decision wait_for
+    input status ""
+    set finished "accepted rejected incomplete skipped cancelled superseded bypassed blocked"
+    terminal = match status
+        in finished -> true
+        _           -> false
+    end
+    answer = a <say> $terminal
+    serve /terminal $answer
+end

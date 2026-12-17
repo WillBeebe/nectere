@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
@@ -175,6 +176,30 @@ func buildNonOpenCodeOracleCases() []modelStringOracleCase {
 		out = append(out, modelStringOracleCase{Input: in, Want: hasNonOpenCodeInternalMarker(in)})
 	}
 	return out
+}
+
+func TestHostModelMarkersAcrossInputWindows(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	for _, tc := range []struct {
+		name, input string
+	}{
+		{"upper phrase", strings.Repeat("x", n-4) + "model_placeholder_"},
+		{"lower phrase", strings.Repeat("x", n-4) + "pro-orchestrator"},
+		{"longer uppercase", strings.Repeat("İ", n/2+1) + "model_synth_"},
+		{"longer lowercase", strings.Repeat("ſ", n/2+1) + "flash-next"},
+		{"exact alias suffix", strings.Repeat("x", n) + "opus-high"},
+		{"composer prefix", "composer-" + strings.Repeat("x", n)},
+		{"composer suffix", strings.Repeat("x", n) + "composer-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := hasAntigravityModelMarker(tc.input), origHasAntigravityModelMarker(tc.input); got != want {
+				t.Errorf("Antigravity = %t, want %t", got, want)
+			}
+			if got, want := hasNonOpenCodeInternalMarker(tc.input), origHasNonOpenCodeInternalMarker(tc.input); got != want {
+				t.Errorf("non-OpenCode = %t, want %t", got, want)
+			}
+		})
+	}
 }
 
 func TestHostModelMarkersParityAndOracle(t *testing.T) {

@@ -129,6 +129,27 @@ type ActiveConvMeta struct {
 	HasPendingAction bool   `json:"has_pending_action"`
 }
 
+// PinFacts is the complete input to the enrollment pin classifier. No model
+// names, task content, or user-supplied text belongs in this record.
+type PinFacts struct {
+	RawEmpty        bool `json:"raw_empty"`
+	AutoRequest     bool `json:"auto_request"`
+	ExplicitFlag    bool `json:"explicit_flag"`
+	StrictFlag      bool `json:"strict_flag"`
+	AllowSpill      bool `json:"allow_spill"`
+	WorkerLike      bool `json:"worker_like"`
+	VerifierReserve bool `json:"verifier_reserve"`
+}
+
+// PinDecision records the initial model pin, before placement and any cascade.
+type PinDecision struct {
+	SourceSHA256 string   `json:"source_sha256"`
+	Rule         string   `json:"rule"`
+	Outcome      string   `json:"outcome"`
+	Reason       string   `json:"reason"`
+	Facts        PinFacts `json:"facts"`
+}
+
 type MemberRecord struct {
 	// Pointer-containing fields first (strings, slices, pointers, time.Time) so GC skips scalar tail.
 	Name               string         `json:"name"`
@@ -142,6 +163,7 @@ type MemberRecord struct {
 	ForkRootConvID     string         `json:"fork_root_conv_id,omitempty"`
 	PublicID           string         `json:"public_id"`
 	ModelRequested     string         `json:"model_requested,omitempty"`
+	PinDecision        PinDecision    `json:"pin_decision,omitzero"`
 	ModelEnum          string         `json:"model_enum,omitempty"`
 	ModelLabel         string         `json:"model_label,omitempty"`
 	ModelFamily        string         `json:"model_family,omitempty"`

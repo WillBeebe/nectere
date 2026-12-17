@@ -1,5 +1,6 @@
 ---
 name: sandbox-hw-executor
+default_role: actuator
 description: "Hardware, GPU, OS, and sandbox-pinned specialist worker (Wave-0 Bridge / Tier-0 MVP). Runs builds, tests, and benchmarks inside PROCEED_IN_SANDBOX on explicit edge/HW peers and emits structured ExecutionAttestation summaries."
 tools:
   - read_file

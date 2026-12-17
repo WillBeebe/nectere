@@ -5,6 +5,12 @@
       "source": "task_tier.fari",
       "func": "ClassifyTaskTier",
       "output": "task_tier_gen.go"
+    },
+    {
+      "source": "owned_scope.fari",
+      "func": "DecideOwnedScope",
+      "route": "/multi_file",
+      "output": "owned_scope_gen.go"
     }
   ]
 }

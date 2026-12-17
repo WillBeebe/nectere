@@ -2,6 +2,8 @@
 
 Verified at `nectere-fari-decisions` branch `fari-decisions` HEAD `0202457a` (`wave_plan` tally across the 3 accepted pilots and 12 accepted `wave_*` tasks declared in Board `#355`).
 
+> This ledger records the original port. Current policies use named decisions for independent rules, typed inputs and a shared compiler and runtime. See [Fari in Nectere](../fari.md) for regeneration, the model-pin replay and the current delivery contract.
+
 ## Executive Summary & 10% Target Verdict
 
 - **Master Decision Ledger Denominator:** `1,598` Go decision sites (`docs/fari-decisions.md`)

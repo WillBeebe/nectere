@@ -1,6 +1,6 @@
 fari 2
 # Terminal cascade status classification for inbound_runner_taper.
-# Go trims/uppercases, sanitizes non-printable-ASCII bytes, and chunks text past 2,048 bytes.
+# Go trims/uppercases, sanitizes non-printable-ASCII bytes, and checks overlapping input windows.
 
 input text        ""
 input prior_match 0

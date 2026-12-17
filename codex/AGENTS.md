@@ -33,14 +33,14 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 
 | Agent | Default Role | Effort | Sandbox | Artifact |
 | --- | --- | --- | --- | --- |
-| `accord-stage-architect` | `planner` | `high` | `read-only` | `agents/accord-stage-architect.toml` |
+| `accord-stage-architect` | `accord_compiler` | `high` | `read-only` | `agents/accord-stage-architect.toml` |
 | `batch-fast-witness` | `verifier` | `medium` | `read-only` | `agents/batch-fast-witness.toml` |
-| `breach-incomplete-salvager` | `worker` | `medium` | `read-only` | `agents/breach-incomplete-salvager.toml` |
+| `breach-incomplete-salvager` | `healer` | `medium` | `read-only` | `agents/breach-incomplete-salvager.toml` |
 | `capability-auction-dispatcher` | `broker` | `medium` | `read-only` | `agents/capability-auction-dispatcher.toml` |
 | `comlink-remote-executor` | `worker` | `medium` | `workspace-write` | `agents/comlink-remote-executor.toml` |
 | `constitutional-invariant-guardian` | `verifier` | `medium` | `read-only` | `agents/constitutional-invariant-guardian.toml` |
 | `context-compactor-reducer` | `worker` | `medium` | `read-only` | `agents/context-compactor-reducer.toml` |
-| `cross-repo-conductor` | `planner` | `high` | `read-only` | `agents/cross-repo-conductor.toml` |
+| `cross-repo-conductor` | `operator` | `high` | `read-only` | `agents/cross-repo-conductor.toml` |
 | `dag-coordinator` | `coordinator` | `medium` | `read-only` | `agents/dag-coordinator.toml` |
 | `dynamic-steering-controller` | `operator` | `medium` | `read-only` | `agents/dynamic-steering-controller.toml` |
 | `emergent-knowledge-crystallizer` | `worker` | `medium` | `read-only` | `agents/emergent-knowledge-crystallizer.toml` |
@@ -55,16 +55,16 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 | `nexum-verifier` | `verifier` | `medium` | `read-only` | `agents/nexum-verifier.toml` |
 | `nexum-worker` | `worker` | `high` | `workspace-write` | `agents/nexum-worker.toml` |
 | `red-team-auditor` | `verifier` | `high` | `read-only` | `agents/red-team-auditor.toml` |
-| `sandbox-hw-executor` | `worker` | `medium` | `workspace-write` | `agents/sandbox-hw-executor.toml` |
+| `sandbox-hw-executor` | `actuator` | `medium` | `workspace-write` | `agents/sandbox-hw-executor.toml` |
 | `sealed-veto-councilor` | `verifier` | `medium` | `read-only` | `agents/sealed-veto-councilor.toml` |
-| `spec-defect-renegotiator` | `planner` | `medium` | `read-only` | `agents/spec-defect-renegotiator.toml` |
+| `spec-defect-renegotiator` | `broker` | `medium` | `read-only` | `agents/spec-defect-renegotiator.toml` |
 | `speculative-hedge-racer` | `worker` | `medium` | `workspace-write` | `agents/speculative-hedge-racer.toml` |
 | `split-verdict-mediator` | `verifier` | `medium` | `read-only` | `agents/split-verdict-mediator.toml` |
 | `swarm-researcher` | `worker` | `high` | `workspace-write` | `agents/swarm-researcher.toml` |
 | `synthesizer` | `worker` | `high` | `workspace-write` | `agents/synthesizer.toml` |
-| `topology-dag-refactorer` | `planner` | `medium` | `read-only` | `agents/topology-dag-refactorer.toml` |
-| `workspace-conflict-arbiter` | `planner` | `medium` | `read-only` | `agents/workspace-conflict-arbiter.toml` |
-| `worktree-merge-train` | `worker` | `medium` | `workspace-write` | `agents/worktree-merge-train.toml` |
+| `topology-dag-refactorer` | `operator` | `medium` | `read-only` | `agents/topology-dag-refactorer.toml` |
+| `workspace-conflict-arbiter` | `broker` | `medium` | `read-only` | `agents/workspace-conflict-arbiter.toml` |
+| `worktree-merge-train` | `operator` | `medium` | `workspace-write` | `agents/worktree-merge-train.toml` |
 
 ## Bundled Zero-Token Style #3 Exec Manifests (`codex/agents/*/agent.json`, 10 Total)
 

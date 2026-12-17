@@ -1,74 +1,60 @@
 fari 2
-# Cost-tier rank, weight, rank clamping, rank-to-tier, and quota-class default tier decisions.
-# Go trims/lowercases and maps non-ASCII/over-2,048-byte strings to a non-empty wildcard sentinel,
-# clamps signed rank inputs to uint64 (>= 0), and maps "none" back to "".
-
-input mode "rank"
-input text ""
-input rank 0
+# The host maps negative ranks to zero before clamping.
 
 set trivial_aliases "trivial cheap low lite mechanical t0 tier1 explore exploratory scout summary summarize extract triage fast simple boilerplate lint"
 set standard_aliases "standard medium normal med t1 tier2"
 set complex_aliases "complex high hard t2 tier3"
 set critical_aliases "critical big pro max top frontier t3 tier4"
 
-if mode == "rank"
-    r = match text
-        in trivial_aliases  -> "1"
-        in standard_aliases -> "2"
-        in complex_aliases  -> "3"
-        in critical_aliases -> "4"
-        _                   -> "0"
+decision rank
+    input tier ""
+    match tier
+        in trivial_aliases  -> grant "1"
+        in standard_aliases -> grant "2"
+        in complex_aliases  -> grant "3"
+        in critical_aliases -> grant "4"
+        _                   -> grant "0"
     end
-    f_r = a <say> $r
-    serve /out $f_r
-else
-    if mode == "weight"
-        w = match text
-            in trivial_aliases  -> "1"
-            in standard_aliases -> "2"
-            in complex_aliases  -> "4"
-            in critical_aliases -> "8"
-            _                   -> "1"
-        end
-        f_w = a <say> $w
-        serve /out $f_w
-    else
-        if mode == "clamp_rank"
-            c = match rank
-                <= 1 -> "1"
-                2    -> "2"
-                3    -> "3"
-                _    -> "4"
-            end
-            f_c = a <say> $c
-            serve /out $f_c
-        else
-            if mode == "from_rank"
-                t = match rank
-                    <= 1 -> "trivial"
-                    2    -> "standard"
-                    3    -> "complex"
-                    _    -> "critical"
-                end
-                f_t = a <say> $t
-                serve /out $f_t
-            else
-                if mode == "quota_class"
-                    q = match text
-                        "trivial"  -> "trivial"
-                        "standard" -> "standard"
-                        "complex"  -> "complex"
-                        "critical" -> "critical"
-                        _          -> "none"
-                    end
-                    f_q = a <say> $q
-                    serve /out $f_q
-                else
-                    f_d = a <say> "none"
-                    serve /out $f_d
-                end
-            end
-        end
+end
+
+decision weight
+    input tier ""
+    match tier
+        in trivial_aliases  -> grant "1"
+        in standard_aliases -> grant "2"
+        in complex_aliases  -> grant "4"
+        in critical_aliases -> grant "8"
+        _                   -> grant "1"
+    end
+end
+
+decision clamp_rank
+    input rank 0
+    match rank
+        <= 1 -> grant "1"
+        2    -> grant "2"
+        3    -> grant "3"
+        _    -> grant "4"
+    end
+end
+
+decision from_rank
+    input rank 0
+    match rank
+        <= 1 -> grant "trivial"
+        2    -> grant "standard"
+        3    -> grant "complex"
+        _    -> grant "critical"
+    end
+end
+
+decision quota_class
+    input quota ""
+    match quota
+        "trivial"  -> grant "trivial"
+        "standard" -> grant "standard"
+        "complex"  -> grant "complex"
+        "critical" -> grant "critical"
+        _          -> grant ""
     end
 end

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -589,67 +590,26 @@ func extractCommandString(raw any) string {
 	}
 }
 
-func isPrintableCodexFariASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return false
-		}
-	}
-	return true
-}
-
-func sanitizeCodexFariText(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b := []byte(s)
-			for j := i; j < len(b); j++ {
-				if b[j] < 0x20 || b[j] > 0x7e {
-					b[j] = '|'
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
-}
-
 func approvalDecisionForMethod(method string, allow bool, scope string) string {
 	in := DefaultDecideCodexApprovalInput()
-	if len(method) <= 2048 && isPrintableCodexFariASCII(method) {
-		in.Method = method
-	}
+	in.Method = faritext.Exact(method)
 	if allow {
 		in.Allow = []uint16{1}
 	}
-	upScope := sanitizeCodexFariText(strings.ToUpper(scope))
-	if len(upScope) <= 2048 {
-		in.Scope = upScope
-		res, err := DecideCodexApproval(in)
+	upScope := faritext.Substring(strings.ToUpper(scope))
+	var result string
+	for _, part := range faritext.Windows(upScope, 16) {
+		in.Scope = part
+		decision, err := DecideCodexApproval(in)
 		if err != nil {
 			return "decline"
 		}
-		return res
-	}
-	const step = 2048 - 16
-	var res string
-	for off := 0; off < len(upScope); off += step {
-		end := min(off+2048, len(upScope))
-		in.Scope = upScope[off:end]
-		r, err := DecideCodexApproval(in)
-		if err == nil {
-			res = r
-			if r == "approved_for_session" || r == "acceptForSession" {
-				in.PriorSession = []uint16{1}
-			}
-		}
-		if end == len(upScope) {
-			break
+		result = decision
+		if decision == "approved_for_session" || decision == "acceptForSession" {
+			in.PriorSession = []uint16{1}
 		}
 	}
-	if res == "" {
-		return "decline"
-	}
-	return res
+	return result
 }
 
 func parseUserInputQuestions(raw any) ([]lsclient.AskQuestionEntry, []string) {

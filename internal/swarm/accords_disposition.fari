@@ -1,7 +1,7 @@
 fari 2
 # Accord option disposition classification for swarm.mapDisposition.
-# Go lowercases, maps non-printable-ASCII bytes to '|', and chunks inputs past
-# 2,048 bytes with 32-byte overlap carrying the highest-precedence prior result.
+# Go scans overlapping windows of lowercased text, carrying the highest
+# priority disposition from earlier windows.
 # Every keyword, precedence rule, and default lives here.
 
 input prior "continue"

@@ -770,7 +770,8 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	prof := eval.prof
 	requestedTrim := strings.TrimSpace(req.Requested)
 	isAuto, effectiveTier := placement.ParseAutoRequest(requestedTrim, req.CostTier, req.IsAuto)
-	if EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassZeroToken && isAuto {
+	quota := resolveMemberQuota(req.QuotaClass, req.Role)
+	if quota.ZeroTokenExec && isAuto {
 		return CascadeDecision{Operator: "zero_token", Note: "quota_class=zero_token: executable agent bypasses LLM model cascade"}, nil
 	}
 	if IsClaudeModelCatalog(models, effProfile) {
@@ -788,7 +789,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	if placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
 		if m, alias, ok := matchModelInCatalogWithProfile(models, requestedTrim, prof); ok {
 			warn := ""
-			if bv := eval.bucketOfModel(m); !UsesVerifierReserve(req.QuotaClass, req.Role) && bv != nil && bv.verifierReserveActive {
+			if bv := eval.bucketOfModel(m); !quota.UsesReserve && bv != nil && bv.verifierReserveActive {
 				warn = fmt.Sprintf("explicit worker pin %s targets %s at %.1f%% (<= %.0f%% verifier reserve)", alias, bv.meta.BucketID, bv.quotaPct, bv.verifierReservePct)
 			}
 			return decisionFromModel(eval, m, alias, "pinned", false, false, warn, ""), nil
@@ -890,7 +891,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 	}
 
-	skipScoreForExplicitVerifier := req.ExplicitConcreteModel && UsesVerifierReserve(req.QuotaClass, req.Role)
+	skipScoreForExplicitVerifier := req.ExplicitConcreteModel && quota.UsesReserve
 	if profile.scoreEligible && !skipScoreForExplicitVerifier && primBV != nil && !primBV.expired && primBV.quotaKnown {
 		primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || primBV.recent429s > 0
 		if !primDegraded && prof.isProNextBucket(primBV.meta.BucketID) && !primBV.resetAt.IsZero() &&

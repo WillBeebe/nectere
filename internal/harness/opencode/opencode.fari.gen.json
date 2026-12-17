@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "opencode_decisions.fari",
-      "func": "DecideOpenCode",
-      "route": "/result",
+      "func": "OpenCode",
       "output": "opencode_decisions_gen.go"
     }
   ]

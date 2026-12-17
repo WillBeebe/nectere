@@ -1,18 +1,24 @@
 fari 2
-# Blackboard kind and status validation for collaboration package.
-# Exact case-sensitive table match; Go passes "__invalid__" for over-long/non-ASCII strings.
+# Kind and status are exact, case-sensitive blackboard labels.
 
-input mode "kind"
-input value ""
-
-set valid_kinds "finding contract hazard interface_reservation"
-set valid_statuses "open confirmed superseded resolved"
-
-valid = match mode | value | value
-    "kind"   | in valid_kinds    | _                 -> "yes"
-    "status" | _                 | in valid_statuses -> "yes"
-    _        | _                 | _                 -> "no"
+decision kind
+    input kind ""
+    set valid_kinds "finding contract hazard interface_reservation"
+    valid = match kind
+        in valid_kinds -> true
+        _              -> false
+    end
+    answer = a <say> $valid
+    serve /valid $answer
 end
 
-choice = a <say> $valid
-serve /valid $choice
+decision status
+    input status ""
+    set valid_statuses "open confirmed superseded resolved"
+    valid = match status
+        in valid_statuses -> true
+        _                 -> false
+    end
+    answer = a <say> $valid
+    serve /valid $answer
+end

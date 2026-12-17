@@ -1,20 +1,24 @@
 fari 2
-# Workspace note terminal status and archivable intent predicates for workspace/events.go.
-# Note: in archivable_kind, "empty" represents "" input.
 
-input mode "terminal_status"
-input status ""
-input intent ""
-
-set terminal_statuses "completed cancelled canceled"
-set archivable_intents "contract handoff"
-
-res = match mode | status | intent
-    "terminal_status" | in terminal_statuses | _                     -> "yes"
-    "archivable_kind" | _                    | empty                 -> "yes"
-    "archivable_kind" | _                    | in archivable_intents -> "yes"
-    _                 | _                    | _                     -> "no"
+decision terminal
+    input status ""
+    set terminal_statuses "completed cancelled canceled"
+    terminal = match status
+        in terminal_statuses -> true
+        _                    -> false
+    end
+    answer = a <say> $terminal
+    serve /terminal $answer
 end
 
-choice = a <say> $res
-serve /match $choice
+decision archivable
+    input intent ""
+    set archivable_intents "contract handoff"
+    archivable = match intent
+        empty                 -> true
+        in archivable_intents -> true
+        _                     -> false
+    end
+    answer = a <say> $archivable
+    serve /archivable $answer
+end

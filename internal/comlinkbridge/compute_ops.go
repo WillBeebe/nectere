@@ -53,16 +53,16 @@ func IsComputeOp(op string) bool {
 	if !bridgeAPrintableASCII(op) {
 		return false
 	}
-	out, err := DecideBridgeAComputeOps(DecideBridgeAComputeOpsInput{Mode: "compute", Op: op})
-	return err == nil && out == "yes"
+	out, err := DecideBridgeAComputeOpsCompute(DecideBridgeAComputeOpsComputeInput{Op: op})
+	return err == nil && out.Allowed
 }
 
 func isComputeScopedAllowedOp(op string) bool {
 	if !bridgeAPrintableASCII(op) {
 		return false
 	}
-	out, err := DecideBridgeAComputeOps(DecideBridgeAComputeOpsInput{Mode: "scoped", Op: op})
-	return err == nil && out == "yes"
+	out, err := DecideBridgeAComputeOpsScoped(DecideBridgeAComputeOpsScopedInput{Op: op})
+	return err == nil && out.Allowed
 }
 
 func (f *PeerSessions) isComputeScopedPeer(peerNum string) bool {

@@ -2,6 +2,10 @@
 
 Import `github.com/WillBeebe/nectere/fari` to exchange signed Fari v0 (`fari/stream/v0`) or v1 (`fari/stream/v1`) messages. A Stream tracks one side of a two-party conversation in memory. It accepts opaque unsigned 16-bit tokens. The application chooses the vocabulary and determines what the tokens mean. No model or training data is required. Use `fari.New` for v0 or `fari.NewV1` / `fari.NewWithProtocol` for v1; the two protocols are cryptographically domain-separated and cannot cross-verify.
 
+The compiler, grammar, signed stream, Comlink adapter and bounded worker pool live in [Fari](https://github.com/WillBeebe/fari/tree/main/wire). This package preserves the Nectere Go API over a [generated snapshot](../internal/faricore/NOTICE) so a standalone Nectere build needs no sibling repositories. Edit the Fari sources and use [the synchronization targets](../docs/fari.md#compiler-and-runtime-synchronization) to update this copy.
+
+`NewPool(ctx, workers, queueSize)` uses the same scheduler as Fari actor programs. `SubmitKey` serializes work for one key while other keys can progress. A rejected submission returns an error without running the task. The swarm keeps publication and recipient notification inside the conversation’s lane.
+
 ## Connect two agents
 
 The handset adapter is included in standard builds. Builds with the `google3` tag expose the signed stream API for caller-provided transports.
@@ -28,6 +32,7 @@ On the second agent, keep the author order in `New` and pass `phoneA, authorA` t
 ```go
 sent, err := endpoint.Send(ctx, keyA, "say", []uint16{11, 15, 8}, "")
 if err != nil {
+    // A nonempty sent.ID means submission is uncertain. Retire the call.
     return err
 }
 return recordID(sent.ID)

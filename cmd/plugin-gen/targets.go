@@ -739,16 +739,11 @@ func codexEffortForAgent(a canonicalAgent, profile modelprofile.Profile) string 
 }
 
 func codexSandboxForAgent(a canonicalAgent) string {
-	in := decisions.DefaultDecidePluginGenInput()
-	in.Mode = "sandbox"
-	if a.HasMutatingTool {
-		in.HasMutatingTool = []uint16{1}
-	}
-	res, err := decisions.DecidePluginGen(in)
+	res, err := decisions.PluginGenSandbox(decisions.PluginGenSandboxInput{HasMutatingTool: a.HasMutatingTool})
 	if err != nil {
 		return "read-only"
 	}
-	return res
+	return res.Sandbox
 }
 
 func buildCodexAgentsMarkdown(version string, agents []canonicalAgent, profile modelprofile.Profile) string {

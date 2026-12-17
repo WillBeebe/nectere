@@ -1,7 +1,7 @@
 fari 2
 # Decision logic for internal/harness (inferRoleFromKind).
-# Go trims/lowercases kind, sanitizes non-printable ASCII to '|', and chunks
-# strings > 2048 bytes passing PriorRole across overlapping chunks.
+# Go trims and lowercases the kind before scanning overlapping ASCII windows.
+# Exact rules require the whole kind. Each window receives the best prior_role.
 
 input kind ""
 input can_exact <01>

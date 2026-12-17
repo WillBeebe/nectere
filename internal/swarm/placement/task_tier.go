@@ -5,24 +5,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
-const (
-	// maxFariTextBytes matches limits.V1.LiteralBytes enforced by generated
-	// Fari 2 Go string-input encoders (2,048 printable ASCII bytes).
-	maxFariTextBytes = 2048
-	// maxPhraseOverlap exceeds the longest phrase or glob pattern in task_tier.fari
-	// (17 bytes for "high-availability" / "cost_tier=trivial") so overlapping
-	// 2,048-byte windows never split a match across a chunk boundary.
-	maxPhraseOverlap = 64
-)
+// Overlap preserves substring matches at a named input boundary.
+const maxPhraseOverlap = 64
 
 type taskTierFacts struct {
 	taskName    string
 	purpose     string
 	brief       string
 	extra       [][]string
-	ownedPaths  []string
 	readOnly    bool
 	includeConc bool
 	concOnly    bool
@@ -31,8 +26,28 @@ type taskTierFacts struct {
 // HasMultiFileOwnedScope reports whether ownedPaths spans >=3 distinct paths
 // or includes a recursive directory glob ("/**" or "**", including sanitized ".").
 func HasMultiFileOwnedScope(ownedPaths []string) bool {
-	res, err := evalTaskTier(taskTierFacts{ownedPaths: ownedPaths, concOnly: true})
-	return err == nil && res.MultiFile == "yes"
+	ok, err := evalOwnedScope(ownedPaths)
+	return err == nil && ok
+}
+
+func evalOwnedScope(paths []string) (bool, error) {
+	seen := make(map[string]struct{})
+	for _, raw := range paths {
+		path := filepath.ToSlash(strings.TrimSpace(raw))
+		if path == "" {
+			continue
+		}
+		if norm := strings.TrimSuffix(strings.TrimPrefix(path, "./"), "/"); norm != "" {
+			seen[norm] = struct{}{}
+		}
+		for _, window := range faritext.Windows(faritext.Substring(path), maxPhraseOverlap) {
+			multi, err := DecideOwnedScope(DecideOwnedScopeInput{Path: window, DistinctCount: uint64(len(seen))})
+			if err != nil || multi {
+				return multi, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // HasConcurrencySignal reports whether task metadata carries concurrency,
@@ -47,30 +62,22 @@ func HasConcurrencySignal(taskName, purpose, brief string, extra ...[]string) bo
 		includeConc: true,
 		concOnly:    true,
 	})
-	return err == nil && res.Conc == "yes"
+	return err == nil && res.Conc
 }
 
 // IsMultiFileConcurrencyTask reports whether a task combines multi-file owned
 // scope (>=3 owned paths or '/**' dir glob) with concurrency/HA/consensus/
 // replication/comlink/federation signals.
 func IsMultiFileConcurrencyTask(taskName, purpose, brief string, ownedPaths, capabilityTags []string) bool {
-	res, err := evalTaskTier(taskTierFacts{
-		taskName:    taskName,
-		purpose:     purpose,
-		brief:       brief,
-		extra:       [][]string{capabilityTags, ownedPaths},
-		ownedPaths:  ownedPaths,
-		includeConc: true,
-		concOnly:    true,
-	})
-	return err == nil && res.MultiFileConc == "yes"
+	// A scoped spawn may carry a long brief. Avoid tokenizing it for a single file.
+	return HasMultiFileOwnedScope(ownedPaths) && HasConcurrencySignal(taskName, purpose, brief, capabilityTags, ownedPaths)
 }
 
 // SuggestLiteCostTier returns true when taskName/purpose signal read-only/recon work
 // without mutating or complex/critical signals.
 func SuggestLiteCostTier(taskName, purpose string) bool {
 	res, err := evalTaskTier(taskTierFacts{taskName: taskName, purpose: purpose})
-	return err == nil && res.LiteTier == "yes"
+	return err == nil && res.LiteTier
 }
 
 // SuggestAutoTaskCostTier infers an automatic cost tier ("trivial", "standard", or "")
@@ -90,9 +97,7 @@ func SuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string {
 
 func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
 	in := DefaultClassifyTaskTierInput()
-	if f.readOnly {
-		in.ReadOnly = 1
-	}
+	in.ReadOnly = f.readOnly
 
 	var nameTokChunks, purpChunks, purpTokChunks []string
 	var nameLow, purpLow string
@@ -101,18 +106,18 @@ func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
 	if !f.concOnly {
 		nameLow = strings.ToLower(strings.TrimSpace(f.taskName))
 		purpLow = strings.ToLower(strings.TrimSpace(f.purpose))
-		nameSan := sanitizeASCIISubstring(nameLow)
-		if len(nameSan) > maxFariTextBytes {
-			nameSan = nameSan[:maxFariTextBytes]
+		nameSan := faritext.Substring(nameLow)
+		if len(nameSan) > limits.V1.InputTextBytes {
+			nameSan = nameSan[:limits.V1.InputTextBytes]
 		}
 		in.Name = nameSan
 		nameTok = TokenizeModelText(nameLow)
 		purpTok = TokenizeModelText(purpLow)
-		nameTokChunks = packWords(sortedASCIITokens(nameTok), maxFariTextBytes)
+		nameTokChunks = packWords(sortedASCIITokens(nameTok), limits.V1.InputTextBytes)
 		if purpLow != "" {
-			purpChunks = chunkString(sanitizeASCIISubstring(purpLow), maxFariTextBytes, maxPhraseOverlap)
+			purpChunks = faritext.Windows(faritext.Substring(purpLow), maxPhraseOverlap)
 		}
-		purpTokChunks = packWords(sortedASCIITokens(purpTok), maxFariTextBytes)
+		purpTokChunks = packWords(sortedASCIITokens(purpTok), limits.V1.InputTextBytes)
 	}
 
 	var concChunks, concTokChunks []string
@@ -123,7 +128,7 @@ func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
 			if low == "" {
 				return
 			}
-			concParts = append(concParts, sanitizeASCIISubstring(low))
+			concParts = append(concParts, faritext.Substring(low))
 			maps.Copy(concTok, toks)
 		}
 		addRaw := func(raw string) {
@@ -131,7 +136,7 @@ func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
 			if low == "" {
 				return
 			}
-			concParts = append(concParts, sanitizeASCIISubstring(low))
+			concParts = append(concParts, faritext.Substring(low))
 			maps.Copy(concTok, TokenizeModelText(low))
 		}
 		if !f.concOnly {
@@ -147,16 +152,11 @@ func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
 				addRaw(item)
 			}
 		}
-		concChunks = chunkJoined(concParts, maxFariTextBytes, maxPhraseOverlap)
-		concTokChunks = packWords(sortedASCIITokens(concTok), maxFariTextBytes)
+		concChunks = faritext.Windows(strings.Join(concParts, "|"), maxPhraseOverlap)
+		concTokChunks = packWords(sortedASCIITokens(concTok), limits.V1.InputTextBytes)
 	}
 
-	var pathItemChunks, pathRawChunks []string
-	if len(f.ownedPaths) > 0 {
-		in.PathCount, pathItemChunks, pathRawChunks = collectOwnedPaths(f.ownedPaths)
-	}
-
-	rounds := max(1, len(nameTokChunks), len(purpChunks), len(purpTokChunks), len(concChunks), len(concTokChunks), len(pathItemChunks), len(pathRawChunks))
+	rounds := max(1, len(nameTokChunks), len(purpChunks), len(purpTokChunks), len(concChunks), len(concTokChunks))
 	var res ClassifyTaskTierResult
 	for i := range rounds {
 		in.NameTokens = chunkAt(nameTokChunks, i)
@@ -164,16 +164,13 @@ func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
 		in.PurposeTokens = chunkAt(purpTokChunks, i)
 		in.ConcText = chunkAt(concChunks, i)
 		in.ConcTokens = chunkAt(concTokChunks, i)
-		in.PathItems = chunkAt(pathItemChunks, i)
-		in.PathRaw = chunkAt(pathRawChunks, i)
 		if i > 0 {
 			in.Name = ""
-			in.PriorComplex = yesFlag(res.Complex)
-			in.PriorMutating = yesFlag(res.Mutating)
-			in.PriorLiteMatch = yesFlag(res.LiteMatch)
-			in.PriorStdMatch = yesFlag(res.StdMatch)
-			in.PriorConc = yesFlag(res.Conc)
-			in.PriorGlob = yesFlag(res.Glob)
+			in.PriorComplex = res.Complex
+			in.PriorMutating = res.Mutating
+			in.PriorLiteMatch = res.LiteMatch
+			in.PriorStdMatch = res.StdMatch
+			in.PriorConc = res.Conc
 		}
 		var err error
 		res, err = ClassifyTaskTier(in)
@@ -182,68 +179,6 @@ func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
 		}
 	}
 	return res, nil
-}
-
-func collectOwnedPaths(ownedPaths []string) (distinct uint64, itemChunks, rawChunks []string) {
-	seen := make(map[string]struct{}, len(ownedPaths))
-	items := make([]string, 0, len(ownedPaths))
-	raws := make([]string, 0, len(ownedPaths))
-	for _, raw := range ownedPaths {
-		p := filepath.ToSlash(strings.TrimSpace(raw))
-		if p == "" {
-			continue
-		}
-		if tok, ok := sanitizeExactPathToken(p); ok {
-			items = append(items, tok)
-		}
-		raws = append(raws, sanitizeASCIISubstring(p))
-		norm := strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
-		if norm == "" {
-			continue
-		}
-		seen[norm] = struct{}{}
-	}
-	return uint64(len(seen)), packWords(items, maxFariTextBytes), chunkJoined(raws, maxFariTextBytes, maxPhraseOverlap)
-}
-
-// sanitizeASCIISubstring replaces bytes outside printable ASCII (0x20..0x7E)
-// with '|', which appears in no phrase or glob pattern in task_tier.fari.
-// Callers must pass strings already trimmed and lowercased so Unicode case
-// folding (e.g. U+212A -> 'k') runs before byte sanitization.
-func sanitizeASCIISubstring(s string) string {
-	for i := range len(s) {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b := []byte(s)
-			for j := i; j < len(b); j++ {
-				if b[j] < 0x20 || b[j] > 0x7e {
-					b[j] = '|'
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
-}
-
-// sanitizeExactPathToken encodes a single path for whitespace-delimited exact
-// membership checks (`any path_items in glob_exact`), replacing spaces and
-// non-printable bytes with '_' so internal whitespace cannot split a path.
-func sanitizeExactPathToken(p string) (string, bool) {
-	if len(p) == 0 || len(p) > maxFariTextBytes {
-		return "", false
-	}
-	for i := range len(p) {
-		if p[i] < 0x21 || p[i] > 0x7e {
-			b := []byte(p)
-			for j := i; j < len(b); j++ {
-				if b[j] < 0x21 || b[j] > 0x7e {
-					b[j] = '_'
-				}
-			}
-			return string(b), true
-		}
-	}
-	return p, true
 }
 
 func isPrintableASCIIWord(s string) bool {
@@ -261,7 +196,7 @@ func sortedASCIITokens(toks map[string]bool) []string {
 	}
 	out := make([]string, 0, len(toks))
 	for tok := range toks {
-		if len(tok) > 0 && len(tok) <= maxFariTextBytes && isPrintableASCIIWord(tok) {
+		if len(tok) > 0 && len(tok) <= limits.V1.InputTextBytes && isPrintableASCIIWord(tok) {
 			out = append(out, tok)
 		}
 	}
@@ -291,42 +226,9 @@ func packWords(words []string, maxBytes int) []string {
 	return out
 }
 
-func chunkJoined(parts []string, maxBytes, overlap int) []string {
-	if len(parts) == 0 {
-		return nil
-	}
-	if len(parts) == 1 && len(parts[0]) <= maxBytes {
-		return parts
-	}
-	return chunkString(strings.Join(parts, "|"), maxBytes, overlap)
-}
-
-func chunkString(s string, maxBytes, overlap int) []string {
-	if len(s) <= maxBytes {
-		return []string{s}
-	}
-	step := maxBytes - overlap
-	var out []string
-	for start := 0; start < len(s); start += step {
-		end := min(start+maxBytes, len(s))
-		out = append(out, s[start:end])
-		if end == len(s) {
-			break
-		}
-	}
-	return out
-}
-
 func chunkAt(chunks []string, i int) string {
 	if i < len(chunks) {
 		return chunks[i]
 	}
 	return ""
-}
-
-func yesFlag(s string) uint64 {
-	if s == "yes" {
-		return 1
-	}
-	return 0
 }

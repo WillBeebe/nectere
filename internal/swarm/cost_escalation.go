@@ -36,6 +36,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 	hasCatalog := len(req.Models) > 0
 	curEnum, curLabel, curReq := strings.TrimSpace(req.CurrentEnum), strings.TrimSpace(req.CurrentLabel), strings.TrimSpace(req.CurrentRequested)
 	idSeed := nonEmpty(curEnum, nonEmpty(curLabel, curReq))
+	usesReserve := UsesVerifierReserve(req.QuotaClass, req.Role)
 	if len(req.CustomLadder) > 0 && slices.Equal(req.CustomLadder, DefaultClaudeEscalationLadder) {
 		return selectNextClaudeVerticalRung(req)
 	}
@@ -151,7 +152,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				if (curEnum != "" && strings.EqualFold(nEnum, curEnum)) || (!matchedCur && nRank <= curRank) || (req.MaxRank > 0 && nRank > req.MaxRank) {
 					continue
 				}
-				m, avail := isAvailable(nEnum, !UsesVerifierReserve(req.QuotaClass, req.Role) && nFam == "anthropic")
+				m, avail := isAvailable(nEnum, !usesReserve && nFam == "anthropic")
 				if !avail {
 					if hasCatalog || known {
 						continue
@@ -180,7 +181,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			if (curEnum != "" && strings.EqualFold(nEnum, curEnum)) || (!matchedCur && nRank <= curRank) || (req.MaxRank > 0 && nRank > req.MaxRank) {
 				continue
 			}
-			m, avail := isAvailable(nEnum, !UsesVerifierReserve(req.QuotaClass, req.Role) && nFam == "anthropic")
+			m, avail := isAvailable(nEnum, !usesReserve && nFam == "anthropic")
 			if !avail {
 				if hasCatalog || known {
 					continue
@@ -201,7 +202,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 		return "", "", "", "", "", false, false
 	}
 
-	if UsesVerifierReserve(req.QuotaClass, req.Role) {
+	if usesReserve {
 		if curFam == "anthropic" {
 			if hasCatalog && eval.is3PExhausted() {
 				if req.RequireStrictCrossFamily {
@@ -504,8 +505,8 @@ type AnnealingRequest struct {
 // call-metered Flash Trust ladder while preserving cross-family verifiers and
 // enforcing the Rank-2 warm-lease floor.
 func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, note string, ok bool) {
-	if EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassZeroToken ||
-		UsesVerifierReserve(req.QuotaClass, req.Role) ||
+	quota := resolveMemberQuota(req.QuotaClass, req.Role)
+	if quota.ZeroTokenExec || quota.UsesReserve ||
 		(req.MaxAnnealSteps > 0 && req.AnnealStep >= req.MaxAnnealSteps) {
 		return "", "", "", "", "", false
 	}
@@ -608,7 +609,7 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	}
 
 	taskTier := NormalizeCostTier(req.TaskCostTier)
-	allowReadOnlyOrTrivial := req.ReadOnly || taskTier == CostTierTrivial || (taskTier == "" && EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassTrivial)
+	allowReadOnlyOrTrivial := req.ReadOnly || taskTier == CostTierTrivial || (taskTier == "" && quota.Effective == QuotaClassTrivial)
 	if !req.AllowLiteFloor && !allowReadOnlyOrTrivial {
 		return "", "", "", "", "", false
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -115,17 +116,14 @@ func (m *Manager) costRouterSuppressedByTaper(swarmID string) bool {
 // upwardCostTierOverride returns predicted only when it is a canonical cost tier
 // strictly higher than the untagged task's baseline floor (never routing down to trivial).
 func upwardCostTierOverride(baseline, predicted string) string {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "upward_tier"
-	// Gather the canonical baseline tier via NormalizeCostTier to match
-	// CostTierRank(baseline) on aliases (e.g. "med", "high", "pro", "tier3").
-	in.S1 = fariStr(NormalizeCostTier(baseline), false)
-	in.S2 = fariStr(predicted, false)
-	out, err := DecideWaveSwarmD(in)
-	if err != nil || out == "none" {
+	tier, err := DecideCostTierUpgrade(DecideCostTierUpgradeInput{
+		Baseline:  faritext.Exact(NormalizeCostTier(baseline)),
+		Predicted: faritext.Exact(predicted),
+	})
+	if err != nil || tier == "none" {
 		return ""
 	}
-	return out
+	return tier
 }
 
 // taskCostEvaluation is scoped to a single batch. Only the local runner that

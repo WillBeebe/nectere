@@ -1,0 +1,25 @@
+fari 2
+# The Go caller handles a missing member before collecting placement facts.
+
+decision bypass_path_index
+    input worktree false
+    input comlink false
+    bypass = match worktree | comlink
+        true | _    -> true
+        _    | true -> true
+        _    | _    -> false
+    end
+    answer = a <say> $bypass
+    serve /bypass $answer
+end
+
+decision local_quota
+    input comlink false
+    input dispatchable_worker false
+    local = match comlink | dispatchable_worker
+        false | true -> true
+        _     | _    -> false
+    end
+    answer = a <say> $local
+    serve /uses_local $answer
+end

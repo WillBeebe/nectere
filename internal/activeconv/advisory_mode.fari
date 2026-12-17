@@ -1,15 +1,22 @@
 fari 2
-# AdvisoryMode.EmitsAdvisory and AdvisoryMode.AllowsAuto policy.
 
-input op "emits"
-input mode_val ""
-
-res = match op | mode_val
-    "emits"       | "advisory" -> "yes"
-    "emits"       | "auto"     -> "yes"
-    "allows_auto" | "auto"     -> "yes"
-    _             | _          -> "no"
+decision emits
+    input rollout ""
+    visible = match rollout
+        "advisory" -> true
+        "auto"     -> true
+        _          -> false
+    end
+    out = a <say> $visible
+    serve /visible $out
 end
 
-f = a <say> $res
-serve /allow $f
+decision allows_auto
+    input rollout ""
+    allowed = match rollout
+        "auto" -> true
+        _      -> false
+    end
+    out = a <say> $allowed
+    serve /allowed $out
+end

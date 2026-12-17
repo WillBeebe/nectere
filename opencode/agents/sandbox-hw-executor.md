@@ -47,5 +47,5 @@ checks strictly inside sandboxed isolated worktrees on explicit
 
 ## OpenCode Harness Runtime Note
 
-- **Subagent Profile & Role:** `mode = "subagent"`, `read_only = false`, `default_role = "worker"`.
+- **Subagent Profile & Role:** `mode = "subagent"`, `read_only = false`, `default_role = "actuator"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (local stdio `{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp` via `opencode.json` or `plugins/nectere.ts` with `nectere-hook --format=opencode` signing and 30s single-use `args_sha256` ticket fallback for interactive OpenCode sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}` via per-worker `OPENCODE_CONFIG` when spawned by `internal/harness/opencode` with `NECTERE_WORKER_BEARER=1`).

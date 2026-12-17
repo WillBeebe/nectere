@@ -1,6 +1,6 @@
 fari 2
 # Composer model ID classification for isComposerModelID.
-# Go trims/lowercases, sanitizes non-printable ASCII to '|', and truncates past 2,048 bytes.
+# Go supplies a normalized prefix long enough to distinguish exact aliases.
 
 input model ""
 
@@ -8,9 +8,9 @@ set composer_exact "composer"
 set composer_prefix "composer-"
 
 res = match model
-    in composer_exact      -> "yes"
-    starts composer_prefix -> "yes"
-    _                      -> "no"
+    in composer_exact      -> true
+    starts composer_prefix -> true
+    _                      -> false
 end
 
 f = a <say> $res

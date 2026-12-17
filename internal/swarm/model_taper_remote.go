@@ -5,9 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
@@ -328,38 +327,23 @@ func (c *dynamicModelController) isRemoteProgressFresh(snap RemoteTaskProgressSn
 }
 
 func remoteProgressRunnableForTaper(snap RemoteTaskProgressSnapshot) bool {
-	var waiting uint64
-	if snap.WaitingStepCount > 0 {
-		waiting = uint64(snap.WaitingStepCount)
+	in := DecideRemoteProgressRunnableInput{
+		Killed:        snap.Killed,
+		ReportingWork: snap.ReportingWork,
+		WaitingSteps:  uint64(max(0, snap.WaitingStepCount)),
 	}
-	killed := fariBoolGlyph(snap.Killed)
-	reporting := fariBoolGlyph(snap.ReportingWork)
-	st := waveCUpperSanitizeASCII(snap.Status)
-	if len(st) <= 2048 {
-		res, err := DecideRemoteProgressRunnable(DecideRemoteProgressRunnableInput{
-			Killed:        killed,
-			ReportingWork: reporting,
-			WaitingSteps:  waiting,
-			Status:        st,
-			PriorRunning:  fariBoolFalse,
-		})
-		return err == nil && res == "yes"
-	}
-	priorRunning := false
-	for _, chunk := range waveCChunkString(st, 2048, 64) {
-		res, err := DecideRemoteProgressRunnable(DecideRemoteProgressRunnableInput{
-			Killed:        killed,
-			ReportingWork: reporting,
-			WaitingSteps:  waiting,
-			Status:        chunk,
-			PriorRunning:  fariBoolGlyph(priorRunning),
-		})
+	status := faritext.Substring(strings.ToUpper(strings.TrimSpace(snap.Status)))
+	for _, window := range faritext.Windows(status, len("RUNNING")-1) {
+		in.Status = window
+		runnable, err := DecideRemoteProgressRunnable(in)
 		if err != nil {
 			return false
 		}
-		priorRunning = res == "yes"
+		if runnable {
+			return true
+		}
 	}
-	return priorRunning
+	return false
 }
 
 func (c *dynamicModelController) latestFreshRemoteProgress(swarmID, memberName string) (RemoteTaskProgressSnapshot, bool) {
@@ -483,196 +467,4 @@ func remoteProgressToSessionState(snap RemoteTaskProgressSnapshot, fallbackConvI
 
 func isComlinkMember(mem *MemberRecord) bool {
 	return mem != nil && (mem.Transport == TransportComlink || isComlinkConvID(mem.ConversationID))
-}
-
-func waveCExactASCII(s string) string {
-	if len(s) > 2048 {
-		return "|invalid|"
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return "|invalid|"
-		}
-	}
-	return s
-}
-
-func waveCLowerTrimExact(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 2048 {
-		return "|invalid|"
-	}
-	hasUpper := false
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b < 0x20 || b > 0x7e {
-			return "|invalid|"
-		}
-		if b >= 'A' && b <= 'Z' {
-			hasUpper = true
-		}
-	}
-	if !hasUpper {
-		return s
-	}
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
-		}
-	}
-	return string(b)
-}
-
-func waveCFoldTrimExact(s string) string {
-	s = strings.TrimSpace(s)
-	hasUpper, hasNonASCII := false, false
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b >= 0x80 {
-			hasNonASCII = true
-			break
-		}
-		if b < 0x20 || b == 0x7f {
-			return "|invalid|"
-		}
-		if b >= 'A' && b <= 'Z' {
-			hasUpper = true
-		}
-	}
-	if !hasNonASCII {
-		if len(s) > 2048 {
-			return "|invalid|"
-		}
-		if !hasUpper {
-			return s
-		}
-		return waveCLowerTrimExact(s)
-	}
-	var out strings.Builder
-	for i := 0; i < len(s); {
-		r, w := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && w == 1 {
-			return "|invalid|"
-		}
-		i += w
-		if r < 128 {
-			if r < 0x20 || r == 0x7f {
-				return "|invalid|"
-			}
-			if r >= 'A' && r <= 'Z' {
-				r += 'a' - 'A'
-			}
-			out.WriteByte(byte(r))
-		} else {
-			folded := waveCFoldToLowerASCII(r)
-			if folded == 0 {
-				return "|invalid|"
-			}
-			out.WriteByte(folded)
-		}
-		if out.Len() > 2048 {
-			return "|invalid|"
-		}
-	}
-	return out.String()
-}
-
-func waveCFoldToLowerASCII(r rune) byte {
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		if f >= 'a' && f <= 'z' {
-			return byte(f)
-		}
-		if f >= 'A' && f <= 'Z' {
-			return byte(f + ('a' - 'A'))
-		}
-	}
-	return 0
-}
-
-func waveCPrefixASCII(s string) string {
-	s = strings.TrimSpace(s)
-	fast := len(s) <= 2048
-	needLower := false
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b < 0x20 || b > 0x7e {
-			fast = false
-			break
-		}
-		if b >= 'A' && b <= 'Z' {
-			needLower = true
-		}
-	}
-	if fast && !needLower {
-		return s
-	}
-	if !fast {
-		s = strings.ToLower(s)
-	}
-	limit := min(len(s), 2048)
-	buf := make([]byte, limit)
-	for i := 0; i < limit; i++ {
-		b := s[i]
-		if b >= 'A' && b <= 'Z' {
-			buf[i] = b + ('a' - 'A')
-		} else if b < 0x20 || b > 0x7e {
-			buf[i] = '|'
-		} else {
-			buf[i] = b
-		}
-	}
-	return string(buf)
-}
-
-func waveCUpperSanitizeASCII(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	needSlow := false
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b < 0x20 || b > 0x7e || (b >= 'a' && b <= 'z') {
-			needSlow = true
-			if b >= 0x80 {
-				s = strings.ToUpper(s)
-				break
-			}
-		}
-	}
-	if !needSlow {
-		return s
-	}
-	buf := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b >= 'a' && b <= 'z' {
-			buf[i] = b - ('a' - 'A')
-		} else if b < 0x20 || b > 0x7e {
-			buf[i] = '|'
-		} else {
-			buf[i] = b
-		}
-	}
-	return string(buf)
-}
-
-func waveCChunkString(s string, maxBytes, overlap int) []string {
-	if len(s) <= maxBytes {
-		return []string{s}
-	}
-	step := maxBytes - overlap
-	if step <= 0 {
-		step = maxBytes
-	}
-	chunks := make([]string, 0, (len(s)+step-1)/step)
-	for start := 0; start < len(s); start += step {
-		end := min(start+maxBytes, len(s))
-		chunks = append(chunks, s[start:end])
-		if end == len(s) {
-			break
-		}
-	}
-	return chunks
 }

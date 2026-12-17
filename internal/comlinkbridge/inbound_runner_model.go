@@ -20,11 +20,10 @@ func hasModelEnumMarker(s string) bool {
 	up := strings.ToUpper(strings.TrimSpace(s))
 	found := false
 	fariVisitASCIIChunks(up, 16, func(chunk string) bool {
-		res, err := DecideInboundRunnerModel(DecideInboundRunnerModelInput{
-			Mode: "marker",
+		res, err := DecideInboundRunnerModelMarker(DecideInboundRunnerModelMarkerInput{
 			Text: chunk,
 		})
-		if err == nil && res.HasMarker == "yes" {
+		if err == nil && res.HasMarker {
 			found = true
 			return true
 		}
@@ -35,11 +34,10 @@ func hasModelEnumMarker(s string) bool {
 
 func isComposerHostModelID(s string) bool {
 	low := strings.ToLower(strings.TrimSpace(s))
-	res, err := DecideInboundRunnerModel(DecideInboundRunnerModelInput{
-		Mode: "composer",
+	res, err := DecideInboundRunnerModelComposer(DecideInboundRunnerModelComposerInput{
 		Text: fariPrefixASCII(low, 16),
 	})
-	return err == nil && res.IsComposer == "yes"
+	return err == nil && res.IsComposer
 }
 
 func hasNonCodexInboundMarker(s string) bool {
@@ -383,13 +381,6 @@ func buildInboundAttestation(_ remoteOpMessage, resolved lsclient.ResolvedModel)
 	}
 }
 
-func fariBoolUint64(b bool) uint64 {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 func fariDecodePermissionPolicy(label string) string {
 	switch label {
 	case "bounded_research":
@@ -402,8 +393,7 @@ func fariDecodePermissionPolicy(label string) string {
 }
 
 func permissionPolicyRank(policy string, defaultIfEmpty int) int {
-	res, err := DecideInboundRunnerModel(DecideInboundRunnerModelInput{
-		Mode:   "rank",
+	res, err := DecideInboundRunnerModelRank(DecideInboundRunnerModelRankInput{
 		Policy: fariExactASCII(strings.ToLower(strings.TrimSpace(policy))),
 	})
 	if err != nil {
@@ -425,8 +415,7 @@ func permissionPolicyFromRank(rank int) string {
 	if rank < 0 {
 		rank = 0
 	}
-	res, err := DecideInboundRunnerModel(DecideInboundRunnerModelInput{
-		Mode: "from_rank",
+	res, err := DecideInboundRunnerModelFromRank(DecideInboundRunnerModelFromRankInput{
 		Rank: uint64(rank),
 	})
 	if err != nil {
@@ -441,12 +430,11 @@ func permissionPolicyFromRank(rank int) string {
 // unless the host explicitly opts into NECTERE_COMLINK_INBOUND_POLICY=yolo).
 // readOnly tasks and verifiers ALWAYS clamp <= bounded_research.
 func clampInboundPermissionPolicy(requested, hostPolicy string, readOnly, isVerifier bool) string {
-	res, err := DecideInboundRunnerModel(DecideInboundRunnerModelInput{
-		Mode:       "clamp",
+	res, err := DecideInboundRunnerModelClamp(DecideInboundRunnerModelClampInput{
 		Requested:  fariExactASCII(strings.ToLower(strings.TrimSpace(requested))),
 		HostPolicy: fariExactASCII(strings.ToLower(strings.TrimSpace(hostPolicy))),
-		ReadOnly:   fariBoolUint64(readOnly),
-		IsVerifier: fariBoolUint64(isVerifier),
+		ReadOnly:   readOnly,
+		IsVerifier: isVerifier,
 	})
 	if err != nil {
 		return schema.PermissionPolicyStrict

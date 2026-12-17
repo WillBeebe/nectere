@@ -110,13 +110,13 @@ type ModelCandidate struct {
 // cutoff, and (when !allowDegraded) not congestion-degraded.
 func CandidateHealthy(c ModelCandidate, allowDegraded bool) bool {
 	res, err := DecideCandidateHealthy(DecideCandidateHealthyInput{
-		Disabled:      fariBoolGlyph(c.Disabled),
-		BucketFrozen:  fariBoolGlyph(c.BucketFrozen),
+		Disabled:      c.Disabled,
+		BucketFrozen:  c.BucketFrozen,
 		Recent429s:    uint64(max(0, c.Recent429s)),
-		Degraded:      fariBoolGlyph(c.Degraded),
-		AllowDegraded: fariBoolGlyph(allowDegraded),
+		Degraded:      c.Degraded,
+		AllowDegraded: allowDegraded,
 	})
-	return err == nil && res == "yes"
+	return err == nil && res
 }
 
 func effectiveCandidateQuota(c ModelCandidate) float64 {

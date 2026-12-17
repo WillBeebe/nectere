@@ -1,20 +1,25 @@
 fari 2
-# DAG surgery task status and actor eligibility rules for lifecycle/surgery_validation.go.
 
-input mode "status"
-input status ""
-input is_nil 0
-input member_state ""
-input member_role ""
-
-set editable_statuses "unclaimed waiting_deps waiting_gate waiting_paths waiting_hold"
-set surgery_roles "coordinator planner"
-
-allowed = match mode | status | is_nil | member_state | member_role
-    "status" | in editable_statuses | _ | _        | _                -> "yes"
-    "member" | _                    | 0 | != "killed" | in surgery_roles -> "yes"
-    _        | _                    | _ | _        | _                -> "no"
+decision editable
+    input status ""
+    set editable_statuses "unclaimed waiting_deps waiting_gate waiting_paths waiting_hold"
+    allowed = match status
+        in editable_statuses -> true
+        _                    -> false
+    end
+    answer = a <say> $allowed
+    serve /allowed $answer
 end
 
-choice = a <say> $allowed
-serve /allowed $choice
+decision actor
+    input present false
+    input state ""
+    input role ""
+    set surgery_roles "coordinator planner"
+    allowed = match present | state | role
+        true | != "killed" | in surgery_roles -> true
+        _    | _           | _                -> false
+    end
+    answer = a <say> $allowed
+    serve /allowed $answer
+end

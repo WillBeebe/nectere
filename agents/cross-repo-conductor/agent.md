@@ -1,5 +1,6 @@
 ---
 name: cross-repo-conductor
+default_role: operator
 description: "Strictly read-only multi-repo release DAG and Peer Workspace Bus choreography conductor (Wave-0 Bridge / Tier-0 Full). Plans cross-repo dependency waves, scrub/replace checks, and interface reservations without mutating code or witness lists."
 tools:
   - read_file

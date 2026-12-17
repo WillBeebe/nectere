@@ -898,3 +898,78 @@ assert(updates === 3, 'non-store Map childSwarmCache invalidates graph model cac
 `
 	runJSHarness(t, "panels_scale_nonstore_map_memo", appJSFamilyModules("format", "api", "ui", "graph", "swarm"), false, prelude, nonStoreBody)
 }
+
+func TestMemberPinReplay_JSRuntime(t *testing.T) {
+	prelude := scalePanelDOMHarness + `
+for (const id of [
+  'tab-swarm', 'subtab-members', 'sw-inspector-panel', 'sw-detail-title', 'sw-detail-body',
+  'btn-sw-inspector-chat', 'members-toolbar', 'members-list',
+]) makeScaleEl('div', id, 'active');
+`
+	body := `
+const N = window.__nectere;
+const member = { name: 'worker', public_id: 'pub1', role: 'worker', state: 'working', pin_decision_omitted: true };
+const sw = { swarm_id: 'sw-demo', board_seq: 1, status: 'active', members: { worker: member }, tasks: {}, attention: [] };
+N.state = { activeSwarm: sw, activeSubTab: 'members', selectedSwarmItem: { kind: 'member', id: member.name } };
+const body = byIdMap['sw-detail-body'];
+const list = byIdMap['members-list'];
+const btn = (el) => el.querySelector('[data-pin-replay]');
+const status = (el) => btn(el).parentNode.querySelector('[role="status"]').textContent;
+const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+let detailCalls = 0;
+const decision = {
+  source_sha256: 'abcd' + '0'.repeat(56) + '1234', rule: 'classify.force_strict', outcome: 'grant',
+  reason: 'Strict <pin> disables spillover.',
+};
+N.api.fetchSwarmMemberDetail = async () => {
+  detailCalls++;
+  return { name: member.name, public_id: member.public_id, pin_decision: decision };
+};
+runPromise((async () => {
+  N.swarm.renderMembers();
+  assert(detailCalls === 0 && !btn(list), 'collapsed member avoids a detail request');
+  N.swarm.renderDetailInspector();
+  N.state.expandedMembers.add(member.name);
+  N.swarm.renderMembers();
+  assert(detailCalls === 1 && !btn(body), 'pin-only omission hydrates once for both views');
+  await flush();
+  for (const el of [body, list]) {
+    assert(el.innerHTML.includes('classify.force_strict') && el.innerHTML.includes('abcd…1234')
+      && el.innerHTML.includes('Strict &lt;pin&gt;') && btn(el), 'both views show escaped policy detail');
+  }
+  let resolveReplay;
+  let calls = 0;
+  let path;
+  N.api.fetch = (url) => new Promise((resolve) => { path = url; calls++; resolveReplay = resolve; });
+  btn(body).click();
+  btn(list).click();
+  assert(calls === 1 && path === '/api/swarms/sw-demo/members/worker/pin-replay', 'shared pending replay');
+  assert(btn(body).disabled && btn(list).disabled && status(body).includes('Replaying'), 'accessible pending state');
+  N.swarm.renderDetailInspector();
+  resolveReplay({ public_id: 'pub1', status: 'match' });
+  await flush();
+  assert(status(body).includes('matches') && status(list).includes('matches') && !btn(list).disabled,
+    'replay result survives redraw in both views');
+  for (const [result, label] of [
+    ['changed', 'differs'], ['different_source', 'source changed'], ['unavailable', 'No recorded'],
+    ['unknown', 'failed'], ['reject', 'failed'],
+  ]) {
+    N.api.fetch = async () => {
+      if (result === 'reject') throw new Error('connection closed');
+      return { public_id: 'pub1', status: result };
+    };
+    btn(list).click();
+    await flush();
+    assert(status(list).includes(label) && !btn(list).disabled, 'drawer status and retry for ' + result);
+  }
+  N.api.fetch = () => new Promise((resolve) => { resolveReplay = resolve; });
+  btn(body).click();
+  sw.members.worker = { ...member, pin_decision_omitted: false, pin_decision: decision, public_id: 'pub2' };
+  N.swarm.renderDetailInspector();
+  resolveReplay({ public_id: 'pub1', status: 'changed' });
+  await flush();
+  assert(!status(body), 'response for a previous enrollment never appears under its replacement');
+})());
+`
+	runJSHarness(t, "member_pin_replay", appJSFamilyModules("format", "api", "ui", "graph", "swarm"), false, prelude, body)
+}

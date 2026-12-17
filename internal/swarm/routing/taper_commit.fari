@@ -1,28 +1,34 @@
 fari 2
-# Mid-task downward taper blocking and commit guards for
-# routing.IsMidTaskTaperDownBlocked and routing.CanCommitMidTaskAction.
-# op="blocked" returns "yes"/"no" (whether taper-down is blocked).
-# op="commit" returns "yes"/"no" (whether the mid-task action may commit).
 
-input op                 "blocked"
-input action             ""
-input generation         0
-input anneal_blocked_gen 0
-input explicit_pin       <00>
-input allow_spill        <00>
-
-allow = match op | action | generation | anneal_blocked_gen | explicit_pin | allow_spill
-    "blocked" | _          | >= 2                  | _   | _    | _    -> "yes"
-    "blocked" | _          | <= anneal_blocked_gen | > 0 | _    | _    -> "yes"
-    "blocked" | _          | _                     | _   | <01> | <00> -> "yes"
-    "blocked" | _          | _                     | _   | _    | _    -> "no"
-    "commit"  | "escalate" | _                     | _   | <01> | <00> -> "no"
-    "commit"  | "escalate" | _                     | _   | _    | _    -> "yes"
-    "commit"  | _          | _                     | _   | <01> | <00> -> "no"
-    "commit"  | _          | >= 2                  | _   | _    | _    -> "no"
-    "commit"  | _          | <= anneal_blocked_gen | > 0 | _    | _    -> "no"
-    _         | _          | _                     | _   | _    | _    -> "yes"
+decision blocked
+    input generation 0
+    input anneal_blocked_gen 0
+    input explicit_pin false
+    input allow_spill false
+    blocked = match generation | anneal_blocked_gen | explicit_pin | allow_spill
+        >= 2                  | _   | _    | _     -> true
+        <= anneal_blocked_gen | > 0 | _    | _     -> true
+        _                     | _   | true | false -> true
+        _                     | _   | _    | _     -> false
+    end
+    answer = a <say> $blocked
+    serve /blocked $answer
 end
 
-msg = a <say> $allow
-serve /allow $msg
+# Escalation bypasses generation guards. A hard pin still blocks it.
+decision commit
+    input action ""
+    input generation 0
+    input anneal_blocked_gen 0
+    input explicit_pin false
+    input allow_spill false
+    allowed = match action | generation | anneal_blocked_gen | explicit_pin | allow_spill
+        _          | _                     | _   | true | false -> false
+        "escalate" | _                     | _   | _    | _     -> true
+        _          | >= 2                  | _   | _    | _     -> false
+        _          | <= anneal_blocked_gen | > 0 | _    | _     -> false
+        _          | _                     | _   | _    | _     -> true
+    end
+    answer = a <say> $allowed
+    serve /allowed $answer
+end

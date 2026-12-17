@@ -1,0 +1,40 @@
+fari 2
+
+decision budget_transfer
+    input role ""
+    set operators "coordinator broker operator"
+    allowed = match role
+        in operators -> true
+        _            -> false
+    end
+    answer = a <say> $allowed
+    serve /allowed $answer
+end
+
+decision permission_policy
+    input requested ""
+    # Unknown input retains the existing default. The host handles evaluator
+    # failure separately and treats an unrecognized output as strict.
+    policy = match requested
+        "bounded_research" -> "bounded_research"
+        "strict"           -> "strict"
+        _                  -> "yolo"
+    end
+    answer = a <say> $policy
+    serve /policy $answer
+end
+
+decision witness_minimum
+    input has_count false
+    input strategy ""
+    input strict false
+    # An explicit positive count takes precedence over the strategy default.
+    require_pair = match has_count | strategy | strict
+        true | _              | _    -> false
+        _    | "cross_family" | _    -> true
+        _    | _              | true -> true
+        _    | _              | _    -> false
+    end
+    answer = a <say> $require_pair
+    serve /require_pair $answer
+end

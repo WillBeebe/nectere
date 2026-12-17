@@ -501,6 +501,9 @@ func TestSwarmSnapshotCache_BackwardCompatDetailEndpointsAndAuth(t *testing.T) {
 	if _, has := uiW1["subscriptions"]; has || uiW1["subscriptions_omitted"] != true {
 		t.Fatalf("?view=ui w1 subscriptions not omitted cleanly: %v", uiW1)
 	}
+	if _, has := uiW1["pin_decision"]; has || uiW1["pin_decision_omitted"] != true {
+		t.Fatalf("?view=ui w1 pin decision not omitted cleanly: %v", uiW1)
+	}
 	uiT1 := uiSwarm["tasks"].(map[string]any)["t1"].(map[string]any)
 	if uiT1["detail_omitted"] != true {
 		t.Fatalf("?view=ui t1 missing detail_omitted")
@@ -595,12 +598,28 @@ func TestSwarmSnapshotCache_BackwardCompatDetailEndpointsAndAuth(t *testing.T) {
 	if memResp.Member.Brief != roBeforeBrief || len(memResp.Member.Subscriptions) != roBeforeSubs {
 		t.Fatalf("member detail was unexpectedly stripped: %+v", memResp.Member)
 	}
+	if d := memResp.Member.PinDecision; d.SourceSHA256 == "" || d.Reason == "" || d != snap.Members["w1"].PinDecision {
+		t.Fatalf("missing or changed pin decision in member detail: %+v", d)
+	}
+	for name, want := range map[string]string{"w1": "match", "coordinator": "unavailable"} {
+		rec := h.doRec(http.MethodGet, "/api/swarms/"+snap.SwarmID+"/members/"+name+"/pin-replay", nil)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET %s pin replay status=%d headers=%v", name, rec.Code, rec.Header())
+		}
+		var result map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || len(result) != 2 ||
+			result["public_id"] != snap.Members[name].PublicID || result["status"] != want {
+			t.Fatalf("GET %s pin replay = %s, want %s (err=%v)", name, rec.Body, want, err)
+		}
+	}
 
 	for _, missing := range []string{
 		"/api/swarms/" + snap.SwarmID + "/tasks/nope",
 		"/api/swarms/" + snap.SwarmID + "/members/nope",
+		"/api/swarms/" + snap.SwarmID + "/members/nope/pin-replay",
 		"/api/swarms/swm-missing/tasks/t1",
 		"/api/swarms/swm-missing/members/w1",
+		"/api/swarms/swm-missing/members/w1/pin-replay",
 	} {
 		if rec := h.doRec(http.MethodGet, missing, nil); rec.Code != http.StatusNotFound {
 			t.Fatalf("GET %s = %d, want 404", missing, rec.Code)
@@ -619,6 +638,7 @@ func TestSwarmSnapshotCache_BackwardCompatDetailEndpointsAndAuth(t *testing.T) {
 	for _, p := range []string{
 		"/api/swarms/" + snap.SwarmID + "/tasks/t1",
 		"/api/swarms/" + snap.SwarmID + "/members/w1",
+		"/api/swarms/" + snap.SwarmID + "/members/w1/pin-replay",
 	} {
 		if code, _ := doReqWithHeaders(t, h.Handler, http.MethodGet, p, nil, nil); code != http.StatusUnauthorized {
 			t.Fatalf("unauth GET %s = %d, want 401", p, code)
@@ -640,6 +660,11 @@ func TestSwarmSnapshotCache_BackwardCompatDetailEndpointsAndAuth(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/tasks/t1", true},
 		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/members/w1", true},
+		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/members/w1/pin-replay", true},
+		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/members//pin-replay", false},
+		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/members/../pin-replay", false},
+		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/members/w1/kill/pin-replay", false},
+		{http.MethodPost, "/api/swarms/" + snap.SwarmID + "/members/w1/pin-replay", false},
 		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/tasks/", false},
 		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/members/", false},
 		{http.MethodGet, "/api/swarms/" + snap.SwarmID + "/tasks/..", false},

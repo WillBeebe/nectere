@@ -1,0 +1,36 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "member_quota.fari",
+      "func": "DecideMemberQuota",
+      "output": "member_quota_gen.go"
+    },
+    {
+      "source": "member_admission.fari",
+      "func": "MemberAdmission",
+      "output": "member_admission_gen.go"
+    },
+    {
+      "source": "recovery_policy.fari",
+      "func": "Recovery",
+      "output": "recovery_policy_gen.go"
+    },
+    {
+      "source": "task_state_policy.fari",
+      "func": "TaskState",
+      "output": "task_state_policy_gen.go"
+    },
+    {
+      "source": "swarm_authority.fari",
+      "func": "SwarmAuthority",
+      "output": "swarm_authority_gen.go"
+    },
+    {
+      "source": "cost_tier_upgrade.fari",
+      "func": "DecideCostTierUpgrade",
+      "route": "/upgrade",
+      "output": "cost_tier_upgrade_gen.go"
+    }
+  ]
+}

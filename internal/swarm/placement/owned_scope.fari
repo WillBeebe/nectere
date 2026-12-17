@@ -1,0 +1,15 @@
+fari 2
+# Evaluate each normalized path with the running number of distinct paths.
+# A recursive glob includes the sanitized root marker ".".
+input path ""
+input distinct_count 0
+phrases recursive "**"
+
+multi = match path | distinct_count
+    "."                | _    -> true
+    contains recursive | _    -> true
+    _                  | >= 3 -> true
+    _                  | _    -> false
+end
+answer = a <say> $multi
+serve /multi_file $answer

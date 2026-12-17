@@ -137,7 +137,7 @@ func historicalWireFixture(t *testing.T) []byte {
 						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256" || field.Name == "CounterexampleSHA256") {
 							continue
 						}
-						if typ == reflect.TypeFor[MemberRecord]() && (field.Name == "ActualTransport" || field.Name == "TransportFallback") {
+						if typ == reflect.TypeFor[MemberRecord]() && (field.Name == "ActualTransport" || field.Name == "TransportFallback" || field.Name == "PinDecision") {
 							continue
 						}
 						if typ == reflect.TypeFor[DynamicModelPolicy]() && field.Name == "ParentMidTaskComlinkEnabled" {

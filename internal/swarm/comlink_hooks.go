@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"os"
@@ -34,22 +35,16 @@ const (
 // IsCoordinatorOnlyAttentionKind reports whether an AttentionEvent kind represents
 // an autonomous coordinator-handled outcome rather than a human-actionable blocker.
 func IsCoordinatorOnlyAttentionKind(kind string) bool {
-	out, err := DecideAttentionKindPolicy(DecideAttentionKindPolicyInput{
-		Mode: "coordinator_only",
-		Kind: waveAExactASCII(strings.ToLower(strings.TrimSpace(kind))),
-	})
-	return err == nil && out == "yes"
+	res, err := AttentionCoordinatorOnly(AttentionCoordinatorOnlyInput{Kind: faritext.Keyword(kind)})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 // IsEscalatableAttentionKind reports whether a pending AttentionEvent kind represents
 // a genuine human-actionable escalation (filtering out routine autonomous and
 // coordinator-only events).
 func IsEscalatableAttentionKind(kind string) bool {
-	out, err := DecideAttentionKindPolicy(DecideAttentionKindPolicyInput{
-		Mode: "escalatable",
-		Kind: waveAExactASCII(strings.ToLower(strings.TrimSpace(kind))),
-	})
-	return err == nil && out == "yes"
+	res, err := AttentionEscalatable(AttentionEscalatableInput{Kind: faritext.Keyword(kind)})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 // EscalationEvent describes a genuine human-required blocker surfaced to an escalation bridge.

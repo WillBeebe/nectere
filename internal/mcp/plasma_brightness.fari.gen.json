@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "plasma_brightness.fari",
-      "func": "DecidePlasmaBrightness",
-      "route": "/result",
+      "func": "PlasmaBrightness",
       "output": "plasma_brightness_gen.go"
     }
   ]

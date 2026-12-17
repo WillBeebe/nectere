@@ -11,6 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 )
 
@@ -18,7 +19,7 @@ const defaultExecSidecarURL = "http://127.0.0.1:0"
 
 func isStyle3ExecutableAgent(agentName string) bool {
 	res, err := DecideStyle3ExecutableAgent(DecideStyle3ExecutableAgentInput{
-		Agent: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(agentName))),
+		Agent: faritext.Keyword(agentName),
 	})
 	return err == nil && res.Verdict == "yes"
 }

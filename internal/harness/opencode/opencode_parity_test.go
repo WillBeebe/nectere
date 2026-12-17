@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 )
 
 const openCodeOraclePath = "testdata/opencode_oracle.json"
@@ -143,6 +145,20 @@ func TestOpenCodeOracle(t *testing.T) {
 			}
 		default:
 			t.Fatalf("unknown oracle kind %q", tc.Kind)
+		}
+	}
+}
+
+func TestRateLimitWindowParity(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	for i, message := range []string{
+		strings.Repeat("x", n-5) + "TOO MANY REQUESTS",
+		strings.Repeat("x", n-5) + "rate\x00limit",
+		strings.Repeat("x", n) + "429",
+		strings.Repeat(" ", n) + "429",
+	} {
+		if got, want := isRateLimitText(message), origIsRateLimitText(message); got != want {
+			t.Errorf("window case %d: got %v, want %v", i, got, want)
 		}
 	}
 }

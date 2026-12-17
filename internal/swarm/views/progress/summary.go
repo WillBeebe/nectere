@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -34,46 +35,17 @@ func compactOutcome(stats model.EffectiveTaskStats, pending, open int) string {
 // coordinator and are not surfaced as UI blockers.
 func IsUserActionableAttentionKind(kind string) bool {
 	k := strings.ToLower(strings.TrimSpace(kind))
-	san := sanitizeAttentionASCII(k)
-	in := DefaultDecideUserActionableAttentionInput()
-	if len(san) <= 2048 {
-		in.Exact = san
-	} else {
-		in.Exact = "__chunked__"
-	}
-	var res DecideUserActionableAttentionResult
-	for pos := 0; ; {
-		end := min(pos+2048, len(san))
-		in.Text = san[pos:end]
-		if pos > 0 && res.HasQuestion == "yes" {
-			in.PriorQuestion = 1
-		}
-		var err error
-		res, err = DecideUserActionableAttention(in)
+	exact := faritext.Exact(k)
+	for _, text := range faritext.Windows(faritext.Substring(k), len("question")) {
+		actionable, err := DecideUserActionableAttention(DecideUserActionableAttentionInput{Exact: exact, Text: text})
 		if err != nil {
 			return false
 		}
-		if end == len(san) {
-			break
-		}
-		pos += 2048 - 16
-	}
-	return res.Actionable == "yes"
-}
-
-func sanitizeAttentionASCII(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7E {
-			buf := []byte(s)
-			for j := i; j < len(buf); j++ {
-				if buf[j] < 0x20 || buf[j] > 0x7E {
-					buf[j] = '|'
-				}
-			}
-			return string(buf)
+		if actionable {
+			return true
 		}
 	}
-	return s
+	return false
 }
 
 func countPendingActions(attention []model.AttentionEvent) int {

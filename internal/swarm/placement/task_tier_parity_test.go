@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 )
 
 // Original Go word lists and helpers retained verbatim as a test-only second
@@ -147,10 +149,10 @@ func origSuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string
 
 func checkTaskTierParity(t *testing.T, label, taskName, purpose, brief string, ownedPaths, tags []string, readOnly bool) {
 	t.Helper()
-	if _, err := evalTaskTier(taskTierFacts{ownedPaths: ownedPaths, concOnly: true}); err != nil {
-		t.Fatalf("%s: evalTaskTier(scope) err: %v", label, err)
+	if _, err := evalOwnedScope(ownedPaths); err != nil {
+		t.Fatalf("%s: evalOwnedScope err: %v", label, err)
 	}
-	if _, err := evalTaskTier(taskTierFacts{taskName: taskName, purpose: purpose, brief: brief, extra: [][]string{tags, ownedPaths}, ownedPaths: ownedPaths, includeConc: true, concOnly: true}); err != nil {
+	if _, err := evalTaskTier(taskTierFacts{taskName: taskName, purpose: purpose, brief: brief, extra: [][]string{tags, ownedPaths}, includeConc: true, concOnly: true}); err != nil {
 		t.Fatalf("%s: evalTaskTier(conc) err: %v", label, err)
 	}
 	if _, err := evalTaskTier(taskTierFacts{taskName: taskName, purpose: purpose, readOnly: readOnly, includeConc: true}); err != nil {
@@ -331,5 +333,26 @@ func TestTaskTierParityAdversarialAndChunking(t *testing.T) {
 	badASCII.Purpose = "hello\nworld"
 	if _, err := ClassifyTaskTier(badASCII); err == nil {
 		t.Fatal("ClassifyTaskTier accepted non-printable-ASCII string input")
+	}
+}
+
+func TestPlacementTextInputBoundary(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	pad := strings.Repeat("a", n-6)
+	checkTaskTierParity(t, "concurrency-split", "neutral", pad+"high-availability", "", []string{"."}, nil, false)
+	checkTaskTierParity(t, "scope-split", "neutral", "mutex", "", []string{strings.Repeat("a", n-1) + "**/end"}, nil, false)
+	checkTaskTierParity(t, "scope-trailing-dot", "neutral", "mutex", "", []string{strings.Repeat("x", n) + "."}, nil, false)
+	checkTaskTierParity(t, "priority-across-windows", "scout_task", strings.Repeat("x", n+1)+" root-cause", "", nil, nil, false)
+	checkTaskTierParity(t, "single-file", "task", "review", pad+"mutex", []string{"x.go"}, nil, false)
+}
+
+func BenchmarkSingleFileConcurrency(b *testing.B) {
+	purpose := strings.Repeat("Confirm basic forms and associated diagrams without changing modules. ", 80) + "Write tests"
+	paths := []string{"path/to/file.go"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if IsMultiFileConcurrencyTask("test_retry", purpose, "", paths, nil) {
+			b.Fatal("single file classified as multi-file")
+		}
 	}
 }

@@ -33,14 +33,14 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 
 | Agent | Default Role | Mode | Permissions | Artifact |
 | --- | --- | --- | --- | --- |
-| `accord-stage-architect` | `planner` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/accord-stage-architect.md` |
+| `accord-stage-architect` | `accord_compiler` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/accord-stage-architect.md` |
 | `batch-fast-witness` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/batch-fast-witness.md` |
-| `breach-incomplete-salvager` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/breach-incomplete-salvager.md` |
+| `breach-incomplete-salvager` | `healer` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/breach-incomplete-salvager.md` |
 | `capability-auction-dispatcher` | `broker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/capability-auction-dispatcher.md` |
 | `comlink-remote-executor` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/comlink-remote-executor.md` |
 | `constitutional-invariant-guardian` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/constitutional-invariant-guardian.md` |
 | `context-compactor-reducer` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/context-compactor-reducer.md` |
-| `cross-repo-conductor` | `planner` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/cross-repo-conductor.md` |
+| `cross-repo-conductor` | `operator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/cross-repo-conductor.md` |
 | `dag-coordinator` | `coordinator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/dag-coordinator.md` |
 | `dynamic-steering-controller` | `operator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/dynamic-steering-controller.md` |
 | `emergent-knowledge-crystallizer` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/emergent-knowledge-crystallizer.md` |
@@ -55,16 +55,16 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 | `nexum-verifier` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/nexum-verifier.md` |
 | `nexum-worker` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/nexum-worker.md` |
 | `red-team-auditor` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/red-team-auditor.md` |
-| `sandbox-hw-executor` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/sandbox-hw-executor.md` |
+| `sandbox-hw-executor` | `actuator` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/sandbox-hw-executor.md` |
 | `sealed-veto-councilor` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/sealed-veto-councilor.md` |
-| `spec-defect-renegotiator` | `planner` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/spec-defect-renegotiator.md` |
+| `spec-defect-renegotiator` | `broker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/spec-defect-renegotiator.md` |
 | `speculative-hedge-racer` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/speculative-hedge-racer.md` |
 | `split-verdict-mediator` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/split-verdict-mediator.md` |
 | `swarm-researcher` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/swarm-researcher.md` |
 | `synthesizer` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/synthesizer.md` |
-| `topology-dag-refactorer` | `planner` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/topology-dag-refactorer.md` |
-| `workspace-conflict-arbiter` | `planner` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/workspace-conflict-arbiter.md` |
-| `worktree-merge-train` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/worktree-merge-train.md` |
+| `topology-dag-refactorer` | `operator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/topology-dag-refactorer.md` |
+| `workspace-conflict-arbiter` | `broker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/workspace-conflict-arbiter.md` |
+| `worktree-merge-train` | `operator` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/worktree-merge-train.md` |
 
 ## Bundled Zero-Token Style #3 Exec Manifests (`opencode/agents/*/agent.json`, 10 Total)
 

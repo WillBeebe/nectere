@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,7 +75,20 @@ func TestAgentInventoryMatchesPackages(t *testing.T) {
 					file = "agents/" + id + ".toml"
 				}
 			}
-			h := agentFileHash(filepath.Join(root, host, file))
+			path := filepath.Join(root, host, file)
+			if !record.Executable {
+				// A newly generated digest must not bless a stale host role.
+				prompt, err := os.ReadFile(path)
+				noErr(t, err, "read rendered agent profile")
+				label := fmt.Sprintf("`default_role = %q`", d.DefaultRole)
+				if host == "codex" {
+					label = "# Role: " + d.DefaultRole + " | Sandbox:"
+				}
+				if !bytes.Contains(prompt, []byte(label)) {
+					t.Fatalf("%s: expected runtime role %q in generated profile", path, d.DefaultRole)
+				}
+			}
+			h := agentFileHash(path)
 			if h == "" {
 				t.Fatalf("%s missing from host %s", file, host)
 			}

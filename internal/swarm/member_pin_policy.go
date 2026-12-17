@@ -3,47 +3,11 @@ package swarm
 import (
 	"errors"
 	"strings"
+
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
 var errStrictPinAndSpilloverConflict = errors.New("strict_model_pin and allow_spillover are mutually exclusive")
-
-var (
-	fariBoolFalse = []uint16{0}
-	fariBoolTrue  = []uint16{1}
-)
-
-func fariBoolGlyph(b bool) []uint16 {
-	if b {
-		return fariBoolTrue
-	}
-	return fariBoolFalse
-}
-
-func newPinPolicyBaseInput() DecideMemberPinPolicyInput {
-	return DecideMemberPinPolicyInput{
-		Mode:                "pin",
-		RawEmpty:            fariBoolFalse,
-		IsAutoReq:           fariBoolFalse,
-		ExplicitFlag:        fariBoolFalse,
-		AllowSpill:          fariBoolFalse,
-		StrictFlag:          fariBoolFalse,
-		WorkerLike:          fariBoolFalse,
-		VerifierReserve:     fariBoolFalse,
-		PolicyForceStrict:   fariBoolFalse,
-		PolicyAllowSpill:    fariBoolFalse,
-		PolicyWasEmpty:      fariBoolFalse,
-		PolicyExplicitPin:   fariBoolFalse,
-		PolicySoftWorkerPin: fariBoolFalse,
-		ReqExplicitPin:      fariBoolFalse,
-		IsAuto:              fariBoolFalse,
-		LiteCascade:         fariBoolFalse,
-		IsAnthropic:         fariBoolFalse,
-		IsFlashTrust:        fariBoolFalse,
-		AnthropicExhausted:  fariBoolFalse,
-		StrictCrossFamily:   fariBoolFalse,
-		CodexCatalog:        fariBoolFalse,
-	}
-}
 
 type memberPinPolicyInput struct {
 	RawModel         string
@@ -77,86 +41,96 @@ type spawnCascadeSpillInput struct {
 	CodexCatalog             bool
 }
 
+func pinRuleError(err error) error {
+	if err != nil && err.Error() == errStrictPinAndSpilloverConflict.Error() {
+		return errStrictPinAndSpilloverConflict
+	}
+	return err
+}
+
 func validateMemberModelPinFlags(strictModelPin, allowSpillover bool) error {
-	fariIn := newPinPolicyBaseInput()
-	fariIn.Mode = "validate"
-	fariIn.StrictFlag = fariBoolGlyph(strictModelPin)
-	fariIn.AllowSpill = fariBoolGlyph(allowSpillover)
-	if _, err := DecideMemberPinPolicy(fariIn); err != nil {
-		if err.Error() == errStrictPinAndSpilloverConflict.Error() {
-			return errStrictPinAndSpilloverConflict
-		}
-		return err
+	res, err := MemberPinValidate(MemberPinValidateInput{StrictFlag: strictModelPin, AllowSpill: allowSpillover})
+	if err != nil {
+		return pinRuleError(err)
+	}
+	if res.Ruling != "grant" || !res.Value {
+		return errors.New("invalid pin flags")
 	}
 	return nil
 }
 
-// resolveMemberPinPolicy gathers string and role/QC facts and delegates every
-// explicit/strict/soft pin policy choice to the generated Fari 2 program.
 func resolveMemberPinPolicy(in memberPinPolicyInput) (memberPinPolicy, error) {
-	raw := strings.TrimSpace(in.RawModel)
-	fariIn := newPinPolicyBaseInput()
-	fariIn.Mode = "pin"
-	fariIn.RawEmpty = fariBoolGlyph(raw == "")
-	fariIn.IsAutoReq = fariBoolGlyph(strings.EqualFold(raw, "auto") || strings.HasPrefix(strings.ToLower(raw), "auto:"))
-	fariIn.ExplicitFlag = fariBoolGlyph(in.ExplicitModelPin)
-	fariIn.AllowSpill = fariBoolGlyph(in.AllowSpillover)
-	fariIn.StrictFlag = fariBoolGlyph(in.StrictModelPin)
-	fariIn.WorkerLike = fariBoolGlyph(IsWorkerLikeRole(in.Role))
-	fariIn.VerifierReserve = fariBoolGlyph(UsesVerifierReserve(in.EffectiveQC, in.Role))
+	p, _, err := evaluateMemberPinPolicy(in)
+	return p, err
+}
 
-	res, err := DecideMemberPinPolicy(fariIn)
+func evaluateMemberPinPolicy(in memberPinPolicyInput) (memberPinPolicy, model.PinDecision, error) {
+	raw := strings.TrimSpace(in.RawModel)
+	return classifyPin(model.PinFacts{
+		RawEmpty:     raw == "",
+		AutoRequest:  strings.EqualFold(raw, "auto") || strings.HasPrefix(strings.ToLower(raw), "auto:"),
+		ExplicitFlag: in.ExplicitModelPin, StrictFlag: in.StrictModelPin, AllowSpill: in.AllowSpillover,
+		WorkerLike: IsWorkerLikeRole(in.Role), VerifierReserve: UsesVerifierReserve(in.EffectiveQC, in.Role),
+	})
+}
+
+func classifyPin(f model.PinFacts) (memberPinPolicy, model.PinDecision, error) {
+	res, err := MemberPinClassify(MemberPinClassifyInput(f))
 	if err != nil {
-		if err.Error() == errStrictPinAndSpilloverConflict.Error() {
-			return memberPinPolicy{}, errStrictPinAndSpilloverConflict
-		}
-		return memberPinPolicy{}, err
+		return memberPinPolicy{}, model.PinDecision{}, pinRuleError(err)
 	}
-	return memberPinPolicy{
-		WasEmptyModelReq:   res.WasEmpty == "yes",
-		IsAutoReq:          res.IsAuto == "yes",
-		ExplicitPin:        res.ExplicitPin == "yes",
-		StrictPin:          res.StrictPin == "yes",
-		SoftWorkerPin:      res.SoftPin == "yes",
-		ForceStrictNoSpill: res.ForceStrict == "yes",
-		AllowSpillover:     res.AllowSpill == "yes",
-	}, nil
+	if res.Ruling != "grant" || res.Reason == "" {
+		return memberPinPolicy{}, model.PinDecision{}, errors.New("missing model pin ruling")
+	}
+	p := memberPinPolicy{WasEmptyModelReq: f.RawEmpty, IsAutoReq: f.AutoRequest, AllowSpillover: f.AllowSpill}
+	// Decode the policy's closed set of outcomes into the enrollment flags.
+	switch res.Value {
+	case "force_strict", "implicit_strict":
+		p.ExplicitPin, p.StrictPin = true, true
+		p.ForceStrictNoSpill = res.Value == "force_strict"
+	case "soft_worker", "concrete":
+		p.ExplicitPin = true
+		p.SoftWorkerPin = res.Value == "soft_worker"
+	case "automatic", "unset":
+	default:
+		return memberPinPolicy{}, model.PinDecision{}, errors.New("unknown model pin outcome")
+	}
+	return p, model.PinDecision{SourceSHA256: res.SourceSHA256(), Rule: "classify." + res.Value, Outcome: res.Ruling, Reason: res.Reason, Facts: f}, nil
+}
+
+// ReplayMemberPinDecision checks consistency with the compiled policy, without
+// consulting any live state. This does not authenticate the stored facts.
+func ReplayMemberPinDecision(d model.PinDecision) string {
+	if d.SourceSHA256 == "" {
+		return "unavailable"
+	}
+	if d.SourceSHA256 != (MemberPinClassifyResult{}).SourceSHA256() {
+		return "different_source"
+	}
+	_, replayed, err := classifyPin(d.Facts)
+	if err != nil || replayed != d {
+		return "changed"
+	}
+	return "match"
 }
 
 func (p memberPinPolicy) persistedAllowSpillover(codex bool) bool {
-	fariIn := newPinPolicyBaseInput()
-	fariIn.Mode = "persisted"
-	fariIn.PolicyAllowSpill = fariBoolGlyph(p.AllowSpillover)
-	fariIn.PolicySoftWorkerPin = fariBoolGlyph(p.SoftWorkerPin)
-	fariIn.CodexCatalog = fariBoolGlyph(codex)
-	res, err := DecideMemberPinPolicy(fariIn)
-	if err != nil {
-		return false
-	}
-	return res.Persisted == "yes"
+	res, err := MemberPinPersisted(MemberPinPersistedInput{
+		AllowSpill: p.AllowSpillover, SoftWorkerPin: p.SoftWorkerPin, CodexCatalog: codex,
+	})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 func resolveSpawnAllowSpillover(in spawnCascadeSpillInput) bool {
-	fariIn := newPinPolicyBaseInput()
-	fariIn.Mode = "spawn"
-	fariIn.PolicyForceStrict = fariBoolGlyph(in.Policy.ForceStrictNoSpill)
-	fariIn.PolicyAllowSpill = fariBoolGlyph(in.Policy.AllowSpillover)
-	fariIn.PolicyWasEmpty = fariBoolGlyph(in.Policy.WasEmptyModelReq)
-	fariIn.PolicyExplicitPin = fariBoolGlyph(in.Policy.ExplicitPin)
-	fariIn.PolicySoftWorkerPin = fariBoolGlyph(in.Policy.SoftWorkerPin)
-	fariIn.ReqExplicitPin = fariBoolGlyph(in.ReqExplicitModelPin)
-	fariIn.IsAuto = fariBoolGlyph(in.IsAuto)
-	fariIn.LiteCascade = fariBoolGlyph(IsLiteCascadeQuery(in.RequestedModel))
-	fariIn.VerifierReserve = fariBoolGlyph(UsesVerifierReserve(in.EffectiveQC, in.Role))
-	fariIn.IsAnthropic = fariBoolGlyph(inferModelFamily("", "", in.RequestedModel) == "anthropic")
-	fariIn.IsFlashTrust = fariBoolGlyph(in.IsFlashTrustWorker)
-	fariIn.AnthropicExhausted = fariBoolGlyph(in.AnthropicFamilyExhausted)
-	fariIn.StrictCrossFamily = fariBoolGlyph(in.RequireStrictCrossFamily)
-	fariIn.CodexCatalog = fariBoolGlyph(in.CodexCatalog)
-
-	res, err := DecideMemberPinPolicy(fariIn)
-	if err != nil {
-		return false
-	}
-	return res.SpawnSpill == "yes"
+	res, err := MemberPinSpawnSpillover(MemberPinSpawnSpilloverInput{
+		ForceStrict: in.Policy.ForceStrictNoSpill, AllowSpill: in.Policy.AllowSpillover,
+		WasEmpty: in.Policy.WasEmptyModelReq, ExplicitPin: in.Policy.ExplicitPin,
+		SoftWorkerPin: in.Policy.SoftWorkerPin, RequestedPin: in.ReqExplicitModelPin,
+		Automatic: in.IsAuto, LiteCascade: IsLiteCascadeQuery(in.RequestedModel),
+		VerifierReserve: UsesVerifierReserve(in.EffectiveQC, in.Role),
+		Anthropic:       inferModelFamily("", "", in.RequestedModel) == "anthropic",
+		FlashTrust:      in.IsFlashTrustWorker, AnthropicExhausted: in.AnthropicFamilyExhausted,
+		StrictCrossFamily: in.RequireStrictCrossFamily, CodexCatalog: in.CodexCatalog,
+	})
+	return err == nil && res.Ruling == "grant" && res.Value
 }

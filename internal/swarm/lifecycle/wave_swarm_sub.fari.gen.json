@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "dependencies.fari",
-      "func": "DecideLifecycleStatus",
-      "route": "/match",
+      "func": "DecideLifecycle",
       "output": "dependencies_gen.go"
     },
     {
@@ -15,8 +14,7 @@
     },
     {
       "source": "surgery_validation.fari",
-      "func": "DecideSurgeryEligibility",
-      "route": "/allowed",
+      "func": "DecideSurgery",
       "output": "surgery_validation_gen.go"
     }
   ]

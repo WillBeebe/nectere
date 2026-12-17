@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/lineage"
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -359,21 +360,20 @@ func (m *Manager) isCoordinatorOrAncestor(ls *liveSwarm, callerConvID string) bo
 	return false
 }
 
-func evalLineageToolPolicy(mode, toolName, action string) bool {
-	res, err := DecideLineageToolPolicy(DecideLineageToolPolicyInput{
-		Mode:   mode,
-		Tool:   fariExactASCIIToken(strings.ToLower(strings.TrimSpace(toolName))),
-		Action: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(action))),
-	})
-	return err == nil && res.Verdict == "yes"
-}
-
 func isReadOnlyToolAction(toolName, action string) bool {
-	return evalLineageToolPolicy("read_only", toolName, action)
+	res, err := LineageToolReadOnly(LineageToolReadOnlyInput{
+		Tool:   faritext.Keyword(toolName),
+		Action: faritext.Keyword(action),
+	})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 func isCoordinatorOnlyToolAction(toolName, action string) bool {
-	return evalLineageToolPolicy("coordinator_only", toolName, action)
+	res, err := LineageToolCoordinatorOnly(LineageToolCoordinatorOnlyInput{
+		Tool:   faritext.Keyword(toolName),
+		Action: faritext.Keyword(action),
+	})
+	return err != nil || res.Ruling != "grant" || res.Value
 }
 
 // ResolveTargetSwarm deterministically resolves the target swarm ID for a tool call

@@ -907,9 +907,15 @@
       && (Array.isArray(cached.reviews) ? cached.reviews.length : 0) === (Array.isArray(compact.reviews) ? compact.reviews.length : 0);
   }
 
+  function memberNeedsHydration(m) {
+    return Boolean(m && (m.brief_omitted || m.subscriptions_omitted || m.pin_decision_omitted || m.detail_omitted));
+  }
+
   function memberDetailVersionMatches(cached, compact) {
     if (!cached || !compact) return false;
-    return String(cached.updated_at || '') === String(compact.updated_at || '')
+    return String(cached.public_id || '') === String(compact.public_id || '')
+      && Boolean(cached.pin_decision) === Boolean(compact.pin_decision_omitted || compact.pin_decision)
+      && String(cached.updated_at || '') === String(compact.updated_at || '')
       && Number(cached.generation || 0) === Number(compact.generation || 0)
       && String(cached.last_active_at || '') === String(compact.last_active_at || '')
       && String(cached.state || '') === String(compact.state || '')
@@ -991,10 +997,9 @@
       const cacheKey = `${sid}:member:${mName}`;
       const cachedRec = inspectedDetailCache.get(cacheKey);
       const prevMem = prevSame?.members?.[mName];
-      const hasPrevFull = Boolean(prevMem && !prevMem.brief_omitted && !prevMem.subscriptions_omitted);
-      const fullCandidate = hasPrevFull ? prevMem
-        : (cachedRec?.detail && !cachedRec.detail.brief_omitted && !cachedRec.detail.subscriptions_omitted ? cachedRec.detail : null);
-      if (compactMem.brief_omitted || compactMem.subscriptions_omitted) {
+      const fullCandidate = prevMem && !memberNeedsHydration(prevMem) ? prevMem
+        : (cachedRec?.detail && !memberNeedsHydration(cachedRec.detail) ? cachedRec.detail : null);
+      if (memberNeedsHydration(compactMem)) {
         if (fullCandidate && memberDetailVersionMatches(fullCandidate, compactMem)) {
           const mergedMem = {
             ...fullCandidate,
@@ -1003,6 +1008,7 @@
               ? { brief: fullCandidate.brief, brief_omitted: false } : {}),
             ...(compactMem.subscriptions_omitted && Array.isArray(fullCandidate.subscriptions)
               ? { subscriptions: fullCandidate.subscriptions, subscriptions_omitted: false } : {}),
+            ...(compactMem.pin_decision_omitted ? { pin_decision_omitted: false } : {}),
           };
           outMembers = outMembers || { ...nextSw.members };
           outMembers[mName] = mergedMem;
@@ -1495,6 +1501,7 @@
   }
 
   Object.assign(C, {
+    memberNeedsHydration,
     WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, resolveRootOrigin, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
   });
 })(window);

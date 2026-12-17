@@ -16,6 +16,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/nodesched"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -302,7 +303,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	var modelEnum, modelLabel, cascadeNote, cascadeWarn, bucketID, originalModel string
 	var fallbackFrom3P bool
 	rawReqModel := strings.TrimSpace(req.Model)
-	pinPolicy, err := resolveMemberPinPolicy(memberPinPolicyInput{
+	pinPolicy, pinDecision, err := evaluateMemberPinPolicy(memberPinPolicyInput{
 		RawModel:         rawReqModel,
 		Role:             role,
 		EffectiveQC:      effectiveQC,
@@ -993,6 +994,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	initialModel := ""
 	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken {
 		initialModel = nonEmpty(requestedModel, nonEmpty(modelEnum, modelLabel))
+	} else {
+		// Exec and zero-token members have no model placement to explain.
+		pinDecision = model.PinDecision{}
 	}
 	codexMember := memberHostKind == harness.HostCodex || (memberHostKind == "" && codexCatalog)
 	rec := &MemberRecord{
@@ -1007,6 +1011,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		ForkRootConvID:    forkRootConvID,
 		PublicID:          pub.ID(),
 		ModelRequested:    requestedModel,
+		PinDecision:       pinDecision,
 		ModelEnum:         modelEnum,
 		ModelLabel:        modelLabel,
 		ModelFamily:       modelFamily,

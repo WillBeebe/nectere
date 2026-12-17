@@ -115,22 +115,6 @@ func IsDecisionEvalOp(op string) bool {
 	return op == OpDecisionEval || op == OpDecisionEvalResp
 }
 
-// bridgeAMaxTextBytes matches limits.V1.LiteralBytes enforced by generated Fari 2
-// string-input encoders (2,048 printable ASCII bytes).
-const bridgeAMaxTextBytes = 2048
-
-func bridgeAPrintableASCII(s string) bool {
-	if len(s) > bridgeAMaxTextBytes {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return false
-		}
-	}
-	return true
-}
-
 // IsKnownFederationOp reports whether op is a registered Comlink wire op across
 // core execution, workspace bus, packet mesh, custody, remote control (Track 2),
 // or remote decision evaluation (Track 4).
@@ -138,8 +122,8 @@ func IsKnownFederationOp(op string) bool {
 	if !bridgeAPrintableASCII(op) {
 		return false
 	}
-	out, err := DecideBridgeAFederation(DecideBridgeAFederationInput{Mode: "known_op", Raw: op})
-	return err == nil && out == "yes"
+	out, err := DecideBridgeAFederationKnownOp(DecideBridgeAFederationKnownOpInput{Raw: op})
+	return err == nil && out.Result
 }
 
 func parseEnvTruthy(raw string) bool {
@@ -147,8 +131,8 @@ func parseEnvTruthy(raw string) bool {
 	if !bridgeAPrintableASCII(norm) {
 		return false
 	}
-	out, err := DecideBridgeAFederation(DecideBridgeAFederationInput{Mode: "env_truthy", Raw: norm})
-	return err == nil && out == "yes"
+	out, err := DecideBridgeAFederationEnvTruthy(DecideBridgeAFederationEnvTruthyInput{Raw: norm})
+	return err == nil && out.Result
 }
 
 func comlinkDualLaneFromEnv() bool {

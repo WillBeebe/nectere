@@ -334,7 +334,7 @@ func TestPlacementWaveParityAll14Sites(t *testing.T) {
 		"explore", "exploratory", "scout", "summary", "summarize", "extract", "triage",
 		"fast", "simple", "boilerplate", "lint", "standard", "medium", "normal", "med",
 		"t1", "tier2", "complex", "high", "hard", "t2", "tier3", "critical", "big",
-		"pro", "max", "top", "frontier", "t3", "tier4", nonFariTextSentinel,
+		"pro", "max", "top", "frontier", "t3", "tier4", "__non_fari_text__", "!",
 	}
 	t.Run("CostTierRank_and_CostTierWeight", func(t *testing.T) {
 		cases := 0
@@ -375,8 +375,8 @@ func TestPlacementWaveParityAll14Sites(t *testing.T) {
 		for range 2500 {
 			check(genFuzzInt(rng))
 		}
-		if res, err := DecidePolicyTier(DecidePolicyTierInput{Mode: "clamp_rank", Rank: math.MaxUint64}); err != nil || res != "4" {
-			t.Fatalf("MaxUint64 clamp_rank=(%q,%v)", res, err)
+		if res, err := PolicyTierClampRank(PolicyTierClampRankInput{Rank: math.MaxUint64}); err != nil || res.Ruling != "grant" || res.Value != "4" {
+			t.Fatalf("MaxUint64 clamp_rank=(%+v,%v)", res, err)
 		}
 		t.Logf("cases=%d", cases)
 	})
@@ -572,10 +572,10 @@ func TestPlacementWaveParityAll14Sites(t *testing.T) {
 			check(c, rng.IntN(2) == 0)
 		}
 		if res, err := DecideCandidateHealthy(DecideCandidateHealthyInput{
-			Disabled: fariBoolFalse, BucketFrozen: fariBoolFalse,
-			Recent429s: math.MaxUint64, Degraded: fariBoolFalse, AllowDegraded: fariBoolTrue,
-		}); err != nil || res != "no" {
-			t.Fatalf("MaxUint64 Recent429s=(%q,%v)", res, err)
+			Disabled: false, BucketFrozen: false,
+			Recent429s: math.MaxUint64, Degraded: false, AllowDegraded: true,
+		}); err != nil || res {
+			t.Fatalf("MaxUint64 Recent429s=(%t,%v)", res, err)
 		}
 		t.Logf("cases=%d", cases)
 	})

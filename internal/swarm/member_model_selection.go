@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
@@ -386,10 +387,11 @@ func (m *Manager) memberStepAnnealingPolicyLocked(ls *liveSwarm, mem *MemberReco
 	if ls == nil || !ls.aggregate.Hydrated() || mem == nil || mem.State == MemberStateKilled {
 		return false, 0
 	}
-	if mem.Name == RoleCoordinator || mem.Role == RoleCoordinator || mem.Role == RoleVerifier || UsesVerifierReserve(mem.QuotaClass, mem.Role) {
+	if mem.Name == RoleCoordinator || mem.Role == RoleCoordinator || mem.Role == RoleVerifier || mem.Transport == TransportExec {
 		return false, 0
 	}
-	if mem.Transport == TransportExec || EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken {
+	quota := resolveMemberQuota(mem.QuotaClass, mem.Role)
+	if quota.UsesReserve || quota.ZeroTokenExec {
 		return false, 0
 	}
 	if mem.ExplicitModelPin && (!mem.AllowSpillover || m.isCodexMember(mem)) {
@@ -493,19 +495,17 @@ func (m *Manager) tryAnnealMemberModelLocked(ls *liveSwarm, mem *MemberRecord, t
 }
 
 func isTrivialReadOnlyScoutMemberOrTask(mem *MemberRecord, rec *TaskRecord) bool {
-	in := DecideMemberModelSelectionInput{Mode: "trivial_scout", MemPresent: fariBoolFalse, RecPresent: fariBoolFalse, RecReadOnly: fariBoolFalse, MinRankNeg: fariBoolFalse}
+	var in MemberSelectionTrivialScoutInput
 	if mem != nil {
-		in.MemPresent = fariBoolTrue
-		in.MemAgent = waveCFoldTrimExact(mem.Agent)
-		in.MemEffQc = waveCExactASCII(EffectiveQuotaClass(mem.QuotaClass, mem.Role))
+		in.Agent = faritext.Exact(faritext.FoldASCII(strings.TrimSpace(mem.Agent)))
+		in.QuotaClass = faritext.Exact(EffectiveQuotaClass(mem.QuotaClass, mem.Role))
 	}
 	if rec != nil {
-		in.RecPresent = fariBoolTrue
-		in.RecReadOnly = fariBoolGlyph(rec.ReadOnly)
-		in.RecCostTier = waveCFoldTrimExact(rec.CostTier)
+		in.ReadOnly = rec.ReadOnly
+		in.Tier = faritext.Exact(faritext.FoldASCII(strings.TrimSpace(rec.CostTier)))
 	}
-	res, err := DecideMemberModelSelection(in)
-	return err == nil && res == "yes"
+	res, err := MemberSelectionTrivialScout(in)
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 func isSpecDefectOrMissingFileDissent(rec *TaskRecord, assessment string) bool {
@@ -556,10 +556,11 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	if ls.aggregate.IsReworkTaskForMember(mem.Name, taskName) {
 		return false, ""
 	}
-	if mem.Transport == TransportExec || EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken {
+	if mem.Transport == TransportExec || mem.Role == RoleVerifier {
 		return false, ""
 	}
-	if mem.Role == RoleVerifier || UsesVerifierReserve(mem.QuotaClass, mem.Role) {
+	quota := resolveMemberQuota(mem.QuotaClass, mem.Role)
+	if quota.ZeroTokenExec || quota.UsesReserve {
 		return false, ""
 	}
 	codex := m.isCodexMember(mem)
@@ -660,7 +661,7 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 			if bc.IsBucketFrozen(newBid) {
 				return false, ""
 			}
-			if !UsesVerifierReserve(mem.QuotaClass, mem.Role) && bc.IsVerifierReserveActive(newBid) {
+			if bc.IsVerifierReserveActive(newBid) {
 				return false, ""
 			}
 		}
@@ -1213,21 +1214,16 @@ func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclien
 	return dec, nil
 }
 
-// gateWorkerBucketForDispatchLocked checks whether chosen's bucket/family is frozen,
-// verifier-reserve-blocked, degraded, or congested, attempting lock-safe horizontal
-// spillover from cached models before reporting whether dispatch must be deferred.
+// annealMinRank returns the minimum rank allowed after annealing.
 func annealMinRank(costTier string) int {
-	minRank := CostTierRank(costTier)
-	in := DecideMemberModelSelectionInput{Mode: "anneal_min_rank", MemPresent: fariBoolFalse, RecPresent: fariBoolFalse, RecReadOnly: fariBoolFalse, MinRankNeg: fariBoolGlyph(minRank < 0)}
-	if minRank >= 0 {
-		in.MinRank = uint64(minRank)
-	}
-	if res, err := DecideMemberModelSelection(in); err == nil {
-		if v, convErr := strconv.Atoi(res); convErr == nil {
+	rank := CostTierRank(costTier)
+	res, err := MemberSelectionAnnealMinRank(MemberSelectionAnnealMinRankInput{Rank: uint64(rank)})
+	if err == nil && res.Ruling == "grant" {
+		if v, convErr := strconv.Atoi(res.Value); convErr == nil {
 			return v
 		}
 	}
-	return minRank
+	return rank
 }
 
 func (m *Manager) recordBucket429(bucketID, family string) int {

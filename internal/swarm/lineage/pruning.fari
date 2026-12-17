@@ -1,45 +1,43 @@
 fari 2
-# Swarm admission-queue idle pause rule and multi-swarm wake mode policy
-# for lineage/pruning.go.
 
-input mode "queued"
-input has_active_task 0
-input has_queued_task 0
-input has_ready_unclaimed 0
-input tree_at_concurrent_cap 0
-input has_idle_comlink_worker 0
-input local_at_active_cap 0
-input quota_constrained 0
-input bucket_has_waiters 0
-
-input has_child_coord 0
-input has_depth 0
-input role ""
-input has_override 0
-
-queued = match mode | has_active_task | has_queued_task | has_ready_unclaimed | tree_at_concurrent_cap | has_idle_comlink_worker | local_at_active_cap | quota_constrained | bucket_has_waiters
-    "queued" | 1 | _ | _ | _ | _ | _ | _ | _ -> "no"
-    "queued" | _ | 1 | _ | _ | _ | _ | _ | _ -> "yes"
-    "queued" | _ | _ | 0 | _ | _ | _ | _ | _ -> "no"
-    "queued" | _ | _ | _ | 1 | _ | _ | _ | _ -> "yes"
-    "queued" | _ | _ | _ | _ | 1 | _ | _ | _ -> "no"
-    "queued" | _ | _ | _ | _ | _ | 1 | _ | _ -> "yes"
-    "queued" | _ | _ | _ | _ | _ | _ | 1 | _ -> "yes"
-    "queued" | _ | _ | _ | _ | _ | _ | _ | 1 -> "yes"
-    _        | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+# Pause the idle clock only when admission blocks all work. An idle Comlink
+# worker bypasses local caps but cannot bypass the tree-wide cap.
+decision queued
+    input has_active_task false
+    input has_queued_task false
+    input has_ready_unclaimed false
+    input tree_at_concurrent_cap false
+    input has_idle_comlink_worker false
+    input local_at_active_cap false
+    input quota_constrained false
+    input bucket_has_waiters false
+    queued = match has_active_task | has_queued_task | has_ready_unclaimed | tree_at_concurrent_cap | has_idle_comlink_worker | local_at_active_cap | quota_constrained | bucket_has_waiters
+        true | _    | _     | _    | _    | _    | _    | _    -> false
+        _    | true | _     | _    | _    | _    | _    | _    -> true
+        _    | _    | false | _    | _    | _    | _    | _    -> false
+        _    | _    | _     | true | _    | _    | _    | _    -> true
+        _    | _    | _     | _    | true | _    | _    | _    -> false
+        _    | _    | _     | _    | _    | true | _    | _    -> true
+        _    | _    | _     | _    | _    | _    | true | _    -> true
+        _    | _    | _     | _    | _    | _    | _    | true -> true
+        _    | _    | _     | _    | _    | _    | _    | _    -> false
+    end
+    answer = a <say> $queued
+    serve /queued $answer
 end
 
-wake_mode = match mode | has_child_coord | has_depth | role | has_override
-    "wake_mode" | 1 | 1 | "coordinator" | _ -> "events"
-    "wake_mode" | 1 | _ | _             | _ -> "mentions"
-    "wake_mode" | _ | _ | _             | 1 -> "override"
-    "wake_mode" | _ | _ | "coordinator" | _ -> "events"
-    "wake_mode" | _ | _ | _             | _ -> "mentions"
-    _           | _ | _ | _             | _ -> "mentions"
+decision wake
+    input has_child_coord false
+    input has_depth false
+    input role ""
+    input has_override false
+    wake_mode = match has_child_coord | has_depth | role | has_override
+        true | true | "coordinator" | _    -> "events"
+        true | _    | _             | _    -> "mentions"
+        _    | _    | _             | true -> "override"
+        _    | _    | "coordinator" | _    -> "events"
+        _    | _    | _             | _    -> "mentions"
+    end
+    answer = a <say> $wake_mode
+    serve /wake_mode $answer
 end
-
-f_q = a <say> $queued
-serve /queued $f_q
-
-f_w = a <say> $wake_mode
-serve /wake_mode $f_w

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 )
 
 const driverOraclePath = "testdata/driver_oracle.json"
@@ -92,6 +94,22 @@ func TestDriverOracle(t *testing.T) {
 		}
 		if got := origInferRoleFromKind(tc.Kind); got != tc.WantRole {
 			t.Fatalf("case %d orig (%q): got %q, want %q", i, tc.Kind, got, tc.WantRole)
+		}
+	}
+}
+
+func TestDriverRoleWindowParity(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	for i, kind := range []string{
+		strings.Repeat("x", n-len("error")) + "error",
+		"  " + strings.Repeat("x", n-5) + "PLANNER_RESPONSE  ",
+		"user_message" + strings.Repeat("x", n) + "function_call",
+		"system" + strings.Repeat("x", 2*n) + "USER_INPUT",
+		strings.Repeat("x", n) + "assistant",
+		strings.Repeat("x", n-4) + "user\x00_input",
+	} {
+		if got, want := inferRoleFromKind(kind), origInferRoleFromKind(kind); got != want {
+			t.Errorf("window case %d: got %q, want %q", i, got, want)
 		}
 	}
 }

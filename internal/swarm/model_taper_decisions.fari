@@ -1,54 +1,46 @@
 fari 2
-# Model taper protection decisions:
-#   mode="hard_pinned": isMemberHardPinnedFromTaper
-#   mode="start_protected": isMemberProtectedFromStartTaper
-#   mode="mid_protected": isMemberProtectedFromTaper
+# Start protection applies to mid-task tapering as well.
 
-input mode                  "hard_pinned"
-input mem_present           <00>
-input explicit_pin          <00>
-input allow_spill           <00>
-input mem_state             ""
-input mem_name              ""
-input mem_role              ""
-input mem_transport         ""
-input uses_verifier_reserve <00>
-input eff_qc                ""
-input is_exec_conv          <00>
-input start_protected       <00>
-input is_comlink            <00>
-input parent_mid_comlink    <00>
-
-if mode == "hard_pinned"
-    res = match mem_present | explicit_pin | allow_spill
-        <01> | <01> | <00> -> "yes"
-        _    | _    | _    -> "no"
+decision hard_pinned
+    input member_present false
+    input explicit_pin false
+    input allow_spillover false
+    match member_present | explicit_pin | allow_spillover
+        true | true | false -> grant true
+        _    | _    | _     -> grant false
     end
-    f = a <say> $res
-    serve /result $f
-else
-    if mode == "start_protected"
-        res = match mem_present | mem_state | mem_name | mem_role | mem_transport | uses_verifier_reserve | eff_qc | is_exec_conv
-            <00> | _        | _             | _             | _      | _    | _            | _    -> "yes"
-            _    | "killed" | _             | _             | _      | _    | _            | _    -> "yes"
-            _    | _        | "coordinator" | _             | _      | _    | _            | _    -> "yes"
-            _    | _        | _             | "coordinator" | _      | _    | _            | _    -> "yes"
-            _    | _        | _             | "verifier"    | _      | _    | _            | _    -> "yes"
-            _    | _        | _             | _             | _      | <01> | _            | _    -> "yes"
-            _    | _        | _             | _             | "exec" | _    | _            | _    -> "yes"
-            _    | _        | _             | _             | _      | _    | "zero_token" | _    -> "yes"
-            _    | _        | _             | _             | _      | _    | _            | <01> -> "yes"
-            _    | _        | _             | _             | _      | _    | _            | _    -> "no"
-        end
-        f = a <say> $res
-        serve /result $f
-    else
-        res = match start_protected | is_comlink | parent_mid_comlink
-            <01> | _    | _    -> "yes"
-            _    | <01> | <00> -> "yes"
-            _    | _    | _    -> "no"
-        end
-        f = a <say> $res
-        serve /result $f
+end
+
+decision start_protected
+    input member_present false
+    input state ""
+    input name ""
+    input role ""
+    input transport ""
+    input uses_verifier_reserve false
+    input quota_class ""
+    input is_exec_conv false
+    match member_present | state | name | role | transport | uses_verifier_reserve | quota_class | is_exec_conv
+        false | _        | _             | _             | _      | _    | _            | _    -> grant true
+        _     | "killed" | _             | _             | _      | _    | _            | _    -> grant true
+        _     | _        | "coordinator" | _             | _      | _    | _            | _    -> grant true
+        _     | _        | _             | "coordinator" | _      | _    | _            | _    -> grant true
+        _     | _        | _             | "verifier"    | _      | _    | _            | _    -> grant true
+        _     | _        | _             | _             | _      | true | _            | _    -> grant true
+        _     | _        | _             | _             | "exec" | _    | _            | _    -> grant true
+        _     | _        | _             | _             | _      | _    | "zero_token" | _    -> grant true
+        _     | _        | _             | _             | _      | _    | _            | true -> grant true
+        _     | _        | _             | _             | _      | _    | _            | _    -> grant false
+    end
+end
+
+decision mid_protected
+    input start_protected false
+    input is_comlink false
+    input parent_mid_comlink false
+    match start_protected | is_comlink | parent_mid_comlink
+        true | _    | _     -> grant true
+        _    | true | false -> grant true
+        _    | _    | _     -> grant false
     end
 end

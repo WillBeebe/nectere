@@ -2,24 +2,23 @@ package model
 
 import (
 	"strings"
+
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
 func InferModelFamily(label, enum, requested string) string {
 	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
-	san := sanitizeFariModelText(joined)
-	chunks := chunkFariModelText(san, 2048, 32)
-	in := DefaultDecideModelFamilyInput()
 	var res DecideModelFamilyResult
-	for i, ch := range chunks {
-		in.Text = ch
-		if i > 0 {
-			in.PriorAnth = yesUint(res.Anth)
-			in.PriorGoogle = yesUint(res.Google)
-			in.PriorOpenai = yesUint(res.Openai)
-			in.PriorComposer = yesUint(res.Composer)
-		}
+	// The longest provider marker ("pro-orchestrator") spans 16 bytes.
+	for _, text := range faritext.Windows(faritext.Substring(joined), 16) {
 		var err error
-		res, err = DecideModelFamily(in)
+		res, err = DecideModelFamily(DecideModelFamilyInput{
+			Text:          text,
+			PriorAnth:     res.Anth,
+			PriorGoogle:   res.Google,
+			PriorOpenai:   res.Openai,
+			PriorComposer: res.Composer,
+		})
 		if err != nil {
 			return "other"
 		}
@@ -28,45 +27,6 @@ func InferModelFamily(label, enum, requested string) string {
 		return "other"
 	}
 	return res.Family
-}
-
-func yesUint(v string) uint64 {
-	if v == "yes" {
-		return 1
-	}
-	return 0
-}
-
-func sanitizeFariModelText(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7E {
-			buf := []byte(s)
-			for j := i; j < len(buf); j++ {
-				if buf[j] < 0x20 || buf[j] > 0x7E {
-					buf[j] = '|'
-				}
-			}
-			return string(buf)
-		}
-	}
-	return s
-}
-
-func chunkFariModelText(s string, maxBytes, overlap int) []string {
-	if len(s) <= maxBytes {
-		return []string{s}
-	}
-	step := maxBytes - overlap
-	var chunks []string
-	for pos := 0; pos < len(s); {
-		end := min(pos+maxBytes, len(s))
-		chunks = append(chunks, s[pos:end])
-		if end == len(s) {
-			break
-		}
-		pos += step
-	}
-	return chunks
 }
 
 func NormalizeMemberName(s string) string {

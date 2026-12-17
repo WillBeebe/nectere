@@ -5,6 +5,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 )
 
 // Original pre-port Go implementations retained verbatim from policy.go
@@ -383,7 +385,7 @@ func TestReviewPolicyParityGeneratedCorpus(t *testing.T) {
 			sb.WriteString(frags[rng.IntN(len(frags))])
 		}
 		if rng.IntN(20) == 0 {
-			// Span past the 2,048-byte Fari text chunk limit with an extra fragment after padding.
+			// Exercise a multi-kilobyte message with an extra fragment after padding.
 			sb.WriteString(strings.Repeat("x", 2100))
 			sb.WriteString(frags[rng.IntN(len(frags))])
 		}
@@ -533,5 +535,68 @@ func BenchmarkOrigHasQuotaExhaustedText(b *testing.B) {
 func BenchmarkHasQuotaExhaustedText(b *testing.B) {
 	for b.Loop() {
 		benchSinkBool = hasQuotaExhaustedText(benchSampleText)
+	}
+}
+
+// Project individual flags for comparison with the original Go predicates.
+func isInfraCredentialText(low string) bool {
+	res, err := evalInfraText(low, false)
+	return err == nil && res.Cred
+}
+
+func isInfraTimeoutText(low string, isFailedSafely bool) bool {
+	res, err := evalInfraText(low, isFailedSafely)
+	return err == nil && res.Timeout
+}
+
+func isInfraCodeSyncOrWorktreeText(low string, isFailedSafely bool) bool {
+	res, err := evalInfraText(low, isFailedSafely)
+	return err == nil && res.Codesync
+}
+
+func isInfraRemoteExecutionText(low string, isFailedSafely bool) bool {
+	res, err := evalInfraText(low, isFailedSafely)
+	return err == nil && res.Remote
+}
+
+// hasQuotaExhaustedText reports whether normalized lowercase text contains an
+// explicit quota-exhaustion or HTTP 429 marker.
+func hasQuotaExhaustedText(low string) bool {
+	res, err := evalInfraText(low, false)
+	return err == nil && res.Quota
+}
+
+func TestInfraTextInputBoundary(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	for _, tc := range []struct {
+		label, text string
+		failed      bool
+	}{
+		{"split_marker", strings.Repeat("x", n-7) + "remote verifier sendusercascademessage failed", false},
+		{"late_exclusion", "timed out " + strings.Repeat("x", n) + " go test", true},
+		{"late_cue", "remote worker " + strings.Repeat("x", n) + " executor error", true},
+		{"late_marker", "panicked " + strings.Repeat("x", n) + " remote verifier", false},
+		{"three_windows", "deliverable git worktree " + strings.Repeat("x", 2*n) + " missing", false},
+	} {
+		checkInfraParity(t, tc.label, tc.text, tc.failed)
+	}
+	const prefix = "fail-closed dissent: remote verifier execution failed: "
+	report := prefix + strings.Repeat("x", n-len(prefix)-4) + "HTTP 429"
+	if !IsQuotaExhaustedReview(report) || IsQuotaExhaustedReview(report+" code_sync") {
+		t.Fatal("quota marker across input windows or later exclusion misclassified")
+	}
+	worker := "remote worker " + strings.Repeat("x", n) + " timed out: quota exceeded"
+	if !IsQuotaExhaustedWorkReport("", worker) || IsQuotaExhaustedWorkReport("", worker+" packet_mesh") {
+		t.Fatal("remote worker quota marker or later exclusion misclassified")
+	}
+}
+
+func BenchmarkQuotaReviewLong(b *testing.B) {
+	assessment := "fail-closed dissent: remote verifier execution failed: " + strings.Repeat("many details to process ", 300) + "HTTP 429"
+	b.ReportAllocs()
+	for b.Loop() {
+		if !IsQuotaExhaustedReview(assessment) {
+			b.Fatal("quota marker missed")
+		}
 	}
 }

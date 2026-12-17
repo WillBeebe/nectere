@@ -123,3 +123,26 @@ func BenchmarkOrigIsUserActionableAttentionKind(b *testing.B) {
 		_ = origIsUserActionableAttentionKind(inputs[i%len(inputs)])
 	}
 }
+
+func TestAttentionKindInputWindows(t *testing.T) {
+	const width = 64 << 10
+	// A final window can equal a reserved kind without the whole input
+	// matching that kind. Only the complete kind controls exact matching.
+	prefix := strings.Repeat("x", width-len("question"))
+	for _, tc := range []struct {
+		name string
+		kind string
+		want bool
+	}{
+		{"split", strings.Repeat("x", width-1) + "Question", true},
+		{"early", "question" + strings.Repeat("x", 2*width), true},
+		{"late", strings.Repeat("x", 2*width) + "question", true},
+		{"partial-permission", prefix + "pending_permission", false},
+		{"partial-answered", prefix + "question_answered", true},
+		{"invalid-separator", strings.Repeat("x", width-3) + "que\nstion", false},
+	} {
+		if got := IsUserActionableAttentionKind(tc.kind); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

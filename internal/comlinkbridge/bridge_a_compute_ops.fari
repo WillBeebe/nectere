@@ -1,22 +1,25 @@
 fari 2
-# Paired-host compute op classification for compute_ops.go:
-#   mode = "compute" -> IsComputeOp
-#   mode = "scoped"  -> isComputeScopedAllowedOp
-# Case-sensitive exact match; Go guards length > 2048 or non-printable ASCII as "no".
-
-input mode "compute"
-input op   ""
+# Exact operation names for compute routing and compute-only peers.
 
 set compute_ops "compute_req compute_resp"
 set compute_scoped_ops "host_hello host_heartbeat host_capacity compute_req compute_resp"
 
-allowed = match mode | op
-    "compute" | in compute_ops        -> "yes"
-    "compute" | _                     -> "no"
-    "scoped"  | in compute_scoped_ops -> "yes"
-    "scoped"  | _                     -> "no"
-    _         | _                     -> fail "unknown compute ops mode"
+decision compute
+    input op ""
+    accept = match op
+        in compute_ops -> true
+        _ -> false
+    end
+    result = a <say> $accept
+    serve /allowed $result
 end
 
-res = a <say> $allowed
-serve /allowed $res
+decision scoped
+    input op ""
+    accept = match op
+        in compute_scoped_ops -> true
+        _ -> false
+    end
+    result = a <say> $accept
+    serve /allowed $result
+end

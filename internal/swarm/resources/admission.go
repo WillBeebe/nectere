@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
@@ -400,15 +401,7 @@ func NewFamilyAdmission(maxLocal int) *FamilyAdmission {
 }
 
 func NormalizeFamily(family string) string {
-	in := DefaultDecideAdmissionPolicyInput()
-	in.Mode = "family"
-	norm := strings.ToLower(strings.TrimSpace(family))
-	if len(norm) <= 2048 && isPrintableASCII(norm) {
-		in.Family = norm
-	} else {
-		in.Family = "__invalid__"
-	}
-	res, err := DecideAdmissionPolicy(in)
+	res, err := DecideAdmissionFamily(DecideAdmissionFamilyInput{Family: faritext.Keyword(family)})
 	if err != nil || res.Family == "none" {
 		return ""
 	}
@@ -519,54 +512,18 @@ func (c *FamilyAdmission) UpdateObservationsSeq(seq uint64, models []FamilyObser
 
 func inferUnitFromBucketID(bid string) string {
 	norm := strings.ToLower(strings.TrimSpace(bid))
-	san := sanitizeAdmissionASCII(norm)
-	in := DefaultDecideAdmissionPolicyInput()
-	in.Mode = "unit"
-	var res DecideAdmissionPolicyResult
-	for pos := 0; ; {
-		end := min(pos+2048, len(san))
-		in.Bid = san[pos:end]
-		if pos > 0 && res.Wtu == "yes" {
-			in.PriorWtu = 1
-		}
+	var res DecideAdmissionUnitResult
+	for _, text := range faritext.Windows(faritext.Substring(norm), len("wtu")) {
 		var err error
-		res, err = DecideAdmissionPolicy(in)
-		if err != nil {
+		res, err = DecideAdmissionUnit(DecideAdmissionUnitInput{BucketId: text})
+		if err != nil || res.Unit == "" {
 			return "calls"
 		}
-		if end == len(san) {
+		if res.Wtu {
 			break
 		}
-		pos += 2048 - 16
-	}
-	if res.Unit == "" {
-		return "calls"
 	}
 	return res.Unit
-}
-
-func isPrintableASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7E {
-			return false
-		}
-	}
-	return true
-}
-
-func sanitizeAdmissionASCII(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7E {
-			buf := []byte(s)
-			for j := i; j < len(buf); j++ {
-				if buf[j] < 0x20 || buf[j] > 0x7E {
-					buf[j] = '|'
-				}
-			}
-			return string(buf)
-		}
-	}
-	return s
 }
 
 func bucketStatusQuotaPct(st BucketStatus) int {

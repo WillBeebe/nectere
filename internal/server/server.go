@@ -484,6 +484,7 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}", s.handleGetSwarm},
 		{"GET /api/swarms/{id}/tasks/{task}", s.handleGetSwarmTask},
 		{"GET /api/swarms/{id}/members/{name}", s.handleGetSwarmMember},
+		{"GET /api/swarms/{id}/members/{name}/pin-replay", s.handleGetSwarmMemberPinReplay},
 		{"GET /api/swarms/{id}/tree", swarmGetHandler(s, false, "swarm_tree", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 			return m.BuildSwarmTreeSummary(r.PathValue("id"))
 		})},

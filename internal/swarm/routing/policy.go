@@ -98,60 +98,52 @@ type MidTaskActionResult struct {
 	ShouldSwitch    bool
 }
 
-// maxFariTextBytes matches limits.V1.LiteralBytes enforced by generated
-// Fari 2 Go string-input encoders (2,048 printable ASCII bytes).
+// Bound work for exact comparisons. Longer labels can only match a wildcard.
 const maxFariTextBytes = 2048
-
-var (
-	fariBoolFalse = []uint16{0}
-	fariBoolTrue  = []uint16{1}
-)
-
-func fariBoolGlyph(b bool) []uint16 {
-	if b {
-		return fariBoolTrue
-	}
-	return fariBoolFalse
-}
-
-func evalRoutingGate(gate, val, arm, fallback string) string {
-	if len(val) > maxFariTextBytes || len(arm) > maxFariTextBytes {
-		return fallback
-	}
-	res, err := DecideRoutingGate(DecideRoutingGateInput{
-		Gate: gate,
-		Val:  val,
-		Arm:  arm,
-	})
-	if err != nil {
-		return fallback
-	}
-	return res
-}
 
 // IsEnabledMode reports whether dynamic tapering observation or actuation is enabled.
 func IsEnabledMode(mode string) bool {
-	return evalRoutingGate("enabled", strings.ToLower(strings.TrimSpace(mode)), "", "no") == "yes"
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if len(mode) > maxFariTextBytes {
+		return false
+	}
+	res, err := DecideRoutingEnabled(DecideRoutingEnabledInput{RoutingMode: mode})
+	return err == nil && res.Enabled
 }
 
 // IsActuatingMode reports whether mode permits model switches (subject to arm gating).
 func IsActuatingMode(mode string) bool {
-	return evalRoutingGate("actuating", strings.ToLower(strings.TrimSpace(mode)), "", "no") == "yes"
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if len(mode) > maxFariTextBytes {
+		return false
+	}
+	res, err := DecideRoutingActuating(DecideRoutingActuatingInput{RoutingMode: mode})
+	return err == nil && res.Actuating
 }
 
 // ShouldActuate reports whether a decision in the given mode and experiment arm
 // may actuate a model switch.
 func ShouldActuate(mode, arm string) bool {
-	return evalRoutingGate("actuate", strings.ToLower(strings.TrimSpace(mode)), arm, "no") == "yes"
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if len(mode) > maxFariTextBytes || len(arm) > maxFariTextBytes {
+		return false
+	}
+	res, err := DecideRoutingActuate(DecideRoutingActuateInput{RoutingMode: mode, Arm: arm})
+	return err == nil && res.Allowed
 }
 
 // StrategyForCategory maps an isolated experiment category to its telemetry strategy label.
 func StrategyForCategory(cat string) string {
-	switch evalRoutingGate("strategy", cat, "", "auto") {
-	case StrategyThinkingOnly:
-		return StrategyThinkingOnly
-	case StrategyModelTier:
-		return StrategyModelTier
+	if len(cat) > maxFariTextBytes {
+		return StrategyAuto
+	}
+	res, err := DecideRoutingStrategy(DecideRoutingStrategyInput{Category: cat})
+	if err != nil {
+		return StrategyAuto
+	}
+	switch res.Strategy {
+	case StrategyThinkingOnly, StrategyModelTier:
+		return res.Strategy
 	default:
 		return StrategyAuto
 	}
@@ -160,7 +152,12 @@ func StrategyForCategory(cat string) string {
 // IsStartEvalClaimableStatus reports whether a task status is eligible for
 // task_start_router pre-evaluation.
 func IsStartEvalClaimableStatus(status string) bool {
-	return evalRoutingGate("claimable", strings.ToLower(strings.TrimSpace(status)), "", "no") == "yes"
+	status = strings.ToLower(strings.TrimSpace(status))
+	if len(status) > maxFariTextBytes {
+		return false
+	}
+	res, err := DecideRoutingClaimable(DecideRoutingClaimableInput{Status: status})
+	return err == nil && res.Claimable
 }
 
 // BaselineStartProfile maps a model's category, ladder position, and fallback
@@ -363,15 +360,13 @@ func AllowsThinkingTransition(curIdx, targetIdx int, noTaperDown bool) bool {
 // IsMidTaskTaperDownBlocked reports whether mid-task downward tapering is
 // forbidden by generation, escalation block, or hard model pin.
 func IsMidTaskTaperDownBlocked(generation, annealBlockedGen uint64, explicitModelPin, allowSpillover bool) bool {
-	res, err := DecideTaperCommit(DecideTaperCommitInput{
-		Op:               "blocked",
-		Action:           "",
+	res, err := DecideTaperBlocked(DecideTaperBlockedInput{
 		Generation:       generation,
 		AnnealBlockedGen: annealBlockedGen,
-		ExplicitPin:      fariBoolGlyph(explicitModelPin),
-		AllowSpill:       fariBoolGlyph(allowSpillover),
+		ExplicitPin:      explicitModelPin,
+		AllowSpill:       allowSpillover,
 	})
-	return err == nil && res == "yes"
+	return err == nil && res.Blocked
 }
 
 // CanCommitMidTaskAction re-checks whether a mid-task action may commit under
@@ -383,12 +378,11 @@ func CanCommitMidTaskAction(action string, generation, annealBlockedGen uint64, 
 		act = ""
 	}
 	in := DecideTaperCommitInput{
-		Op:               "commit",
 		Action:           act,
 		Generation:       generation,
 		AnnealBlockedGen: annealBlockedGen,
-		ExplicitPin:      fariBoolGlyph(explicitModelPin),
-		AllowSpill:       fariBoolGlyph(allowSpillover),
+		ExplicitPin:      explicitModelPin,
+		AllowSpill:       allowSpillover,
 	}
 	res, err := DecideTaperCommit(in)
 	if err != nil {
@@ -396,7 +390,7 @@ func CanCommitMidTaskAction(action string, generation, annealBlockedGen uint64, 
 		in.Action = ""
 		res, err = DecideTaperCommit(in)
 	}
-	return err == nil && res == "yes"
+	return err == nil && res.Allowed
 }
 
 // EvaluateMidTaskAction applies category, rung-availability, and confidence

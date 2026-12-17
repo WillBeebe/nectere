@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
@@ -74,12 +75,9 @@ const (
 // DefaultTreatmentPctForMode returns the default treatment percentage when
 // treatment_pct is omitted: 100 for active mode, 50 for ab/shadow/off modes.
 func DefaultTreatmentPctForMode(mode string) int {
-	res, err := DecideModelTaperPolicy(DecideModelTaperPolicyInput{
-		Mode: "default_treatment_pct",
-		Raw:  waveCLowerTrimExact(mode),
-	})
-	if err == nil {
-		if pct, convErr := strconv.Atoi(res); convErr == nil {
+	res, err := TaperPolicyDefaultTreatmentPct(TaperPolicyDefaultTreatmentPctInput{TaperMode: faritext.Keyword(mode)})
+	if err == nil && res.Ruling == "grant" {
+		if pct, convErr := strconv.Atoi(res.Value); convErr == nil {
 			return pct
 		}
 	}
@@ -113,14 +111,11 @@ func DefaultDynamicModelPolicy() DynamicModelPolicy {
 
 // NormalizeTaperMode canonicalizes a taper mode string (returns "" if unknown).
 func NormalizeTaperMode(raw string) string {
-	res, err := DecideModelTaperPolicy(DecideModelTaperPolicyInput{
-		Mode: "normalize_mode",
-		Raw:  waveCLowerTrimExact(raw),
-	})
-	if err != nil || res == "none" {
+	res, err := TaperPolicyNormalize(TaperPolicyNormalizeInput{Raw: faritext.Keyword(raw)})
+	if err != nil || res.Ruling != "grant" {
 		return ""
 	}
-	return res
+	return res.Value
 }
 
 func normalizeConfThreshold(v, def float64) float64 {

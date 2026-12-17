@@ -190,3 +190,17 @@ func BenchmarkOrigInferModelFamily(b *testing.B) {
 		_ = origInferModelFamily(c[0], c[1], c[2])
 	}
 }
+
+func TestModelFamilyInputWindows(t *testing.T) {
+	const width = 64 << 10
+	for _, tc := range []struct{ name, label, want string }{
+		{"split-longest-marker", strings.Repeat("x", width-1) + "pro-orchestrator", "google"},
+		{"earlier-higher-priority", "claude" + strings.Repeat("x", 2*width) + "composer", "anthropic"},
+		{"later-higher-priority", "composer" + strings.Repeat("x", 2*width) + "gemini", "google"},
+		{"invalid-separator", strings.Repeat("x", width-3) + "cla\x00ude", "other"},
+	} {
+		if got := InferModelFamily(tc.label, "", ""); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

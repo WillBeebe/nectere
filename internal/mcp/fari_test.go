@@ -220,3 +220,68 @@ func TestFariConcurrentConversationsUsePool(t *testing.T) {
 		}
 	}
 }
+
+func TestFariMultipartPagesFitBridge(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	h, sid, one, two := newFariPair(t)
+	// 255 frames fit the default count limit, but the assembled messages,
+	// raw tokens and escaped text together exceed the bridge's reply budget.
+	const messages = 15
+	const parts = fari.MaxStreamTokensV1 / fari.MaxTokensV1
+	const total = messages * (parts + 1)
+	text := strings.Repeat("<", fari.MaxTokensV1)
+	var root string
+	for range messages {
+		var tail string
+		for i := range parts + 1 {
+			req := swarm.FariRequest{Action: "send", Peer: "two", Kind: "part", Text: text, ReplyTo: tail}
+			if i == parts {
+				req.Kind, req.Text = "end", ""
+			}
+			sent, err := h.Mgr.Fari(t.Context(), sid, one, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tail, root = sent.Frames[0].ID, sent.Root
+		}
+	}
+	after, pages := 0, 0
+	for after < total {
+		result := h.mustCall(t, two, "nex_fari", map[string]any{
+			"swarm_id": sid, "action": "read", "peer": "one", "after_seq": after,
+		})
+		pages++
+		page := result.StructuredContent.(*swarm.FariResponse)
+		if page.Count != total || page.Root != root || len(page.Frames) == 0 {
+			t.Fatalf("page %d: inconsistent snapshot or no progress", pages)
+		}
+		if n := len(result.Content[0].Text); n > swarm.MaxFariReadBytes {
+			t.Fatalf("page %d: JSON size %d exceeds read budget", pages, n)
+		}
+		wire, err := json.Marshal(result)
+		if err != nil || len(wire) >= 16<<20 { // cmd/nectere-mcp maxToolReplyBytes
+			t.Fatalf("page %d: encoded MCP reply %d bytes, err=%v", pages, len(wire), err)
+		}
+		for _, frame := range page.Frames {
+			if frame.Seq != after+1 {
+				t.Fatalf("frame %d follows %d", frame.Seq, after)
+			}
+			if frame.Kind == "end" && len(frame.Text) != fari.MaxStreamTokensV1 {
+				t.Fatalf("truncated multipart message at %d", frame.Seq)
+			}
+			after = frame.Seq
+		}
+		if after == total {
+			if page.NextAfterSeq != 0 {
+				t.Fatalf("unexpected continuation on final page: %d", page.NextAfterSeq)
+			}
+		} else if page.NextAfterSeq != after {
+			t.Fatalf("continuation %d, want %d", page.NextAfterSeq, after)
+		}
+	}
+	if pages < 2 {
+		t.Fatal("large messages must split the default page")
+	}
+}

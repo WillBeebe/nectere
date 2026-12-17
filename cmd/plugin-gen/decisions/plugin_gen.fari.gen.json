@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "plugin_gen_decisions.fari",
-      "func": "DecidePluginGen",
-      "route": "/result",
+      "func": "PluginGen",
       "output": "plugin_gen_decisions_gen.go"
     }
   ]

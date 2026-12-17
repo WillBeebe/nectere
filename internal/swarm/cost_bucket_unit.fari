@@ -1,7 +1,7 @@
 fari 2
 # Bucket quota unit inference for swarm.inferUnitFromBucketID.
-# Go trims/lowercases, maps non-printable-ASCII bytes to '|', and chunks inputs
-# past 2,048 bytes with 32-byte overlap carrying the prior result.
+# Go scans overlapping windows of the normalized bucket ID and carries the
+# previous result forward so later windows retain an earlier WTU match.
 
 input prior "calls"
 input bucket_id ""

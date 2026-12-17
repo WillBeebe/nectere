@@ -7,13 +7,9 @@ import (
 )
 
 const (
-	// waveAMaxFariTextBytes matches limits.V1.LiteralBytes (2,048 printable ASCII
-	// bytes) enforced by generated Fari 2 Go string-input encoders.
+	// A longer label cannot equal any Fari source literal. Substring
+	// classifiers use the larger named-input window in faritext.Windows.
 	waveAMaxFariTextBytes = 2048
-	// waveAChunkOverlap exceeds the longest substring keyword across wave_swarm_a
-	// Fari programs (15 bytes for "accord-compiler" / "accord_compiler") so
-	// overlapping 2,048-byte windows never split a match across a chunk boundary.
-	waveAChunkOverlap = 32
 	// waveAInvalidSentinel is a printable ASCII string distinct from "" that never
 	// equals any exact-match literal in wave_swarm_a Fari tables, allowing the Fari
 	// wildcard row to select the default for over-long or non-printable inputs.
@@ -94,36 +90,4 @@ func waveAFoldASCIIExact(s string) string {
 		}
 	}
 	return string(buf)
-}
-
-func waveASanitizeSub(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b := make([]byte, len(s))
-			copy(b, s[:i])
-			for j := i; j < len(s); j++ {
-				if s[j] < 0x20 || s[j] > 0x7e {
-					b[j] = '|'
-				} else {
-					b[j] = s[j]
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
-}
-
-func waveAForEachChunk(s string, fn func(chunk string) bool) {
-	step := waveAMaxFariTextBytes - waveAChunkOverlap
-	for start := 0; start < len(s); start += step {
-		end := start + waveAMaxFariTextBytes
-		if end >= len(s) {
-			fn(s[start:])
-			return
-		}
-		if !fn(s[start:end]) {
-			return
-		}
-	}
 }

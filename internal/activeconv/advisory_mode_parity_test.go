@@ -24,6 +24,20 @@ func origAllowsAuto(m AdvisoryMode) bool {
 	return m == AdvisoryAuto
 }
 
+func TestAdvisoryModeNamedDecisions(t *testing.T) {
+	visible, err := AdvisoryModeEmits(AdvisoryModeEmitsInput{Rollout: "advisory"})
+	if err != nil || !visible.Visible {
+		t.Fatalf("advisory visibility: %+v %v", visible, err)
+	}
+	auto, err := AdvisoryModeAllowsAuto(AdvisoryModeAllowsAutoInput{Rollout: "advisory"})
+	if err != nil || auto.Allowed {
+		t.Fatalf("advisory automatic remediation: %+v %v", auto, err)
+	}
+	if visible.SourceSHA256() != auto.SourceSHA256() {
+		t.Fatal("advisory decisions came from different sources")
+	}
+}
+
 func TestAdvisoryModeOracleAndParity(t *testing.T) {
 	boundary := []AdvisoryMode{
 		"", AdvisoryOff, AdvisoryShadow, AdvisoryWarn, AdvisoryAuto,

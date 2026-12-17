@@ -54,19 +54,13 @@ var (
 )
 
 func IsValidBlackboardKind(kind string) bool {
-	in := DefaultDecideBlackboardPolicyInput()
-	in.Mode = "kind"
-	in.Value = safeFariExactText(kind)
-	res, err := DecideBlackboardPolicy(in)
-	return err == nil && res == "yes"
+	res, err := DecideBlackboardKind(DecideBlackboardKindInput{Kind: safeFariExactText(kind)})
+	return err == nil && res.Valid
 }
 
 func IsValidBlackboardStatus(status string) bool {
-	in := DefaultDecideBlackboardPolicyInput()
-	in.Mode = "status"
-	in.Value = safeFariExactText(status)
-	res, err := DecideBlackboardPolicy(in)
-	return err == nil && res == "yes"
+	res, err := DecideBlackboardStatus(DecideBlackboardStatusInput{Status: safeFariExactText(status)})
+	return err == nil && res.Valid
 }
 
 func safeFariExactText(s string) string {

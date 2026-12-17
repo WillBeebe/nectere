@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -308,6 +309,7 @@ type uiMemberRecord struct {
 	swarm.MemberRecord
 	BriefOmitted         bool `json:"brief_omitted,omitempty"`
 	SubscriptionsOmitted bool `json:"subscriptions_omitted,omitempty"`
+	PinDecisionOmitted   bool `json:"pin_decision_omitted,omitempty"`
 }
 
 type uiTaskRecord struct {
@@ -387,6 +389,10 @@ func projectSwarmForUI(snap *swarm.SwarmSnapshot) *uiSwarmSnapshot {
 			if len(dst.Subscriptions) > maxUIMemberSubscriptions {
 				dst.Subscriptions = nil
 				dst.SubscriptionsOmitted = true
+			}
+			if dst.PinDecision != (model.PinDecision{}) {
+				dst.PinDecision = model.PinDecision{}
+				dst.PinDecisionOmitted = true
 			}
 			members[k] = dst
 		}

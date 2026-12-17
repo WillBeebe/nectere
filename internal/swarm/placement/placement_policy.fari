@@ -1,42 +1,33 @@
 fari 2
-# Placement policy normalization and precedence resolution (requested > swarm > fallback).
-# Go trims/lowercases and maps non-ASCII/over-2,048-byte strings to a non-empty wildcard sentinel
-# so "not empty" preserves precedence for unknown/overlong inputs.
-
-input mode "normalize"
-input requested ""
-input swarm ""
-input fallback ""
+# The first nonempty value wins, including unknown values that normalize to auto_resource.
 
 set local_policies "local local_only"
 set prefer_mesh_policies "prefer_mesh"
 set mesh_policies "mesh mesh_only"
 
-if mode == "normalize"
-    pol = match requested
-        in local_policies       -> "local_only"
-        in prefer_mesh_policies -> "prefer_mesh"
-        in mesh_policies        -> "mesh_only"
-        _                       -> "auto_resource"
+decision normalize
+    input requested ""
+    match requested
+        in local_policies       -> grant "local_only"
+        in prefer_mesh_policies -> grant "prefer_mesh"
+        in mesh_policies        -> grant "mesh_only"
+        _                       -> grant "auto_resource"
     end
-    f_pol = a <say> $pol
-    serve /out $f_pol
-else
-    res = match requested | swarm | fallback
-        in local_policies       | _ | _ -> "local_only"
-        in prefer_mesh_policies | _ | _ -> "prefer_mesh"
-        in mesh_policies        | _ | _ -> "mesh_only"
-        not empty               | _ | _ -> "auto_resource"
-        _ | in local_policies       | _ -> "local_only"
-        _ | in prefer_mesh_policies | _ -> "prefer_mesh"
-        _ | in mesh_policies        | _ -> "mesh_only"
-        _ | not empty               | _ -> "auto_resource"
-        _ | _ | in local_policies       -> "local_only"
-        _ | _ | in prefer_mesh_policies -> "prefer_mesh"
-        _ | _ | in mesh_policies        -> "mesh_only"
-        _ | _ | not empty               -> "auto_resource"
-        _ | _ | _                       -> "auto_resource"
+end
+
+decision resolve
+    input requested ""
+    input swarm ""
+    input fallback ""
+    selected = match requested | swarm
+        not empty | _         -> requested
+        _         | not empty -> swarm
+        _         | _         -> fallback
     end
-    f_res = a <say> $res
-    serve /out $f_res
+    match selected
+        in local_policies       -> grant "local_only"
+        in prefer_mesh_policies -> grant "prefer_mesh"
+        in mesh_policies        -> grant "mesh_only"
+        _                       -> grant "auto_resource"
+    end
 end

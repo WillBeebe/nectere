@@ -60,11 +60,11 @@ func normalizeDisconnectReason(raw string) string {
 	if !bridgeAPrintableASCII(norm) {
 		return disconnectReasonOther
 	}
-	out, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "disconnect", Raw: norm})
+	out, err := DecideBridgeAClientDisconnect(DecideBridgeAClientDisconnectInput{Raw: norm})
 	if err != nil {
 		return disconnectReasonOther
 	}
-	return out
+	return out.Result
 }
 
 func normalizeRedialReason(raw string) string {
@@ -72,22 +72,22 @@ func normalizeRedialReason(raw string) string {
 	if !bridgeAPrintableASCII(norm) {
 		return disconnectReasonOther
 	}
-	out, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "redial", Raw: norm})
+	out, err := DecideBridgeAClientRedial(DecideBridgeAClientRedialInput{Raw: norm})
 	if err != nil {
 		return disconnectReasonOther
 	}
-	return out
+	return out.Result
 }
 
 func normalizeNectereOp(raw string) string {
 	if !bridgeAPrintableASCII(raw) {
 		return "other"
 	}
-	out, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "nectere_op", Raw: raw})
+	out, err := DecideBridgeAClientNectereOp(DecideBridgeAClientNectereOpInput{Raw: raw})
 	if err != nil {
 		return "other"
 	}
-	return out
+	return out.Result
 }
 
 func extractNectereOp(text string) (string, bool) {

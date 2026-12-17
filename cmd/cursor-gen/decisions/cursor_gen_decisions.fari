@@ -1,7 +1,7 @@
 fari 2
 # Decision logic for cmd/cursor-gen (inferDefaultRole).
-# Go sanitizes non-printable ASCII to '|' and chunks names > 2048 bytes
-# passing PriorRole across overlapping chunks.
+# Go replaces non-printable bytes with '|' and scans overlapping input windows.
+# Exact rules require the whole name. Each window receives the best prior_role.
 
 input name ""
 input can_exact <01>

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 )
 
 const codexOraclePath = "testdata/codex_oracle.json"
@@ -92,6 +94,29 @@ func TestCodexOracle(t *testing.T) {
 		}
 		if got := origApprovalDecisionForMethod(tc.Method, tc.Allow, tc.Scope); got != tc.Want {
 			t.Fatalf("case %d orig (%q,%v,%q): got %q, want %q", i, tc.Method, tc.Allow, tc.Scope, got, tc.Want)
+		}
+	}
+}
+
+func TestCodexApprovalWindowParity(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	for i, scope := range []string{
+		strings.Repeat("x", n-len("always")) + "always",
+		strings.Repeat("x", n-3) + "session",
+		"ALWAYS" + strings.Repeat("x", 2*n),
+		strings.Repeat("x", n-3) + "ses\x00sion",
+	} {
+		for _, method := range []string{
+			"execCommandApproval", "requestApproval",
+			strings.Repeat("x", limits.V1.LiteralBytes) + "applyPatchApproval",
+		} {
+			for _, allow := range []bool{false, true} {
+				got := approvalDecisionForMethod(method, allow, scope)
+				want := origApprovalDecisionForMethod(method, allow, scope)
+				if got != want {
+					t.Errorf("scope case %d, method %.20q, allow %v: got %q, want %q", i, method, allow, got, want)
+				}
+			}
 		}
 	}
 }

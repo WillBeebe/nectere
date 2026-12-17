@@ -179,7 +179,7 @@ func TestMemberPinPolicyFariParityFullSpace(t *testing.T) {
 		t.Fatalf("checkedSpawn=%d want %d", checkedSpawn, wantSpawn)
 	}
 
-	// 4. Exhaustive 2^14 = 16,384 boolean vector sweep directly on Fari mode="spawn"
+	// 4. Exhaustive 2^14 = 16,384 boolean vector sweep directly on the spawn_spillover decision
 	//    to catch any divergence even on synthetic flag combinations outside PinPolicy combinations.
 	for mask := 0; mask < (1 << 14); mask++ {
 		bit := func(i int) bool { return (mask & (1 << i)) != 0 }
@@ -198,28 +198,17 @@ func TestMemberPinPolicyFariParityFullSpace(t *testing.T) {
 		fAnthExh := bit(12)
 		fStrictCross := bit(13)
 
-		in := newPinPolicyBaseInput()
-		in.Mode = "spawn"
-		in.PolicyForceStrict = fariBoolGlyph(fForceStrict)
-		in.PolicyAllowSpill = fariBoolGlyph(fAllowSpill)
-		in.IsAuto = fariBoolGlyph(fIsAuto)
-		in.PolicyWasEmpty = fariBoolGlyph(fWasEmpty)
-		in.ReqExplicitPin = fariBoolGlyph(fReqExp)
-		in.LiteCascade = fariBoolGlyph(fLite)
-		in.VerifierReserve = fariBoolGlyph(fVerRes)
-		in.PolicyExplicitPin = fariBoolGlyph(fPolExp)
-		in.IsAnthropic = fariBoolGlyph(fIsAnth)
-		in.IsFlashTrust = fariBoolGlyph(fFlashTrust)
-		in.PolicySoftWorkerPin = fariBoolGlyph(fSoftWorker)
-		in.CodexCatalog = fariBoolGlyph(fCodex)
-		in.AnthropicExhausted = fariBoolGlyph(fAnthExh)
-		in.StrictCrossFamily = fariBoolGlyph(fStrictCross)
-
-		res, err := DecideMemberPinPolicy(in)
-		if err != nil {
-			t.Fatalf("DecideMemberPinPolicy(mask=%d): unexpected error %v", mask, err)
+		res, err := MemberPinSpawnSpillover(MemberPinSpawnSpilloverInput{
+			ForceStrict: fForceStrict, AllowSpill: fAllowSpill, Automatic: fIsAuto,
+			WasEmpty: fWasEmpty, RequestedPin: fReqExp, LiteCascade: fLite,
+			VerifierReserve: fVerRes, ExplicitPin: fPolExp, Anthropic: fIsAnth,
+			FlashTrust: fFlashTrust, SoftWorkerPin: fSoftWorker, CodexCatalog: fCodex,
+			AnthropicExhausted: fAnthExh, StrictCrossFamily: fStrictCross,
+		})
+		if err != nil || res.Ruling != "grant" || res.Reason == "" {
+			t.Fatalf("MemberPinSpawnSpillover(mask=%d): %+v, %v", mask, res, err)
 		}
-		got := res.SpawnSpill == "yes"
+		got := res.Value
 
 		want := false
 		if !fForceStrict {

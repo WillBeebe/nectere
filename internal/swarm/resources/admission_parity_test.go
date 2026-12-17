@@ -153,3 +153,17 @@ func BenchmarkOrigInferUnitFromBucketID(b *testing.B) {
 		_ = origInferUnitFromBucketID(inputs[i%len(inputs)])
 	}
 }
+
+func TestBucketUnitInputWindows(t *testing.T) {
+	const width = 64 << 10
+	for _, tc := range []struct{ name, bucket, want string }{
+		{"split", strings.Repeat("a", width-1) + "Wtu", "WTU"},
+		{"early", "WTU" + strings.Repeat("a", 2*width), "WTU"},
+		{"late", strings.Repeat("a", 2*width) + "wtu", "WTU"},
+		{"invalid-separator", strings.Repeat("a", width-1) + "w\ntu", "calls"},
+	} {
+		if got := inferUnitFromBucketID(tc.bucket); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

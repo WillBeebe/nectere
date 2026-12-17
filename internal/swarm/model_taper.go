@@ -11,6 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
 )
@@ -465,23 +466,12 @@ func classifyTaperCategoryAndGroup(label, enum, requested string, readOnly, allo
 }
 
 func isMemberHardPinnedFromTaper(mem *MemberRecord) bool {
-	in := DecideModelTaperInput{
-		Mode:                "hard_pinned",
-		MemPresent:          fariBoolGlyph(mem != nil),
-		ExplicitPin:         fariBoolFalse,
-		AllowSpill:          fariBoolFalse,
-		UsesVerifierReserve: fariBoolFalse,
-		IsExecConv:          fariBoolFalse,
-		StartProtected:      fariBoolFalse,
-		IsComlink:           fariBoolFalse,
-		ParentMidComlink:    fariBoolFalse,
-	}
-	if mem != nil {
-		in.ExplicitPin = fariBoolGlyph(mem.ExplicitModelPin)
-		in.AllowSpill = fariBoolGlyph(mem.AllowSpillover)
-	}
-	res, err := DecideModelTaper(in)
-	return err == nil && res == "yes"
+	res, err := ModelTaperHardPinned(ModelTaperHardPinnedInput{
+		MemberPresent:  mem != nil,
+		ExplicitPin:    mem != nil && mem.ExplicitModelPin,
+		AllowSpillover: mem != nil && mem.AllowSpillover,
+	})
+	return err != nil || res.Ruling != "grant" || res.Value
 }
 
 // isMemberProtectedFromStartTaper gates task-start routing and taper trial recording.
@@ -489,46 +479,31 @@ func isMemberHardPinnedFromTaper(mem *MemberRecord) bool {
 // task_dispatch without needing local LS session state); coordinators, verifiers,
 // and zero-token/exec members remain unconditionally excluded.
 func isMemberProtectedFromStartTaper(mem *MemberRecord) bool {
-	in := DecideModelTaperInput{
-		Mode:                "start_protected",
-		MemPresent:          fariBoolGlyph(mem != nil),
-		ExplicitPin:         fariBoolFalse,
-		AllowSpill:          fariBoolFalse,
-		UsesVerifierReserve: fariBoolFalse,
-		IsExecConv:          fariBoolFalse,
-		StartProtected:      fariBoolFalse,
-		IsComlink:           fariBoolFalse,
-		ParentMidComlink:    fariBoolFalse,
-	}
+	in := ModelTaperStartProtectedInput{MemberPresent: mem != nil}
 	if mem != nil {
-		in.MemState = waveCExactASCII(mem.State)
-		in.MemName = waveCExactASCII(mem.Name)
-		in.MemRole = waveCExactASCII(mem.Role)
-		in.MemTransport = waveCExactASCII(mem.Transport)
-		in.UsesVerifierReserve = fariBoolGlyph(UsesVerifierReserve(mem.QuotaClass, mem.Role))
-		in.EffQc = waveCExactASCII(EffectiveQuotaClass(mem.QuotaClass, mem.Role))
-		in.IsExecConv = fariBoolGlyph(activeconv.IsExecConvID(mem.ConversationID))
+		in.State = faritext.Exact(mem.State)
+		in.Name = faritext.Exact(mem.Name)
+		in.Role = faritext.Exact(mem.Role)
+		in.Transport = faritext.Exact(mem.Transport)
+		quota := resolveMemberQuota(mem.QuotaClass, mem.Role)
+		in.UsesVerifierReserve = quota.UsesReserve
+		in.QuotaClass = faritext.Exact(quota.Effective)
+		in.IsExecConv = activeconv.IsExecConvID(mem.ConversationID)
 	}
-	res, err := DecideModelTaper(in)
-	return err == nil && res == "yes"
+	res, err := ModelTaperStartProtected(in)
+	return err != nil || res.Ruling != "grant" || res.Value
 }
 
 // isMemberProtectedFromTaper excludes coordinators, verifiers, and zero-token/exec
 // members from mid-task tapering, and excludes remote Comlink workers whenever
 // pol.ParentMidTaskComlinkEnabled is false.
 func isMemberProtectedFromTaper(mem *MemberRecord, pol DynamicModelPolicy) bool {
-	res, err := DecideModelTaper(DecideModelTaperInput{
-		Mode:                "mid_protected",
-		MemPresent:          fariBoolFalse,
-		ExplicitPin:         fariBoolFalse,
-		AllowSpill:          fariBoolFalse,
-		UsesVerifierReserve: fariBoolFalse,
-		IsExecConv:          fariBoolFalse,
-		StartProtected:      fariBoolGlyph(isMemberProtectedFromStartTaper(mem)),
-		IsComlink:           fariBoolGlyph(isComlinkMember(mem)),
-		ParentMidComlink:    fariBoolGlyph(pol.ParentMidTaskComlinkEnabled),
+	res, err := ModelTaperMidProtected(ModelTaperMidProtectedInput{
+		StartProtected:   isMemberProtectedFromStartTaper(mem),
+		IsComlink:        isComlinkMember(mem),
+		ParentMidComlink: pol.ParentMidTaskComlinkEnabled,
 	})
-	return err == nil && res == "yes"
+	return err != nil || res.Ruling != "grant" || res.Value
 }
 
 func (c *dynamicModelController) currentMemberTokenUsage(ls *liveSwarm, mem *MemberRecord) (usage lsclient.TokenUsage, ok bool, isRemote bool) {

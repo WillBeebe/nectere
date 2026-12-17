@@ -3,7 +3,7 @@
   "programs": [
     {
       "source": "pruning.fari",
-      "func": "DecidePruningPolicy",
+      "func": "DecidePruning",
       "output": "pruning_gen.go"
     }
   ]

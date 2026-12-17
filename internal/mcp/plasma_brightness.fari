@@ -1,19 +1,24 @@
 fari 2
-# Plasma brightness validation and normalization policy for mcp.
-# Go clamps negative signed int inputs to 0 before calling.
+# The caller maps nonpositive settings to the unset value (zero).
 
-input op "valid"
-input brightness 0
-
-res = match op | brightness
-    "valid"     | between 20 and 200 -> "yes"
-    "valid"     | _                  -> "no"
-    "normalize" | 0                  -> "default"
-    "normalize" | < 20               -> "min"
-    "normalize" | > 200              -> "max"
-    "normalize" | _                  -> "keep"
-    _           | _                  -> "no"
+decision valid
+    input brightness 0
+    valid_setting = match brightness
+        between 20 and 200 -> true
+        _                  -> false
+    end
+    out = a <say> $valid_setting
+    serve /valid $out
 end
 
-f = a <say> $res
-serve /result $f
+decision normalize
+    input brightness 0
+    action = match brightness
+        0     -> "default"
+        < 20  -> "min"
+        > 200 -> "max"
+        _     -> "keep"
+    end
+    out = a <say> $action
+    serve /action $out
+end

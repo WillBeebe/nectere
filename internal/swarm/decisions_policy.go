@@ -11,6 +11,7 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
 const (
@@ -205,56 +206,27 @@ func (s *decisionsTelemetryStore) reset() {
 	s.mu.Unlock()
 }
 
-const (
-	maxFariExactBytes    = 2048
-	fariOverflowSentinel = "__fari_nonmatch__"
-)
-
-// fariExactASCIIToken validates printable ASCII inputs (0x20..0x7E) within Fari 2's
-// 2,048-byte limit, mapping non-printable or over-long strings to a sentinel that
-// reaches the Fari program's wildcard default row without encoding errors.
-func fariExactASCIIToken(s string) string {
-	if len(s) > maxFariExactBytes {
-		return fariOverflowSentinel
-	}
-	for i := range len(s) {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return fariOverflowSentinel
-		}
-	}
-	return s
-}
-
 // NormalizeDecisionTrafficSource normalizes a traffic source name to one of
 // "live", "replay", or "stress", returning "" for unrecognized values.
 func NormalizeDecisionTrafficSource(raw string) string {
-	res, err := DecideTrafficSource(DecideTrafficSourceInput{
-		Mode:   "normalize",
-		Source: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(raw))),
-	})
-	if err != nil || res.Result == "none" {
+	res, err := TrafficSourceNormalize(TrafficSourceNormalizeInput{Source: faritext.Keyword(raw)})
+	if err != nil || res.Ruling != "grant" {
 		return ""
 	}
-	return res.Result
+	return res.Value
 }
 
 func normalizeDecisionTrafficSource(raw string) string {
-	res, err := DecideTrafficSource(DecideTrafficSourceInput{
-		Mode:   "normalize_default",
-		Source: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(raw))),
-	})
-	if err != nil {
+	res, err := TrafficSourceNormalizeDefault(TrafficSourceNormalizeDefaultInput{Source: faritext.Keyword(raw)})
+	if err != nil || res.Ruling != "grant" {
 		return DecisionTrafficSourceLive
 	}
-	return res.Result
+	return res.Value
 }
 
 func isNonLiveDecisionSource(src string) bool {
-	res, err := DecideTrafficSource(DecideTrafficSourceInput{
-		Mode:   "non_live",
-		Source: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(src))),
-	})
-	return err == nil && res.Result == "yes"
+	res, err := TrafficSourceNonLive(TrafficSourceNonLiveInput{Source: faritext.Keyword(src)})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 // ClassifyDecisionTrafficSource classifies a Decisions event into "live",

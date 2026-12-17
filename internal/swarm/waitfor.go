@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
+
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
 const DefaultWaitForStallThreshold = 5 * time.Minute
@@ -324,11 +326,8 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 }
 
 func isWaitForTerminalTaskStatus(status string) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "waitfor_terminal"
-	in.S1 = fariStr(status, true)
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := TaskStateWaitFor(TaskStateWaitForInput{Status: faritext.Keyword(status)})
+	return err == nil && result.Terminal
 }
 
 func taskStatusMatchesOutcome(status string, want nex.TaskOutcome) bool {

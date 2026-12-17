@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "codex_gen_decisions.fari",
-      "func": "DecideCodexGen",
-      "route": "/result",
+      "func": "CodexGen",
       "output": "codex_gen_decisions_gen.go"
     }
   ]

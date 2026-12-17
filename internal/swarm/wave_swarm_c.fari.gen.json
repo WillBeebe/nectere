@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "member_model_selection_decisions.fari",
-      "func": "DecideMemberModelSelection",
-      "route": "/result",
+      "func": "MemberSelection",
       "output": "member_model_selection_decisions_gen.go"
     },
     {
@@ -15,14 +14,12 @@
     },
     {
       "source": "model_taper_decisions.fari",
-      "func": "DecideModelTaper",
-      "route": "/result",
+      "func": "ModelTaper",
       "output": "model_taper_decisions_gen.go"
     },
     {
       "source": "model_taper_policy_decisions.fari",
-      "func": "DecideModelTaperPolicy",
-      "route": "/result",
+      "func": "TaperPolicy",
       "output": "model_taper_policy_decisions_gen.go"
     },
     {

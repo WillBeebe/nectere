@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/worktree"
@@ -15,14 +16,20 @@ import (
 )
 
 func normalizePolicy(p string) string {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "norm_policy"
-	in.S1 = fariStr(p, true)
-	out, err := DecideWaveSwarmD(in)
-	if err != nil {
-		return schema.PermissionPolicyYOLO
+	return permissionPolicyResult(SwarmAuthorityPermissionPolicy(SwarmAuthorityPermissionPolicyInput{
+		Requested: faritext.Keyword(p),
+	}))
+}
+
+// Evaluator failure must never be interpreted as the wildcard permission.
+func permissionPolicyResult(result SwarmAuthorityPermissionPolicyResult, err error) string {
+	if err == nil {
+		switch result.Policy {
+		case schema.PermissionPolicyBoundedResearch, schema.PermissionPolicyStrict, schema.PermissionPolicyYOLO:
+			return result.Policy
+		}
 	}
-	return out
+	return schema.PermissionPolicyStrict
 }
 
 func normalizeMemberName(s string) string { return model.NormalizeMemberName(s) }

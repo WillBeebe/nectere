@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 )
 
 const cursorGenOraclePath = "testdata/cursor_gen_oracle.json"
@@ -109,6 +111,23 @@ func TestCursorGenOracle(t *testing.T) {
 		}
 		if got := origInferDefaultRole(a); got != tc.WantRole {
 			t.Fatalf("case %d orig (%q): got %q, want %q", i, tc.Name, got, tc.WantRole)
+		}
+	}
+}
+
+func TestCursorRoleWindowParity(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	for i, name := range []string{
+		strings.Repeat("x", n-len("planner")) + "planner",
+		strings.Repeat("x", n-4) + "verify-worker-broker",
+		"witness" + strings.Repeat("x", n) + "healer",
+		"planner" + strings.Repeat("x", 2*n) + "verifier",
+		strings.Repeat("x", n) + "dag-coordinator",
+		strings.Repeat("x", n-4) + "veri\x00fier",
+	} {
+		agent := agentSpec{Name: name}
+		if got, want := inferDefaultRole(agent), origInferDefaultRole(agent); got != want {
+			t.Errorf("window case %d: got %q, want %q", i, got, want)
 		}
 	}
 }

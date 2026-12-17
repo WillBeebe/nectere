@@ -149,8 +149,9 @@ func isExecAllowedHTTPRequest(r *http.Request, boundSwarmID string) bool {
 		if task, ok := strings.CutPrefix(sub, "tasks/"); ok && task != "" && !strings.Contains(task, "/") && task != "." && task != ".." {
 			return true
 		}
-		if name, ok := strings.CutPrefix(sub, "members/"); ok && name != "" && !strings.Contains(name, "/") && name != "." && name != ".." {
-			return true
+		if member, ok := strings.CutPrefix(sub, "members/"); ok {
+			name := strings.TrimSuffix(member, "/pin-replay")
+			return name != "" && !strings.Contains(name, "/") && name != "." && name != ".."
 		}
 	case http.MethodPost:
 		switch sub {

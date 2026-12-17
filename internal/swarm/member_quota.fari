@@ -1,0 +1,56 @@
+fari 2
+# Resolve the requested class once. A recognized class always overrides role.
+input quota_class ""
+input role ""
+input exec_transport false
+input executable_agent false
+
+set zero_token "zero_token zero-token zerotoken executable deterministic"
+set trivial "trivial lite flash_lite flash-lite scout"
+set standard "standard std broker healer operator actuator"
+set complex "complex accord_compiler accord-compiler"
+set critical "critical orchestrator"
+set verifier "verifier witness auditor"
+set worker "worker default"
+set standard_roles "broker healer operator actuator"
+
+normalized = match quota_class
+    in zero_token -> "zero_token"
+    in trivial    -> "trivial"
+    in standard   -> "standard"
+    in complex    -> "complex"
+    in critical   -> "critical"
+    in verifier   -> "verifier"
+    in worker     -> "worker"
+    _             -> "none"
+end
+
+effective = match normalized | role
+    "none" | "verifier"        -> "verifier"
+    "none" | in standard_roles -> "standard"
+    "none" | "accord_compiler" -> "complex"
+    "none" | _                 -> "worker"
+    _      | _                 -> normalized
+end
+
+reserve = match effective
+    "verifier" -> true
+    _          -> false
+end
+
+# Execution facts affect eligibility, never the member's assigned class.
+executable = match exec_transport | executable_agent | effective
+    true | _    | _            -> true
+    _    | true | _            -> true
+    _    | _    | "zero_token" -> true
+    _    | _    | _            -> false
+end
+
+f_name = a <say> $normalized
+serve /normalized $f_name
+f_class = a <say> $effective
+serve /effective $f_class
+f_reserve = a <say> $reserve
+serve /uses_reserve $f_reserve
+f_exec = a <say> $executable
+serve /zero_token_exec $f_exec

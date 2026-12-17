@@ -1,5 +1,6 @@
 ---
 name: workspace-conflict-arbiter
+default_role: broker
 description: "Strictly read-only Peer Workspace Bus and interface_reservation arbiter pinned to Gemini Flash Next (Tier 0: Full). Coordinates concurrent repo edits, reserves shared interfaces, advises worktree escalation, and never mutates files or witness lists."
 tools:
   - read_file

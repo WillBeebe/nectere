@@ -683,17 +683,17 @@ func TestBridgeAConstantsAndDelegation(t *testing.T) {
 	if _, err := DecideBridgeAChunkKind(DecideBridgeAChunkKindInput{Kind: badASCII}); err == nil {
 		t.Fatal("DecideBridgeAChunkKind accepted NUL byte")
 	}
-	if _, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "disconnect", Raw: tooLong}); err == nil {
-		t.Fatal("DecideBridgeAClient accepted >65536 bytes")
+	if _, err := DecideBridgeAClientDisconnect(DecideBridgeAClientDisconnectInput{Raw: tooLong}); err == nil {
+		t.Fatal("disconnect accepted oversized input")
 	}
-	if _, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "bad_mode", Raw: "x"}); err == nil {
-		t.Fatal("DecideBridgeAClient accepted unknown mode")
+	if got, err := DecideBridgeAClientRedial(DecideBridgeAClientRedialInput{Raw: "unknown"}); err != nil || got.Result != "other" {
+		t.Fatalf("unexpected redial result %+v, %v", got, err)
 	}
-	if _, err := DecideBridgeAComputeOps(DecideBridgeAComputeOpsInput{Mode: "bad_mode", Op: "x"}); err == nil {
-		t.Fatal("DecideBridgeAComputeOps accepted unknown mode")
+	if _, err := DecideBridgeAComputeOpsScoped(DecideBridgeAComputeOpsScopedInput{Op: badASCII}); err == nil {
+		t.Fatal("scoped accepted NUL byte")
 	}
-	if _, err := DecideBridgeAFederation(DecideBridgeAFederationInput{Mode: "bad_mode", Raw: "x"}); err == nil {
-		t.Fatal("DecideBridgeAFederation accepted unknown mode")
+	if _, err := DecideBridgeAFederationKnownOp(DecideBridgeAFederationKnownOpInput{Raw: tooLong}); err == nil {
+		t.Fatal("known_op accepted oversized input")
 	}
 	if _, err := DecideBridgeATelemetryOp(DecideBridgeATelemetryOpInput{Op: badASCII}); err == nil {
 		t.Fatal("DecideBridgeATelemetryOp accepted NUL byte")

@@ -91,19 +91,17 @@ func EvaluateGates(accords map[string]*model.AccordRecord, rec *model.TaskRecord
 	return true, false
 }
 func IsTaskTerminalStatus(status string) bool {
-	in := DefaultDecideLifecycleStatusInput()
-	in.Mode = "terminal"
-	in.Status = safeLifecycleText(strings.ToLower(strings.TrimSpace(status)))
-	res, err := DecideLifecycleStatus(in)
-	return err == nil && res == "yes"
+	res, err := DecideLifecycleTerminal(DecideLifecycleTerminalInput{
+		Status: safeLifecycleText(strings.ToLower(strings.TrimSpace(status))),
+	})
+	return err == nil && res.Terminal
 }
 
 func IsTaskOmittedFromActiveTotal(status string) bool {
-	in := DefaultDecideLifecycleStatusInput()
-	in.Mode = "omitted"
-	in.Status = safeLifecycleText(strings.ToLower(strings.TrimSpace(status)))
-	res, err := DecideLifecycleStatus(in)
-	return err == nil && res == "yes"
+	res, err := DecideLifecycleOmitted(DecideLifecycleOmittedInput{
+		Status: safeLifecycleText(strings.ToLower(strings.TrimSpace(status))),
+	})
+	return err == nil && res.Omitted
 }
 
 func safeLifecycleText(s string) string {

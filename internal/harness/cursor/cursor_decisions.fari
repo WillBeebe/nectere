@@ -1,47 +1,41 @@
 fari 2
-# Decision logic for internal/harness/cursor
-# (isStrictPolicy, supportsCursorReasoningEffort, isRateLimitText).
-# Go trims/lowercases strings, sanitizes non-printable ASCII to '|',
-# and chunks rate-limit text > 2048 bytes with can_exact = <00>.
 
-input mode "strict_policy"
-input policy ""
-input model_id ""
-input effort ""
-input msg ""
-input can_exact <01>
+decision strict_policy
+    input policy ""
+    set strict_policies "strict plan read-only readonly"
 
-set strict_policies "strict plan read-only readonly"
-set supported_efforts "medium max"
-phrases rate_limit_phrases "rate limit, rate_limit, too many requests, resource_exhausted, quota exceeded, http 429, status 429, status: 429"
-
-if mode == "strict_policy"
-    res = match policy
-        in strict_policies -> "yes"
-        _                  -> "no"
+    strict = match policy
+        in strict_policies -> true
+        _                  -> false
     end
-    out = a <say> $res
-    serve /result $out
-else
-    if mode == "reasoning_effort"
-        res = match model_id | effort
-            == "grok-4.7" | in supported_efforts -> "yes"
-            _             | _                    -> "no"
-        end
-        out = a <say> $res
-        serve /result $out
-    else
-        if mode == "rate_limit"
-            res = match can_exact | msg
-                <01> | == ""                        -> "no"
-                <01> | == "429"                     -> "yes"
-                _    | contains rate_limit_phrases  -> "yes"
-                _    | _                            -> "no"
-            end
-            out = a <say> $res
-            serve /result $out
-        else
-            fail "unknown cursor decision mode"
-        end
+    out = a <say> $strict
+    serve /strict $out
+end
+
+decision reasoning_effort
+    input model_id ""
+    input effort ""
+    set supported_efforts "medium max"
+
+    supported = match model_id | effort
+        "grok-4.7" | in supported_efforts -> true
+        _          | _                    -> false
     end
+    out = a <say> $supported
+    serve /supported $out
+end
+
+# Only a complete message can match the bare status code.
+decision rate_limit
+    input can_exact true
+    input message ""
+    phrases rate_limit_phrases "rate limit, rate_limit, too many requests, resource_exhausted, quota exceeded, http 429, status 429, status: 429"
+
+    limited = match can_exact | message
+        true | "429"                       -> true
+        _    | contains rate_limit_phrases -> true
+        _    | _                           -> false
+    end
+    out = a <say> $limited
+    serve /limited $out
 end

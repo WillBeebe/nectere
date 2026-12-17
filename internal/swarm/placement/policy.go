@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
@@ -20,12 +21,8 @@ const (
 	AnnealingModeAggressive = "aggressive"
 )
 
-const nonFariTextSentinel = "__non_fari_text__"
-
 var (
 	costTierAliasMap = map[string]string{}
-	fariBoolFalse    = []uint16{0}
-	fariBoolTrue     = []uint16{1}
 	crossFamilyPairs = map[string]string{
 		"google":    "anthropic",
 		"anthropic": "google",
@@ -37,33 +34,6 @@ var (
 		score int
 	}{{"highest", 6}, {"max", 5}, {"xhigh", 4}, {"high", 3}, {"medium", 1}, {"med", 1}, {"low", 0}}
 )
-
-func fariBoolGlyph(b bool) []uint16 {
-	if b {
-		return fariBoolTrue
-	}
-	return fariBoolFalse
-}
-
-// sanitizeFariKeywordInput trims and lowercases s (Fari 2 does not yet support
-// whitespace trimming or case-folding) and substitutes a non-empty wildcard
-// sentinel when normalized text exceeds maxFariTextBytes (2,048) or contains
-// non-printable-ASCII / invalid-UTF-8 bytes.
-func sanitizeFariKeywordInput(s string) string {
-	low := strings.ToLower(strings.TrimSpace(s))
-	if low == "" {
-		return ""
-	}
-	if len(low) > maxFariTextBytes {
-		return nonFariTextSentinel
-	}
-	for i := 0; i < len(low); i++ {
-		if low[i] < 32 || low[i] > 126 {
-			return nonFariTextSentinel
-		}
-	}
-	return low
-}
 
 func init() {
 	for tier, words := range map[string]string{
@@ -92,14 +62,11 @@ func NormalizeCostTier(s string) string {
 
 // CostTierRank returns the 1..4 rank for a canonical or aliased cost tier, or 0 for unknown/empty tiers.
 func CostTierRank(tier string) int {
-	res, err := DecidePolicyTier(DecidePolicyTierInput{
-		Mode: "rank",
-		Text: sanitizeFariKeywordInput(tier),
-	})
-	if err != nil {
+	res, err := PolicyTierRank(PolicyTierRankInput{Tier: faritext.Keyword(tier)})
+	if err != nil || res.Ruling != "grant" {
 		return 0
 	}
-	switch res {
+	switch res.Value {
 	case "1":
 		return 1
 	case "2":
@@ -115,14 +82,11 @@ func CostTierRank(tier string) int {
 
 // CostTierWeight returns the relative cost weight (1, 2, 4, 8) for tier, defaulting to 1.
 func CostTierWeight(tier string) uint64 {
-	res, err := DecidePolicyTier(DecidePolicyTierInput{
-		Mode: "weight",
-		Text: sanitizeFariKeywordInput(tier),
-	})
-	if err != nil {
+	res, err := PolicyTierWeight(PolicyTierWeightInput{Tier: faritext.Keyword(tier)})
+	if err != nil || res.Ruling != "grant" {
 		return 1
 	}
-	switch res {
+	switch res.Value {
 	case "2":
 		return 2
 	case "4":
@@ -136,14 +100,11 @@ func CostTierWeight(tier string) uint64 {
 
 // ClampCostTierRank clamps rank into the valid [1, 4] cost tier range.
 func ClampCostTierRank(rank int) int {
-	res, err := DecidePolicyTier(DecidePolicyTierInput{
-		Mode: "clamp_rank",
-		Rank: uint64(max(0, rank)),
-	})
-	if err != nil {
+	res, err := PolicyTierClampRank(PolicyTierClampRankInput{Rank: uint64(max(0, rank))})
+	if err != nil || res.Ruling != "grant" {
 		return 1
 	}
-	switch res {
+	switch res.Value {
 	case "2":
 		return 2
 	case "3":
@@ -157,23 +118,11 @@ func ClampCostTierRank(rank int) int {
 
 // CostTierFromRank maps a rank (clamped to [1, 4]) to its canonical cost tier.
 func CostTierFromRank(rank int) string {
-	res, err := DecidePolicyTier(DecidePolicyTierInput{
-		Mode: "from_rank",
-		Rank: uint64(max(0, rank)),
-	})
-	if err != nil {
+	res, err := PolicyTierFromRank(PolicyTierFromRankInput{Rank: uint64(max(0, rank))})
+	if err != nil || res.Ruling != "grant" {
 		return CostTierTrivial
 	}
-	switch res {
-	case "standard":
-		return CostTierStandard
-	case "complex":
-		return CostTierComplex
-	case "critical":
-		return CostTierCritical
-	default:
-		return CostTierTrivial
-	}
+	return res.Value
 }
 
 // TierRankOrder returns the preference and spillover rank sequence for a cost tier.
@@ -192,62 +141,27 @@ func TierRankOrder(tier string) []int {
 
 // QuotaClassDefaultTier maps a tier-bound quota class to its default canonical cost tier.
 func QuotaClassDefaultTier(quotaClass string) string {
-	res, err := DecidePolicyTier(DecidePolicyTierInput{
-		Mode: "quota_class",
-		Text: sanitizeFariKeywordInput(quotaClass),
-	})
-	if err != nil {
+	res, err := PolicyTierQuotaClass(PolicyTierQuotaClassInput{Quota: faritext.Keyword(quotaClass)})
+	if err != nil || res.Ruling != "grant" {
 		return ""
 	}
-	switch res {
-	case "trivial":
-		return CostTierTrivial
-	case "standard":
-		return CostTierStandard
-	case "complex":
-		return CostTierComplex
-	case "critical":
-		return CostTierCritical
-	default:
-		return ""
-	}
+	return res.Value
 }
 
 // NormalizeAnnealingMode maps friendly annealing mode tokens to canonical constants.
 func NormalizeAnnealingMode(s string) string {
-	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
-		Mode:           "anneal",
-		Text:           sanitizeFariKeywordInput(s),
-		IsAuto:         fariBoolFalse,
-		StrictPin:      fariBoolFalse,
-		AllowSpillover: fariBoolFalse,
-	})
-	if err != nil {
+	res, err := RoutingAnneal(RoutingAnnealInput{Requested: faritext.Keyword(s)})
+	if err != nil || res.Ruling != "grant" {
 		return ""
 	}
-	switch res {
-	case "off":
-		return AnnealingModeOff
-	case "balanced":
-		return AnnealingModeBalanced
-	case "aggressive":
-		return AnnealingModeAggressive
-	default:
-		return ""
-	}
+	return res.Value
 }
 
 // IsLiteCascadeQuery returns true ONLY for logical Flash Lite aliases that
 // participate in dynamic highest-thinking/next-gen lite selection and quota spillover.
 func IsLiteCascadeQuery(q string) bool {
-	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
-		Mode:           "lite_cascade",
-		Text:           sanitizeFariKeywordInput(q),
-		IsAuto:         fariBoolFalse,
-		StrictPin:      fariBoolFalse,
-		AllowSpillover: fariBoolFalse,
-	})
-	return err == nil && res == "yes"
+	res, err := RoutingLiteCascade(RoutingLiteCascadeInput{Query: faritext.Keyword(q)})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 // ParseAutoRequest determines whether a request is auto-routed and resolves its
@@ -269,46 +183,33 @@ func ParseAutoRequest(requested, costTier string, isAuto bool) (bool, string) {
 // ShouldUseStrictPin reports whether a model request takes the pinned fast-path
 // without cascade spillover.
 func ShouldUseStrictPin(requested string, isAuto, strictPin, allowSpillover bool) bool {
-	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
-		Mode:           "strict_pin",
-		Text:           sanitizeFariKeywordInput(requested),
-		IsAuto:         fariBoolGlyph(isAuto),
-		StrictPin:      fariBoolGlyph(strictPin),
-		AllowSpillover: fariBoolGlyph(allowSpillover),
+	res, err := RoutingStrictPin(RoutingStrictPinInput{
+		Query:           faritext.Keyword(requested),
+		IsAuto:          isAuto,
+		StrictRequested: strictPin,
+		AllowSpillover:  allowSpillover,
 	})
-	return err == nil && res == "yes"
+	return err != nil || res.Ruling != "grant" || res.Value
 }
 
 // NormalizeCrossFamily maps canonical or friendly family names to a recognized
 // cross-family pairing key ("google", "anthropic", "xai", "openai"), or "".
 func NormalizeCrossFamily(s string) string {
-	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
-		Mode:           "cross_family",
-		Text:           sanitizeFariKeywordInput(s),
-		IsAuto:         fariBoolFalse,
-		StrictPin:      fariBoolFalse,
-		AllowSpillover: fariBoolFalse,
-	})
-	if err != nil || res == "none" {
+	res, err := RoutingCrossFamily(RoutingCrossFamilyInput{Family: faritext.Keyword(s)})
+	if err != nil || res.Ruling != "grant" {
 		return ""
 	}
-	return res
+	return res.Value
 }
 
 // CrossFamilyOpposite returns the preferred opposing family for a recognized
 // family name (e.g. "google" <-> "anthropic", "xai"/"openai" -> "google").
 func CrossFamilyOpposite(family string) string {
-	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
-		Mode:           "cross_family_opposite",
-		Text:           sanitizeFariKeywordInput(family),
-		IsAuto:         fariBoolFalse,
-		StrictPin:      fariBoolFalse,
-		AllowSpillover: fariBoolFalse,
-	})
-	if err != nil || res == "none" {
+	res, err := RoutingCrossFamilyOpposite(RoutingCrossFamilyOppositeInput{Family: faritext.Keyword(family)})
+	if err != nil || res.Ruling != "grant" {
 		return ""
 	}
-	return res
+	return res.Value
 }
 
 // TokenizeModelText splits model text into lowercase alphanumeric tokens and
@@ -450,37 +351,35 @@ func LocalUnderPressure(f PressureFacts) bool {
 		LocalLimit:            uint64(max(0, f.LocalLimit)),
 		TreeActive:            uint64(max(0, f.TreeActive)),
 		TreeLimit:             uint64(max(0, f.TreeLimit)),
-		FamilyFrozen:          fariBoolGlyph(f.FamilyFrozen),
-		FamilyWaiters:         fariBoolGlyph(f.FamilyWaiters),
-		BucketFamilyExhausted: fariBoolGlyph(f.BucketFamilyExhausted),
-		BucketFamilyFrozen:    fariBoolGlyph(f.BucketFamilyFrozen),
-		BucketFrozen:          fariBoolGlyph(f.BucketFrozen),
-		BucketDegraded:        fariBoolGlyph(f.BucketDegraded),
-		BucketWaiters:         fariBoolGlyph(f.BucketWaiters),
+		FamilyFrozen:          f.FamilyFrozen,
+		FamilyWaiters:         f.FamilyWaiters,
+		BucketFamilyExhausted: f.BucketFamilyExhausted,
+		BucketFamilyFrozen:    f.BucketFamilyFrozen,
+		BucketFrozen:          f.BucketFrozen,
+		BucketDegraded:        f.BucketDegraded,
+		BucketWaiters:         f.BucketWaiters,
 	})
-	return err == nil && res == "yes"
+	return err == nil && res
 }
 
 func NormalizePolicy(raw string) string {
-	res, err := DecidePlacementPolicy(DecidePlacementPolicyInput{
-		Mode:      "normalize",
-		Requested: sanitizeFariKeywordInput(raw),
+	res, err := PlacementPolicyNormalize(PlacementPolicyNormalizeInput{
+		Requested: faritext.Keyword(raw),
 	})
-	if err != nil {
+	if err != nil || res.Ruling != "grant" {
 		return model.PlacementPolicyAutoResource
 	}
-	return mapPlacementPolicyResult(res)
+	return mapPlacementPolicyResult(res.Value)
 }
 
 func ResolvePolicy(requested, swarm, fallback string) string {
-	res, err := DecidePlacementPolicy(DecidePlacementPolicyInput{
-		Mode:      "resolve",
-		Requested: sanitizeFariKeywordInput(requested),
-		Swarm:     sanitizeFariKeywordInput(swarm),
-		Fallback:  sanitizeFariKeywordInput(fallback),
+	res, err := PlacementPolicyResolve(PlacementPolicyResolveInput{
+		Requested: faritext.Keyword(requested),
+		Swarm:     faritext.Keyword(swarm),
+		Fallback:  faritext.Keyword(fallback),
 	})
-	if err != nil {
+	if err != nil || res.Ruling != "grant" {
 		return model.PlacementPolicyAutoResource
 	}
-	return mapPlacementPolicyResult(res)
+	return mapPlacementPolicyResult(res.Value)
 }

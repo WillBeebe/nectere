@@ -1,13 +1,12 @@
 fari 2
 # Default swarm role inference for swarm.InferDefaultRoleForAgent.
-# Go trims/lowercases, maps non-printable-ASCII bytes to '|', and chunks inputs
-# past 2,048 bytes with 32-byte overlap. is_full is 1 iff the whole normalized
-# string fits in a single call (so exact-equality rules cannot match a slice).
-# Internal marker "verify_worker" preserves row-5 precedence over later rows
-# across chunks; Go maps both "verify_worker" and "worker" to RoleWorker.
+# Go lowercases and trims the agent name before scanning overlapping windows.
+# Exact names apply only when the entire name fits in one input window.
+# The verify_worker marker keeps precedence over broker across windows.
+# Go maps both verify_worker and worker to RoleWorker.
 
 input prior "worker"
-input is_full 1
+input is_full true
 input text ""
 
 phrases kw_coordinator "coordinator"
@@ -21,31 +20,31 @@ phrases kw_actuator "actuator, actuation, sandbox-hw"
 phrases kw_operator "operator, pacer, treasurer, merge-train, conductor, refactorer, sentinel, steering, authority, custodian"
 
 out = match prior | is_full | text
-    _                 | 1 | ""                         -> "worker"
-    "coordinator"     | _ | _                          -> "coordinator"
-    _                 | 1 | "dag-coordinator"          -> "coordinator"
-    _                 | _ | contains kw_coordinator    -> "coordinator"
-    "verifier"        | _ | _                          -> "verifier"
-    _                 | 1 | "nexum-verifier"           -> "verifier"
-    _                 | 1 | "red-team-auditor"         -> "verifier"
-    _                 | _ | contains kw_verifier       -> "verifier"
-    "planner"         | _ | _                          -> "planner"
-    _                 | _ | contains kw_planner        -> "planner"
-    "verify_worker"   | _ | _                          -> "verify_worker"
-    _                 | 1 | "brokered-verify-worker"   -> "verify_worker"
-    _                 | _ | contains kw_verify_worker  -> "verify_worker"
-    "broker"          | _ | _                          -> "broker"
-    _                 | _ | contains kw_broker         -> "broker"
-    "healer"          | _ | _                          -> "healer"
-    _                 | _ | contains kw_healer         -> "healer"
-    "accord_compiler" | _ | _                          -> "accord_compiler"
-    _                 | 1 | "accord-stage-architect"   -> "accord_compiler"
-    _                 | _ | contains kw_accord_compiler -> "accord_compiler"
-    "actuator"        | _ | _                          -> "actuator"
-    _                 | _ | contains kw_actuator       -> "actuator"
-    "operator"        | _ | _                          -> "operator"
-    _                 | _ | contains kw_operator       -> "operator"
-    _                 | _ | _                          -> "worker"
+    _                 | true | ""                         -> "worker"
+    "coordinator"     | _    | _                          -> "coordinator"
+    _                 | true | "dag-coordinator"          -> "coordinator"
+    _                 | _    | contains kw_coordinator    -> "coordinator"
+    "verifier"        | _    | _                          -> "verifier"
+    _                 | true | "nexum-verifier"           -> "verifier"
+    _                 | true | "red-team-auditor"         -> "verifier"
+    _                 | _    | contains kw_verifier       -> "verifier"
+    "planner"         | _    | _                          -> "planner"
+    _                 | _    | contains kw_planner        -> "planner"
+    "verify_worker"   | _    | _                          -> "verify_worker"
+    _                 | true | "brokered-verify-worker"   -> "verify_worker"
+    _                 | _    | contains kw_verify_worker  -> "verify_worker"
+    "broker"          | _    | _                          -> "broker"
+    _                 | _    | contains kw_broker         -> "broker"
+    "healer"          | _    | _                          -> "healer"
+    _                 | _    | contains kw_healer         -> "healer"
+    "accord_compiler" | _    | _                          -> "accord_compiler"
+    _                 | true | "accord-stage-architect"   -> "accord_compiler"
+    _                 | _    | contains kw_accord_compiler -> "accord_compiler"
+    "actuator"        | _    | _                          -> "actuator"
+    _                 | _    | contains kw_actuator       -> "actuator"
+    "operator"        | _    | _                          -> "operator"
+    _                 | _    | contains kw_operator       -> "operator"
+    _                 | _    | _                          -> "worker"
 end
 
 choice = a <say> $out

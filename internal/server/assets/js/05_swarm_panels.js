@@ -20,6 +20,7 @@
   const revExpState = new Map();
   const boardFacetCache = new WeakMap();
   const detailHydrateCache = new Map();
+  const pinReplays = new Map();
   const detailInFlight = new Set();
   const detailUnavailable = new Set();
   const latestFlightSeq = new Map();
@@ -63,15 +64,11 @@
   }
 
   function memberHydrateStamp(sw, m) {
-    return `${sw?.swarm_id || ''}|${sw?.board_seq || 0}|${m?.state || ''}|${m?.last_active_at || ''}|${m?.model_enum || ''}`;
+    return `${sw?.swarm_id || ''}|${sw?.board_seq || 0}|${m?.public_id || ''}|${m?.state || ''}|${m?.last_active_at || ''}|${m?.model_enum || ''}`;
   }
 
   function taskNeedsHydration(t) {
     return Boolean(t && (t.detail_omitted || (t.reviews || []).some((r) => r && r.assessment_omitted)));
-  }
-
-  function memberNeedsHydration(m) {
-    return Boolean(m && (m.brief_omitted || m.subscriptions_omitted || m.detail_omitted));
   }
 
   function unwrapDetailPayload(raw, kind) {
@@ -121,8 +118,8 @@
     return { task: t, loading: true, rev: '' };
   }
 
-  function resolveMemberDetail(sw, m, allowFetch, onHydrate) {
-    if (!sw || !m || !memberNeedsHydration(m)) return { member: m, loading: false, rev: '' };
+  function resolveMemberDetail(sw, m) {
+    if (!sw || !m || !C.memberNeedsHydration(m)) return { member: m, loading: false, rev: '' };
     const swId = sw.swarm_id || '';
     const mName = m.name || '';
     const stamp = memberHydrateStamp(sw, m);
@@ -130,14 +127,14 @@
     const cached = detailHydrateCache.get(cacheKey);
     if (cached && cached.stamp === stamp && cached.data) {
       return {
-        member: { ...m, ...cached.data, brief_omitted: false, subscriptions_omitted: false, detail_omitted: false },
+        member: { ...m, ...cached.data, brief_omitted: false, subscriptions_omitted: false, pin_decision_omitted: false, detail_omitted: false },
         loading: false,
         rev: cached.rev,
       };
     }
     const flightKey = `${cacheKey}|${stamp}`;
     const fetchFn = N.api?.fetchSwarmMemberDetail;
-    if (!allowFetch || typeof fetchFn !== 'function' || detailUnavailable.has(flightKey)) {
+    if (typeof fetchFn !== 'function' || detailUnavailable.has(flightKey)) {
       return { member: m, loading: false, rev: 'fallback' };
     }
     if (!detailInFlight.has(flightKey)) {
@@ -156,11 +153,69 @@
       }).then(() => {
         detailInFlight.delete(flightKey);
         if (latestFlightSeq.get(flightKey) !== reqSeq) return;
-        if (view().activeSwarm?.swarm_id !== swId) return;
-        onHydrate?.();
+        const v = view();
+        if (v.activeSwarm?.swarm_id !== swId) return;
+        if (v.selectedSwarmItem?.kind === 'member' && v.selectedSwarmItem.id === mName) renderSwarmDetailInspector();
+        if (hasFlag(v.expandedMembers, mName)) renderSwarmMembers();
       });
     }
     return { member: m, loading: true, rev: '' };
+  }
+
+  // A name may be reused. Keep replay feedback bound to this enrollment
+  // across inspector redraws and while a request is in flight.
+  const pinReplayKey = (sw, m) => `${sw.swarm_id}|${m.name}|${m.public_id || m.conversation_id || ''}`;
+  const pinReplayLabels = new Map([
+    ['pending', 'Replaying…'],
+    ['match', 'Replay matches the recorded decision.'],
+    ['changed', 'Replay differs from the recorded decision.'],
+    ['different_source', 'Policy source changed. Replay skipped.'],
+    ['unavailable', 'No recorded decision to replay.'],
+    ['error', 'Replay failed. Try again.'],
+  ]);
+
+  function pinDecisionHtml(sw, m, loading) {
+    const d = m.pin_decision;
+    if (!d) return !loading && m.pin_decision_omitted ? tag('div', 'muted-text', 'Initial model pin unavailable.') : '';
+    const key = pinReplayKey(sw, m);
+    const status = pinReplays.get(key);
+    const attrs = `data-pin-replay="${esc(m.name)}" data-pin-key="${esc(key)}" aria-label="Replay initial model pin for @${esc(m.name)}"`;
+    return tag('div', 'inspector-section',
+      tag('div', 'inspector-label', 'Initial model pin')
+      + tag('div', 'inspector-val', esc(d.reason))
+      + `<div class="mono muted-text">${esc(d.rule)} · <span title="Policy SHA-256: ${esc(d.source_sha256)}">${esc(shortHexEdge(d.source_sha256))}</span></div>`
+      + tag('div', 'member-actions-row',
+        btnHtml('btn-secondary btn-sm', attrs + (status === 'pending' ? ' disabled' : ''), 'Replay')
+        + `<span role="status">${pinReplayLabels.get(status) || ''}</span>`));
+  }
+
+  function showPinReplay(key, status) {
+    pinReplays.delete(key);
+    pinReplays.set(key, status);
+    if (pinReplays.size > DETAIL_CACHE_MAX) pinReplays.delete(pinReplays.keys().next().value);
+    for (const panel of [qs('sw-detail-body'), qs('members-list')]) {
+      for (const btn of panel?.querySelectorAll('[data-pin-replay]') || []) {
+        if (btn.dataset.pinKey !== key) continue;
+        btn.disabled = status === 'pending';
+        btn.parentNode.querySelector('[role="status"]').textContent = pinReplayLabels.get(status);
+      }
+    }
+  }
+
+  async function replayMemberPin(btn) {
+    const sw = view().activeSwarm;
+    const m = sw?.members?.[btn.dataset.pinReplay];
+    const key = btn.dataset.pinKey;
+    if (!m || key !== pinReplayKey(sw, m) || pinReplays.get(key) === 'pending') return;
+    showPinReplay(key, 'pending');
+    try {
+      const url = `/api/swarms/${encodeURIComponent(sw.swarm_id)}/members/${encodeURIComponent(m.name)}/pin-replay`;
+      const res = await N.api.fetch(url, { priority: 'high' });
+      const ok = res.public_id === m.public_id && res.status !== 'pending' && pinReplayLabels.has(res.status);
+      showPinReplay(key, ok ? res.status : 'error');
+    } catch (_) {
+      showPinReplay(key, 'error');
+    }
   }
 
   function buildTaskDiagnosePrompt(sw, t) {
@@ -214,13 +269,7 @@
     };
 
     if (sel.kind === 'member') {
-      const memSwId = sw.swarm_id;
-      const { member: m, loading: memLoading } = resolveMemberDetail(sw, item, true, () => {
-        const cur = view();
-        if (cur.activeSwarm?.swarm_id !== memSwId) return;
-        if (cur.selectedSwarmItem?.kind !== 'member' || cur.selectedSwarmItem?.id !== item.name) return;
-        renderSwarmDetailInspector();
-      });
+      const { member: m, loading: memLoading } = resolveMemberDetail(sw, item);
       title.textContent = `@${m.name}`;
       title.title = m.name;
       chatBtn.classList.toggle('hidden', !m.conversation_id);
@@ -251,8 +300,11 @@
       const subsList = Array.isArray(m.subscriptions) ? m.subscriptions : [];
       const subsHtml = subsList.length ? chipRow('Subscriptions', subsList.slice(0, 32).map((s) => pill('mono', s)).join(''))
         : (m.subscriptions_omitted && !memLoading ? '<div class="muted-text" style="margin-top:6px;">Subscriptions summarized.</div>' : '');
-      body.innerHTML = `${loadingHint}${kvGrid(memRows, '', 'margin-bottom:0;')}${briefHtml}${subsHtml}`;
-      body.onclick = null;
+      body.innerHTML = `${loadingHint}${kvGrid(memRows, '', 'margin-bottom:0;')}${pinDecisionHtml(sw, m, memLoading)}${briefHtml}${subsHtml}`;
+      body.onclick = (e) => {
+        const btn = e.target.closest('[data-pin-replay]');
+        if (btn) replayMemberPin(btn);
+      };
       return;
     }
 
@@ -953,6 +1005,8 @@
     if (!list || boundPanelEls.has(list)) return;
     boundPanelEls.add(list);
     list.addEventListener?.('click', (e) => {
+      const replay = e.target?.closest?.('[data-pin-replay]');
+      if (replay) return replayMemberPin(replay);
       const moreBtn = e.target?.closest?.('[data-members-more]');
       if (!moreBtn) return;
       const sid = view().activeSwarm?.swarm_id;
@@ -1054,7 +1108,7 @@
     const renderMemberRow = (mRaw) => {
       const exp = hasFlag(v.expandedMembers, mRaw.name);
       const { member: m, loading: memLoading } = exp
-        ? resolveMemberDetail(sw, mRaw, true, () => renderSwarmMembers())
+        ? resolveMemberDetail(sw, mRaw)
         : { member: mRaw, loading: false };
       const [leased, isCoord, isAlive] = [activeByA[m.name], m.name === 'coordinator', m.state !== 'killed'];
       const hasAttn = pendingSet.has(m.name);
@@ -1121,7 +1175,7 @@
         const act = !isCoord && isAlive
           ? tag('div', 'member-actions-row', `${modelCtrl}${btnHtml('btn-danger-soft btn-sm', `data-mem-kill="${esc(m.name)}"`, 'Remove member…')}`)
           : '';
-        drawerHtml = tag('div', 'member-drawer', `${loadingHint}${act}${kvGrid(mr, '', 'margin-bottom:0;')}`);
+        drawerHtml = tag('div', 'member-drawer', `${loadingHint}${act}${pinDecisionHtml(sw, m, memLoading)}${kvGrid(mr, '', 'margin-bottom:0;')}`);
       }
       const hopBtn = m.conversation_id
         ? btnHtml('btn-secondary btn-sm member-hop-btn', `data-mem-open="${esc(m.conversation_id)}" aria-label="Open @${esc(m.name)} chat" `

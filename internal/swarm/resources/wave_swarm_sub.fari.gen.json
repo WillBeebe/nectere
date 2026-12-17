@@ -3,7 +3,7 @@
   "programs": [
     {
       "source": "admission.fari",
-      "func": "DecideAdmissionPolicy",
+      "func": "DecideAdmission",
       "output": "admission_gen.go"
     }
   ]

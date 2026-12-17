@@ -21,8 +21,7 @@
     },
     {
       "source": "comlink_hooks_policy.fari",
-      "func": "DecideAttentionKindPolicy",
-      "route": "/out",
+      "func": "Attention",
       "output": "comlink_hooks_policy_gen.go"
     },
     {

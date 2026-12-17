@@ -1,5 +1,6 @@
 ---
 name: breach-incomplete-salvager
+default_role: healer
 description: "Strictly read-only closeout investigator for failed, stalled, or pruned tasks that audits unsettled leaves and packages honest IncompleteReturn salvage manifests. [Wave-0 Bridge, Tier-0 Full]"
 tools:
   - read_file

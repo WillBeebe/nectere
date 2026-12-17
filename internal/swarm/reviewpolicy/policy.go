@@ -133,34 +133,14 @@ func IsInfraFailure(task *model.TaskRecord, reviews []model.ReviewRecord) bool {
 func isInfraFailureText(raw string, isFailedSafely bool) bool {
 	low := strings.ToLower(strings.TrimSpace(raw))
 	res, err := evalInfraText(low, isFailedSafely)
-	return err == nil && res.Infra == "yes"
+	return err == nil && res.Infra
 }
 
-func isInfraCredentialText(low string) bool {
-	res, err := evalInfraText(low, false)
-	return err == nil && res.Cred == "yes"
-}
-
-func isInfraTimeoutText(low string, isFailedSafely bool) bool {
-	res, err := evalInfraText(low, isFailedSafely)
-	return err == nil && res.Timeout == "yes"
-}
-
-func isInfraCodeSyncOrWorktreeText(low string, isFailedSafely bool) bool {
-	res, err := evalInfraText(low, isFailedSafely)
-	return err == nil && res.Codesync == "yes"
-}
-
-func isInfraRemoteExecutionText(low string, isFailedSafely bool) bool {
-	res, err := evalInfraText(low, isFailedSafely)
-	return err == nil && res.Remote == "yes"
-}
-
-// hasQuotaExhaustedText reports whether normalized lowercase text contains an
-// explicit quota-exhaustion or HTTP 429 marker.
-func hasQuotaExhaustedText(low string) bool {
-	res, err := evalInfraText(low, false)
-	return err == nil && res.Quota == "yes"
+// One evaluation yields all three flags, including any matches carried
+// across windows of a long report.
+func hasQuotaFailure(low string, failedSafely bool) bool {
+	result, err := evalInfraText(low, failedSafely)
+	return err == nil && (result.Remote || result.Timeout) && result.Quota
 }
 
 // IsQuotaExhaustedReview reports whether a witness dissent is a synthetic
@@ -177,10 +157,7 @@ func IsQuotaExhaustedReview(assessment string) bool {
 	if strings.Contains(low, "code_sync") {
 		return false
 	}
-	if !isInfraRemoteExecutionText(low, false) && !isInfraTimeoutText(low, false) {
-		return false
-	}
-	return hasQuotaExhaustedText(low)
+	return hasQuotaFailure(low, false)
 }
 
 // IsQuotaExhaustedWorkReport reports whether a failed_safely work report's
@@ -195,7 +172,7 @@ func IsQuotaExhaustedWorkReport(summary, content string) bool {
 		if strings.Contains(low, "code_sync") || strings.Contains(low, "worktree") || strings.Contains(low, "packet_mesh") {
 			continue
 		}
-		if (isInfraRemoteExecutionText(low, true) || isInfraTimeoutText(low, true)) && hasQuotaExhaustedText(low) {
+		if hasQuotaFailure(low, true) {
 			return true
 		}
 	}

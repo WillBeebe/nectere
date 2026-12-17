@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
@@ -570,49 +571,21 @@ func joinContentText(parts []any) string {
 	return b.String()
 }
 
-func sanitizeDriverFariText(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b := []byte(s)
-			for j := i; j < len(b); j++ {
-				if b[j] < 0x20 || b[j] > 0x7e {
-					b[j] = '|'
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
-}
-
 func inferRoleFromKind(kind string) string {
-	low := sanitizeDriverFariText(strings.ToLower(strings.TrimSpace(kind)))
+	low := faritext.Substring(strings.ToLower(strings.TrimSpace(kind)))
+	windows := faritext.Windows(low, 64)
 	in := DefaultDecideDriverRoleFromKindInput()
-	if len(low) <= 2048 {
-		in.Kind = low
-		res, err := DecideDriverRoleFromKind(in)
-		if err != nil || res == "none" {
-			return ""
-		}
-		return res
+	if len(windows) > 1 {
+		in.CanExact = []uint16{0}
 	}
-	in.CanExact = []uint16{0}
-	prior := "none"
-	const step = 2048 - 64
-	for off := 0; off < len(low); off += step {
-		end := min(off+2048, len(low))
-		in.Kind = low[off:end]
-		in.PriorRole = prior
-		res, err := DecideDriverRoleFromKind(in)
-		if err == nil {
-			prior = res
-		}
-		if end == len(low) {
-			break
+	for _, part := range windows {
+		in.Kind = part
+		if role, err := DecideDriverRoleFromKind(in); err == nil {
+			in.PriorRole = role
 		}
 	}
-	if prior == "none" {
+	if in.PriorRole == "none" {
 		return ""
 	}
-	return prior
+	return in.PriorRole
 }

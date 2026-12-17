@@ -389,8 +389,10 @@ runPromise((async () => {
           reviews: [{ witness: 'v1', dissent: false, assessment: 'FULL_ASSESSMENT' }],
         };
       const memObj = swUseCompact
-        ? { name: 'w1', state: 'working', last_active_at: swMemLastActive, tasks_completed: swMemCompleted, brief_omitted: true, subscriptions_omitted: true }
-        : { name: 'w1', state: 'working', last_active_at: swMemLastActive, tasks_completed: swMemCompleted, brief: 'FULL_BRIEF', subscriptions: ['contracts'] };
+        ? { name: 'w1', state: 'working', last_active_at: swMemLastActive, tasks_completed: swMemCompleted,
+            brief_omitted: true, subscriptions_omitted: true, pin_decision_omitted: true }
+        : { name: 'w1', state: 'working', last_active_at: swMemLastActive, tasks_completed: swMemCompleted,
+            brief: 'FULL_BRIEF', subscriptions: ['contracts'], pin_decision: { rule: 'classify.automatic' } };
       return Promise.resolve({
         ok: true, status: 200,
         headers: { get: (k) => (k.toLowerCase() === 'etag' ? swEtag : 'application/json') },
@@ -446,6 +448,8 @@ runPromise((async () => {
   assert(activeSw.tasks.t1.hold_reason === 'waiting_review', 'compactTask fresh fields win over older cached fields');
   assert(activeSw.tasks.t1.reviews?.[0]?.assessment === 'FULL_ASSESSMENT' && !activeSw.tasks.t1.reviews?.[0]?.assessment_omitted, 'preserved full review assessment');
   assert(activeSw.members.w1.brief === 'FULL_BRIEF' && !activeSw.members.w1.brief_omitted, 'preserved expanded member full detail via real MemberRecord fields');
+  assert(activeSw.members.w1.pin_decision?.rule === 'classify.automatic' && !activeSw.members.w1.pin_decision_omitted,
+    'preserved expanded member pin decision across compact refresh');
 
   // 4. Drop stale inspected cache when task generation or member last_active_at/tasks_completed changes.
   swEtag = '"etag-a3"';
@@ -457,6 +461,7 @@ runPromise((async () => {
   activeSw = N.store.getState().active.swarm;
   assert(activeSw.tasks.t1.detail_omitted === true && activeSw.tasks.t1.report_summary === 'short...', 'dropped stale task cache when generation changed');
   assert(activeSw.members.w1.brief_omitted === true && activeSw.members.w1.brief === undefined, 'dropped stale member cache when last_active_at/tasks_completed changed');
+  assert(activeSw.members.w1.pin_decision_omitted && !activeSw.members.w1.pin_decision, 'dropped stale pin decision');
 
   // 5. Board entries retained cap <= 600.
   swEtag = '"etag-a4"';

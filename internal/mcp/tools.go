@@ -862,8 +862,8 @@ func buildToolDefinitions() []ToolDef {
 				"reply_to":  str("Frame ID to cite, including the previous part for a continuation or a which frame for clarify"),
 				"task_name": str("Optional Scriptum task shared by both participants"),
 				"decision":  str("Optional signed Scriptum proposal ID to discuss. Requires task_name"),
-				"after_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Read frames strictly after this sequence number"},
-				"limit":     map[string]any{"type": "integer", "minimum": 0, "maximum": swarm.MaxFariReadLimit, "description": "Maximum frames to read (default 256, max 1024)"},
+				"after_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Read frames strictly after this sequence number. Pass next_after_seq from the previous page to continue."},
+				"limit":     map[string]any{"type": "integer", "minimum": 0, "maximum": swarm.MaxFariReadLimit, "description": "Maximum frames to read (default 256, max 1024). Pages also stop at 4 MiB of JSON. A next_after_seq value means more frames are available."},
 			}, "swarm_id", "action"),
 		},
 		{

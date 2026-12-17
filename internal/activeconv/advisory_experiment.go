@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
 // AdvisoryMode controls rollout stage for an advisory experiment rule.
@@ -55,37 +57,14 @@ func ParseAdvisoryMode(envKey string, defaultMode AdvisoryMode) AdvisoryMode {
 
 // EmitsAdvisory reports whether the mode surfaces user/agent-visible advice.
 func (m AdvisoryMode) EmitsAdvisory() bool {
-	s := string(m)
-	if len(s) > 2048 || !isPrintableASCIIStr(s) {
-		return false
-	}
-	in := DefaultDecideAdvisoryModeInput()
-	in.Op = "emits"
-	in.ModeVal = s
-	res, err := DecideAdvisoryMode(in)
-	return err == nil && res == "yes"
+	res, err := AdvisoryModeEmits(AdvisoryModeEmitsInput{Rollout: faritext.Exact(string(m))})
+	return err == nil && res.Visible
 }
 
 // AllowsAuto reports whether the mode permits safe automated remediation.
 func (m AdvisoryMode) AllowsAuto() bool {
-	s := string(m)
-	if len(s) > 2048 || !isPrintableASCIIStr(s) {
-		return false
-	}
-	in := DefaultDecideAdvisoryModeInput()
-	in.Op = "allows_auto"
-	in.ModeVal = s
-	res, err := DecideAdvisoryMode(in)
-	return err == nil && res == "yes"
-}
-
-func isPrintableASCIIStr(s string) bool {
-	for i := range len(s) {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return false
-		}
-	}
-	return true
+	res, err := AdvisoryModeAllowsAuto(AdvisoryModeAllowsAutoInput{Rollout: faritext.Exact(string(m))})
+	return err == nil && res.Allowed
 }
 
 // ShortKeyHash returns the lowercase hex encoding of the first 12 bytes

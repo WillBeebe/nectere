@@ -34,6 +34,20 @@ func origNormalizePlasmaBrightness(v int) int {
 	return v
 }
 
+func TestPlasmaBrightnessNamedDecisions(t *testing.T) {
+	valid, err := PlasmaBrightnessValid(PlasmaBrightnessValidInput{Brightness: math.MaxUint64})
+	if err != nil || valid.Valid {
+		t.Fatalf("validation at unsigned maximum: %+v %v", valid, err)
+	}
+	normalized, err := PlasmaBrightnessNormalize(PlasmaBrightnessNormalizeInput{Brightness: math.MaxUint64})
+	if err != nil || normalized.Action != "max" {
+		t.Fatalf("normalization at unsigned maximum: %+v %v", normalized, err)
+	}
+	if valid.SourceSHA256() != normalized.SourceSHA256() {
+		t.Fatal("brightness decisions came from different sources")
+	}
+}
+
 func TestPlasmaBrightnessOracleAndParity(t *testing.T) {
 	boundary := []int{math.MinInt, -100, -1, 0, 1, 19, 20, 21, 100, 199, 200, 201, 1000, math.MaxInt}
 	if os.Getenv("NECTERE_UPDATE_ORACLE") == "1" {

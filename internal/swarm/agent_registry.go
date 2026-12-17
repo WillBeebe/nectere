@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"gopkg.in/yaml.v3"
 )
@@ -530,19 +531,15 @@ func hasMutatingTool(tools []string) bool {
 
 // InferDefaultRoleForAgent maps an agent archetype name to its canonical default swarm role.
 func InferDefaultRoleForAgent(agentName string, _ []string) string {
-	clean := waveASanitizeSub(normalizeAgentArchetype(agentName))
+	clean := faritext.Substring(normalizeAgentArchetype(agentName))
+	windows := faritext.Windows(clean, len("accord-compiler"))
 	res := "worker"
-	if len(clean) <= waveAMaxFariTextBytes {
-		if out, err := DecideAgentDefaultRole(DecideAgentDefaultRoleInput{Prior: "worker", IsFull: 1, Text: clean}); err == nil {
+	for _, text := range windows {
+		if out, err := DecideAgentDefaultRole(DecideAgentDefaultRoleInput{
+			Prior: res, IsFull: len(windows) == 1, Text: text,
+		}); err == nil {
 			res = out
 		}
-	} else {
-		waveAForEachChunk(clean, func(chunk string) bool {
-			if out, err := DecideAgentDefaultRole(DecideAgentDefaultRoleInput{Prior: res, IsFull: 0, Text: chunk}); err == nil {
-				res = out
-			}
-			return true
-		})
 	}
 	switch res {
 	case "coordinator":

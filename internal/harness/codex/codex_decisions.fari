@@ -1,7 +1,7 @@
 fari 2
 # Decision logic for internal/harness/codex (approvalDecisionForMethod).
-# Go uppercases scope, sanitizes non-printable ASCII to '|', and chunks
-# scope > 2048 bytes passing PriorSession across overlapping chunks.
+# Go matches methods exactly and uppercases scope before replacing non-printable
+# bytes with '|'. A match carries forward as prior_session in later windows.
 
 input method ""
 input allow <00>

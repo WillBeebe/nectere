@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/cmd/cursor-gen/decisions"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"gopkg.in/yaml.v3"
 )
 
@@ -565,54 +566,22 @@ func isMutatingBuiltinTool(name string) bool {
 	}
 }
 
-func sanitizeFariText(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b := []byte(s)
-			for j := i; j < len(b); j++ {
-				if b[j] < 0x20 || b[j] > 0x7e {
-					b[j] = '|'
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
-}
-
 func inferDefaultRole(a agentSpec) string {
-	san := sanitizeFariText(a.Name)
+	windows := faritext.Windows(faritext.Substring(a.Name), 64)
 	in := decisions.DefaultDecideCursorGenRoleInput()
-	if len(san) <= 2048 {
-		in.Name = san
-		res, err := decisions.DecideCursorGenRole(in)
-		if err == nil {
-			if res == "verify_worker" || res == "none" {
-				return "worker"
-			}
-			return res
+	if len(windows) > 1 {
+		in.CanExact = []uint16{0}
+	}
+	for _, name := range windows {
+		in.Name = name
+		if role, err := decisions.DecideCursorGenRole(in); err == nil {
+			in.PriorRole = role
 		}
+	}
+	if in.PriorRole == "verify_worker" || in.PriorRole == "none" {
 		return "worker"
 	}
-	in.CanExact = []uint16{0}
-	prior := "none"
-	const step = 2048 - 64
-	for off := 0; off < len(san); off += step {
-		end := min(off+2048, len(san))
-		in.Name = san[off:end]
-		in.PriorRole = prior
-		res, err := decisions.DecideCursorGenRole(in)
-		if err == nil {
-			prior = res
-		}
-		if end == len(san) {
-			break
-		}
-	}
-	if prior == "verify_worker" || prior == "none" {
-		return "worker"
-	}
-	return prior
+	return in.PriorRole
 }
 
 func cursorAgentModel(spec agentSpec) string {

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
@@ -86,40 +87,13 @@ func canonicalLS429Sentinel() error {
 	return sentinel429Err
 }
 
-func sanitizeCursorFariText(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b := []byte(s)
-			for j := i; j < len(b); j++ {
-				if b[j] < 0x20 || b[j] > 0x7e {
-					b[j] = '|'
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
-}
-
 func isRateLimitText(msg string) bool {
-	low := sanitizeCursorFariText(strings.ToLower(strings.TrimSpace(msg)))
-	in := DefaultDecideCursorInput()
-	in.Mode = "rate_limit"
-	if len(low) <= 2048 {
-		in.Msg = low
-		res, err := DecideCursor(in)
-		return err == nil && res == "yes"
-	}
-	in.CanExact = []uint16{0}
-	const step = 2048 - 64
-	for off := 0; off < len(low); off += step {
-		end := min(off+2048, len(low))
-		in.Msg = low[off:end]
-		if res, err := DecideCursor(in); err == nil && res == "yes" {
+	text := faritext.Substring(strings.ToLower(strings.TrimSpace(msg)))
+	windows := faritext.Windows(text, 64)
+	for _, message := range windows {
+		res, err := CursorRateLimit(CursorRateLimitInput{Message: message, CanExact: len(windows) == 1})
+		if err == nil && res.Limited {
 			return true
-		}
-		if end == len(low) {
-			break
 		}
 	}
 	return false

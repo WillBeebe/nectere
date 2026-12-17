@@ -1,38 +1,28 @@
 fari 2
-# Member model selection decisions:
-#   mode="trivial_scout": isTrivialReadOnlyScoutMemberOrTask
-#   mode="anneal_min_rank": annealMinRank
-# Go gathers struct/constant facts, trims/lowercases strings, and maps the result back.
+# Absent tasks are never read-only. An explicit scout agent suffices even without a task.
 
-input mode          "trivial_scout"
-input mem_present   <00>
-input mem_agent     ""
-input rec_present   <00>
-input rec_read_only <00>
-input rec_cost_tier ""
-input mem_eff_qc    ""
-input min_rank_neg  <00>
-input min_rank      0
+decision trivial_scout
+    input agent ""
+    input read_only false
+    input tier ""
+    input quota_class ""
+    match agent | read_only | tier | quota_class
+        "micro-shard-scout" | _    | _         | _         -> grant true
+        _                   | true | ""        | _         -> grant true
+        _                   | true | "trivial" | _         -> grant true
+        _                   | true | _         | "trivial" -> grant true
+        _                   | _    | _         | _         -> grant false
+    end
+end
 
-if mode == "trivial_scout"
-    res = match mem_present | mem_agent | rec_present | rec_read_only | rec_cost_tier | mem_eff_qc
-        <01> | "micro-shard-scout" | _    | _    | _         | _         -> "yes"
-        _    | _                   | <01> | <01> | ""        | _         -> "yes"
-        _    | _                   | <01> | <01> | "trivial" | _         -> "yes"
-        _    | _                   | <01> | <01> | _         | "trivial" -> "yes"
-        _    | _                   | _    | _    | _         | _         -> "no"
+decision anneal_min_rank
+    input rank 0
+    match rank
+        0 -> grant "0"
+        1 -> grant "1"
+        2 -> grant "2"
+        3 -> grant "2"
+        4 -> grant "4"
+        _ -> grant ""
     end
-    f = a <say> $res
-    serve /result $f
-else
-    res = match min_rank_neg | min_rank
-        <00> | 0 -> "0"
-        <00> | 1 -> "1"
-        <00> | 2 -> "2"
-        <00> | 3 -> "2"
-        <00> | 4 -> "4"
-        _    | _ -> "keep"
-    end
-    f = a <say> $res
-    serve /result $f
 end

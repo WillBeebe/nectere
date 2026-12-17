@@ -30,29 +30,27 @@ func (ls *liveSwarm) buildPathLeaseReqLocked(rec *TaskRecord, assignee string) p
 // memberBypassesLocalPathIndex reports whether mem executes in an isolated filesystem
 // (local git worktree or remote Comlink host) and does not contend on the shared checkout pathIndex.
 func memberBypassesLocalPathIndex(mem *MemberRecord) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "bypass_path_index"
-	if mem != nil {
-		in.B1 = fariBool(true)
-		in.B2 = fariBool(mem.WorkspaceMode == WorkspaceWorktree)
-		in.B3 = fariBool(mem.Transport == TransportComlink)
+	if mem == nil {
+		return false
 	}
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := MemberAdmissionBypassPathIndex(MemberAdmissionBypassPathIndexInput{
+		Worktree: mem.WorkspaceMode == WorkspaceWorktree,
+		Comlink:  mem.Transport == TransportComlink,
+	})
+	return err == nil && result.Bypass
 }
 
 // memberUsesLocalAIMDQuota reports whether mem consumes local-host AIMD quotaCtrl/bucketCtrl
 // concurrency windows (false for remote Comlink workers executed on peer hosts).
 func memberUsesLocalAIMDQuota(mem *MemberRecord) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "local_aimd_quota"
-	if mem != nil {
-		in.B1 = fariBool(true)
-		in.B2 = fariBool(mem.Transport == TransportComlink)
-		in.B3 = fariBool(IsDispatchableWorkerRole(mem.Role))
+	if mem == nil {
+		return false
 	}
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := MemberAdmissionLocalQuota(MemberAdmissionLocalQuotaInput{
+		Comlink:            mem.Transport == TransportComlink,
+		DispatchableWorker: IsDispatchableWorkerRole(mem.Role),
+	})
+	return err == nil && result.UsesLocal
 }
 
 func (m *Manager) findOwnedPathConflictForMemberLocked(ls *liveSwarm, candidate *TaskRecord, assignee *MemberRecord, assigneeWorkspaceMode string) *pathConflict {
@@ -108,17 +106,14 @@ func normalizeCapabilityTags(tags []string) []string {
 }
 
 func isZeroTokenExecMember(mem *MemberRecord) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "zero_token_exec"
-	if mem != nil {
-		in.B1 = fariBool(true)
-		in.B2 = fariBool(strings.EqualFold(strings.TrimSpace(mem.Transport), TransportExec))
-		in.B3 = fariBool(isStyle3ExecutableAgent(mem.Agent))
-		in.S1 = fariStr(mem.QuotaClass, true)
-		in.S2 = fariStr(mem.Role, true)
+	if mem == nil {
+		return false
 	}
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	in := memberQuotaInput(mem.QuotaClass, mem.Role)
+	in.ExecTransport = strings.EqualFold(strings.TrimSpace(mem.Transport), TransportExec)
+	in.ExecutableAgent = isStyle3ExecutableAgent(mem.Agent)
+	result, err := DecideMemberQuota(in)
+	return err == nil && result.ZeroTokenExec
 }
 
 // memberMatchesTaskRequirements enforces P0-7 specialist task-hijack prevention

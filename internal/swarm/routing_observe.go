@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
 // Optional routing never mutates an assignment. Observations are local to one
@@ -266,11 +268,8 @@ func routingTaskNames(s *SwarmSnapshot) []string {
 }
 
 func routingOpen(t *TaskRecord) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "routing_open"
-	in.S1 = fariStr(t.Status, false)
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := TaskStateRouting(TaskStateRoutingInput{Status: faritext.Exact(t.Status)})
+	return err == nil && result.Open
 }
 
 // Link the original opportunity to observed task transitions, even when the

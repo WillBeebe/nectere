@@ -49,5 +49,5 @@ assignments.
 
 ## Cursor Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `readonly = true`, `is_background = false`, `default_role = "planner"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `readonly = true`, `is_background = false`, `default_role = "operator"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=cursor` signing and 30s single-use `args_sha256` ticket fallback for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` when spawned by `internal/harness/cursor`).

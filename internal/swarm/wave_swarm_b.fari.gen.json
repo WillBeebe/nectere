@@ -8,7 +8,7 @@
     },
     {
       "source": "decisions_traffic_source.fari",
-      "func": "DecideTrafficSource",
+      "func": "TrafficSource",
       "output": "decisions_traffic_source_gen.go"
     },
     {
@@ -18,12 +18,12 @@
     },
     {
       "source": "host_model_markers.fari",
-      "func": "DecideHostModelMarker",
+      "func": "HostMarker",
       "output": "host_model_markers_gen.go"
     },
     {
       "source": "lineage_tool_policy.fari",
-      "func": "DecideLineageToolPolicy",
+      "func": "LineageTool",
       "output": "lineage_tool_policy_gen.go"
     }
   ]

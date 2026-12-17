@@ -1,10 +1,7 @@
 fari 2
-# Task tier, multi-file scope, and concurrency signal classification.
-# Go trims/lowercases, tokenizes (via TokenizeModelText), counts distinct
-# normalized paths, sanitizes non-printable-ASCII bytes to '|', and chunks
-# inputs past 2,048 bytes using the monotone-OR prior_* accumulators.
-# Every word list, phrase list, prefix, glob marker, threshold, and precedence
-# decision lives here.
+# Task tier and concurrency signal classification.
+# Go normalizes Unicode, tokenizes and sanitizes the text before splitting
+# long inputs into overlapping windows. The prior flags retain earlier matches.
 
 input name ""
 input name_tokens ""
@@ -12,17 +9,13 @@ input purpose ""
 input purpose_tokens ""
 input conc_text ""
 input conc_tokens ""
-input path_items ""
-input path_raw ""
-input path_count 0
-input read_only 0
+input read_only false
 
-input prior_complex 0
-input prior_mutating 0
-input prior_lite_match 0
-input prior_std_match 0
-input prior_conc 0
-input prior_glob 0
+input prior_complex false
+input prior_mutating false
+input prior_lite_match false
+input prior_std_match false
+input prior_conc false
 
 set lite_bases "scout explore inv inventory sum summary extract lint index map triage catalog t0 r0 recon audit read check inspect scan search leaf probe"
 set lite_prefixes "scout_ explore_ inv_ inventory_ sum_ summary_ extract_ lint_ index_ map_ triage_ catalog_ t0_ r0_ recon_ audit_ read_ check_ inspect_ scan_ search_ leaf_ probe_ scout- explore- inv- inventory- sum- summary- extract- lint- index- map- triage- catalog- t0- r0- recon- audit- read- check- inspect- scan- search- leaf- probe-"
@@ -40,84 +33,62 @@ phrases complex_phrases "root-cause, root cause, threat model"
 phrases lite_phrases "read-only, read only, readonly, flash-lite, flash lite, cost_tier=trivial, cost-tier=trivial, status check, health check, file list, symbol index"
 phrases standard_phrases "unit test, unit tests, smoke test, clean up, small fix, minor fix, simple fix, config update, doc update, update doc, update docs"
 
-set glob_exact "."
-phrases glob_parts "**"
-
 is_complex = match prior_complex | name_tokens | purpose_tokens | purpose
-    1 | _ | _ | _ -> "yes"
-    _ | any in complex_keywords | _ | _ -> "yes"
-    _ | _ | any in complex_keywords | _ -> "yes"
-    _ | _ | _ | contains complex_phrases -> "yes"
-    _ | _ | _ | _ -> "no"
+    true | _                       | _                       | _                        -> true
+    _    | any in complex_keywords | _                       | _                        -> true
+    _    | _                       | any in complex_keywords | _                        -> true
+    _    | _                       | _                       | contains complex_phrases -> true
+    _    | _                       | _                       | _                        -> false
 end
 
 is_mutating = match prior_mutating | name_tokens | purpose_tokens
-    1 | _ | _ -> "yes"
-    _ | any in mutating_keywords | _ -> "yes"
-    _ | _ | any in mutating_keywords -> "yes"
-    _ | _ | _ -> "no"
+    true | _                        | _                        -> true
+    _    | any in mutating_keywords | _                        -> true
+    _    | _                        | any in mutating_keywords -> true
+    _    | _                        | _                        -> false
 end
 
 has_lite = match prior_lite_match | name | purpose | purpose_tokens
-    1 | _ | _ | _ -> "yes"
-    _ | in lite_bases | _ | _ -> "yes"
-    _ | starts lite_prefixes | _ | _ -> "yes"
-    _ | _ | contains lite_phrases | _ -> "yes"
-    _ | _ | _ | any in lite_keywords -> "yes"
-    _ | _ | _ | _ -> "no"
+    true | _                    | _                     | _                    -> true
+    _    | in lite_bases        | _                     | _                    -> true
+    _    | starts lite_prefixes | _                     | _                    -> true
+    _    | _                    | contains lite_phrases | _                    -> true
+    _    | _                    | _                     | any in lite_keywords -> true
+    _    | _                    | _                     | _                    -> false
 end
 
 has_std = match prior_std_match | name | is_mutating | purpose_tokens | purpose
-    1 | _ | _ | _ | _ -> "yes"
-    _ | in standard_bases | _ | _ | _ -> "yes"
-    _ | starts standard_prefixes | _ | _ | _ -> "yes"
-    _ | _ | "yes" | _ | _ -> "yes"
-    _ | _ | _ | any in standard_keywords | _ -> "yes"
-    _ | _ | _ | _ | contains standard_phrases -> "yes"
-    _ | _ | _ | _ | _ -> "no"
+    true | _                        | _    | _                        | _                         -> true
+    _    | in standard_bases        | _    | _                        | _                         -> true
+    _    | starts standard_prefixes | _    | _                        | _                         -> true
+    _    | _                        | true | _                        | _                         -> true
+    _    | _                        | _    | any in standard_keywords | _                         -> true
+    _    | _                        | _    | _                        | contains standard_phrases -> true
+    _    | _                        | _    | _                        | _                         -> false
 end
 
 has_conc = match prior_conc | conc_text | conc_tokens
-    1 | _ | _ -> "yes"
-    _ | contains conc_phrases | _ -> "yes"
-    _ | _ | any in conc_keywords -> "yes"
-    _ | _ | _ -> "no"
-end
-
-has_glob = match prior_glob | path_items | path_raw
-    1 | _ | _ -> "yes"
-    _ | any in glob_exact | _ -> "yes"
-    _ | _ | contains glob_parts -> "yes"
-    _ | _ | _ -> "no"
-end
-
-multi_file = match has_glob | path_count
-    "yes" | _ -> "yes"
-    _ | >= 3 -> "yes"
-    _ | _ -> "no"
-end
-
-multi_file_conc = match multi_file | has_conc
-    "yes" | "yes" -> "yes"
-    _ | _ -> "no"
+    true | _                     | _                    -> true
+    _    | contains conc_phrases | _                    -> true
+    _    | _                     | any in conc_keywords -> true
+    _    | _                     | _                    -> false
 end
 
 lite_tier = match is_complex | is_mutating | has_lite
-    "yes" | _ | _ -> "no"
-    _ | "yes" | _ -> "no"
-    _ | _ | "yes" -> "yes"
-    _ | _ | _ -> "no"
+    true | _    | _    -> false
+    _    | true | _    -> false
+    _    | _    | true -> true
+    _    | _    | _    -> false
 end
 
-# Sentinel "none" encodes Go's "" because `serve` requires a nonempty payload
-# (grant "" is Tier 2; docs/fari2.md section 11 item 9).
+# Sentinel "none" encodes Go's "" because `serve` requires a nonempty payload.
 auto_tier = match lite_tier | read_only | is_complex | has_conc | has_std
-    "yes" | _ | _ | _ | _ -> "trivial"
-    _ | 1 | _ | _ | _ -> "trivial"
-    _ | _ | "yes" | _ | _ -> "none"
-    _ | _ | _ | "yes" | _ -> "none"
-    _ | _ | _ | _ | "yes" -> "standard"
-    _ | _ | _ | _ | _ -> "none"
+    true | _    | _    | _    | _    -> "trivial"
+    _    | true | _    | _    | _    -> "trivial"
+    _    | _    | true | _    | _    -> "none"
+    _    | _    | _    | true | _    -> "none"
+    _    | _    | _    | _    | true -> "standard"
+    _    | _    | _    | _    | _    -> "none"
 end
 
 f_complex = a <say> $is_complex
@@ -130,12 +101,6 @@ f_std_match = a <say> $has_std
 serve /std_match $f_std_match
 f_conc = a <say> $has_conc
 serve /conc $f_conc
-f_glob = a <say> $has_glob
-serve /glob $f_glob
-f_multi_file = a <say> $multi_file
-serve /multi_file $f_multi_file
-f_multi_file_conc = a <say> $multi_file_conc
-serve /multi_file_conc $f_multi_file_conc
 f_lite_tier = a <say> $lite_tier
 serve /lite_tier $f_lite_tier
 f_auto_tier = a <say> $auto_tier

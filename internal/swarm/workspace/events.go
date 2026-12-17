@@ -20,19 +20,17 @@ import (
 // --- Workspace Notes, Messages, Delivery & Reads ---
 
 func isTerminalNoteResolveStatus(finalStatus string) bool {
-	in := DefaultDecideWorkspaceNotePolicyInput()
-	in.Mode = "terminal_status"
-	in.Status = safeWorkspaceExactText(strings.ToLower(strings.TrimSpace(finalStatus)))
-	res, err := DecideWorkspaceNotePolicy(in)
-	return err == nil && res == "yes"
+	res, err := DecideWorkspaceNoteTerminal(DecideWorkspaceNoteTerminalInput{
+		Status: safeWorkspaceExactText(strings.ToLower(strings.TrimSpace(finalStatus))),
+	})
+	return err == nil && res.Terminal
 }
 
 func isArchivableWorkspaceNoteKind(intent string) bool {
-	in := DefaultDecideWorkspaceNotePolicyInput()
-	in.Mode = "archivable_kind"
-	in.Intent = safeWorkspaceExactText(strings.ToLower(strings.TrimSpace(intent)))
-	res, err := DecideWorkspaceNotePolicy(in)
-	return err == nil && res == "yes"
+	res, err := DecideWorkspaceNoteArchivable(DecideWorkspaceNoteArchivableInput{
+		Intent: safeWorkspaceExactText(strings.ToLower(strings.TrimSpace(intent))),
+	})
+	return err == nil && res.Archivable
 }
 
 func safeWorkspaceExactText(s string) string {

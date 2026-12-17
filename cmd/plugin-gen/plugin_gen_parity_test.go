@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faricore/limits"
 )
 
 const pluginGenOraclePath = "testdata/plugin_gen_oracle.json"
@@ -130,6 +132,21 @@ func TestPluginGenOracle(t *testing.T) {
 		}
 		if got := origCodexSandboxForAgent(a); got != tc.WantSandbox {
 			t.Fatalf("case %d orig sandbox (%v): got %q, want %q", i, tc.HasMutatingTool, got, tc.WantSandbox)
+		}
+	}
+}
+
+func TestRoleWindowParity(t *testing.T) {
+	n := limits.V1.InputTextBytes
+	for i, name := range []string{
+		strings.Repeat("x", n-4) + "verify-worker-broker",
+		"verifier" + strings.Repeat("x", n) + "healer",
+		"planner" + strings.Repeat("x", n) + "witness",
+		strings.Repeat("x", n) + "dag-coordinator",
+	} {
+		agent := canonicalAgent{Name: name}
+		if got, want := inferDefaultRole(agent), origInferDefaultRole(agent); got != want {
+			t.Errorf("window case %d: got %q, want %q", i, got, want)
 		}
 	}
 }

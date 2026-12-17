@@ -215,24 +215,18 @@ func NormalizeUIScale(raw string) string {
 
 // IsValidPlasmaBrightness reports whether v is within the supported 20..200 percentage range.
 func IsValidPlasmaBrightness(v int) bool {
-	in := DefaultDecidePlasmaBrightnessInput()
-	in.Op = "valid"
-	in.Brightness = uint64(max(0, v))
-	res, err := DecidePlasmaBrightness(in)
-	return err == nil && res == "yes"
+	res, err := PlasmaBrightnessValid(PlasmaBrightnessValidInput{Brightness: uint64(max(0, v))})
+	return err == nil && res.Valid
 }
 
 // NormalizePlasmaBrightness clamps v to [MinPlasmaBrightness, MaxPlasmaBrightness],
 // falling back to DefaultPlasmaBrightness (100) when unset (<= 0).
 func NormalizePlasmaBrightness(v int) int {
-	in := DefaultDecidePlasmaBrightnessInput()
-	in.Op = "normalize"
-	in.Brightness = uint64(max(0, v))
-	res, err := DecidePlasmaBrightness(in)
+	res, err := PlasmaBrightnessNormalize(PlasmaBrightnessNormalizeInput{Brightness: uint64(max(0, v))})
 	if err != nil {
 		return DefaultPlasmaBrightness
 	}
-	switch res {
+	switch res.Action {
 	case "default":
 		return DefaultPlasmaBrightness
 	case "min":

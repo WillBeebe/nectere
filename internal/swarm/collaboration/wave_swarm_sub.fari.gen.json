@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "blackboard.fari",
-      "func": "DecideBlackboardPolicy",
-      "route": "/valid",
+      "func": "DecideBlackboard",
       "output": "blackboard_gen.go"
     }
   ]

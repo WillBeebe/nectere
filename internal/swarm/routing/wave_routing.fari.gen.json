@@ -9,14 +9,12 @@
     },
     {
       "source": "routing_gates.fari",
-      "func": "DecideRoutingGate",
-      "route": "/result",
+      "func": "DecideRouting",
       "output": "routing_gates_gen.go"
     },
     {
       "source": "taper_commit.fari",
-      "func": "DecideTaperCommit",
-      "route": "/allow",
+      "func": "DecideTaper",
       "output": "taper_commit_gen.go"
     }
   ]

@@ -1,28 +1,59 @@
 fari 2
-# Pure routing mode, arm, category, and start-eval claimability policy tables
-# for routing.{IsEnabledMode, IsActuatingMode, ShouldActuate, StrategyForCategory, IsStartEvalClaimableStatus}.
-# Go trims and lowercases mode/status inputs (not supported in Fari 2 at 335b47e)
-# and handles over-long/non-ASCII inputs by returning the gate's wildcard default.
+# Go normalizes routing modes and task statuses before evaluation.
+# Experiment arms and category names are case-sensitive.
 
-input gate ""
-input val  ""
-input arm  ""
-
-res = match gate | val | arm
-    "enabled"   | "shadow"          | _           -> "yes"
-    "enabled"   | "ab"              | _           -> "yes"
-    "enabled"   | "active"          | _           -> "yes"
-    "actuating" | "ab"              | _           -> "yes"
-    "actuating" | "active"          | _           -> "yes"
-    "actuate"   | "ab"              | "treatment" -> "yes"
-    "actuate"   | "active"          | "treatment" -> "yes"
-    "strategy"  | "thinking_effort" | _           -> "thinking_only"
-    "strategy"  | "model_tier"      | _           -> "model_tier"
-    "strategy"  | _                 | _           -> "auto"
-    "claimable" | "unclaimed"       | _           -> "yes"
-    "claimable" | "waiting_paths"   | _           -> "yes"
-    _           | _                 | _           -> "no"
+decision enabled
+    input routing_mode ""
+    set enabled_modes "shadow ab active"
+    enabled = match routing_mode
+        in enabled_modes -> true
+        _                -> false
+    end
+    answer = a <say> $enabled
+    serve /enabled $answer
 end
 
-msg = a <say> $res
-serve /result $msg
+decision actuating
+    input routing_mode ""
+    set actuating_modes "ab active"
+    actuating = match routing_mode
+        in actuating_modes -> true
+        _                  -> false
+    end
+    answer = a <say> $actuating
+    serve /actuating $answer
+end
+
+decision actuate
+    input routing_mode ""
+    input arm ""
+    set actuating_modes "ab active"
+    allowed = match routing_mode | arm
+        in actuating_modes | "treatment" -> true
+        _                  | _           -> false
+    end
+    answer = a <say> $allowed
+    serve /allowed $answer
+end
+
+decision strategy
+    input category ""
+    strategy = match category
+        "thinking_effort" -> "thinking_only"
+        "model_tier"      -> "model_tier"
+        _                 -> "auto"
+    end
+    answer = a <say> $strategy
+    serve /strategy $answer
+end
+
+decision claimable
+    input status ""
+    set claimable_statuses "unclaimed waiting_paths"
+    claimable = match status
+        in claimable_statuses -> true
+        _                     -> false
+    end
+    answer = a <say> $claimable
+    serve /claimable $answer
+end

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/schema"
 )
 
@@ -123,6 +124,22 @@ func origUpwardCostTierOverride(baseline, predicted string) string {
 func origIsTerminalTelemetryPhase(status string) bool {
 	return status == TaskStatusAccepted || status == TaskStatusRejected || status == TaskStatusIncomplete
 }
+
+var (
+	quotaClassAliases = map[string]string{
+		"zero_token": QuotaClassZeroToken, "zero-token": QuotaClassZeroToken, "zerotoken": QuotaClassZeroToken, "executable": QuotaClassZeroToken, "deterministic": QuotaClassZeroToken,
+		"trivial": QuotaClassTrivial, "lite": QuotaClassTrivial, "flash_lite": QuotaClassTrivial, "flash-lite": QuotaClassTrivial, "scout": QuotaClassTrivial,
+		"standard": QuotaClassStandard, "std": QuotaClassStandard, "broker": QuotaClassStandard, "healer": QuotaClassStandard, "operator": QuotaClassStandard, "actuator": QuotaClassStandard,
+		"complex": QuotaClassComplex, "accord_compiler": QuotaClassComplex, "accord-compiler": QuotaClassComplex,
+		"critical": QuotaClassCritical, "orchestrator": QuotaClassCritical,
+		"verifier": QuotaClassVerifier, "witness": QuotaClassVerifier, "auditor": QuotaClassVerifier,
+		"worker": QuotaClassWorker, "default": QuotaClassWorker,
+	}
+	roleQuotaFallback = map[string]string{
+		RoleVerifier: QuotaClassVerifier, RoleBroker: QuotaClassStandard, RoleHealer: QuotaClassStandard,
+		RoleOperator: QuotaClassStandard, RoleActuator: QuotaClassStandard, RoleAccordCompiler: QuotaClassComplex,
+	}
+)
 
 func origNormalizeQuotaClass(qc string) string {
 	return quotaClassAliases[strings.ToLower(strings.TrimSpace(qc))]
@@ -494,13 +511,13 @@ func TestWaveSwarmDParity(t *testing.T) {
 	}
 
 	// Exhaustive Unicode SimpleFold orbit check over all 0..unicode.MaxRune:
-	// waveSwarmDFoldASCII(string(r)) must yield ASCII byte c iff strings.EqualFold(string(r), string(c)).
+	// faritext.FoldASCII(string(r)) must yield ASCII byte c iff strings.EqualFold(string(r), string(c)).
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if r >= 0xD800 && r <= 0xDFFF {
 			continue
 		}
 		rs := string(r)
-		folded := waveSwarmDFoldASCII(rs)
+		folded := faritext.FoldASCII(rs)
 		var wantASCII byte
 		for c := byte(0); c < 0x80; c++ {
 			if strings.EqualFold(rs, string(c)) {
@@ -514,7 +531,7 @@ func TestWaveSwarmDParity(t *testing.T) {
 		gotIsASCII := len(folded) == 1 && folded[0] < 0x80
 		wantIsASCII := r == 0 || wantASCII != 0
 		if gotIsASCII != wantIsASCII || (wantIsASCII && folded[0] != wantASCII) {
-			t.Fatalf("waveSwarmDFoldASCII(%U): got %q, wantASCII=%v (%q)", r, folded, wantIsASCII, string(wantASCII))
+			t.Fatalf("faritext.FoldASCII(%U): got %q, wantASCII=%v (%q)", r, folded, wantIsASCII, string(wantASCII))
 		}
 		if r >= 0x80 && (unicode.ToLower(r) < 0x80 || unicode.ToUpper(r) < 0x80 || unicode.ToTitle(r) < 0x80 || wantIsASCII) {
 			for _, s := range []string{"cro" + rs + "s_family", "cross_fam" + rs + "ly", rs + "eep"} {

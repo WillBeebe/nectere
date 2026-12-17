@@ -4,6 +4,7 @@
     {
       "source": "summary.fari",
       "func": "DecideUserActionableAttention",
+      "route": "/actionable",
       "output": "summary_gen.go"
     }
   ]

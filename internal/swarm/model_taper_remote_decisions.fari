@@ -1,24 +1,21 @@
 fari 2
-# Remote task progress taper runnability for remoteProgressRunnableForTaper.
-# Go trims/uppercases status, sanitizes non-printable ASCII to '|', and chunks past 2,048 bytes.
+# Check each overlapping status window. Any running match suffices unless the worker is blocked.
 
-input killed         <00>
-input reporting_work <00>
-input waiting_steps  0
-input status         ""
-input prior_running  <00>
+input killed false
+input reporting_work false
+input waiting_steps 0
+input status ""
 
 phrases running_word "RUNNING"
 
-res = match killed | reporting_work | waiting_steps | prior_running | status
-    <01> | _    | _   | _    | _                     -> "no"
-    _    | <01> | _   | _    | _                     -> "no"
-    _    | _    | > 0 | _    | _                     -> "no"
-    _    | _    | _   | <01> | _                     -> "yes"
-    _    | _    | _   | _    | ""                    -> "yes"
-    _    | _    | _   | _    | contains running_word -> "yes"
-    _    | _    | _   | _    | _                     -> "no"
+runnable = match killed | reporting_work | waiting_steps | status
+    true | _    | _   | _                     -> false
+    _    | true | _   | _                     -> false
+    _    | _    | > 0 | _                     -> false
+    _    | _    | _   | ""                    -> true
+    _    | _    | _   | contains running_word -> true
+    _    | _    | _   | _                     -> false
 end
 
-f = a <say> $res
+f = a <say> $runnable
 serve /runnable $f

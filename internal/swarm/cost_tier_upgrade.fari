@@ -1,0 +1,20 @@
+fari 2
+# The caller canonicalizes the baseline, including aliases. Predictions
+# must already be canonical and strictly exceed a floor of at least trivial.
+input baseline ""
+input predicted ""
+
+set standard_or_higher "standard complex critical"
+set complex_or_higher "complex critical"
+
+upgrade = match predicted | baseline
+    "standard" | in standard_or_higher -> "none"
+    "standard" | _                     -> "standard"
+    "complex"  | in complex_or_higher  -> "none"
+    "complex"  | _                     -> "complex"
+    "critical" | "critical"            -> "none"
+    "critical" | _                     -> "critical"
+    _          | _                     -> "none"
+end
+answer = a <say> $upgrade
+serve /upgrade $answer

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -516,20 +517,13 @@ func lookupOptionExtraRoles(m map[string][]nex.RoleRequirement, rawID, cleanID s
 }
 
 func mapDisposition(opt string) string {
-	clean := waveASanitizeSub(strings.ToLower(opt))
+	clean := faritext.Substring(strings.ToLower(opt))
 	res := "continue"
-	if len(clean) <= waveAMaxFariTextBytes {
-		if out, err := DecideAccordDisposition(DecideAccordDispositionInput{Prior: "continue", Text: clean}); err == nil {
+	for _, text := range faritext.Windows(clean, len("renegotiat")) {
+		if out, err := DecideAccordDisposition(DecideAccordDispositionInput{Prior: res, Text: text}); err == nil {
 			res = out
 		}
-		return res
 	}
-	waveAForEachChunk(clean, func(chunk string) bool {
-		if out, err := DecideAccordDisposition(DecideAccordDispositionInput{Prior: res, Text: chunk}); err == nil {
-			res = out
-		}
-		return true
-	})
 	return res
 }
 

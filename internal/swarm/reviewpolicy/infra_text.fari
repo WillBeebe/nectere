@@ -2,30 +2,28 @@ fari 2
 # Deterministic infrastructure and quota-exhaustion text classifiers for reviewpolicy:
 #   isInfraFailureText, isInfraCredentialText, isInfraTimeoutText,
 #   isInfraCodeSyncOrWorktreeText, isInfraRemoteExecutionText, hasQuotaExhaustedText.
-# Go trims/lowercases only in isInfraFailureText (Fari 2 at 335b47e lacks lower/trim),
-# sanitizes bytes outside printable ASCII (0x20..0x7E) to '|', and chunks strings
-# past 2,048 bytes using overlapping 2,048-byte windows (64-byte overlap >= max phrase
-# length 42 bytes) with monotone-OR prior_* accumulators.
+# Go applies the caller's Unicode normalization before mapping non-printable
+# bytes to '|'. Overlapping windows carry matched flags to the next evaluation.
 
 input text ""
-input is_failed_safely 0
+input is_failed_safely false
 
-input prior_cred 0
-input prior_to_direct 0
-input prior_wfci 0
-input prior_wfci_cue 0
-input prior_timed_out 0
-input prior_test_excl 0
-input prior_cs_direct 0
-input prior_idx_soft 0
-input prior_dgw 0
-input prior_dgw_cue 0
-input prior_rem_direct 0
-input prior_rv 0
-input prior_rv_cue 0
-input prior_rw 0
-input prior_rw_cue 0
-input prior_quota 0
+input prior_cred false
+input prior_to_direct false
+input prior_wfci false
+input prior_wfci_cue false
+input prior_timed_out false
+input prior_test_excl false
+input prior_cs_direct false
+input prior_idx_soft false
+input prior_dgw false
+input prior_dgw_cue false
+input prior_rem_direct false
+input prior_rv false
+input prior_rv_cue false
+input prior_rw false
+input prior_rw_cue false
+input prior_quota false
 
 phrases cred_phrases "sso credential, credential expired, credentials expired, certificate expired, auth token expired"
 
@@ -51,131 +49,131 @@ phrases quota_phrases "resourceexhausted, resource_exhausted, http 429, status 4
 
 # Raw monotone-OR latches across chunks.
 has_cred = match prior_cred | text
-    1 | _                     -> "yes"
-    _ | contains cred_phrases -> "yes"
-    _ | _                     -> "no"
+    true | _                     -> true
+    _    | contains cred_phrases -> true
+    _    | _                     -> false
 end
 
 has_to_direct = match prior_to_direct | text
-    1 | _                        -> "yes"
-    _ | contains timeout_phrases -> "yes"
-    _ | _                        -> "no"
+    true | _                        -> true
+    _    | contains timeout_phrases -> true
+    _    | _                        -> false
 end
 
 has_wfci = match prior_wfci | text
-    1 | _                    -> "yes"
-    _ | contains wfci_marker -> "yes"
-    _ | _                    -> "no"
+    true | _                    -> true
+    _    | contains wfci_marker -> true
+    _    | _                    -> false
 end
 
 has_wfci_cue = match prior_wfci_cue | text
-    1 | _                  -> "yes"
-    _ | contains wfci_cues -> "yes"
-    _ | _                  -> "no"
+    true | _                  -> true
+    _    | contains wfci_cues -> true
+    _    | _                  -> false
 end
 
 has_timed_out = match prior_timed_out | is_failed_safely | text
-    1 | _ | _                         -> "yes"
-    _ | 1 | contains timed_out_marker -> "yes"
-    _ | _ | _                         -> "no"
+    true | _    | _                         -> true
+    _    | true | contains timed_out_marker -> true
+    _    | _    | _                         -> false
 end
 
 has_test_excl = match prior_test_excl | is_failed_safely | text
-    1 | _ | _                          -> "yes"
-    _ | 1 | contains test_excl_phrases -> "yes"
-    _ | _ | _                          -> "no"
+    true | _    | _                          -> true
+    _    | true | contains test_excl_phrases -> true
+    _    | _    | _                          -> false
 end
 
 has_cs_direct = match prior_cs_direct | text
-    1 | _                    -> "yes"
-    _ | contains cs_direct_a -> "yes"
-    _ | contains cs_direct_b -> "yes"
-    _ | _                    -> "no"
+    true | _                    -> true
+    _    | contains cs_direct_a -> true
+    _    | contains cs_direct_b -> true
+    _    | _                    -> false
 end
 
 has_idx_soft = match prior_idx_soft | is_failed_safely | text
-    1 | _ | _                              -> "yes"
-    _ | 1 | contains idx_lock_soft_phrases -> "yes"
-    _ | _ | _                              -> "no"
+    true | _    | _                              -> true
+    _    | true | contains idx_lock_soft_phrases -> true
+    _    | _    | _                              -> false
 end
 
 has_dgw = match prior_dgw | text
-    1 | _                   -> "yes"
-    _ | contains dgw_marker -> "yes"
-    _ | _                   -> "no"
+    true | _                   -> true
+    _    | contains dgw_marker -> true
+    _    | _                   -> false
 end
 
 has_dgw_cue = match prior_dgw_cue | text
-    1 | _                 -> "yes"
-    _ | contains dgw_cues -> "yes"
-    _ | _                 -> "no"
+    true | _                 -> true
+    _    | contains dgw_cues -> true
+    _    | _                 -> false
 end
 
 has_rem_direct = match prior_rem_direct | text
-    1 | _                           -> "yes"
-    _ | contains rem_direct_phrases -> "yes"
-    _ | _                           -> "no"
+    true | _                           -> true
+    _    | contains rem_direct_phrases -> true
+    _    | _                           -> false
 end
 
 has_rv = match prior_rv | text
-    1 | _                  -> "yes"
-    _ | contains rv_marker -> "yes"
-    _ | _                  -> "no"
+    true | _                  -> true
+    _    | contains rv_marker -> true
+    _    | _                  -> false
 end
 
 has_rv_cue = match prior_rv_cue | text
-    1 | _                -> "yes"
-    _ | contains rv_cues -> "yes"
-    _ | _                -> "no"
+    true | _                -> true
+    _    | contains rv_cues -> true
+    _    | _                -> false
 end
 
 has_rw = match prior_rw | is_failed_safely | text
-    1 | _ | _                  -> "yes"
-    _ | 1 | contains rw_marker -> "yes"
-    _ | _ | _                  -> "no"
+    true | _    | _                  -> true
+    _    | true | contains rw_marker -> true
+    _    | _    | _                  -> false
 end
 
 has_rw_cue = match prior_rw_cue | is_failed_safely | text
-    1 | _ | _                -> "yes"
-    _ | 1 | contains rw_cues -> "yes"
-    _ | _ | _                -> "no"
+    true | _    | _                -> true
+    _    | true | contains rw_cues -> true
+    _    | _    | _                -> false
 end
 
 has_quota = match prior_quota | text
-    1 | _                      -> "yes"
-    _ | contains quota_phrases -> "yes"
-    _ | _                      -> "no"
+    true | _                      -> true
+    _    | contains quota_phrases -> true
+    _    | _                      -> false
 end
 
 # Final site decisions.
 res_timeout = match has_to_direct | is_failed_safely | has_wfci | has_wfci_cue | has_timed_out | has_test_excl
-    "yes" | _ | _     | _     | _     | _    -> "yes"
-    _     | 1 | "yes" | _     | _     | _    -> "yes"
-    _     | _ | "yes" | "yes" | _     | _    -> "yes"
-    _     | 1 | _     | _     | "yes" | "no" -> "yes"
-    _     | _ | _     | _     | _     | _    -> "no"
+    true | _    | _    | _    | _    | _     -> true
+    _    | true | true | _    | _    | _     -> true
+    _    | _    | true | true | _    | _     -> true
+    _    | true | _    | _    | true | false -> true
+    _    | _    | _    | _    | _    | _     -> false
 end
 
 res_codesync = match has_cs_direct | is_failed_safely | has_idx_soft | has_dgw | has_dgw_cue
-    "yes" | _ | _     | _     | _     -> "yes"
-    _     | 1 | "yes" | _     | _     -> "yes"
-    _     | _ | _     | "yes" | "yes" -> "yes"
-    _     | _ | _     | _     | _     -> "no"
+    true | _    | _    | _    | _    -> true
+    _    | true | true | _    | _    -> true
+    _    | _    | _    | true | true -> true
+    _    | _    | _    | _    | _    -> false
 end
 
 res_remote = match has_rem_direct | has_rv | has_rv_cue | is_failed_safely | has_rw | has_rw_cue
-    "yes" | _     | _     | _ | _     | _     -> "yes"
-    _     | "yes" | "yes" | _ | _     | _     -> "yes"
-    _     | _     | _     | 1 | "yes" | "yes" -> "yes"
-    _     | _     | _     | _ | _     | _     -> "no"
+    true | _    | _    | _    | _    | _    -> true
+    _    | true | true | _    | _    | _    -> true
+    _    | _    | _    | true | true | true -> true
+    _    | _    | _    | _    | _    | _    -> false
 end
 
 res_infra = match has_cred | res_timeout | res_codesync | res_remote
-    "yes" | _     | _     | _     -> "yes"
-    _     | "yes" | _     | _     -> "yes"
-    _     | _     | "yes" | _     -> "yes"
-    _     | _     | _     | "yes" -> "yes"
-    _     | _     | _     | _     -> "no"
+    true | _    | _    | _    -> true
+    _    | true | _    | _    -> true
+    _    | _    | true | _    -> true
+    _    | _    | _    | true -> true
+    _    | _    | _    | _    -> false
 end
 
 f_cred = a <say> $has_cred

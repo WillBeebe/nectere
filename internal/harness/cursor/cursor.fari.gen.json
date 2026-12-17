@@ -3,8 +3,7 @@
   "programs": [
     {
       "source": "cursor_decisions.fari",
-      "func": "DecideCursor",
-      "route": "/result",
+      "func": "Cursor",
       "output": "cursor_decisions_gen.go"
     }
   ]

@@ -1,16 +1,14 @@
 fari 2
 # Blocking dissent policy check for reviewpolicy.BlockingDissentPolicy.
-# Go returns the wildcard result ("no" / false) for strings longer than 2,048 bytes
-# and replaces bytes outside printable ASCII (0x20..0x7E) with '|'.
 
 input policy ""
 
 set blocking_policies "block block_fast"
 
 blocking = match policy
-    empty                -> "yes"
-    in blocking_policies -> "yes"
-    _                    -> "no"
+    empty                -> true
+    in blocking_policies -> true
+    _                    -> false
 end
 
 choice = a <say> $blocking

@@ -76,7 +76,11 @@ func IsOpenCodeModelID(s string) bool {
 }
 
 func hasNonOpenCodeInternalMarker(s string) bool {
-	return evalHostModelMarkerText("non_opencode", s)
+	res, err := HostMarkerNonOpencode(HostMarkerNonOpencodeInput{
+		IsAntigravity: hasAntigravityModelMarker(s),
+		IsComposer:    isComposerModelID(s),
+	})
+	return err == nil && res.Ruling == "grant" && res.Value
 }
 
 // IsOpenCodeModelCatalog reports whether models represents an OpenCode catalog.

@@ -1,118 +1,106 @@
-# Member model-pin and cascade spillover truth tables (Tier 1 Fari 2 forms).
-# Go gathers raw string/role/catalog facts; Fari enforces exclusivity and makes every policy choice.
 fari 2
+# Enrollment policy. The host derives these facts from model, role and quota
+# metadata before placement. Every explanation is a source literal.
 
-input mode                   "pin"
-input raw_empty              <00>
-input is_auto_req            <00>
-input explicit_flag          <00>
-input allow_spill            <00>
-input strict_flag            <00>
-input worker_like            <00>
-input verifier_reserve       <00>
-input policy_force_strict    <00>
-input policy_allow_spill     <00>
-input policy_was_empty       <00>
-input policy_explicit_pin    <00>
-input policy_soft_worker_pin <00>
-input req_explicit_pin       <00>
-input is_auto                <00>
-input lite_cascade           <00>
-input is_anthropic           <00>
-input is_flash_trust         <00>
-input anthropic_exhausted    <00>
-input strict_cross_family    <00>
-input codex_catalog          <00>
-
-if mode == "validate"
-    v_res = match strict_flag | allow_spill
-        <01> | <01> -> fail "strict_model_pin and allow_spillover are mutually exclusive"
-        _    | _    -> "ok"
+decision validate
+    input strict_flag false
+    input allow_spill false
+    if strict_flag == true and allow_spill == true
+        fail "strict_model_pin and allow_spillover are mutually exclusive"
     end
-    vf = a <say> $v_res
-    serve /valid $vf
-else
-    if mode == "pin"
-        pin_kind = match strict_flag | allow_spill | explicit_flag | raw_empty | is_auto_req
-            <01> | <01> | _    | _    | _    -> fail "strict_model_pin and allow_spillover are mutually exclusive"
-            <01> | _    | <01> | _    | _    -> "force_strict"
-            <01> | _    | _    | <00> | <00> -> "force_strict"
-            _    | <00> | <01> | _    | _    -> "implicit_strict"
-            _    | _    | <01> | _    | _    -> "explicit_soft"
-            _    | _    | _    | <00> | <00> -> "explicit_soft"
-            _    | _    | _    | _    | _    -> "none"
+    grant true because "The requested flags are compatible."
+end
+
+decision classify
+    input raw_empty false
+    input auto_request false
+    input explicit_flag false
+    input strict_flag false
+    input allow_spill false
+    input worker_like false
+    input verifier_reserve false
+
+    if strict_flag == true and allow_spill == true
+        fail "strict_model_pin and allow_spillover are mutually exclusive"
+    end
+    pinned = match explicit_flag | raw_empty | auto_request
+        true | _     | _     -> true
+        _    | false | false -> true
+        _    | _     | _     -> false
+    end
+    if pinned == true
+        match strict_flag | explicit_flag | allow_spill | worker_like | verifier_reserve
+            true | _    | _     | _    | _     -> grant "force_strict" because "A strict pin disables all spawn-time spillover."
+            _    | true | false | _    | _     -> grant "implicit_strict" because "The explicit pin did not opt into spillover."
+            _    | _    | _     | true | false -> grant "soft_worker" because "Workers outside the verifier reserve can use a soft pin."
+            _    | _    | _     | _    | _     -> grant "concrete" because "Keep the requested model without a strict or soft worker pin."
         end
-        was_empty_s = match raw_empty
-            <01> -> "yes"
-            _    -> "no"
-        end
-        is_auto_s = match is_auto_req
-            <01> -> "yes"
-            _    -> "no"
-        end
-        explicit_s = match pin_kind
-            "none" -> "no"
-            _      -> "yes"
-        end
-        strict_s = match pin_kind
-            "force_strict"    -> "yes"
-            "implicit_strict" -> "yes"
-            _                 -> "no"
-        end
-        soft_s = match pin_kind | worker_like | verifier_reserve
-            "explicit_soft" | <01> | <00> -> "yes"
-            _               | _    | _    -> "no"
-        end
-        force_strict_s = match pin_kind
-            "force_strict" -> "yes"
-            _              -> "no"
-        end
-        allow_spill_s = match allow_spill
-            <01> -> "yes"
-            _    -> "no"
-        end
-        f_empty = a <say> $was_empty_s
-        serve /was_empty $f_empty
-        f_auto = a <say> $is_auto_s
-        serve /is_auto $f_auto
-        f_exp = a <say> $explicit_s
-        serve /explicit_pin $f_exp
-        f_str = a <say> $strict_s
-        serve /strict_pin $f_str
-        f_soft = a <say> $soft_s
-        serve /soft_pin $f_soft
-        f_fstr = a <say> $force_strict_s
-        serve /force_strict $f_fstr
-        f_asp = a <say> $allow_spill_s
-        serve /allow_spill $f_asp
     else
-        if mode == "persisted"
-            pers = match policy_allow_spill | policy_soft_worker_pin | codex_catalog
-                <01> | _    | _    -> "yes"
-                _    | <01> | <00> -> "yes"
-                _    | _    | _    -> "no"
-            end
-            f_pers = a <say> $pers
-            serve /persisted $f_pers
+        match auto_request
+            true -> grant "automatic" because "Automatic selection leaves the model unpinned."
+            _    -> grant "unset" because "No model or explicit pin was requested."
+        end
+    end
+end
+
+decision persisted
+    input allow_spill false
+    input soft_worker_pin false
+    input codex_catalog false
+    match allow_spill | soft_worker_pin | codex_catalog
+        true | _    | _     -> grant true because "Spillover was requested."
+        _    | true | false -> grant true because "This catalog permits spillover for soft worker pins."
+        _    | _    | _     -> grant false because "Keep the member on its selected model."
+    end
+end
+
+decision spawn_spillover
+    input force_strict false
+    input allow_spill false
+    input was_empty false
+    input explicit_pin false
+    input soft_worker_pin false
+    input requested_pin false
+    input automatic false
+    input lite_cascade false
+    input verifier_reserve false
+    input anthropic false
+    input flash_trust false
+    input anthropic_exhausted false
+    input strict_cross_family false
+    input codex_catalog false
+
+    default_cascade = match requested_pin | was_empty | lite_cascade
+        false | true | _    -> true
+        false | _    | true -> true
+        _     | _    | _    -> false
+    end
+    reserve_cascade = match verifier_reserve | explicit_pin | anthropic
+        true | false | _    -> true
+        true | _     | true -> true
+        _    | _     | _    -> false
+    end
+    worker_cascade = match flash_trust | soft_worker_pin | codex_catalog
+        true | _    | _     -> true
+        _    | true | false -> true
+        _    | _    | _     -> false
+    end
+    family_cascade = match requested_pin | anthropic | anthropic_exhausted | strict_cross_family
+        false | true | true | false -> true
+        _     | _    | _    | _     -> false
+    end
+    if force_strict == true
+        grant false because "A hard pin takes priority over all fallback rules."
+    else
+        if allow_spill == true or automatic == true
+            grant true because "The request allows spillover or automatic placement."
         else
-            if mode == "spawn"
-                sp = match policy_force_strict | policy_allow_spill | is_auto | policy_was_empty | req_explicit_pin | lite_cascade | verifier_reserve | policy_explicit_pin | is_anthropic | is_flash_trust | policy_soft_worker_pin | codex_catalog | anthropic_exhausted | strict_cross_family
-                    <01> | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    -> "no"
-                    _    | <01> | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    -> "yes"
-                    _    | _    | <01> | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    -> "yes"
-                    _    | _    | _    | <01> | <00> | _    | _    | _    | _    | _    | _    | _    | _    | _    -> "yes"
-                    _    | _    | _    | _    | <00> | <01> | _    | _    | _    | _    | _    | _    | _    | _    -> "yes"
-                    _    | _    | _    | _    | _    | _    | <01> | <00> | _    | _    | _    | _    | _    | _    -> "yes"
-                    _    | _    | _    | _    | _    | _    | <01> | _    | <01> | _    | _    | _    | _    | _    -> "yes"
-                    _    | _    | _    | _    | _    | _    | _    | _    | _    | <01> | _    | _    | _    | _    -> "yes"
-                    _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | <01> | <00> | _    | _    -> "yes"
-                    _    | _    | _    | _    | <00> | _    | _    | _    | <01> | _    | _    | _    | <01> | <00> -> "yes"
-                    _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    | _    -> "no"
-                end
-                f_sp = a <say> $sp
-                serve /spawn_spill $f_sp
-            else
-                fail "unknown member pin policy mode"
+            match default_cascade | reserve_cascade | worker_cascade | family_cascade
+                true | _    | _    | _    -> grant true because "An unpinned default or lite request can cascade."
+                _    | true | _    | _    -> grant true because "The verifier reserve permits fallback."
+                _    | _    | true | _    -> grant true because "This worker can use a fallback model."
+                _    | _    | _    | true -> grant true because "The exhausted family permits a cross-family fallback."
+                _    | _    | _    | _    -> grant false because "No spawn-time fallback rule applies."
             end
         end
     end

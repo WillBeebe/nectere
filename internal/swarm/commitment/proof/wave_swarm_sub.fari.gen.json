@@ -3,7 +3,7 @@
   "programs": [
     {
       "source": "v3_assembly.fari",
-      "func": "DecideV3Assembly",
+      "func": "DecideV3",
       "output": "v3_assembly_gen.go"
     }
   ]

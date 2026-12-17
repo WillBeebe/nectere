@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 )
@@ -18,11 +19,8 @@ const (
 )
 
 func isActionableSystemHazardAction(action string) bool {
-	in := DefaultDecideWaveSwarmDInput()
-	in.Mode = "hazard_action"
-	in.S1 = fariStr(action, false)
-	out, err := DecideWaveSwarmD(in)
-	return err == nil && out == "yes"
+	result, err := RecoveryActionableHazard(RecoveryActionableHazardInput{Action: faritext.Exact(action)})
+	return err == nil && result.Actionable
 }
 
 // Snapshots passed to the transport belong to this delivery. Every retry is

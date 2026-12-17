@@ -227,17 +227,32 @@ func (s *Server) handleGetSwarmTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"task": task})
 }
 
-func (s *Server) handleGetSwarmMember(w http.ResponseWriter, r *http.Request) {
+func (s *Server) requireSwarmMember(w http.ResponseWriter, r *http.Request) *swarm.MemberRecord {
 	_, snap, ok := s.requireSwarmReadOnly(w, r.PathValue("id"))
 	if !ok {
-		return
+		return nil
 	}
-	member, exists := snap.Members[r.PathValue("name")]
-	if !exists || member == nil {
+	member := snap.Members[r.PathValue("name")]
+	if member == nil {
 		writeErr(w, http.StatusNotFound, "member not found")
-		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"member": member})
+	return member
+}
+
+func (s *Server) handleGetSwarmMember(w http.ResponseWriter, r *http.Request) {
+	if member := s.requireSwarmMember(w, r); member != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"member": member})
+	}
+}
+
+func (s *Server) handleGetSwarmMemberPinReplay(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if member := s.requireSwarmMember(w, r); member != nil {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"public_id": member.PublicID,
+			"status":    swarm.ReplayMemberPinDecision(member.PinDecision),
+		})
+	}
 }
 
 func (s *Server) handleGetSwarmBoard(w http.ResponseWriter, r *http.Request) {
