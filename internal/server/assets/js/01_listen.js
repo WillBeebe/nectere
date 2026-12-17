@@ -20,6 +20,8 @@
   const rate = 32000, beat = rate * 0.09, decay = rate * 0.2;
   const clips = new Map(), playing = new Map();
   let context, master, volume = 0.5;
+  let mode = 'classic', bar = 0, spokenOnly = false;
+  const ready = () => context?.state === 'running' || (mode === 'spoken' && spokenOnly);
 
   // Fari wire/notation.SoundOf. The fast alphabet is two octaves above
   // concert pitch. All integer intermediates fit exactly in a JS number.
@@ -39,11 +41,42 @@
   const speech = [], scheduled = new Set();
   let alphabet, until = 0, queuedMs = 0;
   const speed = n => Number.isFinite(n) ? Math.min(4, Math.max(0.25, n)) : 1;
-  const tokenMs = (n = 1) => 2000 * cell / rate / speed(n);
-  const pending = () => context ? queuedMs + Math.max(0, until - context.currentTime) * 1000 : 0;
+  // Short orchestral gestures need an audible attack, even for a one-token reply.
+  const tokenMs = (n = 1, length = 0) => (mode === 'symphony' && length
+    ? Math.max(8, 240 / length) : 2000 * cell / rate) / speed(n);
+  const pending = () => mode === 'spoken' ? Number(N.narration.pending())
+    : context ? queuedMs + Math.max(0, until - context.currentTime) * 1000 : 0;
+
+  function orchestrate() {
+    // Only render a few phrases ahead. A phrase can ring into the next
+    // without moving the playhead, accumulating unbounded nodes or changing
+    // pitch at higher playback speeds.
+    while (speech.length && scheduled.size < 24 && until < context.currentTime + 1.85) {
+      const msg = speech[0];
+      const n = Math.min(msg.tokens.length - msg.offset, Math.max(1, Math.round(512/msg.ms)));
+      const symbols = msg.tokens.subarray(msg.offset, msg.offset+n);
+      const ms = n * msg.ms;
+      const voice = context.createBufferSource();
+      voice.buffer = N.symphony.phrase(context, symbols, ms/1000, bar++, msg.role);
+      msg.offset += n;
+      if (msg.offset === msg.tokens.length) speech.shift();
+      voice.connect(master);
+      scheduled.add(voice);
+      voice.onended = () => {
+        scheduled.delete(voice);
+        voice.disconnect();
+        refill();
+      };
+      const start = Math.max(until, context.currentTime);
+      voice.start(start);
+      until = start + ms/1000;
+      queuedMs = speech.length ? Math.max(0, queuedMs-ms) : 0;
+    }
+  }
 
   function refill() {
     if (root.document?.hidden) return stop();
+    if (mode === 'symphony') return orchestrate();
     while (speech.length && scheduled.size < 3) {
       const pace = speech[0].pace;
       const batch = new Uint16Array(64);
@@ -82,11 +115,18 @@
     }
   }
 
-  function speak(tokens, multiplier = 1) {
+  function speak(tokens, multiplier = 1, role = '') {
     if (!volume || context?.state !== 'running' || root.document?.hidden || !tokens?.length) return;
     if (!(tokens instanceof Uint16Array)) {
       if (!Array.isArray(tokens)) return;
       for (const t of tokens) if (!Number.isInteger(t) || t < 0 || t > 65535) return;
+    }
+    if (mode === 'spoken') return;
+    if (mode === 'symphony') {
+      const ms = tokenMs(multiplier, tokens.length);
+      speech.push({tokens:new Uint16Array(tokens), offset:0, ms, role});
+      queuedMs += tokens.length * ms;
+      return refill();
     }
     alphabet ||= hz.map(rapidSymbol);
     speech.push({ tokens: new Uint16Array(tokens), offset: 0, pace: speed(multiplier) });
@@ -128,9 +168,13 @@
   async function enable() {
     let current = context;
     try {
+      if (mode === 'spoken') N.narration.localVoice();
       if (!current || current.state === 'closed') {
         const Audio = root.AudioContext || root.webkitAudioContext;
-        if (!Audio) return false;
+        if (!Audio) {
+          spokenOnly = mode === 'spoken';
+          return spokenOnly;
+        }
         context = current = new Audio();
         master = current.createGain();
         master.gain.value = volume;
@@ -139,11 +183,16 @@
       if (current.state !== 'running') await current.resume();
       if (current === context && current.state === 'running') return true;
     } catch (_) { /* Some embedded hosts disable Web Audio. */ }
-    if (current === context) disable();
-    return false;
+    if (current !== context) return false;
+    disable();
+    // A local voice and paced captions work without a Web Audio device.
+    spokenOnly = mode === 'spoken';
+    return spokenOnly;
   }
 
   function stop() {
+    if (mode === 'spoken') N.narration.stop();
+    bar = 0;
     speech.length = 0;
     until = queuedMs = 0;
     for (const voice of [...playing.values(), ...scheduled]) {
@@ -157,6 +206,7 @@
 
   function disable() {
     stop();
+    spokenOnly = false;
     clips.clear();
     const old = context;
     context = master = null;
@@ -171,7 +221,11 @@
   }
 
   function cue(kind, voiceID, op) {
-    if (!volume || context?.state !== 'running' || root.document?.hidden || !Object.hasOwn(motifs, kind)) return;
+    if (!volume || !ready() || root.document?.hidden || !Object.hasOwn(motifs, kind)) return;
+    if (mode === 'spoken') {
+      N.narration.say(N.handoffs.cue(kind, op), false, 1, volume);
+      return;
+    }
     const token = kind === 'fari' && Object.hasOwn(opCodes, op) ? opCodes[op] : 0;
     // Bucket task IDs into three stereo positions. Clip and voice counts stay
     // bounded regardless of swarm size. Bursts never queue behind the cursor.
@@ -180,7 +234,11 @@
     const pan = token ? 0 : hash % 3 - 1;
     const key = kind + '/' + token + '/' + pan;
     if (playing.has(key) || playing.size >= 3) return;
-    if (!clips.has(key)) clips.set(key, render(kind, token, pan));
+    if (!clips.has(key)) {
+      clips.set(key, mode === 'symphony'
+        ? N.symphony.phrase(context, [token], .54, token % 8, pan < 0 ? 'ada' : 'gateway', kind)
+        : render(kind, token, pan));
+    }
     const voice = context.createBufferSource();
     voice.buffer = clips.get(key);
     voice.connect(master);
@@ -189,5 +247,17 @@
     voice.start();
   }
 
-  N.listenAudio = { enable, disable, setVolume, stop, cue, opCodes, speak, tokenMs, pending };
+  function setMode(next) {
+    if (next === mode || !['classic','symphony','spoken'].includes(next)) return;
+    stop();
+    clips.clear();
+    mode = next;
+  }
+  function narrate(text, pace) {
+    if (mode === 'spoken' && ready()) {
+      N.narration.say(text, true, speed(pace), volume);
+    }
+  }
+  N.listenAudio = { enable, disable, setVolume, stop, cue, opCodes, speak, tokenMs, pending,
+    setMode, mode:()=>mode, narrate };
 })(window);

@@ -20,6 +20,9 @@
   const calls = new Map();
   let frames = [], rows = [], current = -1, offset = 0, playing = false, live = false, busy = false;
   let animation, timer, pace = 1, ending = false;
+  let segmentStart = 0, nextRow = 0, waiting = false;
+  const spoken = () => audio.mode?.() === 'spoken';
+  const phrase = f => f && isSpeech(f) ? N.handoffs.frame(f, frames, el('read-text').checked === true) : '';
   const selected = () => rows[current]?.frame;
   const show = (name, visible) => { el(name).hidden = !visible; };
   const notice = msg => { el('warning').textContent = msg; };
@@ -143,23 +146,28 @@
     const slide = el('seek');
     slide.max = count || 1;
     slide.value = offset;
-    slide.disabled = !count;
-    el('count').textContent = count ? offset + ' / ' + count + ' tokens' : '';
+    slide.disabled = !count || spoken();
+    el('count').textContent = count ? (spoken() ? '' : offset + ' / ') + count + ' tokens' : '';
     const strip = el('symbols');
     if (!el('content').open || !count) {
       strip.replaceChildren();
       return;
     }
+    const spell = a => Array.from(a, t => '<' + t + '>').join('');
+    if (spoken()) {
+      strip.textContent = spell(seq.slice(0, 10)) + (count > 10 ? '…' : '');
+      return;
+    }
     const here = Math.min(offset, count - 1), start = Math.max(0, here - 3);
     const mark = document.createElement('mark');
     mark.textContent = '<' + seq[here] + '>';
-    const spell = a => Array.from(a, t => '<' + t + '>').join('');
     strip.replaceChildren(spell(seq.slice(start, here)), mark, spell(seq.slice(here+1, here+6)));
   }
 
   function focus(index, at = 0) {
     rows[current]?.button.removeAttribute('aria-current');
     current = index;
+    nextRow = index + 1;
     offset = at;
     ending = false;
     const row = rows[index];
@@ -173,40 +181,62 @@
     inspect();
     update();
   }
-  function pause() {
+  function pause(natural = false) {
     playing = live = false;
     root.cancelAnimationFrame(animation);
-    audio.stop();
+    if (!natural || audio.mode?.() !== 'symphony') audio.stop();
     update();
   }
-  function speak() {
+  function speak(skip = false, sentence) {
     const f = selected();
+    waiting = skip;
     pace = Number(el('speed').value);
-    audio.speak(tokens(f).subarray(offset), pace);
+    segmentStart = offset;
+    if (spoken()) {
+      if (!skip) audio.narrate(sentence ?? phrase(f), pace);
+    } else {
+      audio.speak(tokens(f).subarray(offset), pace, f?.from);
+    }
     animation = root.requestAnimationFrame(tick);
+  }
+  function soundChanged() {
+    if (!sid) return;
+    if (spoken() && !waiting) offset = 0;
+    progress();
+    if (!playing) return;
+    root.cancelAnimationFrame(animation);
+    speak(waiting);
   }
   function tick() {
     if (!playing) return;
     const remaining = audio.pending();
-    offset = Math.max(offset, tokens(selected()).length - Math.ceil(remaining / audio.tokenMs(pace)));
-    progress();
+    const length = tokens(selected()).length;
+    const previous = offset;
+    // A translated sentence has no symbol-by-symbol alignment. Follow
+    // its handoff, leaving the token cursor to the musical modes.
+    if (spoken()) offset = remaining ? segmentStart : length;
+    else offset = Math.max(offset, length - Math.ceil(remaining / audio.tokenMs(pace, length - segmentStart)));
+    if (previous !== offset) progress();
     if (remaining > 0.01) {
       animation = root.requestAnimationFrame(tick);
       return;
     }
     // Keep fast bursts in order. The selected receipt follows the audible
     // frame even if the next message arrived before this one finished.
-    for (let i = current + 1; i < rows.length; ++i) {
-      if (tokens(rows[i].frame).length) {
+    while (nextRow < rows.length) {
+      const i = nextRow++;
+      const sentence = spoken() ? phrase(rows[i].frame) : undefined;
+      if (spoken() ? sentence : tokens(rows[i].frame).length) {
         focus(i);
-        speak();
+        speak(false, sentence);
         return;
       }
     }
     if (!live || !status.active) {
       ending = true;
-      pause();
+      pause(true);
     } else {
+      waiting = true;
       animation = root.requestAnimationFrame(tick);
     }
   }
@@ -222,7 +252,7 @@
     playing = true;
     if (follow) focus(rows.length - 1, tokens(rows.at(-1)?.frame).length);
     else if (ending || current < 0) focus(0);
-    speak();
+    speak(follow);
     update();
   }
 
@@ -238,6 +268,7 @@
     key = null;
     el('file').value = '';
     el('content').open = false;
+    el('read-text').checked = false;
     el('states').checked = false;
     el('events').replaceChildren();
     frames = []; rows = []; calls.clear();
@@ -386,6 +417,12 @@
     });
   }
   function bind() {
+    el('read-text').onchange = () => {
+      // A permission change interrupts the current phrase immediately.
+      if (!sid || !spoken()) return;
+      audio.stop();
+      soundChanged();
+    };
     el('key').onclick = () => el('file').click();
     el('file').onchange = e => { const file = e.target.files[0]; e.target.value = ''; chooseKey(file); };
     el('record').onclick = record;
@@ -421,7 +458,7 @@
       draw(frames);
       focus(rows.length ? Math.max(0, rows.findIndex(r => r.frame.sequence === seq)) : -1);
     };
-    el('speed').onchange = () => { if (playing) {root.cancelAnimationFrame(animation);audio.stop();speak();} };
+    el('speed').onchange = () => { if (playing) {audio.stop();soundChanged();} };
     el('volume').oninput = e => audio.setVolume(Number(e.target.value)/100);
     el('seek').oninput = e => {pause();focus(current,Number(e.target.value));};
     el('play').onclick = () => play(false);
@@ -435,5 +472,5 @@
     });
     root.addEventListener('pagehide', lock);
   }
-  N.recording = {adaID,bind,open,close,observe,available,opened:()=>!!sid};
+  N.recording = {adaID,bind,open,close,observe,available,soundChanged,opened:()=>!!sid};
 })(window);

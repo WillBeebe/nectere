@@ -146,6 +146,25 @@
 #sw-outcome :is(code, .work-row > *) { min-width: 0; overflow-wrap: anywhere; }
 
 /* Read-only playback shares the dashboard's colors and scale. */
+#swarm-more-menu {
+  min-width: min(calc(232px * var(--ui-scale)), 100vw - 24px);
+  max-height: 74dvh; overflow: auto; overscroll-behavior: contain;
+}
+#swarm-more-menu > * { flex-shrink: 0; }
+#pref-sound-style { width: 100%; min-width: 0; font-size: var(--text-sm); }
+.replay-sound {
+  display: flex; align-items: center; gap: 6px; flex: none;
+  max-width: 100%; font-size: var(--text-sm); color: var(--ink-muted);
+}
+#replay-sound-style { field-sizing: content; min-width: 0; color: var(--ink-fg); }
+.sound-caption {
+  flex: none; min-width: 0; box-sizing: border-box; max-height: calc(4.5em + 12px);
+  padding: 6px 10px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-base); line-height: 1.5;
+  border-inline-start: 2px solid var(--info-fg); border-radius: var(--radius-sm);
+  background: var(--surface-secondary); color: var(--ink-fg); user-select: text;
+}
+.sound-caption mark { background: var(--accent-primary); color: var(--accent-primary-fg); border-radius: 3px; }
 #board-actions, #playback-tools, .replay-head, .replay-toolbar, .replay-volume,
 .replay-summary, .replay-now { display: flex; align-items: center; gap: 8px; }
 #board-actions, .replay-toolbar { flex-wrap: wrap; }
@@ -244,6 +263,8 @@
 @media (max-width: 560px) {
   #replay[open] { padding: 12px; gap: 10px; }
   .replay-head { flex-wrap: wrap; justify-content: space-between; }
+  .replay-head form { margin-left: auto; }
+  .replay-sound { order: 4; }
   #replay-source { order: 3; width: 100%; max-width: none; }
   .replay-volume { width: 100%; justify-content: flex-end; }
   .replay-toolbar input { flex: 1; }

@@ -39,8 +39,14 @@ var appJSManifest = []appJSFamily{
 		},
 	},
 	{
-		name:    "format",
-		modules: []string{"assets/js/01_format.js", "assets/js/01_listen.js"},
+		name: "format",
+		modules: []string{
+			"assets/js/01_format.js",
+			"assets/js/01_handoffs.js",
+			"assets/js/01_narration.js",
+			"assets/js/01_symphony.js",
+			"assets/js/01_listen.js",
+		},
 	},
 	{
 		name:    "api",
@@ -50,6 +56,7 @@ var appJSManifest = []appJSFamily{
 		name: "ui",
 		modules: []string{
 			"assets/js/03_ui.js",
+			"assets/js/03_sound_picker.js",
 			"assets/js/03_ui_prefs.js",
 		},
 	},
@@ -109,9 +116,13 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/00_store_reducers.js",
 			"assets/js/00_store_selectors.js",
 			"assets/js/01_format.js",
+			"assets/js/01_handoffs.js",
+			"assets/js/01_narration.js",
+			"assets/js/01_symphony.js",
 			"assets/js/01_listen.js",
 			"assets/js/02_api.js",
 			"assets/js/03_ui.js",
+			"assets/js/03_sound_picker.js",
 			"assets/js/03_ui_prefs.js",
 			"assets/js/04_graph.js",
 			"assets/js/04_graph_layout.js",

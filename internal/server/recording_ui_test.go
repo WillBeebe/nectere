@@ -127,7 +127,27 @@ runPromise((async()=>{
   assert(!notes.length&&!q('content').open,'reopen locked and quiet');
   q('play').onclick();await flush();drain();
   assert(!frame && notes.flat().join()===heard,'replay matches live stream');
+  const N=window.__nectere, said=[];
+  N.listenAudio.mode=()=>'spoken';
+  N.listenAudio.narrate=text=>{if(text)said.push(text)};
+  N.handoffs={frame:(f,frames,read)=>read?f.payload:f.kind};
+  player.soundChanged();
+  assert(q('seek').disabled,'a sentence has no exact symbol cursor');
+  active=true;
+  q('refresh').onclick();await flush();
+  q('live').onclick();await flush();drain();
+  assert(!said.length,'live narration skips the backlog');
+  add('ada','gateway','teach',[4]);
+  q('refresh').onclick();await flush();drain();
+  assert(said.join()==='teach','live handoff described without text');
+  q('read-text').checked=true;q('read-text').onchange();
+  q('speed').onchange();drain();
+  assert(said.length===1,'idle speed and permission changes never repeat a private turn');
+  add('gateway','reader','say',[42],'private-worker');
+  q('refresh').onclick();await flush();drain();
+  assert(said.join()==='teach,private text','new live handoff uses explicit consent');
   player.close();
+  assert(!q('read-text').checked && !frame,'closing revokes consent');
 })());
 `)
 }

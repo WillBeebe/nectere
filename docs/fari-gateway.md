@@ -222,11 +222,19 @@ data even when the token display is hidden.
    for future recording, run `dag-ctl recording --ada-agents --off`.
    This retains the key and history. A swarm policy cannot enable this source.
 
+Choose [a sound style](fari.md#choose-a-sound-style) in **Replay → Sound**.
+**Symphony** gives each participant an instrumental part. **Spoken**
+describes the gateway, worker and model handoffs while they happen or
+on playback. On an unlocked recording, **Read message text aloud** adds
+the question and answer at the worker turns when available. It skips
+provisional fragments and avoids reading the same answer at every hop.
+The browser uses a local English voice or shows captions only.
+
 The recording follows two signed conversations. The handset receives
 the opening metadata and request parts, requests inference with `which`,
 receives `clarify`, then sends the worker receipt and final `refer`.
 Inside that call the gateway and worker also exchange the verified
-request and answer. Hearing the same answer on multiple hops is expected.
+request and answer. In Classic, hearing the same answer on multiple hops is expected.
 An empty `end` is silent. It never repeats the assembled request.
 Normal receipt calls, provider credentials and the original upstream chat
 stay out of this source. The released content and worker brief can still

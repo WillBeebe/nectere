@@ -103,7 +103,7 @@ The dashboard requests `GET /api/swarms/{id}/members/{name}/pin-replay` on deman
 
 Select a swarm in the browser dashboard and turn on **Listen**. Each new
 task milestone plays a short cue while the tab is visible. You can hear a
-start, completion or failure without watching the board. Public Fari
+start, completion or failure without watching the board. In Classic, public Fari
 deliveries play the operation's first token in stereo. The browser uses
 only the operation code on the board. Private conversations stay out of
 the activity timeline. Sound starts off and enabling it skips the backlog.
@@ -125,6 +125,34 @@ a worker slot. The scheduler keeps earlier intervals when a run resumes.
 Swarm replay uses retained task milestones and the loaded board history.
 **Partial history** means some timing or events are missing. On older
 tasks the last update can be the only record of the current phase.
+
+### Choose a sound style
+
+Use **⋯ → Sound style** on the swarm board or **Replay → Sound**.
+Both pickers remember the same style in this browser. Choosing a style
+never starts listening or recording.
+
+- **Classic** is the default. In a Fari recording it plays the original
+  stereo encoding with the cursor on the current symbol.
+- **Symphony** turns the symbols into a chamber score. Strings and cello
+  carry the harmony. Ada plays flute, the gateway horn, the reader strings
+  and the calculator harp. Short replies get extra time to ring out.
+  Different inputs can sound alike. Use Classic to hear the exact encoding.
+- **Spoken (experimental)** describes handoffs in plain English as they
+  arrive or during replay. It uses a voice the browser marks as local
+  and highlights words when the voice provides timing. Without a local
+  English voice you get paced captions. Busy public boards condense bursts.
+  Private playback follows each narrated turn in order, so speech can
+  trail live activity. Use **Listen live** to jump back to the latest turn.
+
+Spoken starts with role and action descriptions. On an unlocked recording,
+**Read message text aloud** also permits private excerpts in speech and
+captions. Only selected fields are read, including task purposes, reports
+and completed Fari text. Numeric replies are read as symbol numbers.
+Long messages are shortened. Some structured or sensitive-looking text
+is skipped, but ordinary sentences can still contain secrets. Use headphones
+and a private screen. Locking, leaving the player, hiding the tab or changing
+style clears this permission. It is never saved.
 
 ## Record exact Fari deliveries
 
@@ -150,7 +178,7 @@ screen sharing and system audio capture off around private material.
    Losing it makes existing recordings unreadable.
 2. Click **Refresh**, review the scopes, **Choose key file**, then
    **Record & listen**. A red **Recording** indicator appears on the board.
-   Only new deliveries are captured. The on-screen cursor follows the
+   Only new deliveries are captured. In Classic the on-screen cursor follows the
    exact 16-bit symbols. At **1×**, Fari uses two stereo cells per symbol,
    125 symbols per second. Bursts queue in delivery order. Playback skips
    silence between messages. Empty control turns and state records are silent.

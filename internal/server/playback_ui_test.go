@@ -123,6 +123,15 @@ runPromise((async()=>{
   N.runPlayback.sync(N.state);
   assert(cues.length===3 && cues[2]==='board/fari','a new delivery on the loaded board plays once');
 
+  N.listenAudio.mode=()=>'spoken';
+  N.state.boardEntries=N.state.boardEntries.concat(['running','fari','waiting','completed'].map((kind,i)=>
+    ({id:'n'+i,kind,at:20+i,key:'k'+i})));
+  N.runPlayback.sync(N.state);
+  assert(cues.slice(3).join()==='n0/running,n1/fari,n2/waiting,n3/completed','spoken bursts keep event order');
+  let stopped=false;
+  N.listenAudio.stop=()=>{stopped=true};
+  N.runPlayback.sync({...N.state,selectedSwarmId:'another'});
+  assert(stopped,'switching swarms stops stale narration');
   await qs('listen-live').onclick();
   N.swarmTimeline.build=()=>({nodes:[],events:[]});
   let opened='', available=true;

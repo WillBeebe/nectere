@@ -145,7 +145,7 @@
     if (!sounding || document.hidden) return;
     // A mass dispatch can arrive as one snapshot. Reserve a voice for the
     // operation and another for a settlement before playing routine updates.
-    if (events.length > 3) {
+    if (events.length > 3 && audio.mode?.() !== 'spoken') {
       const op = events.find(e => e.kind === 'fari');
       const done = events.find(e => ['completed', 'failed', 'cancelled'].includes(e.kind));
       if (op) audio.cue(op.kind, op.id, op.op);
@@ -274,7 +274,9 @@
       el('warning').textContent = 'The selected swarm changed. Reopen replay to follow it.';
       return;
     }
-    if (!sw || (v.selectedSwarmId && v.selectedSwarmId !== sw.swarm_id)) {
+    const switching = !sw || (v.selectedSwarmId && v.selectedSwarmId !== sw.swarm_id);
+    if (lastSnapshot && (switching || lastSnapshot.sw.swarm_id !== sw.swarm_id)) audio.stop();
+    if (switching) {
       feed.reset();
       lastSnapshot = null;
       return;
@@ -459,6 +461,13 @@
     dialog = document.getElementById('replay');
     listen = document.getElementById('listen-live');
     if (!dialog || !listen) return;
+    if (N.soundPicker) {
+      const style = N.soundPicker.bind(mode => {
+        audio.setMode(mode);
+        N.recording?.soundChanged?.();
+      });
+      audio.setMode(style);
+    }
     listen.onclick = () => toggleAudio(true);
     el('open').onclick = () => open();
     if (N.recording) {

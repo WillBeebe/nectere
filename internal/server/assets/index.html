@@ -156,6 +156,14 @@
                       <button type="button" class="seg-btn" data-pref-progress-style="charge" aria-pressed="false">Charge</button>
                     </div>
                   </div>
+                  <div class="menu-prefs-group">
+                    <label class="menu-prefs-label" for="pref-sound-style">Sound style</label>
+                    <select id="pref-sound-style">
+                      <option value="classic">Classic</option>
+                      <option value="symphony">Symphony</option>
+                      <option value="spoken">Spoken (experimental)</option>
+                    </select>
+                  </div>
                   <div class="menu-prefs-group" role="group" aria-label="Graph background">
                     <span class="menu-prefs-label">Graph background</span>
                     <div class="segmented graph-bg-grid" role="group" aria-label="Graph background element">
@@ -238,6 +246,7 @@
               </div>
             </div>
             <div id="sw-step-bar" class="board-step-bar hidden" role="progressbar" aria-label="Swarm task progress" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
+            <div id="board-caption" class="sound-caption" dir="auto" role="region" aria-label="Live activity caption" tabindex="0" hidden></div>
           </div>
 
           <div id="subtab-overview" class="subtab-panel active" role="region" aria-label="Plan graph">
@@ -387,6 +396,13 @@
     <div class="replay-head">
       <h2 id="replay-title">Run replay</h2>
       <select id="replay-source" aria-label="Choose a replay source"></select>
+      <label class="replay-sound">Sound
+        <select id="replay-sound-style" aria-label="Sound style">
+          <option value="classic">Classic</option>
+          <option value="symphony">Symphony</option>
+          <option value="spoken">Spoken (experimental)</option>
+        </select>
+      </label>
       <form method="dialog"><button class="btn-ghost btn-icon" autofocus aria-label="Close replay">×</button></form>
     </div>
     <div id="replay-views" hidden>
@@ -412,6 +428,7 @@
         <input id="replay-volume" type="range" aria-label="Volume" min="0" max="100" value="50">
       </div>
     </div>
+    <div id="replay-caption" class="sound-caption" dir="auto" role="region" aria-label="Activity replay caption" tabindex="0" hidden></div>
     <div class="replay-summary">
       <span id="replay-counts"></span>
       <span class="tnum" id="replay-clock"></span>
@@ -468,9 +485,13 @@
           <span id="tape-now"></span><span class="tnum" id="tape-count"></span>
           <input type="range" id="tape-seek" min="0" max="1" value="0" aria-label="Seek within Fari delivery">
         </div>
+        <div id="tape-caption" class="sound-caption" dir="auto" role="region" aria-label="Private recording caption" tabindex="0" hidden></div>
         <div id="tape-events" tabindex="0" aria-label="Recorded events"></div>
         <div class="tape-controls">
           <label><input type="checkbox" id="tape-states"> Include state changes</label>
+          <label id="tape-read-label" title="Include private text in on-device speech and captions until playback locks." hidden>
+            <input type="checkbox" id="tape-read-text" autocomplete="off"> Read message text aloud
+          </label>
           <button id="tape-verify" class="btn-ghost btn-sm" type="button">Verify history</button>
         </div>
         <details id="tape-content"><summary>Reveal tokens, payload and receipt</summary>
@@ -479,7 +500,7 @@
         <div id="tape-evidence" hidden></div>
       </div>
       <p id="tape-warning" role="status"></p>
-      <p class="muted-text" id="tape-privacy">Use headphones. Anyone who records these notes can recover the message. Closing locks playback. Active capture continues until stopped or revoked.</p>
+      <p class="muted-text" id="tape-privacy">Use headphones and a private screen. Classic audio encodes the message. Spoken can read and display private text. Closing locks playback. Active capture continues until stopped or revoked.</p>
     </section>
   </dialog>
 
