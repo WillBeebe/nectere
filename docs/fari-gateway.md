@@ -98,16 +98,37 @@ This confirms delivery to the handset only. It retains no message, contacts
 no worker and makes no approval decision. Receipt mode rejects remote
 handsets and configured swarm destinations. Member mode never falls back to it.
 
-The [systemd examples](../deploy/fari-gateway/) use a private pair under
-`/var/lib/ada-fari/pair` owned by the Ada container UID (65532). Install
-the binary under `/usr/local/bin`. Create both the parent and its separate
-`socket` directory with mode 0700 and the same owner. Generate the pair
-as that user and set only the `socket` field of `ada.json` to
-`/var/lib/ada-fari/socket/inbox.sock`. Mount only the socket directory
-read-only into Ada at `/run/ada-fari`. Use `/run/ada-fari/inbox.sock` in
-Ada's configuration with a single exact principal. Enable both units on
-each host with an independent pair. To retire the route, remove both Ada
-settings through the normal rollout and stop and disable both units.
+### Install the receipt pair under systemd
+
+The [example services](../deploy/fari-gateway/) use the Ada container UID
+(65532). Some systemd versions require a matching local account even with
+a numeric `User=`. On a fresh host, first check that the name, UID and GID
+are available. If they belong to another service, provision a dedicated
+identity and update both units and the container to match. Install the
+Linux binary at `/usr/local/bin/nectere-fari-gateway`.
+
+```sh
+sudo groupadd --system --gid 65532 ada-fari
+sudo useradd --system --no-log-init --uid 65532 --gid 65532 --no-create-home \
+  --home-dir /nonexistent --shell /usr/sbin/nologin ada-fari
+sudo install -d -m 0700 -o ada-fari -g ada-fari /var/lib/ada-fari /var/lib/ada-fari/socket
+sudo -u ada-fari /usr/local/bin/nectere-fari-gateway init-local -dir /var/lib/ada-fari/pair
+```
+
+Generate an independent pair on each host. In `/var/lib/ada-fari/pair/ada.json`,
+set only the `socket` field to `/var/lib/ada-fari/socket/inbox.sock`. Keep
+the owner and mode 0600 intact. Install and start the two services.
+
+```sh
+sudo install -m 0644 deploy/fari-gateway/*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ada-fari-receiver.service ada-fari-sender.service
+```
+
+Mount only the socket directory read-only into Ada at `/run/ada-fari`.
+Use `/run/ada-fari/inbox.sock` in Ada's configuration with a single exact
+principal. To retire the route, remove both Ada settings through the normal
+rollout and stop and disable both units.
 
 ## Understand a receipt
 
