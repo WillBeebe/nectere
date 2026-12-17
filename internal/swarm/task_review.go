@@ -678,6 +678,8 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 							commitment:   true,
 						})
 					}
+				} else if !ls.hasOpenAccordsLocked() {
+					resWakes = ls.appendSwarmRejectedWakeIfStalledLocked(resWakes, taskName, "auto-accepted")
 				}
 				return resolvedRec, resWakes, resAffected, siblingCancels, decEv, nil
 			}
@@ -872,12 +874,12 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 					taskName, rec.Generation, len(rec.Reviews), len(rec.RequiredWitnesses), caller, verdictLabel, truncateText(req.Assessment, 180), ls.aggregate.SwarmID(), taskName)
 			case fastRejectReady && !allReviewed:
 				urgentWake = true
-				prefix := escalatedDissentPrefixLocked(ls, rec, "BLOCK_FAST DISSENT")
+				prefix := escalatedDissentPrefixLocked(ls, rec, "BLOCK_FAST DISSENT", autoSettleErr)
 				actionHint = fmt.Sprintf("- %s on %q (gen=%d, %d/%d reviewed; @%s dissented under block_fast): %s -> resolve immediately via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")` (no need to wait for remaining witnesses).",
 					prefix, taskName, rec.Generation, len(rec.Reviews), len(rec.RequiredWitnesses), caller, truncateText(req.Assessment, 180), ls.aggregate.SwarmID(), taskName)
 			case allReviewed && anyBlockingDissent:
 				urgentWake = true
-				prefix := escalatedDissentPrefixLocked(ls, rec, "BLOCKING DISSENT")
+				prefix := escalatedDissentPrefixLocked(ls, rec, "BLOCKING DISSENT", autoSettleErr)
 				actionHint = fmt.Sprintf("- %s on %q (gen=%d, %d/%d witness reviews complete; latest @%s %s): %s -> resolve via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")`.",
 					prefix, taskName, rec.Generation, len(rec.Reviews), len(rec.RequiredWitnesses), caller, verdictLabel, truncateText(req.Assessment, 180), ls.aggregate.SwarmID(), taskName)
 			case allReviewed:
@@ -1107,9 +1109,12 @@ func effectiveReworkBudgetsLocked(ls *liveSwarm) (maxRework, infraBudget int) {
 	return maxRework, infraBudget
 }
 
-func escalatedDissentPrefixLocked(ls *liveSwarm, rec *TaskRecord, base string) string {
+func escalatedDissentPrefixLocked(ls *liveSwarm, rec *TaskRecord, base string, autoSettleErr error) string {
 	if !ls.aggregate.AutoSettle() {
 		return base
+	}
+	if autoSettleErr != nil {
+		return fmt.Sprintf("ESCALATED %s (auto-rework could not start: %s)", base, truncateText(autoSettleErr.Error(), 160))
 	}
 	maxRework, infraBudget := effectiveReworkBudgetsLocked(ls)
 	if reviewpolicy.IsInfraFailure(rec, rec.Reviews) {
