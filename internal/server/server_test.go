@@ -236,6 +236,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		".node-model-sheen", ".node-model-symbol", ".node-model-orbit",
 		".runs-popover, #swarm-switcher-popover", "width: min(440px, calc(100vw - 16px));", "max-height: min(82vh, 760px);",
 		".switcher-triage-bar", ".filter-chip", ".switcher-fleet-agents", ".switcher-card-top", ".run-picker-item.is-err",
+		"@media (hover: none), (pointer: coarse)", ".run-picker-item:not(.is-archived) .switcher-archive-btn",
 		".style-breakout", ".style-studio", ".style-pulse", ".style-equalizer", ".style-hatch", ".style-charge",
 		".stripe-ok", ".stripe-active", ".stripe-warn", ".stripe-err", ".stripe-sealed", ".stripe-muted",
 		".inspector-meta-grid", ".dock-prog-bar", ".dock-prog-seg", ".dock-prog-rail", ".dock-prog-ball", ".dock-task-accent",

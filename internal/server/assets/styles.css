@@ -3476,6 +3476,12 @@ html[data-plasma-boost="1"] .dock-task-model-badge.is-gyro[data-model-tone] {
   border-color: color-mix(in srgb, var(--ink-muted) 55%, var(--line));
   color: var(--ink-fg);
 }
+@media (hover: none), (pointer: coarse) {
+  .run-picker-item:not(.is-archived) .switcher-archive-btn,
+  .run-picker-item:not(.is-archived) .switcher-archive-btn:focus-visible {
+    display: none;
+  }
+}
 .switcher-cancelled-stack {
   display: flex;
   align-items: center;
