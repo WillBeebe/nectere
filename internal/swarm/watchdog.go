@@ -255,6 +255,7 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 		m.pollTreeBudgets(ctx)
 		m.storeRegistry.Rebalance()
 		m.triggerDeferredDispatches(ctx)
+		m.checkStrandedSwarms(ctx, c.Now)
 		m.reapWorkspaceBus(c.Now)
 	case swarmruntime.TriggerWatchdogTaper:
 		if m != nil && (m.dynamicModel != nil || m.contextCompact != nil) {

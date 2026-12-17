@@ -48,6 +48,22 @@ func (w *Watchdog) SwarmQuiescenceTimeout() time.Duration {
 	defer w.mu.Unlock()
 	return w.swarmQuiescenceTimeout
 }
+func (w *Watchdog) PeriodicInterval() time.Duration {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.periodicInterval
+}
+func (w *Watchdog) SetPeriodicInterval(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.periodicInterval = d
+	w.mu.Unlock()
+}
 func (w *Watchdog) SupervisorConversation(id string) string {
 	w.coordMu.Lock()
 	defer w.coordMu.Unlock()

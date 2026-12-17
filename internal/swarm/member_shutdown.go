@@ -801,12 +801,26 @@ type KillMembersBatchResult struct {
 // followed by a single state.json + active_convs.json sync.
 // Shared or Inherited verifiers are detached cleanly without cancelling live parent cascades.
 func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequest) (*KillMembersBatchResult, error) {
-	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
-	if err != nil && strings.TrimSpace(req.SwarmID) != "" {
-		if cand, cErr := m.getLive(req.SwarmID); cErr == nil && m.isCoordinatorOrAncestor(cand, req.CallerConvID) {
-			ls = cand
-			caller = RoleCoordinator
-			err = nil
+	return m.killMembersBatchInternal(ctx, req, false)
+}
+
+func (m *Manager) killMembersBatchInternal(ctx context.Context, req KillMembersBatchRequest, skipAuth bool) (*KillMembersBatchResult, error) {
+	var (
+		ls     *liveSwarm
+		caller string
+		err    error
+	)
+	if skipAuth {
+		ls, err = m.getLive(req.SwarmID)
+		caller = RoleCoordinator
+	} else {
+		ls, caller, err = m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
+		if err != nil && strings.TrimSpace(req.SwarmID) != "" {
+			if cand, cErr := m.getLive(req.SwarmID); cErr == nil && m.isCoordinatorOrAncestor(cand, req.CallerConvID) {
+				ls = cand
+				caller = RoleCoordinator
+				err = nil
+			}
 		}
 	}
 	if err != nil {

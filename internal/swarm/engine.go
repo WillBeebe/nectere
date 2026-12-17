@@ -192,6 +192,7 @@ type Manager struct {
 	wt                        *worktree.Manager
 	waker                     *wakeRouter
 	watchdog                  *swarmWatchdog
+	stranded                  *strandedSwarmTracker
 	pathIndex                 *pathLeaseIndex
 	wsBus                     *workspaceBus
 	usageTracker              *UsageTracker
@@ -660,6 +661,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		releasePolicy:     releasePolicy,
 		wt:                worktree.NewManager(filepath.Join(pluginDataDir, "worktrees")),
 		pathIndex:         newPathLeaseIndex(),
+		stranded:          newStrandedSwarmTracker(),
 		usageTracker:      NewUsageTracker(),
 		routing:           newRoutingLedger(pluginDataDir),
 		storeRegistry:     statebackend.NewRegistry(backend, statebackend.RegistryOptions{PerSwarmCacheBytes: nexumCacheBudgetBytesFromEnv(), TotalCacheBytes: nexumTotalCacheBudgetBytesFromEnv()}),
@@ -951,6 +953,7 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 		readyStarv, ghostWorking := m.watchdog.LivenessTiming()
 		waitingActiveStall := m.watchdog.WaitingActiveLeaseStallTimeout()
 		swarmQuiescence := m.watchdog.SwarmQuiescenceTimeout()
+		periodicInterval := m.watchdog.PeriodicInterval()
 		m.watchdog.Stop()
 		m.watchdog = newSwarmWatchdog(m, m.ls, pollInterval)
 		if stall > 0 {
@@ -973,6 +976,9 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 		}
 		if swarmQuiescence > 0 {
 			m.watchdog.SetSwarmQuiescenceTimeout(swarmQuiescence)
+		}
+		if periodicInterval > 0 {
+			m.watchdog.SetPeriodicInterval(periodicInterval)
 		}
 		m.watchdog.Start()
 	}
@@ -1027,6 +1033,43 @@ func (m *Manager) SetWaitingActiveLeaseStallTimeoutForTests(d time.Duration) {
 func (m *Manager) SetSwarmQuiescenceTimeoutForTests(d time.Duration) {
 	if m.watchdog != nil && d > 0 {
 		m.watchdog.SetSwarmQuiescenceTimeout(d)
+	}
+}
+
+// SetStrandedSwarmTimingForTests overrides the stranded-swarm re-wake and auto-cancel
+// ladder timing for tests, tightening the periodic watchdog interval when needed.
+func (m *Manager) SetStrandedSwarmTimingForTests(rewakeInterval, failTimeout time.Duration, rewakeEnabled, failEnabled bool) {
+	if m == nil {
+		return
+	}
+	if m.stranded == nil {
+		m.stranded = newStrandedSwarmTracker()
+	}
+	m.stranded.setTiming(rewakeInterval, failTimeout, rewakeEnabled, failEnabled)
+	if m.watchdog != nil {
+		shortest := time.Duration(0)
+		if rewakeEnabled && rewakeInterval > 0 {
+			shortest = rewakeInterval
+		}
+		if failEnabled && failTimeout > 0 && (shortest == 0 || failTimeout < shortest) {
+			shortest = failTimeout
+		}
+		if shortest > 0 {
+			period := shortest / 2
+			if period < 5*time.Millisecond {
+				period = 5 * time.Millisecond
+			}
+			if cur := m.watchdog.PeriodicInterval(); cur == 0 || period < cur {
+				m.watchdog.SetPeriodicInterval(period)
+			}
+		}
+	}
+}
+
+// CheckStrandedSwarmsForTests runs a single stranded-swarm evaluation pass at now.
+func (m *Manager) CheckStrandedSwarmsForTests(ctx context.Context, now time.Time) {
+	if m != nil {
+		m.checkStrandedSwarms(ctx, now)
 	}
 }
 
