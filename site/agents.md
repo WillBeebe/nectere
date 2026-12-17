@@ -18,7 +18,7 @@ covers setup through review.
 
 ## How agents coordinate
 
-[Fari](https://fari-eta.vercel.app/) is Nectere’s native coordination language.
+[Fari](https://fari.fyi/) is Nectere’s native coordination language.
 Agents sign task assignments, board posts, work reports and reviews. Nectere
 verifies each message before acting on it. On localhost, the standard build
 uses an in-memory [Comlink](https://comlink.fyi/) circuit. Across machines,
@@ -31,7 +31,7 @@ A private clarification leaves those permissions unchanged.
 ## Clarify a retry interval
 
 [Inspect the three turns](https://nectere.fyi/#fari) or
-[hear the exchange in Fari](https://fari-eta.vercel.app/#dialogue/nectere/1).
+[hear the exchange in Fari](https://fari.fyi/#dialogue/nectere/1).
 For two active members named `coordinator` and `worker`, call `nex_fari` once
 per turn. Send the first and third as `coordinator` and the second as `worker`.
 Replace `S` with the swarm ID. Replace `F1` and `F2` with `frames[0].id`
