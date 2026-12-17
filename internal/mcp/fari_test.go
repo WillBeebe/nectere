@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/WillBeebe/nectere/fari"
@@ -163,5 +165,58 @@ func TestFariV1MultipartThroughMCP(t *testing.T) {
 	}).StructuredContent.(*swarm.FariResponse)
 	if len(done.Frames) != 1 || len(done.Frames[0].Tokens) != fari.MaxStreamTokensV1 {
 		t.Fatalf("65536-token MCP multipart stream failed: len=%d", len(done.Frames[0].Tokens))
+	}
+}
+
+func TestFariConcurrentConversationsUsePool(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	h := newMCPTestHarness(t)
+	sid, convs := h.initWithMembers(t, "fari-coord", "Fari", "Concurrent pairs", nil, []map[string]any{
+		{"name": "a", "role": "worker", "brief": "Pair 1 left"},
+		{"name": "b", "role": "worker", "brief": "Pair 1 right"},
+		{"name": "c", "role": "worker", "brief": "Pair 2 left"},
+		{"name": "d", "role": "worker", "brief": "Pair 2 right"},
+	})
+	pairs := [][2]string{{"a", "b"}, {"c", "d"}, {"a", "c"}, {"b", "d"}}
+	const perPair = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, len(pairs)*perPair)
+	for _, p := range pairs {
+		for i := range perPair {
+			left, right, n := p[0], p[1], i
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := h.Mgr.Fari(t.Context(), sid, convs[left], swarm.FariRequest{
+					Action: "send",
+					Peer:   right,
+					Kind:   "say",
+					Text:   fmt.Sprintf("%s->%s #%d", left, right, n),
+				})
+				if err != nil {
+					errs <- fmt.Errorf("%s->%s #%d: %w", left, right, n, err)
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	for _, p := range pairs {
+		read := h.mustCall(t, convs[p[1]], "nex_fari", map[string]any{
+			"swarm_id": sid, "action": "read", "peer": p[0], "limit": 16,
+		}).StructuredContent.(*swarm.FariResponse)
+		if read.Count != perPair || len(read.Frames) != perPair {
+			t.Fatalf("pair %v: count=%d len=%d", p, read.Count, len(read.Frames))
+		}
+		for i, f := range read.Frames {
+			if f.Seq != i+1 {
+				t.Fatalf("pair %v: frame %d had seq %d", p, i, f.Seq)
+			}
+		}
 	}
 }

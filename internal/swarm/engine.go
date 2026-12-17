@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/execauth"
@@ -129,10 +130,12 @@ type liveSwarm struct {
 	bbMu                 sync.Mutex
 	v3Mu                 sync.Mutex
 	witnessRR            uint64
+	fariSeq              uint64
 	cachedEffSeq         uint64
 	lastActivityUnixNano atomic.Int64
 	taskMutationSeq      atomic.Uint64
 	depth                int
+	fariReserved         int
 	boardHead            int
 	cachedPendingAtt     int
 	boardLoadedAtomic    atomic.Bool
@@ -236,10 +239,12 @@ type Manager struct {
 	jevState                  atomic.Pointer[jevHookState]
 	dynamicModel              *dynamicModelController
 	contextCompact            *contextCompactController
+	fariPool                  *fari.Pool
 	sessionEvaluations        sync.Map // convID -> struct{}; serialize taper and compact inspection through continuation
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex
+	fariPoolMu           sync.Mutex
 	execAuthMu           sync.RWMutex
 	actKeyMu             sync.RWMutex
 	flushCloseMu         sync.Mutex
@@ -268,6 +273,7 @@ type Manager struct {
 	closing              atomic.Bool
 	flushStopped         bool
 	archiveClosed        bool
+	fariPoolClosed       bool
 }
 
 // launchAsync starts fn in a tracked goroutine guarded by asyncMu so
@@ -836,6 +842,7 @@ func (m *Manager) Close() {
 	if pool := m.execProcesses.Load(); pool != nil {
 		pool.Close()
 	}
+	m.closeFariPool()
 	if m.waker != nil {
 		m.waker.Stop()
 	}

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -51,11 +53,39 @@ type FariResponse struct {
 
 type fariScope = scriptum.FariScope
 
+type committedFrame struct {
+	id, root string
+}
+
+type fariSignError struct {
+	err error
+}
+
+func (e fariSignError) Error() string { return e.err.Error() }
+func (e fariSignError) Unwrap() error { return e.err }
+
 type conversation struct {
-	names  [2]string
-	stream [2]*fari.Stream
-	wire   *link.Mesh
-	ids    []string
+	id       uint64
+	names    [2]string
+	stream   [2]*fari.Stream
+	wire     *link.Mesh
+	ids      []string
+	staged   map[int]committedFrame
+	root     string
+	inFlight int
+	mu       sync.Mutex // leaf lock strictly below ls.mu; pool workers never acquire ls.mu
+	closed   atomic.Bool
+}
+
+func (c *conversation) close() {
+	c.closed.Store(true)
+	c.mu.Lock()
+	wire := c.wire
+	c.wire = nil
+	c.mu.Unlock()
+	if wire != nil {
+		wire.Close()
+	}
 }
 
 const (
@@ -67,23 +97,35 @@ const (
 	DefaultFariReadLimit = 256
 	// MaxFariReadLimit is the maximum page size for Fari read actions (16x v0).
 	MaxFariReadLimit = 1024
+	fariPoolWorkers  = 8
+	fariPoolQueue    = min(MaxFariFrames, fari.MaxPoolQueue)
 )
 
-func newConversation(swarmID string, scope fariScope, names [2]string, pubs [2]nex.Public) (*conversation, error) {
-	wire, call, err := link.NewPair(fari.PrefixV1)
-	if err != nil {
-		return nil, err
+func (m *Manager) getFariPool() (*fari.Pool, error) {
+	m.fariPoolMu.Lock()
+	defer m.fariPoolMu.Unlock()
+	if m.fariPoolClosed || m.closing.Load() {
+		return nil, fari.ErrPoolClosed
 	}
-	c := &conversation{names: names, wire: wire}
-	bundle := scope.Bundle(swarmID)
-	for i := range c.stream {
-		c.stream[i], err = fari.NewV1(call, bundle, pubs[0], pubs[1])
+	if m.fariPool == nil {
+		p, err := fari.NewPool(context.Background(), fariPoolWorkers, fariPoolQueue)
 		if err != nil {
-			wire.Close()
 			return nil, err
 		}
+		m.fariPool = p
 	}
-	return c, nil
+	return m.fariPool, nil
+}
+
+func (m *Manager) closeFariPool() {
+	m.fariPoolMu.Lock()
+	m.fariPoolClosed = true
+	p := m.fariPool
+	m.fariPool = nil
+	m.fariPoolMu.Unlock()
+	if p != nil {
+		p.Close()
+	}
 }
 
 // In this vocabulary each token 0xfd00..0xfdff represents one UTF-8 byte.
@@ -123,8 +165,8 @@ func describeFrame(f fari.Frame) FariFrame {
 func (ls *liveSwarm) closeFariLocked(draft string) {
 	for scope, thread := range ls.fari {
 		if draft == "" || scope.Draft == draft {
-			thread.wire.Close()
 			delete(ls.fari, scope)
+			thread.close()
 		}
 	}
 }
@@ -132,6 +174,9 @@ func (ls *liveSwarm) closeFariLocked(draft string) {
 func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord) *FariResponse {
 	res := &FariResponse{}
 	for scope, c := range ls.fari {
+		if len(c.ids) == 0 {
+			continue
+		}
 		i := slices.Index(scope.Writers[:], caller.PublicID)
 		if i < 0 || c.names[i] != caller.Name {
 			continue
@@ -140,7 +185,7 @@ func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord) *FariResponse {
 		if peer == nil || peer.State == MemberStateKilled || peer.PublicID != scope.Writers[1-i] {
 			continue
 		}
-		t := FariThread{Peer: peer.Name, Decision: scope.Decision, Root: c.stream[i].Root(), Count: len(c.ids)}
+		t := FariThread{Peer: peer.Name, Decision: scope.Decision, Root: c.root, Count: len(c.ids)}
 		if scope.Draft != "" {
 			if ls.scriptum == nil || ls.scriptum.draftID != scope.Draft {
 				continue
@@ -161,8 +206,10 @@ func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord) *FariResponse {
 	return res
 }
 
-// Fari serializes signed turns under the live swarm lock. All three actions
-// are local to this daemon. Even the coordinator cannot inspect another pair.
+// Fari dispatches signed turns for independent conversations concurrently on
+// the Manager's bounded fari.Pool while keeping each conversation strictly FIFO
+// in its own keyed lane. All three actions are local to this daemon. Even the
+// coordinator cannot inspect another pair.
 func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req FariRequest) (*FariResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -171,26 +218,24 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	if err != nil {
 		return nil, err
 	}
-	var wake *wakeRequest
 	ls.mu.Lock()
-	defer func() {
-		ls.mu.Unlock()
-		if wake != nil {
-			m.waker.ScheduleEvent(*wake)
-		}
-	}()
 	me := ls.aggregate.Member(caller)
 	if m.closing.Load() || !ls.active.Load() || me == nil || me.ConversationID != callerConvID || me.State == MemberStateKilled || me.Transport == TransportComlink {
+		ls.mu.Unlock()
 		return nil, errors.New("fari: active local membership required")
 	}
 	if req.Action == "inbox" {
-		return ls.fariInboxLocked(me), nil
+		out := ls.fariInboxLocked(me)
+		ls.mu.Unlock()
+		return out, nil
 	}
 	if req.Action != "send" && req.Action != "read" {
+		ls.mu.Unlock()
 		return nil, errors.New("fari: expected send, read or inbox")
 	}
 	peer := ls.aggregate.Member(req.Peer)
 	if peer == nil || peer.Name == caller || peer.State == MemberStateKilled || peer.Transport == TransportComlink || peer.PublicID == me.PublicID {
+		ls.mu.Unlock()
 		return nil, errors.New("fari: choose another active local peer")
 	}
 	scope := fariScope{Writers: [2]string{me.PublicID, peer.PublicID}, Decision: req.Decision}
@@ -206,12 +251,14 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		t := ls.aggregate.Task(req.TaskName)
 		if s == nil || s.busy || s.task != req.TaskName || t == nil || t.TaskID != s.taskID || t.Generation != s.generation ||
 			s.writers[me.PublicID] != caller || s.writers[peer.PublicID] != peer.Name {
+			ls.mu.Unlock()
 			return nil, errors.New("fari: both peers must be writers in the open Scriptum draft")
 		}
 		scope.Draft = s.draftID
 		if req.Decision != "" {
 			for _, id := range scope.Writers {
 				if !s.registry.Knows(id, req.Decision, false) {
+					ls.mu.Unlock()
 					return nil, errors.New("fari: decision unavailable to both peers, sync first")
 				}
 			}
@@ -219,17 +266,20 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	}
 	c := ls.fari[scope]
 	if c != nil && c.names != names {
+		ls.mu.Unlock()
 		return nil, errors.New("fari: enrollment changed")
 	}
 	res := &FariResponse{FariThread: FariThread{Peer: peer.Name, TaskName: req.TaskName, Decision: req.Decision}}
 	if req.Action == "read" {
 		if req.AfterSeq < 0 || req.Limit < 0 || req.Limit > MaxFariReadLimit {
+			ls.mu.Unlock()
 			return nil, fmt.Errorf("fari: expected nonnegative after_seq and limit up to %d", MaxFariReadLimit)
 		}
-		if c == nil {
+		if c == nil || len(c.ids) == 0 {
+			ls.mu.Unlock()
 			return res, nil
 		}
-		res.Root, res.Count = c.stream[side].Root(), len(c.ids)
+		res.Root, res.Count = c.root, len(c.ids)
 		start, limit := min(req.AfterSeq, len(c.ids)), req.Limit
 		if limit == 0 {
 			limit = DefaultFariReadLimit
@@ -237,71 +287,176 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		for _, id := range c.ids[start:min(start+limit, len(c.ids))] {
 			f, ok := c.stream[side].Read(id)
 			if !ok {
+				ls.mu.Unlock()
 				return nil, errors.New("fari: missing verified frame")
 			}
 			res.Frames = append(res.Frames, describeFrame(f))
 		}
+		ls.mu.Unlock()
 		return res, nil
 	}
 
 	tokens, err := fariTokens(req)
 	if err != nil {
+		ls.mu.Unlock()
 		return nil, err
 	}
-	total := 0
+	total := ls.fariReserved
 	for _, th := range ls.fari {
-		total += len(th.ids)
+		total += len(th.ids) + len(th.staged)
 	}
 	if total >= MaxFariFrames {
+		ls.mu.Unlock()
 		return nil, fmt.Errorf("fari: swarm conversation frame limit (%d)", MaxFariFrames)
 	}
 	if c == nil && len(ls.fari) >= MaxFariThreads {
+		ls.mu.Unlock()
 		return nil, fmt.Errorf("fari: swarm conversation thread limit (%d)", MaxFariThreads)
 	}
 	key, pub, ok, err := ls.vault.Identity(caller)
 	if err != nil || !ok || pub.ID() != me.PublicID {
+		ls.mu.Unlock()
 		return nil, errors.New("fari: missing sender key")
 	}
 	other, ok, err := ls.vault.PublicKey(peer.Name)
 	if err != nil || !ok || other.ID() != peer.PublicID {
+		ls.mu.Unlock()
 		return nil, errors.New("fari: missing peer key")
 	}
 	if c == nil {
-		var pubs [2]nex.Public
-		pubs[side], pubs[1-side] = pub, other
-		c, err = newConversation(ls.swarmID, scope, names, pubs)
-		if err != nil {
-			return nil, err
+		ls.fariSeq++
+		c = &conversation{id: ls.fariSeq, names: names}
+		if ls.fari == nil {
+			ls.fari = make(map[fariScope]*conversation)
 		}
+		ls.fari[scope] = c
 	}
-	raw, err := c.stream[side].Sign(key, req.Kind, tokens, req.ReplyTo)
-	if err != nil {
-		if len(c.ids) == 0 {
-			c.wire.Close()
-		}
-		return nil, err
-	}
-	// An uncertain delivery after signing ends the call. Never continue
-	// signing on a prefix that only one endpoint has seen.
-	wire, err := c.wire.Send(ctx, side, 1-side, raw)
+	ls.fariReserved++
+	c.inFlight++
+	bundle := scope.Bundle(ls.swarmID)
+	var pubs [2]nex.Public
+	pubs[side], pubs[1-side] = pub, other
+	laneKey := fmt.Sprintf("%s/%d", ls.swarmID, c.id)
+	senderPubID := me.PublicID
+	peerName := peer.Name
+	peerConvID := peer.ConversationID
+	peerModelEnum := peer.ModelEnum
+	kind, replyTo := req.Kind, req.ReplyTo
+	ls.mu.Unlock()
+
 	var frame fari.Frame
-	if err == nil {
-		frame, err = c.stream[1-side].Open(me.PublicID, wire)
-	}
-	if err != nil || frame.Root != c.stream[side].Root() {
-		c.wire.Close()
-		delete(ls.fari, scope)
+	runErr := func() error {
+		pool, err := m.getFariPool()
+		if err != nil {
+			return err
+		}
+		fut, err := pool.SubmitKey(laneKey, func(taskCtx context.Context) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.closed.Load() {
+				return errors.New("fari: delivery failed, conversation closed")
+			}
+			if c.wire == nil {
+				wire, call, err := link.NewPair(fari.PrefixV1)
+				if err != nil {
+					c.closed.Store(true)
+					return err
+				}
+				var streams [2]*fari.Stream
+				for i := range streams {
+					streams[i], err = fari.NewV1(call, bundle, pubs[0], pubs[1])
+					if err != nil {
+						wire.Close()
+						c.closed.Store(true)
+						return err
+					}
+				}
+				c.wire = wire
+				c.stream = streams
+			}
+			raw, err := c.stream[side].Sign(key, kind, tokens, replyTo)
+			if err != nil {
+				return fariSignError{err: err}
+			}
+			// An uncertain delivery after signing ends the call. Never continue
+			// signing on a prefix that only one endpoint has seen.
+			wire, err := c.wire.Send(taskCtx, side, 1-side, raw)
+			var opened fari.Frame
+			if err == nil {
+				opened, err = c.stream[1-side].Open(senderPubID, wire)
+			}
+			if err != nil || opened.Root != c.stream[side].Root() {
+				c.closed.Store(true)
+				return errors.New("fari: delivery failed, conversation closed")
+			}
+			frame = opened
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		return fut.Await(ctx)
+	}()
+
+	var wake *wakeRequest
+	var closeConv bool
+	ls.mu.Lock()
+	ls.fariReserved--
+	c.inFlight--
+	if runErr != nil {
+		var signErr fariSignError
+		if errors.As(runErr, &signErr) {
+			if len(c.ids) == 0 && len(c.staged) == 0 && c.inFlight == 0 && ls.fari[scope] == c {
+				delete(ls.fari, scope)
+				closeConv = true
+			}
+			ls.mu.Unlock()
+			if closeConv {
+				c.close()
+			}
+			return nil, signErr.err
+		}
+		if ls.fari[scope] == c {
+			delete(ls.fari, scope)
+		}
+		ls.mu.Unlock()
+		c.close()
 		return nil, errors.New("fari: delivery failed, conversation closed")
 	}
-	if ls.fari == nil {
-		ls.fari = make(map[fariScope]*conversation)
+	if m.closing.Load() || !ls.active.Load() || c.closed.Load() || ls.fari[scope] != c {
+		if ls.fari[scope] == c {
+			delete(ls.fari, scope)
+		}
+		ls.mu.Unlock()
+		c.close()
+		return nil, errors.New("fari: delivery failed, conversation closed")
 	}
-	ls.fari[scope] = c
-	c.ids = append(c.ids, frame.ID)
+	if frame.Seq == len(c.ids)+1 {
+		c.ids = append(c.ids, frame.ID)
+		c.root = frame.Root
+		for {
+			next, ok := c.staged[len(c.ids)+1]
+			if !ok {
+				break
+			}
+			delete(c.staged, len(c.ids)+1)
+			c.ids = append(c.ids, next.id)
+			c.root = next.root
+		}
+	} else {
+		if c.staged == nil {
+			c.staged = make(map[int]committedFrame)
+		}
+		c.staged[frame.Seq] = committedFrame{id: frame.ID, root: frame.Root}
+	}
 	res.Root, res.Count, res.Frames = frame.Root, frame.Seq, []FariFrame{describeFrame(frame)}
-	if m.waker != nil && frame.Kind != "part" && frame.Kind != "cancel" && m.allowPeerWakeLocked(ls, caller, peer.Name, time.Now()) {
-		wake = &wakeRequest{swarmID: ls.swarmID, memberName: peer.Name, convID: peer.ConversationID, modelEnum: peer.ModelEnum,
+	if m.waker != nil && frame.Kind != "part" && frame.Kind != "cancel" && m.allowPeerWakeLocked(ls, caller, peerName, time.Now()) {
+		wake = &wakeRequest{swarmID: ls.swarmID, memberName: peerName, convID: peerConvID, modelEnum: peerModelEnum,
 			reason: fmt.Sprintf("New Fari message from @%s", caller), actionPrompt: "Use nex_fari with action=inbox, then read the conversation."}
+	}
+	ls.mu.Unlock()
+	if wake != nil {
+		m.waker.ScheduleEvent(*wake)
 	}
 	return res, nil
 }
@@ -311,7 +466,7 @@ func (m *Manager) Fari(ctx context.Context, swarmID, callerConvID string, req Fa
 func (ls *liveSwarm) citeFariLocked(s *scriptumSession, author string, req *ScriptumRequest, resolving bool) (*scriptum.Citation, error) {
 	for scope, c := range ls.fari {
 		i := slices.Index(scope.Writers[:], author)
-		if scope.Draft != s.draftID || i < 0 {
+		if scope.Draft != s.draftID || i < 0 || !slices.Contains(c.ids, req.FariID) {
 			continue
 		}
 		frame, ok := c.stream[i].Read(req.FariID)

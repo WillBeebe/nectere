@@ -65,6 +65,15 @@ if node.ID() != citedID || node.Record.Ledger != trustedStream.Ledger() ||
 
 For the second speaker, check `authorB` and `"b"`. A detached citation exposes dependency links. It proves authorship of the commitment. Verifying ancestry or recovering the original meaning requires more evidence. To verify a disclosed transcript, replay its ordered signed envelopes through `Open` on a fresh pinned stream and compare the result to an independently trusted root.
 
+## Thread pool
+
+Use `fari.NewPool(ctx, workers, queueSize)` (up to `MaxPoolWorkers` = 64 workers and `MaxPoolQueue` = 4,096 queued tasks) to run work across a bounded set of worker goroutines without pulling in external dependencies. `Pool` compiles under both standard and `google3` builds.
+
+- `Submit(fn)` runs independent tasks concurrently across the pool's workers.
+- `SubmitKey(key, fn)` serializes tasks with the same nonempty key strictly FIFO, one at a time, while distinct keys run concurrently. Pass the call ID or conversation scope key to keep each stream's sequence numbers ordered while multiple conversations progress in parallel (for example, when offloading work from `Endpoint.Handler`).
+- Submissions never block waiting for queue space; they return `ErrPoolFull` when the queue is full or `ErrPoolClosed` after shutdown. Panics are recovered as `ErrTaskPanicked`.
+- Each call returns a single-consumption `*Future`. Canceling or timing out `Await(ctx)` cancels the task's context and skips it if it has not yet started. `Close()` cancels active tasks, drains queued futures with `context.Canceled`, and joins every worker.
+
 ## Verification and recovery
 
 - Serialize turns across both endpoints. A successful `Send` means the local endpoint submitted the frame. If it returns an error with a nonempty frame ID, delivery is uncertain. Retire that call and use a fresh stream.

@@ -53,7 +53,7 @@ The citation shares a signed commitment with reviewers, including the signer, de
 
 - Supply `text` or `tokens`. Text uses one token per UTF-8 byte in the range `0xfd00` through `0xfdff`. A sequence of those tokens decodes to text when the bytes form valid UTF-8. Other vocabularies remain arrays of unsigned 16-bit integers.
 - Under the default `fari/stream/v1` protocol (`nex_fari` and `fari.NewV1`), a frame carries up to 4,096 tokens (4,096 UTF-8 bytes when supplying `text`), with a 32 KiB canonical envelope limit per frame. For longer messages use `part`, successive `part` frames referencing the last part and a final `end`. The assembled multipart stream limit is 65,536 tokens (65,536 UTF-8 bytes). Legacy `fari/stream/v0` (`fari.New`) remains supported at the original 256 tokens per frame (2 KiB canonical envelope) and 4,096 tokens per multipart stream (and is cryptographically domain-separated from v1). Use `cancel` to abandon a stream. The [protocol guide](../fari/README.md#conversation-rules) covers `echo`, `refer` and `teach` too.
-- The normal daemon runs two independent endpoints on a private, encrypted Comlink circuit in RAM. The daemon and participating hosts handle plaintext. Other members cannot read the conversation through this tool. No board post is created. Host transcripts can still contain tool arguments or replies.
+- The normal daemon runs two independent endpoints on a private, encrypted Comlink circuit in RAM. Independent conversations run concurrently on a bounded `fari.Pool` (8 workers) off the swarm lock, while turns within one conversation stay strictly FIFO in their own keyed lane. The daemon and participating hosts handle plaintext. Other members cannot read the conversation through this tool. No board post is created. Host transcripts can still contain tool arguments or replies.
 - Each swarm holds up to 2,048 threads and 65,536 frames in memory. Draft conversations close on apply or discard. Others end with the swarm. Shutdown loses live history. An uncertain delivery closes the affected pair's call. A new conversation gets a fresh ledger.
 - The public API supports caller-owned Comlink connections. The MCP path serves members on one daemon and excludes generic remote forwarding. The `google3` build has the stream API only, without the in-process handset transport.
 
@@ -66,7 +66,7 @@ and needs a complete replacement. Each yes raises that note by one octave.
 The program compares the request with the eligible pattern and returns
 `rows` or `full` at `/snapshot`.
 
-With `faric` on PATH, play the two branches from the repository root.
+With `faric` on PATH (the compiler is kept private while undergoing cryptographic review before publication), play the two branches from the repository root.
 
 ```sh
 out=$(mktemp -d)
