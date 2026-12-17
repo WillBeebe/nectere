@@ -8,7 +8,7 @@ import (
 
 // BinaryVersion is the default release version reported by --version (used by
 // release smoke tests) and may be overridden at link time via -ldflags.
-var BinaryVersion = "1.17.0"
+var BinaryVersion = "1.18.0"
 
 // sensitiveSubprocessEnvKeys lists host and sidecar authentication/control
 // environment variables that must never leak into spawned child subprocesses
