@@ -251,6 +251,7 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 	if err != nil || !reflect.DeepEqual(receipt, op.saved.Receipt) {
 		return ls.retainReviewLocked(op, token, errors.Join(err, errors.New("review protocol receipt mismatch")))
 	}
+	ls.recordGuideOutcome(reviewObservation(op.saved.Record.ModelGuide, commit.Generation, commit.Dissent), receipt.Head)
 	idx := slices.IndexFunc(task.Reviews, func(r ReviewRecord) bool { return r.Witness == cp.Commit.Caller })
 	if idx >= 0 {
 		if task.Reviews[idx].ReceiptHash != receipt.Head || task.Reviews[idx].AssessmentHash != commit.AssessmentHash {

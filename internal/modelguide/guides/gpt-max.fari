@@ -1,0 +1,18 @@
+fari 2
+# Trace high-impact changes through their full lifecycle.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Keep the tree unchanged. Map what can fail before, during and after the operation becomes visible."
+        "implement" | _          | _     -> grant "50" because "Exercise creation, repeated use and cleanup around the changed behavior. Check recovery after an interrupted attempt."
+        "review"    | _          | _     -> grant "50" because "Trace the change through repeated use, cancellation and cleanup. Show how to reproduce a persistent inconsistency."
+        "plan"      | _          | _     -> grant "50" because "Define the point of no return and a recovery check. Stage earlier work so it can be verified independently."
+        "design"    | _          | _     -> grant "50" because "Specify ownership, error handling and recovery for the full lifecycle. Compare how alternatives behave under interruption."
+        "research"  | _          | _     -> grant "50" because "Reconstruct the sequence of events from primary evidence. Flag missing observations that prevent a firm conclusion."
+        _           | _          | _     -> grant "50" because "Describe the most consequential risk and a repeatable check for it."
+    end
+end

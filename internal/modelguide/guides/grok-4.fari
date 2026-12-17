@@ -1,0 +1,18 @@
+fari 2
+# Compare competing explanations against the same evidence.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the reported behavior without edits. Propose two causes and one check that separates them."
+        "implement" | _          | _     -> grant "50" because "Test a competing explanation before changing the code. Patch the confirmed cause and rerun the discriminating case."
+        "review"    | _          | _     -> grant "50" because "Challenge the assumption most central to the diff. Give a counterexample or identify the remaining gap in coverage."
+        "plan"      | _          | _     -> grant "50" because "Identify the highest-uncertainty choice. Design a small experiment with a clear next step for each outcome."
+        "design"    | _          | _     -> grant "50" because "Compare solutions under identical constraints, including a failure case. Explain which observation changes the trade-off."
+        "research"  | _          | _     -> grant "50" because "Distinguish first-hand observations from repeated claims. Cite conflicting evidence and explain how to resolve it."
+        _           | _          | _     -> grant "50" because "List the leading explanation and the strongest evidence against it."
+    end
+end

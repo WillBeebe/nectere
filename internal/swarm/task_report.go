@@ -76,6 +76,28 @@ func buildExecutionAttestation(mem *MemberRecord, override *nex.ExecutionAttesta
 	return buildExecutionAttestationWithMetadata(mem, override, "")
 }
 
+func reportModelID(mem *MemberRecord) string {
+	return strings.TrimSpace(nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelLabel, mem.ModelRequested)))
+}
+
+// Freeze this with the report command. Reusing a member after delivery must
+// neither invalidate a clean report nor rehabilitate a mixed one.
+func reportModelStable(task *TaskRecord, mem *MemberRecord, supplied *nex.ExecutionAttestation) bool {
+	if task.ClaimModelSHA256 == "" || claimModelSHA256(mem) != task.ClaimModelSHA256 {
+		return false
+	}
+	id := reportModelID(mem)
+	if id == "" {
+		return false
+	}
+	if supplied != nil && strings.TrimSpace(supplied.ModelID) != "" {
+		return strings.TrimSpace(supplied.ModelID) == id
+	}
+	// The local default attestation reflects the member snapshot. A remote
+	// executor needs to supply its own concrete model identity.
+	return mem.Transport != TransportComlink
+}
+
 // buildExecutionAttestationWithMetadata builds an ExecutionAttestation while
 // preserving server-computed MetadataHash (e.g., ChildSwarmProofRollup SHA-256
 // or deterministic fork provenance digest for forked members) and stripping any
@@ -98,7 +120,7 @@ func buildExecutionAttestationWithMetadata(mem *MemberRecord, override *nex.Exec
 	}
 	var att nex.ExecutionAttestation
 	if mem != nil {
-		modelID := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelLabel, mem.ModelRequested))
+		modelID := reportModelID(mem)
 		att = nex.ExecutionAttestation{
 			ProviderFamily: truncateText(strings.TrimSpace(mem.ModelFamily), 64),
 			ModelID:        truncateText(strings.TrimSpace(modelID), 128),
@@ -579,6 +601,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if callerMem != nil {
 		callerConvID = callerMem.ConversationID
 	}
+	stableModel := reportModelStable(rec, callerMem, req.Attestation)
 	workAtt := buildExecutionAttestationWithMetadata(callerMem, req.Attestation, serverMetadataHash)
 	h := rec.AttemptHeight
 	if h >= rec.WorkByHeight {
@@ -679,7 +702,8 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			reportCausalStage = causalStageID
 		}
 		reportTransition = lifecycle.ReportTransition{
-			Expected: commit.Expected, Height: h, Summary: nonEmpty(req.Summary, truncateText(req.Content, 240)),
+			ReportModelStable: stableModel,
+			Expected:          commit.Expected, Height: h, Summary: nonEmpty(req.Summary, truncateText(req.Content, 240)),
 			Slot: slot, PrimaryArtifact: artRef, ExtraArtifacts: extraTaskArtifacts,
 			ProtocolVersion: effProtoVer, CausalStageID: reportCausalStage, Streaming: streamMetadata,
 			SpeculativeGroup: req.SpeculativeGroup, SpeculativeAttemptID: req.SpeculativeAttemptID, SpeculativeWinner: req.SpeculativeWinner,
@@ -926,6 +950,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, taskName, swarmID, taskName)
 			if req.scriptum != nil {
 				actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", swarmID, taskName)
+			}
+			if slices.Contains(rec.RequiredWitnesses, wn) {
+				actionHint += reviewGuide(wm, rec).Prompt()
 			}
 			if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
 				actionHint += cal

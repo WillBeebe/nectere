@@ -1,0 +1,19 @@
+fari 2
+# No model-specific routing preference. Keep the assignment and its access limits explicit.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Leave files unchanged. Locate the smallest edit that would address the request and give a test that would distinguish it."
+        "implement" | "critical" | _     -> grant "50" because "Trace the failure path before editing. Test the fix and a nearby case that must keep working. Explain how to undo it."
+        "implement" | _          | _     -> grant "50" because "Make a focused change within the assigned paths. Report the test run, its result and any untested assumption."
+        "review"    | _          | _     -> grant "50" because "Check the change against the requested behavior. For each defect, give a location, triggering input and observable consequence."
+        "plan"      | _          | _     -> grant "50" because "Break work into independently checkable steps. Name the decision that blocks the next step and the test that would settle it."
+        "design"    | _          | _     -> grant "50" because "State the contract, compare two viable choices against the same constraint and show the failure behavior of your recommendation."
+        "research"  | _          | _     -> grant "50" because "Trace each claim to a file, measurement or source. Separate observed facts from open questions."
+        _           | _          | _     -> grant "50" because "Restate the expected result in one sentence and attach a check that another worker can repeat."
+    end
+end

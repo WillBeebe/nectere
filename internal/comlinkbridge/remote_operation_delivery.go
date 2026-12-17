@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/modelguide"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"log"
@@ -428,6 +429,7 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		CodeSyncs:          codeSyncs,
 		CodeSyncSHA256s:    codeSyncSHAs,
 	}
+	dispatchGuide(&op, task.ModelGuide)
 	payload, err := json.Marshal(op)
 	if err != nil {
 		return err
@@ -831,6 +833,7 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 		CodeSyncs:          codeSyncs,
 		CodeSyncSHA256s:    codeSyncSHAs,
 	}
+	dispatchGuide(&op, modelguide.Evaluate(modelguide.Match(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested), modelguide.Classify("review", task.CostTier, true)))
 	payload, err := json.Marshal(op)
 	if err != nil {
 		return err

@@ -453,7 +453,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 			return
 		}
 		applied = true
-		if cascadeNote != "" {
+		if cascadeNote != "" && checkMemberModelGuideLocked(ls, ls.aggregate.Member(sa.assignee), sa.taskName, cascadedRes.Enum, cascadedRes.Label, cascadedAlias) == nil {
 			if am := ls.aggregate.Member(sa.assignee); am != nil && am.State != MemberStateKilled {
 				prevLabel := nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
 				prevReq := nonEmpty(am.ModelRequested, prevLabel)

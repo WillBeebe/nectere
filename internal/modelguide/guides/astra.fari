@@ -1,0 +1,20 @@
+fari 2
+# Spend design effort on difficult choices. Hand repeatable edits to an implementation worker.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "design"    | _          | _     -> grant "90" because "Identify the constraint that decides the design. Compare two approaches against a concrete failure case. Recommend one, define its interface and give an acceptance test for the implementer."
+        "implement" | _          | true  -> grant "50" because "Stay read-only. Find the decision behind the requested change and give the implementer a bounded edit plan and a failing example."
+        "implement" | "trivial"  | false -> grant "25" because "Check the intended behavior against an existing example. Keep the change local and hand off any repeated edits with one precise pattern."
+        "implement" | "standard" | false -> grant "30" because "Fix the part that requires judgment first. Give the coordinator a repeatable edit and test for the remaining routine work."
+        "implement" | _          | _     -> grant "50" because "Protect the key invariant with a failing test, implement the narrowest correction and identify any mechanical follow-up separately."
+        "plan"      | _          | _     -> grant "50" because "Find the decision that would be costliest to reverse. Establish it with an early experiment before dividing work into independent assignments."
+        "review"    | _          | _     -> grant "50" because "Try to disprove the central design assumption. Give a concrete counterexample, its impact and a test that would guard the boundary."
+        "research"  | _          | _     -> grant "50" because "Name competing explanations and the observation that separates them. Cite evidence for the leading explanation and the remaining uncertainty."
+        _           | _          | _     -> grant "50" because "Resolve the highest-impact ambiguity and leave a concrete next step for the worker applying the decision."
+    end
+end

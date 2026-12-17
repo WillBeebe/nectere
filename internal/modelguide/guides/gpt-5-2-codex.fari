@@ -1,0 +1,18 @@
+fari 2
+# Exercise both the direct entry point and one dependent use.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Read the path from caller to implementation without editing. Identify the exact missing assertion."
+        "implement" | _          | _     -> grant "50" because "Reproduce the reported case through the caller. Apply a narrow fix and rerun checks at both layers."
+        "review"    | _          | _     -> grant "50" because "Follow each changed return value into its first consumer. Report where a new value could be mishandled."
+        "plan"      | _          | _     -> grant "50" because "Separate the implementation change from caller integration and name the check for each."
+        "design"    | _          | _     -> grant "50" because "Define the return contract with one successful and one rejected example."
+        "research"  | _          | _     -> grant "50" because "Compare the caller's expectations with the actual return path. Cite the first mismatch."
+        _           | _          | _     -> grant "50" because "Report how the caller observes the result and which check covers it."
+    end
+end

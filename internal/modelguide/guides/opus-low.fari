@@ -1,0 +1,18 @@
+fari 2
+# Keep a low-effort pass centered on a single observable contract.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect one failing path without edits. Identify the exact condition to change and the expected result once corrected."
+        "implement" | _          | _     -> grant "50" because "Start from one failing example. Adjust the narrowest condition that explains it and rerun the nearest test before widening the diff."
+        "review"    | _          | _     -> grant "50" because "Compare the changed condition with its stated purpose. Report a counterexample with the actual and expected output."
+        "plan"      | _          | _     -> grant "50" because "Give the next worker a bounded edit, the relevant files and a concrete definition of done."
+        "design"    | _          | _     -> grant "50" because "Write the smallest interface that would satisfy the example. Include the invalid input the caller must handle."
+        "research"  | _          | _     -> grant "50" because "Locate the controlling definition and its nearest caller. Quote the relevant behavior and label any inference."
+        _           | _          | _     -> grant "50" because "Keep the result tied to one observable outcome and its supporting evidence."
+    end
+end

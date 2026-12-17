@@ -1,0 +1,18 @@
+fari 2
+# Make the most consequential claim independently verifiable.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Identify the most consequential invariant without edits. Explain where to observe a violation and what check would confirm it."
+        "implement" | _          | _     -> grant "50" because "Isolate the point where a decision becomes final. Exercise success, rejection and an interrupted attempt before reporting completion."
+        "review"    | _          | _     -> grant "50" because "Derive the expected behavior from the original request. Check the submitted evidence independently and flag any unsupported conclusion."
+        "plan"      | _          | _     -> grant "50" because "Identify the high-impact dependency, assign an independent check and describe how to recover if it fails."
+        "design"    | _          | _     -> grant "50" because "Compare alternatives under the same adverse input. Show which guarantees depend on cooperation from another component."
+        "research"  | _          | _     -> grant "50" because "Look for primary evidence that could overturn the leading explanation. Report what is verified and what remains conditional."
+        _           | _          | _     -> grant "50" because "State the critical assumption and a way for an independent reviewer to challenge it."
+    end
+end

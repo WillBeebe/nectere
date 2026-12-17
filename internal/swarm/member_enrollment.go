@@ -247,6 +247,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	swarmPlacementPolicy := ls.aggregate.PlacementPolicy()
 	maxRankCapPre := ls.maxCostTierRankLocked()
 	inferredTierPre, inferredReadOnlyPre, inferredMultiFileConcPre := ls.inferSpawnTaskRoutingLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags, req.ScopedPaths)
+	guide := ls.spawnModelGuideLocked(req, role, effectiveQC, reqProviderFamily, inferredTierPre, inferredReadOnlyPre, maxRankCapPre)
 	spawnHeavyCompute, explicitLightOverride := ls.inferSpawnHeavyComputeLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags)
 	isBrokeredVerifyTarget := ls.isBrokeredVerifySpawnTargetLocked(req.Agent, req.TaskName, req.TaskPrefix)
 	liveWorkersPre, liveVerifiersPre := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
@@ -303,6 +304,11 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	var modelEnum, modelLabel, cascadeNote, cascadeWarn, bucketID, originalModel string
 	var fallbackFrom3P bool
 	rawReqModel := strings.TrimSpace(req.Model)
+	if rawReqModel != "" && effectiveQC != QuotaClassZeroToken {
+		if err := checkModelGuide(guide.work, rawReqModel); err != nil {
+			return nil, err
+		}
+	}
 	pinPolicy, pinDecision, err := evaluateMemberPinPolicy(memberPinPolicyInput{
 		RawModel:         rawReqModel,
 		Role:             role,
@@ -326,6 +332,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		inferredTier = CostTierComplex
 	}
 	baseInferredTier := inferredTier
+	if multiFileConc && inferredTier != "" && strings.TrimSpace(req.TaskName) == "" {
+		guide.work.Tier = inferredTier
+	}
 	width := batchRouting{workerWidth: liveWorkersPre + 1, verifierSlot: liveVerifiersPre, totalVerifiers: liveVerifiersPre + 1}
 	if batch != nil {
 		width = *batch
@@ -501,7 +510,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					RequireStrictCrossFamily: requireStrictCrossFamily,
 					CodexCatalog:             codexCatalog,
 				})
-				dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+				dec, cErr := m.resolveSpawnCascade(liveModels, CascadeRequest{
 					Requested:                requestedModel,
 					Role:                     role,
 					QuotaClass:               effectiveQC,
@@ -517,9 +526,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					Buckets:                  m.bucketCtrl,
 					ModelProfile:             driverModelProfile(m.ls),
 					Congestion:               m.CongestionSnapshot(),
-				})
+				}, guide, isAuto && !explicitPin)
 				if cErr != nil {
-					if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+					if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) || errors.Is(cErr, errNoGuideModel) {
 						return fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
 					}
 					res, rErr := m.ls.ResolveModel(ctx, requestedModel)
@@ -582,6 +591,11 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				if modelLabel == "" {
 					modelLabel = label
 				}
+			}
+		}
+		if effectiveQC != QuotaClassZeroToken {
+			if err := checkModelGuide(guide.work, modelEnum, modelLabel, requestedModel); err != nil {
+				return err
 			}
 		}
 		modelFamily = inferModelFamily(modelLabel, modelEnum, requestedModel)
@@ -1073,7 +1087,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		}
 	}
 
-	var claimedNote string
+	var claimedNote, claimedGuide string
 	var claimWakes []wakeRequest
 	workDir := ""
 	if len(workerWS) > 0 {
@@ -1281,6 +1295,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		if claimErr != nil {
 			claimedNote = fmt.Sprintf("\nNote: automatic claim of task %q deferred (%v).", req.TaskName, claimErr)
 		} else {
+			claimedGuide = taskRec.ModelGuide.Prompt()
 			claimedNote = fmt.Sprintf("\nAssigned Nexum TaskLease: task=%q generation=%d protocol=%s (witness=@%s).\nTask Purpose: %s\nAcceptance Criteria: %s",
 				taskRec.Name, taskRec.Generation, shortStr(taskRec.ProtocolID, 12), strings.Join(taskRec.RequiredWitnesses, ",@"),
 				taskRec.Purpose, taskRec.AcceptanceCriteria)
@@ -1371,6 +1386,10 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		if cp != nil && cp.ModelEnum != "" {
 			kickoffModelEnum = cp.ModelEnum
 		}
+		if claimedGuide == "" {
+			claimedGuide = modelGuideAdvice(guide.work, kickoffModelEnum, modelLabel, requestedModel).Prompt()
+		}
+		kickoff += claimedGuide
 		if sendErr := m.executionHost().Continue(ctx, lsclient.SendMessageParams{
 			CascadeID:       convID,
 			Prompt:          kickoff,

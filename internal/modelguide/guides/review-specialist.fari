@@ -1,0 +1,15 @@
+fari 2
+# Read-only critique and planning. Reject writable scopes even when the role sounds advisory.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        _           | _          | false -> deny because "This specialist requires a read-only review or planning assignment. Send edits and implementation to another worker."
+        "review"    | _          | true  -> grant "95" because "Review without editing. Lead with the highest-impact finding. Give the location, how to reproduce it and what breaks. If nothing blocks release, say so and name the largest untested risk."
+        "plan"      | _          | true  -> grant "75" because "Plan without editing. Return a short ordered list of dependencies, decisions and acceptance checks. Hand implementation to a separate worker."
+        _           | _          | _     -> deny because "This specialist accepts only read-only review and planning. Route implementation, design and research to another worker."
+    end
+end

@@ -276,6 +276,16 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	if h.isRunCanceled(handle) {
 		return false
 	}
+	advice := inboundGuide(op, resolved, false)
+	if !advice.Allowed {
+		sendFailure(advice.Reason, nil, nil)
+		return true
+	}
+	if handle != nil {
+		handle.switchMu.Lock()
+		handle.guideWork = advice.Work
+		handle.switchMu.Unlock()
+	}
 	if op.ArtifactPacketRef != nil && op.ArtifactPreview == "" {
 		verified, err := h.fetchInboundArtifactPacket(runCtx, meta, *op.ArtifactPacketRef, op.ArtifactSHA256)
 		if err != nil {
@@ -347,7 +357,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	defer h.unregisterActiveCascade(cascadeID)
 	auth.bind(cascadeID)
 
-	prompt := buildInboundWorkerPromptWithWorktree(op, effectivePolicy, taskWT)
+	prompt := buildInboundWorkerPromptWithWorktree(op, effectivePolicy, taskWT) + advice.Prompt()
 	if auth != nil {
 		defer h.attachTaskFari(runCtx, meta, op, cascadeID, resolved.Enum, &prompt)()
 	}
@@ -579,6 +589,11 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return false
 	}
 
+	advice := inboundGuide(op, resolved, true)
+	if !advice.Allowed {
+		sendReview(true, advice.Reason)
+		return true
+	}
 	if op.ArtifactPacketRef != nil && op.ArtifactPreview == "" {
 		verified, err := h.fetchInboundArtifactPacket(runCtx, meta, *op.ArtifactPacketRef, op.ArtifactSHA256)
 		if err != nil {
@@ -643,7 +658,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 	defer h.unregisterActiveCascade(cascadeID)
 	auth.bind(cascadeID)
 
-	prompt := buildInboundReviewPrompt(op, effectivePolicy, reviewWT)
+	prompt := buildInboundReviewPrompt(op, effectivePolicy, reviewWT) + advice.Prompt()
 	if auth != nil {
 		defer h.attachTaskFari(runCtx, meta, op, cascadeID, resolved.Enum, &prompt)()
 	}

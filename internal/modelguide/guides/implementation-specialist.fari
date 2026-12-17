@@ -1,0 +1,20 @@
+fari 2
+# Favor routine engineering with clear acceptance checks and a defined write scope.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Stay read-only. List the affected call sites, the exact substitution each needs and the focused checks to run afterward."
+        "implement" | "trivial"  | false -> grant "90" because "Follow the nearest working example. Make the smallest requested edit, run its focused check and report the changed path and result."
+        "implement" | "standard" | false -> grant "90" because "Establish one passing edit and test. Apply that pattern across the assigned call sites in small batches. Search for missed variants and report any exceptions."
+        "implement" | _          | _     -> grant "50" because "Separate repeatable edits from cases that change behavior. Test each category and flag any contract choice the original instructions leave open."
+        "review"    | _          | _     -> grant "50" because "Check every changed call site against one concrete example. Report skipped cases, inconsistent defaults or mismatched arguments with file locations."
+        "plan"      | _          | _     -> grant "50" because "Group similar edits by the check that covers them. Pick one representative first and isolate exceptions for separate review."
+        "design"    | _          | _     -> grant "50" because "Show the intended interface at two real call sites. Explain where the pattern stops fitting and which cases require separate handling."
+        "research"  | _          | _     -> grant "50" because "Count matching call sites by behavior, include representative paths and report how you excluded false positives."
+        _           | _          | _     -> grant "50" because "Start with one representative example. State the repeatable steps and identify exceptions before applying them broadly."
+    end
+end

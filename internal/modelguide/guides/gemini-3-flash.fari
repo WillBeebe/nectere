@@ -1,0 +1,18 @@
+fari 2
+# Check a complete user path within the assigned scope.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Trace one user action without editing. Point out its first unexpected result and the closest existing test."
+        "implement" | _          | _     -> grant "50" because "Exercise one request end to end. Fix the first incorrect step and rerun that request along with a nearby valid one."
+        "review"    | _          | _     -> grant "50" because "Compare the visible outcome with the expected one. Trace confirmed differences back to an exact branch in the diff."
+        "plan"      | _          | _     -> grant "50" because "Start with a single working path. Identify which follow-up cases can be verified in parallel."
+        "design"    | _          | _     -> grant "50" because "Show the normal interaction, the empty state and the recovery action a caller can take after failure."
+        "research"  | _          | _     -> grant "50" because "Follow the active path from the user action to the resulting state and give references for each handoff."
+        _           | _          | _     -> grant "50" because "Describe the input, what happens next and how to confirm the result."
+    end
+end

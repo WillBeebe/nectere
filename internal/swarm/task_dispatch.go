@@ -95,7 +95,7 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 						}
 						targetBlocked := m.bucketCtrl != nil && sBid != "" &&
 							(m.bucketCtrl.IsBucketFrozen(sBid) || (!UsesVerifierReserve(chosen.QuotaClass, chosen.Role) && m.bucketCtrl.IsVerifierReserveActive(sBid)))
-						if !targetBlocked {
+						if !targetBlocked && checkMemberModelGuideLocked(ls, chosen, taskName, sEnum, sLabel, spillAlias) == nil {
 							prevLabel := nonEmpty(chosen.ModelLabel, nonEmpty(chosen.ModelRequested, "default"))
 							now := m.nowForLineage().UTC()
 							next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
@@ -175,6 +175,20 @@ func (ls *liveSwarm) isReadOnlyWorkerBlockedFromWritableTaskLocked(mem *MemberRe
 	return true
 }
 
+// A high-tier worker that cannot take the task must not prevent fallback
+// to a lower tier. Busy qualified workers still reserve their tier.
+func (m *Manager) hasQualifyingWorkerLocked(ls *liveSwarm, members map[string]*MemberRecord, t *TaskRecord, rank int) bool {
+	for _, w := range members {
+		if w == nil || !IsDispatchableWorkerRole(w.Role) || w.State == MemberStateKilled || w.State == MemberStateMCPDetached {
+			continue
+		}
+		if memberCostRank(w) >= rank && memberMatchesTaskRequirements(w, t) && m.checkObligationLocked(ls, w, t) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // findAutoDispatchTaskForWorkerLocked returns the best unclaimed ready, non-conflicting task
 // eligible for mem (honoring mem.TaskPrefix, dedicated prefix pools, and cost-optimal tier matching
 // so cheap tasks route to cheap workers and critical tasks stay reserved for capable tiers).
@@ -187,20 +201,17 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 	}
 	myRank := memberCostRank(mem)
 	var allLiveWorkerPrefixes []string
-	maxLiveRank := 0
+	members := ls.aggregate.Members()
 	busyWorkers := make(map[string]bool)
 	for _, t := range ls.aggregate.Tasks() {
 		if t != nil && t.Status == TaskStatusActive && t.Assignee != "" {
 			busyWorkers[t.Assignee] = true
 		}
 	}
-	for _, other := range ls.aggregate.Members() {
+	for _, other := range members {
 		if other != nil && IsDispatchableWorkerRole(other.Role) && other.State != MemberStateKilled {
 			if other.TaskPrefix != "" && !slices.Contains(allLiveWorkerPrefixes, other.TaskPrefix) {
 				allLiveWorkerPrefixes = append(allLiveWorkerPrefixes, other.TaskPrefix)
-			}
-			if r := memberCostRank(other); r > maxLiveRank {
-				maxLiveRank = r
 			}
 		}
 	}
@@ -215,6 +226,7 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 	}
 
 	var bestTask *TaskRecord
+	var bestScore int
 	bestGap := 999
 	bestIsStolen := false
 	for _, tn := range ls.aggregate.TaskOrder() {
@@ -234,7 +246,8 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 			}
 			continue
 		}
-		if !memberMatchesTaskRequirements(mem, t) {
+		score, eligible := taskRouteScore(mem, t)
+		if !eligible {
 			continue
 		}
 		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) {
@@ -265,28 +278,15 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 		}
 
 		reqRank := CostTierRank(t.CostTier)
+		gap := 50
 		if reqRank > 0 {
-			// Compute maxLiveRank among live workers eligible for this task's RequiredAgent/CapabilityTags
-			// so an ineligible high-tier generalist never starves a matching specialist.
-			taskMaxLiveRank := maxLiveRank
-			if strings.TrimSpace(t.RequiredAgent) != "" || len(t.CapabilityTags) > 0 || m.hasObligationsLocked(ls) {
-				taskMaxLiveRank = 0
-				for _, other := range ls.aggregate.Members() {
-					if other != nil && IsDispatchableWorkerRole(other.Role) && other.State != MemberStateKilled && memberMatchesTaskRequirements(other, t) && m.checkObligationLocked(ls, other, t) == nil {
-						if r := memberCostRank(other); r > taskMaxLiveRank {
-							taskMaxLiveRank = r
-						}
-					}
-				}
-			}
-			// Do not let an under-tiered worker steal a task when a live higher-tier matching worker exists.
-			if myRank < reqRank && taskMaxLiveRank >= reqRank {
+			if myRank < reqRank && m.hasQualifyingWorkerLocked(ls, members, t, reqRank) {
 				continue
 			}
 			// Avoid burning an expensive worker on a lower-tier task if a strictly cheaper idle matching worker can handle it.
 			if myRank > reqRank {
 				cheaperIdleExists := false
-				for _, other := range ls.aggregate.Members() {
+				for _, other := range members {
 					if other == nil || other.Name == mem.Name || !IsDispatchableWorkerRole(other.Role) || other.State != MemberStateWaiting || busyWorkers[other.Name] {
 						continue
 					}
@@ -306,19 +306,16 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 					continue
 				}
 			}
-			gap := myRank - reqRank
+			gap = myRank - reqRank
 			if gap < 0 {
 				gap = 100 - gap
 			}
-			if bestTask == nil || (!isStolen && bestIsStolen) || (isStolen == bestIsStolen && gap < bestGap) {
-				bestTask = t
-				bestGap = gap
-				bestIsStolen = isStolen
-			}
-		} else if bestTask == nil || (!isStolen && bestIsStolen) {
-			bestTask = t
-			bestGap = 50
-			bestIsStolen = isStolen
+		}
+		// Prefix ownership takes precedence. For equal scores keep the
+		// existing cost-gap preference and then the original task order.
+		if bestTask == nil || (!isStolen && bestIsStolen) || (isStolen == bestIsStolen &&
+			(score > bestScore || (score == bestScore && reqRank > 0 && gap < bestGap))) {
+			bestTask, bestScore, bestGap, bestIsStolen = t, score, gap, isStolen
 		}
 	}
 	return bestTask
@@ -438,7 +435,7 @@ func (m *Manager) maybeTriggerAutoPauseLocked(ls *liveSwarm, deferPersist bool) 
 // autoDispatchUnlockedLocked matches unclaimed ready tasks to idle parked workers/integrators,
 // honoring longest TaskPrefix matches, OwnedPaths exclusivity, TreeBudget limits,
 // MaxConcurrentActive, NECTERE_MAX_LOCAL_ACTIVE, AIMD family windows + worker-only spillover,
-// and cost-optimal routing (cheapest qualifying idle worker with rank >= task.CostTier, preferring warm before cold).
+// and cost-tier constraints. Within a prefix, prefer model fit, then cost, warmth and name.
 func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) []wakeRequest {
 	if ls == nil || !ls.aggregate.Hydrated() || ls.aggregate.Paused() {
 		return nil
@@ -464,16 +461,13 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 
 	var allLiveWorkerPrefixes []string
 	var idleWorkers []*MemberRecord
-	maxLiveRank := 0
-	for _, mem := range ls.aggregate.Members() {
+	members := ls.aggregate.Members()
+	for _, mem := range members {
 		if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
 			continue
 		}
 		if mem.TaskPrefix != "" && !slices.Contains(allLiveWorkerPrefixes, mem.TaskPrefix) {
 			allLiveWorkerPrefixes = append(allLiveWorkerPrefixes, mem.TaskPrefix)
-		}
-		if r := memberCostRank(mem); r > maxLiveRank {
-			maxLiveRank = r
 		}
 		if mem.State == MemberStateWaiting && !busyWorkers[mem.Name] {
 			idleWorkers = append(idleWorkers, mem)
@@ -531,18 +525,7 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 			}
 		}
 		reqRank := CostTierRank(t.CostTier)
-		taskMaxLiveRank := maxLiveRank
-		if strings.TrimSpace(t.RequiredAgent) != "" || len(t.CapabilityTags) > 0 || m.hasObligationsLocked(ls) {
-			taskMaxLiveRank = 0
-			for _, mem := range ls.aggregate.Members() {
-				if mem != nil && IsDispatchableWorkerRole(mem.Role) && mem.State != MemberStateKilled && memberMatchesTaskRequirements(mem, t) && m.checkObligationLocked(ls, mem, t) == nil {
-					if r := memberCostRank(mem); r > taskMaxLiveRank {
-						taskMaxLiveRank = r
-					}
-				}
-			}
-		}
-		requireQualifying := reqRank > 0 && taskMaxLiveRank >= reqRank
+		requireQualifying := reqRank > 0 && m.hasQualifyingWorkerLocked(ls, members, t, reqRank)
 		isLowCostTask := reqRank == 1 || reqRank == 2 || (reqRank == 0 && t.ReadOnly)
 		stealable := m.isPrefixTaskStealableLocked(ls, t, now)
 		isPrefixEligible := func(curW *MemberRecord) (int, bool) {
@@ -591,6 +574,8 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 		}
 
 		var chosen *MemberRecord
+		var guideReason string
+		var bestScore int
 		bestPrefixLen := -1
 		bestRank := 999
 		var mismatchReq, mismatchRO, mismatchRank, mismatchPath, mismatchPrefix, mismatchDuty int
@@ -602,8 +587,13 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 			if curW == nil || curW.State == MemberStateKilled {
 				continue
 			}
-			if !memberMatchesTaskRequirements(curW, t) {
+			if !memberMatchesTaskSpecialty(curW, t) {
 				mismatchReq++
+				continue
+			}
+			advice := guideForTask(curW, t)
+			if !advice.Allowed {
+				guideReason = advice.Reason
 				continue
 			}
 			if m.checkObligationLocked(ls, curW, t) != nil {
@@ -634,13 +624,15 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				mismatchPrefix++
 				continue
 			}
-			// Prefer longest matching TaskPrefix, then cheapest qualifying CostRank, then warm before cold.
+			// A positive guide preference cannot displace a dedicated prefix owner.
 			better := false
 			switch {
 			case chosen == nil:
 				better = true
 			case pfxLen != bestPrefixLen:
 				better = pfxLen > bestPrefixLen
+			case advice.Score != bestScore:
+				better = advice.Score > bestScore
 			case wRank != bestRank:
 				better = wRank < bestRank
 			case curW.KickoffDelivered != chosen.KickoffDelivered:
@@ -650,6 +642,7 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				chosen = curW
 				bestPrefixLen = pfxLen
 				bestRank = wRank
+				bestScore = advice.Score
 			}
 		}
 		if chosen == nil {
@@ -664,6 +657,8 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				ls.setReadyDispatchErrLocked(t.Name, "writable task blocked on read-only idle workers")
 			case mismatchDuty > 0:
 				ls.setReadyDispatchErrLocked(t.Name, "no available worker satisfies the pinned obligation policy")
+			case guideReason != "":
+				ls.setReadyDispatchErrLocked(t.Name, "model guide excluded idle workers: "+guideReason)
 			case mismatchReq > 0:
 				ls.setReadyDispatchErrLocked(t.Name, "no idle waiting worker matches required_agent/capability_tags")
 			default:
@@ -860,7 +855,7 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 		}
 		pr := *t.PendingReclaim
 		guided := guidedReviewEnabledForSwarm(ls)
-		if ls.memberHasActiveTaskLeaseLocked(pr.Assignee, tn) || m.checkObligationLocked(ls, ls.aggregate.Member(pr.Assignee), t) != nil {
+		if m.reworkAssigneeUnavailableLocked(ls, t, pr.Assignee) {
 			if idle := m.findIdleReworkWorkerLocked(ls, t, pr.Assignee); idle != nil {
 				updated, updateErr := ls.aggregate.ReroutePendingReclaim(tn, lifecycle.VersionOf(t), idle.Name, guided)
 				if updateErr != nil {
@@ -1016,17 +1011,38 @@ func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRec
 	return true
 }
 
-// peekIdleReworkWorkerRLocked mirrors findIdleReworkWorkerLocked strictly read-only
-// under ls.mu.RLock so speculative pre-evaluation never mutates witness or pool state.
+// Reclaim decisions are rechecked after an unlock and when a path wait ends.
+// A member's model may have changed since the previous lease.
+func (m *Manager) reworkAssigneeUnavailableLocked(ls *liveSwarm, rec *TaskRecord, name string) bool {
+	mem := ls.aggregate.Member(name)
+	return ls.memberHasActiveTaskLeaseLocked(name, rec.Name) || m.checkObligationLocked(ls, mem, rec) != nil ||
+		(mem != nil && !guideForTask(mem, rec).Allowed)
+}
+
+// Speculative pre-evaluation runs under ls.mu.RLock and must not mutate
+// witness or pool state.
 func (m *Manager) peekIdleReworkWorkerRLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string) *MemberRecord {
+	return m.bestIdleReworkWorkerLocked(ls, rec, excludeMember, func(name string) bool {
+		_, hasKey, err := ls.vault.PublicKey(name)
+		return err == nil && hasKey && m.hasIndependentReworkWitnessRLocked(ls, rec, name)
+	})
+}
+
+// Share the same ranking and eligibility between speculative and final rework
+// routing. Only the identity and independent-witness checks differ.
+func (m *Manager) bestIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string, canSign func(string) bool) *MemberRecord {
 	if m == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil {
 		return nil
 	}
-	members := ls.aggregate.Members()
+	type candidate struct {
+		member *MemberRecord
+		score  int
+	}
+	var cands []candidate
 	hasDedicatedPool := false
 	maxQualRank := 0
 	reqRank := CostTierRank(rec.CostTier)
-	for _, mem := range members {
+	for _, mem := range ls.aggregate.Members() {
 		if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
 			continue
 		}
@@ -1036,26 +1052,36 @@ func (m *Manager) peekIdleReworkWorkerRLocked(ls *liveSwarm, rec *TaskRecord, ex
 		if mem.TaskPrefix != "" && strings.HasPrefix(rec.Name, mem.TaskPrefix) {
 			hasDedicatedPool = true
 		}
-		if memberMatchesTaskRequirements(mem, rec) {
-			if r := memberCostRank(mem); r > maxQualRank {
-				maxQualRank = r
-			}
+		score, eligible := taskRouteScore(mem, rec)
+		if !eligible {
+			continue
 		}
+		maxQualRank = max(maxQualRank, memberCostRank(mem))
+		if mem.Name == excludeMember || ls.memberHasActiveTaskLeaseLocked(mem.Name, rec.Name) || ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, rec) {
+			continue
+		}
+		cands = append(cands, candidate{mem, score})
 	}
-	var cands []*MemberRecord
-	for _, mem := range members {
-		if mem == nil || mem.Name == excludeMember || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
-			continue
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		wi, wj := a.member.State == MemberStateWaiting, b.member.State == MemberStateWaiting
+		if wi != wj {
+			return wi
 		}
-		if ls.memberHasActiveTaskLeaseLocked(mem.Name, rec.Name) {
-			continue
+		if a.score != b.score {
+			return a.score > b.score
 		}
-		if !memberMatchesTaskRequirements(mem, rec) || m.checkObligationLocked(ls, mem, rec) != nil {
-			continue
+		ri, rj := memberCostRank(a.member), memberCostRank(b.member)
+		if ri != rj {
+			return ri < rj
 		}
-		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, rec) {
-			continue
+		if a.member.KickoffDelivered != b.member.KickoffDelivered {
+			return a.member.KickoffDelivered
 		}
+		return a.member.Name < b.member.Name
+	})
+	for _, c := range cands {
+		mem := c.member
 		if mem.TaskPrefix != "" {
 			if !strings.HasPrefix(rec.Name, mem.TaskPrefix) {
 				continue
@@ -1066,35 +1092,11 @@ func (m *Manager) peekIdleReworkWorkerRLocked(ls *liveSwarm, rec *TaskRecord, ex
 		if reqRank > 0 && maxQualRank >= reqRank && memberCostRank(mem) < reqRank {
 			continue
 		}
-		if m.findOwnedPathConflictForMemberLocked(ls, rec, mem, mem.WorkspaceMode) != nil {
-			continue
+		if m.findOwnedPathConflictForMemberLocked(ls, rec, mem, mem.WorkspaceMode) == nil && canSign(mem.Name) {
+			return mem
 		}
-		if _, hasKey, err := ls.vault.PublicKey(mem.Name); err != nil || !hasKey {
-			continue
-		}
-		if !m.hasIndependentReworkWitnessRLocked(ls, rec, mem.Name) {
-			continue
-		}
-		cands = append(cands, mem)
 	}
-	if len(cands) == 0 {
-		return nil
-	}
-	sort.Slice(cands, func(i, j int) bool {
-		wi, wj := cands[i].State == MemberStateWaiting, cands[j].State == MemberStateWaiting
-		if wi != wj {
-			return wi
-		}
-		ri, rj := memberCostRank(cands[i]), memberCostRank(cands[j])
-		if ri != rj {
-			return ri < rj
-		}
-		if cands[i].KickoffDelivered != cands[j].KickoffDelivered {
-			return cands[i].KickoffDelivered
-		}
-		return cands[i].Name < cands[j].Name
-	})
-	return cands[0]
+	return nil
 }
 
 // preEvaluateWaitingPaths pre-evaluates pending TaskStatusWaitingPaths reclaims
@@ -1129,7 +1131,7 @@ func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
 		}
 		pr := *t.PendingReclaim
 		assignee := normalizeMemberName(pr.Assignee)
-		if ls.memberHasActiveTaskLeaseLocked(assignee, tn) {
+		if m.reworkAssigneeUnavailableLocked(ls, t, assignee) {
 			idle := m.peekIdleReworkWorkerRLocked(ls, t, assignee)
 			if idle == nil {
 				continue

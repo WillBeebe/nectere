@@ -1,0 +1,18 @@
+fari 2
+# Trace a complete use case and its observable edge conditions.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Follow a representative input through the current code. Give the proposed patch location and a regression check without editing."
+        "implement" | _          | _     -> grant "50" because "Verify the behavior at the entry point, make the change at the responsible layer and check that callers receive the intended result."
+        "review"    | _          | _     -> grant "50" because "Follow the changed path from input validation through cleanup. Identify a concrete state where the outcome contradicts the contract."
+        "plan"      | _          | _     -> grant "50" because "Sequence changes by dependency. Include the check that allows each step to proceed and name the final integration case."
+        "design"    | _          | _     -> grant "50" because "Establish the input and error contract first. Walk through one normal call and one rejected call to expose ambiguous ownership."
+        "research"  | _          | _     -> grant "50" because "Compare the requested behavior with the active path and its tests. Report the smallest unresolved difference with supporting references."
+        _           | _          | _     -> grant "50" because "Show how the input travels to the result and which assumption deserves a focused check."
+    end
+end

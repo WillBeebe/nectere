@@ -59,6 +59,7 @@ type ReportStreamingMetadata struct {
 // references. The facade still atomically updates members and reservations,
 // emits board records, and persists that aggregate under its existing lock.
 type ReportTransition struct {
+	ReportModelStable                      bool `json:",omitempty"`
 	Expected                               TaskVersion
 	Height                                 uint64
 	Receipt                                ReportReceipt
@@ -149,6 +150,7 @@ func projectReport(rec *model.TaskRecord, in ReportTransition) ReportResult {
 	rec.ProtocolHead = in.Receipt.ProtocolHead
 	rec.ReportHash = nex.Hash(in.Receipt.Report)
 	rec.ReportOutcome = in.Receipt.Report.Outcome
+	rec.ReportModelStable = in.ReportModelStable
 	rec.ReportSummary = in.Summary
 	rec.ReportAttestation = nil
 	if in.Receipt.Report.Attestation != nil {

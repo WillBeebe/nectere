@@ -184,15 +184,9 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 		return nil, errors.New("model is required")
 	}
 
-	var enum, label string
-	if m.ls != nil {
-		res, err := m.ls.ResolveModel(ctx, modelQuery)
-		if err != nil {
-			return nil, err
-		}
-		enum, label = res.Enum, res.Label
-	} else {
-		enum, label = modelQuery, modelQuery
+	enum, label, err := m.resolveSwitchModel(ctx, ls, caller, target, modelQuery)
+	if err != nil {
+		return nil, err
 	}
 
 	ls.mu.Lock()
@@ -202,22 +196,19 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 			ls.mu.Unlock()
 		}
 	}()
-	callerRec := ls.aggregate.Member(caller)
-	if caller != target && (callerRec == nil || callerRec.Role != RoleCoordinator) {
-		return nil, fmt.Errorf("only @coordinator or @%s itself can switch @%s's model", target, target)
+	mem, err := ls.switchTargetLocked(caller, target, modelQuery)
+	if err != nil {
+		return nil, err
 	}
-	mem, ok := ls.aggregate.LookupMember(target)
-	if !ok {
-		return nil, fmt.Errorf("member @%s not found", target)
-	}
-	if mem.State == MemberStateKilled {
-		return nil, fmt.Errorf("member @%s is killed and cannot switch models", target)
+	if err := checkMemberModelGuideLocked(ls, mem, "", enum, label, modelQuery); err != nil {
+		return nil, err
 	}
 	newFamily := inferModelFamily(label, enum, modelQuery)
 	newRank := InferModelCostRank(label, enum, modelQuery)
 	if err := checkModelRankCap(newRank, ls.maxCostTierRankLocked()); err != nil {
 		return nil, err
 	}
+	callerRec := ls.aggregate.Member(caller)
 	if (callerRec == nil || callerRec.Role != RoleCoordinator) && mem.ModelFamily != "" && newFamily != mem.ModelFamily {
 		for _, t := range ls.aggregate.Tasks() {
 			if t == nil {
@@ -638,7 +629,8 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 		ModelProfile:   driverModelProfile(m.ls),
 		Congestion:     cong,
 	})
-	if !ok || nextEnum == "" || strings.EqualFold(nextEnum, mem.ModelEnum) {
+	if !ok || nextEnum == "" || strings.EqualFold(nextEnum, mem.ModelEnum) ||
+		checkMemberModelGuideLocked(ls, mem, taskName, nextEnum, nextLabel, alias) != nil {
 		return false, ""
 	}
 	newRank := InferModelCostRank(nextLabel, nextEnum, alias)
@@ -801,6 +793,10 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		cong = manager.CongestionSnapshot()
 	}
 	reheatedLabel := ""
+	taskName := ""
+	if rec != nil {
+		taskName = rec.Name
+	}
 	if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
 		reheatQuery := nonEmpty(mem.AnnealedFrom, mem.InitialModel)
 		if alias, nextEnum, nextLabel, nextFam, nextBid, nextRank, rOK := resolveMemberReheat(mem, reheatQuery, models, bc, cong, codex); rOK &&
@@ -808,7 +804,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 			(maxRank <= 0 || nextRank <= maxRank) {
 			bucketBlocked := bc != nil && nextBid != "" &&
 				(bc.IsBucketFrozen(nextBid) || (!UsesVerifierReserve(mem.QuotaClass, mem.Role) && bc.IsVerifierReserveActive(nextBid)))
-			if !bucketBlocked {
+			if !bucketBlocked && checkMemberModelGuideLocked(ls, mem, taskName, nextEnum, nextLabel, alias) == nil {
 				prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 				now := time.Now().UTC()
 				if manager != nil {
@@ -992,7 +988,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		}
 		alias, nextEnum, nextLabel, nextFam, ok = a2, e2, l2, f2, true
 	}
-	if !ok {
+	if !ok || checkMemberModelGuideLocked(ls, mem, taskName, nextEnum, nextLabel, alias) != nil {
 		if reheatedLabel != "" {
 			return reheatedLabel, true
 		}
@@ -1132,6 +1128,9 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		return false, ""
 	}
 	newAlias := nonEmpty(dec.Alias, dec.Resolved.Enum)
+	if checkMemberModelGuideLocked(ls, mem, taskName, dec.Resolved.Enum, dec.Resolved.Label, newAlias) != nil {
+		return false, ""
+	}
 	newRank := InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, newAlias)
 	if err := checkModelRankCap(newRank, ls.maxCostTierRankLocked()); err != nil {
 		return false, ""

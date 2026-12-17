@@ -1,0 +1,18 @@
+fari 2
+# Keep caller expectations aligned with the underlying implementation.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Trace the public entry point to the responsible branch without editing. Name the test that should change first."
+        "implement" | _          | _     -> grant "50" because "Fix the behavior behind the existing interface. Verify the public call and the internal branch with the same example."
+        "review"    | _          | _     -> grant "50" because "Check that the caller handles every return path introduced by the change. Locate any swallowed error and its effect."
+        "plan"      | _          | _     -> grant "50" because "Order the work from a failing public example to the internal fix and the integration check."
+        "design"    | _          | _     -> grant "50" because "Show the proposed interface in use and document the error a caller must handle before adopting it."
+        "research"  | _          | _     -> grant "50" because "Compare the exported contract, its implementation and the example most likely to be copied by users."
+        _           | _          | _     -> grant "50" because "Explain the current behavior through a concrete call and its result."
+    end
+end

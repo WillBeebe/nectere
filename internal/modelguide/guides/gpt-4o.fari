@@ -1,0 +1,18 @@
+fari 2
+# Ground the requested behavior in an observable example.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the supplied example without modifying files. Identify where its current output differs from the requested one."
+        "implement" | _          | _     -> grant "50" because "Reproduce the user's example, correct the visible difference and verify the same flow after the change."
+        "review"    | _          | _     -> grant "50" because "Compare the supplied example with the changed behavior. Give a concrete observation for each discrepancy."
+        "plan"      | _          | _     -> grant "50" because "Define the desired outcome with a representative example, then list the steps needed to verify it."
+        "design"    | _          | _     -> grant "50" because "Show the main interaction and an alternate path for incomplete input. Explain what the user sees in each case."
+        "research"  | _          | _     -> grant "50" because "Identify the source of each observation and distinguish the original evidence from interpretation."
+        _           | _          | _     -> grant "50" because "Summarize the user-visible result and any limitation in the available evidence."
+    end
+end

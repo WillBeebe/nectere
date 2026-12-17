@@ -174,6 +174,9 @@ func TestReportJournalDurableProjectionAndRestart(t *testing.T) {
 				}
 				f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
 				assertRecoveredReport(t, f)
+				if !f.state().Tasks["task"].ReportModelStable {
+					t.Fatal("report recovery lost the original model attribution")
+				}
 				f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
 				assertRecoveredReport(t, f)
 			})

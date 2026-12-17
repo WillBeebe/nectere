@@ -244,6 +244,8 @@ func TestCompactFailedSwitchRestartsWithoutCheckpoint(t *testing.T) {
 	last := sent[len(sent)-1]
 	wantTrue(t, !last.Compact && last.CheckpointModel == "" && last.PlanModel == synthCodeFlashNext, "expected retry on committed target: %+v", last)
 	wantContains(t, last.ClientMessageID, "-fallback", "idempotent retry")
+	st := f.state()
+	assertTaperGuide(t, last.Prompt, st.Members[w.Name], st.Tasks["switch"])
 	c := h.mgr.contextCompact
 	c.mu.Lock()
 	defer c.mu.Unlock()

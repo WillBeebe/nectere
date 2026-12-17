@@ -1,0 +1,18 @@
+fari 2
+# Make acceptance criteria observable in the current repository.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Without writing, find the path that implements the requirement and name an observable gap."
+        "implement" | _          | _     -> grant "50" because "Translate the requirement into a failing check. Correct the responsible behavior and report the passing result."
+        "review"    | _          | _     -> grant "50" because "Check each requirement against an example. Report any case where observed behavior contradicts the request."
+        "plan"      | _          | _     -> grant "50" because "Group steps by acceptance criterion and identify what must be checked after integration."
+        "design"    | _          | _     -> grant "50" because "Illustrate the proposed behavior with caller-visible examples and explain which constraint each satisfies."
+        "research"  | _          | _     -> grant "50" because "Collect primary references for each disputed claim and name the unresolved question."
+        _           | _          | _     -> grant "50" because "Connect the requested result to a specific observable check."
+    end
+end

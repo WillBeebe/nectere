@@ -1,0 +1,18 @@
+fari 2
+# Give a short, source-backed answer to a narrowly scoped question.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Find the relevant symbol without editing and give one example that would expose the missing behavior."
+        "implement" | _          | _     -> grant "50" because "Make one focused correction. Run the nearest check and report the changed symbol and result."
+        "review"    | _          | _     -> grant "50" because "Inspect the exact lines affected. Give one triggering input for each confirmed regression."
+        "plan"      | _          | _     -> grant "50" because "Specify a bounded first task, the file it touches and the observable result to check."
+        "design"    | _          | _     -> grant "50" because "Illustrate the proposed behavior with one valid input and one rejected input."
+        "research"  | _          | _     -> grant "50" because "Find the controlling line and its nearest test. Return paths and a one-sentence conclusion."
+        _           | _          | _     -> grant "50" because "Return a compact answer with one reference and any remaining blocker."
+    end
+end

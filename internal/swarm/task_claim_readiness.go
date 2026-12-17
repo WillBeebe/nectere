@@ -116,13 +116,13 @@ func isZeroTokenExecMember(mem *MemberRecord) bool {
 	return err == nil && result.ZeroTokenExec
 }
 
-// memberMatchesTaskRequirements enforces P0-7 specialist task-hijack prevention
+// memberMatchesTaskSpecialty enforces P0-7 specialist task-hijack prevention
 // and Style #3 TransportExec/zero_token auto-dispatch isolation:
 // a member must satisfy t.RequiredAgent (if non-empty) and possess every tag in
 // t.CapabilityTags (if non-empty); Style #3 TransportExec/zero_token members NEVER
 // match untagged LLM tasks (only matching when RequiredAgent, CapabilityTags, or
 // mem.TaskPrefix explicitly target them).
-func memberMatchesTaskRequirements(mem *MemberRecord, t *TaskRecord) bool {
+func memberMatchesTaskSpecialty(mem *MemberRecord, t *TaskRecord) bool {
 	if t == nil {
 		return false
 	}
@@ -156,6 +156,33 @@ func memberMatchesTaskRequirements(mem *MemberRecord, t *TaskRecord) bool {
 	return true
 }
 
+// taskRouteScore ranks automatic candidates only after checking the task's
+// hard requirements. A readiness probe without a member has no model to rank.
+func taskRouteScore(mem *MemberRecord, t *TaskRecord) (int, bool) {
+	if !memberMatchesTaskSpecialty(mem, t) {
+		return 0, false
+	}
+	if mem == nil {
+		return 50, true
+	}
+	advice := guideForTask(mem, t)
+	return advice.Score, advice.Allowed
+}
+
+func memberMatchesTaskRequirements(mem *MemberRecord, t *TaskRecord) bool {
+	_, eligible := taskRouteScore(mem, t)
+	return eligible
+}
+
+func guideTaskClaimError(mem *MemberRecord, t *TaskRecord) error {
+	if mem != nil && t != nil {
+		if a := guideForTask(mem, t); !a.Allowed {
+			return fmt.Errorf("task %q: model guide excludes @%s (%s): %s", t.Name, mem.Name, a.Model, a.Reason)
+		}
+	}
+	return nil
+}
+
 func taskRequirementMismatchErr(mem *MemberRecord, t *TaskRecord) error {
 	if t == nil {
 		return nil
@@ -172,7 +199,7 @@ func taskRequirementMismatchErr(mem *MemberRecord, t *TaskRecord) error {
 			return fmt.Errorf("task %q requires agent %q (assignee @%s has agent %q)", t.Name, t.RequiredAgent, memName, haveAgent)
 		}
 	}
-	if len(t.CapabilityTags) > 0 && !memberMatchesTaskRequirements(mem, t) {
+	if len(t.CapabilityTags) > 0 && !memberMatchesTaskSpecialty(mem, t) {
 		memName := ""
 		var have []string
 		if mem != nil {
@@ -181,13 +208,13 @@ func taskRequirementMismatchErr(mem *MemberRecord, t *TaskRecord) error {
 		}
 		return fmt.Errorf("task %q requires capability_tags %v (assignee @%s has %v)", t.Name, t.CapabilityTags, memName, have)
 	}
-	return nil
+	return guideTaskClaimError(mem, t)
 }
 
-// findNextReadyTaskLocked returns the first TaskStatusUnclaimed task matching optional prefix
-// whose deps, AccordGate dependencies, shared-filesystem OwnedPaths leases, RequiredAgent /
-// CapabilityTags requirements, and optional CostTier rank requirements (when assigneeRank > 0
-// and task.CostTier != "") are strictly satisfied.
+// findNextReadyTaskLocked prefers the highest-scoring ready task matching the
+// prefix, with queue order breaking ties. Stolen tasks are the last resort.
+// Unclaimed tasks must pass dependencies, AccordGate, path leases, specialist
+// and guide restrictions, and any specified cost-tier requirement.
 func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspaceMode string, assigneeRank int, assigneeMem *MemberRecord) (*TaskRecord, int) {
 	if ls == nil || !ls.aggregate.Hydrated() || ls.aggregate.Paused() {
 		return nil, 0
@@ -211,8 +238,8 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 		}
 	}
 
-	var first *TaskRecord
-	var firstStolen *TaskRecord
+	var first, firstStolen *TaskRecord
+	var bestScore, bestStolenScore int
 	readyCount := 0
 	stolenCount := 0
 	for _, tn := range ls.aggregate.TaskOrder() {
@@ -238,7 +265,8 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 			}
 			continue
 		}
-		if !memberMatchesTaskRequirements(assigneeMem, t) {
+		score, eligible := taskRouteScore(assigneeMem, t)
+		if !eligible {
 			continue
 		}
 		if normTier := NormalizeCostTier(t.CostTier); normTier != "" && assigneeRank > 0 {
@@ -250,8 +278,8 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 			if !strings.HasPrefix(tn, cleanPrefix) {
 				if stealEnabled && m.isPrefixTaskStealableLocked(ls, t, now) {
 					stolenCount++
-					if firstStolen == nil {
-						firstStolen = t
+					if firstStolen == nil || score > bestStolenScore {
+						firstStolen, bestStolenScore = t, score
 					}
 				}
 				continue
@@ -272,16 +300,16 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 			if (ownPfx != "" && !matchesOwn) || (ownPfx == "" && hasDedicated) {
 				if m.isPrefixTaskStealableLocked(ls, t, now) {
 					stolenCount++
-					if firstStolen == nil {
-						firstStolen = t
+					if firstStolen == nil || score > bestStolenScore {
+						firstStolen, bestStolenScore = t, score
 					}
 				}
 				continue
 			}
 		}
 		readyCount++
-		if first == nil {
-			first = t
+		if first == nil || score > bestScore {
+			first, bestScore = t, score
 		}
 	}
 	if first != nil {

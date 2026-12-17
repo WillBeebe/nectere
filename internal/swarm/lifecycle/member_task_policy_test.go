@@ -63,3 +63,26 @@ func TestMemberTaskPolicyDoesNotCloneWholeTaskRecords(t *testing.T) {
 		t.Fatalf("task policy copied unrelated records: %.0f allocations", allocations)
 	}
 }
+
+func TestActiveAssignmentsIncludesEveryCurrentLease(t *testing.T) {
+	a := new(Aggregate)
+	a.RestoreTasks(map[string]*model.TaskRecord{
+		"first":    {Name: "first", Assignee: "reader", Status: model.TaskStatusActive, ReadOnly: true, Purpose: "Review the patch"},
+		"second":   {Name: "second", Assignee: "reader", Status: model.TaskStatusActive, CostTier: "standard", RequiredAgent: "implementer"},
+		"other":    {Name: "other", Assignee: "another", Status: model.TaskStatusActive},
+		"done":     {Name: "done", Assignee: "reader", Status: model.TaskStatusReported},
+		"reviewed": {Name: "reviewed", Assignee: "reader", Status: model.TaskStatusReviewed},
+	}, []string{"first", "other", "done", "reviewed"})
+	assignments := a.ActiveAssignments("reader")
+	if len(assignments) != 2 {
+		t.Fatalf("active assignments = %+v", assignments)
+	}
+	byName := map[string]ActiveAssignment{}
+	for _, scope := range assignments {
+		byName[scope.Name] = scope
+	}
+	if first, second := byName["first"], byName["second"]; !first.ReadOnly || first.Purpose != "Review the patch" ||
+		second.CostTier != "standard" || second.RequiredAgent != "implementer" {
+		t.Fatalf("incomplete scopes: %+v", assignments)
+	}
+}

@@ -1,0 +1,18 @@
+fari 2
+# Reduce a confusing case to a small reproducible check.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Keep the tree unchanged. Find the smallest input that still exhibits the issue and trace the failing condition."
+        "implement" | _          | _     -> grant "50" because "Minimize the failing input, correct the condition responsible and check the nearest input that must keep passing."
+        "review"    | _          | _     -> grant "50" because "Find a boundary case that distinguishes the old and new behavior. Explain whether that difference is required."
+        "plan"      | _          | _     -> grant "50" because "Identify the smallest example that can validate the approach before more work begins."
+        "design"    | _          | _     -> grant "50" because "Define the rule for the simplest valid case and extend it to one edge case."
+        "research"  | _          | _     -> grant "50" because "Reduce the question to a specific fact that can be checked in the supplied evidence. Cite its source."
+        _           | _          | _     -> grant "50" because "Return a reproducible example and a short conclusion."
+    end
+end

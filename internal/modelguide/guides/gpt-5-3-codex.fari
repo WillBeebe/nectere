@@ -1,0 +1,18 @@
+fari 2
+# Make the patch reproducible from an exact command and a focused diff.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the affected path without modifying it. Give the test selector, failure condition and smallest edit needed."
+        "implement" | _          | _     -> grant "50" because "Reproduce the defect with a focused test. Check the diff after the patch, rerun that test and report the exact verification command."
+        "review"    | _          | _     -> grant "50" because "Trace the first changed branch that can violate the old contract. Include a regression case and its expected output."
+        "plan"      | _          | _     -> grant "50" because "Identify the minimal failing command and the file owners needed to make it pass. Add a separate check through the user-facing entry point."
+        "design"    | _          | _     -> grant "50" because "Show how a production caller would use the change and how a test would exercise the same path without extra setup."
+        "research"  | _          | _     -> grant "50" because "Trace the relevant symbol through build selection, production use and tests. Give the paths needed to repeat the investigation."
+        _           | _          | _     -> grant "50" because "Return a concrete change or finding together with the exact validation step."
+    end
+end

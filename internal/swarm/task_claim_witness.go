@@ -330,6 +330,12 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 
 		assigneeMem := ls.aggregate.Member(assignee)
 		verifiers := eligibleLocalVerifiersLocked(ls, assignee)
+		guideScores := make(map[string]int, len(verifiers))
+		verifiers = slices.DeleteFunc(verifiers, func(name string) bool {
+			a := reviewGuide(ls.aggregate.Member(name), rec)
+			guideScores[name] = a.Score
+			return !a.Allowed
+		})
 		if len(verifiers) == 0 {
 			if poolPicked := m.attachLazyPoolVerifiersLocked(ls, assignee, assigneeMem, req); len(poolPicked) > 0 {
 				witnessNames = poolPicked
@@ -383,6 +389,9 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return ls.aggregate.WitnessLoads(verifiers)
 			}
 			scoreLocalVerifier := func(name string, loads map[string]int) float64 {
+				// Lower cost wins. Keep equal/neutral scores unchanged and let
+				// queue pressure outweigh even a strong review preference.
+				guideWeight := 1 + float64(50-guideScores[name])/100
 				mem := ls.aggregate.Member(name)
 				fam := "other"
 				revDone := 0
@@ -393,9 +402,9 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					}
 				}
 				if m != nil && m.latencyTracker != nil {
-					return m.latencyTracker.Score(fam, loads[name], revDone)
+					return m.latencyTracker.Score(fam, loads[name], revDone) * guideWeight
 				}
-				return float64(loads[name]+1) * 1000.0 * (1.0 + 0.05*float64(revDone))
+				return float64(loads[name]+1) * 1000.0 * (1.0 + 0.05*float64(revDone)) * guideWeight
 			}
 
 			switch strategy {
@@ -634,6 +643,11 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				}
 			}
 		}
+		for _, name := range witnessNames {
+			if a := reviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+				return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
+			}
+		}
 		return witnessNames, nil
 	}
 	if guided {
@@ -693,6 +707,11 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 			if err := m.validateGuidedStrictCrossFamilyLocked(ls, taskName, witnessNames, max(minCount, len(witnessNames))); err != nil {
 				return nil, err
 			}
+		}
+	}
+	for _, name := range witnessNames {
+		if a := reviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+			return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 		}
 	}
 	return witnessNames, nil

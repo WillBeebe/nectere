@@ -1,0 +1,18 @@
+fari 2
+# Keep long-context decisions traceable to original requirements and competing constraints.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the full set of affected consumers without edits. Identify the constraint that rules out the most obvious patch."
+        "implement" | _          | _     -> grant "50" because "Check the governing requirement against each affected subsystem. Implement the smallest common correction and verify the least obvious caller."
+        "review"    | _          | _     -> grant "50" because "Cross-check distant requirements against the actual diff. Trace any contradiction to the first point where behavior diverges."
+        "plan"      | _          | _     -> grant "50" because "Separate firm requirements from proposed solutions. Order decisions by dependency and note what new evidence could reopen each one."
+        "design"    | _          | _     -> grant "50" because "Reconcile competing constraints across owners. Walk the selected design through an upgrade, a failed operation and a rollback."
+        "research"  | _          | _     -> grant "50" because "Compare the primary evidence across revisions. Summarize what changed, why it matters and which source applies now."
+        _           | _          | _     -> grant "50" because "Give the recommendation first, then link each important assumption to its original source."
+    end
+end

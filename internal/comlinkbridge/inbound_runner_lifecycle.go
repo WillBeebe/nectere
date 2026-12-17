@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/modelguide"
 	"log"
 	"os"
 	"path/filepath"
@@ -291,6 +292,7 @@ type inboundRunHandle struct {
 	switchMu          sync.Mutex
 	switchDone        chan struct{}
 	switchErr         error
+	guideWork         modelguide.Work
 	currentModelEnum  string
 	currentModelLabel string
 }

@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/execruntime"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/modelguide"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
@@ -583,6 +585,9 @@ func (m *Manager) notifyChange(swarmID string, boardSeq uint64) {
 // pluginDataDir may equal dataDir; sharded active_convs/<sha256>.json files are written there for fast-path hooks.
 // When backend is nil, DefaultStoreBackendFromEnv selects sqlite (default), local, or postgres via NECTERE_STORE_BACKEND.
 func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBackend) (*Manager, error) {
+	if err := modelguide.Err(); err != nil {
+		return nil, fmt.Errorf("model guides: %w", err)
+	}
 	policy, releasePolicy, err := obligations.Activate(dataDir)
 	if err != nil {
 		return nil, err

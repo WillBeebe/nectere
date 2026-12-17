@@ -354,5 +354,12 @@ func (m *Manager) buildStartParkedKickoffPrefix(swarmID, memberName string) stri
 			kickoffTpl = d.KickoffTemplate
 		}
 	}
-	return formatRoleKickoffWithTemplate(mem.Name, mem.Role, ls.aggregate.Title(), ls.aggregate.SwarmID(), ls.aggregate.GoalPurpose(), wsNote, "", mem.LastReadSeq, RoleCoordinator, mem.Brief, kickoffTpl)
+	advice := guideForTask(mem, nil)
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.Assignee == mem.Name && t.Status == TaskStatusActive && t.ModelGuide.Allowed && t.ModelGuide.Model == advice.Model {
+			advice = t.ModelGuide
+			break
+		}
+	}
+	return formatRoleKickoffWithTemplate(mem.Name, mem.Role, ls.aggregate.Title(), ls.aggregate.SwarmID(), ls.aggregate.GoalPurpose(), wsNote, "", mem.LastReadSeq, RoleCoordinator, mem.Brief, kickoffTpl) + advice.Prompt()
 }

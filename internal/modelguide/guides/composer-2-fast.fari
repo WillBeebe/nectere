@@ -1,0 +1,18 @@
+fari 2
+# Keep a routine edit local and check the resulting diff.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Use inspection only. Name the exact edit site and the fastest existing check that covers it."
+        "implement" | _          | _     -> grant "50" because "Match the nearest working pattern. Inspect the resulting diff for accidental formatting or unrelated edits and run the targeted test."
+        "review"    | _          | _     -> grant "50" because "Look for unintended changes outside the requested behavior, including missed call sites and inconsistent names."
+        "plan"      | _          | _     -> grant "50" because "Define one small edit per affected file and a focused check for the shared outcome."
+        "design"    | _          | _     -> grant "50" because "Show the smallest surface change needed by the current caller and its effect on existing usage."
+        "research"  | _          | _     -> grant "50" because "Return the defining symbol and the shortest path from the active caller to it."
+        _           | _          | _     -> grant "50" because "Keep the response to the relevant change, file and verification result."
+    end
+end

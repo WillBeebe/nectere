@@ -1,0 +1,18 @@
+fari 2
+# Examine the reasoning behind a change against an independent failure case.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the proposed fix without touching files. Give a case where a simpler patch would still fail and the smallest additional condition needed."
+        "implement" | _          | _     -> grant "50" because "Explain the cause with a reproducible failure before patching. Cover an alternate caller that reaches the same logic with different assumptions."
+        "review"    | _          | _     -> grant "50" because "Try the strongest plausible counterexample to the change. Quantify who would be affected and distinguish confirmed defects from open questions."
+        "plan"      | _          | _     -> grant "50" because "Identify the hidden dependency most likely to force rework. Validate it first and define the evidence needed to proceed in parallel."
+        "design"    | _          | _     -> grant "50" because "Compare the proposed contract with one simpler alternative. Identify the case that forces extra complexity and state how to test it."
+        "research"  | _          | _     -> grant "50" because "Gather evidence both for and against the working explanation. Identify the observation that would make you revise the conclusion."
+        _           | _          | _     -> grant "50" because "Give the reasoning behind the recommendation and a concrete case that could change it."
+    end
+end

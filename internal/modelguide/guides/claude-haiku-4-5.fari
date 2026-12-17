@@ -1,0 +1,18 @@
+fari 2
+# Use a short fixture to expose one boundary condition.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Find the smallest boundary input without writing files. State its expected and actual results."
+        "implement" | _          | _     -> grant "50" because "Keep the fixture minimal. Fix the boundary and check one input on each side."
+        "review"    | _          | _     -> grant "50" because "Look for an empty, missing or single-element case. Report only cases that violate the required behavior."
+        "plan"      | _          | _     -> grant "50" because "Name the boundary to cover first and the smallest fixture that demonstrates completion."
+        "design"    | _          | _     -> grant "50" because "Describe how the interface distinguishes an omitted value from an explicit empty value."
+        "research"  | _          | _     -> grant "50" because "Find the example closest to the disputed case and cite what it establishes."
+        _           | _          | _     -> grant "50" because "Give one before-and-after example and its source."
+    end
+end

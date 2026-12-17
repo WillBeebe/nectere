@@ -142,7 +142,11 @@ func TestClaimJournalRecoversReceiptAfterProjectionFailure(t *testing.T) {
 				if recovered.Phase != state.OperationConfirmed {
 					t.Fatalf("receipt recovery did not confirm: %+v", recovered)
 				}
-				after := f.state().Tasks["task"]
+				snap := f.state()
+				after := snap.Tasks["task"]
+				if after.ClaimModelSHA256 == "" || after.ClaimModelSHA256 != claimModelSHA256(snap.Members["worker"]) {
+					t.Fatal("recovery lost the lease model fingerprint")
+				}
 				if after.Generation != 1 || after.Status != TaskStatusActive || after.Assignee != "worker" {
 					t.Fatalf("receipt not projected: %+v", after)
 				}

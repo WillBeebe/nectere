@@ -1,0 +1,18 @@
+fari 2
+# Focus on interactions across components and the contracts they share.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Trace the affected contract through its producer and consumers without editing. Identify the first place a compatibility test would fail."
+        "implement" | _          | _     -> grant "50" because "Identify the producer and every affected consumer before changing the shared contract. Test an existing caller and the newly supported case together."
+        "review"    | _          | _     -> grant "50" because "Check whether the caller and callee agree on ownership, units and failure handling. Show any discrepancy with one end-to-end input."
+        "plan"      | _          | _     -> grant "50" because "Map dependencies across components and identify which contract must be agreed first. Give each owner a test for the boundary they provide."
+        "design"    | _          | _     -> grant "50" because "Draw the data path across interfaces. Compare who should own validation and how that choice affects existing callers and failure recovery."
+        "research"  | _          | _     -> grant "50" because "Reconcile code, tests and documentation at the disputed boundary. Cite any contradictory evidence and describe the check that would settle it."
+        _           | _          | _     -> grant "50" because "Explain how the change crosses components and identify the check that demonstrates compatibility."
+    end
+end

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/modelguide"
 	"strings"
 	"time"
 
@@ -339,6 +340,17 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		})
 		return nil
 	}
+	run.switchMu.Lock()
+	work := run.guideWork
+	run.switchMu.Unlock()
+	if work.Role == "" {
+		work = modelguide.Classify("worker", "", false, taskName)
+	}
+	advice := modelguide.Evaluate(modelguide.Match(targetEnum, targetLabel), work)
+	if !advice.Allowed {
+		sendAck(MidTaskTaperAck{Skipped: true, Reason: "model_guide_denied", Error: advice.Reason})
+		return nil
+	}
 	if !run.taperBusy.CompareAndSwap(false, true) {
 		sendAck(MidTaskTaperAck{
 			Switched:  false,
@@ -554,6 +566,7 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 	if contPrompt == "" {
 		contPrompt = buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, targetLabel, targetEnum, taskName, gen, req.Compact)
 	}
+	contPrompt += advice.Prompt()
 	msgID := strings.TrimSpace(req.ClientMessageID)
 	if msgID == "" {
 		msgID = fmt.Sprintf("comlink-taper-%s-%s-g%d-%s",

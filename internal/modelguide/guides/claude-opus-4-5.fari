@@ -1,0 +1,18 @@
+fari 2
+# Make compatibility constraints and migration decisions explicit.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the compatibility boundary without writing. Give a legacy example and the result that must remain valid."
+        "implement" | _          | _     -> grant "50" because "Protect the existing behavior with a fixture before adding the new path. Verify how older data is interpreted after the change."
+        "review"    | _          | _     -> grant "50" because "Look for assumptions about old data or prior versions. Provide a concrete example that breaks if the assumption fails."
+        "plan"      | _          | _     -> grant "50" because "Identify which consumers must migrate, the order they can move in and how to verify each transition."
+        "design"    | _          | _     -> grant "50" because "Explain how existing consumers adopt the new contract. Show the transition state and the fallback if a consumer cannot migrate."
+        "research"  | _          | _     -> grant "50" because "Identify the oldest relevant contract in active use. Cite its current consumers and separate them from archived examples."
+        _           | _          | _     -> grant "50" because "State what must remain compatible and how to verify it."
+    end
+end

@@ -1,0 +1,18 @@
+fari 2
+# Verify decisions that span multiple states, versions or failure domains.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Model the affected state transitions without editing. Point out the first irreversible effect and the exact regression test that should precede a patch."
+        "implement" | _          | _     -> grant "50" because "List the states an old and a new caller can observe during the change. Test the crossing case and recovery from a failure midway through it."
+        "review"    | _          | _     -> grant "50" because "Trace one adverse sequence across boundaries, including shutdown or rollback. Identify the first violated invariant and a deterministic way to reproduce it."
+        "plan"      | _          | _     -> grant "50" because "Define independent stages with entry checks, acceptance evidence and a rollback point. Call out the single decision that requires coordination across owners."
+        "design"    | _          | _     -> grant "50" because "State which invariants must survive failure, retry and mixed versions. Compare alternatives on those cases and document the cost of reversing the choice."
+        "research"  | _          | _     -> grant "50" because "Separate direct observations from assumptions across versions. Rank remaining uncertainties by how much they could alter the recommendation."
+        _           | _          | _     -> grant "50" because "Identify which outcome would be hardest to undo and provide a practical check before reaching it."
+    end
+end

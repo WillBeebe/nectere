@@ -134,6 +134,12 @@ func historicalWireFixture(t *testing.T) []byte {
 						}
 						// Optional post-baseline fields (verified explicitly in dedicated tests);
 						// keep comparing every historical field and sample byte against 2f8fe99.
+						if (typ == reflect.TypeFor[TaskRecord]() || typ == reflect.TypeFor[ReviewRecord]()) && field.Name == "ModelGuide" {
+							continue
+						}
+						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ClaimModelSHA256" || field.Name == "ReportModelStable") {
+							continue
+						}
 						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256" || field.Name == "CounterexampleSHA256") {
 							continue
 						}
@@ -220,4 +226,38 @@ func historicalWireFixture(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return append(raw, '\n')
+}
+
+// Test the new optional wire fields independently of the historical fixture.
+// Old snapshots have no guide metadata and continue to produce identical bytes.
+func TestModelGuideWireCompatibility(t *testing.T) {
+	a := reviewGuide(&MemberRecord{ModelEnum: "review-specialist"}, nil)
+	for _, value := range []any{
+		TaskRecord{ModelGuide: a, ClaimModelSHA256: nex.Hash("worker"), ReportModelStable: true},
+		ReviewRecord{ModelGuide: a},
+	} {
+		typ := reflect.TypeOf(value)
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		empty, err := json.Marshal(reflect.Zero(typ).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags := []string{"model_guide"}
+		if typ == reflect.TypeFor[TaskRecord]() {
+			tags = append(tags, "claim_model_sha256", "report_model_stable")
+		}
+		for _, tag := range tags {
+			token := []byte(fmt.Sprintf(`"%s":`, tag))
+			if bytes.Contains(empty, token) || !bytes.Contains(raw, token) {
+				t.Fatalf("unexpected optional tag %q on %v", tag, typ)
+			}
+		}
+		copy := reflect.New(typ)
+		if err := json.Unmarshal(raw, copy.Interface()); err != nil || !reflect.DeepEqual(copy.Elem().Interface(), value) {
+			t.Fatalf("guide round trip on %v: %v", typ, err)
+		}
+	}
 }

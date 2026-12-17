@@ -136,6 +136,7 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	if err != nil {
 		return retain(err)
 	}
+	ls.recordGuideOutcome(guideObservation(task, cp.Commit.Outcome), receipt.FinalHead)
 	var saved savedSettlement
 	if len(op.record.LastVerifiedReceipt) == 0 {
 		saved = savedSettlement{Receipt: receipt, ProjectedAt: op.record.CreatedAt}

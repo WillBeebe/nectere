@@ -1,0 +1,18 @@
+fari 2
+# Return a small evidence packet that another worker can act on directly.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Locate the smallest affected branch through inspection only. Include its caller and the input that reaches it."
+        "implement" | _          | _     -> grant "50" because "Use a single assigned path as the starting point. Check the local result before touching a dependent file."
+        "review"    | _          | _     -> grant "50" because "Inspect the changed branch and give a concise reproduction for any mismatch with the task."
+        "plan"      | _          | _     -> grant "50" because "Define one independently verifiable unit of work and the evidence its owner should return."
+        "design"    | _          | _     -> grant "50" because "Give a minimal caller example and one case the proposed interface rejects."
+        "research"  | _          | _     -> grant "50" because "List the relevant definitions with paths and lines. Explain which one is actually used and why."
+        _           | _          | _     -> grant "50" because "Return the relevant path, the observed behavior and one unresolved question if needed."
+    end
+end

@@ -1,0 +1,18 @@
+fari 2
+# Use repository evidence, an explicit diff boundary and repeatable commands.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the working tree and affected tests without editing. Give the patch location, expected behavior and a command to verify it."
+        "implement" | _          | _     -> grant "50" because "Check the current diff and preserve unrelated work. Patch only the assigned paths, run the most relevant check and report the exact command and outcome."
+        "review"    | _          | _     -> grant "50" because "Inspect the diff together with its callers. Report actionable regressions with file locations, a triggering condition and the smallest relevant test."
+        "plan"      | _          | _     -> grant "50" because "Break the task into file-scoped edits and pair each with a command or observable acceptance check. Mark shared files that require sequencing."
+        "design"    | _          | _     -> grant "50" because "Start from repository interfaces and one real consumer. Compare changes by the number of callers affected and the failure modes each introduces."
+        "research"  | _          | _     -> grant "50" because "Trace a symbol from definition to production caller to test. Report the exact paths and what each one establishes."
+        _           | _          | _     -> grant "50" because "Tie the result to concrete paths and report checks actually performed, including anything that could not run."
+    end
+end

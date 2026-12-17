@@ -1,0 +1,19 @@
+fari 2
+# Handle a named Opus request separately from explicit effort and context variants.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Keep the tree unchanged. Trace the requested behavior from caller to result and point out the smallest change that preserves existing callers."
+        "implement" | "critical" | _     -> grant "50" because "Identify the compatibility promise before editing. Exercise both an older caller and the new path. Document the recovery step if rollout fails."
+        "implement" | _          | _     -> grant "50" because "Compare the request with the closest existing implementation. Reuse its contract, exercise a boundary case and explain any deliberate difference."
+        "review"    | _          | _     -> grant "50" because "Follow one real input through the changed code and its consumers. Report where an assumption fails, the user-visible consequence and a regression check."
+        "plan"      | _          | _     -> grant "50" because "Separate work that can proceed independently from decisions shared by several owners. Define one acceptance check at each handoff."
+        "design"    | _          | _     -> grant "50" because "Name who owns each state transition. Walk a successful operation and a partial failure through the proposed contract, including cleanup."
+        "research"  | _          | _     -> grant "50" because "Compare the documented promise with the active implementation. Cite the controlling code and identify a concrete case that resolves any conflict."
+        _           | _          | _     -> grant "50" because "Explain the caller-visible result, the evidence for it and one assumption a downstream owner should verify."
+    end
+end

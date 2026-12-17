@@ -1,0 +1,19 @@
+fari 2
+# gpt-5.6-sol starts with the sol guide. Keep observations for this checkpoint separate.
+# Test the seam between interacting parts of a change.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect both sides of the failing interaction without edits. Name the assumption each makes and the smallest way to expose the mismatch."
+        "implement" | _          | _     -> grant "50" because "Reproduce the issue through the calling layer. Correct the first violated contract and add a regression check that crosses that boundary."
+        "review"    | _          | _     -> grant "50" because "Inspect both the changed code and its consumers. Show how a caller could trigger a regression that a unit test at only one layer would miss."
+        "plan"      | _          | _     -> grant "50" because "Identify the dependency shared by multiple steps. Establish its contract and integration check before assigning work in parallel."
+        "design"    | _          | _     -> grant "50" because "Compare ownership options for the shared behavior. Describe how errors propagate and where a retry can safely begin."
+        "research"  | _          | _     -> grant "50" because "Trace one concrete request across layers. Identify where observed behavior first differs from the documented contract."
+        _           | _          | _     -> grant "50" because "Connect the observed outcome to the interaction responsible for it and give a cross-component check."
+    end
+end

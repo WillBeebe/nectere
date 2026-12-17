@@ -1,0 +1,19 @@
+fari 2
+# Use a reproducible baseline and keep intermediate evidence available across handoffs.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Stay read-only. Capture an example of the current behavior and describe the exact result a patch should produce on that input."
+        "implement" | "critical" | _     -> grant "50" because "Establish a baseline, isolate one behavior change and compare the same inputs before and after. Verify recovery from an interrupted operation."
+        "implement" | _          | _     -> grant "50" because "Reproduce the issue with a small fixture, change one behavior and rerun the fixture. Report the observed difference and relevant paths."
+        "review"    | _          | _     -> grant "50" because "Reconstruct the expected result independently from the task. Trace a mismatching example to its first divergent step and cite the evidence."
+        "plan"      | _          | _     -> grant "50" because "Define a baseline and an observable success condition for each stage. Make clear what evidence the next worker needs to resume."
+        "design"    | _          | _     -> grant "50" because "Sketch the input, state change and output for both the normal case and an interrupted attempt. Explain what a retry should observe."
+        "research"  | _          | _     -> grant "50" because "Record the exact inputs and commands behind each result. Mark which observations another worker can reproduce and which need additional data."
+        _           | _          | _     -> grant "50" because "Leave a compact handoff with the observed baseline, current result and smallest remaining check."
+    end
+end

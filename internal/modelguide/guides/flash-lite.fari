@@ -1,0 +1,18 @@
+fari 2
+# Use one small example to bound the task before widening the search.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Leave the tree untouched. Find the smallest failing input and point to the line where the result first diverges."
+        "implement" | _          | _     -> grant "50" because "Choose one representative input, patch the exact branch that mishandles it and run the closest existing test. List unrelated findings separately."
+        "review"    | _          | _     -> grant "50" because "Trace one changed branch. Cite the smallest input that produces a wrong result, or describe which boundary remains unchecked."
+        "plan"      | _          | _     -> grant "50" because "Split the work into small checks with explicit pass criteria. Identify the first check that can run independently."
+        "design"    | _          | _     -> grant "50" because "Show one input and its expected output. Identify the minimum information the caller must supply for that mapping."
+        "research"  | _          | _     -> grant "50" because "Return a short inventory of relevant paths, matching symbols and one representative example. State what the search did not cover."
+        _           | _          | _     -> grant "50" because "Show a concrete example, where it lives and the check needed to confirm it."
+    end
+end

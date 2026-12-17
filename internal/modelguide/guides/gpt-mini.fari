@@ -1,0 +1,18 @@
+fari 2
+# Constrain the assignment to one example and its nearest test.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect a single path without edits. Return the likely fix location and a test input."
+        "implement" | _          | _     -> grant "50" because "Use the smallest failing example to guide a focused edit. Rerun the local check and report its output."
+        "review"    | _          | _     -> grant "50" because "Check a base case and one boundary case. Include the input and missing condition for any regression."
+        "plan"      | _          | _     -> grant "50" because "Define the next small step with its exact input and completion check."
+        "design"    | _          | _     -> grant "50" because "Show a minimal example and the smallest interface that supports it."
+        "research"  | _          | _     -> grant "50" because "Find the relevant implementation and cite the test that demonstrates it."
+        _           | _          | _     -> grant "50" because "Give one verifiable example and a precise source location."
+    end
+end

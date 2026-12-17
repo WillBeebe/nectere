@@ -9,11 +9,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/modelguide/policy"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+// Include the switch timestamp so returning to the original model cannot
+// erase an intermediate switch. Persist no provider identifiers in this key.
+func claimModelSHA256(mem *MemberRecord) string {
+	if mem == nil || mem.Transport == TransportExec {
+		return ""
+	}
+	return policy.Digest(fmt.Sprintf("%q/%q/%q/%q", mem.Transport, mem.ModelFamily, reportModelID(mem), mem.LastModelSwitchAt.UTC().Format(time.RFC3339Nano)))
+}
 
 // buildClaimReworkNotes constructs rework guidance for a claimed task from
 // wakeReasonOverride and (on gen > 1) any prior rejection reason / witness
@@ -187,11 +197,18 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		return nil, nil, err
 	}
 	if memberUsesLocalAIMDQuota(assigneeMem) {
+		var annealed bool
 		if m == nil || m.dynamicModel == nil || !m.dynamicModel.hasApplicablePreparedStartLocked(ls, caller, taskName, assignee) {
-			m.maybeAnnealEligibleWorkerLocked(ls, assigneeMem, taskName, annealMinRank(rec.CostTier))
+			annealed, _ = m.maybeAnnealEligibleWorkerLocked(ls, assigneeMem, taskName, annealMinRank(rec.CostTier))
 		}
-		if _, available := m.ensureCodexClaimRouteLocked(ls, assigneeMem, taskName); !available {
+		switched, available := m.ensureCodexClaimRouteLocked(ls, assigneeMem, taskName)
+		if !available {
 			return nil, nil, fmt.Errorf("task %q deferred: Codex model or effort %q is unavailable for @%s", taskName, assigneeMem.ModelEnum, assignee)
+		}
+		if annealed || switched {
+			if err := guideTaskClaimError(assigneeMem, rec); err != nil {
+				return nil, nil, err
+			}
 		}
 		assigneeModelEnum = assigneeMem.ModelEnum
 	}
@@ -466,9 +483,10 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
 		rootID = ls.aggregate.Lineage().RootSwarmID
 	}
-	checkpoint := claimCheckpoint{Version: 1, Caller: caller,
-		Member: lifecycle.MemberIdentity{Name: assignee, ConversationID: assigneeConvID, PublicID: assigneeMem.PublicID, CreatedAt: assigneeMem.CreatedAt},
-		Commit: claimInput, Witnesses: slices.Clone(witnessNames), Transport: assigneeTransport, BypassLocalPaths: bypassLocalPathIndex, SuppressWake: req.SuppressWake}
+	checkpoint := claimCheckpoint{Version: 1, Caller: caller, ModelGuide: guideForTask(assigneeMem, rec),
+		ClaimModelSHA256: claimModelSHA256(assigneeMem),
+		Member:           lifecycle.MemberIdentity{Name: assignee, ConversationID: assigneeConvID, PublicID: assigneeMem.PublicID, CreatedAt: assigneeMem.CreatedAt},
+		Commit:           claimInput, Witnesses: slices.Clone(witnessNames), Transport: assigneeTransport, BypassLocalPaths: bypassLocalPathIndex, SuppressWake: req.SuppressWake}
 	journal := m.operationJournal
 	if journal != nil {
 		if err := ls.persistDurableProjectionLocked(); err != nil {
@@ -536,11 +554,13 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			Assignee: assignee,
 		})
 	}
-	if curMem := ls.aggregate.Member(assignee); curMem != nil {
-		assigneeModelEnum = nonEmpty(curMem.ModelEnum, assigneeModelEnum)
+	claimMember := ls.aggregate.Member(assignee)
+	if claimMember != nil {
+		assigneeModelEnum = nonEmpty(claimMember.ModelEnum, assigneeModelEnum)
 	}
 	reworkNotes := buildClaimReworkNotes(wakeReasonOverride, nextGen, rec.ResolutionReason, rec.Reviews)
 	claimResult, transitionErr := ls.aggregate.CommitClaim(taskName, opTok, lifecycle.ClaimTransition{
+		ModelGuide: guideForTask(claimMember, rec), ClaimModelSHA256: claimModelSHA256(claimMember),
 		Expected: claimInput.Expected, Assignee: assignee, Witnesses: witnessNames,
 		DissentPolicy: effectiveDissentPolicy, Height: h, WorkBy: workBy, ReturnBy: returnBy,
 		Receipt: claimReceipt, Now: now,
@@ -577,6 +597,11 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 
 	claimBoardMeta := map[string]string{
 		"generation": fmt.Sprintf("%d", nextGen), "protocol_id": shortStr(lease.ProtocolID, 16), "witnesses": strings.Join(witnessNames, ","),
+	}
+	if rec.ModelGuide.Allowed {
+		claimBoardMeta["model_guide"] = rec.ModelGuide.Model
+		claimBoardMeta["guide_sha256"] = rec.ModelGuide.Digest
+		claimBoardMeta["guide_score"] = fmt.Sprint(rec.ModelGuide.Score)
 	}
 	if claimOperation != nil {
 		claimBoardMeta["operation_id"] = claimOperation.record.OperationID
@@ -661,7 +686,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			actionPrompt += fmt.Sprintf(" | Rework notes: %s", truncateWakeTaskText(wakeReasonOverride, maxWakeTaskTextLen))
 		}
 		actionPrompt += fmt.Sprintf(" -> submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", ls.aggregate.SwarmID(), taskName)
-		actionPrompt += rec.VerificationInstructions()
+		actionPrompt += rec.VerificationInstructions() + rec.ModelGuide.Prompt()
 		wake = &wakeRequest{
 			swarmID:      ls.aggregate.SwarmID(),
 			memberName:   assignee,

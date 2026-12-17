@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/modelguide/policy"
 	"slices"
 	"time"
 
@@ -50,6 +51,8 @@ type ClaimReceipt struct {
 // Admission, path/resource reservations, board events and dispatch remain with
 // the aggregate bridge during the migration.
 type ClaimTransition struct {
+	ModelGuide               policy.Advice
+	ClaimModelSHA256         string
 	Expected                 TaskVersion
 	Assignee                 string
 	Witnesses                []string
@@ -80,6 +83,9 @@ func ApplyClaim(current *model.TaskRecord, in ClaimTransition) (ClaimResult, err
 		return ClaimResult{}, fmt.Errorf("task %q claim receipt does not match successor generation", current.Name)
 	}
 	rec := model.CloneTask(current)
+	rec.ModelGuide = in.ModelGuide
+	rec.ClaimModelSHA256 = in.ClaimModelSHA256
+	rec.ReportModelStable = false
 	rec.DissentPolicy = in.DissentPolicy
 	if len(in.Receipt.ResolvedDependencies) > 0 {
 		rec.PinnedDeps = slices.Clone(in.Receipt.ResolvedDependencies)

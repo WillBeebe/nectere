@@ -682,6 +682,16 @@ func TestModelTaper_TaskStartRouter_CategoriesArmsAndSacredGuards(t *testing.T) 
 	_ = tls
 }
 
+func assertTaperGuide(t *testing.T, prompt string, member *MemberRecord, task *TaskRecord) {
+	t.Helper()
+	want := guideForTask(member, task)
+	if !want.Allowed || want.Model == task.ModelGuide.Model {
+		t.Fatalf("test requires a distinct target guide, got %q -> %q", task.ModelGuide.Model, want.Model)
+	}
+	wantEq(t, strings.Count(prompt, "Model guide ("), 1, "one guide per continuation")
+	wantContains(t, prompt, want.Prompt(), "continuation must use target model and active assignment")
+}
+
 func TestModelTaper_MidTaskTaper_SafeStepGate_InterruptContinue_AndTOCTOU(t *testing.T) {
 	tr := &taperTestTransport{}
 	tr.handler = func(hook string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
@@ -832,6 +842,7 @@ func TestModelTaper_MidTaskTaper_SafeStepGate_InterruptContinue_AndTOCTOU(t *tes
 	wantEq(t, lastSent.PlanModel, synthCodeFlashNext, "continuation prompt PlanModel must match new model")
 	wantContains(t, lastSent.ClientMessageID, "nectere-taper-", "idempotent continuation ClientMessageID")
 	wantContains(t, lastSent.Prompt, "Dynamic Model Transition", "continuation prompt banner")
+	assertTaperGuide(t, lastSent.Prompt, st.Members["w1"], st.Tasks["t_mid"])
 
 	// 4. MaxSwitchesPerGen=1 blocks second mid-task switch in gen 1.
 	pastCooldown(f.live(), "w1")

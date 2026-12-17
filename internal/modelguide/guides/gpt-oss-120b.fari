@@ -1,0 +1,18 @@
+fari 2
+# Use a repeatable comparison to resolve competing implementation choices.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect existing implementations without writing. Locate the smallest example that distinguishes their behavior."
+        "implement" | _          | _     -> grant "50" because "Verify the reported behavior against a small reference example. Change the responsible code and repeat the comparison on representative inputs."
+        "review"    | _          | _     -> grant "50" because "Compare the actual output with an independently derived expectation. Identify the smallest discrepancy that affects a caller."
+        "plan"      | _          | _     -> grant "50" because "Set up a baseline and choose inputs that exercise the disputed behavior. Tie later changes to the result of that comparison."
+        "design"    | _          | _     -> grant "50" because "Compare the alternatives on one common workload. Include resource usage and how each behaves when an input exceeds expectations."
+        "research"  | _          | _     -> grant "50" because "Record the version, inputs and measurements behind the conclusion. Identify any limitations on reproducing the result."
+        _           | _          | _     -> grant "50" because "Give an example another worker can reproduce and the outcome that would confirm the claim."
+    end
+end

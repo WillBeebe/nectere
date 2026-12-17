@@ -1,0 +1,18 @@
+fari 2
+# For a large input set, preserve the links between evidence and implementation.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Keep files unchanged. Trace the affected symbol across the supplied context and list the callers that would need an update."
+        "implement" | _          | _     -> grant "50" because "Map affected call sites, group them by behavior and change the common implementation first. Recheck outliers individually."
+        "review"    | _          | _     -> grant "50" because "Compare the change against distant callers and documented examples. Cite both ends of each broken assumption."
+        "plan"      | _          | _     -> grant "50" because "Group the supplied material by component. Name the shared contracts and which owner must settle each one first."
+        "design"    | _          | _     -> grant "50" because "Trace where information enters, changes shape and leaves. Explain how each consumer can adopt the proposed contract."
+        "research"  | _          | _     -> grant "50" because "Index the relevant sources by claim. Resolve discrepancies using the active version and cite the conflicting passages."
+        _           | _          | _     -> grant "50" because "Leave a concise map of relevant evidence, grouped by the decision it supports."
+    end
+end

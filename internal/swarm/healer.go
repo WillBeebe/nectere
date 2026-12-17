@@ -286,6 +286,9 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	if err := m.checkObligationLocked(ls, assigneeMem, rec); err != nil {
 		return nil, err
 	}
+	if err := guideTaskClaimError(assigneeMem, rec); err != nil {
+		return nil, err
+	}
 	oldFam, assigneeFam := memberEffectiveFamily(ls.aggregate.Member(stalledWitness)), memberEffectiveFamily(assigneeMem)
 	otherFams := make(map[string]bool)
 	for _, wn := range rec.RequiredWitnesses {

@@ -1,0 +1,18 @@
+fari 2
+# Make high-impact decisions reversible and test failure handling explicitly.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Stay read-only. Trace the operation to its first durable side effect and identify what must be true for a safe retry."
+        "implement" | _          | _     -> grant "50" because "Define the invariant at the point where state becomes visible. Test interruption on each side of that point and verify recovery leaves one consistent result."
+        "review"    | _          | _     -> grant "50" because "Walk a partial failure through retry and cleanup. Report any sequence that loses data, repeats an effect or leaves the caller unable to recover."
+        "plan"      | _          | _     -> grant "50" because "Order the rollout around the least reversible step. Name the evidence required before that step, an abort signal and a recovery check."
+        "design"    | _          | _     -> grant "50" because "Compare two designs under a partial rollout and a failed retry. Recommend the one that preserves the critical invariant with the clearest recovery path."
+        "research"  | _          | _     -> grant "50" because "Collect independent evidence for the highest-impact assumption. Identify where the evidence conflicts and which missing observation could change the decision."
+        _           | _          | _     -> grant "50" because "State the consequence of a wrong choice, how to detect it and how to recover."
+    end
+end

@@ -1,0 +1,18 @@
+fari 2
+# Coordinate related edits across a small set of files.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect references without editing. List the definition, consumers and tests affected by the proposed change."
+        "implement" | _          | _     -> grant "50" because "Change the definition and its consumers together within the assigned files. Search for stale references and run the affected checks."
+        "review"    | _          | _     -> grant "50" because "Compare the new interface against the remaining call sites. Identify an exact caller that still expects the old behavior."
+        "plan"      | _          | _     -> grant "50" because "Group related edits into independently checkable diffs. Identify the files that must change together."
+        "design"    | _          | _     -> grant "50" because "Show one example before and after the interface change. List any callers that need an adapter."
+        "research"  | _          | _     -> grant "50" because "Separate production references from fixtures, generated copies and unused definitions. Give paths for the active uses."
+        _           | _          | _     -> grant "50" because "Describe the dependency chain and the check that covers the affected files."
+    end
+end

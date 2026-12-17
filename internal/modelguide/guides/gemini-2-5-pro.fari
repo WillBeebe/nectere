@@ -1,0 +1,18 @@
+fari 2
+# Follow data conversions between components.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the input and output types without edits. Identify the conversion that would need to change and a distinguishing test."
+        "implement" | _          | _     -> grant "50" because "Preserve the original value through the affected conversions. Check a normal round trip and a boundary value."
+        "review"    | _          | _     -> grant "50" because "Trace units, optional values and defaults through the change. Report the first conversion that loses required information."
+        "plan"      | _          | _     -> grant "50" because "List each representation in order and specify how to test the transition to the next one."
+        "design"    | _          | _     -> grant "50" because "Choose a canonical representation. Explain where conversion belongs and how invalid input is reported to the caller."
+        "research"  | _          | _     -> grant "50" because "Compare real inputs with the declared schema. Identify where normalization occurs and which forms remain distinct."
+        _           | _          | _     -> grant "50" because "Give a worked example that shows the value before and after each relevant transformation."
+    end
+end

@@ -1,0 +1,18 @@
+fari 2
+# Make work at component boundaries independently testable.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Trace the boundary without edits. Identify a fixture both sides could use to verify the change."
+        "implement" | _          | _     -> grant "50" because "Use a shared example to align the two sides of the change. Run the local tests and one check through the caller."
+        "review"    | _          | _     -> grant "50" because "Compare the assumptions made on each side of the interface. Report a failing input and its downstream effect."
+        "plan"      | _          | _     -> grant "50" because "Assign each component an observable output. Specify the shared fixture that lets the owners verify integration."
+        "design"    | _          | _     -> grant "50" because "Define the boundary in terms of accepted input, returned state and visible errors. Illustrate a rejected request."
+        "research"  | _          | _     -> grant "50" because "Locate the production path and test doubles. Identify any difference that could hide a real failure."
+        _           | _          | _     -> grant "50" because "Provide a concrete handoff example that both sides can check."
+    end
+end

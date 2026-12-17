@@ -1,0 +1,18 @@
+fari 2
+# Check consequences under failure and recovery as well as ordinary use.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Trace a failure through cleanup and recovery without editing. Identify the exact state a patch must preserve."
+        "implement" | _          | _     -> grant "50" because "Check the critical invariant before the change, at the failure point and after a retry. Report evidence for all three."
+        "review"    | _          | _     -> grant "50" because "Explore a sequence of legal actions that might reach an invalid state. Cite the first transition that loses the guarantee."
+        "plan"      | _          | _     -> grant "50" because "Make each irreversible decision depend on an explicit check. Explain how a failed check changes the rest of the plan."
+        "design"    | _          | _     -> grant "50" because "Define the safety condition for the operation. Test the design against repeated attempts and an interrupted handoff."
+        "research"  | _          | _     -> grant "50" because "Compare supporting evidence with the strongest conflicting observation. Identify a decisive test if the conflict remains."
+        _           | _          | _     -> grant "50" because "Identify the guarantee at stake and the most informative failure case."
+    end
+end

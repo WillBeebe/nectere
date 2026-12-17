@@ -1,0 +1,18 @@
+fari 2
+# Keep the implementation, its tests and the user-facing behavior in sync.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Without editing, compare the nearest implementation and test with the requested behavior. Describe the smallest change to each."
+        "implement" | _          | _     -> grant "50" because "Match the local convention for the behavior you are changing. Update its closest test and check whether examples or callers now disagree."
+        "review"    | _          | _     -> grant "50" because "Look for a difference between the documented behavior and an actual caller. Include a failing example and the location of the faulty assumption."
+        "plan"      | _          | _     -> grant "50" because "Pair each implementation step with the test or example it should make true. Identify any handoff that needs a shared interface first."
+        "design"    | _          | _     -> grant "50" because "Write a caller example before proposing a new abstraction. Show how an existing caller migrates and what error it can expect."
+        "research"  | _          | _     -> grant "50" because "Check the documented example against the current implementation. Cite the controlling code and note whether a test already locks in the behavior."
+        _           | _          | _     -> grant "50" because "Anchor the answer in a working example and point to the test that protects it."
+    end
+end

@@ -1,0 +1,19 @@
+fari 2
+# gpt-6.1-terra starts with the terra guide. Keep observations for this checkpoint separate.
+# Carry a routine change from a real example to its regression check.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Map the relevant caller, implementation and test without modifying files. Explain the expected change in behavior."
+        "implement" | _          | _     -> grant "50" because "Start with the failing example. Make the requested correction in the owning module, then verify the original case and the adjacent successful path."
+        "review"    | _          | _     -> grant "50" because "Check the diff against the original acceptance criteria and report any missed case with steps to reproduce."
+        "plan"      | _          | _     -> grant "50" because "Break work into small changes that each leave the existing checks passing. Identify the final user-visible check."
+        "design"    | _          | _     -> grant "50" because "Use an existing repository pattern to sketch the new behavior. Show what must change at the call site and what stays compatible."
+        "research"  | _          | _     -> grant "50" because "Compare the active implementation with its tests. Return the locations that explain how the observed behavior arises."
+        _           | _          | _     -> grant "50" because "Summarize the requested outcome and one practical way to verify it."
+    end
+end

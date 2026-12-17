@@ -1,0 +1,18 @@
+fari 2
+# Keep related declarations, call sites and examples aligned.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the symbol and its references without edits. Name the first dependent location that would break after a change."
+        "implement" | _          | _     -> grant "50" because "Modify the declaration and the affected uses together. Verify the example that exercises the changed signature."
+        "review"    | _          | _     -> grant "50" because "Check for references using an outdated signature, argument order or fallback. Cite a failing example."
+        "plan"      | _          | _     -> grant "50" because "Order the declaration, dependent edits and tests so each step can be validated with a narrow check."
+        "design"    | _          | _     -> grant "50" because "Show the proposed signature and a representative call. Describe the compatibility cost for existing uses."
+        "research"  | _          | _     -> grant "50" because "List the active definitions and identify the one selected by the current build or configuration."
+        _           | _          | _     -> grant "50" because "Explain the relevant declaration and how its callers use it."
+    end
+end

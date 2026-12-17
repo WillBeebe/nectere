@@ -327,6 +327,13 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	}
 	assessHash := nex.Hash(req.Assessment)
 	revAtt := buildExecutionAttestation(callerMem, req.Attestation)
+	reviewerGuide := reviewGuide(callerMem, rec)
+	if req.Attestation != nil && req.Attestation.ModelID != "" {
+		reviewerGuide = modelGuideAdvice(modelGuideWork(RoleVerifier, rec.CostTier, true), req.Attestation.ModelID)
+	}
+	if callerMem.Transport == TransportExec {
+		reviewerGuide.Allowed = false
+	}
 	protoID := rec.ProtocolID
 	scope := rec.Scope
 	gen := rec.Generation
@@ -336,7 +343,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	reviewCommit := lifecycle.ReviewCommit{TaskName: taskName, Caller: caller, ProtocolID: protoID, ActorID: witPub.ID(), Scope: scope, ReportHash: reportHash, AssessmentHash: assessHash, Generation: gen, Height: h, Dissent: req.Dissent, Attestation: revAtt}
 	journalReview, journalErr := m.beginJournaledReviewLocked(ls, reviewCheckpoint{Version: 1, Expected: expectedVersion,
 		Member: lifecycle.MemberIdentity{Name: caller, ConversationID: callerMem.ConversationID, PublicID: callerMem.PublicID, CreatedAt: callerMem.CreatedAt}, Commit: reviewCommit,
-		Record: ReviewRecord{Witness: caller, WitnessID: witPub.ID(), Dissent: req.Dissent, Assessment: req.Assessment, ChallengeAssessment: challengeText,
+		Record: ReviewRecord{ModelGuide: reviewerGuide, Witness: caller, WitnessID: witPub.ID(), Dissent: req.Dissent, Assessment: req.Assessment, ChallengeAssessment: challengeText,
 			AssessmentHash: assessHash, Attestation: revAtt, ModelFamily: witFamily, ProtocolVersion: effProtoVer,
 			ReviewSeverity: normSeverity, ReviewScore: req.ReviewScore, ChallengeDigest: strings.TrimSpace(req.ChallengeDigest)},
 	})
@@ -401,6 +408,9 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			reviewReceipt, ioErr = (commitment.ReviewAdapter{Protocols: stores.Protocols, Witness: memberSigner{witVault, caller}}).CommitReview(reviewCommit)
 			head = reviewReceipt.Head
 			releaseStores()
+			if ioErr == nil {
+				ls.recordGuideOutcome(reviewObservation(reviewerGuide, gen, effectiveDissent), head)
+			}
 		}
 	}
 	ls.mu.Lock()
@@ -415,6 +425,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		now = m.nowForLineage().UTC()
 	}
 	revRec := ReviewRecord{
+		ModelGuide:          reviewerGuide,
 		Witness:             caller,
 		WitnessID:           witPub.ID(),
 		Dissent:             effectiveDissent,

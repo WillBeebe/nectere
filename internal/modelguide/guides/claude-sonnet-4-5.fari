@@ -1,0 +1,18 @@
+fari 2
+# Preserve existing usage while adding one clear example of the new behavior.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect one established caller without editing. State what the caller relies on and the test that protects it."
+        "implement" | _          | _     -> grant "50" because "Keep the existing caller working while adding the requested case. Verify both through a shared test fixture."
+        "review"    | _          | _     -> grant "50" because "Check whether an existing caller now receives a different result for previously valid input. Cite the exact trigger."
+        "plan"      | _          | _     -> grant "50" because "Order the steps around an existing example that should remain valid throughout the change."
+        "design"    | _          | _     -> grant "50" because "Compare the current call with the proposed one and explain which defaults should stay stable."
+        "research"  | _          | _     -> grant "50" because "Find an existing usage example and trace how the current implementation supports it."
+        _           | _          | _     -> grant "50" because "Give the existing usage and the smallest relevant difference."
+    end
+end

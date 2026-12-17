@@ -1,0 +1,18 @@
+fari 2
+# Make dependencies between state and observable results explicit.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the state changes without writing. Identify where to test the original failure and a repeated attempt."
+        "implement" | _          | _     -> grant "50" because "Update the authoritative state first. Verify that dependent views agree after both a fresh request and a repeated one."
+        "review"    | _          | _     -> grant "50" because "Look for stale reads or premature publication across the change. Reproduce any mismatch with an ordered sequence."
+        "plan"      | _          | _     -> grant "50" because "Map state ownership and list dependents that must observe each change. Give the integration check for each boundary."
+        "design"    | _          | _     -> grant "50" because "Define the source of truth and how consumers learn of updates. Describe what a delayed or duplicate update does."
+        "research"  | _          | _     -> grant "50" because "Trace the disputed value from its origin to its final use. Separate cached observations from authoritative state."
+        _           | _          | _     -> grant "50" because "Identify who owns the result and how another component can verify it."
+    end
+end

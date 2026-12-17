@@ -140,6 +140,12 @@ func InferCursorModelRank(label, enum, requested string) (int, bool) {
 	case tok["sonnet"] || tok["pro"]:
 		return 3, true
 	default:
+		// This adapter also sees Gemini catalog IDs on mixed hosts. Honor
+		// the explicit low effort suffix just as the generic ranker does.
+		id := strings.ToLower(strings.TrimSpace(nonEmpty(enum, requested)))
+		if strings.HasPrefix(id, "gemini-4-") && strings.HasSuffix(id, "-low") {
+			return 2, true
+		}
 		return 3, true
 	}
 }

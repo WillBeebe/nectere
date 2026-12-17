@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	lsclient "github.com/WillBeebe/nectere/internal/lsclient/model"
+	"github.com/WillBeebe/nectere/internal/modelguide/policy"
 	worktree "github.com/WillBeebe/nectere/internal/worktree/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"strings"
@@ -267,6 +268,7 @@ type ContextRef struct {
 }
 
 type ReviewRecord struct {
+	ModelGuide policy.Advice `json:"model_guide,omitzero"`
 	// Pointer-containing fields first.
 	Witness             string                    `json:"witness"`
 	WitnessID           string                    `json:"witness_id"`
@@ -304,6 +306,8 @@ func (t *TaskRecord) VerificationInstructions() string {
 
 type TaskRecord struct {
 	// Pointer-containing fields first (strings, slices, maps, pointers, time.Time).
+	ModelGuide            policy.Advice              `json:"model_guide,omitzero"`
+	ClaimModelSHA256      string                     `json:"claim_model_sha256,omitempty"`
 	Name                  string                     `json:"name"`
 	Purpose               string                     `json:"purpose"`
 	AcceptanceCriteria    string                     `json:"acceptance_criteria"`
@@ -391,6 +395,7 @@ type TaskRecord struct {
 	SpeculativeWinner     bool   `json:"speculative_winner,omitempty"`
 	WitnessWakeSkipped    bool   `json:"witness_wake_skipped,omitempty"` // current infra failed_safely report did not wake witnesses (cleared on claim)
 	FinalReheatGranted    bool   `json:"final_reheat_granted,omitempty"`
+	ReportModelStable     bool   `json:"report_model_stable,omitempty"` // Only reports from one unchanged lease model may inform tuning.
 }
 
 // TaskLifecycleReceipt is a coordinator-signed Ed25519 audit record emitted on

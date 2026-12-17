@@ -495,6 +495,10 @@ type remoteOpMessage struct {
 	Brief              string   `json:"brief,omitempty"`
 	Agent              string   `json:"agent,omitempty"`
 	ModelRequested     string   `json:"model_requested,omitempty"`
+	GuideID            string   `json:"guide_id,omitempty"`
+	GuideDigest        string   `json:"guide_sha256,omitempty"`
+	GuideRole          string   `json:"guide_role,omitempty"`
+	GuideTier          string   `json:"guide_tier,omitempty"`
 	ModelEnum          string   `json:"model_enum,omitempty"`
 	ModelLabel         string   `json:"model_label,omitempty"`
 	CostTier           string   `json:"cost_tier,omitempty"`

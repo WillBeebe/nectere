@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -188,7 +187,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		if autoReclaimAssignee == "" {
 			autoReclaimAssignee = priorAssignee
 		}
-		if ls.memberHasActiveTaskLeaseLocked(autoReclaimAssignee, taskName) || m.checkObligationLocked(ls, ls.aggregate.Member(autoReclaimAssignee), rec) != nil {
+		if m.reworkAssigneeUnavailableLocked(ls, rec, autoReclaimAssignee) {
 			if req.AutoSettled || !explicitReassign {
 				if idle := m.findIdleReworkWorkerLocked(ls, rec, autoReclaimAssignee); idle != nil {
 					autoReclaimAssignee = idle.Name
@@ -299,6 +298,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 	}
 
+	observation := guideObservation(rec, outcome)
 	ls.mu.Unlock()
 
 	var resolveReceipt lifecycle.ResolveReceipt
@@ -320,6 +320,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 		resolveReceipt, ioErr = adapter.CommitResolve(resolveInput)
 		releaseStores()
+		if ioErr == nil {
+			ls.recordGuideOutcome(observation, resolveReceipt.FinalHead)
+		}
 	}
 	finalHead, finalizeH, result := resolveReceipt.FinalHead, resolveReceipt.FinalizeHeight, resolveReceipt.Result
 
@@ -497,7 +500,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 
 		// Re-check dual-active-lease invariant after re-acquiring ls.mu.Lock().
-		if !deferRework && (ls.memberHasActiveTaskLeaseLocked(autoReclaimAssignee, taskName) || m.checkObligationLocked(ls, ls.aggregate.Member(autoReclaimAssignee), rec) != nil) {
+		if !deferRework && m.reworkAssigneeUnavailableLocked(ls, rec, autoReclaimAssignee) {
 			if req.AutoSettled || strings.TrimSpace(req.ReassignTo) == "" {
 				if idle := m.findIdleReworkWorkerLocked(ls, rec, autoReclaimAssignee); idle != nil {
 					if wits, wOK := m.selectIndependentReworkWitnessesLocked(ls, rec, idle.Name); wOK {
@@ -822,82 +825,14 @@ func (m *Manager) selectIndependentReworkWitnessesLocked(ls *liveSwarm, rec *Tas
 	return wits, true
 }
 
-func (manager *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string) *MemberRecord {
-	if ls == nil || !ls.aggregate.Hydrated() || rec == nil {
-		return nil
-	}
-	hasDedicatedPool := false
-	maxQualRank := 0
-	reqRank := CostTierRank(rec.CostTier)
-	for _, m := range ls.aggregate.Members() {
-		if m == nil || !IsDispatchableWorkerRole(m.Role) || m.State == MemberStateKilled || m.State == MemberStateMCPDetached {
-			continue
+func (m *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string) *MemberRecord {
+	return m.bestIdleReworkWorkerLocked(ls, rec, excludeMember, func(name string) bool {
+		if _, _, hasID, err := ls.vault.Identity(name); err != nil || !hasID {
+			return false
 		}
-		if manager.checkObligationLocked(ls, m, rec) != nil {
-			continue
-		}
-		if m.TaskPrefix != "" && strings.HasPrefix(rec.Name, m.TaskPrefix) {
-			hasDedicatedPool = true
-		}
-		if memberMatchesTaskRequirements(m, rec) {
-			if r := memberCostRank(m); r > maxQualRank {
-				maxQualRank = r
-			}
-		}
-	}
-	var cands []*MemberRecord
-	for _, m := range ls.aggregate.Members() {
-		if m == nil || m.Name == excludeMember || !IsDispatchableWorkerRole(m.Role) || m.State == MemberStateKilled || m.State == MemberStateMCPDetached {
-			continue
-		}
-		if ls.memberHasActiveTaskLeaseLocked(m.Name, rec.Name) {
-			continue
-		}
-		if !memberMatchesTaskRequirements(m, rec) || manager.checkObligationLocked(ls, m, rec) != nil {
-			continue
-		}
-		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(m, rec) {
-			continue
-		}
-		if m.TaskPrefix != "" {
-			if !strings.HasPrefix(rec.Name, m.TaskPrefix) {
-				continue
-			}
-		} else if hasDedicatedPool {
-			continue
-		}
-		if reqRank > 0 && maxQualRank >= reqRank && memberCostRank(m) < reqRank {
-			continue
-		}
-		if manager.findOwnedPathConflictForMemberLocked(ls, rec, m, m.WorkspaceMode) != nil {
-			continue
-		}
-		if _, _, hasID, err := ls.vault.Identity(m.Name); err != nil || !hasID {
-			continue
-		}
-		if _, wOK := manager.selectIndependentReworkWitnessesLocked(ls, rec, m.Name); !wOK {
-			continue
-		}
-		cands = append(cands, m)
-	}
-	if len(cands) == 0 {
-		return nil
-	}
-	sort.Slice(cands, func(i, j int) bool {
-		wi, wj := cands[i].State == MemberStateWaiting, cands[j].State == MemberStateWaiting
-		if wi != wj {
-			return wi
-		}
-		ri, rj := memberCostRank(cands[i]), memberCostRank(cands[j])
-		if ri != rj {
-			return ri < rj
-		}
-		if cands[i].KickoffDelivered != cands[j].KickoffDelivered {
-			return cands[i].KickoffDelivered
-		}
-		return cands[i].Name < cands[j].Name
+		_, ok := m.selectIndependentReworkWitnessesLocked(ls, rec, name)
+		return ok
 	})
-	return cands[0]
 }
 
 func (m *Manager) deferRejectedTaskReadyLocked(ls *liveSwarm, rec *TaskRecord, caller, reason string, now time.Time, token uint64) []string {

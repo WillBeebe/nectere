@@ -1,0 +1,18 @@
+fari 2
+# Use a worked example to test an assumption.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect the requested behavior without edits. Give the input where the current logic breaks its stated rule."
+        "implement" | _          | _     -> grant "50" because "State the rule that must hold and demonstrate the failure with a small case. Fix it and rerun that case."
+        "review"    | _          | _     -> grant "50" because "Look for an input that contradicts the claimed invariant. Explain the concrete consequence if it exists."
+        "plan"      | _          | _     -> grant "50" because "Name the assumptions each step relies on and choose the smallest check that validates the first one."
+        "design"    | _          | _     -> grant "50" because "Define the invariant and demonstrate how the design preserves it across one state transition."
+        "research"  | _          | _     -> grant "50" because "Identify the evidence needed to distinguish fact from assumption. Cite a primary source or observation."
+        _           | _          | _     -> grant "50" because "State the conclusion and the simplest example that supports it."
+    end
+end

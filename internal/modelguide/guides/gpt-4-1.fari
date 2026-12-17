@@ -1,0 +1,18 @@
+fari 2
+# Keep inputs and expected outputs explicit at each step.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Inspect without edits. State the input, current result and expected result at the affected line."
+        "implement" | _          | _     -> grant "50" because "Exercise the same explicit input before and after the change. Report the effect on existing examples."
+        "review"    | _          | _     -> grant "50" because "Compare the changed output with an independently derived expectation. Cite the input that reveals the issue."
+        "plan"      | _          | _     -> grant "50" because "Specify the required inputs, output and validation check for each step."
+        "design"    | _          | _     -> grant "50" because "Show exactly which fields callers supply and how a missing field affects the result."
+        "research"  | _          | _     -> grant "50" because "Compare documented examples with the implementation and cite any confirmed discrepancy."
+        _           | _          | _     -> grant "50" because "Give the concrete example that best demonstrates the result."
+    end
+end

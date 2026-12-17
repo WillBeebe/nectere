@@ -224,7 +224,7 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			}
 			var parts []string
 			for _, rec := range combined.Claimed {
-				parts = append(parts, fmt.Sprintf("`%s`(gen=%d,@%s,witness=@%s)", rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@"))+rec.VerificationInstructions())
+				parts = append(parts, fmt.Sprintf("`%s`(gen=%d,@%s,witness=@%s)", rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@"))+rec.VerificationInstructions()+rec.ModelGuide.Prompt())
 			}
 			txt := fmt.Sprintf("Batch claimed **%d** task(s): %s", len(combined.Claimed), strings.Join(parts, ", "))
 			if len(combined.Errors) > 0 {
@@ -255,7 +255,7 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 		if strings.TrimSpace(rec.AcceptanceCriteria) != "" {
 			txt += fmt.Sprintf("\n- **Acceptance Criteria:** %s", rec.AcceptanceCriteria)
 		}
-		return res, txt + rec.VerificationInstructions(), nil
+		return res, txt + rec.VerificationInstructions() + rec.ModelGuide.Prompt(), nil
 	}
 
 	rec, err := e.Swarms.ClaimTask(req)
@@ -264,7 +264,7 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 	}
 	txt := fmt.Sprintf("Claimed Nexum TaskLease for `%s` (gen=%d, worker=@%s, witness=@%s, protocol=`%.12s`)",
 		rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@"), rec.ProtocolID)
-	return rec, txt + rec.VerificationInstructions(), nil
+	return rec, txt + rec.VerificationInstructions() + rec.ModelGuide.Prompt(), nil
 }
 
 func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[string]any) (any, string, error) {
@@ -326,7 +326,7 @@ func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[str
 				claimedNextTask = true
 				nt := claimRes.Task
 				txt += fmt.Sprintf("\nClaimed next ready task `%s` (gen=%d, witness=@%s, remaining_ready=%d): %s",
-					nt.Name, nt.Generation, strings.Join(nt.RequiredWitnesses, ",@"), claimRes.RemainingReady, nt.Purpose) + nt.VerificationInstructions()
+					nt.Name, nt.Generation, strings.Join(nt.RequiredWitnesses, ",@"), claimRes.RemainingReady, nt.Purpose) + nt.VerificationInstructions() + nt.ModelGuide.Prompt()
 			} else {
 				txt += "\nCompound claim_next_ready: queue_empty=true (no unclaimed ready tasks)."
 			}

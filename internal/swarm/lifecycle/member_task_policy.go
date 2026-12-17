@@ -19,6 +19,23 @@ type MemberTaskContext struct {
 	Prefix    []TaskCostContext
 }
 
+// ActiveAssignment contains the scope of an assignee's current work. Unlike
+// the annealing context, completed reports and proposed work are excluded.
+type ActiveAssignment struct {
+	Name, RequiredAgent, Purpose, CostTier string
+	ReadOnly                               bool
+}
+
+func (a *Aggregate) ActiveAssignments(memberName string) []ActiveAssignment {
+	var out []ActiveAssignment
+	for _, t := range a.tasks {
+		if t != nil && t.Status == model.TaskStatusActive && t.Assignee == memberName {
+			out = append(out, ActiveAssignment{t.Name, t.RequiredAgent, t.Purpose, t.CostTier, t.ReadOnly})
+		}
+	}
+	return out
+}
+
 func taskCostContext(task *model.TaskRecord) *TaskCostContext {
 	if task == nil {
 		return nil

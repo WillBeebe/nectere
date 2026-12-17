@@ -1,0 +1,18 @@
+fari 2
+# Establish a repeatable pattern before updating equivalent paths.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Compare two affected paths without editing. Point out the shared change and one exception."
+        "implement" | _          | _     -> grant "50" because "Make a representative change and verify it. Apply it to equivalent paths only after checking their preconditions match."
+        "review"    | _          | _     -> grant "50" because "Compare related branches for inconsistent defaults. Give the smallest input that exposes different outcomes."
+        "plan"      | _          | _     -> grant "50" because "Group work by repeated behavior. Assign a representative example to verify before changing the rest."
+        "design"    | _          | _     -> grant "50" because "Use paired examples to decide which behavior belongs in shared code and which must stay specific to the caller."
+        "research"  | _          | _     -> grant "50" because "Group matching cases by actual behavior, then cite a representative and any exceptions for each group."
+        _           | _          | _     -> grant "50" because "Distinguish the common case from exceptions and show an example of each."
+    end
+end

@@ -1,0 +1,18 @@
+fari 2
+# Record enough state for a worker to resume a partially completed assignment.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Review the existing work without edits. List what is complete, the smallest remaining change and its verification command."
+        "implement" | _          | _     -> grant "50" because "Check the current diff and rerun the last relevant check. Continue only the unfinished portion of the assignment and report what changed."
+        "review"    | _          | _     -> grant "50" because "Separate existing behavior from the current diff. Give a regression case that demonstrably depends on the new work."
+        "plan"      | _          | _     -> grant "50" because "Inventory completed steps before sequencing the remainder. Identify the first incomplete dependency and its acceptance check."
+        "design"    | _          | _     -> grant "50" because "Identify decisions already made and the open boundary that still needs a contract. Show how the new choice preserves completed work."
+        "research"  | _          | _     -> grant "50" because "Check the supplied evidence for gaps in version, scope or time. Describe the smallest additional observation needed."
+        _           | _          | _     -> grant "50" because "Leave a resumption note with the current state, last confirmed check and remaining work."
+    end
+end

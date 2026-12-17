@@ -750,6 +750,13 @@ func computeTaskStartDAGMetricsLocked(st *SwarmSnapshot, targetTask string) (dep
 }
 
 func (c *dynamicModelController) targetPassesCommitGuardsLocked(ls *liveSwarm, rec *TaskRecord, mem *MemberRecord, target TaperRungDecision) bool {
+	taskName := ""
+	if rec != nil {
+		taskName = rec.Name
+	}
+	if checkMemberModelGuideLocked(ls, mem, taskName, target.Enum, target.Label, target.Alias) != nil {
+		return false
+	}
 	maxRank := ls.maxCostTierRankLocked()
 	if isTrivialReadOnlyScoutMemberOrTask(mem, rec) && (maxRank <= 0 || maxRank > 2) {
 		maxRank = 2

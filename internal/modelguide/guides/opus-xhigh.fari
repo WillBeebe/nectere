@@ -1,0 +1,18 @@
+fari 2
+# Reserve detailed verification for the boundaries most likely to fail under unusual conditions.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Trace the riskiest state transition without editing. Identify the example that would reveal a partial change or stale result."
+        "implement" | _          | _     -> grant "50" because "Guard the transition that changes visible state. Exercise normal operation, interruption and recovery with a reproducible test."
+        "review"    | _          | _     -> grant "50" because "Try an unusual but valid ordering of events. Cite the transition where a result can be lost or observed too early."
+        "plan"      | _          | _     -> grant "50" because "Identify which steps depend on transient state. Define an explicit checkpoint and a recovery path before parallelizing them."
+        "design"    | _          | _     -> grant "50" because "Compare two ways to expose progress to a caller. Show how each behaves if work stops halfway through."
+        "research"  | _          | _     -> grant "50" because "Reconstruct the order of events using independent observations and state exactly which transitions remain uncertain."
+        _           | _          | _     -> grant "50" because "Pin the result to an explicit transition and a check another worker can perform."
+    end
+end

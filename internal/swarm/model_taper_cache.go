@@ -1146,6 +1146,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		newTaperSwitches int
 		committed        bool
 		commitCompactNow bool
+		guidePrompt      string
 	)
 	ls.mu.Lock()
 	if ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive {
@@ -1171,7 +1172,21 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 			if !in.verifierOnly {
 				floorRec = curTask
 			}
-			if familyOK &&
+			// Snapshot the target's brief before dropping the lease lock. A
+			// verifier is reviewing the task, not taking over the worker's lease.
+			guideAllowed := true
+			if !in.isRemote {
+				target := MemberRecord{ModelEnum: in.target.Enum, ModelLabel: in.target.Label, ModelRequested: in.target.Alias}
+				if in.verifierOnly {
+					target.Role, target.CostTier = RoleVerifier, curMem.CostTier
+					if curTask != nil {
+						target.CostTier = curTask.CostTier
+					}
+				}
+				advice := guideForTask(&target, floorRec)
+				guideAllowed, guidePrompt = advice.Allowed, advice.Prompt()
+			}
+			if familyOK && guideAllowed &&
 				routing.CanCommitMidTaskAction(in.action, genForCommit, curMem.AnnealBlockedGen, curMem.ExplicitModelPin, curMem.AllowSpillover) &&
 				c.targetPassesCommitGuardsLocked(ls, floorRec, curMem, in.target) {
 				prevLabel = nonEmpty(curMem.ModelLabel, nonEmpty(curMem.ModelRequested, nonEmpty(curMem.ModelEnum, "default")))
@@ -1346,6 +1361,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				prevLabel, in.target.Label, in.target.Enum, in.canonTask, in.snapGen, in.swarmID, in.canonTask,
 			)
 		}
+		contPrompt += guidePrompt
 		sCtx, sCancel := context.WithTimeout(ctx, c.actionRPCTimeout)
 		sendErr := c.mgr.ls.SendUserCascadeMessage(sCtx, lsclient.SendMessageParams{
 			CascadeID:       in.convID,

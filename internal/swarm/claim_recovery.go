@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/modelguide/policy"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ var ErrClaimOutcomeUnknown = errors.New("claim outcome unknown; task remains fen
 // This checkpoint is an immutable command, not a second mutable snapshot. It
 // contains public identities only; signing authority remains in the key vault.
 type claimCheckpoint struct {
+	ModelGuide       policy.Advice `json:"model_guide,omitzero"`
+	ClaimModelSHA256 string        `json:"claim_model_sha256,omitempty"`
 	Version          int
 	Caller           string
 	Member           lifecycle.MemberIdentity
@@ -260,6 +263,7 @@ func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
 	}
 	if !alreadyProjected {
 		result, err := ls.aggregate.CommitClaim(task.Name, token, lifecycle.ClaimTransition{Expected: cp.Commit.Expected, Assignee: cp.Member.Name,
+			ModelGuide: cp.ModelGuide, ClaimModelSHA256: cp.ClaimModelSHA256,
 			Witnesses: cp.Witnesses, DissentPolicy: cp.Commit.DissentPolicy, Height: cp.Commit.Height, WorkBy: cp.Commit.WorkBy,
 			ReturnBy: cp.Commit.ReturnBy, Receipt: op.saved.Receipt, Now: op.saved.ProjectedAt})
 		if err != nil {

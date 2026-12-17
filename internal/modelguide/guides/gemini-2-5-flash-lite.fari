@@ -1,0 +1,18 @@
+fari 2
+# Bound the search before carrying a finding into a patch.
+
+decision assignment
+    input role ""
+    input tier ""
+    input read_only false
+
+    match role | tier | read_only
+        "implement" | _          | true  -> grant "50" because "Locate the controlling branch and one example without making edits. Note the limit of the search."
+        "implement" | _          | _     -> grant "50" because "Choose an existing test near the affected code, add the smallest discriminating case and correct that branch."
+        "review"    | _          | _     -> grant "50" because "Check one representative boundary in the changed code. Identify its exact location and visible failure."
+        "plan"      | _          | _     -> grant "50" because "Describe the smallest useful task and one check that determines whether a broader investigation is needed."
+        "design"    | _          | _     -> grant "50" because "State the minimum input the operation needs and show its output for a missing value."
+        "research"  | _          | _     -> grant "50" because "Return a deduplicated list of relevant matches with a path and a short reason for each."
+        _           | _          | _     -> grant "50" because "Report the direct evidence and where coverage ends."
+    end
+end
