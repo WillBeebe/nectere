@@ -1,0 +1,11 @@
+{
+  "package": "decisions",
+  "programs": [
+    {
+      "source": "cursor_gen_decisions.fari",
+      "func": "DecideCursorGenRole",
+      "route": "/result",
+      "output": "cursor_gen_decisions_gen.go"
+    }
+  ]
+}

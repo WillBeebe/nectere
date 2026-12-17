@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/faribuild"
 )
 
 func TestDescriptionsComeFromFari(t *testing.T) {
@@ -34,9 +36,12 @@ func TestDescriptionsComeFromFari(t *testing.T) {
 	}
 
 	t.Run("native", func(t *testing.T) {
-		faric, err := exec.LookPath("faric")
-		if err != nil {
+		faric, err := faribuild.ResolveCompiler("", true)
+		if errors.Is(err, faribuild.ErrCompilerNotFound) {
 			t.Skip("faric unavailable")
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		fromCompiler, err := generate(file, faric)
 		if err != nil {

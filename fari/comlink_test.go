@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -155,5 +156,42 @@ func TestAcceptedComlinkCall(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+
+	// Verify v1 framing (PrefixV1), 4,096-token delivery, and cross-prefix rejection on the same call.
+	pv1 := newPairWithProtocol(t, fari.ProtocolV1)
+	var epV1 [2]*fari.Endpoint
+	inboxV1 := make(chan fari.Frame, 2)
+	for i, phone := range []*handset.Phone{a, b} {
+		pv1.ends[i], err = fari.NewV1(call, nex.Hash("bundle-v1"), pv1.pubs[0], pv1.pubs[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer := []nex.Public{right, left}[i]
+		epV1[i], err = pv1.ends[i].Bind(phone, peer, pv1.pubs[1-i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		hV1 := epV1[i].Handler(func(f fari.Frame) { inboxV1 <- f })
+		if _, err := hV1(call, peer, []byte(fari.PrefixV0+"{}")); err == nil {
+			t.Fatal("v1 handler accepted v0 prefix")
+		}
+		phone.HandleData(fari.PrefixV1, hV1)
+	}
+	if _, err := endpoints[0].Handler(func(fari.Frame) {})(call, right, []byte(fari.PrefixV1+"{}")); err == nil {
+		t.Fatal("v0 handler accepted v1 prefix")
+	}
+	big := slices.Repeat([]uint16{65535}, fari.MaxTokensV1)
+	sentV1, err := epV1[0].Send(ctx, pv1.keys[0], "say", big, "")
+	if err != nil {
+		t.Fatalf("v1 send 4096 tokens: %v", err)
+	}
+	select {
+	case gotV1 := <-inboxV1:
+		if !reflect.DeepEqual(sentV1, gotV1) || len(gotV1.Tokens) != fari.MaxTokensV1 || pv1.ends[0].Root() != pv1.ends[1].Root() {
+			t.Fatalf("v1 comlink mismatch: len=%d", len(gotV1.Tokens))
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

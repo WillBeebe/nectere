@@ -1,0 +1,11 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "wave_swarm_d.fari",
+      "func": "DecideWaveSwarmD",
+      "route": "/out",
+      "output": "wave_swarm_d_gen.go"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+fari 2
+# Chunk transfer kind validation for chunker.isValidChunkKind.
+# Case-sensitive exact match; Go guards length > 2048 or non-printable ASCII as "no".
+
+input kind ""
+
+valid = match kind
+    "artifact"      -> "yes"
+    "git_bundle"    -> "yes"
+    "proof_archive" -> "yes"
+    _               -> "no"
+end
+
+res = a <say> $valid
+serve /valid $res

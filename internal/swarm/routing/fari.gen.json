@@ -1,0 +1,11 @@
+{
+  "package": "routing",
+  "programs": [
+    {
+      "source": "split_hint.fari",
+      "func": "DecideGraphSplitHint",
+      "route": "/emit",
+      "output": "split_hint_gen.go"
+    }
+  ]
+}

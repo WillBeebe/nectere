@@ -1,0 +1,11 @@
+{
+  "package": "release",
+  "programs": [
+    {
+      "source": "wave_eligibility.fari",
+      "func": "DecideWaveEligibility",
+      "route": "/eligible",
+      "output": "wave_eligibility_gen.go"
+    }
+  ]
+}

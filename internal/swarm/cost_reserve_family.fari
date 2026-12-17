@@ -1,0 +1,16 @@
+fari 2
+# Single-bucket reserve family check for swarm.isSingleBucketReserveFamily.
+# Go trims/lowercases and maps over-long (>2,048 bytes) or non-printable-ASCII
+# inputs to sentinel "!".
+
+input family ""
+
+set families "anthropic openai"
+
+out = match family
+    in families -> "yes"
+    _           -> "no"
+end
+
+choice = a <say> $out
+serve /out $choice

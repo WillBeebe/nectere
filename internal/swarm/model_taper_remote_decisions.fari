@@ -1,0 +1,24 @@
+fari 2
+# Remote task progress taper runnability for remoteProgressRunnableForTaper.
+# Go trims/uppercases status, sanitizes non-printable ASCII to '|', and chunks past 2,048 bytes.
+
+input killed         <00>
+input reporting_work <00>
+input waiting_steps  0
+input status         ""
+input prior_running  <00>
+
+phrases running_word "RUNNING"
+
+res = match killed | reporting_work | waiting_steps | prior_running | status
+    <01> | _    | _   | _    | _                     -> "no"
+    _    | <01> | _   | _    | _                     -> "no"
+    _    | _    | > 0 | _    | _                     -> "no"
+    _    | _    | _   | <01> | _                     -> "yes"
+    _    | _    | _   | _    | ""                    -> "yes"
+    _    | _    | _   | _    | contains running_word -> "yes"
+    _    | _    | _   | _    | _                     -> "no"
+end
+
+f = a <say> $res
+serve /runnable $f

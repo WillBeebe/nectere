@@ -1,0 +1,13 @@
+fari 2
+# Terminal swarm status check for server.isTerminalSwarmStatus (telemetry.go).
+
+input status ""
+
+res = match status
+    ""       -> "no"
+    "active" -> "no"
+    _        -> "yes"
+end
+
+f = a <say> $res
+serve /terminal $f

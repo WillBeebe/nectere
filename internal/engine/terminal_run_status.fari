@@ -1,0 +1,14 @@
+fari 2
+# Terminal DAG run status classification for engine.isTerminalRunStatus.
+
+input status ""
+
+set terminal_statuses "completed failed cancelled"
+
+res = match status
+    in terminal_statuses -> "yes"
+    _                    -> "no"
+end
+
+f = a <say> $res
+serve /terminal $f

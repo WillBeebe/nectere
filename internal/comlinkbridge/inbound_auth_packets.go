@@ -381,12 +381,10 @@ func NewChildCoordinatorExecTokenResolver(swarms *swarm.Manager, base func(convI
 // IsRemoteArtifactPacketKind reports whether kind is permitted for verified
 // remote Comlink artifact handoff (work, review, bundle, or repl_log).
 func IsRemoteArtifactPacketKind(kind PacketKind) bool {
-	switch kind {
-	case PacketKindWork, PacketKindReview, PacketKindBundle, PacketKindReplLog:
-		return true
-	default:
-		return false
-	}
+	res, err := DecideRemoteArtifactPacketKind(DecideRemoteArtifactPacketKindInput{
+		Kind: fariExactASCII(string(kind)),
+	})
+	return err == nil && res == "yes"
 }
 
 // RemoteArtifactPacketRef describes a published, Ed25519-signed, Merkle-sealed

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // EnvGuidedReview enables opt-in guided witness safeguards when set to a truthy
@@ -178,10 +179,35 @@ func (m *Manager) validateGuidedStrictCrossFamilyLocked(ls *liveSwarm, taskName 
 	return nil
 }
 
+// waveSwarmDFoldASCII maps each rune in s to its lowercase ASCII equivalent
+// iff an ASCII rune lies in its unicode.SimpleFold orbit, matching
+// strings.EqualFold against lowercase ASCII targets (e.g. U+017F 'ſ' -> 's',
+// U+212A 'K' -> 'k'; U+0131 'ı' and U+0130 'İ' stay non-ASCII because their
+// SimpleFold orbits contain no ASCII rune).
+func waveSwarmDFoldASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x80 {
+			return unicode.ToLower(r)
+		}
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < 0x80 {
+				return unicode.ToLower(f)
+			}
+		}
+		return r
+	}, s)
+}
+
 // witnessMinimum also feeds the read-only outcome and inherited review
 // requirements. An explicit count takes precedence over the strategy default.
 func witnessMinimum(count int, strategy string, strict bool) int {
-	if count <= 0 && (strict || strings.EqualFold(strings.TrimSpace(strategy), "cross_family")) {
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "witness_min"
+	in.N1 = uint64(max(0, count))
+	in.S1 = fariStr(waveSwarmDFoldASCII(strings.TrimSpace(strategy)), false)
+	in.B1 = fariBool(strict)
+	out, err := DecideWaveSwarmD(in)
+	if err == nil && out == "two" {
 		return 2
 	}
 	return count

@@ -1,0 +1,25 @@
+fari 2
+# Compaction trial learnability gate for swarm.(*compactTrialState).canLearn.
+# Go clamps negative model_rank to 0 (valid range 1..4 is strictly positive),
+# passes rework_neg/compactions_neg = 1 for negative counts so they never alias 0,
+# and passes exact printable-ASCII role/metering_class (or sentinel "!" otherwise).
+
+input claimed 0
+input generation 0
+input role ""
+input model_rank 0
+input rework_neg 0
+input rework_count 0
+input compactions_neg 0
+input compactions_in_gen 0
+input metering_class ""
+
+set metering_ok "wtu call"
+
+out = match claimed | generation | role | model_rank | rework_neg | rework_count | compactions_neg | compactions_in_gen | metering_class
+    1 | 1 | "worker" | between 1 and 4 | 0 | 0 | 0 | 0 | in metering_ok -> "yes"
+    _ | _ | _        | _               | _ | _ | _ | _ | _              -> "no"
+end
+
+choice = a <say> $out
+serve /out $choice

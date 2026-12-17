@@ -1,0 +1,11 @@
+{
+  "package": "harness",
+  "programs": [
+    {
+      "source": "driver_decisions.fari",
+      "func": "DecideDriverRoleFromKind",
+      "route": "/result",
+      "output": "driver_decisions_gen.go"
+    }
+  ]
+}

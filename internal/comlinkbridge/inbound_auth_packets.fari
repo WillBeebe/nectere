@@ -1,0 +1,14 @@
+fari 2
+# Remote Comlink artifact packet kind allowlist.
+
+input kind ""
+
+set allowed_kinds "work review bundle repl_log"
+
+allowed = match kind
+    in allowed_kinds -> "yes"
+    _                -> "no"
+end
+
+out = a <say> $allowed
+serve /allowed $out

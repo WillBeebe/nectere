@@ -1,6 +1,6 @@
 # Fari for Go
 
-Import `github.com/WillBeebe/nectere/fari` to exchange signed Fari v0 messages. A Stream tracks one side of a two-party conversation in memory. It accepts opaque unsigned 16-bit tokens. The application chooses the vocabulary and determines what the tokens mean. No model or training data is required.
+Import `github.com/WillBeebe/nectere/fari` to exchange signed Fari v0 (`fari/stream/v0`) or v1 (`fari/stream/v1`) messages. A Stream tracks one side of a two-party conversation in memory. It accepts opaque unsigned 16-bit tokens. The application chooses the vocabulary and determines what the tokens mean. No model or training data is required. Use `fari.New` for v0 or `fari.NewV1` / `fari.NewWithProtocol` for v1; the two protocols are cryptographically domain-separated and cannot cross-verify.
 
 ## Connect two agents
 
@@ -46,7 +46,7 @@ The other agent receives a verified `fari.Frame`. It can send `"which"` with no 
 | `part` | A nonempty fragment, citing the previous part when continuing |
 | `end`, `cancel` | The sender's latest part ID. Only `end` may carry more tokens |
 
-Every frame holds up to 256 tokens. Each sender may have one unfinished utterance of up to 4,096 tokens. Consume the assembled `end` frame. Only continuations and terminals may cite provisional parts. A cancelled utterance cannot be referenced.
+In v0 (`fari/stream/v0`, `fari.New`), every frame holds up to 256 tokens (`MaxTokens`), each unfinished utterance up to 4,096 tokens (`MaxStreamTokens`), and each canonical envelope up to 2 KiB. In v1 (`fari/stream/v1`, `fari.NewV1`), limits scale 16×: 4,096 tokens per frame (`MaxTokensV1`), 65,536 tokens per unfinished utterance (`MaxStreamTokensV1`), and 32 KiB per canonical envelope. Consume the assembled `end` frame. Only continuations and terminals may cite provisional parts. A cancelled utterance cannot be referenced.
 
 ## Cite a signed decision
 
@@ -69,8 +69,8 @@ For the second speaker, check `authorB` and `"b"`. A detached citation exposes d
 
 - Serialize turns across both endpoints. A successful `Send` means the local endpoint submitted the frame. If it returns an error with a nonempty frame ID, delivery is uncertain. Retire that call and use a fresh stream.
 - `Read` and `Last` return detached copies. `Root` commits to the admitted frame history. Equal roots establish a shared transcript. Each side still checks meaning and authorization locally.
-- For another private transport, use `Stream.Sign` and `Stream.Open` directly. Supply the expected sender's Nexum public ID to `Open`. The signed v0 envelopes contain plaintext. The Comlink binding uses binary v2 and the `fari/stream/v0\n` prefix.
+- For another private transport, use `Stream.Sign` and `Stream.Open` directly. Supply the expected sender's Nexum public ID to `Open`. The signed envelopes contain plaintext. The Comlink binding uses binary v2 and `stream.Prefix()` (`fari/stream/v0\n` for v0, `fari/stream/v1\n` for v1).
 - For compatibility with the original Python driver, its ordered seat binding is the bundle argument to `New`. The driver hashes the concatenation of `fari/pair/v0` followed by a NUL byte, the raw 32-byte vocabulary digest, and the compact ASCII-escaped JSON array of both seat labels.
 - Keep private conversation data in the admitted group. Timing, token IDs and correlations can reveal sensitive context.
 
-Run `go test -race ./fari` from the repository root. The [reference fixture](testdata/v0.json) contains public keys, signed synthetic frames, and expected decision IDs and root from the original Fari bridge. The paired test uses only disposable private Unix sockets and skips if the host denies binding them.
+Run `go test -race ./fari` from the repository root. The reference fixtures ([v0](testdata/v0.json) and [v1](testdata/v1.json)) contain public keys, signed synthetic frames, and expected decision IDs and roots from the Fari repository. The paired test uses only disposable private Unix sockets and skips if the host denies binding them.

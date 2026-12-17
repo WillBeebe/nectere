@@ -400,12 +400,19 @@ func NewFamilyAdmission(maxLocal int) *FamilyAdmission {
 }
 
 func NormalizeFamily(family string) string {
-	switch f := strings.ToLower(strings.TrimSpace(family)); f {
-	case "google", "anthropic":
-		return f
-	default:
+	in := DefaultDecideAdmissionPolicyInput()
+	in.Mode = "family"
+	norm := strings.ToLower(strings.TrimSpace(family))
+	if len(norm) <= 2048 && isPrintableASCII(norm) {
+		in.Family = norm
+	} else {
+		in.Family = "__invalid__"
+	}
+	res, err := DecideAdmissionPolicy(in)
+	if err != nil || res.Family == "none" {
 		return ""
 	}
+	return res.Family
 }
 
 func (c *FamilyAdmission) TryAcquire(family string) bool {
@@ -511,10 +518,55 @@ func (c *FamilyAdmission) UpdateObservationsSeq(seq uint64, models []FamilyObser
 }
 
 func inferUnitFromBucketID(bid string) string {
-	if strings.Contains(strings.ToLower(strings.TrimSpace(bid)), "wtu") {
-		return "WTU"
+	norm := strings.ToLower(strings.TrimSpace(bid))
+	san := sanitizeAdmissionASCII(norm)
+	in := DefaultDecideAdmissionPolicyInput()
+	in.Mode = "unit"
+	var res DecideAdmissionPolicyResult
+	for pos := 0; ; {
+		end := min(pos+2048, len(san))
+		in.Bid = san[pos:end]
+		if pos > 0 && res.Wtu == "yes" {
+			in.PriorWtu = 1
+		}
+		var err error
+		res, err = DecideAdmissionPolicy(in)
+		if err != nil {
+			return "calls"
+		}
+		if end == len(san) {
+			break
+		}
+		pos += 2048 - 16
 	}
-	return "calls"
+	if res.Unit == "" {
+		return "calls"
+	}
+	return res.Unit
+}
+
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeAdmissionASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			buf := []byte(s)
+			for j := i; j < len(buf); j++ {
+				if buf[j] < 0x20 || buf[j] > 0x7E {
+					buf[j] = '|'
+				}
+			}
+			return string(buf)
+		}
+	}
+	return s
 }
 
 func bucketStatusQuotaPct(st BucketStatus) int {

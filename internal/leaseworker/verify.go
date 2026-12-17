@@ -279,24 +279,28 @@ func parseSystemdShow(out string) (systemdUnitStatus, error) {
 // systemdUnitInactive returns true iff systemd's own unit metadata explicitly
 // shows MainPID=0 and an inactive/dead or failed state.
 func systemdUnitInactive(st systemdUnitStatus) bool {
-	if st.MainPID != "0" {
+	if len(st.MainPID) > 2048 || len(st.LoadState) > 2048 || len(st.ActiveState) > 2048 || len(st.SubState) > 2048 {
 		return false
 	}
-	switch st.LoadState {
-	case "not-found":
-		return st.ActiveState == "inactive" && st.SubState == "dead"
-	case "loaded":
-		switch st.ActiveState {
-		case "inactive":
-			return st.SubState == "dead"
-		case "failed":
-			return st.SubState == "failed"
-		default:
+	if !isPrintableASCIIUnit(st.MainPID) || !isPrintableASCIIUnit(st.LoadState) || !isPrintableASCIIUnit(st.ActiveState) || !isPrintableASCIIUnit(st.SubState) {
+		return false
+	}
+	in := DefaultDecideSystemdUnitInactiveInput()
+	in.MainPid = st.MainPID
+	in.LoadState = st.LoadState
+	in.ActiveState = st.ActiveState
+	in.SubState = st.SubState
+	res, err := DecideSystemdUnitInactive(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIIUnit(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
 			return false
 		}
-	default:
-		return false
 	}
+	return true
 }
 
 // cgroupEmpty returns true iff cgroup.events reports "populated 0" and

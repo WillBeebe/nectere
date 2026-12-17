@@ -76,7 +76,22 @@ func isSummaryOnlyRequest(r *http.Request) bool {
 }
 
 func isTerminalStatus(status string) bool {
-	return status == swarm.SwarmStatusCompleted || status == swarm.SwarmStatusCancelled || status == swarm.SwarmStatusPruned
+	if len(status) > 2048 || !isPrintableASCIIConvStatus(status) {
+		return false
+	}
+	in := DefaultDecideConvTerminalStatusInput()
+	in.Status = status
+	res, err := DecideConvTerminalStatus(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIIConvStatus(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *convMetaCache) getOrFetch(ctx context.Context, convID string, isTerminal func() bool, fetch func(context.Context) (convMetaResult, error)) (convMetaResult, error) {

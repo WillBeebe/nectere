@@ -13,14 +13,22 @@ import (
 // Usage keys are deliberately closed. Neither job metadata nor caller-provided
 // labels are allowed in the dashboard or the optional local usage journal.
 func usageKey(event string) bool {
-	switch event {
-	case "portus_compute_ok", "portus_compute_error", "portus_report_ok", "portus_report_error",
-		"portus_publish_ok", "portus_publish_error", "portus_resumed_bytes", "portus_resumed_ok",
-		"testis_ok", "testis_error", "forum_ok", "forum_error", "concordia_ok", "concordia_error",
-		"speculum_outputs", "speculum_receipts", "compute_inline_ok", "compute_detached_ok", "speculum_verified":
-		return true
+	if len(event) > 2048 || !isPrintableASCIIUsageKey(event) {
+		return false
 	}
-	return false
+	in := DefaultDecideUsageKeyInput()
+	in.Event = event
+	res, err := DecideUsageKey(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIIUsageKey(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Metrics) usageSnapshot() map[string]uint64 {

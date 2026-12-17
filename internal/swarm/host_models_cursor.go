@@ -38,9 +38,12 @@ func hasNonCursorInternalMarker(s string) bool {
 }
 
 func isCursorAutoModelInfo(m lsclient.ModelInfo) bool {
-	e := strings.ToLower(strings.TrimSpace(m.ModelEnum))
-	l := strings.ToLower(strings.TrimSpace(m.Label))
-	return e == "auto" || (e == "" && l == "auto")
+	in := DefaultDecideHostModelMarkerInput()
+	in.Mode = "cursor_auto"
+	in.Text = fariExactASCIIToken(strings.ToLower(strings.TrimSpace(m.ModelEnum)))
+	in.Label = fariExactASCIIToken(strings.ToLower(strings.TrimSpace(m.Label)))
+	res, err := DecideHostModelMarker(in)
+	return err == nil && res.Verdict == "yes"
 }
 
 // IsCursorModelID reports whether s identifies a uniquely-Cursor model slug

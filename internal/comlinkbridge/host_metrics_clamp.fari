@@ -1,0 +1,16 @@
+fari 2
+# Bounded integer clamping for host_metrics.clampIntRange.
+# Go maps signed int values to order-preserving uint64 via x^(1<<63).
+
+input v  0
+input lo 0
+input hi 0
+
+pick = match v | lo | hi
+    < lo | _ | _ -> "lo"
+    > hi | _ | _ -> "hi"
+    _    | _ | _ -> "v"
+end
+
+out = a <say> $pick
+serve /pick $out

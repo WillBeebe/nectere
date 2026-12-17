@@ -1030,12 +1030,10 @@ func appendDecisionSourceMeta(b *strings.Builder, meta map[string]string, source
 }
 
 func isCanonicalCostTier(tier string) bool {
-	switch tier {
-	case CostTierTrivial, CostTierStandard, CostTierComplex, CostTierCritical:
-		return true
-	default:
-		return false
-	}
+	res, err := DecideCanonicalCostTier(DecideCanonicalCostTierInput{
+		Tier: fariExactASCIIToken(tier),
+	})
+	return err == nil && res.Verdict == "yes"
 }
 
 func tryAcquireSem(sem chan struct{}) bool {

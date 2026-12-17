@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "site": "hasQuotaExhaustedText",
+  "cases": [
+    {
+      "id": "needle_00",
+      "text": "wrap(resourceexhausted)",
+      "want": true
+    },
+    {
+      "id": "upper_00",
+      "text": "RESOURCEEXHAUSTED",
+      "want": false
+    },
+    {
+      "id": "needle_01",
+      "text": "wrap(resource_exhausted)",
+      "want": true
+    },
+    {
+      "id": "upper_01",
+      "text": "RESOURCE_EXHAUSTED",
+      "want": false
+    },
+    {
+      "id": "needle_02",
+      "text": "wrap(http 429)",
+      "want": true
+    },
+    {
+      "id": "upper_02",
+      "text": "HTTP 429",
+      "want": false
+    },
+    {
+      "id": "needle_03",
+      "text": "wrap(status 429)",
+      "want": true
+    },
+    {
+      "id": "upper_03",
+      "text": "STATUS 429",
+      "want": false
+    },
+    {
+      "id": "needle_04",
+      "text": "wrap(too many requests)",
+      "want": true
+    },
+    {
+      "id": "upper_04",
+      "text": "TOO MANY REQUESTS",
+      "want": false
+    },
+    {
+      "id": "needle_05",
+      "text": "wrap(individual quota reached)",
+      "want": true
+    },
+    {
+      "id": "upper_05",
+      "text": "INDIVIDUAL QUOTA REACHED",
+      "want": false
+    },
+    {
+      "id": "needle_06",
+      "text": "wrap(quota exceeded)",
+      "want": true
+    },
+    {
+      "id": "upper_06",
+      "text": "QUOTA EXCEEDED",
+      "want": false
+    },
+    {
+      "id": "needle_07",
+      "text": "wrap(quota exhausted)",
+      "want": true
+    },
+    {
+      "id": "upper_07",
+      "text": "QUOTA EXHAUSTED",
+      "want": false
+    },
+    {
+      "id": "needle_08",
+      "text": "wrap(rate limit exceeded)",
+      "want": true
+    },
+    {
+      "id": "upper_08",
+      "text": "RATE LIMIT EXCEEDED",
+      "want": false
+    },
+    {
+      "id": "empty",
+      "text": "",
+      "want": false
+    },
+    {
+      "id": "http_500",
+      "text": "http 500 internal error",
+      "want": false
+    },
+    {
+      "id": "broken_utf8",
+      "text": "http�429",
+      "want": false
+    },
+    {
+      "id": "boundary_2048_cross",
+      "text": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqindividual quota reached",
+      "want": true
+    }
+  ]
+}

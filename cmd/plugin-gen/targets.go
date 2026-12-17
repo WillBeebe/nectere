@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/cmd/plugin-gen/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"gopkg.in/yaml.v3"
 )
@@ -738,10 +739,16 @@ func codexEffortForAgent(a canonicalAgent, profile modelprofile.Profile) string 
 }
 
 func codexSandboxForAgent(a canonicalAgent) string {
+	in := decisions.DefaultDecidePluginGenInput()
+	in.Mode = "sandbox"
 	if a.HasMutatingTool {
-		return "workspace-write"
+		in.HasMutatingTool = []uint16{1}
 	}
-	return "read-only"
+	res, err := decisions.DecidePluginGen(in)
+	if err != nil {
+		return "read-only"
+	}
+	return res
 }
 
 func buildCodexAgentsMarkdown(version string, agents []canonicalAgent, profile modelprofile.Profile) string {

@@ -53,10 +53,32 @@ var (
 	bbPutHooks   = make(map[string]BlackboardPutHook)
 )
 
-func IsValidBlackboardKind(kind string) bool { return slices.Contains(validBlackboardKinds, kind) }
+func IsValidBlackboardKind(kind string) bool {
+	in := DefaultDecideBlackboardPolicyInput()
+	in.Mode = "kind"
+	in.Value = safeFariExactText(kind)
+	res, err := DecideBlackboardPolicy(in)
+	return err == nil && res == "yes"
+}
 
 func IsValidBlackboardStatus(status string) bool {
-	return slices.Contains(validBlackboardStatuses, status)
+	in := DefaultDecideBlackboardPolicyInput()
+	in.Mode = "status"
+	in.Value = safeFariExactText(status)
+	res, err := DecideBlackboardPolicy(in)
+	return err == nil && res == "yes"
+}
+
+func safeFariExactText(s string) string {
+	if len(s) > 2048 {
+		return "__invalid__"
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			return "__invalid__"
+		}
+	}
+	return s
 }
 
 func ValidateBlackboardKind(kind string) error {

@@ -1,0 +1,41 @@
+fari 2
+# Decision logic for internal/harness (inferRoleFromKind).
+# Go trims/lowercases kind, sanitizes non-printable ASCII to '|', and chunks
+# strings > 2048 bytes passing PriorRole across overlapping chunks.
+
+input kind ""
+input can_exact <01>
+input prior_role "none"
+
+set user_contains "user_input user_message"
+set user_exact "usermessage user"
+set assistant_contains "planner_response agent_message"
+set assistant_exact "agentmessage assistant"
+set tool_contains "tool command function_call"
+set system_contains "system error"
+
+chunk_role = match can_exact | kind
+    <01> | == "" -> "none"
+    _    | contains user_contains -> "user"
+    <01> | in user_exact -> "user"
+    _    | contains assistant_contains -> "assistant"
+    <01> | in assistant_exact -> "assistant"
+    _    | contains tool_contains -> "tool"
+    _    | contains system_contains -> "system"
+    _    | _ -> "none"
+end
+
+best_role = match prior_role | chunk_role
+    "user"      | _           -> "user"
+    _           | "user"      -> "user"
+    "assistant" | _           -> "assistant"
+    _           | "assistant" -> "assistant"
+    "tool"      | _           -> "tool"
+    _           | "tool"      -> "tool"
+    "system"    | _           -> "system"
+    _           | "system"    -> "system"
+    _           | _           -> "none"
+end
+
+out = a <say> $best_role
+serve /result $out

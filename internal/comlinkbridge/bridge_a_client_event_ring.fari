@@ -1,0 +1,15 @@
+fari 2
+# Droppable telemetry op classification for client_event_ring.isTelemetryOp.
+# Case-sensitive exact match; Go guards length > 2048 or non-printable ASCII as "no".
+
+input op ""
+
+set telemetry_ops "host_heartbeat host_capacity board_delta workspace_announce workspace_lease_delta workspace_digest"
+
+telemetry = match op
+    in telemetry_ops -> "yes"
+    _                -> "no"
+end
+
+res = a <say> $telemetry
+serve /telemetry $res

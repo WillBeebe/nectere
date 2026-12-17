@@ -368,7 +368,41 @@ func checkPrivateParent(path string) error {
 }
 
 func systemdUserFlagUnsupported(stderr string) bool {
-	return strings.Contains(stderr, "unrecognized option '--user'") || strings.Contains(stderr, "unknown option")
+	san := sanitizeASCIISubstring(stderr)
+	if len(san) <= 2048 {
+		in := DefaultDecideSystemdUserFlagUnsupportedInput()
+		in.Stderr = san
+		res, err := DecideSystemdUserFlagUnsupported(in)
+		return err == nil && res == "yes"
+	}
+	const step = 2048 - 32
+	for off := 0; off < len(san); off += step {
+		end := min(off+2048, len(san))
+		in := DefaultDecideSystemdUserFlagUnsupportedInput()
+		in.Stderr = san[off:end]
+		if res, err := DecideSystemdUserFlagUnsupported(in); err == nil && res == "yes" {
+			return true
+		}
+		if end == len(san) {
+			break
+		}
+	}
+	return false
+}
+
+func sanitizeASCIISubstring(s string) string {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
 }
 
 func sealLinuxCredential(path string, raw []byte) ([]byte, error) {

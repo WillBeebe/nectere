@@ -197,7 +197,15 @@ func OutcomeToTrialStatus(outcome string) string {
 // IsNonWorkTerminalOutcome reports whether an outcome terminated a task without
 // work-quality evaluation (e.g., skip, supersede, cancel).
 func IsNonWorkTerminalOutcome(outcome string) bool {
-	return outcome != "accept" && outcome != "reject" && outcome != "incomplete"
+	if len(outcome) > maxFariTextBytes {
+		return true
+	}
+	res, err := DecideNonWorkTerminal(DecideNonWorkTerminalInput{Outcome: outcome})
+	if err != nil {
+		// Non-printable ASCII / invalid UTF-8 cannot equal "accept", "reject", or "incomplete".
+		return true
+	}
+	return res == "yes"
 }
 
 // ClampMonotonicTokenUsage returns the element-wise maximum of cur and prev.

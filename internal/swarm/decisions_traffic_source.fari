@@ -1,0 +1,43 @@
+fari 2
+# Decision traffic source normalization and live/non-live classification.
+# Go trims and lowercases raw input before calling this program.
+
+input mode "normalize"
+input source ""
+
+set live_sources "live prod production"
+set replay_sources "replay"
+set stress_sources "stress soak benchmark bench saturation synthetic"
+set non_live_sources "replay stress soak benchmark bench saturation synthetic"
+
+normalized_opt = match source
+    in live_sources -> "live"
+    in replay_sources -> "replay"
+    in stress_sources -> "stress"
+    _ -> "none"
+end
+
+normalized_def = match source
+    in live_sources -> "live"
+    in replay_sources -> "replay"
+    in stress_sources -> "stress"
+    _ -> "live"
+end
+
+non_live = match source
+    in non_live_sources -> "yes"
+    _ -> "no"
+end
+
+if mode == "normalize"
+    choice = a <say> $normalized_opt
+    serve /result $choice
+else
+    if mode == "normalize_default"
+        choice = a <say> $normalized_def
+        serve /result $choice
+    else
+        choice = a <say> $non_live
+        serve /result $choice
+    end
+end

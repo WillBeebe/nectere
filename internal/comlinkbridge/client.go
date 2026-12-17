@@ -56,98 +56,38 @@ const (
 )
 
 func normalizeDisconnectReason(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case disconnectReasonReject:
-		return disconnectReasonReject
-	case disconnectReasonHangup:
-		return disconnectReasonHangup
-	case disconnectReasonClosed:
-		return disconnectReasonClosed
-	case disconnectReasonDisconnected:
-		return disconnectReasonDisconnected
-	case disconnectReasonEOF:
-		return disconnectReasonEOF
-	case disconnectReasonReadError:
-		return disconnectReasonReadError
-	case disconnectReasonMalformedJSON:
-		return disconnectReasonMalformedJSON
-	case disconnectReasonProtocolError:
-		return disconnectReasonProtocolError
-	case disconnectReasonAuthError:
-		return disconnectReasonAuthError
-	case disconnectReasonHelloTimeout:
-		return disconnectReasonHelloTimeout
-	default:
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if !bridgeAPrintableASCII(norm) {
 		return disconnectReasonOther
 	}
+	out, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "disconnect", Raw: norm})
+	if err != nil {
+		return disconnectReasonOther
+	}
+	return out
 }
 
 func normalizeRedialReason(raw string) string {
-	if strings.ToLower(strings.TrimSpace(raw)) == redialReasonRestored {
-		return redialReasonRestored
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if !bridgeAPrintableASCII(norm) {
+		return disconnectReasonOther
 	}
-	return normalizeDisconnectReason(raw)
+	out, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "redial", Raw: norm})
+	if err != nil {
+		return disconnectReasonOther
+	}
+	return out
 }
 
 func normalizeNectereOp(raw string) string {
-	switch raw {
-	case OpHostHello,
-		OpHostHeartbeat,
-		OpHostCapacity,
-		OpComputeReq,
-		OpComputeResp,
-		OpRepoSyncProbe,
-		OpRepoSyncHeads,
-		OpLaneBind,
-		OpTaskDispatch,
-		OpTaskDispatchBatch,
-		OpReviewRequest,
-		OpTaskCancel,
-		OpTaskProgress,
-		OpMidTaskTaper,
-		OpMidTaskTaperAck,
-		OpWorkReport,
-		OpWitnessReview,
-		OpAccordVoteRequest,
-		OpAccordVoteSubmit,
-		OpBoardDelta,
-		OpBlackboardPromote,
-		OpChildSwarmDispatch,
-		OpChildSwarmPrune,
-		OpChildRollupReturn,
-		OpArtifactChunk,
-		OpArtifactAck,
-		OpArtifactRangeReq,
-		OpArtifactRangeResp,
-		OpBackpressure,
-		OpWorkspaceAnnounce,
-		OpWorkspaceLeaseDelta,
-		OpWorkspaceMessage,
-		OpWorkspaceBlackboard,
-		OpWorkspaceDigest,
-		OpWorkspaceDigestReq,
-		OpSwarmList,
-		OpSwarmListResp,
-		OpSwarmInit,
-		OpSwarmInitResp,
-		OpSwarmJoin,
-		OpSwarmJoinResp,
-		OpSwarmRPC,
-		OpSwarmRPCResp,
-		OpMemberWake,
-		OpOperatorRead,
-		OpOperatorReadResp,
-		OpDecisionEval,
-		OpDecisionEvalResp,
-		OpFabricaReserve,
-		OpFabricaExtend,
-		OpFabricaRelease,
-		OpFabricaCapacity,
-		OpFabricaResp:
-		return raw
-	default:
+	if !bridgeAPrintableASCII(raw) {
 		return "other"
 	}
+	out, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "nectere_op", Raw: raw})
+	if err != nil {
+		return "other"
+	}
+	return out
 }
 
 func extractNectereOp(text string) (string, bool) {

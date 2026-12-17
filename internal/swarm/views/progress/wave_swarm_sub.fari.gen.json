@@ -1,0 +1,10 @@
+{
+  "package": "progress",
+  "programs": [
+    {
+      "source": "summary.fari",
+      "func": "DecideUserActionableAttention",
+      "output": "summary_gen.go"
+    }
+  ]
+}

@@ -29,6 +29,24 @@ func TestFariPrivateConversation(t *testing.T) {
 	if !slices.Equal(def.InputSchema["required"].([]string), []string{"swarm_id", "action"}) {
 		t.Fatal("inbox should require only swarm_id and action")
 	}
+	for _, want := range []string{fari.ProtocolV1, "4096", "65536", "2048"} {
+		if !strings.Contains(def.Description, want) {
+			t.Fatalf("nex_fari description missing %q: %s", want, def.Description)
+		}
+	}
+	props := def.InputSchema["properties"].(map[string]any)
+	tokSchema := props["tokens"].(map[string]any)
+	if tokSchema["maxItems"] != fari.MaxTokensV1 || !strings.Contains(tokSchema["description"].(string), "4096") || !strings.Contains(tokSchema["description"].(string), "65536") {
+		t.Fatalf("unexpected nex_fari tokens schema: %+v", tokSchema)
+	}
+	textSchema := props["text"].(map[string]any)
+	if !strings.Contains(textSchema["description"].(string), "4096") {
+		t.Fatalf("unexpected nex_fari text schema: %+v", textSchema)
+	}
+	limitSchema := props["limit"].(map[string]any)
+	if limitSchema["maximum"] != swarm.MaxFariReadLimit || !strings.Contains(limitSchema["description"].(string), "256") || !strings.Contains(limitSchema["description"].(string), "1024") {
+		t.Fatalf("unexpected nex_fari limit schema: %+v", limitSchema)
+	}
 	h, sid, one, two := newFariPair(t)
 	call := func(conv, action string, fields map[string]any) *swarm.FariResponse {
 		t.Helper()
@@ -94,14 +112,56 @@ func TestFariRequiresVerifiedMembersAndStrictTokens(t *testing.T) {
 	h.assertErr(t, one, "nex_fari", map[string]any{"action": "inbox"}, "swarm_id")
 	h.assertErr(t, one, "nex_fari", mergeArgs(read, map[string]any{"peer": ""}), "peer")
 	h.assertErr(t, one, "nex_fari", mergeArgs(read, map[string]any{"peer": "one"}), "peer")
-	h.assertErr(t, one, "nex_fari", mergeArgs(read, map[string]any{"limit": 65}), "limit")
+	if r := h.mustCall(t, one, "nex_fari", mergeArgs(read, map[string]any{"limit": swarm.MaxFariReadLimit})).StructuredContent.(*swarm.FariResponse); len(r.Frames) != 0 {
+		t.Fatalf("unexpected frames on empty thread: %d", len(r.Frames))
+	}
+	h.assertErr(t, one, "nex_fari", mergeArgs(read, map[string]any{"limit": swarm.MaxFariReadLimit + 1}), "1024")
 	h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"text": "test", "tokens": []int{1}}), "either")
 	h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"text": string([]byte{0xff})}), "UTF-8")
-	h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"text": strings.Repeat("Δ", 129)}), "UTF-8")
-	for _, invalid := range []any{nil, "[1]", []any{nil}, []any{false}, []any{"1"}, []any{1.5}, []int{-1}, []int{65536}, make([]int, fari.MaxTokens+1)} {
+	h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"text": strings.Repeat("Δ", fari.MaxTokensV1/2+1)}), "4096")
+	h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"text": strings.Repeat("a", fari.MaxTokensV1+1)}), "4096")
+	for _, invalid := range []any{nil, "[1]", []any{nil}, []any{false}, []any{"1"}, []any{1.5}, []int{-1}, []int{65536}, make([]int, fari.MaxTokensV1+1), make([]any, fari.MaxTokensV1+1)} {
 		h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"tokens": invalid}), "tokens")
 	}
+	h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"tokens": make([]any, fari.MaxTokensV1+1)}), "4096")
+	h.assertErr(t, one, "nex_fari", mergeArgs(send, map[string]any{"tokens": make([]int, fari.MaxTokensV1+1)}), "4096")
 	if r := h.mustCall(t, one, "nex_fari", inbox).StructuredContent.(*swarm.FariResponse); len(r.Threads) != 0 {
 		t.Fatal("invalid sends changed the inbox")
+	}
+}
+
+func TestFariV1MultipartThroughMCP(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	h, sid, one, two := newFariPair(t)
+	// 4,096-byte UTF-8 text frame (2,048 two-byte runes).
+	msg := strings.Repeat("Δ", fari.MaxTokensV1/2)
+	sent := h.mustCall(t, one, "nex_fari", map[string]any{
+		"swarm_id": sid, "action": "send", "peer": "two", "kind": "say", "text": msg,
+	}).StructuredContent.(*swarm.FariResponse)
+	if len(sent.Frames) != 1 || sent.Frames[0].Text != msg {
+		t.Fatalf("4096-byte text frame round-trip failed")
+	}
+	// 4,096-token frame via JSON-decoded []any and 65,536-token multipart stream.
+	full := make([]any, fari.MaxTokensV1)
+	for i := range full {
+		full[i] = float64(65535)
+	}
+	var tail string
+	for range fari.MaxStreamTokensV1 / fari.MaxTokensV1 {
+		r := h.mustCall(t, two, "nex_fari", map[string]any{
+			"swarm_id": sid, "action": "send", "peer": "one", "kind": "part", "tokens": full, "reply_to": tail,
+		}).StructuredContent.(*swarm.FariResponse)
+		tail = r.Frames[0].ID
+	}
+	h.assertErr(t, two, "nex_fari", map[string]any{
+		"swarm_id": sid, "action": "send", "peer": "one", "kind": "end", "tokens": []any{float64(1)}, "reply_to": tail,
+	}, "tokens")
+	done := h.mustCall(t, two, "nex_fari", map[string]any{
+		"swarm_id": sid, "action": "send", "peer": "one", "kind": "end", "reply_to": tail,
+	}).StructuredContent.(*swarm.FariResponse)
+	if len(done.Frames) != 1 || len(done.Frames[0].Tokens) != fari.MaxStreamTokensV1 {
+		t.Fatalf("65536-token MCP multipart stream failed: len=%d", len(done.Frames[0].Tokens))
 	}
 }

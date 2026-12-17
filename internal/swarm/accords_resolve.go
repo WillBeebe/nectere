@@ -498,12 +498,8 @@ func taskReferencesGate(task *TaskRecord, gateID string) bool {
 }
 
 func isFallbackReanchorCandidateStatus(status string) bool {
-	switch status {
-	case TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusUnclaimed, TaskStatusWaitingHold:
-		return true
-	default:
-		return false
-	}
+	out, err := DecideFallbackReanchorStatus(DecideFallbackReanchorStatusInput{Status: waveAExactASCII(status)})
+	return err == nil && out == "yes"
 }
 
 // reconcileGateDependentTasksLocked preserves the 2-value signature for v3/expire

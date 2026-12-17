@@ -1,0 +1,31 @@
+fari 2
+# Comlink handset error code classification.
+# Go handles nil receiver and trims/lowercases e.Code; non-ASCII/over-long codes map to a non-matching sentinel.
+
+input code ""
+
+set conflict_codes "live_handset_conflict"
+set permanent_codes "unauthorized forbidden revoked invalid_config invalid_request"
+set transient_codes "unreachable timeout rate_limited unavailable"
+
+is_conflict = match code
+    in conflict_codes -> "yes"
+    _                 -> "no"
+end
+
+is_permanent = match code
+    in permanent_codes -> "yes"
+    _                  -> "no"
+end
+
+is_transient = match code
+    in transient_codes -> "yes"
+    _                  -> "no"
+end
+
+f_conflict = a <say> $is_conflict
+serve /live_conflict $f_conflict
+f_perm = a <say> $is_permanent
+serve /permanent $f_perm
+f_trans = a <say> $is_transient
+serve /transient $f_trans

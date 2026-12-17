@@ -103,11 +103,11 @@ func (t *rootTreeTracker) execBudgetTransferLocked(action, from, to string, amou
 }
 
 func canOperateBudgetTransfer(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case RoleCoordinator, RoleBroker, RoleOperator:
-		return true
-	}
-	return false
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "budget_transfer"
+	in.S1 = fariStr(role, true)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 func (m *Manager) syncBudgetSnapshotTargets(rootID, fromScope, toScope string, snap chargeledger.ScopeSnapshot, childTotal uint64, receiptHeadHex, stateRootHex string, now time.Time) {

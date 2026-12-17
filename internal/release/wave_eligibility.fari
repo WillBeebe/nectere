@@ -1,0 +1,18 @@
+fari 2
+# Rollout wave eligibility policy for release.eligibleForWave.
+# Go clamps negative signed int inputs to 0 before calling.
+
+input bucket 0
+input is_canary <00>
+input wave_pct 0
+
+res = match is_canary | wave_pct | bucket
+    <01> | _      | _          -> "yes"
+    _    | >= 100 | _          -> "yes"
+    _    | 0      | _          -> "no"
+    _    | _      | < wave_pct -> "yes"
+    _    | _      | _          -> "no"
+end
+
+f = a <say> $res
+serve /eligible $f

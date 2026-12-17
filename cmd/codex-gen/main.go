@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/cmd/codex-gen/decisions"
 	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"gopkg.in/yaml.v3"
@@ -607,34 +608,55 @@ func isMutatingBuiltinTool(name string) bool {
 	}
 }
 
+func sanitizeFariText(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
 func inferDefaultRole(spec agentSpec) string {
-	switch {
-	case spec.Name == "dag-coordinator":
-		return "coordinator"
-	case strings.Contains(spec.Name, "verifier") || strings.Contains(spec.Name, "witness") ||
-		spec.Name == "red-team-auditor" || spec.Name == "sealed-veto-councilor" ||
-		spec.Name == "split-verdict-mediator" || spec.Name == "constitutional-invariant-guardian":
-		return "verifier"
-	case strings.Contains(spec.Name, "healer"):
-		return "healer"
-	case spec.Name == "brokered-verify-worker" || strings.Contains(spec.Name, "verify-worker"):
-		return "worker"
-	case strings.Contains(spec.Name, "broker") || spec.Name == "capability-auction-dispatcher":
-		return "broker"
-	case strings.Contains(spec.Name, "actuator") || spec.Name == "binding-actuation-executor":
-		return "actuator"
-	case strings.Contains(spec.Name, "pacer") || strings.Contains(spec.Name, "treasurer") ||
-		strings.Contains(spec.Name, "sentinel") || strings.Contains(spec.Name, "steering") ||
-		strings.Contains(spec.Name, "authority") || strings.Contains(spec.Name, "custodian") ||
-		strings.Contains(spec.Name, "operator"):
-		return "operator"
-	case strings.Contains(spec.Name, "planner") || spec.Name == "accord-stage-architect" ||
-		spec.Name == "workspace-conflict-arbiter" || spec.Name == "topology-dag-refactorer" ||
-		spec.Name == "spec-defect-renegotiator" || spec.Name == "cross-repo-conductor":
-		return "planner"
-	default:
+	san := sanitizeFariText(spec.Name)
+	in := decisions.DefaultDecideCodexGenInput()
+	in.Mode = "role"
+	if len(san) <= 2048 {
+		in.Name = san
+		res, err := decisions.DecideCodexGen(in)
+		if err == nil {
+			if res == "verify_worker" || res == "none" {
+				return "worker"
+			}
+			return res
+		}
 		return "worker"
 	}
+	in.CanExact = []uint16{0}
+	prior := "none"
+	const step = 2048 - 64
+	for off := 0; off < len(san); off += step {
+		end := min(off+2048, len(san))
+		in.Name = san[off:end]
+		in.PriorRole = prior
+		res, err := decisions.DecideCodexGen(in)
+		if err == nil {
+			prior = res
+		}
+		if end == len(san) {
+			break
+		}
+	}
+	if prior == "verify_worker" || prior == "none" {
+		return "worker"
+	}
+	return prior
 }
 
 func countAgentKinds(agents []agentSpec) (llmCount, execCount int) {
@@ -649,10 +671,16 @@ func countAgentKinds(agents []agentSpec) (llmCount, execCount int) {
 }
 
 func codexSandboxMode(spec agentSpec) string {
+	in := decisions.DefaultDecideCodexGenInput()
+	in.Mode = "sandbox"
 	if spec.HasMutatingTool {
-		return "workspace-write"
+		in.HasMutatingTool = []uint16{1}
 	}
-	return "read-only"
+	res, err := decisions.DecideCodexGen(in)
+	if err != nil {
+		return "read-only"
+	}
+	return res
 }
 
 func codexReasoningEffort(spec agentSpec) string {

@@ -1,151 +1,332 @@
 package placement
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 )
 
-func wordSet(words string) map[string]bool {
-	fields := strings.Fields(words)
-	m := make(map[string]bool, len(fields))
-	for _, w := range fields {
-		m[w] = true
-	}
-	return m
-}
-
-func containsAny(s string, subs ...string) bool {
-	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
-}
-
-var (
-	liteTaskPrefixes              = strings.Fields("scout_ explore_ inv_ inventory_ sum_ summary_ extract_ lint_ index_ map_ triage_ catalog_ t0_ r0_ recon_ audit_ read_ check_ inspect_ scan_ search_ leaf_ probe_")
-	standardTaskPrefixes          = strings.Fields("test_ tests_ unit_ doc_ docs_ readme_ fmt_ format_ gofmt_ chore_ clean_ cleanup_ config_ cfg_ yaml_ json_ schema_ typo_ rename_ helper_ util_ stub_ mock_ fixture_ validate_ verify_")
-	litePurposeKeywords           = wordSet("scout scouting explore exploratory inventory inv summarize summary extract extraction lint linting index indexing map mapping triage catalog recon reconnaissance audit auditing read check checking inspect inspecting inspection scan scanning search searching grep probe probing leaf boilerplate trivial mechanical lookup list")
-	standardPurposeKeywords       = wordSet("test tests testing unit doc docs documentation docstring comment comments markdown readme changelog typo typos format formatting gofmt cleanup chore rename renaming config configs yaml json schema fixture fixtures mock mocks stub stubs helper helpers validate validation verify verification standard routine straightforward minor")
-	mutatingTaskKeywords          = wordSet("implement implements implemented implementing impl fix fixes fixed fixing hotfix patch patches patched patching edit edits edited editing modify modifies modified modifying write writes writing update updates updating upgrade upgrades upgrading integrate integrates integrating integration deploy deploys deployed deploying debug debugging add adds adding create creates creating remove delete build builds building")
-	complexOrCriticalTaskKeywords = wordSet("architect architecture architectural design redesign refactor refactors refactored refactoring migrate migrates migrated migration rewrite rewrites rewriting security vulnerability auth oauth cryptographic crypto consensus accord concurrency concurrent race deadlock mutex distributed protocol compiler scheduler engine core kernel critical complex deep synthesize synthesis")
-	concurrencySignalKeywords     = wordSet("concurrency concurrent concurrently lockfree waitfree race races racing racy mutex mutexes rwmutex rwlock spinlock deadlock deadlocks livelock semaphore semaphores waitgroup atomic atomics atomically ha failover quorum consensus replication replicate replicated federation federated federate comlink comlinkbridge comlinkd")
+const (
+	// maxFariTextBytes matches limits.V1.LiteralBytes enforced by generated
+	// Fari 2 Go string-input encoders (2,048 printable ASCII bytes).
+	maxFariTextBytes = 2048
+	// maxPhraseOverlap exceeds the longest phrase or glob pattern in task_tier.fari
+	// (17 bytes for "high-availability" / "cost_tier=trivial") so overlapping
+	// 2,048-byte windows never split a match across a chunk boundary.
+	maxPhraseOverlap = 64
 )
+
+type taskTierFacts struct {
+	taskName    string
+	purpose     string
+	brief       string
+	extra       [][]string
+	ownedPaths  []string
+	readOnly    bool
+	includeConc bool
+	concOnly    bool
+}
 
 // HasMultiFileOwnedScope reports whether ownedPaths spans >=3 distinct paths
 // or includes a recursive directory glob ("/**" or "**", including sanitized ".").
 func HasMultiFileOwnedScope(ownedPaths []string) bool {
-	if len(ownedPaths) == 0 {
-		return false
-	}
-	seen := make(map[string]struct{}, len(ownedPaths))
-	for _, raw := range ownedPaths {
-		p := filepath.ToSlash(strings.TrimSpace(raw))
-		if p == "" {
-			continue
-		}
-		if p == "." || p == "**" || strings.HasSuffix(p, "/**") || strings.Contains(p, "/**/") || strings.HasSuffix(p, "/**/*") || strings.Contains(p, "**") {
-			return true
-		}
-		norm := strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
-		if norm == "" {
-			continue
-		}
-		seen[norm] = struct{}{}
-	}
-	return len(seen) >= 3
+	res, err := evalTaskTier(taskTierFacts{ownedPaths: ownedPaths, concOnly: true})
+	return err == nil && res.MultiFile == "yes"
 }
 
 // HasConcurrencySignal reports whether task metadata carries concurrency,
 // lock-free, race, mutex, atomic, HA, consensus, replication, comlink, or
 // federation signals.
 func HasConcurrencySignal(taskName, purpose, brief string, extra ...[]string) bool {
-	checkText := func(raw string) bool {
-		low := strings.ToLower(strings.TrimSpace(raw))
-		if low == "" {
-			return false
-		}
-		if containsAny(low,
-			"lock-free", "lock free", "wait-free", "wait free",
-			"race-condition", "race condition", "data-race", "data race",
-			"high-availability", "high availability", "compare-and-swap",
-			"split-brain", "split brain", "comlink",
-		) {
-			return true
-		}
-		return hasAnyRoutingToken(TokenizeModelText(low), concurrencySignalKeywords)
-	}
-	if checkText(taskName) || checkText(purpose) || checkText(brief) {
-		return true
-	}
-	for _, list := range extra {
-		for _, item := range list {
-			if checkText(item) {
-				return true
-			}
-		}
-	}
-	return false
+	res, err := evalTaskTier(taskTierFacts{
+		taskName:    taskName,
+		purpose:     purpose,
+		brief:       brief,
+		extra:       extra,
+		includeConc: true,
+		concOnly:    true,
+	})
+	return err == nil && res.Conc == "yes"
 }
 
 // IsMultiFileConcurrencyTask reports whether a task combines multi-file owned
 // scope (>=3 owned paths or '/**' dir glob) with concurrency/HA/consensus/
 // replication/comlink/federation signals.
 func IsMultiFileConcurrencyTask(taskName, purpose, brief string, ownedPaths, capabilityTags []string) bool {
-	return HasMultiFileOwnedScope(ownedPaths) && HasConcurrencySignal(taskName, purpose, brief, capabilityTags, ownedPaths)
-}
-
-func hasAnyRoutingToken(tokens, dict map[string]bool) bool {
-	for tok := range tokens {
-		if dict[tok] {
-			return true
-		}
-	}
-	return false
-}
-
-func hasPrefixOrBase(name string, prefixes []string) bool {
-	return slices.ContainsFunc(prefixes, func(pfx string) bool {
-		base := strings.TrimSuffix(pfx, "_")
-		return strings.HasPrefix(name, pfx) || strings.HasPrefix(name, base+"-") || name == base
+	res, err := evalTaskTier(taskTierFacts{
+		taskName:    taskName,
+		purpose:     purpose,
+		brief:       brief,
+		extra:       [][]string{capabilityTags, ownedPaths},
+		ownedPaths:  ownedPaths,
+		includeConc: true,
+		concOnly:    true,
 	})
-}
-
-func classifyTaskText(taskName, purpose string) (name, purposeLow string, purpTok map[string]bool, isComplex, isMutating bool) {
-	name, purposeLow = strings.ToLower(strings.TrimSpace(taskName)), strings.ToLower(strings.TrimSpace(purpose))
-	nameTok := TokenizeModelText(name)
-	purpTok = TokenizeModelText(purposeLow)
-	isComplex = hasAnyRoutingToken(nameTok, complexOrCriticalTaskKeywords) ||
-		hasAnyRoutingToken(purpTok, complexOrCriticalTaskKeywords) ||
-		containsAny(purposeLow, "root-cause", "root cause", "threat model")
-	isMutating = hasAnyRoutingToken(nameTok, mutatingTaskKeywords) || hasAnyRoutingToken(purpTok, mutatingTaskKeywords)
-	return name, purposeLow, purpTok, isComplex, isMutating
+	return err == nil && res.MultiFileConc == "yes"
 }
 
 // SuggestLiteCostTier returns true when taskName/purpose signal read-only/recon work
 // without mutating or complex/critical signals.
 func SuggestLiteCostTier(taskName, purpose string) bool {
-	name, purposeLow, purpTok, isComplex, isMutating := classifyTaskText(taskName, purpose)
-	if isComplex || isMutating {
-		return false
-	}
-	if hasPrefixOrBase(name, liteTaskPrefixes) {
-		return true
-	}
-	return purposeLow != "" && (containsAny(purposeLow, "read-only", "read only", "readonly", "flash-lite", "flash lite", "cost_tier=trivial", "cost-tier=trivial", "status check", "health check", "file list", "symbol index") ||
-		hasAnyRoutingToken(purpTok, litePurposeKeywords))
+	res, err := evalTaskTier(taskTierFacts{taskName: taskName, purpose: purpose})
+	return err == nil && res.LiteTier == "yes"
 }
 
 // SuggestAutoTaskCostTier infers an automatic cost tier ("trivial", "standard", or "")
 // for untagged tasks without overriding complex/critical or concurrency signals.
 func SuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string {
-	if SuggestLiteCostTier(taskName, purpose) || readOnly {
-		return CostTierTrivial
-	}
-	name, purposeLow, purpTok, isComplex, isMutating := classifyTaskText(taskName, purpose)
-	if isComplex || HasConcurrencySignal(taskName, purpose, "") {
+	res, err := evalTaskTier(taskTierFacts{
+		taskName:    taskName,
+		purpose:     purpose,
+		readOnly:    readOnly,
+		includeConc: true,
+	})
+	if err != nil || res.AutoTier == "none" {
 		return ""
 	}
-	if hasPrefixOrBase(name, standardTaskPrefixes) || isMutating || hasAnyRoutingToken(purpTok, standardPurposeKeywords) ||
-		containsAny(purposeLow, "unit test", "unit tests", "smoke test", "clean up", "small fix", "minor fix", "simple fix", "config update", "doc update", "update doc", "update docs") {
-		return CostTierStandard
+	return res.AutoTier
+}
+
+func evalTaskTier(f taskTierFacts) (ClassifyTaskTierResult, error) {
+	in := DefaultClassifyTaskTierInput()
+	if f.readOnly {
+		in.ReadOnly = 1
+	}
+
+	var nameTokChunks, purpChunks, purpTokChunks []string
+	var nameLow, purpLow string
+	var nameTok, purpTok map[string]bool
+
+	if !f.concOnly {
+		nameLow = strings.ToLower(strings.TrimSpace(f.taskName))
+		purpLow = strings.ToLower(strings.TrimSpace(f.purpose))
+		nameSan := sanitizeASCIISubstring(nameLow)
+		if len(nameSan) > maxFariTextBytes {
+			nameSan = nameSan[:maxFariTextBytes]
+		}
+		in.Name = nameSan
+		nameTok = TokenizeModelText(nameLow)
+		purpTok = TokenizeModelText(purpLow)
+		nameTokChunks = packWords(sortedASCIITokens(nameTok), maxFariTextBytes)
+		if purpLow != "" {
+			purpChunks = chunkString(sanitizeASCIISubstring(purpLow), maxFariTextBytes, maxPhraseOverlap)
+		}
+		purpTokChunks = packWords(sortedASCIITokens(purpTok), maxFariTextBytes)
+	}
+
+	var concChunks, concTokChunks []string
+	if f.includeConc {
+		var concParts []string
+		concTok := map[string]bool{}
+		addPre := func(low string, toks map[string]bool) {
+			if low == "" {
+				return
+			}
+			concParts = append(concParts, sanitizeASCIISubstring(low))
+			maps.Copy(concTok, toks)
+		}
+		addRaw := func(raw string) {
+			low := strings.ToLower(strings.TrimSpace(raw))
+			if low == "" {
+				return
+			}
+			concParts = append(concParts, sanitizeASCIISubstring(low))
+			maps.Copy(concTok, TokenizeModelText(low))
+		}
+		if !f.concOnly {
+			addPre(nameLow, nameTok)
+			addPre(purpLow, purpTok)
+		} else {
+			addRaw(f.taskName)
+			addRaw(f.purpose)
+		}
+		addRaw(f.brief)
+		for _, list := range f.extra {
+			for _, item := range list {
+				addRaw(item)
+			}
+		}
+		concChunks = chunkJoined(concParts, maxFariTextBytes, maxPhraseOverlap)
+		concTokChunks = packWords(sortedASCIITokens(concTok), maxFariTextBytes)
+	}
+
+	var pathItemChunks, pathRawChunks []string
+	if len(f.ownedPaths) > 0 {
+		in.PathCount, pathItemChunks, pathRawChunks = collectOwnedPaths(f.ownedPaths)
+	}
+
+	rounds := max(1, len(nameTokChunks), len(purpChunks), len(purpTokChunks), len(concChunks), len(concTokChunks), len(pathItemChunks), len(pathRawChunks))
+	var res ClassifyTaskTierResult
+	for i := range rounds {
+		in.NameTokens = chunkAt(nameTokChunks, i)
+		in.Purpose = chunkAt(purpChunks, i)
+		in.PurposeTokens = chunkAt(purpTokChunks, i)
+		in.ConcText = chunkAt(concChunks, i)
+		in.ConcTokens = chunkAt(concTokChunks, i)
+		in.PathItems = chunkAt(pathItemChunks, i)
+		in.PathRaw = chunkAt(pathRawChunks, i)
+		if i > 0 {
+			in.Name = ""
+			in.PriorComplex = yesFlag(res.Complex)
+			in.PriorMutating = yesFlag(res.Mutating)
+			in.PriorLiteMatch = yesFlag(res.LiteMatch)
+			in.PriorStdMatch = yesFlag(res.StdMatch)
+			in.PriorConc = yesFlag(res.Conc)
+			in.PriorGlob = yesFlag(res.Glob)
+		}
+		var err error
+		res, err = ClassifyTaskTier(in)
+		if err != nil {
+			return ClassifyTaskTierResult{}, err
+		}
+	}
+	return res, nil
+}
+
+func collectOwnedPaths(ownedPaths []string) (distinct uint64, itemChunks, rawChunks []string) {
+	seen := make(map[string]struct{}, len(ownedPaths))
+	items := make([]string, 0, len(ownedPaths))
+	raws := make([]string, 0, len(ownedPaths))
+	for _, raw := range ownedPaths {
+		p := filepath.ToSlash(strings.TrimSpace(raw))
+		if p == "" {
+			continue
+		}
+		if tok, ok := sanitizeExactPathToken(p); ok {
+			items = append(items, tok)
+		}
+		raws = append(raws, sanitizeASCIISubstring(p))
+		norm := strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
+		if norm == "" {
+			continue
+		}
+		seen[norm] = struct{}{}
+	}
+	return uint64(len(seen)), packWords(items, maxFariTextBytes), chunkJoined(raws, maxFariTextBytes, maxPhraseOverlap)
+}
+
+// sanitizeASCIISubstring replaces bytes outside printable ASCII (0x20..0x7E)
+// with '|', which appears in no phrase or glob pattern in task_tier.fari.
+// Callers must pass strings already trimmed and lowercased so Unicode case
+// folding (e.g. U+212A -> 'k') runs before byte sanitization.
+func sanitizeASCIISubstring(s string) string {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] > 0x7e {
+					b[j] = '|'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+// sanitizeExactPathToken encodes a single path for whitespace-delimited exact
+// membership checks (`any path_items in glob_exact`), replacing spaces and
+// non-printable bytes with '_' so internal whitespace cannot split a path.
+func sanitizeExactPathToken(p string) (string, bool) {
+	if len(p) == 0 || len(p) > maxFariTextBytes {
+		return "", false
+	}
+	for i := range len(p) {
+		if p[i] < 0x21 || p[i] > 0x7e {
+			b := []byte(p)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x21 || b[j] > 0x7e {
+					b[j] = '_'
+				}
+			}
+			return string(b), true
+		}
+	}
+	return p, true
+}
+
+func isPrintableASCIIWord(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedASCIITokens(toks map[string]bool) []string {
+	if len(toks) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(toks))
+	for tok := range toks {
+		if len(tok) > 0 && len(tok) <= maxFariTextBytes && isPrintableASCIIWord(tok) {
+			out = append(out, tok)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func packWords(words []string, maxBytes int) []string {
+	if len(words) == 0 {
+		return nil
+	}
+	var out []string
+	var cur strings.Builder
+	for _, w := range words {
+		if cur.Len() > 0 && cur.Len()+1+len(w) > maxBytes {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+		if cur.Len() > 0 {
+			cur.WriteByte(' ')
+		}
+		cur.WriteString(w)
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+func chunkJoined(parts []string, maxBytes, overlap int) []string {
+	if len(parts) == 0 {
+		return nil
+	}
+	if len(parts) == 1 && len(parts[0]) <= maxBytes {
+		return parts
+	}
+	return chunkString(strings.Join(parts, "|"), maxBytes, overlap)
+}
+
+func chunkString(s string, maxBytes, overlap int) []string {
+	if len(s) <= maxBytes {
+		return []string{s}
+	}
+	step := maxBytes - overlap
+	var out []string
+	for start := 0; start < len(s); start += step {
+		end := min(start+maxBytes, len(s))
+		out = append(out, s[start:end])
+		if end == len(s) {
+			break
+		}
+	}
+	return out
+}
+
+func chunkAt(chunks []string, i int) string {
+	if i < len(chunks) {
+		return chunks[i]
 	}
 	return ""
+}
+
+func yesFlag(s string) uint64 {
+	if s == "yes" {
+		return 1
+	}
+	return 0
 }

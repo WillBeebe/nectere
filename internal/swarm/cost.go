@@ -464,10 +464,21 @@ func parseModelResetTime(raw string) time.Time {
 }
 
 func inferUnitFromBucketID(bid string) string {
-	if strings.Contains(strings.ToLower(strings.TrimSpace(bid)), "wtu") {
-		return "WTU"
+	clean := waveASanitizeSub(strings.ToLower(strings.TrimSpace(bid)))
+	res := "calls"
+	if len(clean) <= waveAMaxFariTextBytes {
+		if out, err := DecideCostBucketUnit(DecideCostBucketUnitInput{Prior: "calls", BucketId: clean}); err == nil {
+			res = out
+		}
+		return res
 	}
-	return "calls"
+	waveAForEachChunk(clean, func(chunk string) bool {
+		if out, err := DecideCostBucketUnit(DecideCostBucketUnitInput{Prior: res, BucketId: chunk}); err == nil {
+			res = out
+		}
+		return true
+	})
+	return res
 }
 
 func applyHintDefaults(meta *BucketMeta, hint BucketMeta) {
@@ -668,7 +679,10 @@ func (c *BucketQuotaController) IsFamilyUnavailableForQuotaClass(family, class, 
 }
 
 func isSingleBucketReserveFamily(family string) bool {
-	return slices.Contains([]string{"anthropic", "openai"}, strings.ToLower(strings.TrimSpace(family)))
+	out, err := DecideCostReserveFamily(DecideCostReserveFamilyInput{
+		Family: waveAExactASCII(strings.ToLower(strings.TrimSpace(family))),
+	})
+	return err == nil && out == "yes"
 }
 
 type aggregatedBuckets struct {

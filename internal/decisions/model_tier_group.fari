@@ -1,0 +1,17 @@
+fari 2
+# Model tier group classification for taper_store.isModelTierGroup.
+
+input allow_exact <01>
+input group ""
+
+set exact_tiers "next lite"
+phrases sub_tiers "next-tier, next_tier, next tier, pro-next, pro next, flash-next, flash next, flash-lite, flash lite"
+
+res = match allow_exact | group
+    <01> | in exact_tiers     -> "yes"
+    _    | contains sub_tiers -> "yes"
+    _    | _                  -> "no"
+end
+
+f = a <say> $res
+serve /match $f

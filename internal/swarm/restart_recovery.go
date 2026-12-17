@@ -198,21 +198,36 @@ func isRemoteSwarmMember(mem *MemberRecord) bool {
 }
 
 func isRestartWakeableLocalBase(mem *MemberRecord) bool {
-	return mem != nil &&
-		mem.Name != RoleCoordinator &&
-		mem.State != MemberStateKilled &&
-		mem.ConversationID != "" &&
-		!isRemoteSwarmMember(mem) &&
-		!memberHasPendingWake(mem)
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "restart_base"
+	if mem != nil {
+		in.B1 = fariBool(true)
+		in.B2 = fariBool(mem.Name == RoleCoordinator)
+		in.B3 = fariBool(mem.State == MemberStateKilled)
+		in.B4 = fariBool(mem.ConversationID != "")
+		in.B5 = fariBool(isRemoteSwarmMember(mem))
+		in.B6 = fariBool(memberHasPendingWake(mem))
+	}
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 func isRestartWakeableLocalAssignee(mem *MemberRecord) bool {
-	if !isRestartWakeableLocalBase(mem) {
-		return false
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "restart_assignee"
+	if mem != nil {
+		in.B1 = fariBool(true)
+		in.B2 = fariBool(mem.Name == RoleCoordinator)
+		in.B3 = fariBool(mem.State == MemberStateKilled)
+		in.B4 = fariBool(mem.ConversationID != "")
+		in.B5 = fariBool(isRemoteSwarmMember(mem))
+		in.B6 = fariBool(memberHasPendingWake(mem))
+		in.B7 = fariBool(mem.WaitingExplicit)
+		in.B8 = fariBool(mem.StartParked)
+		in.B9 = fariBool(mem.KickoffDelivered)
 	}
-	// Respect explicit nex_wait parking on active leases (e.g., waiting on a child
-	// swarm), except when a start_parked worker never received its kickoff wake.
-	return !mem.WaitingExplicit || (mem.StartParked && !mem.KickoffDelivered)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 func isRestartWakeableLocalWitness(mem *MemberRecord) bool {

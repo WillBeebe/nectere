@@ -1,0 +1,14 @@
+fari 2
+# Canonical cost tier validation.
+
+input tier ""
+
+set canonical_tiers "trivial standard complex critical"
+
+verdict = match tier
+    in canonical_tiers -> "yes"
+    _ -> "no"
+end
+
+choice = a <say> $verdict
+serve /verdict $choice

@@ -883,13 +883,22 @@ func findExistingStatPath(raw string) string {
 }
 
 func clampIntRange(v, lo, hi int) int {
-	if v < lo {
+	pick, err := DecideClampIntRange(DecideClampIntRangeInput{
+		V:  fariEncodeSignedInt(v),
+		Lo: fariEncodeSignedInt(lo),
+		Hi: fariEncodeSignedInt(hi),
+	})
+	if err != nil {
+		return v
+	}
+	switch pick {
+	case "lo":
 		return lo
-	}
-	if v > hi {
+	case "hi":
 		return hi
+	default:
+		return v
 	}
-	return v
 }
 
 func minInt(a, b int) int {

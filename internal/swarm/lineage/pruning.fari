@@ -1,0 +1,45 @@
+fari 2
+# Swarm admission-queue idle pause rule and multi-swarm wake mode policy
+# for lineage/pruning.go.
+
+input mode "queued"
+input has_active_task 0
+input has_queued_task 0
+input has_ready_unclaimed 0
+input tree_at_concurrent_cap 0
+input has_idle_comlink_worker 0
+input local_at_active_cap 0
+input quota_constrained 0
+input bucket_has_waiters 0
+
+input has_child_coord 0
+input has_depth 0
+input role ""
+input has_override 0
+
+queued = match mode | has_active_task | has_queued_task | has_ready_unclaimed | tree_at_concurrent_cap | has_idle_comlink_worker | local_at_active_cap | quota_constrained | bucket_has_waiters
+    "queued" | 1 | _ | _ | _ | _ | _ | _ | _ -> "no"
+    "queued" | _ | 1 | _ | _ | _ | _ | _ | _ -> "yes"
+    "queued" | _ | _ | 0 | _ | _ | _ | _ | _ -> "no"
+    "queued" | _ | _ | _ | 1 | _ | _ | _ | _ -> "yes"
+    "queued" | _ | _ | _ | _ | 1 | _ | _ | _ -> "no"
+    "queued" | _ | _ | _ | _ | _ | 1 | _ | _ -> "yes"
+    "queued" | _ | _ | _ | _ | _ | _ | 1 | _ -> "yes"
+    "queued" | _ | _ | _ | _ | _ | _ | _ | 1 -> "yes"
+    _        | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+end
+
+wake_mode = match mode | has_child_coord | has_depth | role | has_override
+    "wake_mode" | 1 | 1 | "coordinator" | _ -> "events"
+    "wake_mode" | 1 | _ | _             | _ -> "mentions"
+    "wake_mode" | _ | _ | _             | 1 -> "override"
+    "wake_mode" | _ | _ | "coordinator" | _ -> "events"
+    "wake_mode" | _ | _ | _             | _ -> "mentions"
+    _           | _ | _ | _             | _ -> "mentions"
+end
+
+f_q = a <say> $queued
+serve /queued $f_q
+
+f_w = a <say> $wake_mode
+serve /wake_mode $f_w

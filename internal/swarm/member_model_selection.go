@@ -493,19 +493,19 @@ func (m *Manager) tryAnnealMemberModelLocked(ls *liveSwarm, mem *MemberRecord, t
 }
 
 func isTrivialReadOnlyScoutMemberOrTask(mem *MemberRecord, rec *TaskRecord) bool {
-	if mem != nil && strings.EqualFold(strings.TrimSpace(mem.Agent), "micro-shard-scout") {
-		return true
+	in := DecideMemberModelSelectionInput{Mode: "trivial_scout", MemPresent: fariBoolFalse, RecPresent: fariBoolFalse, RecReadOnly: fariBoolFalse, MinRankNeg: fariBoolFalse}
+	if mem != nil {
+		in.MemPresent = fariBoolTrue
+		in.MemAgent = waveCFoldTrimExact(mem.Agent)
+		in.MemEffQc = waveCExactASCII(EffectiveQuotaClass(mem.QuotaClass, mem.Role))
 	}
-	if rec != nil && rec.ReadOnly {
-		tier := strings.TrimSpace(rec.CostTier)
-		if tier == "" || strings.EqualFold(tier, CostTierTrivial) {
-			return true
-		}
-		if mem != nil && EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassTrivial {
-			return true
-		}
+	if rec != nil {
+		in.RecPresent = fariBoolTrue
+		in.RecReadOnly = fariBoolGlyph(rec.ReadOnly)
+		in.RecCostTier = waveCFoldTrimExact(rec.CostTier)
 	}
-	return false
+	res, err := DecideMemberModelSelection(in)
+	return err == nil && res == "yes"
 }
 
 func isSpecDefectOrMissingFileDissent(rec *TaskRecord, assessment string) bool {
@@ -1218,9 +1218,14 @@ func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclien
 // spillover from cached models before reporting whether dispatch must be deferred.
 func annealMinRank(costTier string) int {
 	minRank := CostTierRank(costTier)
-	if minRank == 3 {
-		// Relax complex task anneal floor from 3 to 2 so eligible complex workers can anneal to the standard flash tier.
-		return 2
+	in := DecideMemberModelSelectionInput{Mode: "anneal_min_rank", MemPresent: fariBoolFalse, RecPresent: fariBoolFalse, RecReadOnly: fariBoolFalse, MinRankNeg: fariBoolGlyph(minRank < 0)}
+	if minRank >= 0 {
+		in.MinRank = uint64(minRank)
+	}
+	if res, err := DecideMemberModelSelection(in); err == nil {
+		if v, convErr := strconv.Atoi(res); convErr == nil {
+			return v
+		}
 	}
 	return minRank
 }

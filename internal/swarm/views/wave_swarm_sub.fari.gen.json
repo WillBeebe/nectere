@@ -1,0 +1,11 @@
+{
+  "package": "views",
+  "programs": [
+    {
+      "source": "graph_metrics.fari",
+      "func": "DecideSurgeryBoardAction",
+      "route": "/surgery",
+      "output": "graph_metrics_gen.go"
+    }
+  ]
+}

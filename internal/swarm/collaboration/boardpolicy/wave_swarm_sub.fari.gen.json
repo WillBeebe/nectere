@@ -1,0 +1,11 @@
+{
+  "package": "boardpolicy",
+  "programs": [
+    {
+      "source": "channels.fari",
+      "func": "DecideChannelTerminalStatus",
+      "route": "/terminal",
+      "output": "channels_gen.go"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+fari 2
+# Pure routing mode, arm, category, and start-eval claimability policy tables
+# for routing.{IsEnabledMode, IsActuatingMode, ShouldActuate, StrategyForCategory, IsStartEvalClaimableStatus}.
+# Go trims and lowercases mode/status inputs (not supported in Fari 2 at 335b47e)
+# and handles over-long/non-ASCII inputs by returning the gate's wildcard default.
+
+input gate ""
+input val  ""
+input arm  ""
+
+res = match gate | val | arm
+    "enabled"   | "shadow"          | _           -> "yes"
+    "enabled"   | "ab"              | _           -> "yes"
+    "enabled"   | "active"          | _           -> "yes"
+    "actuating" | "ab"              | _           -> "yes"
+    "actuating" | "active"          | _           -> "yes"
+    "actuate"   | "ab"              | "treatment" -> "yes"
+    "actuate"   | "active"          | "treatment" -> "yes"
+    "strategy"  | "thinking_effort" | _           -> "thinking_only"
+    "strategy"  | "model_tier"      | _           -> "model_tier"
+    "strategy"  | _                 | _           -> "auto"
+    "claimable" | "unclaimed"       | _           -> "yes"
+    "claimable" | "waiting_paths"   | _           -> "yes"
+    _           | _                 | _           -> "no"
+end
+
+msg = a <say> $res
+serve /result $msg

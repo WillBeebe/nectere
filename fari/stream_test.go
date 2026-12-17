@@ -36,10 +36,17 @@ func TestReferenceEnvelopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	v1, err := fari.NewV1("test-call", fixture.Bundle, fixture.A, fixture.B)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, sender := range []nex.Public{fixture.A, fixture.B, fixture.B, fixture.A} {
 		var wire bytes.Buffer
 		if err := json.Compact(&wire, fixture.Packets[i]); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := v1.Open(sender.ID(), wire.Bytes()); err == nil || v1.Count() != 0 {
+			t.Fatalf("v1 stream accepted v0 reference turn %d", i)
 		}
 		got, err := stream.Open(sender.ID(), wire.Bytes())
 		if err != nil || got.ID != fixture.IDs[i] || got.Seq != i+1 || got.Sender != sender.ID() {
@@ -48,6 +55,76 @@ func TestReferenceEnvelopes(t *testing.T) {
 	}
 	if got := stream.Root(); got != fixture.Root {
 		t.Fatalf("reference root %s, got %s", fixture.Root, got)
+	}
+}
+
+// Emitted by Fari wire/link (fari/stream/v1) with disposable signing keys.
+func TestReferenceEnvelopesV1(t *testing.T) {
+	data, err := os.ReadFile("testdata/v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Protocol string
+		Call     string
+		A, B     nex.Public
+		Bundle   string
+		Packets  []json.RawMessage
+		IDs      []string
+		Root     string
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.Protocol != fari.ProtocolV1 || fixture.Call != "test-call" || len(fixture.Packets) != 5 {
+		t.Fatalf("unexpected v1 fixture header: protocol=%q call=%q packets=%d", fixture.Protocol, fixture.Call, len(fixture.Packets))
+	}
+	stream, err := fari.NewWithProtocol(fixture.Protocol, fixture.Call, fixture.Bundle, fixture.A, fixture.B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v0, err := fari.New(fixture.Call, fixture.Bundle, fixture.A, fixture.B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, sender := range []nex.Public{fixture.A, fixture.B, fixture.A, fixture.B, fixture.B} {
+		var wire bytes.Buffer
+		if err := json.Compact(&wire, fixture.Packets[i]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v0.Open(sender.ID(), wire.Bytes()); err == nil || v0.Count() != 0 {
+			t.Fatalf("v0 stream accepted v1 reference turn %d", i+1)
+		}
+		got, err := stream.Open(sender.ID(), wire.Bytes())
+		if err != nil || got.ID != fixture.IDs[i] || got.Seq != i+1 || got.Sender != sender.ID() {
+			t.Fatalf("v1 reference turn %d: %+v, %v", i+1, got, err)
+		}
+		switch i {
+		case 0:
+			if got.Kind != "say" || len(got.Tokens) != 257 {
+				t.Fatalf("turn 1 unexpected: kind=%s len=%d", got.Kind, len(got.Tokens))
+			}
+		case 1:
+			if got.Kind != "which" || len(got.Tokens) != 0 || got.ReplyTo != fixture.IDs[0] {
+				t.Fatalf("turn 2 unexpected: %+v", got)
+			}
+		case 2:
+			if got.Kind != "clarify" || len(got.Tokens) != fari.MaxTokensV1 || got.ReplyTo != fixture.IDs[1] ||
+				!slices.Contains(got.Tokens, uint16(65535)) || wire.Len() <= 2048 || wire.Len() > 32<<10 {
+				t.Fatalf("turn 3 unexpected: kind=%s len=%d wire=%d", got.Kind, len(got.Tokens), wire.Len())
+			}
+		case 3:
+			if got.Kind != "part" || len(got.Tokens) != fari.MaxTokensV1 {
+				t.Fatalf("turn 4 unexpected: kind=%s len=%d", got.Kind, len(got.Tokens))
+			}
+		case 4:
+			if got.Kind != "end" || got.ReplyTo != fixture.IDs[3] || len(got.Tokens) != 4097 {
+				t.Fatalf("turn 5 unexpected: kind=%s reply=%s assembled=%d", got.Kind, got.ReplyTo, len(got.Tokens))
+			}
+		}
+	}
+	if got := stream.Root(); got != fixture.Root || stream.Pending() {
+		t.Fatalf("v1 reference root %s (pending=%v), want %s", got, stream.Pending(), fixture.Root)
 	}
 }
 
@@ -257,6 +334,121 @@ func TestPinsCanonicalEncodingAndTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject(rx, a.ID(), raw)
+}
+
+func newPairWithProtocol(t *testing.T, protocol string) *pair {
+	t.Helper()
+	p := &pair{}
+	for i := range p.keys {
+		key, err := nex.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.keys[i] = key
+		p.pubs[i], err = key.Public()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range p.ends {
+		s, err := fari.NewWithProtocol(protocol, "call", nex.Hash("bundle"), p.pubs[0], p.pubs[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.ends[i] = s
+	}
+	return p
+}
+
+func TestV1LimitsEnvelopeAndProtocolSeparation(t *testing.T) {
+	v0 := newPair(t)
+	v1 := newPairWithProtocol(t, fari.ProtocolV1)
+	if v0.ends[0].Protocol() != fari.ProtocolV0 || v0.ends[0].Prefix() != fari.PrefixV0 {
+		t.Fatalf("unexpected v0 metadata: %q %q", v0.ends[0].Protocol(), v0.ends[0].Prefix())
+	}
+	if v1.ends[0].Protocol() != fari.ProtocolV1 || v1.ends[0].Prefix() != fari.PrefixV1 {
+		t.Fatalf("unexpected v1 metadata: %q %q", v1.ends[0].Protocol(), v1.ends[0].Prefix())
+	}
+	if _, err := fari.NewWithProtocol("fari/stream/v2", "call", nex.Hash("bundle"), v1.pubs[0], v1.pubs[1]); err == nil {
+		t.Fatal("accepted unknown protocol")
+	}
+
+	// Single frame boundary: 4,096 accepted, 4,097 rejected.
+	maxFrame := slices.Repeat([]uint16{65535}, fari.MaxTokensV1)
+	v1.reject(t, 0, "say", make([]uint16, fari.MaxTokensV1+1), "")
+	first := v1.send(t, 0, "say", maxFrame, "")
+	if len(first.Tokens) != fari.MaxTokensV1 {
+		t.Fatalf("got %d tokens, want %d", len(first.Tokens), fari.MaxTokensV1)
+	}
+	// Detached decision scope binds ProtocolV1.
+	node, ok := v1.ends[1].Decision(first.ID)
+	if !ok || node.Record.Scope != nex.Hash([]string{fari.ProtocolV1, "a"}) {
+		t.Fatalf("v1 decision missing v1 scope: ok=%v", ok)
+	}
+
+	// Multipart stream boundary: 65,536 accepted, 65,537 rejected (on part or end).
+	var tail string
+	for range fari.MaxStreamTokensV1 / fari.MaxTokensV1 {
+		tail = v1.send(t, 0, "part", maxFrame, tail).ID
+	}
+	v1.reject(t, 0, "part", []uint16{1}, tail)
+	v1.reject(t, 0, "end", []uint16{1}, tail)
+	done := v1.send(t, 0, "end", nil, tail)
+	if len(done.Tokens) != fari.MaxStreamTokensV1 || v1.ends[0].Pending() {
+		t.Fatalf("assembled %d tokens (pending=%v), want %d", len(done.Tokens), v1.ends[0].Pending(), fari.MaxStreamTokensV1)
+	}
+
+	// Envelope size bounds: 2,049 rejected before JSON decode on v0; 32,769 on v1.
+	// Using a valid JSON object padded with spaces distinguishes the size gate
+	// ("fari: invalid envelope") from canonical check ("fari: noncanonical envelope").
+	padded := func(size int) []byte {
+		return append([]byte("{}"), bytes.Repeat([]byte{' '}, size-2)...)
+	}
+	if _, err := v0.ends[1].Open(v0.pubs[0].ID(), padded(2049)); err == nil || !strings.Contains(err.Error(), "invalid envelope") {
+		t.Fatalf("v0 accepted or decoded 2049-byte envelope: %v", err)
+	}
+	if _, err := v0.ends[1].Open(v0.pubs[0].ID(), padded(2048)); err == nil || !strings.Contains(err.Error(), "noncanonical") {
+		t.Fatalf("v0 2048-byte envelope did not reach canonical check: %v", err)
+	}
+	if _, err := v1.ends[1].Open(v1.pubs[0].ID(), padded(32<<10+1)); err == nil || !strings.Contains(err.Error(), "invalid envelope") {
+		t.Fatalf("v1 accepted or decoded 32769-byte envelope: %v", err)
+	}
+	if _, err := v1.ends[1].Open(v1.pubs[0].ID(), padded(32<<10)); err == nil || !strings.Contains(err.Error(), "noncanonical") {
+		t.Fatalf("v1 32768-byte envelope did not reach canonical check: %v", err)
+	}
+
+	// Cross-protocol isolation on identical pins and a 1-token frame.
+	bundle := nex.Hash("shared-bundle")
+	s0, err := fari.New("shared", bundle, v0.pubs[0], v0.pubs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := fari.NewV1("shared", bundle, v0.pubs[0], v0.pubs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0, err := fari.New("shared", bundle, v0.pubs[0], v0.pubs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := fari.NewV1("shared", bundle, v0.pubs[0], v0.pubs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw0, err := s0.Sign(v0.keys[0], "say", []uint16{7}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw1, err := s1.Sign(v0.keys[0], "say", []uint16{7}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r1.Open(v0.pubs[0].ID(), raw0); err == nil || r1.Count() != 0 {
+		t.Fatal("v1 accepted 1-token v0 envelope")
+	}
+	if _, err := r0.Open(v0.pubs[0].ID(), raw1); err == nil || r0.Count() != 0 {
+		t.Fatal("v0 accepted 1-token v1 envelope")
+	}
 }
 
 func ExampleStream() {

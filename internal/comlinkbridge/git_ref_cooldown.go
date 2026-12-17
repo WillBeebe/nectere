@@ -43,7 +43,11 @@ var (
 
 func isLocalFilesystemGitURL(raw string) bool {
 	u := strings.ToLower(strings.TrimSpace(raw))
-	return u == "" || strings.HasPrefix(u, "/") || strings.HasPrefix(u, "file://")
+	res, err := DecideGitRefCooldown(DecideGitRefCooldownInput{
+		Mode: "local_url",
+		Text: fariPrefixASCII(u, 16),
+	})
+	return err == nil && res.LocalUrl == "yes"
 }
 
 func resolveGitRemoteCooldownKey(ctx context.Context, repoDir, remote string) (scopeKey, remoteURL string) {
@@ -328,31 +332,32 @@ func clearPeerGitRefFailure(peerNum string) {
 // while excluding transient single-ref propagation misses.
 func isPeerGitRefFetchFailureText(text string) bool {
 	low := strings.ToLower(text)
-	if !strings.Contains(low, "git fetch remote ref") {
-		return false
-	}
-	if strings.Contains(low, "couldn't find remote ref") || strings.Contains(low, "could not find remote ref") {
-		return false
-	}
-	for _, needle := range []string{
-		"exit status 128",
-		"login required",
-		"remote helper",
-		"authentication failed",
-		"could not read from remote",
-		"permission denied",
-		"terminal prompts disabled",
-		"unable to access",
-		"does not appear to be a git repository",
-		"not a git repository",
-		"no such remote",
-		"expired",
-		"401 unauthorized",
-		"403 forbidden",
-	} {
-		if strings.Contains(low, needle) {
+	var priorReq, priorSkip, priorErr uint64
+	matched := false
+	fariVisitASCIIChunks(low, 64, func(chunk string) bool {
+		res, err := DecideGitRefCooldown(DecideGitRefCooldownInput{
+			Mode:      "fetch_failure",
+			Text:      chunk,
+			PriorReq:  priorReq,
+			PriorSkip: priorSkip,
+			PriorErr:  priorErr,
+		})
+		if err != nil {
 			return true
 		}
-	}
-	return false
+		if res.Skip == "yes" {
+			priorSkip = 1
+			matched = false
+			return true
+		}
+		if res.Req == "yes" {
+			priorReq = 1
+		}
+		if res.Err == "yes" {
+			priorErr = 1
+		}
+		matched = res.FetchFailure == "yes"
+		return false
+	})
+	return matched
 }

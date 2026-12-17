@@ -1,0 +1,11 @@
+{
+  "package": "opencode",
+  "programs": [
+    {
+      "source": "opencode_decisions.fari",
+      "func": "DecideOpenCode",
+      "route": "/result",
+      "output": "opencode_decisions_gen.go"
+    }
+  ]
+}

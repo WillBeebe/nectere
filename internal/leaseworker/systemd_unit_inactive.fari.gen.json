@@ -1,0 +1,11 @@
+{
+  "package": "leaseworker",
+  "programs": [
+    {
+      "source": "systemd_unit_inactive.fari",
+      "func": "DecideSystemdUnitInactive",
+      "route": "/inactive",
+      "output": "systemd_unit_inactive_gen.go"
+    }
+  ]
+}

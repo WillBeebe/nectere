@@ -91,29 +91,31 @@ func EvaluateGates(accords map[string]*model.AccordRecord, rec *model.TaskRecord
 	return true, false
 }
 func IsTaskTerminalStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case model.TaskStatusAccepted,
-		model.TaskStatusIncomplete,
-		model.TaskStatusBlocked,
-		model.TaskStatusSkipped,
-		model.TaskStatusCancelled,
-		model.TaskStatusSuperseded,
-		model.TaskStatusBypassed:
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideLifecycleStatusInput()
+	in.Mode = "terminal"
+	in.Status = safeLifecycleText(strings.ToLower(strings.TrimSpace(status)))
+	res, err := DecideLifecycleStatus(in)
+	return err == nil && res == "yes"
 }
+
 func IsTaskOmittedFromActiveTotal(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case model.TaskStatusSkipped,
-		model.TaskStatusCancelled,
-		model.TaskStatusSuperseded,
-		model.TaskStatusBypassed:
-		return true
-	default:
-		return false
+	in := DefaultDecideLifecycleStatusInput()
+	in.Mode = "omitted"
+	in.Status = safeLifecycleText(strings.ToLower(strings.TrimSpace(status)))
+	res, err := DecideLifecycleStatus(in)
+	return err == nil && res == "yes"
+}
+
+func safeLifecycleText(s string) string {
+	if len(s) > 2048 {
+		return "__invalid__"
 	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			return "__invalid__"
+		}
+	}
+	return s
 }
 
 // ApplyReadiness returns a detached task and whether a transition is applicable.

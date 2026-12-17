@@ -68,17 +68,10 @@ var (
 
 // IsRemoteControlOp reports whether op is one of the remote swarm control-plane ops.
 func IsRemoteControlOp(op string) bool {
-	switch op {
-	case OpSwarmList, OpSwarmListResp,
-		OpSwarmInit, OpSwarmInitResp,
-		OpSwarmJoin, OpSwarmJoinResp,
-		OpSwarmRPC, OpSwarmRPCResp,
-		OpMemberWake,
-		OpOperatorRead, OpOperatorReadResp:
-		return true
-	default:
-		return false
-	}
+	res, err := DecideRemoteControlOp(DecideRemoteControlOpInput{
+		Op: fariExactASCII(op),
+	})
+	return err == nil && res == "yes"
 }
 
 // ParseAllowedOperators parses a NECTERE_COMLINK_ALLOWED_OPERATORS specification using

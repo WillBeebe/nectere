@@ -1,0 +1,11 @@
+{
+  "package": "execruntime",
+  "programs": [
+    {
+      "source": "builtin_role_valid.fari",
+      "func": "DecideBuiltinRoleValid",
+      "route": "/valid",
+      "output": "builtin_role_valid_gen.go"
+    }
+  ]
+}

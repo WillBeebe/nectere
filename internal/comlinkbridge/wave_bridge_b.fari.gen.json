@@ -1,0 +1,67 @@
+{
+  "package": "comlinkbridge",
+  "programs": [
+    {
+      "source": "git_ref_cooldown.fari",
+      "func": "DecideGitRefCooldown",
+      "output": "git_ref_cooldown_gen.go"
+    },
+    {
+      "source": "handset_error.fari",
+      "func": "ClassifyHandsetError",
+      "output": "handset_error_gen.go"
+    },
+    {
+      "source": "host_metrics_clamp.fari",
+      "func": "DecideClampIntRange",
+      "route": "/pick",
+      "output": "host_metrics_clamp_gen.go"
+    },
+    {
+      "source": "inbound_auth_packets.fari",
+      "func": "DecideRemoteArtifactPacketKind",
+      "route": "/allowed",
+      "output": "inbound_auth_packets_gen.go"
+    },
+    {
+      "source": "inbound_runner_model.fari",
+      "func": "DecideInboundRunnerModel",
+      "output": "inbound_runner_model_gen.go"
+    },
+    {
+      "source": "inbound_runner_prompts.fari",
+      "func": "DecideStructuralNoiseLine",
+      "route": "/noise",
+      "output": "inbound_runner_prompts_gen.go"
+    },
+    {
+      "source": "inbound_runner_taper.fari",
+      "func": "DecideTerminalCascadeStatus",
+      "route": "/terminal",
+      "output": "inbound_runner_taper_gen.go"
+    },
+    {
+      "source": "node_labels_size.fari",
+      "func": "DecideNodeSizeClass",
+      "route": "/size",
+      "output": "node_labels_size_gen.go"
+    },
+    {
+      "source": "packet_ops.fari",
+      "func": "DecidePacketOp",
+      "route": "/allowed",
+      "output": "packet_ops_gen.go"
+    },
+    {
+      "source": "packet_types.fari",
+      "func": "ClassifyPacketKind",
+      "output": "packet_types_gen.go"
+    },
+    {
+      "source": "remote_control_ops.fari",
+      "func": "DecideRemoteControlOp",
+      "route": "/allowed",
+      "output": "remote_control_ops_gen.go"
+    }
+  ]
+}

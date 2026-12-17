@@ -516,21 +516,21 @@ func lookupOptionExtraRoles(m map[string][]nex.RoleRequirement, rawID, cleanID s
 }
 
 func mapDisposition(opt string) string {
-	low := strings.ToLower(opt)
-	switch {
-	case strings.Contains(low, "revis"), strings.Contains(low, "remediat"), strings.Contains(low, "fix"):
-		return "remediate"
-	case strings.Contains(low, "retry"):
-		return "retry"
-	case strings.Contains(low, "hold"), strings.Contains(low, "pause"):
-		return "hold"
-	case strings.Contains(low, "refus"), strings.Contains(low, "reject"), strings.Contains(low, "block"), strings.Contains(low, "abort"):
-		return "refuse"
-	case strings.Contains(low, "renegotiat"):
-		return "renegotiate"
-	default:
-		return "continue"
+	clean := waveASanitizeSub(strings.ToLower(opt))
+	res := "continue"
+	if len(clean) <= waveAMaxFariTextBytes {
+		if out, err := DecideAccordDisposition(DecideAccordDispositionInput{Prior: "continue", Text: clean}); err == nil {
+			res = out
+		}
+		return res
 	}
+	waveAForEachChunk(clean, func(chunk string) bool {
+		if out, err := DecideAccordDisposition(DecideAccordDispositionInput{Prior: res, Text: chunk}); err == nil {
+			res = out
+		}
+		return true
+	})
+	return res
 }
 
 func sanitizeIDs(in []string) []string {

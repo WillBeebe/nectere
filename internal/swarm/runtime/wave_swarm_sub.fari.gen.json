@@ -1,0 +1,11 @@
+{
+  "package": "runtime",
+  "programs": [
+    {
+      "source": "watchdog_perm.fari",
+      "func": "DecideClosedPermissionPolicy",
+      "route": "/policy",
+      "output": "watchdog_perm_gen.go"
+    }
+  ]
+}

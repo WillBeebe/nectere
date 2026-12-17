@@ -1,0 +1,15 @@
+fari 2
+# Cost tier escalation table for server.escalateCostTier (jev_replay_cases.go).
+
+input tier ""
+
+res = match tier
+    "trivial"  -> "standard"
+    "standard" -> "complex"
+    "complex"  -> "critical"
+    "critical" -> "critical"
+    _          -> "complex"
+end
+
+f = a <say> $res
+serve /tier $f

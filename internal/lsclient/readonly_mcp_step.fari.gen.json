@@ -1,0 +1,11 @@
+{
+  "package": "lsclient",
+  "programs": [
+    {
+      "source": "readonly_mcp_step.fari",
+      "func": "DecideReadOnlyMCPStepType",
+      "route": "/readonly",
+      "output": "readonly_mcp_step_gen.go"
+    }
+  ]
+}

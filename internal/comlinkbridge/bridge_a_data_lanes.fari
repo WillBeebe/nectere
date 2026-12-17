@@ -1,0 +1,15 @@
+fari 2
+# Data-lane striping classification for data_lanes.isDataLaneOp.
+# Case-sensitive exact match; Go guards length > 2048 or non-printable ASCII as "no".
+
+input op ""
+
+set data_lane_ops "task_dispatch task_dispatch_batch review_request work_report witness_review accord_vote_request accord_vote_submit board_delta blackboard_promote child_swarm_dispatch child_swarm_prune child_rollup_return packet_manifest packet_data packet_have packet_want packet_ack packet_seal artifact_range_req artifact_range_resp"
+
+striped = match op
+    in data_lane_ops -> "yes"
+    _                -> "no"
+end
+
+res = a <say> $striped
+serve /data_lane $res

@@ -1,0 +1,15 @@
+fari 2
+# Closed permission policy normalization for runtime.closedPermissionPolicy.
+# Exact case-sensitive match; unknown/unbounded values map to "other".
+
+input policy ""
+
+res = match policy
+    "yolo"             -> "yolo"
+    "bounded_research" -> "bounded_research"
+    "strict"           -> "strict"
+    _                  -> "other"
+end
+
+choice = a <say> $res
+serve /policy $choice

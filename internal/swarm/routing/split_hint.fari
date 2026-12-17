@@ -1,0 +1,22 @@
+fari 2
+# Advisory graph_split_hint policy for routing.ShouldEmitGraphSplitHint.
+# Go clamps negative signed int inputs to 0 (Fari 2 numbers are unsigned uint64;
+# every threshold below is strictly positive). Every threshold and choice lives here.
+# Thresholds match routing.DefaultGraphSplitMin* (policy.go:56-58):
+#   churn_count >= 2 (or churn_count >= 1 and prior_switches >= 1)
+#   owned_path_count >= 4
+#   recent_errors >= 2
+
+input churn_count 0
+input prior_switches 0
+input owned_path_count 0
+input recent_errors 0
+
+emit = match churn_count | prior_switches | owned_path_count | recent_errors
+    >= 2 | _    | >= 4 | >= 2 -> "yes"
+    >= 1 | >= 1 | >= 4 | >= 2 -> "yes"
+    _    | _    | _    | _    -> "no"
+end
+
+choice = a <say> $emit
+serve /emit $choice

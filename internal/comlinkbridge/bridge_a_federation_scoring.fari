@@ -1,0 +1,20 @@
+fari 2
+# Placement policy canonicalization for federation_scoring.NormalizePlacementPolicy.
+# Go trims and lowercases raw; Go guards length > 2048 or non-printable ASCII as "auto_resource".
+
+input raw ""
+
+policy = match raw
+    "local_only"    -> "local_only"
+    "local"         -> "local_only"
+    "prefer_mesh"   -> "prefer_mesh"
+    "mesh_only"     -> "mesh_only"
+    "mesh"          -> "mesh_only"
+    ""              -> "auto_resource"
+    "auto_resource" -> "auto_resource"
+    "auto"          -> "auto_resource"
+    _               -> "auto_resource"
+end
+
+res = a <say> $policy
+serve /policy $res

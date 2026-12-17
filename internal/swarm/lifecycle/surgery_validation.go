@@ -14,24 +14,26 @@ import (
 // IsSurgeryEditableStatus reports whether a task in status (without an active
 // lease) can be modified, skipped, superseded, held, rewired, or split.
 func IsSurgeryEditableStatus(status string) bool {
-	switch status {
-	case model.TaskStatusUnclaimed,
-		model.TaskStatusWaitingDeps,
-		model.TaskStatusWaitingGate,
-		model.TaskStatusWaitingPaths,
-		model.TaskStatusWaitingHold:
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideSurgeryEligibilityInput()
+	in.Mode = "status"
+	in.Status = safeLifecycleText(status)
+	res, err := DecideSurgeryEligibility(in)
+	return err == nil && res == "yes"
 }
 
 // CanPerformDagSurgery reports whether mem holds a non-killed coordinator or
 // planner role authorized to invoke DAG surgery mutations.
 func CanPerformDagSurgery(mem *model.MemberRecord) bool {
-	return mem != nil &&
-		mem.State != model.MemberStateKilled &&
-		(mem.Role == model.RoleCoordinator || mem.Role == model.RolePlanner)
+	in := DefaultDecideSurgeryEligibilityInput()
+	in.Mode = "member"
+	if mem == nil {
+		in.IsNil = 1
+	} else {
+		in.MemberState = safeLifecycleText(mem.State)
+		in.MemberRole = safeLifecycleText(mem.Role)
+	}
+	res, err := DecideSurgeryEligibility(in)
+	return err == nil && res == "yes"
 }
 
 // NormalizeOnSkipMode validates and canonicalizes PendingTaskDep.OnSkip.

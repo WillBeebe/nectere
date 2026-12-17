@@ -44,13 +44,19 @@ func PaillierKeyPoolSizeFromEnv() int {
 }
 
 func clampPaillierPoolSize(n int) int {
-	if n < minPaillierKeyPoolSize {
-		return minPaillierKeyPoolSize
+	in := DefaultDecidePaillierPoolSizeInput()
+	if n > 0 {
+		in.Size = uint64(n)
 	}
-	if n > maxPaillierKeyPoolSize {
-		return maxPaillierKeyPoolSize
+	res, err := DecidePaillierPoolSize(in)
+	if err != nil {
+		return defaultPaillierKeyPoolSize
 	}
-	return n
+	v, convErr := strconv.Atoi(res)
+	if convErr != nil {
+		return defaultPaillierKeyPoolSize
+	}
+	return v
 }
 
 // PaillierKeyPool provides a configurable 4..8 key asynchronous pre-generator for

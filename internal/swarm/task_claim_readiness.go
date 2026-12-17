@@ -30,19 +30,29 @@ func (ls *liveSwarm) buildPathLeaseReqLocked(rec *TaskRecord, assignee string) p
 // memberBypassesLocalPathIndex reports whether mem executes in an isolated filesystem
 // (local git worktree or remote Comlink host) and does not contend on the shared checkout pathIndex.
 func memberBypassesLocalPathIndex(mem *MemberRecord) bool {
-	if mem == nil {
-		return false
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "bypass_path_index"
+	if mem != nil {
+		in.B1 = fariBool(true)
+		in.B2 = fariBool(mem.WorkspaceMode == WorkspaceWorktree)
+		in.B3 = fariBool(mem.Transport == TransportComlink)
 	}
-	return mem.WorkspaceMode == WorkspaceWorktree || mem.Transport == TransportComlink
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 // memberUsesLocalAIMDQuota reports whether mem consumes local-host AIMD quotaCtrl/bucketCtrl
 // concurrency windows (false for remote Comlink workers executed on peer hosts).
 func memberUsesLocalAIMDQuota(mem *MemberRecord) bool {
-	if mem == nil {
-		return false
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "local_aimd_quota"
+	if mem != nil {
+		in.B1 = fariBool(true)
+		in.B2 = fariBool(mem.Transport == TransportComlink)
+		in.B3 = fariBool(IsDispatchableWorkerRole(mem.Role))
 	}
-	return mem.Transport != TransportComlink && IsDispatchableWorkerRole(mem.Role)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 func (m *Manager) findOwnedPathConflictForMemberLocked(ls *liveSwarm, candidate *TaskRecord, assignee *MemberRecord, assigneeWorkspaceMode string) *pathConflict {
@@ -98,13 +108,17 @@ func normalizeCapabilityTags(tags []string) []string {
 }
 
 func isZeroTokenExecMember(mem *MemberRecord) bool {
-	if mem == nil {
-		return false
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "zero_token_exec"
+	if mem != nil {
+		in.B1 = fariBool(true)
+		in.B2 = fariBool(strings.EqualFold(strings.TrimSpace(mem.Transport), TransportExec))
+		in.B3 = fariBool(isStyle3ExecutableAgent(mem.Agent))
+		in.S1 = fariStr(mem.QuotaClass, true)
+		in.S2 = fariStr(mem.Role, true)
 	}
-	if strings.EqualFold(strings.TrimSpace(mem.Transport), TransportExec) {
-		return true
-	}
-	return EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken || isStyle3ExecutableAgent(mem.Agent)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 // memberMatchesTaskRequirements enforces P0-7 specialist task-hijack prevention

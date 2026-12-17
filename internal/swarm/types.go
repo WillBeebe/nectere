@@ -274,25 +274,63 @@ var (
 	heavyPhrases      = strings.Split("heavy_compute|heavy compute|heavy-compute|build_test|build-test|go test|go build|go vet|-race|test-race|test_race|test ./...|make all|make build|make test|make dist|dist-darwin|blaze test|blaze build|bazel test|bazel build|cargo build|cargo test|cargo check|docker build|npm run build|pytest|ctest|full test|full suite|test suite|integration test|integration_test|e2e test|soak test|soak gate|soak_gate|run tests|run all tests|build binary|build binaries|build and test|build & test|cross-compile|cross compile|compile|rebuild|benchmark|fuzz", "|")
 )
 
+func fariBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
+	}
+	return []uint16{0}
+}
+
+// fariStr normalizes a string for Fari 2 (trim+lowercase if requested) and guards
+// against Fari 2's 2048-byte LiteralBytes limit and non-printable-ASCII bytes.
+func fariStr(s string, trimLower bool) string {
+	if trimLower {
+		s = strings.ToLower(strings.TrimSpace(s))
+	}
+	if len(s) > 2048 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return ""
+		}
+	}
+	return s
+}
+
 // NormalizeQuotaClass canonicalizes a quota_class token (unknown returns "").
 func NormalizeQuotaClass(qc string) string {
-	return quotaClassAliases[strings.ToLower(strings.TrimSpace(qc))]
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "norm_qc"
+	in.S1 = fariStr(qc, true)
+	out, err := DecideWaveSwarmD(in)
+	if err != nil || out == "none" {
+		return ""
+	}
+	return out
 }
 
 // EffectiveQuotaClass returns the normalized quota_class or derives it from role.
 func EffectiveQuotaClass(quotaClass, role string) string {
-	if norm := NormalizeQuotaClass(quotaClass); norm != "" {
-		return norm
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "eff_qc"
+	in.S1 = fariStr(quotaClass, true)
+	in.S2 = fariStr(role, true)
+	out, err := DecideWaveSwarmD(in)
+	if err != nil {
+		return QuotaClassWorker
 	}
-	if fallback, ok := roleQuotaFallback[strings.ToLower(strings.TrimSpace(role))]; ok {
-		return fallback
-	}
-	return QuotaClassWorker
+	return out
 }
 
 // UsesVerifierReserve reports whether a member draws from the 40% VerifierReservePct reserve.
 func UsesVerifierReserve(quotaClass, role string) bool {
-	return EffectiveQuotaClass(quotaClass, role) == QuotaClassVerifier
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "uses_verifier_reserve"
+	in.S1 = fariStr(quotaClass, true)
+	in.S2 = fariStr(role, true)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 // NormalizePlacementPolicy canonicalizes a mesh placement policy string (default: auto_resource).

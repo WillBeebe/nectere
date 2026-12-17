@@ -183,12 +183,18 @@ func isInboundSessionUnsafeToInterrupt(ss *lsclient.SessionState) (reporting, un
 
 func isTerminalCascadeStatus(status string) bool {
 	up := strings.ToUpper(strings.TrimSpace(status))
-	return strings.Contains(up, "IDLE") ||
-		strings.Contains(up, "DONE") ||
-		strings.Contains(up, "COMPLETE") ||
-		strings.Contains(up, "FAIL") ||
-		strings.Contains(up, "CANCEL") ||
-		strings.Contains(up, "ERROR")
+	matched := false
+	fariVisitASCIIChunks(up, 16, func(chunk string) bool {
+		res, err := DecideTerminalCascadeStatus(DecideTerminalCascadeStatusInput{
+			Text: chunk,
+		})
+		if err == nil && res == "yes" {
+			matched = true
+			return true
+		}
+		return false
+	})
+	return matched
 }
 
 func confirmInboundCascadeIdle(ctx context.Context, ls lsclient.API, cascadeID string) bool {

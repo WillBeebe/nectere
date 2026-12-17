@@ -66,22 +66,34 @@ type AdmissionQueueState struct {
 // local/tree capacity limits. Idle remote Comlink workers bypass local-host
 // active/AIMD caps.
 func IsPurelyAdmissionQueued(s AdmissionQueueState) bool {
+	in := DefaultDecidePruningPolicyInput()
+	in.Mode = "queued"
 	if s.HasActiveTask {
-		return false
+		in.HasActiveTask = 1
 	}
 	if s.HasQueuedTask {
-		return true
+		in.HasQueuedTask = 1
 	}
-	if !s.HasReadyUnclaimed {
-		return false
+	if s.HasReadyUnclaimed {
+		in.HasReadyUnclaimed = 1
 	}
 	if s.TreeAtConcurrentCap {
-		return true
+		in.TreeAtConcurrentCap = 1
 	}
 	if s.HasIdleComlinkWorker {
-		return false
+		in.HasIdleComlinkWorker = 1
 	}
-	return s.LocalAtActiveCap || s.QuotaConstrained || s.BucketHasWaiters
+	if s.LocalAtActiveCap {
+		in.LocalAtActiveCap = 1
+	}
+	if s.QuotaConstrained {
+		in.QuotaConstrained = 1
+	}
+	if s.BucketHasWaiters {
+		in.BucketHasWaiters = 1
+	}
+	res, err := DecidePruningPolicy(in)
+	return err == nil && res.Queued == "yes"
 }
 
 // SelectOpenTasksForPartialClose returns ordered task names that still hold a
@@ -191,17 +203,43 @@ func countUnreviewedInFlight(tasks map[string]*model.TaskRecord, witnessName str
 // membership during MarkWaitMulti. Dual-enrolled worker/child-coordinators
 // receive WakeModeEvents on child swarms and WakeModeMentions on parent swarms.
 func ResolveMultiSwarmWakeMode(cm model.ConvMembership, hasChildCoord bool, modeOverride string) string {
+	in := DefaultDecidePruningPolicyInput()
+	in.Mode = "wake_mode"
 	if hasChildCoord {
-		if cm.Depth > 0 && cm.Role == model.RoleCoordinator {
-			return model.WakeModeEvents
+		in.HasChildCoord = 1
+	}
+	if cm.Depth > 0 {
+		in.HasDepth = 1
+	}
+	if len(cm.Role) <= 2048 {
+		ok := true
+		for i := 0; i < len(cm.Role); i++ {
+			if cm.Role[i] < 0x20 || cm.Role[i] > 0x7E {
+				ok = false
+				break
+			}
 		}
-		return model.WakeModeMentions
+		if ok {
+			in.Role = cm.Role
+		} else {
+			in.Role = "__invalid__"
+		}
+	} else {
+		in.Role = "__invalid__"
 	}
 	if modeOverride != "" {
+		in.HasOverride = 1
+	}
+	res, err := DecidePruningPolicy(in)
+	if err != nil {
+		return model.WakeModeMentions
+	}
+	switch res.WakeMode {
+	case "override":
 		return modeOverride
-	}
-	if cm.Role == model.RoleCoordinator {
+	case "events":
 		return model.WakeModeEvents
+	default:
+		return model.WakeModeMentions
 	}
-	return model.WakeModeMentions
 }

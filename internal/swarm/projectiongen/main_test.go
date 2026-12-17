@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/faribuild"
@@ -14,31 +12,40 @@ import (
 )
 
 func TestProjectionLibrary(t *testing.T) {
-	file := filepath.Join("..", source)
-	src, err := os.ReadFile(file)
+	targets, err := faribuild.LoadManifest(faribuild.ManifestName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join("..", output))
+	if len(targets) != 1 {
+		t.Fatalf("expected 1 declared target, got %d", len(targets))
+	}
+	target := targets[0]
+	src, err := os.ReadFile(target.SourcePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := check(src, current); err != nil {
+	current, err := os.ReadFile(target.OutputPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if check(append(src, '\n'), current) == nil || check(src, current[1:]) == nil || check(src, nil) == nil {
+	if err := faribuild.CheckGenerated(target.Package, src, current); err != nil {
+		t.Fatal(err)
+	}
+	if faribuild.CheckGenerated(target.Package, append(src, '\n'), current) == nil ||
+		faribuild.CheckGenerated(target.Package, src, current[1:]) == nil ||
+		faribuild.CheckGenerated(target.Package, src, nil) == nil {
 		t.Fatal("accepted stale source, invalid compiler header or missing output")
 	}
 
 	t.Run("native", func(t *testing.T) {
-		faric, err := exec.LookPath("faric")
-		if errors.Is(err, exec.ErrNotFound) {
+		faric, err := faribuild.ResolveCompiler("", true)
+		if errors.Is(err, faribuild.ErrCompilerNotFound) {
 			t.Skip("faric unavailable")
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := generate(file, faric)
+		got, err := faribuild.Generate(faric, target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +65,7 @@ func TestProjectionLibrary(t *testing.T) {
 				}
 			}
 		}
-		plans, err := faribuild.Plans(faric, file, words)
+		plans, err := faribuild.Plans(faric, target.SourcePath, words)
 		if err != nil {
 			t.Fatal(err)
 		}

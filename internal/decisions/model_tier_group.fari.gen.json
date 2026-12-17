@@ -1,0 +1,11 @@
+{
+  "package": "decisions",
+  "programs": [
+    {
+      "source": "model_tier_group.fari",
+      "func": "DecideModelTierGroup",
+      "route": "/match",
+      "output": "model_tier_group_gen.go"
+    }
+  ]
+}

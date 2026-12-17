@@ -2,7 +2,6 @@
 package placement
 
 import (
-	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -21,24 +20,12 @@ const (
 	AnnealingModeAggressive = "aggressive"
 )
 
+const nonFariTextSentinel = "__non_fari_text__"
+
 var (
 	costTierAliasMap = map[string]string{}
-	costTierOrder    = []string{CostTierTrivial, CostTierStandard, CostTierComplex, CostTierCritical}
-	costTierMeta     = map[string]struct {
-		rank   int
-		weight uint64
-	}{
-		CostTierTrivial:  {1, 1},
-		CostTierStandard: {2, 2},
-		CostTierComplex:  {3, 4},
-		CostTierCritical: {4, 8},
-	}
-	quotaClassDefaultTier = map[string]string{
-		model.QuotaClassTrivial:  CostTierTrivial,
-		model.QuotaClassStandard: CostTierStandard,
-		model.QuotaClassComplex:  CostTierComplex,
-		model.QuotaClassCritical: CostTierCritical,
-	}
+	fariBoolFalse    = []uint16{0}
+	fariBoolTrue     = []uint16{1}
 	crossFamilyPairs = map[string]string{
 		"google":    "anthropic",
 		"anthropic": "google",
@@ -50,6 +37,33 @@ var (
 		score int
 	}{{"highest", 6}, {"max", 5}, {"xhigh", 4}, {"high", 3}, {"medium", 1}, {"med", 1}, {"low", 0}}
 )
+
+func fariBoolGlyph(b bool) []uint16 {
+	if b {
+		return fariBoolTrue
+	}
+	return fariBoolFalse
+}
+
+// sanitizeFariKeywordInput trims and lowercases s (Fari 2 does not yet support
+// whitespace trimming or case-folding) and substitutes a non-empty wildcard
+// sentinel when normalized text exceeds maxFariTextBytes (2,048) or contains
+// non-printable-ASCII / invalid-UTF-8 bytes.
+func sanitizeFariKeywordInput(s string) string {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return ""
+	}
+	if len(low) > maxFariTextBytes {
+		return nonFariTextSentinel
+	}
+	for i := 0; i < len(low); i++ {
+		if low[i] < 32 || low[i] > 126 {
+			return nonFariTextSentinel
+		}
+	}
+	return low
+}
 
 func init() {
 	for tier, words := range map[string]string{
@@ -77,24 +91,89 @@ func NormalizeCostTier(s string) string {
 }
 
 // CostTierRank returns the 1..4 rank for a canonical or aliased cost tier, or 0 for unknown/empty tiers.
-func CostTierRank(tier string) int { return costTierMeta[NormalizeCostTier(tier)].rank }
+func CostTierRank(tier string) int {
+	res, err := DecidePolicyTier(DecidePolicyTierInput{
+		Mode: "rank",
+		Text: sanitizeFariKeywordInput(tier),
+	})
+	if err != nil {
+		return 0
+	}
+	switch res {
+	case "1":
+		return 1
+	case "2":
+		return 2
+	case "3":
+		return 3
+	case "4":
+		return 4
+	default:
+		return 0
+	}
+}
 
 // CostTierWeight returns the relative cost weight (1, 2, 4, 8) for tier, defaulting to 1.
 func CostTierWeight(tier string) uint64 {
-	if m, ok := costTierMeta[NormalizeCostTier(tier)]; ok {
-		return m.weight
+	res, err := DecidePolicyTier(DecidePolicyTierInput{
+		Mode: "weight",
+		Text: sanitizeFariKeywordInput(tier),
+	})
+	if err != nil {
+		return 1
 	}
-	return 1
+	switch res {
+	case "2":
+		return 2
+	case "4":
+		return 4
+	case "8":
+		return 8
+	default:
+		return 1
+	}
 }
 
 // ClampCostTierRank clamps rank into the valid [1, 4] cost tier range.
 func ClampCostTierRank(rank int) int {
-	return max(1, min(4, rank))
+	res, err := DecidePolicyTier(DecidePolicyTierInput{
+		Mode: "clamp_rank",
+		Rank: uint64(max(0, rank)),
+	})
+	if err != nil {
+		return 1
+	}
+	switch res {
+	case "2":
+		return 2
+	case "3":
+		return 3
+	case "4":
+		return 4
+	default:
+		return 1
+	}
 }
 
 // CostTierFromRank maps a rank (clamped to [1, 4]) to its canonical cost tier.
 func CostTierFromRank(rank int) string {
-	return costTierOrder[ClampCostTierRank(rank)-1]
+	res, err := DecidePolicyTier(DecidePolicyTierInput{
+		Mode: "from_rank",
+		Rank: uint64(max(0, rank)),
+	})
+	if err != nil {
+		return CostTierTrivial
+	}
+	switch res {
+	case "standard":
+		return CostTierStandard
+	case "complex":
+		return CostTierComplex
+	case "critical":
+		return CostTierCritical
+	default:
+		return CostTierTrivial
+	}
 }
 
 // TierRankOrder returns the preference and spillover rank sequence for a cost tier.
@@ -113,17 +192,45 @@ func TierRankOrder(tier string) []int {
 
 // QuotaClassDefaultTier maps a tier-bound quota class to its default canonical cost tier.
 func QuotaClassDefaultTier(quotaClass string) string {
-	return quotaClassDefaultTier[strings.ToLower(strings.TrimSpace(quotaClass))]
+	res, err := DecidePolicyTier(DecidePolicyTierInput{
+		Mode: "quota_class",
+		Text: sanitizeFariKeywordInput(quotaClass),
+	})
+	if err != nil {
+		return ""
+	}
+	switch res {
+	case "trivial":
+		return CostTierTrivial
+	case "standard":
+		return CostTierStandard
+	case "complex":
+		return CostTierComplex
+	case "critical":
+		return CostTierCritical
+	default:
+		return ""
+	}
 }
 
 // NormalizeAnnealingMode maps friendly annealing mode tokens to canonical constants.
 func NormalizeAnnealingMode(s string) string {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "off", "disabled", "none", "false", "0":
+	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
+		Mode:           "anneal",
+		Text:           sanitizeFariKeywordInput(s),
+		IsAuto:         fariBoolFalse,
+		StrictPin:      fariBoolFalse,
+		AllowSpillover: fariBoolFalse,
+	})
+	if err != nil {
+		return ""
+	}
+	switch res {
+	case "off":
 		return AnnealingModeOff
-	case "balanced", "default", "normal", "standard":
+	case "balanced":
 		return AnnealingModeBalanced
-	case "aggressive", "fast":
+	case "aggressive":
 		return AnnealingModeAggressive
 	default:
 		return ""
@@ -133,7 +240,14 @@ func NormalizeAnnealingMode(s string) string {
 // IsLiteCascadeQuery returns true ONLY for logical Flash Lite aliases that
 // participate in dynamic highest-thinking/next-gen lite selection and quota spillover.
 func IsLiteCascadeQuery(q string) bool {
-	return slices.Contains([]string{"flash-lite", "flash-lite-highest", "flash-lite-high", "lite"}, strings.ToLower(strings.TrimSpace(q)))
+	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
+		Mode:           "lite_cascade",
+		Text:           sanitizeFariKeywordInput(q),
+		IsAuto:         fariBoolFalse,
+		StrictPin:      fariBoolFalse,
+		AllowSpillover: fariBoolFalse,
+	})
+	return err == nil && res == "yes"
 }
 
 // ParseAutoRequest determines whether a request is auto-routed and resolves its
@@ -155,30 +269,46 @@ func ParseAutoRequest(requested, costTier string, isAuto bool) (bool, string) {
 // ShouldUseStrictPin reports whether a model request takes the pinned fast-path
 // without cascade spillover.
 func ShouldUseStrictPin(requested string, isAuto, strictPin, allowSpillover bool) bool {
-	return !isAuto && (!IsLiteCascadeQuery(requested) || strictPin) && !allowSpillover
+	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
+		Mode:           "strict_pin",
+		Text:           sanitizeFariKeywordInput(requested),
+		IsAuto:         fariBoolGlyph(isAuto),
+		StrictPin:      fariBoolGlyph(strictPin),
+		AllowSpillover: fariBoolGlyph(allowSpillover),
+	})
+	return err == nil && res == "yes"
 }
 
 // NormalizeCrossFamily maps canonical or friendly family names to a recognized
 // cross-family pairing key ("google", "anthropic", "xai", "openai"), or "".
 func NormalizeCrossFamily(s string) string {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "google", "gemini":
-		return "google"
-	case "anthropic", "claude":
-		return "anthropic"
-	case "xai", "grok":
-		return "xai"
-	case "openai", "gpt", "codex":
-		return "openai"
-	default:
+	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
+		Mode:           "cross_family",
+		Text:           sanitizeFariKeywordInput(s),
+		IsAuto:         fariBoolFalse,
+		StrictPin:      fariBoolFalse,
+		AllowSpillover: fariBoolFalse,
+	})
+	if err != nil || res == "none" {
 		return ""
 	}
+	return res
 }
 
 // CrossFamilyOpposite returns the preferred opposing family for a recognized
 // family name (e.g. "google" <-> "anthropic", "xai"/"openai" -> "google").
 func CrossFamilyOpposite(family string) string {
-	return crossFamilyPairs[NormalizeCrossFamily(family)]
+	res, err := DecideAnnealAndFamily(DecideAnnealAndFamilyInput{
+		Mode:           "cross_family_opposite",
+		Text:           sanitizeFariKeywordInput(family),
+		IsAuto:         fariBoolFalse,
+		StrictPin:      fariBoolFalse,
+		AllowSpillover: fariBoolFalse,
+	})
+	if err != nil || res == "none" {
+		return ""
+	}
+	return res
 }
 
 // TokenizeModelText splits model text into lowercase alphanumeric tokens and
@@ -301,26 +431,56 @@ type PressureFacts struct {
 	BucketFrozen, BucketDegraded, BucketWaiters                            bool
 }
 
-func LocalUnderPressure(f PressureFacts) bool {
-	return (f.LocalLimit > 0 && f.LocalActive >= f.LocalLimit) || (f.TreeLimit > 0 && f.TreeActive >= f.TreeLimit) || f.FamilyFrozen || f.FamilyWaiters || f.BucketFamilyExhausted || f.BucketFamilyFrozen || f.BucketFrozen || f.BucketDegraded || f.BucketWaiters
-}
-func NormalizePolicy(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "local", model.PlacementPolicyLocalOnly:
+func mapPlacementPolicyResult(res string) string {
+	switch res {
+	case "local_only":
 		return model.PlacementPolicyLocalOnly
-	case model.PlacementPolicyPreferMesh:
+	case "prefer_mesh":
 		return model.PlacementPolicyPreferMesh
-	case "mesh", model.PlacementPolicyMeshOnly:
+	case "mesh_only":
 		return model.PlacementPolicyMeshOnly
 	default:
 		return model.PlacementPolicyAutoResource
 	}
 }
-func ResolvePolicy(requested, swarm, fallback string) string {
-	for _, raw := range []string{requested, swarm, fallback} {
-		if strings.TrimSpace(raw) != "" {
-			return NormalizePolicy(raw)
-		}
+
+func LocalUnderPressure(f PressureFacts) bool {
+	res, err := DecideLocalPressure(DecideLocalPressureInput{
+		LocalActive:           uint64(max(0, f.LocalActive)),
+		LocalLimit:            uint64(max(0, f.LocalLimit)),
+		TreeActive:            uint64(max(0, f.TreeActive)),
+		TreeLimit:             uint64(max(0, f.TreeLimit)),
+		FamilyFrozen:          fariBoolGlyph(f.FamilyFrozen),
+		FamilyWaiters:         fariBoolGlyph(f.FamilyWaiters),
+		BucketFamilyExhausted: fariBoolGlyph(f.BucketFamilyExhausted),
+		BucketFamilyFrozen:    fariBoolGlyph(f.BucketFamilyFrozen),
+		BucketFrozen:          fariBoolGlyph(f.BucketFrozen),
+		BucketDegraded:        fariBoolGlyph(f.BucketDegraded),
+		BucketWaiters:         fariBoolGlyph(f.BucketWaiters),
+	})
+	return err == nil && res == "yes"
+}
+
+func NormalizePolicy(raw string) string {
+	res, err := DecidePlacementPolicy(DecidePlacementPolicyInput{
+		Mode:      "normalize",
+		Requested: sanitizeFariKeywordInput(raw),
+	})
+	if err != nil {
+		return model.PlacementPolicyAutoResource
 	}
-	return model.PlacementPolicyAutoResource
+	return mapPlacementPolicyResult(res)
+}
+
+func ResolvePolicy(requested, swarm, fallback string) string {
+	res, err := DecidePlacementPolicy(DecidePlacementPolicyInput{
+		Mode:      "resolve",
+		Requested: sanitizeFariKeywordInput(requested),
+		Swarm:     sanitizeFariKeywordInput(swarm),
+		Fallback:  sanitizeFariKeywordInput(fallback),
+	})
+	if err != nil {
+		return model.PlacementPolicyAutoResource
+	}
+	return mapPlacementPolicyResult(res)
 }

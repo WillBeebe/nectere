@@ -1,0 +1,11 @@
+{
+  "package": "engine",
+  "programs": [
+    {
+      "source": "terminal_run_status.fari",
+      "func": "DecideTerminalRunStatus",
+      "route": "/terminal",
+      "output": "terminal_run_status_gen.go"
+    }
+  ]
+}

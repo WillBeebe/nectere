@@ -17,12 +17,10 @@ import (
 const defaultExecSidecarURL = "http://127.0.0.1:0"
 
 func isStyle3ExecutableAgent(agentName string) bool {
-	switch strings.ToLower(strings.TrimSpace(agentName)) {
-	case "zero-token-gate-witness", "crypto-proof-verifier", "throughput-pacer-daemon", "tree-budget-treasurer":
-		return true
-	default:
-		return false
-	}
+	res, err := DecideStyle3ExecutableAgent(DecideStyle3ExecutableAgentInput{
+		Agent: fariExactASCIIToken(strings.ToLower(strings.TrimSpace(agentName))),
+	})
+	return err == nil && res.Verdict == "yes"
 }
 
 func execEnvelopeMapKey(swarmID, memberName string) string {

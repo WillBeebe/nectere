@@ -74,8 +74,14 @@ const (
 // DefaultTreatmentPctForMode returns the default treatment percentage when
 // treatment_pct is omitted: 100 for active mode, 50 for ab/shadow/off modes.
 func DefaultTreatmentPctForMode(mode string) int {
-	if NormalizeTaperMode(mode) == TaperModeActive {
-		return DefaultTaperActiveTreatmentPct
+	res, err := DecideModelTaperPolicy(DecideModelTaperPolicyInput{
+		Mode: "default_treatment_pct",
+		Raw:  waveCLowerTrimExact(mode),
+	})
+	if err == nil {
+		if pct, convErr := strconv.Atoi(res); convErr == nil {
+			return pct
+		}
 	}
 	return DefaultTaperTreatmentPct
 }
@@ -107,18 +113,14 @@ func DefaultDynamicModelPolicy() DynamicModelPolicy {
 
 // NormalizeTaperMode canonicalizes a taper mode string (returns "" if unknown).
 func NormalizeTaperMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case TaperModeOff, "disabled", "none", "false", "0":
-		return TaperModeOff
-	case TaperModeShadow, "dry_run", "dry-run", "observe", "default":
-		return TaperModeShadow
-	case TaperModeAB:
-		return TaperModeAB
-	case TaperModeActive, "on", "enabled", "enable", "live", "enforce", "true", "1":
-		return TaperModeActive
-	default:
+	res, err := DecideModelTaperPolicy(DecideModelTaperPolicyInput{
+		Mode: "normalize_mode",
+		Raw:  waveCLowerTrimExact(raw),
+	})
+	if err != nil || res == "none" {
 		return ""
 	}
+	return res
 }
 
 func normalizeConfThreshold(v, def float64) float64 {

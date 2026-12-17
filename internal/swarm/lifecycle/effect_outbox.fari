@@ -1,0 +1,15 @@
+fari 2
+# External effect namespace allowlist for lifecycle.IsValidEffectNamespace.
+# Go normalizes with strings.ToLower(strings.TrimSpace(ns)) before encoding.
+
+input namespace ""
+
+set valid_namespaces "blackboard accord_actuation comlink_dispatch webhook ci release git_push"
+
+valid = match namespace
+    in valid_namespaces -> "yes"
+    _                   -> "no"
+end
+
+choice = a <say> $valid
+serve /valid $choice

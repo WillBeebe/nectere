@@ -465,7 +465,23 @@ func classifyTaperCategoryAndGroup(label, enum, requested string, readOnly, allo
 }
 
 func isMemberHardPinnedFromTaper(mem *MemberRecord) bool {
-	return mem != nil && mem.ExplicitModelPin && !mem.AllowSpillover
+	in := DecideModelTaperInput{
+		Mode:                "hard_pinned",
+		MemPresent:          fariBoolGlyph(mem != nil),
+		ExplicitPin:         fariBoolFalse,
+		AllowSpill:          fariBoolFalse,
+		UsesVerifierReserve: fariBoolFalse,
+		IsExecConv:          fariBoolFalse,
+		StartProtected:      fariBoolFalse,
+		IsComlink:           fariBoolFalse,
+		ParentMidComlink:    fariBoolFalse,
+	}
+	if mem != nil {
+		in.ExplicitPin = fariBoolGlyph(mem.ExplicitModelPin)
+		in.AllowSpill = fariBoolGlyph(mem.AllowSpillover)
+	}
+	res, err := DecideModelTaper(in)
+	return err == nil && res == "yes"
 }
 
 // isMemberProtectedFromStartTaper gates task-start routing and taper trial recording.
@@ -473,31 +489,46 @@ func isMemberHardPinnedFromTaper(mem *MemberRecord) bool {
 // task_dispatch without needing local LS session state); coordinators, verifiers,
 // and zero-token/exec members remain unconditionally excluded.
 func isMemberProtectedFromStartTaper(mem *MemberRecord) bool {
-	if mem == nil || mem.State == MemberStateKilled {
-		return true
+	in := DecideModelTaperInput{
+		Mode:                "start_protected",
+		MemPresent:          fariBoolGlyph(mem != nil),
+		ExplicitPin:         fariBoolFalse,
+		AllowSpill:          fariBoolFalse,
+		UsesVerifierReserve: fariBoolFalse,
+		IsExecConv:          fariBoolFalse,
+		StartProtected:      fariBoolFalse,
+		IsComlink:           fariBoolFalse,
+		ParentMidComlink:    fariBoolFalse,
 	}
-	if mem.Name == RoleCoordinator || mem.Role == RoleCoordinator || mem.Role == RoleVerifier || UsesVerifierReserve(mem.QuotaClass, mem.Role) {
-		return true
+	if mem != nil {
+		in.MemState = waveCExactASCII(mem.State)
+		in.MemName = waveCExactASCII(mem.Name)
+		in.MemRole = waveCExactASCII(mem.Role)
+		in.MemTransport = waveCExactASCII(mem.Transport)
+		in.UsesVerifierReserve = fariBoolGlyph(UsesVerifierReserve(mem.QuotaClass, mem.Role))
+		in.EffQc = waveCExactASCII(EffectiveQuotaClass(mem.QuotaClass, mem.Role))
+		in.IsExecConv = fariBoolGlyph(activeconv.IsExecConvID(mem.ConversationID))
 	}
-	if mem.Transport == TransportExec ||
-		EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken ||
-		activeconv.IsExecConvID(mem.ConversationID) {
-		return true
-	}
-	return false
+	res, err := DecideModelTaper(in)
+	return err == nil && res == "yes"
 }
 
 // isMemberProtectedFromTaper excludes coordinators, verifiers, and zero-token/exec
 // members from mid-task tapering, and excludes remote Comlink workers whenever
 // pol.ParentMidTaskComlinkEnabled is false.
 func isMemberProtectedFromTaper(mem *MemberRecord, pol DynamicModelPolicy) bool {
-	if isMemberProtectedFromStartTaper(mem) {
-		return true
-	}
-	if isComlinkMember(mem) {
-		return !pol.ParentMidTaskComlinkEnabled
-	}
-	return false
+	res, err := DecideModelTaper(DecideModelTaperInput{
+		Mode:                "mid_protected",
+		MemPresent:          fariBoolFalse,
+		ExplicitPin:         fariBoolFalse,
+		AllowSpill:          fariBoolFalse,
+		UsesVerifierReserve: fariBoolFalse,
+		IsExecConv:          fariBoolFalse,
+		StartProtected:      fariBoolGlyph(isMemberProtectedFromStartTaper(mem)),
+		IsComlink:           fariBoolGlyph(isComlinkMember(mem)),
+		ParentMidComlink:    fariBoolGlyph(pol.ParentMidTaskComlinkEnabled),
+	})
+	return err == nil && res == "yes"
 }
 
 func (c *dynamicModelController) currentMemberTokenUsage(ls *liveSwarm, mem *MemberRecord) (usage lsclient.TokenUsage, ok bool, isRemote bool) {

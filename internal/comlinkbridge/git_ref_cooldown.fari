@@ -1,0 +1,56 @@
+fari 2
+# Local git URL and peer git_ref fetch failure classification.
+# Go trims/lowercases, sanitizes non-printable-ASCII bytes, and chunks text past 2,048 bytes.
+
+input mode       "local_url"
+input text       ""
+input prior_req  0
+input prior_skip 0
+input prior_err  0
+
+set local_prefixes "/ file://"
+phrases req_phrase "git fetch remote ref"
+phrases skip_phrases "couldn't find remote ref, could not find remote ref"
+phrases err_phrases "exit status 128, login required, remote helper, authentication failed, could not read from remote, permission denied, terminal prompts disabled, unable to access, does not appear to be a git repository, not a git repository, no such remote, expired, 401 unauthorized, 403 forbidden"
+
+if mode == "local_url"
+    loc = match text
+        empty                 -> "yes"
+        starts local_prefixes -> "yes"
+        _                     -> "no"
+    end
+    f_loc = a <say> $loc
+    serve /local_url $f_loc
+else
+    if mode == "fetch_failure"
+        has_req = match prior_req | text
+            1 | _                   -> "yes"
+            _ | contains req_phrase -> "yes"
+            _ | _                   -> "no"
+        end
+        has_skip = match prior_skip | text
+            1 | _                     -> "yes"
+            _ | contains skip_phrases -> "yes"
+            _ | _                     -> "no"
+        end
+        has_err = match prior_err | text
+            1 | _                    -> "yes"
+            _ | contains err_phrases -> "yes"
+            _ | _                    -> "no"
+        end
+        res = match has_req | has_skip | has_err
+            "yes" | "no" | "yes" -> "yes"
+            _     | _    | _     -> "no"
+        end
+        f_req = a <say> $has_req
+        serve /req $f_req
+        f_skip = a <say> $has_skip
+        serve /skip $f_skip
+        f_err = a <say> $has_err
+        serve /err $f_err
+        f_res = a <say> $res
+        serve /fetch_failure $f_res
+    else
+        fail "unknown git_ref_cooldown mode"
+    end
+end

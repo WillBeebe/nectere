@@ -324,19 +324,11 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 }
 
 func isWaitForTerminalTaskStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case TaskStatusAccepted,
-		TaskStatusRejected,
-		TaskStatusIncomplete,
-		TaskStatusSkipped,
-		TaskStatusCancelled,
-		TaskStatusSuperseded,
-		TaskStatusBypassed,
-		TaskStatusBlocked:
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "waitfor_terminal"
+	in.S1 = fariStr(status, true)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 func taskStatusMatchesOutcome(status string, want nex.TaskOutcome) bool {

@@ -12,7 +12,30 @@ type Progress struct {
 }
 
 // Live retains first-token evidence even when a poll misses a streaming flag.
-func (p Progress) Live() bool { return p.Streaming || p.FirstTokenAt != "" }
+func (p Progress) Live() bool {
+	in := DefaultDecideProgressLiveInput()
+	if p.Streaming {
+		in.Streaming = []uint16{1}
+	}
+	if p.FirstTokenAt != "" {
+		if len(p.FirstTokenAt) <= 2048 && isPrintableASCIIPoll(p.FirstTokenAt) {
+			in.FirstTokenAt = p.FirstTokenAt
+		} else {
+			in.FirstTokenAt = "nonempty"
+		}
+	}
+	res, err := DecideProgressLive(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIIPoll(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
 
 type Limits struct {
 	SilentMax time.Duration

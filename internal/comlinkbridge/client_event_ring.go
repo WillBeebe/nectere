@@ -44,12 +44,11 @@ func NewEventRing(capSize int) *EventRing {
 }
 
 func isTelemetryOp(op string) bool {
-	switch op {
-	case OpHostHeartbeat, OpHostCapacity, OpBoardDelta, OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceDigest:
-		return true
-	default:
+	if !bridgeAPrintableASCII(op) {
 		return false
 	}
+	out, err := DecideBridgeATelemetryOp(DecideBridgeATelemetryOpInput{Op: op})
+	return err == nil && out == "yes"
 }
 
 // isTelemetryEvent classifies inbound Comlink events into droppable telemetry

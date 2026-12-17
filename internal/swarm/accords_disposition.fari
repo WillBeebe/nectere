@@ -1,0 +1,31 @@
+fari 2
+# Accord option disposition classification for swarm.mapDisposition.
+# Go lowercases, maps non-printable-ASCII bytes to '|', and chunks inputs past
+# 2,048 bytes with 32-byte overlap carrying the highest-precedence prior result.
+# Every keyword, precedence rule, and default lives here.
+
+input prior "continue"
+input text ""
+
+phrases kw_remediate "revis, remediat, fix"
+phrases kw_retry "retry"
+phrases kw_hold "hold, pause"
+phrases kw_refuse "refus, reject, block, abort"
+phrases kw_renegotiate "renegotiat"
+
+out = match prior | text
+    "remediate"   | _                       -> "remediate"
+    _             | contains kw_remediate   -> "remediate"
+    "retry"       | _                       -> "retry"
+    _             | contains kw_retry       -> "retry"
+    "hold"        | _                       -> "hold"
+    _             | contains kw_hold        -> "hold"
+    "refuse"      | _                       -> "refuse"
+    _             | contains kw_refuse      -> "refuse"
+    "renegotiate" | _                       -> "renegotiate"
+    _             | contains kw_renegotiate -> "renegotiate"
+    _             | _                       -> "continue"
+end
+
+choice = a <say> $out
+serve /out $choice

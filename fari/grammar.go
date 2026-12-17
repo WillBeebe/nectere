@@ -5,7 +5,7 @@ import "errors"
 // Validate both outgoing and incoming speech against the same local prefix.
 func (s *Stream) check(t turn) error {
 	n := len(t.Tokens)
-	if t.Tokens == nil || n > MaxTokens || !hexOfSize(t.Salt, 16) {
+	if t.Tokens == nil || n > s.limits.maxTokens || !hexOfSize(t.Salt, 16) {
 		return errors.New("fari: invalid token list or salt")
 	}
 	ref, found := s.frames[t.ReplyTo]
@@ -18,7 +18,7 @@ func (s *Stream) check(t turn) error {
 			return errors.New("fari: part requires tokens and cancel requires none")
 		}
 		if p, open := s.pending[t.From]; open {
-			if t.ReplyTo != p.last || len(p.tokens)+n > MaxStreamTokens {
+			if t.ReplyTo != p.last || len(p.tokens)+n > s.limits.maxStreamTokens {
 				return errors.New("fari: wrong continuation or too many tokens")
 			}
 			return nil

@@ -1,0 +1,10 @@
+{
+  "package": "placement",
+  "programs": [
+    {
+      "source": "task_tier.fari",
+      "func": "ClassifyTaskTier",
+      "output": "task_tier_gen.go"
+    }
+  ]
+}

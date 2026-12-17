@@ -1,0 +1,15 @@
+fari 2
+# Comlink remote-control operation allowlist for remote_control_ops.
+# Go passes exact ASCII ops or a non-matching sentinel for non-ASCII/over-long inputs.
+
+input op ""
+
+set remote_control_ops "swarm_list swarm_list_resp swarm_init swarm_init_resp swarm_join swarm_join_resp swarm_rpc swarm_rpc_resp member_wake operator_read operator_read_resp"
+
+allowed = match op
+    in remote_control_ops -> "yes"
+    _                     -> "no"
+end
+
+out = a <say> $allowed
+serve /allowed $out

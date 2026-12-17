@@ -1,0 +1,36 @@
+fari 2
+# Quota family normalization ("none" maps to "") and bucket unit inference
+# for resources/admission.go.
+
+input mode "family"
+input family ""
+input bid ""
+input prior_wtu 0
+
+set supported_families "google anthropic"
+phrases wtu_phrases "wtu"
+
+norm_family = match mode | family
+    "family" | in supported_families -> family
+    _        | _                     -> "none"
+end
+
+has_wtu = match prior_wtu | bid
+    1 | _                    -> "yes"
+    _ | contains wtu_phrases -> "yes"
+    _ | _                    -> "no"
+end
+
+unit = match mode | has_wtu
+    "unit" | "yes" -> "WTU"
+    _      | _     -> "calls"
+end
+
+f_fam = a <say> $norm_family
+serve /family $f_fam
+
+f_wtu = a <say> $has_wtu
+serve /wtu $f_wtu
+
+f_unit = a <say> $unit
+serve /unit $f_unit

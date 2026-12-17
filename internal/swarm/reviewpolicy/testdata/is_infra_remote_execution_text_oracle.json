@@ -1,0 +1,312 @@
+{
+  "version": 1,
+  "site": "isInfraRemoteExecutionText",
+  "cases": [
+    {
+      "id": "direct_00",
+      "text": "msg: fail-closed dissent: remote verifier",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_01",
+      "text": "msg: remote verifier execution failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_02",
+      "text": "msg: remote verifier dispatch failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_03",
+      "text": "msg: remote verifier startcascade failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_04",
+      "text": "msg: remote verifier sendusercascademessage failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_05",
+      "text": "msg: remote verifier executor error",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_06",
+      "text": "msg: remote verifier code_sync",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_07",
+      "text": "msg: remote verifier returned empty reply",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_08",
+      "text": "msg: remote verifier provided no assessment",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_09",
+      "text": "msg: dispatchremotereview",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_10",
+      "text": "msg: review dispatch failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "direct_11",
+      "text": "msg: review_request failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_bare",
+      "text": "remote verifier responded lgtm",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "rv_cue_00",
+      "text": "remote verifier -> failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_01",
+      "text": "remote verifier -> failure",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_02",
+      "text": "remote verifier -> error",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_03",
+      "text": "remote verifier -> timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_04",
+      "text": "remote verifier -> timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_05",
+      "text": "remote verifier -> offline",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_06",
+      "text": "remote verifier -> unavailable",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_07",
+      "text": "remote verifier -> unreachable",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_08",
+      "text": "remote verifier -> dispatch fail",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_09",
+      "text": "remote verifier -> dispatch error",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_10",
+      "text": "remote verifier -> dispatch timeout",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_11",
+      "text": "remote verifier -> dispatch timed out",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_12",
+      "text": "remote verifier -> failed to dispatch",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_13",
+      "text": "remote verifier -> unable to dispatch",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_14",
+      "text": "remote verifier -> cannot dispatch",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_15",
+      "text": "remote verifier -> could not dispatch",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_16",
+      "text": "remote verifier -> empty reply",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_17",
+      "text": "remote verifier -> no assessment",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_18",
+      "text": "remote verifier -> not found",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_19",
+      "text": "remote verifier -> disconnected",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_20",
+      "text": "remote verifier -> crashed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rv_cue_21",
+      "text": "remote verifier -> panicked",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "rw_cue_false",
+      "text": "remote worker execution failed",
+      "is_failed_safely": false,
+      "want": false
+    },
+    {
+      "id": "rw_bare_true",
+      "text": "remote worker completed",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "rw_cue_00",
+      "text": "remote worker encountered execution failed",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_01",
+      "text": "remote worker encountered dispatch failed",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_02",
+      "text": "remote worker encountered startcascade failed",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_03",
+      "text": "remote worker encountered sendusercascademessage failed",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_04",
+      "text": "remote worker encountered reverse code_sync failed",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_05",
+      "text": "remote worker encountered worktree setup failed",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_06",
+      "text": "remote worker encountered executor error",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_07",
+      "text": "remote worker encountered empty reply",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_08",
+      "text": "remote worker encountered timed out",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "rw_cue_09",
+      "text": "remote worker encountered timeout",
+      "is_failed_safely": true,
+      "want": true
+    },
+    {
+      "id": "long_rv_cue_far",
+      "text": "remote verifier zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz panicked",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "boundary_2048_cross",
+      "text": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzremote verifier sendusercascademessage failed",
+      "is_failed_safely": false,
+      "want": true
+    },
+    {
+      "id": "invalid_utf8_broken",
+      "text": "remote�verifier crashed",
+      "is_failed_safely": true,
+      "want": false
+    },
+    {
+      "id": "empty",
+      "text": "",
+      "is_failed_safely": true,
+      "want": false
+    }
+  ]
+}

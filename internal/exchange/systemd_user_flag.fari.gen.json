@@ -1,0 +1,11 @@
+{
+  "package": "exchange",
+  "programs": [
+    {
+      "source": "systemd_user_flag.fari",
+      "func": "DecideSystemdUserFlagUnsupported",
+      "route": "/unsupported",
+      "output": "systemd_user_flag_gen.go"
+    }
+  ]
+}

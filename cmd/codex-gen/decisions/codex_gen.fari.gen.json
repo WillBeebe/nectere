@@ -1,0 +1,11 @@
+{
+  "package": "decisions",
+  "programs": [
+    {
+      "source": "codex_gen_decisions.fari",
+      "func": "DecideCodexGen",
+      "route": "/result",
+      "output": "codex_gen_decisions_gen.go"
+    }
+  ]
+}

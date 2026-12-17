@@ -1,0 +1,54 @@
+fari 2
+# Model taper protection decisions:
+#   mode="hard_pinned": isMemberHardPinnedFromTaper
+#   mode="start_protected": isMemberProtectedFromStartTaper
+#   mode="mid_protected": isMemberProtectedFromTaper
+
+input mode                  "hard_pinned"
+input mem_present           <00>
+input explicit_pin          <00>
+input allow_spill           <00>
+input mem_state             ""
+input mem_name              ""
+input mem_role              ""
+input mem_transport         ""
+input uses_verifier_reserve <00>
+input eff_qc                ""
+input is_exec_conv          <00>
+input start_protected       <00>
+input is_comlink            <00>
+input parent_mid_comlink    <00>
+
+if mode == "hard_pinned"
+    res = match mem_present | explicit_pin | allow_spill
+        <01> | <01> | <00> -> "yes"
+        _    | _    | _    -> "no"
+    end
+    f = a <say> $res
+    serve /result $f
+else
+    if mode == "start_protected"
+        res = match mem_present | mem_state | mem_name | mem_role | mem_transport | uses_verifier_reserve | eff_qc | is_exec_conv
+            <00> | _        | _             | _             | _      | _    | _            | _    -> "yes"
+            _    | "killed" | _             | _             | _      | _    | _            | _    -> "yes"
+            _    | _        | "coordinator" | _             | _      | _    | _            | _    -> "yes"
+            _    | _        | _             | "coordinator" | _      | _    | _            | _    -> "yes"
+            _    | _        | _             | "verifier"    | _      | _    | _            | _    -> "yes"
+            _    | _        | _             | _             | _      | <01> | _            | _    -> "yes"
+            _    | _        | _             | _             | "exec" | _    | _            | _    -> "yes"
+            _    | _        | _             | _             | _      | _    | "zero_token" | _    -> "yes"
+            _    | _        | _             | _             | _      | _    | _            | <01> -> "yes"
+            _    | _        | _             | _             | _      | _    | _            | _    -> "no"
+        end
+        f = a <say> $res
+        serve /result $f
+    else
+        res = match start_protected | is_comlink | parent_mid_comlink
+            <01> | _    | _    -> "yes"
+            _    | <01> | <00> -> "yes"
+            _    | _    | _    -> "no"
+        end
+        f = a <say> $res
+        serve /result $f
+    end
+end

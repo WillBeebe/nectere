@@ -109,10 +109,14 @@ type ModelCandidate struct {
 // CandidateHealthy reports whether c is enabled, unfrozen, below the 429 burst
 // cutoff, and (when !allowDegraded) not congestion-degraded.
 func CandidateHealthy(c ModelCandidate, allowDegraded bool) bool {
-	if c.Disabled || c.BucketFrozen || c.Recent429s >= 2 {
-		return false
-	}
-	return allowDegraded || !c.Degraded
+	res, err := DecideCandidateHealthy(DecideCandidateHealthyInput{
+		Disabled:      fariBoolGlyph(c.Disabled),
+		BucketFrozen:  fariBoolGlyph(c.BucketFrozen),
+		Recent429s:    uint64(max(0, c.Recent429s)),
+		Degraded:      fariBoolGlyph(c.Degraded),
+		AllowDegraded: fariBoolGlyph(allowDegraded),
+	})
+	return err == nil && res == "yes"
 }
 
 func effectiveCandidateQuota(c ModelCandidate) float64 {

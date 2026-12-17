@@ -45,12 +45,11 @@ var (
 
 // IsFabricaOp reports whether op is a cross-host Fabrica compute wire op.
 func IsFabricaOp(op string) bool {
-	switch op {
-	case OpFabricaReserve, OpFabricaExtend, OpFabricaRelease, OpFabricaCapacity, OpFabricaResp:
-		return true
-	default:
+	if !bridgeAPrintableASCII(op) {
 		return false
 	}
+	out, err := DecideBridgeAFabricaOp(DecideBridgeAFabricaOpInput{Op: op})
+	return err == nil && out == "yes"
 }
 
 // FabricaNexumAuth carries a signed Nexum ProtocolV2 claim binding a remote

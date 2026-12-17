@@ -74,7 +74,7 @@ func (e *Endpoint) Send(ctx context.Context, key nex.Identity, kind string, toke
 	if err != nil {
 		return Frame{}, err
 	}
-	wire := append([]byte(Prefix), raw...)
+	wire := append([]byte(e.stream.Prefix()), raw...)
 	clear(raw)
 	defer clear(wire)
 	_, err = e.phone.SendData(ctx, e.stream.callID, wire)
@@ -84,13 +84,14 @@ func (e *Endpoint) Send(ctx context.Context, key nex.Identity, kind string, toke
 	return frame, err
 }
 
-// Handler returns a Comlink data handler for Prefix. Install it via
-// phone.HandleData(Prefix, endpoint.Handler(receive)). For multiple Fari
-// calls on a phone, use one prefix handler that dispatches by call ID.
+// Handler returns a Comlink data handler for stream.Prefix() (Prefix for v0,
+// PrefixV1 for v1). Install it via phone.HandleData(stream.Prefix(), endpoint.Handler(receive)).
+// For multiple Fari calls on a phone, use one prefix handler that dispatches by call ID.
 // The receive callback runs inline and should return promptly.
 func (e *Endpoint) Handler(receive func(Frame)) handset.DataHandler {
+	prefix := []byte(e.stream.Prefix())
 	return func(call string, sender nex.Public, data []byte) (string, error) {
-		body, ok := bytes.CutPrefix(data, []byte(Prefix))
+		body, ok := bytes.CutPrefix(data, prefix)
 		if !ok || call != e.stream.callID || sender.Validate() != nil || sender.ID() != e.peer || receive == nil {
 			return "", errors.New("fari: unexpected call, sender or data frame")
 		}

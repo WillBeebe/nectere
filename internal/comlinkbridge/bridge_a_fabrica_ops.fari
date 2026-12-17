@@ -1,0 +1,15 @@
+fari 2
+# Fabrica cross-host wire op classification for fabrica_ops.IsFabricaOp.
+# Case-sensitive exact match; Go guards length > 2048 or non-printable ASCII as "no".
+
+input op ""
+
+set fabrica_ops "fabrica_reserve fabrica_extend fabrica_release fabrica_capacity fabrica_resp"
+
+fabrica = match op
+    in fabrica_ops -> "yes"
+    _              -> "no"
+end
+
+res = a <say> $fabrica
+serve /fabrica $res

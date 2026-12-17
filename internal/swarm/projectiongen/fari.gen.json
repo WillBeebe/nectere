@@ -1,0 +1,11 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "../state_dirty_projection.fari",
+      "func": "DirtySnapshotChoice",
+      "route": "/snapshot",
+      "output": "../state_dirty_projection_gen.go"
+    }
+  ]
+}

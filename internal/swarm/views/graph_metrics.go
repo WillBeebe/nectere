@@ -482,14 +482,25 @@ func parseCreatedTaskCount(e model.BoardEntry, snap *SwarmSnapshot) int {
 }
 
 func isSurgeryBoardAction(action string) bool {
-	switch action {
-	case "task_skipped", "task_superseded", "task_cancelled", "task_split",
-		"task_rewired", "task_updated", "task_held", "task_resumed",
-		"swarm_paused", "swarm_resumed":
-		return true
-	default:
-		return false
+	in := DefaultDecideSurgeryBoardActionInput()
+	if len(action) <= 2048 {
+		valid := true
+		for i := 0; i < len(action); i++ {
+			if action[i] < 0x20 || action[i] > 0x7E {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			in.Action = action
+		} else {
+			in.Action = "__invalid__"
+		}
+	} else {
+		in.Action = "__invalid__"
 	}
+	res, err := DecideSurgeryBoardAction(in)
+	return err == nil && res == "yes"
 }
 
 func isCoordinatorBoardAuthor(author string, snap *SwarmSnapshot) bool {

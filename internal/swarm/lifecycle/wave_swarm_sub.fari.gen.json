@@ -1,0 +1,23 @@
+{
+  "package": "lifecycle",
+  "programs": [
+    {
+      "source": "dependencies.fari",
+      "func": "DecideLifecycleStatus",
+      "route": "/match",
+      "output": "dependencies_gen.go"
+    },
+    {
+      "source": "effect_outbox.fari",
+      "func": "DecideEffectNamespace",
+      "route": "/valid",
+      "output": "effect_outbox_gen.go"
+    },
+    {
+      "source": "surgery_validation.fari",
+      "func": "DecideSurgeryEligibility",
+      "route": "/allowed",
+      "output": "surgery_validation_gen.go"
+    }
+  ]
+}

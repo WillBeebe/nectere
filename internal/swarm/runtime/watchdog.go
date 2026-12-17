@@ -269,16 +269,17 @@ func (w *Watchdog) Stop() {
 }
 
 func closedPermissionPolicy(policy string) string {
-	switch policy {
-	case schema.PermissionPolicyYOLO:
-		return schema.PermissionPolicyYOLO
-	case schema.PermissionPolicyBoundedResearch:
-		return schema.PermissionPolicyBoundedResearch
-	case schema.PermissionPolicyStrict:
-		return schema.PermissionPolicyStrict
-	default:
+	in := DefaultDecideClosedPermissionPolicyInput()
+	if len(policy) <= 2048 {
+		in.Policy = policy
+	} else {
+		in.Policy = "__invalid__"
+	}
+	res, err := DecideClosedPermissionPolicy(in)
+	if err != nil {
 		return "other"
 	}
+	return res
 }
 
 func (w *Watchdog) Tick() bool {

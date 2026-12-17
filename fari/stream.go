@@ -1,7 +1,7 @@
-// Package fari implements the signed Fari v0 conversation protocol. Both
-// endpoints pin the same call, vocabulary and ordered pair of signing keys.
-// The application carries the signed envelopes over an encrypted channel
-// and decides what the tokens mean. A verified frame grants no authority.
+// Package fari implements the signed Fari conversation protocol (v0 and v1).
+// Both endpoints pin the same protocol, call, vocabulary and ordered pair of
+// signing keys. The application carries the signed envelopes over an encrypted
+// channel and decides what the tokens mean. A verified frame grants no authority.
 package fari
 
 import (
@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -20,17 +21,48 @@ import (
 )
 
 const (
-	// Protocol identifies the signed record format.
+	// Protocol identifies the signed Fari v0 record format.
 	Protocol = "fari/stream/v0"
-	// Prefix selects Fari envelopes in a Comlink binary data channel.
+	// ProtocolV0 aliases Protocol for callers selecting versions explicitly.
+	ProtocolV0 = Protocol
+	// ProtocolV1 identifies the scaled Fari 2 signed record format.
+	ProtocolV1 = "fari/stream/v1"
+	// Prefix selects Fari v0 envelopes in a Comlink binary data channel.
 	Prefix = Protocol + "\n"
-	// MaxTokens limits one wire frame.
+	// PrefixV0 aliases Prefix for callers selecting versions explicitly.
+	PrefixV0 = Prefix
+	// PrefixV1 selects Fari v1 envelopes in a Comlink binary data channel.
+	PrefixV1 = ProtocolV1 + "\n"
+	// MaxTokens limits one v0 wire frame.
 	MaxTokens = 256
-	// MaxStreamTokens limits a complete multipart utterance.
+	// MaxTokensV1 limits one v1 wire frame.
+	MaxTokensV1 = 4096
+	// MaxStreamTokens limits a complete v0 multipart utterance.
 	MaxStreamTokens = 4096
-	// A canonical envelope with 256 five-digit tokens fits in 2 KiB.
+	// MaxStreamTokensV1 limits a complete v1 multipart utterance.
+	MaxStreamTokensV1 = 65536
+	// A canonical v0 envelope with 256 five-digit tokens fits in 2 KiB.
 	maxEnvelope = 2048
+	// A canonical v1 envelope with 4,096 five-digit tokens fits in 32 KiB.
+	maxEnvelopeV1 = 32 << 10
 )
+
+type streamLimits struct {
+	maxTokens       int
+	maxStreamTokens int
+	maxEnvelope     int
+}
+
+func limitsForProtocol(protocol string) (streamLimits, error) {
+	switch protocol {
+	case ProtocolV0:
+		return streamLimits{maxTokens: MaxTokens, maxStreamTokens: MaxStreamTokens, maxEnvelope: maxEnvelope}, nil
+	case ProtocolV1:
+		return streamLimits{maxTokens: MaxTokensV1, maxStreamTokens: MaxStreamTokensV1, maxEnvelope: maxEnvelopeV1}, nil
+	default:
+		return streamLimits{}, errors.New("fari: unknown stream protocol")
+	}
+}
 
 // Frame is a verified turn. Sender is the author's Nexum public ID. An end
 // frame contains the assembled tokens. Parts are provisional until then.
@@ -64,11 +96,13 @@ type parts struct {
 	tokens []uint16
 }
 
-// Stream is one endpoint's in-memory replica. Construct with New. Methods
-// are safe for concurrent access. The application must serialize turns
-// across the pair and use a fresh call after uncertain delivery.
+// Stream is one endpoint's in-memory replica. Construct with New, NewV1 or
+// NewWithProtocol. Methods are safe for concurrent access. The application must
+// serialize turns across the pair and use a fresh call after uncertain delivery.
 type Stream struct {
 	mu       sync.RWMutex
+	protocol string
+	limits   streamLimits
 	callID   string
 	ledger   string
 	authors  map[string]string
@@ -79,20 +113,36 @@ type Stream struct {
 	answered map[string]bool
 }
 
-// New pins the call ID, prebound vocabulary digest (64 hex characters) and
-// authors a and b in that order. The caller must obtain these independently
-// of the messages it is verifying.
+// New pins a fari/stream/v0 stream with the call ID, prebound vocabulary digest
+// (64 hex characters) and authors a and b in that order. The caller must obtain
+// these independently of the messages it is verifying.
 func New(callID, bundle string, a, b nex.Public) (*Stream, error) {
+	return NewWithProtocol(ProtocolV0, callID, bundle, a, b)
+}
+
+// NewV1 pins a fari/stream/v1 stream with 16x frame, stream and envelope limits.
+// v0 and v1 streams are domain-separated and cannot cross-verify.
+func NewV1(callID, bundle string, a, b nex.Public) (*Stream, error) {
+	return NewWithProtocol(ProtocolV1, callID, bundle, a, b)
+}
+
+// NewWithProtocol pins a stream for protocol (ProtocolV0 or ProtocolV1).
+func NewWithProtocol(protocol, callID, bundle string, a, b nex.Public) (*Stream, error) {
+	lim, err := limitsForProtocol(protocol)
+	if err != nil {
+		return nil, err
+	}
 	if !utf8.ValidString(callID) || strings.TrimSpace(callID) == "" || !hexOfSize(bundle, 32) {
 		return nil, errors.New("fari: expected a call ID and SHA-256 bundle digest")
 	}
-	ledger := nex.Hash([]string{Protocol, callID, bundle, a.ID(), b.ID()})
+	ledger := nex.Hash([]string{protocol, callID, bundle, a.ID(), b.ID()})
 	graph, err := decision.New(ledger, []nex.Public{a, b})
 	if err != nil {
 		return nil, err
 	}
 	return &Stream{
-		callID: callID, ledger: ledger, authors: map[string]string{"a": a.ID(), "b": b.ID()}, graph: graph,
+		protocol: protocol, limits: lim, callID: callID, ledger: ledger,
+		authors: map[string]string{"a": a.ID(), "b": b.ID()}, graph: graph,
 		frames: make(map[string]Frame), pending: make(map[string]parts), answered: make(map[string]bool),
 	}, nil
 }
@@ -114,8 +164,8 @@ func (s *Stream) Sign(key nex.Identity, kind string, tokens []uint16, replyTo st
 }
 
 func (s *Stream) sign(localID string, key nex.Identity, kind string, tokens []uint16, replyTo string) ([]byte, Frame, error) {
-	if len(tokens) > MaxTokens {
-		return nil, Frame{}, errors.New("fari: frame exceeds 256 tokens")
+	if len(tokens) > s.limits.maxTokens {
+		return nil, Frame{}, fmt.Errorf("fari: frame exceeds %d tokens", s.limits.maxTokens)
 	}
 	pub, err := key.Public()
 	if err != nil {
@@ -148,6 +198,9 @@ func (s *Stream) sign(localID string, key nex.Identity, kind string, tokens []ui
 	if err != nil {
 		return nil, Frame{}, err
 	}
+	if len(raw) > s.limits.maxEnvelope {
+		return nil, Frame{}, fmt.Errorf("fari: envelope exceeds %d bytes", s.limits.maxEnvelope)
+	}
 	frame, err := s.admit(t, node)
 	if err != nil {
 		return nil, Frame{}, err
@@ -159,7 +212,7 @@ func (s *Stream) sign(localID string, key nex.Identity, kind string, tokens []ui
 // Nexum public ID and this endpoint's history. Failure leaves it unchanged.
 func (s *Stream) Open(senderID string, data []byte) (Frame, error) {
 	var e envelope
-	if len(data) > maxEnvelope || json.Unmarshal(data, &e) != nil {
+	if len(data) > s.limits.maxEnvelope || json.Unmarshal(data, &e) != nil {
 		return Frame{}, errors.New("fari: invalid envelope")
 	}
 	// Reject unknown or duplicate fields, aliases and null token elements.
@@ -181,7 +234,7 @@ func (s *Stream) Open(senderID string, data []byte) (Frame, error) {
 func (s *Stream) record(t turn) decision.Record {
 	author := s.authors[t.From]
 	r := decision.Record{
-		Ledger: s.ledger, Author: author, Scope: nex.Hash([]string{Protocol, t.From}),
+		Ledger: s.ledger, Author: author, Scope: nex.Hash([]string{s.protocol, t.From}),
 		Content: nex.Hash(struct {
 			Seq  int
 			Turn turn
@@ -229,6 +282,16 @@ func (s *Stream) Root() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.graph.Root()
+}
+
+// Protocol returns the wire protocol identifier pinned to this stream.
+func (s *Stream) Protocol() string {
+	return s.protocol
+}
+
+// Prefix returns the Comlink data-channel prefix for this stream's protocol.
+func (s *Stream) Prefix() string {
+	return s.protocol + "\n"
 }
 
 // CallID returns the original call ID used in this ledger's binding.

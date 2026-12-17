@@ -1,0 +1,10 @@
+{
+  "package": "lineage",
+  "programs": [
+    {
+      "source": "pruning.fari",
+      "func": "DecidePruningPolicy",
+      "output": "pruning_gen.go"
+    }
+  ]
+}

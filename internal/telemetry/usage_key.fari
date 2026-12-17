@@ -1,0 +1,14 @@
+fari 2
+# Closed usage key allowlist for telemetry.usageKey.
+
+input event ""
+
+set allowed_usage_keys "portus_compute_ok portus_compute_error portus_report_ok portus_report_error portus_publish_ok portus_publish_error portus_resumed_bytes portus_resumed_ok testis_ok testis_error forum_ok forum_error concordia_ok concordia_error speculum_outputs speculum_receipts compute_inline_ok compute_detached_ok speculum_verified"
+
+res = match event
+    in allowed_usage_keys -> "yes"
+    _                     -> "no"
+end
+
+f = a <say> $res
+serve /allowed $f

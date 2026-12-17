@@ -1,0 +1,157 @@
+fari 2
+# Decision table for wave_swarm_d (16 pure decision sites in internal/swarm).
+# Go trims/lowercases strings, checks nil pointers, clamps signed ints to uint64,
+# guards strings > 2048 bytes or non-printable-ASCII, and maps result words back.
+
+input mode ""
+input s1 ""
+input s2 ""
+input b1 <00>
+input b2 <00>
+input b3 <00>
+input b4 <00>
+input b5 <00>
+input b6 <00>
+input b7 <00>
+input b8 <00>
+input b9 <00>
+input n1 0
+
+set hazard_actions "remote_dispatch_failed remote_dispatch_interrupted restart_recovery"
+set routing_open_statuses "unclaimed waiting_deps waiting_paths reported"
+set budget_roles "coordinator broker operator"
+set telemetry_terminal_phases "accepted rejected incomplete"
+set waitfor_terminal_statuses "accepted rejected incomplete skipped cancelled superseded bypassed blocked"
+
+set qc_zero_token "zero_token zero-token zerotoken executable deterministic"
+set qc_trivial "trivial lite flash_lite flash-lite scout"
+set qc_standard "standard std broker healer operator actuator"
+set qc_complex "complex accord_compiler accord-compiler"
+set qc_critical "critical orchestrator"
+set qc_verifier "verifier witness auditor"
+set qc_worker "worker default"
+
+set role_verifier "verifier"
+set role_standard "broker healer operator actuator"
+set role_complex "accord_compiler"
+
+set canonical_tiers "trivial standard complex critical"
+
+out = match mode | s1 | s2 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | n1
+    # 1. isActionableSystemHazardAction(action)
+    "hazard_action" | in hazard_actions | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "hazard_action" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 2. isRestartWakeableLocalBase(mem): b1=non_nil, b2=is_coord, b3=is_killed, b4=conv_nonempty, b5=is_remote, b6=pending_wake
+    "restart_base" | _ | _ | <01> | <00> | <00> | <01> | <00> | <00> | _ | _ | _ | _ -> "yes"
+    "restart_base" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 3. isRestartWakeableLocalAssignee(mem): b1..b6 same, b7=waiting_explicit, b8=start_parked, b9=kickoff_delivered
+    "restart_assignee" | _ | _ | <01> | <00> | <00> | <01> | <00> | <00> | <00> | _ | _ | _ -> "yes"
+    "restart_assignee" | _ | _ | <01> | <00> | <00> | <01> | <00> | <00> | <01> | <01> | <00> | _ -> "yes"
+    "restart_assignee" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 4. routingOpen(t): s1=t.Status
+    "routing_open" | in routing_open_statuses | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "routing_open" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 5. canOperateBudgetTransfer(role): s1=lower(trim(role))
+    "budget_transfer" | in budget_roles | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "budget_transfer" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 6. normalizePolicy(p): s1=lower(trim(p))
+    "norm_policy" | "bounded_research" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "bounded_research"
+    "norm_policy" | "strict" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "strict"
+    "norm_policy" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yolo"
+
+    # 7. memberBypassesLocalPathIndex(mem): b1=non_nil, b2=is_worktree, b3=is_comlink
+    "bypass_path_index" | _ | _ | <01> | <01> | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "bypass_path_index" | _ | _ | <01> | _ | <01> | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "bypass_path_index" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 8. memberUsesLocalAIMDQuota(mem): b1=non_nil, b2=is_comlink, b3=is_dispatchable_worker
+    "local_aimd_quota" | _ | _ | <01> | <00> | <01> | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "local_aimd_quota" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 9. isZeroTokenExecMember(mem): b1=non_nil, b2=is_exec_transport, b3=is_style3_agent, s1=lower(trim(quota_class)), s2=lower(trim(role))
+    "zero_token_exec" | _ | _ | <01> | <01> | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "zero_token_exec" | _ | _ | <01> | _ | <01> | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "zero_token_exec" | in qc_zero_token | _ | <01> | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "zero_token_exec" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 10. witnessMinimum(count, strategy, strict): n1=max(0,count), s1=lower(trim(strategy)), b1=strict
+    "witness_min" | _ | _ | <01> | _ | _ | _ | _ | _ | _ | _ | _ | == 0 -> "two"
+    "witness_min" | "cross_family" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | == 0 -> "two"
+    "witness_min" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "keep"
+
+    # 11. upwardCostTierOverride(baseline, predicted): s1=baseline_norm, s2=predicted_norm
+    "upward_tier" | _ | "standard" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "check_std"
+    "upward_tier" | _ | "complex" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "check_cpx"
+    "upward_tier" | _ | "critical" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "check_crt"
+    "upward_tier" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "none"
+
+    # 12. isTerminalTelemetryPhase(status): s1=status
+    "telemetry_terminal" | in telemetry_terminal_phases | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "telemetry_terminal" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 13. NormalizeQuotaClass(qc): s1=lower(trim(qc))
+    "norm_qc" | in qc_zero_token | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "zero_token"
+    "norm_qc" | in qc_trivial | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "trivial"
+    "norm_qc" | in qc_standard | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "standard"
+    "norm_qc" | in qc_complex | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "complex"
+    "norm_qc" | in qc_critical | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "critical"
+    "norm_qc" | in qc_verifier | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "verifier"
+    "norm_qc" | in qc_worker | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "worker"
+    "norm_qc" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "none"
+
+    # 14. EffectiveQuotaClass(quotaClass, role): s1=lower(trim(quotaClass)), s2=lower(trim(role))
+    "eff_qc" | in qc_zero_token | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "zero_token"
+    "eff_qc" | in qc_trivial | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "trivial"
+    "eff_qc" | in qc_standard | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "standard"
+    "eff_qc" | in qc_complex | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "complex"
+    "eff_qc" | in qc_critical | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "critical"
+    "eff_qc" | in qc_verifier | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "verifier"
+    "eff_qc" | in qc_worker | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "worker"
+    "eff_qc" | _ | in role_verifier | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "verifier"
+    "eff_qc" | _ | in role_standard | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "standard"
+    "eff_qc" | _ | in role_complex | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "complex"
+    "eff_qc" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "worker"
+
+    # 15. UsesVerifierReserve(quotaClass, role): s1=lower(trim(quotaClass)), s2=lower(trim(role))
+    "uses_verifier_reserve" | in qc_verifier | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "uses_verifier_reserve" | in qc_zero_token | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+    "uses_verifier_reserve" | in qc_trivial | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+    "uses_verifier_reserve" | in qc_standard | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+    "uses_verifier_reserve" | in qc_complex | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+    "uses_verifier_reserve" | in qc_critical | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+    "uses_verifier_reserve" | in qc_worker | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+    "uses_verifier_reserve" | _ | in role_verifier | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "uses_verifier_reserve" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # 16. isWaitForTerminalTaskStatus(status): s1=lower(trim(status))
+    "waitfor_terminal" | in waitfor_terminal_statuses | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "yes"
+    "waitfor_terminal" | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "no"
+
+    # Wildcard fallback
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ -> "none"
+end
+
+# Resolve upward_tier rank comparison in Fari:
+# check_std: predicted="standard" (rank 2) > max(baseline_rank, 1) iff baseline is not standard/complex/critical
+# check_cpx: predicted="complex" (rank 3) > max(baseline_rank, 1) iff baseline is not complex/critical
+# check_crt: predicted="critical" (rank 4) > max(baseline_rank, 1) iff baseline is not critical
+final = match out | s1
+    "check_std" | "standard" -> "none"
+    "check_std" | "complex" -> "none"
+    "check_std" | "critical" -> "none"
+    "check_std" | _ -> "standard"
+    "check_cpx" | "complex" -> "none"
+    "check_cpx" | "critical" -> "none"
+    "check_cpx" | _ -> "complex"
+    "check_crt" | "critical" -> "none"
+    "check_crt" | _ -> "critical"
+    _ | _ -> out
+end
+
+f_out = a <say> $final
+serve /out $f_out

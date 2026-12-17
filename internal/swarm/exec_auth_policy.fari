@@ -1,0 +1,15 @@
+fari 2
+# Style #3 executable agent classification.
+# Go trims and lowercases agentName before calling this program.
+
+input agent ""
+
+set style3_agents "zero-token-gate-witness crypto-proof-verifier throughput-pacer-daemon tree-budget-treasurer"
+
+verdict = match agent
+    in style3_agents -> "yes"
+    _ -> "no"
+end
+
+choice = a <say> $verdict
+serve /verdict $choice

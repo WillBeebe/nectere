@@ -1,0 +1,30 @@
+{
+  "package": "swarm",
+  "programs": [
+    {
+      "source": "decisions_cost_tier.fari",
+      "func": "DecideCanonicalCostTier",
+      "output": "decisions_cost_tier_gen.go"
+    },
+    {
+      "source": "decisions_traffic_source.fari",
+      "func": "DecideTrafficSource",
+      "output": "decisions_traffic_source_gen.go"
+    },
+    {
+      "source": "exec_auth_policy.fari",
+      "func": "DecideStyle3ExecutableAgent",
+      "output": "exec_auth_policy_gen.go"
+    },
+    {
+      "source": "host_model_markers.fari",
+      "func": "DecideHostModelMarker",
+      "output": "host_model_markers_gen.go"
+    },
+    {
+      "source": "lineage_tool_policy.fari",
+      "func": "DecideLineageToolPolicy",
+      "output": "lineage_tool_policy_gen.go"
+    }
+  ]
+}

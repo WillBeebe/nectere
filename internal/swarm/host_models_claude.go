@@ -30,12 +30,12 @@ func stripClaudeEffortSuffix(query string) string {
 }
 
 func isBareClaudeCLIAlias(low string) bool {
-	switch low {
-	case "haiku", "sonnet", "opus", "sonnet[1m]", "opus[1m]":
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideHostModelMarkerInput()
+	in.Mode = "bare_claude"
+	in.Text = fariExactASCIIToken(low)
+	in.AllowExact = 1
+	res, err := DecideHostModelMarker(in)
+	return err == nil && res.Verdict == "yes"
 }
 
 func hasNonClaudeModelMarker(s string) bool {

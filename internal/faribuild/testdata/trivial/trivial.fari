@@ -1,0 +1,14 @@
+fari 1
+# Trivial test program verifying multi-target discovery and compilation.
+input <01>
+
+probe = a <say> $input
+allow = b <echo><08> @probe
+
+if probe == allow
+    reply = a <refer> "yes" @allow
+    serve /decide $reply
+else
+    reply = a <refer> "no" @allow
+    serve /decide $reply
+end

@@ -1,0 +1,30 @@
+fari 2
+# Decision logic for internal/harness/codex (approvalDecisionForMethod).
+# Go uppercases scope, sanitizes non-printable ASCII to '|', and chunks
+# scope > 2048 bytes passing PriorSession across overlapping chunks.
+
+input method ""
+input allow <00>
+input scope ""
+input prior_session <00>
+
+set legacy_methods "execCommandApproval applyPatchApproval"
+set session_tokens "SESSION ALWAYS"
+
+session = match prior_session | scope
+    <01> | _                      -> <01>
+    _    | contains session_tokens -> <01>
+    _    | _                      -> <00>
+end
+
+outcome = match method | allow | session
+    in legacy_methods | <00> | _    -> "denied"
+    in legacy_methods | <01> | <01> -> "approved_for_session"
+    in legacy_methods | <01> | _    -> "approved"
+    _                 | <00> | _    -> "decline"
+    _                 | <01> | <01> -> "acceptForSession"
+    _                 | _    | _    -> "accept"
+end
+
+out = a <say> $outcome
+serve /result $out

@@ -322,7 +322,22 @@ func isMCPStepType(shortType string, step map[string]any) bool {
 }
 
 func isReadOnlyMCPStepType(shortType string) bool {
-	return shortType == "READ_MCP_RESOURCE" || shortType == "LIST_MCP_RESOURCES"
+	if len(shortType) > 2048 || !isPrintableASCIIStep(shortType) {
+		return false
+	}
+	in := DefaultDecideReadOnlyMCPStepTypeInput()
+	in.StepType = shortType
+	res, err := DecideReadOnlyMCPStepType(in)
+	return err == nil && res == "yes"
+}
+
+func isPrintableASCIIStep(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func isEditStepType(shortType string, step map[string]any) bool {

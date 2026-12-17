@@ -76,15 +76,7 @@ func IsOpenCodeModelID(s string) bool {
 }
 
 func hasNonOpenCodeInternalMarker(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return false
-	}
-	if hasAntigravityModelMarker(trimmed) {
-		return true
-	}
-	low := strings.ToLower(trimmed)
-	return strings.HasPrefix(low, "composer-") || low == "composer"
+	return evalHostModelMarkerText("non_opencode", s)
 }
 
 // IsOpenCodeModelCatalog reports whether models represents an OpenCode catalog.

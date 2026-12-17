@@ -266,7 +266,11 @@ func routingTaskNames(s *SwarmSnapshot) []string {
 }
 
 func routingOpen(t *TaskRecord) bool {
-	return t.Status == TaskStatusUnclaimed || t.Status == TaskStatusWaitingDeps || t.Status == TaskStatusWaitingPaths || t.Status == TaskStatusReported
+	in := DefaultDecideWaveSwarmDInput()
+	in.Mode = "routing_open"
+	in.S1 = fariStr(t.Status, false)
+	out, err := DecideWaveSwarmD(in)
+	return err == nil && out == "yes"
 }
 
 // Link the original opportunity to observed task transitions, even when the

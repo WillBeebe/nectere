@@ -1,0 +1,14 @@
+fari 2
+# Detect unsupported --user flag in systemd-creds stderr.
+
+input stderr ""
+
+phrases unsupported_msgs "unrecognized option '--user', unknown option"
+
+res = match stderr
+    contains unsupported_msgs -> "yes"
+    _                         -> "no"
+end
+
+f = a <say> $res
+serve /unsupported $f

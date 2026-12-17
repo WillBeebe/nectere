@@ -383,15 +383,17 @@ func splitColonOrAtEffort(raw string) (string, string) {
 }
 
 func supportsCursorReasoningEffort(modelID, effort string) bool {
-	if !strings.EqualFold(strings.TrimSpace(modelID), "grok-4.7") {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	e := strings.ToLower(strings.TrimSpace(effort))
+	if len(m) > 2048 || len(e) > 2048 || !isPrintableCursorFariASCII(m) || !isPrintableCursorFariASCII(e) {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case "medium", "max":
-		return true
-	default:
-		return false
-	}
+	in := DefaultDecideCursorInput()
+	in.Mode = "reasoning_effort"
+	in.ModelId = m
+	in.Effort = e
+	res, err := DecideCursor(in)
+	return err == nil && res == "yes"
 }
 
 func formatModelWithEffort(modelID, effort string) string {

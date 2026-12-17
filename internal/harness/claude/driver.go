@@ -466,13 +466,24 @@ func (d *Driver) isAgentReadOnly(agentName string, tags []string) bool {
 	return false
 }
 
+func isPrintableFariASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 func isStrictPolicy(policy string) bool {
-	switch strings.ToLower(strings.TrimSpace(policy)) {
-	case "strict", "plan", "read-only", "readonly":
-		return true
-	default:
+	low := strings.ToLower(strings.TrimSpace(policy))
+	if len(low) > 2048 || !isPrintableFariASCII(low) {
 		return false
 	}
+	in := DefaultDecideClaudeStrictPolicyInput()
+	in.Policy = low
+	res, err := DecideClaudeStrictPolicy(in)
+	return err == nil && res == "yes"
 }
 
 func splitMarkdownFrontmatter(raw []byte) (fm string, body string, hasFM bool) {

@@ -396,8 +396,8 @@ func isOpenCodeModelID(s string) bool {
 }
 
 func isComposerModelID(s string) bool {
-	low := strings.ToLower(strings.TrimSpace(s))
-	return low == "composer" || strings.HasPrefix(low, "composer-")
+	res, err := DecideComposerModelID(DecideComposerModelIDInput{Model: waveCPrefixASCII(s)})
+	return err == nil && res == "yes"
 }
 
 func isClaudeModelID(s string) bool {

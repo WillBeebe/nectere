@@ -1,0 +1,11 @@
+{
+  "package": "mcp",
+  "programs": [
+    {
+      "source": "plasma_brightness.fari",
+      "func": "DecidePlasmaBrightness",
+      "route": "/result",
+      "output": "plasma_brightness_gen.go"
+    }
+  ]
+}

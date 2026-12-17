@@ -1,0 +1,17 @@
+fari 2
+# Congestion degraded status check for swarm.isDegradedStatus.
+# Go trims whitespace and applies Unicode SimpleFold-to-ASCII normalization
+# (preserving strings.EqualFold semantics, including U+017F long-s <-> 's'),
+# mapping non-ASCII or over-long (>2,048 bytes) values to sentinel "!".
+
+input bucket ""
+input reroll_mode ""
+
+out = match bucket | reroll_mode
+    "degraded" | _        -> "yes"
+    _          | "switch" -> "yes"
+    _          | _        -> "no"
+end
+
+choice = a <say> $out
+serve /out $choice

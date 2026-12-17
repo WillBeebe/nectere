@@ -1,0 +1,10 @@
+{
+  "package": "model",
+  "programs": [
+    {
+      "source": "names.fari",
+      "func": "DecideModelFamily",
+      "output": "names_gen.go"
+    }
+  ]
+}

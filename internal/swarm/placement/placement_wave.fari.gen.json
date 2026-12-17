@@ -1,0 +1,35 @@
+{
+  "package": "placement",
+  "programs": [
+    {
+      "source": "policy_tiers.fari",
+      "func": "DecidePolicyTier",
+      "route": "/out",
+      "output": "policy_tiers_gen.go"
+    },
+    {
+      "source": "policy_anneal_family.fari",
+      "func": "DecideAnnealAndFamily",
+      "route": "/out",
+      "output": "policy_anneal_family_gen.go"
+    },
+    {
+      "source": "placement_policy.fari",
+      "func": "DecidePlacementPolicy",
+      "route": "/out",
+      "output": "placement_policy_gen.go"
+    },
+    {
+      "source": "local_pressure.fari",
+      "func": "DecideLocalPressure",
+      "route": "/pressure",
+      "output": "local_pressure_gen.go"
+    },
+    {
+      "source": "candidate_healthy.fari",
+      "func": "DecideCandidateHealthy",
+      "route": "/healthy",
+      "output": "candidate_healthy_gen.go"
+    }
+  ]
+}

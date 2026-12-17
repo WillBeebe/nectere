@@ -18,10 +18,11 @@ all: build
 # Keep Fari's Go output in the build directory. Go sees the original package
 # filename, which also keeps the package and executable build IDs stable.
 FARI_OVERLAY := -overlay=internal/mcp/schedgen/overlay.json
+FARIC ?=
 .PHONY: generate-fari build-mcp
 generate-fari:
-	GOCACHE=$(GOCACHE) go run ./internal/mcp/schedgen
-	GOCACHE=$(abspath $(GOCACHE)) go -C internal/swarm run ./projectiongen -auto
+	GOCACHE=$(GOCACHE) go run ./internal/mcp/schedgen $(if $(FARIC),-faric "$(FARIC)")
+	GOCACHE=$(GOCACHE) go run ./internal/faribuild/cmd/farigen -auto -v $(if $(FARIC),-faric "$(FARIC)") .
 
 build-mcp: generate-fari
 	mkdir -p bin

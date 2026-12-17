@@ -1,0 +1,16 @@
+{
+  "package": "reviewpolicy",
+  "programs": [
+    {
+      "source": "blocking_dissent.fari",
+      "func": "DecideBlockingDissent",
+      "route": "/blocking",
+      "output": "blocking_dissent_gen.go"
+    },
+    {
+      "source": "infra_text.fari",
+      "func": "ClassifyInfraText",
+      "output": "infra_text_gen.go"
+    }
+  ]
+}
