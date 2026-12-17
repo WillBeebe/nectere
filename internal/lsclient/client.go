@@ -523,6 +523,19 @@ func IsRateLimitErr(err error) bool {
 	return errors.As(err, &se) && se.status == http.StatusTooManyRequests
 }
 
+// IsWakePreconditionBlockedErr reports whether err wraps an HTTP 400
+// failed_precondition RPC error indicating a conversation cannot currently accept
+// user cascade messages (for example during an ongoing battle in the conversation).
+func IsWakePreconditionBlockedErr(err error) bool {
+	var se *rpcStatusError
+	if !errors.As(err, &se) || se.status != http.StatusBadRequest {
+		return false
+	}
+	body := strings.ToLower(se.body)
+	return strings.Contains(body, "failed_precondition") &&
+		(strings.Contains(body, "ongoing battle") || strings.Contains(body, "cannot send message"))
+}
+
 func parseRetryAfter(val string) time.Duration {
 	v := strings.TrimSpace(val)
 	if v == "" {

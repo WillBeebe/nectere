@@ -15,7 +15,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/lineage"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
-	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // --- Verifier Pool & Cross-Tree Witness Independence ---
@@ -1153,36 +1152,8 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 					if healthyByFam[fam] == 0 || activeByFam[fam]-retiringByFam[fam] <= floor {
 						continue
 					}
-					// Check if bloated verifier has 0 in-flight reviews on this swarm before retiring.
-					inFlight := false
-					guided := guidedReviewEnabledForSwarm(ls)
-					for _, t := range ls.aggregate.Tasks() {
-						// Guided pins apply before a claim as well. Postpone rotation
-						// until the named verifier is no longer needed.
-						if guided && t != nil && isPreClaimTaskStatus(t.Status) &&
-							(slices.Contains(t.RequiredWitnesses, mem.Name) ||
-								t.PendingReclaim != nil && slices.Contains(t.PendingReclaim.Witnesses, mem.Name)) {
-							inFlight = true
-							break
-						}
-						if t != nil && (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) &&
-							slices.Contains(t.RequiredWitnesses, mem.Name) &&
-							!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
-							inFlight = true
-							break
-						}
-					}
-					if inFlight {
-						continue
-					}
-					inOpenAccord := false
-					for _, ac := range ls.aggregate.Accords().Snapshot() {
-						if ac != nil && ac.Phase == nex.AccordPhaseOpen && slices.Contains(ac.Voters, mem.Name) {
-							inOpenAccord = true
-							break
-						}
-					}
-					if inOpenAccord {
+					// Check if bloated verifier has 0 in-flight reviews/claims/accords on this swarm before retiring.
+					if ls.verifierHasInFlightAssignmentLocked(mem.Name) {
 						continue
 					}
 					if ls.aggregate.CoordinatorConvID() != "" {
@@ -1228,7 +1199,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 				}
 				kCtx, kCancel := context.WithTimeout(ctx, 10*time.Second)
 				defer kCancel()
-				_, _ = m.KillMember(kCtx, target.swarmID, target.coordConv, target.name, false)
+				_, _ = m.retireIdleVerifier(kCtx, target.swarmID, target.coordConv, target.name)
 			}()
 		}
 		retireWG.Wait()

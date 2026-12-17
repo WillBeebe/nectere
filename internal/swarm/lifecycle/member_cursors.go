@@ -29,6 +29,9 @@ func (a *Aggregate) ApplyMemberWait(cmd MemberWaitCommand) (*model.MemberRecord,
 	if err != nil {
 		return nil, err
 	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
 	if a.meta == nil || cmd.Now.IsZero() {
 		return nil, fmt.Errorf("wait requires metadata and timestamp")
 	}
@@ -65,6 +68,9 @@ func (a *Aggregate) RecordBoardPost(expected EnrollmentObservation, now time.Tim
 	if err != nil {
 		return nil, err
 	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
 	member.PostCount++
 	member.LastActiveAt = now
 	a.setOwnedMemberState(member, model.MemberStateWorking, now)
@@ -74,7 +80,7 @@ func (a *Aggregate) RecordBoardPost(expected EnrollmentObservation, now time.Tim
 
 func (a *Aggregate) AdvanceReadCursor(expected EnrollmentObservation, seq uint64) (changed, pendingCleared bool) {
 	member, err := a.requireEnrollment(expected)
-	if err != nil || seq == 0 {
+	if err != nil || seq == 0 || member.State == model.MemberStateKilled {
 		return
 	}
 	if seq > member.LastReadSeq {
@@ -95,7 +101,7 @@ func (a *Aggregate) AdvanceReadCursor(expected EnrollmentObservation, seq uint64
 
 func (a *Aggregate) AdvancePromptCursor(expected EnrollmentObservation, seq uint64) bool {
 	member, err := a.requireEnrollment(expected)
-	if err != nil || seq <= member.LastSeenPromptSeq {
+	if err != nil || seq <= member.LastSeenPromptSeq || member.State == model.MemberStateKilled {
 		return false
 	}
 	member.LastSeenPromptSeq = seq
@@ -109,6 +115,9 @@ func (a *Aggregate) ResumeMemberForWork(expected EnrollmentObservation, clearWai
 	if err != nil {
 		return nil, err
 	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
 	a.setOwnedMemberState(member, model.MemberStateWorking, now)
 	if clearWait {
 		member.WaitingExplicit = false
@@ -119,6 +128,9 @@ func (a *Aggregate) MarkMemberMCPDetached(expected EnrollmentObservation, now ti
 	member, err := a.requireEnrollment(expected)
 	if err != nil {
 		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
 	}
 	a.setOwnedMemberState(member, "mcp_detached", now)
 	return model.CloneMember(member), nil

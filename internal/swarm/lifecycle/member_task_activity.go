@@ -14,6 +14,9 @@ func (a *Aggregate) TouchMember(expected EnrollmentObservation, now time.Time) (
 	if err != nil {
 		return nil, err
 	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
 	member.LastActiveAt = now
 	return model.CloneMember(member), nil
 }
@@ -42,6 +45,9 @@ func (a *Aggregate) RecordReportActivity(expected EnrollmentObservation, taskNam
 	member, err := a.requireEnrollment(expected)
 	if err != nil {
 		return nil, false, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, false, fmt.Errorf("member @%s is killed", member.Name)
 	}
 	task := a.tasks[taskName]
 	if !version.Matches(task) || task.Assignee != member.Name || task.ReportHash == "" {
@@ -73,6 +79,9 @@ func (a *Aggregate) RecordReviewActivity(expected EnrollmentObservation, taskNam
 	member, err := a.requireEnrollment(expected)
 	if err != nil {
 		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
 	}
 	task := a.tasks[taskName]
 	if !version.Matches(task) || !slices.ContainsFunc(task.Reviews, func(r model.ReviewRecord) bool { return r.Witness == member.Name }) {

@@ -251,6 +251,13 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			return nil, "", err
 		}
 		if !res.Claimed || res.QueueEmpty || res.Task == nil {
+			otherReady := res.RemainingReady
+			if ready, rErr := e.Swarms.ReadyTasks(swarmID); rErr == nil && len(ready) > otherReady {
+				otherReady = len(ready)
+			}
+			if otherReady > 0 {
+				return res, fmt.Sprintf("No eligible ready unclaimed tasks available for this caller/filter (queue_empty=true; %d other ready task(s) remain). Call `nex_wait` to park until eligible work unlocks.", otherReady), nil
+			}
 			return res, "No ready unclaimed tasks available (queue_empty=true). Call `nex_wait` to park until new tasks unlock.", nil
 		}
 		rec := res.Task
@@ -331,13 +338,20 @@ func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[str
 				nt := claimRes.Task
 				txt += fmt.Sprintf("\nClaimed next ready task `%s` (gen=%d, witness=@%s, remaining_ready=%d): %s",
 					nt.Name, nt.Generation, strings.Join(nt.RequiredWitnesses, ",@"), claimRes.RemainingReady, nt.Purpose) + nt.VerificationInstructions()
-			} else {
-				txt += "\nCompound claim_next_ready: queue_empty=true (no unclaimed ready tasks)."
 			}
 		}
 	}
 
 	ready, _ := e.Swarms.ReadyTasks(swarmID)
+	if claimNext && !claimedNextTask {
+		if claimRes, ok := out["next_claim"].(*swarm.ClaimTaskResult); ok && claimRes != nil {
+			if len(ready) > 0 || claimRes.RemainingReady > 0 {
+				txt += "\nCompound claim_next_ready: queue_empty=true (no eligible ready tasks for this caller/filter; other ready tasks remain)."
+			} else {
+				txt += "\nCompound claim_next_ready: queue_empty=true (no unclaimed ready tasks)."
+			}
+		}
+	}
 	out["ready_tasks"] = ready
 	if len(ready) > 0 {
 		shown := ready

@@ -1032,6 +1032,10 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 
 	ls.mu.Lock()
 	mem := ls.aggregate.Member(caller)
+	if mem == nil || mem.State == MemberStateKilled {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("member @%s is killed", caller)
+	}
 	pending, maxMentionSeq := collectPendingForWaitLocked(mem)
 	now := time.Now().UTC()
 	if pending.HasBlocking() {

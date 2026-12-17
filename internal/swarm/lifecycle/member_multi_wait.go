@@ -23,6 +23,9 @@ func (a *Aggregate) ApplyMultiSwarmWait(cmd MultiSwarmWait) (*model.MemberRecord
 	if err != nil {
 		return nil, err
 	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
 	if a.meta == nil || cmd.Now.IsZero() {
 		return nil, fmt.Errorf("multi-swarm wait requires metadata and time")
 	}

@@ -41,7 +41,8 @@ const (
 	maxAttentionEvents            = lifecycle.MaxAttentionEvents
 	maxSpawnBoardTextLen          = 240
 	maxReviewBoardTextLen         = 400
-	maxReworkDissentAssessmentLen = 1600
+	maxDissentReviewBoardTextLen  = 8192
+	maxReworkDissentAssessmentLen = 8192
 	defaultCompactBoardCap        = 240
 	defaultReadOptionsLimit       = 50
 	maxWakeTaskTextLen            = 2000
@@ -95,6 +96,7 @@ type liveSwarm struct {
 	aggregate               lifecycle.Aggregate
 	readyDispatchErr        map[string]string
 	inFlightClaimByAssignee map[string]string // memberName -> taskName while ClaimTask unlocks for I/O
+	inFlightWitnessClaims   map[string]int    // witnessName -> active count while ClaimTask unlocks for I/O
 
 	// Fractal lineage tracker, lazy verifier pool vault reference, and post-unlock effect queue.
 	treeTracker           *rootTreeTracker

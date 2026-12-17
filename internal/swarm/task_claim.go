@@ -502,6 +502,14 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	}
 	// The reservation and provisional path lease protect the detached command
 	// while its intent, protocol receipt, and recovery checkpoint are persisted.
+	// Pin chosen witnesses across the unlocked I/O window so background verifier
+	// retirement cannot kill a witness mid-claim.
+	if ls.inFlightWitnessClaims == nil && len(witnessNames) > 0 {
+		ls.inFlightWitnessClaims = make(map[string]int, len(witnessNames))
+	}
+	for _, wn := range witnessNames {
+		ls.inFlightWitnessClaims[wn]++
+	}
 	ls.mu.Unlock()
 
 	var claimReceipt lifecycle.ClaimReceipt
@@ -525,6 +533,13 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 
 	// Re-acquire ls.mu and re-verify active swarm + (Generation, ProtocolHead, Status) before committing in-memory state.
 	ls.mu.Lock()
+	for _, wn := range witnessNames {
+		if ls.inFlightWitnessClaims[wn] <= 1 {
+			delete(ls.inFlightWitnessClaims, wn)
+		} else {
+			ls.inFlightWitnessClaims[wn]--
+		}
+	}
 	failClaim := func(cause error) (*TaskRecord, *wakeRequest, error) {
 		if claimOperation != nil {
 			return nil, nil, m.retainClaimLocked(ls, claimOperation, opTok, executionReservation, cause)
@@ -682,7 +697,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			actionPrompt += " | " + ctxNote
 		}
 		if wakeReasonOverride != "" {
-			actionPrompt += fmt.Sprintf(" | Rework notes: %s", truncateWakeTaskText(wakeReasonOverride, maxWakeTaskTextLen))
+			actionPrompt += fmt.Sprintf(" | Rework notes: %s", truncateWakeTaskText(wakeReasonOverride, maxReworkDissentAssessmentLen))
 		}
 		actionPrompt += fmt.Sprintf(" -> submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", ls.aggregate.SwarmID(), taskName)
 		actionPrompt += rec.VerificationInstructions()

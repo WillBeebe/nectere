@@ -74,6 +74,9 @@ func (a *Aggregate) ParkEnrollmentCursors(expected EnrollmentObservation, seq ui
 	if err != nil {
 		return err
 	}
+	if member.State == model.MemberStateKilled {
+		return fmt.Errorf("member @%s is killed", member.Name)
+	}
 	member.LastReadSeq, member.LastSeenPromptSeq, member.RelevantBoardSeq = seq, seq, seq
 	return nil
 }
@@ -91,6 +94,9 @@ func (a *Aggregate) SampleMemberOccupancy(now time.Time) {
 	st.RuntimeMetrics = projection.RuntimeMetrics
 }
 func (a *Aggregate) setOwnedMemberState(member *model.MemberRecord, state string, now time.Time) {
+	if member.State == model.MemberStateKilled && state != model.MemberStateKilled {
+		return
+	}
 	a.SampleMemberOccupancy(now)
 	member.State = state
 	a.SampleMemberOccupancy(now)
@@ -146,6 +152,9 @@ func (a *Aggregate) SwitchMemberModel(cmd MemberModelSwitch) (*model.MemberRecor
 	member, err := a.requireEnrollment(cmd.Expected)
 	if err != nil {
 		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
 	}
 	if cmd.Now.IsZero() {
 		return nil, fmt.Errorf("model switch requires timestamp")

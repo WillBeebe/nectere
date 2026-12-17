@@ -586,7 +586,56 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 
 	sem := make(chan struct{}, effectiveMaxConcurrentRequests())
 	var allWG sync.WaitGroup
-	curWG := &sync.WaitGroup{}
+
+	type callerBarrier struct {
+		curWG  *sync.WaitGroup
+		active int
+	}
+	var callersMu sync.Mutex
+	callers := make(map[string]*callerBarrier)
+	getCallerLocked := func(key string) *callerBarrier {
+		cb := callers[key]
+		if cb == nil {
+			cb = &callerBarrier{curWG: &sync.WaitGroup{}}
+			callers[key] = cb
+		}
+		cb.active++
+		return cb
+	}
+	releaseCaller := func(key string) {
+		callersMu.Lock()
+		if cb := callers[key]; cb != nil {
+			cb.active--
+			if cb.active <= 0 {
+				delete(callers, key)
+			}
+		}
+		callersMu.Unlock()
+	}
+
+	var cancelMu sync.Mutex
+	activeCancels := make(map[string]context.CancelFunc)
+	registerCancel := func(idKey string) (context.Context, func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancelMu.Lock()
+		activeCancels[idKey] = cancel
+		cancelMu.Unlock()
+		return ctx, func() {
+			cancelMu.Lock()
+			delete(activeCancels, idKey)
+			cancelMu.Unlock()
+			cancel()
+		}
+	}
+	cancelByID := func(idKey string) {
+		cancelMu.Lock()
+		cancel := activeCancels[idKey]
+		delete(activeCancels, idKey)
+		cancelMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
 
 	for {
 		trimmed, release, readErr := readStdioFrame(br, maxMCPFrameBytes)
@@ -613,35 +662,94 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 				}
 				continue
 			}
-			// Notifications have no id and expect no reply.
-			if len(req.ID) != 0 && string(bytes.TrimSpace(req.ID)) != "null" {
+			// Notifications have no id and expect no reply. Handle MCP cancellation
+			// notifications so canceled tool calls abort while waiting behind barriers
+			// or in-flight rather than executing after client cancellation.
+			idKey := string(bytes.TrimSpace(req.ID))
+			if len(idKey) == 0 || idKey == "null" {
+				if req.Method == "notifications/cancelled" {
+					var cp struct {
+						RequestID json.RawMessage `json:"requestId"`
+					}
+					if json.Unmarshal(req.Params, &cp) == nil {
+						if targetID := string(bytes.TrimSpace(cp.RequestID)); targetID != "" && targetID != "null" {
+							cancelByID(targetID)
+						}
+					}
+				}
+			} else if req.Method != "tools/call" {
 				// Local non-I/O protocol control methods execute inline to preserve handshake ordering.
-				if req.Method != "tools/call" {
-					writeResp(bridge.handleRequest(req))
-				} else if bytes.Contains(req.Params, []byte("nex_wait")) && isWaitToolCall(req.Params) {
-					// nex_wait acts as an ordering barrier for previously pipelined tool calls
-					// without blocking the stdio reader loop for subsequent requests while parked.
-					prevWG := curWG
-					curWG = &sync.WaitGroup{}
-					sem <- struct{}{}
+				writeResp(bridge.handleRequestContext(context.Background(), req))
+			} else {
+				callerKey, isWait := parseToolCallRouting(req.Params)
+				reqCtx, cleanupCancel := registerCancel(idKey)
+				if isWait {
+					// nex_wait acts as a per-caller ordering barrier for previously pipelined
+					// tool calls from the same _caller_conv_id so unrelated conversations
+					// cannot stall one another. Acquire sem only after waitPrev finishes so
+					// blocked waits cannot starve the shared concurrency pool.
+					callersMu.Lock()
+					cb := getCallerLocked(callerKey)
+					prevWG := cb.curWG
+					cb.curWG = &sync.WaitGroup{}
+					callersMu.Unlock()
 					allWG.Add(1)
-					go func(r rpcRequest, waitPrev *sync.WaitGroup) {
+					go func(r rpcRequest, key string, waitPrev *sync.WaitGroup, ctx context.Context, cleanup func()) {
 						defer allWG.Done()
-						defer func() { <-sem }()
-						waitPrev.Wait()
-						writeResp(bridge.handleRequest(r))
-					}(req, prevWG)
+						defer cleanup()
+						defer releaseCaller(key)
+						done := make(chan struct{})
+						go func() {
+							waitPrev.Wait()
+							close(done)
+						}()
+						select {
+						case <-done:
+						case <-ctx.Done():
+							return
+						}
+						select {
+						case sem <- struct{}{}:
+							defer func() { <-sem }()
+						case <-ctx.Done():
+							return
+						}
+						if ctx.Err() != nil {
+							return
+						}
+						resp := bridge.handleRequestContext(ctx, r)
+						if ctx.Err() != nil {
+							return
+						}
+						writeResp(resp)
+					}(req, callerKey, prevWG, reqCtx, cleanupCancel)
 				} else {
-					sem <- struct{}{}
-					curWG.Add(1)
+					callersMu.Lock()
+					cb := getCallerLocked(callerKey)
+					batchWG := cb.curWG
+					batchWG.Add(1)
+					callersMu.Unlock()
 					allWG.Add(1)
-					batchWG := curWG
-					go func(r rpcRequest, w *sync.WaitGroup) {
+					go func(r rpcRequest, key string, w *sync.WaitGroup, ctx context.Context, cleanup func()) {
 						defer allWG.Done()
 						defer w.Done()
-						defer func() { <-sem }()
-						writeResp(bridge.handleRequest(r))
-					}(req, batchWG)
+						defer cleanup()
+						defer releaseCaller(key)
+						select {
+						case sem <- struct{}{}:
+							defer func() { <-sem }()
+						case <-ctx.Done():
+							return
+						}
+						if ctx.Err() != nil {
+							return
+						}
+						resp := bridge.handleRequestContext(ctx, r)
+						if ctx.Err() != nil {
+							return
+						}
+						writeResp(resp)
+					}(req, callerKey, batchWG, reqCtx, cleanupCancel)
 				}
 			}
 		} else if release != nil {
@@ -654,20 +762,27 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 	allWG.Wait()
 }
 
-func isWaitToolCall(rawParams json.RawMessage) bool {
+func parseToolCallRouting(rawParams json.RawMessage) (callerKey string, isWait bool) {
 	if len(rawParams) == 0 {
-		return false
+		return "", false
 	}
 	var p struct {
-		Name string `json:"name"`
+		Name      string `json:"name"`
+		Arguments struct {
+			CallerConvID string `json:"_caller_conv_id"`
+		} `json:"arguments"`
 	}
 	if err := json.Unmarshal(rawParams, &p); err != nil {
-		return false
+		return "", false
 	}
-	return mcp.NormalizeToolName(p.Name) == "nex_wait"
+	return strings.TrimSpace(p.Arguments.CallerConvID), mcp.NormalizeToolName(p.Name) == "nex_wait"
 }
 
 func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
+	return b.handleRequestContext(context.Background(), req)
+}
+
+func (b *mcpBridge) handleRequestContext(ctx context.Context, req rpcRequest) rpcResponse {
 	switch req.Method {
 	case "initialize":
 		caps := map[string]any{
@@ -788,7 +903,7 @@ func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
 		}
 		// Forward raw json.RawMessage params and pass 2xx json.RawMessage verbatim
 		// without unmarshaling into mcp.CallResult/map[string]any and re-marshaling.
-		rawRes := b.forwardToolPayloadRaw(trimmed)
+		rawRes := b.forwardToolPayloadRawWithContext(ctx, trimmed)
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -832,7 +947,11 @@ func errorCallResultJSON(msg string) json.RawMessage {
 }
 
 func (b *mcpBridge) forwardToolPayloadRaw(payload []byte) json.RawMessage {
-	raw, err := json.Marshal(b.forwardToolPayload(payload))
+	return b.forwardToolPayloadRawWithContext(context.Background(), payload)
+}
+
+func (b *mcpBridge) forwardToolPayloadRawWithContext(ctx context.Context, payload []byte) json.RawMessage {
+	raw, err := json.Marshal(b.forwardToolPayloadWithContext(ctx, payload))
 	if err != nil {
 		return errorCallResultJSON("Error encoding sidecar response: " + err.Error())
 	}
@@ -840,6 +959,10 @@ func (b *mcpBridge) forwardToolPayloadRaw(payload []byte) json.RawMessage {
 }
 
 func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
+	return b.forwardToolPayloadWithContext(context.Background(), payload)
+}
+
+func (b *mcpBridge) forwardToolPayloadWithContext(ctx context.Context, payload []byte) mcp.CallResult {
 	tool, replaySafe := mcp.ToolReplayPolicy(payload)
 	retryBase := b.retryBase
 	if retryBase <= 0 {
@@ -849,8 +972,17 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 	var lastErr error
 	// Recover from sidecar restarts without repeating a possibly applied call.
 	for attempt := 0; attempt < 4; attempt++ {
+		if ctx.Err() != nil {
+			return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: "Error: request canceled"}}}
+		}
 		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * retryBase)
+			timer := time.NewTimer(time.Duration(attempt) * retryBase)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: "Error: request canceled"}}}
+			}
 		}
 		rt, err := b.getRuntime()
 		if err != nil {
@@ -858,7 +990,7 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 			continue
 		}
 		url := fmt.Sprintf("http://127.0.0.1:%d/api/mcp/call", rt.Port)
-		httpReq, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 		if err != nil {
 			lastErr = err
 			continue
@@ -875,6 +1007,9 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 
 		resp, err := b.httpClient.Do(httpReq)
 		if err != nil {
+			if ctx.Err() != nil {
+				return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: "Error: request canceled"}}}
+			}
 			b.invalidateRuntime(rt)
 			// A failed dial before any connection was assigned cannot have sent the call.
 			var opErr *net.OpError
