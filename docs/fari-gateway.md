@@ -130,6 +130,63 @@ Use `/run/ada-fari/inbox.sock` in Ada's configuration with a single exact
 principal. To retire the route, remove both Ada settings through the normal
 rollout and stop and disable both units.
 
+## Ask an agent to answer
+
+For a local pair with no swarm flags, start the Nectere end in `agents`
+mode instead of `receipt`. Keep the Ada end running with the same build.
+
+```sh
+bin/nectere-fari-gateway agents -config "$PAIR/nectere.json"
+```
+
+On systemd hosts with the receipt units installed, update both binaries,
+install the optional drop-in, and restart the two handsets between calls.
+This leaves the existing pair, token binding and private socket intact.
+
+```sh
+sudo install -D -m 0644 deploy/fari-gateway/agents.conf \
+  /etc/systemd/system/ada-fari-receiver.service.d/agents.conf
+sudo systemctl daemon-reload
+sudo systemctl restart ada-fari-receiver.service ada-fari-sender.service
+```
+
+The caller opts in to **a second billable inference** with `fari_reply`.
+Omitting this field keeps the receipt behavior. A plain receipt service
+declines requests that need a worker during the handshake.
+
+```sh
+curl --no-buffer --fail-with-body "$ADA_BASE_URL/v1/fari/stream" \
+  -H "Authorization: Bearer $ADA_API_KEY" -H 'Content-Type: application/json' \
+  --data '{"model":"glm-5.3-flash","max_tokens":512,"fari_reply":"tokens","messages":[{"role":"user","content":"Relay this question verbatim without answering it. What are the product and sum of 17 and 19, in that order?"}]}'
+```
+
+Use `"fari_reply":"tokens"` for a calculator returning unsigned 16-bit
+glyphs, or `"fari_reply":"text"` for a reader answering in Fari text.
+The input `fari_format` remains independent. Ask the first model to relay
+a self-contained question. Only its released output reaches the worker.
+
+Each request creates an isolated local Nectere swarm. Its gateway and
+worker have separate member identities. Once the worker reads the complete
+signed message, it requests inference with a signed `which` referencing
+the outer end frame. Both handsets check the brief against the same Fari
+model guide. Ada uses the same model and caller policy with separate
+quota, safety and settlement checks. No provider key leaves Ada.
+
+The handset returns `clarify` with the answer tokens. The worker signs
+a `refer` citing its private request. The gateway reads and verifies
+the worker reply before returning its identifiers and the exact answer
+over Comlink. Inference has a 95-second timeout and at most 512 model
+tokens, further limited by the caller's `max_tokens`. The worker reply
+must fit one 4,096-token Fari frame. A malformed, incomplete or mismatched
+answer fails closed. These read-only workers have no shell, tools or
+existing swarm access. The receiver removes their encrypted temporary
+store after each call.
+
+The final `fari.reply` includes the answer in `text`, the worker's
+`agent.swarm_id`, `member`, `member_id`, `request_id`, `reply_id` and
+`root`, and a separate `agent_inference` with model, format, completion ID
+and usage. Retain both `usage.accounting_id` values, even on a late error.
+
 ## Understand a receipt
 
 | Event | Meaning |
@@ -179,7 +236,7 @@ does not reverse inference charges or erase messages already delivered.
 ```sh
 go test -race ./internal/farigateway ./cmd/nectere-fari-gateway
 NECTERE_FARI_ADA_BACKEND=/absolute/path/to/ada/backend \
-  go test -race -count=1 ./internal/farigateway -run '^TestAdaToSwarm$' -v
+  go test -race -count=1 ./internal/farigateway -run '^TestAdaTo(Swarm|Agent)$' -v
 ```
 
 The second command runs the handler test in a trusted local Ada checkout.

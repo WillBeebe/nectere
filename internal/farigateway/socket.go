@@ -157,7 +157,7 @@ func (s *station) exchange(ctx context.Context, in <-chan message, out *json.Enc
 			return c.ctx.Err()
 		case m = <-in:
 		}
-		if m.Model != "" || m.Format != "" || m.Protocol != "" || (m.Type == "part") != (m.Text != "") {
+		if m.Model != "" || m.Format != "" || m.Protocol != "" || m.Reply != "" || (m.Type == "part") != (m.Text != "") {
 			return errInvalid
 		}
 		switch m.Type {
@@ -196,7 +196,12 @@ func (s *station) exchange(ctx context.Context, in <-chan message, out *json.Enc
 			if err = out.Encode(receipt(c.id, last)); err != nil {
 				return err
 			}
-			reply, err := c.reply(last.ID)
+			var reply event
+			if open.Reply != "" {
+				reply, err = c.agentReply(open, last.ID, in, out)
+			} else {
+				reply, err = c.reply(last.ID)
+			}
 			if err != nil {
 				return err
 			}

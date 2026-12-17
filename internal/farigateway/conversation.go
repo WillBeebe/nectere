@@ -95,6 +95,16 @@ func (c *call) answer(receive Receiver) {
 	if err != nil || !open.validOpen() {
 		return
 	}
+	var brief string
+	if open.Reply != "" {
+		if _, ok := receive.(Agents); !ok {
+			return
+		}
+		brief, err = agentBrief(open)
+		if err != nil {
+			return
+		}
+	}
 	if receive.Ready(setup) != nil {
 		return
 	}
@@ -113,6 +123,10 @@ func (c *call) answer(receive Receiver) {
 		if _, err := decodeText(last.Tokens); err != nil {
 			return
 		}
+	}
+	if open.Reply != "" {
+		c.answerAsAgent(open, last, brief)
+		return
 	}
 	reply, err := receive.Deliver(c.ctx, Request{Call: c.id, Model: open.Model, Format: open.Format, Tokens: last.Tokens})
 	if err != nil || strings.TrimSpace(reply) == "" || len(reply) > fari.MaxStreamTokensV1 || !utf8.ValidString(reply) {

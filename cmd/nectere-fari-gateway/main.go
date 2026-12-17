@@ -32,11 +32,13 @@ const usage = `Usage
   nectere-fari-gateway ada -config DIR/ada.json
   nectere-fari-gateway nectere -config DIR/nectere.json
   nectere-fari-gateway receipt -config DIR/nectere.json
+  nectere-fari-gateway agents -config DIR/nectere.json
 
 Use a new short directory for the local pair. Keep both files private.
 Set ADA_FARI_SOCKET to the absolute path of DIR/ada.sock in the Ada process.
 Run the Nectere end with the enrolled sender's NECTERE_EXEC_TOKEN.
-For local receipts only, omit all swarm flags and run receipt instead.`
+Omit swarm flags for receipt or agents. Only agents can answer an explicit
+fari_reply request. It uses Ada for one separately metered inference.`
 
 type profile struct {
 	Role    string                   `json:"role"`
@@ -86,7 +88,7 @@ func run(ctx context.Context, args []string) error {
 			}
 		}
 		return initLocal(*dir, swarm)
-	case "ada", "nectere", "receipt":
+	case "ada", "nectere", "receipt", "agents":
 		path := fs.String("config", "", "private gateway profile")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -95,7 +97,7 @@ func run(ctx context.Context, args []string) error {
 			return errors.New(usage)
 		}
 		role := mode
-		if mode == "receipt" {
+		if mode == "receipt" || mode == "agents" {
 			role = "nectere"
 		}
 		cfg, err := readProfile(*path, role)
@@ -105,11 +107,15 @@ func run(ctx context.Context, args []string) error {
 		if mode == "ada" {
 			return farigateway.ServeAda(ctx, cfg.Comlink, cfg.Socket)
 		}
-		if mode == "receipt" {
+		if mode == "receipt" || mode == "agents" {
 			if *cfg.Swarm != (farigateway.SwarmConfig{}) || cfg.Comlink.Local == nil || !cfg.Comlink.Local.Only {
-				return errors.New("receipt requires a local-only pair without a swarm destination")
+				return errors.New("receipt and agents require a local-only pair without a swarm destination")
 			}
-			return farigateway.ServeNectere(ctx, cfg.Comlink, receiptOnly{})
+			var receive farigateway.Receiver = receiptOnly{}
+			if mode == "agents" {
+				receive = farigateway.Agents{Receiver: receive}
+			}
+			return farigateway.ServeNectere(ctx, cfg.Comlink, receive)
 		}
 		receive, err := cfg.Swarm.Receiver()
 		if err != nil {

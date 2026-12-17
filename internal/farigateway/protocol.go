@@ -38,11 +38,13 @@ type message struct {
 	Protocol string `json:"protocol,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Format   string `json:"format,omitempty"`
+	Reply    string `json:"reply,omitempty"`
 	Text     string `json:"text,omitempty"`
 }
 
 func (m message) validOpen() bool {
 	return m.Type == "open" && m.Protocol == fari.ProtocolV1 && (m.Format == "text" || m.Format == "tokens") &&
+		(m.Reply == "" || m.Reply == "text" || m.Reply == "tokens") &&
 		m.Model != "" && len(m.Model) <= 256 && !strings.ContainsAny(m.Model, " \r\n\t\x00") && m.Text == ""
 }
 
@@ -57,14 +59,15 @@ func parseMessage(data []byte) (message, error) {
 }
 
 type event struct {
-	Type    string `json:"type"`
-	Call    string `json:"call,omitempty"`
-	ID      string `json:"id,omitempty"`
-	Root    string `json:"root,omitempty"`
-	Seq     int    `json:"seq,omitempty"`
-	ReplyTo string `json:"reply_to,omitempty"`
-	Text    string `json:"text,omitempty"`
-	Code    string `json:"code,omitempty"`
+	Type    string        `json:"type"`
+	Call    string        `json:"call,omitempty"`
+	ID      string        `json:"id,omitempty"`
+	Root    string        `json:"root,omitempty"`
+	Seq     int           `json:"seq,omitempty"`
+	ReplyTo string        `json:"reply_to,omitempty"`
+	Text    string        `json:"text,omitempty"`
+	Code    string        `json:"code,omitempty"`
+	Agent   *agentReceipt `json:"agent,omitempty"`
 }
 
 func receipt(call string, f fari.Frame) event {
