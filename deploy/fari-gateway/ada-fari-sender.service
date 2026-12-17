@@ -1,0 +1,23 @@
+[Unit]
+Description=Ada Fari Comlink handset
+Wants=ada-fari-receiver.service
+After=ada-fari-receiver.service
+
+[Service]
+User=65532
+Group=65532
+UMask=0077
+ExecStart=/usr/local/bin/nectere-fari-gateway ada -config /var/lib/ada-fari/pair/ada.json
+# The private directory is a bind mount. Keep its inode across restarts.
+ExecStopPost=/bin/sh -c 'if test -S /var/lib/ada-fari/socket/inbox.sock; then unlink /var/lib/ada-fari/socket/inbox.sock; fi'
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ada-fari/pair /var/lib/ada-fari/socket
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

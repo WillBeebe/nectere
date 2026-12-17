@@ -6,7 +6,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,6 +20,7 @@ import (
 	"syscall"
 
 	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/farigateway"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -28,10 +31,12 @@ const usage = `Usage
   nectere-fari-gateway init-local -dir DIR [-sidecar-url URL -swarm-id ID -peer NAME]
   nectere-fari-gateway ada -config DIR/ada.json
   nectere-fari-gateway nectere -config DIR/nectere.json
+  nectere-fari-gateway receipt -config DIR/nectere.json
 
 Use a new short directory for the local pair. Keep both files private.
 Set ADA_FARI_SOCKET to the absolute path of DIR/ada.sock in the Ada process.
-Run the Nectere end with the enrolled sender's NECTERE_EXEC_TOKEN.`
+Run the Nectere end with the enrolled sender's NECTERE_EXEC_TOKEN.
+For local receipts only, omit all swarm flags and run receipt instead.`
 
 type profile struct {
 	Role    string                   `json:"role"`
@@ -81,7 +86,7 @@ func run(ctx context.Context, args []string) error {
 			}
 		}
 		return initLocal(*dir, swarm)
-	case "ada", "nectere":
+	case "ada", "nectere", "receipt":
 		path := fs.String("config", "", "private gateway profile")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -89,12 +94,22 @@ func run(ctx context.Context, args []string) error {
 		if *path == "" || fs.NArg() != 0 {
 			return errors.New(usage)
 		}
-		cfg, err := readProfile(*path, mode)
+		role := mode
+		if mode == "receipt" {
+			role = "nectere"
+		}
+		cfg, err := readProfile(*path, role)
 		if err != nil {
 			return err
 		}
 		if mode == "ada" {
 			return farigateway.ServeAda(ctx, cfg.Comlink, cfg.Socket)
+		}
+		if mode == "receipt" {
+			if *cfg.Swarm != (farigateway.SwarmConfig{}) || cfg.Comlink.Local == nil || !cfg.Comlink.Local.Only {
+				return errors.New("receipt requires a local-only pair without a swarm destination")
+			}
+			return farigateway.ServeNectere(ctx, cfg.Comlink, receiptOnly{})
 		}
 		receive, err := cfg.Swarm.Receiver()
 		if err != nil {
@@ -104,6 +119,26 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+// receiptOnly confirms delivery at the pinned handset. It has no credentials
+// for a swarm, makes no content decision and retains nothing across calls.
+type receiptOnly struct{}
+
+func (receiptOnly) Ready(ctx context.Context) error { return ctx.Err() }
+
+func (receiptOnly) Deliver(ctx context.Context, req farigateway.Request) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if len(req.Tokens) == 0 || len(req.Tokens) > fari.MaxStreamTokensV1 {
+		return "", errors.New("invalid receipt length")
+	}
+	raw := make([]byte, 2*len(req.Tokens))
+	for i, token := range req.Tokens {
+		binary.BigEndian.PutUint16(raw[2*i:], token)
+	}
+	return fmt.Sprintf("Received %d Fari tokens. SHA-256 %x", len(req.Tokens), sha256.Sum256(raw)), nil
 }
 
 // Reject symlinks and non-regular files before decoding any credentials.

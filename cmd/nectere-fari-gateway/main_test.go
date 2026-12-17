@@ -153,6 +153,27 @@ func TestLocalCommands(t *testing.T) {
 	if err := run(t.Context(), []string{"init-local", "-dir", dir, "-sidecar-url", sidecar.URL, "-swarm-id", "swm-local", "-peer", "reviewer"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := run(t.Context(), []string{"receipt", "-config", filepath.Join(dir, "nectere.json")}); err == nil {
+		t.Fatal("receipt mode silently replaced a swarm")
+	}
+	checkExchange(t, dir, "nectere", "OK")
+}
+
+func TestLocalReceipt(t *testing.T) {
+	t.Setenv("NECTERE_EXEC_TOKEN", "")
+	dir := pairDir(t)
+	if err := run(t.Context(), []string{"init-local", "-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "nectere.json")
+	if err := run(t.Context(), []string{"nectere", "-config", path}); err == nil {
+		t.Fatal("unconfigured member fell back to a receipt")
+	}
+	checkExchange(t, dir, "receipt", "Received 2 Fari tokens. SHA-256 b7d1b3a1104cc86b1cea310793cf777002db0517281d135a02de079b0ea87c23")
+}
+
+func checkExchange(t *testing.T, dir, receiver, expected string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 2)
@@ -176,7 +197,11 @@ func TestLocalCommands(t *testing.T) {
 		}
 	}
 	for _, role := range []string{"nectere", "ada"} {
-		go func() { done <- run(ctx, []string{role, "-config", filepath.Join(dir, role+".json")}) }()
+		mode := role
+		if role == "nectere" {
+			mode = receiver
+		}
+		go func() { done <- run(ctx, []string{mode, "-config", filepath.Join(dir, role+".json")}) }()
 		if role == "nectere" {
 			waitForSocket("*.sock")
 		} else {
@@ -199,7 +224,7 @@ func TestLocalCommands(t *testing.T) {
 			}
 		}
 		var ev struct{ Type, Text, Code string }
-		if err := dec.Decode(&ev); err != nil || ev.Type != want || want == "reply" && ev.Text != "OK" {
+		if err := dec.Decode(&ev); err != nil || ev.Type != want || want == "reply" && ev.Text != expected {
 			t.Fatalf("want %s, got %q (%s), err %v", want, ev.Type, ev.Code, err)
 		}
 	}

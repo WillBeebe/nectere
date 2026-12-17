@@ -80,6 +80,35 @@ angle brackets. The full 0–65535 range is available. Whitespace between
 glyphs is allowed. Provider chunks may end mid-glyph. An unclosed or
 out-of-range glyph aborts delivery.
 
+## Run a receipt-only handset
+
+For an isolated delivery check, create a fresh pair without a swarm.
+Run the following two services in separate terminals with the same `PAIR`.
+
+```sh
+bin/nectere-fari-gateway init-local -dir "$PAIR"
+bin/nectere-fari-gateway receipt -config "$PAIR/nectere.json"
+bin/nectere-fari-gateway ada -config "$PAIR/ada.json"
+```
+
+The Nectere handset verifies the complete message and signs a reply of
+the form `Received 3 Fari tokens. SHA-256 <hex>`. Hash the ordered unsigned
+16-bit tokens in big-endian order, two bytes each, to check the digest.
+This confirms delivery to the handset only. It retains no message, contacts
+no worker and makes no approval decision. Receipt mode rejects remote
+handsets and configured swarm destinations. Member mode never falls back to it.
+
+The [systemd examples](../deploy/fari-gateway/) use a private pair under
+`/var/lib/ada-fari/pair` owned by the Ada container UID (65532). Install
+the binary under `/usr/local/bin`. Create both the parent and its separate
+`socket` directory with mode 0700 and the same owner. Generate the pair
+as that user and set only the `socket` field of `ada.json` to
+`/var/lib/ada-fari/socket/inbox.sock`. Mount only the socket directory
+read-only into Ada at `/run/ada-fari`. Use `/run/ada-fari/inbox.sock` in
+Ada's configuration with a single exact principal. Enable both units on
+each host with an independent pair. To retire the route, remove both Ada
+settings through the normal rollout and stop and disable both units.
+
 ## Understand a receipt
 
 | Event | Meaning |

@@ -1,0 +1,20 @@
+[Unit]
+Description=Nectere local Fari receipt handset
+Before=ada-fari-sender.service
+
+[Service]
+User=65532
+Group=65532
+UMask=0077
+ExecStart=/usr/local/bin/nectere-fari-gateway receipt -config /var/lib/ada-fari/pair/nectere.json
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ada-fari/pair
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
