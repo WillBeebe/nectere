@@ -837,7 +837,7 @@
   function bindEscapeHandler(onDismissSurface) {
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (qs('confirm-dialog')?.open) return;
+      if (qs('confirm-dialog')?.open || qs('replay')?.open) return;
       if (hasOpenPopover()) {
         closeAllPopovers();
         return;

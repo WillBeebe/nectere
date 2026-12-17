@@ -185,6 +185,7 @@ func stageLiveAssetsDir(t *testing.T) string {
 	staticFiles := []string{
 		"assets/index.html",
 		"assets/styles.css",
+		"assets/plan.css",
 		"assets/preload.js",
 		"assets/logo.svg",
 	}
@@ -203,6 +204,28 @@ func stageLiveAssetsDir(t *testing.T) string {
 		}
 	}
 	return dir
+}
+
+func TestLivePlaybackStyles(t *testing.T) {
+	dir := stageLiveAssetsDir(t)
+	srv := New(Config{PluginRoot: t.TempDir()})
+	defer srv.Close()
+	get := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		if !srv.serveLiveAsset(w, httptest.NewRequest("GET", "/styles.css", nil), dir, "assets/styles.css", "text/css") {
+			t.Fatal("missing live dashboard styles")
+		}
+		return w
+	}
+	before := get()
+	if !bytes.Equal(before.Body.Bytes(), srv.staticAssets["assets/styles.css"].raw) || !strings.Contains(before.Body.String(), "#replay-lanes") {
+		t.Fatal("live and embedded dashboard styles differ")
+	}
+	mustWriteTestFile(t, filepath.Join(dir, "plan.css"), []byte("#replay { color: blue; }"))
+	after := get()
+	if before.Header().Get("ETag") == after.Header().Get("ETag") || !strings.Contains(after.Body.String(), "#replay { color: blue; }") {
+		t.Fatal("plan changes did not invalidate live styles")
+	}
 }
 
 func gunzipBody(t *testing.T, data []byte) []byte {

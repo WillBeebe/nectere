@@ -98,6 +98,29 @@ A member’s dashboard details can show the [enrollment policy](../internal/swar
 
 The dashboard requests `GET /api/swarms/{id}/members/{name}/pin-replay` on demand. [Replay](../internal/swarm/member_pin_policy.go) reruns the saved facts against the compiled rule without changing the swarm. A `match` confirms consistency with that rule. `different_source` reports a policy revision, `changed` reports a result mismatch, and `unavailable` indicates a missing record. Replay cannot authenticate the saved facts.
 
+## Listen to a swarm and replay a run
+
+Select a swarm in the browser dashboard and turn on **Listen**. Each new
+task milestone plays a short cue while the tab is visible. You can hear a
+start, completion or failure without watching the board. Public Fari
+deliveries play the operation's first token in stereo. The browser uses
+only the operation code on the board. Private Comlink conversations stay
+out of the timeline. Sound starts off and enabling it skips the backlog.
+
+Open **Replay** and choose the selected swarm or a saved pipeline run.
+The playhead follows recorded events across task lanes. Drag the slider
+to seek, click a dot to jump to it, or use **Previous** and **Next** to
+inspect simultaneous events one at a time. **Fit** plays a run in up to
+24 seconds. Choose **1×** for real time. Turn on **Sound** to hear the
+same cues during playback. For a running selection, **Go live** jumps to
+the latest state and follows new events. Replay never schedules work.
+
+Pipeline bars span scheduler start to finish, including time waiting for
+a worker slot. The scheduler keeps earlier intervals when a run resumes.
+Swarm replay uses retained task milestones and the loaded board history.
+**Partial history** means some timing or events are missing. On older
+tasks the last update can be the only record of the current phase.
+
 ## Step through a Fari program
 
 Run `go run ./tools/fari-player` from the Nectere checkout and open

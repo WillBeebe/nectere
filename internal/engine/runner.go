@@ -444,9 +444,13 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 	st.UpdatedAt = time.Now().UTC()
 	for _, n := range st.Nodes {
 		if n.Status == NodeStatusFailed || n.Status == NodeStatusCancelled || n.Status == NodeStatusSkipped {
+			if n.StartedAt != nil || n.FinishedAt != nil {
+				n.Previous = append(n.Previous, n.interval())
+			}
 			n.Status = NodeStatusPending
 			n.Error = ""
 			n.Outcome = ""
+			n.StartedAt = nil
 			n.FinishedAt = nil
 			if n.LeaseWorker != "" {
 				n.Finalized, n.WorkerReceipt = nil, nil
@@ -637,7 +641,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 				continue
 			}
 			if ctx.Err() != nil || failFastTriggered {
-				ns.Status = NodeStatusCancelled
+				st.finishPendingNode(ns, NodeStatusCancelled)
 				continue
 			}
 			spec := plan.NodesByID[id]
@@ -649,7 +653,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 					tmplCtx := m.buildTemplateContextLocked(st, inputs)
 					condOK, condErr := schema.EvaluateCondition(spec.Condition, tmplCtx)
 					if condErr != nil {
-						ns.Status = NodeStatusFailed
+						st.finishPendingNode(ns, NodeStatusFailed)
 						ns.Error = fmt.Sprintf("condition evaluation error: %v", condErr)
 						if spec.OnFailure == schema.OnFailureFailFast {
 							failFastTriggered = true
@@ -658,7 +662,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 						continue
 					}
 					if !condOK {
-						ns.Status = NodeStatusSkipped
+						st.finishPendingNode(ns, NodeStatusSkipped)
 						ns.Assessment = "skipped: condition evaluated to false (" + spec.Condition + ")"
 						continue
 					}
@@ -668,7 +672,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 				ns.StartedAt = &now
 				toLaunch = append(toLaunch, spec)
 			case "impossible":
-				ns.Status = NodeStatusSkipped
+				st.finishPendingNode(ns, NodeStatusSkipped)
 				ns.Assessment = "skipped: upstream outcome or AccordGate branch not selected"
 			case "waiting":
 				pendingCount++
@@ -722,7 +726,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 			m.mu.Lock()
 			for _, id := range plan.TopoOrder {
 				if st.Nodes[id].Status == NodeStatusPending {
-					st.Nodes[id].Status = NodeStatusSkipped
+					st.finishPendingNode(st.Nodes[id], NodeStatusSkipped)
 					st.Nodes[id].Assessment = "skipped: upstream dependencies or AccordGate did not unlock"
 				}
 			}
@@ -770,6 +774,15 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 	}
 
 	m.finishRun(runID, finalStatus, runErr)
+}
+
+// The scheduler can settle a node before it ever starts a worker. Record
+// when the decision happened and leave StartedAt unset.
+func (st *RunState) finishPendingNode(node *NodeRunState, status string) {
+	now := time.Now().UTC()
+	node.Status = status
+	node.FinishedAt = &now
+	st.UpdatedAt = now
 }
 
 func (m *Manager) finishRun(runID, status, errMsg string) {

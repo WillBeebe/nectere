@@ -35,11 +35,20 @@ const (
 	NodeStatusCancelled = "cancelled"
 )
 
+// NodeInterval records one scheduler pass. A skipped node can have only a
+// finish time, and an interrupted one can have only a start time.
+type NodeInterval struct {
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Status     string     `json:"status"`
+}
+
 // NodeRunState holds durable live state, Nexum receipt pointers, and outputs for one DAG node.
 // Pointer-containing fields are grouped before scalar fields to eliminate padding and cut GC ptrdata.
 type NodeRunState struct {
 	StartedAt               *time.Time                 `json:"started_at,omitempty"`
 	FinishedAt              *time.Time                 `json:"finished_at,omitempty"`
+	Previous                []NodeInterval             `json:"previous,omitempty"`
 	Finalized               *nexumledger.FinalizedNode `json:"finalized,omitempty"`
 	WorkerReceipt           *nexumledger.FinalizedNode `json:"worker_receipt,omitempty"` // original handoff retained across resume
 	ID                      string                     `json:"id"`
@@ -73,6 +82,10 @@ type NodeRunState struct {
 	Attempts                int                        `json:"attempts,omitempty"`
 	EndStepIndex            int32                      `json:"end_step_index,omitempty"`
 	Swarm                   bool                       `json:"swarm"`
+}
+
+func (n *NodeRunState) interval() NodeInterval {
+	return NodeInterval{StartedAt: n.StartedAt, FinishedAt: n.FinishedAt, Status: n.Status}
 }
 
 // GateRunState records the verified Nexum AccordGate resolution for a pipeline gate.
@@ -552,6 +565,11 @@ func cloneNodeRunState(n *NodeRunState) *NodeRunState {
 	cp := *n
 	cp.StartedAt = cloneTimePtr(n.StartedAt)
 	cp.FinishedAt = cloneTimePtr(n.FinishedAt)
+	cp.Previous = slices.Clone(n.Previous)
+	for i := range cp.Previous {
+		cp.Previous[i].StartedAt = cloneTimePtr(n.Previous[i].StartedAt)
+		cp.Previous[i].FinishedAt = cloneTimePtr(n.Previous[i].FinishedAt)
+	}
 	cp.Finalized = cloneFinalizedNode(n.Finalized)
 	cp.WorkerReceipt = cloneFinalizedNode(n.WorkerReceipt)
 	return &cp

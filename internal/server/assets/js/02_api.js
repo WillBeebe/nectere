@@ -802,6 +802,7 @@
       const query = [
         ids.length && `swarm_id=${ids.map(encodeURIComponent).join(',')}`,
         ws && `ws=${ws === '*' ? '*' : encodeURIComponent(ws)}`,
+        raw.runId && `run_id=${encodeURIComponent(raw.runId)}`,
         (ids.length && typeof raw === 'object' && raw.includeNew) && 'include_new=1',
       ].filter(Boolean).join('&');
       return { query, key: query || '*' };

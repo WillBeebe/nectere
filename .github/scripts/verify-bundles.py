@@ -15,7 +15,7 @@ import zipfile
 
 BUNDLE_DOCS = (
     "README.md", "docs/first-swarm.md", "docs/FIDES.md", "docs/EXTENSIONS.md",
-    "docs/fari-gateway.md", "docs/model-guides.md", "internal/modelguide/guides/catalog.json",
+    "docs/fari.md", "docs/fari-gateway.md", "docs/model-guides.md", "internal/modelguide/guides/catalog.json",
     *(f"internal/modelguide/guides/{guide}.fari" for guide in
       json.loads(Path("internal/modelguide/guides/catalog.json").read_bytes())),
     "docs/agent-catalog.md", "docs/ecosystem.md", "docs/obligations.md",
