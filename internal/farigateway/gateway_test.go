@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -106,7 +107,15 @@ type client struct {
 
 func clientAt(t *testing.T, socket string) *client {
 	t.Helper()
-	conn, err := net.DialTimeout("unix", socket, time.Second)
+	// A Unix socket path appears at bind, before listen. Give the test
+	// gateway the original dial budget to finish starting. Never retry a
+	// request once the connection succeeds.
+	dialer := net.Dialer{Deadline: time.Now().Add(time.Second)}
+	conn, err := dialer.DialContext(t.Context(), "unix", socket)
+	for errors.Is(err, syscall.ECONNREFUSED) && time.Now().Before(dialer.Deadline) {
+		time.Sleep(time.Millisecond)
+		conn, err = dialer.DialContext(t.Context(), "unix", socket)
+	}
 	check(t, err)
 	t.Cleanup(func() { conn.Close() })
 	check(t, conn.SetDeadline(time.Now().Add(15*time.Second)))
