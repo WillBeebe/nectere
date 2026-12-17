@@ -662,8 +662,9 @@ func (m *Manager) rewireTaskWithPreview(req RewireTaskRequest) (*DagSurgeryPrevi
 }
 
 // UpdateTask mutates path leases, purpose, acceptance criteria, required witnesses,
-// or cost/compute hints on a non-terminal unclaimed, waiting_*, or waiting_hold task.
-// When spec-hashed fields change on an anchored task, it re-anchors PlanRevision cleanly.
+// or cost/compute hints on a non-terminal unclaimed, waiting_*, or waiting_hold task
+// (and non-spec fields such as required witnesses on a rejected task without a pending
+// reclaim). When spec-hashed fields change on an anchored task, it re-anchors PlanRevision cleanly.
 func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 	_, cp, err := m.updateTaskWithPreview(req)
 	return cp, err
@@ -696,9 +697,10 @@ func (m *Manager) updateTaskWithPreview(req UpdateTaskRequest) (*DagSurgeryPrevi
 		ls.mu.Unlock()
 		return nil, nil, fmt.Errorf("task %q not found", req.TaskName)
 	}
-	if !lifecycle.IsSurgeryEditableStatus(rec.Status) || rec.Lease != nil {
+	isRejected := rec.Status == TaskStatusRejected
+	if (!lifecycle.IsSurgeryEditableStatus(rec.Status) || rec.Lease != nil) && !(isRejected && rec.PendingReclaim == nil) {
 		ls.mu.Unlock()
-		return nil, nil, fmt.Errorf("cannot update task %q in status %q (must be unclaimed or waiting without active lease)", taskName, rec.Status)
+		return nil, nil, fmt.Errorf("cannot update task %q in status %q (must be unclaimed or waiting without active lease, or rejected without pending reclaim)", taskName, rec.Status)
 	}
 
 	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, false); err != nil {
@@ -762,6 +764,11 @@ func (m *Manager) updateTaskWithPreview(req UpdateTaskRequest) (*DagSurgeryPrevi
 			newAcceptance = trimmed
 			specChanged = true
 		}
+	}
+
+	if isRejected && specChanged {
+		ls.mu.Unlock()
+		return nil, nil, fmt.Errorf("cannot change purpose or acceptance_criteria on rejected task %q (create a replacement task and supersede it instead)", taskName)
 	}
 
 	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "update", rec, req, req.DryRun)

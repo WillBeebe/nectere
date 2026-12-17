@@ -176,8 +176,12 @@ func (a *Aggregate) CompleteSurgeryTask(name string, expected TaskVersion, recei
 		return nil, fmt.Errorf("lifecycle receipt does not bind task %q", name)
 	}
 	switch receipt.ToStatus {
-	case model.TaskStatusSkipped, model.TaskStatusSuperseded:
+	case model.TaskStatusSkipped:
 		if !surgeryEditable(r) {
+			return nil, fmt.Errorf("task %q is not editable", name)
+		}
+	case model.TaskStatusSuperseded:
+		if !surgeryEditable(r) && r.Status != model.TaskStatusRejected {
 			return nil, fmt.Errorf("task %q is not editable", name)
 		}
 	case model.TaskStatusBypassed:
@@ -191,7 +195,7 @@ func (a *Aggregate) CompleteSurgeryTask(name string, expected TaskVersion, recei
 	default:
 		return nil, fmt.Errorf("unsupported surgery transition %q", receipt.ToStatus)
 	}
-	if receipt.ToStatus == model.TaskStatusCancelled {
+	if receipt.ToStatus == model.TaskStatusCancelled || receipt.ToStatus == model.TaskStatusSuperseded {
 		r.Lease = nil
 	}
 	r.PendingReclaim = nil
@@ -238,8 +242,12 @@ func (a *Aggregate) EditSurgeryTask(name string, expected TaskVersion, in Surger
 	if err != nil {
 		return nil, err
 	}
-	if !surgeryEditable(r) || in.Purpose == "" || in.AcceptanceCriteria == "" {
+	isRejected := r.Status == model.TaskStatusRejected
+	if (!surgeryEditable(r) && !(isRejected && r.PendingReclaim == nil)) || in.Purpose == "" || in.AcceptanceCriteria == "" {
 		return nil, fmt.Errorf("invalid surgery edit for %q", name)
+	}
+	if isRejected && (in.Purpose != r.Purpose || in.AcceptanceCriteria != r.AcceptanceCriteria) {
+		return nil, fmt.Errorf("cannot change purpose or acceptance_criteria on rejected task %q", name)
 	}
 	r.Purpose = in.Purpose
 	r.AcceptanceCriteria = in.AcceptanceCriteria

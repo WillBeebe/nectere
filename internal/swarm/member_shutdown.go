@@ -567,7 +567,11 @@ func (ls *liveSwarm) verifierHasInFlightAssignmentLocked(name string) bool {
 		if t == nil {
 			continue
 		}
-		if guided && isPreClaimTaskStatus(t.Status) &&
+		// Guided pins apply until the task reaches a terminal status (including
+		// pre-claim, active, reported/reviewed awaiting sibling verdicts, and
+		// rejected awaiting reclaim), because a sibling dissent or gen+1 rework
+		// still requires the pinned reviewer.
+		if guided && !IsTaskTerminalStatus(t.Status) &&
 			(slices.Contains(t.RequiredWitnesses, name) ||
 				(t.PendingReclaim != nil && slices.Contains(t.PendingReclaim.Witnesses, name))) {
 			return true

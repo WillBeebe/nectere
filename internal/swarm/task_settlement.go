@@ -209,8 +209,11 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			if _, _, hasID, idErr := ls.vault.Identity(autoReclaimAssignee); idErr != nil || !hasID {
 				return nil, nil, nil, nil, fmt.Errorf("auto_reclaim assignee @%s identity missing", autoReclaimAssignee)
 			}
-			wits, wOK := m.selectIndependentReworkWitnessesLocked(ls, rec, autoReclaimAssignee)
+			wits, wOK, wErr := m.selectIndependentReworkWitnessesWithErrLocked(ls, rec, autoReclaimAssignee)
 			if !wOK {
+				if wErr != nil {
+					return nil, nil, nil, nil, fmt.Errorf("auto_reclaim blocked for assignee @%s: %w", autoReclaimAssignee, wErr)
+				}
 				return nil, nil, nil, nil, fmt.Errorf("auto_reclaim cannot satisfy Nexum witness independence for assignee @%s", autoReclaimAssignee)
 			}
 			autoReclaimWitnesses = wits
@@ -777,20 +780,28 @@ func (ls *liveSwarm) memberHasActiveTaskLeaseLocked(memberName, excludeTask stri
 }
 
 func (m *Manager) selectIndependentReworkWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee string) ([]string, bool) {
+	wits, ok, _ := m.selectIndependentReworkWitnessesWithErrLocked(ls, rec, assignee)
+	return wits, ok
+}
+
+func (m *Manager) selectIndependentReworkWitnessesWithErrLocked(ls *liveSwarm, rec *TaskRecord, assignee string) ([]string, bool, error) {
 	if ls == nil || !ls.aggregate.Hydrated() || assignee == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	am := ls.aggregate.Member(assignee)
 	if am == nil || am.State == MemberStateKilled {
-		return nil, false
+		return nil, false, nil
 	}
 	var wits []string
 	if guidedReviewEnabledForSwarm(ls) {
 		// Rework must satisfy the same named reviewers and quorum as a claim.
 		// Never retry with a partial set of the surviving pinned witnesses.
 		selected, err := m.selectWitnessesWithPolicyLocked(ls, rec, assignee, ClaimTaskRequest{})
-		if err != nil || len(selected) == 0 {
-			return nil, false
+		if err != nil {
+			return nil, false, err
+		}
+		if len(selected) == 0 {
+			return nil, false, nil
 		}
 		wits = selected
 	} else if rec != nil {
@@ -812,21 +823,21 @@ func (m *Manager) selectIndependentReworkWitnessesLocked(ls *liveSwarm, rec *Tas
 		wits = m.selectWitnessesLocked(ls, &TaskRecord{}, assignee, ClaimTaskRequest{})
 	}
 	if len(wits) == 0 || slices.Contains(wits, assignee) {
-		return nil, false
+		return nil, false, nil
 	}
 	for _, wn := range wits {
 		if ls.depth > 0 && wn == RoleCoordinator {
-			return nil, false
+			return nil, false, nil
 		}
 		wm := ls.aggregate.Member(wn)
 		if wm == nil || wm.State == MemberStateKilled || wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role) {
-			return nil, false
+			return nil, false, nil
 		}
 		if !ls.isCrossTreeWitnessDisjointLocked(wn, wm.PublicID, wm.ConversationID, am) {
-			return nil, false
+			return nil, false, nil
 		}
 	}
-	return wits, true
+	return wits, true, nil
 }
 
 func (m *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string) *MemberRecord {

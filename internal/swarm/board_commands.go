@@ -1043,24 +1043,32 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 	}
 
 	// Prevent @coordinator from parking forever if all tasks already reached terminal state under AutoSettle
-	// (unless open Accords are still awaiting voter ballots or resolution — bb-22b).
-	if caller == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked() {
-		mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now})
-		if err != nil {
-			ls.mu.Unlock()
-			return nil, err
+	// (or only rejected tasks remain with no active/pending work to advance them), unless open Accords remain (bb-22b).
+	if caller == RoleCoordinator && ls.aggregate.AutoSettle() && !ls.hasOpenAccordsLocked() {
+		var reason string
+		if ls.allTasksTerminalLocked() {
+			eff := ls.aggregate.EffectiveTaskStats()
+			reason = fmt.Sprintf("SWARM COMPLETE: all %d/%d tasks are already terminal -- inspect outputs and close via nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)", eff.EffectiveTotal, eff.EffectiveTotal)
+		} else if rejected, _ := ls.unresolvedRejectedOnlyLocked(); len(rejected) > 0 {
+			reason = fmt.Sprintf("SWARM NEEDS ATTENTION: no active or pending tasks remain; %d rejected task(s) await action (%s) -- revise/reclaim via nex_task_mutate(action=\"update\") + nex_task_claim, supersede/cancel via nex_task_resolve, or close via nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true)", len(rejected), strings.Join(rejected, ", "))
 		}
-		m.markDirtyLocked(ls)
-		cp := cloneMember(mem)
-		eff := ls.aggregate.EffectiveTaskStats()
-		ls.mu.Unlock()
-		m.RecordMCPActivity(callerConvID)
-		return &WaitResult{
-			MemberRecord: cp,
-			Parked:       false,
-			Reason:       fmt.Sprintf("SWARM COMPLETE: all %d/%d tasks are already terminal -- inspect outputs and close via nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)", eff.EffectiveTotal, eff.EffectiveTotal),
-			PendingWork:  pending,
-		}, nil
+		if reason != "" {
+			mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now})
+			if err != nil {
+				ls.mu.Unlock()
+				return nil, err
+			}
+			m.markDirtyLocked(ls)
+			cp := cloneMember(mem)
+			ls.mu.Unlock()
+			m.RecordMCPActivity(callerConvID)
+			return &WaitResult{
+				MemberRecord: cp,
+				Parked:       false,
+				Reason:       reason,
+				PendingWork:  pending,
+			}, nil
+		}
 	}
 
 	// Under AutoDispatch, a free worker attempting to park immediately steals any ready,

@@ -593,16 +593,24 @@ func (m *Manager) MarkWaitMultiWithOptions(convID, swarmScope, wakeMode string, 
 			} else {
 				refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has pending actionable work", cm.SwarmID))
 			}
-		} else if cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked() {
-			updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, Now: m.nowForLineage().UTC()})
-			if err != nil {
-				ls.mu.Unlock()
-				return nil, err
+		} else if cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && !ls.hasOpenAccordsLocked() {
+			var multiReason string
+			if ls.allTasksTerminalLocked() {
+				multiReason = fmt.Sprintf("SWARM COMPLETE on %s: all %d tasks terminal", cm.SwarmID, len(ls.aggregate.TaskOrder()))
+			} else if rejected, _ := ls.unresolvedRejectedOnlyLocked(); len(rejected) > 0 {
+				multiReason = fmt.Sprintf("SWARM NEEDS ATTENTION on %s: %d rejected task(s) remain (%s)", cm.SwarmID, len(rejected), strings.Join(rejected, ", "))
 			}
-			mem = updated
-			m.markDirtyLocked(ls)
-			lastMem = cloneMember(mem)
-			refusalReasons = append(refusalReasons, fmt.Sprintf("SWARM COMPLETE on %s: all %d tasks terminal", cm.SwarmID, len(ls.aggregate.TaskOrder())))
+			if multiReason != "" {
+				updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, Now: m.nowForLineage().UTC()})
+				if err != nil {
+					ls.mu.Unlock()
+					return nil, err
+				}
+				mem = updated
+				m.markDirtyLocked(ls)
+				lastMem = cloneMember(mem)
+				refusalReasons = append(refusalReasons, multiReason)
+			}
 		}
 		mergedPending.ActiveTasks = append(mergedPending.ActiveTasks, pending.ActiveTasks...)
 		ls.mu.Unlock()
@@ -649,7 +657,12 @@ func (m *Manager) MarkWaitMultiWithOptions(convID, swarmScope, wakeMode string, 
 			racedPending.BlockingActiveTasks = ls.nonDelegatedActiveTasksLocked(racedPending.ActiveTasks)
 		}
 		var flushSeq uint64
-		if racedPending.HasBlocking() || (cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked()) {
+		racedRejected := false
+		if cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && !ls.hasOpenAccordsLocked() {
+			rej, _ := ls.unresolvedRejectedOnlyLocked()
+			racedRejected = len(rej) > 0
+		}
+		if racedPending.HasBlocking() || racedRejected || (cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked()) {
 			flushSeq = max(ls.aggregate.BoardSeq(), mem.PendingWakeSeq)
 		} else if mem.PendingWakeSeq > prevReadSeq && mem.ConversationID != "" {
 			flushSeq = mem.PendingWakeSeq

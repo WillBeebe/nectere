@@ -87,7 +87,12 @@ func (m *Manager) skipTaskWithPreviewLocked(ls *liveSwarm, caller string, req Sk
 	if !ok || rec == nil {
 		return nil, nil, nil, nil, fmt.Errorf("task %q not found", req.TaskName)
 	}
-	if !lifecycle.IsSurgeryEditableStatus(rec.Status) || rec.Lease != nil {
+	isRejected := rec.Status == TaskStatusRejected
+	isSupersedeReq := requireSupersededBy || slices.ContainsFunc(req.SupersededBy, func(s string) bool { return sanitizeName(s) != "" })
+	if (!lifecycle.IsSurgeryEditableStatus(rec.Status) || rec.Lease != nil) && !(isRejected && isSupersedeReq) {
+		if isSupersedeReq {
+			return nil, nil, nil, nil, fmt.Errorf("cannot supersede task %q in status %q (must be unclaimed, waiting_*, waiting_hold without active lease, or rejected)", taskName, rec.Status)
+		}
 		return nil, nil, nil, nil, fmt.Errorf("cannot skip task %q in status %q (must be unclaimed, waiting_*, or waiting_hold without active lease)", taskName, rec.Status)
 	}
 
