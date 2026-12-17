@@ -17,7 +17,7 @@
   let position = 0, duration = 0, count = 0, frame = null, lastTick = 0;
   let listening = false, sounding = false, live = false;
   let selection = 0, audioRequest = 0, refreshTimer, inFlight = false, dirty = false;
-  let request, swarmId, volume = 50, lastSnapshot;
+  let request, menuRequest, swarmId, volume = 50, lastSnapshot;
 
   function clock(ms) {
     const seconds = Math.floor(ms / 1000);
@@ -359,7 +359,8 @@
       }
       load(swarmScore(v), false);
       play();
-    } else if (source) fetchRun(token, false);
+    } else if (source && source === N.recording?.adaID) recordingView();
+    else if (source) fetchRun(token, false);
   }
 
   function follow() {
@@ -387,16 +388,17 @@
   }
 
   function recordingView() {
-    if (source !== 'swarm' || !swarmId || N.recording.opened()) return;
+    const id = source === 'swarm' ? swarmId : source === N.recording.adaID ? source : '';
+    if (!id || !N.recording.available() || N.recording.opened()) return;
     stop();
     el('activity-view').hidden = true;
     document.getElementById('tape').hidden = false;
     el('recording').setAttribute('aria-pressed','true');
     el('activity').setAttribute('aria-pressed','false');
-    N.recording.open(swarmId);
+    N.recording.open(id);
   }
 
-  async function open(withRecording = false) {
+  async function open(target = '') {
     audio.stop();
     dialog.showModal();
     const sw = view().activeSwarm;
@@ -404,29 +406,41 @@
     const list = el('source');
     list.replaceChildren();
     if (sw) list.add(new Option('Swarm · ' + (sw.title || sw.swarm_id), 'swarm'));
+    const canRecord = N.recording?.available();
+    const ada = canRecord && target === N.recording.adaID;
+    const addAda = () => list.add(new Option('Ada agents', N.recording.adaID));
+    if (canRecord && (sw || ada)) addAda();
+    if (ada) list.value = target;
     choose();
-    if (withRecording && sw) recordingView();
-    if (!sw) el('event').textContent = 'Loading run history…';
-    const token = selection;
+    if (target === 'swarm' && sw) recordingView();
+    if (!sw && !ada) el('event').textContent = 'Loading run history…';
+    // Picking Ada while history loads must not cancel the source list.
+    const menu = menuRequest = new AbortController();
+    let runs;
     try {
-      const data = await N.api.fetch('/api/playback/runs', {signal: request.signal});
-      if (token !== selection) return;
-      for (const run of data.runs || []) {
-        const name = run.pipeline_name || run.run_id;
-        list.add(new Option(name + ' · ' + run.status + ' · ' + new Date(run.created_at).toLocaleString(), run.run_id));
-      }
-      if (!sw) choose();
+      const data = await N.api.fetch('/api/playback/runs', {signal: menu.signal});
+      runs = data.runs || [];
     } catch (err) {
-      if (token === selection && err.name !== 'AbortError') {
-        if (!sw) el('event').textContent = '';
-        el('warning').textContent = 'Pipeline history is unavailable.';
-      }
+      if (err.name === 'AbortError') return;
     }
+    if (menu !== menuRequest) return;
+    for (const run of runs || []) {
+      const name = run.pipeline_name || run.run_id;
+      list.add(new Option(name + ' · ' + run.status + ' · ' + new Date(run.created_at).toLocaleString(), run.run_id));
+    }
+    // Preserve the newest run as the default when no swarm is selected.
+    if (!sw && !ada) {
+      if (canRecord) addAda();
+      choose();
+    }
+    if (!runs) el('warning').textContent = 'Pipeline history is unavailable.';
   }
 
   function close() {
     selection++;
     audioRequest++;
+    menuRequest?.abort();
+    menuRequest = null;
     request?.abort();
     stop();
     activityView();
@@ -449,7 +463,10 @@
     el('open').onclick = () => open();
     if (N.recording) {
       N.recording.bind();
-      document.getElementById('record-live').onclick = () => open(true);
+      const ada = document.getElementById('listen-ada');
+      ada.hidden = !N.recording.available();
+      ada.onclick = () => open(N.recording.adaID);
+      document.getElementById('record-live').onclick = () => open('swarm');
       el('recording').onclick = recordingView;
       el('activity').onclick = () => { if (N.recording.opened()) choose(); };
     }

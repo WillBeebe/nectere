@@ -191,3 +191,42 @@ func TestPolicyCreationDoesNotOverwrite(t *testing.T) {
 		t.Fatal("wrote policy through redirected directory")
 	}
 }
+
+func TestAgentPolicyIsSeparateFromSwarm(t *testing.T) {
+	dir := isolatedHome(t)
+	if _, err := Create(AdaAgents, filepath.Join(dir, "key"), true, true); err == nil {
+		t.Fatal("agent capture cannot use instruction scope")
+	}
+	path, err := Create(AdaAgents, filepath.Join(dir, "key"), false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(AdaAgents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AgentSocket(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{
+		strings.Replace(p.Source(), "# source ada-agents", "# swarm ada-agents", 1),
+		strings.Replace(p.Source(), "input instructions false", "input instructions true", 1),
+	} {
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(AdaAgents); err == nil {
+			t.Fatal("unexpected agent source or scope")
+		}
+	}
+	if _, err := Create("swm-test", filepath.Join(dir, "swarm.key"), false, true); err != nil {
+		t.Fatal(err)
+	}
+	swarm, err := Load("swm-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AgentSocket(swarm); err == nil {
+		t.Fatal("a private swarm policy cannot grant gateway access")
+	}
+}

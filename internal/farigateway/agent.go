@@ -56,11 +56,15 @@ func agentBrief(open message) (string, error) {
 // Only the verified read by the worker can ask for inference. The requesting
 // Ada process owns the provider policy and credentials. The model sees the
 // delivered message and the brief, never the original conversation.
-func (c *call) answerAsAgent(open message, last fari.Frame, brief string) {
+func (c *call) answerAsAgent(open message, last fari.Frame, brief string, recording *agentRecording) {
 	ctx, cancel := context.WithTimeout(c.ctx, 110*time.Second)
 	defer cancel()
+	var observe fariagent.Observer
+	if recording != nil {
+		observe = recording.record
+	}
 	var clarification fari.Frame
-	turn, err := fariagent.Turn(ctx, agentName(open.Reply), last.Tokens, func(ctx context.Context, tokens []uint16) ([]uint16, error) {
+	turn, err := fariagent.TurnObserved(ctx, agentName(open.Reply), last.Tokens, func(ctx context.Context, tokens []uint16) ([]uint16, error) {
 		if !slices.Equal(tokens, last.Tokens) {
 			return nil, errInvalid
 		}
@@ -68,6 +72,7 @@ func (c *call) answerAsAgent(open message, last fari.Frame, brief string) {
 		if err != nil {
 			return nil, err
 		}
+		recording.record("", "gateway", "ada", ask)
 		clarification, err = c.receive(ctx)
 		if err != nil || clarification.Kind != "clarify" || clarification.ReplyTo != ask.ID || len(clarification.Tokens) == 0 {
 			return nil, errInvalid
@@ -77,8 +82,9 @@ func (c *call) answerAsAgent(open message, last fari.Frame, brief string) {
 				return nil, errInvalid
 			}
 		}
+		recording.record("", "ada", "gateway", clarification)
 		return clarification.Tokens, nil
-	})
+	}, observe)
 	if err != nil {
 		return
 	}
@@ -86,12 +92,16 @@ func (c *call) answerAsAgent(open message, last fari.Frame, brief string) {
 	if err != nil {
 		return
 	}
-	if _, err = c.send(ctx, "echo", encodeText(string(meta)), clarification.ID); err != nil {
+	proof, err := c.send(ctx, "echo", encodeText(string(meta)), clarification.ID)
+	if err != nil {
 		return
 	}
-	if _, err = c.send(ctx, "refer", turn.Tokens, last.ID); err != nil {
+	recording.record("", "gateway", "ada", proof)
+	reply, err := c.send(ctx, "refer", turn.Tokens, last.ID)
+	if err != nil {
 		return
 	}
+	recording.record("", "gateway", "ada", reply)
 	<-ctx.Done()
 }
 

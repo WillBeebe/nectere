@@ -101,6 +101,21 @@ func Load(swarmID string) (Policy, error) {
 	return readPolicy(swarmID, file)
 }
 
+// AgentSocket resolves the same private directory in the gateway and
+// dashboard processes. Neither a call nor a dashboard request can choose a
+// destination. The socket name changes when the policy or key changes.
+func AgentSocket(p Policy) (string, error) {
+	if !p.Allows(true) || !strings.HasPrefix(p.source, "fari 2\n"+binding(AdaAgents)+"\n") {
+		return "", invalid
+	}
+	dir, path, err := policyDir(AdaAgents, false)
+	if err != nil {
+		return "", err
+	}
+	unix.Close(dir)
+	return filepath.Join(filepath.Dir(path), "ada-"+p.Digest()[:16]+".sock"), nil
+}
+
 func readPolicy(id string, f *os.File) (Policy, error) {
 	src, err := io.ReadAll(io.LimitReader(f, 4096))
 	if err != nil {
@@ -126,6 +141,9 @@ func discardNew(dir int, f *os.File) {
 // Reserve the policy path exclusively, then publish the enabled decision
 // only after its key is safely written. Never print or replace a key.
 func Create(swarmID, keyPath string, instructions, private bool) (string, error) {
+	if swarmID == AdaAgents && (instructions || !private) {
+		return "", errors.New("Ada agents require private capture only")
+	}
 	if keyPath == "" || !instructions && !private {
 		return "", errors.New("specify a key path and at least one recording scope")
 	}

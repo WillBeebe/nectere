@@ -168,6 +168,9 @@ Commands:
   agents [--all] [--json] [--search term]  Show defaults or search installed profiles
   recording --swarm ID --key-out PATH [--instructions] [--private]
                                          Allow selected Fari traffic and create a new recording key
+  recording --ada-agents --private --key-out PATH
+                                         Allow private turns on local agents receivers using -listen
+  recording --ada-agents --off           Disable Ada agent recording and retain history
   recording --swarm ID --off             Disable recording without deleting the key or history
   list [--json]                          List available DAG pipelines
   validate <file.yaml>                   Validate DAG topology, sub-DAGs & models

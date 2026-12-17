@@ -108,6 +108,9 @@ deliveries play the operation's first token in stereo. The browser uses
 only the operation code on the board. Private conversations stay out of
 the activity timeline. Sound starts off and enabling it skips the backlog.
 For every token, use **Replay → Fari recording** on the local dashboard.
+For a standalone Ada agent receiver, choose **Ada agents** beside Listen
+or in the Replay source list. [Set up private Ada recording](fari-gateway.md#listen-to-ada-agents)
+before starting the call. No existing swarm is needed.
 
 Open **Replay** and choose the selected swarm or a saved pipeline run.
 The playhead follows recorded events across task lanes. Drag the slider

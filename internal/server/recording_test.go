@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/agentlisten"
 	"github.com/WillBeebe/nectere/internal/coordination"
 	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/recordpolicy"
@@ -130,5 +132,67 @@ func TestRecordingPolicyAndReplay(t *testing.T) {
 	call("delete", key, 200)
 	if st, err := h.Srv.recordings.Status(id); err != nil || st.Exists {
 		t.Fatal("delete failed")
+	}
+}
+
+func TestAgentRecordingRevocation(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "ada-")
+	srvMust(t, err)
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	const id = recordpolicy.AdaAgents
+	file := filepath.Join(home, "key")
+	policyPath, err := recordpolicy.Create(id, file, false, true)
+	srvMust(t, err)
+	p, err := recordpolicy.Load(id)
+	srvMust(t, err)
+	sock, err := recordpolicy.AgentSocket(p)
+	srvMust(t, err)
+	raw, err := os.ReadFile(file)
+	srvMust(t, err)
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	srvMust(t, err)
+	h := newServerTestHarness(t, false)
+	if h.Srv.startRecording(id, key, "stale") == nil {
+		t.Fatal("stale policy started listening")
+	}
+	srvMust(t, h.Srv.startRecording(id, key, p.Digest()))
+	send := agentlisten.Open(t.Context(), sock, "alpha")
+	if send == nil {
+		t.Fatal("missing agent listener")
+	}
+	frame := farirecord.Frame{Op: "ada_agent", At: time.Now().UnixMilli(), ID: "first", Root: "root", Call: "alpha", From: "ada", To: "gateway", Kind: "part", Tokens: []uint16{42, 0, 65535}}
+	send(frame)
+	_, err = recordpolicy.Disable(id)
+	srvMust(t, err)
+	for deadline := time.Now().Add(4 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		st, err := h.Srv.recordings.Status(id)
+		srvMust(t, err)
+		if !st.Active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent policy failed to revoke active recording")
+		}
+	}
+	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
+		t.Fatal("agent socket survived revocation")
+	}
+	if h.Srv.startRecording(id, key, p.Digest()) == nil {
+		t.Fatal("disabled policy started listening")
+	}
+	srvMust(t, os.WriteFile(policyPath, []byte(p.Source()), 0600))
+	srvMust(t, h.Srv.startRecording(id, key, p.Digest()))
+	frame.ID = "stale"
+	send(frame)
+	h.Srv.Close()
+	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
+		t.Fatal("agent socket survived server shutdown")
+	}
+	frames, _, err := h.Srv.recordings.Read(id, key, 0)
+	srvMust(t, err)
+	if len(frames) != 5 || frames[1].ID != "first" || frames[2].Kind != "policy changed or expired" || frames[4].Kind != "shutdown" {
+		t.Fatal("stale agent stream crossed a session or failed to seal")
 	}
 }

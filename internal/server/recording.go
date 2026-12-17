@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/agentlisten"
 	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/recordpolicy"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -19,11 +20,13 @@ import (
 // or the contents of a browser preference. A running writer gets a short
 // in-memory grant, renewed only while the operator's file stays identical.
 type recordingGrant struct {
-	policy  recordpolicy.Policy
-	expires time.Time
+	policy   recordpolicy.Policy
+	expires  time.Time
+	listener *agentlisten.Listener
 }
 
 var errPolicyChanged = errors.New("recording policy changed")
+var errAgentListener = errors.New("could not open local agent listener")
 
 func (s *Server) recordingAllowed(id string, private bool) bool {
 	item, ok := s.recordGrants.Load(id)
@@ -55,11 +58,31 @@ func (s *Server) watchRecording(id string, grant recordingGrant) {
 }
 
 func (s *Server) stopRecording(id, reason string) {
-	s.recordGrants.Delete(id)
+	if v, ok := s.recordGrants.LoadAndDelete(id); ok {
+		if l := v.(recordingGrant).listener; l != nil {
+			l.Close()
+		}
+	}
 	s.recordings.StopWithReason(id, reason)
 }
 
+func (s *Server) closeRecordings() {
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+	s.stopRecording(recordpolicy.AdaAgents, "shutdown")
+	s.recordGrants.Clear()
+	s.recordings.Close()
+}
+
 func (s *Server) activeRecordingTarget(id string) bool {
+	if id == recordpolicy.AdaAgents {
+		// The receiver creates a temporary swarm for each agent exchange.
+		// The local private source outlives any one of those swarms.
+		return true
+	}
+	if s.cfg.Swarms == nil {
+		return false
+	}
 	snap, ok := s.cfg.Swarms.GetSwarmReadOnly(id)
 	return ok && snap.Status == swarm.SwarmStatusActive
 }
@@ -101,11 +124,29 @@ func (s *Server) startRecording(id string, key []byte, digest string) error {
 	}
 	grant := recordingGrant{policy: p, expires: time.Now().Add(2 * time.Second)}
 	s.recordGrants.Store(id, grant)
-	if !s.activeRecordingTarget(id) {
-		s.stopRecording(id, "swarm ended")
-		return farirecord.ErrUnavailable
+	if id == recordpolicy.AdaAgents {
+		path, err := recordpolicy.AgentSocket(p)
+		fence := s.recordings.Session(id, true)
+		if err != nil || fence == 0 {
+			s.stopRecording(id, "agent policy unavailable")
+			return errPolicyChanged
+		}
+		grant.listener, err = agentlisten.Listen(path, func(f farirecord.Frame) {
+			f.Session = fence
+			s.recordings.Capture(id, f)
+		})
+		if err != nil {
+			s.stopRecording(id, "agent listener unavailable")
+			return errAgentListener
+		}
+		s.recordGrants.Store(id, grant)
+	} else {
+		if !s.activeRecordingTarget(id) {
+			s.stopRecording(id, "swarm ended")
+			return farirecord.ErrUnavailable
+		}
+		s.cfg.Swarms.CaptureFariState(id)
 	}
-	s.cfg.Swarms.CaptureFariState(id)
 	s.watchRecording(id, grant)
 	return nil
 }
@@ -191,6 +232,8 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, errPolicyChanged):
 			writeErr(w, 409, "Policy changed. Refresh and review the recording scopes.")
+		case errors.Is(err, errAgentListener):
+			writeErr(w, 409, "Cannot start the local Ada listener. Check for another recording or a stale socket in the private policy directory.")
 		case errors.Is(err, farirecord.ErrLocked):
 			writeErr(w, 403, "Check the key, recording integrity and local policy.")
 		case errors.Is(err, farirecord.ErrActive):
@@ -198,7 +241,7 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, farirecord.ErrFull), errors.Is(err, farirecord.ErrFailed):
 			writeErr(w, 409, "This recording is full or interrupted.")
 		default:
-			writeErr(w, 409, "Recording unavailable for this swarm.")
+			writeErr(w, 409, "Recording unavailable for this source.")
 		}
 		return
 	}

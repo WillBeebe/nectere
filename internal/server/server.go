@@ -260,10 +260,12 @@ func New(cfg Config) *Server {
 	if cfg.Jev != nil {
 		s.jevRunner.Store(cfg.Jev)
 	}
+	if cfg.DataDir != "" && cfg.Token != "" {
+		s.recordings = farirecord.New(cfg.DataDir)
+		s.recordings.SetPolicy(s.recordingAllowed)
+	}
 	if cfg.Swarms != nil {
-		if cfg.DataDir != "" && cfg.Token != "" {
-			s.recordings = farirecord.New(cfg.DataDir)
-			s.recordings.SetPolicy(s.recordingAllowed)
+		if s.recordings != nil {
 			cfg.Swarms.SetFariRecorder(s.recordings)
 		}
 		cfg.Swarms.SetChangeListener(func(swarmID string, boardSeq uint64) {
@@ -328,7 +330,7 @@ func (s *Server) Close() {
 		s.events.Close()
 	}
 	if s.recordings != nil {
-		s.recordings.Close()
+		s.closeRecordings()
 	}
 	if s.interactiveWakes != nil {
 		s.interactiveWakes.Close()

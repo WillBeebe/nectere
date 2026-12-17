@@ -97,7 +97,9 @@ func (c *call) answer(receive Receiver) {
 	}
 	var brief string
 	if open.Reply != "" {
-		if _, ok := receive.(Agents); !ok {
+		switch receive.(type) {
+		case Agents, recordingAgents:
+		default:
 			return
 		}
 		brief, err = agentBrief(open)
@@ -108,14 +110,27 @@ func (c *call) answer(receive Receiver) {
 	if receive.Ready(setup) != nil {
 		return
 	}
-	if _, err = c.send(setup, "echo", nil, first.ID); err != nil {
+	var recording *agentRecording
+	if agents, ok := receive.(recordingAgents); ok && open.Reply != "" {
+		// The peer can hang up while the last successful send is returning.
+		// Close the recording after processing that send, even on cancellation.
+		ctx, closeRecording := context.WithCancel(context.WithoutCancel(c.ctx))
+		defer closeRecording()
+		if emit := agents.open(ctx, c.id); emit != nil {
+			recording = &agentRecording{call: c.id, inputText: open.Format == "text", replyText: open.Reply == "text", emit: emit}
+			recording.record("", "ada", "gateway", first)
+		}
+	}
+	ack, err := c.send(setup, "echo", nil, first.ID)
+	if err != nil {
 		return
 	}
+	recording.record("", "gateway", "ada", ack)
 	cancel()
 
 	// Only part -> end can trigger a delivery. A cancel, hangup or another
 	// frame kind discards the assembler along with this single-use call.
-	last, err := c.assembled()
+	last, err := c.assembled(recording)
 	if err != nil {
 		return
 	}
@@ -125,7 +140,7 @@ func (c *call) answer(receive Receiver) {
 		}
 	}
 	if open.Reply != "" {
-		c.answerAsAgent(open, last, brief)
+		c.answerAsAgent(open, last, brief, recording)
 		return
 	}
 	reply, err := receive.Deliver(c.ctx, Request{Call: c.id, Model: open.Model, Format: open.Format, Tokens: last.Tokens})
@@ -151,8 +166,9 @@ func (c *call) answer(receive Receiver) {
 	<-c.ctx.Done()
 }
 
-func (c *call) assembled() (fari.Frame, error) {
+func (c *call) assembled(recording *agentRecording) (fari.Frame, error) {
 	tail := ""
+	partsLen := 0
 	for n := 0; n <= maxParts; n++ {
 		f, err := c.receive(c.ctx)
 		if err != nil {
@@ -164,11 +180,21 @@ func (c *call) assembled() (fari.Frame, error) {
 		switch f.Kind {
 		case "part":
 			tail = f.ID
+			partsLen += len(f.Tokens)
+			recording.record("", "ada", "gateway", f)
 		case "end":
-			if tail == "" || len(f.Tokens) == 0 {
+			if tail == "" || len(f.Tokens) == 0 || len(f.Tokens) < partsLen {
 				return fari.Frame{}, errInvalid
 			}
+			// Fari delivers the assembled utterance at end. The earlier
+			// parts already played as they arrived.
+			end := f
+			end.Tokens = f.Tokens[partsLen:]
+			recording.record("", "ada", "gateway", end)
 			return f, nil
+		case "cancel":
+			recording.record("", "ada", "gateway", f)
+			return fari.Frame{}, errInvalid
 		default:
 			return fari.Frame{}, errInvalid
 		}

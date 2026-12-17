@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/internal/farirecord"
 )
 
 func agentOpen(input, output string) message {
@@ -84,7 +85,11 @@ func TestAgentsOrdinaryCall(t *testing.T) {
 		}
 		return "ordinary response", nil
 	})
-	c := clientAt(t, runPair(t, Agents{fallback}, nil))
+	receiver := WithAgentRecording(Agents{fallback}, func(context.Context, string) func(farirecord.Frame) {
+		t.Error("ordinary receipt opened a private agent recording")
+		return nil
+	})
+	c := clientAt(t, runPair(t, receiver, nil))
 	c.expect(t, openMsg("text"), "ready")
 	c.expect(t, part("hello"), "part")
 	end := c.expect(t, message{Type: "end"}, "end")

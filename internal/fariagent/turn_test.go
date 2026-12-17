@@ -64,6 +64,44 @@ func TestTurnSignedRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTurnObservedMultipart(t *testing.T) {
+	isolatedTurns(t)
+	input := append(slices.Repeat([]uint16{42}, fari.MaxTokensV1), 0, 65535)
+	var frames []fari.Frame
+	var id string
+	result, err := TurnObserved(t.Context(), "calculator", input, func(_ context.Context, tokens []uint16) ([]uint16, error) {
+		if len(frames) != 2 || !slices.Equal(tokens, input) {
+			t.Fatal("worker read was not verified before inference or the observer altered the request")
+		}
+		return []uint16{42}, nil
+	}, func(swarmID, from, to string, frame fari.Frame) {
+		if id != "" && id != swarmID {
+			t.Fatal("recorded turns crossed swarms")
+		}
+		id = swarmID
+		if frame.Kind == "refer" {
+			if from != "calculator" || to != "gateway" {
+				t.Fatal("wrong reply route")
+			}
+		} else if from != "gateway" || to != "calculator" {
+			t.Fatal("wrong request route")
+		}
+		saved := frame
+		saved.Tokens = slices.Clone(frame.Tokens)
+		frames = append(frames, saved)
+		frame.Tokens[0]++ // An observer cannot change the verified message.
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 3 || id != result.SwarmID || frames[0].Kind != "part" || frames[1].Kind != "end" ||
+		!slices.Equal(frames[0].Tokens, input[:fari.MaxTokensV1]) || !slices.Equal(frames[1].Tokens, []uint16{0, 65535}) ||
+		frames[1].ID != result.RequestID || frames[2].ReplyTo != result.RequestID || frames[2].ID != result.ReplyID ||
+		frames[2].Root != result.Root || !slices.Equal(result.Tokens, []uint16{42}) {
+		t.Fatal("expected one copy of each signed chunk followed by the verified answer")
+	}
+}
+
 func TestTurnRejectsInvalidInputsBeforeInference(t *testing.T) {
 	isolatedTurns(t)
 	unexpected := func(context.Context, []uint16) ([]uint16, error) {

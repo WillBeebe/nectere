@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -172,11 +173,24 @@ func TestLocalReceipt(t *testing.T) {
 	checkExchange(t, dir, "receipt", "Received 2 Fari tokens. SHA-256 b7d1b3a1104cc86b1cea310793cf777002db0517281d135a02de079b0ea87c23")
 }
 
-func checkExchange(t *testing.T, dir, receiver, expected string) {
+func connectedPair(t *testing.T, dir, receiver string, extra ...string) net.Conn {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	done := make(chan error, 2)
+	started := 0
+	t.Cleanup(func() {
+		cancel()
+		for range started {
+			select {
+			case err := <-done:
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.Error("gateway exit", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("gateway failed to stop")
+			}
+		}
+	})
 	waitForSocket := func(path string) {
 		t.Helper()
 		for {
@@ -189,6 +203,7 @@ func checkExchange(t *testing.T, dir, receiver, expected string) {
 			}
 			select {
 			case err := <-done:
+				started--
 				t.Fatal("early server exit", err)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
@@ -201,20 +216,38 @@ func checkExchange(t *testing.T, dir, receiver, expected string) {
 		if role == "nectere" {
 			mode = receiver
 		}
-		go func() { done <- run(ctx, []string{mode, "-config", filepath.Join(dir, role+".json")}) }()
+		args := []string{mode, "-config", filepath.Join(dir, role+".json")}
+		if role == "nectere" {
+			args = append(args, extra...)
+		}
+		started++
+		go func() { done <- run(ctx, args) }()
 		if role == "nectere" {
 			waitForSocket("*.sock")
 		} else {
 			waitForSocket("ada.sock")
 		}
 	}
-	conn, err := net.DialTimeout("unix", filepath.Join(dir, "ada.sock"), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
 	deadline, _ := ctx.Deadline()
-	conn.SetDeadline(deadline)
+	dialer := net.Dialer{Deadline: time.Now().Add(time.Second)}
+	for {
+		conn, err := dialer.DialContext(ctx, "unix", filepath.Join(dir, "ada.sock"))
+		if errors.Is(err, syscall.ECONNREFUSED) && time.Now().Before(dialer.Deadline) {
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(deadline)
+		return conn
+	}
+}
+
+func checkExchange(t *testing.T, dir, receiver, expected string) {
+	t.Helper()
+	conn := connectedPair(t, dir, receiver)
 	dec := json.NewDecoder(conn)
 	exchange := func(line, want string) {
 		t.Helper()
@@ -233,15 +266,4 @@ func checkExchange(t *testing.T, dir, receiver, expected string) {
 	exchange(`{"type":"part","text":"535>"}`, "part")
 	exchange(`{"type":"end"}`, "end")
 	exchange("", "reply")
-	cancel()
-	for range 2 {
-		select {
-		case err := <-done:
-			if err != nil && !errors.Is(err, context.Canceled) {
-				t.Fatal(err)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("gateway failed to stop")
-		}
-	}
 }

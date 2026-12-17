@@ -363,3 +363,28 @@ func TestConcurrentCapture(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+func TestAgentScopeIsolation(t *testing.T) {
+	r, key, salt := recording(t)
+	r.SetPolicy(func(id string, private bool) bool { return true })
+	for _, id := range []string{"swm-example", "ada-agents"} {
+		must(t, r.Start(id, key, salt))
+		r.Capture(id, Frame{Op: "nex_fari", Payload: "worker"})
+		r.Capture(id, Frame{Op: "ada_agent", Payload: "agent"})
+		r.Stop(id)
+		frames, _, err := r.Read(id, key, 0)
+		must(t, err)
+		if len(frames) != 1 || (id == "ada-agents") != (frames[0].Op == "ada_agent") {
+			t.Fatal("swarm and gateway capture scopes overlapped")
+		}
+	}
+	r.SetPolicy(func(_ string, private bool) bool { return !private })
+	must(t, r.Start("ada-agents", key, salt))
+	r.Capture("ada-agents", Frame{Op: "ada_agent", Payload: "private turn"})
+	r.Stop("ada-agents")
+	frames, _, err := r.Read("ada-agents", key, 0)
+	must(t, err)
+	if len(frames) != 1 {
+		t.Fatal("instruction permission included agent turns")
+	}
+}

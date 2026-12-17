@@ -149,13 +149,18 @@
 #board-actions, #playback-tools, .replay-head, .replay-toolbar, .replay-volume,
 .replay-summary, .replay-now { display: flex; align-items: center; gap: 8px; }
 #board-actions, .replay-toolbar { flex-wrap: wrap; }
-#playback-tools { gap: 3px; }
+#playback-tools { gap: 3px; flex-wrap: wrap; }
 #playback-tools svg, .replay-toolbar svg {
   width: 16px; height: 16px; stroke: currentColor; fill: none;
   stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
 }
 #playback-tools button { gap: 5px; padding-inline: 6px; }
-.topbar #listen-live, #replay [hidden] { display: none; }
+.topbar #listen-live, #playback-tools [hidden], #replay [hidden] { display: none; }
+#listen-ada[data-active=true] { color: var(--err-fg); }
+#listen-ada[data-active=true] svg { display: none; }
+#listen-ada[data-active=true]::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+}
 #listen-live[aria-pressed=true], #replay [aria-pressed=true] {
   background: var(--ok-tint); color: var(--ok-fg); box-shadow: inset 0 0 0 1px var(--ok-border);
 }
@@ -252,7 +257,7 @@
 }
 #tape, #replay-activity-view { overflow: auto; overscroll-behavior: contain; }
 #tape-player { min-height: auto; }
-#record-live[hidden], .topbar #record-live { display: none; }
+.topbar #record-live { display: none; }
 #record-live, #tape-stop, #tape-delete { color: var(--err-fg); }
 #replay-views, .tape-controls, .evidence-actions {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
@@ -261,8 +266,11 @@
 #replay-views [aria-pressed=true] { color: var(--info-fg); background: var(--surface-secondary); box-shadow: inset 0 -2px var(--info-fg); }
 #tape-refresh, #tape-verify, #tape-volume { margin-left: auto; }
 #tape-volume { width: 88px; }
+#tape-setup { flex-shrink: 0; }
 #tape-setup, .tape-readout { padding: 12px; border-radius: var(--radius-md); background: var(--surface-secondary); }
-#tape-setup pre, #tape-data, #tape-symbols { font-size: var(--text-xs); margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#tape-ada { font-size: var(--text-sm); }
+#tape-ada[open] summary { margin-bottom: 6px; }
+#tape pre, #tape-symbols { font-size: var(--text-xs); margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 #tape-data { max-height: 20vh; overflow: auto; }
 #tape-symbols { display: flex; justify-content: center; font-family: monospace; color: var(--ink-muted); }
 #tape-symbols mark { background: var(--accent-primary); color: white; }
@@ -277,6 +285,8 @@
 }
 .tape-event span:first-child, .tape-event span:last-child, #tape-count { font-variant-numeric: tabular-nums; color: var(--ink-muted); }
 .tape-event span:nth-child(2) { overflow-wrap: anywhere; }
+.tape-event[data-call-start] { border-top: 1px solid var(--line-card); }
+.tape-event .tape-call { color: var(--info-fg); font-size: var(--text-xs); font-variant-numeric: tabular-nums; margin-right: 8px; }
 .tape-event span:last-child { text-align: right; }
 .tape-event:hover { background: var(--surface-secondary); }
 .tape-event[aria-current=true] { box-shadow: inset 3px 0 var(--info-fg); background: color-mix(in srgb, var(--info-fg) 10%, transparent); }

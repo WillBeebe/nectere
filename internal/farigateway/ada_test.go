@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,21 @@ func TestAdaToSwarm(t *testing.T) {
 
 func TestAdaToAgent(t *testing.T) {
 	runAdaHandler(t, "TestV1FariLiveAgent", "ADA_FARI_TEST_AGENT_SOCKET", func() (Receiver, func()) {
-		return Agents{noFallback(t)}, func() {}
+		receive, next := recordingAgent(t)
+		return receive, func() {
+			for _, kind := range []string{"teach", "echo", "part", "part", "end", "say", "which", "clarify", "refer", "echo", "refer", ""} {
+				f := next(kind)
+				if strings.Contains(f.Payload, "private input") || strings.Contains(f.Payload, "hidden calculation") {
+					t.Fatal("upstream private material reached the recording")
+				}
+				if kind == "say" && (f.Payload != "Compute 6 times 7." || f.To != "calculator") {
+					t.Fatal("calculator request differs from Ada's completion")
+				}
+				if (kind == "clarify" || kind == "refer") && (!slices.Equal(f.Tokens, []uint16{42}) || f.Payload != "") {
+					t.Fatal("expected the exact numeric answer at each signed hop")
+				}
+			}
+		}
 	})
 }
 

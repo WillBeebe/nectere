@@ -2,6 +2,7 @@
   'use strict';
   const N = root.__nectere = root.__nectere || {};
   const audio = N.listenAudio;
+  const adaID = 'ada-agents';
   const el = name => document.getElementById('tape-' + name);
   const isSpeech = f => f && !f.op.startsWith('recording_');
   const empty = new Uint16Array(0);
@@ -16,6 +17,7 @@
       ['127.0.0.1', 'localhost', '[::1]'].includes(root.location?.hostname);
   }
   let sid, key, epoch = 0, checkID, nextCheck = 0, status, scopes, policy;
+  const calls = new Map();
   let frames = [], rows = [], current = -1, offset = 0, playing = false, live = false, busy = false;
   let animation, timer, pace = 1, ending = false;
   const selected = () => rows[current]?.frame;
@@ -23,6 +25,13 @@
   const notice = msg => { el('warning').textContent = msg; };
 
   function badge(id, st) {
+    if (id === adaID) {
+      const button = document.getElementById('listen-ada');
+      button.dataset.active = String(!!st?.active);
+      button.title = st?.active ? 'Recording Ada agents. Open private playback' : 'Listen to or replay private Ada agent exchanges';
+      button.setAttribute('aria-label', st?.active ? 'Ada agents recording' : 'Ada agents');
+      return;
+    }
     if (id !== checkID) return;
     const b = document.getElementById('record-live');
     if (b) b.hidden = !st?.active;
@@ -35,7 +44,12 @@
       badge(id);
     }
     nextCheck = Date.now() + 15000;
-    if (id) request(id, 'status').then(r => { if (!sid) badge(id, r.status); }).catch(() => {});
+    const version = epoch;
+    for (const target of [adaID, id]) {
+      if (target) request(target, 'status').then(r => {
+        if (!sid && epoch === version) badge(target, r.status);
+      }).catch(() => {});
+    }
   }
   function update() {
     const allowed = !!scopes, unlocked = !!key;
@@ -66,9 +80,16 @@
 
   // A frame's tokens always come from the verified receiver or sender.
   // State checkpoints and empty control turns must stay silent.
+  const adaNames = {ada:'Ada', gateway:'Gateway', reader:'Reader', calculator:'Calculator'};
+  const adaActions = {teach:'Open', part:'Request part', end:'Request complete', say:'Request',
+    which:'Inference request', clarify:'Inference answer', refer:'Reply'};
   function describe(f) {
     if (!isSpeech(f)) return f.op === 'recording_start' ? 'Policy · ' + f.build
       : f.op === 'recording_state' ? 'State checkpoint' : 'Recording stopped · ' + f.kind;
+    if (f.op === 'ada_agent') {
+      const action = f.kind === 'echo' ? (tokens(f).length ? 'Worker receipt' : 'Ready') : adaActions[f.kind] || 'Exchange';
+      return (adaNames[f.from] || 'Agent') + ' → ' + (adaNames[f.to] || 'Agent') + ' · ' + action;
+    }
     return (f.from || 'Nectere') + ' → ' + (f.to || 'controller') + ' · '
       + (f.op === 'nex_fari' ? 'Private ' + f.kind : f.op.replace(/_/g, ' ')) + (f.kind === 'sent' ? ' · sent' : '');
   }
@@ -80,12 +101,24 @@
       button.type = 'button';
       button.dataset.index = rows.length;
       button.className = 'tape-event';
-      const caption = describe(f);
-      for (const text of [new Date(f.at).toLocaleTimeString(), caption, tokens(f).length ? tokens(f).length + ' tokens' : '#' + f.sequence]) {
-        const span = document.createElement('span');
-        span.textContent = text;
-        button.append(span);
+      const stamp = document.createElement('span');
+      stamp.textContent = new Date(f.at).toLocaleTimeString();
+      const caption = document.createElement('span');
+      // Number each call locally. Keep its actual ID behind Reveal.
+      if (f.op === 'ada_agent' && f.call) {
+        if (!calls.has(f.call)) {
+          calls.set(f.call, calls.size + 1);
+          button.dataset.callStart = '';
+        }
+        const label = document.createElement('small');
+        label.className = 'tape-call';
+        label.textContent = 'Call ' + calls.get(f.call);
+        caption.append(label);
       }
+      caption.append(describe(f));
+      const count = document.createElement('span');
+      count.textContent = tokens(f).length ? tokens(f).length + ' tokens' : '#' + f.sequence;
+      button.append(stamp, caption, count);
       fragment.append(button);
       rows.push({frame:f, button});
     }
@@ -96,7 +129,10 @@
     const f = selected(), open = el('content').open;
     // Keep sensitive data out of the DOM until the operator reveals it.
     el('data').textContent = open && f ? [
-      f.payload || f.config || f.state || '', f.id && 'Receipt ' + f.id,
+      f.payload || f.config || f.state || '',
+      f.call && 'Call ' + f.call, f.agent_swarm && 'Agent swarm ' + f.agent_swarm,
+      f.op === 'ada_agent' && 'Fari ' + f.kind, f.id && 'Receipt ' + f.id,
+      f.reply_to && 'Reply to ' + f.reply_to,
       f.root && 'Fari root ' + f.root, f.policy && 'Policy SHA-256 ' + f.policy,
       'Record #' + f.sequence + ' · ' + f.hash,
     ].filter(Boolean).join('\n') : '';
@@ -131,7 +167,9 @@
       row.button.setAttribute('aria-current', 'true');
       row.button.scrollIntoView({block:'nearest'});
     }
-    el('now').textContent = row ? describe(row.frame) : live ? 'Waiting for new Fari…' : 'No deliveries yet';
+    const call = calls.get(row?.frame.call);
+    el('now').textContent = row ? (call ? 'Call ' + call + ' · ' : '') + describe(row.frame)
+      : live ? 'Waiting for new Fari…' : 'No deliveries yet';
     inspect();
     update();
   }
@@ -202,7 +240,7 @@
     el('content').open = false;
     el('states').checked = false;
     el('events').replaceChildren();
-    frames = []; rows = [];
+    frames = []; rows = []; calls.clear();
     clearProof();
     focus(-1);
   }
@@ -271,18 +309,27 @@
       }
       const data = await request(sid, 'status');
       if (v !== epoch) return;
+      if (sid === adaID && !status) el('ada').open = !data.private && !data.status.exists;
       status = data.status;
       policy = data.policy;
-      scopes = [data.instructions && 'instructions', data.private && 'local private exchanges'].filter(Boolean).join(' and ');
+      scopes = sid === adaID ? (data.private ? 'private Ada agent exchanges' : '')
+        : [data.instructions && 'instructions', data.private && 'local private exchanges'].filter(Boolean).join(' and ');
       badge(sid, status);
       if (key && status.exists) await load(v);
     });
   }
   function open(id) {
     close();
-    sid = checkID = id;
-    el('command').textContent = 'dag-ctl recording --swarm ' + (/^[A-Za-z0-9_.-]+$/.test(id) ? id : 'SWARM_ID') +
-      ' --instructions --key-out "$HOME/nectere-' + (/^[A-Za-z0-9_.-]+$/.test(id) ? id : 'swarm') + '.key"';
+    sid = id;
+    const ada = sid === adaID;
+    if (!ada) checkID = sid;
+    show('swarm-setup', !ada);
+    show('ada-setup', ada);
+    show('ada', ada);
+    el('ada').open = false;
+    const target = /^[A-Za-z0-9_.-]+$/.test(id) ? id : 'SWARM_ID';
+    el('command').textContent = 'dag-ctl recording ' + (ada ? '--ada-agents --private' : '--swarm ' + target + ' --instructions')
+      + ' --key-out "$HOME/nectere-' + target + '.key"';
     refresh();
   }
   async function chooseKey(file) {
@@ -296,6 +343,7 @@
       if (v !== epoch) return;
       if (!/^[A-Za-z0-9+/]{43}=$/.test(raw)) throw new Error('Invalid recording key file.');
       key = raw;
+      el('ada').open = false;
       if (status.exists) await load(v);
     });
   }
@@ -348,7 +396,7 @@
       const version = epoch;
       N.ui.openConfirmDialog({
         title:'Delete this recording?', confirmLabel:'Delete recording',
-        body:'This permanently erases the encrypted history for this swarm. The policy and key file will remain.',
+        body:'This permanently erases the encrypted history for ' + (sid === adaID ? 'Ada agents' : 'this swarm') + '. The policy and key file will remain.',
         onConfirm:async dialog => {
           if (version === epoch && key) {
             await request(sid, 'delete', key);
@@ -368,6 +416,7 @@
       pause();
       const seq = selected()?.sequence;
       rows = [];
+      calls.clear();
       el('events').replaceChildren();
       draw(frames);
       focus(rows.length ? Math.max(0, rows.findIndex(r => r.frame.sequence === seq)) : -1);
@@ -386,5 +435,5 @@
     });
     root.addEventListener('pagehide', lock);
   }
-  N.recording = {bind,open,close,observe,available,opened:()=>!!sid};
+  N.recording = {adaID,bind,open,close,observe,available,opened:()=>!!sid};
 })(window);

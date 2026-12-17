@@ -11,6 +11,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/recordpolicy"
 )
 
 // Frame is the actual delivered token sequence, not a reconstruction from
@@ -34,6 +36,10 @@ type Frame struct {
 	Policy   string   `json:"policy,omitempty"`
 	Build    string   `json:"build,omitempty"`
 	State    string   `json:"state,omitempty"`
+	// Optional so earlier transcripts retain their exact JSON commitments.
+	Call       string `json:"call,omitempty"`
+	ReplyTo    string `json:"reply_to,omitempty"`
+	AgentSwarm string `json:"agent_swarm,omitempty"`
 }
 
 // Status is the only information available without the key.
@@ -201,7 +207,7 @@ func (s *session) stop(reason string) {
 
 func (f Frame) size() int {
 	return 2*len(f.Tokens) + len(f.Payload) + len(f.From) + len(f.To) + len(f.Op) + len(f.Kind) + len(f.ID) + len(f.Root) + len(f.Task) +
-		len(f.Config) + len(f.Policy) + len(f.Build) + len(f.State)
+		len(f.Config) + len(f.Policy) + len(f.Build) + len(f.State) + len(f.Call) + len(f.ReplyTo) + len(f.AgentSwarm)
 }
 
 // Capture takes ownership of the immutable frame. Never stall the caller
@@ -213,8 +219,14 @@ func (r *Recorder) Capture(id string, f Frame) {
 	if f.Op == "recording_start" || f.Op == "recording_stop" {
 		return
 	}
+	// The standalone agent source is never part of a swarm transcript,
+	// even when the swarm independently permits local private turns.
+	if (id == recordpolicy.AdaAgents) != (f.Op == "ada_agent") {
+		return
+	}
 	checkpoint := f.Op == "recording_state"
-	if !r.permitted(id, f.Op == "nex_fari") && !(checkpoint && r.permitted(id, true)) {
+	private := f.Op == "nex_fari" || f.Op == "ada_agent"
+	if !r.permitted(id, private) && !(checkpoint && r.permitted(id, true)) {
 		return
 	}
 	s := r.sessions[id]

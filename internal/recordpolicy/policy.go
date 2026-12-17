@@ -1,5 +1,6 @@
 // Package recordpolicy binds an operator's Fari recording policy to one
-// swarm and one locally generated key. The dashboard cannot write policies.
+// swarm or the local Ada agent gateway and one locally generated key.
+// The dashboard cannot write policies.
 package recordpolicy
 
 import (
@@ -14,6 +15,17 @@ import (
 
 //go:embed recording.fari
 var template string
+
+// AdaAgents is a distinct private source. An existing swarm policy, even
+// with this exact name, cannot authorize the standalone gateway.
+const AdaAgents = "ada-agents"
+
+func binding(id string) string {
+	if id == AdaAgents {
+		return "# source ada-agents"
+	}
+	return "# swarm " + id
+}
 
 // TemplateHash identifies the exact decision compiled into this daemon.
 func TemplateHash() string { return (RecordingCaptureResult{}).SourceSHA256() }
@@ -52,7 +64,7 @@ func (p Policy) Digest() string {
 
 func render(id string, hash [32]byte, in RecordingCaptureInput) string {
 	return strings.NewReplacer(
-		"# swarm unbound", "# swarm "+id,
+		"# swarm unbound", binding(id),
 		"# key_sha256 unbound", "# key_sha256 "+hex.EncodeToString(hash[:]),
 		"input enabled false", fmt.Sprintf("input enabled %t", in.Enabled),
 		"input instructions false", fmt.Sprintf("input instructions %t", in.Instructions),
@@ -66,7 +78,7 @@ var invalid = errors.New("invalid recording policy")
 // file excludes added statements, duplicate inputs and forged host facts.
 // Never invoke a compiler or execute code from the local config directory.
 func parse(id, source string) (Policy, error) {
-	header, ok := strings.CutPrefix(source, "fari 2\n# swarm "+id+"\n# key_sha256 ")
+	header, ok := strings.CutPrefix(source, "fari 2\n"+binding(id)+"\n# key_sha256 ")
 	h, _, _ := strings.Cut(header, "\n")
 	var hash [32]byte
 	if !ok || len(h) != hex.EncodedLen(len(hash)) {
@@ -80,6 +92,9 @@ func parse(id, source string) (Policy, error) {
 		Instructions:     strings.Contains(source, "\n    input instructions true\n"),
 		PrivateExchanges: strings.Contains(source, "\n    input private_exchanges true\n"),
 		OwnerBound:       true,
+	}
+	if id == AdaAgents && in.Instructions {
+		return Policy{}, invalid
 	}
 	if source != render(id, hash, in) || fmt.Sprintf("%x", sha256.Sum256([]byte(template))) != TemplateHash() {
 		return Policy{}, invalid

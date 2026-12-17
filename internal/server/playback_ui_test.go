@@ -49,8 +49,8 @@ function element() {
   return {
     dataset:{}, style:{setProperty(){}}, classList:{toggle(){}}, value:'',
     addEventListener(type,fn){this[type]=fn}, setAttribute(k,v){this[k]=v},
-    append(){}, add(opt){if (!this.value) this.value=opt.value}, showModal(){this.open=true},
-    replaceChildren(){this.value=''}, querySelector(){return this},
+    append(){}, options:[], add(opt){this.options.push(opt.value);if (!this.value) this.value=opt.value}, showModal(){this.open=true},
+    replaceChildren(){this.value='';this.options=[]}, querySelector(){return this},
   };
 }
 const qs = id => buttons[id] ||= element();
@@ -122,6 +122,54 @@ runPromise((async()=>{
   N.state.boardEntries = [event,{...event,key:'two',at:11}];
   N.runPlayback.sync(N.state);
   assert(cues.length===3 && cues[2]==='board/fari','a new delivery on the loaded board plays once');
+
+  await qs('listen-live').onclick();
+  N.swarmTimeline.build=()=>({nodes:[],events:[]});
+  let opened='', available=true;
+  N.recording={adaID:'ada-agents', bind(){}, available(){return available}, opened(){return !!opened},
+    open(id){opened=id}, close(){opened=''}, observe(){}};
+  N.runPlayback.bind();
+  const source=qs('replay-source');
+  const select=id=>{source.value=id;source.onchange()};
+  const close=()=>{qs('replay').open=false;qs('replay').close()};
+  await qs('listen-ada').onclick();
+  assert(opened==='ada-agents' && source.value===opened && qs('replay-views').hidden && !qs('tape').hidden,
+    'dedicated Ada shortcut bypasses public activity');
+  assert(source.options.join()==='swarm,ada-agents,a'&&!N.runPlayback.liveRunId(),'private selection has no run subscription');
+  select('swarm');
+  assert(!opened && qs('tape').hidden,'swarm switch closes Ada');
+  qs('replay-recording').onclick();
+  assert(opened==='sw','swarm keeps its own recording');
+  select('ada-agents');
+  assert(opened==='ada-agents','switch from swarm recording to Ada');
+  close();
+  const fetch=N.api.fetch;
+  let finish;
+  N.api.fetch=()=>new Promise(resolve=>finish=resolve);
+  const opening=qs('replay-open').onclick();
+  select('ada-agents');
+  finish({runs:[{run_id:'a'}]});
+  await opening;
+  assert(opened==='ada-agents' && source.options.includes('a'),'quick Ada selection preserves pending run list');
+  close();
+  N.api.fetch=fetch;
+  N.state={};
+  await qs('replay-open').onclick();
+  assert(!opened && source.value==='a' && source.options.includes('ada-agents'),'newest run still opens by default');
+  select('ada-agents');
+  assert(opened==='ada-agents','Ada recording independent of active swarm');
+  await send(pending.length-1,2);
+  assert(!frame && !qs('tape').hidden,'late run cannot interrupt Ada recording');
+  close();
+  N.api.fetch=async()=>{throw new Error('No pipeline manager')};
+  await qs('listen-ada').onclick();
+  assert(opened==='ada-agents' && !qs('tape').hidden,'direct access without a run manager');
+  close();
+  available=false;
+  N.runPlayback.bind();
+  await qs('replay-open').onclick();
+  assert(!opened && qs('listen-ada').hidden && !source.options.includes('ada-agents'),'no private entry on hosted dashboards');
+  close();
 })());
 `)
 }

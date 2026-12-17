@@ -187,6 +187,61 @@ The final `fari.reply` includes the answer in `text`, the worker's
 `root`, and a separate `agent_inference` with model, format, completion ID
 and usage. Retain both `usage.accounting_id` values, even on a late error.
 
+## Listen to Ada agents
+
+On the standalone local dashboard, choose **Ada agents** beside Listen
+or select **Replay → Ada agents**. This source works without an open
+swarm and keeps the recording after the temporary worker exits.
+Recording starts off. The public Listen button never plays this material.
+
+Use a dedicated pair with permission from everyone involved. **All new
+agent calls on receivers started with `-listen` under this OS account
+and configuration directory share one recording.** Never use this on a
+shared tenant gateway. Use headphones. Exact Fari audio carries recoverable
+data even when the token display is hidden.
+
+1. On the same Mac or Linux host and OS account as the dashboard daemon,
+   create a separate private policy and key. Choose a new file outside
+   the workspace. Start the Nectere receiver for your existing local pair.
+
+   ```sh
+   dag-ctl recording --ada-agents --private --key-out "$HOME/nectere-ada-agents.key"
+   nectere-fari-gateway agents -config "$PAIR/nectere.json" -listen
+   ```
+
+2. In **Ada agents**, choose **Refresh**, **Choose key file**, then
+   **Record & listen**. Start a new call with `fari_reply` set to
+   `text` or `tokens`. A red dot marks active capture. **Listen live**
+   jumps to new speech. **Play** replays saved turns without running
+   another inference. Pause, step or seek to follow individual symbols.
+3. Expand **Reveal tokens, payload and receipt** to compare the call ID,
+   request, reply and roots with Ada's receipts. Use **Verify history**
+   and [save a checkpoint](fari.md#check-what-changed) separately.
+4. **Stop recording** closes the listener. Hiding the tab or closing the
+   dialog locks playback and leaves recording active. To revoke permission
+   for future recording, run `dag-ctl recording --ada-agents --off`.
+   This retains the key and history. A swarm policy cannot enable this source.
+
+The recording follows two signed conversations. The handset receives
+the opening metadata and request parts, requests inference with `which`,
+receives `clarify`, then sends the worker receipt and final `refer`.
+Inside that call the gateway and worker also exchange the verified
+request and answer. Hearing the same answer on multiple hops is expected.
+An empty `end` is silent. It never repeats the assembled request.
+Normal receipt calls, provider credentials and the original upstream chat
+stay out of this source. The released content and worker brief can still
+contain sensitive information.
+
+The daemon accepts observations on an owner-only Unix socket while the
+key and local `ada-agents.fari` policy authorize capture. Both processes
+check the OS account. The gateway receives no playback key. An absent or
+interrupted listener leaves inference running and never backfills a call.
+A partial exchange can remain if a call fails or recording stops. Check
+for the final gateway reply and compare with Ada's receipt. A verified
+checkpoint authenticates the records retained locally. It cannot prove
+that every possible call was captured or establish independent trust in
+other processes running as the same OS user.
+
 ## Understand a receipt
 
 | Event | Meaning |

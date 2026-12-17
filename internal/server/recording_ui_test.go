@@ -68,6 +68,66 @@ runPromise((async()=>{
   late({status,frames:[first,second,third]});await flush();
   assert(!q('data').textContent&&!q('events').children.length&&q('player').hidden,'late data cannot unlock hidden page');
   player.close();
+
+  document.hidden=false;
+  const stream=[first];
+  function add(from,to,kind,tokens,swarm='') {
+    stream.push({op:'ada_agent',from,to,kind,tokens,agent_swarm:swarm,
+      sequence:stream.length+1,previous:stream.at(-1).hash,hash:String(stream.length+1),at:stream.length,
+      call:'private-call',id:'private-receipt',reply_to:'private-parent',payload:'private text',root:'private-root'});
+  }
+  let active=false;
+  const snapshot=()=>({active,exists:active||stream.length>1,count:stream.length});
+  window.__nectere.api.fetch=async(url,opts)=>{
+    assert(url==='/api/playback/recordings/ada-agents','dedicated Ada source');
+    const req=JSON.parse(opts.body);
+    if(req.action==='status')return {status:snapshot(),private:true,policy:'ada-policy'};
+    assert(req.key===key,'private action requires key');
+    if(req.action==='start') {
+      assert(req.policy==='ada-policy','start bound to displayed Ada policy');
+      active=true;
+      return {status:snapshot()};
+    }
+    if(req.action==='verify')return {status:snapshot(),count:stream.length,root:stream.at(-1).hash};
+    assert(req.action==='read','no other agent operation');
+    return {status:snapshot(),frames:stream.slice(req.after),more:false};
+  };
+  notes.length=0;
+  player.open('ada-agents');await flush();
+  assert(q('command').textContent.includes('--ada-agents --private') && !q('command').textContent.includes('--swarm'),
+    'Ada requires a private policy independent of swarm selection');
+  assert(!active&&!notes.length&&q('player').hidden,'no automatic capture');
+  await select(); q('record').onclick(); await flush();
+  assert(get('listen-ada').dataset.active==='true'&&!notes.length,'active Ada badge with a quiet live tail');
+  add('ada','gateway','teach',[4]); add('gateway','ada','echo',[]);
+  add('ada','gateway','part',[0,65535]); add('ada','gateway','end',[]);
+  add('gateway','calculator','say',[0,65535],'private-worker');
+  add('gateway','ada','which',[8]); add('ada','gateway','clarify',[42]);
+  add('calculator','gateway','refer',[42],'private-worker');
+  add('gateway','ada','echo',[3]); add('gateway','ada','refer',[42]);
+  active=false; q('refresh').onclick();await flush();
+  const heard='4,0,65535,0,65535,8,42,42,3,42';
+  const drain=()=>{for(let i=0;frame&&i<20;i++)frame()};
+  drain();
+  assert(!frame && notes.flat().join()===heard, 'live transport and worker deliveries in order, silent empty frames');
+  assert(get('listen-ada').dataset.active==='false' && q('now').textContent.includes('Gateway → Ada'), 'final reply and stopped badge');
+  const rows=JSON.stringify(q('events').children);
+  assert(rows.includes('Gateway → Calculator')&&rows.includes('Call 1')&&!rows.includes('private')&&!q('data').textContent,
+    'list uses local call numbers and roles only');
+  q('prev').onclick(); q('prev').onclick();
+  q('content').open=true;q('content').ontoggle();
+  for(const field of ['private-call','private-worker','private-parent','private-receipt','private-root','private text'])
+    assert(q('data').textContent.includes(field),'explicit receipt reveal '+field);
+  q('verify').onclick();await flush();
+  assert(data.verified&&!JSON.stringify(data).includes('private'),'Ada checkpoint omits all call and payload fields');
+  player.close();
+  assert(!q('data').textContent&&!q('events').children.length&&!data,'switching clears Ada details');
+  notes.length=0;
+  player.open('ada-agents');await flush();await select();
+  assert(!notes.length&&!q('content').open,'reopen locked and quiet');
+  q('play').onclick();await flush();drain();
+  assert(!frame && notes.flat().join()===heard,'replay matches live stream');
+  player.close();
 })());
 `)
 }

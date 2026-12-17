@@ -28,6 +28,16 @@ type TurnResult struct {
 // Turn creates a fresh swarm for exactly one exchange. The worker's answer
 // function receives only its verified message and has no swarm credentials.
 func Turn(ctx context.Context, name string, tokens []uint16, answer func(context.Context, []uint16) ([]uint16, error)) (result TurnResult, err error) {
+	return TurnObserved(ctx, name, tokens, answer, nil)
+}
+
+// Observer receives a detached copy of each verified read. An end frame
+// carries only its newly delivered suffix, never earlier provisional parts.
+type Observer func(swarmID, from, to string, frame fari.Frame)
+
+// TurnObserved observes this one isolated conversation in delivery order.
+// The observer gets no manager, credentials or ability to alter inference.
+func TurnObserved(ctx context.Context, name string, tokens []uint16, answer func(context.Context, []uint16) ([]uint16, error), observe Observer) (result TurnResult, err error) {
 	if err := ctx.Err(); err != nil {
 		return TurnResult{}, err
 	}
@@ -80,7 +90,7 @@ func Turn(ctx context.Context, name string, tokens []uint16, answer func(context
 	if err != nil {
 		return TurnResult{}, err
 	}
-	thread := conversation{mgr, snap.SwarmID}
+	thread := conversation{manager: mgr, swarmID: snap.SwarmID, observe: observe}
 	var request fari.Frame
 	for rest := tokens; len(rest) > 0; {
 		n := min(len(rest), fari.MaxTokensV1)
@@ -120,6 +130,7 @@ func Turn(ctx context.Context, name string, tokens []uint16, answer func(context
 type conversation struct {
 	manager *swarm.Manager
 	swarmID string
+	observe Observer
 }
 
 // Read from the other member's authenticated replica. A send receipt alone
@@ -144,6 +155,11 @@ func (c conversation) exchange(ctx context.Context, from, to *swarm.MemberRecord
 	if f.ID == "" || f.ID != sent.Frames[0].ID || f.Root == "" || f.Root != sent.Root || f.Root != read.Root ||
 		f.Seq != read.Count || f.Sender != from.PublicID || f.Kind != kind || f.ReplyTo != prev.ID || !slices.Equal(f.Tokens, want) {
 		return fari.Frame{}, errors.New("fari agent: mismatched frame")
+	}
+	if c.observe != nil {
+		delivery := f
+		delivery.Tokens = slices.Clone(f.Tokens[len(f.Tokens)-len(chunk):])
+		c.observe(c.swarmID, from.Name, to.Name, delivery)
 	}
 	return f, nil
 }

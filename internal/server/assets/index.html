@@ -30,6 +30,9 @@
         <button id="listen-live" class="btn-ghost btn-sm" type="button" aria-pressed="false" title="Listen for new swarm activity in Fari notes">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 11a8 8 0 0 1 16 0M2 11v4q0 2 2 2h2v-7H2Zm16 0v4q0 2-2 2h-2v-7h4Z"/></svg><span>Listen</span>
         </button>
+        <button id="listen-ada" class="btn-ghost btn-sm" type="button" hidden aria-haspopup="dialog" aria-controls="replay" title="Listen to or replay private Ada agent exchanges">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4"/></svg>Ada agents
+        </button>
         <button id="replay-open" class="btn-ghost btn-sm" type="button" aria-haspopup="dialog" aria-controls="replay">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v5h5M3 8a7.5 7.5 0 1 1 1 6M9 7l4 3-4 3Z"/></svg>Replay
         </button>
@@ -383,7 +386,7 @@
   <dialog id="replay" class="plan-dialog" aria-labelledby="replay-title">
     <div class="replay-head">
       <h2 id="replay-title">Run replay</h2>
-      <select id="replay-source" aria-label="Choose a swarm or pipeline run"></select>
+      <select id="replay-source" aria-label="Choose a replay source"></select>
       <form method="dialog"><button class="btn-ghost btn-icon" autofocus aria-label="Close replay">×</button></form>
     </div>
     <div id="replay-views" hidden>
@@ -435,10 +438,16 @@
         <button id="tape-lock" class="btn-ghost btn-sm" type="button" hidden>Lock</button>
       </div>
       <div id="tape-setup" hidden>
-        <p>Use the local CLI to create a Fari policy and a separate key for this swarm. Add <code>--private</code> only with both participants’ permission.</p>
+        <p id="tape-swarm-setup">Use the local CLI to create a Fari policy and a separate key for this swarm. Add <code>--private</code> only with both participants’ permission.</p>
+        <p id="tape-ada-setup" hidden>Create a separate Fari policy and key for Ada agent exchanges. Obtain permission from everyone involved before recording.</p>
         <pre id="tape-command"></pre>
         <p>Keep the key outside your workspace. Refresh here, select the key, then start recording.</p>
       </div>
+      <details id="tape-ada" hidden>
+        <summary>Start the Ada gateway with <code>-listen</code></summary>
+        <p>Use a dedicated pair for one tenant. Run the receiver under the same local account as this dashboard’s daemon. Recording covers new agent calls from every gateway started with <code>-listen</code> on this account.</p>
+        <pre>nectere-fari-gateway agents -config "$PAIR/nectere.json" -listen</pre>
+      </details>
       <p id="tape-scope" class="muted-text"></p>
       <div class="tape-controls">
         <input type="file" id="tape-file" aria-label="Recording key file" hidden>

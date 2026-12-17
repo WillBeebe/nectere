@@ -58,3 +58,41 @@ func TestRecordingCommand(t *testing.T) {
 		t.Fatal("missing paths or key exposed")
 	}
 }
+
+func TestAdaRecordingCommand(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	key := filepath.Join(dir, "agent.key")
+	var out bytes.Buffer
+	for _, args := range [][]string{
+		{"--ada-agents", "--instructions"},
+		{"--ada-agents", "--private", "--instructions"},
+		{"--ada-agents", "--swarm", "other", "--private"},
+		{"--swarm", recordpolicy.AdaAgents, "--private"},
+	} {
+		if cmdRecording(append(args, "--key-out", key), &out) == nil {
+			t.Fatal("invalid agent scope", args)
+		}
+	}
+	if err := cmdRecording([]string{"--ada-agents", "--private", "--key-out", key}, &out); err != nil {
+		t.Fatal(err)
+	}
+	p, err := recordpolicy.Load(recordpolicy.AdaAgents)
+	if err != nil || p.Allows(false) || !p.Allows(true) || !strings.Contains(p.Source(), "# source ada-agents\n") {
+		t.Fatal("did not bind a dedicated agent policy")
+	}
+	if _, err := recordpolicy.AgentSocket(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdRecording([]string{"--ada-agents", "--off"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	p, err = recordpolicy.Load(recordpolicy.AdaAgents)
+	if err != nil || p.Allows(true) {
+		t.Fatal("agent policy remained active")
+	}
+	if _, err := recordpolicy.AgentSocket(p); err == nil {
+		t.Fatal("disabled agent policy yielded a capture destination")
+	}
+}

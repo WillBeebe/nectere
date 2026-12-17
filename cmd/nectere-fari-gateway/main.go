@@ -21,7 +21,10 @@ import (
 
 	"github.com/WillBeebe/comlink/handset"
 	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/internal/agentlisten"
 	"github.com/WillBeebe/nectere/internal/farigateway"
+	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/internal/recordpolicy"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"golang.org/x/sys/unix"
@@ -32,13 +35,15 @@ const usage = `Usage
   nectere-fari-gateway ada -config DIR/ada.json
   nectere-fari-gateway nectere -config DIR/nectere.json
   nectere-fari-gateway receipt -config DIR/nectere.json
-  nectere-fari-gateway agents -config DIR/nectere.json
+  nectere-fari-gateway agents -config DIR/nectere.json [-listen]
 
 Use a new short directory for the local pair. Keep both files private.
 Set ADA_FARI_SOCKET to the absolute path of DIR/ada.sock in the Ada process.
 Run the Nectere end with the enrolled sender's NECTERE_EXEC_TOKEN.
 Omit swarm flags for receipt or agents. Only agents can answer an explicit
-fari_reply request. It uses Ada for one separately metered inference.`
+fari_reply request. It uses Ada for one separately metered inference.
+For a dedicated pair with everyone's permission, -listen allows local
+agent recording while the operator has explicitly enabled it in Replay.`
 
 type profile struct {
 	Role    string                   `json:"role"`
@@ -90,6 +95,10 @@ func run(ctx context.Context, args []string) error {
 		return initLocal(*dir, swarm)
 	case "ada", "nectere", "receipt", "agents":
 		path := fs.String("config", "", "private gateway profile")
+		var listen bool
+		if mode == "agents" {
+			fs.BoolVar(&listen, "listen", false, "allow private agent playback on the same account with an active Ada recording policy")
+		}
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -113,7 +122,11 @@ func run(ctx context.Context, args []string) error {
 			}
 			var receive farigateway.Receiver = receiptOnly{}
 			if mode == "agents" {
-				receive = farigateway.Agents{Receiver: receive}
+				agents := farigateway.Agents{Receiver: receive}
+				receive = agents
+				if listen {
+					receive = farigateway.WithAgentRecording(agents, openAgentRecording)
+				}
 			}
 			return farigateway.ServeNectere(ctx, cfg.Comlink, receive)
 		}
@@ -125,6 +138,21 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+// Resolve the locally provisioned policy once for a new agent call. If a
+// recording is absent or revoked, the call continues with no transcript.
+// The gateway never needs the recording key or a dashboard credential.
+func openAgentRecording(ctx context.Context, callID string) func(farirecord.Frame) {
+	policy, err := recordpolicy.Load(recordpolicy.AdaAgents)
+	if err != nil {
+		return nil
+	}
+	path, err := recordpolicy.AgentSocket(policy)
+	if err != nil {
+		return nil
+	}
+	return agentlisten.Open(ctx, path, callID)
 }
 
 // receiptOnly confirms delivery at the pinned handset. It has no credentials
