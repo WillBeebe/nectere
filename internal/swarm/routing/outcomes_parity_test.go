@@ -202,8 +202,8 @@ func TestIsNonWorkTerminalOutcomeParityAndConstants(t *testing.T) {
 	if maxFariTextBytes != oracleMaxFariTextBytes {
 		t.Fatalf("maxFariTextBytes=%d != oracleMaxFariTextBytes=%d", maxFariTextBytes, oracleMaxFariTextBytes)
 	}
-	if _, err := DecideNonWorkTerminal(DecideNonWorkTerminalInput{Outcome: strings.Repeat("a", maxFariTextBytes+1)}); err == nil {
-		t.Fatal("expected DecideNonWorkTerminal to reject > maxFariTextBytes input")
+	if _, err := DecideNonWorkTerminal(DecideNonWorkTerminalInput{Outcome: strings.Repeat("a", 65537)}); err == nil {
+		t.Fatal("expected DecideNonWorkTerminal to reject >65536-byte input")
 	}
 	// Shared Go trial constants referenced by callers remain aligned with Fari decision table.
 	for _, work := range []string{"accept", "reject", "incomplete"} {

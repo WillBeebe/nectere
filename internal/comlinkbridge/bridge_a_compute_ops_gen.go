@@ -124,8 +124,8 @@ var fari_DecideBridgeAComputeOps_setm_compute_ops = map[string]struct{}{"compute
 var fari_DecideBridgeAComputeOps_setm_compute_scoped_ops = map[string]struct{}{"host_hello": {}, "host_heartbeat": {}, "host_capacity": {}, "compute_req": {}, "compute_resp": {}}
 
 func fari_DecideBridgeAComputeOps_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

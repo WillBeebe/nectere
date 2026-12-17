@@ -168,8 +168,8 @@ var fari_DecideModelTaperPolicy_setm_ab_modes = map[string]struct{}{"ab": {}}
 var fari_DecideModelTaperPolicy_setm_active_modes = map[string]struct{}{"active": {}, "on": {}, "enabled": {}, "enable": {}, "live": {}, "enforce": {}, "true": {}, "1": {}}
 
 func fari_DecideModelTaperPolicy_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

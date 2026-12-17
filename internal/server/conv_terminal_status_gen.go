@@ -65,8 +65,8 @@ func DecideConvTerminalStatus(in DecideConvTerminalStatusInput) (string, error) 
 var fari_DecideConvTerminalStatus_setm_terminal_statuses = map[string]struct{}{"completed": {}, "cancelled": {}, "pruned": {}}
 
 func fari_DecideConvTerminalStatus_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

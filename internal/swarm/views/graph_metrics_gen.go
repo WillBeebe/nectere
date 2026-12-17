@@ -65,8 +65,8 @@ func DecideSurgeryBoardAction(in DecideSurgeryBoardActionInput) (string, error) 
 var fari_DecideSurgeryBoardAction_setm_surgery_actions = map[string]struct{}{"task_skipped": {}, "task_superseded": {}, "task_cancelled": {}, "task_split": {}, "task_rewired": {}, "task_updated": {}, "task_held": {}, "task_resumed": {}, "swarm_paused": {}, "swarm_resumed": {}}
 
 func fari_DecideSurgeryBoardAction_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

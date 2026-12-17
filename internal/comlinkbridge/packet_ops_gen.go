@@ -65,8 +65,8 @@ func DecidePacketOp(in DecidePacketOpInput) (string, error) {
 var fari_DecidePacketOp_setm_packet_ops = map[string]struct{}{"packet_manifest": {}, "packet_data": {}, "packet_have": {}, "packet_want": {}, "packet_ack": {}, "packet_seal": {}}
 
 func fari_DecidePacketOp_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

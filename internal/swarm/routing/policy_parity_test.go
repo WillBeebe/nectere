@@ -469,8 +469,8 @@ func TestTaperCommitOracle(t *testing.T) {
 }
 
 func TestRoutingPolicyParityGeneratedAndSharedConstants(t *testing.T) {
-	if _, err := DecideRoutingGate(DecideRoutingGateInput{Gate: "enabled", Val: strings.Repeat("a", maxFariTextBytes+1)}); err == nil {
-		t.Fatal("expected DecideRoutingGate to reject > maxFariTextBytes input")
+	if _, err := DecideRoutingGate(DecideRoutingGateInput{Gate: "enabled", Val: strings.Repeat("a", 65537)}); err == nil {
+		t.Fatal("expected DecideRoutingGate to reject >65536-byte input")
 	}
 	if _, err := DecideTaperCommit(DecideTaperCommitInput{Op: "commit", Action: "\xff"}); err == nil {
 		t.Fatal("expected DecideTaperCommit to reject invalid UTF-8 input")

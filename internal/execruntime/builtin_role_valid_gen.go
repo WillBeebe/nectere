@@ -65,8 +65,8 @@ func DecideBuiltinRoleValid(in DecideBuiltinRoleValidInput) (string, error) {
 var fari_DecideBuiltinRoleValid_setm_builtin_roles = map[string]struct{}{"actuator": {}, "bft-authority": {}, "budget-treasurer": {}, "custody-gate": {}, "event-sentinel": {}, "liveness-detector": {}, "mesh-broker": {}, "proof-verifier": {}, "threshold-custodian": {}, "verify-worker": {}}
 
 func fari_DecideBuiltinRoleValid_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

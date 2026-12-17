@@ -303,8 +303,8 @@ var fari_DecideOpenCode_sets_deferred_prefixes = []string{"oc-local-", "oc-fork-
 var fari_DecideOpenCode_sets_rate_limit_phrases = []string{"rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded", "http 429", "status 429", "status: 429", "statuscode 429", "statuscode: 429", "code 429", "code: 429", "(429)"}
 
 func fari_DecideOpenCode_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

@@ -671,11 +671,11 @@ func ClassifyTaskTier(in ClassifyTaskTierInput) (ClassifyTaskTierResult, error) 
 	if !md_158 {
 		rm_162 := true
 		if rm_162 {
-			ln_164, le_165 := fari_ClassifyTaskTier_decodeUint64(mc_157)
-			if le_165 != nil {
-				return ClassifyTaskTierResult{}, le_165
+			nu_164, ne_165 := fari_ClassifyTaskTier_decodeUint64(mc_157)
+			if ne_165 != nil {
+				return ClassifyTaskTierResult{}, ne_165
 			}
-			cmp_163 := ln_164 >= uint64(3)
+			cmp_163 := nu_164 >= uint64(3)
 			rm_162 = cmp_163
 		}
 		if rm_162 {
@@ -1109,8 +1109,8 @@ func fari_ClassifyTaskTier_decodeUint64(w []uint16) (uint64, error) {
 }
 
 func fari_ClassifyTaskTier_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

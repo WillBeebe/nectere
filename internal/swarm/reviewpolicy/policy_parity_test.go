@@ -433,18 +433,18 @@ func TestReviewPolicyParityAdversarialAndBoundary(t *testing.T) {
 
 	// Verify Fari generated entrypoints themselves reject unsanitized / over-long inputs.
 	badBlock := DefaultDecideBlockingDissentInput()
-	badBlock.Policy = strings.Repeat("a", maxFariTextBytes+1)
+	badBlock.Policy = strings.Repeat("a", 65537)
 	if _, err := DecideBlockingDissent(badBlock); err == nil {
-		t.Fatal("DecideBlockingDissent accepted >2048-byte input")
+		t.Fatal("DecideBlockingDissent accepted >65536-byte input")
 	}
 	badInfra := DefaultClassifyInfraTextInput()
 	badInfra.Text = "hello\xffworld"
 	if _, err := ClassifyInfraText(badInfra); err == nil {
 		t.Fatal("ClassifyInfraText accepted invalid UTF-8 input")
 	}
-	badInfra.Text = strings.Repeat("a", maxFariTextBytes+1)
+	badInfra.Text = strings.Repeat("a", 65537)
 	if _, err := ClassifyInfraText(badInfra); err == nil {
-		t.Fatal("ClassifyInfraText accepted >2048-byte input")
+		t.Fatal("ClassifyInfraText accepted >65536-byte input")
 	}
 }
 

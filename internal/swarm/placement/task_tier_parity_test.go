@@ -323,9 +323,9 @@ func TestTaskTierParityAdversarialAndChunking(t *testing.T) {
 
 	// Verify the generated Fari function itself rejects unsanitized inputs (fail-closed boundary).
 	badLen := DefaultClassifyTaskTierInput()
-	badLen.Purpose = strings.Repeat("a", maxFariTextBytes+1)
+	badLen.Purpose = strings.Repeat("a", 65537)
 	if _, err := ClassifyTaskTier(badLen); err == nil {
-		t.Fatal("ClassifyTaskTier accepted >2048-byte string input")
+		t.Fatal("ClassifyTaskTier accepted >65536-byte string input")
 	}
 	badASCII := DefaultClassifyTaskTierInput()
 	badASCII.Purpose = "hello\nworld"

@@ -104,8 +104,8 @@ var fari_DecideBlackboardPolicy_setm_valid_kinds = map[string]struct{}{"finding"
 var fari_DecideBlackboardPolicy_setm_valid_statuses = map[string]struct{}{"open": {}, "confirmed": {}, "superseded": {}, "resolved": {}}
 
 func fari_DecideBlackboardPolicy_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

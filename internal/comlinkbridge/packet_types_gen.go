@@ -140,8 +140,8 @@ var fari_ClassifyPacketKind_setm_valid_kinds = map[string]struct{}{"work": {}, "
 var fari_ClassifyPacketKind_setm_dark_kinds = map[string]struct{}{"repl_log": {}, "transcript": {}}
 
 func fari_ClassifyPacketKind_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

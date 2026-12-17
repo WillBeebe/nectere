@@ -90,8 +90,8 @@ func DecideStyle3ExecutableAgent(in DecideStyle3ExecutableAgentInput) (DecideSty
 var fari_DecideStyle3ExecutableAgent_setm_style3_agents = map[string]struct{}{"zero-token-gate-witness": {}, "crypto-proof-verifier": {}, "throughput-pacer-daemon": {}, "tree-budget-treasurer": {}}
 
 func fari_DecideStyle3ExecutableAgent_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

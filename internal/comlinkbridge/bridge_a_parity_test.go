@@ -674,17 +674,17 @@ func TestBridgeAConstantsAndDelegation(t *testing.T) {
 		}
 	}
 
-	// Verify generated Fari entrypoints themselves fail closed on >2048-byte or non-printable-ASCII inputs.
-	tooLong := strings.Repeat("a", 2049)
+	// Verify generated Fari entrypoints themselves fail closed on >65536-byte or non-printable-ASCII inputs.
+	tooLong := strings.Repeat("a", 65537)
 	badASCII := "ok\x00"
 	if _, err := DecideBridgeAChunkKind(DecideBridgeAChunkKindInput{Kind: tooLong}); err == nil {
-		t.Fatal("DecideBridgeAChunkKind accepted >2048 bytes")
+		t.Fatal("DecideBridgeAChunkKind accepted >65536 bytes")
 	}
 	if _, err := DecideBridgeAChunkKind(DecideBridgeAChunkKindInput{Kind: badASCII}); err == nil {
 		t.Fatal("DecideBridgeAChunkKind accepted NUL byte")
 	}
 	if _, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "disconnect", Raw: tooLong}); err == nil {
-		t.Fatal("DecideBridgeAClient accepted >2048 bytes")
+		t.Fatal("DecideBridgeAClient accepted >65536 bytes")
 	}
 	if _, err := DecideBridgeAClient(DecideBridgeAClientInput{Mode: "bad_mode", Raw: "x"}); err == nil {
 		t.Fatal("DecideBridgeAClient accepted unknown mode")
@@ -699,13 +699,13 @@ func TestBridgeAConstantsAndDelegation(t *testing.T) {
 		t.Fatal("DecideBridgeATelemetryOp accepted NUL byte")
 	}
 	if _, err := DecideBridgeADataLaneOp(DecideBridgeADataLaneOpInput{Op: tooLong}); err == nil {
-		t.Fatal("DecideBridgeADataLaneOp accepted >2048 bytes")
+		t.Fatal("DecideBridgeADataLaneOp accepted >65536 bytes")
 	}
 	if _, err := DecideBridgeAFabricaOp(DecideBridgeAFabricaOpInput{Op: badASCII}); err == nil {
 		t.Fatal("DecideBridgeAFabricaOp accepted NUL byte")
 	}
 	if _, err := DecideBridgeAPlacementPolicy(DecideBridgeAPlacementPolicyInput{Raw: tooLong}); err == nil {
-		t.Fatal("DecideBridgeAPlacementPolicy accepted >2048 bytes")
+		t.Fatal("DecideBridgeAPlacementPolicy accepted >65536 bytes")
 	}
 }
 

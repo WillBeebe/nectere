@@ -263,8 +263,8 @@ var fari_DecideCursor_setm_supported_efforts = map[string]struct{}{"medium": {},
 var fari_DecideCursor_sets_rate_limit_phrases = []string{"rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded", "http 429", "status 429", "status: 429"}
 
 func fari_DecideCursor_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

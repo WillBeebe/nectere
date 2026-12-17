@@ -231,8 +231,8 @@ var fari_DecideAccordDisposition_sets_kw_refuse = []string{"refus", "reject", "b
 var fari_DecideAccordDisposition_sets_kw_renegotiate = []string{"renegotiat"}
 
 func fari_DecideAccordDisposition_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

@@ -65,8 +65,8 @@ func DecideUsageKey(in DecideUsageKeyInput) (string, error) {
 var fari_DecideUsageKey_setm_allowed_usage_keys = map[string]struct{}{"portus_compute_ok": {}, "portus_compute_error": {}, "portus_report_ok": {}, "portus_report_error": {}, "portus_publish_ok": {}, "portus_publish_error": {}, "portus_resumed_bytes": {}, "portus_resumed_ok": {}, "testis_ok": {}, "testis_error": {}, "forum_ok": {}, "forum_error": {}, "concordia_ok": {}, "concordia_error": {}, "speculum_outputs": {}, "speculum_receipts": {}, "compute_inline_ok": {}, "compute_detached_ok": {}, "speculum_verified": {}}
 
 func fari_DecideUsageKey_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

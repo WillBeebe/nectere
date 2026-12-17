@@ -65,8 +65,8 @@ func DecideRemoteControlOp(in DecideRemoteControlOpInput) (string, error) {
 var fari_DecideRemoteControlOp_setm_remote_control_ops = map[string]struct{}{"swarm_list": {}, "swarm_list_resp": {}, "swarm_init": {}, "swarm_init_resp": {}, "swarm_join": {}, "swarm_join_resp": {}, "swarm_rpc": {}, "swarm_rpc_resp": {}, "member_wake": {}, "operator_read": {}, "operator_read_resp": {}}
 
 func fari_DecideRemoteControlOp_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

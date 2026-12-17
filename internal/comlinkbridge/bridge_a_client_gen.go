@@ -169,8 +169,8 @@ var fari_DecideBridgeAClient_setm_disconnect_reasons = map[string]struct{}{"reje
 var fari_DecideBridgeAClient_setm_nectere_ops = map[string]struct{}{"host_hello": {}, "host_heartbeat": {}, "host_capacity": {}, "compute_req": {}, "compute_resp": {}, "repo_sync_probe": {}, "repo_sync_heads": {}, "lane_bind": {}, "task_dispatch": {}, "task_dispatch_batch": {}, "review_request": {}, "task_cancel": {}, "task_progress": {}, "mid_task_taper": {}, "mid_task_taper_ack": {}, "work_report": {}, "witness_review": {}, "accord_vote_request": {}, "accord_vote_submit": {}, "board_delta": {}, "blackboard_promote": {}, "child_swarm_dispatch": {}, "child_swarm_prune": {}, "child_rollup_return": {}, "artifact_chunk": {}, "artifact_ack": {}, "artifact_range_req": {}, "artifact_range_resp": {}, "backpressure": {}, "workspace_announce": {}, "workspace_lease_delta": {}, "workspace_message": {}, "workspace_blackboard": {}, "workspace_digest": {}, "workspace_digest_req": {}, "swarm_list": {}, "swarm_list_resp": {}, "swarm_init": {}, "swarm_init_resp": {}, "swarm_join": {}, "swarm_join_resp": {}, "swarm_rpc": {}, "swarm_rpc_resp": {}, "member_wake": {}, "operator_read": {}, "operator_read_resp": {}, "decision_eval": {}, "decision_eval_resp": {}, "fabrica_reserve": {}, "fabrica_extend": {}, "fabrica_release": {}, "fabrica_capacity": {}, "fabrica_resp": {}}
 
 func fari_DecideBridgeAClient_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {

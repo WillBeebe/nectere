@@ -65,8 +65,8 @@ func DecideReadOnlyMCPStepType(in DecideReadOnlyMCPStepTypeInput) (string, error
 var fari_DecideReadOnlyMCPStepType_setm_readonly_mcp_steps = map[string]struct{}{"READ_MCP_RESOURCE": {}, "LIST_MCP_RESOURCES": {}}
 
 func fari_DecideReadOnlyMCPStepType_encodeText(s string) ([]uint16, error) {
-	if len(s) > 2048 {
-		return nil, errors.New("string input exceeds 2048 ASCII bytes")
+	if len(s) > 65536 {
+		return nil, errors.New("string input exceeds 65536 ASCII bytes")
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
