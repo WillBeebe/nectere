@@ -59,6 +59,9 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      # Generating stale files during packaging would stamp later Go binaries as modified.
+      - name: Check generated plugins before packaging
+        run: go test -count=1 -run '^TestCheckedIn.*BundleInSync$' ./cmd/{codex,cursor,claude,opencode}-gen
       - name: Build and verify all six plugin bundles
         run: |
           make dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode
