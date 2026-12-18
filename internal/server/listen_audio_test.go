@@ -26,7 +26,7 @@ func TestListenAudio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runJSHarness(t, "listen_audio", []string{"assets/js/01_listen.js"}, false, `
+	runJSHarness(t, "listen_audio", []string{"assets/js/01_symphony.js", "assets/js/01_listen.js"}, false, `
  const expected = `+string(codes)+`;
  const played = [], devices = [];
  window.document = {hidden:false};
@@ -38,6 +38,9 @@ func TestListenAudio(t *testing.T) {
      this.gain = {setTargetAtTime(value) { this.value = value; }};
      return {gain:this.gain, connect() {}};
    }
+   createDynamicsCompressor() {
+     return {threshold:{}, knee:{}, attack:{}, connect(){}, disconnect(){}};
+   }
    createBuffer(n, length, sampleRate) {
      assert(n === 2 && sampleRate === 32000, 'stereo score format');
      const channels = [new Float32Array(length), new Float32Array(length)];
@@ -46,7 +49,7 @@ func TestListenAudio(t *testing.T) {
    createBufferSource() {
      return {
        connect(){}, disconnect(){}, stop(){this.stopped = true;},
-       playbackRate:{value:1}, start(at){this.at=at;played.push(this);}
+       playbackRate:{value:1}, start(at,offset){this.at=at;this.offset=offset;played.push(this);}
      };
    }
  }
@@ -114,6 +117,7 @@ func TestListenAudio(t *testing.T) {
    assert(fingerprint(played[0].buffer) === 0x07b00582, 'all sixteen symbols match upstream samples in both channels');
    assert(played.length === 3 && played.slice(1).every(v => fingerprint(v.buffer) === 0x297a75a1),
      'claim plays in full twice, with no deduplication');
+   const claim = played[1].buffer;
    assert(Math.abs(audio.pending() - 72) < 1e-5, 'all nine tokens queued');
    audio.stop();
    assert(played.every(p => p.stopped) && !audio.pending(), 'stop cancels scheduled speech');
@@ -150,10 +154,85 @@ func TestListenAudio(t *testing.T) {
    audio.cue('completed', 'b');
    audio.speak([1]);
    document.hidden = false;
+   assert(played.length === count, 'muted or hidden audio is silent');
+   played.length=0;
+   let timer;
+   globalThis.setTimeout=(fn,ms)=>timer={fn(){timer=null;fn()},ms};
+   globalThis.clearTimeout=id=>{if(timer===id)timer=null};
+   const ctx=devices[0];
+   const near=(a,b)=>Math.abs(a-b)<1e-6;
+   const note=(at,n=1)=>({at,tokens:new Uint16Array(n).fill(0x46),role:'reader'});
+   const clock=audio.timeline([note(0),note(4200),note(6000,0)],2);
+   assert(played.length===1 && fingerprint(played[0].buffer)===0x297a75a1 &&
+     played[0].playbackRate.value===2 && clock.duration()===6000, 'one exact token, no PCM for a six-second pause');
+   const start=played[0].at;
+   ctx.currentTime=start+1;
+   assert(near(clock.position(),2000), 'cursor advances during silence at recorded speed');
+   ctx.currentTime=start+2.03;
+   timer.fn();
+   assert(played.length===2 && near(played[1].at,start+2.1), 'device clock preserves delivery time across pauses');
+   clock.append([note(6200)]);
+   assert(clock.duration()===6208 && !!timer,'live append reserves a later onset');
+   const stale=timer.fn;
+   audio.stop();
+   clock.append([note(6500)]);
+   stale();
+   assert(played.length===2 && !timer && played.every(v=>v.stopped), 'lock fences stale timers and appends');
+
+   played.length=0;
+   const live=audio.timeline([],1,-350);
+   live.append([note(0),note(0),note(41)]);
+   assert(!played.length && live.position()===-350 && live.duration()===49, 'live pre-roll waits for the recorded origin');
+   const origin=ctx.currentTime+.38;
+   ctx.currentTime=origin-.05;
+   timer.fn();
+   assert(played.length===1 && near(played[0].at,origin) && !timer, 'single scheduled mix, no idle timer after last onset');
+   live.append([{at:9000}]);
+   assert(live.duration()===9000 && played.length===1 && !timer, 'a trailing delivery without tokens extends the recording silently');
+   for(let i=0;i<2;i++){
+     const pcm=played[0].buffer.getChannelData(i), unit=claim.getChannelData(i);
+     assert(pcm.length===49*32 && unit.every((v,j)=>pcm[j]===v*2 && pcm[j+41*32]===v),
+       'tied starts mix, later onset is sample accurate');
+     assert(pcm.slice(256,41*32).every(v=>!v), 'no filler between notes');
+   }
+   played.length=0;
+   const seek=audio.timeline([note(0,4096)],.25,524);
+   assert(played.length===1 && played[0].buffer.getChannelData(0).length===64*256 &&
+     near(played[0].offset,.012) && seek.duration()===32768, 'bounded seek within an active block at quarter speed');
+   document.hidden=true;
+   timer.fn();
+   assert(!timer && played[0].stopped, 'hidden page releases future private sound');
+   document.hidden=false;
+
+   played.length=0;
+   audio.setMode('symphony');
+   const orchestra=window.__nectere.symphony, render=orchestra.phrase, roles=[];
+   orchestra.phrase=(...args)=>{roles.push(args[4]); return render(...args);};
+   const part=(at,role)=>({...note(at),role});
+   const overlap=audio.timeline([part(0,'ada'),part(3000,'reader')]);
+   const epoch=played[0].at;
+   overlap.append([part(500,'gateway'),part(3000,'calculator')]);
+   ctx.currentTime=epoch+.43;
+   timer.fn();
+   assert(roles.join()==='ada,gateway' && near(played[1].at,epoch+.5),
+     'an earlier reply from a later batch plays before the pending gateway, without replaying the consumed prefix');
+   ctx.currentTime=epoch+2.93;
+   timer.fn();
+   assert(roles.join()==='ada,gateway,reader,calculator' && near(played[2].at,epoch+3) && !timer,
+     'tied deliveries across batches retain arrival order');
+   orchestra.phrase=render;
+   played.length=0;
+   const score=audio.timeline([note(0),note(6000)],2,6120);
+   const phrase=window.__nectere.symphony.phrase(ctx,note(0).tokens,.12,1,'reader');
+   assert(played.length===1 && score.duration()===6240 && near(played[0].offset,.060) &&
+     played[0].playbackRate.value===1 && phrase.getChannelData(0).every((v,j)=>played[0].buffer.getChannelData(0)[j]===v),
+     'orchestral seek skips expired phrases, honors role and original bar, and retains pitch');
+   audio.setMode('classic');
+   assert(played[0].stopped,'changing style releases timed voices');
    audio.disable();
    audio.cue('running', 'a');
    audio.speak([1]);
-   assert(devices[0].state === 'closed' && devices.length === 1 && played.length === count, 'muted, hidden and disabled are silent');
+   assert(devices[0].state === 'closed' && devices.length === 1 && played.length === 1, 'disabled audio stays silent');
    const pending = audio.enable();
    audio.disable();
    assert(!await pending, 'a late resume cannot re-enable listening');

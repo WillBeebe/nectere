@@ -11,6 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/agentlisten"
+	"github.com/WillBeebe/nectere/internal/agentremote"
 	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/recordpolicy"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -23,6 +24,8 @@ type recordingGrant struct {
 	policy   recordpolicy.Policy
 	expires  time.Time
 	listener *agentlisten.Listener
+	plan     agentPlan
+	sources  *agentSources
 }
 
 var errPolicyChanged = errors.New("recording policy changed")
@@ -46,8 +49,9 @@ func (s *Server) watchRecording(id string, grant recordingGrant) {
 			return
 		}
 		policy, err := recordpolicy.Load(id)
+		plan, planErr := recordingPlan(id, policy)
 		st, stErr := s.recordings.Status(id)
-		if err != nil || stErr != nil || !st.Active || policy.Digest() != grant.policy.Digest() || !time.Now().Before(grant.expires) {
+		if err != nil || planErr != nil || plan.grant != grant.plan.grant || stErr != nil || !st.Active || policy.Digest() != grant.policy.Digest() || !time.Now().Before(grant.expires) {
 			s.stopRecording(id, "policy changed or expired")
 			return
 		}
@@ -59,6 +63,7 @@ func (s *Server) watchRecording(id string, grant recordingGrant) {
 
 func (s *Server) stopRecording(id, reason string) {
 	if v, ok := s.recordGrants.LoadAndDelete(id); ok {
+		v.(recordingGrant).sources.close()
 		if l := v.(recordingGrant).listener; l != nil {
 			l.Close()
 		}
@@ -94,7 +99,11 @@ func (s *Server) startRecording(id string, key []byte, digest string) error {
 	if err != nil || !p.Matches(key) || !(p.Allows(false) || p.Allows(true)) {
 		return farirecord.ErrLocked
 	}
-	if digest == "" || digest != p.Digest() {
+	plan, err := recordingPlan(id, p)
+	if err != nil {
+		return err
+	}
+	if digest == "" || digest != plan.grant {
 		return errPolicyChanged
 	}
 	if !s.activeRecordingTarget(id) {
@@ -118,11 +127,13 @@ func (s *Server) startRecording(id string, key []byte, digest string) error {
 	}
 	// Opening an existing recording verifies its entire prefix. Do not
 	// cross a policy or scope change during that work.
-	if current, err := recordpolicy.Load(id); err != nil || current.Digest() != digest {
+	current, loadErr := recordpolicy.Load(id)
+	checked, planErr := recordingPlan(id, current)
+	if loadErr != nil || planErr != nil || checked.grant != digest || current.Digest() != p.Digest() {
 		s.stopRecording(id, "policy changed before start")
 		return errPolicyChanged
 	}
-	grant := recordingGrant{policy: p, expires: time.Now().Add(2 * time.Second)}
+	grant := recordingGrant{policy: p, plan: plan, expires: time.Now().Add(2 * time.Second)}
 	s.recordGrants.Store(id, grant)
 	if id == recordpolicy.AdaAgents {
 		path, err := recordpolicy.AgentSocket(p)
@@ -131,14 +142,16 @@ func (s *Server) startRecording(id string, key []byte, digest string) error {
 			s.stopRecording(id, "agent policy unavailable")
 			return errPolicyChanged
 		}
-		grant.listener, err = agentlisten.Listen(path, func(f farirecord.Frame) {
+		capture := func(f farirecord.Frame) bool {
 			f.Session = fence
-			s.recordings.Capture(id, f)
-		})
+			return s.recordings.TryCapture(id, f)
+		}
+		grant.listener, err = agentlisten.ListenChecked(path, capture)
 		if err != nil {
 			s.stopRecording(id, "agent listener unavailable")
 			return errAgentListener
 		}
+		grant.sources = plan.connect(capture, agentremote.Run)
 		s.recordGrants.Store(id, grant)
 	} else {
 		if !s.activeRecordingTarget(id) {
@@ -205,7 +218,13 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 	case "status":
 		p, _ := recordpolicy.Load(id)
 		out["instructions"], out["private"] = p.Allows(false), p.Allows(true)
-		out["policy"] = p.Digest()
+		plan, planErr := recordingPlan(id, p)
+		out["policy"] = plan.grant
+		if planErr != nil {
+			out["host_error"] = true
+		} else if len(plan.Hosts) > 0 {
+			out["sources"] = plan.status(nil)
+		}
 	case "start":
 		err = s.startRecording(id, req.Key, req.Policy)
 	case "stop":
@@ -227,9 +246,15 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		out["status"], err = s.recordings.Status(id)
+		if v, ok := s.recordGrants.Load(id); ok && id == recordpolicy.AdaAgents {
+			g := v.(recordingGrant)
+			out["sources"] = g.plan.status(g.sources)
+		}
 	}
 	if err != nil {
 		switch {
+		case errors.Is(err, errAgentHosts):
+			writeErr(w, 409, "Check the private Ada hosts file and its policy binding before recording.")
 		case errors.Is(err, errPolicyChanged):
 			writeErr(w, 409, "Policy changed. Refresh and review the recording scopes.")
 		case errors.Is(err, errAgentListener):

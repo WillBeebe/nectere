@@ -370,21 +370,33 @@ func TestAgentScopeIsolation(t *testing.T) {
 	for _, id := range []string{"swm-example", "ada-agents"} {
 		must(t, r.Start(id, key, salt))
 		r.Capture(id, Frame{Op: "nex_fari", Payload: "worker"})
-		r.Capture(id, Frame{Op: "ada_agent", Payload: "agent"})
+		for _, op := range []string{"ada_agent", "ada_stream"} {
+			if r.TryCapture(id, Frame{Op: op, Payload: "agent"}) != (id == "ada-agents") {
+				t.Fatalf("incorrect admission for %s in %s", op, id)
+			}
+		}
 		r.Stop(id)
 		frames, _, err := r.Read(id, key, 0)
 		must(t, err)
-		if len(frames) != 1 || (id == "ada-agents") != (frames[0].Op == "ada_agent") {
+		if id == "ada-agents" {
+			if len(frames) != 2 || frames[0].Op != "ada_agent" || frames[1].Op != "ada_stream" {
+				t.Fatal("wrong provenance on Ada agent observations")
+			}
+		} else if len(frames) != 1 || frames[0].Op != "nex_fari" {
 			t.Fatal("swarm and gateway capture scopes overlapped")
 		}
 	}
 	r.SetPolicy(func(_ string, private bool) bool { return !private })
 	must(t, r.Start("ada-agents", key, salt))
-	r.Capture("ada-agents", Frame{Op: "ada_agent", Payload: "private turn"})
+	for _, op := range []string{"ada_agent", "ada_stream"} {
+		if r.TryCapture("ada-agents", Frame{Op: op, Payload: "private turn"}) {
+			t.Fatal("instruction permission included agent turns")
+		}
+	}
 	r.Stop("ada-agents")
 	frames, _, err := r.Read("ada-agents", key, 0)
 	must(t, err)
-	if len(frames) != 1 {
+	if len(frames) != 2 {
 		t.Fatal("instruction permission included agent turns")
 	}
 }

@@ -40,6 +40,7 @@ type Frame struct {
 	Call       string `json:"call,omitempty"`
 	ReplyTo    string `json:"reply_to,omitempty"`
 	AgentSwarm string `json:"agent_swarm,omitempty"`
+	Origin     string `json:"origin,omitempty"` // assigned by the local recorder to remote gateway observations
 }
 
 // Status is the only information available without the key.
@@ -207,43 +208,51 @@ func (s *session) stop(reason string) {
 
 func (f Frame) size() int {
 	return 2*len(f.Tokens) + len(f.Payload) + len(f.From) + len(f.To) + len(f.Op) + len(f.Kind) + len(f.ID) + len(f.Root) + len(f.Task) +
-		len(f.Config) + len(f.Policy) + len(f.Build) + len(f.State) + len(f.Call) + len(f.ReplyTo) + len(f.AgentSwarm)
+		len(f.Config) + len(f.Policy) + len(f.Build) + len(f.State) + len(f.Call) + len(f.ReplyTo) + len(f.AgentSwarm) + len(f.Origin)
 }
 
 // Capture takes ownership of the immutable frame. Never stall the caller
 // under a swarm lock. If the queue is exhausted, seal an explicitly incomplete
 // prefix rather than continuing with holes in the conversation.
 func (r *Recorder) Capture(id string, f Frame) {
+	r.TryCapture(id, f)
+}
+
+// TryCapture reports admission to the current session's writer queue.
+// A durable checkpoint still requires reading or verifying the recording.
+func (r *Recorder) TryCapture(id string, f Frame) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if f.Op == "recording_start" || f.Op == "recording_stop" {
-		return
+		return false
 	}
 	// The standalone agent source is never part of a swarm transcript,
 	// even when the swarm independently permits local private turns.
-	if (id == recordpolicy.AdaAgents) != (f.Op == "ada_agent") {
-		return
+	agent := f.Op == "ada_agent" || f.Op == "ada_stream"
+	if (id == recordpolicy.AdaAgents) != agent {
+		return false
 	}
 	checkpoint := f.Op == "recording_state"
-	private := f.Op == "nex_fari" || f.Op == "ada_agent"
+	private := f.Op == "nex_fari" || agent
 	if !r.permitted(id, private) && !(checkpoint && r.permitted(id, true)) {
-		return
+		return false
 	}
 	s := r.sessions[id]
 	if f.Session != 0 && s.id != f.Session {
-		return
+		return false
 	}
 	n := f.size()
 	if n <= maxPending-s.pending && len(f.Tokens) <= 65536 {
 		select {
 		case s.q <- f:
 			s.pending += n
-			return
+			return true
 		default:
 		}
 	}
 	s.failed = true
 	s.stop("overflow")
+	return false
 }
 
 func (r *Recorder) write(id string, s *session, l *logFile, a cipher.AEAD) {

@@ -110,7 +110,11 @@ the activity timeline. Sound starts off and enabling it skips the backlog.
 For every token, use **Replay → Fari recording** on the local dashboard.
 For a standalone Ada agent receiver, choose **Ada agents** beside Listen
 or in the Replay source list. [Set up private Ada recording](fari-gateway.md#listen-to-ada-agents)
-before starting the call. No existing swarm is needed.
+before starting the call. No existing swarm is needed. A single dashboard
+can also [listen to dedicated remote receivers](fari-gateway.md#forward-the-full-gateway-exchange).
+Choose **Conversation** for one question and answer per call or **All
+frames** for the full exchange. [Original timing](fari-gateway.md#replay-a-conversation-at-its-original-speed)
+keeps the pauses between deliveries and lets overlapping turns sound together.
 
 Open **Replay** and choose the selected swarm or a saved pipeline run.
 The playhead follows recorded events across task lanes. Drag the slider

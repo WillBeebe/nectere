@@ -230,11 +230,41 @@ the question and answer at the worker turns when available. It skips
 provisional fragments and avoids reading the same answer at every hop.
 The browser uses a local English voice or shows captions only.
 
+### Replay a conversation at its original speed
+
+Choose one call or **All calls**. Calls are numbered locally by recording
+session, source and Comlink call ID. **No final reply** means the last
+gateway receipt has yet to arrive or the exchange was interrupted.
+
+* **Conversation** plays Ada's released parts and the verified worker
+  answer once. **All frames** includes the opening, private instructions,
+  worker handoffs, model response and signed return path as well.
+* **Original timing** at **1×** starts each Classic or Symphony part at
+  its recorded offset from the first visible frame. The upper slider
+  seeks across pauses. The lower slider selects a symbol in one delivery.
+  Simultaneous parts overlap. A long reply can keep sounding past the
+  time the final receipt arrived. **Continuous** plays every part in turn
+  without gaps. Spoken handoffs always play continuously.
+* **Listen live** follows new traffic across calls. It skips the backlog,
+  buffers about 300 ms for delivery jitter and plays late arrivals as
+  soon as possible. Replay uses the original timestamps even if a live
+  packet was delayed. Within each gateway call a monotonic clock measures
+  intervals in milliseconds. For calls on different machines, alignment
+  depends on their wall clocks. Older recordings retain their original
+  timestamp precision.
+
+On a Mac with the CLI and runner built, launch
+[`scripts/open-ada-replay.command`](../scripts/open-ada-replay.command)
+to open an isolated loopback dashboard. It keeps its own encrypted
+history under `~/Library/Application Support/nectere/ada-live`. Use the
+same launcher to return to that history. Opening the page never starts
+capture or supplies the key.
+
 The recording follows two signed conversations. The handset receives
 the opening metadata and request parts, requests inference with `which`,
 receives `clarify`, then sends the worker receipt and final `refer`.
 Inside that call the gateway and worker also exchange the verified
-request and answer. In Classic, hearing the same answer on multiple hops is expected.
+request and answer. In **All frames**, the answer sounds on multiple hops.
 An empty `end` is silent. It never repeats the assembled request.
 Normal receipt calls, provider credentials and the original upstream chat
 stay out of this source. The released content and worker brief can still
@@ -249,6 +279,99 @@ for the final gateway reply and compare with Ada's receipt. A verified
 checkpoint authenticates the records retained locally. It cannot prove
 that every possible call was captured or establish independent trust in
 other processes running as the same OS user.
+
+### Listen to your own API call
+
+If you only have API access, start **Record & listen** on the machine
+running `curl` using the private policy and key above. You can skip
+starting a local handset. Pipe one unbuffered response to `listen`.
+The example requests two billable inferences.
+
+```sh
+curl --no-buffer --fail --silent --show-error "$ADA_BASE_URL/v1/fari/stream" \
+  -H "Authorization: Bearer $ADA_API_KEY" -H 'Content-Type: application/json' \
+  --data '{"model":"glm-5.3-flash","max_tokens":512,"fari_format":"text","fari_reply":"tokens","messages":[{"role":"user","content":"Relay this question verbatim without answering it. What is 17 times 19?"}]}' \
+  | nectere-fari-gateway listen -format text -reply tokens
+```
+
+Match `-format` to `fari_format` (default `text`) and the required
+`-reply` to `fari_reply` (`text` or `tokens`). Only `curl` needs an API
+key. The listener connects once to the active local recording before
+reading stdin. If the listener exits, check the result before retrying.
+Ada may already have charged for inference.
+
+These `ada_stream` records use **arrival times on your machine**. You hear
+Ada's released parts and the worker answer, with the public frame IDs,
+roots and reply reference. The answer requires a matching agent receipt
+and `[DONE]`. An interrupted stream can leave earlier parts in history.
+Public receipts omit the private handset and worker exchanges and cannot
+verify their signatures. A gap in the public sequence, including a large
+delta covering multiple wire frames, stops this listener. For the full
+exchange, use the gateway source alone to avoid recording the same speech
+twice.
+
+### Forward the full gateway exchange
+
+The dashboard runs `nectere-fari-gateway forward -policy HEXDIGEST` over
+a private, noninteractive SSH channel on a dedicated receiver. The helper
+uses the receiver's OS account and configuration directory. It requires
+an enabled private Ada policy whose SHA-256 matches the supplied digest.
+It needs no playback key. Only one listener can own that policy's socket.
+
+The helper writes `nectere/ada-forward/v1` and a newline once the socket
+is ready. Each following line is one validated `ada_agent` JSON frame,
+including its original gateway timestamp. Treat stdout as private
+conversation data. Never log it. The helper ignores caller-side API
+observations and accepts no destination or file arguments.
+
+The dashboard sends a single newline on stdin every three seconds. The
+remote listener closes after twelve seconds without a heartbeat, even
+if the SSH connection appears open during a network outage. An EOF, any
+other input, a full forwarding queue or a failed policy check also stops
+capture. Policy checks run every half second. An interruption can leave
+an incomplete exchange. Reconnecting only captures newly started calls.
+
+#### Connect dedicated Linux receivers to the local dashboard
+
+1. Install the current gateway on each dedicated receiver. Keep
+   [agents.conf](../deploy/fari-gateway/agents.conf) and add
+   [listen.conf](../deploy/fari-gateway/listen.conf) to
+   `/etc/systemd/system/ada-fari-receiver.service.d/`. The receiver
+   reads `XDG_CONFIG_HOME=/var/lib/ada-fari/config`. Keep that directory,
+   `nectere` and `nectere/recordings` beneath it owned by UID 65532,
+   mode 0700. Install a copy of the local **policy only** as
+   `nectere/recordings/ada-agents.fari` there with mode 0600 and the
+   same owner. Keep the key on the dashboard machine. Reload systemd
+   and restart both paired services together between calls.
+2. Verify SSH host keys and noninteractive access ahead of time. The
+   dashboard invokes `/usr/bin/ssh` with strict host checking and no
+   forwarding. The remote account needs permission to invoke the helper
+   via `sudo -n -u '#65532' env XDG_CONFIG_HOME=/var/lib/ada-fari/config`
+   with the fixed executable `/usr/local/bin/nectere-fari-gateway`,
+   subcommand `forward` and `-policy` set to the policy digest.
+3. On the dashboard machine create `ada-agents.hosts.json` beside
+   `ada-agents.fari`, owned by you with mode 0600. Use the SHA-256 of
+   the exact policy bytes, including the trailing newline. For example,
+   substitute the output of `shasum -a 256 ada-agents.fari` below.
+
+   ```json
+   {
+     "policy": "<64 lowercase hex digits>",
+     "hosts": [
+       {"label":"West","destination":"operator@west.example","host_key_alias":"west"},
+       {"label":"East","destination":"operator@east.example"}
+     ]
+   }
+   ```
+
+4. Refresh the dashboard, check the labels and select **Record & listen**.
+   Wait for each host to show **connected** before starting calls.
+   **Stop recording** closes every channel. Changing either local file
+   revokes the running session. Remove the hosts file to return to
+   local-only capture. If a host keeps reconnecting, check the host key,
+   policy, service account and whether another listener owns the socket.
+   After an abrupt process kill, an orphan socket can block a restart.
+   Verify there is no active listener before clearing a stale socket.
 
 ## Understand a receipt
 

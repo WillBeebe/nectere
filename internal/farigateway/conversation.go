@@ -83,7 +83,7 @@ func (c *call) answer(receive Receiver) {
 	if c.phone.Act(setup, c.id, "answer", "") != nil {
 		return
 	}
-	first, err := c.receive(setup)
+	first, firstAt, err := c.receiveAt(setup)
 	if err != nil || first.Kind != "teach" || first.ReplyTo != "" {
 		return
 	}
@@ -117,15 +117,13 @@ func (c *call) answer(receive Receiver) {
 		ctx, closeRecording := context.WithCancel(context.WithoutCancel(c.ctx))
 		defer closeRecording()
 		if emit := agents.open(ctx, c.id); emit != nil {
-			recording = &agentRecording{call: c.id, inputText: open.Format == "text", replyText: open.Reply == "text", emit: emit}
-			recording.record("", "ada", "gateway", first)
+			recording = &agentRecording{call: c.id, start: firstAt, inputText: open.Format == "text", replyText: open.Reply == "text", emit: emit}
+			recording.recordAt(firstAt, "", "ada", "gateway", first)
 		}
 	}
-	ack, err := c.send(setup, "echo", nil, first.ID)
-	if err != nil {
+	if _, err := recording.send(setup, c, "echo", nil, first.ID); err != nil {
 		return
 	}
-	recording.record("", "gateway", "ada", ack)
 	cancel()
 
 	// Only part -> end can trigger a delivery. A cancel, hangup or another
@@ -170,7 +168,7 @@ func (c *call) assembled(recording *agentRecording) (fari.Frame, error) {
 	tail := ""
 	partsLen := 0
 	for n := 0; n <= maxParts; n++ {
-		f, err := c.receive(c.ctx)
+		f, at, err := c.receiveAt(c.ctx)
 		if err != nil {
 			return fari.Frame{}, err
 		}
@@ -181,7 +179,7 @@ func (c *call) assembled(recording *agentRecording) (fari.Frame, error) {
 		case "part":
 			tail = f.ID
 			partsLen += len(f.Tokens)
-			recording.record("", "ada", "gateway", f)
+			recording.recordAt(at, "", "ada", "gateway", f)
 		case "end":
 			if tail == "" || len(f.Tokens) == 0 || len(f.Tokens) < partsLen {
 				return fari.Frame{}, errInvalid
@@ -190,10 +188,10 @@ func (c *call) assembled(recording *agentRecording) (fari.Frame, error) {
 			// parts already played as they arrived.
 			end := f
 			end.Tokens = f.Tokens[partsLen:]
-			recording.record("", "ada", "gateway", end)
+			recording.recordAt(at, "", "ada", "gateway", end)
 			return f, nil
 		case "cancel":
-			recording.record("", "ada", "gateway", f)
+			recording.recordAt(at, "", "ada", "gateway", f)
 			return fari.Frame{}, errInvalid
 		default:
 			return fari.Frame{}, errInvalid

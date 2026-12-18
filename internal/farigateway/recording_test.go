@@ -6,12 +6,52 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/farirecord"
 )
+
+func TestAgentRecordingQueuedTimes(t *testing.T) {
+	start := time.Now().Add(-time.Minute)
+	c := call{ctx: t.Context(), frames: make(chan delivery, 3)}
+	// Two deliveries share one millisecond. Reading the buffered frames
+	// together must not erase the pause before the third one.
+	c.frames <- delivery{fari.Frame{Kind: "part", ID: "a", Tokens: []uint16{0}}, start}
+	c.frames <- delivery{fari.Frame{Kind: "part", ID: "b", ReplyTo: "a", Tokens: []uint16{42}}, start}
+	c.frames <- delivery{fari.Frame{Kind: "end", ID: "c", ReplyTo: "b", Tokens: []uint16{0, 42}}, start.Add(7 * time.Second)}
+	var offsets []int64
+	r := &agentRecording{start: start, emit: func(f farirecord.Frame) {
+		offsets = append(offsets, f.At-start.UnixMilli())
+	}}
+	_, err := c.assembled(r)
+	check(t, err)
+	if !slices.Equal(offsets, []int64{0, 0, 7000}) {
+		t.Fatalf("lost original timing across queue: %v", offsets)
+	}
+}
+
+func TestReceiptTokens(t *testing.T) {
+	question := "Why 🐳?"
+	for _, tc := range []struct {
+		format, text string
+		want         []uint16
+	}{
+		{"text", question, encodeText(question)},
+		{"tokens", " <00042><0> <65535>", []uint16{42, 0, 65535}},
+		{"tokens", "<5", nil}, {"tokens", "<65536>", nil}, {"text", "", nil},
+		{"text", "\xff", nil}, {"other", "foo", nil},
+		{"text", strings.Repeat("x", fari.MaxTokensV1+1), nil},
+	} {
+		got, err := ReceiptTokens(tc.format, tc.text)
+		if (err != nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
+			t.Fatalf("receipt %q (%d bytes): %d symbols, %v", tc.format, len(tc.text), len(got), err)
+		}
+	}
+}
 
 // A live sink for a single call. Tests can inspect the first parts before
 // Ada sends end, and check that no extra frames follow a failed reply.

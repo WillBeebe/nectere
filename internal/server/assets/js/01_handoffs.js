@@ -86,7 +86,7 @@
       const p = frames[i];
       if (!p || p.op === 'recording_start' || p.op === 'recording_stop') break;
       if (p.id !== ref) continue;
-      if (p.op !== f.op || p.kind !== 'part' || p.call !== f.call || p.agent_swarm !== f.agent_swarm ||
+      if (p.op !== f.op || p.kind !== 'part' || p.call !== f.call || p.origin !== f.origin || p.agent_swarm !== f.agent_swarm ||
           p.from !== f.from || p.to !== f.to) break;
       parts.push(p);
       ref = prior(p);
@@ -104,7 +104,7 @@
       if (!Array.isArray(tokens) && !(tokens instanceof Uint16Array)) return intro;
       size += tokens.length;
       if (size > 8192) return intro;
-      const words = f.op === 'ada_agent' ? part.payload : fields(part.payload).text;
+      const words = f.op === 'ada_agent' || f.op === 'ada_stream' ? part.payload : fields(part.payload).text;
       if (typeof words === 'string' && words) isText = true;
       for (let i = 0; i < tokens.length && symbols.length < 8; i++) {
         const n = tokens[i];
@@ -157,14 +157,23 @@
     which: 'A member asked for clarification.', clarify: 'A member clarified the message.',
     cancel: 'A member cancelled a message.', echo: 'A member acknowledged the message.',
   };
-  function frame(f, frames, allowText = false) {
+  function frame(f, frames, allowText = false, conversation = false) {
     if (!f) return '';
     const speakContent = allowText === true;
     switch (f.op) {
       case 'recording_start': return 'Recording started.';
       case 'recording_stop': return 'Recording stopped.';
       case 'recording_state': return '';
-      case 'ada_agent': return agent(f, frames, speakContent);
+      case 'ada_agent':
+        if (conversation && f.from === 'ada' && f.kind === 'end') {
+          const intro = 'Ada sent a request.';
+          return speakContent ? message(f, frames, intro) : intro;
+        }
+        return agent(f, frames, speakContent);
+      case 'ada_stream':
+        if (f.kind === 'end') return 'Ada finished sending the request.';
+        if (f.kind === 'refer') return agent(f, frames, speakContent);
+        return '';
       case 'nex_fari': {
         const intro = known(turns, f.kind);
         return speakContent && intro && f.kind !== 'echo' && f.kind !== 'cancel' ? message(f, frames, intro) : intro;

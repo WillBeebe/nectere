@@ -156,3 +156,18 @@ func (p *tokenizer) finish() error {
 	}
 	return nil
 }
+
+// ReceiptTokens decodes a complete, nonempty part or reply using the same
+// grammar as the live gateway. A single frame ID cannot attest to more than
+// one frame of symbols.
+func ReceiptTokens(format, text string) ([]uint16, error) {
+	if (format != "tokens" && format != "text") || !utf8.ValidString(text) {
+		return nil, errTokens
+	}
+	p := tokenizer{numeric: format == "tokens"}
+	tokens, err := p.feed(text)
+	if err != nil || p.finish() != nil || len(tokens) > fari.MaxTokensV1 {
+		return nil, errTokens
+	}
+	return tokens, nil
+}

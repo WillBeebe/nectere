@@ -61,19 +61,19 @@ func (c *call) answerAsAgent(open message, last fari.Frame, brief string, record
 	defer cancel()
 	var observe fariagent.Observer
 	if recording != nil {
-		observe = recording.record
+		observe = recording.workerRead
 	}
 	var clarification fari.Frame
 	turn, err := fariagent.TurnObserved(ctx, agentName(open.Reply), last.Tokens, func(ctx context.Context, tokens []uint16) ([]uint16, error) {
 		if !slices.Equal(tokens, last.Tokens) {
 			return nil, errInvalid
 		}
-		ask, err := c.send(ctx, "which", encodeText(brief), last.ID)
+		ask, err := recording.send(ctx, c, "which", encodeText(brief), last.ID)
 		if err != nil {
 			return nil, err
 		}
-		recording.record("", "gateway", "ada", ask)
-		clarification, err = c.receive(ctx)
+		var at time.Time
+		clarification, at, err = c.receiveAt(ctx)
 		if err != nil || clarification.Kind != "clarify" || clarification.ReplyTo != ask.ID || len(clarification.Tokens) == 0 {
 			return nil, errInvalid
 		}
@@ -82,7 +82,7 @@ func (c *call) answerAsAgent(open message, last fari.Frame, brief string, record
 				return nil, errInvalid
 			}
 		}
-		recording.record("", "ada", "gateway", clarification)
+		recording.recordAt(at, "", "ada", "gateway", clarification)
 		return clarification.Tokens, nil
 	}, observe)
 	if err != nil {
@@ -92,16 +92,12 @@ func (c *call) answerAsAgent(open message, last fari.Frame, brief string, record
 	if err != nil {
 		return
 	}
-	proof, err := c.send(ctx, "echo", encodeText(string(meta)), clarification.ID)
-	if err != nil {
+	if _, err := recording.send(ctx, c, "echo", encodeText(string(meta)), clarification.ID); err != nil {
 		return
 	}
-	recording.record("", "gateway", "ada", proof)
-	reply, err := c.send(ctx, "refer", turn.Tokens, last.ID)
-	if err != nil {
+	if _, err := recording.send(ctx, c, "refer", turn.Tokens, last.ID); err != nil {
 		return
 	}
-	recording.record("", "gateway", "ada", reply)
 	<-ctx.Done()
 }
 
@@ -130,10 +126,9 @@ func (c *call) agentReply(open message, request string, in <-chan message, out *
 	if answer != (message{Type: "answer", Text: answer.Text}) || strings.TrimSpace(answer.Text) == "" || !utf8.ValidString(answer.Text) || len(answer.Text) > 32768 {
 		return event{}, errInvalid
 	}
-	p := tokenizer{numeric: open.Reply == "tokens"}
-	tokens, err := p.feed(answer.Text)
-	if err != nil || p.finish() != nil || len(tokens) > fari.MaxTokensV1 {
-		return event{}, errTokens
+	tokens, err := ReceiptTokens(open.Reply, answer.Text)
+	if err != nil {
+		return event{}, err
 	}
 	clarification, err := c.send(c.ctx, "clarify", tokens, ask.ID)
 	if err != nil {

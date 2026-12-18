@@ -39,7 +39,7 @@
   // wire/score.WriteTokens spells even zeroes and repeats. Only expand a few
   // chunks ahead. A whole 65,536-token stream would take 128 MiB as floats.
   const speech = [], scheduled = new Set();
-  let alphabet, until = 0, queuedMs = 0;
+  let alphabet, until = 0, queuedMs = 0, cancelTimeline;
   const speed = n => Number.isFinite(n) ? Math.min(4, Math.max(0.25, n)) : 1;
   // Short orchestral gestures need an audible attack, even for a one-token reply.
   const tokenMs = (n = 1, length = 0) => (mode === 'symphony' && length
@@ -74,6 +74,24 @@
     }
   }
 
+  function classicClip(symbols, mix, sample = 0) {
+    alphabet ||= hz.map(rapidSymbol);
+    const clip = mix || context.createBuffer(2, 2 * cell * symbols.length, rate);
+    const left = clip.getChannelData(0), right = clip.getChannelData(1);
+    const write = (channel, wave, at) => {
+      if (!mix) channel.set(wave, at);
+      else for (let i = 0; i < cell; i++) channel[at+i] += wave[i];
+    };
+    for (let i = 0; i < symbols.length; i++) {
+      const t = symbols[i], j = sample + 2 * cell * i;
+      write(left, alphabet[t >>> 12], j);
+      write(right, alphabet[(t >>> 8) & 15], j);
+      write(left, alphabet[(t >>> 4) & 15], j + cell);
+      write(right, alphabet[t & 15], j + cell);
+    }
+    return clip;
+  }
+
   function refill() {
     if (root.document?.hidden) return stop();
     if (mode === 'symphony') return orchestrate();
@@ -89,17 +107,8 @@
         msg.offset += take;
         if (msg.offset === msg.tokens.length) speech.shift();
       }
-      const clip = context.createBuffer(2, 2 * cell * n, rate);
-      const left = clip.getChannelData(0), right = clip.getChannelData(1);
-      for (let i = 0; i < n; i++) {
-        const t = batch[i], j = 2 * cell * i;
-        left.set(alphabet[t >>> 12], j);
-        right.set(alphabet[(t >>> 8) & 15], j);
-        left.set(alphabet[(t >>> 4) & 15], j + cell);
-        right.set(alphabet[t & 15], j + cell);
-      }
       const voice = context.createBufferSource();
-      voice.buffer = clip;
+      voice.buffer = classicClip(batch.subarray(0, n));
       voice.playbackRate.value = pace;
       voice.connect(master);
       scheduled.add(voice);
@@ -128,10 +137,139 @@
       queuedMs += tokens.length * ms;
       return refill();
     }
-    alphabet ||= hz.map(rapidSymbol);
     speech.push({ tokens: new Uint16Array(tokens), offset: 0, pace: speed(multiplier) });
     queuedMs += tokens.length * tokenMs(multiplier);
     refill();
+  }
+
+  // Timed playback uses the device clock. All public offsets, including a
+  // negative live pre-roll, are milliseconds in the original recording.
+  // Immutable token views belong to the unlocked player until stop.
+  function timeline(entries, multiplier = 1, fromMs = 0) {
+    if (!volume || context?.state !== 'running' || root.document?.hidden ||
+        mode === 'spoken' || !Number.isFinite(fromMs)) return null;
+    stop();
+    const pace = speed(multiplier), music = mode === 'symphony';
+    const start = context.currentTime + .03, tail = music ? 1250*pace : 0;
+    let stoppedAt;
+    const position = () => stoppedAt ?? fromMs + Math.max(0, context.currentTime-start) * 1000 * pace;
+    const queue = [];
+    let head = 0, active = [], nextBar = 0, duration = 0, timer;
+    // Concurrent turns can coincide down to the sample. Keep the classic
+    // PCM untouched at normal levels and tame peaks on the shared bus.
+    const bus = context.createDynamicsCompressor();
+    bus.threshold.value = -6;
+    bus.knee.value = 3;
+    bus.attack.value = .001;
+    bus.connect(master);
+    function cancel() {
+      stoppedAt = position();
+      root.clearTimeout(timer);
+      queue.length = active.length = 0;
+      bus.disconnect();
+      cancelTimeline = null;
+    }
+    cancelTimeline = cancel;
+
+    // Mix a short window of starts into a single source. A burst of many
+    // tiny parts cannot consume a Web Audio node per frame. Long silences
+    // never allocate PCM. Classic changes pitch with speed, Symphony keeps
+    // concert pitch and adjusts phrase duration instead.
+    function schedule(batch, now) {
+      const first = batch.reduce((min, b) => Math.min(min, b.at), Infinity);
+      const scale = music ? pace : 1;
+      let length = 0;
+      for (const b of batch) {
+        b.sample = Math.round((b.at-first) * rate / (1000*scale));
+        const count = music ? Math.ceil(rate*(b.ms/(1000*pace)+1.25)) : b.tokens.length*2*cell;
+        length = Math.max(length, b.sample + count);
+      }
+      const mix = context.createBuffer(2, length, rate);
+      for (const b of batch) {
+        if (!music) {
+          classicClip(b.tokens, mix, b.sample);
+          continue;
+        }
+        const clip = N.symphony.phrase(context, b.tokens, b.ms/(1000*pace), b.bar, b.role);
+        for (let ch = 0; ch < 2; ch++) {
+          const input = clip.getChannelData(ch), output = mix.getChannelData(ch);
+          for (let i = 0; i < input.length; i++) output[b.sample+i] += input[i];
+        }
+      }
+      const voice = context.createBufferSource();
+      voice.buffer = mix;
+      voice.playbackRate.value = music ? 1 : pace;
+      voice.connect(bus);
+      scheduled.add(voice);
+      voice.onended = () => { scheduled.delete(voice); voice.disconnect(); };
+      const at = Math.max(first, now);
+      voice.start(start + (at-fromMs)/(1000*pace), (at-first)/(1000*scale));
+    }
+
+    function pump() {
+      if (cancelTimeline !== cancel) return;
+      if (root.document?.hidden) return stop();
+      const now = position(), through = now + 125*pace, batch = [];
+      while (head < queue.length && queue[head].at <= through) active.push(queue[head++]);
+      if (head === queue.length) head = queue.length = 0;
+      let next = queue[head]?.at ?? Infinity;
+      active = active.filter(msg => {
+        const {at, tokens, role, width, ms} = msg;
+        // Retain the original bar number when seeking. Ignore expired
+        // blocks after a late timer so the mix window stays bounded.
+        const skip = Math.max(0, Math.floor((now-at-tail)/(width*ms)));
+        msg.offset = Math.max(msg.offset, skip*width);
+        while (msg.offset < tokens.length) {
+          const when = at + msg.offset*ms;
+          if (when > through) {
+            next = Math.min(next, when);
+            return true;
+          }
+          const part = tokens.subarray(msg.offset, msg.offset+width);
+          if (when + ms*part.length + tail > now) {
+            batch.push({at:when, tokens:part, ms:ms*part.length, bar:msg.bar+msg.offset/width, role});
+          }
+          msg.offset += part.length;
+        }
+        return false;
+      });
+      if (batch.length) schedule(batch, now);
+      if (Number.isFinite(next)) timer = root.setTimeout(pump,
+        Math.max(10, Math.min(30000, (next-position())/pace-95)));
+    }
+    function append(list) {
+      if (cancelTimeline !== cancel) return;
+      let reorder = false;
+      for (const {at, tokens, role} of list) {
+        if (!Number.isFinite(at) || at < 0) continue;
+        // A silent delivery still extends the recording, without a timer
+        // or a bar of its own.
+        if (tokens == null || !tokens.length) {
+          duration = Math.max(duration, at);
+          continue;
+        }
+        if (!(tokens instanceof Uint16Array)) continue;
+        const ms = tokenMs(1, tokens.length);
+        duration = Math.max(duration, at + tokens.length*ms);
+        const width = music ? Math.max(1, Math.round(512*pace/ms)) : 64;
+        if (at + tokens.length*ms + tail > fromMs) {
+          if (queue.length > head && at < queue[queue.length-1].at) reorder = true;
+          queue.push({at, tokens, role, ms, width, bar:nextBar, offset:0});
+        }
+        nextBar += Math.ceil(tokens.length/width);
+      }
+      // An earlier observation from a different gateway can arrive later.
+      // Keep already scheduled starts intact and ties in arrival order.
+      if (reorder) {
+        queue.splice(0, head);
+        head = 0;
+        queue.sort((a,b) => a.at-b.at);
+      }
+      root.clearTimeout(timer);
+      pump();
+    }
+    append(entries);
+    return {position, append, duration:()=>duration};
   }
 
   function pluck(channel, start, symbol, level) {
@@ -191,6 +329,7 @@
   }
 
   function stop() {
+    cancelTimeline?.();
     if (mode === 'spoken') N.narration.stop();
     bar = 0;
     speech.length = 0;
@@ -258,6 +397,6 @@
       N.narration.say(text, true, speed(pace), volume);
     }
   }
-  N.listenAudio = { enable, disable, setVolume, stop, cue, opCodes, speak, tokenMs, pending,
+  N.listenAudio = { enable, disable, setVolume, stop, cue, opCodes, speak, tokenMs, pending, timeline,
     setMode, mode:()=>mode, narrate };
 })(window);

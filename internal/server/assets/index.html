@@ -461,11 +461,12 @@
         <p>Keep the key outside your workspace. Refresh here, select the key, then start recording.</p>
       </div>
       <details id="tape-ada" hidden>
-        <summary>Start the Ada gateway with <code>-listen</code></summary>
-        <p>Use a dedicated pair for one tenant. Run the receiver under the same local account as this dashboard’s daemon. Recording covers new agent calls from every gateway started with <code>-listen</code> on this account.</p>
+        <summary>Connect a dedicated Ada gateway</summary>
+        <p>Capture includes private model instructions and all new agent calls on connected gateways. Use a dedicated pair. For a local gateway use this dashboard’s OS account. For remote gateways configure <code>ada-agents.hosts.json</code> beside the policy and wait for each host to connect.</p>
         <pre>nectere-fari-gateway agents -config "$PAIR/nectere.json" -listen</pre>
       </details>
       <p id="tape-scope" class="muted-text"></p>
+      <p id="tape-sources" role="status"></p>
       <div class="tape-controls">
         <input type="file" id="tape-file" aria-label="Recording key file" hidden>
         <button id="tape-key" class="btn-primary" type="button" hidden>Choose key file</button>
@@ -473,6 +474,11 @@
         <button id="tape-delete" class="btn-ghost btn-sm" type="button" hidden>Delete recording</button>
       </div>
       <div id="tape-player" hidden>
+        <div id="tape-filters" class="tape-controls" hidden>
+          <select id="tape-call" aria-label="Choose Ada call"><option value="">All calls</option></select>
+          <select id="tape-mix" aria-label="Fari deliveries"><option value="conversation">Conversation</option><option value="all">All frames</option></select>
+          <select id="tape-timing" aria-label="Fari timing"><option value="recorded">Original timing</option><option value="continuous">Continuous</option></select>
+        </div>
         <div class="tape-controls">
           <button class="btn-primary" type="button" id="tape-play">Play</button>
           <button class="btn-ghost btn-sm" type="button" id="tape-prev" aria-label="Previous delivery">Previous</button>
@@ -480,6 +486,10 @@
           <select id="tape-speed" aria-label="Fari audio speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
           <button id="tape-live" type="button" class="btn-ghost btn-sm" aria-pressed="false">Listen live</button>
           <input type="range" id="tape-volume" min="1" max="100" value="50" aria-label="Fari volume">
+        </div>
+        <div id="tape-timeline" class="tape-controls" hidden>
+          <input type="range" id="tape-position" min="0" max="1" step="1" value="0" aria-label="Seek in recording">
+          <span id="tape-clock" class="tnum"></span>
         </div>
         <div class="tape-readout">
           <span id="tape-now"></span><span class="tnum" id="tape-count"></span>

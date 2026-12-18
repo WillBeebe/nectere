@@ -116,6 +116,29 @@ func AgentSocket(p Policy) (string, error) {
 	return filepath.Join(filepath.Dir(path), "ada-"+p.Digest()[:16]+".sock"), nil
 }
 
+// ReadAgentHosts reads an optional operator-only list beside the Ada policy.
+// Never accept a connection target from a dashboard, recording or gateway.
+func ReadAgentHosts() ([]byte, error) {
+	dir, _, err := policyDir(AdaAgents, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(dir)
+	file, err := privateFile(dir, "ada-agents.hosts.json", os.O_RDONLY)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	b, err := io.ReadAll(io.LimitReader(file, 4097))
+	if err != nil || len(b) == 0 || len(b) > 4096 {
+		return nil, unsafePath
+	}
+	return b, nil
+}
+
 func readPolicy(id string, f *os.File) (Policy, error) {
 	src, err := io.ReadAll(io.LimitReader(f, 4096))
 	if err != nil {

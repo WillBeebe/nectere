@@ -53,7 +53,14 @@ type call struct {
 	ctx    context.Context
 	stop   context.CancelFunc
 	bind   func() (*fari.Endpoint, error)
-	frames chan fari.Frame
+	frames chan delivery
+}
+
+// Stamp the verified delivery before queueing. A recorder callback or busy
+// consumer can otherwise make a burst of parts look like a series of pauses.
+type delivery struct {
+	frame fari.Frame
+	at    time.Time
 }
 
 func connect(ctx context.Context, cfg Config, inbound bool, shutdown context.CancelFunc) (*station, error) {
@@ -105,7 +112,7 @@ func (s *station) notify(ev handset.Event) {
 // before Act returns, so both sides bind lazily to the already accepted call.
 func (s *station) start(ctx context.Context, id string) *call {
 	ctx, stop := context.WithTimeout(ctx, callLifetime)
-	c := &call{station: s, id: id, ctx: ctx, stop: stop, frames: make(chan fari.Frame, 32)}
+	c := &call{station: s, id: id, ctx: ctx, stop: stop, frames: make(chan delivery, 32)}
 	s.active.Store(c)
 	s.phone.EnableBinaryDataChannel(id, true)
 	c.bind = sync.OnceValues(func() (*fari.Endpoint, error) {
@@ -131,7 +138,7 @@ func (s *station) start(ctx context.Context, id string) *call {
 		if err == nil {
 			_, err = ep.Handler(func(f fari.Frame) {
 				select {
-				case c.frames <- f:
+				case c.frames <- delivery{frame: f, at: time.Now()}:
 				default:
 					stop()
 				}
@@ -167,11 +174,16 @@ func (c *call) send(ctx context.Context, kind string, tokens []uint16, ref strin
 }
 
 func (c *call) receive(ctx context.Context) (fari.Frame, error) {
+	f, _, err := c.receiveAt(ctx)
+	return f, err
+}
+
+func (c *call) receiveAt(ctx context.Context) (fari.Frame, time.Time, error) {
 	select {
-	case f := <-c.frames:
-		return f, ctx.Err()
+	case d := <-c.frames:
+		return d.frame, d.at, ctx.Err()
 	case <-ctx.Done():
-		return fari.Frame{}, ctx.Err()
+		return fari.Frame{}, time.Time{}, ctx.Err()
 	}
 }
 

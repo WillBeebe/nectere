@@ -148,6 +148,63 @@ runPromise((async()=>{
   assert(said.join()==='teach,private text','new live handoff uses explicit consent');
   player.close();
   assert(!q('read-text').checked && !frame,'closing revokes consent');
+
+  // The same ID can arrive on two gateways. Keep separate calls, mix
+  // only the conversation by default, and never derive time from polling.
+  active=false;
+  stream.splice(1);
+  function host(label,at,from,to,kind,tokens,swarm){
+    add(from,to,kind,tokens,swarm);
+    Object.assign(stream.at(-1),{origin:label,at});
+  }
+  host('One',800,'ada','gateway','teach',[4]);
+  host('One',1200,'ada','gateway','part',[23]);
+  host('One',1250,'ada','gateway','end',[]);
+  host('Two',1300,'ada','gateway','part',[5]);
+  host('One',1950,'ada','gateway','clarify',[7]);
+  host('One',4400,'reader','gateway','refer',[7],'private-worker');
+  host('One',4490,'gateway','ada','refer',[7]);
+  let at, entries, from, speed;
+  N.listenAudio.mode=()=>'classic';
+  N.listenAudio.timeline=(list,rate,start)=>{
+    entries=list.slice();speed=rate;at=from=start;
+    return {position:()=>at,append:list=>entries.push(...list),duration:()=>entries.at(-1).at+8};
+  };
+  q('timing').value='recorded'; q('mix').value='conversation';
+  player.open('ada-agents');await flush();await select();
+  assert(q('call').children.length===3 && q('call').children[1].textContent.includes('One') &&
+    q('call').children[2].textContent.includes('No final reply'),'origin and incomplete call summaries');
+  assert(!JSON.stringify(q('call').children).includes('private'),'call picker keeps IDs private');
+  q('call').value='1';q('call').onchange();
+  await q('play').onclick();
+  assert(from===0&&speed===1&&entries.map(e=>e.at).join()==='0,50,3200','original millisecond offsets');
+  assert(entries.flatMap(e=>[...e.tokens]).join()==='23,7','replay each turn once');
+  at=1800;frame();await q('play').onclick();
+  assert(!frame && q('position').value===1800,'pause inside silence');
+  await q('play').onclick();assert(from===1800,'resume inside silence');
+  q('position').oninput({target:{value:'3100'}});
+  await q('play').onclick();assert(from===3100,'seek to just before reply');
+  at=3201;frame();assert(q('now').textContent.includes('Reader'),'reply focus follows clock');
+  at=3300;frame();assert(!frame,'recorded playback ends');
+  q('mix').value='all';q('mix').onchange();
+  q('position').oninput({target:{value:'0'}});
+  await q('play').onclick();
+  assert(entries.map(e=>e.at).join()==='0,400,450,1150,3600,3690','all signed hops retained');
+  active=true; q('refresh').onclick(); await flush();
+  entries=[]; await q('live').onclick();
+  assert(q('call').value===''&&!entries.length,'live all calls skips existing frames');
+  host('Two',7000,'ada','gateway','part',[65]);
+  q('refresh').onclick();await flush();
+  assert(entries.length===1&&from===entries[0].at-300,'first live note has pre-roll');
+  at=9000;
+  host('Two',7650,'reader','gateway','refer',[66],'private-worker');
+  q('refresh').onclick();await flush();
+  assert(entries[1].at>at&&entries[1].tokens[0]===66,'late reply is audible');
+  q('call').value='2';q('call').onchange();
+  await q('play').onclick();
+  assert(entries.at(-1).at===6350,'live adjustment never rewrites recorded timing');
+  q('lock').onclick(); await flush();
+  assert(!frame&&q('call').children.length===1&&!q('clock').textContent,'lock forgets calls and times');
 })());
 `)
 }

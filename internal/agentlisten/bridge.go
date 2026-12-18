@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -27,11 +28,15 @@ const (
 	greeting = "nectere/ada-agent-listen/v1\n"
 	ack      = byte(6)
 	timeout  = 200 * time.Millisecond
-	maxLine  = 64 << 10 // 4096 decimal tokens plus their JSON-escaped UTF-8
 	maxCalls = 8
+
+	// MaxFrameBytes bounds a line including 4096 decimal tokens and
+	// their JSON-escaped UTF-8 payload.
+	MaxFrameBytes = 64 << 10
 )
 
 var errPrivate = errors.New("agent recording requires a private local socket")
+var errFrame = errors.New("invalid agent recording observation")
 
 func owned(path string, mode os.FileMode) os.FileInfo {
 	info, err := os.Lstat(path)
@@ -69,6 +74,18 @@ type Listener struct {
 
 // Listen never replaces a stale socket, symlink or other existing file.
 func Listen(path string, receive func(farirecord.Frame)) (*Listener, error) {
+	if receive == nil {
+		return nil, errPrivate
+	}
+	return ListenChecked(path, func(f farirecord.Frame) bool {
+		receive(f)
+		return true
+	})
+}
+
+// ListenChecked acknowledges only admitted frames. The nonblocking callback
+// returns false to stop that call immediately, including on revocation.
+func ListenChecked(path string, receive func(farirecord.Frame) bool) (*Listener, error) {
 	if receive == nil || !privateDir(path) {
 		return nil, errPrivate
 	}
@@ -132,12 +149,30 @@ func (l *Listener) Close() {
 	})
 }
 
+var receiptID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func valid(f farirecord.Frame) bool {
-	if f.Op != "ada_agent" || f.At <= 0 || f.ID == "" || f.Root == "" || f.Call == "" ||
+	if f.At <= 0 || f.ID == "" || f.Root == "" || f.Call == "" ||
 		len(f.ID) > 128 || len(f.Root) > 128 || len(f.Call) > 128 || len(f.ReplyTo) > 128 ||
 		len(f.AgentSwarm) > 128 || len(f.Tokens) > limits.FrameV1 || len(f.Payload) > limits.FrameV1 ||
-		!utf8.ValidString(f.Payload) || f.Task != "" || f.Build != "" || f.Config != "" ||
+		!utf8.ValidString(f.Payload) || f.Task != "" || f.Build != "" || f.Config != "" || f.Origin != "" ||
 		f.State != "" || f.Policy != "" || f.Session != 0 || f.Sequence != 0 || f.Hash != "" || f.Previous != "" {
+		return false
+	}
+	// A caller sees public SSE receipts only. Keep this provenance
+	// distinct from a gateway observation of the signed conversations.
+	if f.Op == "ada_stream" {
+		if !receiptID.MatchString(f.Call) || !receiptID.MatchString(f.ID) || !receiptID.MatchString(f.Root) {
+			return false
+		}
+		if f.From == "ada" && f.To == "gateway" {
+			return f.AgentSwarm == "" && f.ReplyTo == "" &&
+				(f.Kind == "end" || f.Kind == "part" && len(f.Tokens) > 0)
+		}
+		return (f.From == "reader" || f.From == "calculator") && f.To == "ada" &&
+			f.Kind == "refer" && receiptID.MatchString(f.ReplyTo) && len(f.Tokens) > 0
+	}
+	if f.Op != "ada_agent" {
 		return false
 	}
 	if f.AgentSwarm == "" {
@@ -155,7 +190,30 @@ func valid(f farirecord.Frame) bool {
 	return (f.From == "reader" || f.From == "calculator") && f.To == "gateway" && f.Kind == "refer"
 }
 
-func readCall(c *net.UnixConn, receive func(farirecord.Frame)) {
+func decodeFrame(raw []byte) (farirecord.Frame, error) {
+	var f farirecord.Frame
+	if len(raw) >= MaxFrameBytes || json.Unmarshal(raw, &f) != nil || !valid(f) {
+		return farirecord.Frame{}, errFrame
+	}
+	// Reject extra or duplicate fields, aliases and null token elements.
+	canonical, err := json.Marshal(f)
+	if err != nil || !bytes.Equal(canonical, raw) {
+		return farirecord.Frame{}, errFrame
+	}
+	return f, nil
+}
+
+// DecodeAgentFrame accepts a single canonical gateway observation without
+// the line delimiter. Caller-side SSE observations cannot enter a relay.
+func DecodeAgentFrame(raw []byte) (farirecord.Frame, error) {
+	f, err := decodeFrame(raw)
+	if err != nil || f.Op != "ada_agent" {
+		return farirecord.Frame{}, errFrame
+	}
+	return f, nil
+}
+
+func readCall(c *net.UnixConn, receive func(farirecord.Frame) bool) {
 	if c.SetDeadline(time.Now().Add(5*time.Minute)) != nil {
 		return
 	}
@@ -163,21 +221,35 @@ func readCall(c *net.UnixConn, receive func(farirecord.Frame)) {
 		return
 	}
 	scan := bufio.NewScanner(io.LimitReader(c, 8<<20))
-	scan.Buffer(make([]byte, 4096), maxLine)
-	var call string
+	scan.Buffer(make([]byte, 4096), MaxFrameBytes)
+	var call, op, end string
 	for scan.Scan() {
-		var f farirecord.Frame
-		if json.Unmarshal(scan.Bytes(), &f) != nil || !valid(f) || call != "" && call != f.Call {
+		f, err := decodeFrame(scan.Bytes())
+		if err != nil || call != "" && (call != f.Call || op != f.Op) {
 			return
 		}
-		// Reject extra or duplicate fields, aliases and null token elements.
-		canonical, err := json.Marshal(f)
-		if err != nil || !bytes.Equal(canonical, scan.Bytes()) {
+		if f.Op == "ada_stream" {
+			switch f.Kind {
+			case "part":
+				if end != "" {
+					return
+				}
+			case "end":
+				if call == "" || end != "" {
+					return
+				}
+				end = f.ID
+			case "refer":
+				if f.ReplyTo != end {
+					return
+				}
+			}
+		}
+		call, op = f.Call, f.Op
+		if !receive(f) {
 			return
 		}
-		call = f.Call
-		receive(f)
-		if _, err = c.Write([]byte{ack}); err != nil {
+		if _, err = c.Write([]byte{ack}); err != nil || op == "ada_stream" && f.Kind == "refer" {
 			return
 		}
 	}
@@ -187,7 +259,24 @@ func readCall(c *net.UnixConn, receive func(farirecord.Frame)) {
 // One connection spans one call. A stopped or interrupted session cannot
 // resume mid-call or send a buffer of prior speech into a new grant.
 func Open(ctx context.Context, path, callID string) func(farirecord.Frame) {
-	if callID == "" || len(callID) > 128 || ctx.Err() != nil || !privateDir(path) {
+	if callID == "" || len(callID) > 128 {
+		return nil
+	}
+	send := open(ctx, path, "ada_agent", callID)
+	if send == nil {
+		return nil
+	}
+	return func(f farirecord.Frame) { send(f) }
+}
+
+// OpenStream connects before the first SSE event. The first valid part
+// pins the call ID. A false result closes the stream permanently.
+func OpenStream(ctx context.Context, path string) func(farirecord.Frame) bool {
+	return open(ctx, path, "ada_stream", "")
+}
+
+func open(ctx context.Context, path, op, callID string) func(farirecord.Frame) bool {
+	if ctx.Err() != nil || !privateDir(path) {
 		return nil
 	}
 	socket := owned(path, os.ModeSocket|0600)
@@ -217,19 +306,23 @@ func Open(ctx context.Context, path, callID string) func(farirecord.Frame) {
 		defer mu.Unlock()
 		c.Close()
 	})
-	return func(f farirecord.Frame) {
+	return func(f farirecord.Frame) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		if ctx.Err() != nil || f.Call != callID || !valid(f) || c.SetDeadline(time.Now().Add(timeout)) != nil {
+		if callID == "" {
+			callID = f.Call
+		}
+		if ctx.Err() != nil || f.Op != op || f.Call != callID || !valid(f) || c.SetDeadline(time.Now().Add(timeout)) != nil {
 			c.Close()
-			return
+			return false
 		}
 		if err := json.NewEncoder(c).Encode(f); err == nil {
 			var got [1]byte
 			if _, err := io.ReadFull(c, got[:]); err == nil && got[0] == ack {
-				return
+				return true
 			}
 		}
 		c.Close()
+		return false
 	}
 }

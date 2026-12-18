@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +150,7 @@ func TestPrivateSocketAndReplacement(t *testing.T) {
 func TestRejectForeignFrames(t *testing.T) {
 	path := socketPath(t)
 	f := part()
+	f.Call = strings.Repeat("a", 64)
 	raw, err := json.Marshal(f)
 	check(t, err)
 	alter := func(fn func(*farirecord.Frame)) []byte {
@@ -161,14 +163,19 @@ func TestRejectForeignFrames(t *testing.T) {
 	for _, b := range [][]byte{
 		alter(func(f *farirecord.Frame) { f.Call = "other" }),
 		alter(func(f *farirecord.Frame) { f.Op = "recording_stop" }),
+		alter(func(f *farirecord.Frame) {
+			f.Op, f.ID, f.Root = "ada_stream", strings.Repeat("b", 64), strings.Repeat("c", 64)
+		}),
 		alter(func(f *farirecord.Frame) { f.Config = "foreign" }),
+		alter(func(f *farirecord.Frame) { f.Origin = "forged" }),
+		alter(func(f *farirecord.Frame) { f.At = 0 }),
 		alter(func(f *farirecord.Frame) { f.From = "reader" }),
 		alter(func(f *farirecord.Frame) { f.AgentSwarm = "wrong" }),
 		alter(func(f *farirecord.Frame) { f.Kind = "unrecognized" }),
 		alter(func(f *farirecord.Frame) { f.Tokens = make([]uint16, limits.FrameV1+1) }),
 		bytes.Replace(raw, []byte("{"), []byte(`{"unknown":1,`), 1),
 		bytes.Replace(raw, []byte("{"), []byte(`{"id":"duplicate",`), 1),
-		bytes.Repeat([]byte{' '}, maxLine),
+		bytes.Repeat([]byte{' '}, MaxFrameBytes),
 	} {
 		count := 0
 		l, err := Listen(path, func(farirecord.Frame) { count++ })
@@ -183,7 +190,7 @@ func TestRejectForeignFrames(t *testing.T) {
 		var reply [1]byte
 		_, err = io.ReadFull(c, reply[:])
 		check(t, err)
-		if len(b) < maxLine {
+		if len(b) < MaxFrameBytes {
 			b = append(b, '\n')
 		}
 		_, err = c.Write(b)
@@ -196,6 +203,118 @@ func TestRejectForeignFrames(t *testing.T) {
 		if count != 1 {
 			t.Fatal("malformed frame reached recorder")
 		}
+	}
+}
+
+func streamPart() farirecord.Frame {
+	a := part()
+	a.Op, a.Call, a.ID, a.Root = "ada_stream", strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	return a
+}
+
+func TestStreamObservations(t *testing.T) {
+	path := socketPath(t)
+	a := streamPart()
+	end := a
+	end.Kind, end.ID, end.Tokens = "end", strings.Repeat("d", 64), nil
+	reply := a
+	reply.Kind, reply.From, reply.To = "refer", "calculator", "ada"
+	reply.ID, reply.ReplyTo, reply.At = strings.Repeat("e", 64), end.ID, a.At+5123
+	reply.AgentSwarm = "swm-20261217-230309-8378686d"
+
+	if OpenStream(t.Context(), path) != nil {
+		t.Fatal("caller opened without an active listener")
+	}
+	var mu sync.Mutex
+	var got []farirecord.Frame
+	l, err := ListenChecked(path, func(f farirecord.Frame) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, f)
+		return true
+	})
+	check(t, err)
+	defer l.Close()
+	open := func() func(farirecord.Frame) bool {
+		t.Helper()
+		send := OpenStream(t.Context(), path)
+		if send == nil {
+			t.Fatal("missing stream listener")
+		}
+		return send
+	}
+	send := open()
+	// The I/O timeout must not bound the gap before the first model delta.
+	time.Sleep(timeout + 10*time.Millisecond)
+	if !send(a) || !send(end) || !send(reply) || send(reply) {
+		t.Fatal("stream failed to commit exactly one reply")
+	}
+	if open()(part()) || open()(end) || open()(reply) {
+		t.Fatal("accepted a non-stream or late observation")
+	}
+	other := a
+	other.Call = strings.Repeat("d", 64)
+	send = open()
+	if !send(a) || send(other) || send(end) {
+		t.Fatal("changed call or recovered from an interrupted observation")
+	}
+	send = open()
+	wrong := reply
+	wrong.ReplyTo = a.ID
+	if !send(a) || !send(end) || send(wrong) || send(reply) {
+		t.Fatal("reply did not have to cite this end")
+	}
+	l.Close()
+	if !reflect.DeepEqual(got, []farirecord.Frame{a, end, reply, a, a, end}) {
+		t.Fatal("stream timing, attribution or admission changed")
+	}
+	raw, err := json.Marshal(a)
+	check(t, err)
+	if _, err := DecodeAgentFrame(raw); err == nil {
+		t.Fatal("caller receipt impersonated a gateway observation")
+	}
+}
+
+func TestStreamFrameValidation(t *testing.T) {
+	a := streamPart()
+	for _, alter := range []func(*farirecord.Frame){
+		func(f *farirecord.Frame) { f.At = 0 },
+		func(f *farirecord.Frame) { f.ID = strings.Repeat("A", 64) },
+		func(f *farirecord.Frame) { f.Call = "bogus" },
+		func(f *farirecord.Frame) { f.Root = strings.Repeat("0", 63) },
+		func(f *farirecord.Frame) { f.ReplyTo = f.ID },
+		func(f *farirecord.Frame) { f.AgentSwarm = "worker" },
+		func(f *farirecord.Frame) { f.Origin = "somewhere" },
+		func(f *farirecord.Frame) { f.Kind = "teach" },
+		func(f *farirecord.Frame) { f.From, f.To = "gateway", "reader" },
+		func(f *farirecord.Frame) { f.From, f.To, f.Kind = "reader", "ada", "refer" },
+		func(f *farirecord.Frame) { f.Tokens = make([]uint16, limits.FrameV1+1) },
+	} {
+		bad := a
+		alter(&bad)
+		if valid(bad) {
+			t.Fatal("accepted malformed stream observation")
+		}
+	}
+}
+
+func TestListenerRefusalIsTerminal(t *testing.T) {
+	path := socketPath(t)
+	got := 0
+	l, err := ListenChecked(path, func(f farirecord.Frame) bool {
+		got++
+		return false
+	})
+	check(t, err)
+	defer l.Close()
+	send := OpenStream(t.Context(), path)
+	a := streamPart()
+	if send == nil || send(a) || send(a) {
+		t.Fatal("capture refusal acknowledged")
+	}
+	l.Close()
+	if got != 1 {
+		t.Fatal("admission retried after refusal")
 	}
 }
 

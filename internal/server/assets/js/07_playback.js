@@ -510,6 +510,7 @@
     }
     document.addEventListener('visibilitychange', () => { if (document.hidden) hide(); });
     root.addEventListener('pagehide', hide);
+    if (root.location?.hash === '#ada-agents' && N.recording?.available()) open(N.recording.adaID);
   }
 
   N.runPlayback = { bind, liveRunId, refresh, sync };

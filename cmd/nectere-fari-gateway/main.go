@@ -36,6 +36,8 @@ const usage = `Usage
   nectere-fari-gateway nectere -config DIR/nectere.json
   nectere-fari-gateway receipt -config DIR/nectere.json
   nectere-fari-gateway agents -config DIR/nectere.json [-listen]
+  nectere-fari-gateway listen [-format text|tokens] -reply text|tokens
+  nectere-fari-gateway forward -policy HEXDIGEST
 
 Use a new short directory for the local pair. Keep both files private.
 Set ADA_FARI_SOCKET to the absolute path of DIR/ada.sock in the Ada process.
@@ -43,7 +45,15 @@ Run the Nectere end with the enrolled sender's NECTERE_EXEC_TOKEN.
 Omit swarm flags for receipt or agents. Only agents can answer an explicit
 fari_reply request. It uses Ada for one separately metered inference.
 For a dedicated pair with everyone's permission, -listen allows local
-agent recording while the operator has explicitly enabled it in Replay.`
+agent recording while the operator has explicitly enabled it in Replay.
+
+For a remote call, start Record & listen in Replay → Ada agents first.
+Pipe one unbuffered /v1/fari/stream response into listen on this machine.
+Match -format and -reply to fari_format and fari_reply. This records the
+caller's messages and arrival times, without verifying signatures.
+
+The forward helper is for the private dashboard's SSH connection to a
+dedicated receiver. It requires a pinned owner policy and no terminal.`
 
 type profile struct {
 	Role    string                   `json:"role"`
@@ -53,7 +63,13 @@ type profile struct {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// A lost SSH channel can signal SIGHUP or SIGPIPE on stdout. Let the
+	// forward helper close its private listener before the process exits.
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if len(os.Args) > 1 && os.Args[1] == "forward" {
+		signals = append(signals, syscall.SIGHUP, syscall.SIGPIPE)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && ctx.Err() == nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -75,6 +91,28 @@ func run(ctx context.Context, args []string) error {
 	case "-h", "--help", "help":
 		fs.Usage()
 		return nil
+	case "forward":
+		digest := fs.String("policy", "", "pinned Ada recording policy SHA-256")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || !receiptDigest.MatchString(*digest) {
+			return errors.New(usage)
+		}
+		if !channelFD(os.Stdin) || !channelFD(os.Stdout) {
+			return errors.New("forward requires a private SSH channel without a terminal")
+		}
+		return forward(ctx, *digest, os.Stdin, os.Stdout)
+	case "listen":
+		format := fs.String("format", "text", "Ada's outgoing fari_format")
+		reply := fs.String("reply", "", "required agent fari_reply")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || (*format != "text" && *format != "tokens") || (*reply != "text" && *reply != "tokens") {
+			return errors.New(usage)
+		}
+		return listenStream(ctx, os.Stdin, *format, *reply)
 	case "init-local":
 		dir := fs.String("dir", "", "new private directory")
 		var swarm farigateway.SwarmConfig

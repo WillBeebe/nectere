@@ -28,13 +28,33 @@ func WithAgentRecording(agents Agents, open func(context.Context, string) func(f
 
 type agentRecording struct {
 	call                 string
+	start                time.Time
 	inputText, replyText bool
 	emit                 func(farirecord.Frame)
 }
 
-// Record only a verified incoming turn or a successful signed send. The
-// worker and handset have independent ledgers, linked here by call ID.
-func (r *agentRecording) record(swarmID, from, to string, f fari.Frame) {
+// The peer may respond before Send returns. Time the outgoing turn at
+// submission, but only record it when the signed send succeeds.
+func (r *agentRecording) send(ctx context.Context, c *call, kind string, tokens []uint16, ref string) (fari.Frame, error) {
+	if r == nil {
+		return c.send(ctx, kind, tokens, ref)
+	}
+	at := time.Now()
+	f, err := c.send(ctx, kind, tokens, ref)
+	if err == nil {
+		r.recordAt(at, "", "gateway", "ada", f)
+	}
+	return f, err
+}
+
+func (r *agentRecording) workerRead(swarmID, from, to string, f fari.Frame) {
+	r.recordAt(time.Now(), swarmID, from, to, f)
+}
+
+// The worker and handset share the first verified teach's wall-clock
+// anchor. Measure intervals with Go's monotonic clock, so clock corrections
+// during a call do not change its rhythm. Sequence breaks millisecond ties.
+func (r *agentRecording) recordAt(at time.Time, swarmID, from, to string, f fari.Frame) {
 	if r == nil {
 		return
 	}
@@ -57,7 +77,7 @@ func (r *agentRecording) record(swarmID, from, to string, f fari.Frame) {
 		f.Tokens = slices.Clone(f.Tokens)
 	}
 	r.emit(farirecord.Frame{
-		At: time.Now().UnixMilli(), Call: r.call, AgentSwarm: swarmID,
+		At: r.start.Add(at.Sub(r.start)).UnixMilli(), Call: r.call, AgentSwarm: swarmID,
 		Op: "ada_agent", From: from, To: to, Kind: f.Kind, ID: f.ID,
 		Root: f.Root, ReplyTo: f.ReplyTo, Tokens: f.Tokens, Payload: payload,
 	})
