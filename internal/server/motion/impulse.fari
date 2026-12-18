@@ -1,0 +1,19 @@
+fari 4
+export animation impulse
+input dx
+input dy
+input leanX
+input leanY
+input hasLean
+input sloshTargetX
+input sloshTargetY
+input sloshVx
+input sloshVy
+input sloshSplash
+let moving = dx || dy
+output sloshTargetX = choose(hasLean, clamp(leanX, -0.85, 0.85), sloshTargetX)
+output sloshTargetY = choose(hasLean, clamp(leanY, -0.85, 0.85), sloshTargetY)
+output sloshVx = choose(moving, clamp(sloshVx + dx, -3.6, 3.6), sloshVx)
+output sloshVy = choose(moving, clamp(sloshVy + dy, -3.6, 3.6), sloshVy)
+output sloshSplash = choose(moving, min(1, sloshSplash + hypot(dx, dy) * 0.06), sloshSplash)
+end

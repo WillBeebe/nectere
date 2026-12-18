@@ -1,0 +1,8 @@
+fari 4
+export animation activity
+input horizontal
+input running
+input done
+output targetWindAng = choose(horizontal, 0.24, 0.62)
+output calmTarget = choose(running, 0.08, choose(done, 0.82, 0.35))
+end

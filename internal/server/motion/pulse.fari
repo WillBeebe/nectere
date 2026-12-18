@@ -1,0 +1,8 @@
+fari 4
+export animation pulse
+input strength
+input sloshSplash
+output pulseR = 12
+output pulseStrength = clamp(strength, 0.2, 1)
+output sloshSplash = min(1, sloshSplash + strength * 0.14)
+end

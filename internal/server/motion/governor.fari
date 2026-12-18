@@ -1,0 +1,14 @@
+fari 4
+export animation governor
+input sampleCount
+input drawMs
+input average
+input tier
+input cap
+let ema = choose(sampleCount == 0, drawMs, average * 0.75 + drawMs * 0.25)
+let next = choose(sampleCount == 0, tier, choose(ema > 25, 2, choose(ema > 12, max(tier, 1), tier)))
+output sampleCount = sampleCount + 1
+output average = ema
+output tier = next
+output cap = choose(next == tier, cap, min(cap, choose(next == 2, 0.25, 0.5)))
+end

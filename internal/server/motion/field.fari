@@ -1,0 +1,76 @@
+fari 4
+export canvas field
+input cssW
+input cssH
+input zoom
+input curWindAng
+input simTime
+input originX
+input originY
+input sloshX
+input sloshY
+input sloshAdvX
+input sloshAdvY
+input sloshWavePhase
+input sloshSpeed
+input sloshSplash
+input mouseX
+input mouseY
+input mouseEnergy
+input isStrokes
+let z = max(0.65, min(2.0, choose(zoom != 0, zoom, 1)))
+let stepX = max(10, round(12 * z))
+let stepY = max(13, round(16 * z))
+let estCells = (ceil(cssW / stepX) + 2) * (ceil(cssH / stepY) + 2)
+let scale = sqrt(choose(estCells > 4096, estCells / (4096 * 0.92), 1))
+let stepXFinal = choose(estCells > 4096, max(stepX + 1, ceil(stepX * scale)), stepX)
+let stepYFinal = choose(estCells > 4096, max(stepY + 1, ceil(stepY * scale)), stepY)
+let wx = cos(curWindAng)
+let wy = sin(curWindAng)
+let t = simTime * 0.14
+let sloshMag = hypot(sloshX, sloshY)
+let sloshAng = choose(sloshMag > 0.02, atan2(sloshY, sloshX), curWindAng)
+let invW = 1 / max(1, cssW)
+let invH = 1 / max(1, cssH)
+let dot = max(1, 1.15 * z)
+let pi = 3.141592653589793
+grid x y (choose(cssW > 0 && cssH > 0, originX % stepXFinal - stepXFinal, 0), choose(cssW > 0 && cssH > 0, originY % stepYFinal - stepYFinal, 0), choose(cssW > 0 && cssH > 0, cssW + stepXFinal, 0), choose(cssW > 0 && cssH > 0, cssH + stepYFinal, 0), stepXFinal, stepYFinal) limit 4096
+let ny = y * invH - 0.5
+let nx = x * invW - 0.5
+let qx = (x - originX) / (440 * z) - sloshAdvX * 0.16
+let qy = (y - originY) / (440 * z) - sloshAdvY * 0.16
+let rqx = qx * wx + qy * wy
+let rqy = -qx * wy + qy * wx
+let sub = sin(rqx * 6.0 - t * 1.9) * cos(rqy * 5.2 + t * 0.8)
+let wave = sin(6.283 * (1.15 * rqx + 0.32 * rqy) - t * 5.0 + 1.7 * sub)
+let gust = 0.5 + 0.5 * sin(6.283 * 1.32 * rqx - t * 5.2 + sub)
+let ang = curWindAng + (0.58 * wave + 0.35 * sub) * (0.9 + 0.48 * gust)
+let downProj = nx * sloshX * 1.45 + ny * sloshY * 1.65
+let rebound = sin(downProj * 8.5 - sloshWavePhase * 3.4) * (sloshSpeed * 0.075 + sloshSplash * 0.155)
+let ds = ((sloshAng - ang + pi) % (pi * 2) + pi * 2) % (pi * 2) - pi
+let angSlosh = choose(sloshMag > 0.02, ang + (ds * min(0.55, sloshMag * 0.5) + rebound * 0.5), ang)
+let dxm = x - mouseX
+let dym = y - mouseY
+let dm2 = dxm * dxm + dym * dym
+let mInf = choose(mouseEnergy > 0.01 && dm2 < 90000, mouseEnergy * exp(-dm2 / (145 * 145)), 0)
+let angFinal = angSlosh + choose(mInf > 0.02, mInf * 0.85, 0)
+let pool = max(-0.14, min(0.32, downProj * 0.34))
+let v = max(0.08, min(1, 0.34 + 0.40 * (0.5 + 0.5 * wave) + 0.24 * gust + 0.28 * mInf + pool + rebound * 0.45))
+let bi = min(15, floor(v * 16))
+when isStrokes != 0
+let len = (2.2 + v * 3.6) * z
+let dx = cos(angFinal) * len
+let dy = sin(angFinal) * len
+line(x - dx, y - dy, x + dx, y + dy, bi)
+else
+let theta = ((atan2(-sin(angFinal), cos(angFinal)) % pi) + pi) % pi
+let bin = floor(theta / (pi / 8) + 0.5) % 8
+let rampBin = min(9, max(0, floor(v * 10)))
+let strokeStep = choose(v < 0.28, 0, choose(v < 0.50, 1, choose(v < 0.74, 2, 3)))
+let idx = choose(v > 0.14, 10 + strokeStep * 8 + bin, rampBin)
+let bx = x - (5 * dot) * 0.5
+let by = y - (7 * dot) * 0.5
+stamp(idx, bx, by, dot, bi)
+end
+end
+end

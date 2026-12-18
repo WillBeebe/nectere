@@ -12,417 +12,17 @@
     createGlProgram, drawBackdropCanvas2D, resetStrokeBins,
   } = G;
 
-  const LA_VERT_SRC = `
-    attribute vec2 aPos;
-    void main() {
-      gl_Position = vec4(aPos, 0.0, 1.0);
-    }
-  `;
+  const { motion } = G;
+  const { shaders } = motion;
+  const LA_VERT_SRC = shaders.vertex;
+  const sharedField = shaders.uniforms + shaders.noise;
+  const LA_FRAG_SRC = shaders.precision + shaders.singlePrelude + sharedField
+    + shaders.singleVertex + shaders.flow + shaders.singleShade;
 
-  const LA_HP_HEADER_GLSL = `
-    #ifdef GL_FRAGMENT_PRECISION_HIGH
-    #define HP highp
-    #else
-    #define HP mediump
-    #endif
-    precision mediump float;
-  `;
-
-  const LA_FIELD_UNIFORMS_GLSL = `
-    uniform HP vec2 uRes;
-    uniform HP vec2 uOrigin;
-    uniform vec2 uWind;
-    uniform float uDpr;
-    uniform float uZoom;
-    uniform HP float uTime;
-    uniform float uLight;
-    uniform float uCalm;
-    uniform vec3 uBaseBg;
-    uniform vec3 uOkHue;
-    uniform vec3 uPriCol;
-    uniform vec3 uSecCol;
-    uniform vec3 uCoreCol;
-    uniform HP vec4 uMouse;
-    uniform float uMouseEnergy;
-    uniform HP vec4 uPulse;
-    uniform vec4 uSlosh;
-    uniform vec4 uSloshMeta;
-    uniform HP vec4 uNodes[12];
-  `;
-
-  const LA_NOISE_GLSL = `
-    const float PI = 3.14159265359;
-    const float TAU = 6.28318530718;
-
-    float hash(vec2 p) {
-      p = fract(p * vec2(123.34, 456.21));
-      p += dot(p, p + 45.32);
-      return fract(p.x * p.y);
-    }
-
-    float vnoise(vec2 p) {
-      vec2 i = floor(p);
-      vec2 f = fract(p);
-      vec2 u = f * f * (3.0 - 2.0 * f);
-      return mix(
-        mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-        u.y
-      );
-    }
-
-    float fbm(vec2 p) {
-      float s = 0.0;
-      float a = 0.5;
-      for (int i = 0; i < 3; i++) {
-        s += a * vnoise(p);
-        p = p * 2.02 + vec2(17.1, 31.7);
-        a *= 0.5;
-      }
-      return s / 0.875;
-    }
-
-    float fbm2(vec2 p) {
-      float s = 0.5 * vnoise(p);
-      s += 0.25 * vnoise(p * 2.02 + vec2(17.1, 31.7));
-      return s / 0.75;
-    }
-  `;
-
-  const LA_FIELD_BODY_GLSL = `
-      HP vec2 q = worldCss / 460.0 - uSlosh.zw * 0.16;
-      vec2 perpW = vec2(-uWind.y, uWind.x);
-      HP vec2 rq = vec2(dot(q, uWind), dot(q, perpW));
-
-      float speed = mix(0.155, 0.095, uCalm);
-      HP float t = uTime * speed;
-      float sub = fbm(rq * 1.95 - vec2(t * 1.25, 0.0)) * 2.0 - 1.0;
-      float lean = 0.24 * sin(t * 1.85) + 0.09 * sin(t * 3.7 + 1.3);
-      float gustWave = 0.5 + 0.5 * sin(TAU * 1.32 * rq.x - t * 5.2 + sub * 1.45);
-      float gustTex = 0.46 + 0.88 * fbm2(rq * 3.15 - vec2(t * 1.9, -t * 0.22));
-      float gust = smoothstep(0.22, 0.88, gustWave * gustTex);
-
-      float wave = sin(TAU * (1.18 * rq.x + 0.34 * rq.y) - t * 4.9 + 2.05 * sub);
-      float bend = clamp((0.58 * wave + 0.42 * sub + lean) * (0.94 + 0.58 * gust), -1.38, 1.38);
-      float windAng = atan(uWind.y, uWind.x);
-      float heading = windAng + bend;
-
-      float sloshMag = length(uSlosh.xy);
-      float downProj = dot(screenNorm, uSlosh.xy * vec2(1.45, 1.65));
-      float reboundRipple = sin(downProj * 8.5 - uSloshMeta.z * 3.4) * (uSloshMeta.x * 0.075 + uSloshMeta.y * 0.155);
-      float mercuryPool = clamp(downProj * 0.34, -0.14, 0.32);
-      float mercuryCrest = max(0.0, downProj - 0.24) * (0.28 + uSloshMeta.y * 0.55);
-      if (sloshMag > 0.015) {
-        float sloshAng = atan(uSlosh.y, uSlosh.x);
-        float ds = mod(sloshAng - heading + PI, TAU) - PI;
-        heading += ds * clamp(sloshMag * 0.52, 0.0, 0.58) + reboundRipple * 0.55;
-        gust = clamp(gust + mercuryCrest * 0.42 + uSloshMeta.y * 0.14, 0.0, 1.0);
-      }
-
-      float mInf = 0.0;
-      if (uMouseEnergy > 0.01) {
-        HP vec2 dM = (screenCss - uMouse.xy) * (1.0 / 148.0);
-        HP float md2 = dot(dM, dM);
-        if (md2 < 4.7) {
-          mInf = uMouseEnergy * exp(-float(md2));
-          if (mInf > 0.01) {
-            float velMag = length(uMouse.zw);
-            vec2 pushDir = velMag > 0.25 ? normalize(uMouse.zw) : (md2 > 0.00005 ? normalize(vec2(dM)) : uWind);
-            float pushAng = atan(pushDir.y, pushDir.x);
-            heading += (mod(pushAng - heading + PI, TAU) - PI) * clamp(mInf * 0.88, 0.0, 0.88);
-            gust = clamp(gust + mInf * 0.62, 0.0, 1.0);
-          }
-        }
-      }
-
-      float pulseBoost = 0.0;
-      if (uPulse.w > 0.01) {
-        HP vec2 dP = screenCss - uPulse.xy;
-        HP float distP = length(dP);
-        float dp = float(distP - uPulse.z) * (1.0 / 46.0);
-        if (abs(dp) < 2.2) {
-          float ring = exp(-(dp * dp)) * uPulse.w;
-          vec2 radDir = distP > 1.0 ? vec2(dP / distP) : uWind;
-          heading += (mod(atan(radDir.y, radDir.x) - heading + PI, TAU) - PI) * ring * 0.78;
-          pulseBoost = ring * 0.72;
-        }
-      }
-
-      float nodeEnergy = 0.0;
-      vec3 nodeTint = vec3(0.0);
-      float nodeTintW = 0.0;
-      for (int i = 0; i < 12; i++) {
-        HP vec4 nd = uNodes[i];
-        if (nd.z <= 0.5) break;
-        HP vec2 ndv = (screenCss - nd.xy) / nd.z;
-        HP float nd2 = dot(ndv, ndv);
-        if (nd2 > 3.7) continue;
-        float fall = exp(-float(nd2));
-        float kind = nd.w;
-        if (kind > 1.5) {
-          float distN = sqrt(float(nd2)) * float(nd.z);
-          heading += sin(uTime * 2.4 - distN * 0.036) * 0.44 * fall;
-          nodeEnergy += fall * (0.36 + 0.18 * sin(uTime * 2.9 + float(i)));
-          nodeTint += uSecCol * fall;
-          nodeTintW += fall;
-        } else if (kind > 0.5) {
-          nodeEnergy += fall * 0.14;
-          nodeTint += uOkHue * fall * 0.65;
-          nodeTintW += fall * 0.45;
-        } else if (kind < -1.5) {
-          heading += sin(uTime * 4.0 + float(i)) * 0.28 * fall;
-          nodeEnergy += fall * 0.30;
-          nodeTint += vec3(0.94, 0.27, 0.27) * fall;
-          nodeTintW += fall * 0.85;
-        } else if (kind < -0.5) {
-          heading += sin(uTime * 2.6 + float(i)) * 0.22 * fall;
-          nodeEnergy += fall * 0.22;
-          nodeTint += vec3(0.96, 0.62, 0.04) * fall;
-          nodeTintW += fall * 0.75;
-        }
-      }
-
-      vec2 dir = vec2(cos(heading), sin(heading));
-      vec2 nrm = vec2(-dir.y, dir.x);
-      vec2 advQ = q - uWind * (0.095 * gust + 0.042 * wave) - dir * (0.055 * gust);
-      float clumpMacro = fbm(vec2(rq.x * 1.55 - t * 0.34, rq.y * 2.75 + sub * 0.38));
-      vec2 fiberUv = vec2(dot(advQ, dir) * 1.65, dot(advQ, nrm) * 5.6);
-      float tuftMicro = fbm2(fiberUv + vec2(sub * 0.85, -t * 0.52));
-      float terrain = smoothstep(0.16, 0.88, mix(clumpMacro, tuftMicro, 0.54));
-
-      float sunAz = 2.25 + 0.68 * sin(t * 1.1) + 0.16 * sin(t * 2.2 + 1.3);
-      float sunEl = 0.78 + 0.22 * sin(t * 1.1 + 2.1);
-      vec3 sunDir = normalize(vec3(cos(sunAz), sin(sunAz), sunEl));
-      float sunPool = smoothstep(0.26, 0.76, fbm2(rq * 1.28 + vec2(0.0, 5.1) - vec2(t * 0.62, 0.0)));
-      vec3 T = normalize(vec3(dir, 0.54));
-      vec3 H = normalize(sunDir + vec3(0.0, 0.0, 1.0));
-      float th = dot(T, H);
-      float glint = pow(sqrt(max(0.0, 1.0 - th * th)), 20.0) * (0.32 + 0.68 * sunPool) * (0.32 + 0.68 * gust);
-
-      vec2 gMod = abs(mod(worldCss + 10.0, 20.0) - 10.0);
-      float onLine = 1.0 - smoothstep(0.9, 3.4, min(gMod.x, gMod.y));
-      float onCross = (1.0 - smoothstep(1.2, 4.0, gMod.x)) * (1.0 - smoothstep(1.2, 4.0, gMod.y));
-      float gridCalm = 1.0 - 0.68 * clamp(gust + mInf + pulseBoost, 0.0, 1.0);
-      float gridSignal = (onLine * 0.10 + onCross * 0.18) * gridCalm;
-
-      float fieldV = clamp(
-        terrain * (0.48 + 0.52 * sunPool)
-        + gust * 0.22
-        + glint * 0.52
-        + pulseBoost * 0.34
-        + nodeEnergy * 0.24
-        + mInf * 0.22
-        + gridSignal * 0.75
-        + mercuryPool
-        + mercuryCrest * 0.45
-        + reboundRipple * 0.48,
-        0.0, 1.0
-      );
-
-      float theta = mod(atan(-dir.y, dir.x), PI);
-      float bin = mod(floor(theta / (PI / 8.0) + 0.5), 8.0);
-      float conf = clamp(0.32 + 0.45 * terrain + 0.35 * gust + 0.30 * mInf + 0.25 * pulseBoost - onCross * gridCalm * 0.42, 0.0, 1.0);
-      float idx;
-      if (conf > 0.34 && fieldV > 0.08) {
-        float wIdx = fieldV < 0.26 ? 0.0 : fieldV < 0.50 ? 1.0 : fieldV < 0.74 ? 2.0 : 3.0;
-        idx = 10.0 + wIdx * 8.0 + bin;
-      } else {
-        idx = clamp(floor(pow(fieldV, 1.15) * 10.0), 0.0, 9.0);
-      }
-
-      vec3 hollowCol;
-      vec3 midCol;
-      vec3 crestCol;
-      vec3 glintCol;
-      if (uLight < 0.5) {
-        hollowCol = mix(uBaseBg, uPriCol * 0.20, 0.46);
-        midCol = mix(uBaseBg, mix(uPriCol, uSecCol, 0.14), 0.56);
-        crestCol = mix(uPriCol, uSecCol, 0.26 + 0.18 * sunPool);
-        glintCol = mix(uSecCol, uCoreCol, 0.58);
-      } else {
-        hollowCol = mix(uBaseBg, uPriCol, 0.06);
-        midCol = mix(uPriCol * 0.78, uSecCol * 0.72, 0.16);
-        crestCol = mix(uPriCol * 0.62, uSecCol * 0.58, 0.28);
-        glintCol = mix(uPriCol, uSecCol, 0.52);
-      }
-
-      vec3 c = mix(hollowCol, midCol, smoothstep(0.05, 0.54, fieldV));
-      c = mix(c, crestCol, smoothstep(0.46, 0.92, fieldV));
-      c = mix(c, glintCol, clamp(glint * 0.74 + pulseBoost * 0.32 + mInf * 0.22 + mercuryCrest * 0.42, 0.0, 0.82));
-      if (nodeTintW > 0.02) {
-        vec3 nCol = nodeTint / max(nodeTintW, 0.001);
-        c = mix(c, mix(c, nCol, 0.58), clamp(nodeTintW * 0.28, 0.0, 0.28));
-      }
-  `;
-
-  const LA_FRAG_SRC = LA_HP_HEADER_GLSL + `
-    uniform sampler2D uAtlas;
-    uniform float uBrightness;
-    uniform vec3 uAccent;
-  ` + LA_FIELD_UNIFORMS_GLSL + LA_NOISE_GLSL + `
-    float luma(vec3 c) {
-      return dot(c, vec3(0.2126, 0.7152, 0.0722));
-    }
-
-    void main() {
-      HP vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-      float z = clamp(uZoom, 0.65, 2.0);
-      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
-      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
-      HP vec2 originPx = uOrigin * uDpr;
-      HP vec2 relPx = fragTopPx - originPx;
-      HP vec2 cellId = floor(relPx / cellPx);
-      vec2 localTop = fract(relPx / cellPx);
-      vec2 local = vec2(localTop.x, 1.0 - localTop.y);
-      HP vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
-      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.05);
-      HP vec2 worldCss = (screenCss - uOrigin) / z;
-      vec2 screenNorm = (fragTopPx / max(uRes, vec2(1.0))) - 0.5;
-  ` + LA_FIELD_BODY_GLSL + `
-      vec2 atl = texture2D(uAtlas, vec2((idx + local.x) / 42.0, local.y)).rg;
-      float m = atl.r;
-      float f = max(atl.g, 0.02);
-      float br = clamp(uBrightness, 0.2, 2.0);
-      float brHi = max(0.0, br - 1.0);
-      float sceneMix = uLight < 0.5
-        ? (br <= 1.0 ? (0.76 * br) : mix(0.76, 1.0, brHi))
-        : clamp(0.45 * br, 0.09, 0.92);
-      vec3 col;
-      if (uLight < 0.5) {
-        float l = max(luma(c), 0.001);
-        float mx = max(c.r, max(c.g, c.b));
-        vec3 hue = c / max(mx, 0.001);
-        float target = l * (0.76 + 0.22 * smoothstep(0.14, 0.74, l));
-        float boost = mix(2.05, 1.32, smoothstep(0.18, 0.72, l));
-        float gv = min(min(0.96, mx * boost), target / max(f * max(luma(hue), 0.02), 0.02));
-        vec3 ink = hue * gv;
-        float shoulder = smoothstep(0.72, 1.0, gv);
-        ink = mix(ink, mix(vec3(luma(ink)), uCoreCol, 0.45), 0.28 * shoulder);
-        float lg = luma(ink);
-        float b = f < 0.99 ? clamp((target - f * lg) / ((1.0 - f) * l), 0.0, 1.15) : 0.0;
-        vec3 litInk = ink * mix(1.0, 1.48, brHi);
-        litInk = mix(litInk, mix(vec3(luma(litInk)), uCoreCol, 0.55), 0.22 * brHi * shoulder);
-        vec3 rawCell = m > 0.5 ? litInk : mix(uBaseBg, c * b * mix(1.0, 1.42, brHi), mix(0.60, 0.88, brHi));
-        col = mix(uBaseBg, rawCell, sceneMix);
-      } else {
-        vec3 paperTint = mix(uBaseBg, c, 0.16 * (1.0 - f * 0.45) * mix(1.0, 1.25, brHi));
-        vec3 strokeInk = mix(uBaseBg, c, clamp((0.46 + 0.54 * fieldV) * mix(1.0, 1.25, brHi), 0.0, 1.0));
-        vec3 rawCell = m > 0.5 ? strokeInk : paperTint;
-        col = mix(uBaseBg, rawCell, sceneMix);
-      }
-      vec2 vg = (fragTopPx / max(uRes, vec2(1.0)) - 0.5) * vec2(1.12, 0.92);
-      float vig = pow(clamp(dot(vg, vg) * 2.1, 0.0, 1.0), 1.6);
-      col = mix(col, uBaseBg, vig * (uLight < 0.5 ? 0.42 : 0.26));
-      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
-    }
-  `;
-
-  // Pass 1 (2-pass cell-resolution shader): evaluates fbm + 12 uNodes once per 5x7 cell into a tiny cols x rows FBO.
-  const LA_FIELD_FRAG_SRC = LA_HP_HEADER_GLSL + `
-    uniform HP vec2 uCellGrid;
-    uniform HP vec2 uCellBase;
-  ` + LA_FIELD_UNIFORMS_GLSL + LA_NOISE_GLSL + `
-    void main() {
-      float z = clamp(uZoom, 0.65, 2.0);
-      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
-      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
-      HP vec2 originPx = uOrigin * uDpr;
-      HP vec2 localCellTop = vec2(floor(gl_FragCoord.x), uCellGrid.y - 1.0 - floor(gl_FragCoord.y));
-      HP vec2 cellId = uCellBase + localCellTop;
-      HP vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
-      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.05);
-      HP vec2 worldCss = (screenCss - uOrigin) / z;
-      vec2 screenNorm = (cellCenterPx / max(uRes, vec2(1.0))) - 0.5;
-  ` + LA_FIELD_BODY_GLSL + `
-      gl_FragColor = vec4(clamp(c, 0.0, 1.0), idx / 255.0);
-    }
-  `;
-
-  // Pass 2 (2-pass cell-resolution shader): samples cell texture + 5x7 glyph atlas (2 texture fetches/px).
-  const LA_BLIT_FRAG_SRC = `
-    #ifdef GL_FRAGMENT_PRECISION_HIGH
-    #define HP highp
-    #else
-    #define HP mediump
-    #endif
-    precision mediump float;
-    uniform sampler2D uAtlas;
-    uniform sampler2D uCellTex;
-    uniform HP vec2 uRes;
-    uniform HP vec2 uOrigin;
-    uniform float uDpr;
-    uniform float uZoom;
-    uniform float uLight;
-    uniform float uBrightness;
-    uniform vec3 uBaseBg;
-    uniform vec3 uCoreCol;
-    uniform HP vec2 uCellGrid;
-    uniform HP vec2 uCellBase;
-
-    float luma(vec3 c) {
-      return dot(c, vec3(0.2126, 0.7152, 0.0722));
-    }
-
-    void main() {
-      HP vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-      float z = clamp(uZoom, 0.65, 2.0);
-      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
-      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
-
-      HP vec2 originPx = uOrigin * uDpr;
-      HP vec2 relPx = fragTopPx - originPx;
-      HP vec2 cellId = floor(relPx / cellPx);
-      vec2 localTop = fract(relPx / cellPx);
-      vec2 local = vec2(localTop.x, 1.0 - localTop.y);
-
-      HP vec2 localCell = clamp(cellId - uCellBase, vec2(0.0), uCellGrid - 1.0);
-      vec2 cellUv = vec2((localCell.x + 0.5) / uCellGrid.x, 1.0 - (localCell.y + 0.5) / uCellGrid.y);
-      vec4 cell = texture2D(uCellTex, cellUv);
-      vec3 c = cell.rgb;
-      float idx = floor(cell.a * 255.0 + 0.5);
-
-      vec2 atl = texture2D(uAtlas, vec2((idx + local.x) / 42.0, local.y)).rg;
-      float m = atl.r;
-      float f = max(atl.g, 0.02);
-
-      float br = clamp(uBrightness, 0.2, 2.0);
-      float brHi = max(0.0, br - 1.0);
-      float sceneMix = uLight < 0.5
-        ? (br <= 1.0 ? (0.76 * br) : mix(0.76, 1.0, brHi))
-        : clamp(0.45 * br, 0.09, 0.92);
-
-      vec3 col;
-      if (uLight < 0.5) {
-        float l = max(luma(c), 0.001);
-        float mx = max(c.r, max(c.g, c.b));
-        vec3 hue = c / max(mx, 0.001);
-        float target = l * (0.76 + 0.22 * smoothstep(0.14, 0.74, l));
-        float boost = mix(2.05, 1.32, smoothstep(0.18, 0.72, l));
-        float gv = min(min(0.96, mx * boost), target / max(f * max(luma(hue), 0.02), 0.02));
-        vec3 ink = hue * gv;
-        float shoulder = smoothstep(0.72, 1.0, gv);
-        ink = mix(ink, mix(vec3(luma(ink)), uCoreCol, 0.45), 0.28 * shoulder);
-        float lg = luma(ink);
-        float b = f < 0.99 ? clamp((target - f * lg) / ((1.0 - f) * l), 0.0, 1.15) : 0.0;
-        vec3 litInk = ink * mix(1.0, 1.48, brHi);
-        litInk = mix(litInk, mix(vec3(luma(litInk)), uCoreCol, 0.55), 0.22 * brHi * shoulder);
-        vec3 rawCell = m > 0.5 ? litInk : mix(uBaseBg, c * b * mix(1.0, 1.42, brHi), mix(0.60, 0.88, brHi));
-        col = mix(uBaseBg, rawCell, sceneMix);
-      } else {
-        float approxV = idx < 9.5 ? (idx / 9.0) : (0.17 + floor((idx - 10.0) / 8.0) * 0.23);
-        vec3 paperTint = mix(uBaseBg, c, 0.16 * (1.0 - f * 0.45) * mix(1.0, 1.25, brHi));
-        vec3 strokeInk = mix(uBaseBg, c, clamp((0.46 + 0.54 * approxV) * mix(1.0, 1.25, brHi), 0.0, 1.0));
-        vec3 rawCell = m > 0.5 ? strokeInk : paperTint;
-        col = mix(uBaseBg, rawCell, sceneMix);
-      }
-
-      vec2 vg = (fragTopPx / max(uRes, vec2(1.0)) - 0.5) * vec2(1.12, 0.92);
-      float vig = pow(clamp(dot(vg, vg) * 2.1, 0.0, 1.0), 1.6);
-      col = mix(col, uBaseBg, vig * (uLight < 0.5 ? 0.42 : 0.26));
-
-      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
-    }
-  `;
+  // Evaluate the field at cell resolution, then sample the texture and 5x7 glyph atlas.
+  const LA_FIELD_FRAG_SRC = shaders.precision + shaders.fieldPrelude + sharedField
+    + shaders.fieldVertex + shaders.flow + shaders.fieldShade;
+  const LA_BLIT_FRAG_SRC = shaders.blit;
 
   const SOFTWARE_GL_RE = /swiftshader|llvmpipe|software|basic render|lavapipe|softpipe/i;
   const perfNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
@@ -527,8 +127,8 @@
     const HIDDEN_RELEASE_MS = 4000;
     const OCCLUDED_RELEASE_MS = 2000;
     const MODAL_RELEASE_MS = 300;
-    const IDLE_SETTLE_MS = 8000;
-    let simTime = 4.2;
+    const frame = {};
+    frame.simTime = 4.2;
     let lastTs = 0;
     let lastDrawTs = 0;
     let lastActivityTs = perfNow();
@@ -579,44 +179,39 @@
     let tgtPri = [...initSpec[0]];
     let tgtSec = [...initSpec[1]];
     let tgtCore = [...initSpec[2]];
-    let curBright = getPlasmaBrightnessFactor();
-    let tgtBright = curBright;
+    frame.curBright = getPlasmaBrightnessFactor();
+    frame.tgtBright = frame.curBright;
 
     // Live synced state
     let originX = 0;
     let originY = 52;
     let zoom = 1;
-    let targetWindAng = 0.62;
-    let curWindAng = 0.62;
-    let calmTarget = 0.35;
-    let calmCur = 0.35;
-    let mouseX = -9999;
-    let mouseY = -9999;
-    let mouseVx = 0;
-    let mouseVy = 0;
-    let mouseEnergy = 0;
+    frame.targetWindAng = 0.62;
+    frame.curWindAng = 0.62;
+    frame.calmTarget = 0.35;
+    frame.calmCur = 0.35;
+    frame.mouseX = -9999;
+    frame.mouseY = -9999;
+    frame.mouseVx = 0;
+    frame.mouseVy = 0;
+    frame.mouseEnergy = 0;
     let pulseX = 0;
     let pulseY = 0;
-    let pulseR = 0;
-    let pulseStrength = 0;
+    frame.pulseR = 0;
+    frame.pulseStrength = 0;
 
     // Viscous Mercury / Lava Drift 2D damped oscillator (zero-alloc scalar state)
-    const SLOSH_STIFF = 5.4;
-    const SLOSH_DAMP = 2.85;
-    const SLOSH_WALL_BOUNCE = 0.28;
-    const SLOSH_ADV_GAIN = 0.92;
-    const SLOSH_LIM = 1.25;
-    let sloshTargetX = 0;
-    let sloshTargetY = 0;
-    let sloshX = 0;
-    let sloshY = 0;
-    let sloshVx = 0;
-    let sloshVy = 0;
-    let sloshAdvX = 0;
-    let sloshAdvY = 0;
-    let sloshSplash = 0;
-    let sloshWavePhase = 0;
-    let sloshSpeed = 0;
+    frame.sloshTargetX = 0;
+    frame.sloshTargetY = 0;
+    frame.sloshX = 0;
+    frame.sloshY = 0;
+    frame.sloshVx = 0;
+    frame.sloshVy = 0;
+    frame.sloshAdvX = 0;
+    frame.sloshAdvY = 0;
+    frame.sloshSplash = 0;
+    frame.sloshWavePhase = 0;
+    frame.sloshSpeed = 0;
 
     // Optional mobile hardware gravity tilt sensor (auto-calibrates around natural ~45deg posture)
     let liveSensorOn = false;
@@ -669,9 +264,9 @@
       // Gentle neutral-posture drift so holding phone naturally at ~45deg stays calm & centered
       neutralX += (rawX - neutralX) * 0.004;
       neutralY += (rawY - neutralY) * 0.004;
-      sloshTargetX = Math.max(-1, Math.min(1, (rawX - neutralX) * 1.35));
-      sloshTargetY = Math.max(-1, Math.min(1, (rawY - neutralY) * 1.35));
-      if (Math.abs(sloshTargetX) > 0.03 || Math.abs(sloshTargetY) > 0.03) {
+      frame.sloshTargetX = Math.max(-1, Math.min(1, (rawX - neutralX) * 1.35));
+      frame.sloshTargetY = Math.max(-1, Math.min(1, (rawY - neutralY) * 1.35));
+      if (Math.abs(frame.sloshTargetX) > 0.03 || Math.abs(frame.sloshTargetY) > 0.03) {
         schedule();
       }
     }
@@ -1133,14 +728,14 @@
       const ac = themeCache.accent;
       const ok = themeCache.okHue;
       if (glState.twoPass && glState.fbo && glState.cellTex) {
-        const z = Math.max(0.65, Math.min(2.0, zoom));
-        const dotPx = Math.max(1, Math.floor(dpr * (1.28 * z) + 0.42));
-        const cellW = 5 * dotPx;
-        const cellH = 7 * dotPx;
-        const cellCols = Math.max(1, Math.ceil(canvas.width / cellW) + 2);
-        const cellRows = Math.max(1, Math.ceil(canvas.height / cellH) + 2);
-        const cellBaseX = Math.floor((-originX * dpr) / cellW);
-        const cellBaseY = Math.floor((-originY * dpr) / cellH);
+        frame.zoom = zoom;
+        frame.dpr = dpr;
+        frame.backingW = canvas.width;
+        frame.backingH = canvas.height;
+        frame.originX = originX;
+        frame.originY = originY;
+        motion.tiles(frame, frame);
+        const { cellCols, cellRows, cellBaseX, cellBaseY } = frame;
         if (glState.cellCols !== cellCols || glState.cellRows !== cellRows) {
           glState.cellCols = cellCols;
           glState.cellRows = cellRows;
@@ -1154,22 +749,22 @@
         gl.useProgram(glState.fieldProg);
         gl.uniform2f(glState.ufRes, canvas.width, canvas.height);
         gl.uniform2f(glState.ufOrigin, originX, originY);
-        gl.uniform2f(glState.ufWind, Math.cos(curWindAng), Math.sin(curWindAng));
+        gl.uniform2f(glState.ufWind, Math.cos(frame.curWindAng), Math.sin(frame.curWindAng));
         gl.uniform1f(glState.ufDpr, dpr);
         gl.uniform1f(glState.ufZoom, zoom);
-        gl.uniform1f(glState.ufTime, simTime);
+        gl.uniform1f(glState.ufTime, frame.simTime);
         gl.uniform1f(glState.ufLight, themeCache.light ? 1.0 : 0.0);
-        gl.uniform1f(glState.ufCalm, calmCur);
+        gl.uniform1f(glState.ufCalm, frame.calmCur);
         gl.uniform3f(glState.ufBaseBg, bg[0], bg[1], bg[2]);
         gl.uniform3f(glState.ufOkHue, ok[0], ok[1], ok[2]);
         gl.uniform3f(glState.ufPriCol, curPri[0], curPri[1], curPri[2]);
         gl.uniform3f(glState.ufSecCol, curSec[0], curSec[1], curSec[2]);
         gl.uniform3f(glState.ufCoreCol, curCore[0], curCore[1], curCore[2]);
-        gl.uniform4f(glState.ufMouse, mouseX, mouseY, mouseVx, mouseVy);
-        gl.uniform1f(glState.ufMouseEnergy, mouseEnergy);
-        gl.uniform4f(glState.ufPulse, pulseX, pulseY, pulseR, pulseStrength);
-        gl.uniform4f(glState.ufSlosh, sloshX, sloshY, sloshAdvX, sloshAdvY);
-        gl.uniform4f(glState.ufSloshMeta, sloshSpeed, sloshSplash, sloshWavePhase, Math.min(1, sloshSpeed * 0.45 + sloshSplash));
+        gl.uniform4f(glState.ufMouse, frame.mouseX, frame.mouseY, frame.mouseVx, frame.mouseVy);
+        gl.uniform1f(glState.ufMouseEnergy, frame.mouseEnergy);
+        gl.uniform4f(glState.ufPulse, pulseX, pulseY, frame.pulseR, frame.pulseStrength);
+        gl.uniform4f(glState.ufSlosh, frame.sloshX, frame.sloshY, frame.sloshAdvX, frame.sloshAdvY);
+        gl.uniform4f(glState.ufSloshMeta, frame.sloshSpeed, frame.sloshSplash, frame.sloshWavePhase, Math.min(1, frame.sloshSpeed * 0.45 + frame.sloshSplash));
         gl.uniform4fv(glState.ufNodes, nodeUniform);
         gl.uniform2f(glState.ufCellGrid, cellCols, cellRows);
         gl.uniform2f(glState.ufCellBase, cellBaseX, cellBaseY);
@@ -1190,7 +785,7 @@
         gl.uniform1f(glState.ubDpr, dpr);
         gl.uniform1f(glState.ubZoom, zoom);
         gl.uniform1f(glState.ubLight, themeCache.light ? 1.0 : 0.0);
-        gl.uniform1f(glState.ubBrightness, curBright);
+        gl.uniform1f(glState.ubBrightness, frame.curBright);
         gl.uniform3f(glState.ubBaseBg, bg[0], bg[1], bg[2]);
         gl.uniform3f(glState.ubCoreCol, curCore[0], curCore[1], curCore[2]);
         gl.uniform2f(glState.ubCellGrid, cellCols, cellRows);
@@ -1204,24 +799,24 @@
         gl.uniform1i(glState.uAtlas, 0);
         gl.uniform2f(glState.uRes, canvas.width, canvas.height);
         gl.uniform2f(glState.uOrigin, originX, originY);
-        gl.uniform2f(glState.uWind, Math.cos(curWindAng), Math.sin(curWindAng));
+        gl.uniform2f(glState.uWind, Math.cos(frame.curWindAng), Math.sin(frame.curWindAng));
         gl.uniform1f(glState.uDpr, dpr);
         gl.uniform1f(glState.uZoom, zoom);
-        gl.uniform1f(glState.uTime, simTime);
+        gl.uniform1f(glState.uTime, frame.simTime);
         gl.uniform1f(glState.uLight, themeCache.light ? 1.0 : 0.0);
-        gl.uniform1f(glState.uCalm, calmCur);
-        gl.uniform1f(glState.uBrightness, curBright);
+        gl.uniform1f(glState.uCalm, frame.calmCur);
+        gl.uniform1f(glState.uBrightness, frame.curBright);
         gl.uniform3f(glState.uBaseBg, bg[0], bg[1], bg[2]);
         gl.uniform3f(glState.uAccent, ac[0], ac[1], ac[2]);
         gl.uniform3f(glState.uOkHue, ok[0], ok[1], ok[2]);
         gl.uniform3f(glState.uPriCol, curPri[0], curPri[1], curPri[2]);
         gl.uniform3f(glState.uSecCol, curSec[0], curSec[1], curSec[2]);
         gl.uniform3f(glState.uCoreCol, curCore[0], curCore[1], curCore[2]);
-        gl.uniform4f(glState.uMouse, mouseX, mouseY, mouseVx, mouseVy);
-        gl.uniform1f(glState.uMouseEnergy, mouseEnergy);
-        gl.uniform4f(glState.uPulse, pulseX, pulseY, pulseR, pulseStrength);
-        gl.uniform4f(glState.uSlosh, sloshX, sloshY, sloshAdvX, sloshAdvY);
-        gl.uniform4f(glState.uSloshMeta, sloshSpeed, sloshSplash, sloshWavePhase, Math.min(1, sloshSpeed * 0.45 + sloshSplash));
+        gl.uniform4f(glState.uMouse, frame.mouseX, frame.mouseY, frame.mouseVx, frame.mouseVy);
+        gl.uniform1f(glState.uMouseEnergy, frame.mouseEnergy);
+        gl.uniform4f(glState.uPulse, pulseX, pulseY, frame.pulseR, frame.pulseStrength);
+        gl.uniform4f(glState.uSlosh, frame.sloshX, frame.sloshY, frame.sloshAdvX, frame.sloshAdvY);
+        gl.uniform4f(glState.uSloshMeta, frame.sloshSpeed, frame.sloshSplash, frame.sloshWavePhase, Math.min(1, frame.sloshSpeed * 0.45 + frame.sloshSplash));
         gl.uniform4fv(glState.uNodes, nodeUniform);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
@@ -1233,12 +828,11 @@
       if (!ctx2d || cssW < 8 || cssH < 8 || theme === 'off' || canvas.width < 1 || canvas.height < 1) return;
       syncOriginAndNodes();
       const stateArg = {
+        ...frame,
         baseBg: themeCache.baseBg, light: themeCache.light,
         cssW, cssH, backingW: canvas.width, backingH: canvas.height,
-        dpr, zoom, curWindAng, simTime, curBright, curPri, curSec,
-        lut2d, strokeBins, imgCache, originX, originY,
-        sloshX, sloshY, sloshAdvX, sloshAdvY, sloshWavePhase, sloshSpeed, sloshSplash,
-        mouseX, mouseY, mouseEnergy, texture, activeAtlas: ensureAtlas(),
+        dpr, zoom, curPri, curSec, lut2d, strokeBins, imgCache,
+        originX, originY, texture, activeAtlas: ensureAtlas(),
       };
       drawBackdropCanvas2D(ctx2d, stateArg);
       imgCache = stateArg.imgCache || imgCache;
@@ -1247,22 +841,21 @@
     }
 
     function recordDrawTimingAndGovern(drawMs) {
-      drawSampleCount += 1;
-      drawMsEma = drawSampleCount === 1 ? drawMs : (drawMsEma * 0.75 + drawMs * 0.25);
-      if (drawSampleCount < 2) return;
-      if (drawMsEma > 25 && governorTier < 2) {
-        governorTier = 2;
-        pixelCapScale = Math.min(pixelCapScale, 0.25);
-        governorPaused = true;
-        setLowPowerMode?.(true);
-        stopLoop();
-        resize();
-      } else if (drawMsEma > 12 && governorTier < 1) {
-        governorTier = 1;
-        pixelCapScale = Math.min(pixelCapScale, 0.5);
-        setLowPowerMode?.(true);
-        resize();
-      }
+      frame.sampleCount = drawSampleCount;
+      frame.drawMs = drawMs;
+      frame.average = drawMsEma;
+      frame.tier = governorTier;
+      frame.cap = pixelCapScale;
+      motion.governor(frame, frame);
+      drawSampleCount = frame.sampleCount;
+      drawMsEma = frame.average;
+      if (frame.tier === governorTier) return;
+      governorTier = frame.tier;
+      pixelCapScale = frame.cap;
+      governorPaused = governorTier === 2;
+      setLowPowerMode?.(true);
+      if (governorPaused) stopLoop();
+      resize();
     }
 
     function drawFrame() {
@@ -1315,68 +908,21 @@
       if (hydrate) hydrateFromServerPrefs(false);
     }
 
-    function stepViscousPhysics(dt) {
-      // Relax touch/scroll lean back toward zero when hardware gravity sensor isn't actively driving
-      if (!liveSensorOn) {
-        const relax = Math.exp(-dt * 2.4);
-        sloshTargetX *= relax;
-        sloshTargetY *= relax;
-        if (Math.abs(sloshTargetX) < 0.002) sloshTargetX = 0;
-        if (Math.abs(sloshTargetY) < 0.002) sloshTargetY = 0;
-      }
-      const ax = (sloshTargetX - sloshX) * SLOSH_STIFF - sloshVx * SLOSH_DAMP;
-      const ay = (sloshTargetY - sloshY) * SLOSH_STIFF - sloshVy * SLOSH_DAMP;
-      sloshVx += ax * dt;
-      sloshVy += ay * dt;
-      sloshX += sloshVx * dt;
-      sloshY += sloshVy * dt;
-
-      if (sloshX > SLOSH_LIM) { sloshX = SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVx) * 0.25); sloshVx = -sloshVx * SLOSH_WALL_BOUNCE; }
-      else if (sloshX < -SLOSH_LIM) { sloshX = -SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVx) * 0.25); sloshVx = -sloshVx * SLOSH_WALL_BOUNCE; }
-      if (sloshY > SLOSH_LIM) { sloshY = SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVy) * 0.25); sloshVy = -sloshVy * SLOSH_WALL_BOUNCE; }
-      else if (sloshY < -SLOSH_LIM) { sloshY = -SLOSH_LIM; sloshSplash = Math.min(1, sloshSplash + Math.abs(sloshVy) * 0.25); sloshVy = -sloshVy * SLOSH_WALL_BOUNCE; }
-
-      sloshSpeed = Math.hypot(sloshVx, sloshVy);
-      sloshSplash = Math.min(1, Math.max(0, sloshSplash * Math.exp(-dt * 2.1) + Math.min(0.28, sloshSpeed * 0.35 * dt)));
-      if (sloshSpeed < 0.002 && Math.abs(sloshX) < 0.002 && Math.abs(sloshY) < 0.002 && !liveSensorOn) {
-        sloshVx = 0; sloshVy = 0; sloshX = 0; sloshY = 0; sloshSpeed = 0;
-      } else {
-        sloshAdvX = Math.max(-240, Math.min(240, sloshAdvX + (sloshX * SLOSH_ADV_GAIN + sloshVx * 0.32) * dt));
-        sloshAdvY = Math.max(-240, Math.min(240, sloshAdvY + (sloshY * SLOSH_ADV_GAIN + sloshVy * 0.32) * dt));
-      }
-      sloshWavePhase = (sloshWavePhase + dt * (0.85 + sloshSpeed * 1.15)) % 628.3185;
-    }
-
-    function isInteractiveNow() {
-      const colDelta = Math.abs(tgtPri[0] - curPri[0]) + Math.abs(tgtPri[1] - curPri[1])
-        + Math.abs(tgtPri[2] - curPri[2]) + Math.abs(tgtBright - curBright);
-      return sloshSpeed > 0.06 || sloshSplash > 0.06 || mouseEnergy > 0.08
-        || pulseStrength > 0.04 || colDelta > 0.015;
-    }
-
-    function targetFrameIntervalMs() {
-      const interactive = isInteractiveNow();
-      const lowPower = softwareGlDetected || Boolean(isLowPowerMode?.());
-      if (!gl) {
-        if (lowPower) return 500; // <= 2 Hz in low-power/software-GPU 2D mode
-        return interactive ? 60 : 100;
-      }
-      if (lowPower || governorTier >= 1) {
-        return interactive ? 100 : 125; // <= 10 Hz cap in low-power / governor tier 1
-      }
-      if (interactive) return 33; // 30 FPS silky viscous response during flick / slosh / pulse / crossfade
-      if (calmCur > 0.65) return 80; // 12.5 FPS ultra-light calm drift
-      return 55; // ~18 FPS relaxing Viscous Mercury ambient cadence
-    }
-
-    function shouldStayStatic(ts, interactive) {
-      if (governorPaused && !drawDirty) return true;
-      if ((softwareGlDetected || (isLowPowerMode?.() && !gl)) && !drawDirty && !interactive) return true;
-      if (!drawDirty && !interactive && calmTarget >= 0.35 && (ts - lastActivityTs) >= IDLE_SETTLE_MS) {
-        idlePaused = true;
-        return true;
-      }
-      return false;
+    function cadence(ts) {
+      frame.colDelta = Math.abs(tgtPri[0] - curPri[0]) + Math.abs(tgtPri[1] - curPri[1])
+        + Math.abs(tgtPri[2] - curPri[2]) + Math.abs(frame.tgtBright - frame.curBright);
+      frame.softwareGl = Number(softwareGlDetected);
+      frame.lowPower = Number(softwareGlDetected || Boolean(isLowPowerMode?.()));
+      frame.webgl = Number(Boolean(gl));
+      frame.governorTier = governorTier;
+      frame.governorPaused = Number(governorPaused);
+      frame.dirty = Number(drawDirty);
+      frame.idleMs = ts - lastActivityTs;
+      frame.elapsedMs = ts - lastTs;
+      frame.first = Number(!lastTs);
+      motion.cadence(frame, frame);
+      if (frame.idle) idlePaused = true;
+      return frame.pause;
     }
 
     function tick(now) {
@@ -1385,45 +931,31 @@
       fromTimer = false;
       if (!isSurfaceVisible()) return;
       const ts = typeof now === 'number' ? now : perfNow();
-      const interactive = isInteractiveNow();
-      if (shouldStayStatic(ts, interactive)) {
+      if (cadence(ts)) {
         lastTargetFps = 0;
         return;
       }
-      const minInterval = targetFrameIntervalMs();
+      const minInterval = frame.interval;
       lastTargetFps = Math.round(1000 / minInterval);
       if (!drawDirty && !wasFromTimer && lastDrawTs && (ts - lastDrawTs) < minInterval - 4) {
         scheduleNext(minInterval - (ts - lastDrawTs));
         return;
       }
-      const dt = lastTs ? Math.min(0.08, Math.max(0.004, (ts - lastTs) / 1000)) : 0.033;
       lastTs = ts;
       lastDrawTs = ts;
-      simTime += dt;
-      curWindAng += (targetWindAng - curWindAng) * Math.min(1, dt * 2.0);
-      calmCur += (calmTarget - calmCur) * Math.min(1, dt * 1.6);
-      const colLerp = Math.min(1, dt * 5.8);
+      frame.liveSensorOn = Number(liveSensorOn);
+      motion.mercury(frame, frame);
+      const { colLerp } = frame;
       for (let i = 0; i < 3; i++) {
         curPri[i] += (tgtPri[i] - curPri[i]) * colLerp;
         curSec[i] += (tgtSec[i] - curSec[i]) * colLerp;
         curCore[i] += (tgtCore[i] - curCore[i]) * colLerp;
       }
-      curBright += (tgtBright - curBright) * Math.min(1, dt * 14);
-      mouseEnergy = Math.max(0, mouseEnergy - dt * 1.35);
-      mouseVx *= Math.pow(0.08, dt);
-      mouseVy *= Math.pow(0.08, dt);
-      if (pulseStrength > 0.005) {
-        pulseR += dt * 340;
-        pulseStrength = Math.max(0, pulseStrength - dt * 0.88);
-      } else {
-        pulseStrength = 0;
-      }
-      stepViscousPhysics(dt);
       const t0 = perfNow();
       if (gl) drawWebGL();
       else if (ctx2d) drawCanvas2D();
       recordDrawTimingAndGovern(Math.max(0, perfNow() - t0));
-      if (!shouldStayStatic(ts, isInteractiveNow())) {
+      if (!cadence(ts)) {
         scheduleNext(minInterval);
       } else {
         lastTargetFps = 0;
@@ -1456,7 +988,7 @@
       }
       if (prefersReducedMotion() || governorPaused) {
         for (let i = 0; i < 3; i++) { curPri[i] = tgtPri[i]; curSec[i] = tgtSec[i]; curCore[i] = tgtCore[i]; }
-        curBright = tgtBright;
+        frame.curBright = frame.tgtBright;
         if (drawDirty) drawFrame();
         return;
       }
@@ -1572,8 +1104,8 @@
     function setBrightness(pct, opts = {}) {
       const n = Number(pct);
       const next = Number.isFinite(n) && n > 0 ? Math.max(0.2, Math.min(2.0, n / 100)) : 1;
-      tgtBright = next;
-      if (opts.instant || prefersReducedMotion()) curBright = next;
+      frame.tgtBright = next;
+      if (opts.instant || prefersReducedMotion()) frame.curBright = next;
       markActivity();
       if (theme !== 'off') {
         drawDirty = true;
@@ -1754,10 +1286,12 @@
     const api = {
       syncGraph({ orientation: orient, zoom: z, nodes, pos }) {
         zoom = Math.max(0.65, Math.min(2.0, Number(z) || 1));
-        targetWindAng = orient === 'LR' ? 0.24 : 0.62;
         const { sampled, hasRunning, allDone } = sampleBackdropNodes(nodes, pos);
         activeGraphData = { nodes: sampled, pos: pos || null };
-        calmTarget = hasRunning ? 0.08 : (allDone ? 0.82 : 0.35);
+        frame.horizontal = Number(orient === 'LR');
+        frame.running = Number(Boolean(hasRunning));
+        frame.done = Number(Boolean(allDone));
+        motion.activity(frame, frame);
         hasSvgBase = false;
         cachedSvgBaseDirty = true;
         originDirty = true;
@@ -1798,25 +1332,20 @@
       },
       injectSlosh(ix, iy, leanX, leanY) {
         if (theme === 'off' || !hasRenderer || prefersReducedMotion()) return;
-        const dx = Number(ix) || 0;
-        const dy = Number(iy) || 0;
-        if (dx || dy) {
-          sloshVx = Math.max(-3.6, Math.min(3.6, sloshVx + dx));
-          sloshVy = Math.max(-3.6, Math.min(3.6, sloshVy + dy));
-          sloshSplash = Math.min(1, sloshSplash + Math.hypot(dx, dy) * 0.06);
-        }
-        if (!liveSensorOn && typeof leanX === 'number' && typeof leanY === 'number') {
-          sloshTargetX = Math.max(-0.85, Math.min(0.85, leanX));
-          sloshTargetY = Math.max(-0.85, Math.min(0.85, leanY));
-        }
+        frame.dx = Number.isFinite(Number(ix)) ? Number(ix) : 0;
+        frame.dy = Number.isFinite(Number(iy)) ? Number(iy) : 0;
+        frame.hasLean = Number(!liveSensorOn && Number.isFinite(leanX) && Number.isFinite(leanY));
+        frame.leanX = frame.hasLean ? leanX : 0;
+        frame.leanY = frame.hasLean ? leanY : 0;
+        motion.impulse(frame, frame);
         drawDirty = true;
         markActivity();
         schedule();
       },
       setGravityTarget(gx, gy) {
         if (theme === 'off' || !hasRenderer || prefersReducedMotion()) return;
-        sloshTargetX = Math.max(-1, Math.min(1, Number(gx) || 0));
-        sloshTargetY = Math.max(-1, Math.min(1, Number(gy) || 0));
+        frame.sloshTargetX = Math.max(-1, Math.min(1, Number(gx) || 0));
+        frame.sloshTargetY = Math.max(-1, Math.min(1, Number(gy) || 0));
         drawDirty = true;
         markActivity();
         schedule();
@@ -1825,27 +1354,22 @@
         neutralX = null;
         neutralY = null;
         if (!liveSensorOn) {
-          sloshTargetX = 0;
-          sloshTargetY = 0;
+          frame.sloshTargetX = 0;
+          frame.sloshTargetY = 0;
         }
       },
       onPointerMove(clientX, clientY) {
         if (theme === 'off' || !hasRenderer) return;
-        const nx = clientX - surfLeft;
-        const ny = clientY - surfTop;
-        if (mouseX > -5000) {
-          mouseVx = Math.max(-28, Math.min(28, (nx - mouseX) * 0.55 + mouseVx * 0.45));
-          mouseVy = Math.max(-28, Math.min(28, (ny - mouseY) * 0.55 + mouseVy * 0.45));
-        }
-        mouseX = nx;
-        mouseY = ny;
-        mouseEnergy = Math.min(1.0, mouseEnergy + 0.36);
+        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+        frame.nx = clientX - surfLeft;
+        frame.ny = clientY - surfTop;
+        motion.pointer(frame, frame);
         drawDirty = true;
         markActivity();
         schedule();
       },
       onPointerLeave() {
-        mouseEnergy *= 0.4;
+        frame.mouseEnergy *= 0.4;
       },
       emitPulse(clientOrBoxX, clientOrBoxY, strength = 0.85, isSurfaceCoords = false) {
         if (theme === 'off' || !hasRenderer) return;
@@ -1856,9 +1380,8 @@
           pulseX = clientOrBoxX - surfLeft;
           pulseY = clientOrBoxY - surfTop;
         }
-        pulseR = 12;
-        pulseStrength = Math.min(1.0, Math.max(0.2, strength));
-        sloshSplash = Math.min(1, sloshSplash + strength * 0.14);
+        frame.strength = Number.isFinite(strength) ? strength : 0.85;
+        motion.pulse(frame, frame);
         drawDirty = true;
         markActivity();
         schedule();
@@ -1870,15 +1393,15 @@
       setTexture,
       getTexture: () => texture,
       setBrightness,
-      getBrightness: () => Math.round(tgtBright * 100),
+      getBrightness: () => Math.round(frame.tgtBright * 100),
       getPerfStats: () => ({
         draws: drawCount,
         backingW: canvas?.width || 0,
         backingH: canvas?.height || 0,
         renderScale: Number(dpr.toFixed(3)),
         targetFps: lastTargetFps,
-        sloshSpeed: Number(sloshSpeed.toFixed(3)),
-        sloshSplash: Number(sloshSplash.toFixed(3)),
+        sloshSpeed: Number(frame.sloshSpeed.toFixed(3)),
+        sloshSplash: Number(frame.sloshSplash.toFixed(3)),
         sensorMode,
         webgl: Boolean(gl),
         twoPass: Boolean(glState?.twoPass),

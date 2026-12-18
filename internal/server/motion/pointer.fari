@@ -1,0 +1,15 @@
+fari 4
+export animation pointer
+input nx
+input ny
+input mouseX
+input mouseY
+input mouseVx
+input mouseVy
+input mouseEnergy
+output mouseX = nx
+output mouseY = ny
+output mouseVx = choose(mouseX > -5000, clamp((nx - mouseX) * 0.55 + mouseVx * 0.45, -28, 28), mouseVx)
+output mouseVy = choose(mouseX > -5000, clamp((ny - mouseY) * 0.55 + mouseVy * 0.45, -28, 28), mouseVy)
+output mouseEnergy = min(1, mouseEnergy + 0.36)
+end

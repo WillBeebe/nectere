@@ -1,0 +1,17 @@
+fari 4
+export animation tiles
+input zoom
+input dpr
+input backingW
+input backingH
+input originX
+input originY
+let z = clamp(zoom, 0.65, 2)
+let dotPx = max(1, floor(dpr * (1.28 * z) + 0.42))
+let cellW = 5 * dotPx
+let cellH = 7 * dotPx
+output cellCols = max(1, ceil(backingW / cellW) + 2)
+output cellRows = max(1, ceil(backingH / cellH) + 2)
+output cellBaseX = floor((-originX * dpr) / cellW)
+output cellBaseY = floor((-originY * dpr) / cellH)
+end

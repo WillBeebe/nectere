@@ -11,14 +11,18 @@ func TestBackdrop_ViscousMercuryPhysicsAndMemoryContracts(t *testing.T) {
 		t.Fatalf("read 04_graph_backdrop.js: %v", err)
 	}
 	backdrop := string(backdropBytes)
+	motion, err := fs.ReadFile(embeddedAssets, "assets/js/04_graph_motion_gen.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContainsAll(t, "generated motion", string(motion),
+		"uniform vec4 uSlosh;", "uniform vec4 uSloshMeta;", "function fari_field", "function fari_mercury")
 	assertContainsAll(t, "04_graph_backdrop.js", backdrop,
-		"uniform vec4 uSlosh;",
-		"uniform vec4 uSloshMeta;",
 		"MAX_BACKDROP_PIXELS_DESKTOP",
 		"MAX_BACKDROP_PIXELS_MOBILE",
 		"releaseBackingStore",
-		"stepViscousPhysics",
-		"targetFrameIntervalMs",
+		"motion.mercury",
+		"motion.cadence",
 		"injectSlosh",
 		"setGravityTarget",
 		"recalibrateTilt",
@@ -38,7 +42,7 @@ func TestBackdrop_ViscousMercuryPhysicsAndMemoryContracts(t *testing.T) {
 		t.Fatalf("read 04_graph_atlas.js: %v", err)
 	}
 	assertContainsAll(t, "04_graph_atlas.js", string(atlasBytes),
-		"MAX_CANVAS2D_CELLS",
+		"G.motion.field",
 		"resetStrokeBins",
 	)
 
@@ -554,6 +558,7 @@ assert(bins[3].length === 0, 'resetStrokeBins must replace non-empty bins');
 	assets := []string{
 		"assets/js/01_format.js",
 		"assets/js/04_graph.js",
+		"assets/js/04_graph_motion_gen.js",
 		"assets/js/04_graph_atlas.js",
 		"assets/js/04_graph_backdrop.js",
 	}
@@ -862,6 +867,7 @@ assert(destroyedCtrls === 2, 'second show(false) must destroy second controller'
 		"assets/js/01_format.js",
 		"assets/js/04_graph.js",
 		"assets/js/04_graph_celestial.js",
+		"assets/js/04_graph_motion_gen.js",
 		"assets/js/04_graph_atlas.js",
 		"assets/js/05_example_plan.js",
 	}
@@ -1068,8 +1074,35 @@ swLg.destroy();
 	assets := []string{
 		"assets/js/01_format.js",
 		"assets/js/04_graph.js",
+		"assets/js/04_graph_motion_gen.js",
 		"assets/js/04_graph_atlas.js",
 		"assets/js/04_graph_backdrop.js",
 	}
 	runJSHarness(t, "backdrop_replay_modal_swiftshader", assets, true, prelude, body)
+}
+
+// Values captured from the classic canvas with a moving pointer and a tilted field.
+func TestBackdropFariClassicFrame(t *testing.T) {
+	runJSHarness(t, "fari_classic_frame", []string{
+		"js:window.__nectere = { _graphInternals: {} };", "assets/js/04_graph_motion_gen.js",
+	}, true, "", `
+const m = window.__nectere._graphInternals.motion;
+const s = {cssW:320,cssH:250,zoom:0.79,curWindAng:0.81,simTime:35.01,originX:-37.2,originY:100.7,
+  sloshX:0.83,sloshY:-0.44,sloshAdvX:1.34,sloshAdvY:-2.56,sloshWavePhase:3.5,
+  sloshSpeed:0.9,sloshSplash:0.3,mouseX:155,mouseY:180,mouseEnergy:0.69,isStrokes:1};
+const near = (a, b) => a.length === b.length && a.every((v,i)=>Math.abs(v-b[i])<1e-8);
+let count = 0, sample;
+function record(...args) { if (count++ === 510) sample = args; }
+assert(m.field(s,{line:record}) === 735 && count === 735, "stroke count");
+assert(near(sample,[179.8861685504,176.2102385825,185.7138314496,181.1897614175,11]), "classic stroke");
+s.isStrokes = 0;
+count = 0;
+assert(m.field(s,{stamp:record}) === 735 && count === 735, "stamp count");
+assert(near(sample,[32,180.3,175.2,1,11]), "classic stamp");
+s.cssW = 1e7;
+s.cssH = 35;
+assert(m.field(s,{stamp:record}) === 4096, "panoramic cell limit");
+s.cssH = 0;
+assert(m.field(s,{}) === 0, "empty height");
+`)
 }

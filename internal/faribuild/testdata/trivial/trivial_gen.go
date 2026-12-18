@@ -3,15 +3,14 @@
 
 package trivial
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
+
+var fari_Decide_lit0 = []uint16{1}
 
 // Decide evaluates a Fari program locally. A nil input uses the source default.
 func Decide(input []uint16) (string, error) {
 	if input == nil {
-		input = []uint16{1}
+		input = fari_Decide_lit0
 	}
 	if len(input) == 0 || len(input) > 256 {
 		return "", errors.New("expected 1 to 256 input symbols")
@@ -21,7 +20,7 @@ func Decide(input []uint16) (string, error) {
 			return "", errors.New("input symbol outside 00-15")
 		}
 	}
-	if slices.Equal(input, []uint16{8}) {
+	if len(input) == 1 && input[0] == 8 {
 		return "yes", nil
 	} else {
 		return "no", nil

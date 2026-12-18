@@ -4,7 +4,7 @@ Nectere uses Fari to coordinate work over Comlink on one machine and across host
 
 For Go callers, the [public Fari package](../fari/README.md) implements the Fari v0 (`fari/stream/v0`) and v1 (`fari/stream/v1`) frame grammar, decision verification and a binding for accepted Comlink handset calls. `nex_fari` uses `fari/stream/v1` by default. `fari/stream/v0` remains supported for Go callers (`fari.New`) and legacy citations.
 
-The browser dashboard uses [seven Fari 4 surfaces](#render-task-progress-with-fari-4) for task selection, board, member and note filters, progress style, theme selection and dependency navigation. Fari also compiles [Aurora's styles](../internal/server/themes) to CSS.
+The browser dashboard uses [seven Fari 4 surfaces](#render-task-progress-with-fari-4) for task selection, board, member and note filters, progress style, theme selection and dependency navigation. Fari also compiles [Aurora's styles](../internal/server/themes) to CSS and drives the [animated graph backdrop](#animate-the-graph-backdrop).
 
 ## Aurora and Classic
 
@@ -17,6 +17,18 @@ Aurora keeps the interactive graph background. [Fari tokens](../internal/server/
 Run `faric css internal/server/themes/aurora.fari` to preview one file or `faric explain -json internal/server/themes/aurora.fari` to inspect its size and digest. A declaration like `token stripe_active = "#ab98ff"` emits the CSS custom property `--stripe-active`. A declaration like `background_color = "var(--stripe-active)"` reads that property.
 
 Use `make generate-fari-ui` after changes. The [build tool](../internal/faribuild/cmd/faricss) compiles the theme modules in filename order and writes [aurora.css](../internal/server/assets/aurora.css) atomically. Commit the generated asset alongside the sources. Both live and embedded dashboards load `/aurora.css` after the shared base styles. Ordinary builds use the checked-in files. `make check-fari-ui` verifies both the CSS and the surface packages without changing them.
+
+## Animate the graph backdrop
+
+The [motion programs](../internal/server/motion) run for both Aurora and Classic. Each file exports one function with the same name as the file. Use `faric animation internal/server/motion/mercury.fari` to inspect a frame update, or `faric canvas internal/server/motion/field.fari` to inspect the drawing loop.
+
+- `activity`, `pointer`, `impulse` and `pulse` translate graph activity and interactions into numeric state. `mercury` advances the spring, fluid drift, pulse, wind, brightness and color interpolation on a shared frame object.
+- `cadence` sets the frame interval, clamps elapsed time and decides when to settle. `governor` reduces the backing resolution or pauses animation after expensive frames.
+- `tiles` computes the WebGL grid. The GPU runs the [original field shader](../internal/server/motion/flow.glsl) at cell resolution when two passes are available. The Canvas2D fallback runs `field` with a limit of 4096 cells per draw.
+
+The [browser adapter](../internal/server/assets/js/04_graph_backdrop.js) owns visibility, reduced motion, scheduling, sensor permissions, WebGL resources and context recovery. The [atlas](../internal/server/assets/js/04_graph_atlas.js) batches lines and stamps. The application ships compiled JavaScript and GLSL in the lazy backdrop bundle. It never parses Fari in the browser.
+
+Run `make generate-fari-ui` to compile changes through [farimotion](../internal/faribuild/cmd/farimotion). Commit the [generated asset](../internal/server/assets/js/04_graph_motion_gen.js) with its inputs. Run `make check-fari-ui` and `go test ./internal/server -run Backdrop` to check generation, classic frame geometry, interaction and lifecycle behavior.
 
 ## Render task progress with Fari 4
 
@@ -57,7 +69,7 @@ See the [browser benchmark](../benchmarks/ui-memory/fari-steps.md) for memory, D
 
 ### Change the decision or view
 
-The generated Go package is sufficient for ordinary builds. Regeneration uses the Fari checkout at `../fari/wire`, configurable with `FARI_WIRE`, or an explicit `FARIC` executable with CSS, component and state machine support. The manifest pins the expected ABI. From the Nectere root run these targets after editing the surface.
+The generated Go package is sufficient for ordinary builds. Regeneration uses the Fari checkout at `../fari/wire`, configurable with `FARI_WIRE`, or an explicit `FARIC` executable with canvas, animation, CSS, component and state machine support. The manifest pins the expected ABI. From the Nectere root run these targets after editing the surface.
 
 ```sh
 make generate-fari-ui

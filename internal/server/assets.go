@@ -70,6 +70,7 @@ var appJSManifest = []appJSFamily{
 			"assets/js/04_graph_celestial.js",
 			"assets/js/04_graph_layout.js",
 			"assets/js/04_graph_nodes.js",
+			"assets/js/04_graph_motion_gen.js",
 			"assets/js/04_graph_atlas.js",
 			"assets/js/04_graph_backdrop.js",
 			"assets/js/04_graph_canvas.js",
@@ -160,6 +161,7 @@ var appJSChunkManifest = []appJSFamily{
 	{
 		name: "app-backdrop.js",
 		modules: []string{
+			"assets/js/04_graph_motion_gen.js",
 			"assets/js/04_graph_atlas.js",
 			"assets/js/04_graph_backdrop.js",
 		},

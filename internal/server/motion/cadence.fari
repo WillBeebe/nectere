@@ -1,0 +1,27 @@
+fari 4
+export animation cadence
+input sloshSpeed
+input sloshSplash
+input mouseEnergy
+input pulseStrength
+input colDelta
+input lowPower
+input softwareGl
+input webgl
+input governorTier
+input governorPaused
+input calmCur
+input calmTarget
+input dirty
+input idleMs
+input elapsedMs
+input first
+let interactive = sloshSpeed > 0.06 || sloshSplash > 0.06 || mouseEnergy > 0.08 || pulseStrength > 0.04 || colDelta > 0.015
+let pausedGovernor = governorPaused && !dirty
+let pausedPower = (softwareGl || (lowPower && !webgl)) && !dirty && !interactive
+let pausedIdle = !dirty && !interactive && calmTarget >= 0.35 && idleMs >= 8000
+output interval = choose(!webgl, choose(lowPower, 500, choose(interactive, 60, 100)), choose(lowPower || governorTier >= 1, choose(interactive, 100, 125), choose(interactive, 33, choose(calmCur > 0.65, 80, 55))))
+output dt = choose(first, 0.033, clamp(elapsedMs / 1000, 0.004, 0.08))
+output idle = !pausedGovernor && !pausedPower && pausedIdle
+output pause = pausedGovernor || pausedPower || pausedIdle
+end

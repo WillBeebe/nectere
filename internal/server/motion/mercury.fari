@@ -1,0 +1,88 @@
+fari 4
+export animation mercury
+input dt
+input liveSensorOn
+input simTime
+input targetWindAng
+input curWindAng
+input calmTarget
+input calmCur
+input tgtBright
+input curBright
+input mouseEnergy
+input mouseVx
+input mouseVy
+input pulseR
+input pulseStrength
+input sloshTargetX
+input sloshTargetY
+input sloshX
+input sloshY
+input sloshVx
+input sloshVy
+input sloshAdvX
+input sloshAdvY
+input sloshSplash
+input sloshWavePhase
+input sloshSpeed
+let relax = exp(-dt * 2.4)
+let relaxedTargetX = choose(!liveSensorOn, sloshTargetX * relax, sloshTargetX)
+let relaxedTargetY = choose(!liveSensorOn, sloshTargetY * relax, sloshTargetY)
+let sloshTargetX1 = choose(!liveSensorOn && abs(relaxedTargetX) < 0.002, 0, relaxedTargetX)
+let sloshTargetY1 = choose(!liveSensorOn && abs(relaxedTargetY) < 0.002, 0, relaxedTargetY)
+let ax = (sloshTargetX1 - sloshX) * 5.4 - sloshVx * 2.85
+let ay = (sloshTargetY1 - sloshY) * 5.4 - sloshVy * 2.85
+let sloshVx1 = sloshVx + ax * dt
+let sloshVy1 = sloshVy + ay * dt
+let sloshX1 = sloshX + sloshVx1 * dt
+let sloshY1 = sloshY + sloshVy1 * dt
+let sloshSplashX = choose(sloshX1 > 1.25 || sloshX1 < -1.25, min(1, sloshSplash + abs(sloshVx1) * 0.25), sloshSplash)
+let sloshX2 = clamp(sloshX1, -1.25, 1.25)
+let sloshVx2 = choose(sloshX1 > 1.25 || sloshX1 < -1.25, -sloshVx1 * 0.28, sloshVx1)
+let sloshSplashY = choose(sloshY1 > 1.25 || sloshY1 < -1.25, min(1, sloshSplashX + abs(sloshVy1) * 0.25), sloshSplashX)
+let sloshY2 = clamp(sloshY1, -1.25, 1.25)
+let sloshVy2 = choose(sloshY1 > 1.25 || sloshY1 < -1.25, -sloshVy1 * 0.28, sloshVy1)
+let sloshSpeed1 = hypot(sloshVx2, sloshVy2)
+let sloshSplash1 = min(1, max(0, sloshSplashY * exp(-dt * 2.1) + min(0.28, sloshSpeed1 * 0.35 * dt)))
+let settled = sloshSpeed1 < 0.002 && abs(sloshX2) < 0.002 && abs(sloshY2) < 0.002 && !liveSensorOn
+let sloshVx3 = choose(settled, 0, sloshVx2)
+let sloshVy3 = choose(settled, 0, sloshVy2)
+let sloshX3 = choose(settled, 0, sloshX2)
+let sloshY3 = choose(settled, 0, sloshY2)
+let sloshSpeed2 = choose(settled, 0, sloshSpeed1)
+let sloshAdvX1 = choose(settled, sloshAdvX, clamp(sloshAdvX + (sloshX2 * 0.92 + sloshVx2 * 0.32) * dt, -240, 240))
+let sloshAdvY1 = choose(settled, sloshAdvY, clamp(sloshAdvY + (sloshY2 * 0.92 + sloshVy2 * 0.32) * dt, -240, 240))
+let sloshWavePhase1 = (sloshWavePhase + dt * (0.85 + sloshSpeed2 * 1.15)) % 628.3185
+let simTime1 = simTime + dt
+let curWindAng1 = curWindAng + (targetWindAng - curWindAng) * min(1, dt * 2)
+let calmCur1 = calmCur + (calmTarget - calmCur) * min(1, dt * 1.6)
+let colLerp = min(1, dt * 5.8)
+let curBright1 = curBright + (tgtBright - curBright) * min(1, dt * 14)
+let mouseEnergy1 = max(0, mouseEnergy - dt * 1.35)
+let mouseVx1 = mouseVx * pow(0.08, dt)
+let mouseVy1 = mouseVy * pow(0.08, dt)
+let pulseAdvancing = pulseStrength > 0.005
+let pulseR1 = choose(pulseAdvancing, pulseR + dt * 340, pulseR)
+let pulseStrength1 = choose(pulseAdvancing, max(0, pulseStrength - dt * 0.88), 0)
+output simTime = simTime1
+output curWindAng = curWindAng1
+output calmCur = calmCur1
+output colLerp = colLerp
+output curBright = curBright1
+output mouseEnergy = mouseEnergy1
+output mouseVx = mouseVx1
+output mouseVy = mouseVy1
+output pulseR = pulseR1
+output pulseStrength = pulseStrength1
+output sloshTargetX = sloshTargetX1
+output sloshTargetY = sloshTargetY1
+output sloshX = sloshX3
+output sloshY = sloshY3
+output sloshVx = sloshVx3
+output sloshVy = sloshVy3
+output sloshAdvX = sloshAdvX1
+output sloshAdvY = sloshAdvY1
+output sloshSplash = sloshSplash1
+output sloshWavePhase = sloshWavePhase1
+output sloshSpeed = sloshSpeed2
+end

@@ -601,7 +601,6 @@
     return prog;
   }
 
-  const MAX_CANVAS2D_CELLS = 4096;
   const STROKE_BIN_SHRINK_LEN = 1024;
   const IS_LITTLE_ENDIAN = (() => {
     try {
@@ -655,10 +654,8 @@
 
   function drawBackdropCanvas2D(ctx2d, st) {
     const {
-      baseBg, cssW, cssH, dpr, zoom, curWindAng, simTime, light, curBright,
-      curPri, curSec, lut2d, strokeBins, originX, originY,
-      sloshX, sloshY, sloshAdvX, sloshAdvY, sloshWavePhase, sloshSpeed, sloshSplash,
-      mouseX, mouseY, mouseEnergy, texture, activeAtlas,
+      baseBg, cssW, cssH, dpr, zoom, light, curBright,
+      curPri, curSec, lut2d, strokeBins, texture, activeAtlas,
     } = st;
     if (!cssW || !cssH || cssW <= 0 || cssH <= 0) {
       resetStrokeBins(strokeBins);
@@ -695,21 +692,6 @@
       ctx2d.fillRect(0, 0, cssW, cssH);
     }
     const z = Math.max(0.65, Math.min(2.0, Number(zoom) || 1));
-    let stepX = Math.max(10, Math.round(12 * z));
-    let stepY = Math.max(13, Math.round(16 * z));
-    const estCells = (Math.ceil(cssW / stepX) + 2) * (Math.ceil(cssH / stepY) + 2);
-    if (estCells > MAX_CANVAS2D_CELLS) {
-      const scale = Math.sqrt(estCells / (MAX_CANVAS2D_CELLS * 0.92));
-      stepX = Math.max(stepX + 1, Math.ceil(stepX * scale));
-      stepY = Math.max(stepY + 1, Math.ceil(stepY * scale));
-    }
-    const wx = Math.cos(curWindAng);
-    const wy = Math.sin(curWindAng);
-    const t = simTime * 0.14;
-    const sloshMag = Math.hypot(sloshX, sloshY);
-    const sloshAng = sloshMag > 0.02 ? Math.atan2(sloshY, sloshX) : curWindAng;
-    const invW = 1 / Math.max(1, cssW);
-    const invH = 1 / Math.max(1, cssH);
     if (isStrokes) {
       ctx2d.lineCap = 'round';
       for (let bi = 0; bi < 16; bi++) strokeBins[bi].length = 0;
@@ -722,78 +704,42 @@
     const dot = Math.max(1, 1.15 * z);
     const dotPxX = useImageData ? Math.max(1, Math.round(dot * scaleX)) : 1;
     const dotPxY = useImageData ? Math.max(1, Math.round(dot * scaleY)) : 1;
-    let cellsDrawn = 0;
-    for (let y = (originY % stepY) - stepY; y < cssH + stepY && cellsDrawn < MAX_CANVAS2D_CELLS; y += stepY) {
-      const ny = y * invH - 0.5;
-      for (let x = (originX % stepX) - stepX; x < cssW + stepX && cellsDrawn < MAX_CANVAS2D_CELLS; x += stepX) {
-        cellsDrawn += 1;
-        const nx = x * invW - 0.5;
-        const qx = (x - originX) / (440 * z) - sloshAdvX * 0.16;
-        const qy = (y - originY) / (440 * z) - sloshAdvY * 0.16;
-        const rqx = qx * wx + qy * wy;
-        const rqy = -qx * wy + qy * wx;
-        const sub = Math.sin(rqx * 6.0 - t * 1.9) * Math.cos(rqy * 5.2 + t * 0.8);
-        const wave = Math.sin(6.283 * (1.15 * rqx + 0.32 * rqy) - t * 5.0 + 1.7 * sub);
-        const gust = 0.5 + 0.5 * Math.sin(6.283 * 1.32 * rqx - t * 5.2 + sub);
-        let ang = curWindAng + (0.58 * wave + 0.35 * sub) * (0.9 + 0.48 * gust);
-        const downProj = nx * sloshX * 1.45 + ny * sloshY * 1.65;
-        const rebound = Math.sin(downProj * 8.5 - sloshWavePhase * 3.4) * (sloshSpeed * 0.075 + sloshSplash * 0.155);
-        if (sloshMag > 0.02) {
-          const ds = ((sloshAng - ang + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-          ang += ds * Math.min(0.55, sloshMag * 0.5) + rebound * 0.5;
-        }
-        const dxm = x - mouseX;
-        const dym = y - mouseY;
-        const dm2 = dxm * dxm + dym * dym;
-        const mInf = mouseEnergy > 0.01 && dm2 < 90000 ? mouseEnergy * Math.exp(-dm2 / (145 * 145)) : 0;
-        if (mInf > 0.02) ang += mInf * 0.85;
-        const pool = Math.max(-0.14, Math.min(0.32, downProj * 0.34));
-        const v = Math.max(0.08, Math.min(1, 0.34 + 0.40 * (0.5 + 0.5 * wave) + 0.24 * gust + 0.28 * mInf + pool + rebound * 0.45));
-        const bi = Math.min(15, (v * 16) | 0);
-        if (isStrokes) {
-          const len = (2.2 + v * 3.6) * z;
-          const dx = Math.cos(ang) * len;
-          const dy = Math.sin(ang) * len;
-          strokeBins[bi].push(x - dx, y - dy, x + dx, y + dy);
+    st.isStrokes = Number(isStrokes);
+    const cellsDrawn = G.motion.field(st, {
+      line(x1, y1, x2, y2, bi) {
+        strokeBins[bi].push(x1, y1, x2, y2);
+      },
+      stamp(idx, bx, by, dot, bi) {
+        const glyphSpans = activeAtlas.spans[idx];
+        if (!glyphSpans?.length) return;
+        if (useImageData) {
+          const col32 = lut32[bi];
+          const pxBase = Math.round(bx * scaleX);
+          const pyBase = Math.round(by * scaleY);
+          for (let si = 0; si < glyphSpans.length; si++) {
+            const sp = glyphSpans[si];
+            const x0 = Math.max(0, pxBase + sp[0] * dotPxX);
+            const x1 = Math.min(pw, pxBase + (sp[0] + sp[2]) * dotPxX);
+            if (x1 <= x0) continue;
+            const y0 = Math.max(0, pyBase + sp[1] * dotPxY);
+            const y1 = Math.min(ph, pyBase + (sp[1] + 1) * dotPxY);
+            for (let py = y0; py < y1; py++) u32.fill(col32, py * pw + x0, py * pw + x1);
+          }
+        } else if (Array.isArray(strokeBins)) {
+          const binArr = strokeBins[bi];
+          for (let si = 0; si < glyphSpans.length; si++) {
+            const sp = glyphSpans[si];
+            binArr.push(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
+          }
         } else {
-          const theta = ((Math.atan2(-Math.sin(ang), Math.cos(ang)) % Math.PI) + Math.PI) % Math.PI;
-          const bin = Math.floor(theta / (Math.PI / LA_BINS) + 0.5) % LA_BINS;
-          const idx = v > 0.14
-            ? (LA_RAMP.length + (v < 0.28 ? 0 : v < 0.50 ? 1 : v < 0.74 ? 2 : 3) * LA_BINS + bin)
-            : Math.min(LA_RAMP.length - 1, Math.max(0, Math.floor(v * LA_RAMP.length)));
-          const glyphSpans = activeAtlas.spans[idx];
-          if (!glyphSpans || !glyphSpans.length) continue;
-          const bx = x - (LA_CELL_W * dot) * 0.5;
-          const by = y - (LA_CELL_H * dot) * 0.5;
-          if (useImageData) {
-            const col32 = lut32[bi];
-            const pxBase = Math.round(bx * scaleX);
-            const pyBase = Math.round(by * scaleY);
-            for (let si = 0; si < glyphSpans.length; si++) {
-              const sp = glyphSpans[si];
-              const x0 = Math.max(0, pxBase + sp[0] * dotPxX);
-              const x1 = Math.min(pw, pxBase + (sp[0] + sp[2]) * dotPxX);
-              if (x1 <= x0) continue;
-              const y0 = Math.max(0, pyBase + sp[1] * dotPxY);
-              const y1 = Math.min(ph, pyBase + (sp[1] + 1) * dotPxY);
-              for (let py = y0; py < y1; py++) u32.fill(col32, py * pw + x0, py * pw + x1);
-            }
-          } else if (Array.isArray(strokeBins)) {
-            const binArr = strokeBins[bi];
-            for (let si = 0; si < glyphSpans.length; si++) {
-              const sp = glyphSpans[si];
-              binArr.push(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
-            }
-          } else {
-            ctx2d.fillStyle = lut2d[bi];
-            for (let si = 0; si < glyphSpans.length; si++) {
-              const sp = glyphSpans[si];
-              ctx2d.fillRect(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
-            }
+          ctx2d.fillStyle = lut2d[bi];
+          for (let si = 0; si < glyphSpans.length; si++) {
+            const sp = glyphSpans[si];
+            ctx2d.fillRect(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
           }
         }
-      }
-    }
+      },
+    });
     if (isStrokes) {
       for (let bi = 0; bi < 16; bi++) {
         const segs = strokeBins[bi];
@@ -1080,7 +1026,7 @@
 
   Object.assign(G, {
     LA_CELL_W, LA_CELL_H, LA_BINS, LA_RAMP, LA_FONT5X7, LA_WEIGHTS, LA_THEMES,
-    BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES, MAX_CANVAS2D_CELLS,
+    BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES,
     getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
     getGraphBgTexture, setGraphBgTexture, syncTextureButtons,
     syncBackdropSettingsButtons, bindBackdropPrefControls, startBackdropTiltSensor, sampleBackdropNodes,
