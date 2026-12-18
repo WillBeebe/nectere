@@ -149,6 +149,7 @@ func toServerHistorySnapshot(s comlinkbridge.HistorySnapshotRecord) server.Share
 
 func toServerHistoryStatus(st comlinkbridge.HistorySyncStatus) server.SharedHistoryStatus {
 	return server.SharedHistoryStatus{
+		Truncated:      st.Truncated,
 		Configured:     st.Configured,
 		Role:           st.Role,
 		Syncing:        st.Syncing,
@@ -228,11 +229,7 @@ func initSharedRunHistory(dataDir, hostLabel, hostKind string, swarmMgr *swarm.M
 	_, dbExistsErr := os.Stat(dbPath)
 	dbExists := dbExistsErr == nil
 
-	hasMeshPeers := cfg.HasExplicitConfig ||
-		strings.TrimSpace(cbCfg.WorkspacePeers) != "" ||
-		strings.TrimSpace(os.Getenv(comlinkbridge.EnvWorkspacePeers)) != "" ||
-		strings.TrimSpace(os.Getenv(comlinkbridge.EnvAllowedOperators)) != ""
-	if !cbEnabled || !hasMeshPeers {
+	if !cbEnabled || !cfg.HasMeshPeers(cbCfg.WorkspacePeers) {
 		if !dbExists {
 			return nil
 		}

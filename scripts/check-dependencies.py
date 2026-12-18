@@ -113,6 +113,21 @@ TEST_SUITES: tuple[TestSuite, ...] = (
         ),
     ),
     TestSuite(
+        name="obligation-handoff",
+        module="root",
+        description="Nexum obligation replication through Comlink and Nectere claim recovery",
+        args=(
+            "go",
+            "test",
+            "-mod=readonly",
+            "-count=1",
+            "./cmd/nectere-obligations",
+            "./internal/swarm",
+            "-run",
+            "^Test(InitiativeAcrossComlinkAndNectere|ObligationClaimAfterRestart)$",
+        ),
+    ),
+    TestSuite(
         name="cooperation-and-fides",
         module="root",
         description="Fides, reproduction, aggregation, discovery, recheck, provenance, and admission",

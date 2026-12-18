@@ -555,6 +555,7 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}/tree", s.handleGetSwarmTree},
 		{"GET /api/swarms/{id}/usage", s.handleSwarmUsage},
 		{"GET /api/swarms/{id}/stats", s.handleSwarmStats},
+		{"GET /api/swarms/{id}/flight-recorder", s.handleFlightRecorder},
 		{"GET /api/swarms/{id}/telemetry", s.handleSwarmTelemetry},
 		{"GET /api/swarms/{id}/discovery", swarmGetHandler(s, false, "discover_swarm_goal", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 			return m.DiscoverSwarmGoal(r.PathValue("id"))

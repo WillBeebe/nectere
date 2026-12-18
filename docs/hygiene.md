@@ -36,6 +36,7 @@ Modes are `off`, `shadow` (log what `auto` would remove), `advisory` (also show 
 | `dag-ctl hygiene reclaim [--class go_cache,go_tmp] [--dry-run]` | Reclaim. Explicit classes run as `auto`; without `--class`, only rules already in `auto` delete |
 | `dag-ctl hygiene report [--since 168h]` | What each rule removed or would have removed |
 | `dag-ctl hygiene doctor` | Check host settings and print fixes. Changes nothing |
+| `dag-ctl hygiene doctor --history [--peer NUMBER] [--origin NUMBER] [--json]` | Preview the runner's shared history export policy from its environment. Peer numbers are masked and pins are omitted. |
 
 `dag-runner` runs a census at boot and every hour. It reclaims only for rules in `auto`, and waits while the build broker has work in flight.
 

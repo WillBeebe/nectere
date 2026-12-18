@@ -54,6 +54,7 @@ type precheckCaughtEntry struct {
 }
 
 type claimTelemetrySnap struct {
+	usage     *experimentTaskUsage
 	bucketID  string
 	quotaPct  float64
 	count429  int
@@ -66,6 +67,7 @@ type expManagerRuntime struct {
 	deferredPrecheck sync.Map
 	precheckCaught   sync.Map
 	claimTelemetry   sync.Map
+	reviewWindows    sync.Map
 	refreshing       atomic.Bool
 }
 
@@ -118,6 +120,7 @@ func (m *Manager) clearExperimentCache() {
 		rt.deferredPrecheck.Clear()
 		rt.precheckCaught.Clear()
 		rt.claimTelemetry.Clear()
+		rt.reviewWindows.Clear()
 	}
 }
 
@@ -271,6 +274,8 @@ func (m *Manager) IsExperimentEnabledFast(flagKey, unitKey string) (bool, decisi
 					Arm:          decisions.ArmControl,
 					State:        exp.State,
 					RuntimeEpoch: epochForSpec(exp),
+					StageAtNs:    exp.LastTransitionAtNs,
+					TreatmentPct: exp.TreatmentPct,
 					Bucket:       bucket,
 					Enabled:      false,
 					Sticky:       false,
@@ -287,6 +292,8 @@ func (m *Manager) IsExperimentEnabledFast(flagKey, unitKey string) (bool, decisi
 			Arm:          arm,
 			State:        exp.State,
 			RuntimeEpoch: epochForSpec(exp),
+			StageAtNs:    exp.LastTransitionAtNs,
+			TreatmentPct: exp.TreatmentPct,
 			Bucket:       bucket,
 			Enabled:      arm == decisions.ArmTreatment,
 			Sticky:       false,
@@ -325,6 +332,8 @@ func (m *Manager) IsExperimentEnabledFast(flagKey, unitKey string) (bool, decisi
 				Arm:          decisions.ArmTreatment,
 				State:        exp.State,
 				RuntimeEpoch: epochForSpec(exp),
+				StageAtNs:    exp.LastTransitionAtNs,
+				TreatmentPct: exp.TreatmentPct,
 				Bucket:       0,
 				Enabled:      true,
 				Sticky:       false,
@@ -657,6 +666,9 @@ type expFinalizePayload struct {
 	CostUSD             float64
 	QuotaPctAtClaim     float64
 	WTUAvoidedEst       float64
+	WorkerWTU           float64
+	VerifierWTU         float64
+	TaperWTU            float64
 	TotalTokens         int64
 	InputTokens         int64
 	CacheReadTokens     int64
@@ -671,6 +683,8 @@ type expFinalizePayload struct {
 	CompactModelRank    int
 	Bucket429Count      int
 	CostValid           bool
+	WorkerValid         bool
+	VerifierValid       bool
 	Accepted            bool
 	AutoReclaim         bool
 	HasTaper            bool
@@ -1098,10 +1112,12 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 	}
 
 	type activeTarget struct {
-		id    string
-		arm   string
-		state string
-		epoch int64
+		id           string
+		arm          string
+		state        string
+		epoch        int64
+		stageAtNs    int64
+		treatmentPct int
 	}
 	var targets []activeTarget
 	seenIDs := make(map[string]struct{})
@@ -1116,10 +1132,12 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			}
 			seenIDs[a.ExperimentID] = struct{}{}
 			targets = append(targets, activeTarget{
-				id:    a.ExperimentID,
-				arm:   a.Arm,
-				state: exp.State,
-				epoch: a.RuntimeEpoch,
+				id:           a.ExperimentID,
+				arm:          a.Arm,
+				state:        exp.State,
+				epoch:        a.RuntimeEpoch,
+				stageAtNs:    a.StageAtNs,
+				treatmentPct: a.TreatmentPct,
 			})
 		}
 	} else {
@@ -1139,10 +1157,12 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			}
 			seenIDs[a.ExperimentID] = struct{}{}
 			targets = append(targets, activeTarget{
-				id:    a.ExperimentID,
-				arm:   a.Arm,
-				state: exp.State,
-				epoch: a.RuntimeEpoch,
+				id:           a.ExperimentID,
+				arm:          a.Arm,
+				state:        exp.State,
+				epoch:        a.RuntimeEpoch,
+				stageAtNs:    a.StageAtNs,
+				treatmentPct: a.TreatmentPct,
 			})
 		}
 	}
@@ -1175,6 +1195,12 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 					pricing := checkpointPricingInputForModel(nil, p.TaperCategory, p.TaperGroup, p.CurEnum, p.CurLabel, p.CurReq)
 					delta := routing.ComputeModelUsageDelta(toRoutingTokenUsage(p.TaperLastAccounted), toRoutingTokenUsage(*u), pricing, false, false)
 					if delta.HasDelta {
+						// The report-time window can overlap this last segment.
+						// Append only to taper's previously accounted segments.
+						if tokens := convTotalTokens(fromRoutingTokenUsage(delta.Delta)); tokens > 0 {
+							p.WorkerWTU = p.TaperWTU + weightedTokenUnits(tokens, ModelWTUWeight(p.CurLabel, p.CurEnum, p.CurReq))
+							p.WorkerValid = true
+						}
 						p.InputTokens += delta.Delta.InputTokens
 						p.CacheReadTokens += delta.Delta.CacheReadTokens
 						p.OutputTokens += delta.Delta.OutputTokens
@@ -1250,10 +1276,11 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			quotaPctAtClaim = snap.QuotaPctAtClaim
 		}
 	}
-	wtuWeight := ModelWTUWeight(p.CurLabel, p.CurEnum, nonEmpty(p.CurReq, p.ModelID))
-	wtuConsumedEst := 0.0
-	if p.TotalTokens > 0 && wtuWeight > 0 {
-		wtuConsumedEst = (float64(p.TotalTokens) / 1000.0) * wtuWeight
+	// If the tracker had no worker reading at report time, compact's
+	// final usage delta may have arrived later. Never reprice earlier work.
+	if !p.WorkerValid && p.HasCompact && p.Generation == 1 && p.InputTokens+p.OutputTokens > 0 {
+		p.WorkerWTU = weightedTokenUnits(uint64(p.InputTokens+p.OutputTokens), ModelWTUWeight(p.CurLabel, p.CurEnum, p.CurReq))
+		p.WorkerValid = true
 	}
 	schedSHA := nonEmpty(p.FariScheduleSHA256, decisions.ExperimentScheduleSHA256())
 
@@ -1264,7 +1291,10 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 		}
 		trial := decisions.ExperimentTrial{
 			TrialID:             tgt.id + ":" + p.SwarmID + ":" + p.TaskName,
+			UnitKey:             p.UnitKey,
 			ExperimentID:        tgt.id,
+			StageAtNs:           tgt.stageAtNs,
+			TreatmentPct:        tgt.treatmentPct,
 			Arm:                 tgt.arm,
 			Mode:                nonEmpty(p.Mode, tgt.state),
 			SwarmID:             p.SwarmID,
@@ -1280,7 +1310,10 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			Accepted:            p.Accepted,
 			Gen1Accepted:        gen1Accepted,
 			CostUSD:             p.CostUSD,
-			WTUConsumedEst:      wtuConsumedEst,
+			WorkerWTU:           p.WorkerWTU,
+			VerifierWTU:         p.VerifierWTU,
+			WTUConsumedEst:      p.WorkerWTU + p.VerifierWTU,
+			WTUValid:            p.WorkerValid && p.VerifierValid,
 			QuotaPctAtClaim:     quotaPctAtClaim,
 			WTUAvoidedEst:       p.WTUAvoidedEst,
 			CostValid:           p.CostValid,
@@ -1348,13 +1381,18 @@ func (m *Manager) onExperimentTaskClaimedLocked(ls *liveSwarm, rec *TaskRecord, 
 			}
 		}
 	}
-	if rt := m.expRuntime(); rt != nil && hasBucket {
-		rt.claimTelemetry.LoadOrStore(expTaskMapKey(swarmID, rec.Name), claimTelemetrySnap{
+	if rt := m.expRuntime(); rt != nil {
+		raw, _ := rt.claimTelemetry.LoadOrStore(expTaskMapKey(swarmID, rec.Name), claimTelemetrySnap{
+			usage:     &experimentTaskUsage{},
 			bucketID:  claimBucketID,
 			quotaPct:  quotaPctAtClaim,
 			count429:  claim429Count,
-			hasBucket: true,
+			hasBucket: hasBucket,
 		})
+		u := raw.(claimTelemetrySnap).usage
+		u.generation = rec.Generation
+		u.worker = m.startExperimentWindow(ls, rec, mem)
+		u.missingWorker = u.missingWorker || u.worker == nil
 	}
 	tr.enqueue(expAsyncEvent{
 		kind: expEvClaim,
@@ -1399,6 +1437,14 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 	isRework := normOutcome == "reject" && autoReclaim
 	memberName := nonEmpty(priorAssignee, rec.Assignee)
 	mem := ls.aggregate.Member(memberName)
+	m.endExperimentWorkerLocked(ls, rec, mem)
+	_, usage := m.experimentUsageLocked(ls, rec)
+	if usage != nil {
+		// Early settlement can leave dispatched siblings without a review.
+		for name := range usage.reviews {
+			m.endExperimentReviewLocked(ls, rec, name)
+		}
+	}
 
 	var (
 		bucketID        string
@@ -1508,6 +1554,10 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 		FlashPrecheckCaught: precheckCaught,
 	}
 
+	if usage != nil {
+		payload.WorkerWTU, payload.VerifierWTU = usage.workerWTU, usage.verifierWTU
+		payload.WorkerValid, payload.VerifierValid = !usage.missingWorker, !usage.missingVerifier
+	}
 	if normOutcome == "reject" && autoReclaim {
 		tr.enqueue(expAsyncEvent{kind: expEvFinalize, finalize: payload})
 		return
@@ -1518,6 +1568,11 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 		m.dynamicModel.mu.Lock()
 		if st := m.dynamicModel.trials[key]; st != nil {
 			payload.HasTaper = true
+			payload.TaperWTU = st.TaskWTU
+			if st.TaskWTU > 0 {
+				payload.WorkerWTU = st.TaskWTU
+				payload.WorkerValid = true
+			}
 			payload.Mode = st.Mode
 			payload.TaperCategory = st.Category
 			payload.TaperGroup = st.CheckpointGroup

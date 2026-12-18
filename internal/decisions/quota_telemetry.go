@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS jev_routing_events (
 	arm TEXT NOT NULL DEFAULT '',
 	created_at_ns INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_jev_routing_events_swarm ON jev_routing_events(swarm_id, created_at_ns DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_jev_routing_events_ts ON jev_routing_events(created_at_ns);
 CREATE INDEX IF NOT EXISTS idx_jev_routing_events_bucket_reason_ts ON jev_routing_events(bucket_id, reason, created_at_ns);
 

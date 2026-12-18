@@ -59,6 +59,7 @@ type SharedHistorySnapshot struct {
 
 // SharedHistoryStatus reports connectivity and sync metadata for shared run history.
 type SharedHistoryStatus struct {
+	Truncated      bool      `json:"truncated,omitempty"`
 	Configured     bool      `json:"configured"`
 	Role           string    `json:"role,omitempty"`
 	Syncing        bool      `json:"syncing"`
@@ -175,46 +176,6 @@ func (s *Server) annotateLocalSwarmDetail(response map[string]any) {
 		proj.OriginHost = host
 		proj.OriginHostKind = kind
 	}
-}
-
-// BuildSharedSwarmSummaryJSON encodes a local SwarmSummary for cross-machine
-// replication, stripping local conversation handles.
-func BuildSharedSwarmSummaryJSON(sum swarm.SwarmSummary, bbCount int) ([]byte, error) {
-	sum.CoordinatorConvID = ""
-	item := swarmListSummary{
-		SwarmSummary:       sum,
-		EffectiveTaskCount: sum.EffectiveTaskCount,
-		SkippedTasks:       sum.SkippedTasks,
-		ActiveTasks:        sum.ActiveTasks,
-		BlockedTasks:       sum.BlockedTasks,
-		FailedTasks:        sum.FailedTasks,
-		IssueCount:         sum.IssueCount,
-		BlackboardCount:    bbCount,
-		Archived:           sum.Archived,
-		Paused:             sum.Paused,
-		TaskBuckets:        sum.TaskBuckets,
-	}
-	return json.Marshal(item)
-}
-
-// BuildSharedSwarmUISnapshotJSON encodes a compact ?view=ui detail payload for
-// cross-machine lazy loading, stripping local conversation IDs so remote viewers
-// never receive local harness handles.
-func BuildSharedSwarmUISnapshotJSON(m *swarm.Manager, snap *swarm.SwarmSnapshot, bbCount int) ([]byte, error) {
-	if m == nil || snap == nil {
-		return nil, errors.New("swarm snapshot unavailable")
-	}
-	resp := buildSwarmDetailResponse(m, snap, nil, swarmViewUI, bbCount)
-	if proj, ok := resp["swarm"].(*uiSwarmSnapshot); ok && proj != nil {
-		proj.CoordinatorConvID = ""
-		proj.SupervisorConvID = ""
-		for _, mem := range proj.Members {
-			if mem != nil {
-				mem.ConversationID = ""
-			}
-		}
-	}
-	return json.Marshal(resp)
 }
 
 func remoteRunToListSummary(run SharedHistoryRun) swarmListSummary {

@@ -48,8 +48,11 @@ func makeBundleTestInitConfig(t *testing.T, root, machineID string) InitResult {
 		if err != nil {
 			return Pins{}, err
 		}
-		if err := os.WriteFile(cred, []byte("test-secret"), 0o600); err != nil {
-			return Pins{}, err
+		// macOS supplies a Keychain reference, not a path in the fixture.
+		if filepath.IsAbs(cred) {
+			if err := os.WriteFile(cred, []byte("test-secret"), 0o600); err != nil {
+				return Pins{}, err
+			}
 		}
 		return k.public()
 	}, func(cred string) (Pins, error) {

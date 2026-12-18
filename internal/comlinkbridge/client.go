@@ -25,6 +25,7 @@ import (
 
 	"github.com/WillBeebe/comlink/delivery"
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/comlinkconfig"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
@@ -131,9 +132,9 @@ const (
 	OutcomeUnknown        = delivery.Unknown
 	OutcomeCallClosed     = delivery.CallClosed
 
-	EnvComlinkMode             = "NECTERE_COMLINK_MODE"
-	EnvComlinkInProcess        = "NECTERE_COMLINK_INPROCESS"
-	EnvWorkspacePeers          = "NECTERE_COMLINK_WORKSPACE_PEERS"
+	EnvComlinkMode             = comlinkconfig.EnvComlinkMode
+	EnvComlinkInProcess        = comlinkconfig.EnvComlinkInProcess
+	EnvWorkspacePeers          = comlinkconfig.EnvWorkspacePeers
 	EnvHostLabel               = "NECTERE_HOST_LABEL"
 	EnvComlinkEventRingCap     = "NECTERE_COMLINK_EVENT_RING_CAP"
 	EnvOwnerPubKey             = "NECTERE_COMLINK_OWNER_PUBKEY"
@@ -169,7 +170,7 @@ func EventRingCapFromEnv() int {
 
 var (
 	callHex64Pattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	numberBase36Regex = regexp.MustCompile(`^[0-9a-z]{128}$`)
+	numberBase36Regex = regexp.MustCompile(comlinkconfig.PeerNumberPattern)
 
 	// ErrFrameTooLarge is returned by SayFrame when a marshaled protocol frame
 	// exceeds MaxEventTextBytes (65536 B). SayFrame fails closed with zero truncation.
@@ -231,30 +232,15 @@ func DefaultHostLabel() string {
 	return ""
 }
 
-func comlinkInProcessFromEnv() bool {
-	if mode := strings.ToLower(strings.TrimSpace(os.Getenv(EnvComlinkMode))); mode != "" {
-		switch mode {
-		case "inproc":
-			return true
-		case "subprocess":
-			return false
-		default:
-			return false
-		}
-	}
-	return parseEnvTruthy(os.Getenv(EnvComlinkInProcess))
-}
-
 // ConfigFromEnv reads optional Comlink bridge settings from environment variables.
 // Returns (cfg, false) when NECTERE_COMLINK_STATE is unset, or when subprocess
 // mode (the default) is active and NECTERE_COMLINK_HANDSET is unset.
 func ConfigFromEnv() (Config, bool) {
-	inProc := comlinkInProcessFromEnv()
-	bin := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_HANDSET"))
-	state := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_STATE"))
-	if state == "" || (!inProc && bin == "") {
+	conn, configured := comlinkconfig.ConnectionFromEnv()
+	if !configured {
 		return Config{}, false
 	}
+	state := conn.StateDir
 	endpoint := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_ENDPOINT"))
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
@@ -276,8 +262,8 @@ func ConfigFromEnv() (Config, bool) {
 		dataDir = state
 	}
 	return Config{
-		InProcess:               inProc,
-		HandsetBinary:           bin,
+		InProcess:               conn.InProcess,
+		HandsetBinary:           conn.HandsetBinary,
 		AgreementUnixHeight:     strings.TrimSpace(os.Getenv("NECTERE_COMPUTE_CONFIG")) != "",
 		LocalConfig:             strings.TrimSpace(os.Getenv("NECTERE_COMLINK_LOCAL_CONFIG")),
 		StateDir:                state,

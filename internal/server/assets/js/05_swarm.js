@@ -1424,10 +1424,10 @@
         const listResp = await N.api.fetch(listUrl, { ...fetchOpts, etag: !wantHistoryRefresh });
         if (isAborted()) return;
         if (!listResp?._notModified) {
-          const prevHistSig = sharedHistoryMeta ? `${sharedHistoryMeta.configured ? 1 : 0}:${sharedHistoryMeta.syncing ? 1 : 0}:${sharedHistoryMeta.synced_at || ''}:${sharedHistoryMeta.online_peers || 0}:${sharedHistoryMeta.registry_online ? 1 : 0}` : '';
+          const prevHistSig = sharedHistoryMeta ? `${sharedHistoryMeta.configured ? 1 : 0}:${sharedHistoryMeta.syncing ? 1 : 0}:${sharedHistoryMeta.truncated ? 1 : 0}:${sharedHistoryMeta.synced_at || ''}:${sharedHistoryMeta.online_peers || 0}:${sharedHistoryMeta.registry_online ? 1 : 0}` : '';
           sharedHistoryMeta = listResp?.history && typeof listResp.history === 'object' ? listResp.history : null;
           if (listResp?.host_label) sharedHistoryHostLabel = String(listResp.host_label);
-          const nextHistSig = sharedHistoryMeta ? `${sharedHistoryMeta.configured ? 1 : 0}:${sharedHistoryMeta.syncing ? 1 : 0}:${sharedHistoryMeta.synced_at || ''}:${sharedHistoryMeta.online_peers || 0}:${sharedHistoryMeta.registry_online ? 1 : 0}` : '';
+          const nextHistSig = sharedHistoryMeta ? `${sharedHistoryMeta.configured ? 1 : 0}:${sharedHistoryMeta.syncing ? 1 : 0}:${sharedHistoryMeta.truncated ? 1 : 0}:${sharedHistoryMeta.synced_at || ''}:${sharedHistoryMeta.online_peers || 0}:${sharedHistoryMeta.registry_online ? 1 : 0}` : '';
           const swarmsList = listResp.swarms || [];
           if (hasStore()) {
             dispatch(N.actions.swarmsLoaded(swarmsList, { at: Date.now() }));

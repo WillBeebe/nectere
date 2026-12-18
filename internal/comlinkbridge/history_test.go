@@ -173,6 +173,37 @@ func TestRunHistoryStore_MonotonicSignVerifyAndLRU(t *testing.T) {
 	check(t, ok && got.Status == swarm.SwarmStatusCompleted && got.OriginHost == "worker-1", "unexpected reopened run: %+v", got)
 }
 
+func TestRunHistorySignedRelayPreservesEmptyMetadata(t *testing.T) {
+	store, err := OpenRunHistoryStore(filepath.Join(t.TempDir(), "registry.db"), 4096, 10)
+	must(t, err)
+	defer store.Close()
+	id, pub := mustRCIdentity(t)
+	origin := testPeerNum("origin", "a")
+	meta := InboundMessageContext{PeerNumber: origin, PeerPubID: pub.ID()}
+	ps := &PeerSessions{circuits: map[string]*hostCircuit{origin: {capacity: HostCapacity{HostLabel: "observed-host"}}}}
+	svc := &RunHistoryService{store: store, ps: ps, cfg: RunHistoryConfig{Enabled: true, Role: HistoryRoleRegistry}}
+	for i, host := range []string{"", "signed-host"} {
+		run := indexRun(i)
+		run.OriginPeer, run.OriginHost, run.OriginHostKind = origin, host, "codex"
+		must(t, SignHistoryRun(id, &run))
+		// A snapshot can omit metadata that its corresponding summary carries.
+		snap := HistorySnapshotRecord{SwarmID: run.SwarmID, OriginPeer: origin, PayloadJSON: json.RawMessage(`{"tasks":[]}`)}
+		must(t, SignHistorySnapshot(id, &snap))
+		raw, err := json.Marshal(historyPushWire{Runs: []HistoryRunRecord{run}, Snapshot: &snap})
+		must(t, err)
+		svc.handlePush(t.Context(), meta, raw)
+		gotRun, ok, err := store.GetRun(run.SwarmID)
+		must(t, err)
+		check(t, ok && gotRun.OriginHost == host, "registry rewrote origin host %q to %q", host, gotRun.OriginHost)
+		must(t, VerifyHistoryRun(gotRun, pub.ID()))
+		gotSnap, ok, err := store.GetSnapshot(run.SwarmID)
+		must(t, err)
+		check(t, ok && gotSnap.OriginHost == "" && gotSnap.OriginHostKind == "" && gotSnap.UpdatedAt.IsZero(),
+			"registry filled in signed snapshot metadata")
+		must(t, VerifyHistorySnapshot(gotSnap, pub.ID()))
+	}
+}
+
 func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -295,6 +326,11 @@ func TestRunHistorySync_RegistryBackfillLazySnapshotAndSpill(t *testing.T) {
 	check(t, okS && okL && regStore.Count() == 2,
 		"registry missing backfill: count=%d okS=%v okL=%v snapHits=%d capsA=%v onlineA=%+v onlineR=%+v",
 		regStore.Count(), okS, okL, localA.snapHits.Load(), capsA, brA.Federation.onlineHistoryPeers(), brReg1.Federation.onlineHistoryPeers())
+
+	// A registry excludes the origin from both index relay and direct
+	// snapshot requests, even when a matching snapshot is already cached.
+	_, _, err = svcA.fetchSnapshotFromPeer(ctx, brA.Federation.sessionOwner(), peerReg, "swm-small", 0, "", false, false)
+	check(t, errors.Is(err, ErrHistoryNotFound), "registry returned its cache to the origin: %v", err)
 
 	// Take Leaf A completely offline.
 	must(t, svcA.Close())

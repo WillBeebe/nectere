@@ -683,3 +683,35 @@ func TestSyncExperimentScheduleFromFari_ConcurrentRace(t *testing.T) {
 		t.Fatalf("final VerifyExperimentScheduleHistory = (%v, %d, %v)", ok, count, err)
 	}
 }
+
+func TestExperimentScheduleKeepsRunningRampUntilForcedOrWindowChanges(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	const id = "exp-3p-verifier-tiering"
+	launch := time.Unix(int64(testVerifierTieringLaunchSec), 0).UTC()
+	syncAt := func(now time.Time, force bool, wantPct int, wantState string) ExperimentScheduleSyncResult {
+		t.Helper()
+		res, err := st.SyncExperimentScheduleFromFari(ctx, now, force)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exp, err := st.GetExperiment(ctx, id)
+		if err != nil || exp.TreatmentPct != wantPct || exp.State != wantState {
+			t.Fatalf("sync at %v (force=%t): %+v, err=%v", now, force, exp, err)
+		}
+		return res
+	}
+	syncAt(launch, false, 50, ExperimentStateRunning)
+	if _, err := st.SetExperimentPercentage(ctx, id, 75, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if res := syncAt(launch.Add(time.Hour), false, 75, ExperimentStateRunning); res.HistoryAppended || res.AppliedCount != 0 {
+		t.Fatalf("unchanged schedule rewrote the ramp: %+v", res)
+	}
+	syncAt(launch.Add(2*time.Hour), true, 50, ExperimentStateRunning)
+	if _, err := st.SetExperimentPercentage(ctx, id, 25, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	syncAt(launch.Add(-time.Hour), false, 50, ExperimentStateDraft)
+	syncAt(launch, false, 50, ExperimentStateRunning)
+}

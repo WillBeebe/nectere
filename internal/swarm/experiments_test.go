@@ -251,6 +251,8 @@ func TestExperimentHooks_ClaimStickinessArmVectorEpochAndTelemetry(t *testing.T)
 	trS := trialsSticky[0]
 	wantEq(t, trS.Arm, decisions.ArmControl, "settled trial must preserve claim-time sticky control arm")
 	wantEq(t, trS.RuntimeEpoch, int64(2), "settled trial runtime_epoch")
+	wantEq(t, trS.TreatmentPct, 10, "late settlement keeps initial assignment percentage")
+	wantEq(t, trS.StageAtNs, assignByExp["exp-sticky"].StageAtNs, "late settlement keeps initial stage")
 	wantTrue(t, trS.Accepted, "trial accepted")
 	wantTrue(t, trS.Gen1Accepted, "trial gen1_accepted")
 	wantEq(t, trS.ReworkCount, 0, "trial rework_count")
@@ -333,11 +335,13 @@ func TestExperimentHooks_AutoReclaimNoDoubleCountAndIdempotency(t *testing.T) {
 		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
 	})
 	w1 := spawnTaperable(f, "w1", "pro-next")
-	spawnParked(f, "v1", RoleVerifier, "opus-high")
+	v1 := spawnParked(f, "v1", RoleVerifier, "opus-high")
 
 	f.task("t-rw", "Rework task")
 	f.claim("t-rw", "w1")
+	h.mgr.usageTracker.ApplyMonotonicUsage(w1.ConversationID, lsclient.TokenUsage{InputTokens: 100})
 	f.report(w1.Name, "t-rw", "bad gen1 draft")
+	h.mgr.usageTracker.ApplyMonotonicUsage(v1.ConversationID, lsclient.TokenUsage{OutputTokens: 20})
 	f.review("v1", "t-rw", true, "needs rework")
 
 	// Reject with AutoReclaim=true must NOT write any trial row yet.
@@ -351,7 +355,9 @@ func TestExperimentHooks_AutoReclaimNoDoubleCountAndIdempotency(t *testing.T) {
 	wantEq(t, len(preTrials), 0, "AutoReclaim reject must not record a partial/double-counted trial")
 
 	// Gen 2 finishes cleanly and settles terminally.
+	h.mgr.usageTracker.ApplyMonotonicUsage(w1.ConversationID, lsclient.TokenUsage{InputTokens: 300})
 	f.report(w1.Name, "t-rw", "fixed gen2 output")
+	h.mgr.usageTracker.ApplyMonotonicUsage(v1.ConversationID, lsclient.TokenUsage{OutputTokens: 50})
 	f.review("v1", "t-rw", false, "approved")
 	f.resolve("t-rw", "accept", "clean gen2")
 	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments after terminal accept")
@@ -366,6 +372,9 @@ func TestExperimentHooks_AutoReclaimNoDoubleCountAndIdempotency(t *testing.T) {
 	wantEq(t, got.ReworkCount, 1, "rework_count = max(0, gen-1) = 1")
 	wantTrue(t, got.DissentCount >= 1, "dissent_count must capture gen1 dissent")
 	wantEq(t, got.ErrorCount, 0, "error_count on accepted rework")
+	wantTrue(t, got.WTUValid, "both generation usage windows accounted")
+	wantEq(t, got.WorkerWTU, 300*ModelWTUWeight(w1.ModelLabel, w1.ModelEnum, w1.ModelRequested), "worker cost over two generations")
+	wantEq(t, got.VerifierWTU, 50*ModelWTUWeight(v1.ModelLabel, v1.ModelEnum, v1.ModelRequested), "review cost over two generations")
 
 	// Simulate duplicate settlement callback for idempotency check.
 	ls := f.live()

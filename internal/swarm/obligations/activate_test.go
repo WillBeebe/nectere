@@ -3,6 +3,7 @@
 package obligations
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,50 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/nexum/v3/obligation"
 )
+
+func TestBuildChecksBindingsAgainstVerifiedHistory(t *testing.T) {
+	f := setup(t)
+	dir := t.TempDir()
+	st, err := obligation.Open(dir, f.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := obligation.Action{Kind: obligation.Originate, Terms: nex.Hash("task"), Priority: 10}
+	entry, err := st.Append("", f.keys[0], a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := filepath.Join(t.TempDir(), "trust.json")
+	build := func(head string, bindings []Binding) (Manifest, error) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"spec": f.Spec, "head": head, "bindings": bindings})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(trust, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return Build(dir, trust)
+	}
+	if _, err := build(entry.ID(), append(f.Bindings, f.Bindings[0])); err == nil {
+		t.Fatal("duplicate binding admitted")
+	}
+	m, err := build(entry.ID(), f.Bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Entries[0].Action.Priority++
+	if _, err := Verify(m); !errors.Is(err, obligation.ErrInvalid) {
+		t.Fatal("modified manifest accepted after verified read", err)
+	}
+	second, err := st.Append(entry.ID(), f.keys[1], a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := build(second.ID(), f.Bindings); err == nil {
+		t.Fatal("ambiguous active duties admitted")
+	}
+}
 
 func TestActivateProtectsScopeAndHistory(t *testing.T) {
 	dir := t.TempDir()

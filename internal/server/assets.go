@@ -96,7 +96,7 @@ var appJSManifest = []appJSFamily{
 	},
 	{
 		name:    "playback",
-		modules: []string{"assets/js/07_timeline.js", "assets/js/07_evidence.js", "assets/js/07_recording.js", "assets/js/07_playback.js"},
+		modules: []string{"assets/js/07_timeline.js", "assets/js/07_evidence.js", "assets/js/07_recording.js", "assets/js/07_flight.js", "assets/js/07_playback.js"},
 	},
 	{
 		name:    "boot",
@@ -137,6 +137,7 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/07_timeline.js",
 			"assets/js/07_evidence.js",
 			"assets/js/07_recording.js",
+			"assets/js/07_flight.js",
 			"assets/js/07_playback.js",
 			"assets/js/07_boot.js",
 		},
