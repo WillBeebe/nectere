@@ -1,0 +1,27 @@
+{
+  "informed": {
+    "correct": 77,
+    "swapped": 75,
+    "agrees_fari": 79,
+    "paired_difference": -16,
+    "cluster_sign_flip": 0.1783447265625,
+    "cluster_margins": [
+      -6,
+      0,
+      -1,
+      -1,
+      2,
+      -1,
+      3,
+      -3,
+      -4,
+      -5,
+      -1,
+      2,
+      -2,
+      1,
+      2,
+      -2
+    ]
+  }
+}

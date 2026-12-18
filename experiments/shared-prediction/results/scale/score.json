@@ -1,0 +1,50 @@
+{
+  "contributors": 131072,
+  "perRoom": 4096,
+  "examples": 1572864,
+  "n": 256,
+  "prompts": 248,
+  "dataSHA": "3e6dd53baa9227a5a3fc3b5b26b7b5bce2d772c4715817fd0a045c583389f621",
+  "qwen4096": {
+    "natural": 155,
+    "shift": 62,
+    "noise": 87,
+    "loss": 1.40463,
+    "agreement": 201
+  },
+  "swapped4096": {
+    "natural": 88,
+    "shift": 88,
+    "noise": 78,
+    "loss": 2.86606,
+    "agreement": 90
+  },
+  "fari128": {
+    "natural": 191,
+    "shift": 41,
+    "noise": 91,
+    "loss": 0.74536,
+    "agreement": 256
+  },
+  "fari512": {
+    "natural": 191,
+    "shift": 41,
+    "noise": 91,
+    "loss": 0.74782,
+    "agreement": 256
+  },
+  "fari2048": {
+    "natural": 191,
+    "shift": 41,
+    "noise": 91,
+    "loss": 0.74336,
+    "agreement": 256
+  },
+  "fari4096": {
+    "natural": 191,
+    "shift": 41,
+    "noise": 91,
+    "loss": 0.74137,
+    "agreement": 256
+  }
+}

@@ -1,0 +1,178 @@
+fari 4
+export stylesheet recall
+rule "*"
+    box_sizing = "border-box"
+end
+rule "body"
+    margin = "0"
+    min_height = "100svh"
+    display = "grid"
+    align_items = "center"
+    justify_items = "center"
+    background = "radial-gradient(ellipse at 90% 0%, #173236, transparent 60%), radial-gradient(ellipse at 0% 95%, #201d36, transparent 54%), #0c121a"
+    color = "#fff7e9"
+    font_family = "Avenir Next, system-ui, sans-serif"
+end
+rule "body [hidden]"
+    display = "none"
+end
+rule ".wrap"
+    width = "min(91vw, 820px)"
+    padding = "28px 0"
+end
+rule "header, footer, nav, .choice, .context"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "6px"
+end
+rule "header"
+    border_bottom = "1px solid #ffffff1f"
+    padding_bottom = "14px"
+    font_size = "13px"
+end
+rule ".brand"
+    color = "#8be8d2"
+    letter_spacing = "0.12em"
+    font_weight = "700"
+    font_size = "12px"
+end
+rule "h1, h2"
+    font_family = "Georgia, serif"
+    letter_spacing = "-0.045em"
+    font_weight = "400"
+    margin = "0"
+end
+rule "h1"
+    font_size = "clamp(39px, 7vw, 67px)"
+    margin_top = "18px"
+end
+rule "h2"
+    font_size = "31px"
+end
+rule "p, small"
+    line_height = "1.5"
+    color = "#bec8cd"
+end
+rule "p"
+    margin = "8px 0 17px"
+end
+rule "button"
+    font = "inherit"
+    font_size = "14px"
+    font_weight = "600"
+    cursor = "pointer"
+    color = "inherit"
+    background = "#ffffff07"
+    border = "1px solid #ffffff29"
+    border_radius = "12px"
+    padding = "12px 15px"
+end
+rule "button:hover"
+    border_color = "#93f1df"
+end
+rule ".selected"
+    background = "#96e7d6"
+    color = "#102727"
+end
+rule ".glyph"
+    font_size = "clamp(18px, 4vw, 30px)"
+    font_weight = "600"
+    background = "#ffffff0c"
+    border_radius = "10px"
+    display = "grid"
+    align_items = "center"
+    justify_items = "center"
+    height = "56px"
+    flex = "1"
+end
+rule ".room"
+    margin_left = "8px"
+end
+rule ".a"
+    color = "#ffcc79"
+end
+rule ".b"
+    color = "#85e4d3"
+end
+rule ".c"
+    color = "#ccafff"
+end
+rule ".panels"
+    display = "grid"
+    grid_template_columns = "1fr 1fr"
+    gap = "16px"
+    margin = "20px 0"
+end
+rule ".card"
+    border = "1px solid #ffffff21"
+    border_radius = "20px"
+    background = "#131d27bc"
+    padding = "22px"
+end
+rule ".card p"
+    font_size = "14px"
+end
+rule "nav"
+    display = "grid"
+    grid_template_columns = "repeat(4, 1fr)"
+    margin_bottom = "19px"
+end
+rule "nav button"
+    flex = "1"
+    padding = "9px 5px"
+end
+rule ".choice"
+    border_top = "1px solid #ffffff16"
+    padding = "10px 6px"
+    font_size = "15px"
+end
+rule ".hit"
+    background = "#185145"
+end
+rule ".line"
+    display = "grid"
+    grid_template_columns = "25px 1fr 36px"
+    margin_bottom = "10px"
+    align_items = "center"
+end
+rule ".line strong"
+    text_align = "right"
+end
+rule ".track"
+    display = "grid"
+    grid_template_columns = "repeat(24, 1fr)"
+    gap = "2px"
+end
+rule ".mark"
+    height = "12px"
+    border_radius = "2px"
+    background = "#ffffff15"
+end
+rule ".mark.fill"
+    background = "currentColor"
+end
+rule "small"
+    display = "block"
+    margin_top = "16px"
+    text_align = "center"
+end
+media "(max-width: 720px)"
+rule ".panels"
+    grid_template_columns = "1fr"
+end
+rule "button"
+    font_size = "13px"
+    padding = "12px 9px"
+end
+rule ".card"
+    padding = "16px"
+end
+rule ".room"
+    margin_left = "0"
+end
+rule ".glyph"
+    height = "42px"
+end
+end
+end

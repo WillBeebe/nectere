@@ -1,0 +1,54 @@
+fari 4
+export game recall
+# Eight population sizes, three observed frequencies, six measured picks.
+state cells[6144]
+state facts[2304]
+state sizes[8]
+state row = 0
+state scale = 4
+state revealed = 0
+fn record(i, prefix, room, actual, cold, raw, rates, advice, swapped, large)
+    set facts(9 * i) = prefix
+    set facts(9 * i + 1) = room
+    set facts(9 * i + 2) = actual
+    set facts(9 * i + 3) = cold
+    set facts(9 * i + 4) = raw
+    set facts(9 * i + 5) = rates
+    set facts(9 * i + 6) = advice
+    set facts(9 * i + 7) = swapped
+    set facts(9 * i + 8) = large
+end
+fn sample(i, level, a, b, c)
+    let pos = 24 * i + 3 * level
+    set cells(pos) = a
+    set cells(pos + 1) = b
+    set cells(pos + 2) = c
+end
+fn field(i)
+    return facts(row * 9 + i)
+end
+fn count(k)
+    return cells(row * 24 + scale * 3 + k)
+end
+fn forecast()
+    var best = 0
+    repeat k 3
+        when count(k) > count(best)
+            set best = k
+        end
+    end
+    return best
+end
+fn shift(delta)
+    set row = (row + 256 + delta) % 256
+    set revealed = 0
+end
+fn level(k)
+    set scale = k
+end
+fn reveal()
+    set revealed = !revealed
+end
+fn symbol(i)
+    return floor(field(0) / pow(3, 5 - i)) % 3
+end

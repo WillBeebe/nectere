@@ -1,0 +1,266 @@
+{
+  "n": 256,
+  "prompts": 850,
+  "manifest": "6641613b5b222b07955abdc133dcaeec5573ad5fe00bd78d746f03d273be4732",
+  "logits": "c8d0d1ad6c15ecb968fb8bd10b7d30be1165f52c260453eb41c4eade8081467f",
+  "change": 6,
+  "p": 0.704833984375,
+  "byPair": [
+    -1,
+    -3,
+    -2,
+    -4,
+    2,
+    0,
+    4,
+    -6,
+    2,
+    0,
+    1,
+    6,
+    3,
+    -1,
+    5,
+    0
+  ],
+  "natural": {
+    "qwen": {
+      "correct": 93,
+      "ties": 26,
+      "accuracy": 0.36328,
+      "logLoss": 1.74662
+    },
+    "qwenShared": {
+      "correct": 99,
+      "ties": 10,
+      "accuracy": 0.38672,
+      "logLoss": 2.27116
+    },
+    "swapped": {
+      "correct": 100,
+      "ties": 10,
+      "accuracy": 0.39063,
+      "logLoss": 2.30388
+    },
+    "uniform": {
+      "correct": 96,
+      "ties": 256,
+      "accuracy": 0.375,
+      "logLoss": 1.09861
+    },
+    "advice": {
+      "correct": 97,
+      "ties": 1,
+      "accuracy": 0.37891,
+      "logLoss": 2.8892
+    },
+    "adviceSwapped": {
+      "correct": 97,
+      "ties": 1,
+      "accuracy": 0.37891,
+      "logLoss": 4.10795
+    },
+    "rates": {
+      "correct": 153,
+      "ties": 4,
+      "accuracy": 0.59766,
+      "logLoss": 1.38283
+    },
+    "ratesSwapped": {
+      "correct": 86,
+      "ties": 4,
+      "accuracy": 0.33594,
+      "logLoss": 2.73635
+    },
+    "fari1": {
+      "correct": 136,
+      "ties": 88,
+      "accuracy": 0.53125,
+      "logLoss": 0.9893
+    },
+    "fari4": {
+      "correct": 174,
+      "ties": 17,
+      "accuracy": 0.67969,
+      "logLoss": 0.86669
+    },
+    "fari16": {
+      "correct": 191,
+      "ties": 0,
+      "accuracy": 0.74609,
+      "logLoss": 0.79566
+    },
+    "fari64": {
+      "correct": 191,
+      "ties": 0,
+      "accuracy": 0.74609,
+      "logLoss": 0.74866
+    },
+    "fari128": {
+      "correct": 191,
+      "ties": 0,
+      "accuracy": 0.74609,
+      "logLoss": 0.74536
+    }
+  },
+  "shift": {
+    "qwen": {
+      "correct": 85,
+      "ties": 26,
+      "accuracy": 0.33203,
+      "logLoss": 1.81449
+    },
+    "qwenShared": {
+      "correct": 97,
+      "ties": 10,
+      "accuracy": 0.37891,
+      "logLoss": 2.18523
+    },
+    "swapped": {
+      "correct": 97,
+      "ties": 10,
+      "accuracy": 0.37891,
+      "logLoss": 2.1906
+    },
+    "uniform": {
+      "correct": 103,
+      "ties": 256,
+      "accuracy": 0.40234,
+      "logLoss": 1.09861
+    },
+    "advice": {
+      "correct": 102,
+      "ties": 1,
+      "accuracy": 0.39844,
+      "logLoss": 4.44633
+    },
+    "adviceSwapped": {
+      "correct": 102,
+      "ties": 1,
+      "accuracy": 0.39844,
+      "logLoss": 3.86479
+    },
+    "rates": {
+      "correct": 57,
+      "ties": 4,
+      "accuracy": 0.22266,
+      "logLoss": 3.14211
+    },
+    "ratesSwapped": {
+      "correct": 89,
+      "ties": 4,
+      "accuracy": 0.34766,
+      "logLoss": 2.68899
+    },
+    "fari1": {
+      "correct": 59,
+      "ties": 88,
+      "accuracy": 0.23047,
+      "logLoss": 1.27616
+    },
+    "fari4": {
+      "correct": 45,
+      "ties": 17,
+      "accuracy": 0.17578,
+      "logLoss": 1.58319
+    },
+    "fari16": {
+      "correct": 41,
+      "ties": 0,
+      "accuracy": 0.16016,
+      "logLoss": 1.82658
+    },
+    "fari64": {
+      "correct": 41,
+      "ties": 0,
+      "accuracy": 0.16016,
+      "logLoss": 1.80865
+    },
+    "fari128": {
+      "correct": 41,
+      "ties": 0,
+      "accuracy": 0.16016,
+      "logLoss": 1.79648
+    }
+  },
+  "noise": {
+    "qwen": {
+      "correct": 83,
+      "ties": 26,
+      "accuracy": 0.32422,
+      "logLoss": 1.88383
+    },
+    "qwenShared": {
+      "correct": 85,
+      "ties": 10,
+      "accuracy": 0.33203,
+      "logLoss": 2.6862
+    },
+    "swapped": {
+      "correct": 81,
+      "ties": 10,
+      "accuracy": 0.31641,
+      "logLoss": 2.67693
+    },
+    "uniform": {
+      "correct": 88,
+      "ties": 256,
+      "accuracy": 0.34375,
+      "logLoss": 1.09861
+    },
+    "advice": {
+      "correct": 88,
+      "ties": 1,
+      "accuracy": 0.34375,
+      "logLoss": 4.38676
+    },
+    "adviceSwapped": {
+      "correct": 88,
+      "ties": 1,
+      "accuracy": 0.34375,
+      "logLoss": 4.51665
+    },
+    "rates": {
+      "correct": 83,
+      "ties": 4,
+      "accuracy": 0.32422,
+      "logLoss": 2.89016
+    },
+    "ratesSwapped": {
+      "correct": 76,
+      "ties": 4,
+      "accuracy": 0.29688,
+      "logLoss": 2.94631
+    },
+    "fari1": {
+      "correct": 87,
+      "ties": 88,
+      "accuracy": 0.33984,
+      "logLoss": 1.15457
+    },
+    "fari4": {
+      "correct": 87,
+      "ties": 17,
+      "accuracy": 0.33984,
+      "logLoss": 1.30283
+    },
+    "fari16": {
+      "correct": 91,
+      "ties": 0,
+      "accuracy": 0.35547,
+      "logLoss": 1.438
+    },
+    "fari64": {
+      "correct": 91,
+      "ties": 0,
+      "accuracy": 0.35547,
+      "logLoss": 1.44432
+    },
+    "fari128": {
+      "correct": 91,
+      "ties": 0,
+      "accuracy": 0.35547,
+      "logLoss": 1.44043
+    }
+  }
+}

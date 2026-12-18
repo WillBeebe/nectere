@@ -1,0 +1,77 @@
+{
+  "informed": {
+    "correct": 99,
+    "swapped": 100,
+    "agrees_fari": 98,
+    "paired_difference": 6,
+    "cluster_sign_flip": 0.704833984375,
+    "cluster_margins": [
+      -1,
+      -3,
+      -2,
+      -4,
+      2,
+      0,
+      4,
+      -6,
+      2,
+      0,
+      1,
+      6,
+      3,
+      -1,
+      5,
+      0
+    ]
+  },
+  "rates": {
+    "correct": 153,
+    "swapped": 86,
+    "agrees_fari": 197,
+    "paired_difference": 60,
+    "cluster_sign_flip": 0.0001220703125,
+    "cluster_margins": [
+      0,
+      2,
+      6,
+      5,
+      1,
+      2,
+      9,
+      0,
+      2,
+      3,
+      3,
+      6,
+      8,
+      1,
+      7,
+      5
+    ]
+  },
+  "advice": {
+    "correct": 97,
+    "swapped": 97,
+    "agrees_fari": 97,
+    "paired_difference": 4,
+    "cluster_sign_flip": 0.826171875,
+    "cluster_margins": [
+      -1,
+      -3,
+      -2,
+      -4,
+      0,
+      0,
+      4,
+      -6,
+      0,
+      0,
+      0,
+      7,
+      5,
+      -1,
+      3,
+      2
+    ]
+  }
+}
