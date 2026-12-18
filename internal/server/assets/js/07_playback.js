@@ -104,7 +104,7 @@
         p.dot.classList.toggle('past', p.index < count);
         p.dot.classList.toggle('current', p.index === count - 1);
       }
-      if (n.kind !== 'fari') {
+      if (n.kind !== 'fari' && n.kind !== 'diagnostic') {
         total++;
         if (event?.kind === 'completed') completed++;
         if (event?.kind === 'running' && !event.unknownEnd) running++;
@@ -143,6 +143,7 @@
 
   function cue(events) {
     if (!sounding || document.hidden) return;
+    events = events.filter(e => e.kind !== 'diagnostic');
     // A mass dispatch can arrive as one snapshot. Reserve a voice for the
     // operation and another for a settlement before playing routine updates.
     if (events.length > 3 && audio.mode?.() !== 'spoken') {
@@ -288,7 +289,7 @@
     lastSnapshot = { sw, entries: v.boardEntries };
     const next = swarmScore(v);
     const fresh = feed.update(sw.swarm_id, next.events);
-    if (dialog.open) load(next, true);
+    if (dialog.open) { load(next, true); attachFlight(sw); }
     cue(fresh);
   }
 
@@ -334,7 +335,25 @@
     }
   }
 
+  function attachFlight(sw) {
+    if (!N.flightRecorder) return;
+    const base = score;
+    N.flightRecorder.reset(sw, stop, record => {
+      stop();
+      const at = score.start + position;
+      load(N.flightRecorder.extend(base, record), false);
+      paint(at - score.start, countAt(score.events, at), true);
+    }, point => {
+      stop();
+      const i = score.events.findIndex(e => e.kind === 'diagnostic' && e.at === point.at && e.label === point.label);
+      if (i >= 0) step(i+1);
+      else paint(point.at - score.start, countAt(score.events, point.at), true);
+      controls();
+    });
+  }
+
   function choose() {
+    N.flightRecorder?.reset();
     stop();
     activityView();
     const token = ++selection;
@@ -360,6 +379,7 @@
         return;
       }
       load(swarmScore(v), false);
+      attachFlight(v.activeSwarm);
       play();
     } else if (source && source === N.recording?.adaID) recordingView();
     else if (source) fetchRun(token, false);
@@ -374,7 +394,10 @@
     live = true;
     controls();
     N.syncSseSwarmId?.();
-    if (source === 'swarm') sync(view());
+    if (source === 'swarm') {
+      N.flightRecorder?.reset();
+      sync(view());
+    }
     else fetchRun(selection, true);
   }
 
@@ -393,6 +416,7 @@
     const id = source === 'swarm' ? swarmId : source === N.recording.adaID ? source : '';
     if (!id || !N.recording.available() || N.recording.opened()) return;
     stop();
+    N.flightRecorder?.reset();
     el('activity-view').hidden = true;
     document.getElementById('tape').hidden = false;
     el('recording').setAttribute('aria-pressed','true');
@@ -439,6 +463,7 @@
   }
 
   function close() {
+    N.flightRecorder?.reset();
     selection++;
     audioRequest++;
     menuRequest?.abort();

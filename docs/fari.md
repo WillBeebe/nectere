@@ -130,6 +130,27 @@ Swarm replay uses retained task milestones and the loaded board history.
 **Partial history** means some timing or events are missing. On older
 tasks the last update can be the only record of the current phase.
 
+### Flight recorder
+
+In a local swarm, open **Replay → Flight recorder**. Opening it pauses playback
+and reads one local snapshot. Pick a failed or slow trial, then choose **Trial
+start** or **First stall during trial**. The latter appears only for a recorded
+stall within that trial's time range. A stall applies to the whole swarm.
+A wake request records an attempt. The next observed claim, report, review or
+settlement shows when work continued. Cancellation ends the interval. Missing
+progress stays unknown.
+
+The routing lane shows recorded model choices, roles and reason codes. The
+trial panel separates worker and verifier weighted tokens, recorded cost,
+quota remaining at claim, dissent, rework and the [allocation stage](experiments.md#allocation-stages-and-weighted-usage).
+These measurements describe recorded outcomes. They do not control spending.
+
+The operator-only endpoint `GET /api/swarms/{id}/flight-recorder` returns up to
+1,000 matching events, 1,000 routing decisions and 1,000 trials. It omits board
+text, trial notes, audio and transcripts. Remote runs have no recorder panel.
+The diagnostics stay out of [shared run history](shared-history.md). Reopen the
+panel to refresh or choose **Go live** to resume following the run.
+
 ### Choose a sound style
 
 Use **⋯ → Sound style** on the swarm board or **Replay → Sound**.

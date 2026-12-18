@@ -464,7 +464,7 @@
     }
     if (bar) {
       bindSwitcherBarControls(bar);
-      const syncNote = hist?.syncing ? 'Syncing…' : '';
+      const syncNote = [hist?.syncing && 'Syncing…', hist?.truncated && 'Showing limited peer history'].filter(Boolean).join(' · ');
       const barSig = `${filter}|${hasRemote ? 1 : 0}:${localCount}|${liveSummaries.length}:${issueCount}:${doneCount}:${archivedSummaries.length}|${fleetLabel}|${fleetTip}|${syncNote}`;
       if (!sameDomKey(bar, 'swbar', barSig)) {
         const localChip = hasRemote

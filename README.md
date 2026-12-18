@@ -111,7 +111,7 @@ For a quick check while editing swarm policy, run `make test-swarm-fast`. It exe
 
 | Surface | What it gives you |
 | :--- | :--- |
-| **Live UI & Inline Cards** | Interactive SEP-1865 inline chat cards (`swarm-card`, `mesh-card`, `proof-card`), Antigravity AuxPane Graph Inspector (TD/LR, Living ASCII plasma grid, Elemental badges), Claude interactive TUI (`nectere-tui`), and standalone browser dashboard with [live Fari audio and animated run replay](docs/fari.md#listen-to-a-swarm-and-replay-a-run). |
+| **Live UI & Inline Cards** | Interactive SEP-1865 inline chat cards (`swarm-card`, `mesh-card`, `proof-card`), Antigravity AuxPane Graph Inspector (TD/LR, Living ASCII plasma grid, Elemental badges), Claude interactive TUI (`nectere-tui`), and standalone browser dashboard with [live Fari audio and animated run replay](docs/fari.md#listen-to-a-swarm-and-replay-a-run), a [local flight recorder](docs/fari.md#flight-recorder) and [shared history controls](docs/shared-history.md). |
 | **6 Core Profiles + Optional Catalog (`agents/`)** | Start with **Worker** (`nexum-worker`) and **Verifier** (`nexum-verifier`). The other core profiles cover pipeline supervision, research, adversarial review and synthesis. Add from **26 optional specialists/experimental subagents** and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) only when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
 | [**Ada over Comlink**](docs/fari-gateway.md) | Stream Ada model output as signed Fari messages to a designated member and return a verified reply. |
 | [**Fari model guides**](docs/model-guides.md) | Match work to eligible models, tailor worker and reviewer briefs, and replay signed outcomes before changing a guide. |
@@ -155,7 +155,7 @@ Nectere applies the same "leave no trace" pattern to the leftovers agents create
 <details>
 <summary><strong>Linux lease-backed sandboxed workers (operator setup)</strong></summary>
 
-A DAG node can run a local executable under a Nexum task lease. See the [Conspectus experiment](docs/conspectus.md) to verify scoped file changes across worker attempts. The operator chooses the command and [file, directory or repository access](docs/worker-grants.md) in a JSON profile. Anyone authorized to submit DAGs to that runner can invoke a configured profile. Worker-only pipelines run without an Antigravity language server.
+A DAG node can run a local executable under a Nexum task lease. See the [Conspectus experiment](docs/conspectus.md) to verify scoped file changes across worker attempts. For a restricted view, see [file, directory and repository grants](docs/worker-grants.md). The operator chooses the command and permissions in a JSON profile. Anyone authorized to submit DAGs to that runner can invoke a configured profile. Worker-only pipelines run without an Antigravity language server.
 
 On the Linux host, set `NECTERE_WORKER_PROFILES` in the **dag-runner** environment to the absolute path of a trusted JSON file. Keep that file, the runner installation, and Nectere's data directories outside the workspace. For example, this profile grants ten minutes, one CPU's worth of time, and 2 GiB of RAM to the command and all its children together.
 
