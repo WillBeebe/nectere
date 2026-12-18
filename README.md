@@ -195,6 +195,8 @@ Run the sidecar as a non-root Linux amd64 or arm64 user with a running systemd u
 
 Local swarms need no extra services or sibling installs—Nectere embeds [Nexum](https://github.com/WillBeebe/nexum) and ships pinned [signed extensions](docs/EXTENSIONS.md) out of the box. When you need multi-machine execution ([Comlink](https://comlink.fyi)), reproducible-build verification, [signed Instantia checks](docs/COOPERATION_CLI.md#require-a-behavioral-check), cross-lab aggregation, peer discovery, or offline worker standing ([Fides](docs/FIDES.md)), see **[docs/ecosystem.md](docs/ecosystem.md)** for optional ContainerLabs tools organized by job.
 
+The [Cogitamus research project](https://cogitamus.fyi/) asks whether two teachers can use brief Fari messages to help a frozen listener solve new problems. Its companion study, [Cogito](https://cogitamus.fyi/#cogito), explores how one model chooses what to ask before it acts.
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
