@@ -1,0 +1,286 @@
+{
+  "small": {
+    "n": 120,
+    "correct": 115,
+    "valid": 6,
+    "explicit": 6,
+    "early": 0,
+    "calls": 30,
+    "calls_by_family": {
+      "bins": 10,
+      "shifts": 8,
+      "journey": 1,
+      "lineup": 3,
+      "marbles": 8
+    },
+    "calls_by_cap": {
+      "4096": 30
+    },
+    "calls_by_initial_status": {
+      "unfinished": 22,
+      "correct": 4,
+      "peer": 4
+    },
+    "exits": {
+      "finish_32768": 90,
+      "call_4096": 30
+    },
+    "gained": [
+      41,
+      62,
+      88,
+      97
+    ],
+    "lost": [],
+    "paired_change": {
+      "n": 120,
+      "stems": 120,
+      "difference": 4,
+      "ci95": [
+        1.0,
+        8.0
+      ]
+    },
+    "tokens8": 1326667,
+    "tokens14": 279825,
+    "weighted": 1816360.75,
+    "selected": [
+      1,
+      10,
+      12,
+      15,
+      17,
+      27,
+      30,
+      32,
+      33,
+      37,
+      41,
+      49,
+      54,
+      57,
+      60,
+      62,
+      67,
+      68,
+      80,
+      88,
+      92,
+      94,
+      97,
+      103,
+      105,
+      106,
+      109,
+      112,
+      116,
+      119
+    ],
+    "forward": {
+      "1": {
+        "median_us": 5.5415,
+        "p95_us": 5.708
+      },
+      "120": {
+        "median_us": 17.75,
+        "p95_us": 20.064900000000005
+      }
+    },
+    "null": {
+      "uniform": {
+        "expected_gain": 2.0,
+        "p_ge": 0.13052933294003283,
+        "interval95": [
+          0,
+          5
+        ]
+      },
+      "within_family": {
+        "expected_gain": 1.9583333333333333,
+        "p_ge": 0.10495441301921386,
+        "interval95": [
+          0,
+          4
+        ]
+      }
+    },
+    "seeds": [
+      {
+        "seed": 44,
+        "correct": 115,
+        "test_loss": 0.19866007566452026
+      },
+      {
+        "seed": 45,
+        "correct": 114,
+        "test_loss": 0.19008658826351166
+      },
+      {
+        "seed": 46,
+        "correct": 114,
+        "test_loss": 0.16779141128063202
+      },
+      {
+        "seed": 47,
+        "correct": 114,
+        "test_loss": 0.15838022530078888
+      },
+      {
+        "seed": 48,
+        "correct": 114,
+        "test_loss": 0.1778358519077301
+      }
+    ]
+  },
+  "million": {
+    "n": 120,
+    "correct": 115,
+    "valid": 5,
+    "explicit": 5,
+    "early": 0,
+    "calls": 30,
+    "calls_by_family": {
+      "bins": 10,
+      "shifts": 9,
+      "journey": 1,
+      "lineup": 3,
+      "marbles": 7
+    },
+    "calls_by_cap": {
+      "4096": 30
+    },
+    "calls_by_initial_status": {
+      "unfinished": 23,
+      "correct": 3,
+      "peer": 4
+    },
+    "exits": {
+      "finish_32768": 90,
+      "call_4096": 30
+    },
+    "gained": [
+      41,
+      62,
+      88,
+      97
+    ],
+    "lost": [],
+    "paired_change": {
+      "n": 120,
+      "stems": 120,
+      "difference": 4,
+      "ci95": [
+        1.0,
+        8.0
+      ]
+    },
+    "tokens8": 1321810,
+    "tokens14": 296495,
+    "weighted": 1840676.25,
+    "selected": [
+      1,
+      4,
+      10,
+      12,
+      15,
+      17,
+      18,
+      30,
+      32,
+      33,
+      37,
+      41,
+      43,
+      49,
+      54,
+      57,
+      62,
+      67,
+      68,
+      88,
+      91,
+      92,
+      94,
+      97,
+      103,
+      105,
+      106,
+      109,
+      116,
+      119
+    ],
+    "forward": {
+      "1": {
+        "median_us": 22.291,
+        "p95_us": 22.46105
+      },
+      "120": {
+        "median_us": 399.66650000000004,
+        "p95_us": 429.27915
+      }
+    },
+    "null": {
+      "uniform": {
+        "expected_gain": 2.0,
+        "p_ge": 0.13052933294003283,
+        "interval95": [
+          0,
+          5
+        ]
+      },
+      "within_family": {
+        "expected_gain": 2.0,
+        "p_ge": 0.11094633928655998,
+        "interval95": [
+          0,
+          4
+        ]
+      }
+    },
+    "seeds": [
+      {
+        "seed": 44,
+        "correct": 115,
+        "test_loss": 0.2795649766921997
+      },
+      {
+        "seed": 45,
+        "correct": 115,
+        "test_loss": 0.2879525423049927
+      },
+      {
+        "seed": 46,
+        "correct": 115,
+        "test_loss": 0.2654229402542114
+      },
+      {
+        "seed": 47,
+        "correct": 115,
+        "test_loss": 0.30613574385643005
+      },
+      {
+        "seed": 48,
+        "correct": 115,
+        "test_loss": 0.253651887178421
+      }
+    ]
+  },
+  "million_minus_ridge": {
+    "n": 120,
+    "stems": 120,
+    "difference": 0,
+    "ci95": [
+      0.0,
+      0.0
+    ]
+  },
+  "million_minus_small": {
+    "n": 120,
+    "stems": 120,
+    "difference": 0,
+    "ci95": [
+      0.0,
+      0.0
+    ]
+  }
+}

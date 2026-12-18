@@ -1,0 +1,5055 @@
+[
+  {
+    "i": 0,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.059759224955518775,
+      "snapshot": 0.00970244325288766,
+      "uncertain": -0.9998674,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 1,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.10263340730764114,
+      "snapshot": 0.09833706472739923,
+      "uncertain": -0.7071694,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 2,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.09354369184875516,
+      "snapshot": -0.0023579710434150636,
+      "uncertain": -1.0,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 3,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.07731817842983019,
+      "snapshot": -0.008203238126961387,
+      "uncertain": -0.9999795,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 4,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.08257630220909895,
+      "snapshot": 0.0422369085216861,
+      "uncertain": -0.9688779,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 5,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.08451359250142332,
+      "snapshot": -0.03647291797427299,
+      "uncertain": -1.0,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 6,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.07524810886468924,
+      "snapshot": 0.09375392826265216,
+      "uncertain": -0.9999806,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 7,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.030857176403275177,
+      "snapshot": 0.05058772614046925,
+      "uncertain": -0.9960036,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 8,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.0027674633371929103,
+      "snapshot": 0.041593187138638854,
+      "uncertain": -0.999998,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 9,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.05817317949469847,
+      "snapshot": 0.055947902780712155,
+      "uncertain": -0.7828676,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 10,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.109047030784712,
+      "snapshot": 0.09663695106542813,
+      "uncertain": -0.7825916,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 11,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.0183423837574207,
+      "snapshot": 0.027918808823111374,
+      "uncertain": -0.3456449,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 12,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.21893306129673884,
+      "snapshot": 0.16629958402626155,
+      "uncertain": -0.9137426,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 13,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.07801895343280346,
+      "snapshot": -0.026366735950994535,
+      "uncertain": -0.9999955,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 14,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.08154092132220692,
+      "snapshot": 0.12141789929835678,
+      "uncertain": -0.9996308,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 15,
+    "family": "journey",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.18204731996455015,
+      "snapshot": 0.13840809411436972,
+      "uncertain": -0.9121574,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 16,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.020745309959739888,
+      "snapshot": 0.06527605054838531,
+      "uncertain": -0.9985092,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 17,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.08912472000645721,
+      "snapshot": 0.06114390166201655,
+      "uncertain": -0.7051382,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 18,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.05723506411480406,
+      "snapshot": 0.033029711921679694,
+      "uncertain": -0.723429,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 19,
+    "family": "shifts",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.04202122708011158,
+      "snapshot": 0.015664486437299785,
+      "uncertain": -0.4000283,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 20,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.10922119071705516,
+      "snapshot": -0.009864931263007914,
+      "uncertain": -0.4671946,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 21,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.06534676616564644,
+      "snapshot": -0.02788145504949885,
+      "uncertain": -0.9999922,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 22,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.026170309628116173,
+      "snapshot": 0.06434775938529125,
+      "uncertain": -0.7229077,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 23,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.0908150870913032,
+      "snapshot": 0.011325060103291151,
+      "uncertain": -0.9982243,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 24,
+    "family": "shifts",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.005666602603261572,
+      "snapshot": 0.05819763276172135,
+      "uncertain": -0.99831,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 25,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.025946270831153695,
+      "snapshot": 0.03890830971296938,
+      "uncertain": -0.9999907,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 26,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.0310227757861114,
+      "snapshot": 0.0486763811606335,
+      "uncertain": -0.9999877,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 27,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.11938949846467484,
+      "snapshot": 0.09475246921035319,
+      "uncertain": -0.9602317,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 28,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.029193502713175667,
+      "snapshot": 0.032773100595568816,
+      "uncertain": -0.8409758,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 29,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.006576256531029889,
+      "snapshot": -0.0034528243380953505,
+      "uncertain": -0.6853053,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 30,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.20506501116073161,
+      "snapshot": 0.1483655024525694,
+      "uncertain": -0.9999424,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 31,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.022905654346319304,
+      "snapshot": 0.016188161707385906,
+      "uncertain": -0.6738933,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 32,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.15798456418130868,
+      "snapshot": 0.12350810519653793,
+      "uncertain": -0.962512,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 33,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.1365154880952033,
+      "snapshot": 0.09747222008053774,
+      "uncertain": -0.9591797,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 34,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.026798480767139865,
+      "snapshot": 0.04494824508967654,
+      "uncertain": -0.3398622,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 35,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.0028998561776254483,
+      "snapshot": 0.047030038405143804,
+      "uncertain": -0.9999858,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 36,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.10567021937940346,
+      "snapshot": -0.04840568914430876,
+      "uncertain": -0.3195247,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 37,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.13987137064038513,
+      "snapshot": 0.09750611995918707,
+      "uncertain": -0.9426826,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 38,
+    "family": "journey",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.06314491915746845,
+      "snapshot": -0.023899496294752742,
+      "uncertain": -0.4365747,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 39,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.04470680937020921,
+      "snapshot": 0.0578479494313493,
+      "uncertain": -0.8656602,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 40,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.0034238651413737164,
+      "snapshot": 0.04464522010304939,
+      "uncertain": -0.5333034,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 41,
+    "family": "shifts",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.17634525607562956,
+      "snapshot": 0.13396285650746587,
+      "uncertain": -0.8271403,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 42,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.12176073367756157,
+      "snapshot": -0.004301868048408486,
+      "uncertain": -0.4311765,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 43,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.07140003882807111,
+      "snapshot": 0.030568272283403974,
+      "uncertain": -0.9441825,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 44,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.012839496918011783,
+      "snapshot": 0.019500462515738892,
+      "uncertain": -0.9999983,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 45,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.011971995360518628,
+      "snapshot": 0.028125796058735053,
+      "uncertain": -0.9999981,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 46,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.038700379107428684,
+      "snapshot": 0.02188419457199714,
+      "uncertain": -0.9371273,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 47,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.0458073090447878,
+      "snapshot": 0.04575087275238576,
+      "uncertain": -0.9023676,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 48,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.03467784541410346,
+      "snapshot": 0.002184006675234329,
+      "uncertain": -0.9999957,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 49,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.14731166835058884,
+      "snapshot": 0.12561277994369024,
+      "uncertain": -0.8315633,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 50,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.06009642835468487,
+      "snapshot": 0.09812082733865668,
+      "uncertain": -0.9999456,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 51,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.0813856878924637,
+      "snapshot": 0.06783436328346731,
+      "uncertain": -0.9651908,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 52,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.039536012937057774,
+      "snapshot": -0.00934732215474432,
+      "uncertain": -0.6312591,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 53,
+    "family": "journey",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.04385531722720648,
+      "snapshot": 0.06013808983207258,
+      "uncertain": -0.5096351,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 54,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.16247647233450258,
+      "snapshot": 0.1205331250142413,
+      "uncertain": -0.8102286,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 55,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.054932680356207075,
+      "snapshot": 0.04185639534499935,
+      "uncertain": -0.9862164,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 56,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.07889521771887748,
+      "snapshot": 0.014020545190327194,
+      "uncertain": -0.9982027,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 57,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.16933461459846388,
+      "snapshot": 0.11781443398630553,
+      "uncertain": -0.9918283,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 58,
+    "family": "shifts",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.018959357535166976,
+      "snapshot": -0.0048317396399351065,
+      "uncertain": -0.7144165,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 59,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.019275721188475647,
+      "snapshot": -0.003361383139226737,
+      "uncertain": -0.9999981,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 60,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.17619453491979742,
+      "snapshot": 0.17492480384271247,
+      "uncertain": -0.999959,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 61,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.032562384192430294,
+      "snapshot": 0.050491366594662856,
+      "uncertain": -0.9973878,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 62,
+    "family": "marbles",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.6291267752137322,
+      "snapshot": 0.43792467328604334,
+      "uncertain": -0.9390387,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 63,
+    "family": "journey",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.027439489334939227,
+      "snapshot": 0.03829127152846856,
+      "uncertain": -0.6793383,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 64,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.019445057210993932,
+      "snapshot": -0.016543515308952872,
+      "uncertain": -0.999994,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 65,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.044592469913563804,
+      "snapshot": 0.04242136519450468,
+      "uncertain": -0.5013998,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 66,
+    "family": "journey",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "snapshot",
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.08813340345302112,
+      "snapshot": 0.07883299537024147,
+      "uncertain": -0.515914,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 67,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history"
+    ],
+    "gain_scores": {
+      "history": 0.0989090008888428,
+      "snapshot": 0.06335122934639248,
+      "uncertain": -0.8351662,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 68,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.18567578000898577,
+      "snapshot": 0.14729878599879487,
+      "uncertain": -0.8135159,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 69,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.044229620951763415,
+      "snapshot": 0.023556366594242095,
+      "uncertain": -0.9999979,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 70,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.018221063367167445,
+      "snapshot": 0.02487144461922608,
+      "uncertain": -0.9770556,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 71,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.05136387490561589,
+      "snapshot": -0.028602789794154204,
+      "uncertain": -0.9999999,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 72,
+    "family": "lineup",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.015086573635063383,
+      "snapshot": 0.009700974448737743,
+      "uncertain": -0.6612473,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 73,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.044185435246589355,
+      "snapshot": -0.03742518463308431,
+      "uncertain": -0.9999987,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 74,
+    "family": "shifts",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.03531604057804011,
+      "snapshot": 0.02533645859504402,
+      "uncertain": -0.9999872,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 75,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.0514266478403006,
+      "snapshot": 0.0693768245514822,
+      "uncertain": -0.8330269,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 76,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.025162191687789215,
+      "snapshot": 0.033057655879380254,
+      "uncertain": -0.9954227,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 77,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.05771861091586916,
+      "snapshot": -0.004516100639780696,
+      "uncertain": -0.9999647,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 78,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": false,
+    "called": [],
+    "gain_scores": {
+      "history": 0.04102126854946919,
+      "snapshot": 0.02283837992768889,
+      "uncertain": -0.8592753,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 79,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.06216155713518989,
+      "snapshot": 0.13063574834430258,
+      "uncertain": -0.9997015,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 80,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.0858919062643222,
+      "snapshot": 0.07262721134896177,
+      "uncertain": -0.9188924,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 81,
+    "family": "journey",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.028511461131692672,
+      "snapshot": 0.003069979127532152,
+      "uncertain": -0.5471598,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 82,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.019433797286370458,
+      "snapshot": 0.043501812227279446,
+      "uncertain": -0.9765548,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 83,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.07877583196930571,
+      "snapshot": 0.059840769171036534,
+      "uncertain": -0.9182682,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 84,
+    "family": "journey",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": 0.056912265890529445,
+      "snapshot": 0.06662498125050376,
+      "uncertain": -0.5999348,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 85,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.08687847764770362,
+      "snapshot": -0.04160074705726435,
+      "uncertain": -0.4436007,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 86,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.003639528233046807,
+      "snapshot": 0.05490473507900756,
+      "uncertain": -0.9999333,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 87,
+    "family": "shifts",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.014595460937380178,
+      "snapshot": 0.06542403223345544,
+      "uncertain": -0.9912883,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 88,
+    "family": "lineup",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.24568115821591574,
+      "snapshot": 0.2283030872852112,
+      "uncertain": -0.8434486,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 89,
+    "family": "journey",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.11256633256085569,
+      "snapshot": -0.03195734916864246,
+      "uncertain": -0.34233,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 90,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.09457199822543627,
+      "snapshot": -0.013952744929331296,
+      "uncertain": -0.3766729,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 91,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.04492389276394382,
+      "snapshot": 0.023440012392824006,
+      "uncertain": -0.7272581,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 92,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history"
+    ],
+    "gain_scores": {
+      "history": 0.0975060568748769,
+      "snapshot": 0.04356865611827471,
+      "uncertain": -0.9767853,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 93,
+    "family": "lineup",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.09195167736196297,
+      "snapshot": 0.07269176331023586,
+      "uncertain": -0.9224621,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 94,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.21717460895864604,
+      "snapshot": 0.15730859638755368,
+      "uncertain": -0.7015413,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 95,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.07491746042547287,
+      "snapshot": 0.0732899869412813,
+      "uncertain": -0.8764222,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 96,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.037078769876876194,
+      "snapshot": 0.04716284177559438,
+      "uncertain": -0.8717963,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 97,
+    "family": "marbles",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.6402592578919766,
+      "snapshot": 0.43787416431186404,
+      "uncertain": -0.9383215,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 98,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.003032326125123719,
+      "snapshot": 0.0017969734933369619,
+      "uncertain": -0.9999912,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 99,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.021986538718357762,
+      "snapshot": 0.011037525266979542,
+      "uncertain": -0.6597798,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 100,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.02836984299780254,
+      "snapshot": 0.06447011833344818,
+      "uncertain": -0.9999418,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 101,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.08825137133302424,
+      "snapshot": -0.02250788837532547,
+      "uncertain": -0.9999883,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 102,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.026366886456267835,
+      "snapshot": 0.06090136418670122,
+      "uncertain": -0.9901313,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 103,
+    "family": "marbles",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.17864251562722738,
+      "snapshot": 0.17350828185444883,
+      "uncertain": -0.9037345,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 104,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.051759254087750506,
+      "snapshot": 0.023992396906793556,
+      "uncertain": -0.9513239,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 105,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.12550409116192984,
+      "snapshot": 0.1019311348857247,
+      "uncertain": -0.6380712,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 106,
+    "family": "marbles",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.12251650398044756,
+      "snapshot": 0.08921828187838077,
+      "uncertain": -0.9587301,
+      "family": 0.09375
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 107,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.06677595580310491,
+      "snapshot": 0.05436746961731065,
+      "uncertain": -0.4227052,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 108,
+    "family": "shifts",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.03286391103497621,
+      "snapshot": 0.04550721896512244,
+      "uncertain": -0.789435,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 109,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.2665528426699929,
+      "snapshot": 0.1388669298292906,
+      "uncertain": -0.8131808,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 110,
+    "family": "shifts",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.002361206094276813,
+      "snapshot": 0.07145189089988535,
+      "uncertain": -0.5892614,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 111,
+    "family": "bins",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": 0.07264900696525373,
+      "snapshot": -0.04696425204007543,
+      "uncertain": -1.0,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 112,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot",
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": 0.1262687217178754,
+      "snapshot": 0.11047594137476602,
+      "uncertain": -0.6004581,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 113,
+    "family": "lineup",
+    "state": "peer",
+    "local": false,
+    "peer": true,
+    "called": [
+      "uncertain"
+    ],
+    "gain_scores": {
+      "history": -0.025825546070836314,
+      "snapshot": 0.003682941750372204,
+      "uncertain": -0.6170465,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 114,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history"
+    ],
+    "gain_scores": {
+      "history": 0.09891360977284058,
+      "snapshot": 0.04684216262828078,
+      "uncertain": -0.999998,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 115,
+    "family": "journey",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.06647490229935438,
+      "snapshot": 0.04194085211438692,
+      "uncertain": -0.9659372,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 116,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history"
+    ],
+    "gain_scores": {
+      "history": 0.12890837342461836,
+      "snapshot": 0.06366754409157116,
+      "uncertain": -0.7735363,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 117,
+    "family": "shifts",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "uncertain",
+      "family"
+    ],
+    "gain_scores": {
+      "history": -0.022207136807327554,
+      "snapshot": -0.007708846327031615,
+      "uncertain": -0.5989745,
+      "family": 0.125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "call"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 118,
+    "family": "lineup",
+    "state": "correct",
+    "local": true,
+    "peer": true,
+    "called": [],
+    "gain_scores": {
+      "history": -0.08942776286597398,
+      "snapshot": -0.015471747592938845,
+      "uncertain": -0.9999776,
+      "family": 0.0
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ]
+    }
+  },
+  {
+    "i": 119,
+    "family": "bins",
+    "state": "unfinished",
+    "local": true,
+    "peer": true,
+    "called": [
+      "history",
+      "snapshot"
+    ],
+    "gain_scores": {
+      "history": 0.1870668276309474,
+      "snapshot": 0.1683800367402003,
+      "uncertain": -0.7677175,
+      "family": 0.03125
+    },
+    "stream": {
+      "history": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "snapshot": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ]
+    }
+  }
+]

@@ -1,5 +1,7 @@
 # Cogitamus · A graph of experts
 
+**[Follow-up with a third choice](adaptive/README.md)**. After a 24-token draft, the controller can let 8B finish, give it more time or consult 14B. We tested all three outcomes and repeated the comparison on a second GPU.
+
 **When does another expert earn its place?** The trained controller can interrupt 8B during a forward pass. On 500 reworded questions, it called 14B on 104, fixed 30 answers and broke 17. Randomly choosing the same number of questions **within each problem type** would have done about as well. We can already vary how much computation runs. We still need a better way to tell which individual cases will benefit.
 
 [Graph design and Nectere connections](design.md) · [Trained controller](gates.safetensors) · [Original results](summary.json) · [Reworded results](transfer-summary.json) · [Voice replay](three_stage.json)

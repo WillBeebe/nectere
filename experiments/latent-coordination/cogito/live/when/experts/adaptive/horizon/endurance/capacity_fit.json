@@ -1,0 +1,102 @@
+{
+  "records": {
+    "small": {
+      "shape": [
+        23,
+        24,
+        16,
+        2
+      ],
+      "n": 1010,
+      "runs": [
+        {
+          "seed": 44,
+          "step": 14,
+          "fit_loss": 0.20901529490947723,
+          "cal_loss": 0.24656932055950165
+        },
+        {
+          "seed": 45,
+          "step": 16,
+          "fit_loss": 0.20669546723365784,
+          "cal_loss": 0.2575550079345703
+        },
+        {
+          "seed": 46,
+          "step": 18,
+          "fit_loss": 0.19161328673362732,
+          "cal_loss": 0.2593599855899811
+        },
+        {
+          "seed": 47,
+          "step": 22,
+          "fit_loss": 0.18456624448299408,
+          "cal_loss": 0.25563061237335205
+        },
+        {
+          "seed": 48,
+          "step": 13,
+          "fit_loss": 0.20773081481456757,
+          "cal_loss": 0.250410258769989
+        }
+      ],
+      "seconds": 0.08858312497613952,
+      "float32_bytes": 4040,
+      "saved": "98201cb76878c18dee64a0c6e57325500b62f42f8d43f93259625f1dd9fbd349"
+    },
+    "million": {
+      "shape": [
+        23,
+        1028,
+        946,
+        2
+      ],
+      "n": 1000000,
+      "runs": [
+        {
+          "seed": 44,
+          "step": 25,
+          "fit_loss": 0.21049365401268005,
+          "cal_loss": 0.2734622359275818
+        },
+        {
+          "seed": 45,
+          "step": 32,
+          "fit_loss": 0.21224245429039001,
+          "cal_loss": 0.2815309166908264
+        },
+        {
+          "seed": 46,
+          "step": 33,
+          "fit_loss": 0.20149359107017517,
+          "cal_loss": 0.27297621965408325
+        },
+        {
+          "seed": 47,
+          "step": 24,
+          "fit_loss": 0.2424168884754181,
+          "cal_loss": 0.28143075108528137
+        },
+        {
+          "seed": 48,
+          "step": 36,
+          "fit_loss": 0.18144384026527405,
+          "cal_loss": 0.27764496207237244
+        }
+      ],
+      "seconds": 1.4961352499667555,
+      "float32_bytes": 4000000,
+      "saved": "02f32fd94ca8b7524c78d1e677336a73ed79b2e612634fba4c510d226c520291"
+    }
+  },
+  "numpy": "2.5.5",
+  "system": "arm64",
+  "inputs": {
+    "capacity.py": "a37478fd0f36c387790bb4499b67c751f814b02c1bfe67b2427e591c77429963",
+    "CAPACITY.md": "225e3da896b64d769e394abbc194ac1d2d355f00863ab67d2617636bc1ccabd7",
+    "8b_fit.json": "c9c088cef0f4f3cf3c4bf7b304f73a34cdf46af9df5b2fe50c19a463dd7c683b",
+    "14b_fit.json": "ae531fe563c053c663a3553ffd978dbfdfe3804671cec02e8a9846b7dda53928",
+    "controller.py": "6978a0bfb8cf38d0bd71341cd691b67066b2ccca61464c7a249f1308604dd612",
+    "panel.py": "1599cac84e48e2b22110ba78a87a72f07e6ede3c76e9724b120ed70eb67b667a"
+  }
+}

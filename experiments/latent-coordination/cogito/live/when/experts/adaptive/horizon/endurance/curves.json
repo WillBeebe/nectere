@@ -1,0 +1,1848 @@
+{
+  "overall": {
+    "n": 120,
+    "local": [
+      {
+        "cap": 1024,
+        "n": 120,
+        "correct": 11,
+        "active": 120,
+        "valid": 0,
+        "explicit": 0,
+        "malformed": 0,
+        "probe_disagrees": 0,
+        "gained": null,
+        "lost": null,
+        "tokens": 122880,
+        "median": 1024.0
+      },
+      {
+        "cap": 2048,
+        "n": 120,
+        "correct": 14,
+        "active": 120,
+        "valid": 0,
+        "explicit": 0,
+        "malformed": 0,
+        "probe_disagrees": 0,
+        "gained": 3,
+        "lost": 0,
+        "tokens": 245760,
+        "median": 2048.0
+      },
+      {
+        "cap": 4096,
+        "n": 120,
+        "correct": 56,
+        "active": 120,
+        "valid": 0,
+        "explicit": 0,
+        "malformed": 0,
+        "probe_disagrees": 0,
+        "gained": 44,
+        "lost": 2,
+        "tokens": 491520,
+        "median": 4096.0
+      },
+      {
+        "cap": 8192,
+        "n": 120,
+        "correct": 84,
+        "active": 75,
+        "valid": 3,
+        "explicit": 3,
+        "malformed": 42,
+        "probe_disagrees": 0,
+        "gained": 29,
+        "lost": 1,
+        "tokens": 908898,
+        "median": 8192.0
+      },
+      {
+        "cap": 16384,
+        "n": 120,
+        "correct": 110,
+        "active": 34,
+        "valid": 3,
+        "explicit": 3,
+        "malformed": 83,
+        "probe_disagrees": 0,
+        "gained": 26,
+        "lost": 0,
+        "tokens": 1370183,
+        "median": 11659.0
+      },
+      {
+        "cap": 32768,
+        "n": 120,
+        "correct": 111,
+        "active": 9,
+        "valid": 3,
+        "explicit": 3,
+        "malformed": 108,
+        "probe_disagrees": 0,
+        "gained": 1,
+        "lost": 0,
+        "tokens": 1627323,
+        "median": 11659.0
+      }
+    ],
+    "peer": [
+      {
+        "cap": 1024,
+        "n": 120,
+        "correct": 15,
+        "active": 120,
+        "valid": 0,
+        "explicit": 0,
+        "malformed": 0,
+        "probe_disagrees": 0,
+        "gained": null,
+        "lost": null,
+        "tokens": 122880,
+        "median": 1024.0
+      },
+      {
+        "cap": 2048,
+        "n": 120,
+        "correct": 24,
+        "active": 120,
+        "valid": 0,
+        "explicit": 0,
+        "malformed": 0,
+        "probe_disagrees": 0,
+        "gained": 12,
+        "lost": 3,
+        "tokens": 245760,
+        "median": 2048.0
+      },
+      {
+        "cap": 4096,
+        "n": 120,
+        "correct": 67,
+        "active": 108,
+        "valid": 1,
+        "explicit": 1,
+        "malformed": 11,
+        "probe_disagrees": 0,
+        "gained": 45,
+        "lost": 2,
+        "tokens": 485784,
+        "median": 4096.0
+      },
+      {
+        "cap": 8192,
+        "n": 120,
+        "correct": 98,
+        "active": 66,
+        "valid": 3,
+        "explicit": 3,
+        "malformed": 51,
+        "probe_disagrees": 0,
+        "gained": 31,
+        "lost": 0,
+        "tokens": 834704,
+        "median": 8192.0
+      },
+      {
+        "cap": 16384,
+        "n": 120,
+        "correct": 113,
+        "active": 15,
+        "valid": 10,
+        "explicit": 10,
+        "malformed": 95,
+        "probe_disagrees": 0,
+        "gained": 16,
+        "lost": 1,
+        "tokens": 1186123,
+        "median": 9502.5
+      },
+      {
+        "cap": 32768,
+        "n": 120,
+        "correct": 119,
+        "active": 1,
+        "valid": 11,
+        "explicit": 11,
+        "malformed": 108,
+        "probe_disagrees": 0,
+        "gained": 6,
+        "lost": 0,
+        "tokens": 1274648,
+        "median": 9502.5
+      }
+    ],
+    "paired": [
+      {
+        "cap": 1024,
+        "readout": {
+          "both": 8,
+          "only8": 3,
+          "only14": 7,
+          "neither": 102
+        },
+        "explicit": {
+          "both": 0,
+          "only8": 0,
+          "only14": 0,
+          "neither": 120
+        },
+        "status": {
+          "unfinished": 100,
+          "correct": 11,
+          "peer": 9
+        }
+      },
+      {
+        "cap": 2048,
+        "readout": {
+          "both": 11,
+          "only8": 3,
+          "only14": 13,
+          "neither": 93
+        },
+        "explicit": {
+          "both": 0,
+          "only8": 0,
+          "only14": 0,
+          "neither": 120
+        },
+        "status": {
+          "unfinished": 97,
+          "correct": 14,
+          "peer": 9
+        }
+      },
+      {
+        "cap": 4096,
+        "readout": {
+          "both": 43,
+          "only8": 13,
+          "only14": 24,
+          "neither": 40
+        },
+        "explicit": {
+          "both": 0,
+          "only8": 0,
+          "only14": 1,
+          "neither": 119
+        },
+        "status": {
+          "correct": 56,
+          "unfinished": 55,
+          "peer": 9
+        }
+      },
+      {
+        "cap": 8192,
+        "readout": {
+          "both": 76,
+          "only8": 8,
+          "only14": 22,
+          "neither": 14
+        },
+        "explicit": {
+          "both": 0,
+          "only8": 3,
+          "only14": 3,
+          "neither": 114
+        },
+        "status": {
+          "correct": 84,
+          "unfinished": 27,
+          "peer": 9
+        }
+      },
+      {
+        "cap": 16384,
+        "readout": {
+          "both": 105,
+          "only8": 5,
+          "only14": 8,
+          "neither": 2
+        },
+        "explicit": {
+          "both": 0,
+          "only8": 3,
+          "only14": 10,
+          "neither": 107
+        },
+        "status": {
+          "correct": 110,
+          "peer": 9,
+          "unfinished": 1
+        }
+      },
+      {
+        "cap": 32768,
+        "readout": {
+          "both": 110,
+          "only8": 1,
+          "only14": 9,
+          "neither": 0
+        },
+        "explicit": {
+          "both": 0,
+          "only8": 3,
+          "only14": 11,
+          "neither": 106
+        },
+        "status": {
+          "correct": 111,
+          "peer": 9
+        }
+      }
+    ]
+  },
+  "families": {
+    "lineup": {
+      "n": 24,
+      "local": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 2,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 2,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 10,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 9,
+          "lost": 1,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 16,
+          "active": 12,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 12,
+          "probe_disagrees": 0,
+          "gained": 6,
+          "lost": 0,
+          "tokens": 178752,
+          "median": 7957.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 21,
+          "active": 3,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 21,
+          "probe_disagrees": 0,
+          "gained": 5,
+          "lost": 0,
+          "tokens": 235196,
+          "median": 8203.0
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 21,
+          "active": 0,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 24,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 256248,
+          "median": 8203.0
+        }
+      ],
+      "peer": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 3,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 3,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 1,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 10,
+          "active": 22,
+          "valid": 1,
+          "explicit": 1,
+          "malformed": 1,
+          "probe_disagrees": 0,
+          "gained": 7,
+          "lost": 0,
+          "tokens": 97884,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 18,
+          "active": 11,
+          "valid": 2,
+          "explicit": 2,
+          "malformed": 11,
+          "probe_disagrees": 0,
+          "gained": 8,
+          "lost": 0,
+          "tokens": 168152,
+          "median": 7413.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 21,
+          "active": 3,
+          "valid": 2,
+          "explicit": 2,
+          "malformed": 19,
+          "probe_disagrees": 0,
+          "gained": 3,
+          "lost": 0,
+          "tokens": 213588,
+          "median": 7413.0
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 23,
+          "active": 0,
+          "valid": 2,
+          "explicit": 2,
+          "malformed": 22,
+          "probe_disagrees": 0,
+          "gained": 2,
+          "lost": 0,
+          "tokens": 229187,
+          "median": 7413.0
+        }
+      ],
+      "paired": [
+        {
+          "cap": 1024,
+          "readout": {
+            "both": 1,
+            "only8": 1,
+            "only14": 2,
+            "neither": 20
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 19,
+            "correct": 2,
+            "peer": 3
+          }
+        },
+        {
+          "cap": 2048,
+          "readout": {
+            "both": 2,
+            "only8": 0,
+            "only14": 1,
+            "neither": 21
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 19,
+            "correct": 2,
+            "peer": 3
+          }
+        },
+        {
+          "cap": 4096,
+          "readout": {
+            "both": 7,
+            "only8": 3,
+            "only14": 3,
+            "neither": 11
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 1,
+            "neither": 23
+          },
+          "status": {
+            "correct": 10,
+            "unfinished": 11,
+            "peer": 3
+          }
+        },
+        {
+          "cap": 8192,
+          "readout": {
+            "both": 14,
+            "only8": 2,
+            "only14": 4,
+            "neither": 4
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 2,
+            "neither": 22
+          },
+          "status": {
+            "correct": 16,
+            "unfinished": 5,
+            "peer": 3
+          }
+        },
+        {
+          "cap": 16384,
+          "readout": {
+            "both": 19,
+            "only8": 2,
+            "only14": 2,
+            "neither": 1
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 2,
+            "neither": 22
+          },
+          "status": {
+            "correct": 21,
+            "peer": 3
+          }
+        },
+        {
+          "cap": 32768,
+          "readout": {
+            "both": 20,
+            "only8": 1,
+            "only14": 3,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 2,
+            "neither": 22
+          },
+          "status": {
+            "correct": 21,
+            "peer": 3
+          }
+        }
+      ]
+    },
+    "shifts": {
+      "n": 24,
+      "local": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 2,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 3,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 5,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 3,
+          "lost": 1,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 8,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 3,
+          "lost": 0,
+          "tokens": 196608,
+          "median": 8192.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 20,
+          "active": 20,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 4,
+          "probe_disagrees": 0,
+          "gained": 12,
+          "lost": 0,
+          "tokens": 384446,
+          "median": 16384.0
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 21,
+          "active": 4,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 20,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 0,
+          "tokens": 526558,
+          "median": 19705.0
+        }
+      ],
+      "peer": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 2,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 3,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 5,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 3,
+          "lost": 1,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 15,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 10,
+          "lost": 0,
+          "tokens": 196608,
+          "median": 8192.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 20,
+          "active": 11,
+          "valid": 5,
+          "explicit": 5,
+          "malformed": 8,
+          "probe_disagrees": 0,
+          "gained": 6,
+          "lost": 1,
+          "tokens": 365461,
+          "median": 15942.5
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 24,
+          "active": 1,
+          "valid": 6,
+          "explicit": 6,
+          "malformed": 17,
+          "probe_disagrees": 0,
+          "gained": 4,
+          "lost": 0,
+          "tokens": 436364,
+          "median": 15942.5
+        }
+      ],
+      "paired": [
+        {
+          "cap": 1024,
+          "readout": {
+            "both": 1,
+            "only8": 1,
+            "only14": 1,
+            "neither": 21
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 19,
+            "peer": 3,
+            "correct": 2
+          }
+        },
+        {
+          "cap": 2048,
+          "readout": {
+            "both": 3,
+            "only8": 0,
+            "only14": 0,
+            "neither": 21
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 18,
+            "peer": 3,
+            "correct": 3
+          }
+        },
+        {
+          "cap": 4096,
+          "readout": {
+            "both": 2,
+            "only8": 3,
+            "only14": 3,
+            "neither": 16
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 16,
+            "peer": 3,
+            "correct": 5
+          }
+        },
+        {
+          "cap": 8192,
+          "readout": {
+            "both": 5,
+            "only8": 3,
+            "only14": 10,
+            "neither": 6
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 13,
+            "peer": 3,
+            "correct": 8
+          }
+        },
+        {
+          "cap": 16384,
+          "readout": {
+            "both": 17,
+            "only8": 3,
+            "only14": 3,
+            "neither": 1
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 5,
+            "neither": 19
+          },
+          "status": {
+            "correct": 20,
+            "peer": 3,
+            "unfinished": 1
+          }
+        },
+        {
+          "cap": 32768,
+          "readout": {
+            "both": 21,
+            "only8": 0,
+            "only14": 3,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 6,
+            "neither": 18
+          },
+          "status": {
+            "correct": 21,
+            "peer": 3
+          }
+        }
+      ]
+    },
+    "marbles": {
+      "n": 24,
+      "local": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 1,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 2,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 10,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 8,
+          "lost": 0,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 18,
+          "active": 11,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 13,
+          "probe_disagrees": 0,
+          "gained": 8,
+          "lost": 0,
+          "tokens": 180181,
+          "median": 7550.5
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 22,
+          "active": 2,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 22,
+          "probe_disagrees": 0,
+          "gained": 4,
+          "lost": 0,
+          "tokens": 215951,
+          "median": 7550.5
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 22,
+          "active": 2,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 22,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 248719,
+          "median": 7550.5
+        }
+      ],
+      "peer": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 1,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 1,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 11,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 10,
+          "lost": 0,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 20,
+          "active": 6,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 18,
+          "probe_disagrees": 0,
+          "gained": 9,
+          "lost": 0,
+          "tokens": 164428,
+          "median": 6378.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 24,
+          "active": 0,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 24,
+          "probe_disagrees": 0,
+          "gained": 4,
+          "lost": 0,
+          "tokens": 175060,
+          "median": 6378.0
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 24,
+          "active": 0,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 24,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 175060,
+          "median": 6378.0
+        }
+      ],
+      "paired": [
+        {
+          "cap": 1024,
+          "readout": {
+            "both": 1,
+            "only8": 0,
+            "only14": 0,
+            "neither": 23
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 1,
+            "unfinished": 21,
+            "peer": 2
+          }
+        },
+        {
+          "cap": 2048,
+          "readout": {
+            "both": 1,
+            "only8": 1,
+            "only14": 0,
+            "neither": 22
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 2,
+            "unfinished": 20,
+            "peer": 2
+          }
+        },
+        {
+          "cap": 4096,
+          "readout": {
+            "both": 7,
+            "only8": 3,
+            "only14": 4,
+            "neither": 10
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 10,
+            "unfinished": 12,
+            "peer": 2
+          }
+        },
+        {
+          "cap": 8192,
+          "readout": {
+            "both": 17,
+            "only8": 1,
+            "only14": 3,
+            "neither": 3
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 18,
+            "unfinished": 4,
+            "peer": 2
+          }
+        },
+        {
+          "cap": 16384,
+          "readout": {
+            "both": 22,
+            "only8": 0,
+            "only14": 2,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 22,
+            "peer": 2
+          }
+        },
+        {
+          "cap": 32768,
+          "readout": {
+            "both": 22,
+            "only8": 0,
+            "only14": 2,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 22,
+            "peer": 2
+          }
+        }
+      ]
+    },
+    "journey": {
+      "n": 24,
+      "local": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 3,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 4,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 16,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 12,
+          "lost": 0,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 19,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 4,
+          "lost": 1,
+          "tokens": 196608,
+          "median": 8192.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 23,
+          "active": 9,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 15,
+          "probe_disagrees": 0,
+          "gained": 4,
+          "lost": 0,
+          "tokens": 364899,
+          "median": 15709.5
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 23,
+          "active": 3,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 21,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 426107,
+          "median": 15709.5
+        }
+      ],
+      "peer": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 4,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 13,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 9,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 18,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 6,
+          "lost": 1,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 21,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 3,
+          "lost": 0,
+          "tokens": 196608,
+          "median": 8192.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 24,
+          "active": 1,
+          "valid": 2,
+          "explicit": 2,
+          "malformed": 21,
+          "probe_disagrees": 0,
+          "gained": 3,
+          "lost": 0,
+          "tokens": 322292,
+          "median": 13241.0
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 24,
+          "active": 0,
+          "valid": 2,
+          "explicit": 2,
+          "malformed": 22,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 324315,
+          "median": 13241.0
+        }
+      ],
+      "paired": [
+        {
+          "cap": 1024,
+          "readout": {
+            "both": 2,
+            "only8": 1,
+            "only14": 2,
+            "neither": 19
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 20,
+            "correct": 3,
+            "peer": 1
+          }
+        },
+        {
+          "cap": 2048,
+          "readout": {
+            "both": 3,
+            "only8": 1,
+            "only14": 10,
+            "neither": 10
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 19,
+            "correct": 4,
+            "peer": 1
+          }
+        },
+        {
+          "cap": 4096,
+          "readout": {
+            "both": 12,
+            "only8": 4,
+            "only14": 6,
+            "neither": 2
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 16,
+            "unfinished": 7,
+            "peer": 1
+          }
+        },
+        {
+          "cap": 8192,
+          "readout": {
+            "both": 17,
+            "only8": 2,
+            "only14": 4,
+            "neither": 1
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "correct": 19,
+            "unfinished": 4,
+            "peer": 1
+          }
+        },
+        {
+          "cap": 16384,
+          "readout": {
+            "both": 23,
+            "only8": 0,
+            "only14": 1,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 2,
+            "neither": 22
+          },
+          "status": {
+            "correct": 23,
+            "peer": 1
+          }
+        },
+        {
+          "cap": 32768,
+          "readout": {
+            "both": 23,
+            "only8": 0,
+            "only14": 1,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 2,
+            "neither": 22
+          },
+          "status": {
+            "correct": 23,
+            "peer": 1
+          }
+        }
+      ]
+    },
+    "bins": {
+      "n": 24,
+      "local": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 3,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 3,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 15,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 12,
+          "lost": 0,
+          "tokens": 98304,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 23,
+          "active": 4,
+          "valid": 3,
+          "explicit": 3,
+          "malformed": 17,
+          "probe_disagrees": 0,
+          "gained": 8,
+          "lost": 0,
+          "tokens": 156749,
+          "median": 7113.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 24,
+          "active": 0,
+          "valid": 3,
+          "explicit": 3,
+          "malformed": 21,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 0,
+          "tokens": 169691,
+          "median": 7113.0
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 24,
+          "active": 0,
+          "valid": 3,
+          "explicit": 3,
+          "malformed": 21,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 169691,
+          "median": 7113.0
+        }
+      ],
+      "peer": [
+        {
+          "cap": 1024,
+          "n": 24,
+          "correct": 5,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": null,
+          "lost": null,
+          "tokens": 24576,
+          "median": 1024.0
+        },
+        {
+          "cap": 2048,
+          "n": 24,
+          "correct": 4,
+          "active": 24,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 0,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 2,
+          "tokens": 49152,
+          "median": 2048.0
+        },
+        {
+          "cap": 4096,
+          "n": 24,
+          "correct": 23,
+          "active": 14,
+          "valid": 0,
+          "explicit": 0,
+          "malformed": 10,
+          "probe_disagrees": 0,
+          "gained": 19,
+          "lost": 0,
+          "tokens": 92988,
+          "median": 4096.0
+        },
+        {
+          "cap": 8192,
+          "n": 24,
+          "correct": 24,
+          "active": 1,
+          "valid": 1,
+          "explicit": 1,
+          "malformed": 22,
+          "probe_disagrees": 0,
+          "gained": 1,
+          "lost": 0,
+          "tokens": 108908,
+          "median": 4195.0
+        },
+        {
+          "cap": 16384,
+          "n": 24,
+          "correct": 24,
+          "active": 0,
+          "valid": 1,
+          "explicit": 1,
+          "malformed": 23,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 109722,
+          "median": 4195.0
+        },
+        {
+          "cap": 32768,
+          "n": 24,
+          "correct": 24,
+          "active": 0,
+          "valid": 1,
+          "explicit": 1,
+          "malformed": 23,
+          "probe_disagrees": 0,
+          "gained": 0,
+          "lost": 0,
+          "tokens": 109722,
+          "median": 4195.0
+        }
+      ],
+      "paired": [
+        {
+          "cap": 1024,
+          "readout": {
+            "both": 3,
+            "only8": 0,
+            "only14": 2,
+            "neither": 19
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 21,
+            "correct": 3
+          }
+        },
+        {
+          "cap": 2048,
+          "readout": {
+            "both": 2,
+            "only8": 1,
+            "only14": 2,
+            "neither": 19
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 21,
+            "correct": 3
+          }
+        },
+        {
+          "cap": 4096,
+          "readout": {
+            "both": 15,
+            "only8": 0,
+            "only14": 8,
+            "neither": 1
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 0,
+            "only14": 0,
+            "neither": 24
+          },
+          "status": {
+            "unfinished": 9,
+            "correct": 15
+          }
+        },
+        {
+          "cap": 8192,
+          "readout": {
+            "both": 23,
+            "only8": 0,
+            "only14": 1,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 3,
+            "only14": 1,
+            "neither": 20
+          },
+          "status": {
+            "correct": 23,
+            "unfinished": 1
+          }
+        },
+        {
+          "cap": 16384,
+          "readout": {
+            "both": 24,
+            "only8": 0,
+            "only14": 0,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 3,
+            "only14": 1,
+            "neither": 20
+          },
+          "status": {
+            "correct": 24
+          }
+        },
+        {
+          "cap": 32768,
+          "readout": {
+            "both": 24,
+            "only8": 0,
+            "only14": 0,
+            "neither": 0
+          },
+          "explicit": {
+            "both": 0,
+            "only8": 3,
+            "only14": 1,
+            "neither": 20
+          },
+          "status": {
+            "correct": 24
+          }
+        }
+      ]
+    }
+  },
+  "batches": {
+    "8b": [
+      {
+        "cap": 1024,
+        "n": 120,
+        "extra": 122880,
+        "seconds": 21.901
+      },
+      {
+        "cap": 2048,
+        "n": 120,
+        "extra": 122880,
+        "seconds": 23.213
+      },
+      {
+        "cap": 4096,
+        "n": 120,
+        "extra": 245760,
+        "seconds": 54.384
+      },
+      {
+        "cap": 8192,
+        "n": 120,
+        "extra": 417378,
+        "seconds": 176.098
+      },
+      {
+        "cap": 16384,
+        "n": 75,
+        "extra": 461285,
+        "seconds": 397.797
+      },
+      {
+        "cap": 32768,
+        "n": 34,
+        "extra": 257140,
+        "seconds": 508.5
+      }
+    ],
+    "14b": [
+      {
+        "cap": 1024,
+        "n": 120,
+        "extra": 122880,
+        "seconds": 17.349
+      },
+      {
+        "cap": 2048,
+        "n": 120,
+        "extra": 122880,
+        "seconds": 21.601
+      },
+      {
+        "cap": 4096,
+        "n": 120,
+        "extra": 240024,
+        "seconds": 76.199
+      },
+      {
+        "cap": 8192,
+        "n": 108,
+        "extra": 348920,
+        "seconds": 218.589
+      },
+      {
+        "cap": 16384,
+        "n": 66,
+        "extra": 351419,
+        "seconds": 438.203
+      },
+      {
+        "cap": 32768,
+        "n": 15,
+        "extra": 88525,
+        "seconds": 283.311
+      }
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "observed": {
+    "correct": 791,
+    "tokens8": 395340,
+    "tokens14": 14658,
+    "calls": 40,
+    "peer_only_found": 1,
+    "asked_while_wrong": 22,
+    "fixed_vs_full8": 1,
+    "lost_vs_full8": 0,
+    "early_losses": 0,
+    "weighted_tokens": 420991.5
+  },
+  "minus_full8": {
+    "n": 800,
+    "stems": 720,
+    "difference": 1,
+    "ci95": [
+      0.0,
+      3.034134007585335
+    ]
+  },
+  "minus_full14": {
+    "n": 800,
+    "stems": 720,
+    "difference": -2,
+    "ci95": [
+      -8.111533586818759,
+      4.981320049813201
+    ]
+  }
+}

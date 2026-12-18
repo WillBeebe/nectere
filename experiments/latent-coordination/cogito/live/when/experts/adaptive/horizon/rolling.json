@@ -1,0 +1,125 @@
+{
+  "all": {
+    "recheck": {
+      "n": 800,
+      "correct": 791,
+      "early_stops": 116,
+      "counts": {
+        "ask_256": 26,
+        "ask_512": 14,
+        "continue_4096": 192,
+        "finish_256": 452,
+        "finish_512": 39,
+        "finish_1024": 7,
+        "finish_2048": 70
+      },
+      "calls": 40,
+      "tokens8": 395340,
+      "tokens14": 14658,
+      "weighted_tokens": 420991.5
+    },
+    "single": {
+      "n": 800,
+      "correct": 790,
+      "early_stops": 0,
+      "counts": {
+        "ask_256": 26,
+        "continue_4096": 322,
+        "finish_256": 452
+      },
+      "calls": 26,
+      "tokens8": 552526,
+      "tokens14": 9771,
+      "weighted_tokens": 569625.25
+    }
+  },
+  "ordinary": {
+    "recheck": {
+      "n": 640,
+      "correct": 633,
+      "early_stops": 0,
+      "counts": {
+        "ask_256": 26,
+        "ask_512": 14,
+        "continue_4096": 148,
+        "finish_256": 452
+      },
+      "calls": 40,
+      "tokens8": 142203,
+      "tokens14": 14658,
+      "weighted_tokens": 167854.5
+    },
+    "single": {
+      "n": 640,
+      "correct": 632,
+      "early_stops": 0,
+      "counts": {
+        "ask_256": 26,
+        "continue_4096": 162,
+        "finish_256": 452
+      },
+      "calls": 26,
+      "tokens8": 158366,
+      "tokens14": 9771,
+      "weighted_tokens": 175465.25
+    }
+  },
+  "paired": {
+    "recheck": {
+      "n": 80,
+      "correct": 80,
+      "early_stops": 55,
+      "counts": {
+        "continue_4096": 25,
+        "finish_512": 35,
+        "finish_1024": 6,
+        "finish_2048": 14
+      },
+      "calls": 0,
+      "tokens8": 83682,
+      "tokens14": 0,
+      "weighted_tokens": 83682.0
+    },
+    "single": {
+      "n": 80,
+      "correct": 80,
+      "early_stops": 0,
+      "counts": {
+        "continue_4096": 80
+      },
+      "calls": 0,
+      "tokens8": 141372,
+      "tokens14": 0,
+      "weighted_tokens": 141372.0
+    }
+  },
+  "challenge": {
+    "recheck": {
+      "n": 80,
+      "correct": 78,
+      "early_stops": 61,
+      "counts": {
+        "continue_4096": 19,
+        "finish_512": 4,
+        "finish_1024": 1,
+        "finish_2048": 56
+      },
+      "calls": 0,
+      "tokens8": 169455,
+      "tokens14": 0,
+      "weighted_tokens": 169455.0
+    },
+    "single": {
+      "n": 80,
+      "correct": 78,
+      "early_stops": 0,
+      "counts": {
+        "continue_4096": 80
+      },
+      "calls": 0,
+      "tokens8": 252788,
+      "tokens14": 0,
+      "weighted_tokens": 252788.0
+    }
+  }
+}

@@ -1,0 +1,489 @@
+{
+  "initial": 15,
+  "correct": 18,
+  "explicit": 0,
+  "valid": 0,
+  "loose_valid": 3,
+  "loose_right": 3,
+  "tokens8": 216934,
+  "tokens14": 47578,
+  "n": 20,
+  "calls": 3,
+  "exits": {
+    "finish_4096": 6,
+    "finish_32768": 1,
+    "finish_8192": 6,
+    "finish_16384": 4,
+    "call_32768": 2,
+    "call_16384": 1
+  },
+  "weighted": 300195.5,
+  "hashes": {
+    "live_8b.json": "bd88b7b94b9e73d9cca1b522ab414a3d57a2168a5027e079da13fab96e9a5391",
+    "live_14b.json": "5b0cfa3f332f38839efe7bed871df89320780a7c0711c58b1c329f28a88d940e",
+    "weights.json": "4031feec102bb14d12f138689b7238bdc8d27b46f6ddddb46d6abad17c8f994d",
+    "live.py": "4d194ea44f0ebe164a609886b368b542b1de8f290a92727dc16d1ec6c8fb2909"
+  },
+  "records": [
+    {
+      "i": 0,
+      "family": "marbles",
+      "path": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 4096,
+      "tokens14": 0
+    },
+    {
+      "i": 1,
+      "family": "journey",
+      "path": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 4096,
+      "tokens14": 0
+    },
+    {
+      "i": 2,
+      "family": "shifts",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 21225,
+      "tokens14": 0
+    },
+    {
+      "i": 3,
+      "family": "bins",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": true,
+      "loose_right": true,
+      "tokens8": 7752,
+      "tokens14": 0
+    },
+    {
+      "i": 4,
+      "family": "journey",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 11472,
+      "tokens14": 0
+    },
+    {
+      "i": 5,
+      "family": "marbles",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "initial": false,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 7617,
+      "tokens14": 0
+    },
+    {
+      "i": 6,
+      "family": "bins",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "initial": false,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 14713,
+      "tokens14": 0
+    },
+    {
+      "i": 7,
+      "family": "journey",
+      "path": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 4096,
+      "tokens14": 0
+    },
+    {
+      "i": 8,
+      "family": "marbles",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 9011,
+      "tokens14": 0
+    },
+    {
+      "i": 9,
+      "family": "bins",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "initial": false,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": true,
+      "loose_right": true,
+      "tokens8": 6456,
+      "tokens14": 0
+    },
+    {
+      "i": 10,
+      "family": "journey",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "finish"
+        ]
+      ],
+      "initial": false,
+      "correct": false,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 15267,
+      "tokens14": 0
+    },
+    {
+      "i": 11,
+      "family": "bins",
+      "path": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 4096,
+      "tokens14": 0
+    },
+    {
+      "i": 12,
+      "family": "lineup",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": false,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 8192,
+      "tokens14": 0
+    },
+    {
+      "i": 13,
+      "family": "marbles",
+      "path": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 4096,
+      "tokens14": 0
+    },
+    {
+      "i": 14,
+      "family": "shifts",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "call"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 27997,
+      "tokens14": 15666
+    },
+    {
+      "i": 15,
+      "family": "lineup",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 8192,
+      "tokens14": 0
+    },
+    {
+      "i": 16,
+      "family": "shifts",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "wait"
+        ],
+        [
+          32768,
+          "call"
+        ]
+      ],
+      "initial": false,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": true,
+      "loose_right": true,
+      "tokens8": 32768,
+      "tokens14": 14639
+    },
+    {
+      "i": 17,
+      "family": "lineup",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 5312,
+      "tokens14": 0
+    },
+    {
+      "i": 18,
+      "family": "shifts",
+      "path": [
+        [
+          4096,
+          "wait"
+        ],
+        [
+          8192,
+          "wait"
+        ],
+        [
+          16384,
+          "call"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 16384,
+      "tokens14": 17273
+    },
+    {
+      "i": 19,
+      "family": "lineup",
+      "path": [
+        [
+          4096,
+          "finish"
+        ]
+      ],
+      "initial": true,
+      "correct": true,
+      "valid": false,
+      "explicit": false,
+      "loose_valid": false,
+      "loose_right": false,
+      "tokens8": 4096,
+      "tokens14": 0
+    }
+  ]
+}

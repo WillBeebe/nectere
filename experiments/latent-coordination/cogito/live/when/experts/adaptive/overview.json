@@ -1,0 +1,284 @@
+{
+  "pooled": {
+    "graph": {
+      "n": 1600,
+      "correct": 846,
+      "repaired": 204,
+      "spoiled": 68,
+      "kept_correct": 136,
+      "still_wrong": 310,
+      "counts": [
+        882,
+        319,
+        399
+      ],
+      "generated_8b": 58578,
+      "generated_14b": 35088
+    },
+    "matched_snapshot": {
+      "n": 1600,
+      "correct": 811,
+      "repaired": 196,
+      "spoiled": 95,
+      "kept_correct": 138,
+      "still_wrong": 289,
+      "counts": [
+        882,
+        319,
+        399
+      ],
+      "generated_8b": 58549,
+      "generated_14b": 35045
+    },
+    "snapshot": {
+      "n": 1600,
+      "correct": 810,
+      "repaired": 191,
+      "spoiled": 91,
+      "kept_correct": 144,
+      "still_wrong": 314,
+      "counts": [
+        860,
+        465,
+        275
+      ],
+      "generated_8b": 67891,
+      "generated_14b": 24133
+    },
+    "always_short": {
+      "n": 1600,
+      "correct": 710,
+      "repaired": 0,
+      "spoiled": 0,
+      "kept_correct": 0,
+      "still_wrong": 0,
+      "counts": [
+        1600,
+        0,
+        0
+      ],
+      "generated_8b": 38400,
+      "generated_14b": 0
+    },
+    "always_long": {
+      "n": 1600,
+      "correct": 803,
+      "repaired": 221,
+      "spoiled": 128,
+      "kept_correct": 582,
+      "still_wrong": 669,
+      "counts": [
+        0,
+        1600,
+        0
+      ],
+      "generated_8b": 140386,
+      "generated_14b": 0
+    },
+    "always_14b": {
+      "n": 1600,
+      "correct": 830,
+      "repaired": 351,
+      "spoiled": 231,
+      "kept_correct": 479,
+      "still_wrong": 539,
+      "counts": [
+        0,
+        0,
+        1600
+      ],
+      "generated_8b": 38400,
+      "generated_14b": 140551
+    },
+    "paired_correct_difference": {
+      "matched_snapshot": {
+        "difference": 35,
+        "ci95": [
+          8,
+          62
+        ]
+      },
+      "snapshot": {
+        "difference": 36,
+        "ci95": [
+          9,
+          63
+        ]
+      },
+      "always_short": {
+        "difference": 136,
+        "ci95": [
+          105,
+          167
+        ]
+      },
+      "always_long": {
+        "difference": 43,
+        "ci95": [
+          11,
+          76
+        ]
+      },
+      "always_14b": {
+        "difference": 16,
+        "ci95": [
+          -23,
+          54
+        ]
+      },
+      "direct_14b": {
+        "difference": 15,
+        "ci95": [
+          -27,
+          55
+        ]
+      }
+    },
+    "batch_total_ms": {
+      "graph": 104781.85,
+      "direct_14b": 13651.85
+    },
+    "groups": {
+      "0": [
+        506,
+        501,
+        491
+      ],
+      "1": [
+        91,
+        131,
+        130
+      ],
+      "2": [
+        113,
+        171,
+        209
+      ]
+    }
+  },
+  "latency": {
+    "by_path_ms": [
+      [
+        600.9,
+        602.61,
+        604.7
+      ],
+      [
+        2036.58,
+        2039.1,
+        2088.56
+      ],
+      [
+        2829.02,
+        2841.22,
+        2850.05
+      ]
+    ],
+    "standalone_median_ms": {
+      "direct8": 24.48,
+      "direct14": 26.36,
+      "full8": 1974.91,
+      "full14": 2234.75
+    }
+  },
+  "length": {
+    "unseen": {
+      "n": 320,
+      "counts": [
+        184,
+        97,
+        39
+      ],
+      "8B": {
+        "changed_at_88": 0,
+        "correct": [
+          125,
+          185,
+          256
+        ],
+        "reached": [
+          312,
+          247,
+          102
+        ]
+      },
+      "14B": {
+        "changed_at_88": 0,
+        "correct": [
+          85,
+          187,
+          268
+        ],
+        "reached": [
+          320,
+          237,
+          88
+        ]
+      },
+      "chosen_8B": [
+        46,
+        65,
+        94
+      ],
+      "chosen_14B": [
+        13,
+        26,
+        34
+      ],
+      "frozen_graph": [
+        112,
+        144,
+        181
+      ]
+    },
+    "rewrite": {
+      "n": 160,
+      "counts": [
+        92,
+        25,
+        43
+      ],
+      "8B": {
+        "changed_at_88": 0,
+        "correct": [
+          87,
+          104,
+          137
+        ],
+        "reached": [
+          160,
+          135,
+          58
+        ]
+      },
+      "14B": {
+        "changed_at_88": 0,
+        "correct": [
+          76,
+          111,
+          147
+        ],
+        "reached": [
+          157,
+          114,
+          38
+        ]
+      },
+      "chosen_8B": [
+        9,
+        13,
+        20
+      ],
+      "chosen_14B": [
+        17,
+        25,
+        38
+      ],
+      "frozen_graph": [
+        83,
+        95,
+        115
+      ]
+    }
+  }
+}

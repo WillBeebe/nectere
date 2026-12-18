@@ -1,0 +1,610 @@
+{
+  "4096": {
+    "history": {
+      "n": 120,
+      "correct": 115,
+      "valid": 6,
+      "explicit": 6,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "bins": 10,
+        "marbles": 8,
+        "shifts": 8,
+        "journey": 1,
+        "lineup": 3
+      },
+      "calls_by_cap": {
+        "4096": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 20,
+        "correct": 6,
+        "peer": 4
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_4096": 30
+      },
+      "gained": [
+        41,
+        62,
+        88,
+        97
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 4,
+        "ci95": [
+          1.0,
+          8.0
+        ]
+      },
+      "tokens8": 1331039,
+      "tokens14": 282107,
+      "weighted": 1824726.25
+    },
+    "snapshot": {
+      "n": 120,
+      "correct": 115,
+      "valid": 8,
+      "explicit": 8,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "bins": 12,
+        "shifts": 8,
+        "journey": 2,
+        "marbles": 6,
+        "lineup": 2
+      },
+      "calls_by_cap": {
+        "4096": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 18,
+        "correct": 8,
+        "peer": 4
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_4096": 30
+      },
+      "gained": [
+        41,
+        62,
+        88,
+        97
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 4,
+        "ci95": [
+          1.0,
+          8.0
+        ]
+      },
+      "tokens8": 1336099,
+      "tokens14": 279639,
+      "weighted": 1825467.25
+    },
+    "plateau": {
+      "active_same_wrong": [
+        1,
+        4,
+        9,
+        12,
+        15,
+        17,
+        18,
+        19,
+        27,
+        28,
+        29,
+        31,
+        32,
+        33,
+        36,
+        37,
+        39,
+        41,
+        43,
+        47,
+        49,
+        52,
+        53,
+        54,
+        57,
+        58,
+        62,
+        63,
+        65,
+        66,
+        67,
+        68,
+        72,
+        75,
+        78,
+        80,
+        81,
+        83,
+        84,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        97,
+        99,
+        104,
+        105,
+        106,
+        109,
+        112,
+        113,
+        116,
+        117,
+        119
+      ],
+      "recover": [
+        1,
+        4,
+        9,
+        12,
+        15,
+        17,
+        18,
+        27,
+        28,
+        29,
+        31,
+        32,
+        33,
+        36,
+        37,
+        39,
+        43,
+        47,
+        49,
+        52,
+        53,
+        54,
+        57,
+        63,
+        65,
+        66,
+        67,
+        68,
+        75,
+        78,
+        80,
+        83,
+        84,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        99,
+        104,
+        105,
+        106,
+        109,
+        112,
+        116,
+        117,
+        119
+      ],
+      "only14": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        81,
+        97,
+        113
+      ]
+    }
+  },
+  "8192": {
+    "history": {
+      "n": 120,
+      "correct": 114,
+      "valid": 8,
+      "explicit": 8,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "shifts": 13,
+        "journey": 5,
+        "lineup": 4,
+        "marbles": 4,
+        "bins": 4
+      },
+      "calls_by_cap": {
+        "8192": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 17,
+        "correct": 9,
+        "peer": 4
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_8192": 30
+      },
+      "gained": [
+        41,
+        62,
+        88,
+        97
+      ],
+      "lost": [
+        78
+      ],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 3,
+        "ci95": [
+          -1.0,
+          7.0
+        ]
+      },
+      "tokens8": 1325276,
+      "tokens14": 399271,
+      "weighted": 2024000.25
+    },
+    "snapshot": {
+      "n": 120,
+      "correct": 115,
+      "valid": 11,
+      "explicit": 11,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "shifts": 12,
+        "journey": 10,
+        "marbles": 4,
+        "lineup": 2,
+        "bins": 2
+      },
+      "calls_by_cap": {
+        "8192": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 15,
+        "correct": 11,
+        "peer": 4
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_8192": 30
+      },
+      "gained": [
+        19,
+        62,
+        81,
+        97
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 4,
+        "ci95": [
+          1.0,
+          8.0
+        ]
+      },
+      "tokens8": 1289927,
+      "tokens14": 416806,
+      "weighted": 2019337.5
+    },
+    "plateau": {
+      "active_same_wrong": [
+        4,
+        11,
+        12,
+        18,
+        28,
+        33,
+        41,
+        52,
+        53,
+        57,
+        58,
+        62,
+        72,
+        75,
+        78,
+        80,
+        83,
+        84,
+        88,
+        94,
+        97,
+        99,
+        104,
+        107,
+        112,
+        113,
+        119
+      ],
+      "recover": [
+        4,
+        11,
+        12,
+        18,
+        28,
+        33,
+        52,
+        53,
+        57,
+        75,
+        78,
+        80,
+        83,
+        84,
+        94,
+        99,
+        104,
+        107,
+        112,
+        119
+      ],
+      "only14": [
+        41,
+        58,
+        62,
+        72,
+        88,
+        97,
+        113
+      ]
+    }
+  },
+  "16384": {
+    "history": {
+      "n": 120,
+      "correct": 120,
+      "valid": 6,
+      "explicit": 6,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "marbles": 3,
+        "shifts": 14,
+        "journey": 6,
+        "bins": 4,
+        "lineup": 3
+      },
+      "calls_by_cap": {
+        "16384": 30
+      },
+      "calls_by_initial_status": {
+        "correct": 13,
+        "unfinished": 8,
+        "peer": 9
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_16384": 30
+      },
+      "gained": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        81,
+        88,
+        97,
+        113
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 9,
+        "ci95": [
+          4.0,
+          15.0
+        ]
+      },
+      "tokens8": 1428023,
+      "tokens14": 441490,
+      "weighted": 2200630.5
+    },
+    "snapshot": {
+      "n": 120,
+      "correct": 120,
+      "valid": 7,
+      "explicit": 7,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "shifts": 18,
+        "journey": 7,
+        "marbles": 2,
+        "lineup": 3
+      },
+      "calls_by_cap": {
+        "16384": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 13,
+        "correct": 8,
+        "peer": 9
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_16384": 30
+      },
+      "gained": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        81,
+        88,
+        97,
+        113
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 9,
+        "ci95": [
+          4.0,
+          15.0
+        ]
+      },
+      "tokens8": 1376869,
+      "tokens14": 520043,
+      "weighted": 2286944.25
+    },
+    "plateau": {
+      "active_same_wrong": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        75,
+        88,
+        97,
+        113
+      ],
+      "recover": [
+        75
+      ],
+      "only14": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        88,
+        97,
+        113
+      ]
+    }
+  },
+  "32768": {
+    "history": {
+      "n": 120,
+      "correct": 119,
+      "valid": 5,
+      "explicit": 5,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "marbles": 3,
+        "shifts": 17,
+        "journey": 4,
+        "bins": 3,
+        "lineup": 3
+      },
+      "calls_by_cap": {
+        "32768": 30
+      },
+      "calls_by_initial_status": {
+        "correct": 11,
+        "unfinished": 11,
+        "peer": 8
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_32768": 30
+      },
+      "gained": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        88,
+        97,
+        113
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 8,
+        "ci95": [
+          3.0,
+          14.0
+        ]
+      },
+      "tokens8": 1627323,
+      "tokens14": 454731,
+      "weighted": 2423102.25
+    },
+    "snapshot": {
+      "n": 120,
+      "correct": 120,
+      "valid": 8,
+      "explicit": 8,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "shifts": 18,
+        "journey": 7,
+        "marbles": 2,
+        "lineup": 3
+      },
+      "calls_by_cap": {
+        "32768": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 13,
+        "correct": 8,
+        "peer": 9
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_32768": 30
+      },
+      "gained": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        81,
+        88,
+        97,
+        113
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 9,
+        "ci95": [
+          4.0,
+          15.0
+        ]
+      },
+      "tokens8": 1627323,
+      "tokens14": 519848,
+      "weighted": 2537057.0
+    },
+    "plateau": null
+  }
+}

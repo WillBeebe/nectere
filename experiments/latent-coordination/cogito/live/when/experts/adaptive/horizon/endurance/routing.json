@@ -1,0 +1,456 @@
+{
+  "n": 120,
+  "quota": 30,
+  "primary": {
+    "history": {
+      "n": 120,
+      "correct": 115,
+      "valid": 6,
+      "explicit": 6,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "bins": 10,
+        "marbles": 8,
+        "shifts": 8,
+        "journey": 1,
+        "lineup": 3
+      },
+      "calls_by_cap": {
+        "4096": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 20,
+        "correct": 6,
+        "peer": 4
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_4096": 30
+      },
+      "gained": [
+        41,
+        62,
+        88,
+        97
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 4,
+        "ci95": [
+          1.0,
+          8.0
+        ]
+      },
+      "tokens8": 1331039,
+      "tokens14": 282107,
+      "weighted": 1824726.25,
+      "null": {
+        "uniform": {
+          "expected_gain": 2.0,
+          "p_ge": 0.13052933294003283,
+          "interval95": [
+            0,
+            5
+          ]
+        },
+        "within_family": {
+          "expected_gain": 1.9583333333333333,
+          "p_ge": 0.10495441301921386,
+          "interval95": [
+            0,
+            4
+          ]
+        }
+      }
+    },
+    "snapshot": {
+      "n": 120,
+      "correct": 115,
+      "valid": 8,
+      "explicit": 8,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "bins": 12,
+        "shifts": 8,
+        "journey": 2,
+        "marbles": 6,
+        "lineup": 2
+      },
+      "calls_by_cap": {
+        "4096": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 18,
+        "correct": 8,
+        "peer": 4
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_4096": 30
+      },
+      "gained": [
+        41,
+        62,
+        88,
+        97
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 4,
+        "ci95": [
+          1.0,
+          8.0
+        ]
+      },
+      "tokens8": 1336099,
+      "tokens14": 279639,
+      "weighted": 1825467.25,
+      "null": {
+        "uniform": {
+          "expected_gain": 2.0,
+          "p_ge": 0.13052933294003283,
+          "interval95": [
+            0,
+            5
+          ]
+        },
+        "within_family": {
+          "expected_gain": 1.75,
+          "p_ge": 0.06914838831729807,
+          "interval95": [
+            0,
+            4
+          ]
+        }
+      }
+    },
+    "uncertain": {
+      "n": 120,
+      "correct": 115,
+      "valid": 8,
+      "explicit": 8,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "lineup": 11,
+        "shifts": 10,
+        "bins": 1,
+        "journey": 8
+      },
+      "calls_by_cap": {
+        "4096": 30
+      },
+      "calls_by_initial_status": {
+        "unfinished": 22,
+        "peer": 4,
+        "correct": 4
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_4096": 30
+      },
+      "gained": [
+        19,
+        72,
+        81,
+        113
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 4,
+        "ci95": [
+          1.0,
+          8.0
+        ]
+      },
+      "tokens8": 1231116,
+      "tokens14": 397133,
+      "weighted": 1926098.75,
+      "null": {
+        "uniform": {
+          "expected_gain": 2.0,
+          "p_ge": 0.13052933294003283,
+          "interval95": [
+            0,
+            5
+          ]
+        },
+        "within_family": {
+          "expected_gain": 2.5,
+          "p_ge": 0.23183879368898272,
+          "interval95": [
+            0,
+            5
+          ]
+        }
+      }
+    },
+    "family": {
+      "n": 120,
+      "correct": 114,
+      "valid": 9,
+      "explicit": 9,
+      "early": 0,
+      "calls": 30,
+      "calls_by_family": {
+        "marbles": 6,
+        "shifts": 24
+      },
+      "calls_by_cap": {
+        "4096": 30
+      },
+      "calls_by_initial_status": {
+        "correct": 8,
+        "unfinished": 19,
+        "peer": 3
+      },
+      "exits": {
+        "finish_32768": 90,
+        "call_4096": 30
+      },
+      "gained": [
+        19,
+        41,
+        58
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 3,
+        "ci95": [
+          0.0,
+          7.0
+        ]
+      },
+      "tokens8": 1172508,
+      "tokens14": 478982,
+      "weighted": 2010726.5,
+      "null": {
+        "uniform": {
+          "expected_gain": 2.0,
+          "p_ge": 0.3404504915217709,
+          "interval95": [
+            0,
+            5
+          ]
+        },
+        "within_family": {
+          "expected_gain": 3.5,
+          "p_ge": 1.0,
+          "interval95": [
+            3,
+            5
+          ]
+        }
+      }
+    }
+  },
+  "history_minus_control": {
+    "snapshot": {
+      "n": 120,
+      "stems": 120,
+      "difference": 0,
+      "ci95": [
+        0.0,
+        0.0
+      ]
+    },
+    "uncertain": {
+      "n": 120,
+      "stems": 120,
+      "difference": 0,
+      "ci95": [
+        -5.0,
+        5.0
+      ]
+    },
+    "family": {
+      "n": 120,
+      "stems": 120,
+      "difference": 1,
+      "ci95": [
+        -3.0,
+        5.0
+      ]
+    }
+  },
+  "secondary": {
+    "history": {
+      "n": 120,
+      "correct": 117,
+      "valid": 2,
+      "explicit": 2,
+      "early": 40,
+      "calls": 9,
+      "calls_by_family": {
+        "shifts": 5,
+        "marbles": 2,
+        "lineup": 2
+      },
+      "calls_by_cap": {
+        "32768": 2,
+        "16384": 5,
+        "4096": 2
+      },
+      "calls_by_initial_status": {
+        "peer": 7,
+        "unfinished": 1,
+        "correct": 1
+      },
+      "exits": {
+        "finish_8192": 43,
+        "finish_4096": 18,
+        "finish_16384": 37,
+        "finish_32768": 13,
+        "call_32768": 2,
+        "call_16384": 5,
+        "call_4096": 2
+      },
+      "gained": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        97,
+        113
+      ],
+      "lost": [
+        95
+      ],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 6,
+        "ci95": [
+          1.0,
+          12.0
+        ]
+      },
+      "tokens8": 1330677,
+      "tokens14": 171363,
+      "weighted": 1630562.25
+    },
+    "snapshot": {
+      "n": 120,
+      "correct": 120,
+      "valid": 5,
+      "explicit": 5,
+      "early": 6,
+      "calls": 13,
+      "calls_by_family": {
+        "shifts": 7,
+        "marbles": 2,
+        "lineup": 3,
+        "journey": 1
+      },
+      "calls_by_cap": {
+        "8192": 2,
+        "16384": 8,
+        "4096": 3
+      },
+      "calls_by_initial_status": {
+        "unfinished": 4,
+        "peer": 9
+      },
+      "exits": {
+        "finish_8192": 46,
+        "finish_4096": 2,
+        "call_8192": 2,
+        "finish_32768": 21,
+        "finish_16384": 38,
+        "call_16384": 8,
+        "call_4096": 3
+      },
+      "gained": [
+        19,
+        41,
+        58,
+        62,
+        72,
+        81,
+        88,
+        97,
+        113
+      ],
+      "lost": [],
+      "paired_change": {
+        "n": 120,
+        "stems": 120,
+        "difference": 9,
+        "ci95": [
+          4.0,
+          15.0
+        ]
+      },
+      "tokens8": 1399800,
+      "tokens14": 226970,
+      "weighted": 1796997.5
+    }
+  },
+  "diagnostic": {
+    "history": {
+      "all": {
+        "unfinished": 55,
+        "peer": 9,
+        "auc": 0.4686868686868687,
+        "ap": 0.4343746574775101,
+        "ci95": [
+          0.17777777777777778,
+          0.7717171717171717
+        ]
+      },
+      "active": {
+        "unfinished": 55,
+        "peer": 9,
+        "auc": 0.4686868686868687,
+        "ap": 0.4343746574775101,
+        "ci95": [
+          0.17777777777777778,
+          0.7717171717171717
+        ]
+      }
+    },
+    "snapshot": {
+      "all": {
+        "unfinished": 55,
+        "peer": 9,
+        "auc": 0.5111111111111111,
+        "ap": 0.4096439852051559,
+        "ci95": [
+          0.2545454545454545,
+          0.7818181818181819
+        ]
+      },
+      "active": {
+        "unfinished": 55,
+        "peer": 9,
+        "auc": 0.5111111111111111,
+        "ap": 0.4096439852051559,
+        "ci95": [
+          0.2545454545454545,
+          0.7818181818181819
+        ]
+      }
+    }
+  },
+  "wait": {
+    "correct": 111,
+    "tokens": 1627323
+  },
+  "direct": {
+    "correct": 119,
+    "tokens": 1274648,
+    "weighted": 2230634.0
+  },
+  "hindsight_either": 120
+}

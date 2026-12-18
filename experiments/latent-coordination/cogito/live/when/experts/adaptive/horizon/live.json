@@ -1,0 +1,19 @@
+{
+  "counts": [
+    34,
+    14,
+    16
+  ],
+  "n": 64,
+  "initial": 48,
+  "correct": 63,
+  "fixed": 15,
+  "spoiled": 0,
+  "initial_tokens": 14050,
+  "extra_tokens": [
+    0,
+    8295,
+    8585
+  ],
+  "policy": "3687681cb1e3dcd9e007ea685ada8abc3b35e64ca33b804ed3006c9d5bdb2d89"
+}

@@ -1,5 +1,7 @@
 # What does a returning agent need to read?
 
+[Elora results · Full 14B context versus an 8B reader with FARI memory](elora/README.md) · [Original million-token plan](ELORA.md)
+
 An agent sharing a local database can look up one known key immediately. On the M4 with one million facts, the median indexed read was **5.125 µs** for the current fact and its four outgoing IDs. A reader that needed its own complete durable copy took **412.5 ms**. A returning reader with 90% current records took **283.0 ms** to merge the 100,000 changes.
 
 ## [Measured results](results.json)
