@@ -48,3 +48,10 @@ covers joining a remote swarm, reading an inbox and checking signed history.
 You can also [read the guide on GitHub](https://github.com/WillBeebe/nectere/blob/main/docs/fari.md#coordination-over-comlink).
 See the source for [Nectere](https://github.com/WillBeebe/nectere) and
 [Fari](https://github.com/WillBeebe/fari).
+
+## Related research
+
+[Cogitamus](https://cogitamus.fyi/) asks whether two teachers can help a frozen
+listener solve new problems by sending four short Fari messages before the tasks
+exist. [Cogito](https://cogitamus.fyi/#cogito) studies how one model chooses
+a question before picking a patch.

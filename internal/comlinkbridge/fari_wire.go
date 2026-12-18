@@ -25,7 +25,8 @@ import (
 func coordinationOp(name string) bool {
 	switch name {
 	case OpHostHello, OpHostHeartbeat, OpHostCapacity, OpLaneBind, OpArtifactChunk, OpArtifactAck, OpArtifactRangeReq, OpArtifactRangeResp,
-		OpPacketManifest, OpPacketData, OpPacketHave, OpPacketWant, OpPacketAck, OpPacketSeal:
+		OpPacketManifest, OpPacketData, OpPacketHave, OpPacketWant, OpPacketAck, OpPacketSeal,
+		OpHistoryPush, OpHistorySyncReq, OpHistorySyncResp, OpHistorySnapshotReq, OpHistorySnapshotResp:
 		return false
 	}
 	return true

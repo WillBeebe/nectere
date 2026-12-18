@@ -21,17 +21,17 @@ import (
 )
 
 const (
-	maxSSESubscribers        = 64
-	maxSSEFilterIDs          = 64
-	maxSSEKnownSwarms        = 512
+	maxSSESubscribers         = 64
+	maxSSEFilterIDs           = 64
+	maxSSEKnownSwarms         = 512
 	maxSSEPendingPerSub       = 512
 	resetSSEPendingThreshold  = 32
 	maxRetainedSSEBufBytes    = 64 << 10 // 64 KiB
 	maxSSEBlackboardBodyBytes = 512
 	defaultSSECoalesce        = 150 * time.Millisecond
-	defaultSSEPing           = 20 * time.Second
-	defaultSSETTL            = 5 * time.Minute
-	defaultSSEWriteTimeout   = 5 * time.Second
+	defaultSSEPing            = 20 * time.Second
+	defaultSSETTL             = 5 * time.Minute
+	defaultSSEWriteTimeout    = 5 * time.Second
 )
 
 type (
@@ -163,6 +163,9 @@ func (s *sseSub) matches(ev sseEvent) bool {
 	}
 	if ev.Event != "swarm" {
 		return false
+	}
+	if ev.Target == "_history" {
+		return true
 	}
 	if ev.Target == "_workspace" || strings.HasPrefix(ev.Target, "workspace:") {
 		if len(s.filter.wsKeys) > 0 {
@@ -531,7 +534,7 @@ func (h *eventHub) PublishSwarm(swarmID string, boardSeq uint64) {
 }
 
 func (h *eventHub) noteKnownSwarm(swarmID string) {
-	if h == nil || swarmID == "" || swarmID == "_workspace" || strings.HasPrefix(swarmID, "workspace:") {
+	if h == nil || swarmID == "" || swarmID == "_workspace" || swarmID == "_history" || strings.HasPrefix(swarmID, "workspace:") {
 		return
 	}
 	h.mu.Lock()

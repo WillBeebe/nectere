@@ -567,7 +567,11 @@ func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eva
 		return TaperRungDecision{}, false
 	}
 
-	floorPct := DefaultHardQuotaFloorPct
+	fam := prof.autoEnrollModel(m).family
+	floorPct := HardQuotaFloorPctForFamily(fam)
+	if hasCatalog {
+		floorPct = eval.hardFloorForModel(m)
+	}
 	if isLite {
 		floorPct = LiteQuotaFloorPct()
 	}
@@ -575,7 +579,6 @@ func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eva
 		return TaperRungDecision{}, false
 	}
 
-	fam := prof.autoEnrollModel(m).family
 	bid := ""
 	if hasCatalog {
 		if bv := eval.bucketOfModel(m); bv != nil {
@@ -589,8 +592,16 @@ func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eva
 		bid = staticOrUnmappedBucketID(prof, m.ModelEnum, m.Label, fam)
 	}
 	if req.Buckets != nil && bid != "" {
-		if req.Buckets.Recent429Count(bid) >= 2 {
+		recent429 := req.Buckets.Recent429Count(bid)
+		if recent429 >= 2 {
 			return TaperRungDecision{}, false
+		}
+		if recent429 >= 1 {
+			if st, ok := req.Buckets.Status(bid); ok && st.QuotaKnown && st.QuotaPct <= single429FastFreezeQuotaPct {
+				if req.Now.IsZero() || st.ResetAt.IsZero() || req.Now.Before(st.ResetAt) {
+					return TaperRungDecision{}, false
+				}
+			}
 		}
 		resetAt := req.Buckets.ResetAt(bid)
 		if req.Now.IsZero() || resetAt.IsZero() || req.Now.Before(resetAt) {

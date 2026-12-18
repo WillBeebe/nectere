@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,6 +195,9 @@ func validateProfileConfig(p Profile, realWorkspaceRoot string) error {
 	if err := p.Spec.Validate(); err != nil {
 		return fmt.Errorf("profile %q spec invalid: %w", p.Name, err)
 	}
+	if err := validateScopedProfile(p.Spec, p.Isolation, p.Outputs); err != nil {
+		return fmt.Errorf("profile %q: %w", p.Name, err)
+	}
 	info, err := os.Stat(p.Spec.Workspace)
 	if err != nil {
 		return fmt.Errorf("profile %q workspace stat: %w", p.Name, err)
@@ -251,15 +255,7 @@ func validateWorkspaceRoot(root string) (string, error) {
 func cloneProfile(p Profile) Profile {
 	out := p
 	out.Outputs = append([]string(nil), p.Outputs...)
-	out.Spec = cloneProfileSpec(p.Spec)
-	return out
-}
-
-func cloneProfileSpec(s leaseworker.Spec) leaseworker.Spec {
-	out := s
-	out.Command = append([]string(nil), s.Command...)
-	out.WriteDirs = append([]string(nil), s.WriteDirs...)
-	out.Accelerators = append([]leaseworker.AcceleratorSpec(nil), s.Accelerators...)
+	out.Spec = p.Spec.Clone()
 	return out
 }
 
@@ -356,10 +352,18 @@ func (a *Authority) cleanupOrphanWorkspaces(ctx context.Context) error {
 // seedJobWorkspace creates a private 0700 per-job workspace under a canonical
 // WorkspaceRoot, copies srcRoot using O_NOFOLLOW without following symlinks,
 // and ensures all profile WriteDirs exist as 0700 directories.
-func seedJobWorkspace(srcRoot, dstDir string, writeDirs []string) error {
+func seedJobWorkspace(spec leaseworker.Spec, dstDir string) error {
+	srcRoot, writeDirs := spec.Workspace, spec.WriteDirs
+	sel, err := selectTemplate(spec)
+	if err != nil {
+		return err
+	}
 	realSrc, err := filepath.EvalSymlinks(srcRoot)
 	if err != nil {
 		return fmt.Errorf("canonicalize template workspace: %w", err)
+	}
+	if sel != nil && srcRoot != realSrc {
+		return errors.New("scoped job requires canonical template workspace")
 	}
 	srcFD, err := unix.Open(realSrc, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -400,7 +404,7 @@ func seedJobWorkspace(srcRoot, dstDir string, writeDirs []string) error {
 		return fmt.Errorf("chmod job workspace: %w", err)
 	}
 
-	if err := copyDirNoFollow(srcFD, dstFD, ".", 0); err != nil {
+	if err := copyDirNoFollow(srcFD, dstFD, ".", 0, sel); err != nil {
 		return err
 	}
 	for _, wd := range writeDirs {
@@ -412,15 +416,21 @@ func seedJobWorkspace(srcRoot, dstDir string, writeDirs []string) error {
 	return nil
 }
 
-func copyDirNoFollow(srcFD, dstFD int, relPath string, depth int) error {
+func copyDirNoFollow(srcFD, dstFD int, relPath string, depth int, sel *templateSelection) error {
 	if depth > maxWorkspaceDepth {
 		return fmt.Errorf("template workspace depth exceeds %d at %q", maxWorkspaceDepth, relPath)
 	}
-	names, err := readDirNames(srcFD, relPath)
-	if err != nil {
-		return fmt.Errorf("read template dir %q: %w", relPath, err)
+	var names []string
+	if sel != nil && sel.children != nil {
+		names = slices.Sorted(maps.Keys(sel.children))
+	} else {
+		var err error
+		names, err = readDirNames(srcFD, relPath)
+		if err != nil {
+			return fmt.Errorf("read template dir %q: %w", relPath, err)
+		}
+		slices.Sort(names)
 	}
-	slices.Sort(names)
 
 	for _, name := range names {
 		if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') || strings.ContainsRune(name, 0) {
@@ -438,11 +448,11 @@ func copyDirNoFollow(srcFD, dstFD int, relPath string, depth int) error {
 		case unix.S_IFLNK:
 			return fmt.Errorf("symlink %q not permitted in profile workspace", entryPath)
 		case unix.S_IFDIR:
-			if err := copySubdirNoFollow(srcFD, dstFD, name, entryPath, depth+1); err != nil {
+			if err := copySubdirNoFollow(srcFD, dstFD, name, entryPath, depth+1, sel.entry(name)); err != nil {
 				return err
 			}
 		case unix.S_IFREG:
-			if err := copyRegularFileNoFollow(srcFD, dstFD, name, entryPath, uint32(st.Mode)&0700); err != nil {
+			if err := copyRegularFileNoFollow(srcFD, dstFD, name, entryPath, uint32(st.Mode)&0700, sel.entry(name)); err != nil {
 				return err
 			}
 		default:
@@ -465,8 +475,8 @@ func readDirNames(dirFD int, relPath string) ([]string, error) {
 	return f.Readdirnames(-1)
 }
 
-func copySubdirNoFollow(srcParentFD, dstParentFD int, name, entryPath string, depth int) error {
-	childSrcFD, err := unix.Openat(srcParentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+func copySubdirNoFollow(srcParentFD, dstParentFD int, name, entryPath string, depth int, sel *templateSelection) error {
+	childSrcFD, err := sel.open(srcParentFD, name, true)
 	if err != nil {
 		return fmt.Errorf("open template subdir %q: %w", entryPath, err)
 	}
@@ -483,11 +493,11 @@ func copySubdirNoFollow(srcParentFD, dstParentFD int, name, entryPath string, de
 	if err := unix.Fchmod(childDstFD, 0700); err != nil {
 		return fmt.Errorf("chmod job subdir %q: %w", entryPath, err)
 	}
-	return copyDirNoFollow(childSrcFD, childDstFD, entryPath, depth)
+	return copyDirNoFollow(childSrcFD, childDstFD, entryPath, depth, sel)
 }
 
-func copyRegularFileNoFollow(srcParentFD, dstParentFD int, name, entryPath string, mode uint32) error {
-	inFD, err := unix.Openat(srcParentFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+func copyRegularFileNoFollow(srcParentFD, dstParentFD int, name, entryPath string, mode uint32, sel *templateSelection) error {
+	inFD, err := sel.open(srcParentFD, name, false)
 	if err != nil {
 		return fmt.Errorf("open template file %q: %w", entryPath, err)
 	}
@@ -497,6 +507,9 @@ func copyRegularFileNoFollow(srcParentFD, dstParentFD int, name, entryPath strin
 	var st unix.Stat_t
 	if err := unix.Fstat(inFD, &st); err != nil {
 		return fmt.Errorf("fstat template file %q: %w", entryPath, err)
+	}
+	if sel != nil && st.Nlink != 1 {
+		return fmt.Errorf("template file %q has multiple links", entryPath)
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return fmt.Errorf("template file %q is not regular", entryPath)

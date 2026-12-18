@@ -1323,6 +1323,206 @@
       "want": "other"
     },
     {
+      "input": "history_push",
+      "want": "history_push"
+    },
+    {
+      "input": "HISTORY_PUSH",
+      "want": "other"
+    },
+    {
+      "input": "  history_push\t\n",
+      "want": "other"
+    },
+    {
+      "input": " history_push",
+      "want": "other"
+    },
+    {
+      "input": "history_push ",
+      "want": "other"
+    },
+    {
+      "input": "history_pus",
+      "want": "other"
+    },
+    {
+      "input": "history_push_extra",
+      "want": "other"
+    },
+    {
+      "input": "history_push\u0000",
+      "want": "other"
+    },
+    {
+      "input": "history_push�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_push                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_req",
+      "want": "history_sync_req"
+    },
+    {
+      "input": "HISTORY_SYNC_REQ",
+      "want": "other"
+    },
+    {
+      "input": "  history_sync_req\t\n",
+      "want": "other"
+    },
+    {
+      "input": " history_sync_req",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_req ",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_re",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_req_extra",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_req\u0000",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_req�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_sync_req                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_resp",
+      "want": "history_sync_resp"
+    },
+    {
+      "input": "HISTORY_SYNC_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  history_sync_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " history_sync_resp",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_resp ",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_res",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "history_sync_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_sync_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_req",
+      "want": "history_snapshot_req"
+    },
+    {
+      "input": "HISTORY_SNAPSHOT_REQ",
+      "want": "other"
+    },
+    {
+      "input": "  history_snapshot_req\t\n",
+      "want": "other"
+    },
+    {
+      "input": " history_snapshot_req",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_req ",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_re",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_req_extra",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_req\u0000",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_req�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_snapshot_req                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_resp",
+      "want": "history_snapshot_resp"
+    },
+    {
+      "input": "HISTORY_SNAPSHOT_RESP",
+      "want": "other"
+    },
+    {
+      "input": "  history_snapshot_resp\t\n",
+      "want": "other"
+    },
+    {
+      "input": " history_snapshot_resp",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_resp ",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_res",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_resp_extra",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_resp\u0000",
+      "want": "other"
+    },
+    {
+      "input": "history_snapshot_resp�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_snapshot_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
       "input": "custody_apply",
       "want": "other"
     },
@@ -1920,6 +2120,126 @@
     },
     {
       "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    operator_read_resp                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fari_request",
+      "want": "fari_request"
+    },
+    {
+      "input": "FARI_REQUEST",
+      "want": "other"
+    },
+    {
+      "input": "  fari_request\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fari_request",
+      "want": "other"
+    },
+    {
+      "input": "fari_request ",
+      "want": "other"
+    },
+    {
+      "input": "fari_reques",
+      "want": "other"
+    },
+    {
+      "input": "fari_request_extra",
+      "want": "other"
+    },
+    {
+      "input": "fari_request\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fari_request�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fari_request                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fari_response",
+      "want": "fari_response"
+    },
+    {
+      "input": "FARI_RESPONSE",
+      "want": "other"
+    },
+    {
+      "input": "  fari_response\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fari_response",
+      "want": "other"
+    },
+    {
+      "input": "fari_response ",
+      "want": "other"
+    },
+    {
+      "input": "fari_respons",
+      "want": "other"
+    },
+    {
+      "input": "fari_response_extra",
+      "want": "other"
+    },
+    {
+      "input": "fari_response\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fari_response�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fari_response                                                                                                    ",
+      "want": "other"
+    },
+    {
+      "input": "fari_wake",
+      "want": "fari_wake"
+    },
+    {
+      "input": "FARI_WAKE",
+      "want": "other"
+    },
+    {
+      "input": "  fari_wake\t\n",
+      "want": "other"
+    },
+    {
+      "input": " fari_wake",
+      "want": "other"
+    },
+    {
+      "input": "fari_wake ",
+      "want": "other"
+    },
+    {
+      "input": "fari_wak",
+      "want": "other"
+    },
+    {
+      "input": "fari_wake_extra",
+      "want": "other"
+    },
+    {
+      "input": "fari_wake\u0000",
+      "want": "other"
+    },
+    {
+      "input": "fari_wake�",
+      "want": "other"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fari_wake                                                                                                    ",
       "want": "other"
     },
     {

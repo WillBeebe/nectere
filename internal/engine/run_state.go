@@ -49,6 +49,7 @@ type NodeRunState struct {
 	StartedAt               *time.Time                 `json:"started_at,omitempty"`
 	FinishedAt              *time.Time                 `json:"finished_at,omitempty"`
 	Previous                []NodeInterval             `json:"previous,omitempty"`
+	Conspectus              []ConspectusRecord         `json:"conspectus,omitempty"`
 	Finalized               *nexumledger.FinalizedNode `json:"finalized,omitempty"`
 	WorkerReceipt           *nexumledger.FinalizedNode `json:"worker_receipt,omitempty"` // original handoff retained across resume
 	ID                      string                     `json:"id"`
@@ -598,6 +599,7 @@ func cloneNodeRunState(n *NodeRunState) *NodeRunState {
 	cp.StartedAt = cloneTimePtr(n.StartedAt)
 	cp.FinishedAt = cloneTimePtr(n.FinishedAt)
 	cp.Previous = slices.Clone(n.Previous)
+	cp.Conspectus = slices.Clone(n.Conspectus)
 	for i := range cp.Previous {
 		cp.Previous[i].StartedAt = cloneTimePtr(n.Previous[i].StartedAt)
 		cp.Previous[i].FinishedAt = cloneTimePtr(n.Previous[i].FinishedAt)

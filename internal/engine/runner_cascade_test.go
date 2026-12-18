@@ -123,7 +123,7 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 	}
 
 	ls.mu.Lock()
-	setCatalogBucketPct(ls.models, map[string]float64{lite.BucketID: 2.0})
+	setCatalogBucketPct(ls.models, map[string]float64{lite.BucketID: 0.0})
 	ls.mu.Unlock()
 	for _, req := range []string{"auto:trivial", "flash-lite"} {
 		res, note, err := mgr.resolveModelWithCascade(ctx, req, swarm.RoleWorker, 0, "", "")
@@ -171,9 +171,9 @@ func TestRunnerCascade_RetryVerticalEscalationSkipsFrozenRung(t *testing.T) {
 	complexM := resolveCanonicalTestModel(swarm.ModelForCostTier(swarm.CostTierComplex), 85, false, future)
 	proMax := resolveCanonicalTestModel("pro-next", 60, false, future)
 
-	frozen := map[string]float64{flash.BucketID: 1.0}
+	frozen := map[string]float64{flash.BucketID: 0.0}
 	if complexM.BucketID != "" && complexM.BucketID != proMax.BucketID {
-		frozen[complexM.BucketID] = 1.0
+		frozen[complexM.BucketID] = 0.0
 	}
 	ls := newMockLS(setCatalogBucketPct(fullRunnerTestCatalog(30, false), frozen)...)
 	ls.failFirstAttempt = true

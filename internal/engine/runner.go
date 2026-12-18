@@ -42,7 +42,8 @@ type Manager struct {
 	runIndex            map[string]runSummary
 	coldCache           *coldRunLRU
 	cancels             map[string]context.CancelFunc
-	runLifetimes        map[string]int // execution plus in-flight cancellation cleanup, guarded by mu
+	runLifetimes        map[string]int  // execution plus in-flight cancellation cleanup, guarded by mu
+	observedWorkspaces  map[string]bool // Conspectus observation windows, guarded by mu
 	pendingPersist      map[string]*RunState
 	inFlightPersistSnap *RunState
 	persistDone         chan struct{} // current writer's completion, guarded by mu

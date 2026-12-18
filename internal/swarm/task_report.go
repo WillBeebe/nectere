@@ -889,6 +889,69 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		})
 	}
 
+	swarmID := ls.aggregate.SwarmID()
+	unitKey := swarmID + ":" + taskName
+
+	// Experiment #6 (flash_precheck_witness): on completed gen-1 reports with >=2
+	// required witnesses mixing >=1 non-3P (Google) witness and >=1 3P (anthropic) witness,
+	// defer the 3P wake until the non-3P pre-check witness approves (still keep in RequiredWitnesses).
+	if m != nil && workOutcome == nex.WorkCompleted && rec.Generation == 1 && !skipWitnessWakeOnInfraFailure && len(rec.RequiredWitnesses) >= 2 {
+		if precheckOn, precheckEval := m.IsExperimentEnabledFast("flash_precheck_witness", unitKey); precheckOn {
+			var (
+				hasNon3P      bool
+				deferredNames []string
+				wtuAvoidedEst float64
+			)
+			for _, wn := range rec.RequiredWitnesses {
+				if wn == caller || !slices.Contains(mentions, wn) {
+					continue
+				}
+				wm := ls.aggregate.Member(wn)
+				if wm == nil || wm.State == MemberStateKilled {
+					continue
+				}
+				fam := witnessModelFamily(wm)
+				if strings.EqualFold(fam, "anthropic") && !wm.FallbackFrom3P {
+					deferredNames = append(deferredNames, wn)
+					w := ModelWTUWeight(wm.ModelLabel, wm.ModelEnum, wm.ModelRequested)
+					if w <= 0 {
+						w = 1.0
+					}
+					wtuAvoidedEst += w
+				} else {
+					hasNon3P = true
+				}
+			}
+			if hasNon3P && len(deferredNames) > 0 {
+				deferredSet := make(map[string]bool, len(deferredNames))
+				for _, dn := range deferredNames {
+					deferredSet[dn] = true
+				}
+				mentions = slices.DeleteFunc(mentions, func(wn string) bool {
+					return deferredSet[wn]
+				})
+				m.deferPrecheckWitnesses(swarmID, taskName, rec.Generation, deferredNames, wtuAvoidedEst, slot, artRef.Digest, int64(artRef.Size), []byte(req.Content), req.scriptum != nil, now)
+				if m.bucketCtrl != nil {
+					var bid string
+					var bucketPct, hrsToReset float64
+					if dm := ls.aggregate.Member(deferredNames[0]); dm != nil {
+						bid = m.memberBucketID(dm)
+						bucketPct, hrsToReset = m.bucketTelemetrySnapshot(bid, now)
+					}
+					m.RecordRoutingDecisionTelemetry(swarmID, taskName, deferredNames[0], RoleVerifier, rec.CostTier, "", CascadeDecision{
+						BucketID:        bid,
+						Family:          "anthropic",
+						Operator:        "flash_precheck_defer",
+						TelemetryReason: "flash_precheck_defer",
+						BucketPct:       bucketPct,
+						HoursToReset:    hrsToReset,
+						Cascaded:        true,
+					}, precheckEval.ExperimentID, precheckEval.Arm)
+				}
+			}
+		}
+	}
+
 	reportMeta := map[string]string{"outcome": string(workOutcome), "slot": slot, "size": fmt.Sprintf("%d", artRef.Size), "channel": "task:" + taskName}
 	if skipWitnessWakeOnInfraFailure {
 		reportMeta["infra_failure_skipped_witnesses"] = "true"
@@ -917,7 +980,6 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 	m.scheduleDirtyFlushLocked(ls)
 	cp := rec // Aggregate command results are already detached.
-	swarmID := ls.aggregate.SwarmID()
 	var wakes []wakeRequest
 	var execReviews []*MemberRecord
 	var remoteReviews []*MemberRecord
@@ -941,6 +1003,11 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				continue
 			}
 			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
+				cascadedRemote = true
+				if updated := ls.aggregate.Member(wn); updated != nil {
+					wm = updated
+				}
+			} else if m.maybeApplyVerifierTieringLocked(ls, wm, rec) {
 				cascadedRemote = true
 				if updated := ls.aggregate.Member(wn); updated != nil {
 					wm = updated
@@ -985,12 +1052,27 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if cascadedRemote {
 		m.scheduleDirtyFlushLocked(ls)
 	}
+	m.endExperimentWorkerLocked(ls, rec, ls.aggregate.Member(caller))
+	m.startExperimentReviewsLocked(ls, rec, mentions)
 	jevSig := m.snapshotJevReportSignalLocked(ls, rec, caller, workOutcome, req.Content)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)
 	}
 	if m.contextCompact != nil {
 		m.contextCompact.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)
+	}
+	if m != nil && workOutcome == nex.WorkCompleted && len(rec.OwnedPaths) > 0 && !m.closing.Load() {
+		if fariOn, fariEval := m.IsExperimentEnabledFast("fari_candidate_telemetry", unitKey); fariOn {
+			wsRoot := ""
+			if callerMem := ls.aggregate.Member(caller); callerMem != nil && callerMem.Worktree != nil && callerMem.Worktree.Path != "" {
+				wsRoot = callerMem.Worktree.Path
+			} else if uris := ls.aggregate.WorkspaceURIs(); len(uris) > 0 {
+				wsRoot = strings.TrimPrefix(uris[0], "file://")
+			}
+			if wsRoot != "" {
+				m.enqueueFariCandidateScan(wsRoot, rec.OwnedPaths, swarmID, taskName, caller, fariEval.ExperimentID, fariEval.Arm)
+			}
+		}
 	}
 	ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 	ls.mu.Unlock()

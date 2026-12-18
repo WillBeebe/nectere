@@ -76,6 +76,16 @@ func (s *Server) handleSwarmUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, ok := swarms.GetSwarmReadOnly(id)
 	if !ok || snap == nil {
+		if _, isRemote := s.hasRemoteSwarmRun(r, id); isRemote {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"is_remote":     true,
+				"total_tokens":  0,
+				"input_tokens":  0,
+				"output_tokens": 0,
+				"breakdown":     []UsageBreakdownRow{},
+			})
+			return
+		}
 		writeErr(w, http.StatusNotFound, "swarm not found")
 		return
 	}

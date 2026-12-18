@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/codevents"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
@@ -730,6 +731,35 @@ func (c *dynamicModelController) enqueueTrialFlush(payload *taperTrialFlushPaylo
 			}
 			if trial.Category != "" && trial.CheckpointGroup != "" {
 				_ = payload.Runner.RecordTaperTrial(ctx, trial)
+				if c.mgr != nil {
+					outcome := "reject"
+					if trial.Accepted {
+						outcome = "accept"
+					}
+					c.mgr.EmitCodifiableEvent(codevents.Record{
+						Attrs: map[string]string{
+							"category":         trial.Category,
+							"checkpoint_group": trial.CheckpointGroup,
+							"arm":              trial.Arm,
+							"mode":             trial.Mode,
+						},
+						Metrics: map[string]int64{
+							"switches":    int64(trial.SwitchCount),
+							"escalations": int64(trial.EscalationCount),
+							"dissents":    int64(trial.DissentCount),
+							"total_calls": int64(trial.TotalModelCalls),
+							"duration_ms": trial.DurationMs,
+						},
+						Component:        "taper",
+						Kind:             "trial",
+						Action:           "taper_trial_settled",
+						Outcome:          outcome,
+						CodifyTarget:     codevents.TargetModelTaper,
+						SubjectDigest:    codevents.DigestText(trial.TrialID),
+						ObservedAtUnixMs: time.Now().UTC().UnixMilli(),
+						Count:            1,
+					})
+				}
 			}
 		}
 	}()
@@ -780,6 +810,7 @@ func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum,
 	st.HeavyModelCalls += delta.HeavyCalls
 	st.LightModelCalls += delta.LightCalls
 	st.TotalModelCalls += delta.Delta.ModelCalls
+	st.TaskWTU += weightedTokenUnits(convTotalTokens(fromRoutingTokenUsage(delta.Delta)), ModelWTUWeight(label, enum, requested))
 	st.TaskUsage.InputTokens += delta.Delta.InputTokens
 	st.TaskUsage.CacheReadTokens += delta.Delta.CacheReadTokens
 	st.TaskUsage.CacheWriteTokens += delta.Delta.CacheWriteTokens

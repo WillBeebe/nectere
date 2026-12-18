@@ -80,6 +80,13 @@ type mountEntry struct {
 // verifySandboxMountInfo validates /proc/self/mountinfo captured from inside
 // the bubblewrap sandbox during the harmless Linux profile probe.
 func verifySandboxMountInfo(mountinfo string, writeDirs []string) error {
+	return verifySandboxMountInfoForSpec(mountinfo, Spec{WriteDirs: writeDirs})
+}
+
+func verifySandboxMountInfoForSpec(mountinfo string, spec Spec) error {
+	if err := spec.validateWorkspaceScopes(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(mountinfo) == "" {
 		return errors.New("sandbox probe returned empty mountinfo")
 	}
@@ -96,6 +103,9 @@ func verifySandboxMountInfo(mountinfo string, writeDirs []string) error {
 		if err != nil {
 			return err
 		}
+		if _, dup := mounts[entry.mountPoint]; dup && spec.WorkspaceScopes != nil && within("/workspace", entry.mountPoint) {
+			return fmt.Errorf("sandbox has duplicate workspace mount %q", entry.mountPoint)
+		}
 		mounts[entry.mountPoint] = entry
 	}
 	if len(mounts) == 0 {
@@ -107,10 +117,14 @@ func verifySandboxMountInfo(mountinfo string, writeDirs []string) error {
 	if !ok || !rootEntry.isReadOnly() {
 		return errors.New("sandbox root mount / is not read-only")
 	}
-	// 2. Workspace root must be mounted read-only.
+	// A narrow workspace has a read-only tmpfs root. A full-root grant
+	// specifies its own access mode and is checked with the other scopes.
 	wsEntry, ok := mounts["/workspace"]
-	if !ok || !wsEntry.isReadOnly() {
+	if !ok || (spec.WorkspaceScopes == nil && !wsEntry.isReadOnly()) {
 		return errors.New("sandbox /workspace mount is missing or not read-only")
+	}
+	if spec.blankWorkspace() && (wsEntry.fsType != "tmpfs" || !wsEntry.isReadOnly()) {
+		return errors.New("sandbox /workspace must be a read-only tmpfs for narrow scopes")
 	}
 	// 3. /proc must be procfs and /tmp must be rw tmpfs.
 	procEntry, ok := mounts["/proc"]
@@ -123,14 +137,25 @@ func verifySandboxMountInfo(mountinfo string, writeDirs []string) error {
 	}
 
 	// 4. Every declared write_dir must be explicitly mounted rw (both VFS and superblock).
-	allowedRW := make(map[string]bool, len(writeDirs))
-	for _, rel := range writeDirs {
+	allowed := make(map[string]bool)
+	for _, rel := range spec.WriteDirs {
 		target := path.Join("/workspace", filepath.ToSlash(rel))
 		entry, ok := mounts[target]
 		if !ok || !entry.isReadWrite() {
 			return fmt.Errorf("sandbox write grant mount %q is missing or not read-write", target)
 		}
-		allowedRW[target] = true
+		allowed[target] = true
+	}
+	if spec.WorkspaceScopes != nil {
+		for _, scope := range *spec.WorkspaceScopes {
+			target := spec.sandboxPath(scope)
+			entry, ok := mounts[target]
+			writable := scope.Access == "read_write"
+			if !ok || (writable && !entry.isReadWrite()) || (!writable && !entry.isReadOnly()) {
+				return fmt.Errorf("sandbox workspace scope %q is missing or has incorrect access", target)
+			}
+			allowed[target] = true
+		}
 	}
 
 	// 5. Reject leaked host hierarchies, writable system mounts, or unapproved
@@ -149,8 +174,8 @@ func verifySandboxMountInfo(mountinfo string, writeDirs []string) error {
 		if roSystemPaths[mp] && !entry.isReadOnly() {
 			return fmt.Errorf("sandbox system mount %q is not read-only", mp)
 		}
-		if strings.HasPrefix(mp, "/workspace/") && !entry.isReadOnly() && !allowedRW[mp] {
-			return fmt.Errorf("sandbox exposes unexpected writable mount %q", mp)
+		if strings.HasPrefix(mp, "/workspace/") && !allowed[mp] && (spec.WorkspaceScopes != nil || !entry.isReadOnly()) {
+			return fmt.Errorf("sandbox exposes unexpected workspace mount %q", mp)
 		}
 	}
 	return nil

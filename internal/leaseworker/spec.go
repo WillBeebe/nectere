@@ -59,14 +59,15 @@ type RuntimeGrant struct {
 
 // Spec comes from the operator's profile file. Command arguments are literal.
 type Spec struct {
-	Workspace      string            `json:"workspace"`
-	Command        []string          `json:"command"`
-	WriteDirs      []string          `json:"write_dirs"`
-	MemoryBytes    int64             `json:"memory_bytes"`
-	CPUPercent     int               `json:"cpu_percent"`
-	TimeoutSeconds int               `json:"timeout_seconds"`
-	Accelerators   []AcceleratorSpec `json:"accelerators,omitempty"`
-	MaxOpenFiles   uint64            `json:"max_open_files,omitempty"`
+	Workspace       string            `json:"workspace"`
+	Command         []string          `json:"command"`
+	WriteDirs       []string          `json:"write_dirs"`
+	WorkspaceScopes *[]WorkspaceScope `json:"workspace_scopes,omitempty"`
+	MemoryBytes     int64             `json:"memory_bytes"`
+	CPUPercent      int               `json:"cpu_percent"`
+	TimeoutSeconds  int               `json:"timeout_seconds"`
+	Accelerators    []AcceleratorSpec `json:"accelerators,omitempty"`
+	MaxOpenFiles    uint64            `json:"max_open_files,omitempty"`
 }
 
 func (s Spec) Validate() error {
@@ -87,6 +88,9 @@ func (s Spec) Validate() error {
 	const maxTimeout = (1<<63 - 1) / int64(time.Second)
 	if s.TimeoutSeconds <= 0 || int64(s.TimeoutSeconds) > maxTimeout {
 		return errors.New("timeout_seconds must be a positive representable duration")
+	}
+	if err := s.validateWorkspaceScopes(); err != nil {
+		return err
 	}
 	for i, dir := range s.WriteDirs {
 		if !filepath.IsLocal(dir) || dir == "." || filepath.Clean(dir) != dir || strings.IndexByte(dir, 0) >= 0 {

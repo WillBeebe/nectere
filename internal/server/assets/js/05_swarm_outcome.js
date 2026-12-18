@@ -65,6 +65,7 @@
   }
 
   function handoff(sw, id) {
+    if (C.isRemoteSwarm?.(sw)) return;
     if (!id || current !== sw.swarm_id) return;
     C.handoff(`/nectere Consider the profile ${JSON.stringify(id)} for the relevant step in swarm ${sw.swarm_id}. Verify availability, scope and reviewer independence. Keep required approvals and permissions.`,
       sw.coordinator_conversation_id || N.api.currentConvId(), 'Review specialist choice');
@@ -263,7 +264,7 @@
         (view?.dropped ? `<small>${view.dropped} observations dropped or evicted</small>` : '') +
         (Array.isArray(profiles) ? '<label class="work-search">Find a profile<input type="search" data-filter placeholder="Search by capability, role or ID"></label><div data-profiles></div>'
           : '<p>No installed inventory was returned. Check the host plugin version.</p>');
-      if (Array.isArray(profiles)) renderProfiles(panel, profiles, p => handoff(sw, p.id), N.api.isSidecarHosted?.() ? 'Discuss in chat' : 'Copy profile request');
+      if (Array.isArray(profiles) && !C.isRemoteSwarm?.(sw)) renderProfiles(panel, profiles, p => handoff(sw, p.id), N.api.isSidecarHosted?.() ? 'Discuss in chat' : 'Copy profile request');
     }
     panel.onclick = e => {
       const more = e.target.closest?.('[data-routing-more]')?.dataset?.routingMore;
@@ -370,6 +371,7 @@
           break;
         case 'suggest': handoff(sw, decision.suggested_id); break;
         case 'decline': {
+          if (C.isRemoteSwarm?.(sw)) return;
           target.disabled = true;
           try {
             await N.api.fetch(`/api/swarms/${encodeURIComponent(current)}/routing/decline`, {

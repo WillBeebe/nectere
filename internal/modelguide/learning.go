@@ -29,8 +29,6 @@ type Replay struct {
 
 const MinimumSamples = 12
 
-func Active() *Catalog { return active }
-
 func (c *Catalog) IDs() []string {
 	ids := make([]string, 0, len(c.bundle.Guides))
 	for id := range c.bundle.Guides {

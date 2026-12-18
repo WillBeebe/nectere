@@ -1,0 +1,42 @@
+name: Conspectus experiment
+on:
+  pull_request:
+    paths: &observed
+      - '.github/workflows/conspectus.yml'
+      - 'internal/engine/**'
+      - 'internal/leaseworker/**'
+      - 'internal/fabricaadmit/**'
+      - 'internal/compute/**'
+      - 'internal/nexumledger/**'
+      - 'go.mod'
+      - 'go.sum'
+  push:
+    branches: [main]
+    paths: *observed
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/checkout@v6
+        with:
+          repository: WillBeebe/conspectus
+          ref: 9390ae1ac705688ab9516077bfac784f85eedc78
+          path: .conspectus-src
+          persist-credentials: false
+      - name: Build the pinned observer
+        run: go -C .conspectus-src build -mod=readonly -o "$RUNNER_TEMP/conspectus" ./cmd/conspectus
+      - name: Verify signed lease results, scoped mounts and admission
+        run: |
+          export NECTERE_TEST_CONSPECTUS_BIN="$RUNNER_TEMP/conspectus"
+          go test -mod=readonly -race -count=1 ./internal/engine ./internal/leaseworker ./internal/fabricaadmit ./internal/compute

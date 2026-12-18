@@ -78,7 +78,7 @@ func (r *isolatedRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	deadline, err := validateDecisionContext(ctx, d, r.spec, Isolated, r.now())
+	spec, deadline, err := prepareLaunch(ctx, d, r.spec, Isolated, r.now())
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func (r *isolatedRunner) Run(ctx context.Context, d Decision) ([]byte, error) {
 		close(done)
 	}()
 
-	out, err := r.runUnit(runCtx, d.Unit, r.spec, r.spec.Workspace, deadline)
+	out, err := r.runUnit(runCtx, d.Unit, spec, spec.Workspace, deadline)
 	if err != nil {
 		return nil, err
 	}

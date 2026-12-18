@@ -1,0 +1,10 @@
+{
+  "package": "decisions",
+  "programs": [
+    {
+      "source": "experiment_schedule.fari",
+      "func": "ExperimentSchedule",
+      "output": "experiment_schedule_gen.go"
+    }
+  ]
+}

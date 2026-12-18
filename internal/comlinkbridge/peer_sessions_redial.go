@@ -183,7 +183,8 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 		case OpChildSwarmDispatch, OpChildSwarmPrune, OpChildRollupReturn, OpBlackboardPromote,
 			OpTaskProgress, OpMidTaskTaper, OpMidTaskTaperAck,
 			OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard,
-			OpWorkspaceDigest, OpWorkspaceDigestReq:
+			OpWorkspaceDigest, OpWorkspaceDigestReq,
+			OpHistoryPush, OpHistorySyncReq, OpHistorySyncResp, OpHistorySnapshotReq, OpHistorySnapshotResp:
 			continue
 		}
 		if len(evictedStreams) > 0 && (q.SwarmID != "" || q.MemberName != "") {
@@ -360,7 +361,7 @@ func (f *PeerSessions) clearRedialIfOwner(peerNum string, wakeCh chan struct{}) 
 
 func (f *PeerSessions) ensureConfiguredRedialCircuitsLocked() {
 	now := time.Now().UTC()
-	for _, peerMap := range []map[string]string{f.workspacePeers, f.allowedWorkers} {
+	for _, peerMap := range []map[string]string{f.workspacePeers, f.allowedWorkers, f.explicitHistoryPeers()} {
 		for peerNum := range peerMap {
 			if peerNum == "" || (f.selfNumber != "" && peerNum == f.selfNumber) {
 				continue
@@ -394,7 +395,7 @@ func (f *PeerSessions) TriggerRedialAll() {
 	}
 	f.ensureConfiguredRedialCircuitsLocked()
 	for peerNum, c := range f.circuits {
-		if c != nil && c.state == CircuitReconnecting && (!c.inbound || f.isWorkspacePeerLocked(peerNum) || f.hasAllowedWorkerLocked(peerNum)) && !c.redialing {
+		if c != nil && c.state == CircuitReconnecting && (!c.inbound || f.isWorkspacePeerLocked(peerNum) || f.hasAllowedWorkerLocked(peerNum) || f.isExplicitHistoryPeer(peerNum)) && !c.redialing {
 			f.startRedialLocked(c)
 		}
 	}
@@ -416,7 +417,7 @@ func (f *PeerSessions) WakeRedialAll() {
 	}
 	f.ensureConfiguredRedialCircuitsLocked()
 	for peerNum, c := range f.circuits {
-		if c == nil || c.state != CircuitReconnecting || (c.inbound && !f.isWorkspacePeerLocked(peerNum) && !f.hasAllowedWorkerLocked(peerNum)) {
+		if c == nil || c.state != CircuitReconnecting || (c.inbound && !f.isWorkspacePeerLocked(peerNum) && !f.hasAllowedWorkerLocked(peerNum) && !f.isExplicitHistoryPeer(peerNum)) {
 			continue
 		}
 		if c.redialing {

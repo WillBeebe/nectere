@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
@@ -17,6 +19,33 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+type deferredPrecheckWakeExtra struct {
+	ls        *liveSwarm
+	taskCp    *TaskRecord
+	remote    []*MemberRecord
+	exec      []*MemberRecord
+	rawBytes  []byte
+	swarmID   string
+	artDigest string
+	artSlot   string
+}
+
+func (m *Manager) dispatchDeferredPrecheckExtras(extras []deferredPrecheckWakeExtra) {
+	if m == nil || len(extras) == 0 {
+		return
+	}
+	for _, ex := range extras {
+		for _, w := range ex.exec {
+			if deliverErr := m.deliverExecutableReview(context.Background(), ex.swarmID, w, ex.taskCp, ex.artSlot); deliverErr != nil {
+				log.Printf("[swarm] executable deferred review %s/%s remains pending: %v", ex.swarmID, ex.taskCp.Name, deliverErr)
+			}
+		}
+		if len(ex.remote) > 0 {
+			m.dispatchRemoteReviewsAsync(ex.ls, ex.swarmID, ex.taskCp, ex.artDigest, ex.rawBytes, ex.remote)
+		}
+	}
+}
 
 // WitnessReviewRequest records an independent witness review on a reported task.
 type WitnessReviewRequest struct {
@@ -157,7 +186,7 @@ func (m *Manager) dispatchReviewDecisionEvents(events []reviewDecisionEvent) {
 	}
 }
 
-func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessReviewRequest, deferPersist bool) (*TaskRecord, []wakeRequest, []string, []siblingWitnessCancel, reviewDecisionEvent, error) {
+func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessReviewRequest, deferPersist bool, extraOut *[]deferredPrecheckWakeExtra) (*TaskRecord, []wakeRequest, []string, []siblingWitnessCancel, reviewDecisionEvent, error) {
 	var emptyDec reviewDecisionEvent
 	if req.Attestation != nil && strings.TrimSpace(req.Attestation.MetadataHash) != "" {
 		return nil, nil, nil, nil, emptyDec, errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
@@ -320,6 +349,9 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			}
 		}
 	}
+	if err := ls.checkLatentOversightLocked(stageID, witPub.ID(), nex.StageRoleReviewer, assigneePubID); err != nil {
+		return nil, nil, nil, nil, emptyDec, err
+	}
 
 	h := rec.AttemptHeight
 	if h >= rec.ReturnByHeight {
@@ -470,6 +502,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		return nil, nil, nil, nil, emptyDec, transitionErr
 	}
 	rec = reviewResult.Task
+	m.endExperimentReviewLocked(ls, rec, caller)
 	revRec = rec.Reviews[len(rec.Reviews)-1]
 	decision := reviewResult.Decision
 	allReviewed, isBlockPolicy := decision.AllReviewed, decision.BlockingPolicy
@@ -483,7 +516,15 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	if rotTarget == nil {
 		rotTarget = callerMem
 	}
-	if mem, activityErr := ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(callerMem), taskName, lifecycle.VersionOf(rec), verifierRotationThresholdForMember(rotTarget), now); activityErr == nil {
+	rotThreshold := verifierRotationThresholdForMember(rotTarget)
+	if m != nil {
+		th, ctxExceeded := m.verifierRotationThresholdForTaskLocked(rotTarget, ls.aggregate.SwarmID()+":"+taskName)
+		rotThreshold = th
+		if ctxExceeded {
+			rotThreshold = 1
+		}
+	}
+	if mem, activityErr := ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(callerMem), taskName, lifecycle.VersionOf(rec), rotThreshold, now); activityErr == nil {
 		if m != nil && m.latencyTracker != nil && rec.ReportedAt != nil && !rec.ReportedAt.IsZero() {
 			if dur := now.Sub(*rec.ReportedAt); dur > 0 {
 				fam := nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
@@ -590,8 +631,12 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	// Collect unreviewed sibling witnesses for safe post-unlock early-cancel / supersede notice on first block_fast dissent.
 	var siblingCancels []siblingWitnessCancel
 	if firstBlockFastDissent && !allReviewed {
+		precheckSwarmID := ls.aggregate.SwarmID()
 		for _, wn := range rec.RequiredWitnesses {
 			if wn == caller || slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+				continue
+			}
+			if m != nil && m.IsPrecheckWitnessDeferred(precheckSwarmID, taskName, rec.Generation, wn, now) {
 				continue
 			}
 			if wm := ls.aggregate.Member(wn); wm != nil && wm.State != MemberStateKilled && wm.ConversationID != "" {
@@ -623,6 +668,165 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		m.dynamicModel.onWitnessReviewLocked(ls, rec, caller, effectiveDissent, isBlockPolicy, allReviewed)
 	}
 
+	// Experiment #6 (flash_precheck_witness): if 3P witnesses were deferred for this task/gen,
+	// either cancel & mark caught on dissent, or wake them once non-deferred witnesses approve.
+	var precheckWakes []wakeRequest
+	if m != nil {
+		precheckSwarmID := ls.aggregate.SwarmID()
+		precheckUnitKey := precheckSwarmID + ":" + taskName
+		if effectiveDissent {
+			if defEnt, popped := m.popDeferredPrecheckWitnesses(precheckSwarmID, taskName, rec.Generation); popped {
+				m.markPrecheckCaught(precheckSwarmID, taskName, defEnt.wtuAvoidedEst)
+				if m.bucketCtrl != nil {
+					_, pcEval := m.IsExperimentEnabledFast("flash_precheck_witness", precheckUnitKey)
+					var bid string
+					var bucketPct, hrsToReset float64
+					if cm := ls.aggregate.Member(caller); cm != nil {
+						bid = m.memberBucketID(cm)
+						bucketPct, hrsToReset = m.bucketTelemetrySnapshot(bid, now)
+					}
+					m.RecordRoutingDecisionTelemetry(precheckSwarmID, taskName, caller, RoleVerifier, rec.CostTier, "", CascadeDecision{
+						BucketID:        bid,
+						Family:          witFamily,
+						Operator:        "flash_precheck_caught",
+						TelemetryReason: "flash_precheck_caught",
+						BucketPct:       bucketPct,
+						HoursToReset:    hrsToReset,
+						WTUAvoidedEst:   defEnt.wtuAvoidedEst,
+						Cascaded:        true,
+					}, pcEval.ExperimentID, pcEval.Arm)
+				}
+			}
+		} else if defEnt, hasDef := m.peekDeferredPrecheckWitnesses(precheckSwarmID, taskName, rec.Generation); hasDef {
+			defSet := make(map[string]bool, len(defEnt.witnessNames))
+			for _, dn := range defEnt.witnessNames {
+				defSet[dn] = true
+			}
+			allNonDeferredReviewed := true
+			anyPriorDissent := false
+			for _, rw := range rec.RequiredWitnesses {
+				if defSet[rw] {
+					continue
+				}
+				idx := slices.IndexFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == rw })
+				if idx < 0 {
+					allNonDeferredReviewed = false
+					break
+				}
+				if rec.Reviews[idx].Dissent {
+					anyPriorDissent = true
+				}
+			}
+			if allNonDeferredReviewed && !anyPriorDissent {
+				if poppedEnt, popped := m.popDeferredPrecheckWitnesses(precheckSwarmID, taskName, rec.Generation); popped {
+					dig, artSlot, _ := primaryTaskArtifact(rec)
+					if dig == "" {
+						dig = poppedEnt.artDigest
+					}
+					if artSlot == "" {
+						artSlot = nonEmpty(poppedEnt.artSlot, "output")
+					}
+					artSize := poppedEnt.artSize
+					if artSize <= 0 {
+						if ref, ok := rec.Artifacts[artSlot]; ok {
+							artSize = int64(ref.Size)
+						}
+					}
+					outcomeStr := string(rec.ReportOutcome)
+					if outcomeStr == "" {
+						outcomeStr = string(nex.WorkCompleted)
+					}
+					var extraExec, extraRemote []*MemberRecord
+					cascadedDeferred := false
+					for _, dn := range poppedEnt.witnessNames {
+						wm := ls.aggregate.Member(dn)
+						if wm == nil || wm.State == MemberStateKilled {
+							continue
+						}
+						if wm.Transport == TransportComlink {
+							if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
+								cascadedDeferred = true
+								if updated := ls.aggregate.Member(dn); updated != nil {
+									wm = updated
+								}
+							}
+							extraRemote = append(extraRemote, cloneMember(wm))
+							continue
+						}
+						if wm.Transport == TransportExec || activeconv.IsExecConvID(wm.ConversationID) {
+							if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, dn) {
+								extraExec = append(extraExec, wm)
+							}
+							continue
+						}
+						if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
+							cascadedDeferred = true
+							if updated := ls.aggregate.Member(dn); updated != nil {
+								wm = updated
+							}
+						}
+						actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
+							taskName, rec.Assignee, outcomeStr, dig, artSize, truncateText(rec.ReportSummary, 160), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen), precheckSwarmID, taskName, precheckSwarmID, taskName)
+						if poppedEnt.hasScriptum {
+							actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", precheckSwarmID, taskName)
+						}
+						if slices.Contains(rec.RequiredWitnesses, dn) {
+							actionHint += reviewGuide(wm, rec).Prompt()
+						}
+						if cal := ls.formatSplitCalibrationForWitnessLocked(rec, dn); cal != "" {
+							actionHint += cal
+						}
+						precheckWakes = append(precheckWakes, wakeRequest{
+							swarmID:      precheckSwarmID,
+							memberName:   dn,
+							convID:       wm.ConversationID,
+							modelEnum:    wm.ModelEnum,
+							seq:          entry.Seq,
+							reason:       fmt.Sprintf("pre-check passed; review requested on task %q (digest %.12s)", taskName, dig),
+							actionPrompt: actionHint,
+							urgent:       true,
+							commitment:   true,
+						})
+					}
+					m.startExperimentReviewsLocked(ls, rec, poppedEnt.witnessNames)
+					if cascadedDeferred {
+						m.scheduleDirtyFlushLocked(ls)
+					}
+					if extraOut != nil && (len(extraRemote) > 0 || len(extraExec) > 0) {
+						*extraOut = append(*extraOut, deferredPrecheckWakeExtra{
+							ls:        ls,
+							swarmID:   precheckSwarmID,
+							taskCp:    rec,
+							artDigest: dig,
+							artSlot:   artSlot,
+							rawBytes:  poppedEnt.reportBytes,
+							remote:    extraRemote,
+							exec:      extraExec,
+						})
+					}
+					if m.bucketCtrl != nil {
+						_, pcEval := m.IsExperimentEnabledFast("flash_precheck_witness", precheckUnitKey)
+						var bid string
+						var bucketPct, hrsToReset float64
+						if dm := ls.aggregate.Member(poppedEnt.witnessNames[0]); dm != nil {
+							bid = m.memberBucketID(dm)
+							bucketPct, hrsToReset = m.bucketTelemetrySnapshot(bid, now)
+						}
+						m.RecordRoutingDecisionTelemetry(precheckSwarmID, taskName, poppedEnt.witnessNames[0], RoleVerifier, rec.CostTier, "", CascadeDecision{
+							BucketID:        bid,
+							Family:          "anthropic",
+							Operator:        "flash_precheck_wake",
+							TelemetryReason: "flash_precheck_wake",
+							BucketPct:       bucketPct,
+							HoursToReset:    hrsToReset,
+							Cascaded:        true,
+						}, pcEval.ExperimentID, pcEval.Arm)
+					}
+				}
+			}
+		}
+	}
+
 	if effectiveDissent && reviewpolicy.IsQuotaExhaustedReview(req.Assessment) {
 		attestedModel := ""
 		if req.Attestation != nil {
@@ -639,7 +843,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			if !deferPersist {
 				m.scheduleDirtyFlushLocked(ls)
 			}
-			return rec, nil, nil, siblingCancels, decEv, nil
+			return rec, precheckWakes, nil, siblingCancels, decEv, nil
 		}
 		// NX-1: Route WorkSpecDefect ("specification_defect_reported") cleanly out of blind
 		// AutoSettle accept/rework/escalation loops so @coordinator / spec-defect-renegotiator
@@ -862,7 +1066,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 
 	// Never wake rec.Assignee prematurely on dissent (causes status=reviewed errors before coordinator rejects).
 	// Wake @coordinator when all RequiredWitnesses have reviewed OR on early blocking dissent escalation.
-	var wakes []wakeRequest
+	wakes := precheckWakes
 	if readyForCoord && caller != RoleCoordinator {
 		if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled && coordMem.ConversationID != "" {
 			var actionHint string
@@ -921,8 +1125,9 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	var extraPrecheck []deferredPrecheckWakeExtra
 	ls.mu.Lock()
-	cp, wakes, affectedSwarms, siblingCancels, decEv, err := m.witnessReviewLocked(ls, caller, req, false)
+	cp, wakes, affectedSwarms, siblingCancels, decEv, err := m.witnessReviewLocked(ls, caller, req, false, &extraPrecheck)
 	shouldPostDispatch := err == nil && cp != nil && ls.aggregate.AutoSettle() && ls.aggregate.AutoDispatch() && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed)
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
@@ -944,6 +1149,7 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	for _, wk := range wakes {
 		m.waker.ScheduleEvent(wk)
 	}
+	m.dispatchDeferredPrecheckExtras(extraPrecheck)
 	m.RecordMCPActivity(req.CallerConvID)
 	return cp, nil
 }
@@ -966,11 +1172,12 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	var siblingCancels []siblingWitnessCancel
 	var decEvents []reviewDecisionEvent
 
+	var extraPrecheck []deferredPrecheckWakeExtra
 	ls.mu.Lock()
 	anySettled := false
 	for _, r := range req.Reviews {
 		r.SwarmID, r.CallerConvID = ls.swarmID, req.CallerConvID
-		cp, wks, aff, cancels, decEv, rErr := m.witnessReviewLocked(ls, caller, r, true)
+		cp, wks, aff, cancels, decEv, rErr := m.witnessReviewLocked(ls, caller, r, true, &extraPrecheck)
 		if rErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", r.TaskName, rErr))
 			continue
@@ -1041,6 +1248,7 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 		merged.actionPrompt = strings.Join(prompts, "\n")
 		m.waker.ScheduleEvent(merged)
 	}
+	m.dispatchDeferredPrecheckExtras(extraPrecheck)
 	m.RecordMCPActivity(req.CallerConvID)
 	return res, nil
 }

@@ -1327,8 +1327,8 @@ func TestTier2ClusterBuckets_CanonicalizeAdvertisedAndRoutingKeys(t *testing.T) 
 	bc.UpdateFromModels([]lsclient.ModelInfo{
 		{ModelEnum: synthCodeOpusLow, Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 1.50, ResetTime: resetAnthropic},
 		{ModelEnum: synthCodeFlashNext, Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 12.00, ResetTime: resetGoogle},
-		{ModelEnum: synthCodeAlphaHigh, Label: "Gemini Alpha (High)", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
-		{ModelEnum: synthCodeProNext, Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeAlphaHigh, Label: "Gemini Alpha (High)", QuotaKnown: true, QuotaPct: 0.00, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeProNext, Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 0.00, ResetTime: resetGoogle},
 	})
 	buckets2, fam2 := bc.AdvertisedBucketQuotas()
 	if buckets2[synthBucket3P] != 0 {

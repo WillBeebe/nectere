@@ -120,6 +120,25 @@ func localRPCs(t *testing.T, handler func(int, string, []byte) ([]byte, error)) 
 	return services, ids
 }
 
+func TestRPCRequiresBoundChannel(t *testing.T) {
+	rpcs, ids := localRPCs(t, func(_ int, _ string, payload []byte) ([]byte, error) { return payload, nil })
+	a := rpcs[0]
+	call := a.peers[ids[1]].call
+	peer := rpcs[1].phone.Config.Credential.Owner
+	if err := a.Bind(call, peer); err != nil {
+		t.Fatal("repeated bind", err)
+	}
+	a.phone.EnableBinaryDataChannel(call, false)
+	if err := a.Bind(call, peer); !errors.Is(err, handset.ErrDataChannelClosed) {
+		t.Fatal("retired binding revived", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := a.Call(ctx, ids[1], []byte("v2 only")); !errors.Is(err, handset.ErrDataChannelClosed) {
+		t.Fatal("disabled channel", err)
+	}
+}
+
 func TestRPCFullDuplex(t *testing.T) {
 	rpcs, ids := localRPCs(t, func(node int, peerID string, payload []byte) ([]byte, error) {
 		return append([]byte(fmt.Sprintf("%d/%s/", node, peerID)), payload...), nil

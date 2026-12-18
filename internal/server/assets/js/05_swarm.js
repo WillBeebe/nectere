@@ -425,13 +425,17 @@
       hide('swarm-details-drawer', true);
       hide('swarm-peers-drawer', true);
       qs('btn-swarm-peers')?.setAttribute('aria-expanded', 'false');
-      const pendingTitle = v.swarms.find((s) => s.swarm_id === swarmId)?.title || swarmId;
+      const pendingSw = v.swarms.find((s) => s.swarm_id === swarmId) || null;
+      const pendingTitle = pendingSw?.title || swarmId;
       const [plain, swBtn, swTxt] = [qs('swarm-title'), qs('btn-swarm-switcher'), qs('swarm-switcher-text')];
       if (swBtn) swBtn.setAttribute('aria-busy', 'true');
       if (!v.activeSwarm && plain && swBtn && swTxt) {
-        plain.textContent = swTxt.textContent = `${pendingTitle} · Switching…`;
+        const loadVerb = (isRemoteSwarm(pendingSw) && !pendingSw.snapshot_cached)
+          ? `Loading from ${swarmHostLabel(pendingSw) || 'remote'}…`
+          : 'Switching…';
+        plain.textContent = swTxt.textContent = `${pendingTitle} · ${loadVerb}`;
       }
-      hide('swarm-detached-bar', !(v.chatSwarmId && swarmId !== v.chatSwarmId));
+      updateDetachedBar(pendingSw || v.activeSwarm, v.chatSwarmId, swarmId);
       N.ui?.closeAllPopovers?.();
       refreshSwarmView({ abortInFlight: true, priority: 'high', fastSwitch: true });
       return;
@@ -457,15 +461,65 @@
     hide('swarm-details-drawer', true);
     hide('swarm-peers-drawer', true);
     qs('btn-swarm-peers')?.setAttribute('aria-expanded', 'false');
-    const pendingTitle = C.S.swarms.find((s) => s.swarm_id === swarmId)?.title || swarmId;
+    const pendingSw = C.S.swarms.find((s) => s.swarm_id === swarmId) || null;
+    const pendingTitle = pendingSw?.title || swarmId;
     const [plain, swBtn, swTxt] = [qs('swarm-title'), qs('btn-swarm-switcher'), qs('swarm-switcher-text')];
     if (plain && swBtn && swTxt) {
-      plain.textContent = swTxt.textContent = `${pendingTitle} · Switching…`;
+      const loadVerb = (isRemoteSwarm(pendingSw) && !pendingSw.snapshot_cached)
+        ? `Loading from ${swarmHostLabel(pendingSw) || 'remote'}…`
+        : 'Switching…';
+      plain.textContent = swTxt.textContent = `${pendingTitle} · ${loadVerb}`;
       swBtn.setAttribute('aria-busy', 'true');
     }
-    hide('swarm-detached-bar', !(C.S.chatSwarmId && swarmId !== C.S.chatSwarmId));
+    updateDetachedBar(pendingSw || C.S.activeSwarm, C.S.chatSwarmId, swarmId);
     N.ui?.closeAllPopovers?.();
     refreshSwarmView({ abortInFlight: true, priority: 'high', fastSwitch: true });
+  }
+
+  let sharedHistoryMeta = null;
+  let sharedHistoryHostLabel = '';
+  let lastHistoryRefreshAt = 0;
+
+  function isRemoteSwarm(sw) {
+    return Boolean(sw && (sw.is_remote === true || sw.is_local === false));
+  }
+
+  function swarmHostLabel(sw) {
+    const raw = String(sw?.origin_host || '').trim();
+    if (raw) return raw;
+    return isRemoteSwarm(sw) ? 'remote' : '';
+  }
+
+  function getHistoryMeta() {
+    return sharedHistoryMeta;
+  }
+
+  function getLocalHostLabel() {
+    return sharedHistoryHostLabel;
+  }
+
+  function updateDetachedBar(sw, chatSwarmId, selectedSwarmId) {
+    const bar = qs('swarm-detached-bar');
+    if (!bar) return;
+    const remote = isRemoteSwarm(sw);
+    const hasOtherChat = Boolean(chatSwarmId && selectedSwarmId && selectedSwarmId !== chatSwarmId);
+    const show = remote || hasOtherChat;
+    bar.classList.toggle('hidden', !show);
+    bar.classList.toggle('is-remote', remote);
+    const txt = qs('swarm-detached-text') || bar.querySelector?.('span');
+    if (txt) {
+      if (remote) {
+        const host = swarmHostLabel(sw) || 'another machine';
+        const srcNote = sw?.history_source === 'cached' ? ' · cached' : '';
+        txt.textContent = `Viewing run from ${host} (read-only${srcNote})`;
+      } else {
+        txt.textContent = 'Pinned to another swarm';
+      }
+    }
+    const followBtn = qs('btn-follow-chat-inline');
+    if (followBtn) {
+      followBtn.classList.toggle('hidden', !chatSwarmId);
+    }
   }
 
   function ensureGraph() {
@@ -475,7 +529,7 @@
       controlsEl: null, legendEl: null, prefix: 'sw',
       onSelect: (node) => {
         if (node.openChatOnSelect || node.kind === 'goal' || node.kind === 'coordinator' || node.kind === 'origin') {
-          if (node.convId) N.api.openConversation(node.convId);
+          if (node.convId && !isRemoteSwarm(view().activeSwarm)) N.api.openConversation(node.convId);
           return;
         }
         const nextSel = { kind: node.kind, id: node.id };
@@ -492,7 +546,7 @@
         }
         requestAnimationFrame(() => C.swarmGraph.resize());
       },
-      onOpenChat: (cid) => N.api.openConversation(cid),
+      onOpenChat: (cid) => { if (cid && !isRemoteSwarm(view().activeSwarm)) N.api.openConversation(cid); },
       onOpenSubSwarm: (cid) => selectSwarm(cid),
       onToggleSubSwarm: (cid) => C.toggleSubSwarmDock(cid),
       onToggleFoldedDone: (tn) => C.toggleFoldedDoneDock(tn),
@@ -1233,7 +1287,11 @@
         refreshPending = true;
         return bgCoalescePromise || Promise.resolve({ _coalesced: true });
       }
-      bgCoalesceOpts = { ...(bgCoalesceOpts || {}), ...opts };
+      bgCoalesceOpts = {
+        ...(bgCoalesceOpts || {}),
+        ...opts,
+        refreshHistory: Boolean(bgCoalesceOpts?.refreshHistory || opts.refreshHistory),
+      };
       if (bgCoalesceTimer) return bgCoalescePromise;
       const delayMs = adaptiveRefreshDelayMs(view().activeSwarm);
       bgCoalescePromise = new Promise((resolve) => {
@@ -1380,16 +1438,27 @@
     try {
       let curV = view();
       const syncV = () => (curV = view());
-      if (!(opts.fastSwitch && curV.swarmsLoaded && (Date.now() - curV.lastSyncAt) < 5000)) {
-        const listResp = await N.api.fetch('/api/swarms', { ...fetchOpts, etag: true });
+      const wantHistoryRefresh = Boolean(opts.refreshHistory) && (opts.forceHistory || (Date.now() - lastHistoryRefreshAt) >= 4000);
+      if (wantHistoryRefresh || !(opts.fastSwitch && curV.swarmsLoaded && (Date.now() - curV.lastSyncAt) < 5000)) {
+        if (wantHistoryRefresh) lastHistoryRefreshAt = Date.now();
+        const listUrl = wantHistoryRefresh ? '/api/swarms?refresh_history=1' : '/api/swarms';
+        const listResp = await N.api.fetch(listUrl, { ...fetchOpts, etag: !wantHistoryRefresh });
         if (isAborted()) return;
         if (!listResp?._notModified) {
+          const prevHistSig = sharedHistoryMeta ? `${sharedHistoryMeta.configured ? 1 : 0}:${sharedHistoryMeta.syncing ? 1 : 0}:${sharedHistoryMeta.truncated ? 1 : 0}:${sharedHistoryMeta.synced_at || ''}:${sharedHistoryMeta.online_peers || 0}:${sharedHistoryMeta.registry_online ? 1 : 0}` : '';
+          sharedHistoryMeta = listResp?.history && typeof listResp.history === 'object' ? listResp.history : null;
+          if (listResp?.host_label) sharedHistoryHostLabel = String(listResp.host_label);
+          const nextHistSig = sharedHistoryMeta ? `${sharedHistoryMeta.configured ? 1 : 0}:${sharedHistoryMeta.syncing ? 1 : 0}:${sharedHistoryMeta.truncated ? 1 : 0}:${sharedHistoryMeta.synced_at || ''}:${sharedHistoryMeta.online_peers || 0}:${sharedHistoryMeta.registry_online ? 1 : 0}` : '';
           const swarmsList = listResp.swarms || [];
           if (hasStore()) {
             dispatch(N.actions.swarmsLoaded(swarmsList, { at: Date.now() }));
           } else {
             C.S.swarms = swarmsList;
             C.S.swarmsLoaded = true;
+          }
+          if (prevHistSig !== nextHistSig) {
+            C.renderSwarmChrome?.();
+            if (!qs('swarm-switcher-popover')?.classList.contains('hidden')) C.renderSwarmSwitcherList?.();
           }
           markSynced();
         }
@@ -1484,7 +1553,12 @@
       }
       if (!matchedConv) {
         const curSw = curV;
-        const firstActiveId = (list = curSw.swarms) => (list.find((s) => s.status === 'active') || list[0])?.swarm_id || null;
+        const firstActiveId = (list = curSw.swarms) => (
+          list.find((s) => !isRemoteSwarm(s) && s.status === 'active')
+          || list.find((s) => !isRemoteSwarm(s))
+          || list.find((s) => s.status === 'active')
+          || list[0]
+        )?.swarm_id || null;
         let targetId = curSw.selectedSwarmId;
         if (!targetId && curSw.swarms.length) {
           targetId = firstActiveId();
@@ -1495,13 +1569,28 @@
         }
         if (targetId) {
           let d = null;
+          const targetSum = (curSw.swarms || []).find((s) => s.swarm_id === targetId) || null;
+          const targetIsRemote = isRemoteSwarm(targetSum) || (curSw.activeSwarm?.swarm_id === targetId && isRemoteSwarm(curSw.activeSwarm));
           const uiFetchOpts = { ...fetchOpts, etag: true };
-          const sinceSeq = (!forceFullDetail && curSw.activeSwarm?.swarm_id === targetId && Number(curSw.activeSwarm.board_seq || 0) > 0)
+          const sinceSeq = (!targetIsRemote && !forceFullDetail && curSw.activeSwarm?.swarm_id === targetId && Number(curSw.activeSwarm.board_seq || 0) > 0)
             ? Number(curSw.activeSwarm.board_seq) : 0;
           const detailUrl = `/api/swarms/${encodeURIComponent(targetId)}?view=ui${sinceSeq > 0 ? `&since_seq=${sinceSeq}` : ''}`;
           try { d = await N.api.fetch(detailUrl, uiFetchOpts); }
           catch (err) {
             if (isAborted() || err?.name === 'AbortError') return;
+            if (targetIsRemote && (err.status === 502 || err.status === 503 || err.status === 504)) {
+              const prevId = (curSw.activeSwarm?.swarm_id && curSw.activeSwarm.swarm_id !== targetId)
+                ? curSw.activeSwarm.swarm_id
+                : (curSw.chatSwarmId || null);
+              if (prevId) {
+                if (hasStore()) dispatch(N.actions.swarmSelected(prevId, { preserveAutoFollow: true, preserveSelectedItem: true }));
+                else C.S.selectedSwarmId = prevId;
+              }
+              const host = swarmHostLabel(targetSum) || 'remote machine';
+              N.ui?.showToast?.(err?.message || `Run on ${host} is currently offline and not cached locally.`, { variant: 'warn', durationMs: 5000 });
+              C.renderSwarmChrome?.();
+              return;
+            }
             if (err.status !== 404) throw err;
             if (hasStore()) dispatch(N.actions.swarmSelected(null, { autoFollowConv: true }));
             else Object.assign(C.S, { selectedSwarmId: null, pendingDeepLinkTask: '', autoFollowConv: true });
@@ -1579,7 +1668,7 @@
         syncV();
       }
       if (!isStoreSubscribed()) {
-        hide('swarm-detached-bar', !(v1.chatSwarmId && v1.selectedSwarmId && v1.selectedSwarmId !== v1.chatSwarmId));
+        updateDetachedBar(v1.activeSwarm, v1.chatSwarmId, v1.selectedSwarmId);
       }
       if (isBoardPanelReachable()) {
         if (!(await syncBoardForActiveSwarm(v1.activeSwarm, fetchOpts, seq)) || isAborted()) return;
@@ -1608,7 +1697,7 @@
       }
       refreshSwarmTree(false);
       refreshSwarmUsage(false);
-      C.refreshWorkspacePeers(false);
+      if (!isRemoteSwarm(v2.activeSwarm)) C.refreshWorkspacePeers(false);
       // Modern details already include the badge count. Read the full notes on
       // demand, preserving the old fallback for servers without counts.
       if (!hasBlackboardCount || isSubTabVisible('subtab-blackboard')) refreshSwarmBlackboard(false);
@@ -1753,8 +1842,8 @@
       }
     }
     if (!rootSum || rootSum.swarm_id === sw.swarm_id) return null;
-    const rootConv = String(rootSum.coordinator_conversation_id || '').trim();
-    if (!rootConv || rootConv === coordConv) return null;
+    const rootConv = isRemoteSwarm(sw) ? '' : String(rootSum.coordinator_conversation_id || '').trim();
+    if (!isRemoteSwarm(sw) && (!rootConv || rootConv === coordConv)) return null;
     return {
       swarmId: rootSum.swarm_id || rootId,
       title: rootSum.title || rootSum.swarm_id || 'Originating swarm',
@@ -1764,6 +1853,7 @@
   }
 
   Object.assign(C, {
+    isRemoteSwarm, swarmHostLabel, getHistoryMeta, getLocalHostLabel, updateDetachedBar,
     memberNeedsHydration, onColdCachePrune, isBoardPanelReachable, syncBoardForActiveSwarm,
     WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, resolveRootOrigin, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
   });

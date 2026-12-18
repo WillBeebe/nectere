@@ -160,7 +160,7 @@ func TestCascadeEngine_RequireStrictCrossFamilyPreventsSilentFallback(t *testing
 func TestCascadeEngine_WorkerDoesNotSpillInto3PVerifierReserve(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketLite: 1, synthBucketFlashNext: 1, synthBucketAlpha: 1, synthBucketProNext: 1, synthBucketBetaWTU: 1, synthBucket3P: 20}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketLite: 0, synthBucketFlashNext: 0, synthBucketAlpha: 0, synthBucketProNext: 0, synthBucketBetaWTU: 0, synthBucket3P: 20}))
 
 	f := h.initSwarm("conv-coord-res", "3P Reserve Guard", "Protect 40% verifier reserve", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(true) })
 	if w := spawnParked(f, "w-res", RoleWorker, "alpha-high", func(r *SpawnMemberRequest) { r.AllowSpillover = true }); w.ModelFamily == "anthropic" || w.BucketID == synthBucket3P {
@@ -199,7 +199,7 @@ func TestCascadeEngine_ClaimNextReadyEnforcesCostTierRank(t *testing.T) {
 func TestCascadeEngine_EscalateMemberRespectsMaxRankAndSkipsFrozenRung(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketFlashNext: 1, synthBucketAlpha: 1, synthBucketBetaWTU: 80, synthBucketProNext: 80}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketFlashNext: 0, synthBucketAlpha: 0, synthBucketBetaWTU: 80, synthBucketProNext: 80}))
 	f := h.initSwarm("conv-coord-esc", "Escalation Cap", "Skip frozen rung", func(r *InitSwarmRequest) {
 		r.AutoEscalate, r.Recursion = boolPtr(true), &RecursionPolicy{MaxCostTierRank: 2}
 	})
@@ -250,6 +250,8 @@ func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing
 
 func TestCascadeEngine_WTUSoftOffloadAndProOrchestratorDispatch(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
+	t.Setenv(EnvWTUSoftOffloadPct, "10")
+	t.Setenv(EnvCriticalOffloadPct, "3")
 	h := newCascadeHarness(t)
 	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketFlashNext: 95, synthBucketProNext: 3, synthBucketBetaWTU: 10, synthBucket3P: 80}))
 	enriched, err := h.mgr.EnrichedModels(h.ctx)

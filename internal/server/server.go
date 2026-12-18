@@ -24,11 +24,13 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/codevents"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/internal/policyopt"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
@@ -49,8 +51,14 @@ type Config struct {
 	BuildBroker                                        *buildbroker.Broker
 	Worktrees                                          *worktree.Manager
 	Jev                                                *decisions.ShadowRunner
+	Events                                             *codevents.Store
+	EventSink                                          *codevents.Sink
+	Optimizer                                          *policyopt.Optimizer
 	ComlinkReconnect                                   func() swarm.FederationLifecycleStatus
 	ComlinkStatus                                      func() swarm.FederationLifecycleStatus
+	SharedHistory                                      SharedHistoryProvider
+	HostLabel                                          string
+	HostKind                                           string
 }
 
 // PipelineSummary is returned by GET /api/pipelines.
@@ -227,6 +235,7 @@ type (
 		memPolicyOv        *swarm.RuntimePolicyOverride
 		buildBroker        atomic.Pointer[buildbroker.Broker]
 		jevRunner          atomic.Pointer[decisions.ShadowRunner]
+		sharedHistory      atomic.Pointer[sharedHistoryHolder]
 		graphsMu           sync.Mutex
 		graphsScanMu       sync.Mutex
 		graphsCache        map[graphsCacheKey]graphsCacheEntry
@@ -269,6 +278,9 @@ func New(cfg Config) *Server {
 	if cfg.Jev != nil {
 		s.jevRunner.Store(cfg.Jev)
 	}
+	if cfg.SharedHistory != nil {
+		s.sharedHistory.Store(&sharedHistoryHolder{provider: cfg.SharedHistory})
+	}
 	if cfg.DataDir != "" && cfg.Token != "" {
 		s.recordings = farirecord.New(cfg.DataDir)
 		s.recordings.SetPolicy(s.recordingAllowed)
@@ -281,6 +293,9 @@ func New(cfg Config) *Server {
 			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
 			s.invalidateSwarmListCacheCoalesced(swarmID, boardSeq)
 			s.events.PublishSwarm(swarmID, boardSeq)
+			if sh := s.getSharedHistory(); sh != nil && !strings.HasPrefix(swarmID, "_") && !strings.HasPrefix(swarmID, "workspace:") {
+				sh.NotifyLocalChange(swarmID)
+			}
 		})
 		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
 			_ = cfg.Swarms.LoadAgentRegistry(cfg.PluginRoot)
@@ -392,6 +407,13 @@ func swarmGetHandler(s *Server, needSnap bool, diskOp string, errStatus int, fn 
 
 func swarmPostHandler[Req any](s *Server, needSnap, strictJSON bool, diskOp string, fn func(context.Context, *swarm.Manager, *swarm.SwarmSnapshot, *http.Request, Req) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if needSnap && s.cfg.Swarms != nil {
+			if sid := r.PathValue("id"); sid != "" {
+				if _, exists := s.cfg.Swarms.GetSwarmReadOnly(sid); !exists && s.rejectIfRemoteSwarm(w, r, sid) {
+					return
+				}
+			}
+		}
 		swarms, snap, ok := s.swarmTarget(w, r, needSnap)
 		if !ok {
 			return
@@ -486,14 +508,37 @@ func (s *Server) routes() {
 		{"POST /api/telemetry/jev/replay", s.handleTelemetryJevReplay},
 		{"GET /api/telemetry/jev/policy", s.handleTelemetryJevPolicyGet},
 		{"POST /api/telemetry/jev/policy", s.handleTelemetryJevPolicyPost},
+		{"GET /api/telemetry/jev/latent/probe", s.handleTelemetryJevLatentProbeGet},
+		{"POST /api/telemetry/jev/latent/probe", s.handleTelemetryJevLatentProbePost},
+		{"GET /api/telemetry/jev/latent/taint", s.handleTelemetryJevLatentTaint},
 		{"GET /api/telemetry/experiments", s.handleTelemetryExperimentsList},
 		{"POST /api/telemetry/experiments", s.handleTelemetryExperimentsUpsert},
+		{"GET /api/telemetry/experiments/schedule", s.handleTelemetryExperimentScheduleGet},
+		{"POST /api/telemetry/experiments/schedule/sync", s.handleTelemetryExperimentScheduleSync},
+		{"GET /api/telemetry/experiments/schedule/history", s.handleTelemetryExperimentScheduleHistory},
+		{"POST /api/telemetry/experiments/schedule/replay", s.handleTelemetryExperimentScheduleReplay},
 		{"GET /api/telemetry/experiments/epochs", s.handleTelemetryExperimentEpochsList},
 		{"POST /api/telemetry/experiments/epochs/bump", s.handleTelemetryExperimentEpochsBump},
 		{"POST /api/telemetry/experiments/evaluate", s.handleTelemetryExperimentsEvaluate},
+		{"GET /api/telemetry/experiments/bandit", s.handleTelemetryExperimentsBanditGet},
+		{"POST /api/telemetry/experiments/bandit/retrain", s.handleTelemetryExperimentsBanditRetrain},
 		{"GET /api/telemetry/experiments/{id}", s.handleTelemetryExperimentGet},
 		{"POST /api/telemetry/experiments/{id}/pct", s.handleTelemetryExperimentSetPct},
 		{"POST /api/telemetry/experiments/{id}/state", s.handleTelemetryExperimentSetState},
+		{"GET /api/telemetry/quota/routing", s.handleTelemetryQuotaRouting},
+		{"GET /api/telemetry/quota/overshoots", s.handleTelemetryQuotaOvershoots},
+		{"GET /api/telemetry/quota/cycles", s.handleTelemetryQuotaCycles},
+		{"GET /api/telemetry/quota/burn", s.handleTelemetryQuotaBurnList},
+		{"POST /api/telemetry/quota/burn", s.handleTelemetryQuotaBurnPost},
+		{"GET /api/telemetry/fari/candidates", s.handleTelemetryFariCandidates},
+		{"GET /api/telemetry/events", s.handleTelemetryEventsList},
+		{"GET /api/telemetry/events/verify", s.handleTelemetryEventsVerify},
+		{"GET /api/telemetry/optimizer/status", s.handleTelemetryOptimizerStatus},
+		{"POST /api/telemetry/optimizer/run", s.handleTelemetryOptimizerRun},
+		{"GET /api/telemetry/tapers/history", s.handleTelemetryTapersHistory},
+		{"POST /api/telemetry/tapers/rollback", s.handleTelemetryTapersRollback},
+		{"GET /api/telemetry/guides/history", s.handleTelemetryGuidesHistory},
+		{"POST /api/telemetry/guides/rollback", s.handleTelemetryGuidesRollback},
 		{"GET /api/debug/memory", s.handleDebugMemory},
 		{"GET /api/models", s.handleModels},
 		{"GET /api/agents", s.handleAgents},
@@ -538,11 +583,10 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}/tasks/{task}", s.handleGetSwarmTask},
 		{"GET /api/swarms/{id}/members/{name}", s.handleGetSwarmMember},
 		{"GET /api/swarms/{id}/members/{name}/pin-replay", s.handleGetSwarmMemberPinReplay},
-		{"GET /api/swarms/{id}/tree", swarmGetHandler(s, false, "swarm_tree", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
-			return m.BuildSwarmTreeSummary(r.PathValue("id"))
-		})},
+		{"GET /api/swarms/{id}/tree", s.handleGetSwarmTree},
 		{"GET /api/swarms/{id}/usage", s.compressJSONResponse(s.handleSwarmUsage, true, false)},
 		{"GET /api/swarms/{id}/stats", s.handleSwarmStats},
+		{"GET /api/swarms/{id}/flight-recorder", s.handleFlightRecorder},
 		{"GET /api/swarms/{id}/telemetry", s.handleSwarmTelemetry},
 		{"GET /api/swarms/{id}/discovery", swarmGetHandler(s, false, "discover_swarm_goal", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 			return m.DiscoverSwarmGoal(r.PathValue("id"))
@@ -556,6 +600,10 @@ func (s *Server) routes() {
 		})},
 		{"GET /api/swarms/{id}/board", s.handleGetSwarmBoard},
 		{"GET /api/swarms/{id}/blackboard", s.handleGetSwarmBlackboard},
+		{"GET /api/swarms/{id}/schedules", s.handleSwarmSchedulesList},
+		{"POST /api/swarms/{id}/schedules", s.handleSwarmSchedulesCreate},
+		{"DELETE /api/swarms/{id}/schedules/{sched_id}", s.handleSwarmSchedulesDelete},
+		{"POST /api/swarms/{id}/schedules/{sched_id}/fire", s.handleSwarmSchedulesFire},
 		{"POST /api/swarms/{id}/verify", s.handleVerifySwarm},
 		{"POST /api/swarms/{id}/fides/bind", s.handleFidesBinding},
 		{"GET /api/swarms/{id}/authority/status", s.handleAuthorityStatus},
@@ -941,6 +989,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		st := s.cfg.ComlinkStatus()
 		payload["federation_configured"] = st.Configured
 		payload["comlink_bridge_state"] = st.State
+	}
+	if host := s.localHostLabel(); host != "" {
+		payload["host_label"] = host
+	}
+	if sh := s.getSharedHistory(); sh != nil {
+		payload["history"] = sh.Status()
 	}
 	writeJSON(w, http.StatusOK, payload)
 }

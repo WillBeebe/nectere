@@ -177,7 +177,7 @@ func (m *Manager) resolveSpawnCascade(models []lsclient.ModelInfo, req CascadeRe
 		if guide.family != "" && guide.family != fam ||
 			req.RequireStrictCrossFamily && base.Family != fam ||
 			avoid[InferModelCheckpoint(label, enum, "")] ||
-			!eval.isModelAvailableForQuotaClass(candidate, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, true, false) ||
+			!eval.isModelAvailableForQuotaClass(candidate, req.QuotaClass, req.Role, eval.hardFloorForModel(candidate), true, false) ||
 			req.Congestion.IsDegraded(enum, label) ||
 			m.quotaCtrl != nil && m.quotaCtrl.IsFrozen(fam) {
 			continue

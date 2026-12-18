@@ -74,6 +74,10 @@ bin/fides verify --pins "$example/pins.json" --proofs "$example/handoff.json" \
 ## Limits
 
 For real work, obtain pins through a separate authenticated channel. The test pins ship beside the examples only for reproducibility.
+
+## Related research
+
+Fides checks what a worker has already delivered. [Cogitamus](https://cogitamus.fyi/) asks whether lessons from two teachers can help a frozen listener handle new tasks. [Cogito](https://cogitamus.fyi/#cogito) studies how one model decides what to ask.
 </textarea>
 <noscript><p>Read the walkthrough below or <a href="./agents.md">open the setup brief</a>. The interactive checks need JavaScript.</p></noscript>
 <main id="main" tabindex="-1">
@@ -311,7 +315,7 @@ dag-ctl standing compute --pins pins.json --proofs proofs.json &gt; standing.jso
 dag-ctl standing verify --standing standing.json --pins pins.json --proofs proofs.json</code></pre><button class="small interactive" type="button" data-copy>Copy</button></div></details><details><summary>What are the input limits?</summary><p>The CLI limits total input to 32 MiB, JSON depth to 64 and each array or object to 8,192 entries.</p></details></div>
 </section>
 </main>
-<footer class="between"><nav class="network" aria-label="Resources"><a href="https://catena.fyi/" target="_blank" rel="noopener">Catena ↗</a><a href="https://nexum.fyi/" target="_blank" rel="noopener">Nexum ↗</a><a href="https://comlink.fyi/" target="_blank" rel="noopener">Comlink ↗</a><a href="https://nectere.fyi/" target="_blank" rel="noopener">Nectere ↗</a><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">GitHub ↗</a><a href="./agents.md">agents.md</a></nav><span>Experimental · ships in Nectere</span></footer>
+<footer class="between"><nav class="network" aria-label="Resources"><a href="https://catena.fyi/" target="_blank" rel="noopener">Catena ↗</a><a href="https://nexum.fyi/" target="_blank" rel="noopener">Nexum ↗</a><a href="https://comlink.fyi/" target="_blank" rel="noopener">Comlink ↗</a><a href="https://nectere.fyi/" target="_blank" rel="noopener">Nectere ↗</a><a href="https://cogitamus.fyi/" target="_blank" rel="noopener">Cogitamus research ↗</a><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">GitHub ↗</a><a href="./agents.md">agents.md</a></nav><span>Experimental · ships in Nectere</span></footer>
 </div>
 </div>
 </body>

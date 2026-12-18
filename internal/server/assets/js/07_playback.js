@@ -61,7 +61,7 @@
   let listening = false, sounding = false, live = false, resumeLiveOnShow = false;
   let selection = 0, audioRequest = 0, refreshTimer = null, inFlight = false, dirty = false;
   let request, menuRequest, swarmId, volume = 50, lastSnapshot;
-  let swarmDomTimer = null, pendingSwarmScore = null, lastSwarmDomAt = 0;
+  let swarmDomTimer = null, pendingSwarmScore = null, pendingSwarm = null, lastSwarmDomAt = 0;
   let overlayEl = null, playheadEl = null, veilEl = null, overlayMounted = false;
   let lanesObserver = null, lanesViewH = 0, lanesScrollTop = 0, lanesHeightRaf = null, pendingFirstRow = null, rowH = 52, rowHMeasured = false;
   let wasOccluded = false;
@@ -319,7 +319,7 @@
   function applyLaneState(lane, event) {
     const isComp = event?.kind === 'completed';
     const isRun = event?.kind === 'running' && !event?.unknownEnd;
-    if (lane.n.kind !== 'fari') {
+    if (lane.n.kind !== 'fari' && lane.n.kind !== 'diagnostic') {
       completedCount += (isComp ? 1 : 0) - (lane.countedCompleted ? 1 : 0);
       runningCount += (isRun ? 1 : 0) - (lane.countedRunning ? 1 : 0);
       lane.countedCompleted = isComp;
@@ -362,7 +362,7 @@
       for (const lane of lanes.values()) {
         lane.countedCompleted = false;
         lane.countedRunning = false;
-        if (lane.n.kind !== 'fari') totalNonFari++;
+        if (lane.n.kind !== 'fari' && lane.n.kind !== 'diagnostic') totalNonFari++;
         let event = null, activeIdx = -1;
         for (let i = 0; i < lane.points.length; i++) {
           const p = lane.points[i];
@@ -470,6 +470,8 @@
 
   function cue(events) {
     if (!sounding || !events?.length || isOccluded()) return;
+    events = events.filter(e => e.kind !== 'diagnostic');
+    if (!events.length) return;
     if (audio.mode?.() === 'spoken') {
       for (let i = 0; i < events.length; i++) {
         const event = events[i];
@@ -557,6 +559,7 @@
       swarmDomTimer = null;
     }
     pendingSwarmScore = null;
+    pendingSwarm = null;
   }
 
   function stop() {
@@ -636,23 +639,28 @@
     controls();
   }
 
-  function scheduleSwarmLoad(next) {
+  function scheduleSwarmLoad(next, sw) {
     const now = Date.now();
     if (!score || !lastSwarmDomAt || (now - lastSwarmDomAt) >= 200) {
       clearSwarmDomTimer();
       lastSwarmDomAt = now;
       load(next, true);
+      attachFlight(sw);
       return;
     }
     pendingSwarmScore = next;
+    pendingSwarm = sw;
     if (!swarmDomTimer) {
       swarmDomTimer = setTimeout(() => {
         swarmDomTimer = null;
         if (!dialog?.open || source !== 'swarm' || !live || isOccluded() || !pendingSwarmScore) return;
         const latest = pendingSwarmScore;
+        const latestSw = pendingSwarm;
         pendingSwarmScore = null;
+        pendingSwarm = null;
         lastSwarmDomAt = Date.now();
         load(latest, true);
+        attachFlight(latestSw);
       }, Math.max(16, 200 - (now - lastSwarmDomAt)));
     }
   }
@@ -682,7 +690,7 @@
     lastSnapshot = { sw, entries: v.boardEntries };
     const next = swarmScore(v);
     const fresh = feed.update(sw.swarm_id, next.events);
-    if (dialog.open && source === 'swarm' && live) scheduleSwarmLoad(next);
+    if (dialog.open && source === 'swarm' && live) scheduleSwarmLoad(next, sw);
     cue(fresh);
   }
 
@@ -729,8 +737,26 @@
     }
   }
 
+  function attachFlight(sw) {
+    if (!N.flightRecorder) return;
+    const base = score;
+    N.flightRecorder.reset(sw, stop, record => {
+      stop();
+      const at = score.start + position;
+      load(N.flightRecorder.extend(base, record), false);
+      paint(at - score.start, countAt(score.events, at), true);
+    }, point => {
+      stop();
+      const i = score.events.findIndex(e => e.kind === 'diagnostic' && e.at === point.at && e.label === point.label);
+      if (i >= 0) step(i+1);
+      else paint(point.at - score.start, countAt(score.events, point.at), true);
+      controls();
+    });
+  }
+
   function choose() {
     resumeLiveOnShow = false;
+    N.flightRecorder?.reset();
     stop();
     activityView();
     const token = ++selection;
@@ -759,6 +785,7 @@
         return;
       }
       load(swarmScore(v), false);
+      attachFlight(v.activeSwarm);
       play();
     } else if (source && source === N.recording?.adaID) recordingView();
     else if (source) fetchRun(token, false);
@@ -779,6 +806,7 @@
     controls();
     N.syncSseSwarmId?.();
     if (source === 'swarm') {
+      N.flightRecorder?.reset();
       const v = view();
       sync(v);
       if (v.activeSwarm && v.boardSwarmId !== v.activeSwarm.swarm_id) {
@@ -802,6 +830,7 @@
     const id = source === 'swarm' ? swarmId : source === N.recording.adaID ? source : '';
     if (!id || !N.recording.available() || N.recording.opened()) return;
     stop();
+    N.flightRecorder?.reset();
     el('activity-view').hidden = true;
     document.getElementById('tape').hidden = false;
     el('recording').setAttribute('aria-pressed','true');
@@ -848,6 +877,7 @@
   }
 
   function close() {
+    N.flightRecorder?.reset();
     selection++;
     audioRequest++;
     resumeLiveOnShow = false;

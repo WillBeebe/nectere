@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/nodesched"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/worktree"
@@ -1003,6 +1004,9 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 			txt += " (force=true)"
 		}
 		txt += "."
+		if adv := linkedWorktreeCloseoutAdvice(snap); adv != "" {
+			txt += "\n\n" + adv
+		}
 		return snap, txt, nil
 
 	case "prune":
@@ -1202,4 +1206,30 @@ func validateNestedPlacementPolicies(args map[string]any, key string) error {
 		}
 	}
 	return nil
+}
+
+func linkedWorktreeCloseoutAdvice(snap *swarm.SwarmSnapshot) string {
+	if snap == nil {
+		return ""
+	}
+	var linked []string
+	add := func(raw string) {
+		p := normalizeVerifyWorkspaceDir(raw)
+		if p != "" && activeconv.IsLinkedGitWorktree(p) && !slices.Contains(linked, p) {
+			linked = append(linked, p)
+		}
+	}
+	for _, uri := range snap.WorkspaceURIs {
+		add(uri)
+	}
+	for _, mem := range snap.Members {
+		if mem != nil && mem.Worktree != nil {
+			add(mem.Worktree.Path)
+		}
+	}
+	if len(linked) == 0 {
+		return ""
+	}
+	sort.Strings(linked)
+	return activeconv.MergedWorktreeAdvice(linked...)
 }

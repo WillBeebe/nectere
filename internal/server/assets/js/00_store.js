@@ -846,6 +846,7 @@
     const lin = sw.lineage;
     return [
       sw.swarm_id || '', seq, upd, compactKeyPart(vt), sw.status || '', height,
+      sw.is_remote ? 1 : 0, sw.origin_host || '', sw.synced_at || '',
       sw.steering_epoch || 0, sw.epoch_height || 0, compactKeyPart(planHead), compactKeyPart(sw.nexum_goal_id),
       compactKeyPart(stateRoot), compactKeyPart(sw.title), compactKeyPart(sw.goal_purpose), compactKeyPart(sw.constraints),
       sw.archived ? 1 : 0, sw.paused ? 1 : 0,

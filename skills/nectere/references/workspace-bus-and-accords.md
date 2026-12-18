@@ -29,6 +29,10 @@ Coordinates concurrent sessions in the same repository (sibling `/nectere` swarm
 ## Extended Accord Governance & Wave-2 Actuation Details
 
 - **Public Accord (`privacy: "public"`):** Best for brainstorming, proposal generation, role-gated decisions, and evidence-guarded choices (raised NX-3 caps: up to `256` participants, `512` roles, `4096` events, `1 MiB` spec).
+  - Open via `nex_accord_open` (`gate_id`, `purpose`, `voters` or `subcommittee_members` / `derive_from_tasks`, `domain`, `ballot_mode`, `allow_proposals`, `allow_veto`, `auto_resolve`, `auto_actuate_binding`, `evidence_tasks`, `evidence_protocols`, `allow_successors`, `successor_specs`, per-option guards, `weights`, `voter_roles`, `mandatory_roles`, `quorum`, `min_approval_weight`, `tie_break`).
+  - Propose via `nex_accord_propose(gate_id=..., id=..., title=..., freeze_proposals=false)`.
+  - Vote via `nex_accord_vote(gate_id=..., option_id=..., position="approve", choices={...}, finalize_ballot=true, veto_option_id=..., veto_evidence_ids=[...], veto_reason=..., rationale=..., park=true)`.
+  - Resolve via `nex_accord_resolve(gate_id=..., reason=...)`.
   - `evidence_tasks: [...]` attests finalized upstream task names via kernel `TaskHandoff` replay (or declares them upfront for deferred attestation).
   - `evidence_protocols: [...]` (`EvidenceProtocols`) binds verified `ProtocolV2` evidence bundles (`{id, protocol_id, task_name, expected_head, expected_authority}` or string) directly into Accord evidence verification.
   - Per-option guards inside `options[]`: `id`, `title`, `disposition`, `require_evidence_tasks`, `require_accepted`, `require_no_witness_dissent`, `extra_mandatory_roles`. Guard satisfaction is evaluated lock-free via `EvaluateGuards` (`EvaluateAccordGuards` / `EvaluateAccordBundleGuards`) and persisted in `AccordRecord.GuardStatuses`.

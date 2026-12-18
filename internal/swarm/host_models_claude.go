@@ -451,7 +451,9 @@ func resolveClaudeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 		name:         "claude-" + targetTier,
 		primaryEnum:  best.ModelEnum,
 		primaryAlias: best.ModelEnum,
-		hardFloorPct: DefaultHardQuotaFloorPct,
+		hardFloorPct: HardQuotaFloorPctForFamily("anthropic"),
+		hardFloorSet: true,
+		isAnthropic:  true,
 	}, dec)
 	if stuck.Operator == "sticky_keep" {
 		if cp := InferClaudeCheckpoint(stuck.Resolved.Label, stuck.Resolved.Enum, stuck.Alias); cp != "" {

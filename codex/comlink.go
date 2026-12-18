@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/nectere/internal/binarycall"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -32,6 +33,7 @@ const (
 
 type rpcPeer struct {
 	call, id             string
+	bound                binarycall.Call
 	tx, pending, serving chan struct{}
 }
 
@@ -87,22 +89,25 @@ func (r *RPC) Bind(call string, peer nex.Public) error {
 	if r.ctx.Err() != nil {
 		return handset.ErrDataChannelClosed
 	}
-	got, _, err := r.phone.AcceptedPeer(call)
-	if err != nil || peer.Validate() != nil || got.ID() != peer.ID() {
+	if peer.Validate() != nil {
 		return circuit.ErrInvalid
 	}
 	id := peer.ID()
-	if old := r.peers[id]; old != nil && old.call != call {
-		return errors.New("codex rpc: peer already bound")
+	if old := r.peers[id]; old != nil {
+		if old.call != call {
+			return errors.New("codex rpc: peer already bound")
+		}
+		if !old.bound.Ready() {
+			return handset.ErrDataChannelClosed
+		}
+		return nil
 	}
-	r.phone.EnableBinaryDataChannel(call, true)
-	if !r.phone.BinaryDataChannelEnabled(call) {
-		return handset.ErrDataChannelClosed
+	bound, err := binarycall.Bind(r.phone, call, peer, true)
+	if err != nil {
+		return err
 	}
-	if r.peers[id] == nil {
-		r.peers[id] = &rpcPeer{call: call, id: id, tx: make(chan struct{}, 1),
-			pending: make(chan struct{}, rpcWindow), serving: make(chan struct{}, 2*rpcWindow)}
-	}
+	r.peers[id] = &rpcPeer{call: call, id: id, bound: bound, tx: make(chan struct{}, 1),
+		pending: make(chan struct{}, rpcWindow), serving: make(chan struct{}, 2*rpcWindow)}
 	return nil
 }
 
@@ -183,17 +188,13 @@ func (r *RPC) send(ctx context.Context, key rpcKey, kind byte, payload []byte) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	actual, _, err := r.phone.AcceptedPeer(p.call)
-	if err != nil || actual.ID() != p.id || !r.phone.BinaryDataChannelEnabled(p.call) {
-		return handset.ErrDataChannelClosed
-	}
 	wire := make([]byte, rpcHeader+len(payload))
 	copy(wire, rpcPrefix)
 	wire[len(rpcPrefix)] = kind
 	copy(wire[len(rpcPrefix)+1:], key.id[:])
 	copy(wire[rpcHeader:], payload)
 	defer clear(wire)
-	_, err = r.phone.SendData(ctx, p.call, wire)
+	_, err := p.bound.SendData(ctx, wire)
 	return err
 }
 
@@ -204,7 +205,7 @@ func (r *RPC) receive(call string, sender nex.Public, wire []byte) (string, erro
 	r.mu.Lock()
 	peer := r.peers[sender.ID()]
 	r.mu.Unlock()
-	if r.ctx.Err() != nil || peer == nil || peer.call != call || !r.phone.BinaryDataChannelEnabled(call) {
+	if r.ctx.Err() != nil || peer == nil || peer.call != call || !peer.bound.Ready() {
 		return "", circuit.ErrInvalid
 	}
 	key := rpcKey{peer: peer, id: [16]byte(wire[len(rpcPrefix)+1 : rpcHeader])}

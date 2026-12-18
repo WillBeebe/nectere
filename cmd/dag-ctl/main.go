@@ -241,6 +241,8 @@ Commands:
                                          Trim/reap under one lock with an audit line per action
   hygiene report [--since 7d] [--json]   Scorecard of what each rule removed or would remove
   hygiene doctor                         Check host settings and print fixes (changes nothing)
+  hygiene doctor --history [--peer NUMBER] [--origin NUMBER] [--json]
+                                         Preview shared history access from the local environment
   workspace status [--ws <path>] [--json]              Inspect active Peer Workspace Bus sessions & leases
   workspace log [--ws <path>] [--since N] [--limit N]  Read Peer Workspace Bus events
   workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message

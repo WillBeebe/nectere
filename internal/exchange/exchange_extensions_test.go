@@ -552,6 +552,8 @@ func TestMultiProfileMultiSlotConcurrentExchange(t *testing.T) {
 func TestDetachedChunkedPortusFetchAndAuth(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
+	// The default macOS test path plus req-state/compute.sock exceeds sun_path.
+	t.Setenv("TMPDIR", "/tmp")
 	root := evalTempDir(t)
 
 	kReq, reqPeer := makeTestPeer(t, "req-a", "a", "1")

@@ -124,6 +124,7 @@
                 <div id="swarm-switcher-bar" class="switcher-triage-bar"></div>
                 <div id="swarm-switcher-list" class="runs-list"></div>
               </div>
+              <span id="swarm-host-badge" class="pill pill-host swarm-host-badge hidden"></span>
               <button id="sw-ov-goal-wide" type="button" class="goal-inline-btn hidden" aria-expanded="false"></button>
               <span id="swarm-v3-badges" class="meta-row hidden" aria-label="Nexum v3 features"></span>
             </div>
@@ -219,7 +220,7 @@
             <button id="btn-prune-branch" type="button" class="btn-danger-soft btn-sm hidden">Prune Branch</button>
           </div>
           <div id="swarm-detached-bar" class="detached-bar hidden">
-            <span class="muted-text">Pinned to another swarm</span>
+            <span id="swarm-detached-text" class="muted-text">Pinned to another swarm</span>
             <button id="btn-follow-chat-inline" type="button" class="btn-link">Follow active chat</button>
           </div>
         </div>
@@ -443,6 +444,10 @@
     <div class="replay-now">
       <span id="replay-time" class="tnum"></span><strong id="replay-event"></strong>
     </div>
+    <details id="replay-flight" hidden>
+      <summary>Flight recorder <span>Recovery, routing and experiment costs</span></summary>
+      <div id="flight-body" aria-live="polite"></div>
+    </details>
     <p id="replay-note" class="muted-text"></p>
     <div id="replay-evidence" hidden></div>
     <p id="replay-warning" role="status"></p>

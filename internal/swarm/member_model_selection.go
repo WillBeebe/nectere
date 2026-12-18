@@ -1106,11 +1106,30 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	if reqModel == "" {
 		return false, ""
 	}
+	swarmID := ls.aggregate.SwarmID()
+	unitKey := swarmID
+	if strings.TrimSpace(taskName) != "" {
+		unitKey = swarmID + ":" + strings.TrimSpace(taskName)
+	}
+	paceOn, paceEval := m.IsExperimentEnabledFast("3p_pace_envelope", unitKey)
+	balOn, balEval := m.IsExperimentEnabledFast("gemini_call_balance", unitKey)
+	curBid := m.memberBucketID(mem)
+	now := m.bucketCtrl.now().UTC()
+	burn30m := 0.0
+	if curBid != "" {
+		burn30m = m.bucketCtrl.RollingBurnPctPerHr(curBid, 30*time.Minute, now)
+	}
+	costTier := nonEmpty(mem.CostTier, func() string {
+		if t := ls.aggregate.Task(taskName); t != nil {
+			return t.CostTier
+		}
+		return ""
+	}())
 	dec, err := m.resolveMemberQuotaRecovery(mem, models, ls.maxCostTierRankLocked(), CascadeRequest{
 		Requested:                reqModel,
 		Role:                     mem.Role,
 		QuotaClass:               mem.QuotaClass,
-		CostTier:                 mem.CostTier,
+		CostTier:                 costTier,
 		AllowSpillover:           true,
 		RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(),
 		IsAuto:                   false,
@@ -1119,11 +1138,29 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		CurrentEnum:              mem.ModelEnum,
 		CurrentLabel:             mem.ModelLabel,
 		LastSwitchAt:             mem.LastModelSwitchAt,
+		Now:                      now,
 		HorizontalSwitches:       mem.HorizontalSwitches,
+		Rolling30mBurnPctPerHr:   burn30m,
+		PaceEnvelopeEnabled:      paceOn,
+		CallBalanceEnabled:       balOn,
 		Buckets:                  m.bucketCtrl,
 		ModelProfile:             driverModelProfile(m.ls),
 		Congestion:               m.CongestionSnapshot(),
 	})
+	if err == nil && dec.Resolved.Enum != "" && (dec.Cascaded || paceEval.ExperimentID != "" || balEval.ExperimentID != "" || dec.TelemetryReason == "pace_shed") {
+		var expID, arm string
+		switch {
+		case dec.TelemetryReason == "pace_shed" && paceEval.ExperimentID != "":
+			expID, arm = paceEval.ExperimentID, paceEval.Arm
+		case balOn && balEval.ExperimentID != "":
+			expID, arm = balEval.ExperimentID, balEval.Arm
+		case paceEval.ExperimentID != "":
+			expID, arm = paceEval.ExperimentID, paceEval.Arm
+		case balEval.ExperimentID != "":
+			expID, arm = balEval.ExperimentID, balEval.Arm
+		}
+		m.RecordRoutingDecisionTelemetry(swarmID, taskName, mem.Name, mem.Role, costTier, reqModel, dec, expID, arm)
+	}
 	if err != nil || dec.Resolved.Enum == "" || strings.EqualFold(dec.Resolved.Enum, mem.ModelEnum) {
 		return false, ""
 	}
@@ -1147,7 +1184,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
-	now := m.nowForLineage().UTC()
+	now = m.nowForLineage().UTC()
 	next, applyErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelCascade,
 		Requested: newAlias, Enum: dec.Resolved.Enum, Label: dec.Resolved.Label,
@@ -1190,6 +1227,15 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 
 func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclient.ModelInfo, maxRank int, req CascadeRequest) (CascadeDecision, error) {
 	if !m.isCodexMember(mem) {
+		if req.Rolling30mBurnPctPerHr == 0 && req.Buckets != nil && mem != nil {
+			if bid := m.memberBucketID(mem); bid != "" {
+				now := req.Now
+				if now.IsZero() {
+					now = req.Buckets.now().UTC()
+				}
+				req.Rolling30mBurnPctPerHr = req.Buckets.RollingBurnPctPerHr(bid, 30*time.Minute, now)
+			}
+		}
 		return ResolveModelWithCascadeFromModels(models, req)
 	}
 	if (mem.ExplicitModelPin && !mem.AllowSpillover) || !IsCodexModelCatalog(models) {
@@ -1455,6 +1501,221 @@ func (m *Manager) maybeCascadeRemoteWorkerForDispatchLocked(ls *liveSwarm, mem *
 	return switched
 }
 
+func (m *Manager) bucketTelemetrySnapshot(bid string, now time.Time) (bucketPct, hoursToReset float64) {
+	if m == nil || m.bucketCtrl == nil || strings.TrimSpace(bid) == "" {
+		return 0, 0
+	}
+	st, ok := m.bucketCtrl.Status(bid)
+	if !ok {
+		return 0, 0
+	}
+	if st.QuotaKnown {
+		bucketPct = st.QuotaPct
+	}
+	if !st.ResetAt.IsZero() {
+		if now.IsZero() {
+			now = m.nowForLineage().UTC()
+		}
+		if d := st.ResetAt.Sub(now); d > 0 {
+			hoursToReset = d.Hours()
+		}
+	}
+	return bucketPct, hoursToReset
+}
+
+func (m *Manager) classify3POvershootOrigin(mem *MemberRecord, bid string, now time.Time) string {
+	if mem != nil && mem.ExplicitModelPin && !mem.AllowSpillover {
+		return "explicit_strict_pin"
+	}
+	if m != nil && m.bucketCtrl != nil && bid != "" && m.bucketCtrl.LastQuotaPollAge(bid, now) > 10*time.Minute {
+		return "stale_quota_poll"
+	}
+	if mem != nil && mem.ReviewsCompleted > 0 {
+		return "existing_session_reuse"
+	}
+	return "in_flight_turn"
+}
+
+func (m *Manager) recordVerifierOvershootIf3PFrozenLocked(ls *liveSwarm, mem *MemberRecord, taskName string) {
+	if m == nil || m.bucketCtrl == nil || ls == nil || mem == nil || mem.Role != RoleVerifier || mem.FallbackFrom3P {
+		return
+	}
+	fam := nonEmpty(strings.TrimSpace(mem.ModelFamily), inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
+	if !strings.EqualFold(fam, "anthropic") {
+		return
+	}
+	bid := m.memberBucketID(mem)
+	if bid == "" {
+		return
+	}
+	now := m.bucketCtrl.now().UTC()
+	origin := m.classify3POvershootOrigin(mem, bid, now)
+	wtuEst := ModelWTUWeight(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
+	m.Record3POvershootIfBelowFloor(bid, fam, nonEmpty(mem.ModelEnum, mem.ModelLabel), origin, ls.aggregate.SwarmID(), taskName, mem.Name, wtuEst)
+}
+
+// maybeApplyVerifierTieringLocked implements Experiment #1 (3p_verifier_tiering, LIVE):
+// right-sizes 3P verifier model strength by task tier / retry / prior blocking dissent.
+func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberRecord, rec *TaskRecord) bool {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() || mem == nil || mem.State == MemberStateKilled || rec == nil {
+		return false
+	}
+	if ls.aggregate.RequireStrictCrossFamily() || (mem.ExplicitModelPin && !mem.AllowSpillover) || mem.Role != RoleVerifier || mem.FallbackFrom3P {
+		return false
+	}
+	fam := nonEmpty(strings.TrimSpace(mem.ModelFamily), inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
+	if !strings.EqualFold(fam, "anthropic") {
+		return false
+	}
+	swarmID := ls.aggregate.SwarmID()
+	unitKey := swarmID + ":" + rec.Name
+	enabled, evalRes := m.IsExperimentEnabledFast("3p_verifier_tiering", unitKey)
+	if !enabled {
+		return false
+	}
+
+	effectiveTier := NormalizeCostTier(rec.CostTier)
+	if effectiveTier == "" {
+		effectiveTier = NormalizeCostTier(mem.CostTier)
+	}
+	if effectiveTier == "" {
+		effectiveTier = CostTierStandard
+	}
+	hasPriorDissent := rec.CodeReworkCount > 0 || slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Dissent })
+
+	models := m.recoveryModelsSnapshot()
+	catalogHasModel := func(enum string) bool {
+		if len(models) == 0 {
+			return true
+		}
+		for _, cand := range models {
+			if strings.EqualFold(strings.TrimSpace(cand.ModelEnum), strings.TrimSpace(enum)) && !cand.Disabled {
+				return true
+			}
+		}
+		return false
+	}
+
+	var (
+		newAlias, newEnum, newLabel, newFam, newBid string
+		newRank                                     int
+		isGoogleFallback, found                     bool
+	)
+	targetAlias := ""
+	switch {
+	case rec.Generation > 1 || hasPriorDissent || strings.EqualFold(effectiveTier, CostTierCritical):
+		targetAlias = "opus-high"
+	case strings.EqualFold(effectiveTier, CostTierTrivial):
+		if len(models) > 0 {
+			lowRank := InferModelCostRank("Claude Opus (Low)", "opus-low", "opus-low")
+			if fbRes, fbAlias, fbOk := GoogleFallbackFor3P(lowRank, ls.activeWorkerCheckpointsLocked(rec.Name), models, m.bucketCtrl, m.CongestionSnapshot()); fbOk && fbRes.Enum != "" {
+				fbBid := m.bucketCtrl.BucketForModel(nonEmpty(fbRes.Enum, fbAlias), fbRes.Label)
+				if fbBid == "" || !m.bucketCtrl.IsBucketFrozen(fbBid) {
+					newAlias = nonEmpty(fbAlias, fbRes.Enum)
+					newEnum = fbRes.Enum
+					newLabel = fbRes.Label
+					newFam = inferModelFamily(fbRes.Label, fbRes.Enum, newAlias)
+					newBid = fbBid
+					newRank = InferModelCostRank(fbRes.Label, fbRes.Enum, newAlias)
+					isGoogleFallback = true
+					found = true
+				}
+			}
+		}
+		if !found {
+			targetAlias = "opus-low"
+		}
+	case strings.EqualFold(effectiveTier, CostTierStandard):
+		targetAlias = "opus-low"
+	case strings.EqualFold(effectiveTier, CostTierComplex):
+		targetAlias = "opus-medium"
+	default:
+		return false
+	}
+
+	if !found && targetAlias != "" {
+		a, e, l, f, b, r, ok := resolveModelSpecForSwarm(targetAlias, models, m.bucketCtrl)
+		if !ok || !catalogHasModel(e) {
+			return false
+		}
+		if b != "" && m.bucketCtrl.IsBucketFrozen(b) {
+			return false
+		}
+		newAlias, newEnum, newLabel, newFam, newBid, newRank, found = a, e, l, f, b, r, true
+	}
+	if !found || newEnum == "" || strings.EqualFold(newEnum, mem.ModelEnum) {
+		return false
+	}
+	if checkMemberModelGuideLocked(ls, mem, rec.Name, newEnum, newLabel, newAlias) != nil {
+		return false
+	}
+
+	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
+	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
+	now := m.nowForLineage().UTC()
+	next, applyErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+		Expected:       lifecycle.ObserveMemberModel(mem),
+		Kind:           lifecycle.ModelCascade,
+		Requested:      newAlias,
+		Enum:           newEnum,
+		Label:          newLabel,
+		Family:         nonEmpty(newFam, inferModelFamily(newLabel, newEnum, newAlias)),
+		CostTier:       CostTierFromRank(newRank),
+		BucketID:       newBid,
+		UpdateBucket:   true,
+		FallbackFrom3P: isGoogleFallback,
+		PreviousModel:  prevReq,
+		Now:            now,
+	})
+	if applyErr != nil {
+		return false
+	}
+	*mem = *next
+	ls.aggregate.Touch(now)
+	ls.dirtySet.MarkMember(mem.Name)
+	m.syncPoolVerifierLocked(ls, mem)
+
+	bucketPct, hoursToReset := m.bucketTelemetrySnapshot(newBid, now)
+	wtuWeight := ModelWTUWeight(newLabel, newEnum, newAlias)
+	m.RecordRoutingDecisionTelemetry(swarmID, rec.Name, mem.Name, mem.Role, effectiveTier, prevReq, CascadeDecision{
+		Resolved:        lsclient.ResolvedModel{Enum: newEnum, Label: newLabel},
+		Alias:           newAlias,
+		BucketID:        newBid,
+		Family:          mem.ModelFamily,
+		Operator:        "verifier_tiering",
+		TelemetryReason: "verifier_tiering",
+		BucketPct:       bucketPct,
+		HoursToReset:    hoursToReset,
+		WTUWeight:       wtuWeight,
+		Cascaded:        true,
+		FallbackFrom3P:  isGoogleFallback,
+	}, evalRes.ExperimentID, evalRes.Arm)
+
+	meta := map[string]string{
+		"from_model": prevLabel,
+		"to_model":   mem.ModelLabel,
+		"to_enum":    mem.ModelEnum,
+		"to_alias":   mem.ModelRequested,
+		"operator":   "verifier_tiering",
+	}
+	if mem.BucketID != "" {
+		meta["bucket_id"] = mem.BucketID
+	}
+	if isGoogleFallback {
+		meta["fallback_from_3p"] = "true"
+	}
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
+		Kind:     BoardKindSystem,
+		Action:   "model_cascaded",
+		Author:   RoleCoordinator,
+		Mentions: []string{mem.Name},
+		TaskName: rec.Name,
+		Text:     fmt.Sprintf("Verifier tiering @%s (%s, gen=%d) from %s -> %s (%s)", mem.Name, effectiveTier, rec.Generation, prevLabel, mem.ModelLabel, mem.ModelEnum),
+		Meta:     meta,
+	})
+	return true
+}
+
 // maybeCascadeRemoteVerifierForDispatchLocked spills a remote Comlink verifier off a bucket
 // with >=2 recent 429s or a frozen/3P-floor-breached bucket before dispatching a new review,
 // reusing cached models under ls.mu.
@@ -1466,11 +1727,13 @@ func (m *Manager) maybeCascadeRemoteVerifierForDispatchLocked(ls *liveSwarm, mem
 		return false
 	}
 	bid := m.memberBucketID(mem)
-	if bid == "" || (m.bucketCtrl.Recent429Count(bid) < 2 && !m.bucketCtrl.IsBucketFrozen(bid)) {
-		return false
+	if bid != "" && (m.bucketCtrl.Recent429Count(bid) >= 2 || m.bucketCtrl.IsBucketFrozen(bid)) {
+		if switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot()); switched {
+			return true
+		}
 	}
-	switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
-	return switched
+	m.recordVerifierOvershootIf3PFrozenLocked(ls, mem, taskName)
+	return false
 }
 
 // maybeCascadeLocalVerifierForDispatchLocked spills a local verifier off a frozen/3P-floor
@@ -1482,10 +1745,20 @@ func (m *Manager) maybeCascadeLocalVerifierForDispatchLocked(ls *liveSwarm, mem 
 	if mem == nil || mem.State == MemberStateKilled || mem.Transport == TransportComlink || mem.Transport == TransportExec || mem.Role != RoleVerifier {
 		return false
 	}
+	switched := false
 	bid := m.memberBucketID(mem)
-	if bid == "" || (m.bucketCtrl.Recent429Count(bid) < 2 && !m.bucketCtrl.IsBucketFrozen(bid)) {
-		return false
+	if bid != "" && (m.bucketCtrl.Recent429Count(bid) >= 2 || m.bucketCtrl.IsBucketFrozen(bid)) {
+		if ok, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot()); ok {
+			switched = true
+		}
 	}
-	switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
+	if !switched && taskName != "" {
+		if rec := ls.aggregate.Task(taskName); rec != nil {
+			if m.maybeApplyVerifierTieringLocked(ls, mem, rec) {
+				switched = true
+			}
+		}
+	}
+	m.recordVerifierOvershootIf3PFrozenLocked(ls, mem, taskName)
 	return switched
 }

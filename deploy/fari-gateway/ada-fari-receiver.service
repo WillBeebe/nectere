@@ -1,6 +1,8 @@
 [Unit]
 Description=Nectere local Fari receipt handset
 Before=ada-fari-sender.service
+# Both handsets share one circuit. Stop, restart and recover them together.
+PartOf=ada-fari-sender.service
 
 [Service]
 User=65532

@@ -444,6 +444,7 @@ func (m *Manager) rehydrateCompletedIntoLedger(ctx context.Context, runID string
 		ns := st.Nodes[node.ID]
 		out := ns.Output
 		original, grant := ns.WorkerReceipt, ns.WorkerGrantDigest
+		observations := ns.Conspectus
 		if original == nil {
 			original = ns.Finalized
 		}
@@ -488,6 +489,9 @@ func (m *Manager) rehydrateCompletedIntoLedger(ctx context.Context, runID string
 			}
 			if err := nexumledger.VerifyWorkerHandoff(*original, grant, out); err != nil {
 				return fmt.Errorf("invalid worker receipt for %q: %w", node.ID, err)
+			}
+			if err := m.verifyObservedWorker(ctx, spec, original, observations); err != nil {
+				return fmt.Errorf("invalid worker observation for %q: %w", node.ID, err)
 			}
 			// The historical handoff includes its original input and gate pins.
 			// A fresh namespace imports that receipt; retrying an upstream node

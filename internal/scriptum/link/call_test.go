@@ -66,6 +66,9 @@ func TestAcceptedHandset(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait("answer")
+	if err := SendOnCall(ctx, a, call, m.pins[1].Owner, []byte("v2 only")); err == nil || a.BinaryDataChannelEnabled(call) {
+		t.Fatal("Scriptum submitted without a negotiated binary channel")
+	}
 	a.EnableBinaryDataChannel(call, true)
 	b.EnableBinaryDataChannel(call, true)
 	inbox := make(chan []byte, 1)

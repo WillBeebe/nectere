@@ -19,7 +19,7 @@ An enrolled local member can address another active member by name. A remote mem
 
 When Nectere dispatches a task or an independent review, it also grants the receiving conversation access to `nex_fari` for that assignment. The worker can ask the coordinator a question without joining the parent swarm as an operator. The daemon still submits the final work report or review. Revoking the assignment, changing generation, closing the conversation or losing the verified circuit ends that access. A new assignment cannot read private messages from an earlier assignment.
 
-The swarm host holds the enrolled member keys in its vault and keeps conversation history in memory. Remote daemons sign the operations between hosts. The swarm host verifies the participant's authority and signs each conversation turn under the corresponding enrollment key. Both participating hosts can see the content. A wake tells the recipient to check their inbox without including the message body.
+The swarm host holds the enrolled member keys in its vault and stores active local non-draft conversation history on disk unless [durable threads](#tokens-and-lifetime) are turned off. Remote daemons sign the operations between hosts. The swarm host verifies the participant's authority and signs each conversation turn under the corresponding enrollment key. Both participating hosts can see the content. A wake tells the recipient to check their inbox without including the message body.
 
 ### Join from another machine
 
@@ -89,9 +89,17 @@ The citation shares a signed commitment with reviewers, including the signer, de
 - Supply `text` or `tokens`. Text uses one token per UTF-8 byte in the range `0xfd00` through `0xfdff`. A sequence of those tokens decodes to text when the bytes form valid UTF-8. Other vocabularies remain arrays of unsigned 16-bit integers.
 - Under the default `fari/stream/v1` protocol (`nex_fari` and `fari.NewV1`), a frame carries up to 4,096 tokens (4,096 UTF-8 bytes when supplying `text`), with a 32 KiB canonical envelope limit per frame. For longer messages use `part`, successive `part` frames referencing the last part and a final `end`. The assembled multipart stream limit is 65,536 tokens (65,536 UTF-8 bytes). Legacy `fari/stream/v0` (`fari.New`) remains supported at the original 256 tokens per frame (2 KiB canonical envelope) and 4,096 tokens per multipart stream (and is cryptographically domain-separated from v1). Use `cancel` to abandon a stream. The [protocol guide](../fari/README.md#conversation-rules) covers `echo`, `refer` and `teach` too.
 - The normal daemon runs two independent endpoints on a private, encrypted Comlink circuit in RAM. Independent conversations run concurrently on a bounded `fari.Pool` (8 workers) off the swarm lock, while turns within one conversation stay strictly FIFO in their own keyed lane. The daemon and participating hosts handle plaintext. Other members cannot read the conversation through this tool. No board post is created. Host transcripts can still contain tool arguments or replies.
-- Each swarm holds up to 2,048 threads and 65,536 frames in memory. Draft conversations close on apply or discard. Others end with the swarm. Shutdown loses live history. Queue rejection and cancellation before work starts preserve published history. Publication and wakeups follow turn order. An uncertain delivery after signing closes the affected pair’s call. A new conversation gets a fresh ledger.
+- Each swarm holds up to 2,048 threads and 65,536 frames in memory. Draft conversations close on apply or discard. Others end with the swarm. Shutdown loses remote and draft history, and loses local history only when durable threads are off. Queue rejection and cancellation before work starts preserve published history. Publication and wakeups follow turn order. An uncertain delivery after signing closes the affected pair’s call. A new conversation gets a fresh ledger.
+- Durable threads are on by default. Unset or `NECTERE_FARI_DURABLE=1` keeps threads between two local members across a restart. Set `NECTERE_FARI_DURABLE=0` to turn them off and keep every thread in memory. Any other value stops startup. Threads that involve a remote attachment or an assignment, and draft conversations, always stay in memory.
+- A durable thread has one append-only file under `fari-threads/` in its swarm's data directory (directory mode `0700`, files `0600`). The file holds the pinned call, both member names and key IDs, and every signed packet with its private tokens. The daemon writes and syncs a packet before it publishes or acknowledges the turn. A failed write fails the turn and closes the call. Each record is sealed with AES-256-GCM under a per-swarm key derived with HKDF-SHA256 from the daemon's vault key, and bound to its swarm, thread, file and position. No key is stored beside the data. The files are as private as the daemon's `vault.key`.
+- The first `nex_fari` call to a swarm after a start restores its stored threads. The daemon opens every packet in order on two fresh replicas. The root, count, frame IDs and an unfinished multipart message return, and both members continue on the same ledger. A thread whose records fail a check does not load at all. If a record fails decryption or signature verification, or a member is no longer the same active local enrollment, the daemon logs the reason, renames the file to `*.rejected` and loads the other threads. A file that ends inside a record was cut by a crash during a write. That turn was never acknowledged, so the daemon drops the partial record, logs it and loads the thread at its last whole record. A file cut exactly between two records cannot be told from an earlier stop. That thread returns at the earlier turn.
+- A durable thread's file is deleted when its call closes. The directory is deleted when the swarm ends. To turn durable threads off, restart with `NECTERE_FARI_DURABLE=0`. The next `nex_fari` call to each swarm deletes that swarm's stored threads and logs it.
+- `after_seq` also acknowledges. A `read` with `after_seq` N records that the caller holds frames 1 through N of that thread, capped at its count. The cursor only moves forward and each participant has their own. `inbox` reports it as `acked`. It lives in memory, and in a sealed file beside the thread when durable threads are on. The stored cursor is not synced, so a power loss can move it back, never forward.
+- After a restart, call `inbox`, then `read` each thread with `after_seq` set to its `acked`. Frame IDs are stable, so a frame you handled before the restart is recognizable. Read the thread before resending anything. A turn whose reply you never received may already be in it.
 - The public API supports caller-owned Comlink connections. The MCP path uses the authenticated local caller, a remote attachment or an active assignment.
-- By default the daemon does not retain private turns after shutdown. An operator can explicitly enable [encrypted recording](#record-exact-fari-deliveries) for future local turns in one swarm. This does not grant other members inbox access.
+- By default the daemon retains active local non-draft private turns across shutdown for the two participants; set `NECTERE_FARI_DURABLE=0` to disable it. Separately, an operator can explicitly enable [encrypted recording](#record-exact-fari-deliveries) for future local turns in one swarm. Neither grants other members inbox access.
+
+Before a demo that stops or kills the daemon, run `make restart-drill`. It runs the restart, recovery and replay tests for Fari, the swarm engine and the Comlink bridge. The [Fari drill](../internal/swarm/fari_restart_test.go) puts a private thread through a clean shutdown and a `SIGKILL`, with durable threads off and on.
 
 ## Inspect a model pin
 
@@ -129,6 +137,27 @@ a worker slot. The scheduler keeps earlier intervals when a run resumes.
 Swarm replay uses retained task milestones and the loaded board history.
 **Partial history** means some timing or events are missing. On older
 tasks the last update can be the only record of the current phase.
+
+### Flight recorder
+
+In a local swarm, open **Replay → Flight recorder**. Opening it pauses playback
+and reads one local snapshot. Pick a failed or slow trial, then choose **Trial
+start** or **First stall during trial**. The latter appears only for a recorded
+stall within that trial's time range. A stall applies to the whole swarm.
+A wake request records an attempt. The next observed claim, report, review or
+settlement shows when work continued. Cancellation ends the interval. Missing
+progress stays unknown.
+
+The routing lane shows recorded model choices, roles and reason codes. The
+trial panel separates worker and verifier weighted tokens, recorded cost,
+quota remaining at claim, dissent, rework and the [allocation stage](experiments.md#allocation-stages-and-weighted-usage).
+These measurements describe recorded outcomes. They do not control spending.
+
+The operator-only endpoint `GET /api/swarms/{id}/flight-recorder` returns up to
+1,000 matching events, 1,000 routing decisions and 1,000 trials. It omits board
+text, trial notes, audio and transcripts. Remote runs have no recorder panel.
+The diagnostics stay out of [shared run history](shared-history.md). Reopen the
+panel to refresh or choose **Go live** to resume following the run.
 
 ### Choose a sound style
 

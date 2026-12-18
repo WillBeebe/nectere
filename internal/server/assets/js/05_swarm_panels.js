@@ -3,7 +3,7 @@
   const { qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel, formatShortTime, formatTokens, shortModelLabel, formatModelMetaCompact, formatModelOptionLabel, formatModelTooltip, resolveModelMeta, redactPaths, highlightMentions, hasBlockingDissent, accordBucket, pillClassForBucket } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, evRow, subList, disclosure } = N.dom || {};
   const C = N._swarmInternals;
-  const { domKeyCache, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, hasStore, dispatch, isStoreSubscribed, hasFlag, sortedKeys, sameDomKey, ensureUiState, view, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, computeSwarmLineage, usagePayloadSig, selectSwarm, ensureGraph, getActiveOrphanHints, describeTaskLineage, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, refreshSwarmView, applySurgeryResponse, promptPruneSwarm, renderSubtabBadges, humanizeTaskTitle, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList } = C;
+  const { isRemoteSwarm, swarmHostLabel, domKeyCache, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, hasStore, dispatch, isStoreSubscribed, hasFlag, sortedKeys, sameDomKey, ensureUiState, view, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, computeSwarmLineage, usagePayloadSig, selectSwarm, ensureGraph, getActiveOrphanHints, describeTaskLineage, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, refreshSwarmView, applySurgeryResponse, promptPruneSwarm, renderSubtabBadges, humanizeTaskTitle, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList } = C;
 
   const DATALIST_CAP = 100;
   const FACET_CAP = 18;
@@ -527,12 +527,13 @@
       }
     };
     const itemPrefix = `${sw.swarm_id}|${sel.kind}|${sel.id}|`;
+    const remoteRun = isRemoteSwarm(sw);
 
     if (sel.kind === 'member') {
       const { member: m, loading: memLoading, rev: memRev } = resolveMemberDetail(sw, item);
       const pinSt = pinReplays.get(pinReplayKey(sw, m)) || '';
       const memSig = [
-        itemPrefix, detailCacheRev, memRev, memLoading ? 1 : 0,
+        itemPrefix, detailCacheRev, memRev, memLoading ? 1 : 0, remoteRun ? 1 : 0, swarmHostLabel(sw),
         m.public_id || '', m.state || '', m.role || '', m.model_label || '', m.cost_tier || '',
         m.wake_mode || '', m.tasks_completed || 0, m.reviews_completed || 0, m.current_task || '',
         m.conversation_id || '', m.brief ? m.brief.length : 0, (m.subscriptions || []).length,
@@ -542,11 +543,14 @@
       if (sameDomKey(body, 'inspector', memSig)) return;
       title.textContent = `@${m.name}`;
       title.title = m.name;
-      chatBtn.classList.toggle('hidden', !m.conversation_id);
-      if (m.conversation_id) {
+      const canOpenMemChat = !remoteRun && Boolean(m.conversation_id);
+      chatBtn.classList.toggle('hidden', !canOpenMemChat);
+      if (canOpenMemChat) {
         chatBtn.textContent = 'Chat ↗';
         chatBtn.title = `Open @${m.name} chat`;
         chatBtn.onclick = () => N.api.openConversation(m.conversation_id);
+      } else {
+        chatBtn.onclick = null;
       }
       const isWorking = m.state === 'working';
       const isKilled = m.state === 'killed';
@@ -598,7 +602,7 @@
       const revLimit = Math.max(REV_CAP, Number(revExpState.get(revKey) || REV_CAP));
       const childIds = Array.from(new Set([...(t.delegated_child_swarm_id ? [t.delegated_child_swarm_id] : []), ...(t.child_swarm_ids || [])]));
       const taskSig = [
-        itemPrefix, detailCacheRev, taskRev, taskLoading ? 1 : 0,
+        itemPrefix, detailCacheRev, taskRev, taskLoading ? 1 : 0, remoteRun ? 1 : 0, swarmHostLabel(sw),
         t.status || '', t.assignee || '', t.generation || 1, t.updated_at || '',
         (t.reviews || []).length, revLimit, (t.owned_paths || []).length, t.owned_paths_count || 0,
         (t.read_paths || []).length, (t.context_refs || []).length, childIds.length,
@@ -612,12 +616,14 @@
       const humanTitle = humanizeTaskTitle(t.name) || t.name;
       title.textContent = humanTitle;
       title.title = t.name;
-      const convId = t.assignee ? sw.members?.[t.assignee]?.conversation_id : '';
+      const convId = remoteRun ? '' : (t.assignee ? sw.members?.[t.assignee]?.conversation_id : '');
       chatBtn.classList.toggle('hidden', !convId);
       if (convId) {
         chatBtn.textContent = 'Chat ↗';
         chatBtn.title = `Open @${t.assignee} chat`;
         chatBtn.onclick = () => N.api.openConversation(convId);
+      } else {
+        chatBtn.onclick = null;
       }
       const tel = taskTelemetry(t, sw.status, am);
       const statusDisp = (sup || bucket === 'superseded') ? 'Superseded'
@@ -676,7 +682,7 @@
         const msg = hasBlockingDissent(t) ? 'Blocking witness dissent recorded.'
           : (t.resolution_reason ? redactPaths(t.resolution_reason, 1024) : `Task is ${formatStatusLabel(t.status).toLowerCase()}.`);
         calloutHtml = tag('div', `inspector-callout${bucket === 'blocked' ? ' warn' : ''}`,
-          `<span>${esc(msg)}</span>${btnHtml('btn-secondary btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose')}`);
+          `<span>${esc(msg)}</span>${remoteRun ? '' : btnHtml('btn-secondary btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose')}`);
       }
       let orphanBannerHtml = '';
       if (orphanHint) {
@@ -693,12 +699,12 @@
         orphanBannerHtml = tag('div', 'inspector-callout info-recovery inspector-orphan-banner',
           tag('span', 'inspector-callout-msg', `Owned paths already covered by ${covTasksHtml}${covPathsHtml}.`)
           + covFoot
-          + tag('div', 'inspector-callout-actions', btnHtml('btn-primary btn-sm',
+          + (remoteRun ? '' : tag('div', 'inspector-callout-actions', btnHtml('btn-primary btn-sm',
             `id="btn-sw-skip-superseded" data-task-action="skip-superseded" data-superseded-by="${esc(covTasks.join(','))}"`,
-            'Skip as superseded')),
+            'Skip as superseded'))),
           'id="sw-orphan-hint-banner"');
       }
-      const canMutateTask = !sw.archived && sw.status !== 'completed' && sw.status !== 'cancelled' && sw.status !== 'pruned';
+      const canMutateTask = !remoteRun && !sw.archived && sw.status !== 'completed' && sw.status !== 'cancelled' && sw.status !== 'pruned';
       const isHeld = stLower === 'waiting_hold';
       const isSkipHoldEligible = ['unclaimed', 'waiting_deps', 'waiting_gate', 'waiting_paths', 'waiting_hold'].includes(stLower);
       const isCancelEligible = ['active', 'leased', 'reported', 'reviewed'].includes(stLower);
@@ -733,7 +739,7 @@
       const modHtml = am
         ? `<div class="inspector-model-val"${modTip ? ` title="${esc(modTip)}"` : ''}>${memberModelBadgeHtml(am)}<span>${esc(tel.modelDisplay || 'Default model')}</span></div>`
         : '<span class="muted-text">Unassigned</span>';
-      const hostVal = am?.transport === 'comlink' ? esc(am.comlink_peer || 'connected') : 'Local';
+      const hostVal = am?.transport === 'comlink' ? esc(am.comlink_peer || 'connected') : esc(remoteRun ? (swarmHostLabel(sw) || 'Remote') : 'Local');
       const witHtml = tel.witnessPips.length
         ? `<div class="inspector-pills">${tel.witnessPips.map((p) => {
           const pCls = p.state === 'approve' ? 'pill-ok' : p.state === 'dissent' ? 'pill-err' : '';
@@ -790,7 +796,7 @@
       const visOwned = allOwned.slice(0, ownedLim);
       const ownedPathsRow = allOwned.length
         ? chipRow('Write Leases', visOwned.map((p) => {
-          const u = N.api.resolveOwnedPathUri(p, sw.workspace_uris);
+          const u = remoteRun ? '' : N.api.resolveOwnedPathUri(p, sw.workspace_uris);
           return u && window.sidecar?.ui?.toggleAuxPane ? btnHtml('path-chip mono', `data-open-file="${esc(u)}" title="Open in native viewer"`, `${esc(p)} ↗`) : pill('mono', p);
         }).join(''), renderPagedFoot(ownedKey, visOwned.length, allOwned.length, 'paths'))
         : (t.owned_paths_count > 0 && !taskLoading
@@ -816,7 +822,7 @@
       const childSwarmsRow = chipRow('Sub-swarms', visChildren.map((cid, idx) => {
         const sum = resolveChildSummary(sw, cid);
         const badgeTxt = `${formatSubSwarmBadge(sw, cid, idx + 1)}${sum?.status ? ` · ${sum.status}` : ''} ↗`;
-        const pBtn = sum?.status === 'active' ? btnHtml('btn-danger-soft btn-sm',
+        const pBtn = (!remoteRun && sum?.status === 'active') ? btnHtml('btn-danger-soft btn-sm',
           `data-prune-child-swarm="${esc(cid)}" data-prune-child-title="${esc(sum?.title || cid)}"`, 'Prune Branch') : '';
         return tag('span', 'child-swarm-chip-wrap', btnHtml('path-chip tnum', `data-open-child-swarm="${esc(cid)}"`, esc(badgeTxt)) + pBtn);
       }).join(''), renderPagedFoot(childKey, visChildren.length, childIds.length, 'sub-swarms'));
@@ -859,8 +865,8 @@
       }).join('') + revMoreHtml);
       const loadingHintHtml = taskLoading ? '<div class="inspector-loading-hint" role="status">Loading full details...</div>' : '';
       const repHtml = t.report_summary ? subList('Work report', renderTruncatedText(`${itemPrefix}report`, t.report_summary, true)) : '';
-      const diagBtn = btnHtml('btn-ghost btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose');
-      const supDiag = sup ? tag('div', 'inspector-tech-actions', diagBtn) : '';
+      const diagBtn = remoteRun ? '' : btnHtml('btn-ghost btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose');
+      const supDiag = (sup && diagBtn) ? tag('div', 'inspector-tech-actions', diagBtn) : '';
       body.innerHTML = `${calloutHtml}${orphanBannerHtml}${loadingHintHtml}${extraKv}${repHtml}${metaGridHtml}${revHtml}${ownedPathsRow}${readPathsRow}${ctxRefsRow}${childSwarmsRow}${surgeryHtml}${techDetails(tech, `${artFoot}${supDiag}`)}`;
       N.gyro?.scan?.(body);
       const runTaskSurgery = async (triggerBtn, execFn, okMsg, fallbackErr) => {
@@ -887,10 +893,12 @@
           return renderSwarmDetailInspector();
         }
         if (e.target.closest('#btn-sw-diagnose')) {
+          if (remoteRun) return;
           return handoff(buildTaskDiagnosePrompt(sw, t), sw.coordinator_conversation_id || convId || N.api.currentConvId(), `Diagnose ${t.name}`);
         }
         const actBtn = e.target.closest('[data-task-action]');
         if (actBtn) {
+          if (remoteRun) return;
           const action = actBtn.dataset.taskAction;
           if (action === 'skip') {
             const cascade = Boolean(body.querySelector('#chk-sw-task-cascade')?.checked);
@@ -926,9 +934,9 @@
         for (const [s, fn] of [
           ['[data-jump-task]', (el) => selectAndFocusSwarmTask(sw, el.dataset.jumpTask)],
           ['[data-jump-accord]', (el) => selectAndFocusSwarmAccord(sw, el.dataset.jumpAccord)],
-          ['[data-open-file]', (el) => N.api.openWorkspaceFile(el.dataset.openFile)],
+          ['[data-open-file]', (el) => { if (!remoteRun) N.api.openWorkspaceFile(el.dataset.openFile); }],
           ['[data-open-child-swarm]', (el) => selectSwarm(el.dataset.openChildSwarm)],
-          ['[data-prune-child-swarm]', (el) => promptPruneSwarm(el.dataset.pruneChildSwarm, el.dataset.pruneChildTitle, sw.swarm_id)],
+          ['[data-prune-child-swarm]', (el) => { if (!remoteRun) promptPruneSwarm(el.dataset.pruneChildSwarm, el.dataset.pruneChildTitle, sw.swarm_id); }],
         ]) {
           const hit = e.target.closest(s);
           if (hit) return fn(hit);
@@ -1562,9 +1570,12 @@
       }
     }
     const iconPack = N.ui?.getModelIconPack?.() || 'elements';
+    const remoteRun = isRemoteSwarm(sw);
+    const remoteHost = swarmHostLabel(sw);
     if (
       inStore && filterHit && taskStatsHit && lastMemWin
       && lastMemWin.list === list && lastMemWin.sid === sw.swarm_id
+      && lastMemWin.remoteRun === remoteRun && lastMemWin.remoteHost === remoteHost
       && lastMemWin.filterKey === mFilterKey && lastMemWin.total === filtered.length
       && lastMemWin.start === win.start && lastMemWin.end === win.end
       && lastMemWin.detailCacheRev === detailCacheRev && lastMemWin.iconPack === iconPack
@@ -1587,10 +1598,10 @@
       m.fallback_from_3p ? 1 : 0, m.original_model || '', m.horizontal_switches || 0, activeByA[m.name]?.name || '',
       pendingSet.has(m.name) ? 1 : 0, doneByA[m.name] || 0, reviewsByW[m.name] || 0].join(':')).join(',');
     const usageSig = usagePayloadSig(v.swarmUsage);
-    const baseSig = `${sw.swarm_id}|${allM.length}:${workingCount}:${filtered.length}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}`;
+    const baseSig = `${sw.swarm_id}|${remoteRun ? 1 : 0}|${remoteHost}|${allM.length}:${workingCount}:${filtered.length}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}`;
     const sig = `${baseSig}|${win.start}:${win.end}:${win.topPx}:${win.bottomPx}|${visSig}`;
     lastMemWin = inStore ? {
-      list, sid: sw.swarm_id, filterKey: mFilterKey, total: filtered.length,
+      list, sid: sw.swarm_id, remoteRun, remoteHost, filterKey: mFilterKey, total: filtered.length,
       start: win.start, end: win.end, detailCacheRev, iconPack,
       usage: v.swarmUsage, models: v.models, expanded: v.expandedMembers, attention: sw.attention,
     } : null;
@@ -1641,7 +1652,7 @@
       let drawerHtml = '';
       if (exp) {
         let modelCtrl = `<span class="muted-text"${mTip ? ` title="${esc(mTip)}"` : ''}>${esc(curM)}${mCmp ? ` [${esc(mCmp)}]` : ''}</span>`;
-        if (!isCoord && isAlive && v.models.length) {
+        if (!remoteRun && !isCoord && isAlive && v.models.length) {
           const isCur = (x) => x.label === curM || (m.model_enum && x.model_enum === m.model_enum);
           const opts = [
             ...(!v.models.some(isCur) ? [optTag(curM, mCmp ? `${curM} [${mCmp}]` : curM, true, mTip)] : []),
@@ -1661,18 +1672,18 @@
           eb && ['Bucket', eb, true], m.fallback_from_3p && ['3P fallback', m.original_model ? `from ${m.original_model}` : 'active', true],
           m.horizontal_switches && ['Model switches', `${m.horizontal_switches}${swStamp}`, false],
           m.cost_tier && ['Cost tier', m.cost_tier, true], m.escalation_rung && ['Escalation', `rung ${m.escalation_rung}`, false],
-          m.transport === 'comlink' && ['Comlink peer', m.comlink_peer || 'connected', true],
+          m.transport === 'comlink' ? ['Comlink peer', m.comlink_peer || 'connected', true] : (remoteRun && ['Host', swarmHostLabel(sw) || 'remote', true]),
           (m.questions_answered || m.permissions_solved) && ['Zero-HITL', `${m.questions_answered || 0} Q&A · ${m.permissions_solved || 0} perms`, false],
           m.brief && ['Brief', trim(redactPaths(m.brief), 220), false],
           Array.isArray(m.subscriptions) && m.subscriptions.length && ['Subscriptions', m.subscriptions.slice(0, 12).join(', ') + (m.subscriptions.length > 12 ? ` (+${m.subscriptions.length - 12} more)` : ''), true],
         ].filter(Boolean);
         const loadingHint = memLoading ? '<div class="member-loading-hint" role="status">Loading full details...</div>' : '';
-        const act = !isCoord && isAlive
+        const act = !remoteRun && !isCoord && isAlive
           ? tag('div', 'member-actions-row', `${modelCtrl}${btnHtml('btn-danger-soft btn-sm', `data-mem-kill="${esc(m.name)}"`, 'Remove member…')}`)
           : '';
         drawerHtml = tag('div', 'member-drawer', `${loadingHint}${act}${pinDecisionHtml(sw, m, memLoading)}${kvGrid(mr, '', 'margin-bottom:0;')}`);
       }
-      const hopBtn = m.conversation_id
+      const hopBtn = (!remoteRun && m.conversation_id)
         ? btnHtml('btn-secondary btn-sm member-hop-btn', `data-mem-open="${esc(m.conversation_id)}" aria-label="Open @${esc(m.name)} chat" `
             + `title="Open @${esc(m.name)} chat"`, 'Chat ↗') : '';
       return `<div class="member-item stripe-card ${stripeCls} state-${esc(m.state || 'waiting')}"><div class="member-summary">`
@@ -1824,7 +1835,7 @@
     ensureUiState();
     const v0 = view();
     const sw = v0.activeSwarm;
-    if (!sw) return null;
+    if (!sw || isRemoteSwarm(sw)) return null;
     const [btn, treeBtn, bar, txt] = [qs('btn-run-verify'), qs('btn-verify-tree'), qs('proofs-bar'), qs('proofs-summary-text')];
     if (hasStore()) dispatch(N.actions.proofsLoadingSet(sw.swarm_id, true));
     else C.S.proofLoading = true;
@@ -2022,19 +2033,23 @@
     if (resetScroll) proofWinState.set(sw?.swarm_id, pKey);
     const win = computePanelWindow(items.length, resetScroll ? 0 : prevScrollTop, clientHeight, PROOF_WIN_CFG, false);
     if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
+    const remoteRun = isRemoteSwarm(sw);
     const sig = [
-      sw?.swarm_id || '', (sw?.lineage?.child_swarm_ids || []).length, sw?.lineage?.depth || 0,
+      sw?.swarm_id || '', remoteRun ? 1 : 0, (sw?.lineage?.child_swarm_ids || []).length, sw?.lineage?.depth || 0,
       v.proofLoading ? 1 : 0, v.proofError || '',
       rep?.verified_at_utc || 'none', rep?.passed ? 1 : 0, items.length,
       (rep?.child_rollups || []).length, sortedKeys(v.expandedProofs).join(','),
       win.start, win.end, win.topPx, win.bottomPx,
     ].join('|');
     if (sameDomKey(list, 'proofs', sig)) return;
-    hide('btn-verify-tree', !(sw && ((sw.lineage?.child_swarm_ids || []).length > 0 || (sw.lineage?.depth || 0) > 0)));
+    hide('btn-run-verify', remoteRun);
+    hide('btn-verify-tree', remoteRun || !(sw && ((sw.lineage?.child_swarm_ids || []).length > 0 || (sw.lineage?.depth || 0) > 0)));
     if (!rep) {
       bar.className = v.proofError ? 'proofs-bar err' : 'proofs-bar';
       txt.textContent = v.proofError ? `Verification failed: ${v.proofError}`
-        : 'Checks signatures, artifact digests, CausalSoD, streaming reports, EpochChain, and Accord tally proofs from disk.';
+        : (remoteRun
+          ? `Proof verification runs on ${swarmHostLabel(sw) || 'the origin machine'}.`
+          : 'Checks signatures, artifact digests, CausalSoD, streaming reports, EpochChain, and Accord tally proofs from disk.');
       btn.textContent = 'Verify proofs';
       if (v3Strip) {
         v3Strip.classList.add('hidden');

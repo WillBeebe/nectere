@@ -96,7 +96,7 @@ func worktreeCleanupSessionAdvisory(in hookInput, host string) string {
 	if activeconv.IsSyntheticConvID(in.ConversationID) {
 		return ""
 	}
-	mode := activeconv.ParseAdvisoryMode(activeconv.EnvAdvWorktree, activeconv.AdvisoryShadow)
+	mode := activeconv.ParseAdvisoryMode(activeconv.EnvAdvWorktree, activeconv.DefaultWorktreeCleanupMode)
 	if mode == activeconv.AdvisoryOff {
 		return ""
 	}

@@ -106,7 +106,8 @@ func TestRunWorktreeHygienePass_ModesShardsAndActiveProtection(t *testing.T) {
 	seenPath := filepath.Join(activeconv.WorktreeHygieneDir(pluginData), "seen_keepme.json")
 	drReq(t, os.WriteFile(seenPath, []byte(`{"r":"fp"}`), 0o600) == nil, "write seen file")
 
-	// Default mode is strictly shadow: writes shard + shadow log, prunes orphan shard (not seen_*), deletes no worktree.
+	// Explicit shadow mode writes shard + shadow log, prunes orphan shard (not seen_*), deletes no worktree.
+	t.Setenv(activeconv.EnvAdvWorktree, "shadow")
 	rep := runWorktreeHygienePass(ctx, pluginData, wtMgr, nil, "daemon_boot")
 	drReq(t, rep != nil && rep.ManagedClean == 1 && rep.UnmanagedClean == 1 && rep.SkippedActive == 2 && rep.PrunedManaged == 0,
 		"unexpected shadow report: %+v", rep)
@@ -128,8 +129,8 @@ func TestRunWorktreeHygienePass_ModesShardsAndActiveProtection(t *testing.T) {
 	drReq(t, json.Unmarshal(bytes.TrimSpace(logRaw), &ev) == nil, "unmarshal shadow event")
 	drReq(t, ev.Mode == activeconv.AdvisoryShadow && ev.Surface == "daemon_boot" && !ev.Emitted && !ev.Acted, "unexpected shadow event: %+v", ev)
 
-	// Auto mode prunes only mOrphan, preserves mActive/uActive/uClean, and records acted=true.
-	t.Setenv(activeconv.EnvAdvWorktree, "auto")
+	// Default (unset) mode is auto: prunes only mOrphan, preserves mActive/uActive/uClean, and records acted=true.
+	unsetTestEnvs(t, activeconv.EnvAdvWorktree)
 	autoRep := runWorktreeHygienePass(ctx, pluginData, wtMgr, nil, "daemon_periodic")
 	drReq(t, autoRep != nil && autoRep.PrunedManaged == 1 && autoRep.ManagedClean == 0 && autoRep.UnmanagedClean == 1,
 		"unexpected auto report: %+v", autoRep)

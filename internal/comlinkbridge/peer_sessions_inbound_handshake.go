@@ -21,6 +21,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	// Verify signed nonce challenge binding peerNumber to peer's Ed25519 DaemonPub.
 	// Accept either explicit sender binding or self-matching TargetNumber.
 	opPin, hasOpAllow := f.operatorAllowEntry(peerNum)
+	histPin, hasHistAllow := f.explicitHistoryAllowEntry(peerNum)
 	f.mu.Lock()
 	selfNum := f.selfNumber
 	c := f.circuits[peerNum]
@@ -36,7 +37,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	client := f.client
 	f.mu.Unlock()
 
-	if isInbound && !hasAllowEntry && !hasWorkerAllow && !hasWSAllow && !hasOpAllow {
+	if isInbound && !hasAllowEntry && !hasWorkerAllow && !hasWSAllow && !hasOpAllow && !hasHistAllow {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
 		log.Printf("[comlinkbridge/federation] rejected host_hello from unallowlisted inbound peer %.16s", peerNum)
 		f.rejectCircuitOnAuthError(ctx, peerNum, callID)
@@ -63,6 +64,12 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	if hasOpAllow && opPin != "" && pubID != opPin {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
 		log.Printf("[comlinkbridge/federation] rejected host_hello operator key pin mismatch for %.16s: got %s want %s", peerNum, pubID, opPin)
+		f.rejectCircuitOnAuthError(ctx, peerNum, callID)
+		return
+	}
+	if hasHistAllow && histPin != "" && pubID != histPin {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
+		log.Printf("[comlinkbridge/federation] rejected host_hello history key pin mismatch for %.16s: got %s want %s", peerNum, pubID, histPin)
 		f.rejectCircuitOnAuthError(ctx, peerNum, callID)
 		return
 	}
@@ -112,6 +119,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	var wsOnlinePubID string
 	var triggerProfileRefresh bool
 	var publishComputeCap bool
+	var historyOnline bool
 	baseCap := f.snapshotLocalCapacityOutsideLock()
 	helloNow := f.computeNow()
 
@@ -231,6 +239,9 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 		if becameOnline && f.isComputePeerLocked(peerNum) {
 			publishComputeCap = true
 		}
+		if becameOnline {
+			historyOnline = true
+		}
 	}
 	if op.AcceptsSelf != nil {
 		c.peerAcceptsSelfKnown = true
@@ -295,6 +306,9 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	if onWSOnline != nil {
 		onWSOnline(ctx, peerNum, wsOnlinePubID)
 	}
+	if historyOnline {
+		f.notifyHistoryPeerOnline(peerNum, pubID)
+	}
 	if triggerProfileRefresh {
 		go func(pn string) {
 			pCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -320,6 +334,7 @@ func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum
 	pubID := op.DaemonPub.ID()
 
 	opPin, hasOpAllow := f.operatorAllowEntry(peerNum)
+	histPin, hasHistAllow := f.explicitHistoryAllowEntry(peerNum)
 
 	f.mu.Lock()
 	selfNum := f.selfNumber
@@ -342,11 +357,11 @@ func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum
 	}
 	f.mu.Unlock()
 
-	if !hasAllowEntry && !hasWorkerAllow && !hasWSAllow && !hasOpAllow {
+	if !hasAllowEntry && !hasWorkerAllow && !hasWSAllow && !hasOpAllow && !hasHistAllow {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
 		return
 	}
-	if (hasAllowEntry && pin != "" && pubID != pin) || (hasWorkerAllow && wkPin != "" && pubID != wkPin) || (hasWSAllow && wsPin != "" && pubID != wsPin) || (hasOpAllow && opPin != "" && pubID != opPin) {
+	if (hasAllowEntry && pin != "" && pubID != pin) || (hasWorkerAllow && wkPin != "" && pubID != wkPin) || (hasWSAllow && wsPin != "" && pubID != wsPin) || (hasOpAllow && opPin != "" && pubID != opPin) || (hasHistAllow && histPin != "" && pubID != histPin) {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
 		return
 	}

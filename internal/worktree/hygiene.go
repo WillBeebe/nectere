@@ -19,7 +19,7 @@ const (
 	defaultHygieneCleanMaxAge    = 10 * time.Minute
 	defaultHygieneDirtyMaxAge    = time.Hour
 	defaultHygieneMaxRepos       = 64
-	defaultHygienePerRepoTimeout = 500 * time.Millisecond
+	defaultHygienePerRepoTimeout = 2 * time.Second
 )
 
 var (

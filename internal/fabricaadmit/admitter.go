@@ -84,6 +84,7 @@ type LeaseBinding struct {
 	ReservationID  string                    `json:"reservation_id"`
 	FenceToken     uint64                    `json:"fence_token"`
 	RequestID      string                    `json:"request_id"`
+	GrantsSHA256   string                    `json:"grants_sha256,omitempty"`
 	Lease          LeaseRef                  `json:"lease"`
 	Profile        string                    `json:"profile,omitempty"`
 	RunID          string                    `json:"run_id,omitempty"`
@@ -301,7 +302,7 @@ func ReserveRequestFromSpec(owner, requestID string, spec leaseworker.Spec, ttl 
 			}
 		}
 	}
-	return fabrica.ReserveRequest{
+	req := fabrica.ReserveRequest{
 		RequestID:       requestID,
 		Owner:           owner,
 		CPUMilli:        int64(spec.CPUPercent) * 10,
@@ -313,41 +314,44 @@ func ReserveRequestFromSpec(owner, requestID string, spec leaseworker.Spec, ttl 
 		Preemptible:     preemptible,
 		AllowedMachines: slices.Clone(allowedMachines),
 		RequiredLabels:  cloneStrMap(requiredLabels),
-	}, nil
+	}
+	if spec.WorkspaceScopes != nil {
+		// Never drop a requested restriction when built with a capacity-only
+		// release of Fabrica. An explicit empty list still means deny all.
+		setter, ok := any(&req).(interface{ SetGrantsJSON([]byte) error })
+		if !ok {
+			return fabrica.ReserveRequest{}, fmt.Errorf("%w: workspace_scopes require Fabrica execution grants", fabrica.ErrInvalidRequest)
+		}
+		scopes := *spec.WorkspaceScopes
+		if scopes == nil {
+			scopes = []leaseworker.WorkspaceScope{}
+		}
+		raw, err := json.Marshal(struct {
+			Workspace []leaseworker.WorkspaceScope `json:"workspace"`
+		}{scopes})
+		if err != nil {
+			return fabrica.ReserveRequest{}, err
+		}
+		if err := setter.SetGrantsJSON(raw); err != nil {
+			return fabrica.ReserveRequest{}, err
+		}
+		if digest, err := grantsDigest(req); err != nil || digest == "" {
+			return fabrica.ReserveRequest{}, fmt.Errorf("%w: Fabrica did not retain verifiable workspace grants", fabrica.ErrInvalidRequest)
+		}
+	}
+	return req, nil
 }
 
 // Reserve admits a Fabrica reservation bound to in.Lease, records a signed
 // Nexum chargeledger hold when cost > 0, and persists both atomically under lock.
 func (a *Admitter) Reserve(in ReserveInput) (Grant, error) {
-	if err := in.Lease.validate(); err != nil {
+	req, err := in.request()
+	if err != nil {
 		return Grant{}, err
-	}
-	if (in.Spec == nil) == (in.Request == nil) {
-		return Grant{}, errors.New("fabricaadmit: specify exactly one of Spec or Request")
-	}
-	reqID := RequestIDForLease(in.Lease)
-	var req fabrica.ReserveRequest
-	if in.Spec != nil {
-		var err error
-		req, err = ReserveRequestFromSpec(in.Owner, reqID, *in.Spec, in.TTL, in.Priority, in.Preemptible, in.MaxBudget, in.AllowedMachines, in.RequiredLabels)
-		if err != nil {
-			return Grant{}, err
-		}
-	} else {
-		req = *in.Request
-		if req.RequestID == "" {
-			req.RequestID = reqID
-		} else if req.RequestID != reqID {
-			return Grant{}, fmt.Errorf("%w: request_id must match deterministic lease digest", fabrica.ErrRequestConflict)
-		}
-		if req.Owner == "" {
-			req.Owner = in.Owner
-		}
 	}
 
 	var unit string
 	if in.AllocateUnit {
-		var err error
 		unit, err = leaseworker.NewUnitName()
 		if err != nil {
 			return Grant{}, err
@@ -355,7 +359,7 @@ func (a *Admitter) Reserve(in ReserveInput) (Grant, error) {
 	}
 
 	var out Grant
-	err := a.withLock(func() error {
+	err = a.withLock(func() error {
 		pl, sl, err := a.loadLedgerLocked()
 		if err != nil {
 			return err
@@ -389,10 +393,14 @@ func (a *Admitter) Reserve(in ReserveInput) (Grant, error) {
 			if rErr != nil {
 				return rErr
 			}
+			digest, err := admittedGrants(req, res)
+			if err != nil {
+				return err
+			}
 			if res.Replayed {
-				b, ok := pl.Bindings[res.ID]
-				if !ok || b.Lease != in.Lease {
-					return ErrBindingMismatch
+				b, err := pl.replayBinding(s, res, in.Lease)
+				if err != nil {
+					return err
 				}
 				out = Grant{
 					Reservation:  res,
@@ -432,6 +440,7 @@ func (a *Admitter) Reserve(in ReserveInput) (Grant, error) {
 				ReservationID:  res.ID,
 				FenceToken:     res.FenceToken,
 				RequestID:      res.RequestID,
+				GrantsSHA256:   digest,
 				Lease:          in.Lease,
 				Profile:        in.Profile,
 				RunID:          in.RunID,
@@ -455,7 +464,7 @@ func (a *Admitter) Reserve(in ReserveInput) (Grant, error) {
 				Reservation:    res,
 				Binding:        cloneBinding(b),
 				RuntimeGrant:   leaseworker.RuntimeGrant{Unit: unit, VisibleDevices: slices.Clone(devs)},
-				Preempted:      victims,
+				Preempted:      capacityVictims(victims),
 				BudgetReceipts: emitted,
 			}
 			return nil
@@ -470,7 +479,10 @@ func (a *Admitter) Reserve(in ReserveInput) (Grant, error) {
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return Grant{}, err
+	}
+	return out, nil
 }
 
 // ReserveGroup admits all requests in inputs atomically under groupID and
@@ -482,31 +494,11 @@ func (a *Admitter) ReserveGroup(groupID string, inputs []ReserveInput, opts fabr
 	reqs := make([]fabrica.ReserveRequest, len(inputs))
 	units := make([]string, len(inputs))
 	for i, in := range inputs {
-		if err := in.Lease.validate(); err != nil {
+		req, err := in.request()
+		if err != nil {
 			return nil, fmt.Errorf("group[%d]: %w", i, err)
 		}
-		if (in.Spec == nil) == (in.Request == nil) {
-			return nil, fmt.Errorf("group[%d]: specify exactly one of Spec or Request", i)
-		}
-		reqID := RequestIDForLease(in.Lease)
-		if in.Spec != nil {
-			r, err := ReserveRequestFromSpec(in.Owner, reqID, *in.Spec, in.TTL, in.Priority, in.Preemptible, in.MaxBudget, in.AllowedMachines, in.RequiredLabels)
-			if err != nil {
-				return nil, fmt.Errorf("group[%d]: %w", i, err)
-			}
-			reqs[i] = r
-		} else {
-			r := *in.Request
-			if r.RequestID == "" {
-				r.RequestID = reqID
-			} else if r.RequestID != reqID {
-				return nil, fmt.Errorf("group[%d]: %w: request_id must match deterministic lease digest", i, fabrica.ErrRequestConflict)
-			}
-			if r.Owner == "" {
-				r.Owner = in.Owner
-			}
-			reqs[i] = r
-		}
+		reqs[i] = req
 		if in.AllocateUnit {
 			u, err := leaseworker.NewUnitName()
 			if err != nil {
@@ -545,10 +537,14 @@ func (a *Admitter) ReserveGroup(groupID string, inputs []ReserveInput, opts fabr
 			duringSnap := s.Snapshot()
 			out = make([]Grant, len(granted))
 			for i, res := range granted {
+				digest, err := admittedGrants(reqs[i], res)
+				if err != nil {
+					return err
+				}
 				if res.Replayed {
-					b, ok := pl.Bindings[res.ID]
-					if !ok || b.Lease != inputs[i].Lease {
-						return ErrBindingMismatch
+					b, err := pl.replayBinding(s, res, inputs[i].Lease)
+					if err != nil {
+						return err
 					}
 					out[i] = Grant{
 						Reservation:  res,
@@ -578,6 +574,7 @@ func (a *Admitter) ReserveGroup(groupID string, inputs []ReserveInput, opts fabr
 					ReservationID:  res.ID,
 					FenceToken:     res.FenceToken,
 					RequestID:      res.RequestID,
+					GrantsSHA256:   digest,
 					Lease:          inputs[i].Lease,
 					Profile:        inputs[i].Profile,
 					RunID:          inputs[i].RunID,
@@ -615,7 +612,10 @@ func (a *Admitter) ReserveGroup(groupID string, inputs []ReserveInput, opts fabr
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Extend lengthens an active fenced reservation and updates its Nexum
@@ -650,6 +650,9 @@ func (a *Admitter) Extend(reservationID string, fenceToken uint64, ref LeaseRef,
 			ext, eErr := s.ExtendFenced(reservationID, fenceToken, extra)
 			if eErr != nil {
 				return eErr
+			}
+			if !b.matches(ext) {
+				return ErrBindingMismatch
 			}
 			newCost := uint64(ext.Cost)
 			if newCost > b.BudgetReserved {
@@ -691,7 +694,10 @@ func (a *Admitter) Extend(reservationID string, fenceToken uint64, ref LeaseRef,
 		}
 		return a.persistLedgerOrRollbackLocked(pl, sl, backup)
 	})
-	return out, err
+	if err != nil {
+		return Grant{}, err
+	}
+	return out, nil
 }
 
 // Check verifies against the latest locked on-disk state that the reservation is
@@ -709,8 +715,14 @@ func (a *Admitter) Check(reservationID string, fenceToken uint64, ref LeaseRef) 
 		if !ok || b.Lease != ref || b.FenceToken != fenceToken {
 			return ErrBindingMismatch
 		}
-		_, err = a.store.CheckCurrent(reservationID, fenceToken)
-		return err
+		res, err := a.store.CheckCurrent(reservationID, fenceToken)
+		if err != nil {
+			return err
+		}
+		if !b.matches(res) {
+			return ErrBindingMismatch
+		}
+		return nil
 	})
 }
 
@@ -773,7 +785,10 @@ func (a *Admitter) Release(reservationID string, fenceToken uint64, ref LeaseRef
 		}
 		return releaseErr
 	})
-	return out, err
+	if err != nil {
+		return Transcript{}, err
+	}
+	return out, nil
 }
 
 // Reconcile settles expired leases after a restart and inspects active
@@ -867,6 +882,9 @@ func (a *Admitter) Snapshot() (fabrica.Snapshot, error) {
 	err := a.withLock(func() error {
 		var sErr error
 		snap, sErr = a.store.Snapshot()
+		for i, ms := range snap.Machines {
+			snap.Machines[i] = capacityStatus(ms)
+		}
 		return sErr
 	})
 	return snap, err
@@ -1062,6 +1080,9 @@ func settleTerminalLocked(pl *persistedLedger, sl *chargeledger.ScopeLedger, ite
 		if !ok {
 			continue
 		}
+		if !b.matches(r) {
+			return nil, ErrBindingMismatch
+		}
 		b.Status = r.Status
 		if sl != nil && b.BudgetRefID != "" && !b.BudgetSettled {
 			sr, err := sl.Commit(b.BudgetRefID, uint64(r.FinalCost), signer)
@@ -1093,7 +1114,7 @@ func buildTranscript(res fabrica.Reservation, b LeaseBinding, after fabrica.Mach
 func findMachineStatus(snap fabrica.Snapshot, machineID string) fabrica.MachineStatus {
 	for _, ms := range snap.Machines {
 		if ms.ID == machineID {
-			return ms
+			return capacityStatus(ms)
 		}
 	}
 	return fabrica.MachineStatus{ID: machineID}
@@ -1109,6 +1130,8 @@ func collectVisibleDevices(res fabrica.Reservation) []int64 {
 
 func cloneBinding(b LeaseBinding) LeaseBinding {
 	b.VisibleDevices = slices.Clone(b.VisibleDevices)
+	b.Before = capacityStatus(b.Before)
+	b.During = capacityStatus(b.During)
 	return b
 }
 

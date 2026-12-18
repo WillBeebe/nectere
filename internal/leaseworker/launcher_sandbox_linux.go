@@ -31,9 +31,11 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 	}
 	defer closeFiles(locked)
 	root := locked[len(locked)-1]
-	if err := inspectWorkspace(ctx, spec); err != nil {
+	mountArgs, extra, err := workspaceBindings(ctx, spec, root)
+	if err != nil {
 		return err
 	}
+	defer closeFiles(extra)
 
 	args := []string{
 		"--unshare-user", "--disable-userns", "--unshare-pid", "--as-pid-1",
@@ -50,31 +52,24 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 	}
 	// Provide only installed runtime binaries and libraries. User homes,
 	// runtime sockets, /etc, and the host's cgroup hierarchy stay outside.
-	for _, path := range []string{"/usr/bin", "/usr/lib", "/usr/lib64", "/bin", "/lib", "/lib64"} {
+	for _, path := range runtimePaths {
 		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
 			return err
 		}
+		if spec.WorkspaceScopes != nil {
+			canonical, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			if within(spec.Workspace, canonical) || within(canonical, spec.Workspace) {
+				return fmt.Errorf("runtime mount %q overlaps the scoped workspace", path)
+			}
+		}
 		args = append(args, "--ro-bind", path, path)
 	}
-	args = append(args, "--ro-bind-fd", "3", "/workspace")
-	extra := []*os.File{root}
-	var grants []*os.File
-	defer func() { closeFiles(grants) }()
-	for _, rel := range spec.WriteDirs {
-		fd, err := unix.Openat2(int(root.Fd()), rel, &unix.OpenHow{
-			Flags:   unix.O_DIRECTORY | unix.O_PATH | unix.O_CLOEXEC,
-			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
-		})
-		if err != nil {
-			return fmt.Errorf("open write grant %q: %w", rel, err)
-		}
-		file := os.NewFile(uintptr(fd), rel)
-		grants = append(grants, file)
-		args = append(args, "--bind-fd", strconv.Itoa(3+len(extra)), filepath.Join("/workspace", rel))
-		extra = append(extra, file)
-	}
+	args = append(args, mountArgs...)
 	filter, err := workerSocketFilter()
 	if err != nil {
 		return err
@@ -221,8 +216,12 @@ func inspectWorkspace(ctx context.Context, spec Spec) error {
 		}
 		writable = append(writable, dir)
 	}
+	return inspectTree(ctx, spec.Workspace, writable, false)
+}
+
+func inspectTree(ctx context.Context, root string, writable []string, scoped bool) error {
 	var rootMount uint64
-	return filepath.WalkDir(spec.Workspace, func(path string, entry fs.DirEntry, err error) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -237,7 +236,7 @@ func inspectWorkspace(ctx context.Context, spec Spec) error {
 		if st.Mask&required != required {
 			return fmt.Errorf("cannot verify mount or inode at %q", path)
 		}
-		if path == spec.Workspace {
+		if path == root {
 			rootMount = st.Mnt_id
 		}
 		if st.Mnt_id != rootMount {
@@ -245,6 +244,9 @@ func inspectWorkspace(ctx context.Context, spec Spec) error {
 		}
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFREG:
+			if scoped && st.Nlink != 1 {
+				return fmt.Errorf("workspace scope contains a linked file at %q", path)
+			}
 			if st.Nlink > 1 {
 				for _, dir := range writable {
 					if within(dir, path) {
@@ -252,9 +254,13 @@ func inspectWorkspace(ctx context.Context, spec Spec) error {
 					}
 				}
 			}
-		case unix.S_IFDIR, unix.S_IFLNK:
-			// A symlink inside the mounted tree resolves within the sandbox.
-			// Grant roots themselves must pass openat2's NO_SYMLINKS check.
+		case unix.S_IFDIR:
+		case unix.S_IFLNK:
+			// Legacy profiles resolve links inside the sandbox. Explicit
+			// scopes require an unambiguous path for every granted entry.
+			if scoped {
+				return fmt.Errorf("workspace scope contains a symbolic link at %q", path)
+			}
 		default:
 			return fmt.Errorf("workspace contains a socket, device or other special file at %q", path)
 		}

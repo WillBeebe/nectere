@@ -92,7 +92,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			return lsclient.ModelInfo{}, false
 		}
 		m, found := eval.modelByEnum(en)
-		return m, found && eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, overflowOnly)
+		return m, found && eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, overflowOnly)
 	}
 	isHealthy := func(m lsclient.ModelInfo) bool { return !req.Congestion.IsDegraded(m.ModelEnum, m.Label) }
 	pickGoogle := func(enums []string, wantHealthy bool) (lsclient.ModelInfo, string, bool) {
@@ -348,7 +348,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			curBV := eval.bucketOfModel(curM)
 			if curM.Disabled || (curBV != nil && eval.isBucketFrozenForFloor(curBV, LiteQuotaFloorPct())) {
 				if m, al, found2 := pickGoogle(prof.googleByRank[2], true); found2 {
-					return al, m.ModelEnum, m.Label, "google", "R1 Flash Lite <=5% quota -> Op A bridge to " + al, false, true
+					return al, m.ModelEnum, m.Label, "google", fmt.Sprintf("R1 Flash Lite <=%.0f%% quota -> Op A bridge to %s", LiteQuotaFloorPct(), al), false, true
 				}
 			}
 		}
@@ -459,12 +459,12 @@ func selectBestFlashTrustPair(eval *cascadeEvalContext, req CascadeRequest, pair
 		if !ok || m.Disabled || req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
 			continue
 		}
-		candFloor, candSoft := DefaultHardQuotaFloorPct, requireAboveSoft
+		candFloor, candSoft := eval.hardFloorForModel(m), requireAboveSoft
 		if bv := eval.bucketOfModel(m); requireAboveSoft && bv != nil {
 			if prof.isNextModelBucket(bv.meta.BucketID) {
 				candSoft = false
 			} else if prof.isSecondaryGoogleBucket(bv.meta.BucketID) {
-				candFloor, candSoft = DefaultSecondaryScoreFloorPct, false
+				candFloor, candSoft = max(eval.hardFloorForModel(m), DefaultSecondaryScoreFloorPct), false
 			}
 		}
 		if !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, candFloor, candSoft, false) {
@@ -565,7 +565,7 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 			}
 		}
 		for _, r := range rungs {
-			if m, found := eval.modelByEnum(r.enum); found && !m.Disabled && eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, false) {
+			if m, found := eval.modelByEnum(r.enum); found && !m.Disabled && eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, false) {
 				return m, r.alias, true
 			}
 		}

@@ -157,7 +157,7 @@ func (c Config) hasAnyReciprocity() bool {
 
 func hasSingleProfile(p compute.Profile) bool {
 	return p.Name != "" || p.Isolation != "" || len(p.Outputs) != 0 || p.MaxCharge != 0 ||
-		p.Spec.Workspace != "" || len(p.Spec.Command) != 0 || len(p.Spec.WriteDirs) != 0 ||
+		p.Spec.Workspace != "" || len(p.Spec.Command) != 0 || len(p.Spec.WriteDirs) != 0 || p.Spec.WorkspaceScopes != nil ||
 		p.Spec.MemoryBytes != 0 || p.Spec.CPUPercent != 0 || p.Spec.TimeoutSeconds != 0 ||
 		len(p.Spec.Accelerators) != 0 || p.Spec.MaxOpenFiles != 0
 }
@@ -165,9 +165,7 @@ func hasSingleProfile(p compute.Profile) bool {
 func cloneProfile(p compute.Profile) compute.Profile {
 	out := p
 	out.Outputs = slices.Clone(p.Outputs)
-	out.Spec.Command = slices.Clone(p.Spec.Command)
-	out.Spec.WriteDirs = slices.Clone(p.Spec.WriteDirs)
-	out.Spec.Accelerators = slices.Clone(p.Spec.Accelerators)
+	out.Spec = p.Spec.Clone()
 	return out
 }
 
@@ -587,6 +585,9 @@ func (c Config) validate() error {
 		if p.Name == "" || p.Name != strings.TrimSpace(p.Name) || strings.IndexByte(p.Name, 0) >= 0 || !slices.Contains([]string{compute.Cooperative, compute.Isolated}, p.Isolation) || p.MaxCharge < 0 {
 			return errors.New("invalid compute profile")
 		}
+		if p.Spec.WorkspaceScopes != nil && p.Isolation != compute.Isolated {
+			return errors.New("workspace_scopes require linux-isolated execution")
+		}
 		if p.Isolation != expectedIsolation {
 			return fmt.Errorf("all compute profiles must use the same isolation (%q uses %q, expected %q)", p.Name, p.Isolation, expectedIsolation)
 		}
@@ -606,7 +607,7 @@ func (c Config) validate() error {
 			return errors.New("compute workspace must be separate from artifact_dir")
 		}
 		for _, o := range p.Outputs {
-			if !filepath.IsLocal(o) || o == "." || filepath.Clean(o) != o || !slices.ContainsFunc(p.Spec.WriteDirs, func(d string) bool { return strings.HasPrefix(o, d+"/") }) {
+			if !p.Spec.AllowsOutput(o) {
 				return errors.New("outputs must be below an approved write directory")
 			}
 		}

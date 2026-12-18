@@ -393,7 +393,9 @@ func resolveCursorCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 			name:         "cursor-" + targetTier,
 			primaryEnum:  best.ModelEnum,
 			primaryAlias: best.ModelEnum,
-			hardFloorPct: DefaultHardQuotaFloorPct,
+			hardFloorPct: HardQuotaFloorPctForFamily(dec.Family),
+			hardFloorSet: true,
+			isAnthropic:  placement.Is3PQuotaFamily(dec.Family),
 		}, dec), nil
 	}
 

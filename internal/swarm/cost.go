@@ -25,13 +25,20 @@ const (
 	CostTierComplex  = placement.CostTierComplex
 	CostTierCritical = placement.CostTierCritical
 
-	DefaultLiteQuotaFloorPct              = 5.0
+	DefaultLiteQuotaFloorPct              = 0.0
 	EnvLiteQuotaFloorPct                  = "NECTERE_LITE_QUOTA_FLOOR_PCT"
 	DefaultSoftQuotaFloorPct              = resources.DefaultSoftQuotaFloorPct
+	Default3PSoftQuotaFloorPct            = resources.Default3PSoftQuotaFloorPct
+	DefaultNon3PSoftQuotaFloorPct         = resources.DefaultNon3PSoftQuotaFloorPct
 	EnvSoftQuotaFloorPct                  = resources.EnvSoftQuotaFloorPct
-	DefaultWTUOpBFloorPct                 = 35.0
+	DefaultWTUOpBFloorPct                 = 0.0
 	EnvWTUOpBFloorPct                     = "NECTERE_WTU_OP_B_FLOOR_PCT"
 	DefaultHardQuotaFloorPct              = placement.DefaultHardQuotaFloorPct
+	Default3PHardQuotaFloorPct            = placement.Default3PHardQuotaFloorPct
+	DefaultNon3PHardQuotaFloorPct         = placement.DefaultNon3PHardQuotaFloorPct
+	Env3PHardFloorPct                     = placement.Env3PHardFloorPct
+	EnvGeminiHardFloorPct                 = placement.EnvGeminiHardFloorPct
+	EnvNon3PHardFloorPct                  = placement.EnvNon3PHardFloorPct
 	Default3PVerifierFloorPct             = 15.0
 	Env3PVerifierFloorPct                 = "NECTERE_3P_VERIFIER_FLOOR_PCT"
 	DefaultVerifierReservePct             = 40.0
@@ -47,9 +54,9 @@ const (
 	DefaultProToFlashNextPenalty          = placement.DefaultProToFlashNextPenalty
 	DefaultFlashNextToProPenalty          = placement.DefaultFlashNextToProPenalty
 	DefaultSecondaryScoreFloorPct         = placement.DefaultSecondaryScoreFloorPct
-	DefaultWTUSoftOffloadPct              = 10.0
+	DefaultWTUSoftOffloadPct              = 0.0
 	EnvWTUSoftOffloadPct                  = "NECTERE_WTU_SOFT_OFFLOAD_PCT"
-	DefaultCriticalOrchestratorOffloadPct = 3.0
+	DefaultCriticalOrchestratorOffloadPct = 0.0
 	EnvCriticalOffloadPct                 = "NECTERE_CRITICAL_OFFLOAD_PCT"
 
 	AnnealingModeOff              = placement.AnnealingModeOff
@@ -78,8 +85,6 @@ const (
 	aimdMaxInitWindow               = 16
 	aimdDecreaseCooldown            = 2 * time.Second
 	aimdSuccessThreshold            = 4
-	aimdLowQuotaPct                 = resources.DefaultSoftQuotaFloorPct
-	aimdFreezeQuotaPct              = 2.0
 	VerifierRotationThreshold       = 10
 	WTUVerifierRotationThreshold    = 4
 	EnvWTUVerifierRotationThreshold = "NECTERE_WTU_VERIFIER_ROTATION_THRESHOLD"
@@ -126,9 +131,15 @@ func parseEnvPct(envKey string, defaultPct float64) float64 {
 
 func LiteQuotaFloorPct() float64 { return parseEnvPct(EnvLiteQuotaFloorPct, DefaultLiteQuotaFloorPct) }
 func SoftQuotaFloorPct() float64 { return resources.SoftQuotaFloorPct() }
-func WTUOpBFloorPct() float64    { return parseEnvPct(EnvWTUOpBFloorPct, DefaultWTUOpBFloorPct) }
+func SoftQuotaFloorPctForFamily(family string) float64 {
+	return resources.SoftQuotaFloorPctForFamily(family)
+}
+func HardQuotaFloorPctForFamily(family string) float64 {
+	return placement.HardQuotaFloorPctForFamilyWithLookup(family, os.Getenv)
+}
+func WTUOpBFloorPct() float64 { return parseEnvPct(EnvWTUOpBFloorPct, DefaultWTUOpBFloorPct) }
 func Verifier3PFloorPct() float64 {
-	return max(DefaultHardQuotaFloorPct, parseEnvPct(Env3PVerifierFloorPct, Default3PVerifierFloorPct))
+	return max(HardQuotaFloorPctForFamily("anthropic"), parseEnvPct(Env3PVerifierFloorPct, Default3PVerifierFloorPct))
 }
 func VerifierReservePct() float64 {
 	return parseEnvPct(EnvVerifierReservePct, DefaultVerifierReservePct)
@@ -634,11 +645,30 @@ func (c *FamilyQuotaController) UpdateFromModelsSeq(seq uint64, models []lsclien
 	return c.admission().UpdateObservationsSeq(seq, facts, c.admission().Now())
 }
 
-type BucketQuotaController struct{ *resources.BucketAdmission }
+type BucketQuotaController struct {
+	*resources.BucketAdmission
+	telemetry   *quotaTelemetryTracker
+	telemetryMu sync.Mutex
+}
 
 func NewBucketQuotaController(maxLocal int) *BucketQuotaController {
 	prof := currentCompiledProfile()
-	return &BucketQuotaController{resources.NewBucketAdmission(maxLocal, prof.bucketHints, prof.enumBucketHints)}
+	return &BucketQuotaController{
+		BucketAdmission: resources.NewBucketAdmission(maxLocal, prof.bucketHints, prof.enumBucketHints),
+		telemetry:       newQuotaTelemetryTracker(),
+	}
+}
+
+func (c *BucketQuotaController) ensureTelemetry() *quotaTelemetryTracker {
+	if c == nil {
+		return nil
+	}
+	c.telemetryMu.Lock()
+	defer c.telemetryMu.Unlock()
+	if c.telemetry == nil {
+		c.telemetry = newQuotaTelemetryTracker()
+	}
+	return c.telemetry
 }
 func (c *BucketQuotaController) admission() *resources.BucketAdmission {
 	if c == nil {
@@ -761,9 +791,10 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		if !bv.disabledAll && !bv.resetAt.IsZero() && !now.Before(bv.resetAt) {
 			bv.expired, bv.resetAt, bv.quotaKnown = true, time.Time{}, false
 		}
-		freezeFloor := DefaultHardQuotaFloorPct
+		hardFloor := HardQuotaFloorPctForFamily(bv.meta.Family)
+		freezeFloor := hardFloor
 		if strings.EqualFold(bv.meta.Family, "anthropic") && len(liveEnabledByFamily) > 1 && !soleClaudeCatalog {
-			freezeFloor = placement.EffectiveExpiringFloorPct(max(freezeFloor, verifier3PFloor), DefaultHardQuotaFloorPct, bv.resetAt, now)
+			freezeFloor = placement.EffectiveExpiringFloorPct(max(freezeFloor, verifier3PFloor), hardFloor, bv.resetAt, now)
 		}
 		bv.freezeFloorPct = freezeFloor
 		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= freezeFloor)
@@ -794,7 +825,13 @@ func (c *BucketQuotaController) UpdateFromModelsSeq(seq uint64, models []lsclien
 	for id, b := range agg.byBucket {
 		facts.ByBucket[id] = resources.BucketObservation{Meta: b.meta, AnyEnabled: b.anyEnabled, DisabledAll: b.disabledAll, QuotaKnown: b.quotaKnown, Expired: b.expired, Frozen: b.frozen, QuotaPct: b.quotaPct, VerifierReservePct: b.verifierReservePct, ResetAt: b.resetAt}
 	}
-	return c.admission().UpdateObservationsSeq(seq, models, facts, now)
+	updated := c.admission().UpdateObservationsSeq(seq, models, facts, now)
+	if updated {
+		if t := c.ensureTelemetry(); t != nil {
+			t.observe(now, agg)
+		}
+	}
+	return updated
 }
 
 func staticOrUnmappedBucketID(prof *compiledProfile, enum, label, fam string) string {

@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick } = N.dom || {};
   const C = N._swarmInternals;
-  const { domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
+  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
   const SWITCHER_BUCKET_CAP = 48;
   const SWITCHER_ROW_H = 68;
@@ -248,7 +248,7 @@
     };
   }
 
-  function ensureSwitcherSearchInput(list, totalCount) {
+  function ensureSwitcherSearchInput(list, totalCount, multiMachine = false) {
     let inp = qs('switcher-filter-text');
     let wrap = qs('swarm-switcher-search-wrap');
     if (!inp && list?.parentNode && typeof document?.createElement === 'function') {
@@ -263,6 +263,13 @@
       inp.setAttribute('aria-label', 'Filter swarms by title or ID');
       wrap.appendChild(inp);
       list.parentNode.insertBefore(wrap, list);
+    }
+    if (inp) {
+      const ph = multiMachine ? 'Filter by title, ID, or machine…' : 'Filter swarms by title or ID…';
+      if (inp.placeholder !== ph) {
+        inp.placeholder = ph;
+        inp.setAttribute?.('aria-label', multiMachine ? 'Filter swarms by title, ID, or machine' : 'Filter swarms by title or ID');
+      }
     }
     if (wrap) {
       const wantHidden = totalCount <= 1;
@@ -417,9 +424,13 @@
     // Read scroll geometry before any DOM writes (search input insertion, bar.innerHTML, scrollTop reset).
     const prevScrollTop = Number(list.scrollTop) || 0;
     const clientHeight = Number(list.clientHeight) || 0;
-    const filter = ['all', 'issues', 'done', 'archived'].includes(v.switcherFilter) ? v.switcherFilter : 'all';
+    const hist = getHistoryMeta?.() || null;
+    const hasRemote = v.swarms.some((s) => isRemoteSwarm(s));
+    const showHosts = hasRemote || Boolean(hist?.configured);
+    const allowedFilters = hasRemote ? ['all', 'local', 'issues', 'done', 'archived'] : ['all', 'issues', 'done', 'archived'];
+    const filter = allowedFilters.includes(v.switcherFilter) ? v.switcherFilter : 'all';
     if (!hasStore()) C.S.switcherFilter = filter;
-    const searchInp = ensureSwitcherSearchInput(list, v.swarms.length);
+    const searchInp = ensureSwitcherSearchInput(list, v.swarms.length, showHosts);
     const rawSq = (searchInp?.value ?? switcherQuery ?? '').trim().toLowerCase();
     const nextWinKey = `${filter}|${rawSq}`;
     const resetScroll = switcherWinKey !== nextWinKey;
@@ -457,6 +468,7 @@
       const metaById = new Map(summaries.map((m) => [m.sw.swarm_id, m]));
       const liveSummaries = summaries.filter((m) => !m.isArchived);
       const archivedSummaries = summaries.filter((m) => m.isArchived);
+      const localCount = liveSummaries.filter((m) => !isRemoteSwarm(m.sw)).length;
       const issueCount = liveSummaries.filter((m) => m.hasIssue).length;
       const doneCount = liveSummaries.filter((m) => m.isDone).length;
       const activeSummaries = liveSummaries.filter((m) => m.sw.status === 'active');
@@ -468,12 +480,13 @@
       const activeHasLive = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasLiveCount);
       const tabFiltered = filter === 'archived'
         ? archivedSummaries
-        : liveSummaries.filter((m) => (filter === 'issues' ? m.hasIssue : filter === 'done' ? m.isDone : true));
+        : liveSummaries.filter((m) => (filter === 'local' ? !isRemoteSwarm(m.sw) : filter === 'issues' ? m.hasIssue : filter === 'done' ? m.isDone : true));
       const visible = !rawSq
         ? tabFiltered
         : tabFiltered.filter((m) => {
           const s = m.sw;
-          return `${s.title || ''} ${s.swarm_id || ''} ${s.goal_purpose || ''} ${s.parent_task_name || ''} ${s.status || ''}`
+          const remoteTag = isRemoteSwarm(s) ? 'remote' : 'local';
+          return `${s.title || ''} ${s.swarm_id || ''} ${s.goal_purpose || ''} ${s.parent_task_name || ''} ${s.status || ''} ${s.origin_host || ''} ${s.origin_host_kind || ''} ${remoteTag}`
             .toLowerCase().includes(rawSq);
         });
       const visibleAgents = visible.reduce((sum, m) => sum + Number((m.sw.status === 'active' && m.hasLiveCount) ? m.liveCount : (m.mCount || 0)), 0);
@@ -492,7 +505,7 @@
         }
       }
       const barSig = `${filter}|${liveSummaries.length}:${issueCount}:${doneCount}:${archivedSummaries.length}|${fleetLabel}|${fleetTip}`;
-      const barCounts = { live: liveSummaries.length, issue: issueCount, done: doneCount, archived: archivedSummaries.length, fleetLabel, fleetTip };
+      const barCounts = { live: liveSummaries.length, local: localCount, issue: issueCount, done: doneCount, archived: archivedSummaries.length, fleetLabel, fleetTip };
       let emptySig = '';
       let emptyMsg = '';
       let flatUnits = [];
@@ -504,6 +517,7 @@
         emptyMsg = emptyHint('No swarms yet.', 'padding:8px;');
       } else if (!visible.length) {
         const msg = rawSq ? `No swarms matching "${esc(rawSq)}".`
+          : filter === 'local' ? 'No local swarms.'
           : filter === 'issues' ? 'No swarms with active issues.'
           : filter === 'done' ? 'No completed swarms yet.'
           : filter === 'archived' ? 'No archived swarms.'
@@ -604,14 +618,21 @@
     if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
     if (bar) {
       bindSwitcherBarControls(bar);
-      if (!sameDomKey(bar, 'swbar', barSig)) {
+      const syncNote = [hist?.syncing && 'Syncing…', hist?.truncated && 'Showing limited peer history'].filter(Boolean).join(' · ');
+      const fullBarSig = `${barSig}|${hasRemote ? 1 : 0}:${barCounts.local}|${syncNote}`;
+      if (!sameDomKey(bar, 'swbar', fullBarSig)) {
+        const localChip = hasRemote
+          ? `<button type="button" class="filter-chip${filter === 'local' ? ' active' : ''}" data-switcher-filter="local" aria-pressed="${filter === 'local'}">Local ${barCounts.local}</button>`
+          : '';
+        const syncHtml = syncNote ? `<span class="switcher-sync-note muted-text" role="status">${esc(syncNote)}</span>` : '';
         bar.innerHTML = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
           + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${barCounts.live}</button>`
+          + localChip
           + `<button type="button" class="filter-chip${filter === 'issues' ? ' active' : ''}" data-switcher-filter="issues" aria-pressed="${filter === 'issues'}"><span class="chip-issue-dot" aria-hidden="true">●</span> Issues ${barCounts.issue}</button>`
           + `<button type="button" class="filter-chip${filter === 'done' ? ' active' : ''}" data-switcher-filter="done" aria-pressed="${filter === 'done'}">Done ${barCounts.done}</button>`
           + `<button type="button" class="filter-chip${filter === 'archived' ? ' active' : ''}" data-switcher-filter="archived" aria-pressed="${filter === 'archived'}">Archived (${barCounts.archived})</button>`
           + `</div>`
-          + `<span class="switcher-fleet-agents tnum" title="${esc(barCounts.fleetTip)}">${esc(barCounts.fleetLabel)}</span>`;
+          + `${syncHtml}<span class="switcher-fleet-agents tnum" title="${esc(barCounts.fleetTip)}">${esc(barCounts.fleetLabel)}</span>`;
       }
     }
     bindSwitcherListControls(list);
@@ -630,6 +651,7 @@
       && lastSwitcherWin.list === list
       && lastSwitcherWin.cache === cached
       && lastSwitcherWin.style === style
+      && lastSwitcherWin.showHosts === showHosts
       && lastSwitcherWin.selId === selId
       && lastSwitcherWin.start === win.start
       && lastSwitcherWin.end === win.end
@@ -662,16 +684,16 @@
       const tokNum = cachedUsage?.total
         ? (cachedUsage.total.input_tokens || 0) + (cachedUsage.total.cache_read_tokens || 0) + (cachedUsage.total.output_tokens || 0)
         : Number(u.sw.total_tokens || u.sw.tokens || 0);
-      return `n:${u.sw.swarm_id}:${u.sw.title || ''}:${u.depth}:${u.sw.status}:${u.sw.updated_at || ''}:${u.sw.paused ? 1 : 0}:${u.sw.archived ? 1 : 0}:${hasFlag(v.collapsedTreeNodes, u.sw.swarm_id) ? 1 : 0}:${m.mCount}:${m.liveCount}:${m.attnCount}:${tokNum}:${m.accCount}/${m.tCount}:${m.failedCount}:${m.blockedCount}:${m.workingCount}:${buckets.join('')}`;
+      return `n:${u.sw.swarm_id}:${u.sw.title || ''}:${u.depth}:${u.sw.status}:${u.sw.updated_at || ''}:${u.sw.paused ? 1 : 0}:${u.sw.archived ? 1 : 0}:${isRemoteSwarm(u.sw) ? 1 : 0}:${u.sw.origin_host || ''}:${u.sw.synced_at || ''}:${hasFlag(v.collapsedTreeNodes, u.sw.swarm_id) ? 1 : 0}:${m.mCount}:${m.liveCount}:${m.attnCount}:${tokNum}:${m.accCount}/${m.tCount}:${m.failedCount}:${m.blockedCount}:${m.workingCount}:${buckets.join('')}`;
     };
     const listSig = [
-      filter, rawSq, style, v.selectedSwarmId || '',
+      filter, rawSq, style, showHosts ? 1 : 0, v.selectedSwarmId || '',
       flatUnits.length, win.start, win.end, win.topPx, win.bottomPx,
       activeRootsLen, restRootsLen,
       shownUnits.map(unitSig).join(','),
     ].join('|');
     lastSwitcherWin = {
-      list, cache: cached, style, selId, start: win.start, end: win.end,
+      list, cache: cached, style, showHosts, selId, start: win.start, end: win.end,
       total: flatUnits.length, usageCache: v.swarmUsageCache, activeUsage: v.swarmUsage,
     };
     if (sameDomKey(list, 'switcher', listSig)) return;
@@ -747,11 +769,22 @@
           }).join('') + '</div>'
         : '';
       const titleText = sw.title || sw.swarm_id;
+      const remote = isRemoteSwarm(sw);
+      const hostLbl = swarmHostLabel(sw);
+      const hostTipParts = [
+        hostLbl ? `Machine: ${hostLbl}` : '',
+        remote ? 'remote · read-only' : 'this machine',
+        sw.origin_host_kind || '',
+        remote && sw.synced_at ? `synced ${formatShortTime(sw.synced_at)}` : '',
+      ].filter(Boolean);
+      const hostPill = (showHosts && hostLbl)
+        ? pill(`pill-host switcher-host-pill${remote ? ' is-remote' : ' is-local'}`, hostLbl, hostTipParts.join(' · '))
+        : '';
       const archLbl = isArchived ? 'Unarchive' : 'Archive';
-      const archBtn = btnHtml('btn-ghost btn-sm switcher-archive-btn',
+      const archBtn = remote ? '' : btnHtml('btn-ghost btn-sm switcher-archive-btn',
         `data-archive-swarm="${esc(sw.swarm_id)}" data-archive-next="${isArchived ? '0' : '1'}" title="${archLbl} ${esc(titleText)}" aria-label="${archLbl} ${esc(titleText)}"`,
         archLbl);
-      const cardCls = `run-picker-item${depth > 0 || children.length ? ' tree-row' : ''}${sw.swarm_id === v.selectedSwarmId ? ' active' : ''}${!isCancelled && hasErr ? ' is-err' : ''}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}${isArchived ? ' is-archived' : ''}`;
+      const cardCls = `run-picker-item${depth > 0 || children.length ? ' tree-row' : ''}${sw.swarm_id === v.selectedSwarmId ? ' active' : ''}${!isCancelled && hasErr ? ' is-err' : ''}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}${isArchived ? ' is-archived' : ''}${remote ? ' is-remote' : ''}`;
       const indentAttr = depth > 0 ? ` style="margin-left:${Math.min(depth, 5) * 14}px;"` : '';
       return `<div class="${cardCls}" role="button" tabindex="0" data-switch-swarm="${esc(sw.swarm_id)}"${indentAttr}>`
         + `<div class="switcher-card-top">`
@@ -759,7 +792,7 @@
         + `<div class="switcher-card-title" title="${esc(titleText)}">${esc(titleText)}</div>`
         + `<div class="switcher-card-sub tnum"${agentTip ? ` title="${esc(agentTip)}"` : ''}>${esc(metaLine)}</div>`
         + `</div></div>`
-        + `<div class="switcher-card-right">${archBtn}${pill(`${rightPillCls} switcher-status-pill tnum`, stLbl)}</div>`
+        + `<div class="switcher-card-right">${archBtn}${hostPill}${pill(`${rightPillCls} switcher-status-pill tnum`, stLbl)}</div>`
         + `</div>${barHtml}</div>`;
     };
     const renderUnitHtml = (u) => {
@@ -805,7 +838,7 @@
     if (!bar || !nav) return;
     const isChild = (sw?.lineage?.depth || 0) > 0 && Boolean(sw?.lineage?.parent_swarm_id);
     const hasKids = (sw?.lineage?.child_swarm_ids || []).length > 0;
-    const canPrune = Boolean(sw && isChild && sw.status === 'active');
+    const canPrune = Boolean(sw && !isRemoteSwarm(sw) && isChild && sw.status === 'active');
     hide('btn-prune-branch', !canPrune);
     hide('menu-swarm-prune', !canPrune);
     if (!sw || (!isChild && !hasKids)) {
@@ -910,6 +943,7 @@
   }
 
   function swarmNeedsDetailsHydration(sw) {
+    if (isRemoteSwarm(sw)) return false;
     return Boolean(sw && (sw.seeded_blackboard_omitted || sw.constitutional_l0_omitted || sw.steering_directives_omitted));
   }
 
@@ -981,13 +1015,19 @@
     const dirLim = swarmDetailsPageState.get(dirKey) || SWARM_DETAILS_PAGE_STEP;
     const seedLim = swarmDetailsPageState.get(seedKey) || SWARM_DETAILS_PAGE_STEP;
     const l0Exp = swarmDetailsTextExp.has(l0Key);
-    const sig = `${sw.swarm_id}|${sw.status || ''}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}|${swarmDetailsRev}|${loading ? 1 : 0}|${dirLim}|${seedLim}|${l0Exp ? 1 : 0}`;
+    const remote = isRemoteSwarm(sw);
+    const hostLbl = swarmHostLabel(sw);
+    const sig = `${sw.swarm_id}|${sw.status || ''}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}|${remote ? 1 : 0}|${hostLbl}|${sw.synced_at || ''}|${swarmDetailsRev}|${loading ? 1 : 0}|${dirLim}|${seedLim}|${l0Exp ? 1 : 0}`;
     if (sameDomKey(drawer, 'swdetails', sig)) return;
     const strategy = sw.default_witness_strategy
       ? `${sw.default_witness_strategy}${sw.default_witness_count ? ` ×${sw.default_witness_count}` : ''}` : 'manual';
     const showV3 = (sw.protocol_version || 0) >= 3 || sw.goal_store_mode || (sw.consensus_mode && sw.consensus_mode !== 'single');
+    const hostMeta = [remote ? 'remote · read-only' : 'local', sw.origin_host_kind || ''].filter(Boolean).join(' · ');
     const rows = [
-      ['Status', formatStatusLabel(sw.status || 'active'), false], ['Policy', sw.permission_policy || 'yolo', true],
+      ['Status', formatStatusLabel(sw.status || 'active'), false],
+      hostLbl && ['Machine', hostMeta ? `${hostLbl} (${hostMeta})` : hostLbl, true],
+      remote && sw.synced_at && ['Synced', `${formatDateTime(sw.synced_at)}${sw.history_source ? ` (${sw.history_source})` : ''}`, false],
+      ['Policy', sw.permission_policy || 'yolo', true],
       ['Witnesses', strategy, true], ['Created', formatDateTime(sw.created_at), false],
       ['Goal ID', sw.nexum_goal_id || '—', true], ['Plan head', sw.nexum_plan_head || '—', true], ['Swarm ID', sw.swarm_id, true],
       ['Workspace', shortWorkspaceName((sw.workspace_uris || [])[0] || v.workspaceUris[0]), true],
@@ -996,7 +1036,7 @@
         ['Consensus', `${sw.consensus_mode || 'single'}${sw.epoch_height ? ` (epoch #${sw.epoch_height})` : ''}`, true],
         sw.state_root && ['State root', sw.state_root, true],
       ].filter(Boolean) : []),
-    ];
+    ].filter(Boolean);
     const extraParts = [];
     if (loading) extraParts.push('<div class="inspector-loading-hint" role="status">Loading full details...</div>');
     const l0Str = typeof l0 === 'string' ? l0 : (l0 ? JSON.stringify(l0, null, 2) : '');
@@ -1165,7 +1205,25 @@
     hide('swarm-workspace', !loaded || !has);
     hide('swarm-hero-header', !loaded || !has);
     N.examplePlan?.show?.(firstVisit);
-    hide('swarm-detached-bar', !(v.chatSwarmId && v.selectedSwarmId && v.selectedSwarmId !== v.chatSwarmId));
+    updateDetachedBar(sw, v.chatSwarmId, v.selectedSwarmId);
+    const hostBadge = qs('swarm-host-badge');
+    if (hostBadge) {
+      const remote = isRemoteSwarm(sw);
+      const hostLbl = swarmHostLabel(sw);
+      const showBadge = Boolean(loaded && has && hostLbl && (remote || v.swarms.some((s) => isRemoteSwarm(s)) || getHistoryMeta?.()?.configured));
+      hostBadge.classList.toggle('hidden', !showBadge);
+      hostBadge.classList.toggle('is-remote', remote);
+      hostBadge.classList.toggle('is-local', !remote);
+      if (showBadge) {
+        hostBadge.textContent = remote ? `${hostLbl} · read-only` : hostLbl;
+        hostBadge.title = [
+          `Machine: ${hostLbl}`,
+          remote ? 'remote run · read-only view' : 'local run on this machine',
+          sw.origin_host_kind || '',
+          remote && sw.synced_at ? `synced ${formatDateTime(sw.synced_at)}` : '',
+        ].filter(Boolean).join(' · ');
+      }
+    }
     if (!loaded || !has) {
       if (loaded && !v.selectedSwarmId) {
         for (const id of ['sw-outcome', 'plan-detail']) if (qs(id)?.open) qs(id).close();
@@ -1179,8 +1237,9 @@
     }
     renderSwarmBreadcrumb(sw);
     renderSwarmHeaderV3Badges(sw);
+    const remote = isRemoteSwarm(sw);
     const titleText = sw.title || sw.swarm_id;
-    const multi = v.swarms.length > 1;
+    const multi = v.swarms.length > 1 || Boolean(getHistoryMeta?.()?.configured);
     const [plain, swBtn, swTxt] = [qs('swarm-title'), qs('btn-swarm-switcher'), qs('swarm-switcher-text')];
     if (plain && swBtn && swTxt) {
       plain.textContent = plain.title = swTxt.textContent = titleText;
@@ -1211,14 +1270,14 @@
         qs('swarm-status-glyph').innerHTML = glyphHtml(glyphIdForBucket(hb), toneForBucket(hb), 14);
       }
     }
-    hide('menu-swarm-finish', sw.status !== 'active');
-    const coordConv = String(sw.coordinator_conversation_id || '').trim();
+    hide('menu-swarm-finish', remote || sw.status !== 'active');
+    const coordConv = remote ? '' : String(sw.coordinator_conversation_id || '').trim();
     const coordBtn = qs('btn-swarm-peek-coord');
-    hide('btn-swarm-peek-coord', !coordConv);
+    hide('btn-swarm-peek-coord', remote || !coordConv);
     if (coordBtn && coordConv) coordBtn.title = `Open coordinator conversation (${titleText})`;
     const origin = resolveRootOrigin?.(sw, v) || null;
     const originBtn = qs('btn-swarm-peek-origin');
-    hide('btn-swarm-peek-origin', !origin?.convId);
+    hide('btn-swarm-peek-origin', remote || !origin?.convId);
     if (originBtn && origin?.convId) originBtn.title = `Open originating conversation (${origin.title})`;
     C.renderWorkspacePeersChip();
     renderSubtabBadges();
@@ -1568,7 +1627,8 @@
       return;
     }
     region.classList.remove('hidden');
-    const sig = blockerContentSig(sw);
+    const remote = isRemoteSwarm(sw);
+    const sig = `${blockerContentSig(sw)}|${remote ? 1 : 0}|${swarmHostLabel(sw)}`;
     if (sameDomKey(region, 'blockers', sig)) return;
     const curLimit = getBlockerLimit(sw.swarm_id);
     const visiblePending = pending.slice(0, curLimit);
@@ -1583,6 +1643,17 @@
       card.dataset.draftKey = C.attentionKey(sw.swarm_id, ev);
       card.dataset.revision = ev.revision || '';
       card.dataset.swarmId = sw.swarm_id;
+      if (remote) {
+        const host = swarmHostLabel(sw) || 'origin machine';
+        card.innerHTML = blockerShell(
+          `@${ev.member_name || 'worker'} needs input on ${host}`,
+          ev.summary,
+          ev.detail,
+          `<span class="muted-text">Waiting on ${esc(host)} — resolve on that machine.</span>`
+        );
+        region.appendChild(card);
+        continue;
+      }
       if (!ev.revision || ev.decision_state === 'submitting') {
         card.textContent = ev.decision_state === 'submitting'
           ? 'Waiting for confirmation. This action will not be sent twice.'

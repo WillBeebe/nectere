@@ -42,86 +42,151 @@ CREATE TABLE IF NOT EXISTS jev_experiment_trials (
 	started_at_ns INTEGER NOT NULL DEFAULT 0,
 	completed_at_ns INTEGER NOT NULL DEFAULT 0,
 	created_at_ns INTEGER NOT NULL,
-	notes TEXT NOT NULL DEFAULT ''
+	notes TEXT NOT NULL DEFAULT '',
+	bucket_id TEXT NOT NULL DEFAULT '',
+	wtu_consumed_est REAL NOT NULL DEFAULT 0,
+	quota_pct_at_claim REAL NOT NULL DEFAULT -1,
+	bucket_429_count INTEGER NOT NULL DEFAULT 0,
+	fari_schedule_sha256 TEXT NOT NULL DEFAULT '',
+	flash_precheck_caught INTEGER NOT NULL DEFAULT 0,
+	wtu_avoided_est REAL NOT NULL DEFAULT 0,
+	worker_wtu REAL NOT NULL DEFAULT 0,
+	verifier_wtu REAL NOT NULL DEFAULT 0,
+	wtu_valid INTEGER NOT NULL DEFAULT 0,
+	wtu_version INTEGER NOT NULL DEFAULT 0,
+	stage_at_ns INTEGER NOT NULL DEFAULT -1,
+	treatment_pct INTEGER NOT NULL DEFAULT -1,
+	unit_key TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_jev_exp_trials_cohort ON jev_experiment_trials(experiment_id, arm, created_at_ns);
 CREATE INDEX IF NOT EXISTS idx_jev_exp_trials_swarm_task ON jev_experiment_trials(swarm_id, task_name);
 `
 
-const experimentTrialSelectCols = `trial_id, experiment_id, arm, mode, swarm_id, task_name, member_name, role, cost_tier, model_id, runtime_epoch, arm_vector_json, accepted, gen1_accepted, cost_usd, cost_valid, duration_ms, total_tokens, input_tokens, cache_read_tokens, output_tokens, peak_ctx_tokens, dissent_count, rework_count, escalation_count, error_count, started_at_ns, completed_at_ns, created_at_ns, notes`
+const experimentTrialSelectCols = `trial_id, experiment_id, arm, mode, swarm_id, task_name, member_name, role, cost_tier, model_id, runtime_epoch, arm_vector_json, accepted, gen1_accepted, cost_usd, cost_valid, duration_ms, total_tokens, input_tokens, cache_read_tokens, output_tokens, peak_ctx_tokens, dissent_count, rework_count, escalation_count, error_count, started_at_ns, completed_at_ns, created_at_ns, notes, bucket_id, wtu_consumed_est, quota_pct_at_claim, bucket_429_count, fari_schedule_sha256, flash_precheck_caught, wtu_avoided_est, worker_wtu, verifier_wtu, wtu_valid, wtu_version, stage_at_ns, treatment_pct, unit_key`
+
+var experimentTrialMigratedCols = []struct {
+	name string
+	def  string
+}{
+	{name: "bucket_id", def: "TEXT NOT NULL DEFAULT ''"},
+	{name: "wtu_consumed_est", def: "REAL NOT NULL DEFAULT 0"},
+	{name: "quota_pct_at_claim", def: "REAL NOT NULL DEFAULT -1"},
+	{name: "bucket_429_count", def: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "fari_schedule_sha256", def: "TEXT NOT NULL DEFAULT ''"},
+	{name: "flash_precheck_caught", def: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "wtu_avoided_est", def: "REAL NOT NULL DEFAULT 0"},
+	{name: "worker_wtu", def: "REAL NOT NULL DEFAULT 0"},
+	{name: "verifier_wtu", def: "REAL NOT NULL DEFAULT 0"},
+	{name: "wtu_valid", def: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "wtu_version", def: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "stage_at_ns", def: "INTEGER NOT NULL DEFAULT -1"},
+	{name: "treatment_pct", def: "INTEGER NOT NULL DEFAULT -1"},
+	{name: "unit_key", def: "TEXT NOT NULL DEFAULT ''"},
+}
 
 var experimentTrialsSchemaReady sync.Map // map[string]struct{} keyed by fmt.Sprintf("%p|%s", writeDB, dbPath)
 
+// ExperimentWTUVersion identifies per-token (input + output) weighted usage.
+// Version 0 predates role attribution and used a different scale.
+const ExperimentWTUVersion = 1
+
 // ExperimentTrial records a single task-level outcome in the unified
 // jev_experiment_trials ledger.
+// QuotaPctAtClaim records remaining bucket quota percentage at claim time;
+// negative values (e.g. -1, also the SQLite DEFAULT for migrated rows) indicate
+// unknown quota percentage.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type ExperimentTrial struct {
-	ArmVector       map[string]string `json:"arm_vector,omitempty"`
-	TrialID         string            `json:"trial_id"`
-	ExperimentID    string            `json:"experiment_id"`
-	Arm             string            `json:"arm"`
-	Mode            string            `json:"mode,omitempty"`
-	SwarmID         string            `json:"swarm_id"`
-	TaskName        string            `json:"task_name"`
-	MemberName      string            `json:"member_name,omitempty"`
-	Role            string            `json:"role,omitempty"`
-	CostTier        string            `json:"cost_tier,omitempty"`
-	ModelID         string            `json:"model_id,omitempty"`
-	Notes           string            `json:"notes,omitempty"`
-	CostUSD         float64           `json:"cost_usd"`
-	RuntimeEpoch    int64             `json:"runtime_epoch"`
-	DurationMs      int64             `json:"duration_ms"`
-	TotalTokens     int64             `json:"total_tokens"`
-	InputTokens     int64             `json:"input_tokens"`
-	CacheReadTokens int64             `json:"cache_read_tokens"`
-	OutputTokens    int64             `json:"output_tokens"`
-	PeakCtxTokens   int64             `json:"peak_ctx_tokens"`
-	StartedAtNs     int64             `json:"started_at_ns,omitempty"`
-	CompletedAtNs   int64             `json:"completed_at_ns,omitempty"`
-	CreatedAtNs     int64             `json:"created_at_ns"`
-	DissentCount    int               `json:"dissent_count"`
-	ReworkCount     int               `json:"rework_count"`
-	EscalationCount int               `json:"escalation_count"`
-	ErrorCount      int               `json:"error_count"`
-	Accepted        bool              `json:"accepted"`
-	Gen1Accepted    bool              `json:"gen1_accepted"`
-	CostValid       bool              `json:"cost_valid"`
+	ArmVector           map[string]string `json:"arm_vector,omitempty"`
+	TrialID             string            `json:"trial_id"`
+	UnitKey             string            `json:"unit_key,omitempty"`
+	ExperimentID        string            `json:"experiment_id"`
+	Arm                 string            `json:"arm"`
+	Mode                string            `json:"mode,omitempty"`
+	SwarmID             string            `json:"swarm_id"`
+	TaskName            string            `json:"task_name"`
+	MemberName          string            `json:"member_name,omitempty"`
+	Role                string            `json:"role,omitempty"`
+	CostTier            string            `json:"cost_tier,omitempty"`
+	ModelID             string            `json:"model_id,omitempty"`
+	Notes               string            `json:"notes,omitempty"`
+	BucketID            string            `json:"bucket_id,omitempty"`
+	FariScheduleSHA256  string            `json:"fari_schedule_sha256,omitempty"`
+	CostUSD             float64           `json:"cost_usd"`
+	WTUVersion          int               `json:"wtu_version"`
+	WorkerWTU           float64           `json:"worker_wtu"`
+	VerifierWTU         float64           `json:"verifier_wtu"`
+	StageAtNs           int64             `json:"stage_at_ns"`
+	TreatmentPct        int               `json:"treatment_pct"`
+	WTUConsumedEst      float64           `json:"wtu_consumed_est,omitempty"`
+	QuotaPctAtClaim     float64           `json:"quota_pct_at_claim"`
+	WTUAvoidedEst       float64           `json:"wtu_avoided_est,omitempty"`
+	RuntimeEpoch        int64             `json:"runtime_epoch"`
+	DurationMs          int64             `json:"duration_ms"`
+	TotalTokens         int64             `json:"total_tokens"`
+	InputTokens         int64             `json:"input_tokens"`
+	CacheReadTokens     int64             `json:"cache_read_tokens"`
+	OutputTokens        int64             `json:"output_tokens"`
+	PeakCtxTokens       int64             `json:"peak_ctx_tokens"`
+	StartedAtNs         int64             `json:"started_at_ns,omitempty"`
+	CompletedAtNs       int64             `json:"completed_at_ns,omitempty"`
+	CreatedAtNs         int64             `json:"created_at_ns"`
+	DissentCount        int               `json:"dissent_count"`
+	ReworkCount         int               `json:"rework_count"`
+	EscalationCount     int               `json:"escalation_count"`
+	ErrorCount          int               `json:"error_count"`
+	Bucket429Count      int               `json:"bucket_429_count,omitempty"`
+	Accepted            bool              `json:"accepted"`
+	Gen1Accepted        bool              `json:"gen1_accepted"`
+	CostValid           bool              `json:"cost_valid"`
+	WTUValid            bool              `json:"wtu_valid"`
+	FlashPrecheckCaught bool              `json:"flash_precheck_caught,omitempty"`
 }
 
 // ExperimentTrialFilter scopes Store.ListExperimentTrials queries.
 type ExperimentTrialFilter struct {
+	SwarmID      string `json:"swarm_id,omitempty"`
 	ExperimentID string `json:"experiment_id,omitempty"`
 	Arm          string `json:"arm,omitempty"`
+	BucketID     string `json:"bucket_id,omitempty"`
 	SinceNs      int64  `json:"since_ns,omitempty"`
 	RuntimeEpoch int64  `json:"runtime_epoch,omitempty"`
 	Limit        int    `json:"limit,omitempty"`
 }
 
-// ExperimentArmStats summarizes quality, error, cost, latency, context, and
-// runtime-epoch counts for a single experiment arm (control or treatment).
+// ExperimentArmStats summarizes quality, error, cost, WTU, latency, context,
+// and runtime-epoch counts for a single experiment arm (control or treatment).
 // AcceptRate, Gen1AcceptRate, and ErrorRate are fractions in [0, 1].
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type ExperimentArmStats struct {
-	EpochCounts        map[int64]int `json:"epoch_counts"`
-	AcceptRate         float64       `json:"accept_rate"`
-	Gen1AcceptRate     float64       `json:"gen1_accept_rate"`
-	ErrorRate          float64       `json:"error_rate"`
-	MeanCostUSD        float64       `json:"mean_cost_usd"`
-	MedianCostUSD      float64       `json:"median_cost_usd"`
-	TrimmedMeanCostUSD float64       `json:"trimmed_mean_cost_usd"`
-	CostStdDevUSD      float64       `json:"cost_stddev_usd"`
-	MeanDurationMs     float64       `json:"mean_duration_ms"`
-	DurationStdDevMs   float64       `json:"duration_stddev_ms"`
-	P95DurationMs      float64       `json:"p95_duration_ms"`
-	AvgPeakCtxTokens   float64       `json:"avg_peak_ctx_tokens"`
-	N                  int           `json:"n"`
-	Accepted           int           `json:"accepted"`
-	Gen1Accepted       int           `json:"gen1_accepted"`
-	ErrorTasks         int           `json:"error_tasks"`
-	CostValidN         int           `json:"cost_valid_n"`
-	TotalDissent       int           `json:"total_dissent"`
-	TotalRework        int           `json:"total_rework"`
-	TotalEscalations   int           `json:"total_escalations"`
+	EpochCounts         map[int64]int  `json:"epoch_counts"`
+	BucketCounts        map[string]int `json:"bucket_counts,omitempty"`
+	AcceptRate          float64        `json:"accept_rate"`
+	Gen1AcceptRate      float64        `json:"gen1_accept_rate"`
+	ErrorRate           float64        `json:"error_rate"`
+	MeanCostUSD         float64        `json:"mean_cost_usd"`
+	MedianCostUSD       float64        `json:"median_cost_usd"`
+	TrimmedMeanCostUSD  float64        `json:"trimmed_mean_cost_usd"`
+	CostStdDevUSD       float64        `json:"cost_stddev_usd"`
+	MeanDurationMs      float64        `json:"mean_duration_ms"`
+	DurationStdDevMs    float64        `json:"duration_stddev_ms"`
+	P95DurationMs       float64        `json:"p95_duration_ms"`
+	AvgPeakCtxTokens    float64        `json:"avg_peak_ctx_tokens"`
+	MeanWTUConsumed     float64        `json:"mean_wtu_consumed,omitempty"`
+	TotalWTUConsumed    float64        `json:"total_wtu_consumed,omitempty"`
+	WTUStdDev           float64        `json:"wtu_stddev,omitempty"`
+	TotalWTUAvoidedEst  float64        `json:"total_wtu_avoided_est,omitempty"`
+	N                   int            `json:"n"`
+	Accepted            int            `json:"accepted"`
+	Gen1Accepted        int            `json:"gen1_accepted"`
+	ErrorTasks          int            `json:"error_tasks"`
+	CostValidN          int            `json:"cost_valid_n"`
+	WTUValidN           int            `json:"wtu_valid_n,omitempty"`
+	TotalDissent        int            `json:"total_dissent"`
+	TotalRework         int            `json:"total_rework"`
+	TotalEscalations    int            `json:"total_escalations"`
+	TotalBucket429s     int            `json:"total_bucket_429s,omitempty"`
+	FlashPrecheckCaught int            `json:"flash_precheck_caught,omitempty"`
 }
 
 // ExperimentStats aggregates control and treatment metrics for one experiment.
@@ -154,7 +219,60 @@ func (s *Store) ensureExperimentTrialsSchema(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("decisions: init jev_experiment_trials schema: %w", err)
 	}
+	if err := s.ensureExperimentTrialsColumns(ctx); err != nil {
+		return err
+	}
 	experimentTrialsSchemaReady.Store(key, struct{}{})
+	return nil
+}
+
+func (s *Store) ensureExperimentTrialsColumns(ctx context.Context) error {
+	return s.ensureExperimentColumns(ctx, "jev_experiment_trials", experimentTrialMigratedCols)
+}
+
+// Only internal schema constants may supply table and column identifiers.
+func (s *Store) ensureExperimentColumns(ctx context.Context, table string, columns []struct{ name, def string }) error {
+	existing := make(map[string]bool)
+	if err := retrySQLiteBusy(ctx, func() error {
+		clear(existing)
+		rows, qErr := s.writeDB.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				cid     int
+				name    string
+				colType string
+				notNull int
+				dflt    any
+				pk      int
+			)
+			if sErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); sErr != nil {
+				return sErr
+			}
+			existing[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+		return rows.Err()
+	}); err != nil {
+		return fmt.Errorf("decisions: inspect %s columns: %w", table, err)
+	}
+	for _, col := range columns {
+		if existing[col.name] {
+			continue
+		}
+		stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col.name, col.def)
+		if err := retrySQLiteBusy(ctx, func() error {
+			_, execErr := s.writeDB.ExecContext(ctx, stmt)
+			if execErr != nil && strings.Contains(strings.ToLower(execErr.Error()), "duplicate column name") {
+				return nil
+			}
+			return execErr
+		}); err != nil {
+			return fmt.Errorf("decisions: migrate %s add %s: %w", table, col.name, err)
+		}
+	}
 	return nil
 }
 
@@ -177,6 +295,7 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 		return err
 	}
 	tr.ExperimentID = strings.TrimSpace(tr.ExperimentID)
+	tr.UnitKey = strings.TrimSpace(tr.UnitKey)
 	tr.Arm = strings.ToLower(strings.TrimSpace(tr.Arm))
 	tr.Mode = strings.ToLower(strings.TrimSpace(tr.Mode))
 	tr.SwarmID = strings.TrimSpace(tr.SwarmID)
@@ -186,6 +305,8 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 	tr.CostTier = strings.TrimSpace(tr.CostTier)
 	tr.ModelID = strings.TrimSpace(tr.ModelID)
 	tr.Notes = strings.TrimSpace(tr.Notes)
+	tr.BucketID = strings.TrimSpace(tr.BucketID)
+	tr.FariScheduleSHA256 = strings.TrimSpace(tr.FariScheduleSHA256)
 	if tr.ExperimentID == "" || tr.Arm == "" || tr.SwarmID == "" || tr.TaskName == "" {
 		return fmt.Errorf("%w: trial requires experiment_id, arm, swarm_id, and task_name", ErrInvalidExperiment)
 	}
@@ -202,6 +323,29 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 		tr.CostUSD = 0
 		tr.CostValid = false
 	}
+	// A caller may supply a complete standalone estimate without a role split.
+	// Never infer that an unmeasured zero is real merely from a bucket ID.
+	tr.WTUVersion = ExperimentWTUVersion
+	if tr.WorkerWTU != 0 || tr.VerifierWTU != 0 {
+		tr.WTUConsumedEst = tr.WorkerWTU + tr.VerifierWTU
+	} else if tr.WTUConsumedEst > 0 {
+		tr.WTUValid = true
+	}
+	for _, n := range []float64{tr.WorkerWTU, tr.VerifierWTU, tr.WTUConsumedEst} {
+		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+			tr.WorkerWTU, tr.VerifierWTU, tr.WTUConsumedEst, tr.WTUValid = 0, 0, 0, false
+			break
+		}
+	}
+	if math.IsNaN(tr.QuotaPctAtClaim) || math.IsInf(tr.QuotaPctAtClaim, 0) {
+		tr.QuotaPctAtClaim = -1
+	}
+	if math.IsNaN(tr.WTUAvoidedEst) || math.IsInf(tr.WTUAvoidedEst, 0) || tr.WTUAvoidedEst < 0 {
+		tr.WTUAvoidedEst = 0
+	}
+	if tr.Bucket429Count < 0 {
+		tr.Bucket429Count = 0
+	}
 	armVecJSON := "{}"
 	if len(tr.ArmVector) > 0 {
 		b, mErr := json.Marshal(tr.ArmVector)
@@ -213,7 +357,7 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 
 	const q = `INSERT OR IGNORE INTO jev_experiment_trials (
 		` + experimentTrialSelectCols + `
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 	var inserted bool
 	if err := retrySQLiteBusy(ctx, func() error {
 		res, execErr := s.writeDB.ExecContext(ctx, q,
@@ -223,6 +367,9 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 			tr.DurationMs, tr.TotalTokens, tr.InputTokens, tr.CacheReadTokens, tr.OutputTokens,
 			tr.PeakCtxTokens, tr.DissentCount, tr.ReworkCount, tr.EscalationCount, tr.ErrorCount,
 			tr.StartedAtNs, tr.CompletedAtNs, tr.CreatedAtNs, tr.Notes,
+			tr.BucketID, tr.WTUConsumedEst, tr.QuotaPctAtClaim, tr.Bucket429Count,
+			tr.FariScheduleSHA256, boolToInt(tr.FlashPrecheckCaught), tr.WTUAvoidedEst,
+			tr.WorkerWTU, tr.VerifierWTU, boolToInt(tr.WTUValid), tr.WTUVersion, tr.StageAtNs, tr.TreatmentPct, tr.UnitKey,
 		)
 		if execErr != nil {
 			return execErr
@@ -242,9 +389,9 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 
 func scanExperimentTrial(sc experimentRowScanner) (ExperimentTrial, error) {
 	var (
-		tr                     ExperimentTrial
-		armVecJSON             string
-		acc, gen1, costValidIn int
+		tr                                    ExperimentTrial
+		armVecJSON                            string
+		acc, gen1, costValidIn, flashCaughtIn int
 	)
 	if err := sc.Scan(
 		&tr.TrialID, &tr.ExperimentID, &tr.Arm, &tr.Mode, &tr.SwarmID, &tr.TaskName,
@@ -253,12 +400,16 @@ func scanExperimentTrial(sc experimentRowScanner) (ExperimentTrial, error) {
 		&tr.DurationMs, &tr.TotalTokens, &tr.InputTokens, &tr.CacheReadTokens, &tr.OutputTokens,
 		&tr.PeakCtxTokens, &tr.DissentCount, &tr.ReworkCount, &tr.EscalationCount, &tr.ErrorCount,
 		&tr.StartedAtNs, &tr.CompletedAtNs, &tr.CreatedAtNs, &tr.Notes,
+		&tr.BucketID, &tr.WTUConsumedEst, &tr.QuotaPctAtClaim, &tr.Bucket429Count,
+		&tr.FariScheduleSHA256, &flashCaughtIn, &tr.WTUAvoidedEst,
+		&tr.WorkerWTU, &tr.VerifierWTU, &tr.WTUValid, &tr.WTUVersion, &tr.StageAtNs, &tr.TreatmentPct, &tr.UnitKey,
 	); err != nil {
 		return ExperimentTrial{}, err
 	}
 	tr.Accepted = acc != 0
 	tr.Gen1Accepted = gen1 != 0
 	tr.CostValid = costValidIn != 0
+	tr.FlashPrecheckCaught = flashCaughtIn != 0
 	if trimmed := strings.TrimSpace(armVecJSON); trimmed != "" && trimmed != "{}" {
 		_ = json.Unmarshal([]byte(trimmed), &tr.ArmVector)
 	}
@@ -275,11 +426,17 @@ func (s *Store) ListExperimentTrials(ctx context.Context, filter ExperimentTrial
 		where []string
 		args  []any
 	)
+	if sid := strings.TrimSpace(filter.SwarmID); sid != "" {
+		where, args = append(where, "swarm_id = ?"), append(args, sid)
+	}
 	if id := strings.TrimSpace(filter.ExperimentID); id != "" {
 		where, args = append(where, "experiment_id = ?"), append(args, id)
 	}
 	if arm := strings.ToLower(strings.TrimSpace(filter.Arm)); arm != "" {
 		where, args = append(where, "arm = ?"), append(args, arm)
+	}
+	if b := strings.TrimSpace(filter.BucketID); b != "" {
+		where, args = append(where, "bucket_id = ?"), append(args, b)
 	}
 	if filter.SinceNs > 0 {
 		where, args = append(where, "created_at_ns >= ?"), append(args, filter.SinceNs)
@@ -324,16 +481,32 @@ type armStatsAccum struct {
 	stats     ExperimentArmStats
 	costs     []float64
 	durations []float64
+	wtus      []float64
 	sumPeak   float64
 }
 
 func newArmStatsAccum() armStatsAccum {
 	return armStatsAccum{
-		stats: ExperimentArmStats{EpochCounts: map[int64]int{}},
+		stats: ExperimentArmStats{
+			EpochCounts:  map[int64]int{},
+			BucketCounts: map[string]int{},
+		},
 	}
 }
 
-func (a *armStatsAccum) add(accepted, gen1 bool, costUSD float64, costValid bool, durationMs, peakCtx, epoch int64, dissent, rework, escalation, errCount int) {
+func (a *armStatsAccum) add(
+	accepted, gen1 bool,
+	costUSD float64,
+	costValid bool,
+	durationMs, peakCtx, epoch int64,
+	dissent, rework, escalation, errCount int,
+	bucketID string,
+	wtuConsumed float64,
+	wtuValid bool,
+	bucket429 int,
+	flashCaught bool,
+	wtuAvoided float64,
+) {
 	a.stats.N++
 	if accepted {
 		a.stats.Accepted++
@@ -347,6 +520,24 @@ func (a *armStatsAccum) add(accepted, gen1 bool, costUSD float64, costValid bool
 	if costValid && !math.IsNaN(costUSD) && !math.IsInf(costUSD, 0) && costUSD >= 0 {
 		a.stats.CostValidN++
 		a.costs = append(a.costs, costUSD)
+	}
+	bucketID = strings.TrimSpace(bucketID)
+	if bucketID != "" {
+		a.stats.BucketCounts[bucketID]++
+	}
+	if bucket429 > 0 {
+		a.stats.TotalBucket429s += bucket429
+	}
+	if flashCaught {
+		a.stats.FlashPrecheckCaught++
+	}
+	if !math.IsNaN(wtuAvoided) && !math.IsInf(wtuAvoided, 0) && wtuAvoided > 0 {
+		a.stats.TotalWTUAvoidedEst += wtuAvoided
+	}
+	if wtuValid && wtuConsumed >= 0 && !math.IsInf(wtuConsumed, 0) {
+		a.stats.WTUValidN++
+		a.stats.TotalWTUConsumed += wtuConsumed
+		a.wtus = append(a.wtus, wtuConsumed)
 	}
 	a.durations = append(a.durations, float64(durationMs))
 	a.sumPeak += float64(peakCtx)
@@ -398,6 +589,9 @@ func (a *armStatsAccum) finish() ExperimentArmStats {
 			st.TrimmedMeanCostUSD = st.MeanCostUSD
 		}
 	}
+	if len(a.wtus) > 0 {
+		st.MeanWTUConsumed, st.WTUStdDev = meanAndSampleStdDev(a.wtus)
+	}
 	return st
 }
 
@@ -409,8 +603,8 @@ func (s *Store) AggregateExperimentStats(ctx context.Context, experimentID strin
 	empty := ExperimentStats{
 		ExperimentID: id,
 		EpochCounts:  map[int64]int{},
-		Control:      ExperimentArmStats{EpochCounts: map[int64]int{}},
-		Treatment:    ExperimentArmStats{EpochCounts: map[int64]int{}},
+		Control:      ExperimentArmStats{EpochCounts: map[int64]int{}, BucketCounts: map[string]int{}},
+		Treatment:    ExperimentArmStats{EpochCounts: map[int64]int{}, BucketCounts: map[string]int{}},
 		SinceNs:      sinceNs,
 	}
 	ctx, err := s.prepareExperimentTrialsOp(ctx, true)
@@ -418,7 +612,8 @@ func (s *Store) AggregateExperimentStats(ctx context.Context, experimentID strin
 		return empty, err
 	}
 	q := `SELECT arm, runtime_epoch, accepted, gen1_accepted, cost_usd, cost_valid,
-		duration_ms, peak_ctx_tokens, dissent_count, rework_count, escalation_count, error_count
+		duration_ms, peak_ctx_tokens, dissent_count, rework_count, escalation_count, error_count,
+		bucket_id, wtu_consumed_est, bucket_429_count, flash_precheck_caught, wtu_avoided_est, wtu_valid, wtu_version
 		FROM jev_experiment_trials WHERE experiment_id = ?`
 	args := []any{id}
 	if sinceNs > 0 {
@@ -439,24 +634,35 @@ func (s *Store) AggregateExperimentStats(ctx context.Context, experimentID strin
 	treat := newArmStatsAccum()
 	for rows.Next() {
 		var (
-			arm                                   string
-			epoch, durationMs, peakCtx            int64
-			acc, gen1, costValidIn                int
-			dissent, rework, escalation, errCount int
-			costUSD                               float64
+			wtuValid                                         bool
+			wtuVersion                                       int
+			arm, bucketID                                    string
+			epoch, durationMs, peakCtx                       int64
+			acc, gen1, costValidIn, bucket429, flashCaughtIn int
+			dissent, rework, escalation, errCount            int
+			costUSD, wtuConsumed, wtuAvoided                 float64
 		)
 		if err := rows.Scan(
 			&arm, &epoch, &acc, &gen1, &costUSD, &costValidIn,
 			&durationMs, &peakCtx, &dissent, &rework, &escalation, &errCount,
+			&bucketID, &wtuConsumed, &bucket429, &flashCaughtIn, &wtuAvoided, &wtuValid, &wtuVersion,
 		); err != nil {
 			return empty, err
 		}
 		switch strings.ToLower(strings.TrimSpace(arm)) {
 		case ArmControl:
-			ctrl.add(acc != 0, gen1 != 0, costUSD, costValidIn != 0, durationMs, peakCtx, epoch, dissent, rework, escalation, errCount)
+			ctrl.add(
+				acc != 0, gen1 != 0, costUSD, costValidIn != 0, durationMs, peakCtx, epoch,
+				dissent, rework, escalation, errCount,
+				bucketID, wtuConsumed, wtuValid && wtuVersion == ExperimentWTUVersion, bucket429, flashCaughtIn != 0, wtuAvoided,
+			)
 			empty.EpochCounts[epoch]++
 		case ArmTreatment:
-			treat.add(acc != 0, gen1 != 0, costUSD, costValidIn != 0, durationMs, peakCtx, epoch, dissent, rework, escalation, errCount)
+			treat.add(
+				acc != 0, gen1 != 0, costUSD, costValidIn != 0, durationMs, peakCtx, epoch,
+				dissent, rework, escalation, errCount,
+				bucketID, wtuConsumed, wtuValid && wtuVersion == ExperimentWTUVersion, bucket429, flashCaughtIn != 0, wtuAvoided,
+			)
 			empty.EpochCounts[epoch]++
 		}
 	}

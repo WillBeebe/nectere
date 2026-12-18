@@ -18,12 +18,15 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	id := r.PathValue("id")
+	if _, exists := m.GetSwarmReadOnly(id); !exists && s.rejectIfRemoteSwarm(w, r, id) {
+		return
+	}
 	var req swarm.AttentionDecision
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id := r.PathValue("id")
 	err := m.ResolveAttentionDecision(r.Context(), id, r.PathValue("eventId"), req)
 	if err != nil && !errors.Is(err, swarm.ErrAttentionConflict) {
 		writeErr(w, statusForSwarmErr(err, http.StatusBadRequest), err.Error())

@@ -37,3 +37,7 @@ bin/fides verify --pins "$example/pins.json" --proofs "$example/handoff.json" \
 ## Limits
 
 For real work, obtain pins through a separate authenticated channel. The test pins ship beside the examples only for reproducibility.
+
+## Related research
+
+Fides checks what a worker has already delivered. [Cogitamus](https://cogitamus.fyi/) asks whether lessons from two teachers can help a frozen listener handle new tasks. [Cogito](https://cogitamus.fyi/#cogito) studies how one model decides what to ask.

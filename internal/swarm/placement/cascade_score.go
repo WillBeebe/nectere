@@ -3,18 +3,26 @@ package placement
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
+	// DefaultHardQuotaFloorPct is retained for backwards compatibility as the
+	// 3P/Anthropic hard quota freeze floor.
 	DefaultHardQuotaFloorPct           = 2.0
+	Default3PHardQuotaFloorPct         = 2.0
+	DefaultNon3PHardQuotaFloorPct      = 0.0
+	Env3PHardFloorPct                  = "NECTERE_3P_HARD_FLOOR_PCT"
+	EnvGeminiHardFloorPct              = "NECTERE_GEMINI_HARD_FLOOR_PCT"
+	EnvNon3PHardFloorPct               = "NECTERE_NON3P_HARD_FLOOR_PCT"
 	DefaultNextLeadMarginPct           = 2.0
 	DefaultNextToSecondaryPenalty      = 0.40
 	DefaultSecondaryToNextBonus        = 0.40
 	DefaultProToFlashNextPenalty       = 0.55
 	DefaultFlashNextToProPenalty       = 0.35
-	DefaultSecondaryScoreFloorPct      = 2.0
+	DefaultSecondaryScoreFloorPct      = 0.0
 	DefaultUrgencyCap                  = 6.5
 	DefaultUrgencyHorizonHours         = 20.0
 	DefaultExpiringUrgencyHours        = 6.0
@@ -27,6 +35,58 @@ const (
 	CrossFamilyHysteresisDelta    = 0.35
 	MidLeaseCacheAffinityBonus    = 0.25
 )
+
+// Is3PQuotaFamily reports whether family uses 3P (Anthropic/Claude) quota floors.
+func Is3PQuotaFamily(family string) bool {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "anthropic", "claude":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseClampedPct(raw string, defaultPct float64) float64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return defaultPct
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return defaultPct
+	}
+	return max(0.0, min(100.0, v))
+}
+
+// HardQuotaFloorPctForFamily returns the default hard quota freeze floor for
+// family: 2.0% for 3P/Anthropic and 0.0% for Gemini/non-3P. Callers with
+// environment access should use HardQuotaFloorPctForFamilyWithLookup.
+func HardQuotaFloorPctForFamily(family string) float64 {
+	if Is3PQuotaFamily(family) {
+		return Default3PHardQuotaFloorPct
+	}
+	return DefaultNon3PHardQuotaFloorPct
+}
+
+// HardQuotaFloorPctForFamilyWithLookup returns the hard quota freeze floor for
+// family, honoring NECTERE_3P_HARD_FLOOR_PCT for 3P/Anthropic and
+// NECTERE_GEMINI_HARD_FLOOR_PCT (or NECTERE_NON3P_HARD_FLOOR_PCT) for non-3P.
+func HardQuotaFloorPctForFamilyWithLookup(family string, lookupEnv func(string) string) float64 {
+	def := HardQuotaFloorPctForFamily(family)
+	if lookupEnv == nil {
+		return def
+	}
+	if Is3PQuotaFamily(family) {
+		return parseClampedPct(lookupEnv(Env3PHardFloorPct), def)
+	}
+	if raw := strings.TrimSpace(lookupEnv(EnvGeminiHardFloorPct)); raw != "" {
+		return parseClampedPct(raw, def)
+	}
+	if raw := strings.TrimSpace(lookupEnv(EnvNon3PHardFloorPct)); raw != "" {
+		return parseClampedPct(raw, def)
+	}
+	return def
+}
 
 // ClampUrgencyHorizonHours clamps the time remaining until resetAt into
 // [0.25, DefaultUrgencyHorizonHours] hours (defaulting to DefaultUrgencyHorizonHours when unset).
@@ -58,27 +118,57 @@ func EffectiveExpiringFloorPct(baseFloorPct, hardFloorPct float64, resetAt, now 
 	return hard + (base-hard)*frac
 }
 
+// TargetPaceRemainingPct computes the soft pace-envelope remaining quota floor
+// (in [floorPct, 100]) for a bucket with hoursLeft remaining in a window of
+// windowHours (defaulting to DefaultUrgencyHorizonHours when <= 0), minus
+// slackPct (>= 0).
+func TargetPaceRemainingPct(floorPct, hoursLeft, windowHours, slackPct float64) float64 {
+	if math.IsNaN(floorPct) || math.IsInf(floorPct, 0) {
+		floorPct = 0
+	}
+	floor := max(0.0, min(100.0, floorPct))
+	if math.IsNaN(windowHours) || math.IsInf(windowHours, 0) || windowHours <= 0 {
+		windowHours = DefaultUrgencyHorizonHours
+	}
+	if math.IsNaN(hoursLeft) || math.IsInf(hoursLeft, 0) {
+		hoursLeft = 0
+	}
+	clampedHours := max(0.0, min(windowHours, hoursLeft))
+	if math.IsNaN(slackPct) || math.IsInf(slackPct, 0) || slackPct < 0 {
+		slackPct = 0
+	}
+	target := floor + (100.0-floor)*(clampedHours/windowHours) - slackPct
+	return max(floor, target)
+}
+
 // CascadeScoreInput holds detached bucket, role, context, and congestion facts
 // for pure Headroom x TTR cascade scoring.
+// Pointer-containing fields precede scalar fields for GC efficiency.
 type CascadeScoreInput struct {
-	HasBucket         bool
-	IsWTU             bool
-	QuotaKnown        bool
-	QuotaPct          float64
-	ResetAt           time.Time
-	Now               time.Time
-	LeadMarginPct     float64
-	RungIdx           int
-	PrimIsNext        bool
-	CandIsNext        bool
-	CandIsSecondary   bool
-	PrimIsProNext     bool
-	PrimIsFlashNext   bool
-	CandIsProNext     bool
-	CandIsFlashNext   bool
-	WorkerWidth       int
-	EstCtxTokens      int
-	CongestionPenalty float64
+	ResetAt            time.Time
+	Now                time.Time
+	QuotaPct           float64
+	LeadMarginPct      float64
+	CongestionPenalty  float64
+	PrimCallsRem       float64
+	CandCallsRem       float64
+	PrimQuotaPct       float64
+	HardFloorPct       float64
+	RungIdx            int
+	WorkerWidth        int
+	EstCtxTokens       int
+	HasBucket          bool
+	IsWTU              bool
+	QuotaKnown         bool
+	PrimIsNext         bool
+	CandIsNext         bool
+	CandIsSecondary    bool
+	PrimIsProNext      bool
+	PrimIsFlashNext    bool
+	CandIsProNext      bool
+	CandIsFlashNext    bool
+	CallBalanceEnabled bool
+	HardFloorSet       bool
 }
 
 // ScoreCascadeCandidate computes the Headroom x TTR score for a cascade candidate.
@@ -99,18 +189,36 @@ func ScoreCascadeCandidate(in CascadeScoreInput) float64 {
 		if !in.ResetAt.IsZero() && in.ResetAt.Sub(in.Now) <= DefaultExpiringPrimaryProtectHours*time.Hour {
 			rampWidth = 1.0
 		}
-		reserveRamp := max(0.0, min(1.0, (pct-DefaultHardQuotaFloorPct)/rampWidth))
+		effHardFloor := DefaultHardQuotaFloorPct
+		if in.HardFloorSet {
+			effHardFloor = max(0.0, min(100.0, in.HardFloorPct))
+		}
+		reserveRamp := max(0.0, min(1.0, (pct-effHardFloor)/rampWidth))
 		burnUrgency = min(DefaultUrgencyCap, math.Log1p(pacePctPerHr*4.0)) * reserveRamp
 	}
 	tierFitPenalty := 0.0
 	if in.RungIdx > 0 {
+		nextToSecPen := DefaultNextToSecondaryPenalty
+		proToFlashPen := DefaultProToFlashNextPenalty
+		if in.CallBalanceEnabled && !in.IsWTU {
+			if in.QuotaPct > 60.0 && in.PrimQuotaPct > 0 && in.PrimQuotaPct < 40.0 {
+				nextToSecPen = 0.0
+				proToFlashPen = 0.0
+			} else if !math.IsNaN(in.CandCallsRem) && !math.IsInf(in.CandCallsRem, 0) &&
+				!math.IsNaN(in.PrimCallsRem) && !math.IsInf(in.PrimCallsRem, 0) &&
+				in.CandCallsRem > in.PrimCallsRem && in.PrimCallsRem > 0 {
+				scale := in.PrimCallsRem / in.CandCallsRem
+				nextToSecPen *= scale
+				proToFlashPen *= scale
+			}
+		}
 		switch {
 		case in.PrimIsNext && !in.CandIsNext:
-			tierFitPenalty = DefaultNextToSecondaryPenalty + float64(in.RungIdx-1)*0.25
+			tierFitPenalty = nextToSecPen + float64(in.RungIdx-1)*0.25
 		case !in.PrimIsNext && in.CandIsNext:
 			tierFitPenalty = -DefaultSecondaryToNextBonus + float64(in.RungIdx-1)*0.10
 		case in.PrimIsProNext && in.CandIsFlashNext:
-			tierFitPenalty = DefaultProToFlashNextPenalty
+			tierFitPenalty = proToFlashPen
 		case in.PrimIsFlashNext && in.CandIsProNext:
 			tierFitPenalty = DefaultFlashNextToProPenalty
 		default:
@@ -217,16 +325,23 @@ type StickinessInput struct {
 	CandFamily           string
 	CurBaseScore         float64
 	CandBaseScore        float64
+	HardFloorPct         float64
+	HardFloorSet         bool
 }
 
 // EvaluateStickiness decides whether a warm lease should remain on its current
 // model instead of switching to the proposed cascade decision.
 func EvaluateStickiness(in StickinessInput) (keep bool, note string) {
 	if in.Operator == "3p_google_fallback" {
+		effHardFloor := DefaultHardQuotaFloorPct
+		if in.HardFloorSet {
+			effHardFloor = max(0.0, min(100.0, in.HardFloorPct))
+		}
+		rateLimited429 := in.CurRecent429s >= 2 || (in.CurRecent429s >= 1 && in.CurQuotaKnown && in.CurQuotaPct <= 1.0)
 		if !in.UsesVerifierReserve && !in.CurDisabled && in.CurHasBucket &&
-			strings.EqualFold(in.CurBucketFamily, "anthropic") && !in.CurBucketFrozen && !in.CurBucketDisabledAll && in.CurRecent429s < 2 &&
-			(!in.CurQuotaKnown || in.CurQuotaPct > DefaultHardQuotaFloorPct) {
-			return true, fmt.Sprintf("warm lease kept on %s to finish active lease above hard 2%% floor", in.CurBucketID)
+			strings.EqualFold(in.CurBucketFamily, "anthropic") && !in.CurBucketFrozen && !in.CurBucketDisabledAll && !rateLimited429 &&
+			(!in.CurQuotaKnown || in.CurQuotaPct > effHardFloor) {
+			return true, fmt.Sprintf("warm lease kept on %s to finish active lease above hard %s%% floor", in.CurBucketID, strconv.FormatFloat(effHardFloor, 'f', -1, 64))
 		}
 		return false, ""
 	}

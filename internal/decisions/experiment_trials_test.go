@@ -102,34 +102,41 @@ func TestExperimentTrials_RecordListAndIdempotency(t *testing.T) {
 
 	// Auto-generated TrialID + idempotent INSERT OR IGNORE + ArmVector round-trip.
 	first := ExperimentTrial{
-		ExperimentID:    "exp-1",
-		Arm:             " TREATMENT ",
-		Mode:            "ACTIVE",
-		SwarmID:         "swm-1",
-		TaskName:        "t-a",
-		MemberName:      "w-1",
-		Role:            "worker",
-		CostTier:        "standard",
-		ModelID:         "flash-next",
-		ArmVector:       map[string]string{"exp-1": ArmTreatment, "exp-other": ArmControl},
-		Accepted:        true,
-		Gen1Accepted:    true,
-		CostUSD:         0.25,
-		CostValid:       true,
-		DurationMs:      1500,
-		TotalTokens:     12000,
-		InputTokens:     8000,
-		CacheReadTokens: 2000,
-		OutputTokens:    2000,
-		PeakCtxTokens:   9000,
-		DissentCount:    1,
-		ReworkCount:     0,
-		EscalationCount: 0,
-		ErrorCount:      0,
-		StartedAtNs:     100,
-		CompletedAtNs:   200,
-		CreatedAtNs:     1000,
-		Notes:           "ok",
+		ExperimentID:        "exp-1",
+		Arm:                 " TREATMENT ",
+		Mode:                "ACTIVE",
+		SwarmID:             "swm-1",
+		TaskName:            "t-a",
+		MemberName:          "w-1",
+		Role:                "worker",
+		CostTier:            "standard",
+		ModelID:             "flash-next",
+		ArmVector:           map[string]string{"exp-1": ArmTreatment, "exp-other": ArmControl},
+		Accepted:            true,
+		Gen1Accepted:        true,
+		CostUSD:             0.25,
+		CostValid:           true,
+		DurationMs:          1500,
+		TotalTokens:         12000,
+		InputTokens:         8000,
+		CacheReadTokens:     2000,
+		OutputTokens:        2000,
+		PeakCtxTokens:       9000,
+		DissentCount:        1,
+		ReworkCount:         0,
+		EscalationCount:     0,
+		ErrorCount:          0,
+		StartedAtNs:         100,
+		CompletedAtNs:       200,
+		CreatedAtNs:         1000,
+		Notes:               "ok",
+		BucketID:            "anthropic_opus",
+		WTUConsumedEst:      1.25,
+		QuotaPctAtClaim:     64.5,
+		Bucket429Count:      2,
+		FariScheduleSHA256:  "abc123def456",
+		FlashPrecheckCaught: true,
+		WTUAvoidedEst:       0.75,
 	}
 	if err := st.RecordExperimentTrial(ctx, first); err != nil {
 		t.Fatalf("RecordExperimentTrial first: %v", err)
@@ -140,17 +147,21 @@ func TestExperimentTrials_RecordListAndIdempotency(t *testing.T) {
 	if err := st.RecordExperimentTrial(ctx, dup); err != nil {
 		t.Fatalf("RecordExperimentTrial dup: %v", err)
 	}
-	// Invalid/negative cost sanitized to CostValid=false.
+	// Invalid/negative cost and NaN telemetry fields sanitized cleanly.
 	if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
-		TrialID:      "tr-nan",
-		ExperimentID: "exp-1",
-		Arm:          ArmControl,
-		SwarmID:      "swm-1",
-		TaskName:     "t-b",
-		RuntimeEpoch: 2,
-		CostUSD:      math.NaN(),
-		CostValid:    true,
-		CreatedAtNs:  2000,
+		TrialID:         "tr-nan",
+		ExperimentID:    "exp-1",
+		Arm:             ArmControl,
+		SwarmID:         "swm-1",
+		TaskName:        "t-b",
+		RuntimeEpoch:    2,
+		CostUSD:         math.NaN(),
+		CostValid:       true,
+		WTUConsumedEst:  math.NaN(),
+		QuotaPctAtClaim: math.NaN(),
+		WTUAvoidedEst:   -3.0,
+		Bucket429Count:  -5,
+		CreatedAtNs:     2000,
 	}); err != nil {
 		t.Fatalf("RecordExperimentTrial nan: %v", err)
 	}
@@ -160,17 +171,24 @@ func TestExperimentTrials_RecordListAndIdempotency(t *testing.T) {
 		t.Fatalf("ListExperimentTrials len=%d err=%v", len(all), err)
 	}
 	// Ordered newest first.
-	if all[0].TrialID != "tr-nan" || all[0].CostValid || all[0].CostUSD != 0 || all[0].RuntimeEpoch != 2 {
+	if all[0].TrialID != "tr-nan" || all[0].CostValid || all[0].CostUSD != 0 || all[0].RuntimeEpoch != 2 ||
+		all[0].WTUConsumedEst != 0 || all[0].QuotaPctAtClaim != -1 || all[0].WTUAvoidedEst != 0 || all[0].Bucket429Count != 0 {
 		t.Fatalf("unexpected newest trial: %+v", all[0])
 	}
 	if all[1].TrialID != "exp-1:swm-1:t-a" || all[1].Arm != ArmTreatment || all[1].Mode != "active" ||
-		all[1].CostUSD != 0.25 || all[1].RuntimeEpoch != 1 || all[1].ArmVector["exp-other"] != ArmControl {
+		all[1].CostUSD != 0.25 || all[1].RuntimeEpoch != 1 || all[1].ArmVector["exp-other"] != ArmControl ||
+		all[1].BucketID != "anthropic_opus" || all[1].WTUConsumedEst != 1.25 || all[1].QuotaPctAtClaim != 64.5 ||
+		all[1].Bucket429Count != 2 || all[1].FariScheduleSHA256 != "abc123def456" ||
+		!all[1].FlashPrecheckCaught || all[1].WTUAvoidedEst != 0.75 {
 		t.Fatalf("unexpected first trial: %+v", all[1])
 	}
 
-	// Filters: Arm, SinceNs, RuntimeEpoch, Limit.
+	// Filters: Arm, BucketID, SinceNs, RuntimeEpoch, Limit.
 	if f, err := st.ListExperimentTrials(ctx, ExperimentTrialFilter{Arm: ArmTreatment}); err != nil || len(f) != 1 {
 		t.Fatalf("filter arm: %+v err=%v", f, err)
+	}
+	if f, err := st.ListExperimentTrials(ctx, ExperimentTrialFilter{BucketID: "anthropic_opus"}); err != nil || len(f) != 1 || f[0].TrialID != "exp-1:swm-1:t-a" {
+		t.Fatalf("filter bucket_id: %+v err=%v", f, err)
 	}
 	if f, err := st.ListExperimentTrials(ctx, ExperimentTrialFilter{SinceNs: 1500}); err != nil || len(f) != 1 || f[0].TrialID != "tr-nan" {
 		t.Fatalf("filter since: %+v err=%v", f, err)
@@ -328,4 +346,121 @@ func TestAggregateExperimentStats(t *testing.T) {
 	if err := nilReg.RecordExperimentTrial(ctx, ExperimentTrial{}); err == nil {
 		t.Fatal("expected error on nil registry RecordExperimentTrial")
 	}
+}
+
+func TestExperimentTrials_OldSchemaMigrationAndWTUAggregation(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+
+	// Simulate a pre-migration database with only the legacy 30 columns.
+	const legacyDDL = `
+CREATE TABLE jev_experiment_trials (
+	trial_id TEXT PRIMARY KEY,
+	experiment_id TEXT NOT NULL,
+	arm TEXT NOT NULL,
+	mode TEXT NOT NULL DEFAULT '',
+	swarm_id TEXT NOT NULL,
+	task_name TEXT NOT NULL,
+	member_name TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT '',
+	cost_tier TEXT NOT NULL DEFAULT '',
+	model_id TEXT NOT NULL DEFAULT '',
+	runtime_epoch INTEGER NOT NULL DEFAULT 1,
+	arm_vector_json TEXT NOT NULL DEFAULT '{}',
+	accepted INTEGER NOT NULL DEFAULT 0,
+	gen1_accepted INTEGER NOT NULL DEFAULT 0,
+	cost_usd REAL NOT NULL DEFAULT 0,
+	cost_valid INTEGER NOT NULL DEFAULT 0,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	total_tokens INTEGER NOT NULL DEFAULT 0,
+	input_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	peak_ctx_tokens INTEGER NOT NULL DEFAULT 0,
+	dissent_count INTEGER NOT NULL DEFAULT 0,
+	rework_count INTEGER NOT NULL DEFAULT 0,
+	escalation_count INTEGER NOT NULL DEFAULT 0,
+	error_count INTEGER NOT NULL DEFAULT 0,
+	started_at_ns INTEGER NOT NULL DEFAULT 0,
+	completed_at_ns INTEGER NOT NULL DEFAULT 0,
+	created_at_ns INTEGER NOT NULL,
+	notes TEXT NOT NULL DEFAULT ''
+);`
+	if _, err := st.writeDB.ExecContext(ctx, legacyDDL); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if _, err := st.writeDB.ExecContext(ctx, `
+		INSERT INTO jev_experiment_trials (
+			trial_id, experiment_id, arm, swarm_id, task_name, accepted, gen1_accepted, cost_usd, cost_valid, created_at_ns
+		) VALUES ('legacy-1', 'exp-mig', 'control', 'swm-old', 't-old', 1, 1, 0.5, 1, 1000)
+	`); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+
+	// First operation triggers PRAGMA table_info + ALTER TABLE migration.
+	got, err := st.ListExperimentTrials(ctx, ExperimentTrialFilter{ExperimentID: "exp-mig"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("post-migration ListExperimentTrials: len=%d err=%v", len(got), err)
+	}
+	if got[0].TrialID != "legacy-1" || got[0].QuotaPctAtClaim != -1 || got[0].BucketID != "" ||
+		got[0].WTUConsumedEst != 0 || got[0].Bucket429Count != 0 || got[0].FariScheduleSHA256 != "" ||
+		got[0].FlashPrecheckCaught || got[0].WTUAvoidedEst != 0 {
+		t.Fatalf("unexpected migrated defaults on legacy row: %+v", got[0])
+	}
+
+	// Re-running migration directly (bypassing sync.Map cache) must be idempotent.
+	if err := st.ensureExperimentTrialsColumns(ctx); err != nil {
+		t.Fatalf("idempotent re-migration failed: %v", err)
+	}
+
+	// Record new WTU/bucket/precheck trials on top of the migrated schema.
+	for _, tr := range []ExperimentTrial{
+		{
+			TrialID: "c-wtu-1", ExperimentID: "exp-mig", Arm: ArmControl, SwarmID: "s1", TaskName: "t1",
+			Accepted: true, Gen1Accepted: true, BucketID: "anthropic_opus", WTUConsumedEst: 2.0,
+			QuotaPctAtClaim: 55.0, Bucket429Count: 1, FariScheduleSHA256: "sha-v1", CreatedAtNs: 2001,
+		},
+		{
+			TrialID: "c-wtu-2", ExperimentID: "exp-mig", Arm: ArmControl, SwarmID: "s1", TaskName: "t2",
+			Accepted: true, Gen1Accepted: true, BucketID: "anthropic_opus", WTUConsumedEst: 4.0,
+			QuotaPctAtClaim: 50.0, Bucket429Count: 2, FariScheduleSHA256: "sha-v1", CreatedAtNs: 2002,
+		},
+		{
+			TrialID: "t-wtu-1", ExperimentID: "exp-mig", Arm: ArmTreatment, SwarmID: "s1", TaskName: "t3",
+			Accepted: true, Gen1Accepted: true, BucketID: "google_flash", WTUConsumedEst: 0.0, WTUValid: true,
+			QuotaPctAtClaim: 92.0, FlashPrecheckCaught: true, WTUAvoidedEst: 1.5, CreatedAtNs: 2003,
+		},
+		{
+			TrialID: "t-wtu-2", ExperimentID: "exp-mig", Arm: ArmTreatment, SwarmID: "s1", TaskName: "t4",
+			Accepted: true, Gen1Accepted: true, BucketID: "anthropic_opus", WTUConsumedEst: 1.0,
+			QuotaPctAtClaim: 48.0, Bucket429Count: 1, WTUAvoidedEst: 0.5, CreatedAtNs: 2004,
+		},
+	} {
+		if err := st.RecordExperimentTrial(ctx, tr); err != nil {
+			t.Fatalf("RecordExperimentTrial %s: %v", tr.TrialID, err)
+		}
+	}
+
+	stats, err := st.AggregateExperimentStats(ctx, "exp-mig", 0)
+	if err != nil {
+		t.Fatalf("AggregateExperimentStats: %v", err)
+	}
+	// Legacy control row has N=3 total, but WTUValidN=2 (legacy row had no WTU/bucket/precheck data).
+	if stats.Control.N != 3 || stats.Control.WTUValidN != 2 || stats.Control.TotalBucket429s != 3 ||
+		stats.Control.BucketCounts["anthropic_opus"] != 2 {
+		t.Fatalf("unexpected control WTU stats: %+v", stats.Control)
+	}
+	approxEq(t, stats.Control.TotalWTUConsumed, 6.0, 1e-9, "control total wtu")
+	approxEq(t, stats.Control.MeanWTUConsumed, 3.0, 1e-9, "control mean wtu")
+	approxEq(t, stats.Control.WTUStdDev, math.Sqrt(2.0), 1e-9, "control wtu stddev")
+
+	// Treatment includes a zero-WTU precheck-caught trial plus a 1.0-WTU trial.
+	if stats.Treatment.N != 2 || stats.Treatment.WTUValidN != 2 || stats.Treatment.FlashPrecheckCaught != 1 ||
+		stats.Treatment.TotalBucket429s != 1 || stats.Treatment.BucketCounts["google_flash"] != 1 ||
+		stats.Treatment.BucketCounts["anthropic_opus"] != 1 {
+		t.Fatalf("unexpected treatment WTU stats: %+v", stats.Treatment)
+	}
+	approxEq(t, stats.Treatment.TotalWTUConsumed, 1.0, 1e-9, "treatment total wtu")
+	approxEq(t, stats.Treatment.MeanWTUConsumed, 0.5, 1e-9, "treatment mean wtu")
+	approxEq(t, stats.Treatment.TotalWTUAvoidedEst, 2.0, 1e-9, "treatment total wtu avoided")
 }

@@ -575,31 +575,122 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 						}
 						return nil, nil
 					}
-					// Pass 1: guarantee cross-family representation across concrete families.
-					picked := make(map[string]bool, wantCount)
-					for _, fam := range []string{"anthropic", "google", "openai", "composer", "other"} {
-						if len(witnessNames) >= wantCount {
-							break
+					// Experiment #5 (dual_google_verify_std): when strictCF is off on standard-tier
+					// cross_family tasks and >=2 checkpoint-diverse Google verifiers exist, prefer
+					// 2 Google verifiers (skipping 3P) and emit dual_google_verify telemetry.
+					effectiveTier := CostTierStandard
+					if rec != nil {
+						if nt := NormalizeCostTier(rec.CostTier); nt != "" {
+							effectiveTier = nt
 						}
-						if list := byFamily[fam]; len(list) > 0 {
-							witnessNames = append(witnessNames, list[0])
-							picked[list[0]] = true
+					} else if t := ls.aggregate.Task(taskName); t != nil {
+						if nt := NormalizeCostTier(t.CostTier); nt != "" {
+							effectiveTier = nt
 						}
 					}
-					// Pass 2: fill any remaining slots up to wantCount by global lowest latency-weighted score (RR tie-break).
-					if len(witnessNames) < wantCount {
-						rem := make([]string, 0, len(nonAutoVerifiers))
-						for _, v := range nonAutoVerifiers {
-							if !picked[v] {
-								rem = append(rem, v)
+					var usedDualGoogle bool
+					if !strictCF && wantCount >= 2 && strings.EqualFold(effectiveTier, CostTierStandard) && len(byFamily["google"]) >= 2 && m != nil {
+						unitKey := ls.aggregate.SwarmID() + ":" + taskName
+						if dualOn, dualEval := m.IsExperimentEnabledFast("dual_google_verify_std", unitKey); dualOn {
+							verCP := func(v string) string {
+								if vm := ls.aggregate.Member(v); vm != nil {
+									return InferModelCheckpoint(vm.ModelLabel, vm.ModelEnum, vm.ModelRequested)
+								}
+								return ""
+							}
+							var diverseGoogle []string
+							usedCPs := make(map[string]bool, len(byFamily["google"]))
+							for _, gv := range byFamily["google"] {
+								cp := verCP(gv)
+								if cp == "" || cp == "other" || usedCPs[cp] {
+									continue
+								}
+								diverseGoogle = append(diverseGoogle, gv)
+								usedCPs[cp] = true
+							}
+							if len(diverseGoogle) >= 2 {
+								usedDualGoogle = true
+								picked := make(map[string]bool, wantCount)
+								for _, gv := range diverseGoogle {
+									if len(witnessNames) >= wantCount {
+										break
+									}
+									witnessNames = append(witnessNames, gv)
+									picked[gv] = true
+								}
+								if len(witnessNames) < wantCount {
+									for _, gv := range byFamily["google"] {
+										if len(witnessNames) >= wantCount {
+											break
+										}
+										if !picked[gv] {
+											witnessNames = append(witnessNames, gv)
+											picked[gv] = true
+										}
+									}
+								}
+								if len(witnessNames) < wantCount {
+									for _, v := range nonAutoVerifiers {
+										if len(witnessNames) >= wantCount {
+											break
+										}
+										if !picked[v] {
+											witnessNames = append(witnessNames, v)
+											picked[v] = true
+										}
+									}
+								}
+								if m.bucketCtrl != nil {
+									var bid string
+									var bucketPct, hrsToReset, wtuW float64
+									if gm := ls.aggregate.Member(witnessNames[0]); gm != nil {
+										bid = m.memberBucketID(gm)
+										bucketPct, hrsToReset = m.bucketTelemetrySnapshot(bid, m.nowForLineage().UTC())
+										wtuW = ModelWTUWeight(gm.ModelLabel, gm.ModelEnum, gm.ModelRequested)
+									}
+									m.RecordRoutingDecisionTelemetry(ls.aggregate.SwarmID(), taskName, assignee, RoleVerifier, effectiveTier, "", CascadeDecision{
+										Alias:           witnessNames[0],
+										BucketID:        bid,
+										Family:          "google",
+										Operator:        "dual_google_verify",
+										TelemetryReason: "dual_google_verify",
+										BucketPct:       bucketPct,
+										HoursToReset:    hrsToReset,
+										WTUWeight:       wtuW,
+										Cascaded:        true,
+									}, dualEval.ExperimentID, dualEval.Arm)
+								}
 							}
 						}
-						sortWithRR(rem)
-						for _, v := range rem {
+					}
+
+					if !usedDualGoogle {
+						// Pass 1: guarantee cross-family representation across concrete families.
+						picked := make(map[string]bool, wantCount)
+						for _, fam := range []string{"anthropic", "google", "openai", "composer", "other"} {
 							if len(witnessNames) >= wantCount {
 								break
 							}
-							witnessNames = append(witnessNames, v)
+							if list := byFamily[fam]; len(list) > 0 {
+								witnessNames = append(witnessNames, list[0])
+								picked[list[0]] = true
+							}
+						}
+						// Pass 2: fill any remaining slots up to wantCount by global lowest latency-weighted score (RR tie-break).
+						if len(witnessNames) < wantCount {
+							rem := make([]string, 0, len(nonAutoVerifiers))
+							for _, v := range nonAutoVerifiers {
+								if !picked[v] {
+									rem = append(rem, v)
+								}
+							}
+							sortWithRR(rem)
+							for _, v := range rem {
+								if len(witnessNames) >= wantCount {
+									break
+								}
+								witnessNames = append(witnessNames, v)
+							}
 						}
 					}
 				}
@@ -877,6 +968,26 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 		if len(eligible) == 0 {
 			return ""
 		}
+		unitKey := ""
+		if rec != nil {
+			unitKey = ls.aggregate.SwarmID() + ":" + rec.Name
+		}
+		poolMemberRot := func(pv poolVerifierInfo) (int, bool) {
+			pm := &MemberRecord{
+				ConversationID: pv.ConvID,
+				ModelRequested: pv.ModelRequested,
+				ModelEnum:      pv.ModelEnum,
+				ModelLabel:     pv.ModelLabel,
+				ModelFamily:    pv.ModelFamily,
+			}
+			if m != nil && m.bucketCtrl != nil {
+				pm.BucketID = m.bucketCtrl.BucketForModel(nonEmpty(pv.ModelEnum, pv.ModelRequested), pv.ModelLabel)
+			}
+			if m != nil {
+				return m.verifierRotationThresholdForTaskLocked(pm, unitKey)
+			}
+			return verifierRotationThresholdForMember(pm), false
+		}
 		sort.Slice(eligible, func(i, j int) bool {
 			famI := strings.ToLower(strings.TrimSpace(eligible[i].ModelFamily))
 			if famI == "" {
@@ -891,8 +1002,10 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 			if sameI != sameJ {
 				return sameI
 			}
-			rotI := eligible[i].ReviewsCompleted >= verifierRotationThresholdForModel(eligible[i].ModelLabel, eligible[i].ModelEnum, eligible[i].ModelRequested)
-			rotJ := eligible[j].ReviewsCompleted >= verifierRotationThresholdForModel(eligible[j].ModelLabel, eligible[j].ModelEnum, eligible[j].ModelRequested)
+			thI, ctxI := poolMemberRot(eligible[i])
+			thJ, ctxJ := poolMemberRot(eligible[j])
+			rotI := ctxI || eligible[i].ReviewsCompleted >= thI
+			rotJ := ctxJ || eligible[j].ReviewsCompleted >= thJ
 			if rotI != rotJ {
 				return !rotI
 			}
@@ -911,6 +1024,7 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 		}
 		existing := ls.aggregate.Member(pv.Name)
 		if existing == nil || existing.State == MemberStateKilled {
+			thPV, ctxPV := poolMemberRot(pv)
 			enrolled, enrollErr := ls.aggregate.EnrollInheritedVerifier(&MemberRecord{
 				Name:              pv.Name,
 				Role:              RoleVerifier,
@@ -935,7 +1049,7 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 				KickoffDelivered:  true,
 				Inherited:         true,
 				ReviewsCompleted:  pv.ReviewsCompleted,
-				NeedsRotation:     pv.ReviewsCompleted >= verifierRotationThresholdForModel(pv.ModelLabel, pv.ModelEnum, pv.ModelRequested),
+				NeedsRotation:     ctxPV || pv.ReviewsCompleted >= thPV,
 				LastReadSeq:       ls.aggregate.BoardSeq(),
 				LastSeenPromptSeq: ls.aggregate.BoardSeq(),
 				CreatedAt:         now,

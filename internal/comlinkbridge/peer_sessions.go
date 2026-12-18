@@ -21,9 +21,10 @@ import (
 // delivery queues, transfer caches and the reconnect/background lifetime. Remote
 // task/child/nonce state is owned by RemoteOperations through narrow ports.
 type PeerSessions struct {
-	recording atomic.Pointer[farirecord.Recorder]
-	daemonID  nex.Identity
-	daemonPub nex.Public
+	recording   atomic.Pointer[farirecord.Recorder]
+	eventStream atomic.Pointer[eventStreamState]
+	daemonID    nex.Identity
+	daemonPub   nex.Public
 
 	dualLane                  bool
 	dataLaneCount             int
@@ -475,10 +476,13 @@ func (f *PeerSessions) SupportsBinaryDataChannel() bool {
 }
 
 func (f *PeerSessions) carrierCapabilities(caps []string) []string {
-	if f == nil || !f.clientSupportsDataChannelV2.Load() {
+	if f == nil {
 		return caps
 	}
-	return mergeCapabilities(caps, []string{ComlinkCapDataChannelV2})
+	if f.clientSupportsDataChannelV2.Load() {
+		caps = mergeCapabilities(caps, []string{ComlinkCapDataChannelV2})
+	}
+	return f.appendHistoryCapabilities(caps)
 }
 
 // PeerSupportsAgreementV3 reports whether peerNumber is online and advertised comlink-agreement-v3 / v3.0.0.
