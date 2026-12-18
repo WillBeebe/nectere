@@ -246,10 +246,6 @@ func TestFariDurableRejectsDamagedThread(t *testing.T) {
 			mine.rec[0][len(mine.rec[0])-1] ^= 1
 			return mine.bytes()
 		},
-		"truncated": func(mine, _ storedFariThread) []byte {
-			raw := mine.bytes()
-			return raw[:len(raw)-7]
-		},
 		"garbage": func(_, _ storedFariThread) []byte {
 			return bytes.Repeat([]byte{0xa5}, 300)
 		},
@@ -416,6 +412,90 @@ func TestFariDurableThreadCutBetweenRecordsRestoresPrefix(t *testing.T) {
 		Action: "send", Peer: "one", Kind: "end", Text: "covers retries.", ReplyTo: d.Frames[3].ID,
 	}); err == nil {
 		t.Fatal("finished a multipart message whose first part was cut away")
+	}
+}
+
+// A crash can stop the daemon inside an append. That turn was never
+// acknowledged, so the thread returns at its last whole record and the next
+// turn is stored right after it.
+func TestFariDurableThreadCutInsideRecordRestoresPrefix(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	// Bytes kept of the fourth packet, the last record of the stored drill.
+	cuts := map[string]func(last int) int{
+		"inside the length prefix": func(int) int { return 2 },
+		"after the length prefix":  func(int) int { return 4 },
+		"inside the sealed packet": func(last int) int { return last - 7 },
+		"one byte short":           func(last int) int { return last - 1 },
+	}
+	for name, keep := range cuts {
+		t.Run(name, func(t *testing.T) {
+			daemon, d, path, _ := storedFariDrill(t)
+			stored := readStoredFariThread(t, path)
+			whole := len(stored.bytes()) - len(stored.rec[4])
+			if err := os.WriteFile(path, stored.bytes()[:whole+keep(len(stored.rec[4]))], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mgr := daemon.restart(true)
+			read := fariDrillCall(t, mgr, d, "two", FariRequest{Action: "read", Peer: "one"})
+			if read.Count != 3 || read.Root != d.Frames[2].Root || len(read.Frames) != 3 {
+				t.Fatalf("expected the three acknowledged turns before the cut: %+v", read)
+			}
+			if info, err := os.Stat(path); err != nil || info.Size() != int64(whole) {
+				t.Fatalf("partial record was not cut away: %v, err=%v, want %d bytes", info, err, whole)
+			}
+			if _, err := os.Stat(path + fariThreadRejected); !os.IsNotExist(err) {
+				t.Fatalf("a thread with a torn tail was set aside: %v", err)
+			}
+			// The next turn continues both the ledger and the file.
+			said := fariDrillSend(t, mgr, d, "one", "two", "say", "Resending the part that was lost.", "")
+			if said.Count != 4 {
+				t.Fatalf("new turn did not continue the restored ledger: %+v", said)
+			}
+			again := fariDrillCall(t, daemon.restart(true), d, "two", FariRequest{Action: "read", Peer: "one"})
+			if again.Count != 4 || again.Root != said.Root || len(again.Frames) != 4 || again.Frames[3].ID != said.Frames[0].ID {
+				t.Fatalf("turn stored after the cut did not survive a restart: %+v", again)
+			}
+		})
+	}
+}
+
+// The first write carries the preamble, the header and the first packet. A
+// crash inside it leaves a file that never stored an acknowledged turn. The
+// thread is absent, the file is removed and nothing is set aside.
+func TestFariDurableThreadCutInsideFirstWriteIsEmpty(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	cuts := map[string]func(s storedFariThread) int{
+		"inside the preamble":     func(s storedFariThread) int { return len(s.pre) - 3 },
+		"inside the header":       func(s storedFariThread) int { return len(s.pre) + len(s.rec[0]) - 5 },
+		"inside the first packet": func(s storedFariThread) int { return len(s.pre) + len(s.rec[0]) + len(s.rec[1]) - 5 },
+	}
+	for name, size := range cuts {
+		t.Run(name, func(t *testing.T) {
+			daemon, d, path, _ := storedFariDrill(t)
+			stored := readStoredFariThread(t, path)
+			if err := os.WriteFile(path, stored.bytes()[:size(stored)], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mgr := daemon.restart(true)
+			if in := fariDrillCall(t, mgr, d, "two", FariRequest{Action: "inbox"}); len(in.Threads) != 0 {
+				t.Fatalf("a thread without a stored turn is listed: %+v", in.Threads)
+			}
+			for _, gone := range []string{path, path + fariThreadRejected, fariCursorPath(path)} {
+				if _, err := os.Stat(gone); !os.IsNotExist(err) {
+					t.Fatalf("%s was left behind: %v", filepath.Base(gone), err)
+				}
+			}
+			if in := fariDrillCall(t, mgr, d, "three", FariRequest{Action: "inbox"}); len(in.Threads) != 1 || in.Threads[0].Count != 1 {
+				t.Fatalf("the undamaged thread did not load: %+v", in.Threads)
+			}
+			if fresh := fariDrillSend(t, mgr, d, "one", "two", "say", "start over", ""); fresh.Count != 1 || fresh.Root == d.Frames[0].Root {
+				t.Fatalf("expected a fresh ledger: %+v", fresh)
+			}
+		})
 	}
 }
 

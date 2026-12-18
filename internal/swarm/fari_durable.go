@@ -50,6 +50,10 @@ const (
 
 var errFariThreadEmpty = errors.New("no published turn")
 
+// The file ends inside a record. A crash stopped the append, which returns
+// only after a whole record is synced, so that turn was never acknowledged.
+var errFariThreadTorn = errors.New("incomplete trailing record")
+
 // Like the operation journal opt-in, an unrecognized value stops startup
 // instead of silently choosing either behavior.
 func fariDurableFromEnv() (bool, error) {
@@ -293,17 +297,22 @@ type fariThreadReader struct {
 	aead cipher.AEAD
 	aad  string
 	n    uint64
+	off  int64 // file bytes covered by the preamble and every whole record
 }
 
 // next opens the following record. io.EOF means the file ended between two
-// records. Any other error stops the whole thread from loading.
+// records and errFariThreadTorn that it ended inside one. Any other error
+// stops the whole thread from loading.
 func (r *fariThreadReader) next(dest any) error {
 	var size [4]byte
 	if _, err := io.ReadFull(r.r, size[:]); err != nil {
-		if err == io.EOF {
+		switch err {
+		case io.EOF:
 			return io.EOF
+		case io.ErrUnexpectedEOF:
+			return errFariThreadTorn
 		}
-		return fmt.Errorf("record %d is truncated", r.n)
+		return fmt.Errorf("record %d is unreadable", r.n)
 	}
 	length := binary.BigEndian.Uint32(size[:])
 	if length < uint32(r.aead.NonceSize()+r.aead.Overhead()) || length > maxFariThreadRecord {
@@ -311,7 +320,10 @@ func (r *fariThreadReader) next(dest any) error {
 	}
 	sealed := make([]byte, length)
 	if _, err := io.ReadFull(r.r, sealed); err != nil {
-		return fmt.Errorf("record %d is truncated", r.n)
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return errFariThreadTorn
+		}
+		return fmt.Errorf("record %d is unreadable", r.n)
 	}
 	plain, err := r.aead.Open(nil, sealed[:r.aead.NonceSize()], sealed[r.aead.NonceSize():], fariRecordAAD(r.aad, r.n))
 	if err != nil {
@@ -323,7 +335,21 @@ func (r *fariThreadReader) next(dest any) error {
 		return fmt.Errorf("record %d is malformed", r.n)
 	}
 	r.n++
+	r.off += int64(len(size)) + int64(length)
 	return nil
+}
+
+// dropFariThreadTail cuts a stored thread back to its last whole record, so
+// the next append follows it.
+func dropFariThreadTail(path string, size int64) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if err = f.Truncate(size); err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 // Both writers must still be the active local members the thread was stored
@@ -346,7 +372,8 @@ func (ls *liveSwarm) fariStoredPairLocked(bridge fariSessionBridge, head *fariTh
 }
 
 // loadFariThread rebuilds a conversation by opening every stored packet, in
-// order, on two fresh replicas. It returns nothing unless all of them verify.
+// order, on two fresh replicas. It returns nothing unless every whole record
+// verifies. A record cut short at the end of the file is dropped.
 func (m *Manager) loadFariThread(ls *liveSwarm, bridge fariSessionBridge, aead cipher.AEAD, path string) (fariScope, *conversation, error) {
 	var scope fariScope
 	f, err := os.Open(path)
@@ -358,18 +385,20 @@ func (m *Manager) loadFariThread(ls *liveSwarm, bridge fariSessionBridge, aead c
 	r := &fariThreadReader{r: bufio.NewReader(f), aead: aead}
 	preamble := make([]byte, len(fariThreadMagic)+fariThreadNonce)
 	if _, err := io.ReadFull(r.r, preamble); err != nil {
-		if err == io.EOF {
+		// The first write carries the preamble, the header and the first
+		// packet. A file this short never stored a turn.
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			return scope, nil, errFariThreadEmpty
 		}
-		return scope, nil, errors.New("file is truncated")
+		return scope, nil, errors.New("file is unreadable")
 	}
 	if string(preamble[:len(fariThreadMagic)]) != fariThreadMagic {
 		return scope, nil, errors.New("not a Fari thread file")
 	}
-	r.aad = fariThreadAAD(ls.swarmID, key, preamble[len(fariThreadMagic):])
+	r.aad, r.off = fariThreadAAD(ls.swarmID, key, preamble[len(fariThreadMagic):]), int64(len(preamble))
 	var head fariThreadHeader
 	if err := r.next(&head); err != nil {
-		if err == io.EOF {
+		if err == io.EOF || err == errFariThreadTorn {
 			return scope, nil, errFariThreadEmpty
 		}
 		return scope, nil, err
@@ -391,9 +420,13 @@ func (m *Manager) loadFariThread(ls *liveSwarm, bridge fariSessionBridge, aead c
 			return scope, nil, err
 		}
 	}
+	torn := false
 	for {
 		var packet fariThreadPacket
 		if err := r.next(&packet); err == io.EOF {
+			break
+		} else if err == errFariThreadTorn {
+			torn = true
 			break
 		} else if err != nil {
 			return scope, nil, err
@@ -411,6 +444,14 @@ func (m *Manager) loadFariThread(ls *liveSwarm, bridge fariSessionBridge, aead c
 	}
 	if len(c.ids) == 0 {
 		return scope, nil, errFariThreadEmpty
+	}
+	if torn {
+		// Dropping an unacknowledged turn loses nothing a sender was told
+		// succeeded, and gives up no more than a cut between two records.
+		if err := dropFariThreadTail(path, r.off); err != nil {
+			return scope, nil, fmt.Errorf("drop the incomplete trailing record: %w", err)
+		}
+		log.Printf("[swarm] fari: stored thread %s of swarm %s ended inside a record, dropped that unacknowledged turn", filepath.Base(path), ls.swarmID)
 	}
 	c.log = m.newFariThreadLog(ls, aead, scope, head.Names)
 	c.log.aad, c.log.head, c.log.n = r.aad, head, r.n
