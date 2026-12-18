@@ -346,6 +346,7 @@
     }
     return [
       sw.swarm_id, sw.status || '', sw.title || '', sw.created_at || '', sw.board_seq || 0, sw.outcome?.view_token || '',
+      sw.is_remote ? 1 : 0, sw.origin_host || '', sw.origin_host_kind || '', sw.history_source || '', sw.synced_at || '',
       sw.coordinator_conversation_id || '', sw.goal_store_mode || '', sw.consensus_mode || '', sw.epoch_height || 0,
       sw.protocol_version || 0, sw.state_root || '', sw.permission_policy || '', sw.default_witness_strategy || '',
       sw.default_witness_count || 0, sw.nexum_goal_id || '', sw.nexum_plan_head || '',
@@ -403,7 +404,7 @@
       if (isActionableAttnSel(a)) attnParts.push(`${a.id}:${a.member_name || ''}`);
     }
     return [
-      sw.swarm_id, sw.status || '', sw.goal_purpose || '', sw.constraints || '',
+      sw.swarm_id, sw.status || '', sw.is_remote ? 1 : 0, sw.origin_host || '', sw.goal_purpose || '', sw.constraints || '',
       sw.outcome?.view_token || '', sw.routing?.decisions?.[0]?.id || '',
       taskParts.join(','), accParts.join(','), memParts.join(','), attnParts.join(','),
     ].join(';');
@@ -448,7 +449,7 @@
 
   const selectSwarmListChromeSig = createSelector(
     [selectSwarmsList],
-    (list) => (list || []).map((s) => `${s.swarm_id}:${s.title || ''}`).join(',')
+    (list) => (list || []).map((s) => `${s.swarm_id}:${s.title || ''}:${s.is_remote ? 1 : 0}:${s.origin_host || ''}`).join(',')
   );
 
   const selectSwarmActiveCount = createSelector(

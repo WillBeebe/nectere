@@ -475,10 +475,13 @@ func (f *PeerSessions) SupportsBinaryDataChannel() bool {
 }
 
 func (f *PeerSessions) carrierCapabilities(caps []string) []string {
-	if f == nil || !f.clientSupportsDataChannelV2.Load() {
+	if f == nil {
 		return caps
 	}
-	return mergeCapabilities(caps, []string{ComlinkCapDataChannelV2})
+	if f.clientSupportsDataChannelV2.Load() {
+		caps = mergeCapabilities(caps, []string{ComlinkCapDataChannelV2})
+	}
+	return f.appendHistoryCapabilities(caps)
 }
 
 // PeerSupportsAgreementV3 reports whether peerNumber is online and advertised comlink-agreement-v3 / v3.0.0.

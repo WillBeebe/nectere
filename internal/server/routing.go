@@ -29,8 +29,18 @@ func (s *Server) handleRouting(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "Swarm service unavailable")
 		return
 	}
-	snap, ok := m.GetSwarmReadOnly(r.PathValue("id"))
+	id := r.PathValue("id")
+	snap, ok := m.GetSwarmReadOnly(id)
 	if !ok {
+		if r.Method == http.MethodPost && s.rejectIfRemoteSwarm(w, r, id) {
+			return
+		}
+		if r.Method == http.MethodGet {
+			if _, isRemote := s.hasRemoteSwarmRun(r, id); isRemote {
+				writeJSON(w, http.StatusOK, map[string]any{"routing": nil, "is_remote": true})
+				return
+			}
+		}
 		writeErr(w, http.StatusNotFound, "Swarm unavailable")
 		return
 	}

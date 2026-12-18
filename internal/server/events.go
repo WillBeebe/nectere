@@ -159,6 +159,9 @@ func (s *sseSub) matches(ev sseEvent) bool {
 	if ev.Event != "swarm" {
 		return false
 	}
+	if ev.Target == "_history" {
+		return true
+	}
 	if ev.Target == "_workspace" || strings.HasPrefix(ev.Target, "workspace:") {
 		if len(s.filter.wsKeys) > 0 {
 			if ev.Target == "_workspace" || matchSet(s.filter.wsKeys, "*") {

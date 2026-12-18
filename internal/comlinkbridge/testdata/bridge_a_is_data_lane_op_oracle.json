@@ -1323,6 +1323,206 @@
       "want": false
     },
     {
+      "input": "history_push",
+      "want": false
+    },
+    {
+      "input": "HISTORY_PUSH",
+      "want": false
+    },
+    {
+      "input": "  history_push\t\n",
+      "want": false
+    },
+    {
+      "input": " history_push",
+      "want": false
+    },
+    {
+      "input": "history_push ",
+      "want": false
+    },
+    {
+      "input": "history_pus",
+      "want": false
+    },
+    {
+      "input": "history_push_extra",
+      "want": false
+    },
+    {
+      "input": "history_push\u0000",
+      "want": false
+    },
+    {
+      "input": "history_push�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_push                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "history_sync_req",
+      "want": false
+    },
+    {
+      "input": "HISTORY_SYNC_REQ",
+      "want": false
+    },
+    {
+      "input": "  history_sync_req\t\n",
+      "want": false
+    },
+    {
+      "input": " history_sync_req",
+      "want": false
+    },
+    {
+      "input": "history_sync_req ",
+      "want": false
+    },
+    {
+      "input": "history_sync_re",
+      "want": false
+    },
+    {
+      "input": "history_sync_req_extra",
+      "want": false
+    },
+    {
+      "input": "history_sync_req\u0000",
+      "want": false
+    },
+    {
+      "input": "history_sync_req�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_sync_req                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "history_sync_resp",
+      "want": false
+    },
+    {
+      "input": "HISTORY_SYNC_RESP",
+      "want": false
+    },
+    {
+      "input": "  history_sync_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " history_sync_resp",
+      "want": false
+    },
+    {
+      "input": "history_sync_resp ",
+      "want": false
+    },
+    {
+      "input": "history_sync_res",
+      "want": false
+    },
+    {
+      "input": "history_sync_resp_extra",
+      "want": false
+    },
+    {
+      "input": "history_sync_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "history_sync_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_sync_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_req",
+      "want": false
+    },
+    {
+      "input": "HISTORY_SNAPSHOT_REQ",
+      "want": false
+    },
+    {
+      "input": "  history_snapshot_req\t\n",
+      "want": false
+    },
+    {
+      "input": " history_snapshot_req",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_req ",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_re",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_req_extra",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_req\u0000",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_req�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_snapshot_req                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_resp",
+      "want": false
+    },
+    {
+      "input": "HISTORY_SNAPSHOT_RESP",
+      "want": false
+    },
+    {
+      "input": "  history_snapshot_resp\t\n",
+      "want": false
+    },
+    {
+      "input": " history_snapshot_resp",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_resp ",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_res",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_resp_extra",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_resp\u0000",
+      "want": false
+    },
+    {
+      "input": "history_snapshot_resp�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    history_snapshot_resp                                                                                                    ",
+      "want": false
+    },
+    {
       "input": "custody_apply",
       "want": false
     },
@@ -1920,6 +2120,126 @@
     },
     {
       "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    operator_read_resp                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fari_request",
+      "want": false
+    },
+    {
+      "input": "FARI_REQUEST",
+      "want": false
+    },
+    {
+      "input": "  fari_request\t\n",
+      "want": false
+    },
+    {
+      "input": " fari_request",
+      "want": false
+    },
+    {
+      "input": "fari_request ",
+      "want": false
+    },
+    {
+      "input": "fari_reques",
+      "want": false
+    },
+    {
+      "input": "fari_request_extra",
+      "want": false
+    },
+    {
+      "input": "fari_request\u0000",
+      "want": false
+    },
+    {
+      "input": "fari_request�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fari_request                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fari_response",
+      "want": false
+    },
+    {
+      "input": "FARI_RESPONSE",
+      "want": false
+    },
+    {
+      "input": "  fari_response\t\n",
+      "want": false
+    },
+    {
+      "input": " fari_response",
+      "want": false
+    },
+    {
+      "input": "fari_response ",
+      "want": false
+    },
+    {
+      "input": "fari_respons",
+      "want": false
+    },
+    {
+      "input": "fari_response_extra",
+      "want": false
+    },
+    {
+      "input": "fari_response\u0000",
+      "want": false
+    },
+    {
+      "input": "fari_response�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fari_response                                                                                                    ",
+      "want": false
+    },
+    {
+      "input": "fari_wake",
+      "want": false
+    },
+    {
+      "input": "FARI_WAKE",
+      "want": false
+    },
+    {
+      "input": "  fari_wake\t\n",
+      "want": false
+    },
+    {
+      "input": " fari_wake",
+      "want": false
+    },
+    {
+      "input": "fari_wake ",
+      "want": false
+    },
+    {
+      "input": "fari_wak",
+      "want": false
+    },
+    {
+      "input": "fari_wake_extra",
+      "want": false
+    },
+    {
+      "input": "fari_wake\u0000",
+      "want": false
+    },
+    {
+      "input": "fari_wake�",
+      "want": false
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    fari_wake                                                                                                    ",
       "want": false
     },
     {

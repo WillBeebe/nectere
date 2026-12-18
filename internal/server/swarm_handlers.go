@@ -143,9 +143,18 @@ type swarmListSummary struct {
 	FailedTasks        int      `json:"failed_tasks"`
 	IssueCount         int      `json:"issue_count"`
 	BlackboardCount    int      `json:"blackboard_count"`
-	Archived           bool     `json:"archived"`
-	Paused             bool     `json:"paused"`
-	TaskBuckets        []string `json:"task_buckets,omitempty"`
+	Archived                bool     `json:"archived"`
+	Paused                  bool     `json:"paused"`
+	TaskBuckets             []string `json:"task_buckets,omitempty"`
+	OriginHost              string   `json:"origin_host,omitempty"`
+	OriginPeer              string   `json:"origin_peer,omitempty"`
+	OriginHostKind          string   `json:"origin_host_kind,omitempty"`
+	IsLocal                 bool     `json:"is_local,omitempty"`
+	IsRemote                bool     `json:"is_remote,omitempty"`
+	HistorySource           string   `json:"history_source,omitempty"`
+	SyncedAt                string   `json:"synced_at,omitempty"`
+	SnapshotCached          bool     `json:"snapshot_cached,omitempty"`
+	RemoteSnapshotAvailable bool     `json:"remote_snapshot_available,omitempty"`
 }
 
 func (s *Server) swarmBlackboardCount(m *swarm.Manager, swarmID string) int {
@@ -345,8 +354,17 @@ func (s *Server) serveSwarmUIDelta(w http.ResponseWriter, r *http.Request, m *sw
 }
 
 func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
-	m, snap, ok := s.requireSwarmReadOnly(w, r.PathValue("id"))
+	m, ok := s.requireSwarms(w)
 	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	snap, found := m.GetSwarmReadOnly(id)
+	if !found || snap == nil {
+		if s.tryServeRemoteSwarm(w, r, id) {
+			return
+		}
+		writeErr(w, http.StatusNotFound, "swarm not found")
 		return
 	}
 	q := r.URL.Query()
@@ -381,6 +399,7 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 
 	build := func() (*cachedSwarmPayload, error) {
 		response := buildSwarmDetailResponse(m, snap, r, view, bbCount)
+		s.annotateLocalSwarmDetail(response)
 		raw, err := json.Marshal(response)
 		if err != nil {
 			return nil, err
@@ -415,11 +434,20 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSwarmAccord(w http.ResponseWriter, r *http.Request) {
-	_, snap, ok := s.requireSwarmReadOnly(w, r.PathValue("id"))
+	id := r.PathValue("id")
+	gate := r.PathValue("gate")
+	m, ok := s.requireSwarms(w)
 	if !ok {
 		return
 	}
-	gate := r.PathValue("gate")
+	snap, found := m.GetSwarmReadOnly(id)
+	if !found || snap == nil {
+		if s.tryServeRemoteSwarmSubitem(w, r, id, "accords", gate, "accord", "accord not found") {
+			return
+		}
+		writeErr(w, http.StatusNotFound, "swarm not found")
+		return
+	}
 	ac := snap.Accords[gate]
 	if ac == nil {
 		ac = snap.Accords[strings.TrimSpace(gate)]
@@ -432,8 +460,17 @@ func (s *Server) handleGetSwarmAccord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSwarmDetails(w http.ResponseWriter, r *http.Request) {
-	_, snap, ok := s.requireSwarmReadOnly(w, r.PathValue("id"))
+	id := r.PathValue("id")
+	m, ok := s.requireSwarms(w)
 	if !ok {
+		return
+	}
+	snap, found := m.GetSwarmReadOnly(id)
+	if !found || snap == nil {
+		if s.tryServeRemoteSwarmDetails(w, r, id) {
+			return
+		}
+		writeErr(w, http.StatusNotFound, "swarm not found")
 		return
 	}
 	writeJSONCompressed(w, r, http.StatusOK, map[string]any{
@@ -505,6 +542,9 @@ func (s *Server) handleVerifySwarm(w http.ResponseWriter, r *http.Request) {
 	var req verifySwarmReq
 	_ = decodeJSON(r, &req)
 	sid := r.PathValue("id")
+	if _, exists := m.GetSwarmReadOnly(sid); !exists && s.rejectIfRemoteSwarm(w, r, sid) {
+		return
+	}
 	res, err := m.VerifySwarmWithV3(sid, req.Raw, req.Recursive)
 	if req.Recursive {
 		s.clearSwarmSnapshotCache()
@@ -535,11 +575,21 @@ func (s *Server) handleVerifySwarm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSwarmTask(w http.ResponseWriter, r *http.Request) {
-	_, snap, ok := s.requireSwarmReadOnly(w, r.PathValue("id"))
+	id := r.PathValue("id")
+	taskName := r.PathValue("task")
+	m, ok := s.requireSwarms(w)
 	if !ok {
 		return
 	}
-	task, exists := snap.Tasks[r.PathValue("task")]
+	snap, found := m.GetSwarmReadOnly(id)
+	if !found || snap == nil {
+		if s.tryServeRemoteSwarmSubitem(w, r, id, "tasks", taskName, "task", "task not found") {
+			return
+		}
+		writeErr(w, http.StatusNotFound, "swarm not found")
+		return
+	}
+	task, exists := snap.Tasks[taskName]
 	if !exists || task == nil {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
@@ -560,9 +610,26 @@ func (s *Server) requireSwarmMember(w http.ResponseWriter, r *http.Request) *swa
 }
 
 func (s *Server) handleGetSwarmMember(w http.ResponseWriter, r *http.Request) {
-	if member := s.requireSwarmMember(w, r); member != nil {
-		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"member": member}, true)
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	m, ok := s.requireSwarms(w)
+	if !ok {
+		return
 	}
+	snap, found := m.GetSwarmReadOnly(id)
+	if !found || snap == nil {
+		if s.tryServeRemoteSwarmSubitem(w, r, id, "members", name, "member", "member not found") {
+			return
+		}
+		writeErr(w, http.StatusNotFound, "swarm not found")
+		return
+	}
+	member := snap.Members[name]
+	if member == nil {
+		writeErr(w, http.StatusNotFound, "member not found")
+		return
+	}
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"member": member}, true)
 }
 
 func (s *Server) handleGetSwarmMemberPinReplay(w http.ResponseWriter, r *http.Request) {
@@ -580,6 +647,20 @@ func (s *Server) handleGetSwarmBoard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	id := r.PathValue("id")
+	if _, exists := swarms.GetSwarmReadOnly(id); !exists {
+		if run, isRemote := s.hasRemoteSwarmRun(r, id); isRemote {
+			writeJSONCompressed(w, r, http.StatusOK, map[string]any{
+				"swarm_id":           id,
+				"entries":            []any{},
+				"head_seq":           run.BoardSeq,
+				"has_more":           false,
+				"is_remote":          true,
+				"remote_unavailable": true,
+			}, true)
+			return
+		}
+	}
 	res, err := s.querySwarmBoard(swarms, nil, r)
 	if err != nil {
 		writeErr(w, statusForSwarmErr(err, http.StatusBadRequest), err.Error())
@@ -593,6 +674,18 @@ func (s *Server) handleGetSwarmBlackboard(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	id := r.PathValue("id")
+	if _, exists := swarms.GetSwarmReadOnly(id); !exists {
+		if _, isRemote := s.hasRemoteSwarmRun(r, id); isRemote {
+			writeJSONCompressed(w, r, http.StatusOK, map[string]any{
+				"swarm_id":           id,
+				"entries":            []any{},
+				"is_remote":          true,
+				"remote_unavailable": true,
+			}, true)
+			return
+		}
+	}
 	res, err := s.querySwarmBlackboard(swarms, nil, r)
 	if err != nil {
 		logIfDiskError("swarm_blackboard", err)
@@ -602,28 +695,7 @@ func (s *Server) handleGetSwarmBlackboard(w http.ResponseWriter, r *http.Request
 	writeJSONCompressed(w, r, http.StatusOK, res, true)
 }
 
-func (s *Server) getCachedSwarmList(m *swarm.Manager) ([]swarmListSummary, *cachedSwarmPayload, error) {
-	s.swarmListCache.mu.Lock()
-	startGen := s.swarmListCache.gen
-	valid := s.swarmListCache.valid && s.swarmListCache.payload != nil
-	items := s.swarmListCache.items
-	payload := s.swarmListCache.payload
-	s.swarmListCache.mu.Unlock()
-	if valid {
-		stale := false
-		for i := range items {
-			if items[i].Status == swarm.SwarmStatusActive && !items[i].Archived {
-				if s.swarmBlackboardCount(m, items[i].SwarmID) != items[i].BlackboardCount {
-					stale = true
-					break
-				}
-			}
-		}
-		if !stale {
-			return items, payload, nil
-		}
-	}
-
+func (s *Server) buildLocalSwarmList(m *swarm.Manager, hasHistory bool) []swarmListSummary {
 	raw := m.ListSwarmSummaries()
 	out := make([]swarmListSummary, 0, len(raw))
 	for _, sum := range raw {
@@ -642,9 +714,60 @@ func (s *Server) getCachedSwarmList(m *swarm.Manager) ([]swarmListSummary, *cach
 		if sum.Status == swarm.SwarmStatusActive && !item.Archived {
 			item.BlackboardCount = s.swarmBlackboardCount(m, sum.SwarmID)
 		}
+		s.annotateLocalSwarmSummary(&item, hasHistory)
 		out = append(out, item)
 	}
-	rawBytes, err := json.Marshal(map[string]any{"swarms": out})
+	return out
+}
+
+func (s *Server) getCachedSwarmList(m *swarm.Manager) ([]swarmListSummary, *cachedSwarmPayload, error) {
+	sh := s.getSharedHistory()
+	s.swarmListCache.mu.Lock()
+	startGen := s.swarmListCache.gen
+	valid := s.swarmListCache.valid && s.swarmListCache.payload != nil
+	items := s.swarmListCache.items
+	payload := s.swarmListCache.payload
+	s.swarmListCache.mu.Unlock()
+	if valid {
+		stale := false
+		for i := range items {
+			if !items[i].IsRemote && items[i].Status == swarm.SwarmStatusActive && !items[i].Archived {
+				if s.swarmBlackboardCount(m, items[i].SwarmID) != items[i].BlackboardCount {
+					stale = true
+					break
+				}
+			}
+		}
+		if !stale {
+			return items, payload, nil
+		}
+	}
+
+	out := s.buildLocalSwarmList(m, sh != nil)
+	resp := map[string]any{"swarms": out}
+	if host := s.localHostLabel(); host != "" {
+		resp["host_label"] = host
+	}
+	if sh != nil {
+		localIDs := make(map[string]struct{}, len(out))
+		for _, it := range out {
+			localIDs[it.SwarmID] = struct{}{}
+		}
+		remoteRuns := sh.ListSummaries()
+		if len(remoteRuns) > 0 {
+			for _, run := range remoteRuns {
+				if _, exists := localIDs[run.SwarmID]; exists {
+					continue
+				}
+				localIDs[run.SwarmID] = struct{}{}
+				out = append(out, remoteRunToListSummary(run))
+			}
+			sortSwarmListSummaries(out)
+		}
+		resp["swarms"] = out
+		resp["history"] = sh.Status()
+	}
+	rawBytes, err := json.Marshal(resp)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -670,6 +793,19 @@ func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"swarms": s.cfg.Swarms.ListSwarms()}, true)
 		return
 	}
+	// Scoped worker credentials only see local swarms (no cross-machine shared history).
+	if !s.isOperatorRequest(r) {
+		items := s.buildLocalSwarmList(s.cfg.Swarms, false)
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"swarms": items}, true)
+		return
+	}
+	sh := s.getSharedHistory()
+	var refreshStatus *SharedHistoryStatus
+	if sh != nil && queryBool(q, "refresh_history") {
+		st := s.triggerSharedHistoryRefresh(sh, queryBool(q, "force"), 450*time.Millisecond)
+		refreshStatus = &st
+		s.invalidateSwarmListCache()
+	}
 	items, payload, err := s.getCachedSwarmList(s.cfg.Swarms)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to encode swarm list")
@@ -677,7 +813,7 @@ func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, hasLimit := parseOptPosInt(q.Get("limit"))
 	offset, hasOffset := parseOptNonNegInt(q.Get("offset"))
-	if hasLimit || hasOffset {
+	if hasLimit || hasOffset || (refreshStatus != nil && refreshStatus.Syncing) {
 		start := offset
 		if start > len(items) {
 			start = len(items)
@@ -692,13 +828,24 @@ func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 		}
 		resp := map[string]any{
 			"swarms": page,
-			"total":  len(items),
-			"offset": start,
 		}
-		if hasLimit {
-			resp["limit"] = limit
+		if hasLimit || hasOffset {
+			resp["total"] = len(items)
+			resp["offset"] = start
+			if hasLimit {
+				resp["limit"] = limit
+			}
 		}
-		writeJSONCompressed(w, r, http.StatusOK, resp, true)
+		if host := s.localHostLabel(); host != "" {
+			resp["host_label"] = host
+		}
+		if refreshStatus != nil {
+			resp["history"] = *refreshStatus
+		} else if sh != nil {
+			resp["history"] = sh.Status()
+		}
+		withETag := refreshStatus == nil || !refreshStatus.Syncing
+		writeJSONCompressed(w, r, http.StatusOK, resp, withETag)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -823,6 +970,7 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 
 	build := func() (*cachedSwarmPayload, error) {
 		response := buildSwarmDetailResponse(m, snap, r, view, bbCount)
+		s.annotateLocalSwarmDetail(response)
 		response["member"] = member
 		response["memberships"] = nonNilSlice(memberships)
 		raw, err := json.Marshal(response)

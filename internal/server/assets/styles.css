@@ -626,6 +626,35 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 .tree-toggle { min-width: calc(22px * var(--ui-scale)); min-height: calc(22px * var(--ui-scale)); padding: 0; }
 .tree-branch-mark { width: calc(16px * var(--ui-scale)); }
 .detached-bar { padding-top: calc(2px * var(--ui-scale)); }
+.detached-bar.is-remote {
+  color: var(--info-fg);
+}
+.swarm-host-badge {
+  flex-shrink: 0;
+  max-width: calc(200px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swarm-host-badge.is-local,
+.switcher-host-pill.is-local {
+  background: var(--surface-card);
+  border-color: var(--line);
+  color: var(--ink-muted);
+}
+.switcher-host-pill {
+  margin-left: 0;
+  max-width: calc(120px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.switcher-sync-note {
+  font-size: calc(var(--text-xs) * var(--ui-scale));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 
 .popover-anchor { position: relative; max-width: 100%; }
 .popover {

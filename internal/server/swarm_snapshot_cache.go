@@ -672,6 +672,14 @@ type uiSwarmSnapshot struct {
 	SeededBlackboardOmitted   bool                       `json:"seeded_blackboard_omitted,omitempty"`
 	ConstitutionalL0Omitted   bool                       `json:"constitutional_l0_omitted,omitempty"`
 	SteeringDirectivesOmitted bool                       `json:"steering_directives_omitted,omitempty"`
+	OriginHost                string                     `json:"origin_host,omitempty"`
+	OriginPeer                string                     `json:"origin_peer,omitempty"`
+	OriginHostKind            string                     `json:"origin_host_kind,omitempty"`
+	IsLocal                   bool                       `json:"is_local,omitempty"`
+	IsRemote                  bool                       `json:"is_remote,omitempty"`
+	ReadOnly                  bool                       `json:"read_only,omitempty"`
+	HistorySource             string                     `json:"history_source,omitempty"`
+	SyncedAt                  string                     `json:"synced_at,omitempty"`
 }
 
 type uiMemberRecord struct {

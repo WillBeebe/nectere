@@ -630,11 +630,15 @@ func main() {
 	jevRunner := wireJevShadowRunner(dataDir, swarmMgr, mgr)
 	wireRuntimePolicies(swarmMgr, dataDir)
 
+	var histSvc *comlinkbridge.RunHistoryService
 	var closeOnce sync.Once
 	shutdownSwarms := func(reason string) {
 		closeOnce.Do(func() {
 			t0 := time.Now()
 			refSweepCancel()
+			if histSvc != nil {
+				histSvc.AttachBridge(nil)
+			}
 			lc.markClosedBeforeStart()
 			lc.shutdownWith(func() {
 				if broker != nil {
@@ -656,6 +660,11 @@ func main() {
 				}
 			})
 			closeJevShadowRunner(jevRunner)
+			if histSvc != nil {
+				if err := histSvc.Close(); err != nil {
+					log.Printf("[dag-runner] warning: shared run history close failed: %v", err)
+				}
+			}
 			log.Printf("[dag-runner] swarm_shutdown reason=%s flush_close_ms=%d", reason, time.Since(t0).Milliseconds())
 		})
 	}
@@ -689,6 +698,7 @@ func main() {
 		ComputeClient:          exchangeComputeClient{},
 	}
 
+	hostLabel := comlinkbridge.DefaultHostLabel()
 	srv := server.New(server.Config{
 		PluginRoot:             pluginRoot,
 		DataDir:                dataDir,
@@ -704,6 +714,8 @@ func main() {
 		Jev:                    jevRunner,
 		ComlinkReconnect:       lc.triggerReconnect,
 		ComlinkStatus:          lc.status,
+		HostLabel:              hostLabel,
+		HostKind:               host,
 	})
 	defer srv.Close()
 	if broker != nil {
@@ -745,8 +757,12 @@ func main() {
 		log.Printf("[dag-runner] warn: invalid node scheduling config (ignored): %v", cfgErr)
 	}
 	cbCfg, cbEnabled := comlinkbridge.ConfigFromEnv()
+	histSvc = initSharedRunHistory(dataDir, hostLabel, host, swarmMgr, srv, cbCfg, cbEnabled)
 	lc.startAsync(cbEnabled, cbCfg, swarmMgr, comlinkbridge.Start, func(cb *comlinkbridge.Bridge) {
 		wireComlinkBridgeHandlers(cb, swarmMgr, mcpExec, jevRunner)
+		if histSvc != nil {
+			histSvc.AttachBridge(cb)
+		}
 		if path := strings.TrimSpace(os.Getenv(exchange.ConfigEnv)); path != "" {
 			lc.computeDone = make(chan struct{})
 			go func() {

@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag } = N.fmt;
   const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
-  const { WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
+  const { isRemoteSwarm, swarmHostLabel, WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
   let wsGraphReqSeq = 0;
   let wsGraphTimer = null;
 
@@ -1260,10 +1260,12 @@
     const treeKey = v.swarmTreeKey || (v.swarmTree ? `${v.swarmTreeRootId || ''}:${(parentTreeNode?.children || []).length}` : '');
     const modelsSig = (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}`).join(',');
     const liveHash = buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady);
-    const coordConv = String(sw.coordinator_conversation_id || '').trim();
+    const remoteRun = isRemoteSwarm(sw);
+    const remoteHost = swarmHostLabel(sw);
+    const coordConv = remoteRun ? '' : String(sw.coordinator_conversation_id || '').trim();
     const coordMember = Object.values(sw.members || {}).find((m) => m?.role === 'coordinator') || null;
     const origin = resolveRootOrigin?.(sw, v) || null;
-    const coordSig = `${coordConv}:${coordMember?.name || ''}:${coordMember?.state || ''}:${coordMember?.model_enum || ''}:${coordMember?.model_label || ''}:${sw.lineage?.depth || 0}:${sw.lineage?.parent_swarm_id || ''}:${sw.lineage?.root_swarm_id || ''}:${sw.lineage?.parent_member || ''}`;
+    const coordSig = `${remoteRun ? 1 : 0}:${remoteHost}:${coordConv}:${coordMember?.name || ''}:${coordMember?.state || ''}:${coordMember?.model_enum || ''}:${coordMember?.model_label || ''}:${sw.lineage?.depth || 0}:${sw.lineage?.parent_swarm_id || ''}:${sw.lineage?.root_swarm_id || ''}:${sw.lineage?.parent_member || ''}`;
     const originSig = origin ? `${origin.swarmId}:${origin.convId}:${origin.title}:${origin.status}` : '';
     const graphKey = [
       sw.swarm_id, sw.board_seq || 0, sw.updated_at || '', sw.status || '', sw.title || '', sw.goal_purpose || '',
@@ -1336,6 +1338,7 @@
         : (bucket === 'bypassed' && (bypGate || bypTask))
           ? `\nBypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}; not blocking progress.`
         : '';
+      const nodeConvId = remoteRun ? '' : tel.convId;
       const tooltip = [
         `${t.name} — ${t.assignee ? `@${t.assignee} · ` : ''}${genTag}${stWord}${lineageTip}`,
         telParts.length ? `\n${telParts.join(' · ')}` : '',
@@ -1343,11 +1346,11 @@
         displayTok > 0 ? `\nTokens: ${tokenLabel}${tokNotes.length ? ` (${tokNotes.join('; ')})` : ''}` : '',
         childIds.length ? `\nChild swarms: ${childIds.length} (click dock below to expand inline)` : '',
         t.purpose ? `\n${trim(t.purpose, 140)}` : '',
-        tel.convId ? '\nDouble-click to open chat' : '',
+        nodeConvId ? '\nDouble-click to open chat' : '',
       ].join('');
       nodes.push({
         key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, tooltip, bucket, status: t.status || '', isGhost,
-        convId: tel.convId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull,
+        convId: nodeConvId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull,
         witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry,
         subSwarmId: dock ? '' : childId, subSwarmBadge, dock,
       });
@@ -1390,17 +1393,21 @@
     const coordTok = coordMember?.name ? (usageIdx.byMember.get(coordMember.name) || 0) : (usageIdx.byMember.get('coordinator') || 0);
     const coordTokLabel = coordTok > 0 ? formatTokens(coordTok) : '';
     const isChild = (sw.lineage?.depth || 0) > 0 && Boolean(sw.lineage?.parent_swarm_id || sw.lineage?.root_swarm_id);
-    const buildOriginNode = () => ({
-      key: `origin:${origin.swarmId}`, kind: 'origin', id: origin.swarmId, shape: 'rect', dense: true,
-      title: 'Originating', subtitle: trim(origin.title, 28),
-      tooltip: `Open originating conversation\n${origin.title}`,
-      bucket: origin.status === 'completed' ? 'ok' : (origin.status === 'active' ? 'waiting' : 'pending'),
-      status: origin.status === 'completed' ? 'accepted' : 'waiting',
-      convId: origin.convId, openChatOnSelect: true, alwaysShowHop: true, noCluster: true,
-      hopLabel: `Open originating conversation (${origin.title})`,
-      tokenLabel: 'Root swarm', durationLabel: 'Open chat',
-    });
+    const buildOriginNode = () => {
+      const canOpenOrigin = !remoteRun && Boolean(origin.convId);
+      return {
+        key: `origin:${origin.swarmId}`, kind: 'origin', id: origin.swarmId, shape: 'rect', dense: true,
+        title: 'Originating', subtitle: trim(origin.title, 28),
+        tooltip: canOpenOrigin ? `Open originating conversation\n${origin.title}` : `Originating swarm (read-only)\n${origin.title}`,
+        bucket: origin.status === 'completed' ? 'ok' : (origin.status === 'active' ? 'waiting' : 'pending'),
+        status: origin.status === 'completed' ? 'accepted' : 'waiting',
+        convId: canOpenOrigin ? origin.convId : '', openChatOnSelect: canOpenOrigin, alwaysShowHop: canOpenOrigin, noCluster: true,
+        hopLabel: canOpenOrigin ? `Open originating conversation (${origin.title})` : '',
+        tokenLabel: 'Root swarm', durationLabel: canOpenOrigin ? 'Open chat' : (remoteHost || 'Read-only'),
+      };
+    };
     const buildCoordNode = () => {
+      const canOpenCoord = !remoteRun && Boolean(coordConv);
       const bucket = sw.status === 'completed' ? 'ok'
         : (sw.status === 'cancelled' || sw.status === 'pruned') ? 'pending'
         : coordMember?.state === 'working' ? 'running' : 'waiting';
@@ -1409,19 +1416,22 @@
         title: 'Coordinator',
         subtitle: isChild && sw.lineage?.parent_member ? `@${sw.lineage.parent_member}` : 'Orchestrator',
         tooltip: [
-          `Open coordinator conversation${coordMember?.name ? ` (@${coordMember.name})` : ''}`,
+          canOpenCoord
+            ? `Open coordinator conversation${coordMember?.name ? ` (@${coordMember.name})` : ''}`
+            : `Coordinator on ${remoteHost || 'remote machine'} (read-only)${coordMember?.name ? ` · @${coordMember.name}` : ''}`,
           sw.title || '',
           sw.goal_purpose ? trim(sw.goal_purpose, 140) : '',
         ].filter(Boolean).join('\n'),
         bucket,
         status: bucket === 'ok' ? 'accepted' : (bucket === 'running' ? 'active' : 'waiting'),
-        convId: coordConv, openChatOnSelect: true, alwaysShowHop: true, noCluster: true,
-        hopLabel: 'Open coordinator conversation',
-        modelBadge: coordBadge, modelTag: coordBadge?.text, tokenLabel: coordTokLabel, durationLabel: 'Open chat',
+        convId: canOpenCoord ? coordConv : '', openChatOnSelect: canOpenCoord, alwaysShowHop: canOpenCoord, noCluster: true,
+        hopLabel: canOpenCoord ? 'Open coordinator conversation' : '',
+        modelBadge: coordBadge, modelTag: coordBadge?.text, tokenLabel: coordTokLabel,
+        durationLabel: canOpenCoord ? 'Open chat' : (remoteHost || 'Read-only'),
       };
     };
     let anchorKey = '';
-    if (nodes.length > 0 && coordConv) {
+    if (nodes.length > 0 && (coordConv || remoteRun)) {
       const nodeKeys = new Set(nodes.map((n) => n.key));
       const hasIncoming = new Set();
       for (const e of edges) {
@@ -1444,16 +1454,16 @@
         status: 'pending', bucket: 'pending',
         convId: coordConv, openChatOnSelect: Boolean(coordConv), alwaysShowHop: Boolean(coordConv), noCluster: true,
         hopLabel: coordConv ? 'Open coordinator conversation' : '',
-        modelBadge: coordBadge, modelTag: coordBadge?.text, durationLabel: coordConv ? 'Open chat' : '',
+        modelBadge: coordBadge, modelTag: coordBadge?.text, durationLabel: coordConv ? 'Open chat' : (remoteRun ? (remoteHost || 'Read-only') : ''),
       };
       nodes.push(goalNode);
       anchorKey = goalNode.key;
-    } else if (!nodes.length && coordConv) {
+    } else if (!nodes.length && (coordConv || remoteRun)) {
       const coordNode = buildCoordNode();
       nodes.push(coordNode);
       anchorKey = coordNode.key;
     }
-    if (anchorKey && origin?.convId) {
+    if (anchorKey && origin && (origin.convId || remoteRun)) {
       const originNode = buildOriginNode();
       nodes.unshift(originNode);
       pushEdge(originNode.key, anchorKey, 'origin', '');

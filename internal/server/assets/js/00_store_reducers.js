@@ -51,6 +51,8 @@
       member_count: hasMembers ? memberCount : prevSum.member_count,
       ...(hasMembers ? { active_members: activeMembers, working_members: workingMembers } : {}),
       ...(hasBbCount ? { blackboard_count: Math.max(0, Number(rawBbCount)) } : {}),
+      ...(sw?.origin_host && !prevSum.origin_host ? { origin_host: sw.origin_host } : {}),
+      ...(sw?.is_remote !== undefined && prevSum.is_remote === undefined ? { is_remote: Boolean(sw.is_remote) } : {}),
     };
     if (shallowEqual(prevSum, nextSum)) return state;
     return {

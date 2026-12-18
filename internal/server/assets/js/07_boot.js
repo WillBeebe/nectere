@@ -477,7 +477,7 @@
     if (panelId === 'swarm-switcher-popover') {
       N.swarm.renderSwitcherList();
       syncSseSwarmId();
-      N.swarm.refresh({ background: true });
+      N.swarm.refresh({ background: true, immediate: true, refreshHistory: true });
     } else if (panelId === 'freshness-popover') {
       // Explicitly opening the mesh/freshness details always loads peers.
       refreshHealth(true, { mesh: 'explicit' });
@@ -742,6 +742,7 @@
       if (eventName === 'swarm') {
         const sid = String(payload?.swarm_id || '');
         if (sid === '_workspace' || sid.startsWith('workspace:')) return scheduleSse('peers', 80, () => N.swarm.refreshPeers(false));
+        if (sid === '_history') return scheduleSse('history', 250, () => N.swarm.refresh({ background: true }));
         const stNow = N.store ? N.store.getState() : null;
         const sw = stNow ? N.selectors?.selectActiveSwarm?.(stNow) : S.activeSwarm;
         const selectedId = stNow ? stNow.selection.selectedSwarmId : S.selectedSwarmId;

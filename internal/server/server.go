@@ -51,6 +51,9 @@ type Config struct {
 	Jev                                                *decisions.ShadowRunner
 	ComlinkReconnect                                   func() swarm.FederationLifecycleStatus
 	ComlinkStatus                                      func() swarm.FederationLifecycleStatus
+	SharedHistory                                      SharedHistoryProvider
+	HostLabel                                          string
+	HostKind                                           string
 }
 
 // PipelineSummary is returned by GET /api/pipelines.
@@ -222,6 +225,7 @@ type (
 		memPolicyOv        *swarm.RuntimePolicyOverride
 		buildBroker        atomic.Pointer[buildbroker.Broker]
 		jevRunner          atomic.Pointer[decisions.ShadowRunner]
+		sharedHistory      atomic.Pointer[sharedHistoryHolder]
 		graphsMu           sync.Mutex
 		graphsScanMu       sync.Mutex
 		graphsCache        map[graphsCacheKey]graphsCacheEntry
@@ -260,6 +264,9 @@ func New(cfg Config) *Server {
 	if cfg.Jev != nil {
 		s.jevRunner.Store(cfg.Jev)
 	}
+	if cfg.SharedHistory != nil {
+		s.sharedHistory.Store(&sharedHistoryHolder{provider: cfg.SharedHistory})
+	}
 	if cfg.DataDir != "" && cfg.Token != "" {
 		s.recordings = farirecord.New(cfg.DataDir)
 		s.recordings.SetPolicy(s.recordingAllowed)
@@ -272,6 +279,9 @@ func New(cfg Config) *Server {
 			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
 			s.invalidateSwarmListCache()
 			s.events.PublishSwarm(swarmID, boardSeq)
+			if sh := s.getSharedHistory(); sh != nil && !strings.HasPrefix(swarmID, "_") && !strings.HasPrefix(swarmID, "workspace:") {
+				sh.NotifyLocalChange(swarmID)
+			}
 		})
 		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
 			_ = cfg.Swarms.LoadAgentRegistry(cfg.PluginRoot)
@@ -383,6 +393,13 @@ func swarmGetHandler(s *Server, needSnap bool, diskOp string, errStatus int, fn 
 
 func swarmPostHandler[Req any](s *Server, needSnap, strictJSON bool, diskOp string, fn func(context.Context, *swarm.Manager, *swarm.SwarmSnapshot, *http.Request, Req) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if needSnap && s.cfg.Swarms != nil {
+			if sid := r.PathValue("id"); sid != "" {
+				if _, exists := s.cfg.Swarms.GetSwarmReadOnly(sid); !exists && s.rejectIfRemoteSwarm(w, r, sid) {
+					return
+				}
+			}
+		}
 		swarms, snap, ok := s.swarmTarget(w, r, needSnap)
 		if !ok {
 			return
@@ -523,9 +540,7 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}/tasks/{task}", s.handleGetSwarmTask},
 		{"GET /api/swarms/{id}/members/{name}", s.handleGetSwarmMember},
 		{"GET /api/swarms/{id}/members/{name}/pin-replay", s.handleGetSwarmMemberPinReplay},
-		{"GET /api/swarms/{id}/tree", swarmGetHandler(s, false, "swarm_tree", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
-			return m.BuildSwarmTreeSummary(r.PathValue("id"))
-		})},
+		{"GET /api/swarms/{id}/tree", s.handleGetSwarmTree},
 		{"GET /api/swarms/{id}/usage", s.handleSwarmUsage},
 		{"GET /api/swarms/{id}/stats", s.handleSwarmStats},
 		{"GET /api/swarms/{id}/telemetry", s.handleSwarmTelemetry},
@@ -917,6 +932,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		st := s.cfg.ComlinkStatus()
 		payload["federation_configured"] = st.Configured
 		payload["comlink_bridge_state"] = st.State
+	}
+	if host := s.localHostLabel(); host != "" {
+		payload["host_label"] = host
+	}
+	if sh := s.getSharedHistory(); sh != nil {
+		payload["history"] = sh.Status()
 	}
 	writeJSON(w, http.StatusOK, payload)
 }

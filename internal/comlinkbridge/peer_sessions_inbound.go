@@ -107,6 +107,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 		return false
 	}
 	_, allowedOperator := f.operatorAllowEntry(ev.From)
+	_, allowedHistory := f.explicitHistoryAllowEntry(ev.From)
 	f.mu.Lock()
 	client := f.client
 	_, allowedParent := f.allowedParents[ev.From]
@@ -115,7 +116,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	existing := f.circuits[ev.From]
 	bulkCandidate := f.canAcceptInboundBulkLaneLocked(existing, ev.Call)
 	pendingLaneCandidate := !bulkCandidate && f.canAcceptInboundPendingLaneLocked(existing, ev.Call)
-	bulkOnly := !allowedParent && !allowedWorker && !allowedWS && !allowedOperator
+	bulkOnly := !allowedParent && !allowedWorker && !allowedWS && !allowedOperator && !allowedHistory
 	if bulkOnly && !bulkCandidate && !pendingLaneCandidate {
 		f.mu.Unlock()
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
@@ -620,6 +621,14 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 	case OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard,
 		OpWorkspaceDigest, OpWorkspaceDigestReq:
 		f.handleInboundWorkspaceOp(ctx, peerNum, ev.Call, len(ev.Text), op)
+	case OpHistorySyncResp, OpHistorySnapshotResp:
+		f.handleInboundHistoryOp(ctx, peerNum, ev.Call, len(ev.Text), op)
+	case OpHistoryPush, OpHistorySyncReq, OpHistorySnapshotReq:
+		frameLen := len(ev.Text)
+		callID := ev.Call
+		f.dispatchInboundControlAsync(ctx, op.NectereOp, defaultHistoryRPCTimeout+15*time.Second, func(runCtx context.Context) {
+			f.handleInboundHistoryOp(runCtx, peerNum, callID, frameLen, op)
+		})
 	case OpPacketManifest, OpPacketData, OpPacketHave, OpPacketWant, OpPacketAck, OpPacketSeal:
 		f.handleInboundPacketOp(ctx, peerNum, ev.Call, ev.Text, op)
 	case OpCustodyApply, OpCustodyApplyReply, OpCustodyStatus, OpCustodyStatusReply:
