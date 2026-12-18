@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -458,19 +459,17 @@ func TestTelemetryScheduleAndQuota_AuthEmptyValidationAndFlow(t *testing.T) {
 		schedResp.ScheduleSHA256 != decisions.ExperimentScheduleSHA256() || len(schedResp.Experiments) != 7 {
 		t.Fatalf("GET schedule code=%d resp=%+v", code, schedResp)
 	}
-	var liveCount int
-	for _, e := range schedResp.Experiments {
-		if e.State == decisions.ExperimentStateRunning {
-			liveCount++
-			if e.ExperimentID != "exp-3p-verifier-tiering" || e.TreatmentPct != 50 {
-				t.Fatalf("unexpected live experiment in schedule: %+v", e)
-			}
-		} else if e.State != decisions.ExperimentStateDraft {
-			t.Fatalf("non-live scheduled experiment should be draft: %+v", e)
-		}
+	// Use the handler's timestamp so a rollout during the request cannot change the expectation.
+	asOf, err := time.Parse(time.RFC3339, schedResp.NowUTC)
+	if err != nil {
+		t.Fatalf("GET schedule now_utc: %v", err)
 	}
-	if liveCount != 1 {
-		t.Fatalf("expected exactly 1 live experiment in schedule, got %d", liveCount)
+	wantSchedule, err := decisions.EvaluateExperimentSchedule(asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(schedResp.Experiments, wantSchedule) {
+		t.Fatalf("GET schedule at %s: got %+v, want %+v", schedResp.NowUTC, schedResp.Experiments, wantSchedule)
 	}
 
 	for _, emptyGet := range []string{
