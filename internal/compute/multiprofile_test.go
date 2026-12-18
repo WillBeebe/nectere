@@ -848,7 +848,7 @@ func TestMultiSlotLedgerCapacityAndCrashReconcileCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Begin(gpu-1): %v", err)
 	}
-	if err := seedJobWorkspace(prof.Spec.Workspace, filepath.Join(wsRoot, runningDec.Unit), prof.Spec.WriteDirs); err != nil {
+	if err := seedJobWorkspace(prof.Spec, filepath.Join(wsRoot, runningDec.Unit)); err != nil {
 		t.Fatalf("seed crashed workspace: %v", err)
 	}
 
@@ -1340,7 +1340,7 @@ func TestCopyRegularFileNoFollowRejectsFIFOWithoutBlocking(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- copyRegularFileNoFollow(srcFD, dstFD, "pipe", "pipe", 0600)
+		done <- copyRegularFileNoFollow(srcFD, dstFD, "pipe", "pipe", 0600, nil)
 	}()
 	select {
 	case err := <-done:

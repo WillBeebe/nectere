@@ -155,7 +155,7 @@ Nectere applies the same "leave no trace" pattern to the leftovers agents create
 <details>
 <summary><strong>Linux lease-backed sandboxed workers (operator setup)</strong></summary>
 
-A DAG node can run a local executable under a Nexum task lease. The operator chooses the command and permissions in a JSON profile. Anyone authorized to submit DAGs to that runner can invoke a configured profile. Worker-only pipelines run without an Antigravity language server.
+A DAG node can run a local executable under a Nexum task lease. See the [Conspectus experiment](docs/conspectus.md) to verify scoped file changes across worker attempts. The operator chooses the command and [file, directory or repository access](docs/worker-grants.md) in a JSON profile. Anyone authorized to submit DAGs to that runner can invoke a configured profile. Worker-only pipelines run without an Antigravity language server.
 
 On the Linux host, set `NECTERE_WORKER_PROFILES` in the **dag-runner** environment to the absolute path of a trusted JSON file. Keep that file, the runner installation, and Nectere's data directories outside the workspace. For example, this profile grants ten minutes, one CPU's worth of time, and 2 GiB of RAM to the command and all its children together.
 

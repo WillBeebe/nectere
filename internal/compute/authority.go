@@ -34,7 +34,8 @@ func (p Profile) Permits(j Job) error {
 	if int64(s.CPUPercent) > 1<<50 || r.CPUMilli != int64(s.CPUPercent)*10 || s.MemoryBytes%(1<<20) != 0 || r.MemoryMiB != s.MemoryBytes>>20 || r.DurationSeconds <= 0 || r.DurationSeconds > int64(s.TimeoutSeconds) || !acceleratorsMatch(s.Accelerators, r.Accelerators) {
 		return errors.New("requested resources differ from worker limits")
 	}
-	return nil
+	_, err := jobSpec(s, j)
+	return err
 }
 
 type activeJob struct {
@@ -78,6 +79,9 @@ func NewAuthority(ctx context.Context, s Store, r Runner, key ed25519.PublicKey,
 		return nil, errors.New("invalid authority configuration")
 	}
 	if _, err := builder.Public(); err != nil {
+		return nil, err
+	}
+	if err := validateScopedProfile(p.Spec, p.Isolation, p.Outputs); err != nil {
 		return nil, err
 	}
 	cloned := cloneProfile(p)
@@ -192,13 +196,18 @@ func (a *Authority) settleLocked(ctx context.Context, d Decision, reason string)
 			stopRunner = a.runner
 		}
 		if stopRunner == nil && a.runnerFactory != nil {
-			stopSpec := cloneProfileSpec(prof.Spec)
-			if info, statErr := os.Stat(jobWS); statErr == nil && info.IsDir() {
-				stopSpec.Workspace = jobWS
-			} else {
-				stopSpec.Workspace = prof.Spec.Workspace
-			}
+			stopSpec := prof.Spec.Clone()
 			var err error
+			if info, statErr := os.Stat(jobWS); statErr == nil && info.IsDir() {
+				stopSpec, err = jobSpec(prof.Spec, d.Request.Job)
+				if err != nil {
+					return Decision{}, false, err
+				}
+				stopSpec, err = stopSpec.RebaseWorkspace(jobWS)
+				if err != nil {
+					return Decision{}, false, err
+				}
+			}
 			stopRunner, err = a.runnerFactory(stopSpec)
 			if err != nil {
 				return Decision{}, false, fmt.Errorf("construct stop runner: %w", err)
@@ -298,12 +307,17 @@ func (a *Authority) Start(ctx context.Context, id string, fence int64) (Decision
 	}
 
 	jobWS := prof.Spec.Workspace
+	launchSpec := prof.Spec
 	if a.workspaceRoot != "" {
+		launchSpec, err = jobSpec(prof.Spec, d.Request.Job)
+		if err != nil {
+			return Decision{}, err
+		}
 		ws, err := a.jobWorkspacePath(d.Unit)
 		if err != nil {
 			return Decision{}, err
 		}
-		if err := seedJobWorkspace(prof.Spec.Workspace, ws, prof.Spec.WriteDirs); err != nil {
+		if err := seedJobWorkspace(launchSpec, ws); err != nil {
 			return Decision{}, err
 		}
 		jobWS = ws
@@ -312,9 +326,11 @@ func (a *Authority) Start(ctx context.Context, id string, fence int64) (Decision
 
 	jobRunner := a.runner
 	if a.runnerFactory != nil {
-		jobSpec := cloneProfileSpec(prof.Spec)
-		jobSpec.Workspace = jobWS
-		jobRunner, err = a.runnerFactory(jobSpec)
+		spec, err := launchSpec.RebaseWorkspace(jobWS)
+		if err != nil {
+			return Decision{}, err
+		}
+		jobRunner, err = a.runnerFactory(spec)
 		if err != nil {
 			return Decision{}, err
 		}
@@ -383,7 +399,7 @@ func (a *Authority) execute(ctx context.Context, d Decision, job activeJob) stri
 	}
 	runCtx := ctx
 	if job.profile.Spec.Workspace != "" && job.workspace != job.profile.Spec.Workspace {
-		runCtx = contextWithTemplateWorkspace(ctx, job.profile.Spec.Workspace, current.Request.Job.ProfileDigest)
+		runCtx = contextWithTemplateWorkspace(ctx, job.profile.Spec)
 	}
 	if _, err := job.runner.Run(runCtx, current); err != nil || ctx.Err() != nil {
 		return "worker failed or canceled"
