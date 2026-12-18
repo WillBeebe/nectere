@@ -349,6 +349,9 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			}
 		}
 	}
+	if err := ls.checkLatentOversightLocked(stageID, witPub.ID(), nex.StageRoleReviewer, assigneePubID); err != nil {
+		return nil, nil, nil, nil, emptyDec, err
+	}
 
 	h := rec.AttemptHeight
 	if h >= rec.ReturnByHeight {

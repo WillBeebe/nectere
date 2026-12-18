@@ -8,8 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/codevents"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/modeltaper"
+	taperpolicy "github.com/WillBeebe/nectere/internal/modeltaper/policy"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
 )
@@ -154,6 +157,29 @@ func (c *dynamicModelController) observeSwitchCacheLocked(st *taperTrialState, c
 				c.kvCachePreserved = make(map[string]bool)
 			}
 			c.kvCachePreserved[k] = preserved
+		}
+		if c.mgr != nil {
+			if pair := taperpolicy.NormalizePair(sw.FromModel, sw.ToModel); pair != "" && taperpolicy.ValidPair(pair) {
+				outcome := "bust"
+				if preserved {
+					outcome = "preserve"
+				}
+				c.mgr.EmitCodifiableEvent(codevents.Record{
+					Attrs: map[string]string{
+						"pair":     pair,
+						"profile":  modeltaper.Match(sw.FromModel),
+						"category": st.Category,
+					},
+					Component:        "taper",
+					Kind:             "kv_cache",
+					Action:           "kv_cache_observed",
+					Outcome:          outcome,
+					CodifyTarget:     codevents.TargetModelTaper,
+					SubjectDigest:    codevents.DigestText(st.SwarmID + ":" + st.TaskName),
+					ObservedAtUnixMs: time.Now().UTC().UnixMilli(),
+					Count:            1,
+				})
+			}
 		}
 	}
 	st.HasPendingCacheObservation = false
@@ -493,7 +519,12 @@ func (c *dynamicModelController) evaluateSwitchCache(
 		compactNow, ckptModel = c.resolveMidTaskSwitchCompact(ctx, key, snapGen, cat, cpGroup, tgtGroup, curLabel, curEnum, curReq, target, usage, modelsSnap)
 	}
 	cacheCold := idleSec >= coldIdleSec || compactNow || lastCacheRead == 0
-	cachePreserved, _ := c.kvCacheObservedPreserved(fromKey, target.Enum)
+	cachePreserved, knownKV := c.kvCacheObservedPreserved(fromKey, target.Enum)
+	if !knownKV {
+		if stKV, _, found := modeltaper.PairKV(nonEmpty(curLabel, fromKey), nonEmpty(target.Label, target.Enum)); found {
+			cachePreserved = stKV == taperpolicy.KVPreserve
+		}
+	}
 	isSingleJump := false
 
 	// When a warm downward switch would bust an unproven KV cache, jump straight
@@ -512,7 +543,13 @@ func (c *dynamicModelController) evaluateSwitchCache(
 					compactNow, ckptModel = c.resolveMidTaskSwitchCompact(ctx, key, snapGen, cat, cpGroup, tgtGroup, curLabel, curEnum, curReq, target, usage, modelsSnap)
 				}
 				cacheCold = idleSec >= coldIdleSec || compactNow || lastCacheRead == 0
-				cachePreserved, _ = c.kvCacheObservedPreserved(fromKey, target.Enum)
+				var knownJ bool
+				cachePreserved, knownJ = c.kvCacheObservedPreserved(fromKey, target.Enum)
+				if !knownJ {
+					if stKV, _, found := modeltaper.PairKV(nonEmpty(curLabel, fromKey), nonEmpty(target.Label, target.Enum)); found {
+						cachePreserved = stKV == taperpolicy.KVPreserve
+					}
+				}
 			}
 		}
 	}

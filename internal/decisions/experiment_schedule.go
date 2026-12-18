@@ -419,7 +419,7 @@ func isProtectedTerminalScheduleState(state ExperimentState) bool {
 
 func isProtectedManualScheduleState(state ExperimentState) bool {
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case ExperimentStateBaking, ExperimentStateAwaitingGraduationApproval, ExperimentStatePaused:
+	case ExperimentStateRunning, ExperimentStateBaking, ExperimentStateAwaitingGraduationApproval, ExperimentStatePaused:
 		return true
 	default:
 		return false
@@ -470,7 +470,7 @@ func upsertExperimentInTx(ctx context.Context, tx *sql.Tx, spec ExperimentSpec) 
 //
 // When force is false:
 //   - killed, rolled_back, and graduated experiments are never silently revived.
-//   - baking, awaiting_graduation_approval, and paused experiments are preserved
+//   - running, baking, awaiting_graduation_approval, and paused experiments are preserved
 //     while the latest history row already records the current schedule SHA.
 //   - the running percentage and slice survive an unchanged scheduled window.
 func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Time, force bool) (ExperimentScheduleSyncResult, error) {
@@ -605,6 +605,10 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 				continue
 			}
 
+			if !experimentDiffersFromSchedule(*existing, entry) {
+				continue
+			}
+
 			if !force {
 				if isProtectedTerminalScheduleState(existing.State) {
 					skipped = append(skipped, entry.ExperimentID)
@@ -620,10 +624,6 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 					skipped = append(skipped, entry.ExperimentID)
 					continue
 				}
-			}
-
-			if !experimentDiffersFromSchedule(*existing, entry) {
-				continue
 			}
 
 			next := *existing

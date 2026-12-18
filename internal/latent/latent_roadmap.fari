@@ -1,0 +1,64 @@
+fari 2
+# Codified 3-rung latent-space roadmap for Nectere + Nexum.
+#
+# Rung 2 is active (same-family open-weights / MLX / vLLM latent Fari & probes).
+# Rung 1 (proxy-latent on closed APIs) and Rung 3 (heterogeneous open-weights,
+# pinned steering vectors, C2C fusers, crystallization gate) are saved as staged
+# deferrals so callers can inspect status and fail closed until promoted.
+# See docs/plans/latent-space-rungs.md for full implementation notes.
+
+decision capability_status
+    input capability ""
+    match capability
+        # Rung 2 (active)
+        "r2_fari_vq_packets"          -> grant "active" because "Rung 2: 0xfe4c/0xfe41 FSQ/VQ packets over Fari v1 uint16 streams"
+        "r2_causal_sod_latent_taint"  -> grant "active" because "Rung 2: LatentTaintID equivalence classes in CausalSoDGraph and Nectere"
+        "r2_local_kv_handoff"         -> grant "active" because "Rung 2: same-host same-checkpoint KVRef broker gated by transfer_allow"
+        "r2_hidden_state_probe_jev"   -> grant "active" because "Rung 2: advisory-only ridge probe and Jev HTTP ingest (default shadow)"
+
+        # Rung 1 (saved for later - closed API harnesses, proxy-latent)
+        "r1_prefix_fork_trees"        -> defer "deferred_rung1" because "Rung 1 saved: multi-worker kv-prefix-primer fork trees under CausalSoD"
+        "r1_fari_discrete_pointers"   -> defer "deferred_rung1" because "Rung 1 saved: low-entropy Fari v1 retrieval pointers plus crystallizer"
+        "r1_bandit_task_embeddings"   -> defer "deferred_rung1" because "Rung 1 saved: expand experiment_bandit beyond 21 one-hot dims with task embeddings"
+
+        # Rung 3 (saved for later - heterogeneous open-weights and steering)
+        "r3_crystallization_gate"     -> defer "deferred_rung3" because "Rung 3 saved: mandatory discrete diff/SHA-256 gate between latent work and review"
+        "r3_pinned_steering_vectors"  -> defer "deferred_rung3" because "Rung 3 saved: SHA-256-pinned steering vectors and LoRAs in modelguide bundles"
+        "r3_c2c_coalition_fuser"      -> defer "deferred_rung3" because "Rung 3 saved: pairwise C2C KV fuser pinned in ProtocolSpecV3.SpecDigest"
+
+        _                             -> deny because "unknown latent capability"
+    end
+end
+
+decision capability_rung
+    input capability ""
+    match capability
+        "r1_prefix_fork_trees"        -> grant "1" because "Rung 1"
+        "r1_fari_discrete_pointers"   -> grant "1" because "Rung 1"
+        "r1_bandit_task_embeddings"   -> grant "1" because "Rung 1"
+        "r2_fari_vq_packets"          -> grant "2" because "Rung 2"
+        "r2_causal_sod_latent_taint"  -> grant "2" because "Rung 2"
+        "r2_local_kv_handoff"         -> grant "2" because "Rung 2"
+        "r2_hidden_state_probe_jev"   -> grant "2" because "Rung 2"
+        "r3_crystallization_gate"     -> grant "3" because "Rung 3"
+        "r3_pinned_steering_vectors"  -> grant "3" because "Rung 3"
+        "r3_c2c_coalition_fuser"      -> grant "3" because "Rung 3"
+        _                             -> deny because "unknown latent capability"
+    end
+end
+
+# Rung 3 contract stub: defines which stage transitions must crystallize latent
+# state into discrete, offline-verifiable bytes and SHA-256 digests before entry.
+decision crystallization_required
+    input from_stage ""
+    input to_stage ""
+    match from_stage | to_stage
+        "work"        | "review"   -> grant true because "witnesses require discrete untainted artifacts"
+        "work"        | "accord"   -> grant true because "Accords freeze and vote on discrete SHA-256 options"
+        "work"        | "terminal" -> grant true because "terminal handoffs must survive checkpoint rotation"
+        "speculative" | "review"   -> grant true because "winning branch must crystallize before review"
+        "speculative" | "terminal" -> grant true because "winning branch must crystallize at closeout"
+        "work"        | "work"     -> grant false because "intra-coalition work may stay latent under shared taint"
+        _             | _          -> grant true because "fail closed: require discrete crystallization on unknown edge"
+    end
+end

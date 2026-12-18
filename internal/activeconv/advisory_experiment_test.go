@@ -301,7 +301,57 @@ func TestWorktreeHygieneShardCRUDPruneAndAdvice(t *testing.T) {
 		!strings.Contains(adv, "2 managed clean") || !strings.Contains(adv, "1 prunable metadata") ||
 		strings.Contains(adv, "0 ") || strings.Contains(adv, "stale metadata") || strings.Contains(adv, "empty dirs") ||
 		!strings.Contains(adv, "dag-ctl worktree list") || !strings.Contains(adv, "dag-ctl worktree prune --dry-run") ||
-		!strings.Contains(adv, "manually") {
+		!strings.Contains(adv, "git worktree remove") || !strings.Contains(adv, "manually") {
 		t.Fatalf("unexpected advice: %q", adv)
+	}
+
+	// Linked worktree detection and closeout advice.
+	mainRepo := filepath.Join(t.TempDir(), "main-repo")
+	wtGitDir := filepath.Join(mainRepo, ".git", "worktrees", "scratch")
+	linkedWT := filepath.Join(t.TempDir(), "scratch-wt")
+	if err := os.MkdirAll(wtGitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkedWT, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linkedWT, ".git"), []byte("gitdir: "+wtGitDir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsLinkedGitWorktree(mainRepo) {
+		t.Fatalf("main repo must not be reported as a linked worktree")
+	}
+	if !IsLinkedGitWorktree(linkedWT) {
+		t.Fatalf("linked worktree must be detected")
+	}
+	subDir := filepath.Join(t.TempDir(), "sub")
+	subGitDir := filepath.Join(mainRepo, ".git", "modules", "sub")
+	if err := os.MkdirAll(subGitDir, 0o700); err != nil || os.MkdirAll(subDir, 0o700) != nil {
+		t.Fatalf("mkdir submodule: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, ".git"), []byte("gitdir: "+subGitDir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsLinkedGitWorktree(subDir) {
+		t.Fatalf("submodule without commondir must not be reported as a linked worktree")
+	}
+
+	t.Setenv(EnvHygieneAdvisories, "")
+	t.Setenv(EnvAdvWorktree, "")
+	closeAdv := MergedWorktreeAdvice(linkedWT, linkedWT)
+	if !strings.Contains(closeAdv, linkedWT) || !strings.Contains(closeAdv, "git worktree remove") || !strings.Contains(closeAdv, "git cherry") {
+		t.Fatalf("unexpected MergedWorktreeAdvice: %q", closeAdv)
+	}
+	t.Setenv(EnvAdvWorktree, "off")
+	if got := MergedWorktreeAdvice(linkedWT); got != "" {
+		t.Fatalf("expected empty MergedWorktreeAdvice when off, got %q", got)
+	}
+	t.Setenv(EnvAdvWorktree, "")
+	t.Setenv(EnvHygieneAdvisories, "0")
+	if got := MergedWorktreeAdvice(linkedWT); got != "" {
+		t.Fatalf("expected empty MergedWorktreeAdvice when hygiene advisories=0, got %q", got)
 	}
 }

@@ -474,6 +474,10 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		return true
 	}
 
+	if f.handleFariEventFrame(peerNum, ev.Call, ev.Text) {
+		return true
+	}
+
 	op, valid := f.decodeOperation(peerNum, &ev)
 	if !valid {
 		return true

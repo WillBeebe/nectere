@@ -60,13 +60,21 @@ func TestWorktreeCleanupAdvisory_ModesDedupRearmAndStale(t *testing.T) {
 	hookReq(t, worktreeCleanupSessionAdvisory(in, hookFormatCodex) == "", "off must be empty")
 	hookReq(t, len(readShadowLines(t, baseDir)) == 0, "off must not write shadow event")
 
-	// 2. Default shadow mode returns "", records 1 shadow event (emitted=false), and deduplicates.
-	t.Setenv(activeconv.EnvAdvWorktree, "")
+	// 2. Explicit shadow mode returns "", records 1 shadow event (emitted=false), and deduplicates.
+	t.Setenv(activeconv.EnvAdvWorktree, "shadow")
 	hookReq(t, worktreeCleanupSessionAdvisory(in, hookFormatCodex) == "", "shadow must return empty")
 	hookReq(t, worktreeCleanupSessionAdvisory(in, hookFormatCodex) == "", "shadow repeat must return empty")
 	evs := readShadowLines(t, baseDir)
 	hookReq(t, len(evs) == 1 && !evs[0].Emitted && evs[0].Mode == activeconv.AdvisoryShadow && evs[0].Host == hookFormatCodex,
 		"expected 1 shadow event, got %+v", evs)
+
+	// 2b. Default (unset) mode is auto and emits the advisory once, then deduplicates.
+	t.Setenv(activeconv.EnvAdvWorktree, "")
+	inDef := hookInput{ConversationID: "conv-wt-default", WorkspacePaths: []string{repoDir}}
+	advDef := worktreeCleanupSessionAdvisory(inDef, hookFormatCodex)
+	hookReq(t, strings.HasPrefix(advDef, "[Nectere] ") && strings.Contains(advDef, "demo-app"),
+		"default auto mode should emit advisory, got %q", advDef)
+	hookReq(t, worktreeCleanupSessionAdvisory(inDef, hookFormatCodex) == "", "expected dedup on default repeat")
 
 	// 3. Advisory mode emits for a fresh conversation, then deduplicates.
 	t.Setenv(activeconv.EnvAdvWorktree, "advisory")
@@ -191,13 +199,13 @@ func TestWorktreeCleanupSessionStart_AllFiveHostsShadowAndAdvisory(t *testing.T)
 
 	for _, h := range hosts {
 		t.Run(h.format, func(t *testing.T) {
-			t.Setenv(activeconv.EnvAdvWorktree, "")
+			t.Setenv(activeconv.EnvAdvWorktree, "shadow")
 			outShadow, codeShadow := handleHookWithFormatAndExit(h.format, h.event, []byte(h.payload("shadow-"+h.format)))
 			hookReq(t, codeShadow == 0 && len(outShadow) == 0, "shadow expected {}, got %v (code %d)", outShadow, codeShadow)
 
-			t.Setenv(activeconv.EnvAdvWorktree, "advisory")
+			t.Setenv(activeconv.EnvAdvWorktree, "")
 			outAdv, codeAdv := handleHookWithFormatAndExit(h.format, h.event, []byte(h.payload("adv-"+h.format)))
-			hookReq(t, codeAdv == 0, "advisory exit code=%d", codeAdv)
+			hookReq(t, codeAdv == 0, "default auto exit code=%d", codeAdv)
 			text := h.extract(t, outAdv)
 			hookReq(t, strings.HasPrefix(text, "[Nectere] ") && strings.Contains(text, "five-host-repo") && strings.Contains(text, "1 unmanaged clean"),
 				"unexpected advisory text: %q (out=%v)", text, outAdv)

@@ -1,0 +1,757 @@
+{
+  "schema": "fari/model-tapers/v1",
+  "tapers": {
+    "codex": {
+      "aliases": [
+        "gpt-5-1-codex",
+        "gpt-5-2-codex",
+        "gpt-5-3-codex",
+        "openai-codex"
+      ],
+      "sha256": "18044cd8a904fbdfe3389886161546c42a3c742b33ec0c2a9dc1fea0b683056b",
+      "source": "fari 2\n# Codex taper profile (rank 3, 300s KV-cache TTL).\n# External host profile starting from conservative Taper v2 cache-aware rules;\n# copy and customize pair_kv or thresholds after running local KV probes.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _       -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache avoids warm rewrite cost on thinking step-down.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Long remaining tail amortizes one warm thinking-effort rewrite.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _       -\u003e grant \"keep\" because \"Hold warm prefix until empirical KV-cache survival is verified.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache allows clean cross-tier step-down.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | \"short\" -\u003e grant \"keep\" because \"Hold warm prefix on short remaining tails.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | _       -\u003e grant \"single_jump\" because \"Single-jump cross-tier step-down avoids repeated warm busts.\"\n        _      | _                 | _ | _      | _       -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"72\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"76\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"74\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"3\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"unknown\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        _ -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache allows clean cross-tier step-down."
+        },
+        "down/model_tier/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/medium": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/short": {
+          "action": "keep",
+          "reason": "Hold warm prefix on short remaining tails."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache avoids warm rewrite cost on thinking step-down."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail amortizes one warm thinking-effort rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Hold warm prefix until empirical KV-cache survival is verified."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Hold warm prefix until empirical KV-cache survival is verified."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "unknown",
+        "min_conf_thinking": 72,
+        "min_conf_model": 76,
+        "min_conf_escalate": 74,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 3,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "default": {
+      "aliases": [],
+      "sha256": "756c06cc2444000f130113ffd3f58e123fcbcb94c2b511d49f440fdd77957a33",
+      "source": "fari 2\n# Default Taper v2 policy (cache-aware and bidirectional).\n# Seeded from empirical transcript mining (docs/taper-experiments.md):\n# same-checkpoint thinking switches bust warm KV cache (0/61 survival, 300s TTL),\n# so avoid warm short-tail rewrites, single-jump on longer warm tails, and never\n# block upward escalations behind KV-cache break-even math.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _        -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates when a worker is stalled.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _        -\u003e grant \"step\" because \"KV cache is already cold; stepping down thinking effort incurs no bust penalty.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\"   -\u003e grant \"single_jump\" because \"Long remaining tail amortizes a single warm thinking-effort rewrite; avoid staircase busts.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _        -\u003e grant \"keep\" because \"Warm thinking-effort switch busts KV cache at identical base rank; keep rung on short or medium tails.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | _        -\u003e grant \"step\" because \"KV cache is cold; cross-tier step-down has no warm rewrite penalty.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | \"short\"  -\u003e grant \"keep\" because \"Short remaining tail rarely recovers warm cross-tier interrupt overhead.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | _        -\u003e grant \"single_jump\" because \"Cross-tier warm step-down jumps once to avoid repeated context rewrites.\"\n        _      | _                 | _ | _      | _        -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"68\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"75\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"75\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"2\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        \"flash-lite-\u003eflash\"      -\u003e grant \"bust\" because \"Cross-tier 0/15 warm survival (91.6% -\u003e 0.0% median hit rate).\"\n        \"flash-\u003eflash-lite\"      -\u003e grant \"bust\" because \"Cross-tier 0/15 warm survival (91.6% -\u003e 0.0% median hit rate).\"\n        \"flash-\u003epro-max\"         -\u003e grant \"bust\" because \"Escalation 0/58 warm survival (98.2% -\u003e 0.0% median hit rate); still allowed unconditionally.\"\n        \"opus-high-\u003eopus-medium\" -\u003e grant \"bust\" because \"Same-checkpoint thinking switch 0/61 warm survival (96.3% -\u003e 0.0% median hit rate).\"\n        \"opus-medium-\u003eopus-low\"  -\u003e grant \"bust\" because \"Same-checkpoint thinking switch 0/61 warm survival (96.3% -\u003e 0.0% median hit rate).\"\n        \"pro-max-\u003eflash\"         -\u003e grant \"bust\" because \"0/15 warm survival (97.2% -\u003e 0.0%), but uncached rank-2 input ($0.50/M) is cheaper than rank-4 cache read ($1.00/M).\"\n        _                        -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/*": {
+          "action": "step",
+          "reason": "KV cache is cold; cross-tier step-down has no warm rewrite penalty."
+        },
+        "down/model_tier/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Cross-tier warm step-down jumps once to avoid repeated context rewrites."
+        },
+        "down/model_tier/*/warm/medium": {
+          "action": "single_jump",
+          "reason": "Cross-tier warm step-down jumps once to avoid repeated context rewrites."
+        },
+        "down/model_tier/*/warm/short": {
+          "action": "keep",
+          "reason": "Short remaining tail rarely recovers warm cross-tier interrupt overhead."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "KV cache is already cold; stepping down thinking effort incurs no bust penalty."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail amortizes a single warm thinking-effort rewrite; avoid staircase busts."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Warm thinking-effort switch busts KV cache at identical base rank; keep rung on short or medium tails."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Warm thinking-effort switch busts KV cache at identical base rank; keep rung on short or medium tails."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates when a worker is stalled."
+        }
+      },
+      "pairs": {
+        "flash-\u003eflash-lite": {
+          "status": "bust",
+          "reason": "Cross-tier 0/15 warm survival (91.6% -\u003e 0.0% median hit rate)."
+        },
+        "flash-\u003epro-max": {
+          "status": "bust",
+          "reason": "Escalation 0/58 warm survival (98.2% -\u003e 0.0% median hit rate); still allowed unconditionally."
+        },
+        "flash-lite-\u003eflash": {
+          "status": "bust",
+          "reason": "Cross-tier 0/15 warm survival (91.6% -\u003e 0.0% median hit rate)."
+        },
+        "opus-high-\u003eopus-medium": {
+          "status": "bust",
+          "reason": "Same-checkpoint thinking switch 0/61 warm survival (96.3% -\u003e 0.0% median hit rate)."
+        },
+        "opus-medium-\u003eopus-low": {
+          "status": "bust",
+          "reason": "Same-checkpoint thinking switch 0/61 warm survival (96.3% -\u003e 0.0% median hit rate)."
+        },
+        "pro-max-\u003eflash": {
+          "status": "bust",
+          "reason": "0/15 warm survival (97.2% -\u003e 0.0%), but uncached rank-2 input ($0.50/M) is cheaper than rank-4 cache read ($1.00/M)."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 68,
+        "min_conf_model": 75,
+        "min_conf_escalate": 75,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 2,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "flash": {
+      "aliases": [
+        "flash-next",
+        "gemini-2.5-flash",
+        "gemini-3-flash",
+        "gemini-3.0-flash",
+        "gemini-flash",
+        "gemini-flash-next"
+      ],
+      "sha256": "d60bdb9a1b0b5e81c80af455d830f1893ab94355a328212c1cb2ea9938c09bbf",
+      "source": "fari 2\n# Flash tier taper profile (rank 2, 300s KV-cache TTL).\n# Already the low-cost workhorse tier: avoid uncalibrated downward jumps into\n# flash-lite on warm short tails, keep thinking-effort rungs aligned at rank 2,\n# and allow unconditional upward escalation when a task proves hard.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _      -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | \"long\" -\u003e grant \"step\" because \"Cold cache and long tail justify stepping into lite when lite tail is enabled.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | _      -\u003e grant \"keep\" because \"Flash is already rank 2; avoid uncalibrated warm drops into flash-lite.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | _      -\u003e grant \"keep\" because \"Keep flash on short or medium tails unless explicitly configured.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _      -\u003e grant \"step\" because \"Cold cache avoids warm rewrite cost on rank-2 thinking step-down.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\" -\u003e grant \"single_jump\" because \"Long remaining tail recovers one warm rank-2 thinking rewrite.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _      -\u003e grant \"keep\" because \"All flash thinking rungs share base rank 2; avoid repeated warm busts.\"\n        _      | _                 | _ | _      | _      -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"72\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"82\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"72\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"2\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        \"flash-\u003eflash-lite\" -\u003e grant \"bust\" because \"Cross-tier 0/15 warm survival (91.6% -\u003e 0.0% median hit rate).\"\n        \"flash-\u003epro\"        -\u003e grant \"bust\" because \"Upward escalation busts warm KV cache; still allowed unconditionally.\"\n        \"flash-\u003epro-max\"    -\u003e grant \"bust\" because \"Upward escalation 0/58 warm survival (98.2% -\u003e 0.0%); still allowed unconditionally.\"\n        _                   -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/long": {
+          "action": "step",
+          "reason": "Cold cache and long tail justify stepping into lite when lite tail is enabled."
+        },
+        "down/model_tier/*/cold/medium": {
+          "action": "keep",
+          "reason": "Keep flash on short or medium tails unless explicitly configured."
+        },
+        "down/model_tier/*/cold/short": {
+          "action": "keep",
+          "reason": "Keep flash on short or medium tails unless explicitly configured."
+        },
+        "down/model_tier/*/warm/*": {
+          "action": "keep",
+          "reason": "Flash is already rank 2; avoid uncalibrated warm drops into flash-lite."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache avoids warm rewrite cost on rank-2 thinking step-down."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail recovers one warm rank-2 thinking rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "All flash thinking rungs share base rank 2; avoid repeated warm busts."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "All flash thinking rungs share base rank 2; avoid repeated warm busts."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "pairs": {
+        "flash-\u003eflash-lite": {
+          "status": "bust",
+          "reason": "Cross-tier 0/15 warm survival (91.6% -\u003e 0.0% median hit rate)."
+        },
+        "flash-\u003epro": {
+          "status": "bust",
+          "reason": "Upward escalation busts warm KV cache; still allowed unconditionally."
+        },
+        "flash-\u003epro-max": {
+          "status": "bust",
+          "reason": "Upward escalation 0/58 warm survival (98.2% -\u003e 0.0%); still allowed unconditionally."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 72,
+        "min_conf_model": 82,
+        "min_conf_escalate": 72,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 2,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "flash-lite": {
+      "aliases": [
+        "flash-lite-high",
+        "flash-lite-highest",
+        "gemini-3.5-flash-lite",
+        "gemini-4-flash-lite",
+        "gemini-4.0-flash-lite",
+        "gemini-flash-lite",
+        "lite"
+      ],
+      "sha256": "f154ac2817f91ab4af7ce419d1ca7fe5da1fc9f65a63e9b085921aa652416525",
+      "source": "fari 2\n# Flash Lite taper profile (rank 1 floor).\n# Bottom of the public model ladder: never steps down further, and climbs upward\n# immediately whenever a task stalls or shows repeated failures.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _ | _ | _ | _ -\u003e grant \"escalate\" because \"Always allow escalation off the lite floor when a worker needs stronger reasoning.\"\n        \"down\" | _ | _ | _ | _ -\u003e grant \"keep\" because \"Already at rank-1 lite floor; no lower rung exists.\"\n        _      | _ | _ | _ | _ -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"80\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"85\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"68\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"4\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"20\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"1\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"true\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        \"flash-lite-\u003eflash\" -\u003e grant \"bust\" because \"Upward cross-tier climb 0/15 warm survival; allowed unconditionally.\"\n        _                   -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/*/*/*/*": {
+          "action": "keep",
+          "reason": "Already at rank-1 lite floor; no lower rung exists."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Always allow escalation off the lite floor when a worker needs stronger reasoning."
+        }
+      },
+      "pairs": {
+        "flash-lite-\u003eflash": {
+          "status": "bust",
+          "reason": "Upward cross-tier climb 0/15 warm survival; allowed unconditionally."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 80,
+        "min_conf_model": 85,
+        "min_conf_escalate": 68,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 4,
+        "switch_cooldown_sec": 20,
+        "base_rank": 1,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": true
+      }
+    },
+    "gpt-5-4": {
+      "aliases": [
+        "gpt-5",
+        "gpt-5.4",
+        "openai/gpt-5.4"
+      ],
+      "sha256": "6619e13ca8a7a809a2ef927b239a35131bec44e71d230ef398109ec96f67cf16",
+      "source": "fari 2\n# GPT-5.4 taper profile (rank 3, 300s KV-cache TTL).\n# Copyable public starter profile using conservative Taper v2 cache-aware rules.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _       -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache avoids warm rewrite cost on thinking step-down.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Long remaining tail amortizes one warm thinking-effort rewrite.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _       -\u003e grant \"keep\" because \"Hold warm prefix until empirical KV-cache survival is verified.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache allows clean cross-tier step-down.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | \"short\" -\u003e grant \"keep\" because \"Hold warm prefix on short remaining tails.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | _       -\u003e grant \"single_jump\" because \"Single-jump cross-tier step-down avoids repeated warm busts.\"\n        _      | _                 | _ | _      | _       -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"72\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"76\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"74\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"3\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"unknown\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        _ -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache allows clean cross-tier step-down."
+        },
+        "down/model_tier/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/medium": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/short": {
+          "action": "keep",
+          "reason": "Hold warm prefix on short remaining tails."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache avoids warm rewrite cost on thinking step-down."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail amortizes one warm thinking-effort rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Hold warm prefix until empirical KV-cache survival is verified."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Hold warm prefix until empirical KV-cache survival is verified."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "unknown",
+        "min_conf_thinking": 72,
+        "min_conf_model": 76,
+        "min_conf_escalate": 74,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 3,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "gpt-6-3-astra": {
+      "aliases": [
+        "astra",
+        "gpt-6.3-astra",
+        "openai/gpt-6.3-astra"
+      ],
+      "sha256": "7362808a0ed602ac7eb258a358449027ecf1509fdf2a9187522969fd775b0647",
+      "source": "fari 2\n# GPT-6.3 Astra frontier taper profile (rank 4, 300s KV-cache TTL).\n# Mirrors the frontier tier example in docs/model-guides.md: preserve warm\n# thinking rungs on short/medium tails and single-jump cross-tier once work turns\n# mechanical.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _       -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache avoids warm rewrite cost on thinking step-down.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Long remaining tail amortizes one warm thinking-effort rewrite.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _       -\u003e grant \"keep\" because \"Hold warm rank-4 thinking prefix on short or medium tails.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache allows clean cross-tier step-down.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | \"short\" -\u003e grant \"keep\" because \"Hold warm rank-4 prefix on short remaining tails.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | _       -\u003e grant \"single_jump\" because \"Single-jump cross-tier step-down avoids repeated warm busts.\"\n        _      | _                 | _ | _      | _       -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"75\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"75\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"74\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"4\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"unknown\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        _ -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache allows clean cross-tier step-down."
+        },
+        "down/model_tier/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/medium": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/short": {
+          "action": "keep",
+          "reason": "Hold warm rank-4 prefix on short remaining tails."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache avoids warm rewrite cost on thinking step-down."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail amortizes one warm thinking-effort rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Hold warm rank-4 thinking prefix on short or medium tails."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Hold warm rank-4 thinking prefix on short or medium tails."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "unknown",
+        "min_conf_thinking": 75,
+        "min_conf_model": 75,
+        "min_conf_escalate": 74,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 4,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "haiku": {
+      "aliases": [
+        "claude-haiku",
+        "claude-haiku-4-5",
+        "claude-haiku-5-5"
+      ],
+      "sha256": "0bdfe2e75cc75c548709dd1897d6ab502ba3edb404a4bec26fc7625373099a75",
+      "source": "fari 2\n# Haiku taper profile (rank 2, 300s KV-cache TTL).\n# Fast rank-2 tier: conservative on downward transitions; escalates freely when\n# a worker encounters repeated failures or complex invariants.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _      -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _      -\u003e grant \"step\" because \"Cold cache allows clean thinking-effort step-down.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\" -\u003e grant \"single_jump\" because \"Long remaining tail recovers one warm thinking-effort rewrite.\"\n        \"down\" | _                 | _ | _      | _      -\u003e grant \"keep\" because \"Already at rank 2; avoid unnecessary warm downward churn.\"\n        _      | _                 | _ | _      | _      -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"75\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"82\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"72\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"2\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        _ -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/*/*": {
+          "action": "keep",
+          "reason": "Already at rank 2; avoid unnecessary warm downward churn."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache allows clean thinking-effort step-down."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail recovers one warm thinking-effort rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Already at rank 2; avoid unnecessary warm downward churn."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Already at rank 2; avoid unnecessary warm downward churn."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 75,
+        "min_conf_model": 82,
+        "min_conf_escalate": 72,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 2,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "opus": {
+      "aliases": [
+        "claude-4.5-opus",
+        "claude-4.6-opus",
+        "claude-opus",
+        "claude-opus-4-5",
+        "claude-opus-4-6",
+        "claude-opus-5-5",
+        "claude-opus-high",
+        "claude-opus-low",
+        "claude-opus-max",
+        "claude-opus-medium",
+        "opus-high",
+        "opus-low",
+        "opus-max",
+        "opus-medium"
+      ],
+      "sha256": "92f22353c60ec6ba2b6bb9d9a2c894ce03eb0f747a107c764cd4de8a35685998",
+      "source": "fari 2\n# Opus checkpoint taper profile (rank 4, 1800s observed KV-cache TTL cliff).\n# Empirical audit: Opus retains 94% cache at 300-600s and 74% at 600-1800s before\n# dropping to 0% past 1800s. Same-checkpoint thinking rungs share base rank 4 and\n# bust warm KV cache (0/61), so hold warm thinking rungs unless the remaining tail\n# is long enough for a single jump to clear 1.1x rewrite cost.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _      | _      | _       -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"thinking_effort\" | _      | \"cold\" | _       -\u003e grant \"step\" because \"KV cache expired past TTL; thinking step-down avoids a rewrite penalty.\"\n        \"down\" | \"thinking_effort\" | \"small\"| \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Small warm prefix with a long tail can recover a single-jump thinking rewrite.\"\n        \"down\" | \"thinking_effort\" | _      | \"warm\" | _       -\u003e grant \"keep\" because \"Warm Opus thinking switch busts rank-4 KV cache with zero per-token rate discount.\"\n        \"down\" | \"model_tier\"      | _      | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache allows clean cross-tier step-down.\"\n        \"down\" | \"model_tier\"      | _      | \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Long mechanical tail recovers warm cross-tier rewrite in one jump.\"\n        \"down\" | \"model_tier\"      | _      | \"warm\" | _       -\u003e grant \"keep\" because \"Preserve warm rank-4 Opus prefix on short or medium remaining tails.\"\n        _      | _                 | _      | _      | _       -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"78\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"78\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"70\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"115\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"1800\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"3\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"45\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"4\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        \"opus-high-\u003eopus-low\"    -\u003e grant \"bust\" because \"Same-checkpoint thinking switch busts warm KV cache (0/61).\"\n        \"opus-high-\u003eopus-medium\" -\u003e grant \"bust\" because \"Same-checkpoint thinking switch busts warm KV cache (0/61); 150k ctx bust $1.35 vs $0.29 saved.\"\n        \"opus-low-\u003eopus-high\"    -\u003e grant \"bust\" because \"Upward thinking switch busts warm KV cache; still allowed unconditionally.\"\n        \"opus-max-\u003eopus-high\"    -\u003e grant \"bust\" because \"Same-checkpoint thinking switch busts warm KV cache at shared rank 4.\"\n        \"opus-medium-\u003eopus-low\"  -\u003e grant \"bust\" because \"Same-checkpoint thinking switch busts warm KV cache (0/61).\"\n        _                        -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache allows clean cross-tier step-down."
+        },
+        "down/model_tier/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long mechanical tail recovers warm cross-tier rewrite in one jump."
+        },
+        "down/model_tier/*/warm/medium": {
+          "action": "keep",
+          "reason": "Preserve warm rank-4 Opus prefix on short or medium remaining tails."
+        },
+        "down/model_tier/*/warm/short": {
+          "action": "keep",
+          "reason": "Preserve warm rank-4 Opus prefix on short or medium remaining tails."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "KV cache expired past TTL; thinking step-down avoids a rewrite penalty."
+        },
+        "down/thinking_effort/large/warm/*": {
+          "action": "keep",
+          "reason": "Warm Opus thinking switch busts rank-4 KV cache with zero per-token rate discount."
+        },
+        "down/thinking_effort/medium/warm/*": {
+          "action": "keep",
+          "reason": "Warm Opus thinking switch busts rank-4 KV cache with zero per-token rate discount."
+        },
+        "down/thinking_effort/small/warm/long": {
+          "action": "single_jump",
+          "reason": "Small warm prefix with a long tail can recover a single-jump thinking rewrite."
+        },
+        "down/thinking_effort/small/warm/medium": {
+          "action": "keep",
+          "reason": "Warm Opus thinking switch busts rank-4 KV cache with zero per-token rate discount."
+        },
+        "down/thinking_effort/small/warm/short": {
+          "action": "keep",
+          "reason": "Warm Opus thinking switch busts rank-4 KV cache with zero per-token rate discount."
+        },
+        "down/thinking_effort/xlarge/warm/*": {
+          "action": "keep",
+          "reason": "Warm Opus thinking switch busts rank-4 KV cache with zero per-token rate discount."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "pairs": {
+        "opus-high-\u003eopus-low": {
+          "status": "bust",
+          "reason": "Same-checkpoint thinking switch busts warm KV cache (0/61)."
+        },
+        "opus-high-\u003eopus-medium": {
+          "status": "bust",
+          "reason": "Same-checkpoint thinking switch busts warm KV cache (0/61); 150k ctx bust $1.35 vs $0.29 saved."
+        },
+        "opus-low-\u003eopus-high": {
+          "status": "bust",
+          "reason": "Upward thinking switch busts warm KV cache; still allowed unconditionally."
+        },
+        "opus-max-\u003eopus-high": {
+          "status": "bust",
+          "reason": "Same-checkpoint thinking switch busts warm KV cache at shared rank 4."
+        },
+        "opus-medium-\u003eopus-low": {
+          "status": "bust",
+          "reason": "Same-checkpoint thinking switch busts warm KV cache (0/61)."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 78,
+        "min_conf_model": 78,
+        "min_conf_escalate": 70,
+        "cache_margin_pct": 115,
+        "cache_ttl_sec": 1800,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 3,
+        "min_steps": 6,
+        "switch_cooldown_sec": 45,
+        "base_rank": 4,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "pro": {
+      "aliases": [
+        "gemini-2.5-pro",
+        "gemini-3-pro",
+        "gemini-3.1-pro",
+        "gemini-pro",
+        "gemini-pro-high",
+        "pro-high"
+      ],
+      "sha256": "008d2f8b4edd726af77c326c688520954e500137eb0695ff1f988fdf9fb447c3",
+      "source": "fari 2\n# Pro tier taper profile (rank 3, 300s KV-cache TTL).\n# Holds warm prefix on short tails; single-jumps to flash on medium or long tails\n# when break-even passes. Escalates to pro-max without delay when stalled.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _       -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache avoids warm rewrite cost on rank-3 to rank-2 step-down.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | \"short\" -\u003e grant \"keep\" because \"Rank-2 uncached input ($0.50/M) exceeds rank-3 cache read ($0.30/M); hold on short tails.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | _       -\u003e grant \"single_jump\" because \"Medium or long tail recovers rank-3 to rank-2 warm rewrite in one jump.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache allows clean thinking-effort step-down.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Long remaining tail amortizes one warm thinking-effort rewrite.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _       -\u003e grant \"keep\" because \"Avoid warm same-checkpoint thinking bust on short or medium tails.\"\n        _      | _                 | _ | _      | _       -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"70\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"75\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"75\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"3\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        \"pro-\u003eflash\" -\u003e grant \"bust\" because \"Cross-tier warm transition rewrites prefix ($0.50/M vs $0.30/M cached).\"\n        _            -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache avoids warm rewrite cost on rank-3 to rank-2 step-down."
+        },
+        "down/model_tier/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Medium or long tail recovers rank-3 to rank-2 warm rewrite in one jump."
+        },
+        "down/model_tier/*/warm/medium": {
+          "action": "single_jump",
+          "reason": "Medium or long tail recovers rank-3 to rank-2 warm rewrite in one jump."
+        },
+        "down/model_tier/*/warm/short": {
+          "action": "keep",
+          "reason": "Rank-2 uncached input ($0.50/M) exceeds rank-3 cache read ($0.30/M); hold on short tails."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache allows clean thinking-effort step-down."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail amortizes one warm thinking-effort rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Avoid warm same-checkpoint thinking bust on short or medium tails."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Avoid warm same-checkpoint thinking bust on short or medium tails."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "pairs": {
+        "pro-\u003eflash": {
+          "status": "bust",
+          "reason": "Cross-tier warm transition rewrites prefix ($0.50/M vs $0.30/M cached)."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 70,
+        "min_conf_model": 75,
+        "min_conf_escalate": 75,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 3,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "pro-max": {
+      "aliases": [
+        "gemini-pro-max",
+        "gemini-pro-next",
+        "pro-next",
+        "pro-orchestrator"
+      ],
+      "sha256": "1b5c8058eb2d1f20ffe4b2ebb661b755bf37b4f3d426e192f09872e8af9bf233",
+      "source": "fari 2\n# Pro Max / Next frontier taper profile (rank 4, 300s KV-cache TTL).\n# Cross-tier pro-max -\u003e flash wins even when warm KV cache busts (0/15 survival)\n# because rank-2 uncached input ($0.50/M) is cheaper than rank-4 cache read ($1.00/M).\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _       -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"model_tier\"      | _ | _      | _       -\u003e grant \"single_jump\" because \"Rank-2 uncached input beats rank-4 cache read; jump straight to flash when remaining work is mechanical.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _       -\u003e grant \"step\" because \"KV cache is cold; stepping down thinking effort incurs no rewrite penalty.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Long remaining tail amortizes one warm thinking-effort rewrite.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _       -\u003e grant \"keep\" because \"Warm same-checkpoint thinking switch busts rank-4 KV cache without rate discount.\"\n        _      | _                 | _ | _      | _       -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"72\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"72\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"75\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"4\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        \"pro-max-\u003eflash\"     -\u003e grant \"bust\" because \"0/15 warm survival (97.2% -\u003e 0.0%); CacheBustUSD is $0 because $0.50/M \u003c $1.00/M.\"\n        \"pro-next-\u003eflash\"    -\u003e grant \"bust\" because \"0/15 warm survival (97.2% -\u003e 0.0%); CacheBustUSD is $0 because $0.50/M \u003c $1.00/M.\"\n        \"pro-next-\u003eflash-next\" -\u003e grant \"bust\" because \"0/15 warm survival (97.2% -\u003e 0.0%); CacheBustUSD is $0 because $0.50/M \u003c $1.00/M.\"\n        _                    -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/*/*": {
+          "action": "single_jump",
+          "reason": "Rank-2 uncached input beats rank-4 cache read; jump straight to flash when remaining work is mechanical."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "KV cache is cold; stepping down thinking effort incurs no rewrite penalty."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail amortizes one warm thinking-effort rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Warm same-checkpoint thinking switch busts rank-4 KV cache without rate discount."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Warm same-checkpoint thinking switch busts rank-4 KV cache without rate discount."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "pairs": {
+        "pro-max-\u003eflash": {
+          "status": "bust",
+          "reason": "0/15 warm survival (97.2% -\u003e 0.0%); CacheBustUSD is $0 because $0.50/M \u003c $1.00/M."
+        },
+        "pro-next-\u003eflash": {
+          "status": "bust",
+          "reason": "0/15 warm survival (97.2% -\u003e 0.0%); CacheBustUSD is $0 because $0.50/M \u003c $1.00/M."
+        },
+        "pro-next-\u003eflash-next": {
+          "status": "bust",
+          "reason": "0/15 warm survival (97.2% -\u003e 0.0%); CacheBustUSD is $0 because $0.50/M \u003c $1.00/M."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 72,
+        "min_conf_model": 72,
+        "min_conf_escalate": 75,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 4,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    },
+    "sonnet": {
+      "aliases": [
+        "claude-4.5-sonnet",
+        "claude-4.6-sonnet",
+        "claude-sonnet",
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-6",
+        "claude-sonnet-5-5"
+      ],
+      "sha256": "412f240d37d97eca624f05e0b7355ffc5e75ae41e5a3b89a11e2bf6a37410e06",
+      "source": "fari 2\n# Sonnet checkpoint taper profile (rank 3, 300s KV-cache TTL).\n# Holds warm prefixes on short tails, uses single-jump when stepping down on\n# longer tails, and escalates upward to Opus unconditionally when stalled.\n\ndecision taper\n    input direction \"\"\n    input category \"\"\n    input ctx_bin \"\"\n    input cache_state \"\"\n    input remaining_bin \"\"\n\n    match direction | category | ctx_bin | cache_state | remaining_bin\n        \"up\"   | _                 | _ | _      | _       -\u003e grant \"escalate\" because \"Upward escalations bypass KV-cache break-even gates.\"\n        \"down\" | \"thinking_effort\" | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache avoids warm rewrite cost on thinking step-down.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | \"long\"  -\u003e grant \"single_jump\" because \"Long remaining tail recovers a single warm thinking-effort rewrite.\"\n        \"down\" | \"thinking_effort\" | _ | \"warm\" | _       -\u003e grant \"keep\" because \"Warm thinking switch busts rank-3 KV cache without a per-token discount.\"\n        \"down\" | \"model_tier\"      | _ | \"cold\" | _       -\u003e grant \"step\" because \"Cold cache allows clean cross-tier step-down.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | \"short\" -\u003e grant \"keep\" because \"Hold warm rank-3 prefix on short remaining tails.\"\n        \"down\" | \"model_tier\"      | _ | \"warm\" | _       -\u003e grant \"single_jump\" because \"Single-jump cross-tier step-down avoids repeated warm busts.\"\n        _      | _                 | _ | _      | _       -\u003e grant \"keep\" because \"Fallback: keep current rung unless an explicit rule applies.\"\n    end\nend\n\ndecision param\n    input key \"\"\n\n    match key\n        \"min_conf_thinking\"    -\u003e grant \"72\" because \"minimum confidence percent for same-checkpoint thinking step-down\"\n        \"min_conf_model\"       -\u003e grant \"75\" because \"minimum confidence percent for cross-model tier step-down\"\n        \"min_conf_escalate\"    -\u003e grant \"72\" because \"minimum confidence percent for upward escalation\"\n        \"cache_margin_pct\"     -\u003e grant \"110\" because \"required savings multiplier percent over warm KV-cache bust cost\"\n        \"cache_ttl_sec\"        -\u003e grant \"300\" because \"observed prompt KV-cache idle expiry cliff in seconds\"\n        \"max_switches_per_gen\" -\u003e grant \"2\" because \"maximum mid-task switches allowed per task generation\"\n        \"min_model_calls\"      -\u003e grant \"2\" because \"minimum model calls before evaluating mid-task taper\"\n        \"min_steps\"            -\u003e grant \"6\" because \"minimum steps before evaluating mid-task taper\"\n        \"switch_cooldown_sec\"  -\u003e grant \"30\" because \"minimum seconds between consecutive mid-task switches\"\n        \"base_rank\"            -\u003e grant \"3\" because \"shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)\"\n        \"single_jump_on_bust\"  -\u003e grant \"true\" because \"jump directly to lowest eligible rung when a warm step-down busts KV cache\"\n        \"allow_lite_tail\"      -\u003e grant \"false\" because \"allow downward tapering into the lite tier on writable tasks\"\n        \"kv_cache_preserved\"   -\u003e grant \"bust\" because \"default warm KV-cache survival across transitions (preserve, bust, or unknown)\"\n        _                      -\u003e deny because \"unknown taper parameter\"\n    end\nend\n\ndecision pair_kv\n    input pair \"\"\n\n    match pair\n        _ -\u003e grant \"unknown\" because \"No recorded warm KV-cache survival observation for this pair.\"\n    end\nend\n",
+      "rules": {
+        "down/model_tier/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache allows clean cross-tier step-down."
+        },
+        "down/model_tier/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/medium": {
+          "action": "single_jump",
+          "reason": "Single-jump cross-tier step-down avoids repeated warm busts."
+        },
+        "down/model_tier/*/warm/short": {
+          "action": "keep",
+          "reason": "Hold warm rank-3 prefix on short remaining tails."
+        },
+        "down/thinking_effort/*/cold/*": {
+          "action": "step",
+          "reason": "Cold cache avoids warm rewrite cost on thinking step-down."
+        },
+        "down/thinking_effort/*/warm/long": {
+          "action": "single_jump",
+          "reason": "Long remaining tail recovers a single warm thinking-effort rewrite."
+        },
+        "down/thinking_effort/*/warm/medium": {
+          "action": "keep",
+          "reason": "Warm thinking switch busts rank-3 KV cache without a per-token discount."
+        },
+        "down/thinking_effort/*/warm/short": {
+          "action": "keep",
+          "reason": "Warm thinking switch busts rank-3 KV cache without a per-token discount."
+        },
+        "up/*/*/*/*": {
+          "action": "escalate",
+          "reason": "Upward escalations bypass KV-cache break-even gates."
+        }
+      },
+      "params": {
+        "kv_cache_preserved": "bust",
+        "min_conf_thinking": 72,
+        "min_conf_model": 75,
+        "min_conf_escalate": 72,
+        "cache_margin_pct": 110,
+        "cache_ttl_sec": 300,
+        "max_switches_per_gen": 2,
+        "min_model_calls": 2,
+        "min_steps": 6,
+        "switch_cooldown_sec": 30,
+        "base_rank": 3,
+        "single_jump_on_bust": true,
+        "allow_lite_tail": false
+      }
+    }
+  }
+}

@@ -24,11 +24,13 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/codevents"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/internal/policyopt"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
@@ -49,6 +51,9 @@ type Config struct {
 	BuildBroker                                        *buildbroker.Broker
 	Worktrees                                          *worktree.Manager
 	Jev                                                *decisions.ShadowRunner
+	Events                                             *codevents.Store
+	EventSink                                          *codevents.Sink
+	Optimizer                                          *policyopt.Optimizer
 	ComlinkReconnect                                   func() swarm.FederationLifecycleStatus
 	ComlinkStatus                                      func() swarm.FederationLifecycleStatus
 	SharedHistory                                      SharedHistoryProvider
@@ -488,6 +493,9 @@ func (s *Server) routes() {
 		{"POST /api/telemetry/jev/replay", s.handleTelemetryJevReplay},
 		{"GET /api/telemetry/jev/policy", s.handleTelemetryJevPolicyGet},
 		{"POST /api/telemetry/jev/policy", s.handleTelemetryJevPolicyPost},
+		{"GET /api/telemetry/jev/latent/probe", s.handleTelemetryJevLatentProbeGet},
+		{"POST /api/telemetry/jev/latent/probe", s.handleTelemetryJevLatentProbePost},
+		{"GET /api/telemetry/jev/latent/taint", s.handleTelemetryJevLatentTaint},
 		{"GET /api/telemetry/experiments", s.handleTelemetryExperimentsList},
 		{"POST /api/telemetry/experiments", s.handleTelemetryExperimentsUpsert},
 		{"GET /api/telemetry/experiments/schedule", s.handleTelemetryExperimentScheduleGet},
@@ -508,6 +516,14 @@ func (s *Server) routes() {
 		{"GET /api/telemetry/quota/burn", s.handleTelemetryQuotaBurnList},
 		{"POST /api/telemetry/quota/burn", s.handleTelemetryQuotaBurnPost},
 		{"GET /api/telemetry/fari/candidates", s.handleTelemetryFariCandidates},
+		{"GET /api/telemetry/events", s.handleTelemetryEventsList},
+		{"GET /api/telemetry/events/verify", s.handleTelemetryEventsVerify},
+		{"GET /api/telemetry/optimizer/status", s.handleTelemetryOptimizerStatus},
+		{"POST /api/telemetry/optimizer/run", s.handleTelemetryOptimizerRun},
+		{"GET /api/telemetry/tapers/history", s.handleTelemetryTapersHistory},
+		{"POST /api/telemetry/tapers/rollback", s.handleTelemetryTapersRollback},
+		{"GET /api/telemetry/guides/history", s.handleTelemetryGuidesHistory},
+		{"POST /api/telemetry/guides/rollback", s.handleTelemetryGuidesRollback},
 		{"GET /api/debug/memory", s.handleDebugMemory},
 		{"GET /api/models", s.handleModels},
 		{"GET /api/agents", s.handleAgents},
