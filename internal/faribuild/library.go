@@ -25,6 +25,8 @@ const ManifestName = "fari.gen.json"
 // an explicit compiler path nor a PATH lookup locates faric.
 var ErrCompilerNotFound = errors.New("faric compiler not found on PATH")
 
+var errHTMLUnavailable = errors.New("installed faric lacks the go -html target")
+
 // Manifest declares one or more Fari-to-Go library targets in a directory.
 // Source and Output paths in each Target are relative to the manifest directory.
 type Manifest struct {
@@ -35,6 +37,8 @@ type Manifest struct {
 // Target declares a single .fari source and the Go file/function to generate.
 type Target struct {
 	Source  string `json:"source"`
+	Kind    string `json:"target,omitempty"`
+	ABI     string `json:"abi,omitempty"`
 	Package string `json:"package,omitempty"`
 	Func    string `json:"func,omitempty"`
 	Route   string `json:"route,omitempty"`
@@ -55,7 +59,8 @@ type ResolvedTarget struct {
 type Options struct {
 	// Faric sets an explicit faric executable path, overriding FARIC and PATH.
 	Faric string
-	// Auto verifies committed Source SHA256 digests when faric is unavailable.
+	// Auto verifies committed Source SHA256 digests when faric or its
+	// HTML target is unavailable on PATH. Explicit compilers remain strict.
 	Auto bool
 	// Check verifies outputs without modifying any files on disk.
 	Check bool
@@ -252,11 +257,29 @@ func resolveTarget(manifestDisplay, manifestDir, defaultPkg string, idx int, pro
 		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] invalid Go package %q", manifestDisplay, idx, pkg)
 	}
 
+	switch prog.Kind {
+	case "":
+		if prog.ABI != "" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] abi requires go_html", manifestDisplay, idx)
+		}
+	case "go_html":
+		if prog.ABI == "" {
+			prog.ABI = "fari.html/1"
+		}
+		if prog.ABI != "fari.html/1" && prog.ABI != "fari.html/2" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] unsupported HTML ABI %q", manifestDisplay, idx, prog.ABI)
+		}
+		if prog.Func != "" || prog.Route != "" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] go_html does not accept func or route", manifestDisplay, idx)
+		}
+	default:
+		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] unknown Fari target %q", manifestDisplay, idx, prog.Kind)
+	}
 	fn := strings.TrimSpace(prog.Func)
-	if fn == "" {
+	if fn == "" && prog.Kind == "" {
 		fn = "Run"
 	}
-	if !token.IsIdentifier(fn) || !token.IsExported(fn) {
+	if fn != "" && (!token.IsIdentifier(fn) || !token.IsExported(fn)) {
 		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] Go func %q must be an exported identifier", manifestDisplay, idx, fn)
 	}
 
@@ -267,6 +290,8 @@ func resolveTarget(manifestDisplay, manifestDir, defaultPkg string, idx int, pro
 
 	return ResolvedTarget{
 		Target: Target{
+			Kind:    prog.Kind,
+			ABI:     prog.ABI,
 			Source:  prog.Source,
 			Package: pkg,
 			Func:    fn,
@@ -378,6 +403,26 @@ func relativize(root, target string) string {
 	return filepath.ToSlash(target)
 }
 
+// Check the target as well as the source digest. The same input can have
+// multiple Go representations with different host requirements.
+func (t ResolvedTarget) checkGenerated(src, data []byte) error {
+	if err := CheckGenerated(t.Package, src, data); err != nil {
+		return err
+	}
+	if t.Kind == "go_html" {
+		for _, decl := range []string{
+			`const FariTarget = "go_html"`,
+			fmt.Sprintf("const FariABI = %q", t.ABI),
+			`const FariProfile = "dashboard-v1"`,
+		} {
+			if !bytes.Contains(data, []byte("\n"+decl+"\n")) {
+				return fmt.Errorf("missing generated HTML contract declaration %s", decl)
+			}
+		}
+	}
+	return nil
+}
+
 // Generate compiles t using faric go and validates the emitted Go source.
 func Generate(faric string, t ResolvedTarget) ([]byte, error) {
 	if faric == "" {
@@ -388,6 +433,9 @@ func Generate(faric string, t ResolvedTarget) ([]byte, error) {
 		return nil, fmt.Errorf("read %s: %w", t.DisplaySrc, err)
 	}
 	args := []string{"go", "-package", t.Package, "-func", t.Func}
+	if t.Kind == "go_html" {
+		args = []string{"go", "-html", "-package", t.Package}
+	}
 	if t.Route != "" {
 		args = append(args, "-route", t.Route)
 	}
@@ -399,13 +447,16 @@ func Generate(faric string, t ResolvedTarget) ([]byte, error) {
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
+		if t.Kind == "go_html" && strings.HasPrefix(msg, "flag provided but not defined: -html\n") {
+			return nil, errHTMLUnavailable
+		}
 		if msg != "" {
 			return nil, fmt.Errorf("faric %s: %w: %s", strings.Join(args, " "), err, msg)
 		}
 		return nil, fmt.Errorf("faric %s: %w", strings.Join(args, " "), err)
 	}
 	data := stdout.Bytes()
-	if err := CheckGenerated(t.Package, src, data); err != nil {
+	if err := t.checkGenerated(src, data); err != nil {
 		return nil, fmt.Errorf("faric output for %s invalid: %w", t.DisplaySrc, err)
 	}
 	return data, nil
@@ -425,7 +476,7 @@ func VerifyDigest(t ResolvedTarget) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", t.DisplayOut, err)
 	}
-	if err := CheckGenerated(t.Package, src, current); err != nil {
+	if err := t.checkGenerated(src, current); err != nil {
 		return fmt.Errorf("%s for %s: %w; run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc, err)
 	}
 	return nil
@@ -435,7 +486,14 @@ func VerifyDigest(t ResolvedTarget) error {
 // already resolved, or digest verification when compilerPath is empty.
 func syncTargetWithCompiler(t ResolvedTarget, compilerPath string, opts Options) (Result, error) {
 	res := Result{Target: t}
-	if compilerPath == "" {
+	var data []byte
+	var err error
+	if compilerPath != "" {
+		data, err = Generate(compilerPath, t)
+	}
+	// A faric discovered on PATH may predate HTML. Never hide a source
+	// diagnostic or a failure from an explicitly chosen compiler.
+	if compilerPath == "" || (opts.Auto && opts.Faric == "" && os.Getenv("FARIC") == "" && errors.Is(err, errHTMLUnavailable)) {
 		if err := VerifyDigest(t); err != nil {
 			return res, err
 		}
@@ -444,7 +502,6 @@ func syncTargetWithCompiler(t ResolvedTarget, compilerPath string, opts Options)
 		return res, nil
 	}
 
-	data, err := Generate(compilerPath, t)
 	if err != nil {
 		return res, err
 	}
@@ -538,5 +595,9 @@ func logResult(out io.Writer, res Result) {
 	if out == nil {
 		return
 	}
-	fmt.Fprintf(out, "faribuild: %s %s (%s -> %s.%s)\n", res.Action, res.Target.DisplayOut, res.Target.DisplaySrc, res.Target.Package, res.Target.Func)
+	dest := res.Target.Package + "." + res.Target.Func
+	if res.Target.Kind == "go_html" {
+		dest = res.Target.Package + " (go_html)"
+	}
+	fmt.Fprintf(out, "faribuild: %s %s (%s -> %s)\n", res.Action, res.Target.DisplayOut, res.Target.DisplaySrc, dest)
 }

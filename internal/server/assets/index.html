@@ -148,14 +148,7 @@
                   </div>
                   <div class="menu-prefs-group" role="group" aria-label="Progress style">
                     <span class="menu-prefs-label">Progress style</span>
-                    <div class="segmented progress-style-grid" role="group" aria-label="Progress bar style">
-                      <button type="button" class="seg-btn active" data-pref-progress-style="breakout" aria-pressed="true">Breakout</button>
-                      <button type="button" class="seg-btn" data-pref-progress-style="studio" aria-pressed="false">Studio</button>
-                      <button type="button" class="seg-btn" data-pref-progress-style="pulse" aria-pressed="false">Pulse</button>
-                      <button type="button" class="seg-btn" data-pref-progress-style="equalizer" aria-pressed="false">Equalizer</button>
-                      <button type="button" class="seg-btn" data-pref-progress-style="hatch" aria-pressed="false">Hatch</button>
-                      <button type="button" class="seg-btn" data-pref-progress-style="charge" aria-pressed="false">Charge</button>
-                    </div>
+                    <div id="fari-style_picker" class="fari-control"></div>
                   </div>
                   <div class="menu-prefs-group">
                     <label class="menu-prefs-label" for="pref-sound-style">Sound style</label>
@@ -328,11 +321,7 @@
             </div>
           <div id="subtab-board" class="subtab-panel">
             <div class="control-row">
-              <div class="segmented" role="group" aria-label="Board plane filter">
-                <button type="button" class="seg-btn active" data-board-kind="all" aria-pressed="true">All</button>
-                <button type="button" class="seg-btn" data-board-kind="commitment" aria-pressed="false">Commitments</button>
-                <button type="button" class="seg-btn" data-board-kind="chat" aria-pressed="false">Chat</button>
-              </div>
+              <div id="fari-board_filter" class="fari-control"></div>
               <input id="board-filter-text" type="search" class="compact-search grow" list="board-members-datalist" aria-label="Filter board by @member, task, or text" placeholder="Filter @member, task, or text…">
               <datalist id="board-members-datalist"></datalist>
             </div>
@@ -352,10 +341,7 @@
 
           <div id="subtab-members" class="subtab-panel">
             <div id="members-toolbar" class="control-row hidden">
-              <div class="segmented" role="group" aria-label="Member state filter">
-                <button type="button" class="seg-btn active" data-mem-state="all" aria-pressed="true">All</button>
-                <button type="button" class="seg-btn" data-mem-state="working" aria-pressed="false">Working</button>
-              </div>
+              <div id="fari-member_filter" class="fari-control"></div>
               <input id="mem-filter-text" type="search" class="compact-search grow" aria-label="Filter members by name, role, model, or task" placeholder="Filter @member, role, model, or task…">
             </div>
             <div id="members-list" class="members-list"></div>
@@ -375,13 +361,7 @@
 
           <div id="subtab-blackboard" class="subtab-panel">
             <div class="control-row">
-              <div id="bb-kind-pills" class="segmented" role="group" aria-label="Blackboard kind filter">
-                <button type="button" class="seg-btn active" data-bb-kind="" aria-pressed="true">All</button>
-                <button type="button" class="seg-btn" data-bb-kind="contract" aria-pressed="false">Contracts</button>
-                <button type="button" class="seg-btn" data-bb-kind="hazard" aria-pressed="false">Hazards</button>
-                <button type="button" class="seg-btn" data-bb-kind="finding" aria-pressed="false">Findings</button>
-                <button type="button" class="seg-btn" data-bb-kind="interface_reservation" aria-pressed="false">Interfaces</button>
-              </div>
+              <div id="fari-note_filter" class="fari-control"></div>
               <input id="bb-filter-text" type="search" class="compact-search grow" aria-label="Filter blackboard by domain, file, or text" placeholder="Domain, file, or text…">
               <button id="btn-bb-ancestors" type="button" class="btn-secondary btn-sm hidden" aria-pressed="true">Ancestors: On</button>
             </div>

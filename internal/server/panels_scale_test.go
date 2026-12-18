@@ -269,12 +269,6 @@ for (const [id, cls] of [
 ]) makeScaleEl('div', id, cls);
 
 const swToolbar = byIdMap['members-toolbar'];
-const btnAll = makeScaleEl('button', '', 'seg-btn active');
-btnAll.setAttribute('data-mem-state', 'all');
-swToolbar.appendChild(btnAll);
-const btnWorking = makeScaleEl('button', '', 'seg-btn');
-btnWorking.setAttribute('data-mem-state', 'working');
-swToolbar.appendChild(btnWorking);
 const memFilterInput = makeScaleEl('input', 'mem-filter-text', 'compact-search');
 swToolbar.appendChild(memFilterInput);
 
@@ -292,6 +286,8 @@ makeScaleEl('div', 'board-feed', 'board-feed');
 
 	body := `
 const N = window.__nectere;
+let memberCounts;
+N.fariControls = {setMemberCounts:(total, working) => {memberCounts = {total,working};}};
 const members = {
   coordinator: { name: 'coordinator', role: 'coordinator', state: 'working', model_label: 'Gemini Pro', conversation_id: 'c-coord' },
 };
@@ -326,14 +322,15 @@ N.swarm.renderSubTab('members');
 const rows1 = list.querySelectorAll('.member-item');
 assert(rows1.length > 0 && rows1.length <= 80, 'expected bounded sliding window <=80 initial member rows, got ' + rows1.length);
 assert(list.querySelectorAll('.sw-virtual-spacer').length === 2, 'members list renders top and bottom .sw-virtual-spacer');
-assert(btnAll.textContent.includes('1002'), 'All count reflects all 1002 members: ' + btnAll.textContent);
-assert(btnWorking.textContent.includes('651'), 'Working count reflects 651 working members: ' + btnWorking.textContent);
+assert(memberCounts.total === 1002 && memberCounts.working === 651, 'Fari member controls receive correct counts');
 assert(byIdMap['members-role-summary'] && byIdMap['members-role-summary'].textContent.includes('750 workers') && byIdMap['members-role-summary'].textContent.includes('251 verifiers'),
   'role summary accurately shows 750 workers and 251 verifiers');
 
 // Signature skip on unchanged state AND unrelated board_seq bump
 const setsBefore = list._setHtmlCount;
+memberCounts = null;
 N.swarm.renderSubTab('members');
+assert(memberCounts?.total === 1002, 'toolbar cache must not starve a remounted control');
 assert(list._setHtmlCount === setsBefore, 'repeat render with unchanged members must skip innerHTML rebuild');
 sw.board_seq = 11;
 N.swarm.renderSubTab('members');

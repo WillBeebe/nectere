@@ -1,0 +1,55 @@
+{
+  "plan": {
+    "abi": "fari.html/1",
+    "profile": "dashboard-v1",
+    "entry": "task_steps",
+    "input": "Steps",
+    "intent": "Intent",
+    "types": {
+      "Key": ["ascii",1,96],
+      "Attempt": ["ascii",1,20],
+      "Bucket": ["enum","Done","Running","Waiting","Blocked","Failed","Pending","Skipped"],
+      "Style": ["enum","Studio","Breakout","Pulse","Equalizer","Hatch","Charge"],
+      "Target": ["choice",{"Task":{"id":"Key","generation":"Attempt"},"Passive":{}}],
+      "Segment": ["record",{"key":"Key","bucket":"Bucket","label":["utf8",1,256],"selected":"Bool","target":"Target"}],
+      "Steps": ["record",{"percent":["range",0,100],"style":"Style","segments":["window","Segment",64]}],
+      "Intent": ["choice",{"ToggleTask":{"id":"Key","generation":"Attempt"}}]
+    },
+    "tables": {
+      "tone": {"Done":"is-ok","Running":"is-work","Waiting":"is-work","Blocked":"is-issue","Failed":"is-failed","Pending":"is-wait","Skipped":"is-skipped"},
+      "theme": {"Studio":"style-studio","Breakout":"style-breakout","Pulse":"style-pulse","Equalizer":"style-equalizer","Hatch":"style-hatch","Charge":"style-charge"}
+    },
+    "body": [
+      ["nonempty", "m.segments", [
+        ["el","progress",{"class":"sr-only","aria-label":"Swarm task progress","value":["get","m.percent"],"max":100},[]],
+        ["el", "div", {"role":"group","class":["classes","board-step-bar",["lookup","theme","m.style"]],"aria-label":"Plan steps"}, [
+          ["each", "m.segments", "s", "s.key", [
+            ["match", "s.target", {
+              "Task": [["el","button",{"type":"button","class":["classes","board-step-seg",["lookup","tone","s.bucket"],["flag","s.selected","is-selected"]],"aria-label":["get","s.label"],"title":["get","s.label"],"aria-pressed":["get","s.selected"]},[],["ToggleTask",{"id":["get","s.target.id"],"generation":["get","s.target.generation"]}]]],
+              "Passive": [["el","span",{"role":"img","class":["classes","board-step-seg",["lookup","tone","s.bucket"]],"aria-label":["get","s.label"],"title":["get","s.label"]},[]]]
+            }]
+          ]]
+        ]]
+      ]]
+    ]
+  },
+  "input": {
+    "percent": 25,
+    "style": "Hatch",
+    "segments": [
+      {"key":"t1","bucket":"Done","label":"Compile & link · accepted","selected":false,"target":{"tag":"Task","id":"build","generation":"1"}},
+      {"key":"t2","bucket":"Running","label":"Run tests · running","selected":false,"target":{"tag":"Task","id":"test","generation":"2"}},
+      {"key":"t3","bucket":"Blocked","label":"Review <API> · blocked","selected":false,"target":{"tag":"Task","id":"review","generation":"1"}},
+      {"key":"t4","bucket":"Pending","label":"Publish · pending","selected":false,"target":{"tag":"Task","id":"publish","generation":"1"}}
+    ]
+  },
+  "expected": {
+    "html": "<progress class=\"sr-only\" aria-label=\"Swarm task progress\" value=\"25\" max=\"100\"></progress><div role=\"group\" class=\"board-step-bar style-hatch\" aria-label=\"Plan steps\"><button type=\"button\" class=\"board-step-seg is-ok\" aria-label=\"Compile &amp; link · accepted\" title=\"Compile &amp; link · accepted\" aria-pressed=\"false\" data-fari-slot=\"0\"></button><button type=\"button\" class=\"board-step-seg is-work\" aria-label=\"Run tests · running\" title=\"Run tests · running\" aria-pressed=\"false\" data-fari-slot=\"1\"></button><button type=\"button\" class=\"board-step-seg is-issue\" aria-label=\"Review &lt;API&gt; · blocked\" title=\"Review &lt;API&gt; · blocked\" aria-pressed=\"false\" data-fari-slot=\"2\"></button><button type=\"button\" class=\"board-step-seg is-wait\" aria-label=\"Publish · pending\" title=\"Publish · pending\" aria-pressed=\"false\" data-fari-slot=\"3\"></button></div>",
+    "bindings": [
+      {"slot":0,"key":"t1","intent":{"tag":"ToggleTask","id":"build","generation":"1"}},
+      {"slot":1,"key":"t2","intent":{"tag":"ToggleTask","id":"test","generation":"2"}},
+      {"slot":2,"key":"t3","intent":{"tag":"ToggleTask","id":"review","generation":"1"}},
+      {"slot":3,"key":"t4","intent":{"tag":"ToggleTask","id":"publish","generation":"1"}}
+    ]
+  }
+}

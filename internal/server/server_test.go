@@ -212,7 +212,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		`id="board-channel-pills"`, `id="board-thread-pills"`, `id="btn-verify-tree"`, `id="blackboard-list"`,
 		`id="confirm-dialog"`, `id="graph-live-region"`, `id="toast-region"`,
 		`data-pref-icon-pack="elements"`, `data-pref-icon-pack="physics"`, `data-pref-icon-pack="text"`,
-		`data-pref-progress-style="breakout"`, `id="swarm-switcher-bar"`,
+		`id="fari-style_picker"`, `id="swarm-switcher-bar"`,
 		`id="btn-ov-orient-td"`, `aria-label="Top to bottom"`, `id="btn-ov-orient-lr"`, `aria-label="Left to right"`,
 	)
 	for _, removed := range []string{

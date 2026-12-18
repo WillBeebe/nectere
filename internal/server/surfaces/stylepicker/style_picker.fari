@@ -1,0 +1,50 @@
+fari 4
+
+choice Filter
+    Breakout
+    Studio
+    Pulse
+    Equalizer
+    Hatch
+    Charge
+end
+
+choice Intent
+    SaveBreakout
+    SaveStudio
+    SavePulse
+    SaveEqualizer
+    SaveHatch
+    SaveCharge
+end
+
+record Model
+    breakout : Bool
+    studio : Bool
+    pulse : Bool
+    equalizer : Bool
+    hatch : Bool
+    charge : Bool
+end
+
+decision update(state: Filter, event: Intent) -> Filter ! {}
+    return match state | event
+        _ | SaveBreakout -> Breakout
+        _ | SaveStudio -> Studio
+        _ | SavePulse -> Pulse
+        _ | SaveEqualizer -> Equalizer
+        _ | SaveHatch -> Hatch
+        _ | SaveCharge -> Charge
+    end
+end
+
+export surface style_picker(m: Model) emits Intent using update from Breakout
+    group(class=classes("segmented", "progress-style-grid"), label="Progress bar style")
+        button(class=classes("seg-btn", flag(m.breakout, "active")), label="Breakout", text="Breakout", pressed=m.breakout, activate=SaveBreakout)
+        button(class=classes("seg-btn", flag(m.studio, "active")), label="Studio", text="Studio", pressed=m.studio, activate=SaveStudio)
+        button(class=classes("seg-btn", flag(m.pulse, "active")), label="Pulse", text="Pulse", pressed=m.pulse, activate=SavePulse)
+        button(class=classes("seg-btn", flag(m.equalizer, "active")), label="Equalizer", text="Equalizer", pressed=m.equalizer, activate=SaveEqualizer)
+        button(class=classes("seg-btn", flag(m.hatch, "active")), label="Hatch", text="Hatch", pressed=m.hatch, activate=SaveHatch)
+        button(class=classes("seg-btn", flag(m.charge, "active")), label="Charge", text="Charge", pressed=m.charge, activate=SaveCharge)
+    end
+end

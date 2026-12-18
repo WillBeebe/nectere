@@ -189,6 +189,24 @@
     renderTokenPopover(btn, pop, usage, 'Agent');
   }
 
+  // Shared effects. The Fari strip supplies a completed transition, while
+  // the fallback renderer chooses its own next selection below.
+  C.applyStepSelection = function (nextSel) {
+    if (hasStore()) dispatch(N.actions.itemSelected(nextSel));
+    else C.S.selectedSwarmItem = nextSel;
+    const k = nextSel ? `task:${nextSel.id}` : null;
+    ensureGraph().setSelectedKey(k);
+    if (k) ensureGraph().focusNode(k);
+    if (!isStoreSubscribed()) renderSwarmOverview(true);
+  };
+
+  C.toggleStepTask = function (taskName) {
+    const v = view();
+    if (!taskName || !v.activeSwarm) return;
+    const same = v.selectedSwarmItem?.kind === 'task' && v.selectedSwarmItem.id === taskName;
+    C.applyStepSelection(same ? null : { kind: 'task', id: taskName });
+  };
+
   function bindSwarmStoreSubscriptions() {
     if (!hasStore()) return;
     if (C.boundStore === N.store && C.storeUnsubscribes.length) return;
@@ -740,40 +758,9 @@
       });
     });
     qs('btn-ws-clear-focus')?.addEventListener('click', () => setWsGraphFocus(''));
-    delegateClick(qs('sw-step-bar'), [['[data-step-task]', (el) => {
-      const taskName = el.dataset.stepTask;
-      const v = view();
-      if (!taskName || !v.activeSwarm) return;
-      const same = v.selectedSwarmItem?.kind === 'task' && v.selectedSwarmItem.id === taskName;
-      const nextSel = same ? null : { kind: 'task', id: taskName };
-      if (hasStore()) dispatch(N.actions.itemSelected(nextSel));
-      else C.S.selectedSwarmItem = nextSel;
-      const k = same ? null : `task:${taskName}`;
-      ensureGraph().setSelectedKey(k);
-      if (k) ensureGraph().focusNode(k);
-      if (!isStoreSubscribed()) renderSwarmOverview(true);
+    delegateClick(qs('sw-step-bar'), [['[data-step-task]', el => {
+      if (!C.fariSteps?.mounted()) C.toggleStepTask(el.dataset.stepTask);
     }]]);
-    bindStoreSeg('data-board-kind', 'boardKind', 'boardKind', (val) => {
-      const sid = view().activeSwarm?.swarm_id;
-      if (hasStore()) {
-        if (sid) dispatch(N.actions.boardFilterChanged(sid, { kind: val }));
-        dispatch(N.actions.uiUpdated({ boardKind: val }));
-        if (!isStoreSubscribed()) renderSwarmBoard();
-      } else renderSwarmBoard();
-    });
-    bindStoreSeg('data-mem-state', 'memState', 'memberStateFilter', (val) => {
-      if (hasStore()) {
-        dispatch(N.actions.uiUpdated({ memberStateFilter: val }));
-        if (!isStoreSubscribed()) rerenderMembers();
-      } else rerenderMembers();
-    });
-    bindStoreSeg('data-bb-kind', 'bbKind', 'bbKind', (val) => {
-      const sid = view().activeSwarm?.swarm_id;
-      if (hasStore()) {
-        if (sid) dispatch(N.actions.blackboardFilterChanged(sid, { kind: val }));
-        if (!isStoreSubscribed()) renderSwarmBlackboard();
-      } else renderSwarmBlackboard();
-    });
     for (let i = 0; i < MODAL_DIALOG_IDS.length; i += 1) {
       const dlg = qs(MODAL_DIALOG_IDS[i]);
       if (dlg && boundDialogCloseEls && !boundDialogCloseEls.has(dlg)) {

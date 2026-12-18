@@ -180,7 +180,7 @@
   }
 
   // Lazy JS asset chunk loader (singleflight, zero-overhead when full /app.js is loaded).
-  const VALID_CHUNKS = new Set(['backdrop', 'celestial', 'workspace-graph', 'panels', 'example']);
+  const VALID_CHUNKS = new Set(['backdrop', 'celestial', 'workspace-graph', 'panels', 'example', 'fari']);
   const loadedChunks = new Set();
   const chunkInFlight = new Map();
   function isChunkLoaded(name) {
@@ -199,6 +199,8 @@
     } else if (clean === 'panels') {
       present = Boolean(N._panelsLoaded || typeof N.swarm?.renderSwarmDetailInspector === 'function'
         || (typeof N.swarm?.renderDetailInspector === 'function' && typeof N.outcome?.render === 'function'));
+    } else if (clean === 'fari') {
+      present = Boolean(N.fariSurface && N.fariControls && N._swarmInternals?.fariSteps);
     } else if (clean === 'example') {
       present = Boolean(N.examplePlan && typeof N.examplePlan.show === 'function');
     }

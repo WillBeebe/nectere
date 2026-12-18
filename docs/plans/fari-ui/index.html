@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fari surfaces · Task progress</title>
+<style>
+:root{color-scheme:dark;--bg:#101318;--ink:#edf2f7;--muted:#a7b4c5;--line:#303948;--blue:#92bcff;--mint:#64dfb2;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.55 system-ui,sans-serif}
+main{width:min(1240px,93%);margin:0 auto;padding:34px 0}p,h1,h2{margin:0}header,footer,.line,nav{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid var(--line);padding-bottom:18px;font-weight:600}.mark{display:inline-flex;align-items:center;gap:12px}
+svg{color:var(--mint)}.over,header small,footer{font:12px/1.5 var(--mono);color:var(--muted)}.over{letter-spacing:.1em;text-transform:uppercase}
+h1{font-size:clamp(32px,3.5vw,50px);line-height:1.14;letter-spacing:-.045em;margin:36px 0 10px;font-weight:620}
+.intro{font-size:17px;color:#bfcbdb;max-width:68ch}.layout{display:grid;grid-template-columns:minmax(380px, .92fr) minmax(0,1.28fr);gap:20px;margin:30px 0 22px}
+article,section{border:1px solid var(--line);border-radius:16px;background:#181d26;min-width:0}article{padding:26px;display:flex;flex-direction:column}
+h2{font-size:20px;letter-spacing:-.025em;font-weight:550}.percent{font:22px var(--mono);color:var(--mint)}
+button{color:inherit;background:#222b39;font:inherit;font-weight:520;font-size:13px;border:1px solid #3a4558;border-radius:8px;padding:9px 13px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}button:hover{border-color:var(--blue);background:#293750}button:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#strip{margin:24px 0}.board-step-bar{display:grid;gap:9px}
+.board-step-seg{padding:12px 15px;display:flex;align-items:center;gap:12px;background:#12171f;border-color:#303b4c;border-radius:8px;font-size:14px;min-height:46px;text-align:left}
+.board-step-seg::before{content:"";height:9px;width:30px;flex:none;border-radius:3px;background:var(--bar,#65738a)}
+.board-step-seg::after{content:attr(aria-label)}.is-ok{--bar:var(--mint)}.is-work{--bar:repeating-linear-gradient(-55deg,#82b2ff 0 4px,#5282c9 4px 7px)}
+.is-issue{--bar:#ffc16a}.is-selected{background:#1b3049;border-color:var(--blue)}
+.event{border-top:1px solid var(--line);padding:20px 0;flex:1;min-height:135px}.event code{color:var(--blue);font:14px/1.6 var(--mono);display:block;margin:9px 0 4px;overflow-wrap:anywhere}
+.event p{color:#bec9d9;font-size:14px}.actions{display:flex;gap:8px;flex-wrap:wrap}.actions button:first-child{color:#0e2038;background:#a5caff;border-color:transparent}.actions button:first-child:hover{background:#c5dfff}
+section{overflow:hidden;background:#12161e;display:flex;flex-direction:column}
+nav{justify-content:flex-start;padding:0 15px;background:#191f29;gap:2px;border-bottom:1px solid var(--line)}
+nav button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--muted);padding:15px 14px}
+nav button[aria-pressed=true]{border-color:var(--mint);color:var(--ink)}
+#pane{position:relative;flex:1;min-height:385px}
+pre{position:absolute;inset:0;overflow:auto;margin:0;padding:20px;font:13px/1.72 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:#c5daf8;tab-size:2}
+pre b{color:var(--mint);font-weight:500}pre i{font-style:normal;color:#ffca90}.caption{border-top:1px solid var(--line);color:var(--muted);font-size:13px;padding:14px 20px;min-height:70px}
+footer{align-items:baseline;flex-wrap:wrap}footer strong{color:var(--mint);font-weight:500}
+@media(max-width:880px){.layout{grid-template-columns:1fr}article{padding:19px}.event{min-height:0}#pane{min-height:375px}nav{padding:0 6px}nav button{padding:13px 10px}main{padding-top:20px}.intro{font-size:15px}h1{margin-top:24px}header small{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="mark"><svg width="26" height="24" viewBox="0 0 26 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M2 12h3m3-6v12m5-16v20m5-16v12m3-6h3"/></svg>Fari surfaces</div><small>Design preview · 01</small></header>
+<h1>From Fari to HTML</h1>
+<p class="intro">Select a task to see the intent it sends. Advance the run to change the data, or try a click that arrives after a task has restarted.</p>
+<div class="layout">
+<article>
+<div class="line"><h2>Release pipeline</h2><span class="percent" id="percent"></span></div>
+<div id="strip"></div>
+<div class="event" role="status"><div class="over" id="kind">Host action</div><code id="event"></code><p id="result"></p></div>
+<div class="actions"><button id="advance">Advance run</button><button id="stale">Try stale click</button><button id="reset">Reset</button></div>
+</article>
+<section aria-label="Inspect the example">
+<nav aria-label="Example views">
+<button data-view="fari">Fari</button><button data-view="input">Input</button><button data-view="html">HTML</button><button data-view="bindings">Bindings</button>
+</nav>
+<div id="pane"><pre id="inspect" tabindex="0"></pre></div>
+<p class="caption" id="caption"></p>
+</section>
+</div>
+<footer><span>Offline example · Hand-written plan · No compiler or daemon</span><strong id="check"></strong></footer>
+</main>
+<script type="application/json" id="fixture">{"plan":{"abi":"fari.html/1","profile":"dashboard-v1","entry":"task_steps","input":"Steps","intent":"Intent","types":{"Key":["ascii",1,96],"Attempt":["ascii",1,20],"Bucket":["enum","Done","Running","Waiting","Blocked","Failed","Pending","Skipped"],"Style":["enum","Studio","Breakout","Pulse","Equalizer","Hatch","Charge"],"Target":["choice",{"Task":{"id":"Key","generation":"Attempt"},"Passive":{}}],"Segment":["record",{"key":"Key","bucket":"Bucket","label":["utf8",1,256],"selected":"Bool","target":"Target"}],"Steps":["record",{"percent":["range",0,100],"style":"Style","segments":["window","Segment",64]}],"Intent":["choice",{"ToggleTask":{"id":"Key","generation":"Attempt"}}]},"tables":{"tone":{"Done":"is-ok","Running":"is-work","Waiting":"is-work","Blocked":"is-issue","Failed":"is-failed","Pending":"is-wait","Skipped":"is-skipped"},"theme":{"Studio":"style-studio","Breakout":"style-breakout","Pulse":"style-pulse","Equalizer":"style-equalizer","Hatch":"style-hatch","Charge":"style-charge"}},"body":[["nonempty","m.segments",[["el","progress",{"class":"sr-only","aria-label":"Swarm task progress","value":["get","m.percent"],"max":100},[]],["el","div",{"role":"group","class":["classes","board-step-bar",["lookup","theme","m.style"]],"aria-label":"Plan steps"},[["each","m.segments","s","s.key",[["match","s.target",{"Task":[["el","button",{"type":"button","class":["classes","board-step-seg",["lookup","tone","s.bucket"],["flag","s.selected","is-selected"]],"aria-label":["get","s.label"],"title":["get","s.label"],"aria-pressed":["get","s.selected"]},[],["ToggleTask",{"id":["get","s.target.id"],"generation":["get","s.target.generation"]}]]],"Passive":[["el","span",{"role":"img","class":["classes","board-step-seg",["lookup","tone","s.bucket"]],"aria-label":["get","s.label"],"title":["get","s.label"]},[]]]}]]]]]]]]},"input":{"percent":25,"style":"Hatch","segments":[{"key":"t1","bucket":"Done","label":"Compile & link · accepted","selected":false,"target":{"tag":"Task","id":"build","generation":"1"}},{"key":"t2","bucket":"Running","label":"Run tests · running","selected":false,"target":{"tag":"Task","id":"test","generation":"2"}},{"key":"t3","bucket":"Blocked","label":"Review \u003cAPI> · blocked","selected":false,"target":{"tag":"Task","id":"review","generation":"1"}},{"key":"t4","bucket":"Pending","label":"Publish · pending","selected":false,"target":{"tag":"Task","id":"publish","generation":"1"}}]},"expected":{"html":"\u003cprogress class=\"sr-only\" aria-label=\"Swarm task progress\" value=\"25\" max=\"100\">\u003c/progress>\u003cdiv role=\"group\" class=\"board-step-bar style-hatch\" aria-label=\"Plan steps\">\u003cbutton type=\"button\" class=\"board-step-seg is-ok\" aria-label=\"Compile &amp; link · accepted\" title=\"Compile &amp; link · accepted\" aria-pressed=\"false\" data-fari-slot=\"0\">\u003c/button>\u003cbutton type=\"button\" class=\"board-step-seg is-work\" aria-label=\"Run tests · running\" title=\"Run tests · running\" aria-pressed=\"false\" data-fari-slot=\"1\">\u003c/button>\u003cbutton type=\"button\" class=\"board-step-seg is-issue\" aria-label=\"Review &lt;API&gt; · blocked\" title=\"Review &lt;API&gt; · blocked\" aria-pressed=\"false\" data-fari-slot=\"2\">\u003c/button>\u003cbutton type=\"button\" class=\"board-step-seg is-wait\" aria-label=\"Publish · pending\" title=\"Publish · pending\" aria-pressed=\"false\" data-fari-slot=\"3\">\u003c/button>\u003c/div>","bindings":[{"slot":0,"key":"t1","intent":{"tag":"ToggleTask","id":"build","generation":"1"}},{"slot":1,"key":"t2","intent":{"tag":"ToggleTask","id":"test","generation":"2"}},{"slot":2,"key":"t3","intent":{"tag":"ToggleTask","id":"review","generation":"1"}},{"slot":3,"key":"t4","intent":{"tag":"ToggleTask","id":"publish","generation":"1"}}]}}</script>
+<script type="application/json" id="source">"fari 4\n# Design fixture. Only the final surface declaration needs new syntax.\ntype Key = Ascii\u003c1,96>\ntype Attempt = Ascii\u003c1,20>\n\nchoice Bucket\n    Done\n    Running\n    Waiting\n    Blocked\n    Failed\n    Pending\n    Skipped\nend\n\nchoice Style\n    Studio\n    Breakout\n    Pulse\n    Equalizer\n    Hatch\n    Charge\nend\n\nchoice Target\n    Task(id: Key, generation: Attempt)\n    Passive\nend\n\nrecord Segment\n    key      : Key\n    bucket   : Bucket\n    label    : Utf8\u003c1,256>\n    selected : Bool\n    target   : Target\nend\n\nrecord Steps\n    percent  : Range\u003c0,100>\n    style    : Style\n    segments : Window\u003cSegment,64>\nend\n\nchoice Intent\n    ToggleTask(id: Key, generation: Attempt)\nend\n\nrefrain tone(b: Bucket) -> Ascii\u003c1,16> ! {}\n    return match b\n        Done    -> \"is-ok\"\n        Running -> \"is-work\"\n        Waiting -> \"is-work\"\n        Blocked -> \"is-issue\"\n        Failed  -> \"is-failed\"\n        Pending -> \"is-wait\"\n        Skipped -> \"is-skipped\"\n    end\nend\n\nrefrain theme(s: Style) -> Ascii\u003c1,16> ! {}\n    return match s\n        Studio    -> \"style-studio\"\n        Breakout  -> \"style-breakout\"\n        Pulse     -> \"style-pulse\"\n        Equalizer -> \"style-equalizer\"\n        Hatch     -> \"style-hatch\"\n        Charge    -> \"style-charge\"\n    end\nend\n\nexport surface task_steps(m: Steps) emits Intent\n    when nonempty(m.segments)\n        progress(class=\"sr-only\", label=\"Swarm task progress\",\n                 value=m.percent, max=100)\n        group(class=classes(\"board-step-bar\", theme(m.style)),\n              label=\"Plan steps\")\n            each s in m.segments key s.key\n                match s.target\n                    Task(id, g) ->\n                        button(class=classes(\"board-step-seg\", tone(s.bucket),\n                                             flag(s.selected, \"is-selected\")),\n                               label=s.label, title=s.label,\n                               pressed=s.selected, activate=ToggleTask(id, g))\n                    Passive ->\n                        image(class=classes(\"board-step-seg\", tone(s.bucket)),\n                              label=s.label, title=s.label)\n                end\n            end\n        end\n    end\nend\n"</script>
+<script>
+'use strict';
+// Only for this embedded, trusted fixture. No user programs or external plans.
+const $ = id => document.getElementById(id);
+const {plan, input, expected} = JSON.parse($('fixture').textContent);
+const program = JSON.parse($('source').textContent);
+const read = (env, path) => path.split('.').reduce((x, k) => x[k], env);
+const escaped = value => String(value).replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&#34;',"'":'&#39;'})[c]);
+
+function project(m) {
+  const bindings = [];
+  function value(v, env) {
+    if (!Array.isArray(v)) return v;
+    const [op, x, y] = v;
+    switch (op) {
+      case 'get': return read(env, x);
+      case 'classes': return v.slice(1).map(c => value(c, env)).filter(Boolean).join(' ');
+      case 'lookup': return plan.tables[x][read(env, y)];
+      case 'flag': return read(env, x) ? y : '';
+      default: throw Error('Unexpected fixture expression');
+    }
+  }
+  function walk(list, env, key) {
+    return list.flatMap(([op, x, y, z, w]) => {
+      switch (op) {
+        case 'nonempty': return read(env, x).length ? walk(y, env, key) : [];
+        case 'match': return walk(y[read(env, x).tag], env, key);
+        case 'each': return read(env, x).flatMap(item => {
+          const next = {...env, [y]:item};
+          return walk(w, next, read(next, z));
+        });
+        case 'el': {
+          const props = obj => Object.fromEntries(Object.entries(obj).map(([k,v]) => [k, value(v,env)]));
+          const attrs = props(y);
+          if (w) {
+            const slot = bindings.length;
+            bindings.push({slot,key,intent:{tag:w[0],...props(w[1])}});
+            attrs['data-fari-slot'] = slot;
+          }
+          return [{tag:x, attrs, key, children:walk(z, env, key)}];
+        }
+        default: throw Error('Unexpected fixture instruction');
+      }
+    });
+  }
+  const nodes = walk(plan.body, {m}, null);
+  const serialize = list => list.map(n => {
+    const a = Object.entries(n.attrs).map(([k,v]) => ' '+k+'="'+escaped(v)+'"').join('');
+    return '<'+n.tag+a+'>'+serialize(n.children)+'</'+n.tag+'>';
+  }).join('');
+  return {nodes, bindings, html:serialize(nodes)};
+}
+
+// The four sample tasks have fixed order. Production also needs keyed moves and detach.
+const attached = new WeakMap();
+function paint(parent, list, frame) {
+  list.forEach((n,i) => {
+    let el = parent.children[i];
+    if (!el || el.localName !== n.tag) {
+      const fresh = document.createElement(n.tag);
+      if (el) el.replaceWith(fresh); else parent.append(fresh);
+      el = fresh;
+    }
+    for (const [k,v] of Object.entries(n.attrs)) {
+      if (el.getAttribute(k) !== String(v)) el.setAttribute(k,String(v));
+    }
+    if ('data-fari-slot' in n.attrs) attached.set(el, frame.bindings[n.attrs['data-fari-slot']]);
+    paint(el,n.children,frame);
+  });
+  while (parent.children.length > list.length) parent.lastElementChild.remove();
+}
+
+const captions = {
+  fari:'Proposed surface syntax. The preview reads a hand-written plan matching this source. The steps are stacked to show their labels.',
+  input:'The host supplies facts. Each task has a stable key and an attempt number. The selected field is local to this view.',
+  html:'Expected HTML, spaced for reading. Check the escaped brackets in the review label and aria-pressed on the selected button.',
+  bindings:'Each slot maps to one typed intent. The host checks the current task and attempt before acting.'
+};
+let model = structuredClone(input), frame, tab = 'fari';
+function inspect() {
+  const pre = $('inspect');
+  const text = {
+    fari:program.slice(program.indexOf('export surface')).trimEnd(),
+    input:JSON.stringify(model,null,2),
+    html:frame.html.replaceAll('><','>\n<').replaceAll(' aria-', '\n  aria-').replaceAll(' data-fari-slot','\n  data-fari-slot'),
+    bindings:JSON.stringify(frame.bindings,null,2)
+  }[tab];
+  const scroll = pre.scrollTop;
+  pre.replaceChildren();
+  for (const part of text.split(/("[^"]*"|\b(?:export|surface|emits|when|each|in|key|match|end|true|false)\b)/)) {
+    if (!part) continue;
+    const node = document.createElement(part.startsWith('"') ? 'i' : /^[a-z]+$/.test(part) ? 'b' : 'span');
+    node.textContent = part;
+    pre.append(node);
+  }
+  pre.scrollTop = scroll;
+  $('caption').textContent = captions[tab];
+  for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-pressed',String(b.dataset.view === tab));
+}
+function show(kind, event, result) {
+  frame = project(model);
+  paint($('strip'),frame.nodes,frame);
+  $('percent').textContent = model.percent+'%';
+  $('kind').textContent = kind;
+  $('event').textContent = event;
+  $('result').textContent = result;
+  $('advance').disabled = model.percent === 100;
+  inspect();
+}
+function receive({key,intent}) {
+  const step = model.segments.find(s => s.key === key);
+  const label = intent.tag+'("'+intent.id+'", "'+intent.generation+'")';
+  if (!step || step.target.id !== intent.id || step.target.generation !== intent.generation) {
+    show('Click declined',label,'Run tests restarted. Its current attempt is '+model.segments[1].target.generation+'. The old click leaves selection unchanged.');
+    return;
+  }
+  const select = !step.selected;
+  for (const s of model.segments) s.selected = s === step && select;
+  show('Intent accepted',label,select ? 'The host selects this task and focuses its graph node. Select it again to clear.' : 'Selection cleared. Progress stays the same.');
+}
+$('strip').addEventListener('click', e => {
+  const b = attached.get(e.target);
+  if (b) receive(b);
+});
+$('stale').onclick = () => {
+  const stale = frame.bindings[1];
+  const t = model.segments[1];
+  t.target.generation = String(Number(t.target.generation)+1);
+  t.bucket = 'Running';
+  t.label = 'Run tests · running';
+  model.percent = 25*model.segments.filter(s => s.bucket === 'Done').length;
+  receive(stale);
+};
+$('advance').onclick = () => {
+  const pending = model.segments.find(s => s.bucket !== 'Done');
+  if (!pending) return;
+  pending.bucket = 'Done';
+  pending.label = pending.label.split(' · ')[0]+' · accepted';
+  model.percent += 25;
+  show('Snapshot applied',pending.label,'The host supplied a new model. The same plan updates the percentage and task status.');
+};
+$('reset').onclick = () => {
+  model = structuredClone(input);
+  show('Ready','4 buttons · 4 bindings','Choose a task to follow a click from its button to the host.');
+};
+for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
+  tab = b.dataset.view;
+  $('inspect').scrollTop = 0;
+  inspect();
+};
+$('reset').onclick();
+const ok = frame.html === expected.html && JSON.stringify(frame.bindings) === JSON.stringify(expected.bindings);
+$('check').textContent = ok ? 'Initial HTML and bindings match the fixture' : 'Fixture mismatch';
+</script>
+</body>
+</html>

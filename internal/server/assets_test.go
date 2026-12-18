@@ -423,6 +423,7 @@ func TestAppJSChunkManifest_PartitionsAppJSModulesAndBuildsStaticAssets(t *testi
 	// Verify chunk manifest is an exact disjoint partition of appJSModules.
 	wantChunks := []string{
 		"app-core.js",
+		"app-fari.js",
 		"app-backdrop.js",
 		"app-celestial.js",
 		"app-workspace-graph.js",
@@ -445,6 +446,11 @@ func TestAppJSChunkManifest_PartitionsAppJSModulesAndBuildsStaticAssets(t *testi
 	}
 	if !slices.Equal(gotChunks, wantChunks) {
 		t.Fatalf("chunk names = %v, want %v", gotChunks, wantChunks)
+	}
+	for _, mod := range []string{"assets/js/03_fari_surface.js", "assets/js/03_fari_application.js", "assets/js/05_fari_controls.js", "assets/js/05_task_steps.js"} {
+		if seenMod[mod] != "app-fari.js" {
+			t.Fatalf("%s must load only on opt-in", mod)
+		}
 	}
 	if len(seenMod) != len(appJSModules) {
 		t.Fatalf("chunk partition count = %d, want %d", len(seenMod), len(appJSModules))

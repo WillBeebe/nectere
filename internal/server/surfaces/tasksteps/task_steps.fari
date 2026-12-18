@@ -1,0 +1,111 @@
+fari 4
+# Task progress for the Nectere dashboard.
+type Key = Ascii<1,96>
+type Attempt = Ascii<1,20>
+
+choice Bucket
+    Done
+    Running
+    Waiting
+    Blocked
+    Failed
+    Pending
+    Skipped
+end
+
+choice Style
+    Studio
+    Breakout
+    Pulse
+    Equalizer
+    Hatch
+    Charge
+end
+
+choice Target
+    Task(id: Key, generation: Attempt)
+    Passive
+end
+
+record Segment
+    key      : Key
+    bucket   : Bucket
+    label    : Utf8<1,256>
+    selected : Bool
+    target   : Target
+end
+
+record Steps
+    percent  : Range<0,100>
+    style    : Style
+    segments : Window<Segment,64>
+end
+
+choice Intent
+    ToggleTask(id: Key, generation: Attempt)
+    ClearSelection
+end
+
+choice Selection
+    Empty
+    Selected(id: Key)
+end
+
+# The host checks the task attempt before delivering the event. Selection
+# follows a task across retries, so only the task key enters the state.
+decision update(state: Selection, event: Intent) -> Selection ! {}
+    return match state | event
+        _             | ClearSelection    -> Empty
+        Empty         | ToggleTask(id, _) -> Selected(id)
+        Selected(old) | ToggleTask(id, _) -> if old == id then Empty else Selected(id)
+    end
+end
+
+refrain tone(b: Bucket) -> Ascii<1,16> ! {}
+    return match b
+        Done    -> "is-ok"
+        Running -> "is-work"
+        Waiting -> "is-work"
+        Blocked -> "is-issue"
+        Failed  -> "is-failed"
+        Pending -> "is-wait"
+        Skipped -> "is-skipped"
+    end
+end
+
+refrain theme(s: Style) -> Ascii<1,16> ! {}
+    return match s
+        Studio    -> "style-studio"
+        Breakout  -> "style-breakout"
+        Pulse     -> "style-pulse"
+        Equalizer -> "style-equalizer"
+        Hatch     -> "style-hatch"
+        Charge    -> "style-charge"
+    end
+end
+
+component segment(s: Segment)
+    match s.target
+        Task(id, g) ->
+            button(class=classes("board-step-seg", tone(s.bucket),
+                                 flag(s.selected, "is-selected")),
+                   label=s.label, title=s.label,
+                   pressed=s.selected, activate=ToggleTask(id, g))
+        Passive ->
+            image(class=classes("board-step-seg", tone(s.bucket)),
+                  label=s.label, title=s.label)
+    end
+end
+
+export surface task_steps(m: Steps) emits Intent using update from Empty
+    when nonempty(m.segments)
+        progress(class="sr-only", label="Swarm task progress",
+                 value=m.percent, max=100)
+        group(class=classes("board-step-bar", theme(m.style)),
+              label="Plan steps")
+            each s in m.segments key s.key
+                use segment(s)
+            end
+        end
+    end
+end

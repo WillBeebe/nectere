@@ -32,6 +32,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/policyopt"
 	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/internal/server/surfaces/tasksteps"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/worktree"
@@ -465,10 +466,17 @@ func (s *Server) runHandler(okCode int, fn func(context.Context, *engine.Manager
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /dashboard/open/{ticket}", s.openDashboard)
+	// The plan contains the compiled view and transitions, never task data. Keep it
+	// coupled to the binary even when JS and CSS are served from live assets.
+	steps := buildStaticAsset([]byte(tasksteps.PlanJSON()), "application/json; charset=utf-8")
+	s.mux.HandleFunc("GET /assets/fari/task-steps.v2.json", func(w http.ResponseWriter, r *http.Request) {
+		serveCachedStaticAsset(w, r, steps)
+	})
 	for _, st := range [][3]string{
 		{"GET /", "assets/index.html", "text/html; charset=utf-8"},
 		{"GET /app.js", "app.js", "application/javascript; charset=utf-8"},
 		{"GET /app-core.js", "app-core.js", "application/javascript; charset=utf-8"},
+		{"GET /app-fari.js", "app-fari.js", "application/javascript; charset=utf-8"},
 		{"GET /app-backdrop.js", "app-backdrop.js", "application/javascript; charset=utf-8"},
 		{"GET /app-celestial.js", "app-celestial.js", "application/javascript; charset=utf-8"},
 		{"GET /app-workspace-graph.js", "app-workspace-graph.js", "application/javascript; charset=utf-8"},
@@ -981,6 +989,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"active_swarms": swarmCounts.Active, "total_swarms": swarmCounts.Total,
 		"active_sse_subscribers": s.events.ActiveCount(), "swarm_counts": swarmCounts, "store_stats": storeStats,
 		"plugin_root": s.cfg.PluginRoot, "data_dir": s.cfg.DataDir,
+	}
+	mode := os.Getenv("NECTERE_FARI_UI")
+	if mode == "" {
+		mode = "steps"
+	}
+	if mode == "steps" || mode == "compare" {
+		payload["fari_ui"] = map[string]string{"mode": mode, "steps_sha256": tasksteps.FariContractSHA256}
 	}
 	if hint := modelprofile.Active().MeshDegradedHint; hint != "" {
 		payload["mesh_degraded_hint"] = hint

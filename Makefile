@@ -31,6 +31,18 @@ all: build
 FARI_OVERLAY := -overlay=internal/mcp/schedgen/overlay.json
 FARIC ?=
 FARI_WIRE ?= ../fari/wire
+.PHONY: generate-fari-ui check-fari-ui
+# Iterate on presentation code without refreshing the signed-stream snapshot
+# or unrelated decision packages. Ordinary builds use the checked-in renderer.
+generate-fari-ui check-fari-ui:
+	@set -eu; \
+	compiler="$(FARIC)"; \
+	if [ -z "$$compiler" ]; then \
+		compiler="$$(mktemp)"; trap 'rm "$$compiler"' EXIT; \
+		go -C "$(FARI_WIRE)" build -mod=readonly -o "$$compiler" ./cmd/faric; \
+	fi; \
+	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -v internal/server/surfaces
+
 .PHONY: generate-fari sync-fari check-fari build-mcp
 # Explicit maintenance targets. Regular builds need no sibling checkout.
 # Build from the same tree as the runtime snapshot to catch compiler drift.

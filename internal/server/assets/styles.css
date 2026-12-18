@@ -1751,6 +1751,7 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   flex-shrink: 0;
   background: color-mix(in srgb, var(--ink-fg) 18%, transparent);
 }
+.fari-control { display: contents; }
 .progress-style-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1768,6 +1769,56 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 }
 .board-step-bar.is-mini {
   gap: calc(2px * var(--ui-scale));
+}
+/* The Fari mount contains a native progress element and a sibling button
+   group. Keep the Hatch pattern still while retaining its status colors. */
+#sw-step-bar.fari-steps { min-width: 0; }
+#sw-step-bar.fari-steps:empty { display: none; }
+#sw-step-bar.fari-steps .board-step-bar {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(24px, 1fr);
+  gap: min(var(--sp-1), 1px);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+#sw-step-bar.fari-steps .board-step-bar.style-hatch .board-step-seg.is-work::before { animation: none; }
+#sw-step-bar.fari-steps .board-step-bar.style-hatch .board-step-seg.is-work::after { content: none; }
+#sw-step-bar.fari-steps button:focus-visible {
+  outline: 2px solid var(--ink-fg);
+  outline-offset: -2px;
+}
+#sw-step-bar.fari-steps [role="img"] { cursor: default; }
+/* Keyed task strips use passive spans, so provide the motion cues carried by
+   the decorative ps-* children on the legacy strips. */
+#sw-step-bar.fari-steps .board-step-bar.style-pulse .board-step-seg.is-work,
+#sw-step-bar.fari-steps .board-step-bar.style-charge .board-step-seg.is-work,
+#sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-work {
+  animation: ps-eq2 1.5s ease-in-out infinite;
+}
+#sw-step-bar.fari-steps .board-step-bar.style-charge .board-step-seg.is-work {
+  background: linear-gradient(90deg, #4f8cff 0 35%, #38bdf8 35% 68%, #ffffff 68% 76%, #4f8cff 76%);
+  background-size: 200% 100%;
+  animation: ps-chg1 2s steps(1) infinite;
+}
+#sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-work {
+  background: repeating-linear-gradient(90deg, #4f8cff 0 3px, #38bdf8 3px 5px, transparent 5px 7px);
+  background-size: 14px 100%;
+}
+#sw-step-bar.fari-steps .board-step-bar.style-breakout .board-step-seg.is-work {
+  background: repeating-linear-gradient(90deg, #4f8cff 0 5px, #38bdf8 5px 7px, transparent 7px 10px);
+  box-shadow: 0 0 8px color-mix(in srgb, #38bdf8 55%, transparent);
+}
+#sw-step-bar.fari-steps .board-step-bar.style-studio .board-step-seg.is-work::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, #ffffff 70%, transparent), transparent);
+  animation: ps-hatch 1.25s linear infinite;
+}
+#sw-step-bar.fari-steps .board-step-bar:is(.style-pulse,.style-charge,.style-equalizer,.style-breakout,.style-studio,.style-hatch) .board-step-seg { min-width: 0; }
+#sw-step-bar.fari-steps .board-step-bar .board-step-seg { box-sizing: border-box; }
+@media (prefers-reduced-motion: reduce) {
+  #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work,
+  #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work::before,
+  #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work::after { animation: none !important; }
 }
 .board-step-bar:is([data-progress-style="studio"], .style-studio, [data-progress-style="breakout"], .style-breakout, [data-progress-style="equalizer"], .style-equalizer, [data-progress-style="hatch"], .style-hatch) {
   background: color-mix(in srgb, var(--ink-fg) 5%, var(--surface-bg));

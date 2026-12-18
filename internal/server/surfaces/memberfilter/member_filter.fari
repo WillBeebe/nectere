@@ -1,0 +1,32 @@
+fari 4
+
+choice Filter
+    All
+    Working
+end
+
+choice Intent
+    PickAll
+    PickWorking
+end
+
+record Model
+    all     : Bool
+    working : Bool
+    allLabel : Utf8<1,64>
+    workingLabel : Utf8<1,64>
+end
+
+decision update(state: Filter, event: Intent) -> Filter ! {}
+    return match state | event
+        _ | PickAll     -> All
+        _ | PickWorking -> Working
+    end
+end
+
+export surface member_filter(m: Model) emits Intent using update from All
+    group(class="segmented", label="Member state filter")
+        button(class=classes("seg-btn", flag(m.all, "active")), label=m.allLabel, text=m.allLabel, pressed=m.all, activate=PickAll)
+        button(class=classes("seg-btn", flag(m.working, "active")), label=m.workingLabel, text=m.workingLabel, pressed=m.working, activate=PickWorking)
+    end
+end

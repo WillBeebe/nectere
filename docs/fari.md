@@ -4,6 +4,59 @@ Nectere uses Fari to coordinate work over Comlink on one machine and across host
 
 For Go callers, the [public Fari package](../fari/README.md) implements the Fari v0 (`fari/stream/v0`) and v1 (`fari/stream/v1`) frame grammar, decision verification and a binding for accepted Comlink handset calls. `nex_fari` uses `fari/stream/v1` by default. `fari/stream/v0` remains supported for Go callers (`fari.New`) and legacy citations.
 
+The browser dashboard uses [five Fari 4 surfaces](#render-task-progress-with-fari-4) for task selection, board, member and note filters, and progress style.
+
+## Render task progress with Fari 4
+
+Open a swarm with tasks in a rebuilt Nectere daemon. Click a segment to select and focus its task. Select another to switch tasks. Click the current task again or dismiss the inspector with Escape to clear selection. The default mode is `steps` for all six styles.
+
+### What runs where
+
+- Each [surface package](../internal/server/surfaces) includes its Fari source, manifest, generated Go and tests. The Fari `decision` defines the state transition. The view chooses labels, classes, pressed states and typed intents. The progress strip calls `use segment(s)` inside its keyed loop. The compiler checks and expands the component before emitting the plan.
+- The [control adapter](../internal/server/assets/js/05_fari_controls.js) reads the existing store so a change made elsewhere appears in the controls. It translates domain values into plan fields and commits transitions to the shared store. The [application runtime](../internal/server/assets/js/03_fari_application.js) validates effect names against the machine's intent type. A style selection takes effect locally before its preference save. While a save runs, only the most recent pending save is kept. Scope changes and teardown invalidate queued work.
+- The [renderer](../internal/server/assets/js/03_fari_surface.js) validates inputs, coalesces frames, skips unchanged models and reuses keyed rows whose inputs are unchanged. CSS supplies the visual styles. The shared store, API calls, graph, navigation, other panels and browser runtime still use JavaScript.
+
+The four controls load as part of `/app-fari.js` at dashboard startup. Their generated plans are linked into both live and embedded bundles. Use `window.__nectere.fariControls.status()` to see mounted controls. Set `NECTERE_FARI_UI=off` to restore the previous progress strip. The four controls remain active in every mode.
+
+### How selection works
+
+The [Fari source](../internal/server/surfaces/tasksteps/task_steps.fari) defines both the selection rule and the view. The clause `using update from Empty` connects them.
+
+```fari
+decision update(state: Selection, event: Intent) -> Selection ! {}
+    return match state | event
+        _             | ClearSelection    -> Empty
+        Empty         | ToggleTask(id, _) -> Selected(id)
+        Selected(old) | ToggleTask(id, _) -> if old == id then Empty else Selected(id)
+    end
+end
+```
+
+The compiler produces [a Go package](../internal/server/surfaces/tasksteps/task_steps_gen.go) with typed `InitialState` and `Update` functions alongside `Render`, `Present` and `PlanJSON`. The same decision becomes a table indexed by state and event tags in the `fari.html/2` plan. Task IDs travel as payloads, so adding tasks never enlarges the table. View-only plans still use `fari.html/1`.
+
+1. The dashboard uses the SHA-256 value from health to verify `/assets/fari/task-steps.v2.json`. The plan contains no private task data.
+2. The [adapter](../internal/server/assets/js/05_task_steps.js) maps at most 64 segments to local handles. It verifies swarm identity, binding key and task generation before delivering a click. Summary segments have no actions.
+3. The [browser runtime](../internal/server/assets/js/03_fari_surface.js) evaluates `machine.update(previous, event)` locally. The adapter reads the current selection from the shared store at event time, so a graph selection or a remount cannot leave a second copy out of sync.
+4. The dashboard applies the result to the inspector and graph. The Fari view updates the pressed state and classes on keyed buttons. Rendering produces no events.
+
+Use `NECTERE_FARI_UI=compare` to check statuses, bindings and hypothetical transitions while the original renderer owns the strip. Inspect `window.__nectere._swarmInternals.fariSteps?.status()` for applied transitions, comparisons, mismatches, mount and fallback state. Plan verification requires Web Crypto. A missing, incompatible or invalid plan leaves the original strip usable.
+
+See the [browser benchmark](../benchmarks/ui-memory/fari-steps.md) for memory, DOM reuse and timing measurements.
+
+### Change the decision or view
+
+The generated Go package is sufficient for ordinary builds. Regeneration uses the Fari checkout at `../fari/wire`, configurable with `FARI_WIRE`, or an explicit `FARIC` executable with component and state machine support. The manifest pins the expected ABI. From the Nectere root run these targets after editing the surface.
+
+```sh
+make generate-fari-ui
+make check-fari-ui
+go test ./internal/faribuild ./internal/server/... -run 'Test(HTMLAuto|TaskSteps|Fari)'
+```
+
+Rebuild the daemon to pick up a new plan, even when serving live JavaScript. For the full browser test, point `NECTERE_TEST_CHROME` at a Chrome or Chromium executable and run `go test -count=1 ./internal/server -run '^Test(TaskSteps|FariReference)Dashboard$'`. The tests use isolated servers and temporary swarms to check both embedded and live bundles.
+
+The [original design](plans/fari-ui.md) and [view fixture](plans/fari-ui/contract.json) document the first layout. The [transition test](../internal/server/task_steps_test.go) checks independently generated Go and browser results against the same rendered bindings. The compiler accepts one terminal surface and one bounded loop. A machine requires distinct state and event choices, a starting variant without fields and an exhaustive pure decision. The limits are 256 state/event pairs and eight nested comparisons. The host owns storage, authorization and effects.
+
 ## Coordination over Comlink
 
 Nectere sends a command as a Fari operation. The first 16-bit token identifies the verb, such as `task_dispatch`, `work_report` or `witness_review`. The remaining tokens spell typed fields. The [vocabulary](../internal/coordination/vocabulary.go) and [grammar](../internal/coordination/grammar.go) preserve the full content, integer precision and exact spelling of signed data. Both endpoints use the same vocabulary digest. The receiving endpoint verifies the signed stream before applying the command. Nexum still checks membership, leases, decision rights and proofs.

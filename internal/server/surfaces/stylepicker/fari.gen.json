@@ -1,0 +1,11 @@
+{
+  "package": "stylepicker",
+  "programs": [
+    {
+      "source": "style_picker.fari",
+      "target": "go_html",
+      "abi": "fari.html/2",
+      "output": "style_picker_gen.go"
+    }
+  ]
+}

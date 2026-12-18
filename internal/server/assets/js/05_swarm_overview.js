@@ -555,116 +555,74 @@
     hide('sw-ov-ws-layout-pill', scope !== 'workspace');
   }
 
+  // Both renderers consume the same bounded projection. Group priority and
+  // attention/lineage policy belong to the dashboard, not the HTML host.
+  function stepRows(tasks, fallback, bucketOf, selected) {
+    const count = tasks.length || fallback.length;
+    const size = Math.min(STEP_BAR_CAP, count);
+    const rows = [];
+    for (let i = 0; i < size; i++) {
+      const start = Math.floor(i * count / size);
+      const end = Math.floor((i + 1) * count / size);
+      if (size === count) {
+        const task = tasks[i];
+        const bucket = task ? bucketOf(task) : fallback[i];
+        const label = task
+          ? `${humanizeTaskTitle(task.name)} (${task.name})${task.assignee ? ` — @${task.assignee}` : ''} · ${task.status || 'pending'}`
+          : `Step ${i + 1} · ${bucket}`;
+        rows.push({ task, bucket, label, selected: Boolean(task && selected === task.name) });
+        continue;
+      }
+      const counts = { failed: 0, blocked: 0, running: 0, waiting: 0, pending: 0, ok: 0 };
+      let representative, picked, best = STEP_PRIORITY.length;
+      for (let j = start; j < end; j++) {
+        const t = tasks[j];
+        const raw = t ? bucketOf(t) : fallback[j];
+        const bucket = Object.prototype.hasOwnProperty.call(counts, raw) ? raw : 'pending';
+        counts[bucket]++;
+        if (t && selected === t.name) picked = t;
+        const rank = STEP_PRIORITY.indexOf(bucket);
+        if (rank < best) { best = rank; representative = t; }
+      }
+      const task = picked || representative;
+      const parts = STEP_PRIORITY.filter(k => counts[k]).map(k => `${counts[k]} ${k}`);
+      const label = `${end - start} steps (${parts.join(', ')})` + (task ? ` — click to inspect ${task.name}` : '');
+      rows.push({ task, bucket: STEP_PRIORITY[best], label, selected: Boolean(picked), grouped: true });
+    }
+    return rows;
+  }
+
   function renderSwarmStepBar(allTasks, pendingSet, lineage, progArg = null) {
     const bar = qs('sw-step-bar');
     if (!bar) return;
-    const prog = progArg || (view().activeSwarm ? computeEffectiveProgress(view().activeSwarm) : null);
-    const effTasks = prog
-      ? prog.effectiveTasks
-      : (allTasks || []).filter((t) => {
-        const hasAttn = Boolean(t?.assignee && pendingSet?.has?.(t.assignee));
-        if (hasAttn) return true;
-        const b = effectiveTaskBucket(t, false, lineage);
-        return !isGhostStatus(t?.status) && !isGhostStatus(b);
-      });
-    const fallbackBuckets = (!effTasks.length && prog?.taskBuckets?.length) ? prog.taskBuckets : [];
-    const segCount = effTasks.length || fallbackBuckets.length;
-    if (!segCount) {
+    const { activeSwarm: sw, selectedSwarmItem: sel } = view();
+    const prog = progArg || (sw ? computeEffectiveProgress(sw) : null);
+    const hasAttention = t => Boolean(t?.assignee && pendingSet?.has?.(t.assignee));
+    const tasks = prog ? prog.effectiveTasks : (allTasks || []).filter(t =>
+      hasAttention(t) || (!isGhostStatus(t?.status) && !isGhostStatus(effectiveTaskBucket(t, false, lineage))));
+    const bucketOf = prog ? prog.bucketOf : t => effectiveTaskBucket(t, hasAttention(t), lineage);
+    const pct = prog ? prog.pct : Math.round(100 * tasks.filter(t => t.status === 'accepted').length / (tasks.length || 1));
+    const style = N.ui?.getProgressStyle?.() || 'breakout';
+    const rows = stepRows(tasks, prog?.taskBuckets || [], bucketOf, sel?.kind === 'task' ? sel.id : '');
+    if (C.fariSteps?.render(bar, sw, style, pct, rows)) return;
+    if (!rows.length) {
       domKeyCache?.delete?.(bar);
       bar.classList.add('hidden');
       bar.innerHTML = '';
-      bar.setAttribute('aria-valuenow', String(prog ? prog.pct : 0));
-      return;
-    }
-    const selItem = view().selectedSwarmItem;
-    const done = prog ? prog.accepted : effTasks.filter((t) => t.status === 'accepted').length;
-    const denom = prog ? (prog.effectiveTotal || segCount) : effTasks.length;
-    const pct = prog ? prog.pct : Math.min(100, Math.round((done / denom) * 100));
-    const selName = selItem?.kind === 'task' ? selItem.id : '';
-    const style = N.ui?.getProgressStyle?.() || 'breakout';
-    const swId = view().activeSwarm?.swarm_id || '';
-    if (effTasks.length && effTasks.length <= STEP_BAR_CAP) {
-      const segData = effTasks.map((t) => {
-        const b = prog ? prog.bucketOf(t) : effectiveTaskBucket(t, Boolean(t.assignee && pendingSet?.has?.(t.assignee)), lineage);
-        return { t, b, stCls: stepSegClassForBucket(b) };
-      });
-      const sig = `${swId}|t|${segCount}|${pct}|${selName}|${style}|${segData.map((s) => `${s.t.name}:${s.b}`).join(',')}`;
-      if (sameDomKey?.(bar, 'stepbar', sig)) return;
-      bar.className = `board-step-bar style-${style}`;
-      bar.dataset.progressStyle = style;
       bar.setAttribute('aria-valuenow', String(pct));
-      bar.style.gridTemplateColumns = `repeat(${segCount}, minmax(0, 1fr))`;
-      bar.innerHTML = segData.map(({ t, stCls }, idx) => {
-        const sel = selName === t.name ? ' is-selected' : '';
-        const tip = `${humanizeTaskTitle(t.name)} (${t.name})${t.assignee ? ` — @${t.assignee}` : ''} · ${t.status || 'pending'}`;
-        return `<button type="button" class="board-step-seg ${stCls}${sel}" data-step-task="${esc(t.name)}" title="${esc(tip)}" aria-label="${esc(tip)}">${buildStepBarInnerHtml(stCls, style, idx)}</button>`;
-      }).join('');
       return;
     }
-    if (effTasks.length > STEP_BAR_CAP) {
-      const cap = STEP_BAR_CAP;
-      const groups = [];
-      for (let i = 0; i < cap; i += 1) {
-        const start = Math.floor((i * effTasks.length) / cap);
-        const end = Math.floor(((i + 1) * effTasks.length) / cap);
-        if (end <= start) continue;
-        const counts = { failed: 0, blocked: 0, running: 0, waiting: 0, pending: 0, ok: 0 };
-        let repTask = effTasks[start];
-        let repRank = 99;
-        let hasSel = false;
-        for (let j = start; j < end; j += 1) {
-          const t = effTasks[j];
-          const b = prog ? prog.bucketOf(t) : effectiveTaskBucket(t, Boolean(t.assignee && pendingSet?.has?.(t.assignee)), lineage);
-          const norm = counts[b] !== undefined ? b : 'pending';
-          counts[norm] += 1;
-          if (selName && t.name === selName) { hasSel = true; repTask = t; }
-          const r = STEP_PRIORITY.indexOf(norm);
-          if (!hasSel && r >= 0 && r < repRank) { repRank = r; repTask = t; }
-        }
-        let dominant = 'ok';
-        for (const p of STEP_PRIORITY) {
-          if (counts[p] > 0) { dominant = p; break; }
-        }
-        groups.push({ repTask, counts, count: end - start, b: dominant, stCls: stepSegClassForBucket(dominant), hasSel });
-      }
-      const sig = `${swId}|tg|${segCount}|${pct}|${selName}|${style}|${groups.map((g) => `${g.b}:${g.count}:${g.hasSel ? 1 : 0}`).join(',')}`;
-      if (sameDomKey?.(bar, 'stepbar', sig)) return;
-      bar.className = `board-step-bar style-${style}`;
-      bar.dataset.progressStyle = style;
-      bar.setAttribute('aria-valuenow', String(pct));
-      bar.style.gridTemplateColumns = `repeat(${groups.length}, minmax(0, 1fr))`;
-      bar.innerHTML = groups.map((g, idx) => {
-        const parts = STEP_PRIORITY.filter((k) => g.counts[k] > 0).map((k) => `${g.counts[k]} ${k}`);
-        const tip = `${g.count} steps (${parts.join(', ')}) — click to inspect ${g.repTask.name}`;
-        return `<button type="button" class="board-step-seg ${g.stCls}${g.hasSel ? ' is-selected' : ''}" data-step-task="${esc(g.repTask.name)}" title="${esc(tip)}" aria-label="${esc(tip)}">${buildStepBarInnerHtml(g.stCls, style, idx)}</button>`;
-      }).join('');
-      return;
-    }
-    const visBuckets = fallbackBuckets.length <= STEP_BAR_CAP ? fallbackBuckets : (() => {
-      const out = [];
-      for (let i = 0; i < STEP_BAR_CAP; i += 1) {
-        const start = Math.floor((i * fallbackBuckets.length) / STEP_BAR_CAP);
-        const end = Math.floor(((i + 1) * fallbackBuckets.length) / STEP_BAR_CAP);
-        let best = 'ok';
-        let bestR = 99;
-        for (let j = start; j < end; j += 1) {
-          const b = fallbackBuckets[j] || 'pending';
-          const r = STEP_PRIORITY.indexOf(b);
-          if (r >= 0 && r < bestR) { bestR = r; best = b; }
-        }
-        out.push(best);
-      }
-      return out;
-    })();
-    const sig = `${swId}|fb|${segCount}|${pct}|${style}|${visBuckets.join(',')}`;
+    const sig = JSON.stringify([sw?.swarm_id, pct, style, rows.map(r => [r.task?.name, r.bucket, r.selected, r.label])]);
     if (sameDomKey?.(bar, 'stepbar', sig)) return;
     bar.className = `board-step-bar style-${style}`;
     bar.dataset.progressStyle = style;
     bar.setAttribute('aria-valuenow', String(pct));
-    bar.style.gridTemplateColumns = `repeat(${visBuckets.length}, minmax(0, 1fr))`;
-    bar.innerHTML = visBuckets.map((b, idx) => {
-      const stCls = stepSegClassForBucket(b);
-      return `<span class="board-step-seg ${stCls}">${buildStepBarInnerHtml(stCls, style, idx)}</span>`;
+    bar.style.gridTemplateColumns = `repeat(${rows.length}, minmax(0, 1fr))`;
+    bar.innerHTML = rows.map(({ task, bucket, label, selected }, idx) => {
+      const stCls = stepSegClassForBucket(bucket);
+      const decoration = buildStepBarInnerHtml(stCls, style, idx);
+      if (!task) return `<span class="board-step-seg ${stCls}">${decoration}</span>`;
+      return `<button type="button" class="board-step-seg ${stCls}${selected ? ' is-selected' : ''}" data-step-task="${esc(task.name)}" title="${esc(label)}" aria-label="${esc(label)}">${decoration}</button>`;
     }).join('');
   }
 

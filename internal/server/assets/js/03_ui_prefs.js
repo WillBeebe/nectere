@@ -386,15 +386,6 @@
     });
   }
 
-  function syncProgressStyleButtons(style) {
-    const activeStyle = normalizeProgressStyle(style);
-    document.querySelectorAll('[data-pref-progress-style]').forEach((btn) => {
-      const active = btn.dataset.prefProgressStyle === activeStyle;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-pressed', String(active));
-    });
-  }
-
   function syncGraphBgTextureUI(tex) {
     const activeTex = normalizeGraphBgTexture(tex === undefined ? getGraphBgTexture() : tex);
     if (typeof document === 'undefined') return activeTex;
@@ -534,7 +525,6 @@
     }
     prefs.progressStyle = next;
     writeLocalProgressStyle(next);
-    syncProgressStyleButtons(next);
     if (!opts.fromServer || next !== prev) {
       N.swarm?.onPrefsChanged?.();
     }
@@ -883,7 +873,6 @@
         }
         if (styleChanged) {
           writeLocalProgressStyle(nextPrefs.progressStyle);
-          syncProgressStyleButtons(nextPrefs.progressStyle);
         }
         if (policyChanged) {
           writeLocalMeshPlacementPolicy(nextPrefs.meshPlacementPolicy);
@@ -930,7 +919,6 @@
     bindStoreSubscriptions();
     syncModelIconPackButtons(getModelIconPack());
     syncGraphOrientationButtons(getGraphOrientation());
-    syncProgressStyleButtons(getProgressStyle());
     const initTexture = getGraphBgTexture();
     syncGraphBgTextureUI(initTexture);
     const curGridTex = (N.livingGrid && typeof N.livingGrid.getTexture === 'function')
@@ -976,14 +964,6 @@
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         setModelIconPack(btn.dataset.prefIconPack);
-      });
-    });
-    document.querySelectorAll('[data-pref-progress-style]').forEach((btn) => {
-      if (btn.dataset.prefBound === '1') return;
-      btn.dataset.prefBound = '1';
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        setProgressStyle(btn.dataset.prefProgressStyle);
       });
     });
     document.querySelectorAll('[data-pref-graph-texture]').forEach((btn) => {
@@ -1069,7 +1049,6 @@
     applyUIScaleDOM,
     syncModelIconPackButtons,
     syncGraphOrientationButtons,
-    syncProgressStyleButtons,
     syncGraphBgTextureUI,
     syncMeshPlacementPolicyControls,
     syncPlasmaBrightnessControls,

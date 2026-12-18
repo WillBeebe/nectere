@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,49 @@ func TestDiscoverPicksUpRepoManifests(t *testing.T) {
 	if triv.Package != "trivial" || triv.Func != "Decide" || triv.Route != "/decide" {
 		t.Fatalf("unexpected trivial target metadata: %+v", triv)
 	}
+	steps := byOut["internal/server/surfaces/tasksteps/task_steps_gen.go"]
+	if steps.Kind != "go_html" || steps.ABI != "fari.html/2" || steps.Package != "tasksteps" || steps.Func != "" || steps.Route != "" {
+		t.Fatalf("unexpected task steps metadata: %+v", steps)
+	}
+}
+
+func TestHTMLAutoOnlyFallsBackForOldPathCompiler(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell compiler stub")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "faric")
+	t.Setenv("FARIC", "")
+	t.Setenv("PATH", dir)
+	writeStub := func(message string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho '"+message+"' >&2\nexit 2\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStub("flag provided but not defined: -html\nUsage of faric go:")
+	targets, err := LoadManifest("../server/surfaces/tasksteps/fari.gen.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := targets[0]
+	wrong := target
+	wrong.ABI = "fari.html/1"
+	if err := VerifyDigest(wrong); err == nil || !strings.Contains(err.Error(), "FariABI") {
+		t.Fatalf("accepted an incompatible surface: %v", err)
+	}
+	if res, err := SyncTarget(target, Options{Auto: true, Check: true}); err != nil || res.Action != "verified-digest" {
+		t.Fatalf("expected source digest verification: %+v, %v", res, err)
+	}
+	for _, opts := range []Options{{Check: true}, {Auto: true, Faric: path}} {
+		if _, err := SyncTarget(target, opts); !errors.Is(err, errHTMLUnavailable) {
+			t.Fatalf("unexpected explicit compiler fallback: %v", err)
+		}
+	}
+	writeStub("F4-TYPE invalid model")
+	if _, err := SyncTarget(target, Options{Auto: true}); err == nil || !strings.Contains(err.Error(), "F4-TYPE") {
+		t.Fatalf("unexpected fallback on source error: %v", err)
+	}
 }
 
 func TestManifestValidation(t *testing.T) {
@@ -45,6 +89,14 @@ func TestManifestValidation(t *testing.T) {
 		name     string
 		manifest string
 	}{
+		{
+			name:     "unknown surface ABI",
+			manifest: `{"package":"p","programs":[{"source":"a.fari","target":"go_html","abi":"fari.html/3","output":"a_gen.go"}]}`,
+		},
+		{
+			name:     "ABI on a library",
+			manifest: `{"package":"p","programs":[{"source":"a.fari","abi":"fari.html/2","output":"a_gen.go"}]}`,
+		},
 		{
 			name:     "empty_programs",
 			manifest: `{"package":"p","programs":[]}`,
@@ -76,6 +128,18 @@ func TestManifestValidation(t *testing.T) {
 		{
 			name:     "invalid_route",
 			manifest: `{"package":"p","programs":[{"source":"a.fari","route":"decide","output":"a_gen.go"}]}`,
+		},
+		{
+			name:     "unknown_target",
+			manifest: `{"package":"p","programs":[{"source":"a.fari","target":"html","output":"a_gen.go"}]}`,
+		},
+		{
+			name:     "html_route",
+			manifest: `{"package":"p","programs":[{"source":"a.fari","target":"go_html","route":"/x","output":"a_gen.go"}]}`,
+		},
+		{
+			name:     "html_func",
+			manifest: `{"package":"p","programs":[{"source":"a.fari","target":"go_html","func":"Run","output":"a_gen.go"}]}`,
 		},
 	}
 

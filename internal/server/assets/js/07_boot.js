@@ -326,6 +326,18 @@
       }
     }
   }
+  // Controls are part of the dashboard. The strip has a separate rollback
+  // switch. Neither a late script nor a stale health response owns a page.
+  let surfaceRevision = 0;
+  async function configureSurface(config) {
+    const revision = ++surfaceRevision;
+    if (qs('fari-style_picker') || config?.mode === 'steps' || config?.mode === 'compare') {
+      if (!await ensureChunk('fari')) return;
+    }
+    if (streamTornDown || revision !== surfaceRevision) return;
+    N.fariControls?.start();
+    N._swarmInternals?.fariSteps?.configure(config);
+  }
   async function refreshHealth(force = false, opts = {}) {
     const explicitMesh = Boolean(opts && opts.mesh === 'explicit');
     if (explicitMesh) void refreshFederationPeers(true);
@@ -340,6 +352,7 @@
       } else {
         S.health = h;
       }
+      if (!streamTornDown) void configureSurface(h.fari_ui);
       lastHealthAt = Date.now();
       const swTxt = `${h.active_swarms || 0} active swarm${h.active_swarms === 1 ? '' : 's'}`;
       const mode = getHealth().streamMode === 'sse' ? 'Live event stream' : 'Polling every 1.5s';
@@ -979,6 +992,7 @@
     const occluded = isUiOccluded();
     if (occluded === wasOccluded) return;
     wasOccluded = occluded;
+    N._swarmInternals?.fariSteps?.setVisible(!occluded);
     if (occluded) {
       clearSseTimers();
       clearElapsedTimer();
@@ -994,6 +1008,9 @@
   };
   const teardownStream = () => {
     streamTornDown = true;
+    surfaceRevision++;
+    N.fariControls?.stop();
+    N._swarmInternals?.fariSteps?.configure(null);
     cancelColdCacheShed();
     clearSseTimers();
     stopBootTimersAndObservers();
@@ -1003,6 +1020,7 @@
   window.addEventListener('pageshow', (e) => {
     if (!e.persisted || isUiOccluded()) return;
     streamTornDown = false;
+    void configureSurface(getHealth().data?.fari_ui);
     cancelColdCacheShed();
     wasOccluded = false;
     bindSwPopObserver();
@@ -1016,6 +1034,7 @@
   window.sidecar?.onHostVisibilityChange?.(handleVisibilityChange);
   if (wasOccluded) scheduleColdCacheShed();
   N.runPlayback?.bind();
+  void configureSurface();
   N.api.getDriver?.().catch(() => {});
   refreshHealth(true);
   loadModels();

@@ -1181,9 +1181,6 @@
   function syncFilterControlsDom(vArg = null) {
     const v = vArg || view();
     syncSegActiveDom('data-ov-mode', 'ovMode', v.overviewMode || 'graph');
-    syncSegActiveDom('data-board-kind', 'boardKind', v.boardKind || 'all');
-    syncSegActiveDom('data-mem-state', 'memState', v.memberStateFilter || 'all');
-    syncSegActiveDom('data-bb-kind', 'bbKind', v.bbKind || '');
     const syncInput = (id, val) => {
       const el = qs(id);
       if (el && document.activeElement !== el && el.value !== val) el.value = val;

@@ -1058,9 +1058,11 @@
     const v = view();
     clearInspectorDom();
     if (!v.selectedSwarmItem) return false;
-    if (hasStore()) dispatch(N.actions.itemSelected(null));
-    else C.S.selectedSwarmItem = null;
-    ensureGraph().setSelectedKey(null);
+    if (!C.fariSteps?.clearSelection()) {
+      if (hasStore()) dispatch(N.actions.itemSelected(null));
+      else C.S.selectedSwarmItem = null;
+      ensureGraph().setSelectedKey(null);
+    }
     if (!isStoreSubscribed()) {
       renderSwarmDetailInspector();
       if (v.overviewMode === 'list') renderSwarmList(v.activeSwarm);
@@ -1550,12 +1552,10 @@
     if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
     const toolbar = qs('members-toolbar');
     const tbKey = `${allM.length}:${workingCount}:${workerCount}:${verifierCount}:${stF}:${q}`;
+    // A control may have remounted even if the toolbar itself is unchanged.
+    N.fariControls?.setMemberCounts(allM.length, workingCount);
     if (!sameDomKey(toolbar || list, 'membar', tbKey)) {
       hide('members-toolbar', allM.length <= 4 && stF === 'all' && !q);
-      const allBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="all"]') || document.querySelector?.('[data-mem-state="all"]');
-      const workBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="working"]') || document.querySelector?.('[data-mem-state="working"]');
-      if (allBtn) allBtn.textContent = allM.length > 4 ? `All (${allM.length})` : 'All';
-      if (workBtn) workBtn.textContent = allM.length > 4 ? `Working (${workingCount})` : 'Working';
       if (toolbar && allM.length > 4 && typeof document?.createElement === 'function') {
         let roleEl = qs('members-role-summary');
         if (!roleEl) {

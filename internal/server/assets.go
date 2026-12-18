@@ -56,6 +56,8 @@ var appJSManifest = []appJSFamily{
 		name: "ui",
 		modules: []string{
 			"assets/js/03_ui.js",
+			"assets/js/03_fari_surface.js",
+			"assets/js/03_fari_application.js",
 			"assets/js/03_sound_picker.js",
 			"assets/js/03_ui_prefs.js",
 		},
@@ -82,6 +84,8 @@ var appJSManifest = []appJSFamily{
 			"assets/js/05_swarm_outcome.js",
 			"assets/js/05_example_plan.js",
 			"assets/js/05_swarm_overview.js",
+			"assets/js/05_task_steps.js",
+			"assets/js/05_fari_controls.js",
 			"assets/js/05_swarm_panels.js",
 			"assets/js/05_swarm_peers.js",
 			"assets/js/05_swarm_timeline.js",
@@ -142,6 +146,15 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/07_flight.js",
 			"assets/js/07_playback.js",
 			"assets/js/07_boot.js",
+		},
+	},
+	{
+		name: "app-fari.js",
+		modules: []string{
+			"assets/js/03_fari_surface.js",
+			"assets/js/03_fari_application.js",
+			"assets/js/05_task_steps.js",
+			"assets/js/05_fari_controls.js",
 		},
 	},
 	{
@@ -259,11 +272,7 @@ func buildAppJSBundleFromFS(fsys fs.FS, modules []string) []byte {
 			log.Printf("[nectere/error] missing embedded asset %s: %v", name, err)
 			continue
 		}
-		fmt.Fprintf(&buf, "\n/* --- %s --- */\n", filepath.Base(name))
-		buf.Write(b)
-		if len(b) == 0 || b[len(b)-1] != '\n' {
-			buf.WriteByte('\n')
-		}
+		linkAppModule(&buf, name, b)
 	}
 	return buf.Bytes()
 }
@@ -1065,11 +1074,7 @@ func buildAppJSFromDirModules(assetsDir string, modules []string) ([]byte, error
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(&buf, "\n/* --- %s --- */\n", filepath.Base(name))
-		buf.Write(b)
-		if len(b) == 0 || b[len(b)-1] != '\n' {
-			buf.WriteByte('\n')
-		}
+		linkAppModule(&buf, name, b)
 	}
 	return buf.Bytes(), nil
 }
