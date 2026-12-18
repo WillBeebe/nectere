@@ -251,7 +251,7 @@ func buildHostCandidates(eval *cascadeEvalContext, models []lsclient.ModelInfo, 
 		}
 		if eval != nil {
 			if bv := eval.bucketOfModel(m); bv != nil {
-				bucketFrozen = eval.isBucketFrozenForFloor(bv, DefaultHardQuotaFloorPct)
+				bucketFrozen = eval.isBucketFrozenForFloor(bv, HardQuotaFloorPctForFamily(bv.meta.Family)) || isBucketRateLimited429(bv)
 				recent429s = bv.recent429s
 				if !quotaKnown && bv.quotaKnown {
 					quotaKnown, quotaPct = true, bv.quotaPct
@@ -630,7 +630,7 @@ func isCodexModelHealthy(eval *cascadeEvalContext, m lsclient.ModelInfo, allowDe
 	var recent429s int
 	if eval != nil {
 		if bv := eval.bucketOfModel(m); bv != nil {
-			bucketFrozen = eval.isBucketFrozenForFloor(bv, DefaultHardQuotaFloorPct)
+			bucketFrozen = eval.isBucketFrozenForFloor(bv, HardQuotaFloorPctForFamily(bv.meta.Family)) || isBucketRateLimited429(bv)
 			recent429s = bv.recent429s
 		}
 		degraded = eval.cong.IsDegraded(m.ModelEnum, m.Label)
@@ -750,7 +750,8 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 			name:         "codex-" + targetTier,
 			primaryEnum:  best.ModelEnum,
 			primaryAlias: best.ModelEnum,
-			hardFloorPct: DefaultHardQuotaFloorPct,
+			hardFloorPct: HardQuotaFloorPctForFamily("openai"),
+			hardFloorSet: true,
 		}, dec)
 		if dec.Operator == "sticky_keep" {
 			if current != req.CurrentEnum {
@@ -852,7 +853,7 @@ func codexRecoveryCandidates(eval *cascadeEvalContext, models []lsclient.ModelIn
 	for _, model := range models {
 		rank, codex := InferCodexModelRank(model.Label, model.ModelEnum, "")
 		if codex && strings.TrimSpace(model.ModelEnum) != "" && (maxRank <= 0 || rank <= maxRank) &&
-			eval.isModelAvailableForQuotaClass(model, quotaClass, role, DefaultHardQuotaFloorPct, false, false) {
+			eval.isModelAvailableForQuotaClass(model, quotaClass, role, eval.hardFloorForModel(model), false, false) {
 			available = append(available, model)
 		}
 	}
@@ -880,7 +881,7 @@ func codexRecoveryModel(eval *cascadeEvalContext, models []lsclient.ModelInfo, q
 	for _, model := range models {
 		effort, ok := catalogRouteEffort(model, query)
 		if !ok || eval.cong.IsDegraded(model.ModelEnum, model.Label) ||
-			!eval.isModelAvailableForQuotaClass(model, quotaClass, role, DefaultHardQuotaFloorPct, false, false) {
+			!eval.isModelAvailableForQuotaClass(model, quotaClass, role, eval.hardFloorForModel(model), false, false) {
 			continue
 		}
 		enum := codexEnumWithTierEffort(model, CostTierFromRank(InferModelCostRank(model.Label, model.ModelEnum, "")))

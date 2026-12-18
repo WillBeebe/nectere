@@ -406,7 +406,9 @@ func resolveOpenCodeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Ca
 		name:         "opencode-" + targetTier,
 		primaryEnum:  best.ModelEnum,
 		primaryAlias: best.ModelEnum,
-		hardFloorPct: DefaultHardQuotaFloorPct,
+		hardFloorPct: HardQuotaFloorPctForFamily(dec.Family),
+		hardFloorSet: true,
+		isAnthropic:  placement.Is3PQuotaFamily(dec.Family),
 	}, dec)
 	if stuck.Operator == "sticky_keep" {
 		if cp := InferOpenCodeCheckpoint(stuck.Resolved.Label, stuck.Resolved.Enum, stuck.Alias); cp != "" {

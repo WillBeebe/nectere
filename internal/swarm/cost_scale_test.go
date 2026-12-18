@@ -144,9 +144,13 @@ func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
 	wantEq(t, qc.Window("google"), 6, "additive increase")
 	now = now.Add(3 * time.Second)
 	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh, QuotaKnown: true, QuotaPct: 12}, {Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(10 * time.Second).Format(time.RFC3339)}})
-	wantTrue(t, qc.Window("google") == 6 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "12%% above 4%% soft floor must not shrink window")
+	wantTrue(t, qc.Window("google") == 6 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "12%% above floor must not shrink window")
 	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh, QuotaKnown: true, QuotaPct: 3.5}, {Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(10 * time.Second).Format(time.RFC3339)}})
-	wantTrue(t, qc.Window("google") == 3 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "unexpected low-quota / freeze state")
+	wantTrue(t, qc.Window("google") == 6 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "default 0%% non-3P soft floor must keep google window at 6 while anthropic stays frozen")
+	t.Setenv(EnvSoftQuotaFloorPct, "4")
+	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh, QuotaKnown: true, QuotaPct: 3.5}, {Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(10 * time.Second).Format(time.RFC3339)}})
+	wantTrue(t, qc.Window("google") == 3 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "unexpected low-quota / freeze state under explicit 4%% soft floor")
+	t.Setenv(EnvSoftQuotaFloorPct, "")
 	for _, sc := range []struct{ cur, want string }{{"opus-high", "pro-next"}, {"opus-medium", "alpha-high"}, {"opus-low", "flash-next"}, {"alpha-high", ""}} {
 		wantEq(t, SpilloverModel(sc.cur, "", qc), sc.want, sc.cur)
 	}
@@ -216,6 +220,7 @@ func TestResolveLiteWithCascade_SpilloverAndExplicitPins(t *testing.T) {
 		wantEq(t, LiteQuotaFloorPct(), tc.want, tc.env)
 	}
 	ls := newFakeSwarmLS()
+	// Explicit NECTERE_LITE_QUOTA_FLOOR_PCT=5 from the last table entry drives 5% spillover cases.
 	for _, tc := range []struct {
 		name, wantEnum, wantAl, wantNoteSub string
 		wantEmptyNote                       bool
@@ -231,6 +236,16 @@ func TestResolveLiteWithCascade_SpilloverAndExplicitPins(t *testing.T) {
 		ls.setModels(tc.models)
 		res, al, note, err := ResolveLiteWithCascade(ctx, ls, "flash-lite")
 		wantTrue(t, err == nil && res.Enum == tc.wantEnum && al == tc.wantAl && (!tc.wantEmptyNote || note == "") && (tc.wantEmptyNote || note != "") && (tc.wantNoteSub == "" || strings.Contains(strings.ToLower(note), tc.wantNoteSub)), "%s: got res=%+v al=%q note=%q err=%v", tc.name, res, al, note, err)
+	}
+	// Default 0% lite floor: 0.5% stays on flash-lite, 0% spills to flash-next.
+	t.Setenv(EnvLiteQuotaFloorPct, "")
+	ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 0.5), mkInfo("Gemini Flash Next", synthCodeFlashNext, 80)})
+	if res, al, note, err := ResolveLiteWithCascade(ctx, ls, "flash-lite"); err != nil || res.Enum != synthCodeLite || al != "flash-lite" || note != "" {
+		t.Fatalf("default 0%% lite floor at 0.5%% = (%+v,%q,%q,%v)", res, al, note, err)
+	}
+	ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 0), mkInfo("Gemini Flash Next", synthCodeFlashNext, 80)})
+	if res, al, note, err := ResolveLiteWithCascade(ctx, ls, "flash-lite"); err != nil || res.Enum != synthCodeFlashNext || al != "flash-next" || note == "" {
+		t.Fatalf("default 0%% lite floor at 0%% = (%+v,%q,%q,%v)", res, al, note, err)
 	}
 	for _, q := range []string{"flash-lite", "flash-lite-highest", "flash-lite-high", "lite", "  LITE  "} {
 		wantTrue(t, IsLiteCascadeQuery(q), "IsLiteCascadeQuery(%q) = false", q)

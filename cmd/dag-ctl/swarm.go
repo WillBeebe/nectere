@@ -15,7 +15,7 @@ import (
 
 func cmdSwarm(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|quota|routing|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review> ...")
+		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|quota|routing|stats|board|tree|verify|prune|finish|graphs|wake-schedule|work-report|wait|blackboard-put|board-post|witness-review> ...")
 		os.Exit(1)
 	}
 	sub := args[0]
@@ -101,6 +101,8 @@ func cmdSwarm(args []string) {
 		if err := cmdSwarmRouting(rest, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fatalf("%v", err)
 		}
+	case "wake-schedule":
+		cmdSwarmWakeSchedule(rest)
 	case "stats":
 		if len(rest) < 1 {
 			fatalf("usage: dag-ctl swarm stats <swarm_id> [--json]")

@@ -247,6 +247,8 @@ type Manager struct {
 	jevRunner                 atomic.Pointer[decisions.ShadowRunner]
 	jevState                  atomic.Pointer[jevHookState]
 	experiments               atomic.Pointer[experimentTracker]
+	schedWakes                atomic.Pointer[scheduledWakeManager]
+	banditModel               atomic.Pointer[decisions.BanditModel]
 	dynamicModel              *dynamicModelController
 	contextCompact            *contextCompactController
 	fariPool                  *fari.Pool
@@ -861,6 +863,7 @@ func (m *Manager) Close() {
 	}
 	m.closeFariPool()
 	m.SetFariRecorder(nil)
+	m.stopScheduledWakes()
 	if m.waker != nil {
 		m.waker.Stop()
 	}

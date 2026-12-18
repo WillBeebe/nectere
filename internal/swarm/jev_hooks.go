@@ -35,6 +35,8 @@ func (m *Manager) SetJevRunner(r *decisions.ShadowRunner) {
 		if old := m.jevState.Swap(nil); old != nil {
 			old.stop()
 		}
+		m.stopScheduledWakes()
+		m.banditModel.Store(nil)
 		if m.bucketCtrl != nil {
 			m.bucketCtrl.SetTelemetryStore(nil)
 		}
@@ -45,6 +47,8 @@ func (m *Manager) SetJevRunner(r *decisions.ShadowRunner) {
 	if old := m.jevState.Swap(nil); old != nil {
 		old.stop()
 	}
+	m.stopScheduledWakes()
+	m.banditModel.Store(nil)
 	m.jevRunner.Store(r)
 	if r != nil {
 		m.jevState.Store(newJevHookState(m, r))
@@ -54,6 +58,7 @@ func (m *Manager) SetJevRunner(r *decisions.ShadowRunner) {
 		}
 		if st != nil {
 			m.RefreshExperimentCacheAsync()
+			m.startScheduledWakesAndBandit(st)
 		} else {
 			m.clearExperimentCache()
 		}
@@ -84,6 +89,8 @@ func (m *Manager) stopJevHooks() {
 	if old := m.jevState.Swap(nil); old != nil {
 		old.stop()
 	}
+	m.stopScheduledWakes()
+	m.banditModel.Store(nil)
 	if m.bucketCtrl != nil {
 		m.bucketCtrl.SetTelemetryStore(nil)
 	}

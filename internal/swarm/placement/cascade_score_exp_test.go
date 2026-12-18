@@ -156,3 +156,73 @@ func TestCascadeScoreInput_StructLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestPerFamilyHardFloorAndReserveRamp(t *testing.T) {
+	if DefaultHardQuotaFloorPct != 2.0 || Default3PHardQuotaFloorPct != 2.0 || DefaultNon3PHardQuotaFloorPct != 0.0 || DefaultSecondaryScoreFloorPct != 0.0 {
+		t.Fatalf("unexpected hard floor defaults: hard=%v 3p=%v non3p=%v sec=%v",
+			DefaultHardQuotaFloorPct, Default3PHardQuotaFloorPct, DefaultNon3PHardQuotaFloorPct, DefaultSecondaryScoreFloorPct)
+	}
+	if HardQuotaFloorPctForFamily("anthropic") != 2.0 || HardQuotaFloorPctForFamily("claude") != 2.0 {
+		t.Fatal("expected 2.0% hard floor for anthropic/claude")
+	}
+	for _, fam := range []string{"google", "openai", "xai", ""} {
+		if got := HardQuotaFloorPctForFamily(fam); got != 0.0 {
+			t.Fatalf("HardQuotaFloorPctForFamily(%q) = %v, want 0.0", fam, got)
+		}
+	}
+	envMap := map[string]string{
+		Env3PHardFloorPct:     "3.5",
+		EnvGeminiHardFloorPct: "1.25",
+	}
+	lookup := func(k string) string { return envMap[k] }
+	if got := HardQuotaFloorPctForFamilyWithLookup("anthropic", lookup); got != 3.5 {
+		t.Fatalf("3P env override = %v, want 3.5", got)
+	}
+	if got := HardQuotaFloorPctForFamilyWithLookup("google", lookup); got != 1.25 {
+		t.Fatalf("gemini env override = %v, want 1.25", got)
+	}
+	envMap[EnvGeminiHardFloorPct] = ""
+	envMap[EnvNon3PHardFloorPct] = "0.75"
+	if got := HardQuotaFloorPctForFamilyWithLookup("google", lookup); got != 0.75 {
+		t.Fatalf("non3p env override = %v, want 0.75", got)
+	}
+
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	base := CascadeScoreInput{
+		HasBucket: true, QuotaKnown: true, QuotaPct: 1.5,
+		ResetAt: now.Add(5 * time.Hour), Now: now, RungIdx: 0,
+	}
+	// Legacy caller without HardFloorSet defaults to 2.0% -> reserveRamp=0 at 1.5%.
+	if s := ScoreCascadeCandidate(base); s != 0.0 {
+		t.Fatalf("expected unset HardFloorSet at 1.5%% to score 0.0, got %v", s)
+	}
+	// Gemini caller setting HardFloorPct=0.0, HardFloorSet=true gets positive reserveRamp at 1.5%.
+	gemini := base
+	gemini.HardFloorPct = 0.0
+	gemini.HardFloorSet = true
+	if s := ScoreCascadeCandidate(gemini); s <= 0.0 {
+		t.Fatalf("expected Gemini 0%% floor score > 0 at 1.5%%, got %v", s)
+	}
+	// Stickiness honors HardFloorSet and single-429 fast-freeze <= 1.0%.
+	keep25, _ := EvaluateStickiness(StickinessInput{
+		Operator: "3p_google_fallback", CurHasBucket: true, CurBucketID: "3p", CurBucketFamily: "anthropic",
+		CurQuotaKnown: true, CurQuotaPct: 2.5, HardFloorPct: 2.0, HardFloorSet: true,
+	})
+	if !keep25 {
+		t.Fatal("expected warm 3P lease at 2.5% > 2.0% floor to keep")
+	}
+	keep20, _ := EvaluateStickiness(StickinessInput{
+		Operator: "3p_google_fallback", CurHasBucket: true, CurBucketID: "3p", CurBucketFamily: "anthropic",
+		CurQuotaKnown: true, CurQuotaPct: 2.0, HardFloorPct: 2.0, HardFloorSet: true,
+	})
+	if keep20 {
+		t.Fatal("expected warm 3P lease at 2.0% <= 2.0% floor to bypass stickiness")
+	}
+	keepSingle429, _ := EvaluateStickiness(StickinessInput{
+		Operator: "3p_google_fallback", CurHasBucket: true, CurBucketID: "3p", CurBucketFamily: "anthropic",
+		CurQuotaKnown: true, CurQuotaPct: 0.8, CurRecent429s: 1, HardFloorPct: 0.0, HardFloorSet: true,
+	})
+	if keepSingle429 {
+		t.Fatal("expected single 429 at 0.8% <= 1.0% to bypass stickiness")
+	}
+}

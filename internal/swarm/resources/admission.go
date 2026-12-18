@@ -15,29 +15,87 @@ import (
 )
 
 const (
-	bucketRecent429Window    = 60 * time.Second
-	aimdMinWindow            = 2
-	aimdMaxInitWindow        = 16
-	aimdDecreaseCooldown     = 2 * time.Second
-	aimdSuccessThreshold     = 4
-	aimdLowQuotaPct          = 4.0
-	aimdFreezeQuotaPct       = 2.0
-	DefaultSoftQuotaFloorPct = 4.0
-	EnvSoftQuotaFloorPct     = "NECTERE_SOFT_QUOTA_FLOOR_PCT"
+	bucketRecent429Window         = 60 * time.Second
+	aimdMinWindow                 = 2
+	aimdMaxInitWindow             = 16
+	aimdDecreaseCooldown          = 2 * time.Second
+	aimdSuccessThreshold          = 4
+	DefaultSoftQuotaFloorPct      = 4.0
+	Default3PSoftQuotaFloorPct    = 4.0
+	DefaultNon3PSoftQuotaFloorPct = 0.0
+	EnvSoftQuotaFloorPct          = "NECTERE_SOFT_QUOTA_FLOOR_PCT"
+	Default3PHardQuotaFloorPct    = 2.0
+	DefaultNon3PHardQuotaFloorPct = 0.0
+	Env3PHardFloorPct             = "NECTERE_3P_HARD_FLOOR_PCT"
+	EnvGeminiHardFloorPct         = "NECTERE_GEMINI_HARD_FLOOR_PCT"
+	EnvNon3PHardFloorPct          = "NECTERE_NON3P_HARD_FLOOR_PCT"
 )
+
+func is3PFamily(family string) bool {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "anthropic", "claude":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseEnvPctOptional(envKey string) (float64, bool) {
+	raw := strings.TrimSpace(os.Getenv(envKey))
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return max(0.0, min(100.0, v)), true
+}
 
 // SoftQuotaFloorPct returns the configured soft quota floor percentage clamped
 // to [0, 100], defaulting to DefaultSoftQuotaFloorPct when unset or invalid.
 func SoftQuotaFloorPct() float64 {
-	raw := strings.TrimSpace(os.Getenv(EnvSoftQuotaFloorPct))
-	if raw == "" {
-		return DefaultSoftQuotaFloorPct
+	if v, ok := parseEnvPctOptional(EnvSoftQuotaFloorPct); ok {
+		return v
 	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return DefaultSoftQuotaFloorPct
+	return DefaultSoftQuotaFloorPct
+}
+
+// SoftQuotaFloorPctForFamily returns the soft quota floor percentage for family.
+// When NECTERE_SOFT_QUOTA_FLOOR_PCT is explicitly set to a valid finite number
+// it applies to all families; otherwise 3P/Anthropic defaults to 4.0% and
+// Gemini/non-3P defaults to 0.0%.
+func SoftQuotaFloorPctForFamily(family string) float64 {
+	if v, ok := parseEnvPctOptional(EnvSoftQuotaFloorPct); ok {
+		return v
 	}
-	return max(0.0, min(100.0, v))
+	if is3PFamily(family) {
+		return Default3PSoftQuotaFloorPct
+	}
+	return DefaultNon3PSoftQuotaFloorPct
+}
+
+// HardFloorPctForFamily returns the hard quota freeze floor percentage for
+// family: 2.0% for 3P/Anthropic (overridable via NECTERE_3P_HARD_FLOOR_PCT)
+// and 0.0% for Gemini/non-3P (overridable via NECTERE_GEMINI_HARD_FLOOR_PCT or
+// NECTERE_NON3P_HARD_FLOOR_PCT).
+func HardFloorPctForFamily(family string) float64 {
+	if is3PFamily(family) {
+		if v, ok := parseEnvPctOptional(Env3PHardFloorPct); ok {
+			return v
+		}
+		return Default3PHardQuotaFloorPct
+	}
+	if strings.TrimSpace(os.Getenv(EnvGeminiHardFloorPct)) != "" {
+		if v, ok := parseEnvPctOptional(EnvGeminiHardFloorPct); ok {
+			return v
+		}
+		return DefaultNon3PHardQuotaFloorPct
+	}
+	if v, ok := parseEnvPctOptional(EnvNon3PHardFloorPct); ok {
+		return v
+	}
+	return DefaultNon3PHardQuotaFloorPct
 }
 
 type FamilyObservation struct {
@@ -480,7 +538,14 @@ func (c *FamilyAdmission) UpdateObservationsSeq(seq uint64, models []FamilyObser
 			}
 		}
 	}
-	softFloor := SoftQuotaFloorPct()
+	famHardFloors := map[string]float64{
+		"google":    HardFloorPctForFamily("google"),
+		"anthropic": HardFloorPctForFamily("anthropic"),
+	}
+	famSoftFloors := map[string]float64{
+		"google":    SoftQuotaFloorPctForFamily("google"),
+		"anthropic": SoftQuotaFloorPctForFamily("anthropic"),
+	}
 	applied := false
 	c.withLock(func(now time.Time) {
 		if !c.acceptObservationLocked(seq, observedAt) {
@@ -496,12 +561,12 @@ func (c *FamilyAdmission) UpdateObservationsSeq(seq uint64, models []FamilyObser
 			}
 			st := c.entries[fam]
 			st.disabledAll = !a.anyEnabled
-			st.frozen = !a.anyEnabled || (a.anyQuotaKnown && a.maxQuota <= aimdFreezeQuotaPct)
+			st.frozen = !a.anyEnabled || (a.anyQuotaKnown && a.maxQuota <= famHardFloors[fam])
 			st.resetAt = time.Time{}
 			if st.frozen {
 				st.resetAt = a.resetAt
 			}
-			if a.anyEnabled && a.anyQuotaKnown && a.maxQuota < softFloor {
+			if a.anyEnabled && a.anyQuotaKnown && a.maxQuota < famSoftFloors[fam] {
 				st.decrease(c.minWindow, effNow)
 			}
 		}
@@ -619,7 +684,7 @@ func (c *BucketAdmission) UpdateObservationsSeq(seq uint64, models []lsclient.Mo
 	if c == nil || len(models) == 0 {
 		return false
 	}
-	softFloor := SoftQuotaFloorPct()
+	envSoft, hasEnvSoft := parseEnvPctOptional(EnvSoftQuotaFloorPct)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.acceptObservationLocked(seq, now) {
@@ -641,7 +706,13 @@ func (c *BucketAdmission) UpdateObservationsSeq(seq uint64, models []lsclient.Mo
 			st.quotaKnown, st.quotaPct, st.frozen = true, 0, true
 		}
 		st.checkExpiry(now)
-		if bv.AnyEnabled && bv.QuotaKnown && !st.expired && bv.QuotaPct < softFloor {
+		famSoftFloor := DefaultNon3PSoftQuotaFloorPct
+		if hasEnvSoft {
+			famSoftFloor = envSoft
+		} else if is3PFamily(st.meta.Family) {
+			famSoftFloor = Default3PSoftQuotaFloorPct
+		}
+		if bv.AnyEnabled && bv.QuotaKnown && !st.expired && bv.QuotaPct < famSoftFloor {
 			st.decrease(c.minWindow, now)
 		}
 	}
@@ -718,8 +789,14 @@ func (c *BucketAdmission) IsBucketFrozen(bucketID string) bool {
 	return v
 }
 func (c *BucketAdmission) IsBucketDegradedQuota(bucketID string) bool {
-	softFloor := SoftQuotaFloorPct()
+	envSoft, hasEnvSoft := parseEnvPctOptional(EnvSoftQuotaFloorPct)
 	v, _ := poolLookup(c.pool(), bucketID, func(st *aimdEntry, now time.Time) bool {
+		softFloor := DefaultNon3PSoftQuotaFloorPct
+		if hasEnvSoft {
+			softFloor = envSoft
+		} else if is3PFamily(st.meta.Family) {
+			softFloor = Default3PSoftQuotaFloorPct
+		}
 		return st.isFrozen(now) || (!st.expired && st.quotaKnown && st.quotaPct <= softFloor)
 	})
 	return v

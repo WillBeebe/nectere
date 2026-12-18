@@ -230,7 +230,7 @@ func TestExpiringFloorTaper_3PAndWTUSoftOffload(t *testing.T) {
 	decHard := mustCascade(t, "3p_2_at_45m_hard_frozen", catAt(2.0, 45*time.Minute), cascSpill("opus-low", RoleVerifier, now), "", "3p_google_fallback")
 	wantTrue(t, strings.Contains(decHard.Note, "exhausted/disabled"), "expected exhausted note at hard floor, got %q", decHard.Note)
 
-	// Google WTU soft-offload (10%) triggers at 4h TTR, is bypassed at <=3h TTR (7.6% drains), and still hard-freezes at <=2%.
+	// Google WTU soft-offload (10%) triggers at 4h TTR, is bypassed at <=3h TTR (draining down to 0% Gemini floor), and hard-freezes at 0%.
 	t.Setenv(EnvWTUSoftOffloadPct, "10")
 	wtuCat := func(pct float64, ttr time.Duration) []lsclient.ModelInfo {
 		m := makeCatalogWith(now, map[string]float64{synthBucketBetaWTU: pct, synthBucketAlpha: 85, synthBucketFlashNext: 90, synthBucketProNext: 80})
@@ -240,7 +240,8 @@ func TestExpiringFloorTaper_3PAndWTUSoftOffload(t *testing.T) {
 	mustCascade(t, "wtu_7.6_at_4h_offloads", wtuCat(7.6, 4*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), "", "wtu_soft_offload")
 	decDrain := mustCascade(t, "wtu_7.6_at_2h_drains", wtuCat(7.6, 2*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), synthCodeBetaHigh, "op_b")
 	wantTrue(t, decDrain.BucketID == synthBucketBetaWTU, "expected expiring WTU to stay in bucket, got %+v", decDrain)
-	mustCascade(t, "wtu_2_at_1h_hard_spills", wtuCat(2.0, 1*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), "", "op_a")
+	mustCascade(t, "wtu_2_at_1h_drains_above_zero_floor", wtuCat(2.0, 1*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), synthCodeBetaHigh, "op_b")
+	mustCascade(t, "wtu_0_at_1h_hard_spills", wtuCat(0.0, 1*time.Hour), cascSpill("beta-xhigh", RoleWorker, now), "", "op_a")
 }
 
 func TestHealerSwapStalledWitness_CascadesLocalVerifierBelow3PFloor(t *testing.T) {

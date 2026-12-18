@@ -145,14 +145,14 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 		wantTrue(t, okStep && alStep == "flash-next" && enStep == synthCodeFlashNext, "single-step control got (%q,%q,%v)", alStep, enStep, okStep)
 
 		// Google R4 exhausted/disabled with 3P > 40% overflows to R4 Anthropic ceiling; with 3P <= 40% reserve falls back to healthy R3 Google Alpha High.
-		noR4With3POverflow := makeCatalogWith(now, map[string]float64{synthBucketProNext: 1, synthBucket3P: 50}, synthCodeAlphaXHigh, synthCodeBetaXHigh)
+		noR4With3POverflow := makeCatalogWith(now, map[string]float64{synthBucketProNext: 0, synthBucket3P: 50}, synthCodeAlphaXHigh, synthCodeBetaXHigh)
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: noR4With3POverflow, Buckets: newBucketCtrlAt(now, noR4With3POverflow),
 		})
 		wantTrue(t, ok && al == "opus-high" && en == synthCodeOpusHigh && fam == "anthropic",
 			"R4 3P overflow fallback got (%q,%q,%q,%v)", al, en, fam, ok)
 
-		noR4 := makeCatalogWith(now, map[string]float64{synthBucketProNext: 1, synthBucket3P: 35}, synthCodeAlphaXHigh, synthCodeBetaXHigh)
+		noR4 := makeCatalogWith(now, map[string]float64{synthBucketProNext: 0, synthBucket3P: 35}, synthCodeAlphaXHigh, synthCodeBetaXHigh)
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: noR4, Buckets: newBucketCtrlAt(now, noR4),
 		})
@@ -340,7 +340,7 @@ func TestEscalationJump_Gen1ToGen2BlockingDissentAutoRework(t *testing.T) {
 
 		// Quota fallback without MaxRank cap: pro-next exhausted + 3P <= 40% reserve -> falls back to healthy R3 alpha-high.
 		hQ := newCascadeHarness(t)
-		hQ.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketProNext: 1, synthBucket3P: 35}, synthCodeAlphaXHigh, synthCodeBetaXHigh))
+		hQ.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketProNext: 0, synthBucket3P: 35}, synthCodeAlphaXHigh, synthCodeBetaXHigh))
 		fQ := hQ.initSwarm("conv-esc-qf", "Quota Fallback", "Quota fallback on dissent", func(r *InitSwarmRequest) {
 			r.AutoSettle, r.AutoEscalate, r.MaxAutoRework = true, boolPtr(true), 2
 			r.AutoDispatch = boolPtr(false)

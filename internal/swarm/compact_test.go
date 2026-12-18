@@ -272,14 +272,25 @@ func TestResolveCheckpointModel_LiteFallbackAndGuards(t *testing.T) {
 	wantEq(t, cc.resolveCheckpointModel(ctx, pol, decisions.MeteringClassWTU, 2, synthCodeOpusLow, healthyCatalog, false), synthCodeLite, "WTU opus-low offload to lite")
 	wantEq(t, cc.resolveCheckpointModel(ctx, pol, decisions.MeteringClassCall, 4, synthCodeProNext, healthyCatalog, false), synthCodeLite, "rank>=3 Call pro-next offload to lite")
 
-	// 4. Lite below floor (2% <= 5%) -> fallback to flash-next.
+	// 4. Lite at 0% default floor -> fallback to flash-next; at 2% allowed by default, blocked when EnvLiteQuotaFloorPct=5.
+	emptyLiteCatalog := makeCatalogWith(time.Now().UTC(), map[string]float64{
+		synthBucketLite:      0,
+		synthBucketFlashNext: 45,
+		synthBucketProNext:   90,
+		synthBucket3P:        85,
+	})
+	wantEq(t, cc.resolveCheckpointModel(ctx, pol, decisions.MeteringClassWTU, 4, synthCodeOpusHigh, emptyLiteCatalog, false), synthCodeFlashNext, "0%-quota lite falls back to flash-next")
 	lowLiteCatalog := makeCatalogWith(time.Now().UTC(), map[string]float64{
 		synthBucketLite:      2,
 		synthBucketFlashNext: 45,
 		synthBucketProNext:   90,
 		synthBucket3P:        85,
 	})
-	wantEq(t, cc.resolveCheckpointModel(ctx, pol, decisions.MeteringClassWTU, 4, synthCodeOpusHigh, lowLiteCatalog, false), synthCodeFlashNext, "low-quota lite falls back to flash-next")
+	wantEq(t, cc.resolveCheckpointModel(ctx, pol, decisions.MeteringClassWTU, 4, synthCodeOpusHigh, lowLiteCatalog, false), synthCodeLite, "2%-quota lite stays eligible under 0% default floor")
+	t.Run("explicit_lite_floor_override", func(t *testing.T) {
+		t.Setenv(EnvLiteQuotaFloorPct, "5")
+		wantEq(t, cc.resolveCheckpointModel(ctx, pol, decisions.MeteringClassWTU, 4, synthCodeOpusHigh, lowLiteCatalog, false), synthCodeFlashNext, "2% lite <= 5% override falls back to flash-next")
+	})
 
 	// 5. Disabled lite -> fallback to flash-next.
 	disabledLiteCatalog := makeCatalogWith(time.Now().UTC(), map[string]float64{
