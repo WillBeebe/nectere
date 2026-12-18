@@ -657,7 +657,7 @@ func TestMCPScopeSymlinkGuardsAndCleanup(t *testing.T) {
 	defer func() { _ = symDrv.Close() }()
 	realTarget := t.TempDir()
 	if err := os.Symlink(realTarget, filepath.Join(symData, "claude-workers")); err == nil {
-		if _, err := symDrv.prepareWorkerConfigDir("c-sym", "tok", symDrv.cfg.MCPURL); err == nil {
+		if _, err := symDrv.prepareWorkerConfigDir("c-sym", "tok", symDrv.cfg.MCPURL, false); err == nil {
 			t.Fatal("expected symlink claude-workers root rejection")
 		}
 	}
@@ -672,7 +672,7 @@ func TestMCPScopeSymlinkGuardsAndCleanup(t *testing.T) {
 	decoy := filepath.Join(t.TempDir(), "decoy.json")
 	_ = os.WriteFile(decoy, []byte("{}"), 0o600)
 	if err := os.Symlink(decoy, filepath.Join(wDir, "mcp.json")); err == nil {
-		if _, err := fileSymDrv.prepareWorkerConfigDir("c-filesym", "tok", fileSymDrv.cfg.MCPURL); err == nil {
+		if _, err := fileSymDrv.prepareWorkerConfigDir("c-filesym", "tok", fileSymDrv.cfg.MCPURL, false); err == nil {
 			t.Fatal("expected symlink mcp.json rejection")
 		}
 	}

@@ -10,9 +10,37 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 var scopeTmpSeq atomic.Uint64
+
+// Env vars that carry conversation-scoped MCP credentials to the claude CLI,
+// matching the names the Claude TUI uses.
+const (
+	envSidecarToken = "NECTERE_SIDECAR_TOKEN"
+	envConvID       = "NECTERE_CONV_ID"
+	envConvSig      = "NECTERE_CONV_SIG"
+)
+
+// convAuthEnv returns the env vars that authenticate convID on /mcp through
+// the sidecar token and an HMAC-signed X-Nectere-Conv-ID header. It returns
+// nil when the driver has no sidecar token to send.
+func (d *Driver) convAuthEnv(convID string) map[string]string {
+	token := strings.TrimSpace(d.cfg.AuthToken)
+	convID = strings.TrimSpace(convID)
+	if token == "" || convID == "" {
+		return nil
+	}
+	key, _ := d.cfg.Options["hmac_key"].(string)
+	key = firstNonEmpty(strings.TrimSpace(key), token)
+	return map[string]string{
+		envSidecarToken: token,
+		envConvID:       convID,
+		envConvSig:      activeconv.SignCaller(key, convID, 0, "mcp_conv_header"),
+	}
+}
 
 func (d *Driver) workerConfigRoot() string {
 	base := firstNonEmpty(strings.TrimSpace(d.cfg.DataDir), strings.TrimSpace(d.cfg.PluginDataDir))
@@ -58,10 +86,13 @@ func safeWorkerDirSlug(convID string) string {
 
 // prepareWorkerConfigDir stages a 0700 per-worker directory under
 // <DataDir>/claude-workers/<slug>/ containing atomic 0600 mcp.json (pointing
-// at MCPURL with type="http" and Authorization="Bearer ${NECTERE_EXEC_TOKEN}",
-// never persisting raw tokens on disk) and 0600 settings.json ({"disableAllHooks":true}).
+// at MCPURL with type="http") and 0600 settings.json ({"disableAllHooks":true}).
+// Swarm members authenticate with Authorization="Bearer ${NECTERE_EXEC_TOKEN}".
+// Conversations without a member token (for example ones started from the
+// dashboard) use the signed conversation headers when convAuth is true.
+// Header values are env placeholders, so raw tokens never persist on disk.
 // ~/.claude is left completely untouched.
-func (d *Driver) prepareWorkerConfigDir(convID, execToken, mcpURL string) (string, error) {
+func (d *Driver) prepareWorkerConfigDir(convID, execToken, mcpURL string, convAuth bool) (string, error) {
 	root := d.workerConfigRoot()
 	if err := ensurePrivateDir(root); err != nil {
 		return "", fmt.Errorf("claude: prepare workers root: %w", err)
@@ -80,6 +111,12 @@ func (d *Driver) prepareWorkerConfigDir(convID, execToken, mcpURL string) (strin
 		if strings.TrimSpace(execToken) != "" {
 			srv["headers"] = map[string]any{
 				"Authorization": "Bearer ${NECTERE_EXEC_TOKEN}",
+			}
+		} else if convAuth {
+			srv["headers"] = map[string]any{
+				"X-Sidecar-Token":    "${" + envSidecarToken + "}",
+				"X-Nectere-Conv-ID":  "${" + envConvID + "}",
+				"X-Nectere-Conv-Sig": "${" + envConvSig + "}",
 			}
 		}
 		mcpServers["nectere"] = srv

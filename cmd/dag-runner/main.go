@@ -394,9 +394,11 @@ func buildDriverConfig(host, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpU
 			})(convID)
 		},
 	}
-	if host == harness.HostCodex {
-		// Spawned Codex threads use this bearer for sidecar MCP. Antigravity reads
-		// its language-server CSRF token from ANTIGRAVITY_CSRF_TOKEN.
+	if host == harness.HostCodex || host == harness.HostClaude {
+		// Spawned Codex threads use this bearer for sidecar MCP. Claude
+		// conversations without a member exec token send it with a signed
+		// X-Nectere-Conv-ID header. Antigravity reads its language-server CSRF
+		// token from ANTIGRAVITY_CSRF_TOKEN.
 		cfg.AuthToken = token
 	}
 	return cfg
