@@ -1,6 +1,6 @@
 # Study 01 · Where to ask next
 
-**Prospective protocol for Neon.** The [open teaching](lessons/README.md) and [patch](patch/README.md) pilots are development examples. Their generators, test items and outcomes are ineligible for confirmatory claims. Start at L0 in [work-orders.json](work-orders.json). Each job delivers its artifacts to a separate study directory. Paid rows are ceilings conditional on useful evidence. No training command is encoded in the work orders.
+**Prospective evaluation protocol.** The [open teaching](lessons/README.md) and [patch](patch/README.md) pilots are development examples. Their generators, test items and outcomes are ineligible for confirmatory claims. Start at L0 in [work-orders.json](work-orders.json). Each job delivers its artifacts to a separate study directory. Paid rows are ceilings conditional on useful evidence. No training command is encoded in the work orders.
 
 ## 1. The primary outcome
 

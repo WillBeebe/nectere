@@ -71,7 +71,7 @@ Use exact indexing for ordinary lookup. It ties the networks here and avoids sca
 
 ## Reproduce
 
-Run from this directory on the Mac with the sibling Fari wire checkout at bb336c0, the Nectere Git history at 04c1a8e, Go 1.26 or later, and the cached Python dependencies in [verify.sh](verify.sh). The shell script stays offline. It runs the independent graph checks, Fari conformance probes, signed exchange tests and all evaluation panels. Add the training option for a scratch refit of all 18 readers and three question scorers. Comparisons are bytewise on this host. Numerical ties in weaker models can vary across platforms.
+Run from this directory on the Mac with the sibling Fari wire checkout at 9a34c50, the Nectere Git history at 04c1a8e, Go 1.26 or later, and the cached Python dependencies in [verify.sh](verify.sh). The shell script stays offline. It runs the independent graph checks, Fari conformance probes, signed exchange tests and all evaluation panels. Add the training option for a scratch refit of all 18 readers and three question scorers. Comparisons are bytewise on this host. Numerical ties in weaker models can vary across platforms.
 
 ```sh
 ./verify.sh

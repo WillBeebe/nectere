@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-export GOWORK=off GOPROXY=off GOTOOLCHAIN=local
-want=bb336c036a27a1791631fbb1663de865177ef310
+export GOWORK="$PWD/go.work" GOPROXY=off GOTOOLCHAIN=local
+want=9a34c501fad65f8990e6ce69b242bfc4f9ad07a2
 revision=$(git -C ../../../../../../fari rev-parse HEAD)
 if [[ "$revision" != "$want" ]]; then
   echo "Expected sibling ../fari at $want, got $revision" >&2

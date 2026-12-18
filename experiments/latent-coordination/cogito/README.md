@@ -8,7 +8,7 @@ The original pilots below ran locally. The December voice study used about $0.11
 
 **Cogito** chooses what to learn next. **Cogitamus** lets one model change what another can do. Our first milestone is a useful decision on a laptop with a small enough model to keep resident. The strongest outcome would cost **$0 in cloud compute**.
 
-[Generic graph operations](generics/README.md) · [Voice lab](preview/README.md) · [On-device digits](ear/README.md) · [Shared memory](memory/README.md) · [Listen to a correction](audio/README.md) · [Frozen peer results](lessons/README.md) · [Patch results](patch/README.md) · [Next protocol](PROTOCOL.md) · [Work orders for Neon](work-orders.json) · [Reproduce](verify.sh)
+[Generic graph operations](generics/README.md) · [Voice lab](preview/README.md) · [On-device digits](ear/README.md) · [Shared memory](memory/README.md) · [Listen to a correction](audio/README.md) · [Frozen peer results](lessons/README.md) · [Patch results](patch/README.md) · [Next protocol](PROTOCOL.md) · [Work orders](work-orders.json) · [Reproduce](verify.sh)
 
 ## What happened on the Mac
 
