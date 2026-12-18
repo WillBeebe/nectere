@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/nectere/internal/binarycall"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -34,11 +35,8 @@ func decode(data []byte) ([]byte, error) {
 // SendOnCall uses a caller-owned, already answered handset call. Both ends
 // must have enabled binary data channel v2. Success means submission only.
 func SendOnCall(ctx context.Context, phone *handset.Phone, call string, peer nex.Public, payload []byte) error {
-	if phone == nil || !phone.BinaryDataChannelEnabled(call) {
-		return circuit.ErrInvalid
-	}
-	got, _, err := phone.AcceptedPeer(call)
-	if err != nil || got.ID() != peer.ID() {
+	bound, err := binarycall.Bind(phone, call, peer, false)
+	if err != nil {
 		return circuit.ErrInvalid
 	}
 	data, err := encode(payload)
@@ -46,7 +44,7 @@ func SendOnCall(ctx context.Context, phone *handset.Phone, call string, peer nex
 		return err
 	}
 	defer clear(data)
-	_, err = phone.SendData(ctx, call, data)
+	_, err = bound.SendData(ctx, data)
 	return err
 }
 

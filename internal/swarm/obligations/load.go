@@ -118,8 +118,13 @@ func Read(path, pin string) (Manifest, error) {
 	return manifest, nil
 }
 
-// Build reads a local Nexum store at an independently supplied head. Check
-// that the journal exists before Open, which can initialize a new store.
+// Older Nexum releases only support Open and Load. Probe the concrete,
+// independently approved Spec so the pinned module remains buildable.
+type snapshotReader interface {
+	ReadSnapshot(dir, head string) ([]obligation.Entry, obligation.State, error)
+}
+
+// Build reads a local Nexum store at an independently supplied head.
 func Build(dir, trust string) (Manifest, error) {
 	var expected struct {
 		Spec     obligation.Spec `json:"spec"`
@@ -133,6 +138,22 @@ func Build(dir, trust string) (Manifest, error) {
 	if err := decode(b, &expected); err != nil {
 		return Manifest{}, err
 	}
+	m := Manifest{Spec: expected.Spec, Head: expected.Head, Bindings: expected.Bindings}
+	if reader, ok := any(expected.Spec).(snapshotReader); ok {
+		if err := m.validatePins(); err != nil {
+			return Manifest{}, err
+		}
+		entries, state, err := reader.ReadSnapshot(dir, expected.Head)
+		if err != nil {
+			return Manifest{}, err
+		}
+		m.Entries = entries
+		if _, err := indexVerified(m, state); err != nil {
+			return Manifest{}, err
+		}
+		return m, nil
+	}
+	// Check for an existing journal before Open, which can initialize a store.
 	info, err := os.Lstat(filepath.Join(dir, "obligations.json"))
 	if err != nil || !info.Mode().IsRegular() {
 		return Manifest{}, errors.New("expected an existing Nexum obligation store")
@@ -148,7 +169,7 @@ func Build(dir, trust string) (Manifest, error) {
 	if expected.Head != head {
 		return Manifest{}, obligation.ErrStale
 	}
-	m := Manifest{Spec: expected.Spec, Head: head, Entries: entries, Bindings: expected.Bindings}
+	m.Entries = entries
 	if _, err := Verify(m); err != nil {
 		return Manifest{}, err
 	}

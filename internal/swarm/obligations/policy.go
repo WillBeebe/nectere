@@ -62,14 +62,30 @@ type Policy struct {
 	head     string
 }
 
+func (m Manifest) validatePins() error {
+	if m.Spec.Referee == "" || !digest.MatchString(m.Head) || len(m.Bindings) == 0 || len(m.Bindings) > decision.MaxAuthors {
+		return errors.New("obligations require a pinned referee, head and worker bindings")
+	}
+	return nil
+}
+
 // Verify checks the entire signed prefix before indexing any claim rights.
 func Verify(m Manifest) (*Policy, error) {
-	if m.Spec.Referee == "" || !digest.MatchString(m.Head) || len(m.Bindings) == 0 || len(m.Bindings) > decision.MaxAuthors {
-		return nil, errors.New("obligations require a pinned referee, head and worker bindings")
+	if err := m.validatePins(); err != nil {
+		return nil, err
 	}
 	state, err := obligation.Verify(m.Spec, m.Entries, m.Head)
 	if err != nil {
 		return nil, fmt.Errorf("verify obligations: %w", err)
+	}
+	return indexVerified(m, state)
+}
+
+// Only use the projection from the same Nexum verification as m.Entries.
+// Manifest reads, including manager activation, always go through Verify.
+func indexVerified(m Manifest, state obligation.State) (*Policy, error) {
+	if state.Head != m.Head {
+		return nil, obligation.ErrStale
 	}
 	p := &Policy{
 		workers: make(map[string]map[string]string), reserved: make(map[string]obligation.Duty),
