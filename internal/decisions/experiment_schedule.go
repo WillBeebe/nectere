@@ -472,6 +472,7 @@ func upsertExperimentInTx(ctx context.Context, tx *sql.Tx, spec ExperimentSpec) 
 //   - killed, rolled_back, and graduated experiments are never silently revived.
 //   - baking, awaiting_graduation_approval, and paused experiments are preserved
 //     while the latest history row already records the current schedule SHA.
+//   - the running percentage and slice survive an unchanged scheduled window.
 func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Time, force bool) (ExperimentScheduleSyncResult, error) {
 	if s == nil || s.closed.Load() || s.writeDB == nil {
 		return ExperimentScheduleSyncResult{}, errNilStore
@@ -541,12 +542,12 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 			prevEntrySHA    = experimentScheduleGenesisHash
 		)
 		var lastSeq int64
-		var rowSchedSHA, rowEntrySHA string
+		var rowSchedSHA, rowEntrySHA, lastSnapshot string
 		histErr := tx.QueryRowContext(ctx, `
-			SELECT seq, schedule_sha256, entry_sha256
+			SELECT seq, schedule_sha256, entry_sha256, snapshot_json
 			FROM jev_experiment_schedule_history
 			ORDER BY seq DESC LIMIT 1
-		`).Scan(&lastSeq, &rowSchedSHA, &rowEntrySHA)
+		`).Scan(&lastSeq, &rowSchedSHA, &rowEntrySHA, &lastSnapshot)
 		if histErr == nil {
 			hasHistory = true
 			lastScheduleSHA = rowSchedSHA
@@ -560,6 +561,12 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 			return fmt.Errorf("decisions: read runtime epoch: %w", err)
 		}
 
+		var previous []ScheduledExperimentEntry
+		if !force && hasHistory && lastScheduleSHA == sha {
+			if err := json.Unmarshal([]byte(lastSnapshot), &previous); err != nil {
+				return fmt.Errorf("decisions: decode latest schedule snapshot: %w", err)
+			}
+		}
 		for _, entry := range ordered {
 			existing, err := getExperimentTx(ctx, tx, entry.ExperimentID)
 			if err != nil {
@@ -602,6 +609,12 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 				if isProtectedTerminalScheduleState(existing.State) {
 					skipped = append(skipped, entry.ExperimentID)
 					continue
+				}
+				// The schedule specifies initial traffic. Respect subsequent ramp
+				// decisions until the source or this entry's launch window changes.
+				if existing.State == ExperimentStateRunning && entry.State == ExperimentStateRunning && slices.Contains(previous, entry) {
+					entry.TreatmentPct = existing.TreatmentPct
+					entry.BucketStart, entry.BucketEnd = existing.BucketStart, existing.BucketEnd
 				}
 				if isProtectedManualScheduleState(existing.State) && hasHistory && lastScheduleSHA == sha {
 					skipped = append(skipped, entry.ExperimentID)

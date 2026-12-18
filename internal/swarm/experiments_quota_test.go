@@ -706,3 +706,73 @@ func decideTier%d(tier string, strict bool) string {
 		wantEq(t, c.ExperimentID, "exp-fari-cand", "candidate experiment_id")
 	}
 }
+
+func TestExperimentWTURoleDeltas(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	ctx := context.Background()
+	h, _, _ := newTaperTestHarness(t, &taperTestTransport{})
+	reg := h.mgr.ExperimentRegistry()
+	const id = "role-usage"
+	_, err := reg.UpsertExperiment(ctx, decisions.ExperimentSpec{
+		ID: id, FlagKey: "role.flag", TreatmentPct: 100, State: decisions.ExperimentStateRunning, PrimaryMetric: "wtu_consumed_est",
+	})
+	noErr(t, err, "upsert experiment")
+	f := h.initSwarm("conv-role-usage", "Role usage", "Track worker and verifier deltas", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+	})
+	w := spawnTaperable(f, "w", "opus-high")
+	v := spawnParked(f, "v", RoleVerifier, "peer2-low")
+	ls := f.live()
+	ls.mu.Lock()
+	mutateMemberForTest(ls, w.Name, func(m *MemberRecord) {
+		m.ModelEnum, m.ModelLabel = synthCodeOpusHigh, "Claude Opus (High)"
+	})
+	mutateMemberForTest(ls, v.Name, func(m *MemberRecord) {
+		m.ModelEnum, m.ModelLabel = synthCodePeer2Low, "Claude Peer2 (Low)"
+	})
+	ls.mu.Unlock()
+	worker, verifier := int64(500), int64(100)
+	h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: worker})
+	h.mgr.usageTracker.ApplyMonotonicUsage(v.ConversationID, lsclient.TokenUsage{OutputTokens: verifier})
+	for i, reviewTokens := range []int64{500, 250, 0} {
+		task := fmt.Sprintf("usage-%d", i)
+		f.task(task, "Charge a single work and review window")
+		f.claim(task, w.Name)
+		worker += 1000
+		h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: worker, CacheReadTokens: 9000})
+		f.report(w.Name, task, "done")
+		verifier += reviewTokens
+		h.mgr.usageTracker.ApplyMonotonicUsage(v.ConversationID, lsclient.TokenUsage{OutputTokens: verifier})
+		f.review(v.Name, task, false, "ok")
+		f.resolve(task, "accept", "ok")
+		noErr(t, h.mgr.FlushExperiments(ctx), "flush")
+		rows, err := reg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: id, SwarmID: f.id, Limit: 1})
+		noErr(t, err, "list scoped trials")
+		wantEq(t, len(rows), 1, "trial count")
+		trial := rows[0]
+		wantEq(t, trial.TaskName, task, "task")
+		wantEq(t, trial.UnitKey, f.id+":"+task, "original assignment key")
+		wantEq(t, trial.WorkerWTU, 1000.0, "worker WTU")
+		wantEq(t, trial.VerifierWTU, float64(reviewTokens*2), "verifier WTU")
+		wantEq(t, trial.WTUConsumedEst, 1000.0+float64(reviewTokens*2), "whole-task WTU")
+		wantEq(t, trial.WTUValid, reviewTokens > 0, "missing verifier usage must be excluded")
+		wantEq(t, trial.WTUVersion, decisions.ExperimentWTUVersion, "units")
+	}
+	stats, err := reg.AggregateExperimentStats(ctx, id, 0)
+	noErr(t, err, "aggregate")
+	wantEq(t, stats.Treatment.WTUValidN, 2, "complete trials")
+	wantEq(t, stats.Treatment.TotalWTUConsumed, 3500.0, "only complete worker and verifier totals")
+	rows, err := reg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{SwarmID: "another"})
+	noErr(t, err, "unrelated swarm")
+	wantEq(t, len(rows), 0, "unrelated swarm has no trial")
+}
+
+func TestExperimentWTUTaperSegments(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	var st taperTrialState
+	accountUsageDeltaLocked(&st, lsclient.TokenUsage{InputTokens: 1000}, synthCodeOpusHigh, "Claude Opus (High)", "opus-high", false)
+	accountUsageDeltaLocked(&st, lsclient.TokenUsage{InputTokens: 1050, OutputTokens: 50}, synthCodePeer2Low, "Claude Peer2 (Low)", "peer2-low", false)
+	wantEq(t, st.TaskWTU, 1200.0, "model switch preserves the first 1000 tokens at weight 1")
+}

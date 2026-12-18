@@ -49,13 +49,20 @@ CREATE TABLE IF NOT EXISTS jev_experiment_trials (
 	bucket_429_count INTEGER NOT NULL DEFAULT 0,
 	fari_schedule_sha256 TEXT NOT NULL DEFAULT '',
 	flash_precheck_caught INTEGER NOT NULL DEFAULT 0,
-	wtu_avoided_est REAL NOT NULL DEFAULT 0
+	wtu_avoided_est REAL NOT NULL DEFAULT 0,
+	worker_wtu REAL NOT NULL DEFAULT 0,
+	verifier_wtu REAL NOT NULL DEFAULT 0,
+	wtu_valid INTEGER NOT NULL DEFAULT 0,
+	wtu_version INTEGER NOT NULL DEFAULT 0,
+	stage_at_ns INTEGER NOT NULL DEFAULT -1,
+	treatment_pct INTEGER NOT NULL DEFAULT -1,
+	unit_key TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_jev_exp_trials_cohort ON jev_experiment_trials(experiment_id, arm, created_at_ns);
 CREATE INDEX IF NOT EXISTS idx_jev_exp_trials_swarm_task ON jev_experiment_trials(swarm_id, task_name);
 `
 
-const experimentTrialSelectCols = `trial_id, experiment_id, arm, mode, swarm_id, task_name, member_name, role, cost_tier, model_id, runtime_epoch, arm_vector_json, accepted, gen1_accepted, cost_usd, cost_valid, duration_ms, total_tokens, input_tokens, cache_read_tokens, output_tokens, peak_ctx_tokens, dissent_count, rework_count, escalation_count, error_count, started_at_ns, completed_at_ns, created_at_ns, notes, bucket_id, wtu_consumed_est, quota_pct_at_claim, bucket_429_count, fari_schedule_sha256, flash_precheck_caught, wtu_avoided_est`
+const experimentTrialSelectCols = `trial_id, experiment_id, arm, mode, swarm_id, task_name, member_name, role, cost_tier, model_id, runtime_epoch, arm_vector_json, accepted, gen1_accepted, cost_usd, cost_valid, duration_ms, total_tokens, input_tokens, cache_read_tokens, output_tokens, peak_ctx_tokens, dissent_count, rework_count, escalation_count, error_count, started_at_ns, completed_at_ns, created_at_ns, notes, bucket_id, wtu_consumed_est, quota_pct_at_claim, bucket_429_count, fari_schedule_sha256, flash_precheck_caught, wtu_avoided_est, worker_wtu, verifier_wtu, wtu_valid, wtu_version, stage_at_ns, treatment_pct, unit_key`
 
 var experimentTrialMigratedCols = []struct {
 	name string
@@ -68,9 +75,20 @@ var experimentTrialMigratedCols = []struct {
 	{name: "fari_schedule_sha256", def: "TEXT NOT NULL DEFAULT ''"},
 	{name: "flash_precheck_caught", def: "INTEGER NOT NULL DEFAULT 0"},
 	{name: "wtu_avoided_est", def: "REAL NOT NULL DEFAULT 0"},
+	{name: "worker_wtu", def: "REAL NOT NULL DEFAULT 0"},
+	{name: "verifier_wtu", def: "REAL NOT NULL DEFAULT 0"},
+	{name: "wtu_valid", def: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "wtu_version", def: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "stage_at_ns", def: "INTEGER NOT NULL DEFAULT -1"},
+	{name: "treatment_pct", def: "INTEGER NOT NULL DEFAULT -1"},
+	{name: "unit_key", def: "TEXT NOT NULL DEFAULT ''"},
 }
 
 var experimentTrialsSchemaReady sync.Map // map[string]struct{} keyed by fmt.Sprintf("%p|%s", writeDB, dbPath)
+
+// ExperimentWTUVersion identifies per-token (input + output) weighted usage.
+// Version 0 predates role attribution and used a different scale.
+const ExperimentWTUVersion = 1
 
 // ExperimentTrial records a single task-level outcome in the unified
 // jev_experiment_trials ledger.
@@ -81,6 +99,7 @@ var experimentTrialsSchemaReady sync.Map // map[string]struct{} keyed by fmt.Spr
 type ExperimentTrial struct {
 	ArmVector           map[string]string `json:"arm_vector,omitempty"`
 	TrialID             string            `json:"trial_id"`
+	UnitKey             string            `json:"unit_key,omitempty"`
 	ExperimentID        string            `json:"experiment_id"`
 	Arm                 string            `json:"arm"`
 	Mode                string            `json:"mode,omitempty"`
@@ -94,6 +113,11 @@ type ExperimentTrial struct {
 	BucketID            string            `json:"bucket_id,omitempty"`
 	FariScheduleSHA256  string            `json:"fari_schedule_sha256,omitempty"`
 	CostUSD             float64           `json:"cost_usd"`
+	WTUVersion          int               `json:"wtu_version"`
+	WorkerWTU           float64           `json:"worker_wtu"`
+	VerifierWTU         float64           `json:"verifier_wtu"`
+	StageAtNs           int64             `json:"stage_at_ns"`
+	TreatmentPct        int               `json:"treatment_pct"`
 	WTUConsumedEst      float64           `json:"wtu_consumed_est,omitempty"`
 	QuotaPctAtClaim     float64           `json:"quota_pct_at_claim"`
 	WTUAvoidedEst       float64           `json:"wtu_avoided_est,omitempty"`
@@ -115,11 +139,13 @@ type ExperimentTrial struct {
 	Accepted            bool              `json:"accepted"`
 	Gen1Accepted        bool              `json:"gen1_accepted"`
 	CostValid           bool              `json:"cost_valid"`
+	WTUValid            bool              `json:"wtu_valid"`
 	FlashPrecheckCaught bool              `json:"flash_precheck_caught,omitempty"`
 }
 
 // ExperimentTrialFilter scopes Store.ListExperimentTrials queries.
 type ExperimentTrialFilter struct {
+	SwarmID      string `json:"swarm_id,omitempty"`
 	ExperimentID string `json:"experiment_id,omitempty"`
 	Arm          string `json:"arm,omitempty"`
 	BucketID     string `json:"bucket_id,omitempty"`
@@ -201,10 +227,15 @@ func (s *Store) ensureExperimentTrialsSchema(ctx context.Context) error {
 }
 
 func (s *Store) ensureExperimentTrialsColumns(ctx context.Context) error {
+	return s.ensureExperimentColumns(ctx, "jev_experiment_trials", experimentTrialMigratedCols)
+}
+
+// Only internal schema constants may supply table and column identifiers.
+func (s *Store) ensureExperimentColumns(ctx context.Context, table string, columns []struct{ name, def string }) error {
 	existing := make(map[string]bool)
 	if err := retrySQLiteBusy(ctx, func() error {
 		clear(existing)
-		rows, qErr := s.writeDB.QueryContext(ctx, `PRAGMA table_info(jev_experiment_trials)`)
+		rows, qErr := s.writeDB.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 		if qErr != nil {
 			return qErr
 		}
@@ -225,13 +256,13 @@ func (s *Store) ensureExperimentTrialsColumns(ctx context.Context) error {
 		}
 		return rows.Err()
 	}); err != nil {
-		return fmt.Errorf("decisions: inspect jev_experiment_trials columns: %w", err)
+		return fmt.Errorf("decisions: inspect %s columns: %w", table, err)
 	}
-	for _, col := range experimentTrialMigratedCols {
+	for _, col := range columns {
 		if existing[col.name] {
 			continue
 		}
-		stmt := fmt.Sprintf("ALTER TABLE jev_experiment_trials ADD COLUMN %s %s", col.name, col.def)
+		stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col.name, col.def)
 		if err := retrySQLiteBusy(ctx, func() error {
 			_, execErr := s.writeDB.ExecContext(ctx, stmt)
 			if execErr != nil && strings.Contains(strings.ToLower(execErr.Error()), "duplicate column name") {
@@ -239,7 +270,7 @@ func (s *Store) ensureExperimentTrialsColumns(ctx context.Context) error {
 			}
 			return execErr
 		}); err != nil {
-			return fmt.Errorf("decisions: migrate jev_experiment_trials add %s: %w", col.name, err)
+			return fmt.Errorf("decisions: migrate %s add %s: %w", table, col.name, err)
 		}
 	}
 	return nil
@@ -264,6 +295,7 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 		return err
 	}
 	tr.ExperimentID = strings.TrimSpace(tr.ExperimentID)
+	tr.UnitKey = strings.TrimSpace(tr.UnitKey)
 	tr.Arm = strings.ToLower(strings.TrimSpace(tr.Arm))
 	tr.Mode = strings.ToLower(strings.TrimSpace(tr.Mode))
 	tr.SwarmID = strings.TrimSpace(tr.SwarmID)
@@ -291,8 +323,19 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 		tr.CostUSD = 0
 		tr.CostValid = false
 	}
-	if math.IsNaN(tr.WTUConsumedEst) || math.IsInf(tr.WTUConsumedEst, 0) || tr.WTUConsumedEst < 0 {
-		tr.WTUConsumedEst = 0
+	// A caller may supply a complete standalone estimate without a role split.
+	// Never infer that an unmeasured zero is real merely from a bucket ID.
+	tr.WTUVersion = ExperimentWTUVersion
+	if tr.WorkerWTU != 0 || tr.VerifierWTU != 0 {
+		tr.WTUConsumedEst = tr.WorkerWTU + tr.VerifierWTU
+	} else if tr.WTUConsumedEst > 0 {
+		tr.WTUValid = true
+	}
+	for _, n := range []float64{tr.WorkerWTU, tr.VerifierWTU, tr.WTUConsumedEst} {
+		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+			tr.WorkerWTU, tr.VerifierWTU, tr.WTUConsumedEst, tr.WTUValid = 0, 0, 0, false
+			break
+		}
 	}
 	if math.IsNaN(tr.QuotaPctAtClaim) || math.IsInf(tr.QuotaPctAtClaim, 0) {
 		tr.QuotaPctAtClaim = -1
@@ -314,7 +357,7 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 
 	const q = `INSERT OR IGNORE INTO jev_experiment_trials (
 		` + experimentTrialSelectCols + `
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 	var inserted bool
 	if err := retrySQLiteBusy(ctx, func() error {
 		res, execErr := s.writeDB.ExecContext(ctx, q,
@@ -326,6 +369,7 @@ func (s *Store) RecordExperimentTrial(ctx context.Context, tr ExperimentTrial) e
 			tr.StartedAtNs, tr.CompletedAtNs, tr.CreatedAtNs, tr.Notes,
 			tr.BucketID, tr.WTUConsumedEst, tr.QuotaPctAtClaim, tr.Bucket429Count,
 			tr.FariScheduleSHA256, boolToInt(tr.FlashPrecheckCaught), tr.WTUAvoidedEst,
+			tr.WorkerWTU, tr.VerifierWTU, boolToInt(tr.WTUValid), tr.WTUVersion, tr.StageAtNs, tr.TreatmentPct, tr.UnitKey,
 		)
 		if execErr != nil {
 			return execErr
@@ -358,6 +402,7 @@ func scanExperimentTrial(sc experimentRowScanner) (ExperimentTrial, error) {
 		&tr.StartedAtNs, &tr.CompletedAtNs, &tr.CreatedAtNs, &tr.Notes,
 		&tr.BucketID, &tr.WTUConsumedEst, &tr.QuotaPctAtClaim, &tr.Bucket429Count,
 		&tr.FariScheduleSHA256, &flashCaughtIn, &tr.WTUAvoidedEst,
+		&tr.WorkerWTU, &tr.VerifierWTU, &tr.WTUValid, &tr.WTUVersion, &tr.StageAtNs, &tr.TreatmentPct, &tr.UnitKey,
 	); err != nil {
 		return ExperimentTrial{}, err
 	}
@@ -381,6 +426,9 @@ func (s *Store) ListExperimentTrials(ctx context.Context, filter ExperimentTrial
 		where []string
 		args  []any
 	)
+	if sid := strings.TrimSpace(filter.SwarmID); sid != "" {
+		where, args = append(where, "swarm_id = ?"), append(args, sid)
+	}
 	if id := strings.TrimSpace(filter.ExperimentID); id != "" {
 		where, args = append(where, "experiment_id = ?"), append(args, id)
 	}
@@ -454,6 +502,7 @@ func (a *armStatsAccum) add(
 	dissent, rework, escalation, errCount int,
 	bucketID string,
 	wtuConsumed float64,
+	wtuValid bool,
 	bucket429 int,
 	flashCaught bool,
 	wtuAvoided float64,
@@ -485,8 +534,7 @@ func (a *armStatsAccum) add(
 	if !math.IsNaN(wtuAvoided) && !math.IsInf(wtuAvoided, 0) && wtuAvoided > 0 {
 		a.stats.TotalWTUAvoidedEst += wtuAvoided
 	}
-	if !math.IsNaN(wtuConsumed) && !math.IsInf(wtuConsumed, 0) &&
-		(wtuConsumed > 0 || (wtuConsumed == 0 && (bucketID != "" || flashCaught || wtuAvoided > 0))) {
+	if wtuValid && wtuConsumed >= 0 && !math.IsInf(wtuConsumed, 0) {
 		a.stats.WTUValidN++
 		a.stats.TotalWTUConsumed += wtuConsumed
 		a.wtus = append(a.wtus, wtuConsumed)
@@ -565,7 +613,7 @@ func (s *Store) AggregateExperimentStats(ctx context.Context, experimentID strin
 	}
 	q := `SELECT arm, runtime_epoch, accepted, gen1_accepted, cost_usd, cost_valid,
 		duration_ms, peak_ctx_tokens, dissent_count, rework_count, escalation_count, error_count,
-		bucket_id, wtu_consumed_est, bucket_429_count, flash_precheck_caught, wtu_avoided_est
+		bucket_id, wtu_consumed_est, bucket_429_count, flash_precheck_caught, wtu_avoided_est, wtu_valid, wtu_version
 		FROM jev_experiment_trials WHERE experiment_id = ?`
 	args := []any{id}
 	if sinceNs > 0 {
@@ -586,6 +634,8 @@ func (s *Store) AggregateExperimentStats(ctx context.Context, experimentID strin
 	treat := newArmStatsAccum()
 	for rows.Next() {
 		var (
+			wtuValid                                         bool
+			wtuVersion                                       int
 			arm, bucketID                                    string
 			epoch, durationMs, peakCtx                       int64
 			acc, gen1, costValidIn, bucket429, flashCaughtIn int
@@ -595,7 +645,7 @@ func (s *Store) AggregateExperimentStats(ctx context.Context, experimentID strin
 		if err := rows.Scan(
 			&arm, &epoch, &acc, &gen1, &costUSD, &costValidIn,
 			&durationMs, &peakCtx, &dissent, &rework, &escalation, &errCount,
-			&bucketID, &wtuConsumed, &bucket429, &flashCaughtIn, &wtuAvoided,
+			&bucketID, &wtuConsumed, &bucket429, &flashCaughtIn, &wtuAvoided, &wtuValid, &wtuVersion,
 		); err != nil {
 			return empty, err
 		}
@@ -604,14 +654,14 @@ func (s *Store) AggregateExperimentStats(ctx context.Context, experimentID strin
 			ctrl.add(
 				acc != 0, gen1 != 0, costUSD, costValidIn != 0, durationMs, peakCtx, epoch,
 				dissent, rework, escalation, errCount,
-				bucketID, wtuConsumed, bucket429, flashCaughtIn != 0, wtuAvoided,
+				bucketID, wtuConsumed, wtuValid && wtuVersion == ExperimentWTUVersion, bucket429, flashCaughtIn != 0, wtuAvoided,
 			)
 			empty.EpochCounts[epoch]++
 		case ArmTreatment:
 			treat.add(
 				acc != 0, gen1 != 0, costUSD, costValidIn != 0, durationMs, peakCtx, epoch,
 				dissent, rework, escalation, errCount,
-				bucketID, wtuConsumed, bucket429, flashCaughtIn != 0, wtuAvoided,
+				bucketID, wtuConsumed, wtuValid && wtuVersion == ExperimentWTUVersion, bucket429, flashCaughtIn != 0, wtuAvoided,
 			)
 			empty.EpochCounts[epoch]++
 		}

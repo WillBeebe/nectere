@@ -780,6 +780,7 @@ func accountUsageDeltaLocked(st *taperTrialState, cur lsclient.TokenUsage, enum,
 	st.HeavyModelCalls += delta.HeavyCalls
 	st.LightModelCalls += delta.LightCalls
 	st.TotalModelCalls += delta.Delta.ModelCalls
+	st.TaskWTU += weightedTokenUnits(convTotalTokens(fromRoutingTokenUsage(delta.Delta)), ModelWTUWeight(label, enum, requested))
 	st.TaskUsage.InputTokens += delta.Delta.InputTokens
 	st.TaskUsage.CacheReadTokens += delta.Delta.CacheReadTokens
 	st.TaskUsage.CacheWriteTokens += delta.Delta.CacheWriteTokens

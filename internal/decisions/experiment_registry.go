@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS jev_experiment_assignments (
 	bucket INTEGER NOT NULL,
 	runtime_epoch INTEGER NOT NULL,
 	assigned_at_ns INTEGER NOT NULL,
+	stage_at_ns INTEGER NOT NULL DEFAULT -1,
+	treatment_pct INTEGER NOT NULL DEFAULT -1,
 	PRIMARY KEY (experiment_id, unit_key)
 );
 CREATE INDEX IF NOT EXISTS idx_jev_exp_assign_unit ON jev_experiment_assignments(unit_key);
@@ -60,6 +62,8 @@ CREATE TABLE IF NOT EXISTS jev_runtime_epochs (
 	created_at_ns INTEGER NOT NULL
 );
 `
+
+const experimentAssignmentCols = `experiment_id, unit_key, flag_key, layer, arm, bucket, runtime_epoch, assigned_at_ns, stage_at_ns, treatment_pct`
 
 const experimentSelectCols = `experiment_id, flag_key, layer, layer_mode, salt, bucket_start, bucket_end, treatment_pct, state, description, owner, primary_metric, config_json, runtime_epoch, bake_started_at_ns, last_transition_at_ns, created_at_ns, updated_at_ns`
 
@@ -90,6 +94,12 @@ func (s *Store) ensureExperimentSchema(ctx context.Context) error {
 		return seedErr
 	}); err != nil {
 		return fmt.Errorf("decisions: init experiment registry schema: %w", err)
+	}
+	if err := s.ensureExperimentColumns(ctx, "jev_experiment_assignments", []struct{ name, def string }{
+		{"stage_at_ns", "INTEGER NOT NULL DEFAULT -1"},
+		{"treatment_pct", "INTEGER NOT NULL DEFAULT -1"},
+	}); err != nil {
+		return err
 	}
 	experimentSchemaReady.Store(key, struct{}{})
 	return nil
@@ -148,7 +158,7 @@ func scanExperimentSpec(sc experimentRowScanner) (ExperimentSpec, error) {
 
 func scanExperimentAssignment(sc experimentRowScanner) (ExperimentAssignment, error) {
 	var a ExperimentAssignment
-	err := sc.Scan(&a.ExperimentID, &a.UnitKey, &a.FlagKey, &a.Layer, &a.Arm, &a.Bucket, &a.RuntimeEpoch, &a.AssignedAtNs)
+	err := sc.Scan(&a.ExperimentID, &a.UnitKey, &a.FlagKey, &a.Layer, &a.Arm, &a.Bucket, &a.RuntimeEpoch, &a.AssignedAtNs, &a.StageAtNs, &a.TreatmentPct)
 	return a, err
 }
 
@@ -502,7 +512,7 @@ func (s *Store) ListAssignmentsForUnit(ctx context.Context, unitKey string) ([]E
 		return []ExperimentAssignment{}, nil
 	}
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT experiment_id, unit_key, flag_key, layer, arm, bucket, runtime_epoch, assigned_at_ns
+		SELECT `+experimentAssignmentCols+`
 		FROM jev_experiment_assignments WHERE unit_key = ? ORDER BY experiment_id ASC
 	`, uk)
 	if err != nil {
@@ -525,7 +535,7 @@ func (s *Store) ListAssignmentsForUnit(ctx context.Context, unitKey string) ([]E
 
 func (s *Store) getStickyAssignmentsByFlag(ctx context.Context, flagKey, unitKey string) (map[string]ExperimentAssignment, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT experiment_id, unit_key, flag_key, layer, arm, bucket, runtime_epoch, assigned_at_ns
+		SELECT `+experimentAssignmentCols+`
 		FROM jev_experiment_assignments WHERE flag_key = ? AND unit_key = ? ORDER BY experiment_id ASC
 	`, flagKey, unitKey)
 	if err != nil {
@@ -551,11 +561,19 @@ func evalResultForSpec(exp ExperimentSpec, arm string, epoch int64, bucket int, 
 		Arm:          arm,
 		State:        exp.State,
 		RuntimeEpoch: epoch,
+		StageAtNs:    exp.LastTransitionAtNs,
+		TreatmentPct: exp.TreatmentPct,
 		Bucket:       bucket,
 		Enabled:      enabled,
 		Sticky:       sticky,
 		InSlice:      inSlice,
 	}
+}
+
+func evalResultForAssignment(exp ExperimentSpec, a ExperimentAssignment, sticky bool) ExperimentEvalResult {
+	res := evalResultForSpec(exp, a.Arm, a.RuntimeEpoch, a.Bucket, a.Arm == ArmTreatment, sticky, true)
+	res.StageAtNs, res.TreatmentPct = a.StageAtNs, a.TreatmentPct
+	return res
 }
 
 func evalResultTerminalOverride(exp ExperimentSpec) (ExperimentEvalResult, bool) {
@@ -592,11 +610,11 @@ func (s *Store) persistStickyAssignment(ctx context.Context, exp ExperimentSpec,
 			return nil
 		}
 		existing, err := scanExperimentAssignment(tx.QueryRowContext(ctx, `
-			SELECT experiment_id, unit_key, flag_key, layer, arm, bucket, runtime_epoch, assigned_at_ns
+			SELECT `+experimentAssignmentCols+`
 			FROM jev_experiment_assignments WHERE experiment_id = ? AND unit_key = ?
 		`, latest.ID, unitKey))
 		if err == nil {
-			res = evalResultForSpec(*latest, existing.Arm, existing.RuntimeEpoch, existing.Bucket, existing.Arm == ArmTreatment, true, true)
+			res = evalResultForAssignment(*latest, existing, true)
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -617,22 +635,22 @@ func (s *Store) persistStickyAssignment(ctx context.Context, exp ExperimentSpec,
 		}
 		execRes, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO jev_experiment_assignments (
-				experiment_id, unit_key, flag_key, layer, arm, bucket, runtime_epoch, assigned_at_ns
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`, latest.ID, unitKey, latest.FlagKey, latest.Layer, arm, bucket, epoch, time.Now().UTC().UnixNano())
+				`+experimentAssignmentCols+`
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, latest.ID, unitKey, latest.FlagKey, latest.Layer, arm, bucket, epoch, time.Now().UTC().UnixNano(), latest.LastTransitionAtNs, latest.TreatmentPct)
 		if err != nil {
 			return err
 		}
 		rowsAffected, _ := execRes.RowsAffected()
 		inserted = rowsAffected > 0
 		winner, err := scanExperimentAssignment(tx.QueryRowContext(ctx, `
-			SELECT experiment_id, unit_key, flag_key, layer, arm, bucket, runtime_epoch, assigned_at_ns
+			SELECT `+experimentAssignmentCols+`
 			FROM jev_experiment_assignments WHERE experiment_id = ? AND unit_key = ?
 		`, latest.ID, unitKey))
 		if err != nil {
 			return err
 		}
-		res = evalResultForSpec(*latest, winner.Arm, winner.RuntimeEpoch, winner.Bucket, winner.Arm == ArmTreatment, !inserted, true)
+		res = evalResultForAssignment(*latest, winner, !inserted)
 		return nil
 	})
 	if err != nil {
@@ -652,7 +670,7 @@ func (s *Store) evalExperimentSpec(ctx context.Context, exp ExperimentSpec, unit
 		return evalResultForSpec(exp, ArmControl, exp.RuntimeEpoch, 0, false, false, false), nil
 	}
 	if existing != nil {
-		return evalResultForSpec(exp, existing.Arm, existing.RuntimeEpoch, existing.Bucket, existing.Arm == ArmTreatment, true, true), nil
+		return evalResultForAssignment(exp, *existing, true), nil
 	}
 	if !IsActiveExperimentState(exp.State) {
 		return evalResultForSpec(exp, ArmControl, exp.RuntimeEpoch, 0, false, false, false), nil
@@ -709,7 +727,7 @@ func (s *Store) EvalExperiment(ctx context.Context, flagKey, unitKey string) (Ex
 			continue
 		}
 		if a, ok := stickyByExp[exp.ID]; ok {
-			return evalResultForSpec(exp, a.Arm, a.RuntimeEpoch, a.Bucket, a.Arm == ArmTreatment, true, true), nil
+			return evalResultForAssignment(exp, a, true), nil
 		}
 	}
 	var firstOutOfSlice *ExperimentEvalResult

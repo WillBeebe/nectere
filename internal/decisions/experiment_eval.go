@@ -63,6 +63,8 @@ const (
 
 // SRMResult captures the exact 1-df Pearson chi-square Sample Ratio Mismatch test.
 type SRMResult struct {
+	Source            string  `json:"source,omitempty"`
+	StageAtNs         int64   `json:"stage_at_ns,omitempty"`
 	Chi2              float64 `json:"chi2"`
 	PValue            float64 `json:"p_value"`
 	Alpha             float64 `json:"alpha"`
@@ -73,6 +75,24 @@ type SRMResult struct {
 	TreatmentPct      int     `json:"treatment_pct"`
 	Checked           bool    `json:"checked"`
 	Detected          bool    `json:"detected"`
+}
+
+// ExperimentArmCompletion separates the current stage from earlier units
+// that first finished during this stage. Rate is a fraction when observable.
+type ExperimentArmCompletion struct {
+	Rate      *float64 `json:"rate,omitempty"`
+	Assigned  int      `json:"assigned"`
+	Completed int      `json:"completed"`
+	Late      int      `json:"late"`
+}
+
+// ExperimentCompletion is descriptive only. RateDelta is treatment minus
+// control and is absent when either denominator or outcome linkage is missing.
+type ExperimentCompletion struct {
+	Control        ExperimentArmCompletion `json:"control"`
+	Treatment      ExperimentArmCompletion `json:"treatment"`
+	RateDelta      *float64                `json:"rate_delta,omitempty"`
+	UnlinkedTrials int                     `json:"unlinked_trials"`
 }
 
 // ExperimentPValues holds always-valid mSPRT p-values in [0, 1] across tracked metrics.
@@ -88,33 +108,34 @@ type ExperimentPValues struct {
 // statistical evidence for an experiment at a point in time.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type ExperimentEvaluation struct {
-	ExperimentID        string            `json:"experiment_id"`
-	FlagKey             string            `json:"flag_key"`
-	PrimaryMetric       string            `json:"primary_metric"`
-	Action              ExperimentAction  `json:"action"`
-	Reason              string            `json:"reason"`
-	FromState           ExperimentState   `json:"from_state"`
-	ToState             ExperimentState   `json:"to_state"`
-	GuardrailBreaches   []string          `json:"guardrail_breaches,omitempty"`
-	BakeStats           *ExperimentStats  `json:"bake_stats,omitempty"`
-	Stats               ExperimentStats   `json:"stats"`
-	EvaluatedAtNs       int64             `json:"evaluated_at_ns"`
-	ObservedUpdatedAtNs int64             `json:"observed_updated_at_ns,omitempty"`
-	ExperimentEpoch     int64             `json:"experiment_epoch"`
-	CurrentEpoch        int64             `json:"current_epoch"`
-	SRM                 SRMResult         `json:"srm"`
-	PValues             ExperimentPValues `json:"p_values"`
-	AcceptDeltaPP       float64           `json:"accept_delta_pp"`
-	Gen1AcceptDeltaPP   float64           `json:"gen1_accept_delta_pp"`
-	ErrorDeltaPP        float64           `json:"error_delta_pp"`
-	CostSavedPct        float64           `json:"cost_saved_pct"`
-	WTUSavedPct         float64           `json:"wtu_saved_pct,omitempty"`
-	DurationSavedPct    float64           `json:"duration_saved_pct"`
-	P95DurationDeltaPct float64           `json:"p95_duration_delta_pct"`
-	BakeElapsedHours    float64           `json:"bake_elapsed_hours,omitempty"`
-	FromPct             int               `json:"from_pct"`
-	ToPct               int               `json:"to_pct"`
-	EpochDriftWarning   bool              `json:"epoch_drift_warning"`
+	ExperimentID        string                `json:"experiment_id"`
+	FlagKey             string                `json:"flag_key"`
+	PrimaryMetric       string                `json:"primary_metric"`
+	Action              ExperimentAction      `json:"action"`
+	Reason              string                `json:"reason"`
+	FromState           ExperimentState       `json:"from_state"`
+	ToState             ExperimentState       `json:"to_state"`
+	GuardrailBreaches   []string              `json:"guardrail_breaches,omitempty"`
+	BakeStats           *ExperimentStats      `json:"bake_stats,omitempty"`
+	Completion          *ExperimentCompletion `json:"completion,omitempty"`
+	Stats               ExperimentStats       `json:"stats"`
+	SRM                 SRMResult             `json:"srm"`
+	EvaluatedAtNs       int64                 `json:"evaluated_at_ns"`
+	ObservedUpdatedAtNs int64                 `json:"observed_updated_at_ns,omitempty"`
+	ExperimentEpoch     int64                 `json:"experiment_epoch"`
+	CurrentEpoch        int64                 `json:"current_epoch"`
+	PValues             ExperimentPValues     `json:"p_values"`
+	AcceptDeltaPP       float64               `json:"accept_delta_pp"`
+	Gen1AcceptDeltaPP   float64               `json:"gen1_accept_delta_pp"`
+	ErrorDeltaPP        float64               `json:"error_delta_pp"`
+	CostSavedPct        float64               `json:"cost_saved_pct"`
+	WTUSavedPct         float64               `json:"wtu_saved_pct,omitempty"`
+	DurationSavedPct    float64               `json:"duration_saved_pct"`
+	P95DurationDeltaPct float64               `json:"p95_duration_delta_pct"`
+	BakeElapsedHours    float64               `json:"bake_elapsed_hours,omitempty"`
+	FromPct             int                   `json:"from_pct"`
+	ToPct               int                   `json:"to_pct"`
+	EpochDriftWarning   bool                  `json:"epoch_drift_warning"`
 }
 
 // ExperimentTransition records an applied state/percentage transition row in
@@ -162,9 +183,10 @@ func CheckSRM(controlN, treatmentN, treatmentPct int, alpha float64) SRMResult {
 	if controlN < 0 || treatmentN < 0 || total == 0 || treatmentPct <= 0 || treatmentPct >= 100 {
 		return res
 	}
-	pTreat := float64(treatmentPct) / 100.0
-	expTreat := float64(total) * pTreat
-	expCtrl := float64(total) * (1.0 - pTreat)
+	// Scale the integer percentage first so balanced allocations such as
+	// 900/100 at 10% keep an exact zero residual even with fused operations.
+	expTreat := float64(total) * float64(treatmentPct) / 100
+	expCtrl := float64(total) * float64(100-treatmentPct) / 100
 	diffC := float64(controlN) - expCtrl
 	diffT := float64(treatmentN) - expTreat
 	chi2 := (diffC*diffC)/expCtrl + (diffT*diffT)/expTreat
@@ -176,6 +198,79 @@ func CheckSRM(controlN, treatmentN, treatmentPct int, alpha float64) SRMResult {
 	res.Checked = true
 	res.Detected = pVal < alpha
 	return res
+}
+
+// stageEvidence counts first assignments, including units that haven't finished.
+// Sticky assignments remain in their original stage across ramps and rework.
+// Older databases have assignment timestamps but no stage stamp. Only when
+// there are no assignment records at all do we approximate from trial starts.
+func (s *Store) stageEvidence(ctx context.Context, exp ExperimentSpec, stats ExperimentStats, alpha float64, nowNs int64) (SRMResult, *ExperimentCompletion, error) {
+	var total int
+	var done ExperimentCompletion
+	stage := exp.LastTransitionAtNs
+	// Aggregate before the join so repeated outcomes cannot multiply an
+	// assignment or move its first completion across the stage boundary.
+	err := s.readDB.QueryRowContext(ctx, `
+		WITH outcomes AS (
+			SELECT unit_key, arm, MIN(completed_at_ns) AS first_done
+			FROM jev_experiment_trials
+			WHERE experiment_id = :id AND unit_key <> '' AND completed_at_ns BETWEEN 1 AND :now
+			GROUP BY unit_key, arm
+		), cohort AS (
+			SELECT unit_key, arm,
+			       CASE WHEN stage_at_ns < 0 THEN assigned_at_ns >= :stage
+			            ELSE stage_at_ns = :stage AND treatment_pct = :pct END AS current_stage,
+			       CASE WHEN stage_at_ns < 0 THEN assigned_at_ns ELSE stage_at_ns END < :stage AS earlier
+			FROM jev_experiment_assignments WHERE experiment_id = :id
+		)
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE current_stage AND arm='control'),
+		       COUNT(*) FILTER (WHERE current_stage AND arm='treatment'),
+		       COUNT(*) FILTER (WHERE current_stage AND arm='control' AND first_done >= :stage),
+		       COUNT(*) FILTER (WHERE current_stage AND arm='treatment' AND first_done >= :stage),
+		       COUNT(*) FILTER (WHERE earlier AND arm='control' AND first_done >= :stage),
+		       COUNT(*) FILTER (WHERE earlier AND arm='treatment' AND first_done >= :stage),
+		       (SELECT COUNT(*) FROM jev_experiment_trials WHERE experiment_id = :id
+		           AND (completed_at_ns <= 0 OR (unit_key = '' AND completed_at_ns BETWEEN :stage AND :now)))
+		FROM cohort LEFT JOIN outcomes USING (unit_key, arm)`,
+		sql.Named("id", exp.ID), sql.Named("now", nowNs),
+		sql.Named("stage", stage), sql.Named("pct", exp.TreatmentPct)).Scan(
+		&total, &done.Control.Assigned, &done.Treatment.Assigned, &done.Control.Completed,
+		&done.Treatment.Completed, &done.Control.Late, &done.Treatment.Late, &done.UnlinkedTrials)
+	if err != nil {
+		return SRMResult{}, nil, fmt.Errorf("decisions: count stage assignments: %w", err)
+	}
+	if total == 0 {
+		control, treatment := stats.Control.N, stats.Treatment.N
+		if stage > 0 {
+			err = s.readDB.QueryRowContext(ctx, `
+				SELECT COUNT(*) FILTER (WHERE arm='control'), COUNT(*) FILTER (WHERE arm='treatment')
+				FROM jev_experiment_trials WHERE experiment_id = ?
+				AND CASE WHEN started_at_ns > 0 THEN started_at_ns ELSE created_at_ns END >= ?`,
+				exp.ID, stage).Scan(&control, &treatment)
+			if err != nil {
+				return SRMResult{}, nil, fmt.Errorf("decisions: count stage outcomes: %w", err)
+			}
+		}
+		res := CheckSRM(control, treatment, exp.TreatmentPct, alpha)
+		res.Source, res.StageAtNs = "trials", stage
+		return res, nil, nil
+	}
+	if done.UnlinkedTrials == 0 {
+		for _, arm := range []*ExperimentArmCompletion{&done.Control, &done.Treatment} {
+			if arm.Assigned > 0 {
+				rate := float64(arm.Completed) / float64(arm.Assigned)
+				arm.Rate = &rate
+			}
+		}
+		if done.Control.Rate != nil && done.Treatment.Rate != nil {
+			delta := *done.Treatment.Rate - *done.Control.Rate
+			done.RateDelta = &delta
+		}
+	}
+	res := CheckSRM(done.Control.Assigned, done.Treatment.Assigned, exp.TreatmentPct, alpha)
+	res.Source, res.StageAtNs = "assignments", stage
+	return res, &done, nil
 }
 
 // MSPRTContinuous computes the Johari et al. (2017) two-sample normal mixture
@@ -523,8 +618,13 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 
 	// 2. Compute SRM (skipped during baking/approval at 100%), mSPRT p-values, and deltas.
 	inBakeOrApproval := exp.State == ExperimentStateBaking || exp.State == ExperimentStateAwaitingGraduationApproval
+	srm, completion, err := s.stageEvidence(ctx, *exp, stats, cfg.SRMAlpha, nowNs)
+	if err != nil {
+		return ExperimentEvaluation{}, err
+	}
+	eval.Completion = completion
 	if !(inBakeOrApproval && exp.TreatmentPct >= 100) {
-		eval.SRM = CheckSRM(stats.Control.N, stats.Treatment.N, exp.TreatmentPct, cfg.SRMAlpha)
+		eval.SRM = srm
 	}
 	tau2Prop := cfg.MSPRTTau * cfg.MSPRTTau
 	eval.PValues.AcceptRate = MSPRTProportion(stats.Control.N, stats.Control.Accepted, stats.Treatment.N, stats.Treatment.Accepted, tau2Prop)
@@ -654,8 +754,10 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 		return eval, nil
 	}
 
-	// 8. Minimum sample gate.
-	if stats.Control.N < cfg.MinTrialsPerArm || stats.Treatment.N < cfg.MinTrialsPerArm {
+	// 8. Require fresh enrollment before advancing again on earlier outcomes.
+	if stats.Control.N < cfg.MinTrialsPerArm || stats.Treatment.N < cfg.MinTrialsPerArm ||
+		(exp.TreatmentPct > 0 && exp.TreatmentPct < 100 &&
+			(eval.SRM.ControlN < cfg.MinTrialsPerArm || eval.SRM.TreatmentN < cfg.MinTrialsPerArm)) {
 		eval.Reason = "insufficient_samples"
 		return eval, nil
 	}

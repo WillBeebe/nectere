@@ -337,6 +337,17 @@ func TestManagerQuotaTelemetryHelpers_Race(t *testing.T) {
 	noErr(t, err, "ListQuotaBurnTicks")
 	wantEq(t, len(ticks), 2, "persisted burn ticks")
 
+	// Switching models changes only the price of subsequent tokens.
+	ls.mu.Lock()
+	mutateMemberForTest(ls, w.Name, func(m *MemberRecord) {
+		m.ModelEnum, m.ModelLabel = synthCodePeer2Low, "Claude Peer2 (Low)"
+	})
+	ls.mu.Unlock()
+	h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: 950, OutputTokens: 600})
+	tick3, err := h.mgr.SampleQuotaBurnAttribution(ctx, synthBucket3P, 71, -1, 100)
+	noErr(t, err, "SampleQuotaBurnAttribution after model switch")
+	wantEq(t, tick3.NectereWorkerWTUDelta, 100.0, "50 new tokens at weight 2")
+
 	// Record3POvershootIfBelowFloor: above floor -> skipped; at/below floor -> recorded with poll age.
 	modelsHealthy := makeCatalogWith(now, map[string]float64{synthBucket3P: 50.0, synthBucketFlashNext: 90.0})
 	h.mgr.bucketCtrl.UpdateFromModels(modelsHealthy)

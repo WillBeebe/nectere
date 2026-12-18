@@ -1052,6 +1052,8 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if cascadedRemote {
 		m.scheduleDirtyFlushLocked(ls)
 	}
+	m.endExperimentWorkerLocked(ls, rec, ls.aggregate.Member(caller))
+	m.startExperimentReviewsLocked(ls, rec, mentions)
 	jevSig := m.snapshotJevReportSignalLocked(ls, rec, caller, workOutcome, req.Content)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)

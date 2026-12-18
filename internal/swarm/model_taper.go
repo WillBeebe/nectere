@@ -83,6 +83,7 @@ type taperTrialState struct {
 	// Pointer-free scalar tail.
 	LastAccountedUsage         lsclient.TokenUsage
 	TaskUsage                  lsclient.TokenUsage
+	TaskWTU                    float64
 	Generation                 uint64
 	InitialDifficulty          float64
 	CostEstimateUSD            float64

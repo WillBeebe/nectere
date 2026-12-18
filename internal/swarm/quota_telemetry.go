@@ -74,10 +74,10 @@ type telemetryBucketState struct {
 	hasFloor      bool
 }
 
-type roleWTUSnapshot struct {
-	worker      float64
-	verifier    float64
-	coordinator float64
+// Measured WTU are input plus output tokens times the per-token model
+// weight. Keep the calculation identical for trials and quota burn ticks.
+func weightedTokenUnits(tokens uint64, weight float64) float64 {
+	return float64(tokens) * weight
 }
 
 // Pointer-containing fields precede scalar fields for GC efficiency.
@@ -229,7 +229,7 @@ func (w *telemetryAsyncWorker) dispatch(ev telemetryAsyncEvent) {
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type quotaTelemetryTracker struct {
 	buckets      map[string]*telemetryBucketState
-	roleBurnPrev map[string]roleWTUSnapshot
+	roleBurnPrev map[string]map[string]uint64
 	worker       *telemetryAsyncWorker
 	store        atomic.Pointer[decisions.Store]
 	mu           sync.Mutex
@@ -241,7 +241,7 @@ type quotaTelemetryTracker struct {
 func newQuotaTelemetryTracker() *quotaTelemetryTracker {
 	return &quotaTelemetryTracker{
 		buckets:      make(map[string]*telemetryBucketState),
-		roleBurnPrev: make(map[string]roleWTUSnapshot),
+		roleBurnPrev: make(map[string]map[string]uint64),
 	}
 }
 
@@ -827,36 +827,37 @@ func (m *Manager) SampleQuotaBurnAttribution(ctx context.Context, bucketID strin
 		ls.mu.RUnlock()
 	}
 
-	var curTotals roleWTUSnapshot
-	if m.usageTracker != nil && len(convIDs) > 0 {
-		tokensByConv, _ := m.usageTracker.TokensForConvsWithEpoch(convIDs)
-		for _, s := range samples {
-			wtu := float64(tokensByConv[s.convID]) * s.wtuWeight
-			switch s.roleGroup {
-			case telemetryRoleGroupCoordinator:
-				curTotals.coordinator += wtu
-			case telemetryRoleGroupVerifier:
-				curTotals.verifier += wtu
-			default:
-				curTotals.worker += wtu
-			}
-		}
-	}
-
-	var prevTotals roleWTUSnapshot
+	// Delta each conversation before weighting. A model switch must not
+	// reprice historical usage, and a departed member must not cancel out
+	// the work of another member of the same role.
+	tokensByConv, _ := m.usageTracker.TokensForConvsWithEpoch(convIDs)
+	var prev map[string]uint64
 	if t := m.bucketCtrl.ensureTelemetry(); t != nil {
 		t.mu.Lock()
 		if t.roleBurnPrev == nil {
-			t.roleBurnPrev = make(map[string]roleWTUSnapshot)
+			t.roleBurnPrev = make(map[string]map[string]uint64)
 		}
-		prevTotals = t.roleBurnPrev[bid]
-		t.roleBurnPrev[bid] = curTotals
+		prev = t.roleBurnPrev[bid]
+		t.roleBurnPrev[bid] = tokensByConv
 		t.mu.Unlock()
 	}
 
-	workerDelta := max(0.0, curTotals.worker-prevTotals.worker)
-	verifierDelta := max(0.0, curTotals.verifier-prevTotals.verifier)
-	coordinatorDelta := max(0.0, curTotals.coordinator-prevTotals.coordinator)
+	var workerDelta, verifierDelta, coordinatorDelta float64
+	for _, sample := range samples {
+		cur, last := tokensByConv[sample.convID], prev[sample.convID]
+		if cur <= last {
+			continue
+		}
+		wtu := weightedTokenUnits(cur-last, sample.wtuWeight)
+		switch sample.roleGroup {
+		case telemetryRoleGroupCoordinator:
+			coordinatorDelta += wtu
+		case telemetryRoleGroupVerifier:
+			verifierDelta += wtu
+		default:
+			workerDelta += wtu
+		}
+	}
 	unattributed := totalDeltaWTUEst - (workerDelta + verifierDelta + coordinatorDelta)
 
 	now := time.Now().UTC()

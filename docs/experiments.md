@@ -11,9 +11,9 @@ State is stored lazily in the Jev shadow SQLite database (`jev_shadow.db`, confi
 | Table | Purpose |
 |---|---|
 | `jev_experiments` | Experiment metadata, flag key, layer/slice configuration, `treatment_pct`, lifecycle `state`, `primary_metric`, `config_json`, `runtime_epoch`, and transition timestamps |
-| `jev_experiment_assignments` | Sticky `(experiment_id, unit_key)` unit assignments with `flag_key`, `layer`, `arm`, `bucket`, and `runtime_epoch` |
+| `jev_experiment_assignments` | Sticky `(experiment_id, unit_key)` unit assignments with `flag_key`, `layer`, `arm`, `bucket`, `runtime_epoch`, `stage_at_ns`, and `treatment_pct` |
 | `jev_runtime_epochs` | Monotonic runtime epoch ledger (`epoch`, `runtime_version`, `git_sha`, `reason`, `graduated_experiment_id`, `actor`, `created_at_ns`; seeded lazily with epoch `1` / `initial`) |
-| `jev_experiment_trials` | Unified per-trial outcome, quality, cost, token, duration, `arm_vector_json`, `bucket_id`, `wtu_consumed_est`, `quota_pct_at_claim`, `bucket_429_count`, `fari_schedule_sha256`, `flash_precheck_caught`, and `wtu_avoided_est` ledger indexed by `(experiment_id, arm, created_at_ns)` and `(swarm_id, task_name)` |
+| `jev_experiment_trials` | Unified per-trial outcome, quality, cost, token, duration, `unit_key`, `arm_vector_json`, `bucket_id`, `wtu_consumed_est`, `worker_wtu`, `verifier_wtu`, `wtu_valid`, `wtu_version`, `stage_at_ns`, `treatment_pct`, `quota_pct_at_claim`, `bucket_429_count`, `fari_schedule_sha256`, `flash_precheck_caught`, and `wtu_avoided_est` ledger indexed by `(experiment_id, arm, created_at_ns)` and `(swarm_id, task_name)` |
 | `jev_experiment_transitions` | Append-only audit log of manual and automated state/percentage transitions with serialized `evaluation_json` snapshots |
 | `jev_experiment_schedule_history` | Append-only, SHA-256 hash-chained Fari 2 schedule sync audit trail (`seq`, `schedule_sha256`, `prev_entry_sha256`, `entry_sha256`, `runtime_epoch`, `applied_count`, `snapshot_json`, `actor`, `applied_at_ns`) |
 | `jev_routing_events` | Quota pacing, verifier tiering, dual-Google routing, cascade call-balance, and flash pre-check routing telemetry (`bucket_id`, `bucket_pct`, `hours_to_reset`, `target_pace_pct`, `wtu_weight`, `wtu_avoided_est`, `reason`, `experiment_id`, `arm`) |
@@ -62,6 +62,18 @@ Exported helpers:
   - `running` / `baking` / `awaiting_graduation_approval`: computes the arm and atomically persists via `INSERT OR IGNORE` (re-reading on conflict so concurrent callers receive the identical sticky winner).
   - `draft` / `paused` / missing experiment: returns `control`, `Enabled=false` without persisting a sticky row.
   - `graduated`: returns `treatment`, `Enabled=true`.
+
+### Allocation stages and weighted usage
+
+The first assignment records its treatment percentage and stage timestamp. A zero stage is the initial allocation, a positive value is the last transition in Unix nanoseconds, and −1 means the original assignment predates these fields. Rework and delayed completions keep their original stage in the trial ledger.
+
+Sample-ratio checks count unique assignments in the current stage, including unfinished work. Legacy assignments use their enrollment timestamp. For outcome-only datasets the evaluator uses task start time, falling back to trial creation time when the start is absent. The `srm.source` field distinguishes `assignments` and `trials`. A new split needs the configured minimum sample in each arm before another promotion. Outcome statistics and safety guardrails still use all trials.
+
+When assignments exist, the evaluation also reports `completion` by arm. It counts each unit's first recorded completion through the evaluation time, matched by experiment, original `unit_key`, and arm. The current stage's `completed` count excludes earlier assignments that first finished in this stage. Those appear under `late`. The rate is completed divided by assigned, and `rate_delta` is treatment minus control as a fraction. Neither affects the rollout decision.
+
+Historical trials keep a blank unit key. A trial with no completion timestamp or an unkeyed completion in the current stage increments `unlinked_trials` and suppresses the rates. An arm with no assignments has no rate, and the difference requires both rates.
+
+Weighted token usage version 1 uses the quota sampler's input plus output tokens multiplied by the model's per-token weight. The worker window spans claim to report, and each verifier window spans dispatch to review. The trial records their separate totals across rework and their sum in `wtu_consumed_est`. Mid-task taper segments retain the model weight used for each segment. Counters come from local usage snapshots or remote split telemetry, so the estimate may lag unpolled usage. Missing readings, overlapping reviews on one conversation and legacy version 0 estimates are excluded from the WTU comparison. Check `wtu_valid` before using the sum. An exec-only window has a measured cost of zero.
 
 ### `DynamicModelPolicy.ExperimentID` Wiring
 
@@ -153,7 +165,7 @@ Currently **only `exp-3p-verifier-tiering` is live (`running` at `50%`)**; the r
 ### Hash-Chained Sync, Verification & Deterministic Replay
 
 - **Daemon Startup Auto-Sync (`cmd/dag-runner/offline_decisions.go`):** Right after `swarmMgr.SetJevRunner(jevRunner)`, `dag-runner` runs `SyncExperimentScheduleFromFari(ctx, time.Now().UTC(), false)` with a 5s timeout (non-fatal warning log on failure).
-- **Protected State Semantics (`force=false`):** `killed`, `rolled_back`, and `graduated` experiments are never silently revived; `paused`, `baking`, and `awaiting_graduation_approval` states are preserved while the latest history row already matches the current `schedule_sha256`.
+- **Protected State Semantics (`force=false`):** `killed`, `rolled_back`, and `graduated` experiments are never silently revived; `paused`, `baking`, and `awaiting_graduation_approval` states are preserved while the latest history row already matches the current `schedule_sha256`. A running experiment keeps its ramp percentage and slice on restart while the compiled schedule and its active entry are unchanged. A new scheduled window, changed source or explicit forced sync can reset the allocation.
 - **Cryptographic Hash Chain (`jev_experiment_schedule_history`):** Every material sync (or `force=true`) appends a row whose `entry_sha256` links to `prev_entry_sha256` (starting at `"genesis"`):
 
 ```text

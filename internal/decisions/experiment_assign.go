@@ -244,6 +244,8 @@ type ExperimentAssignment struct {
 	Arm          string `json:"arm"`
 	RuntimeEpoch int64  `json:"runtime_epoch"`
 	AssignedAtNs int64  `json:"assigned_at_ns"`
+	StageAtNs    int64  `json:"stage_at_ns"`   // LastTransitionAtNs at enrollment, -1 for legacy assignments.
+	TreatmentPct int    `json:"treatment_pct"` // Allocation at enrollment, -1 for legacy assignments.
 	Bucket       int    `json:"bucket"`
 }
 
@@ -269,6 +271,8 @@ type ExperimentEvalResult struct {
 	Arm          string          `json:"arm"`
 	State        ExperimentState `json:"state,omitempty"`
 	RuntimeEpoch int64           `json:"runtime_epoch,omitempty"`
+	StageAtNs    int64           `json:"stage_at_ns"`
+	TreatmentPct int             `json:"treatment_pct"`
 	Bucket       int             `json:"bucket"`
 	Enabled      bool            `json:"enabled"`
 	Sticky       bool            `json:"sticky"`

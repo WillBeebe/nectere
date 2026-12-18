@@ -47,9 +47,11 @@ func TestCheckSRM(t *testing.T) {
 		t.Fatalf("balanced SRM: %+v", ok)
 	}
 	ok10 := CheckSRM(900, 100, 10, 0.001)
-	if !ok10.Checked || ok10.Detected || ok10.Chi2 != 0 || ok10.PValue != 1.0 {
+	if !ok10.Checked || ok10.Detected {
 		t.Fatalf("10%% balanced SRM: %+v", ok10)
 	}
+	approxEq(t, ok10.Chi2, 0, 1e-15, "balanced 10% chi2")
+	approxEq(t, ok10.PValue, 1, 1e-14, "balanced 10% p")
 	skew := CheckSRM(400, 600, 50, 0.001)
 	if !skew.Checked || !skew.Detected {
 		t.Fatalf("expected SRM detected on 400/600: %+v", skew)
@@ -356,19 +358,19 @@ func TestEvaluateExperiment_WTUConsumedEstPrimaryMetric(t *testing.T) {
 		t.Helper()
 		for i := range n {
 			if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
-				TrialID:             fmt.Sprintf("%s:%s:%d", expID, arm, i),
-				ExperimentID:        expID,
-				Arm:                 arm,
-				SwarmID:             "swm-wtu",
-				TaskName:            fmt.Sprintf("%s-%d", arm, i),
-				RuntimeEpoch:        1,
-				Accepted:            true,
-				Gen1Accepted:        true,
-				CostUSD:             0.10,
-				CostValid:           true,
-				DurationMs:          1000,
-				BucketID:            bucket,
-				WTUConsumedEst:      wtuFn(i),
+				TrialID:        fmt.Sprintf("%s:%s:%d", expID, arm, i),
+				ExperimentID:   expID,
+				Arm:            arm,
+				SwarmID:        "swm-wtu",
+				TaskName:       fmt.Sprintf("%s-%d", arm, i),
+				RuntimeEpoch:   1,
+				Accepted:       true,
+				Gen1Accepted:   true,
+				CostUSD:        0.10,
+				CostValid:      true,
+				DurationMs:     1000,
+				BucketID:       bucket,
+				WTUConsumedEst: wtuFn(i), WTUValid: true,
 				QuotaPctAtClaim:     70.0,
 				FlashPrecheckCaught: flashCaught,
 				WTUAvoidedEst:       avoided,
@@ -517,12 +519,20 @@ func TestEvaluateExperiment_FullLifecycleBakeEpochDriftAndAuditLog(t *testing.T)
 		t.Fatalf("expected ErrExperimentStateConflict on stale duplicate apply, got tr=%+v err=%v", dupTr, err)
 	}
 
-	// Add 80 treatment trials (total 40 ctrl vs 120 treat = 75%) so SRM stays clean at 75%.
-	seedUniformTrials(t, st, "e-life", ArmTreatment, 80, 40, t0.Add(90*time.Minute).UnixNano(), 1, alwaysTrue, alwaysTrue, noErr, jitterCost(0.07), constDur)
+	// A 75% stage receives 20 controls and 60 treatments, regardless of the
+	// initial 40/40 split. Outcomes from the first stage alone cannot advance it.
+	if empty, err := st.EvaluateExperiment(ctx, "e-life", t0.Add(2*time.Hour)); err != nil || empty.Reason != "insufficient_samples" {
+		t.Fatalf("empty stage: %+v err=%v", empty, err)
+	}
+	seedUniformTrials(t, st, "e-life", ArmControl, 20, 40, t0.Add(90*time.Minute).UnixNano(), 1, alwaysTrue, alwaysTrue, noErr, jitterCost(0.10), constDur)
+	seedUniformTrials(t, st, "e-life", ArmTreatment, 60, 40, t0.Add(90*time.Minute).UnixNano(), 1, alwaysTrue, alwaysTrue, noErr, jitterCost(0.07), constDur)
 	bakeStart := t0.Add(2 * time.Hour)
 	ev2, err := st.EvaluateExperiment(ctx, "e-life", bakeStart)
 	if err != nil || ev2.Action != ExperimentActionStartBake || ev2.ToState != ExperimentStateBaking || ev2.ToPct != 100 {
 		t.Fatalf("step 2 start_bake: %+v err=%v", ev2, err)
+	}
+	if ev2.SRM.Source != "trials" || ev2.SRM.ControlN != 20 || ev2.SRM.TreatmentN != 60 || ev2.Stats.TotalTrials != 160 {
+		t.Fatalf("stage counts %+v, lifetime total %d", ev2.SRM, ev2.Stats.TotalTrials)
 	}
 	tr2, exp2, err := st.ApplyEvaluationAction(ctx, ev2, "experimenter", bakeStart)
 	if err != nil || tr2 == nil || exp2.State != ExperimentStateBaking || exp2.BakeStartedAtNs != bakeStart.UnixNano() {
@@ -838,5 +848,155 @@ func TestApplyEvaluationAction_TOCTOUAndConcurrency(t *testing.T) {
 		if err != nil || got.State != ExperimentStateKilled {
 			t.Fatalf("%s: expected final state killed, got %+v err=%v", id, got, err)
 		}
+	}
+}
+
+func TestExperimentStageSRMUsesFirstAssignments(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	exp, err := st.UpsertExperiment(ctx, ExperimentSpec{ID: "staged", FlagKey: "staged.flag", State: ExperimentStateRunning, TreatmentPct: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enroll := func(batch string, controls, treatments int) {
+		t.Helper()
+		for i := 0; controls+treatments > 0 && i < 5000; i++ {
+			unit := fmt.Sprintf("swarm:%s-%d", batch, i)
+			arm, _, _, _ := AssignExperimentForSpec(*exp, unit)
+			if arm == ArmControl && controls == 0 || arm == ArmTreatment && treatments == 0 {
+				continue
+			}
+			r, err := st.EvalExperiment(ctx, exp.FlagKey, unit)
+			if err != nil || r.Arm != arm || r.StageAtNs != exp.LastTransitionAtNs || r.TreatmentPct != exp.TreatmentPct {
+				t.Fatalf("enroll %q: %+v, err=%v", unit, r, err)
+			}
+			if arm == ArmControl {
+				controls--
+			} else {
+				treatments--
+			}
+		}
+		if controls+treatments != 0 {
+			t.Fatal("could not select enough units")
+		}
+	}
+	enroll("first", 40, 40)
+	exp, err = st.SetExperimentPercentage(ctx, exp.ID, 75, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.EvalExperiment(ctx, exp.FlagKey, "swarm:first-0")
+	if err != nil || !r.Sticky || r.TreatmentPct != 50 || r.StageAtNs != 0 {
+		t.Fatalf("a retried unit moved stages: %+v, err=%v", r, err)
+	}
+	// Only an old unit has finished. The new assignments are still in flight.
+	if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
+		ExperimentID: exp.ID, Arm: r.Arm, SwarmID: "swarm", TaskName: "first-0",
+		StageAtNs: r.StageAtNs, TreatmentPct: r.TreatmentPct,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enroll("second", 20, 60)
+	now := time.Now().Add(time.Hour)
+	ev, err := st.EvaluateExperiment(ctx, exp.ID, now)
+	if err != nil || ev.SRM.Source != "assignments" || ev.SRM.StageAtNs != exp.LastTransitionAtNs ||
+		ev.SRM.ControlN != 20 || ev.SRM.TreatmentN != 60 || ev.SRM.Detected || ev.Stats.TotalTrials != 1 {
+		t.Fatalf("balanced assignment stage: %+v, err=%v", ev, err)
+	}
+	enroll("skew", 80, 0)
+	ev, err = st.EvaluateExperiment(ctx, exp.ID, now)
+	if err != nil || !ev.SRM.Detected || ev.Reason != "srm_detected" {
+		t.Fatalf("skewed assignment stage: %+v, err=%v", ev, err)
+	}
+}
+
+func TestExperimentStageSRMLegacyAssignments(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	if _, err := st.writeDB.ExecContext(ctx, `
+		CREATE TABLE jev_experiment_assignments(
+			experiment_id TEXT, unit_key TEXT, flag_key TEXT, layer TEXT,
+			arm TEXT, bucket INTEGER, runtime_epoch INTEGER, assigned_at_ns INTEGER,
+			PRIMARY KEY (experiment_id,unit_key));
+		INSERT INTO jev_experiment_assignments VALUES
+			('old','early','flag','default','control',1,1,50),
+			('old','late','flag','default','treatment',2,1,150)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "old", FlagKey: "flag", State: ExperimentStateRunning, TreatmentPct: 50, LastTransitionAtNs: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := st.EvaluateExperiment(ctx, "old", time.Now())
+	if err != nil || ev.SRM.ControlN != 0 || ev.SRM.TreatmentN != 1 || ev.SRM.Source != "assignments" {
+		t.Fatalf("legacy assignment timestamps: %+v, err=%v", ev.SRM, err)
+	}
+}
+
+func TestExperimentStageCompletionIsDescriptive(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "completion", FlagKey: "flag", State: ExperimentStateRunning, TreatmentPct: 50, LastTransitionAtNs: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.writeDB.ExecContext(ctx, `
+		INSERT INTO jev_experiment_assignments
+			(experiment_id, unit_key, flag_key, layer, arm, bucket, runtime_epoch, assigned_at_ns, stage_at_ns, treatment_pct)
+		VALUES
+			('completion','old-c','flag','default','control',1,1,10,0,25),
+			('completion','old-t','flag','default','treatment',2,1,10,0,25),
+			('completion','c1','flag','default','control',1,1,110,100,50),
+			('completion','s:c2','flag','default','control',1,1,110,100,50),
+			('completion','t1','flag','default','treatment',2,1,110,100,50),
+			('completion','t2','flag','default','treatment',2,1,110,100,50)`); err != nil {
+		t.Fatal(err)
+	}
+	evaluate := func() ExperimentEvaluation {
+		t.Helper()
+		ev, err := st.EvaluateExperiment(ctx, "completion", time.Unix(0, 200))
+		if err != nil || ev.Completion == nil {
+			t.Fatalf("evaluate: %+v %v", ev, err)
+		}
+		return ev
+	}
+	before := evaluate()
+	record := func(id, unit, arm string, completed int64) {
+		t.Helper()
+		if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
+			TrialID: id, UnitKey: unit, ExperimentID: "completion", Arm: arm, SwarmID: "s", TaskName: "c2",
+			Accepted: true, Gen1Accepted: true, CompletedAtNs: completed,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("old", "old-c", ArmControl, 90)
+	record("old-retry", "old-c", ArmControl, 130)
+	record("late", "old-t", ArmTreatment, 140)
+	record("late-retry", "old-t", ArmTreatment, 150)
+	record("current", "c1", ArmControl, 130)
+	record("current-retry", "c1", ArmControl, 150)
+	record("future", "s:c2", ArmControl, 220)
+	record("wrong-arm", "s:c2", ArmTreatment, 160)
+	record("new-1", "t1", ArmTreatment, 140)
+	record("new-2", "t2", ArmTreatment, 160)
+	ev := evaluate()
+	c := ev.Completion
+	if c.Control.Assigned != 2 || c.Control.Completed != 1 || c.Control.Late != 0 ||
+		c.Treatment.Assigned != 2 || c.Treatment.Completed != 2 || c.Treatment.Late != 1 ||
+		c.Control.Rate == nil || *c.Control.Rate != 0.5 || c.Treatment.Rate == nil || *c.Treatment.Rate != 1 ||
+		c.RateDelta == nil || *c.RateDelta != 0.5 || c.UnlinkedTrials != 0 {
+		t.Fatalf("completion %+v", c)
+	}
+	if ev.SRM != before.SRM || ev.Action != before.Action || ev.Reason != before.Reason {
+		t.Fatalf("completion affected decision: %+v -> %+v", before, ev)
+	}
+	// A plausible legacy trial ID and swarm/task pair are not evidence of a link.
+	record("completion:s:c2", "", ArmControl, 170)
+	c = evaluate().Completion
+	if c.Control.Completed != 1 || c.UnlinkedTrials != 1 || c.RateDelta != nil || c.Control.Rate != nil {
+		t.Fatalf("inferred a completion from an unkeyed row: %+v", c)
 	}
 }

@@ -427,7 +427,7 @@ CREATE TABLE jev_experiment_trials (
 		},
 		{
 			TrialID: "t-wtu-1", ExperimentID: "exp-mig", Arm: ArmTreatment, SwarmID: "s1", TaskName: "t3",
-			Accepted: true, Gen1Accepted: true, BucketID: "google_flash", WTUConsumedEst: 0.0,
+			Accepted: true, Gen1Accepted: true, BucketID: "google_flash", WTUConsumedEst: 0.0, WTUValid: true,
 			QuotaPctAtClaim: 92.0, FlashPrecheckCaught: true, WTUAvoidedEst: 1.5, CreatedAtNs: 2003,
 		},
 		{

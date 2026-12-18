@@ -499,6 +499,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		return nil, nil, nil, nil, emptyDec, transitionErr
 	}
 	rec = reviewResult.Task
+	m.endExperimentReviewLocked(ls, rec, caller)
 	revRec = rec.Reviews[len(rec.Reviews)-1]
 	decision := reviewResult.Decision
 	allReviewed, isBlockPolicy := decision.AllReviewed, decision.BlockingPolicy
@@ -784,6 +785,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 							commitment:   true,
 						})
 					}
+					m.startExperimentReviewsLocked(ls, rec, poppedEnt.witnessNames)
 					if cascadedDeferred {
 						m.scheduleDirtyFlushLocked(ls)
 					}
