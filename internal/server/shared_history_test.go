@@ -285,12 +285,11 @@ for (const [id, cls] of [
   ['swarm-details-drawer', 'details-drawer hidden'], ['swarm-blockers', 'blocker-region hidden'],
   ['swarm-svg', 'dag-svg'], ['swarm-graph-box', 'graph-viewport'], ['swarm-graph-empty', 'hidden'],
   ['workspace-graph-box', 'hidden'], ['sw-ov-list-view', 'hidden'], ['subtab-overview', 'active'],
-  ['subtab-board', 'hidden'], ['subtab-members', 'hidden'], ['subtab-proofs', 'hidden'], ['subtab-blackboard', 'hidden'],
+  ['subtab-members', 'hidden'],
   ['sw-workspace-split', ''], ['sw-inspector-panel', ''], ['sw-detail-title', ''], ['sw-detail-body', ''], ['btn-sw-inspector-chat', 'hidden'],
   ['sw-detail-status-pill', ''], ['sw-detail-hmetrics', ''], ['sw-inspector-head', ''],
   ['members-list', ''], ['members-role-summary', ''], ['freshness-anchor', ''], ['app-topbar', ''],
-  ['btn-run-verify', ''], ['btn-verify-tree', 'hidden'], ['proofs-bar', ''], ['proofs-summary-text', ''], ['proofs-list', ''], ['proofs-v3-strip', 'hidden'],
-  ['subtab-board-badge', ''], ['subtab-members-badge', ''], ['subtab-proofs-badge', ''], ['subtab-blackboard-badge', ''],
+  ['subtab-members-badge', ''],
 ]) domIds[id] = mkEl(id, cls);
 domIds['swarm-switcher-popover'].appendChild(domIds['swarm-switcher-bar']);
 domIds['swarm-switcher-popover'].appendChild(domIds['swarm-switcher-list']);

@@ -208,8 +208,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"<title>Nectere — nectere</title>", `id="example-graph"`, `id="btn-swarm-peek-coord"`, `id="btn-swarm-peek-origin"`, `id="btn-swarm-team"`,
 		`id="subtab-overview" class="subtab-panel active"`, `id="plan-detail"`, `id="swarm-graph-box"`,
 		`id="freshness-btn"`, `id="swarm-loading"`, `id="swarm-blockers"`, `id="swarm-title"`, `id="btn-swarm-switcher"`,
-		`id="swarm-lineage-bar"`, `id="swarm-breadcrumb"`, `id="btn-prune-branch"`, `id="menu-swarm-prune"`, `id="subtab-blackboard"`,
-		`id="board-channel-pills"`, `id="board-thread-pills"`, `id="btn-verify-tree"`, `id="blackboard-list"`,
+		`id="swarm-lineage-bar"`, `id="swarm-breadcrumb"`, `id="btn-prune-branch"`, `id="menu-swarm-prune"`,
 		`id="confirm-dialog"`, `id="graph-live-region"`, `id="toast-region"`,
 		`data-pref-icon-pack="elements"`, `data-pref-icon-pack="physics"`, `data-pref-icon-pack="text"`,
 		`id="fari-style_picker"`, `id="swarm-switcher-bar"`,
@@ -217,6 +216,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 	)
 	for _, removed := range []string{
 		`data-tab="compose"`, `data-tab="history"`, `data-tab="run"`, `data-tab="swarm"`, `id="tab-run"`,
+		`id="subtab-blackboard"`, `id="subtab-proofs"`, `id="subtab-board"`, `id="btn-verify-tree"`, `id="blackboard-list"`,
 		`id="pipeline-pills"`, `id="dag-launcher"`, `id="btn-empty-browse-dags"`,
 		`data-subtab="graph"`, `class="brand-title"`, `role="tablist"`, `id="menu-swarm-proofs"`, `id="subtab-btn-board"`,
 		`id="btn-swarm-verify-primary"`, `id="menu-swarm-verify"`, `id="btn-follow-chat"`, `id="btn-dag-clear-run"`,
@@ -282,7 +282,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"compactHostTag", "clusterGraph", "renderTokenPopover", "waiting_gate", "redactPaths", "getSwarmTree",
 		"pruneSwarm", "getSwarmBlackboard", "renderSwarmBreadcrumb", "data-subswarm-id", "data-dock-toggle",
 		"data-folded-toggle", "buildDockFromChildIds", "buildUsageIndex", "onToggleSubSwarm", "onToggleFoldedDone",
-		"node-token", "released_rationales", "renderSwarmBlackboard", "data-tree-toggle", "include_children=true",
+		"node-token", "released_rationales", "renderSwarmMembers", "data-tree-toggle", "include_children=true",
 		"pagehide", "beforeunload", "pageshow", "BroadcastChannel", "refreshSeq", "abortInFlight", "fastSwitch",
 		"MAX_BG_CONCURRENT", "evicted", "recycle", "Force complete swarm", "compactModelTag", "buildWitnessPips",
 		"witnessPips", "populateWitnessPips", "is-dense", "node-model-pill", "node-footer-line", "dock-chevron",
@@ -639,10 +639,10 @@ const auxExtra = { hidden: false, disabled: false, value: '', scrollTop: 0, scro
 const makeAuxEl = (id, cls, dataset) => Object.assign(makeEl(id, cls || ''), auxExtra, { dataset: dataset || {}, content: {} });
 const domIds = {};
 for (const [id, cls] of [['tab-swarm', 'tab-panel active'], ['subtab-overview', 'subtab-panel active'], ['swarm-detached-bar', 'detached-bar hidden'], ['swarm-loading', 'loading-state']]) domIds[id] = makeAuxEl(id, cls);
-for (const id of 'subtab-board,subtab-members,subtab-proofs,subtab-blackboard'.split(',')) domIds[id] = makeAuxEl(id, 'subtab-panel');
+for (const id of 'subtab-members'.split(',')) domIds[id] = makeAuxEl(id, 'subtab-panel');
 for (const id of 'swarm-empty,swarm-hero-header,swarm-workspace,swarm-blockers,swarm-lineage-bar,swarm-v3-badges,sw-ov-goal-wide,sw-ov-list-view,swarm-graph-empty,swarm-graph-legend-popover,sw-detail-inspector,sw-tokens-popover'.split(',')) domIds[id] = makeAuxEl(id, 'hidden');
-for (const id of 'swarm-title,btn-swarm-switcher,swarm-switcher-text,swarm-status-glyph,sw-ov-graph-view,swarm-svg,swarm-graph-box,swarm-graph-controls,sw-ov-list,board-feed,members-list,proofs-body,btn-sw-tokens,subtab-board-badge,subtab-members-badge,subtab-blackboard-badge'.split(',')) domIds[id] = makeAuxEl(id, '');
-const subtabs = ['overview', 'board', 'members', 'proofs', 'blackboard'];
+for (const id of 'swarm-title,btn-swarm-switcher,swarm-switcher-text,swarm-status-glyph,sw-ov-graph-view,swarm-svg,swarm-graph-box,swarm-graph-controls,sw-ov-list,members-list,btn-sw-tokens,subtab-members-badge'.split(',')) domIds[id] = makeAuxEl(id, '');
+const subtabs = ['overview', 'members'];
 const subtabBtns = subtabs.map((st) => makeAuxEl('subtab-btn-' + st, st === 'overview' ? 'subtab active' : 'subtab', { subtab: st }));
 globalThis.document = {
   hidden: false, hasFocus: () => true, getElementById: (id) => (domIds[id] ||= makeAuxEl(id, '')), querySelector: () => null, addEventListener: () => {}, createElement: (tag) => makeAuxEl(tag, ''),
@@ -672,7 +672,7 @@ Object.assign(N.api, { createEventStream: () => ({ start: noop, stop: noop, paus
 		{"pins_explicit_swarm_over_chat_swarm", "?view=aux&swarm=swm-target", `assert(N.state.consecutiveErrors === 0 && N.api.isAuxView === true && N.api.initialSwarmId === 'swm-target', 'init mismatch'); assert(N.state.autoFollowConv === false && N.state.selectedSwarmId === 'swm-target' && N.state.activeSwarm?.swarm_id === 'swm-target', 'pinned target mismatch'); assert(N.state.chatSwarmId === 'swm-chat' && !domIds['swarm-detached-bar'].classList.contains('hidden'), 'detached bar mismatch');`},
 		{"same_swarm_as_chat_hides_detached_bar", "?view=aux&swarm=swm-chat", `assert(N.state.consecutiveErrors === 0 && N.state.selectedSwarmId === 'swm-chat' && N.state.activeSwarm?.swarm_id === 'swm-chat', 'same swarm mismatch'); assert(domIds['swarm-detached-bar'].classList.contains('hidden'), 'detached bar should stay hidden');`},
 		{"missing_swarm_404_falls_back_cleanly", "?view=aux&swarm=swm-missing", `assert(N.state.consecutiveErrors === 0 && N.state.selectedSwarmId === 'swm-chat' && N.state.activeSwarm?.swarm_id === 'swm-chat', '404 fallback mismatch'); assert(N.state.autoFollowConv === true && toasts.some((x) => x.msg.includes('swm-missing')), 'toast/autoFollow mismatch'); assert(!outages.some((m) => m && m.length > 0), 'unexpected outage banner on 404');`},
-		{"subtab_proofs_and_task_focus", "?view=aux&swarm=swm-target&subtab=proofs&task=t_pro", `assert(N.state.consecutiveErrors === 0 && N.api.initialSubTab === 'proofs' && N.api.initialTaskName === 't_pro', 'deeplink init mismatch'); assert(domIds['subtab-proofs'].classList.contains('active') && verifyCalls >= 1, 'proofs subtab/verify mismatch'); assert(N.state.selectedSwarmItem?.id === 't_pro' && focusedKeys.includes('task:t_pro') && N.state.pendingDeepLinkTask === '', 'task focus mismatch');`},
+		{"retired_proofs_link_preserves_task_focus", "?view=aux&swarm=swm-target&subtab=proofs&task=t_pro", `assert(N.state.consecutiveErrors === 0 && N.api.initialSubTab === 'proofs' && N.api.initialTaskName === 't_pro', 'deeplink init mismatch'); assert(domIds['subtab-overview'].classList.contains('active') && verifyCalls === 0, 'retired link opens overview without fetching proofs'); assert(N.state.selectedSwarmItem?.id === 't_pro' && focusedKeys.includes('task:t_pro') && N.state.pendingDeepLinkTask === '', 'task focus mismatch');`},
 	} {
 		t.Run(tc[0], func(t *testing.T) {
 			prelude := jsDOMShim + "\nwindow.__ANTIGRAVITY_SIDECAR_SEARCH__ = " + strconv.Quote(tc[1]) + ";\nwindow.location = { search: '', href: 'http://127.0.0.1:46599/' };\nwindow.sidecar = { conversationId: 'conv-chat-1' };\nwindow.addEventListener = () => {};\n" + auxMocks
@@ -748,7 +748,7 @@ for (const [id, cls] of [
   ['sw-inspector-panel', 'inspector-surface hidden'], ['sw-inspector-head', 'inspector-head'],
   ['sw-detail-status-pill', 'pill hidden'], ['sw-detail-hmetrics', 'h-metrics tnum hidden'],
 ]) domIds[id] = makeBoardEl(id, cls);
-for (const id of 'subtab-board,subtab-members,subtab-proofs,subtab-blackboard'.split(',')) domIds[id] = makeBoardEl(id, 'subtab-panel');
+for (const id of 'subtab-members'.split(',')) domIds[id] = makeBoardEl(id, 'subtab-panel');
 domIds['app-topbar'].appendChild(domIds['freshness-anchor']);
 domIds['swarm-hero-actions'].appendChild(getOrMake('btn-swarm-peek-coord'));
 domIds['swarm-hero-actions'].appendChild(getOrMake('btn-swarm-more'));
@@ -773,7 +773,6 @@ N.state = {
   autoFollowConv: false, overviewMode: 'graph', selectedSwarmItem: null,
   attentionDrafts: {}, boardEntries: [], boardHeadSeq: 0, boardSwarmId: null, boardKind: 'all',
   boardShowAll: false, boardAutoScroll: true, memberStateFilter: 'all', expandedMembers: new Set(),
-  proofReport: null, proofSwarmId: null, expandedProofs: new Set(),
   swarmUsage: { total: { input_tokens: 12000, cache_read_tokens: 4000, output_tokens: 1500 }, breakdown: [{ label: '@w1', input_tokens: 12000, cache_read_tokens: 4000, output_tokens: 1500 }] },
   swarmUsageCache: new Map(),
 };
@@ -817,10 +816,6 @@ Object.assign(N.api, {
   getPrefs: () => Promise.resolve({ progress_style: 'breakout' }),
   savePrefs: () => Promise.resolve({}),
   getSwarmUsage: () => Promise.resolve(N.state.swarmUsage),
-  getSwarmBlackboard: () => Promise.resolve({ entries: [
-    { swarm_id: 'swm-main', id: 'bb-1', seq: 1, kind: 'contract', domain: 'ui', title: 'Shared CSS tokens', body: 'Use only allowlisted tokens', author: 'coordinator', status: 'confirmed', files: ['internal/server/assets/styles.css'], entry_sha256: '1234567890abcdef' },
-    { swarm_id: 'swm-main', id: 'bb-2', seq: 2, kind: 'hazard', domain: 'css', title: 'Button min-height trap', body: 'Set min-height: 0', author: 'w1', status: 'open', files: ['internal/server/assets/styles.css'], entry_sha256: 'fedcba0987654321' },
-  ] }),
   listWorkspaces: () => Promise.resolve({ workspaces: [] }),
   getWorkspaceEvents: () => Promise.resolve({ events: [] }),
 });
@@ -836,7 +831,6 @@ N.state.selectedSwarmId = 'swm-main';
 await N.swarm.refresh();
 assert(domIds['app-topbar'].classList.contains('hidden'), 'active swarm hides stacked topbar');
 assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], 'active swarm moves freshness into hero actions');
-assert(domIds['subtab-blackboard-badge'].textContent === '2', 'blackboard badge populates before clicking tab');
 N.ui.updateFreshnessUI();
 N.ui.renderFederationMesh();
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 3/3' && domIds['freshness-mesh-badge'].classList.contains('is-ok'), 'unified live mesh badge');
@@ -873,49 +867,17 @@ assert(doneHtml.includes('Completed Deck') && !doneHtml.includes('Main Sweep Swa
 N.state.switcherFilter = 'all';
 N.swarm.renderSwitcherList();
 
-// 4. Secondary subtabs: Board, Members, Proofs, Blackboard + Slide-Out Inspector
+// 4. Team and slide-out inspector
 const activateSub = (id) => {
-  for (const s of ['overview', 'board', 'members', 'proofs', 'blackboard']) {
+  for (const s of ['overview', 'members']) {
     domIds['subtab-' + s].classList.toggle('active', 'subtab-' + s === id);
   }
 };
-activateSub('subtab-board');
-N.swarm.renderSubTab('board');
-await Promise.resolve(); await Promise.resolve();
-const boardHtml = domIds['board-feed'].innerHTML;
-assert(boardHtml.includes('stripe-card stripe-ok') && boardHtml.includes('stripe-warn'), 'board stripe accents');
-assert(boardHtml.includes('Task: Build Core API') && boardHtml.includes('data-board-jump-id="t1_build_core_api"'), 'board humanizes task title & keeps raw id');
-assert(boardHtml.includes('h-metrics') && boardHtml.includes('sha:abcd…7890'), 'board hairline metrics');
-
 activateSub('subtab-members');
 N.swarm.renderSubTab('members');
 const memHtml = domIds['members-list'].innerHTML;
 assert(memHtml.includes('stripe-card stripe-active') && memHtml.includes('stripe-ok') && memHtml.includes('el-badge'), 'members stripe & elemental badges');
 assert(memHtml.includes('Task: Build Core API') && memHtml.includes('t1_build_core_api'), 'members humanized task with raw tooltip');
-
-activateSub('subtab-proofs');
-N.state.proofSwarmId = 'swm-main';
-N.state.proofReport = {
-  all_verified: false, total_checked: 2, epoch_height: 4, verified_at_utc: '2026-12-11T08:10:00Z',
-  items: [
-    { name: 't1_build_core_api', kind: 'streaming_work_report', outcome: 'completed', verified: true, head: '1122334455667788', artifacts_verified: 2 },
-    { name: 'cutover_gate', kind: 'two_phase_threshold_accord', outcome: 'decided', verified: true, sealed: true, head: '9988776655443322' },
-  ],
-};
-N.swarm.renderSubTab('proofs');
-const proofHtml = domIds['proofs-list'].innerHTML;
-assert(proofHtml.includes('stripe-card ok stripe-ok') && proofHtml.includes('stripe-sealed'), 'proofs stripe accents');
-assert(proofHtml.includes('Build Core API') && proofHtml.includes('title="t1_build_core_api"'), 'proofs humanized title & raw tooltip');
-
-activateSub('subtab-blackboard');
-N.state.bbSwarmId = 'swm-main';
-N.state.bbEntries = [
-  { swarm_id: 'swm-main', id: 'bb-1', seq: 1, kind: 'contract', domain: 'ui', title: 'Shared CSS tokens', body: 'ok', author: 'coordinator', status: 'confirmed', files: ['styles.css'], entry_sha256: '1234567890abcdef' },
-  { swarm_id: 'swm-main', id: 'bb-2', seq: 2, kind: 'hazard', domain: 'css', title: 'Button min-height trap', body: 'set 0', author: 'w1', status: 'open', files: ['styles.css'], entry_sha256: 'fedcba0987654321' },
-];
-N.swarm.renderSubTab('blackboard');
-const bbHtml = domIds['blackboard-list'].innerHTML;
-assert(bbHtml.includes('stripe-card stripe-active') && bbHtml.includes('stripe-warn') && bbHtml.includes('h-metrics'), 'blackboard stripe & hairline metrics');
 
 activateSub('subtab-overview');
 N.state.selectedSwarmItem = { kind: 'task', id: 't1_build_core_api' };
@@ -1495,8 +1457,8 @@ const byId = globalThis.__domById;
 const tabSw = ensureEl('tab-swarm');
 tabSw.classList.add('active');
 for (const id of [
-  'subtab-overview', 'subtab-board', 'subtab-members', 'subtab-proofs', 'subtab-blackboard',
-  'subtab-board-badge', 'subtab-members-badge', 'subtab-proofs-badge', 'subtab-blackboard-badge',
+  'subtab-overview', 'subtab-members',
+  'subtab-members-badge',
   'sw-ov-right-pill', 'btn-sw-contextual',
   'swarm-loading', 'swarm-empty', 'swarm-workspace', 'swarm-hero-header', 'swarm-hero-actions',
   'swarm-detached-bar', 'swarm-blockers', 'swarm-details-drawer', 'swarm-lineage-bar', 'swarm-breadcrumb',
@@ -1507,11 +1469,8 @@ for (const id of [
   'sw-ov-goal', 'sw-ov-goal-wide', 'sw-ov-goal-expanded', 'sw-ov-graph-view', 'sw-ov-list-view',
   'sw-workspace-split', 'sw-inspector-panel', 'sw-inspector-head', 'sw-detail-title',
   'sw-detail-status-pill', 'sw-detail-hmetrics', 'sw-detail-body', 'btn-sw-inspector-chat', 'btn-sw-inspector-close',
-  'board-feed', 'board-facet-bar', 'board-channel-pills', 'board-thread-pills', 'board-members-datalist',
-  'board-filter-text', 'board-window-bar', 'board-window-info', 'btn-board-show-all', 'btn-board-jump-latest',
   'members-list', 'members-toolbar', 'mem-filter-text',
-  'proofs-bar', 'proofs-summary-text', 'btn-run-verify', 'btn-verify-tree', 'proofs-list', 'proofs-v3-strip',
-  'blackboard-list', 'btn-bb-ancestors', 'bb-filter-text', 'btn-sw-tokens', 'sw-tokens-popover',
+  'btn-sw-tokens', 'sw-tokens-popover',
   'freshness-anchor', 'app-topbar', 'connection-banner', 'connection-banner-text',
   'freshness-mesh-badge', 'freshness-mesh-section', 'freshness-mesh-summary', 'freshness-mesh-alert', 'freshness-mesh-peers',
   'freshness-popover', 'btn-popover-refresh-creds', 'outage-banner', 'outage-text', 'last-sync-text',
@@ -1523,35 +1482,11 @@ byId['swarm-hero-header'].parentNode = ensureEl('root-parent');
 
 N.ui.bindStoreSubscriptions?.();
 N.swarm.bindEvents();
-byId['subtab-board'].classList.add('active');
+N.runPlayback = { ...N.runPlayback, isListening: () => true, liveRunId: () => "", sync() {}, refresh() {}, bind() {} };
 await N.swarm.refresh();
-byId['subtab-board'].classList.remove('active');
-await N.swarm.refreshBlackboard(false);
 await new Promise((r) => setTimeout(r, 15));
 
-// (a) Blackboard SSE/entry updates #subtab-blackboard-badge without clicking the tab, and updates #blackboard-list when visible.
-assert(byId['subtab-blackboard-badge'].textContent === '1', 'initial bb badge 1, got ' + byId['subtab-blackboard-badge'].textContent);
-N.store.dispatch(N.actions.blackboardSseEvent({
-  swarm_id: 'swm-a',
-  blackboard_count: 2,
-  entry: { swarm_id: 'swm-a', id: 'bb-a2', seq: 2, kind: 'finding', domain: 'sse', title: 'Alpha Live Finding', body: 'ok', author: 'alice', status: 'open', entry_sha256: 'aa22' },
-}));
-assert(byId['subtab-blackboard-badge'].textContent === '2', 'bb badge updated reactively to 2 without clicking tab, got ' + byId['subtab-blackboard-badge'].textContent);
-byId['subtab-overview'].classList.remove('active');
-byId['subtab-blackboard'].classList.add('active');
-N.switchSubTab('blackboard');
-assert(byId['blackboard-list'].innerHTML.includes('Alpha Live Finding'), 'visible #blackboard-list includes reactive SSE entry');
-// Keep subtab-blackboard visible and dispatch a SECOND SSE event with NO switchSubTab/renderSubTab call to prove pure store-subscriber list updates:
-N.store.dispatch(N.actions.blackboardSseEvent({
-  swarm_id: 'swm-a',
-  blackboard_count: 3,
-  entry: { swarm_id: 'swm-a', id: 'bb-a3', seq: 3, kind: 'contract', domain: 'sse', title: 'Alpha Live Finding 2', body: 'ok', author: 'alice', status: 'open', entry_sha256: 'aa33' },
-}));
-assert(byId['subtab-blackboard-badge'].textContent === '3', 'bb badge updated reactively to 3 on second SSE event, got ' + byId['subtab-blackboard-badge'].textContent);
-assert(byId['blackboard-list'].innerHTML.includes('Alpha Live Finding 2'), '#blackboard-list updated reactively via store subscription without switchSubTab/renderSubTab');
-
 // (b) Prefs SSE/action updates progress skin & icon pack across hero + switcher.
-byId['subtab-blackboard'].classList.remove('active');
 byId['subtab-overview'].classList.add('active');
 N.switchSubTab('overview');
 byId['swarm-switcher-popover'].classList.remove('hidden');
@@ -1562,13 +1497,11 @@ assert(byId['swarm-switcher-list'].innerHTML.includes('style-equalizer'), 'switc
 assert(N.ui.getModelIconPack() === 'text', 'icon pack updated to text');
 byId['swarm-switcher-popover'].classList.add('hidden');
 
-// (c) SWARM_SELECTED switches Swarm A -> Swarm B -> Swarm A preserving cached per-swarm blackboard/board slices with zero bleed.
+// (c) Playback preserves per-swarm board entries and filters across switches.
 N.store.dispatch(N.actions.swarmSelected('swm-b'));
 await N.swarm.refresh();
-await N.swarm.refreshBlackboard(false);
 await new Promise((r) => setTimeout(r, 15));
 N.store.dispatch(N.actions.boardFilterChanged('swm-b', { kind: 'commitment', filterText: 'beta-only' }));
-N.store.dispatch(N.actions.blackboardFilterChanged('swm-b', { kind: 'hazard', filterText: 'hazard-only' }));
 assert(N.selectors.selectActiveSwarm(N.store.getState())?.swarm_id === 'swm-b', 'swm-b active');
 
 N.store.dispatch(N.actions.swarmSelected('swm-a'));
@@ -1576,13 +1509,6 @@ const stRestored = N.store.getState();
 assert(N.selectors.selectActiveSwarm(stRestored)?.swarm_id === 'swm-a', 'swm-a active immediately on SWARM_SELECTED');
 assert(N.selectors.selectActiveBoard(stRestored).entries.length === 2, 'swm-a board entries preserved (2)');
 assert(N.selectors.selectActiveBoard(stRestored).kind === 'all' && N.selectors.selectActiveBoard(stRestored).filterText === '', 'swm-a board filters isolated from swm-b');
-assert(N.selectors.selectActiveBlackboard(stRestored).entries.length === 3, 'swm-a blackboard entries preserved (3)');
-assert(N.selectors.selectActiveBlackboard(stRestored).kind === '' && N.selectors.selectActiveBlackboard(stRestored).filterText === '', 'swm-a blackboard filters isolated from swm-b');
-assert(byId['subtab-blackboard-badge'].textContent === '3', 'swm-a blackboard badge restored to 3');
-
-// (c2) Proofs badge updates reactively via Redux store (PROOFS_LOADED + swarm switch) and completed swarms omit floating "Verify proofs" button.
-N.store.dispatch(N.actions.proofsLoaded('swm-a', { all_verified: true, total_checked: 4, items: [{}, {}, {}, {}] }));
-assert(byId['subtab-proofs-badge'].textContent === '4', 'swm-a proofs badge updated reactively to 4, got ' + byId['subtab-proofs-badge'].textContent);
 N.store.dispatch(N.actions.swarmDetailLoaded({
   swarm_id: 'swm-a', status: 'completed', title: 'Alpha Done', board_seq: 2,
   nexum_goal_id: 'g-a', nexum_plan_head: 'p-a', members: { coordinator: {} }, tasks: {}, accords: {},

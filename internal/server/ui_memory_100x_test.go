@@ -741,9 +741,6 @@ for (const [id, cls] of [
   ['tab-swarm', 'tab-panel active'],
   ['subtab-overview', 'subtab-panel active'],
   ['subtab-members', 'subtab-panel active'],
-  ['subtab-board', 'subtab-panel active'],
-  ['subtab-proofs', 'subtab-panel active'],
-  ['subtab-blackboard', 'subtab-panel active'],
   ['swarm-blockers', 'blockers hidden'],
   ['swarm-switcher-popover', 'popover runs-popover'],
   ['swarm-switcher-bar', 'switcher-triage-bar'],
@@ -757,18 +754,7 @@ for (const [id, cls] of [
   ['sw-detail-hmetrics', 'h-metrics hidden'],
   ['sw-detail-body', 'inspector-body'],
   ['btn-sw-inspector-chat', 'btn-secondary hidden'],
-  ['proofs-bar', 'proofs-bar'],
-  ['proofs-summary-text', 'muted-text'],
-  ['btn-run-verify', 'btn-ghost'],
-  ['proofs-v3-strip', 'meta-row hidden'],
-  ['proofs-list', 'proofs-list'],
-  ['blackboard-list', 'blackboard-list'],
-  ['btn-bb-ancestors', 'btn-secondary hidden'],
   ['members-list', 'members-list'],
-  ['board-feed', 'board-feed'],
-  ['board-members-datalist', ''],
-  ['board-channel-pills', 'facet-pills'],
-  ['board-thread-pills', 'facet-pills'],
   ['swarm-hero-header', 'topic-header'],
   ['swarm-hero-actions', 'header-actions'],
   ['btn-sw-tokens', 'token-chip hidden'],
@@ -825,20 +811,8 @@ swList.clientHeight = 420;
 N.swarm.renderSwitcherList();
 assert(swList.querySelectorAll('.run-picker-item').length <= 60, '372 switcher cards bounded <= 60 in DOM');
 
-// (g) 500 proofs sliding window + closing clears DOM.
-const proofs500 = Array.from({ length: 500 }, (_, i) => ({
-  name: 'task_' + i, kind: 'task_handoff', verified: true, outcome: 'completed', head: 'h' + i,
-}));
-N.state.proofSwarmId = 'swm-1k';
-N.state.proofReport = { all_verified: true, total_checked: 500, verified_at_utc: '2026-12-17T00:00:00Z', items: proofs500 };
-const pList = byIdMap['proofs-list'];
-pList.clientHeight = 400;
-N.swarm.renderSubTab('proofs');
-assert(pList.querySelectorAll('.proof-item').length <= 72, '500 proofs bounded <= 72 in DOM');
-
 N.swarm.onOverlayClosed('plan-detail');
 assert(mList.innerHTML === '', 'closing plan-detail clears #members-list DOM');
-assert(pList.innerHTML === '', 'closing plan-detail clears #proofs-list DOM');
 `
 	runJSHarness(t, "uimem_100x_panels_question_dom", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, prelude, body)
 }

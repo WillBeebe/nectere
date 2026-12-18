@@ -190,7 +190,6 @@ const __mk = (id, cls = '') => {
 };
 __mk('tab-swarm', 'active');
 __mk('subtab-overview', 'active');
-__mk('subtab-board', 'hidden');
 __mk('plan-detail', '');
 __mk('swarm-switcher-popover', 'popover hidden');
 __mk('swarm-switcher-list', '');
@@ -202,8 +201,6 @@ __mk('swarm-graph-box', '');
 __mk('swarm-svg', '');
 __mk('swarm-graph-empty', 'hidden');
 __mk('workspace-graph-box', 'hidden');
-__mk('proofs-list', '');
-__mk('proof-json-0', '');
 globalThis.document = {
   hidden: false,
   documentElement: __mk('__html', ''),
@@ -253,15 +250,7 @@ runPromise((async () => {
   N.swarm.onOverlayClosed('plan-detail');
   assert(overlayClosedId === 'plan-detail', 'N.swarm.onOverlayClosed delegates dynamically to C.onOverlayClosed');
 
-  // Verify [data-proof-toggle] passes { forPreview: true } to ensureProofRawJson.
-  const proofCalls = [];
-  C.ensureProofRawJson = async (idx, opts) => { proofCalls.push({ idx, opts }); return 'preview-only'; };
   N.swarm.bindEvents();
-  const proofsList = document.getElementById('proofs-list');
-  const toggleBtn = { dataset: { proofToggle: '0' }, closest: (sel) => (sel === '[data-proof-toggle]' ? toggleBtn : null) };
-  for (const fn of (proofsList.listeners.click || [])) await fn({ target: toggleBtn, stopPropagation() {}, preventDefault() {} });
-  assert(proofCalls.length === 1 && proofCalls[0].idx === 0 && proofCalls[0].opts?.forPreview === true,
-    'proof toggle passes { forPreview: true }: ' + JSON.stringify(proofCalls));
 
   // Verify refreshSwarmView runs cleanly without /app-panels.js and withholds conv since_seq until chatSwarmId is known.
   const reqs = [];
@@ -339,7 +328,7 @@ runPromise((async () => {
     value: {
       swarms: [mkSw(5)], swarmsLoaded: true, selectedSwarmId: 'sw-1', activeSwarm: mkSw(5), activeSwarmReady: ['t1'],
       activeOrphanHints: [{ task_name: 'keep' }], autoFollowConv: false, lastSyncAt: Date.now(),
-      expandedMembers: new Set(), expandedProofs: new Set(), expandedBlackboard: new Set(),
+      expandedMembers: new Set(),
       collapsedTreeNodes: new Set(), foldedDoneExpanded: new Set(), subSwarmExpanded: new Map(),
       childSwarmCache: new Map(), swarmUsageCache: new Map(), wsWorkspaces: [], wsEvents: [],
       models: [], workspaceUris: [], attentionDrafts: {}, consecutiveErrors: 0,

@@ -72,10 +72,10 @@ func TestV3Server_StatsVerifyEndpointsAndUIAssets(t *testing.T) {
 	}
 
 	// 4. Verify embedded HTML/JS assets surface v3 landmarks cleanly.
-	assertContainsAll(t, "index.html", fetchLiveText(t, ts.URL, "/"), `id="swarm-v3-badges"`, `id="proofs-v3-strip"`)
+	assertContainsAll(t, "index.html", fetchLiveText(t, ts.URL, "/"), `id="swarm-v3-badges"`)
 	assertContainsAll(t, "app.js", fetchLiveText(t, ts.URL, "/app.js"),
-		"renderSwarmHeaderV3Badges", "isSealedAccordPrivacy", "two_phase_threshold_accord",
-		"streaming_work_report", "causal_sod", "epoch_chain", "threshold_paillier",
+		"renderSwarmHeaderV3Badges", "isSealedAccordPrivacy",
+		"threshold_paillier",
 	)
 
 	// 5. Verify POST /api/swarms/{id}/verify single-item raw export vs full raw export.

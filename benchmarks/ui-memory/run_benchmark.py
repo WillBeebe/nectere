@@ -150,8 +150,6 @@ COLLECT_JS = """
   const svgEdges = document.querySelectorAll('.g-edge').length;
   const foGyros = document.querySelectorAll('foreignObject canvas').length;
   const membersDom = (document.getElementById('members-list')?.children || []).length;
-  const boardDom = (document.getElementById('board-feed')?.children || []).length;
-  const proofsDom = (document.getElementById('proofs-list')?.children || []).length;
   const switcherDom = (document.getElementById('swarm-switcher-list')?.children || []).length;
   const resEntries = performance.getEntriesByType('resource');
   let transferBytes = 0;
@@ -175,8 +173,6 @@ COLLECT_JS = """
     dagCanvasActive: Boolean(document.querySelector('.dag-canvas-layer')),
     gyroOverlayActive: Boolean(document.querySelector('.gyro-overlay-canvas')),
     membersDom,
-    boardDom,
-    proofsDom,
     switcherDom,
     transferBytes,
     decodedBytes,
@@ -287,7 +283,7 @@ async def benchmark_target(label: str, url: str, flagship_id: str, chrome_dir: P
             await asyncio.sleep(2.0)
             active = await sample_state(cdp, sid)
 
-            # Phase 2: open Team/Detail dialog + Switcher, exercise deep scroll through Members, Board, Proofs, Blackboard.
+            # Phase 2 opens the switcher and scrolls the Team list.
             await cdp.call(
                 "Runtime.evaluate",
                 {
@@ -301,19 +297,12 @@ async def benchmark_target(label: str, url: str, flagship_id: str, chrome_dir: P
                       }
                       document.getElementById('btn-swarm-team')?.click();
                       await new Promise(r => setTimeout(r, 300));
-                      for (const st of ['members', 'board', 'proofs', 'blackboard']) {
-                        const btn = document.querySelector('[data-subtab="' + st + '"]');
-                        if (btn) btn.click();
-                        await new Promise(r => setTimeout(r, 350));
-                        for (const id of ['members-list', 'board-feed', 'proofs-list', 'blackboard-list']) {
-                          const el = document.getElementById(id);
-                          if (el && el.scrollHeight > el.clientHeight) {
-                            el.scrollTop = Math.floor(el.scrollHeight * 0.5);
-                            el.dispatchEvent(new Event('scroll'));
-                            await new Promise(r => setTimeout(r, 150));
-                            el.scrollTop = Math.floor(el.scrollHeight * 0.9);
-                            el.dispatchEvent(new Event('scroll'));
-                          }
+                      const members = document.getElementById('members-list');
+                      if (members && members.scrollHeight > members.clientHeight) {
+                        for (const fraction of [0.5, 0.9]) {
+                          members.scrollTop = Math.floor(members.scrollHeight * fraction);
+                          members.dispatchEvent(new Event('scroll'));
+                          await new Promise(r => setTimeout(r, 150));
                         }
                       }
                     })()""",

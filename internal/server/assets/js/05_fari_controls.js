@@ -3,9 +3,7 @@
   const N = (root.__nectere = root.__nectere || {});
   const definitions = {
     theme_picker: { aurora:'Aurora', classic:'Classic' },
-    board_filter: { all:'All', commitment:'Commitment', chat:'Chat' },
     member_filter: { all:'All', working:'Working' },
-    note_filter: { '':'All', contract:'Contract', hazard:'Hazard', finding:'Finding', interface_reservation:'Interfaces' },
     style_picker: { breakout:'Breakout', studio:'Studio', pulse:'Pulse', equalizer:'Equalizer', hatch:'Hatch', charge:'Charge' },
   };
   const handles = new Map();
@@ -20,9 +18,7 @@
   function selected(name, v, st) {
     switch (name) {
       case 'theme_picker': return root.document.documentElement?.getAttribute?.('data-theme') || 'classic';
-      case 'board_filter': return v.boardKind || st.ui?.boardKind || 'all';
       case 'member_filter': return v.memberStateFilter || st.ui?.memberStateFilter || 'all';
-      case 'note_filter': return v.bbKind || '';
       case 'style_picker': return st.prefs?.progressStyle || N.ui?.getProgressStyle?.() || 'breakout';
     }
   }
@@ -42,14 +38,8 @@
   function commit(name, next) {
     const choices = definitions[name];
     const value = Object.keys(choices).find(key => choices[key] === next.tag);
-    const id = scope(view());
     switch (name) {
-      case 'board_filter':
-        if (id) N.store.dispatch(N.actions.boardFilterChanged(id, {kind:value}));
-        N.store.dispatch(N.actions.uiUpdated({boardKind:value}));
-        break;
       case 'member_filter': N.store.dispatch(N.actions.uiUpdated({memberStateFilter:value})); break;
-      case 'note_filter': if (id) N.store.dispatch(N.actions.blackboardFilterChanged(id, {kind:value})); break;
       case 'style_picker': N.ui.setProgressStyle(value, {persist:false}); break;
       case 'theme_picker':
         root.document.documentElement.setAttribute('data-theme', value);

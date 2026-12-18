@@ -150,7 +150,7 @@ body {
 /* ==================== SHARED LAYOUT, TYPOGRAPHY & SURFACE TRAITS ==================== */
 
 main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-split, .workspace-main,
-.graph-surface, .board-stage, .board-feed {
+.graph-surface {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
@@ -162,8 +162,8 @@ main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-spli
 .app, .topic-header, .field, .mesh-section, .mesh-summary, .mesh-peers-list, .mesh-peer-row,
 .legend-popover, .popover-body, .menu-popover, .menu-prefs-group, .empty-hero, .blocker-region,
 .blocker-card, .q-fieldset, .q-list, .goal-expanded, .inspector-surface, .flat-row-main,
-.board-facet-bar, .blackboard-list, .members-list, .member-summary-main, .member-drawer, .proofs-list,
-.proof-body, .runs-list, .modal-content, .toast-region,
+.members-list, .member-summary-main, .member-drawer,
+.runs-list, .modal-content, .toast-region,
 .peers-drawer, .peers-drawer-body, .peers-list, .peers-overlap-list, .peers-feed, .peer-card,
 .peers-section, .peers-overlap-item, .peers-event, .peers-composer {
   display: flex;
@@ -171,19 +171,19 @@ main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-spli
 }
 
 .topbar, .topic-header-top, .mesh-peer-top, .popover-head, .blocker-head, .inspector-head, .flat-row,
-.bb-summary, .subtle-bar, .board-head, .member-summary, .proofs-bar, .switcher-card-top, .event-head,
+.board-head, .member-summary, .switcher-card-top, .event-head,
 .peer-card-head, .toast, .control-row, .lineage-bar, .inline-banner,
-.inspector-callout, .q-foot, .mesh-summary-head, .member-actions-row, .proof-body-actions {
+.inspector-callout, .q-foot, .mesh-summary-head, .member-actions-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
 }
 
-.topic-title-wrap, .header-actions, .detached-bar, .blocker-head-main, .bb-title-row,
+.topic-title-wrap, .header-actions, .detached-bar, .blocker-head-main,
 .member-top-line, .flat-row-lead, .flat-row-right, .disclosure-summary, .blocker-controls,
 .peers-composer-row, .peer-card-title-row, .board-head-left, .summary-meta,
-.mesh-summary-caps, .mesh-peer-meta, .facet-pills, .peers-event-head, .loading-state, .empty-actions,
+.mesh-summary-caps, .mesh-peer-meta, .peers-event-head, .loading-state, .empty-actions,
 .breadcrumb-strip, .switcher-card-left {
   display: flex;
   align-items: center;
@@ -197,7 +197,7 @@ main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-spli
   align-items: center;
 }
 
-.glyph, .status-dot, .leg-line, .leg-hex, .board-meta-details summary, .disclosure-summary::before,
+.glyph, .status-dot, .leg-line, .leg-hex, .disclosure-summary::before,
 .disclosure-link {
   display: inline-block;
 }
@@ -207,16 +207,16 @@ main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-spli
 }
 
 .control-row, .lineage-bar, .inline-banner, .inspector-callout, .q-foot,
-.mesh-summary-head, .member-actions-row, .proof-body-actions, .blocker-controls, .peers-composer-row,
+.mesh-summary-head, .member-actions-row, .blocker-controls, .peers-composer-row,
 .empty-actions, .breadcrumb-strip, .child-swarm-chip-wrap, .popover-foot, .mesh-summary-caps,
-.mesh-peer-meta, .facet-pills, .summary-meta, .path-chips, .board-head-left,
+.mesh-peer-meta, .summary-meta, .path-chips, .board-head-left,
 .peers-drawer-title-wrap, .peers-event-head, .token-totals {
   flex-wrap: wrap;
 }
 
 .workspace-split, .workspace-main, .field, .topic-header-top, .mesh-peer-top, .topic-title-wrap,
 .topic-title, .title-switcher, .breadcrumb-strip, .popover-anchor, .mesh-peer-name,
-.blocker-head-main, .bb-title-row, .member-top-line, .q-fieldset, .q-opt-text, .summary-meta,
+.blocker-head-main, .member-top-line, .q-fieldset, .q-opt-text, .summary-meta,
 .inspector-surface, .inspector-title, .inspector-callout-msg, .peers-input-text, .path-chips,
 .flat-row-lead, .flat-row-main, .member-summary-main, .board-head-left, .member-toggle,
 .peers-drawer-title-wrap, .peer-card-title-row, .peers-input-paths, .switcher-card-left, .switcher-card-info {
@@ -242,7 +242,7 @@ main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-spli
   min-height: 180px;
   border-top: 1px solid var(--line);
 }
-.members-list, .proofs-list, .blackboard-list {
+.members-list {
   flex: 1 1 0;
   min-height: 180px;
   gap: var(--sp-2);
@@ -256,7 +256,7 @@ main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-spli
 }
 
 .app, .topic-input, .menu-prefs-group .segmented, .menu-item, .q-opt, .q-other-input, .q-free-input,
-.goal-caption, .graph-surface, .graph-viewport, .proof-toggle {
+.goal-caption, .graph-surface, .graph-viewport {
   width: 100%;
 }
 
@@ -266,7 +266,7 @@ body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prom
 }
 
 .mesh-section, .loading-state, .empty-hero, .empty-actions, .blocker-region, .blocker-card,
-.blocker-controls, .detached-bar, .topic-title-wrap, .flat-row-lead, .member-drawer, .proof-body,
+.blocker-controls, .detached-bar, .topic-title-wrap, .flat-row-lead, .member-drawer,
 .disclosure-summary, .modal-actions,
 .toast-region, .peers-list, .peers-overlap-list, .peers-feed, .peers-composer, .peers-composer-row,
 .peers-drawer-title-wrap, .peers-drawer-head, .peer-card-title-row, .popover-foot {
@@ -274,7 +274,7 @@ body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prom
 }
 
 .freshness-btn, .mesh-summary, .mesh-summary-title, .mesh-peers-list, .mesh-peer-name,
-.legend-popover, .menu-prefs-group, .blocker-head-main, .bb-title-row, .member-top-line, .q-fieldset,
+.legend-popover, .menu-prefs-group, .blocker-head-main, .member-top-line, .q-fieldset,
 .q-foot-nav, .goal-expanded, .summary-meta, .flat-row-right, .board-head-left {
   gap: calc(6px * var(--ui-scale));
 }
@@ -291,8 +291,8 @@ body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prom
 }
 
 .topic-header, .details-drawer, .blocker-region, .inline-banner, .subtabs,
-.goal-caption, .goal-expanded, .control-row, .subtle-bar, .proofs-bar, .topbar,
-.board-facet-bar, .disclosure-section, .disclosure-summary {
+.goal-caption, .goal-expanded, .control-row, .topbar,
+.disclosure-section, .disclosure-summary {
   flex: 0 0 auto;
 }
 
@@ -303,9 +303,9 @@ body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prom
 .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type="text"],
 .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals,
 .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty,
-.gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .facet-pill, .subtle-bar,
-.board-entry.system-line, .board-author, .board-time, .board-ref-btn, .board-meta-details summary,
-.board-meta-line, .member-role, .member-sub-line, .model-select, .proofs-bar,
+.gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill,
+.board-author, .board-time,
+.member-role, .member-sub-line, .model-select,
 .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip,
 .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label,
 .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag {
@@ -313,7 +313,7 @@ body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prom
 }
 
 body, .btn-icon, select, input[type="text"], input[type="search"], textarea, .blocker-head, .q-prompt,
-.flat-row-title, .board-body, .member-name, .modal-body, .inspector-title {
+.flat-row-title, .member-name, .modal-body, .inspector-title {
   font-size: var(--text-base);
 }
 
@@ -322,26 +322,26 @@ body, .btn-icon, select, input[type="text"], input[type="search"], textarea, .bl
 .legend-popover, .popover-head, .menu-prefs-label, .loading-state, .empty-hint, .q-pager-meta, .q-dot,
 .q-hint, .q-num, .subtab, .count-tag, .goal-caption, .goal-constraints, .summary-meta, .token-chip,
 .token-th, .inspector-callout.info-bypassed, .kv-k, .sub-heading, .graph-empty, .gc-btn,
-.list-group-label, .flat-row-sub, .flat-row-right, .pill, .facet-pill, .board-entry.system-line,
-.board-time, .board-meta-details summary, .board-meta-line, .member-role, .member-sub-line,
+.list-group-label, .flat-row-sub, .flat-row-right, .pill,
+.board-time, .member-role, .member-sub-line,
 .disclosure-summary, .event-detail, .modal-body, .peer-card-meta, .peers-none-inline,
 .peers-section-label {
   color: var(--ink-muted);
 }
 
 .title-switcher, .mesh-summary-head, .mesh-peer-label, .crumb-current, .blocker-head, .q-prompt,
-.q-opt, .kv-v, .jump-latest, .toast, .peer-card-title, .peers-event-sender, .peers-select,
+.q-opt, .kv-v, .toast, .peer-card-title, .peers-event-sender, .peers-select,
 .peers-input, .modal-dialog, select, input[type="text"], input[type="search"], textarea {
   color: var(--ink-fg);
 }
 
-.seg-btn, .btn-link, .menu-item, .q-opt, .subtab, .goal-caption, .member-toggle, .proof-toggle {
+.seg-btn, .btn-link, .menu-item, .q-opt, .subtab, .goal-caption, .member-toggle {
   border: none;
 }
 
 .seg-btn, .freshness-btn, .btn-ghost, .btn-link, .compact-search, .title-switcher,
 .goal-inline-btn, .tree-toggle, .menu-item, .q-opt, .q-indicator, .subtab, .goal-caption, .gc-btn,
-.facet-pill, .member-toggle, .proof-toggle {
+.member-toggle {
   background: transparent;
 }
 .freshness-btn {
@@ -349,25 +349,24 @@ body, .btn-icon, select, input[type="text"], input[type="search"], textarea, .bl
 }
 
 .segmented, .mesh-badge, .btn-secondary, select, input[type="text"], input[type="search"],
-textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill, .board-ref-btn {
+textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill {
   background: var(--surface-secondary);
 }
 
 .popover, .q-dot, .q-list, .q-other-input, .q-free-input, .blocker-controls input[type="text"],
 .inspector-surface, .dock-stack-layer, .dock-card-bg, .dock-task .dock-task-bg,
-.dock-task.is-dense .dock-task-bg, .jump-latest, .model-select, .modal-dialog, .toast, .peer-card,
+.dock-task.is-dense .dock-task-bg, .model-select, .modal-dialog, .toast, .peer-card,
 .peers-select, .peers-input {
   background: var(--surface-card);
 }
 
 .mesh-badge, .btn-secondary, select, input[type="text"], input[type="search"], textarea, .popover,
-.q-dot, .q-list, .facet-pill, .jump-latest, .modal-dialog, .toast, .peers-event,
+.q-dot, .q-list, .modal-dialog, .toast, .peers-event,
 .peers-select, .peers-input {
   border: 1px solid var(--line);
 }
 
-.mesh-section, .popover-foot, .menu-prefs-group, .token-table, .disclosure-section, .details-drawer,
-.board-feed {
+.mesh-section, .popover-foot, .menu-prefs-group, .token-table, .disclosure-section, .details-drawer {
   border-top: 1px solid var(--line);
 }
 
@@ -378,14 +377,14 @@ textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill, .board-ref
   border-radius: var(--radius-sm);
 }
 
-.seg-btn, .crumb-btn, .tree-toggle, .menu-item, .path-chip, .gc-btn, .board-ref-btn {
+.seg-btn, .crumb-btn, .tree-toggle, .menu-item, .path-chip, .gc-btn {
   border-radius: calc(4px * var(--ui-scale));
 }
 
 .popover, .graph-surface, .modal-dialog, .toast, .peer-card { border-radius: var(--radius-md); }
 
 .status-dot, .freshness-btn, .mesh-badge, .q-dot, .q-dot-pip, .q-indicator.radio,
-.q-indicator.radio .q-ind-mark, .token-chip, .sheet-handle, .pill, .facet-pill, .jump-latest,
+.q-indicator.radio .q-ind-mark, .token-chip, .sheet-handle, .pill,
 .peers-chip {
   border-radius: var(--radius-pill);
 }
@@ -406,7 +405,7 @@ textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill, .board-ref
 
 .freshness-btn, .crumb-btn, .menu-item, .q-pager-meta, .summary-text, .token-chip, .path-chip,
 .count-tag, .node-token, .node-model-text, .dock-task-model-text, .node-footer-meta, .dock-hdr-dur,
-.dock-task-meta, .dock-depth, .edge-label-text, .facet-pill, .board-ref-btn, .peers-chip {
+.dock-task-meta, .dock-depth, .edge-label-text, .peers-chip {
   font-weight: 500;
 }
 
@@ -416,8 +415,8 @@ textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill, .board-ref
 }
 
 .freshness-btn, button, .g-node, .g-node .node-hop, .g-node .node-subswarm-badge, .dock-single,
-.dock-drawer-hdr, .dock-folded-hdr, .dock-folded-row, .dock-task, .dock-hop, .flat-row, .bb-summary,
-.board-meta-details summary, .run-picker-item, .disclosure-summary, .disclosure-link {
+.dock-drawer-hdr, .dock-folded-hdr, .dock-folded-row, .dock-task, .dock-hop, .flat-row,
+.run-picker-item, .disclosure-summary, .disclosure-link {
   cursor: pointer;
 }
 
@@ -428,7 +427,7 @@ textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill, .board-ref
   pointer-events: none;
 }
 
-.inline-banner, .goal-expanded, .blocker-detail, .peers-event-body, .board-body, .event-detail,
+.inline-banner, .goal-expanded, .blocker-detail, .peers-event-body, .event-detail,
 .modal-body {
   white-space: pre-wrap;
   word-break: break-word;
@@ -716,7 +715,7 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   text-overflow: ellipsis;
   max-width: 48%;
 }
-.mesh-summary-caps, .mesh-peer-meta, .facet-pills { gap: 4px; }
+.mesh-summary-caps, .mesh-peer-meta { gap: 4px; }
 .mesh-cap-line {
   font-size: calc(var(--text-xs) * var(--ui-scale));
   color: var(--ink-muted);
@@ -3121,7 +3120,7 @@ html[data-plasma-boost="1"] .dock-task-model-badge.is-gyro[data-model-tone] {
 .g-node.state-echo .node-echo { animation: state-echo 820ms ease-out 1 forwards; }
 @keyframes state-echo { from { opacity: 0.65; } to { opacity: 0; } }
 
-/* ==================== LISTS, BOARD, MEMBERS, PROOFS ==================== */
+/* ==================== LISTS AND MEMBERS ==================== */
 
 .list-group-label { padding: var(--sp-2) 0 var(--sp-1); }
 .flat-row { padding: var(--sp-2) var(--sp-1); transition: background-color 0.1s ease; }
@@ -3315,61 +3314,10 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
   pointer-events: none;
 }
 
-.board-facet-bar { gap: 4px; padding: 0 0 var(--sp-2); }
-.facet-pill { min-height: 24px; padding: 0 8px; }
-.bb-summary { padding: 0; min-height: 0; list-style: none; }
-.bb-summary::-webkit-details-marker, .disclosure-summary::-webkit-details-marker { display: none; }
-.bb-head-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  width: 100%;
-}
-.bb-head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.bb-body {
-  padding: var(--sp-2) 0 0;
-  margin-top: var(--sp-2);
-  border-top: 1px solid var(--line);
-}
-.subtle-bar { padding: 0 0 var(--sp-2); }
-.board-stage { position: relative; min-height: 200px; }
-.board-feed { min-height: 200px; border-top: none; gap: var(--sp-2); padding-top: 2px; }
-.board-entry { display: flex; flex-direction: column; gap: 4px; }
-.board-entry.commitment.verdict-err {
-  background: color-mix(in srgb, var(--err-hue) 7%, var(--surface-card));
-}
-.board-entry.commitment.verdict-sealed {
-  background: color-mix(in srgb, var(--sealed-hue) 7%, var(--surface-card));
-}
-.board-entry.system-line {
-  padding: 6px var(--sp-3) 6px 15px;
-  display: flex;
-  flex-direction: row;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-2);
-}
+.disclosure-summary::-webkit-details-marker { display: none; }
 .board-head { margin-bottom: 1px; }
 .board-author { font-weight: 650; }
-.board-body { line-height: 1.48; }
-.board-ref-btn { min-height: 22px; padding: 0 6px; color: var(--ink-secondary); }
-.board-meta-details { margin-top: 4px; }
-.board-meta-line { margin-top: 3px; word-break: break-all; }
 .mention { color: var(--info-fg); }
-.jump-latest {
-  position: absolute;
-  bottom: var(--sp-3);
-  right: var(--sp-3);
-  box-shadow: 0 4px 14px color-mix(in srgb, #000 22%, transparent);
-  z-index: 10;
-}
-
 .member-item.state-killed .member-summary-main { opacity: 0.56; }
 .member-summary { padding: 0; min-height: 0; transition: background-color 0.1s ease; gap: 10px; }
 .member-toggle {
@@ -3393,27 +3341,6 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
 }
 .model-select { max-width: 240px; }
 
-.proofs-bar { padding: 4px 0 var(--sp-2); }
-.proofs-bar.ok { color: var(--ok-fg); }
-.proofs-bar.err { color: var(--err-fg); }
-.proof-head-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
-.proof-title-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
-.proof-caret { flex-shrink: 0; }
-.proof-toggle {
-  padding: 0;
-  min-height: 0;
-  border-radius: 0;
-  color: inherit;
-  font-weight: 400;
-  justify-content: space-between;
-  text-align: left;
-  gap: 10px;
-}
-.proof-body {
-  padding: var(--sp-2) 0 0;
-  margin-top: var(--sp-2);
-  border-top: 1px solid var(--line);
-}
 
 /* ==================== SWARM SWITCHER, DISCLOSURES, MODALS & TOASTS ==================== */
 
@@ -3959,33 +3886,27 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
   background: var(--warn-tint);
   color: var(--warn-fg);
 }
-.facet-pill.active {
-  background: var(--info-tint);
-  border-color: var(--info-border);
-  color: var(--info-fg);
-}
-
 .compact-search:focus, .title-switcher:hover, .menu-item:hover:not(:disabled),
 .q-opt:hover:not(:disabled), .flat-row:hover {
   background: var(--surface-secondary);
 }
-.btn-ghost:hover:not(:disabled), .gc-btn:hover, .facet-pill:hover {
+.btn-ghost:hover:not(:disabled), .gc-btn:hover {
   background: var(--surface-secondary);
   color: var(--ink-fg);
 }
-.crumb-btn:hover, .tree-toggle:hover, .token-chip:hover, .path-chip:hover, .board-ref-btn:hover {
+.crumb-btn:hover, .tree-toggle:hover, .token-chip:hover, .path-chip:hover {
   background: var(--surface-muted);
   color: var(--ink-fg);
 }
 
-.flat-list, .members-list, .proofs-list, .blackboard-list, .board-feed,
+.flat-list, .members-list,
 .inspector-body, .events-list, .runs-list, #swarm-switcher-list, .mesh-peers-list, .peers-feed, .output-pre {
   overflow-y: auto;
 }
 .graph-viewport {
   overflow: auto;
 }
-.graph-viewport, .flat-list, .members-list, .proofs-list, .blackboard-list, .board-feed,
+.graph-viewport, .flat-list, .members-list,
 .inspector-body, .events-list, .runs-list, #swarm-switcher-list, .mesh-peers-list, .peers-feed, .output-pre {
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
@@ -4541,9 +4462,6 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
 
 .run-picker-item,
 .member-item,
-.board-entry,
-.bb-entry,
-.proof-item,
 .flat-row,
 .mesh-peer-row {
   content-visibility: auto;

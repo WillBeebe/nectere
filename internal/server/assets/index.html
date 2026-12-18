@@ -350,53 +350,12 @@
               <strong id="plan-detail-title"></strong>
               <form method="dialog"><button type="submit" class="btn-ghost" autofocus>Back to plan</button></form>
             </div>
-          <div id="subtab-board" class="subtab-panel">
-            <div class="control-row">
-              <div id="fari-board_filter" class="fari-control"></div>
-              <input id="board-filter-text" type="search" class="compact-search grow" list="board-members-datalist" aria-label="Filter board by @member, task, or text" placeholder="Filter @member, task, or text…">
-              <datalist id="board-members-datalist"></datalist>
-            </div>
-            <div id="board-facet-bar" class="board-facet-bar hidden">
-              <div id="board-channel-pills" class="facet-pills" role="group" aria-label="Filter by channel"></div>
-              <div id="board-thread-pills" class="facet-pills hidden" role="group" aria-label="Filter by thread"></div>
-            </div>
-            <div id="board-window-bar" class="subtle-bar hidden">
-              <span id="board-window-info" class="muted-text tnum"></span>
-              <button id="btn-board-show-all" type="button" class="btn-link">Show all</button>
-            </div>
-            <div class="board-stage">
-              <div id="board-feed" class="board-feed"></div>
-              <button id="btn-board-jump-latest" type="button" class="jump-latest hidden">Jump to latest ↓</button>
-            </div>
-          </div>
-
           <div id="subtab-members" class="subtab-panel">
             <div id="members-toolbar" class="control-row hidden">
               <div id="fari-member_filter" class="fari-control"></div>
               <input id="mem-filter-text" type="search" class="compact-search grow" aria-label="Filter members by name, role, model, or task" placeholder="Filter @member, role, model, or task…">
             </div>
             <div id="members-list" class="members-list"></div>
-          </div>
-
-          <div id="subtab-proofs" class="subtab-panel">
-            <div id="proofs-bar" class="proofs-bar" role="status">
-              <span id="proofs-summary-text" class="muted-text tnum">Checks signatures, artifact digests, and Accord tally proofs from disk.</span>
-              <div class="header-actions">
-                <button id="btn-verify-tree" type="button" class="btn-secondary btn-sm hidden">Verify Tree</button>
-                <button id="btn-run-verify" type="button" class="btn-ghost btn-sm">Verify proofs</button>
-              </div>
-            </div>
-            <div id="proofs-v3-strip" class="meta-row hidden" aria-label="Nexum v3 verification summary"></div>
-            <div id="proofs-list" class="proofs-list"></div>
-          </div>
-
-          <div id="subtab-blackboard" class="subtab-panel">
-            <div class="control-row">
-              <div id="fari-note_filter" class="fari-control"></div>
-              <input id="bb-filter-text" type="search" class="compact-search grow" aria-label="Filter blackboard by domain, file, or text" placeholder="Domain, file, or text…">
-              <button id="btn-bb-ancestors" type="button" class="btn-secondary btn-sm hidden" aria-pressed="true">Ancestors: On</button>
-            </div>
-            <div id="blackboard-list" class="blackboard-list"></div>
           </div>
           </dialog>
         </div>

@@ -48,22 +48,17 @@
       return prevRes;
     };
   }
-  const { qs, redactPaths, hasBlockingDissent, renderTokenPopover } = N.fmt;
+  const { qs, renderTokenPopover } = N.fmt;
   const { hide, delegateClick, bindSeg } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, getHistoryMeta, domKeyCache, isGhostStatus, hasStore, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, subscribeKeyed, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, computeSwarmLineage, usagePayloadSig, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, computeEffectiveProgress, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, resolveRootOrigin, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, promptPruneSwarm, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview } = C;
+  const { isRemoteSwarm, getHistoryMeta, domKeyCache, isGhostStatus, hasStore, dispatch, isStoreSubscribed, getEntry, sortedKeys, subscribeKeyed, ensureUiState, view, toggleSet, isSubTabVisible, accordVoterCount, accordWinner, computeSwarmLineage, usagePayloadSig, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, computeEffectiveProgress, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, resolveRootOrigin, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, promptPruneSwarm, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview } = C;
   const renderSwarmDetailInspector = (...a) => C.renderSwarmDetailInspector?.(...a);
   const closeSwarmInspector = (...a) => C.closeSwarmInspector?.(...a);
-  const renderSwarmBoard = (...a) => C.renderSwarmBoard?.(...a);
   const renderSwarmMembers = (...a) => C.renderSwarmMembers?.(...a);
   const resetDetailWindows = (...a) => C.resetDetailWindows?.(...a);
   const handleModelChange = (...a) => C.handleModelChange?.(...a);
   const confirmWithEscalation = (...a) => C.confirmWithEscalation?.(...a);
   const promptKillMember = (...a) => C.promptKillMember?.(...a);
-  const runOfflineVerify = (...a) => C.runOfflineVerify?.(...a);
-  const ensureProofRawJson = (...a) => C.ensureProofRawJson?.(...a);
-  const renderSwarmProofs = (...a) => C.renderSwarmProofs?.(...a);
-  const renderSwarmBlackboard = (...a) => C.renderSwarmBlackboard?.(...a);
   const resolveActiveWorkspaceReport = (...a) => C.resolveActiveWorkspaceReport?.(...a) || null;
   const partitionWorkspacePeers = (...a) => C.partitionWorkspacePeers?.(...a) || { total: 0 };
   const closeWorkspacePeersDrawer = (...a) => C.closeWorkspacePeersDrawer?.(...a) || false;
@@ -88,7 +83,7 @@
     confirmWithEscalation({
       title: 'Complete swarm?', confirmLabel: 'Complete swarm',
       body: `Marks "${name}" completed and detaches it from live chat hooks${notes.length ? ` (${notes.join('; ')})` : ''}. `
-        + 'Proofs and history stay readable.',
+        + 'History stays readable.',
       exec: (force) => N.api.fetch(url, {
         method: 'POST', body: JSON.stringify(force ? { status: 'completed', force: true } : { status: 'completed' }),
       }),
@@ -219,9 +214,9 @@
       C.storeUnsubscribes.push(subDetail((open) => { if (!open) flushOverviewIfVisible(); }));
     }
     const {
-      selectSubtabCounts, selectActiveSwarm, selectActiveSwarmId, selectActiveSwarmReady,
-      selectSwarmsSlice, selectSelection, selectActiveBoard, selectActiveBlackboard,
-      selectActiveUsage, selectActiveProofs, selectActiveTree, selectRootSwarmId,
+      selectSwarmMemberCount, selectActiveSwarm, selectActiveSwarmId, selectActiveSwarmReady,
+      selectSwarmsSlice, selectSelection,
+      selectActiveUsage, selectActiveTree, selectRootSwarmId,
       selectModels, selectWorkspaceUris, selectWorkspace, selectUI,
       selectGraphScope, selectWsGraphLayout, selectWsGraphFocus,
       selectSwarmChromeSig, selectSwarmOverviewSig, selectSwarmMembersSig,
@@ -230,7 +225,7 @@
 
     C.storeUnsubscribes.push(
       N.store.subscribe(
-        (st) => ({ sid: selectActiveSwarmId(st) || '', ...selectSubtabCounts(st) }),
+        (st) => ({ sid: selectActiveSwarmId(st) || '', members: selectSwarmMemberCount(st) }),
         (counts) => renderSubtabBadges(counts),
         N.shallowEqual
       ),
@@ -240,12 +235,11 @@
         const sel = selectSelection(st);
         const ui = selectUI(st);
         const ws = selectWorkspace(st);
-        const brd = selectActiveBoard(st);
         const rootId = selectRootSwarmId(st);
         d.push(
           sws.loaded, sws.list, sel.selectedSwarmId, sel.chatSwarmId, sel.autoFollowConv,
           sel.selectedItem, ui.swarmDetailsOpen, N.ui?.getProgressStyle?.() || 'breakout',
-          brd?.entries?.length || 0, (rootId && st.treeByRoot?.[rootId]?.key) || '',
+          (rootId && st.treeByRoot?.[rootId]?.key) || '',
           selectActiveTree(st), selectWorkspaceUris(st), ws.activeReport, ws.workspaces,
           sw, sw?.board_seq || 0, sw?.updated_at || '', sw?.status || '', sw?.members, sw?.tasks, sw?.accords,
           st.active?.readyTasks, st.active?.orphanHints, st.active?.effectiveStats
@@ -256,7 +250,6 @@
         const sel = selectSelection(st);
         const ui = selectUI(st);
         const ws = selectWorkspace(st);
-        const brd = selectActiveBoard(st);
         const rootId = selectRootSwarmId(st);
         const treeKey = (rootId && st.treeByRoot?.[rootId]?.key) || '';
         const rep = ws.activeReport || resolveActiveWorkspaceReport(sw, ws.workspaces);
@@ -271,7 +264,7 @@
           key: [
             sws.loaded ? 1 : 0, (sws.list || []).length > 1 ? 1 : 0, getHistoryMeta?.()?.configured ? 1 : 0, listChromeSig,
             sel.selectedSwarmId || '', sel.chatSwarmId || '', sel.autoFollowConv ? 1 : 0,
-            ui.swarmDetailsOpen ? 1 : 0, style, selKey, (brd?.entries || []).length,
+            ui.swarmDetailsOpen ? 1 : 0, style, selKey,
             treeKey, originSig, (selectWorkspaceUris(st) || []).join(','), peersTot, swSig,
           ].join('#'),
         };
@@ -284,13 +277,10 @@
       subscribeKeyed((st) => {
         const sid = selectActiveSwarmId(st) || '';
         const ui = selectUI(st);
-        const brd = selectActiveBoard(st);
-        const bb = selectActiveBlackboard(st);
         return {
           key: [
-            sid, ui.overviewMode || 'graph', brd?.kind || ui.boardKind || 'all', brd?.filterText ?? ui.boardFilterText ?? '',
-            ui.memberStateFilter || 'all', ui.memberFilterText || '', bb?.kind || '', bb?.filterText || '',
-            bb?.includeAncestors === null || bb?.includeAncestors === undefined ? 'auto' : (bb.includeAncestors ? 1 : 0),
+            sid, ui.overviewMode || 'graph',
+            ui.memberStateFilter || 'all', ui.memberFilterText || '',
           ].join('|'),
         };
       }, () => syncFilterControlsDom()),
@@ -346,7 +336,7 @@
           (selectWsGraphFocus ? selectWsGraphFocus(st) : ui.wsGraphFocus) || '',
           sel.selectedItem, ws.activeReport, ws.workspaces,
           ws.graphAt, ws.graphWsKey, ws.graphLoading, ws.graphError, ws.graph,
-          selectActiveProofs(st)?.report, selectActiveUsage(st) || null,
+          selectActiveUsage(st) || null,
           (rootId && st.treeByRoot?.[rootId]?.key) || '', selectActiveTree(st),
           sws.list, sws.childById, ui.subSwarmExpanded, ui.foldedDoneExpanded,
           selectActiveSwarmReady(st), selectSwarmActiveCount(st),
@@ -363,7 +353,6 @@
         if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview') || isOverviewOccluded()) return HIDDEN_KEY;
         const sel = selectSelection(st);
         const ws = selectWorkspace(st);
-        const proofs = selectActiveProofs(st);
         const usage = selectActiveUsage(st) || null;
         const rootId = selectRootSwarmId(st);
         const treeKey = (rootId && st.treeByRoot?.[rootId]?.key) || '';
@@ -385,7 +374,7 @@
           key: [
             ui.activeSubTab || '', ui.overviewMode || 'graph', scope, wsLayout, wsFocus, wsScopeSig, wsGraphSig, ui.goalExpanded ? 1 : 0,
             sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '',
-            (selectActiveSwarmReady(st) || []).join(','), proofs?.report ? sw?.swarm_id || '' : '', proofs?.report?.verified_at_utc || '',
+            (selectActiveSwarmReady(st) || []).join(','),
             treeKey, originSig, usagePayloadSig(usage), childSig, subExpSig, foldExpSig,
             N.ui?.getModelIconPack?.() || 'elements',
             st.prefs?.graphOrientation || N.ui?.getGraphOrientation?.() || 'TD',
@@ -458,31 +447,12 @@
             getActiveOrphanHints(sw).map((h) => h.task_name).join(','),
             am?.state || '', am?.model_enum || '', am?.model_label || '', am?.bucket_id || '',
             pendingMembersSet(sw).has(item.assignee || '') ? 1 : 0, childCacheRenderSig(sws.childById, item.child_swarm_ids)].join(':')
-          : [item.phase, accordWinner(item), accordVoterCount(item), (item.vetoes || []).length, (item.released_rationales || []).length,
-            item.sealed_proof_ok ? 1 : 0].join(':');
+          : [item.phase, accordWinner(item), accordVoterCount(item), (item.vetoes || []).length, (item.released_rationales || []).length].join(':');
         return {
           key: [sw.swarm_id, sel.kind, sel.id, extra, usagePayloadSig(usage), modelsContentSig(selectModels(st)),
             N.ui?.getModelIconPack?.() || 'elements', treeKey].join('|'),
         };
       }), () => renderSwarmDetailInspector()),
-      subscribeKeyed((st) => {
-        const sw = selectActiveSwarm(st);
-        if (!sw || !isSubTabVisible('subtab-board')) return { key: 'hidden' };
-        const brd = selectActiveBoard(st);
-        const ui = selectUI(st);
-        const entries = brd?.entries || [];
-        const lastSeq = entries.length ? entries[entries.length - 1]?.seq : 0;
-        const memberNames = selectSortedMemberNamesKey(st);
-        return {
-          key: [
-            ui.activeSubTab || '', sw.swarm_id, brd?.headSeq || 0, entries.length, lastSeq,
-            brd?.kind || ui.boardKind || 'all', brd?.channel || '', brd?.thread || '',
-            brd?.filterText ?? ui.boardFilterText ?? '', brd?.showAll ? 1 : 0, memberNames,
-          ].join('|'),
-        };
-      }, ({ key }) => {
-        if (key !== 'hidden') renderSwarmBoard();
-      }),
       subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
         if (!sw || !isSubTabVisible('subtab-members')) return { key: 'hidden' };
@@ -499,40 +469,6 @@
         };
       }, ({ key }) => {
         if (key !== 'hidden') renderSwarmMembers();
-      }),
-      subscribeKeyed((st) => {
-        const sw = selectActiveSwarm(st);
-        if (!sw || !isSubTabVisible('subtab-proofs')) return { key: 'hidden' };
-        const ui = selectUI(st);
-        const p = selectActiveProofs(st);
-        const rep = p?.report || null;
-        return {
-          key: [
-            ui.activeSubTab || '', sw.swarm_id, (sw.lineage?.child_swarm_ids || []).length, sw.lineage?.depth || 0,
-            p?.loading ? 1 : 0, p?.error || '', rep?.verified_at_utc || 'none', rep?.passed ? 1 : 0,
-            (rep?.items || []).length, (rep?.child_rollups || []).length, p?.hasRaw ? 1 : 0,
-            sortedKeys(p?.expandedIndices).join(','),
-          ].join('|'),
-        };
-      }, ({ key }) => {
-        if (key !== 'hidden') renderSwarmProofs();
-      }),
-      subscribeKeyed((st) => {
-        const sw = selectActiveSwarm(st);
-        if (!sw || !isSubTabVisible('subtab-blackboard')) return { key: 'hidden' };
-        const ui = selectUI(st);
-        const bb = selectActiveBlackboard(st);
-        const isChild = (sw.lineage?.depth || 0) > 0;
-        const ancVal = bb?.includeAncestors === null || bb?.includeAncestors === undefined ? isChild : Boolean(bb.includeAncestors);
-        const eSig = (bb?.entries || []).map((e) => `${e.swarm_id}:${e.id}:${e.seq}:${e.status || ''}:${e.entry_sha256 || ''}`).join(';');
-        return {
-          key: [
-            ui.activeSubTab || '', sw.swarm_id, isChild ? 1 : 0, ancVal ? 1 : 0, bb?.kind || '', bb?.filterText || '',
-            bb?.loading ? 1 : 0, eSig,
-          ].join('|'),
-        };
-      }, ({ key }) => {
-        if (key !== 'hidden') renderSwarmBlackboard();
       }),
       subscribeKeyed((st) => {
         if (!qs('swarm-switcher-popover') || qs('swarm-switcher-popover').classList.contains('hidden')) return { key: 'closed' };
@@ -611,21 +547,6 @@
       domKeyCache?.delete(qs('members-list'));
       if (!isStoreSubscribed()) renderSwarmMembers();
     };
-    const setBoardFilter = (ch, th) => {
-      const sid = view().activeSwarm?.swarm_id;
-      if (hasStore()) {
-        if (sid) {
-          dispatch(N.actions.boardFilterChanged(sid, ch !== null ? { channel: ch, thread: '' } : { thread: th }));
-        }
-        if (!isStoreSubscribed()) renderSwarmBoard();
-      } else {
-        if (ch !== null) {
-          C.S.boardChannel = ch;
-          C.S.boardThread = '';
-        } else C.S.boardThread = th;
-        renderSwarmBoard();
-      }
-    };
     const bindStoreSeg = (attr, dataKey, stateKey, onPick) => {
       if (!hasStore()) return bindSeg(attr, dataKey, stateKey, onPick);
       document.querySelectorAll(`[${attr}]`).forEach((btn) => btn.addEventListener('click', () => {
@@ -672,60 +593,12 @@
       }],
       ['btn-prune-branch', 'click', onPrune], ['menu-swarm-prune', 'click', onPrune], ['menu-swarm-finish', 'click', promptFinishActiveSwarm],
       ['btn-sw-inspector-close', 'click', closeSwarmInspector],
-      ['board-filter-text', 'input', (e) => {
-        const val = e?.target?.value ?? qs('board-filter-text')?.value ?? '';
-        const sid = view().activeSwarm?.swarm_id;
-        if (hasStore()) {
-          if (sid) dispatch(N.actions.boardFilterChanged(sid, { filterText: val }));
-          dispatch(N.actions.uiUpdated({ boardFilterText: val }));
-          if (!isStoreSubscribed()) renderSwarmBoard();
-        } else renderSwarmBoard();
-      }],
       ['mem-filter-text', 'input', (e) => {
         const val = e?.target?.value ?? qs('mem-filter-text')?.value ?? '';
         if (hasStore()) {
           dispatch(N.actions.uiUpdated({ memberFilterText: val }));
           if (!isStoreSubscribed()) renderSwarmMembers();
         } else rerenderMembers();
-      }],
-      ['btn-board-show-all', 'click', () => {
-        const v = view();
-        const sid = v.activeSwarm?.swarm_id;
-        if (hasStore()) {
-          if (sid) dispatch(N.actions.boardFilterChanged(sid, { showAll: !v.boardShowAll }));
-          if (!isStoreSubscribed()) renderSwarmBoard();
-        } else {
-          C.S.boardShowAll = !C.S.boardShowAll;
-          renderSwarmBoard();
-        }
-      }],
-      ['btn-board-jump-latest', 'click', () => {
-        const f = qs('board-feed');
-        const sid = view().activeSwarm?.swarm_id;
-        if (hasStore()) {
-          if (sid) dispatch(N.actions.boardFilterChanged(sid, { autoScroll: true }));
-        } else C.S.boardAutoScroll = true;
-        if (f && !N._panelsLoaded) f.scrollTop = f.scrollHeight;
-        hide('btn-board-jump-latest');
-      }],
-      ['btn-run-verify', 'click', () => runOfflineVerify(view().proofHasRaw, false)],
-      ['btn-verify-tree', 'click', () => runOfflineVerify(view().proofHasRaw, true)],
-      ['bb-filter-text', 'input', (e) => {
-        const val = e?.target?.value ?? qs('bb-filter-text')?.value ?? '';
-        const sid = view().activeSwarm?.swarm_id;
-        if (hasStore()) {
-          if (sid) dispatch(N.actions.blackboardFilterChanged(sid, { filterText: val }));
-          if (!isStoreSubscribed()) renderSwarmBlackboard();
-        } else renderSwarmBlackboard();
-      }],
-      ['btn-bb-ancestors', 'click', () => {
-        const v = view();
-        const sid = v.activeSwarm?.swarm_id;
-        const cur = v.bbIncludeAncestors === null ? (v.activeSwarm?.lineage?.depth || 0) > 0 : Boolean(v.bbIncludeAncestors);
-        if (hasStore()) {
-          if (sid) dispatch(N.actions.blackboardFilterChanged(sid, { includeAncestors: !cur }));
-        } else C.S.bbIncludeAncestors = !cur;
-        refreshSwarmBlackboard(true);
       }],
     ];
     for (const [id, ev, fn] of bindings) qs(id)?.addEventListener(ev, fn);
@@ -768,22 +641,6 @@
         dlg.addEventListener?.('close', flushOverviewIfVisible);
       }
     }
-    delegateClick(qs('board-feed'), [
-      ['[data-board-pick-channel]', (el) => setBoardFilter(el.dataset.boardPickChannel, null)],
-      ['[data-board-pick-thread]', (el) => setBoardFilter(null, el.dataset.boardPickThread)],
-      ['[data-board-jump-kind]', (el) => {
-        if (!view().activeSwarm) return;
-        const nextSel = { kind: el.dataset.boardJumpKind, id: el.dataset.boardJumpId };
-        if (hasStore()) dispatch(N.actions.itemSelected(nextSel));
-        else C.S.selectedSwarmItem = nextSel;
-        N.switchSubTab('overview');
-        if (!isStoreSubscribed()) renderSwarmOverview(true);
-      }],
-    ]);
-    delegateClick(qs('board-facet-bar'), [
-      ['[data-filter-channel]', (el) => setBoardFilter(el.dataset.filterChannel, null)],
-      ['[data-filter-thread]', (el) => setBoardFilter(null, el.dataset.filterThread)],
-    ]);
     delegateClick(qs('members-list'), [
       ['[data-mem-open]', (el) => { if (!isRemoteSwarm(view().activeSwarm)) N.api.openConversation(el.dataset.memOpen); }],
       ['[data-mem-kill]', (el) => { if (!isRemoteSwarm(view().activeSwarm)) promptKillMember(el.dataset.memKill); }],
@@ -803,71 +660,6 @@
       const s = e.target.closest('[data-mem-model]');
       if (s) handleModelChange(s);
     });
-    delegateClick(qs('blackboard-list'), [['[data-bb-key]', (d) => {
-      const v = view();
-      const sid = v.activeSwarm?.swarm_id;
-      const bbKey = d.dataset.bbKey;
-      if (hasStore()) {
-        if (sid) dispatch(N.actions.blackboardEntryToggled(sid, bbKey, Boolean(d.open)));
-      } else {
-        if (d.open) C.S.expandedBlackboard.add(bbKey);
-        else C.S.expandedBlackboard.delete(bbKey);
-      }
-    }]], 'toggle', true);
-    delegateClick(qs('proofs-list'), [
-      ['[data-proof-diagnose]', (el) => {
-        const v = view();
-        const it = v.activeSwarm && v.proofReport?.items?.[Number(el.dataset.proofDiagnose)];
-        if (!it) return;
-        handoff(
-          `Investigate failed offline Nexum proof "${it.name}" (${it.kind}, outcome ${it.outcome}, head ${(it.head || '').slice(0, 16)}) `
-            + `in swarm "${v.activeSwarm.title || v.activeSwarm.swarm_id}". Error: ${redactPaths(it.error || 'verification failed')}.`,
-          v.activeSwarm.coordinator_conversation_id || N.api.currentConvId(), `Investigate proof ${it.name}`
-        );
-      }],
-      ['[data-copy-proof]', async (copy) => {
-        copy.disabled = true;
-        try {
-          const j = await ensureProofRawJson(Number(copy.dataset.copyProof));
-          if (j) {
-            await navigator.clipboard.writeText(j);
-            N.ui.showToast('Copied proof JSON.', { variant: 'ok', durationMs: 2400 });
-          }
-        } catch (_) {
-          N.ui.showToast('Clipboard unavailable in this frame — select directly from the preview.', { variant: 'warn' });
-        } finally { copy.disabled = false; }
-      }],
-      ['[data-proof-toggle]', async (tg) => {
-        const idx = Number(tg.dataset.proofToggle);
-        const v = view();
-        const sid = v.activeSwarm?.swarm_id;
-        const wasOpen = hasFlag(v.expandedProofs, idx);
-        if (wasOpen) {
-          if (hasStore()) {
-            if (sid) dispatch(N.actions.proofExpandedToggled(sid, idx, false));
-            if (!isStoreSubscribed()) return renderSwarmProofs();
-            return;
-          }
-          C.S.expandedProofs.delete(idx);
-          return renderSwarmProofs();
-        }
-        if (hasStore()) {
-          if (sid) dispatch(N.actions.proofExpandedToggled(sid, idx, true));
-          if (!isStoreSubscribed()) renderSwarmProofs();
-        } else {
-          C.S.expandedProofs.add(idx);
-          renderSwarmProofs();
-        }
-        try {
-          const j = await ensureProofRawJson(idx, { forPreview: true });
-          const pre = qs(`proof-json-${idx}`);
-          if (pre) pre.textContent = j || 'No export payload available.';
-        } catch (err) {
-          const pre = qs(`proof-json-${idx}`);
-          if (pre) pre.textContent = `Could not load proof JSON: ${redactPaths(err.message)}`;
-        }
-      }],
-    ]);
   }
 
   bindVisibilityRefresh?.();
@@ -878,7 +670,7 @@
     adaptiveRefreshDelayMs, getSwarmScaleCount,
     cacheInspectedDetail, preserveInspectedDetail,
     refreshUsage: refreshSwarmUsage,
-    refreshBlackboard: refreshSwarmBlackboard, refreshPeers: refreshWorkspacePeers,
+    refreshPeers: refreshWorkspacePeers,
     syncBoardForActiveSwarm: (activeSwarm, fetchOpts, seq) => {
       const sw = activeSwarm === undefined ? view().activeSwarm : activeSwarm;
       return seq === undefined
@@ -893,16 +685,10 @@
       if (!sw) return;
       ({
         overview: () => renderSwarmOverview(false),
-        board: () => {
-          void C.syncBoardForActiveSwarm?.(sw)?.then?.(() => {
-            if (!isStoreSubscribed()) renderSwarmBoard?.();
-          })?.catch?.(() => {});
-          renderSwarmBoard?.();
-        },
-        members: renderSwarmMembers, proofs: renderSwarmProofs, blackboard: renderSwarmBlackboard,
+        members: renderSwarmMembers,
       })[name]?.();
     },
-    runVerify: runOfflineVerify, closeInspector: closeSwarmInspector, closeWorkspacePeersDrawer,
+    closeInspector: closeSwarmInspector, closeWorkspacePeersDrawer,
     effectiveTaskBucket, computeSwarmLineage,
     computeEffectiveProgress, isGhostStatus, summarizeSwarmSwitcher, resolveSwitcherTaskBuckets,
     renderDetailInspector: renderSwarmDetailInspector, renderBoardHeaderBar, renderChrome: renderSwarmChrome,

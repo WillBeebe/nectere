@@ -18,7 +18,7 @@ Inspect `wake.workspace_decisions` in the telemetry snapshot. The shadow counter
 
 ## Dashboard and workspace refresh
 
-When a swarm supplies its shared note count, the dashboard can update the badge without downloading the blackboard. Open the tab to load the notes. Reopening a question retains the draft only for the same swarm, decision and revision. A revised question starts empty.
+The dashboard fetches board entries for Listen playback. Opening Team does not fetch the board or shared notes. Reopening a question retains the draft only for the same swarm, decision and revision. A revised question starts empty.
 
 Periodic workspace refresh batches unchanged repository fingerprints for each eligible peer. A new or changed repository still sends a full announcement. These refreshes do not request a model turn. See the [local measurement and scale proposal](scaling-cooperation.md).
 

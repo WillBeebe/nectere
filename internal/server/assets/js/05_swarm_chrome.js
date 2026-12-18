@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
+  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
   const SWITCHER_BUCKET_CAP = 48;
   const SWITCHER_ROW_H = 68;
@@ -944,7 +944,7 @@
 
   function swarmNeedsDetailsHydration(sw) {
     if (isRemoteSwarm(sw)) return false;
-    return Boolean(sw && (sw.seeded_blackboard_omitted || sw.constitutional_l0_omitted || sw.steering_directives_omitted));
+    return Boolean(sw && (sw.constitutional_l0_omitted || sw.steering_directives_omitted));
   }
 
   function resolveSwarmDetails(sw) {
@@ -1006,18 +1006,13 @@
     const directives = Array.isArray(details?.steering_directives)
       ? details.steering_directives
       : (Array.isArray(sw.steering_directives) ? sw.steering_directives : []);
-    const seeded = Array.isArray(details?.seeded_blackboard)
-      ? details.seeded_blackboard
-      : (Array.isArray(sw.seeded_blackboard) ? sw.seeded_blackboard : []);
     const dirKey = `${sw.swarm_id}|dir`;
-    const seedKey = `${sw.swarm_id}|seed`;
     const l0Key = `${sw.swarm_id}|l0`;
     const dirLim = swarmDetailsPageState.get(dirKey) || SWARM_DETAILS_PAGE_STEP;
-    const seedLim = swarmDetailsPageState.get(seedKey) || SWARM_DETAILS_PAGE_STEP;
     const l0Exp = swarmDetailsTextExp.has(l0Key);
     const remote = isRemoteSwarm(sw);
     const hostLbl = swarmHostLabel(sw);
-    const sig = `${sw.swarm_id}|${sw.status || ''}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}|${remote ? 1 : 0}|${hostLbl}|${sw.synced_at || ''}|${swarmDetailsRev}|${loading ? 1 : 0}|${dirLim}|${seedLim}|${l0Exp ? 1 : 0}`;
+    const sig = `${sw.swarm_id}|${sw.status || ''}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}|${remote ? 1 : 0}|${hostLbl}|${sw.synced_at || ''}|${swarmDetailsRev}|${loading ? 1 : 0}|${dirLim}|${l0Exp ? 1 : 0}`;
     if (sameDomKey(drawer, 'swdetails', sig)) return;
     const strategy = sw.default_witness_strategy
       ? `${sw.default_witness_strategy}${sw.default_witness_count ? ` ×${sw.default_witness_count}` : ''}` : 'manual';
@@ -1058,16 +1053,6 @@
         : '';
       extraParts.push(`<div class="inspector-section"><div class="inspector-label">Steering directives (${directives.length})</div>`
         + shownD.map((d) => `<div class="muted-text">${esc(redactPaths(typeof d === 'string' ? d : (d?.text || d?.directive || JSON.stringify(d)), 512))}</div>`).join('') + `${footD}</div>`);
-    }
-    if (seeded.length) {
-      const shownS = seeded.slice(0, seedLim);
-      const remS = Math.max(0, seeded.length - shownS.length);
-      const footS = seeded.length > SWARM_DETAILS_PAGE_STEP
-        ? `<div class="list-window-foot"><span class="muted-text tnum">Showing ${shownS.length} of ${seeded.length} seeded entries</span>`
-          + `${remS > 0 ? btnHtml('btn-link list-more-inline', `data-swdet-more="${esc(seedKey)}"`, `+${Math.min(SWARM_DETAILS_PAGE_STEP, remS)} more`) : btnHtml('btn-link list-more-inline', `data-swdet-less="${esc(seedKey)}"`, 'Show fewer')}</div>`
-        : '';
-      extraParts.push(`<div class="inspector-section"><div class="inspector-label">Seeded blackboard (${seeded.length})</div>`
-        + shownS.map((e) => `<div class="muted-text">${esc(redactPaths(e?.title || e?.id || JSON.stringify(e), 256))}</div>`).join('') + `${footS}</div>`);
     }
     drawer.innerHTML = tag('div', 'inspector-head', tag('span', 'inspector-title', 'Swarm details')
       + btnHtml('btn-ghost btn-icon', 'id="btn-close-swarm-details" aria-label="Close swarm details"', '✕'), 'style="margin-bottom:8px;"')
@@ -1124,50 +1109,9 @@
     }
   }
 
-  function computeSubtabCountsView() {
-    if (hasStore()) return N.selectors.selectSubtabCounts(storeState());
-    const v = view();
-    const sw = v.activeSwarm;
-    if (!sw) return { board: 0, members: 0, proofs: 0, blackboard: 0 };
-    const summary = v.swarms.find((s) => s.swarm_id === sw.swarm_id);
-    const bbLoaded = v.bbSwarmId === sw.swarm_id;
-    const bb = bbLoaded
-      ? (v.bbEntries || []).length
-      : Number(sw.blackboard_count ?? summary?.blackboard_count ?? 0);
-    const rep = (v.proofSwarmId === sw.swarm_id) ? v.proofReport : null;
-    let proofs = 0;
-    if (rep && typeof rep === 'object') {
-      proofs = Math.max(0, Number(rep.total_checked || 0), Array.isArray(rep.items) ? rep.items.length : 0);
-    } else {
-      for (const t of Object.values(sw.tasks || {})) {
-        if (!t) continue;
-        if (t.result != null || Boolean(t.result_hash)) proofs += 1;
-        if (t.lifecycle_receipt != null || /^(?:skipped|cancelled|superseded|bypassed)$/i.test(String(t.status || ''))) proofs += 1;
-        if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) proofs += 1;
-      }
-      for (const ac of Object.values(sw.accords || {})) {
-        if (ac && ac.phase && String(ac.phase).toLowerCase() !== 'open') proofs += 1;
-      }
-      if (sw.nexum_goal_id && sw.nexum_plan_head) proofs += 1;
-    }
-    return {
-      board: Number(sw.board_seq || (v.boardEntries || []).length || 0),
-      members: Object.keys(sw.members || {}).length,
-      proofs,
-      blackboard: Number.isFinite(bb) ? bb : 0,
-    };
-  }
-
   function renderSubtabBadges(countsOverride = null) {
-    ensureUiState();
-    const c = countsOverride || computeSubtabCountsView();
-    if (qs('subtab-board-badge')) qs('subtab-board-badge').textContent = String(c.board ?? 0);
+    const c = countsOverride || { members: Object.keys(view().activeSwarm?.members || {}).length };
     if (qs('subtab-members-badge')) qs('subtab-members-badge').textContent = String(c.members ?? 0);
-    if (qs('subtab-proofs-badge')) qs('subtab-proofs-badge').textContent = String(c.proofs ?? 0);
-    const v = view();
-    const count = v.bbCount ?? v.activeSwarm?.blackboard_count;
-    const bb = !isSubTabVisible('subtab-blackboard') && Number.isFinite(count) ? count : c.blackboard;
-    if (qs('subtab-blackboard-badge')) qs('subtab-blackboard-badge').textContent = String(bb ?? 0);
   }
 
   function syncSegActiveDom(attr, dataKey, curVal) {
@@ -1185,9 +1129,7 @@
       const el = qs(id);
       if (el && document.activeElement !== el && el.value !== val) el.value = val;
     };
-    syncInput('board-filter-text', v.boardFilterText || '');
     syncInput('mem-filter-text', v.memberFilterText || '');
-    syncInput('bb-filter-text', v.bbFilterText || '');
   }
 
   function renderSwarmChrome() {
@@ -1229,7 +1171,7 @@
       clearSwarmDetailsDrawer();
       C.hideWorkspacePeersUI();
       renderSwarmBreadcrumb(null);
-      renderSubtabBadges({ board: 0, members: 0, blackboard: 0 });
+      renderSubtabBadges({ members: 0 });
       return N.ui?.syncSheetBodyPadding?.();
     }
     renderSwarmBreadcrumb(sw);
@@ -1293,8 +1235,8 @@
     if (!v.swarmsLoaded || !sw) return;
     renderSwarmBlockers(sw);
     for (const [sub, fn] of [
-      ['subtab-overview', () => C.renderSwarmOverview(force)], ['subtab-board', C.renderSwarmBoard],
-      ['subtab-members', C.renderSwarmMembers], ['subtab-proofs', C.renderSwarmProofs], ['subtab-blackboard', C.renderSwarmBlackboard],
+      ['subtab-overview', () => C.renderSwarmOverview(force)],
+      ['subtab-members', C.renderSwarmMembers],
     ]) if (isSubTabVisible(sub)) fn();
   }
 

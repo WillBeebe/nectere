@@ -1,49 +1,30 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
-  const { qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel, formatShortTime, formatTokens, shortModelLabel, formatModelMetaCompact, formatModelOptionLabel, formatModelTooltip, resolveModelMeta, redactPaths, highlightMentions, hasBlockingDissent, accordBucket, pillClassForBucket } = N.fmt;
+  const { qs, trim, esc, sentenceCase, formatStatusLabel, formatTokens, shortModelLabel, formatModelMetaCompact, formatModelOptionLabel, formatModelTooltip, resolveModelMeta, redactPaths, hasBlockingDissent, accordBucket, pillClassForBucket } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, evRow, subList, disclosure } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, swarmHostLabel, domKeyCache, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, hasStore, dispatch, isStoreSubscribed, hasFlag, sortedKeys, sameDomKey, ensureUiState, view, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, computeSwarmLineage, usagePayloadSig, selectSwarm, ensureGraph, getActiveOrphanHints, describeTaskLineage, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, refreshSwarmView, applySurgeryResponse, promptPruneSwarm, renderSubtabBadges, humanizeTaskTitle, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList } = C;
+  const { isRemoteSwarm, swarmHostLabel, domKeyCache, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, hasStore, dispatch, isStoreSubscribed, hasFlag, sortedKeys, sameDomKey, ensureUiState, view, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, computeSwarmLineage, usagePayloadSig, selectSwarm, ensureGraph, getActiveOrphanHints, describeTaskLineage, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, refreshSwarmView, applySurgeryResponse, promptPruneSwarm, humanizeTaskTitle, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList } = C;
 
-  const DATALIST_CAP = 100;
-  const FACET_CAP = 18;
   const REV_CAP = 25;
   const INSPECTOR_PAGE_STEP = 25;
   const INSPECTOR_TEXT_LIMIT = 8 * 1024;
   const DETAIL_CACHE_MAX = 16;
   const DETAIL_CACHE_MAX_BYTES = 1024 * 1024;
   const PIN_REPLAY_MAX = 64;
-  const PROOF_RAW_CACHE_MAX = 4;
-  const PROOF_RAW_CACHE_MAX_BYTES = 512 * 1024;
-  const PROOF_PREVIEW_MAX_CHARS = 64 * 1024;
-  const BB_FILE_CHIP_CAP = 20;
   const MEM_WIN_CFG = { rowHeight: 64, overscan: 10, defaultWindow: 40, maxWindow: 80 };
-  const BOARD_WIN_CFG = { rowHeight: 84, overscan: 8, defaultWindow: 48, maxWindow: 80 };
-  const PROOF_WIN_CFG = { rowHeight: 66, overscan: 8, defaultWindow: 36, maxWindow: 72 };
-  const BB_WIN_CFG = { rowHeight: 76, overscan: 8, defaultWindow: 32, maxWindow: 64 };
 
   const memWinState = new Map();
-  const boardWinState = new Map();
-  const proofWinState = new Map();
-  const bbWinState = new Map();
-  const facetExpState = new Map();
   const revExpState = new Map();
   const inspectorPageState = new Map();
   const textExpState = new Set();
-  const bbFilesExpState = new Map();
-  const bbEntryByKey = new Map();
-  const boardFacetCache = new WeakMap();
   const detailHydrateCache = new Map();
   let detailHydrateBytes = 0;
-  const proofRawCache = new Map();
-  let proofRawCacheBytes = 0;
   const pinReplays = new Map();
   const detailInFlight = new Set();
   const detailUnavailable = new Set();
   const latestFlightSeq = new Map();
   const boundPanelEls = new WeakSet();
   const panelScrollRafs = new WeakMap();
-  const boardPinTokens = new WeakMap();
   const DETAIL_TRACK_MAX = 256;
   let detailReqSeq = 0;
   let detailCacheRev = 0;
@@ -51,13 +32,8 @@
   let membersTaskStatsCache = null;
   let membersModelsSigCache = null;
   let lastMemWin = null;
-  let boardListCache = null;
-  let boardMemberKeysCache = null;
-  let proofsListCache = null;
-  let bbListCache = null;
-  let lastBbWin = null;
 
-  function computePanelWindow(total, scrollTop, clientHeight, cfg, anchorBottom = false) {
+  function computePanelWindow(total, scrollTop, clientHeight, cfg) {
     if (total <= 0) return { start: 0, end: 0, topPx: 0, bottomPx: 0, virtualized: false };
     const rowH = cfg.rowHeight || 68;
     const overscan = cfg.overscan ?? 8;
@@ -67,15 +43,8 @@
     const visCount = vh > 0 ? Math.max(1, Math.ceil(vh / rowH)) : Math.max(1, defWin - overscan * 2);
     const winLen = Math.min(total, Math.min(maxWin, Math.max(defWin, visCount + overscan * 2)));
     if (total <= winLen) return { start: 0, end: total, topPx: 0, bottomPx: 0, virtualized: false };
-    let start;
-    if (anchorBottom) {
-      start = Math.max(0, total - winLen);
-    } else {
-      const st = Math.max(0, Number(scrollTop) || 0);
-      const firstVis = Math.floor(st / rowH);
-      start = Math.max(0, firstVis - overscan);
-      if (start + winLen > total) start = Math.max(0, total - winLen);
-    }
+    const firstVisible = Math.floor(Math.max(0, Number(scrollTop) || 0) / rowH);
+    const start = Math.min(total - winLen, Math.max(0, firstVisible - overscan));
     const end = Math.min(total, start + winLen);
     return {
       start,
@@ -1018,7 +987,7 @@
       itemPrefix, detailCacheRev, accRev, accLoading ? 1 : 0,
       a.phase || '', win, a.privacy || '', (a.voters || []).length,
       (a.options || []).length, (a.ballots || []).length, (a.vetoes || []).length,
-      (a.released_rationales || []).length, a.sealed_proof_ok ? 1 : 0, accordOutcomeHash(a),
+      (a.released_rationales || []).length, accordOutcomeHash(a),
       inspectorAuxSig(itemPrefix),
     ].join('|');
     if (sameDomKey(body, 'inspector', accSig)) return;
@@ -1100,7 +1069,7 @@
       renderPagedFoot(ratKey, visRats.length, allRats.length, 'rationales'),
     ].join('');
     const rulesStr = [
-      `veto=${Boolean(a.allow_veto)}`, `proposals=${Boolean(a.allow_proposals)}`, isS && `proof_ok=${Boolean(a.sealed_proof_ok)}`,
+      `veto=${Boolean(a.allow_veto)}`, `proposals=${Boolean(a.allow_proposals)}`,
     ].filter(Boolean).join(' · ');
     const loadingHint = accLoading ? '<div class="inspector-loading-hint" role="status">Loading full details...</div>' : '';
     const callout = b === 'failed' ? tag('div', 'inspector-callout',
@@ -1135,394 +1104,6 @@
     }
     requestAnimationFrame(() => ensureGraph().resize());
     return true;
-  }
-
-  function buildBoardEntryHtml(e) {
-    if (e.kind === 'system') {
-      return `<article class="board-entry system-line stripe-card stripe-muted" data-seq="${e.seq}">`
-        + `<span>${esc(redactPaths(e.text || formatActionLabel(e.action || 'system')))}</span>`
-        + `<span class="board-time tnum">#${e.seq} · ${esc(formatShortTime(e.timestamp))}</span></article>`;
-    }
-    const [isCommit, act, txt, intent] = [
-      e.kind === 'commitment', (e.action || '').toLowerCase(), (e.text || '').toLowerCase(), (e.intent || '').toLowerCase(),
-    ];
-    const isOk = act.includes('accept') || act.includes('resolved') || act.includes('completed')
-      || (act.includes('witness') && txt.includes('approved'));
-    const isErr = ['reject', 'dissent', 'veto', 'failed', 'deadlocked'].some((w) => act.includes(w))
-      || (act.includes('witness') && txt.includes('dissented'));
-    const isSealed = act.includes('sealed') || act.includes('threshold');
-    const isWarn = act.includes('incomplete') || act.includes('blocked') || act.includes('escalat')
-      || act.includes('anneal') || act.includes('cascad') || intent === 'critique';
-    const stripeCls = isCommit
-      ? (isOk ? 'stripe-ok' : isErr ? 'stripe-err' : isSealed ? 'stripe-sealed' : isWarn ? 'stripe-warn' : 'stripe-active')
-      : (intent === 'critique' ? 'stripe-warn' : (intent === 'contract' || intent === 'request_reply') ? 'stripe-active' : 'stripe-muted');
-    const verdictCls = !isCommit ? '' : isOk ? 'verdict-ok' : isErr ? 'verdict-err' : isSealed ? 'verdict-sealed' : '';
-    const pillCls = isOk ? 'pill-ok' : isErr ? 'pill-err' : isSealed ? 'pill-sealed' : isWarn ? 'pill-warn' : (isCommit ? 'pill-info' : '');
-    const badgeHtml = isCommit
-      ? pill(pillCls, formatActionLabel(e.action))
-      : (e.intent ? pill(pillCls, sentenceCase(e.intent)) : '');
-    const metricBtn = (cls, attr, label, tip = '') =>
-      `<button type="button" class="h-metric-btn ${cls}" ${attr}${tip ? ` title="${esc(tip)}"` : ''}>${label}</button>`;
-    const jumpMetric = (k, v, prefix) => (v
-      ? metricBtn('', `data-board-jump-kind="${k}" data-board-jump-id="${esc(v)}"`, `${prefix}: ${esc(humanizeTaskTitle(v) || v)}`, `${prefix}: ${v} (click to inspect)`)
-      : '');
-    const metrics = [
-      jumpMetric('task', e.task_name, 'Task'),
-      jumpMetric('accord', e.accord_gate_id, 'Accord'),
-      e.channel && metricBtn('board-chan-tag mono', `data-board-pick-channel="${esc(e.channel)}"`, `#${esc(e.channel)}`, `Filter #${e.channel}`),
-      e.thread_id && metricBtn('mono', `data-board-pick-thread="${esc(e.thread_id)}"`, `thread:${esc(trim(e.thread_id, 14))}`, `Filter thread ${e.thread_id}`),
-      e.digest && `<span class="mono" title="SHA-256: ${esc(e.digest)}">sha:${esc(shortHexEdge(e.digest))}</span>`,
-      e.head && `<span class="mono" title="Head: ${esc(e.head)}">head:${esc(shortHexEdge(e.head))}</span>`,
-      e.receipt_hash && `<span class="mono" title="Receipt: ${esc(e.receipt_hash)}">rcpt:${esc(shortHexEdge(e.receipt_hash))}</span>`,
-      e.mentions?.length && `<span>to ${esc(e.mentions.map((m) => `@${m}`).join(', '))}</span>`,
-    ].filter(Boolean);
-    return `<article class="board-entry stripe-card ${stripeCls}${isCommit ? ` commitment ${verdictCls}` : ''}" data-seq="${e.seq}">`
-      + `<div class="board-head"><div class="board-head-left"><span class="board-author">@${esc(e.author)}</span>${badgeHtml}</div>`
-      + `<span class="board-time tnum" title="#${e.seq}">${esc(formatShortTime(e.timestamp))} · #${e.seq}</span></div>`
-      + `<div class="board-body">${highlightMentions(esc(redactPaths(e.text || '')))}</div>${hMetricsHtml(metrics)}</article>`;
-  }
-
-  function bindFacetControls(facetBar) {
-    if (!facetBar || boundPanelEls.has(facetBar)) return;
-    boundPanelEls.add(facetBar);
-    facetBar.addEventListener?.('click', (e) => {
-      const btn = e.target?.closest?.('[data-facet-expand]');
-      if (!btn) return;
-      const key = btn.dataset?.facetExpand || btn.getAttribute?.('data-facet-expand');
-      if (!key) return;
-      facetExpState.set(key, !facetExpState.get(key));
-      renderSwarmBoard();
-    });
-  }
-
-  function isBoardNearBottom(feed) {
-    if (!feed) return true;
-    const sh = Number(feed.scrollHeight) || 0;
-    const ch = Number(feed.clientHeight) || 0;
-    const st = Number(feed.scrollTop) || 0;
-    if (sh <= 0) return false;
-    return (sh - st - ch) < 48;
-  }
-
-  function setBoardAutoScroll(sid, near) {
-    const v = view();
-    const next = Boolean(near);
-    if (next !== Boolean(v.boardAutoScroll)) {
-      if (hasStore()) {
-        if (sid) dispatch(N.actions.boardFilterChanged(sid, { autoScroll: next }));
-      } else {
-        C.S.boardAutoScroll = next;
-      }
-    }
-    hide('btn-board-jump-latest', next);
-  }
-
-  function pinBoardToBottom(feed, bw, metrics = null) {
-    if (!feed) return;
-    const sh = metrics ? metrics.scrollHeight : (Number(feed.scrollHeight) || 0);
-    const ch = metrics ? metrics.clientHeight : (Number(feed.clientHeight) || 0);
-    const curTop = metrics ? metrics.scrollTop : (Number(feed.scrollTop) || 0);
-    const targetTop = Math.max(0, sh - ch);
-    if (Math.abs(curTop - targetTop) > 1) {
-      if (bw) {
-        bw.pinnedPending = true;
-        bw.lastPinnedTop = targetTop;
-      }
-      feed.scrollTop = targetTop;
-    }
-    hide('btn-board-jump-latest');
-  }
-
-  function cancelPinBoardToBottom(feed) {
-    if (!feed) return;
-    const next = (boardPinTokens.get(feed) || 0) + 1;
-    boardPinTokens.set(feed, next);
-  }
-
-  function schedulePinBoardToBottom(feed, bw, sid) {
-    if (!feed) return;
-    const token = (boardPinTokens.get(feed) || 0) + 1;
-    boardPinTokens.set(feed, token);
-    const run = () => {
-      if (boardPinTokens.get(feed) !== token || feed.isConnected === false) return;
-      const curV = view();
-      if (curV.activeSwarm?.swarm_id !== sid || !curV.boardAutoScroll) return;
-      pinBoardToBottom(feed, bw);
-    };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-    else run();
-  }
-
-  function bindBoardWindowControls(winBar, btnAll) {
-    if (!winBar) return;
-    if (!qs('btn-board-load-older') && btnAll && btnAll.parentNode && typeof document?.createElement === 'function') {
-      const loadBtn = document.createElement('button');
-      loadBtn.id = 'btn-board-load-older';
-      loadBtn.type = 'button';
-      loadBtn.className = 'btn-link board-load-older-btn';
-      loadBtn.textContent = 'Load older';
-      btnAll.parentNode.insertBefore(loadBtn, btnAll);
-    }
-    if (boundPanelEls.has(winBar)) return;
-    boundPanelEls.add(winBar);
-    winBar.addEventListener?.('click', (e) => {
-      const olderBtn = e.target?.closest?.('#btn-board-load-older');
-      if (!olderBtn) return;
-      const v = view();
-      const sid = v.activeSwarm?.swarm_id;
-      const feed = qs('board-feed');
-      if (!sid || !feed) return;
-      const bw = boardWinState.get(sid);
-      if (bw) bw.pinnedPending = false;
-      setBoardAutoScroll(sid, false);
-      const curStart = bw?.lastStart ?? 0;
-      const stepRows = Math.max(12, Math.floor((BOARD_WIN_CFG.defaultWindow || 48) * 0.75));
-      const nextStart = Math.max(0, curStart - stepRows);
-      feed.scrollTop = nextStart * BOARD_WIN_CFG.rowHeight;
-      renderSwarmBoard();
-    });
-  }
-
-  function bindBoardFeedControls(feed) {
-    if (feed && !boundPanelEls.has(feed)) {
-      boundPanelEls.add(feed);
-      bindPassiveWindowScroll(feed, () => {
-        const v = view();
-        const sid = v.activeSwarm?.swarm_id;
-        if (!sid) return;
-        const bw = boardWinState.get(sid);
-        const curTop = Number(feed.scrollTop) || 0;
-        if (bw?.pinnedPending) {
-          const isOwnPin = Math.abs(curTop - bw.lastPinnedTop) <= 2;
-          bw.pinnedPending = false;
-          if (isOwnPin) {
-            if (!v.boardAutoScroll && isBoardNearBottom(feed)) setBoardAutoScroll(sid, true);
-            return;
-          }
-        }
-        const near = isBoardNearBottom(feed);
-        if (!near) cancelPinBoardToBottom(feed);
-        setBoardAutoScroll(sid, near);
-        renderSwarmBoard();
-      });
-    }
-    const jumpBtn = qs('btn-board-jump-latest');
-    if (jumpBtn && !boundPanelEls.has(jumpBtn)) {
-      boundPanelEls.add(jumpBtn);
-      jumpBtn.addEventListener?.('click', () => {
-        const sid = view().activeSwarm?.swarm_id;
-        if (!sid) return;
-        const bw = boardWinState.get(sid);
-        if (bw) bw.pinnedPending = false;
-        setBoardAutoScroll(sid, true);
-        renderSwarmBoard();
-      });
-    }
-  }
-
-  function renderFacetBar(box, slot, sig, items, cur, attr, allLbl, fmtItem, expKey) {
-    const isExp = Boolean(expKey && facetExpState.get(expKey));
-    const fullSig = `${sig}|${isExp ? 1 : 0}`;
-    if (sameDomKey(box, slot, fullSig)) return;
-    box.classList.toggle('hidden', !items.length);
-    if (!items.length) {
-      box.innerHTML = '';
-      return;
-    }
-    let visItems = items;
-    if (!isExp && items.length > FACET_CAP) {
-      visItems = items.slice(0, FACET_CAP);
-      if (cur && !visItems.includes(cur)) visItems = [...items.slice(0, FACET_CAP - 1), cur];
-    }
-    const remaining = Math.max(0, items.length - visItems.length);
-    const moreBtn = items.length > FACET_CAP && expKey
-      ? btnHtml('btn-link facet-more-btn', `data-facet-expand="${esc(expKey)}" aria-expanded="${isExp}"`,
-          isExp ? 'Show fewer' : `+${remaining} more`)
-      : '';
-    box.innerHTML = [
-      btnHtml(`facet-pill${!cur ? ' active' : ''}`, `${attr}="" aria-pressed="${!cur}"`, allLbl),
-      ...visItems.map((val) => btnHtml(`facet-pill mono${cur === val ? ' active' : ''}`, `${attr}="${esc(val)}" aria-pressed="${cur === val}"`, fmtItem(val))),
-      moreBtn,
-    ].filter(Boolean).join('');
-  }
-
-  function getCachedBoardFacets(entries, boardChannel) {
-    const len = entries.length;
-    const firstSeq = len ? (entries[0]?.seq || 0) : 0;
-    const lastSeq = len ? (entries[len - 1]?.seq || 0) : 0;
-    let cached = boardFacetCache.get(entries);
-    if (!cached || cached.len !== len || cached.firstSeq !== firstSeq || cached.lastSeq !== lastSeq) {
-      const chanSet = new Set();
-      const threadsAll = new Set();
-      const threadsByChan = new Map();
-      for (let i = 0; i < len; i += 1) {
-        const e = entries[i];
-        if (!e) continue;
-        if (e.channel) chanSet.add(e.channel);
-        if (e.thread_id) {
-          threadsAll.add(e.thread_id);
-          if (e.channel) {
-            let s = threadsByChan.get(e.channel);
-            if (!s) { s = new Set(); threadsByChan.set(e.channel, s); }
-            s.add(e.thread_id);
-          }
-        }
-      }
-      const channels = Array.from(chanSet).sort();
-      cached = {
-        len, firstSeq, lastSeq, channels,
-        chanKey: `${channels.length}:${channels[0] || ''}:${channels[channels.length - 1] || ''}`,
-        threadsAll: Array.from(threadsAll).sort(),
-        threadsByChan,
-        threadArrCache: new Map(),
-      };
-      boardFacetCache.set(entries, cached);
-    }
-    const tcKey = boardChannel || '';
-    let threads = cached.threadArrCache.get(tcKey);
-    if (!threads) {
-      threads = boardChannel ? Array.from(cached.threadsByChan.get(boardChannel) || []).sort() : cached.threadsAll;
-      cached.threadArrCache.set(tcKey, threads);
-    }
-    const threadKey = `${threads.length}:${threads[0] || ''}:${threads[threads.length - 1] || ''}`;
-    return { channels: cached.channels, chanKey: cached.chanKey, threads, threadKey, firstSeq, headSeq: lastSeq };
-  }
-
-  function renderSwarmBoard() {
-    ensureUiState();
-    const v = view();
-    const [sw, feed] = [v.activeSwarm, qs('board-feed')];
-    if (!sw || !feed || !isSubTabVisible('subtab-board')) return;
-    // Batch DOM layout reads before any writes (facet bar, datalist, window bar, feed innerHTML).
-    const feedScrollTop = Number(feed.scrollTop) || 0;
-    const feedClientHeight = Number(feed.clientHeight) || 0;
-    const feedScrollHeight = Number(feed.scrollHeight) || 0;
-    const entries = v.boardEntries || [];
-    const { channels, chanKey, threads, threadKey, firstSeq, headSeq } = getCachedBoardFacets(entries, v.boardChannel);
-    const rawQ = (qs('board-filter-text')?.value ?? v.boardFilterText ?? '').trim().toLowerCase();
-    const tokens = rawQ ? rawQ.split(/\s+/) : [];
-    const memberMap = sw.members || {};
-    let memberKeys;
-    if (boardMemberKeysCache && boardMemberKeysCache.ref === memberMap && hasStore()) {
-      memberKeys = boardMemberKeysCache.keys;
-    } else {
-      memberKeys = Object.keys(memberMap);
-      boardMemberKeysCache = { ref: memberMap, keys: memberKeys };
-    }
-    const dlTok = tokens.find((tok) => tok.startsWith('@')) || '';
-    const dlQuery = dlTok ? dlTok.slice(1) : rawQ;
-    let authTok = '';
-    let authMatch = '';
-    for (const tok of tokens) {
-      if (tok.startsWith('@') && tok.length > 1) {
-        const bare = tok.slice(1);
-        if (memberMap[bare]) { authTok = tok; authMatch = bare.toLowerCase(); break; }
-        const found = memberKeys.find((m) => m.toLowerCase() === bare);
-        if (found) { authTok = tok; authMatch = found.toLowerCase(); break; }
-      }
-    }
-    const textMatch = tokens.filter((tok) => tok !== authTok).join(' ');
-    const bwFilterKey = `${sw.swarm_id}|${v.boardKind}|${v.boardChannel}|${v.boardThread}|${rawQ}`;
-    let bw = boardWinState.get(sw.swarm_id);
-    if (!bw || bw.filterKey !== bwFilterKey) {
-      bw = { filterKey: bwFilterKey, lastStart: 0, pinnedPending: false, lastPinnedTop: 0 };
-      boardWinState.set(sw.swarm_id, bw);
-    }
-    let filtered;
-    if (
-      boardListCache
-      && boardListCache.rawRef === entries && boardListCache.len === entries.length
-      && boardListCache.firstSeq === firstSeq && boardListCache.headSeq === headSeq
-      && boardListCache.kind === v.boardKind && boardListCache.channel === v.boardChannel
-      && boardListCache.thread === v.boardThread && boardListCache.authMatch === authMatch
-      && boardListCache.textMatch === textMatch
-    ) {
-      filtered = boardListCache.filtered;
-    } else {
-      filtered = (!authMatch && !textMatch && !v.boardChannel && !v.boardThread && v.boardKind !== 'commitment' && v.boardKind !== 'chat')
-        ? entries
-        : entries.filter((e) => {
-          if ((v.boardKind === 'commitment' && e.kind !== 'commitment') || (v.boardKind === 'chat' && e.kind !== 'chat')) return false;
-          if ((v.boardChannel && e.channel !== v.boardChannel) || (v.boardThread && e.thread_id !== v.boardThread)) return false;
-          if (authMatch && String(e.author || '').toLowerCase() !== authMatch) return false;
-          return !textMatch || `@${e.author} ${e.action || ''} ${e.channel || ''} ${e.thread_id || ''} `
-            .concat(`${e.intent || ''} ${e.task_name || ''} ${e.accord_gate_id || ''} ${e.text || ''}`).toLowerCase().includes(textMatch);
-        });
-      boardListCache = {
-        rawRef: entries, len: entries.length, firstSeq, headSeq,
-        kind: v.boardKind, channel: v.boardChannel, thread: v.boardThread, authMatch, textMatch, filtered,
-      };
-    }
-    const anchorBottom = Boolean(v.boardAutoScroll);
-    const win = computePanelWindow(filtered.length, feedScrollTop, feedClientHeight, BOARD_WIN_CFG, anchorBottom);
-    bw.lastStart = win.start;
-    const [facetBar, chanBox, threadBox] = [qs('board-facet-bar'), qs('board-channel-pills'), qs('board-thread-pills')];
-    if (facetBar && chanBox && threadBox) {
-      bindFacetControls(facetBar);
-      const wantHidden = !channels.length && !threads.length;
-      if (facetBar.classList.contains('hidden') !== wantHidden) facetBar.classList.toggle('hidden', wantHidden);
-      renderFacetBar(chanBox, 'chan', `${sw.swarm_id}|${v.boardChannel}|${chanKey}`,
-        channels, v.boardChannel, 'data-filter-channel', 'All channels', (c) => `#${esc(c)}`, `${sw.swarm_id}|chan`);
-      renderFacetBar(threadBox, 'thread', `${sw.swarm_id}|${v.boardChannel}|${v.boardThread}|${threadKey}`,
-        threads, v.boardThread, 'data-filter-thread', 'All threads', (t) => `thread:${esc(trim(t, 16))}`, `${sw.swarm_id}|thread`);
-    }
-    const dlEl = qs('board-members-datalist');
-    const dlSig = `${sw.swarm_id}|${memberKeys.length}|${dlQuery}`;
-    if (dlEl && !sameDomKey(dlEl, 'dl', dlSig)) {
-      const dlList = [];
-      for (const name of memberKeys) {
-        if (!dlQuery || name.toLowerCase().includes(dlQuery)) {
-          const st = memberMap[name]?.state;
-          const rank = st === 'working' ? 0 : name === 'coordinator' ? 1 : st === 'waiting' ? 2 : 3;
-          dlList.push({ name, rank });
-        }
-      }
-      dlList.sort((a, b) => (a.rank - b.rank) || a.name.localeCompare(b.name));
-      dlEl.innerHTML = dlList.slice(0, DATALIST_CAP).map((item) => `<option value="@${esc(item.name)}">`).join('');
-    }
-    bindBoardFeedControls(feed);
-    const [winBar, winInfo, btnAll] = [qs('board-window-bar'), qs('board-window-info'), qs('btn-board-show-all')];
-    if (!filtered.length) {
-      cancelPinBoardToBottom(feed);
-      winBar?.classList.add('hidden');
-      hide('btn-board-jump-latest');
-      if (!sameDomKey(feed, 'board', `${bwFilterKey}|empty`)) {
-        feed.innerHTML = emptyHint('No board entries match this filter.');
-      }
-      return;
-    }
-    const olderRem = win.start;
-    if (winBar) {
-      bindBoardWindowControls(winBar, btnAll);
-      const winBarSig = `${filtered.length}|${win.virtualized ? 1 : 0}|${win.start}:${win.end}|${v.boardShowAll ? 1 : 0}`;
-      if (!sameDomKey(winBar, 'bwin', winBarSig)) {
-        winBar.classList.toggle('hidden', filtered.length <= BOARD_WIN_CFG.defaultWindow);
-        const loadBtn = qs('btn-board-load-older');
-        if (loadBtn) {
-          loadBtn.classList.toggle('hidden', olderRem <= 0);
-          const step = Math.min(BOARD_WIN_CFG.defaultWindow, olderRem);
-          loadBtn.textContent = step > 0 ? `Load older (+${step})` : 'Load older';
-        }
-        if (winInfo) {
-          winInfo.textContent = win.virtualized
-            ? `Showing ${win.start + 1}–${win.end} of ${filtered.length} entries`
-            : `Showing all ${filtered.length} entries`;
-        }
-        if (btnAll) btnAll.textContent = v.boardShowAll ? `Show latest ${BOARD_WIN_CFG.defaultWindow}` : `Show all ${filtered.length}`;
-      }
-    }
-    const visFirstSeq = filtered[win.start]?.seq || 0;
-    const visLastSeq = filtered[win.end - 1]?.seq || 0;
-    const boardSig = `${bwFilterKey}|${firstSeq}:${headSeq}|${filtered.length}|${win.start}:${win.end}:${win.topPx}:${win.bottomPx}|${visFirstSeq}:${visLastSeq}`;
-    if (sameDomKey(feed, 'board', boardSig)) {
-      if (anchorBottom) pinBoardToBottom(feed, bw, { scrollHeight: feedScrollHeight, clientHeight: feedClientHeight, scrollTop: feedScrollTop });
-      else cancelPinBoardToBottom(feed);
-      return;
-    }
-    const visible = filtered.slice(win.start, win.end);
-    feed.innerHTML = `${spacerHtml(win, 'top')}${visible.map(buildBoardEntryHtml).join('')}${spacerHtml(win, 'bottom')}`;
-    if (anchorBottom) schedulePinBoardToBottom(feed, bw, sw.swarm_id);
-    else cancelPinBoardToBottom(feed);
   }
 
   function bindMembersListControls(list) {
@@ -1614,7 +1195,7 @@
       memWinState.set(sw.swarm_id, mw);
     }
     const effScrollTop = resetScroll ? 0 : prevScrollTop;
-    const win = computePanelWindow(filtered.length, effScrollTop, clientHeight, MEM_WIN_CFG, false);
+    const win = computePanelWindow(filtered.length, effScrollTop, clientHeight, MEM_WIN_CFG);
     if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
     const toolbar = qs('members-toolbar');
     const tbKey = `${allM.length}:${workingCount}:${workerCount}:${verifierCount}:${stF}:${q}`;
@@ -1661,7 +1242,7 @@
       membersModelsSigCache = { ref: modelsArr, len: modelsArr.length, sig: mSig };
     }
     const visSig = visibleM.map((m) => [m.name, m.state, m.model_enum || '', m.model_label || '', m.bucket_id || '',
-      m.fallback_from_3p ? 1 : 0, m.original_model || '', m.horizontal_switches || 0, activeByA[m.name]?.name || '',
+      m.fallback_from_3p ? 1 : 0, m.original_model || '', m.transport || '', m.comlink_peer || '', activeByA[m.name]?.name || '',
       pendingSet.has(m.name) ? 1 : 0, doneByA[m.name] || 0, reviewsByW[m.name] || 0].join(':')).join(',');
     const usageSig = usagePayloadSig(v.swarmUsage);
     const baseSig = `${sw.swarm_id}|${remoteRun ? 1 : 0}|${remoteHost}|${allM.length}:${workingCount}:${filtered.length}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}`;
@@ -1687,8 +1268,7 @@
       const curM = m.model_label || m.agent || 'Default model';
       const meta = resolveModelMeta(v.models, m.model_enum, m.model_label, m.bucket_id);
       const [mTip, mCmp] = [formatModelTooltip(meta), meta ? formatModelMetaCompact(meta) : ''];
-      const mDisp = `${shortModelLabel(curM)}${mCmp ? ` [${mCmp}]` : ''}`;
-      const peerTag = m.transport === 'comlink' ? compactHostTag(m) : '';
+      const mDisp = shortModelLabel(curM);
       const mTok = usageIdx.byMember.get(m.name) || 0;
       const stripeCls = !isAlive ? 'stripe-muted'
         : hasAttn ? 'stripe-warn'
@@ -1710,10 +1290,6 @@
           : (m.role === 'verifier' && reviewsByW[m.name]) ? `<span>${reviewsByW[m.name]} review${reviewsByW[m.name] === 1 ? '' : 's'} signed</span>`
           : doneByA[m.name] ? `<span>${doneByA[m.name]} accepted</span>` : '',
         `<span class="member-model-label"${mTip ? ` title="${esc(mTip)}"` : ''}>${esc(mDisp)}</span>`,
-        mTok > 0 && `<span>${esc(formatTokens(mTok))} tok</span>`,
-        peerTag && `<span class="mono" title="${esc(m.comlink_peer || 'comlink')}">${esc(peerTag)}</span>`,
-        taskDur && `<span>${esc(taskDur)}</span>`,
-        (!leased && m.state === 'waiting' && !mTok && m.role !== 'verifier') && '<span>0 token idle</span>',
       ];
       let drawerHtml = '';
       if (exp) {
@@ -1729,19 +1305,14 @@
             + `<select id="mod-sel-${esc(m.name)}" class="model-select" data-mem-model="${esc(m.name)}" `
             + `data-prev-model="${esc(meta?.label || curM)}"${mTip ? ` title="${esc(mTip)}"` : ''}>${opts.join('')}</select></div>`;
         }
-        const eb = m.bucket_id || meta?.bucket_id || '';
-        const swStamp = validTimestamp(m.last_model_switch_at) ? ` · ${formatShortTime(m.last_model_switch_at)}` : '';
         const mr = [
-          ['State', formatStatusLabel(m.state || 'waiting'), false],
+          mTok > 0 && ['Tokens', formatTokens(mTok), false],
+          taskDur && ['Task duration', taskDur, false],
           ['Workspace', m.worktree?.branch ? `worktree (${m.worktree.branch})` : (m.workspace_mode || 'inherit'), true],
-          ['Wake mode', m.wake_mode || 'mentions', true], ['Public ID', m.public_id ? `${m.public_id.slice(0, 18)}…` : '—', true],
-          eb && ['Bucket', eb, true], m.fallback_from_3p && ['3P fallback', m.original_model ? `from ${m.original_model}` : 'active', true],
-          m.horizontal_switches && ['Model switches', `${m.horizontal_switches}${swStamp}`, false],
+          m.fallback_from_3p && ['3P fallback', m.original_model ? `from ${m.original_model}` : 'active', true],
           m.cost_tier && ['Cost tier', m.cost_tier, true], m.escalation_rung && ['Escalation', `rung ${m.escalation_rung}`, false],
           m.transport === 'comlink' ? ['Comlink peer', m.comlink_peer || 'connected', true] : (remoteRun && ['Host', swarmHostLabel(sw) || 'remote', true]),
-          (m.questions_answered || m.permissions_solved) && ['Zero-HITL', `${m.questions_answered || 0} Q&A · ${m.permissions_solved || 0} perms`, false],
           m.brief && ['Brief', trim(redactPaths(m.brief), 220), false],
-          Array.isArray(m.subscriptions) && m.subscriptions.length && ['Subscriptions', m.subscriptions.slice(0, 12).join(', ') + (m.subscriptions.length > 12 ? ` (+${m.subscriptions.length - 12} more)` : ''), true],
         ].filter(Boolean);
         const loadingHint = memLoading ? '<div class="member-loading-hint" role="status">Loading full details...</div>' : '';
         const act = !remoteRun && !isCoord && isAlive
@@ -1773,31 +1344,14 @@
 
   function resetDetailWindows() {
     memWinState.clear();
-    boardWinState.clear();
-    proofWinState.clear();
-    bbWinState.clear();
-    facetExpState.clear();
     revExpState.clear();
     inspectorPageState.clear();
     textExpState.clear();
-    bbFilesExpState.clear();
-    bbEntryByKey.clear();
-    proofRawCache.clear();
-    proofRawCacheBytes = 0;
     membersListCache = null;
     membersTaskStatsCache = null;
     membersModelsSigCache = null;
     lastMemWin = null;
-    boardListCache = null;
-    boardMemberKeysCache = null;
-    proofsListCache = null;
-    bbListCache = null;
-    lastBbWin = null;
-    cancelPinBoardToBottom(qs('board-feed'));
-    for (const id of [
-      'members-list', 'board-feed', 'proofs-list', 'blackboard-list',
-      'board-members-datalist', 'board-channel-pills', 'board-thread-pills',
-    ]) clearElDom(id);
+    clearElDom('members-list');
   }
 
   function onOverlayClosed(id) {
@@ -1897,488 +1451,16 @@
     });
   }
 
-  async function runOfflineVerify(includeRaw = false, recursive = false) {
-    ensureUiState();
-    const v0 = view();
-    const sw = v0.activeSwarm;
-    if (!sw || isRemoteSwarm(sw)) return null;
-    const [btn, treeBtn, bar, txt] = [qs('btn-run-verify'), qs('btn-verify-tree'), qs('proofs-bar'), qs('proofs-summary-text')];
-    if (hasStore()) dispatch(N.actions.proofsLoadingSet(sw.swarm_id, true));
-    else C.S.proofLoading = true;
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = recursive ? 'Verify proofs' : 'Verifying…';
-    }
-    if (treeBtn) {
-      treeBtn.disabled = true;
-      if (recursive) treeBtn.textContent = 'Verifying Tree…';
-    }
-    if (bar) bar.className = 'proofs-bar';
-    if (txt) {
-      txt.textContent = recursive
-        ? 'Recursively verifying swarm tree signatures, grants, and rollups…'
-        : 'Verifying signatures, SHA-256 digests, and Accord tally proofs…';
-    }
-    try {
-      const rep = await N.api.verifySwarm(sw.swarm_id, { raw: includeRaw, recursive });
-      if (hasStore()) {
-        dispatch(N.actions.proofsLoaded(sw.swarm_id, rep, { hasRaw: includeRaw }));
-      } else {
-        Object.assign(C.S, { proofReport: rep, proofSwarmId: sw.swarm_id, proofHasRaw: includeRaw });
-        renderSwarmProofs();
-      }
-      if (!isStoreSubscribed() && hasStore()) renderSwarmProofs();
-      return rep;
-    } catch (err) {
-      const errMsg = redactPaths(err.message);
-      if (hasStore()) {
-        const cur = view();
-        dispatch(N.actions.proofsLoaded(sw.swarm_id, cur.proofSwarmId === sw.swarm_id ? cur.proofReport : null, {
-          hasRaw: cur.proofHasRaw,
-          error: errMsg,
-        }));
-      }
-      if (bar) bar.className = 'proofs-bar err';
-      if (txt) txt.textContent = `Verification failed: ${errMsg}`;
-      return null;
-    } finally {
-      if (hasStore()) dispatch(N.actions.proofsLoadingSet(sw.swarm_id, false));
-      else C.S.proofLoading = false;
-      const curProof = view().proofReport;
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = curProof ? 'Re-verify' : 'Verify proofs';
-      }
-      if (treeBtn) {
-        treeBtn.disabled = false;
-        treeBtn.textContent = 'Verify Tree';
-      }
-    }
-  }
-
-  function proofRawKey(swarmId, idx, item) {
-    return `${swarmId || ''}|${idx}|${item?.name || item?.id || ''}|${item?.head || ''}`;
-  }
-
-  function formatProofPreview(rawText) {
-    const s = String(rawText || '');
-    if (s.length <= PROOF_PREVIEW_MAX_CHARS) return s;
-    return `${s.slice(0, PROOF_PREVIEW_MAX_CHARS)}\n… (truncated at 64 KiB for preview — use Copy JSON for full ${Math.round(s.length / 1024)} KiB payload)`;
-  }
-
-  function getProofRawCached(swarmId, idx, item) {
-    const key = proofRawKey(swarmId, idx, item);
-    const hit = proofRawCache.get(key);
-    if (!hit) return '';
-    proofRawCache.delete(key);
-    proofRawCache.set(key, hit);
-    return hit.text;
-  }
-
-  function putProofRawCached(key, text) {
-    const prev = proofRawCache.get(key);
-    if (prev) {
-      proofRawCacheBytes = Math.max(0, proofRawCacheBytes - prev.bytes);
-      proofRawCache.delete(key);
-    }
-    const str = String(text || '');
-    const bytes = str.length;
-    if (!str || bytes > PROOF_RAW_CACHE_MAX_BYTES) return;
-    proofRawCache.set(key, { text: str, bytes });
-    proofRawCacheBytes += bytes;
-    while (proofRawCache.size > PROOF_RAW_CACHE_MAX || (proofRawCacheBytes > PROOF_RAW_CACHE_MAX_BYTES && proofRawCache.size > 0)) {
-      const oldestKey = proofRawCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      const old = proofRawCache.get(oldestKey);
-      proofRawCacheBytes = Math.max(0, proofRawCacheBytes - (old?.bytes || 0));
-      proofRawCache.delete(oldestKey);
-    }
-  }
-
-  function scheduleClampProofPre(swarmId, idx, rawText) {
-    if (!rawText || rawText.length <= PROOF_PREVIEW_MAX_CHARS) return;
-    Promise.resolve().then(() => Promise.resolve().then(() => {
-      if (swarmId && view().activeSwarm?.swarm_id !== swarmId) return;
-      const pre = qs(`proof-json-${idx}`);
-      if (pre && pre.textContent && pre.textContent.length > PROOF_PREVIEW_MAX_CHARS) {
-        pre.textContent = formatProofPreview(rawText);
-      }
-    }));
-  }
-
-  async function ensureProofRawJson(idx, opts = {}) {
-    const v = view();
-    const sw = v.activeSwarm;
-    if (!sw) return '';
-    const swId = sw.swarm_id;
-    const cur = v.proofReport?.items?.[idx];
-    if (!cur) return '';
-    if (cur.export_json) {
-      if (opts?.forPreview) return formatProofPreview(cur.export_json);
-      scheduleClampProofPre(swId, idx, cur.export_json);
-      return cur.export_json;
-    }
-    const cached = getProofRawCached(swId, idx, cur);
-    if (cached) {
-      if (opts?.forPreview) return formatProofPreview(cached);
-      scheduleClampProofPre(swId, idx, cached);
-      return cached;
-    }
-    let rawText = '';
-    if (typeof N.api?.getProofItemRaw === 'function') {
-      const res = await N.api.getProofItemRaw(swId, idx, cur);
-      rawText = typeof res === 'string'
-        ? res
-        : (res?.export_json || res?.item?.export_json || res?.items?.[0]?.export_json || '');
-    } else {
-      const res = await N.api.fetch(`/api/swarms/${encodeURIComponent(swId)}/verify`, {
-        method: 'POST',
-        priority: 'high',
-        body: JSON.stringify({
-          raw: true,
-          recursive: false,
-          item_index: idx,
-          item_key: cur?.id || cur?.task_name || cur?.gate_id || cur?.name || '',
-        }),
-      });
-      rawText = res?.export_json || res?.item?.export_json || res?.items?.[idx]?.export_json || res?.items?.[0]?.export_json || '';
-    }
-    if (rawText) putProofRawCached(proofRawKey(swId, idx, cur), rawText);
-    if (opts?.forPreview) return formatProofPreview(rawText);
-    scheduleClampProofPre(swId, idx, rawText);
-    return rawText;
-  }
-
-  function bindProofsListControls(list) {
-    if (!list || boundPanelEls.has(list)) return;
-    boundPanelEls.add(list);
-    bindPassiveWindowScroll(list, () => renderSwarmProofs());
-  }
-
-  function renderProofTreeChildren(children, depth = 1) {
-    if (!children?.length) return '';
-    return children.map((ch) => {
-      const checks = [
-        ch.goal_plan_verified ? 'goal_plan✓' : 'goal_plan✗',
-        ch.delegation_verified && 'grant✓', ch.cross_tree_independent && 'cross_tree✓',
-      ].filter(Boolean);
-      const ok = ch.all_verified;
-      const metrics = [
-        `<span>${ch.total_checked || 0} checked</span>`,
-        ...checks.map((c) => `<span>${esc(c)}</span>`),
-      ];
-      return tag('div', `proof-item stripe-card ${ok ? 'ok stripe-ok' : 'err stripe-err'}`,
-        `<div class="proof-toggle" style="cursor:default;"><div class="proof-head-main">`
-        + `<div class="proof-title-row"><span class="flat-row-title">Child ${esc(ch.swarm_id)}</span>`
-        + `${pill(ok ? 'pill-ok' : 'pill-err', ok ? 'Verified' : 'Failed')}</div>`
-        + `${hMetricsHtml(metrics)}</div></div>` + renderProofTreeChildren(ch.children, depth + 1),
-        `style="margin-left:${Math.min(depth, 4) * 14}px;"`);
-    }).join('');
-  }
-
-  const PROOF_KIND_LABELS = {
-    accord_bundle: 'Accord bundle', two_phase_sealed_accord: '2-Phase Sealed Accord',
-    two_phase_threshold_accord: '(t,n) Threshold Paillier', streaming_work_report: 'Streaming WorkReport',
-    causal_sod: 'CausalSoDGraph', protocol_v3_transcript: 'Protocol v3 Transcript',
-    epoch_chain: 'Authority EpochChain', goal_plan: 'Goal plan',
-  };
-
-  function renderSwarmProofs() {
-    ensureUiState();
-    const v = view();
-    const sw = v.activeSwarm;
-    const rep = sw && (hasStore() || v.proofSwarmId === sw.swarm_id) ? v.proofReport : null;
-    const [bar, txt, btn, list, v3Strip] = [qs('proofs-bar'), qs('proofs-summary-text'), qs('btn-run-verify'), qs('proofs-list'), qs('proofs-v3-strip')];
-    if (!bar || !txt || !btn || !list || !isSubTabVisible('subtab-proofs')) return;
-    bindProofsListControls(list);
-    const prevScrollTop = Number(list.scrollTop) || 0;
-    const clientHeight = Number(list.clientHeight) || 0;
-    const items = rep?.items || [];
-    const pKey = `${sw?.swarm_id || ''}|${rep?.verified_at_utc || 'none'}`;
-    const resetScroll = proofWinState.get(sw?.swarm_id) !== pKey;
-    if (resetScroll) proofWinState.set(sw?.swarm_id, pKey);
-    const win = computePanelWindow(items.length, resetScroll ? 0 : prevScrollTop, clientHeight, PROOF_WIN_CFG, false);
-    if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
-    const remoteRun = isRemoteSwarm(sw);
-    const sig = [
-      sw?.swarm_id || '', remoteRun ? 1 : 0, (sw?.lineage?.child_swarm_ids || []).length, sw?.lineage?.depth || 0,
-      v.proofLoading ? 1 : 0, v.proofError || '',
-      rep?.verified_at_utc || 'none', rep?.passed ? 1 : 0, items.length,
-      (rep?.child_rollups || []).length, sortedKeys(v.expandedProofs).join(','),
-      win.start, win.end, win.topPx, win.bottomPx,
-    ].join('|');
-    if (sameDomKey(list, 'proofs', sig)) return;
-    hide('btn-run-verify', remoteRun);
-    hide('btn-verify-tree', remoteRun || !(sw && ((sw.lineage?.child_swarm_ids || []).length > 0 || (sw.lineage?.depth || 0) > 0)));
-    if (!rep) {
-      bar.className = v.proofError ? 'proofs-bar err' : 'proofs-bar';
-      txt.textContent = v.proofError ? `Verification failed: ${v.proofError}`
-        : (remoteRun
-          ? `Proof verification runs on ${swarmHostLabel(sw) || 'the origin machine'}.`
-          : 'Checks signatures, artifact digests, CausalSoD, streaming reports, EpochChain, and Accord tally proofs from disk.');
-      btn.textContent = 'Verify proofs';
-      if (v3Strip) {
-        v3Strip.classList.add('hidden');
-        v3Strip.innerHTML = '';
-      }
-      list.innerHTML = '';
-      return;
-    }
-    btn.textContent = 'Re-verify';
-    if (v3Strip) {
-      const hasV3 = Boolean((rep.protocol_version || 0) >= 3 || rep.goal_store_mode === 'sharded'
-        || (rep.consensus_mode && rep.consensus_mode !== 'single') || rep.causal_sod_verified || rep.epoch_chain_verified);
-      v3Strip.classList.toggle('hidden', !hasV3);
-      v3Strip.innerHTML = !hasV3 ? '' : [
-        pill('pill-info', `Nexum v${rep.protocol_version || 3}`),
-        rep.goal_store_mode === 'sharded' && pill('pill-ok', `sharded${rep.shard_count ? ` ×${rep.shard_count}` : ''}`),
-        rep.consensus_mode && rep.consensus_mode !== 'single'
-          && pill('pill-info', `consensus:${rep.consensus_mode}${rep.epoch_height ? ` #${rep.epoch_height}` : ''}`),
-        rep.consensus_mode && rep.consensus_mode !== 'single'
-          && pill(rep.epoch_chain_verified ? 'pill-ok' : 'pill-err', `EpochChain ${rep.epoch_chain_verified ? '✓' : '✗'}`),
-        pill(rep.causal_sod_verified ? 'pill-ok' : 'pill-err', `CausalSoD ${rep.causal_sod_verified ? '✓' : '✗'}`),
-      ].filter(Boolean).join(' ');
-    }
-    if (rep.total_checked === 0 && !rep.children?.length) {
-      bar.className = 'proofs-bar';
-      txt.textContent = 'No finalized tasks or resolved Accords yet.';
-      list.innerHTML = '';
-      return;
-    }
-    if (!proofsListCache || proofsListCache.rawRef !== items || proofsListCache.len !== items.length) {
-      let verifiedCount = 0;
-      let handoffCount = 0;
-      let accordCount = 0;
-      for (let i = 0; i < items.length; i += 1) {
-        const it = items[i];
-        if (it?.verified) verifiedCount += 1;
-        if (!it?.kind || it.kind === 'task_handoff' || it.kind === 'streaming_work_report') handoffCount += 1;
-        if (String(it?.kind || '').includes('accord')) accordCount += 1;
-      }
-      proofsListCache = { rawRef: items, len: items.length, verifiedCount, handoffCount, accordCount };
-    }
-    const { verifiedCount, handoffCount, accordCount } = proofsListCache;
-    const summaryMetrics = [
-      rep.all_verified
-        ? `<span><strong class="tone-ok">${verifiedCount || rep.total_checked}/${rep.total_checked}</strong> verified</span>`
-        : `<span><strong class="tone-err">${verifiedCount}/${rep.total_checked}</strong> verified (failed)</span>`,
-      handoffCount > 0 && `<span>${handoffCount} handoff${handoffCount === 1 ? '' : 's'}</span>`,
-      accordCount > 0 && `<span>${accordCount} accord${accordCount === 1 ? '' : 's'}</span>`,
-      rep.epoch_height && `<span>Epoch #${rep.epoch_height}</span>`,
-      rep.verified_at_utc && `<span>${esc(formatShortTime(rep.verified_at_utc))}</span>`,
-    ];
-    bar.className = `proofs-bar ${rep.all_verified ? 'ok' : 'err'}`;
-    txt.innerHTML = hMetricsHtml(summaryMetrics);
-    const visibleItems = items.slice(win.start, win.end);
-    const rowsHtml = visibleItems.map((it, localIdx) => {
-      const idx = win.start + localIdx;
-      const [exp, ok] = [hasFlag(v.expandedProofs, idx), it.verified];
-      const isSealed = Boolean(it.sealed || it.kind === 'two_phase_sealed_accord' || it.kind === 'two_phase_threshold_accord');
-      const stripeCls = !ok ? 'stripe-err' : isSealed ? 'stripe-sealed' : 'stripe-ok';
-      const statusBadge = !ok
-        ? pill('pill-err', 'Verification Failed')
-        : it.kind === 'two_phase_threshold_accord'
-          ? pill('pill-sealed', 'Threshold Paillier OK')
-          : isSealed
-            ? pill('pill-sealed', 'Sealed Paillier OK')
-            : pill('pill-ok', 'Ed25519 + SHA-256 OK');
-      const metrics = [
-        `<span>${esc(PROOF_KIND_LABELS[it.kind] || 'Task handoff')}</span>`,
-        it.outcome && `<span>${esc(it.outcome)}</span>`,
-        it.head && `<span class="mono" title="Head: ${esc(it.head)}">head:${esc(shortHexEdge(it.head))}</span>`,
-        it.artifacts_verified && `<span>${it.artifacts_verified} artifact${it.artifacts_verified === 1 ? '' : 's'}</span>`,
-        it.review_severity && `<span>sev=${esc(it.review_severity)}</span>`,
-        it.epoch_height && `<span>epoch #${esc(it.epoch_height)}</span>`,
-      ];
-      const errHtml = it.error ? tag('div', 'inline-banner err', esc(redactPaths(it.error, 2048)), 'style="margin-bottom:0;"') : '';
-      const diagBtn = !ok ? btnHtml('btn-danger-soft btn-sm', `data-proof-diagnose="${idx}"`, 'Ask Antigravity to investigate') : '';
-      const rawPayload = exp ? (it.export_json || getProofRawCached(sw.swarm_id, idx, it)) : '';
-      const body = exp ? `<div class="proof-body">${errHtml}<div class="proof-body-actions"><span class="muted-text mono">`
-        + `${esc(it.name)} · head ${esc(it.head || '—')}</span><div class="header-actions">${diagBtn}`
-        + `${btnHtml('btn-secondary btn-sm', `data-copy-proof="${idx}"`, 'Copy JSON')}</div></div>`
-        + `<pre class="output-pre" id="proof-json-${idx}">${rawPayload ? esc(formatProofPreview(rawPayload)) : 'Loading bundle JSON…'}</pre></div>` : '';
-      const displayName = humanizeTaskTitle(it.name) || it.name;
-      return tag('div', `proof-item stripe-card ${ok ? 'ok' : 'err'} ${stripeCls}`,
-        btnHtml('proof-toggle', `data-proof-toggle="${idx}" aria-expanded="${exp}" title="${esc(it.name)}"`,
-          `<div class="proof-head-main"><div class="proof-title-row"><span class="flat-row-title">${esc(displayName)}</span>`
-          + `${statusBadge}</div>${hMetricsHtml(metrics)}</div>`
-          + tag('span', 'muted-text proof-caret', exp ? '▾' : '▸')) + body);
-    }).join('');
-    const childHtml = (rep.children?.length && win.end >= items.length)
-      ? `<div class="list-group-label" style="padding-left:8px;">Child Swarm Tree</div>${renderProofTreeChildren(rep.children)}`
-      : '';
-    list.innerHTML = `${spacerHtml(win, 'top')}${rowsHtml}${spacerHtml(win, 'bottom')}${childHtml}`;
-  }
-
-  function buildBlackboardBodyHtml(e, key) {
-    const filesList = e.files || [];
-    const fileCap = Math.max(BB_FILE_CHIP_CAP, Number(bbFilesExpState.get(key) || BB_FILE_CHIP_CAP));
-    const shownChips = filesList.slice(0, fileCap);
-    const remChips = Math.max(0, filesList.length - shownChips.length);
-    const chipsHtml = shownChips.map((f) => pill('mono', f)).join('')
-      + (remChips > 0 ? btnHtml('btn-link list-more-inline', `data-bb-files-more="${esc(key)}"`, `+${remChips} more`) : '');
-    const files = filesList.length ? tag('div', 'path-chips', chipsHtml, 'style="margin-top:6px;"') : '';
-    const metaParts = [
-      `id=${esc(e.id)}`, e.supersedes_id && `supersedes=${esc(e.supersedes_id)}`,
-      e.evidence_ref && `ref=${esc(e.evidence_ref)}`, `sha256=${esc((e.entry_sha256 || '').slice(0, 14))}`,
-    ].filter(Boolean).join(' · ');
-    return `<div class="bb-body"><pre class="output-pre" style="margin-top:0;">${esc(redactPaths(e.body || '', 65536))}</pre>${files}`
-      + `<div class="board-meta-line mono" style="margin-top:6px;">${metaParts}</div></div>`;
-  }
-
-  function bindBlackboardListControls(list) {
-    if (!list || boundPanelEls.has(list)) return;
-    boundPanelEls.add(list);
-    bindPassiveWindowScroll(list, () => renderSwarmBlackboard());
-    list.addEventListener?.('toggle', (ev) => {
-      const d = ev?.target?.closest?.('[data-bb-key]');
-      if (!d) return;
-      const key = d.dataset?.bbKey;
-      if (!key) return;
-      const existing = d.querySelector?.('.bb-body');
-      if (d.open) {
-        if (!existing) {
-          const entry = bbEntryByKey.get(key);
-          if (entry && typeof document?.createElement === 'function') {
-            const tmp = document.createElement('div');
-            tmp.innerHTML = buildBlackboardBodyHtml(entry, key);
-            const bodyNode = tmp.firstElementChild;
-            if (bodyNode) d.appendChild(bodyNode);
-          }
-        }
-      } else if (existing) {
-        existing.parentNode?.removeChild?.(existing);
-      }
-    }, true);
-    list.addEventListener?.('click', (ev) => {
-      const moreBtn = ev?.target?.closest?.('[data-bb-files-more]');
-      if (!moreBtn) return;
-      ev.stopPropagation?.();
-      const key = moreBtn.dataset?.bbFilesMore;
-      if (!key) return;
-      const next = Math.max(BB_FILE_CHIP_CAP, Number(bbFilesExpState.get(key) || BB_FILE_CHIP_CAP)) + BB_FILE_CHIP_CAP;
-      bbFilesExpState.set(key, next);
-      const d = moreBtn.closest?.('[data-bb-key]');
-      const entry = bbEntryByKey.get(key);
-      if (d && entry && typeof document?.createElement === 'function') {
-        const oldBody = d.querySelector?.('.bb-body');
-        if (oldBody) oldBody.parentNode?.removeChild?.(oldBody);
-        const tmp = document.createElement('div');
-        tmp.innerHTML = buildBlackboardBodyHtml(entry, key);
-        if (tmp.firstElementChild) d.appendChild(tmp.firstElementChild);
-      } else {
-        domKeyCache?.delete(list);
-        renderSwarmBlackboard();
-      }
-    });
-  }
-
-  function renderSwarmBlackboard() {
-    ensureUiState();
-    const v = view();
-    const [sw, list, ancBtn] = [v.activeSwarm, qs('blackboard-list'), qs('btn-bb-ancestors')];
-    const canRender = Boolean(sw && list && isSubTabVisible('subtab-blackboard'));
-    const prevScrollTop = canRender ? (Number(list.scrollTop) || 0) : 0;
-    const clientHeight = canRender ? (Number(list.clientHeight) || 0) : 0;
-    renderSubtabBadges();
-    if (!canRender) return;
-    bindBlackboardListControls(list);
-    const isChild = (sw.lineage?.depth || 0) > 0;
-    const ancOn = v.bbIncludeAncestors === null ? isChild : Boolean(v.bbIncludeAncestors);
-    if (ancBtn && !sameDomKey(ancBtn, 'bbanc', `${isChild ? 1 : 0}:${ancOn ? 1 : 0}`)) {
-      ancBtn.classList.toggle('hidden', !isChild);
-      ancBtn.textContent = ancOn ? 'Ancestors: On' : 'Ancestors: Off';
-      ancBtn.setAttribute('aria-pressed', String(ancOn));
-    }
-    const q = (qs('bb-filter-text')?.value ?? v.bbFilterText ?? '').trim().toLowerCase();
-    const bbKind = v.bbKind || '';
-    const bbEntries = v.bbEntries || [];
-    const bbFirst = bbEntries.length ? `${bbEntries[0]?.id || ''}:${bbEntries[0]?.seq || 0}` : '';
-    const bbLast = bbEntries.length ? `${bbEntries[bbEntries.length - 1]?.id || ''}:${bbEntries[bbEntries.length - 1]?.seq || 0}` : '';
-    const bbCacheHit = Boolean(
-      bbListCache && bbListCache.rawRef === bbEntries && bbListCache.len === bbEntries.length
-      && bbListCache.firstKey === bbFirst && bbListCache.lastKey === bbLast
-      && bbListCache.kind === bbKind && bbListCache.q === q
-    );
-    const filtered = bbCacheHit
-      ? bbListCache.filtered
-      : (!bbKind && !q)
-        ? bbEntries
-        : bbEntries.filter((e) => (!bbKind || e.kind === bbKind)
-          && (!q || `${e.id} ${e.kind} ${e.domain} ${e.title} ${e.body} ${e.author} ${(e.files || []).join(' ')}`.toLowerCase().includes(q)));
-    if (!bbCacheHit) {
-      bbListCache = { rawRef: bbEntries, len: bbEntries.length, firstKey: bbFirst, lastKey: bbLast, kind: bbKind, q, filtered };
-      lastBbWin = null;
-    }
-    const bbFKey = `${sw.swarm_id}|${ancOn ? 1 : 0}|${bbKind}|${q}`;
-    const resetScroll = bbWinState.get(sw.swarm_id) !== bbFKey;
-    if (resetScroll) bbWinState.set(sw.swarm_id, bbFKey);
-    const win = computePanelWindow(filtered.length, resetScroll ? 0 : prevScrollTop, clientHeight, BB_WIN_CFG, false);
-    if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
-    const expBb = v.expandedBlackboard;
-    const inStore = hasStore();
-    if (
-      inStore && bbCacheHit && lastBbWin
-      && lastBbWin.list === list && lastBbWin.fKey === bbFKey
-      && lastBbWin.total === filtered.length && lastBbWin.start === win.start
-      && lastBbWin.end === win.end && lastBbWin.expBb === expBb
-      && domKeyCache?.get?.(list)?.blackboard !== undefined
-    ) return;
-    const visibleBb = filtered.slice(win.start, win.end);
-    const sig = `${bbFKey}|${filtered.length}|${win.start}:${win.end}:${win.topPx}:${win.bottomPx}|${sortedKeys(expBb).join(',')}|`
-      + visibleBb.map((e) => `${e.swarm_id}:${e.id}:${e.seq}:${e.status || ''}:${e.entry_sha256 || ''}`).join(';');
-    lastBbWin = inStore ? { list, fKey: bbFKey, total: filtered.length, start: win.start, end: win.end, expBb } : null;
-    if (sameDomKey(list, 'blackboard', sig)) return;
-    bbEntryByKey.clear();
-    if (!filtered.length) {
-      list.innerHTML = emptyHint('No blackboard entries match this filter.');
-      return;
-    }
-    const kindPill = { hazard: 'pill-warn', contract: 'pill-info', interface_reservation: 'pill-sealed', finding: 'pill-ok' };
-    const rowsHtml = visibleBb.map((e) => {
-      const key = `${e.swarm_id}:${e.id}`;
-      bbEntryByKey.set(key, e);
-      const isOpen = hasFlag(expBb, key);
-      const st = String(e.status || 'open').toLowerCase();
-      const stripeCls = st === 'superseded' ? 'stripe-muted'
-        : e.kind === 'hazard' ? (st === 'resolved' ? 'stripe-ok' : 'stripe-warn')
-        : e.kind === 'interface_reservation' ? 'stripe-sealed'
-        : e.kind === 'contract' ? 'stripe-active'
-        : (st === 'confirmed' || st === 'resolved') ? 'stripe-ok' : 'stripe-active';
-      const sPill = (st === 'confirmed' || st === 'resolved') ? 'pill-ok' : st === 'superseded' ? '' : '';
-      const filesList = e.files || [];
-      const shownFiles = filesList.slice(0, 3).map((f) => `<span class="mono">${esc(f)}</span>`);
-      if (filesList.length > 3) shownFiles.push(`<span>+${filesList.length - 3} more</span>`);
-      const metricItems = [
-        `<span>#${e.seq}</span>`,
-        e.domain && `<span>${esc(e.domain)}</span>`,
-        ...shownFiles,
-        (e.swarm_id && e.swarm_id !== sw.swarm_id) && `<span class="mono">from ${esc(e.swarm_id)}</span>`,
-      ];
-      const bodyHtml = isOpen ? buildBlackboardBodyHtml(e, key) : '';
-      return `<details class="bb-entry stripe-card ${stripeCls}" data-bb-key="${esc(key)}"${isOpen ? ' open' : ''}><summary class="bb-summary">`
-        + `<div class="flat-row-main"><div class="bb-head-top"><div class="bb-title-row">${pill(kindPill[e.kind] || '', sentenceCase(e.kind))}`
-        + `<span class="flat-row-title">${esc(e.title)}</span></div><div class="bb-head-right"><span class="muted-text tnum">@${esc(e.author)}</span>`
-        + `${st !== 'open' ? pill(sPill, formatStatusLabel(st)) : ''}</div></div>`
-        + `${hMetricsHtml(metricItems)}</div></summary>${bodyHtml}</details>`;
-    }).join('');
-    list.innerHTML = `${spacerHtml(win, 'top')}${rowsHtml}${spacerHtml(win, 'bottom')}`;
-  }
-
-
   Object.assign(C, {
-    renderSwarmDetailInspector, closeSwarmInspector, renderSwarmBoard, renderSwarmMembers, resetDetailWindows, onOverlayClosed, handleModelChange, confirmWithEscalation, promptKillMember, runOfflineVerify, ensureProofRawJson, formatProofPreview, renderSwarmProofs, renderSwarmBlackboard,
+    renderSwarmDetailInspector, closeSwarmInspector, renderSwarmMembers, resetDetailWindows, onOverlayClosed, handleModelChange, confirmWithEscalation, promptKillMember,
   });
   if (N.swarm) {
     Object.assign(N.swarm, {
       renderDetailInspector: renderSwarmDetailInspector,
       closeInspector: closeSwarmInspector,
       renderMembers: renderSwarmMembers,
-      runVerify: runOfflineVerify,
       resetDetailWindows,
       onOverlayClosed,
-      ensureProofRawJson,
-      formatProofPreview,
     });
   }
   N._panelsLoaded = true;

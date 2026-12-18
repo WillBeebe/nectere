@@ -2,7 +2,7 @@
   const N = (root.__nectere = root.__nectere || {});
   const { qs, esc, elapsedBetween, redactPaths } = N.fmt;
   const deepLinkSwarmId = String(N.api?.initialSwarmId || '').trim();
-  const VALID_SUBTABS = new Set(['overview', 'board', 'members', 'proofs', 'blackboard']);
+  const VALID_SUBTABS = new Set(['overview', 'members']);
   const rawSub = String(N.api?.initialSubTab || '').trim().toLowerCase();
   const deepLinkSubTab = VALID_SUBTABS.has(rawSub) ? rawSub : '';
 
@@ -72,17 +72,13 @@
       pendingDeepLinkTask: String(N.api?.initialTaskName || '').trim(),
       swarmDetailsOpen: false, goalExpanded: false, overviewMode: 'graph', overviewScope: 'all',
       selectedSwarmItem: null, attentionDrafts: {}, lastBlockerSig: '',
-      boardEntries: [], boardHeadSeq: 0, boardSwarmId: null, boardKind: 'all', boardShowAll: false,
-      boardAutoScroll: true, boardRenderedKey: '', boardRenderedSeq: 0, boardDatalistSig: '',
       memberStateFilter: 'all', expandedMembers: new Set(),
-      proofReport: null, proofSwarmId: null, proofHasRaw: false, proofLoading: false, expandedProofs: new Set(),
       uiPrefs: {
         modelIconPack: N.ui?.readLocalModelIconPack?.() || 'elements',
         graphBgTexture: N.ui?.readLocalGraphBgTexture?.() || 'strokes',
         uiScale: N.ui?.readLocalUIScale?.() || 'auto',
       },
-      lastSwarmRenderSig: '', lastMembersRenderSig: '', lastBoardRenderSig: '', lastBoardChanSig: '',
-      lastBoardThreadSig: '', lastBlackboardRenderSig: '', lastProofsRenderSig: '',
+      lastSwarmRenderSig: '', lastMembersRenderSig: '',
       swarmUsage: null, swarmUsageCache: new Map(),
     };
   }
@@ -110,7 +106,7 @@
 
   // Historical section URLs open secondary records over the live plan.
   // The graph keeps its position and continues to receive updates.
-  const detailTitles = {members:'Team', proofs:'Review records', blackboard:'Shared notes'};
+  const detailTitles = {members:'Team'};
   function showDetail(name) {
     N.ui.closeAllPopovers();
     document.querySelectorAll('.subtab-panel').forEach(p => {
@@ -125,28 +121,16 @@
     }
     N.ui.syncSheetBodyPadding();
   }
-  function isProofVerifyNeeded() {
-    if (N.store && N.selectors?.selectActiveProofs) {
-      const sw = N.selectors.selectActiveSwarm(N.store.getState());
-      const pr = N.selectors.selectActiveProofs(N.store.getState());
-      return Boolean(sw && !pr.report && !pr.loading);
-    }
-    return Boolean(S.activeSwarm && S.proofSwarmId !== S.activeSwarm.swarm_id && !S.proofLoading);
-  }
   function switchSubTab(name) {
     const clean = String(name || '').trim().toLowerCase();
-    const next = VALID_SUBTABS.has(clean) && clean !== 'board' ? clean : 'overview';
+    const next = VALID_SUBTABS.has(clean) ? clean : 'overview';
     if (N.store && N.actions?.uiSubtabSet) {
       N.store.dispatch(N.actions.uiSubtabSet(next));
     }
     showDetail(next);
     const finishSubTab = () => {
       N.swarm.renderSubTab?.(next);
-      const activeSw = N.store ? N.selectors?.selectActiveSwarm?.(N.store.getState()) : S.activeSwarm;
       if (next === 'overview') requestAnimationFrame(() => N.swarm.reflow());
-      else if (next === 'proofs' && isProofVerifyNeeded()) {
-        N.swarm.runVerify?.(false);
-      } else if (next === 'blackboard' && activeSw) N.swarm.refreshBlackboard?.(false);
     };
     if (next !== 'overview' && N.chunks && !N.chunks.isLoaded('panels')) {
       void ensureChunk('panels', finishSubTab);
@@ -584,15 +568,9 @@
   N.ui.bindEscapeHandler(() => (N.swarm.closeInspector() || N.swarm.closeDetails()));
   qs('plan-detail')?.addEventListener('close', () => {
     if (!qs('plan-detail')?.open) {
-      const activeSid = N.store && N.selectors?.selectActiveSwarmId
-        ? N.selectors.selectActiveSwarmId(N.store.getState())
-        : (S.activeSwarm?.swarm_id || S.proofSwarmId || null);
       switchSubTab('overview');
       N.swarm?.onOverlayClosed?.('plan-detail');
       N.swarm?.resetDetailWindows?.();
-      if (activeSid && N.store && N.actions?.proofsCleared) {
-        N.store.dispatch(N.actions.proofsCleared(activeSid));
-      }
       flushModalClose();
     }
   });
@@ -702,14 +680,12 @@
   bindGraphResizeObserver();
   window.addEventListener('resize', scheduleReflow);
 
-  const sseTimers = { swarm: null, unrelated: null, peers: null, blackboard: null };
-  const pendingBbBySwarm = new Map();
+  const sseTimers = { swarm: null, unrelated: null, peers: null };
   const clearSseTimers = () => {
     Object.keys(sseTimers).forEach((k) => {
       if (sseTimers[k]) clearTimeout(sseTimers[k]);
       sseTimers[k] = null;
     });
-    pendingBbBySwarm.clear();
   };
   const scheduleSse = (key, delayMs, fn) => {
     if (sseTimers[key]) return;
@@ -732,63 +708,6 @@
     collectTreeSwarmIds(tree, out);
     if (treeIdSetCache) treeIdSetCache.set(tree, out);
     return out;
-  }
-  function flushBlackboardSse() {
-    sseTimers.blackboard = null;
-    if (isUiOccluded() || !pendingBbBySwarm.size) {
-      pendingBbBySwarm.clear();
-      return;
-    }
-    const batches = Array.from(pendingBbBySwarm.entries());
-    pendingBbBySwarm.clear();
-    if (N.store && N.actions?.blackboardSseEvent) {
-      for (let i = 0; i < batches.length; i += 1) {
-        const [sid, batch] = batches[i];
-        const stBefore = N.store.getState();
-        const isLoaded = Boolean(stBefore.blackboardBySwarm?.[sid]?.loaded);
-        if (isLoaded && batch.entries.length) {
-          for (let j = 0; j < batch.entries.length; j += 1) {
-            const isLast = j === batch.entries.length - 1;
-            N.store.dispatch(N.actions.blackboardSseEvent({
-              swarm_id: sid,
-              entry: batch.entries[j],
-              ...(isLast && batch.count !== undefined ? { blackboard_count: batch.count } : {}),
-            }));
-          }
-        } else {
-          N.store.dispatch(N.actions.blackboardSseEvent({
-            swarm_id: sid,
-            ...(batch.count !== undefined ? { blackboard_count: batch.count } : {}),
-            ...(batch.entries.length ? { entry: batch.entries[batch.entries.length - 1] } : {}),
-          }));
-        }
-      }
-      const stNow = N.store.getState();
-      const activeId = N.selectors?.selectActiveSwarmId?.(stNow);
-      const activeBatch = activeId ? batches.find(([id]) => id === activeId) : null;
-      if (activeBatch) {
-        const badge = qs('subtab-blackboard-badge');
-        const counts = N.selectors?.selectSubtabCounts?.(stNow, activeId);
-        if (badge && counts) badge.textContent = String(counts.blackboard);
-        if (qs('subtab-blackboard')?.classList.contains('active')) {
-          if (stNow.blackboardBySwarm?.[activeId]?.loaded) N.swarm.renderSubTab?.('blackboard');
-          else N.swarm.refreshBlackboard?.(true);
-        }
-      }
-      return;
-    }
-    const activeSid = S.activeSwarm?.swarm_id;
-    const activeBatch = activeSid ? batches.find(([id]) => id === activeSid) : null;
-    if (activeBatch) {
-      const [, batch] = activeBatch;
-      if (batch.entries.length && S.bbSwarmId === activeSid) {
-        const dropIds = new Set(batch.entries.map((e) => e?.id).filter(Boolean));
-        S.bbEntries = [...(S.bbEntries || []).filter((e) => !dropIds.has(e?.id)), ...batch.entries];
-      }
-      const badge = qs('subtab-blackboard-badge');
-      if (badge && batch.count !== undefined) badge.textContent = String(batch.count);
-      N.swarm.refreshBlackboard?.(true);
-    }
   }
   function getSseStreamFilter() {
     const runId = N.runPlayback?.liveRunId();
@@ -868,27 +787,7 @@
         }
         return;
       }
-      if (eventName === 'blackboard') {
-        const sid = String(payload?.swarm_id || payload?.swarmId || '').trim();
-        if (!sid) return;
-        let batch = pendingBbBySwarm.get(sid);
-        if (!batch) {
-          batch = { count: undefined, entries: [] };
-          pendingBbBySwarm.set(sid, batch);
-        }
-        const rawCount = payload?.blackboard_count ?? payload?.count ?? payload?.blackboardCount ?? payload?.total;
-        if (rawCount !== undefined && rawCount !== null && Number.isFinite(Number(rawCount))) {
-          batch.count = Math.max(0, Number(rawCount));
-        }
-        if (payload?.entry && typeof payload.entry === 'object') {
-          if (batch.entries.length >= 64) batch.entries.shift();
-          batch.entries.push(payload.entry);
-        }
-        if (!sseTimers.blackboard) {
-          sseTimers.blackboard = setTimeout(flushBlackboardSse, 100);
-        }
-        return;
-      }
+      if (eventName === 'blackboard') return;
       if (eventName === 'swarm') {
         const sid = String(payload?.swarm_id || '');
         if (sid === '_workspace' || sid.startsWith('workspace:')) return scheduleSse('peers', 80, () => N.swarm.refreshPeers(false));

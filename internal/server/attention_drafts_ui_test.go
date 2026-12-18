@@ -2,7 +2,7 @@ package server
 
 import "testing"
 
-func TestDashboardDecisionRevisionAndLazyNotes(t *testing.T) {
+func TestDashboardDecisionRevisionSkipsNotes(t *testing.T) {
 	for _, mode := range []string{"store", "legacy"} {
 		t.Run(mode, func(t *testing.T) {
 			var modules []string
@@ -13,15 +13,14 @@ func TestDashboardDecisionRevisionAndLazyNotes(t *testing.T) {
 			runJSHarness(t, "decision-revision", modules, false, `
 const noop = () => {};
 const hidden = {classList:{contains: key => key === 'hidden'}};
-let notesOpen = false, reads = 0, announcements = [];
-const badge = {};
+let reads = 0, announcements = [];
 const region = {
   classList:{add:noop,remove:noop}, cards:[],
   set innerHTML(s){this.cards=[]}, appendChild(card){this.cards.push(card)}
 };
 const qs = id => ({
-  'swarm-blockers':region, 'subtab-blackboard-badge':badge,
-  'subtab-blackboard':{classList:{contains:()=>notesOpen}}, 'subtab-members':hidden,
+  'swarm-blockers':region,
+  'subtab-members':hidden,
   'swarm-switcher-popover':hidden
 })[id] || null;
 globalThis.CSS = {escape:String};
@@ -52,7 +51,6 @@ runPromise((async()=>{
   const C = N._swarmInternals;
   Object.assign(C, {
     bindSwarmStoreSubscriptions:noop,renderSwarmBreadcrumb:noop,renderSwarmHeaderV3Badges:noop,
-    renderSwarmBlackboard:noop,refreshWorkspacePeers:noop,
     renderSwarm(){C.renderSwarmBlockers(C.view().activeSwarm); C.renderSubtabBadges()}
   });
   const refresh = async () => {
@@ -60,7 +58,7 @@ runPromise((async()=>{
     assert(!C.view().consecutiveErrors,'refresh succeeded');
   };
   await refresh();
-  assert(reads===0 && badge.textContent==='3','hidden notes need only the detail count');
+  assert(reads===0,'dashboard skips retired notes');
   const question = {kind:'pending_question',id:'q',revision:'one',pending:true,questions:[{question:'Which target?'}]};
   const escalation = {kind:'rework_exhausted',id:'e',revision:'one',pending:true};
   sw = {...sw,attention:[question,escalation]};
@@ -85,20 +83,13 @@ runPromise((async()=>{
   await refresh();
   assert(region.cards.length===1 && announcements.length===2,'notice revisions stay silent');
   assert(Object.keys(C.view().attentionDrafts).length<=1,'stale drafts pruned');
-  notesOpen=true;
-  await refresh();
-  assert(reads===1,'visible notes loaded');
-  notesOpen=false;
   count=4;
   sw = {...sw,board_seq:3};
   await refresh();
-  assert(reads===1 && badge.textContent==='4','hidden notes stay lazy with an updated count');
-  await C.refreshSwarmBlackboard(true);
-  assert(reads===2,'explicit refresh still works');
   count=undefined;
   sw = {...sw,board_seq:4};
   await refresh();
-  assert(reads===3,'server without counts keeps the badge fallback');
+  assert(reads===0,'missing counts never trigger a notes request');
 })());
 `)
 		})

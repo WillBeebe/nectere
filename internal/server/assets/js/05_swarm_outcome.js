@@ -344,7 +344,7 @@
         ${shownEvid.map(evidenceRow).join('')}
         ${remEvid > 0 ? btn(`Show more (${remEvid} remaining)`, 'more-evidence') : ''}
         ${patch ? '<pre hidden tabindex="0" aria-label="Submitted patch" data-patch></pre>' + btn('Read submitted patch', 'patch') : ''}
-        ${btn('Inspect proofs', 'proofs')}</details>` : ''}
+        </details>` : ''}
       ${task ? btn(`Inspect ${task}`, 'task') : ''}
       ${decision ? `<div class="work-advice"><strong>${esc(decision.suggested_id || 'Profile unavailable')}</strong>
         <p>${esc(decision.task)} · ${esc(decision.reason)}</p>${decision.suggested_id && !sw.tasks?.[decision.task]?.required_agent
@@ -357,7 +357,6 @@
         case 'more-deliveries': delivLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
         case 'more-evidence': evidLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
         case 'patch': await inspectPatch(sw, o, patch, target, body.querySelector('[data-patch]')); break;
-        case 'proofs': qs('sw-outcome').close(); N.switchSubTab('proofs'); break;
         case 'attention': {
           qs('sw-outcome').close();
           const region = qs('swarm-blockers');

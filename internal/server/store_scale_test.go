@@ -422,9 +422,8 @@ runPromise((async () => {
     return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ entries: [] }) });
   };
 
-  // 1. Initial load uses ?view=ui and board tail=true&limit=200 (when board panel is reachable).
-  document.getElementById('plan-detail').open = true;
-  document.getElementById('subtab-board').classList.add('active');
+  // 1. Listen requests the initial board tail for playback.
+  N.runPlayback = { ...N.runPlayback, isListening: () => true, liveRunId: () => "", sync() {}, refresh() {}, bind() {} };
   N.store.dispatch(N.actions.swarmSelected('sw-a'));
   await N.swarm.refresh({ priority: 'high' });
   await new Promise((r) => setTimeout(r, 10));
@@ -1480,12 +1479,10 @@ runPromise((async () => {
   __rafQueue[0]();
   assert(st.reflows === 1, 'coalesced resize rAF ran reflow once');
 
-  // 6. #plan-detail and #sw-outcome close events clear proofs and outcome.
-  N.store.dispatch(N.actions.proofsLoaded('sw-active', { all_verified: true, items: [{ id: 'p1' }] }));
+  // 6. #plan-detail and #sw-outcome close events release team and outcome panels.
   const pd = document.getElementById('plan-detail');
   pd.open = false;
   pd.dispatchEvent({ type: 'close' });
-  assert(!N.store.getState().proofsBySwarm['sw-active'], '#plan-detail close cleared proofsBySwarm');
   assert(st.overlayClosed.includes('plan-detail'), '#plan-detail close invoked onOverlayClosed');
 
   const out = document.getElementById('sw-outcome');
@@ -1995,17 +1992,14 @@ runPromise((async () => {
   const next1s = __timeouts.filter((t) => !t.cleared && !t.ran && t.ms === 1000).slice(-1)[0];
   assert(Boolean(next1s), '<1m elapsed label rescheduled at 1000ms');
 
-  // 2. Blackboard SSE burst coalesced to 1 refreshBlackboard(true).
+  // 2. Retired blackboard events create no work.
   N.store.dispatch(N.actions.swarmSelected('sw-bb'));
-  document.getElementById('subtab-blackboard').classList.add('active');
   for (let i = 0; i < 10; i += 1) {
     st.streamHandlers.onEvent('blackboard', { swarm_id: 'sw-bb', blackboard_count: i + 1 });
   }
-  assert(st.bbRefreshes === 0, 'blackboard SSE burst must coalesce instead of synchronous refresh');
+  assert(st.bbRefreshes === 0, 'blackboard SSE burst ignored');
   const bbTimer = __timeouts.find((t) => !t.cleared && !t.ran && t.ms === 100);
-  assert(Boolean(bbTimer), '100ms blackboard coalesce timer armed');
-  bbTimer.ran = true; bbTimer.fn();
-  assert(st.bbRefreshes === 1, 'coalesced burst triggered 1 refreshBlackboard(true), got ' + st.bbRefreshes);
+  assert(!bbTimer, 'retired notes have no refresh timer');
 
   // 3. 1500ms fallback timer pauses when isPlanDetailOpen() and flushes cleanly on close.
   const pollIv = __intervals.find((iv) => !iv.cleared && iv.ms === 1500);

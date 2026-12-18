@@ -4,7 +4,7 @@ Nectere uses Fari to coordinate work over Comlink on one machine and across host
 
 For Go callers, the [public Fari package](../fari/README.md) implements the Fari v0 (`fari/stream/v0`) and v1 (`fari/stream/v1`) frame grammar, decision verification and a binding for accepted Comlink handset calls. `nex_fari` uses `fari/stream/v1` by default. `fari/stream/v0` remains supported for Go callers (`fari.New`) and legacy citations.
 
-The browser dashboard uses [seven Fari 4 surfaces](#render-task-progress-with-fari-4) for task selection, board, member and note filters, progress style, theme selection and dependency navigation. Fari also compiles [Aurora's styles](../internal/server/themes) to CSS and drives the [animated graph backdrop](#animate-the-graph-backdrop).
+The browser dashboard uses [five Fari 4 surfaces](#render-task-progress-with-fari-4) for task selection, member filtering, progress style, theme selection and dependency navigation. Fari also compiles [Aurora's styles](../internal/server/themes) to CSS and drives the [animated graph backdrop](#animate-the-graph-backdrop).
 
 ## Aurora and Classic
 
@@ -40,7 +40,7 @@ Open a swarm with tasks in a rebuilt Nectere daemon. Click a segment to select a
 - The [control adapter](../internal/server/assets/js/05_fari_controls.js) reads the existing store so a change made elsewhere appears in the controls. It translates domain values into plan fields and commits transitions to the shared store. The [application runtime](../internal/server/assets/js/03_fari_application.js) validates effect names against the machine's intent type. A style selection takes effect locally before its preference save. While a save runs, only the most recent pending save is kept. Scope changes and teardown invalidate queued work.
 - The [renderer](../internal/server/assets/js/03_fari_surface.js) validates inputs, coalesces frames, skips unchanged models and reuses keyed rows whose inputs are unchanged. CSS supplies the visual styles. The shared store, API calls, graph, navigation, other panels and browser runtime still use JavaScript.
 
-The five controls load as part of `/app-fari.js` at dashboard startup. Their generated plans are linked into both live and embedded bundles. Use `window.__nectere.fariControls.status()` to see mounted controls. Set `NECTERE_FARI_UI=off` to restore the previous progress strip. The five controls remain active in every mode.
+The three controls load as part of `/app-fari.js` at dashboard startup. Their generated plans are linked into both live and embedded bundles. Use `window.__nectere.fariControls.status()` to see mounted controls. Set `NECTERE_FARI_UI=off` to restore the previous progress strip. The three controls remain active in every mode.
 
 ### How selection works
 
